@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { openWindowsFileDirectory } from '../src/compat/windows-file-io.ts'
 import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { loadPersonalManifest, savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
+import { loadWindowsInitiatorSelection, saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrw-winpersonal-')); dirs.push(dir); return dir }
@@ -165,5 +166,71 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
     } finally {
       directory.close()
     }
+  })
+})
+
+describe.skipIf(process.platform !== 'win32')('Windows initiator selection preference', () => {
+  it('persists the requested initiator beside the protected config without touching it', async () => {
+    const root = tmp()
+    const path = join(root, 'private', 'remote-personal.json')
+    const bindingsPath = `${path}.bindings.json`
+    const selPath = `${path}.initiator.json`
+    await savePersonalConfig(path, CONFIG(1), 0, undefined, INITIATOR)
+    const configBytes = readFileSync(path)
+    const bindBytes = readFileSync(bindingsPath)
+
+    // An absent sidecar inside the existing protected store is an explicit
+    // unset — no fallback selection is ever served.
+    expect(loadWindowsInitiatorSelection(path)).toMatchObject({ schemaVersion: 1, revision: 0, selection: null })
+
+    // B rev1 survives a fresh open of separately obtained files.
+    await expect(saveWindowsInitiatorSelection(path, 0, { kind: 'windows-openssh' }))
+      .resolves.toMatchObject({ revision: 1, selection: { kind: 'windows-openssh' } })
+    expect(loadWindowsInitiatorSelection(path)).toMatchObject({ revision: 1, selection: { kind: 'windows-openssh' } })
+
+    // A named WSL distribution at rev2 is durable.
+    await expect(saveWindowsInitiatorSelection(path, 1, { kind: 'wsl', distribution: 'Debian 开发' }))
+      .resolves.toMatchObject({ revision: 2, selection: { kind: 'wsl', distribution: 'Debian 开发' } })
+    expect(loadWindowsInitiatorSelection(path)).toMatchObject({ revision: 2, selection: { kind: 'wsl', distribution: 'Debian 开发' } })
+
+    // A stale expected revision refuses and the stored bytes never move.
+    const selBytes = readFileSync(selPath)
+    await expect(saveWindowsInitiatorSelection(path, 1, { kind: 'windows-openssh' }))
+      .rejects.toMatchObject({ code: 'personal-config-conflict' })
+    expect(readFileSync(selPath)).toEqual(selBytes)
+    expect(loadWindowsInitiatorSelection(path)).toMatchObject({ revision: 2, selection: { kind: 'wsl' } })
+
+    // null at rev3 unsets the choice without deleting the record.
+    await expect(saveWindowsInitiatorSelection(path, 2, null))
+      .resolves.toMatchObject({ revision: 3, selection: null })
+    expect(existsSync(selPath)).toBe(true)
+    expect(loadWindowsInitiatorSelection(path)).toMatchObject({ revision: 3, selection: null })
+
+    // The config and bindings stores never moved.
+    expect(readFileSync(path)).toEqual(configBytes)
+    expect(readFileSync(bindingsPath)).toEqual(bindBytes)
+  })
+
+  it('rejects malformed choices up front and serves nothing past a widened sidecar ACL', async () => {
+    const root = tmp()
+    const path = join(root, 'private', 'remote-personal.json')
+    const selPath = `${path}.initiator.json`
+    await savePersonalConfig(path, CONFIG(1), 0, undefined, INITIATOR)
+
+    // A leading-dash distribution or a smuggled guest user field is refused
+    // by the schema before any protected write.
+    await expect(saveWindowsInitiatorSelection(path, 0, { kind: 'wsl', distribution: '-Debian' } as never))
+      .rejects.toMatchObject({ code: 'invalid-manifest' })
+    await expect(saveWindowsInitiatorSelection(path, 0, { kind: 'wsl', distribution: 'Debian', user: 'root' } as never))
+      .rejects.toMatchObject({ code: 'invalid-manifest' })
+    expect(loadWindowsInitiatorSelection(path)).toMatchObject({ revision: 0, selection: null })
+    expect(existsSync(selPath)).toBe(false)
+
+    // Widening the sidecar's ACL past the trusted boundary breaks its load —
+    // no earlier preference is served — while the config itself still reads.
+    await saveWindowsInitiatorSelection(path, 0, { kind: 'windows-openssh' })
+    execFileSync(join(windowsSystem32(), 'icacls.exe'), [selPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+    expect(() => loadWindowsInitiatorSelection(path)).toThrowError(/protected local NTFS|private file security/)
+    expect(loadPersonalManifest(path, undefined, INITIATOR).digest).toBeTruthy()
   })
 })
