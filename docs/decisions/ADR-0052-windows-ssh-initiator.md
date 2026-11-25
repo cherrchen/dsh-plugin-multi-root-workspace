@@ -27,6 +27,33 @@ C 候选：用户显式初始化后，在所选发行版的 Linux 文件系统�
 
 W2 已实现 Win32 remote-2 命名管道端点命名，以及发起端身份的控制面接缝。Host 解析的有效身份作为 `RemoteLiveConfig.initiator` 输入，不由 manifest 文件、设置界面或 transport 决定。配置加载、操作前刷新与 owner hello 都用同一身份投影 personal manifest；缓存同时核对路径、受保护存储字节身份与发起端身份。顶层 `personalInitiator` 使空清单也进入同一摘要；环境内的 `personalIdentity.initiator` 必须与之匹配，并继续进入环境和绑定摘要。非 personal 清单不得带入该事实。未传身份时两个字段均缺席，POSIX 清单与摘要不变。个人配置保存前的语义校验与保存后的 manifest 同样使用 Host 捕获的有效身份；该身份不写入连接或绑定文件。写入租约内若本机 Host 已更换有效发起端，旧请求不得提交。此项不替代运行时退役与跨 Host 切换门禁。显式身份变化使用 Registry 既有的串行关闭／重开路径，不宣称完成 Windows 上的切换、运行时代次或 ACK 验收。Windows 配置与刷新门禁仍关闭，生产设置与运行时未接线。Windows 开发基础已在 x64 NTFS 上验证由已钉扎目录句柄相对打开、独占暂存同句柄回读及不替换发布；它还未接入 Windows SSH 配置与传输，不意味着 ACL、端到端传输、ARM64 或任何 Windows capability 已验收。同一基础上又在 x64 NTFS 验证了创建时即挂受保护所有者 DACL 的原生原语：新暂存与私有目录在内核对象创建瞬间获得仅所有者的 ACL，活句柄复核确认所有者与 DACL 边界（重开时可信 SYSTEM／Administrators），继承 DACL 的目录与含 Everyone 读授权的对象一律拒绝；它仍只是开发者侧原语，不等于 ACL 产品集成、模式迁移、安装、ARM64 或整体验收门已通过。Windows 个人配置现已在该原语上按平台分流接入：两个分裂存储只在受保护所有者目录内经句柄读写，首建不替换、既有修订仅在受检私有仓库内受保护替换，ACL 放宽会使既有投影失效而非被复用；这不改变 capability、凭据库、传输或 POSIX 存储的既有语义，Windows 门禁依旧关闭。remote_copy 的本地两侧现也在同一原语上按平台分流：本地 source 经钉扎父目录的句柄源（`assertAt` 与状态恒等做稳定复核），本地 destination 经所有者保护暂存与句柄不替换发布，发布前重准入在 win32 追加 protected 边界复核，被外部改名搬移的暂存对象拒绝按其旧名发布或标记删除；这是注入 fake SFTP/Registry 的单元级证据而非真实工具或后端实测，两端生产门禁依旧关闭，不意味着传输生产接线、Settings、ARM64 或任何 Windows capability 已验收。运行时管理器的发起端代次基础也已落地：构造器绑定的后端 factory 不可在新身份下复用，`personalInitiator` 信封与已绑定身份不一致的 `rebind` 会永久退役该实例（停止新准入、清理既有代次、A→B→A 不复活），显式缺省仍只是临时不可用；这是管理器代次合同，不构成 Bridge ACK、live owner/follower 协议或选择持久化。发起端选择偏好的受保护持久化随后落地：`loadWindowsInitiatorSelection`/`saveWindowsInitiatorSelection` 把"被请求的偏好"写入个人配置旁同一受保护目录的 `.initiator.json` 边车，缺席即显式未置（无回退）、CAS 经命名内核租约拒并发写入、schema 拒绝发行版名前导 `-` 与 guest `user` 字段、首存仅在已存在直接父级内初始化受保护父目录；它只持久化偏好——不是有效身份、不绑定旧授权、不打开 capability，产品选择生效与多 Host 代次仍未接线。
 
+### W2 产品解析与 Host 接线
+
+`resolveWindowsInitiator` 把受保护边车解析为有效身份；生效矩阵（canonical，其余文档引用本表）：
+
+| 输入或观测 | 结果 |
+| --- | --- |
+| 受保护父级内边车缺席或显式 `null` | `unset`：无身份、无 manifest/digest；Host 状态 `windows-initiator-unset` |
+| 边车 schema 畸形 | `invalid-manifest`，不发布 |
+| 边车 ACL 放宽或受保护父级缺失 | `manifest-untrusted`：拒绝而非创建父级 |
+| 读取竞争或读取期间变更 | `personal-config-conflict`；其余读取失败 `manifest-unreadable` |
+| WSL 枚举失败或启动器不可用 | `wsl-probe-unavailable`：只做只读精确清单 |
+| 所选发行版不在精确清单 | `wsl-distribution-unavailable`：从不执行 `--exec` |
+| 所选发行版的探针子进程失败 | `wsl-runtime-probe-failed` |
+| 探针回报非法 | `wsl-runtime-invalid` |
+| 内核/Node 不支持 | `wsl-runtime-incompatible` |
+| 探针后边车复读漂移（含同值 CAS ABA） | `personal-config-conflict`：被取代的探针不发布 |
+| 有效身份下个人配置投影失败 | 清场无身份/digest：ManifestError 代码＋固定理由 `the protected personal SSH config could not be projected` |
+| `windows-openssh` 或已验证的 WSL 选择 | 冻结身份＋manifest/digest 发布；状态 `platform-deferred`/`windows-initiator-runtime-unavailable` |
+
+有效身份只有两种：`windows-openssh` 是仅元数据的后端选择——不启动、不校验任何 SSH 可执行；`wsl`{distribution,user} 携带实测的发行版与 Linux 用户。探针只联系显式命名的发行版，无默认、无回退，拒绝不含 stderr 或宿主路径。`remoteEnvironments.wslRuntimePaths` 为受信行的按发行版精确键覆盖（缺省候选 `/usr/bin/node`/`/usr/bin/ssh`），仅 Host profile 可配、不入边车、不读个人 SSH 凭据；`remoteEnvironments.personalPath` 要求已存在的受保护 NTFS 父级——默认路径照常支持但同样要求受保护父级，profile 可换用专用私有目录，不做策略修复、迁移或 profile 改写。
+
+Host 生命周期：按 configure 令牌串行解析（`refreshWindowsPersonal`），configure/废弃使在飞解析失效；首读观察先按 revision/后端/发行版比较，新代次立即以 `windows-initiator-resolving` 清场——退役的是身份引用绑定，不是投影。发布的有效身份是冻结引用对象，`remoteManifestDigest` 只是 manifest 内容摘要：`A→B→A` 的同字节同身份可得到相同 digest，而内容摘要一致不等于准入代次——revision 换绑产生新本地代次，旧引用与旧失效记录永不复用授权。
+
+全部已启用解析结果保持 `platform-deferred`，仅成功投影携带 `windows-initiator-runtime-unavailable`；`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席——生产门禁路径没有 Windows remote-2 hello（POSIX hello 不变；既有按身份投影同一摘要输入不变，不声称 Windows remote-2 握手或共享认证）。v1 命名管道不受影响；follower 各自独立重读并按相同事实收敛，刷新前只能是陈旧诊断、不做准入。直接个人管理（`requirePersonal`）在 win32 一律 `remote-personal-unavailable`。
+
+运行时代次绑定构造时捕获的身份引用：`bindSshInitiatorRebind` 在同引用内做 manifest 换绑，引用漂移即 `retireInitiator` 永久退役、不复活；POSIX 工厂严格无身份。执行中的 `remote_bash` 在通知的引用变化瞬间即终止（即使重准入仍在飞；无 ACK 报 `unknown`，不重放），`remote_copy` 由既有 owned-session abort、发布前重准入与代次复核接管——无远端确认时报 uncertain，不承诺回滚已提交效果。
+
 ## 相关
 
 [ADR-0030](./ADR-0030-environment-and-root-identity.md)、[ADR-0032](./ADR-0032-upstream-ssh-backend.md)、[ADR-0033](./ADR-0033-remote-command-and-sandbox.md)、[ADR-0049](./ADR-0049-ssh-custody-modes.md)。

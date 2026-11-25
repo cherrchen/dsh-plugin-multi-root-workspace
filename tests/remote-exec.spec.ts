@@ -188,6 +188,68 @@ describe.skipIf(process.platform === 'win32')('the two-admission remote command 
     } finally { check.resolve(); spy.mockRestore() }
   })
 
+  it('terminates a running command the moment the local initiator reference changes, even under a blocked recheck', async () => {
+    const stack = await mount()
+    const { backend, state } = fakeBackend()
+    const getInitiator = vi.spyOn(stack.registry, 'remoteInitiator', 'get')
+      .mockReturnValue(Object.freeze({ kind: 'windows-openssh' as const }))
+    const subscribe = stack.registry.onRemoteChange.bind(stack.registry)
+    let changed: (() => void) | undefined
+    const subscribed = Promise.withResolvers<void>()
+    const subscription = vi.spyOn(stack.registry, 'onRemoteChange').mockImplementation(listener => {
+      changed = listener
+      subscribed.resolve()
+      return subscribe(listener)
+    })
+    const pending = run(stack, backend)
+    await waitHandles(state)
+    await subscribed.promise
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const admit = stack.registry.withRemoteOperation.bind(stack.registry)
+    const spy = vi.spyOn(stack.registry, 'withRemoteOperation').mockImplementation(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return await admit(...args)
+    })
+    try {
+      changed!()
+      await entered.promise
+      // The initiator reference moves while the re-admission is still blocked:
+      // the running process is revoked without waiting for that check.
+      getInitiator.mockReturnValue(undefined)
+      changed!()
+      expect(state.handles[0]!.terminateCalls).toBe(1)
+      await expect(pending).resolves.toMatchObject({ status: 'unknown', termination: 'revoked', reconcileId: expect.any(String) })
+    } finally {
+      release.resolve()
+      spy.mockRestore()
+      subscription.mockRestore()
+      getInitiator.mockRestore()
+    }
+  })
+
+  it('refuses the launch admission when the initiator reference moved to an equal spelling during preparation', async () => {
+    const stack = await mount()
+    const { backend, state } = fakeBackend()
+    const identity = () => Object.freeze({ kind: 'wsl' as const, distribution: 'Ubuntu', user: 'ci' })
+    const getInitiator = vi.spyOn(stack.registry, 'remoteInitiator', 'get').mockReturnValue(identity())
+    state.confineGate = Promise.withResolvers()
+    try {
+      const pending = run(stack, backend)
+      for (let i = 0; i < 400 && state.confineCalls.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      // Same spelling, a different reference: a superseded binding. The
+      // generation and fingerprint never moved, yet B must refuse.
+      getInitiator.mockReturnValue(identity())
+      state.confineGate.resolve()
+      await expect(pending).resolves.toMatchObject({ status: 'not-started', code: 'admission-changed' })
+      expect(state.spawnCalls).toHaveLength(0)
+    } finally {
+      state.confineGate.resolve()
+      getInitiator.mockRestore()
+    }
+  })
+
   it('retries temporary IPC errors within the revocation budget', async () => {
     const stack = await mount()
     const { backend, state } = fakeBackend()

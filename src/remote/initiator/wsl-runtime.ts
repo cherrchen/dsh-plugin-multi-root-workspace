@@ -1,8 +1,8 @@
 /**
- * Bounded W3-C runtime preflight (dev-only): for an explicitly selected WSL
- * distribution, prove the operator-named Node and OpenSSH are canonical Linux
- * executables on the distribution's own native filesystem, the kernel is a
- * stock WSL2 build, and the Node version satisfies the conservative floor.
+ * Bounded runtime preflight: for an explicitly selected WSL distribution,
+ * prove the operator-named Node and OpenSSH are canonical Linux executables
+ * on the distribution's own native filesystem, the kernel is a stock WSL2
+ * build, and the Node version satisfies the conservative floor.
  * It is not a Bridge deploy, protocol handshake, or capability grant — only
  * the selected distribution is started, only for the probe and `ssh -V`.
  * The ext4 filesystem requirement is intentionally conservative: Windows-
@@ -17,9 +17,9 @@ import { parseWslDistributions, wslExecutable, wslExecArgs } from './wsl.ts'
 
 /** A preflight refusal with a stable code the caller reports verbatim. */
 export class WslRuntimeError extends Error {
-  readonly code: 'wsl-probe-unavailable' | 'wsl-distribution-unavailable' | 'wsl-runtime-invalid' | 'wsl-runtime-incompatible'
+  readonly code: 'wsl-probe-unavailable' | 'wsl-distribution-unavailable' | 'wsl-runtime-probe-failed' | 'wsl-runtime-invalid' | 'wsl-runtime-incompatible'
 
-  constructor(code: 'wsl-probe-unavailable' | 'wsl-distribution-unavailable' | 'wsl-runtime-invalid' | 'wsl-runtime-incompatible', message: string) {
+  constructor(code: 'wsl-probe-unavailable' | 'wsl-distribution-unavailable' | 'wsl-runtime-probe-failed' | 'wsl-runtime-invalid' | 'wsl-runtime-incompatible', message: string) {
     super(message)
     this.name = 'WslRuntimeError'
     this.code = code
@@ -65,7 +65,7 @@ export interface WslRuntimeFacts {
 }
 
 /**
- * The conservative dev-probe Node floor: the alpha.2 `engines` spelling
+ * The conservative probe Node floor: the alpha.2 `engines` spelling
  * (`^24.22.3 || >=26.13.1`), not the global release contract.
  */
 export function supportsWslNode(version: string): boolean {
@@ -129,7 +129,7 @@ export async function probeWslRuntime(
   try {
     output = await run(wsl, args)
   } catch {
-    throw new WslRuntimeError('wsl-distribution-unavailable', 'the selected WSL distribution could not run the runtime probe')
+    throw new WslRuntimeError('wsl-runtime-probe-failed', 'the selected WSL distribution could not run the runtime probe')
   }
   let result: z.infer<typeof facts>
   try {

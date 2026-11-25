@@ -1,5 +1,7 @@
 # Windows Host SSH 发起端：OpenSSH 与 WSL
 
+English: [2026-11-25-windows-ssh-initiator.en.md](./2026-11-25-windows-ssh-initiator.en.md)
+
 ## 基线与范围
 
 2026-11-25：工作区干净，开发分支 `feat/windows-ssh-initiator`；本地 `main`、远端 `main`（`git ls-remote`）、HEAD 与 `v0.1.24` 参考提交同为 `287b39a73b407736b0fc20afc0bfab75283d4d97`。不回退、不改版本、不推送或发布。
@@ -18,7 +20,7 @@
 | --- | --- | --- | --- |
 | W0 | BLOCKED | 需求与实际基线一致；已找到平台、连接、准入、凭据和 I/O 接缝 | 两版上游合同；真实 Windows Node/Electron 和至少两个真实 WSL 环境，或明确各自阻塞；分别判定 B/C |
 | W1 | PASS (限定：共享接缝、本机回归) | 官方 provider 的实际接入合同明确；记录 POSIX 基线 | 通过共享运行时接缝运行原有 POSIX 用例；缺包与 Windows 门禁不改；无 Root 迁移 |
-| W2 | BLOCKED（身份与 POSIX IPC 合同通过；原生配置、文件 I/O、切换未验收） | W1 合同稳定；Windows 共用信任边界明确 | 配置及本地文件授权/发布、后端身份、切换及多 Host 一致性用例通过；未验证 capability 关闭 |
+| W2 | 产品身份解析与 Host 接线 PASS；生产代次/远端准入验收仍 BLOCKED | W1 合同稳定；Windows 共用信任边界明确 | 配置及本地文件授权/发布、后端身份、切换及多 Host 一致性用例通过；未验收的 capability 保持关闭 |
 | W3-B | BLOCKED（原生命令探针通过；Helper、流转发、SFTP、管理未验收） | W1/W2 可用；W0-B 已验证或明确限定为不可发布的开发验证 | 严格主机验证、官方 Helper RPC、TLS PSK、SFTP、管理和清理通过 Windows Node/Electron 实机与独立版本门禁 |
 | W3-C | BLOCKED（原生枚举通过；双发行版、依赖部署、Bridge、ACK 未验收） | W1/W2 可用；在所选真实发行版上验证 stdio/依赖/退出 | 显式多发行版选择与初始化、manifest ACK、管理与工具、异常清理及代次隔离通过 |
 | W4 | BLOCKED（本机回归与制品验证已运行；缺完整后端及实机验收） | W1/W2 可用；分别确认 B/C 的可验收项 | 现有 SSH Settings/i18n，完整用户旅程，真实矩阵、安装制品、回归、评审及发布决策 |
@@ -150,6 +152,8 @@ POSIX 旧行为未动：不传 `initiator` 时摘要与投影逐字节一致（�
 接续（基准 `ca7878e`，W2.3/W2.4 后端代次基础）：`SshEnvironmentManager` 的发起端身份在构造时冻结快照（构造器绑定的 factory 不可在新身份下复用旧后端）；`rebind` 遇到 `personalInitiator` 与已绑定身份不一致的 manifest 信封时永久退役该实例——置 `initiatorRetired`、manifest 回到 `UNAVAILABLE_MANIFEST`、启动共享的 `disposeAll` 清理，后续 `capability`/`assertOpen`/`open`/`openSftp`/`openTransferSftp` 一律以固定 `initiator-mismatch` 拒绝且不再触发 factory；A→B→A 复绑不复活。显式 `rebind(undefined)` 仍是临时不可用、不退役。代次查询 `generationOf`/`sftpGenerationOf` 在已关闭时同步返回 `stale`，`openTransferSftp` 的 `live()` 以 `!closed && has(session)` 报告，`openSftp` 对已解析但随后退役的共享 opening 不再交付（解析后再断言开放与未被取代），`open` 在复用既有 opening 后同样再断言。新增用例（fake SFTP factory、personal custody、WSL Ubuntu/Debian 同用户身份）证明：退役后 capability 立即 `initiator-mismatch`、共享/传输/Helper 新请求同码拒绝、共享 opening 竞态拒绝、deployment 清空、两客户端各 dispose 一次、factory 无第三次调用；既有「逐环境 initiator 拒绝」用例补上顶层 `personalInitiator` 使信封一致，继续覆盖 per-environment 守卫。Win32 `pnpm exec vitest run tests/ssh-environment.spec.ts tests/ssh-environment-shutdown.spec.ts tests/remote-manifest.spec.ts` —— 66 通过、5 跳过，exit 0；lint/typecheck/docs:check exit 0，`git diff --check` 干净。范围声明：这是管理器代次合同的基础修订，不构成 Bridge ACK、live owner/follower 协议、选择持久化或后端产品接线；B/C 生产门禁与 capability 语义不变。
 
 接续（基准 `db5d3aa`，W2.3 受保护选择偏好持久化，仍非产品挂载）：新增 `src/remote/personal/windows-initiator-selection.ts`——`loadWindowsInitiatorSelection`/`saveWindowsInitiatorSelection` 把"发起端偏好"作为个人配置文件旁的 `<config>.initiator.json` 边车写入同一受保护目录：经 `openWindowsPersonalFiles` 句柄原语读写，缺失边车在既有受保护目录内即显式未置（revision 0、`selection: null`，无回退选择）；保存以 CAS 语义在边车旁命名内核租约下进行——`RegistryAuthorityLease` 争用映射 `personal-config-conflict`，存储 revision 与期望值不符同码拒绝且字节不变；choice 为 zod strict discriminatedUnion（`windows-openssh` 或 `wsl`＋`isWslDistributionName` 发行版名），前导 `-` 与夹带 guest `user` 字段的转换输入在受保护写入前以 `invalid-manifest` 拒绝；首次保存仅能在已存在的直接父级内初始化受保护父目录，首次加载遇到缺失受保护目录按 `manifest-untrusted` 拒绝而非创建；文件从不持久化 guest UID/user、不绑定旧授权，仅是"被请求的偏好"——不是有效发起端身份、不打开 capability、无 Settings 界面。既有物理环境/绑定 schema、TS 静态导入与浏览器面均未动。测试并入 `tests/windows-ssh-personal-config.spec.ts`（真实 NTFS、win32-only）：普通配置先行保存后边车缺席读 revision0/null；B rev1 经新打开的 files 复读持久；WSL `Debian 开发` rev2 持久；期望 1 的过期保存拒 `personal-config-conflict` 且字节不变；null rev3 只置空不删文件；配置与绑定两文件字节全程不变；`-Debian` 与夹带 `user` 的 cast 输入 `invalid-manifest`；`icacls` 放宽边车 ACL 后 load 拒绝（不服务回退）而配置仍可读。Win32 `pnpm exec vitest run tests/windows-ssh-personal-config.spec.ts tests/windows-ssh-initiator.spec.ts` —— 27 通过、0 失败，exit 0；lint/typecheck/docs:check exit 0，`git diff --check` 干净。范围声明：仅为受保护偏好持久化的 scoped API——产品集成、重启后对真实 Host 的选择生效、多 Host 在飞代次均未接线；B/C 生产门禁不变。
+
+接续（基准 `5b12f72`，W2.5 产品有效发起端解析与 Host 接线，生产代次/远端准入未验收）：受保护边车现由 `src/remote/initiator/windows-selection.ts`（新增 `resolveWindowsInitiator`）解析为有效身份——`unset`/`B` 即时生效/`wsl` 精确发行版探针＋探针后边车复读拒绝被取代的代次，固定代码与理由、无回退发行版；`wsl-runtime.ts` 新增 `wsl-runtime-probe-failed` 区分"发行版缺席"与"探针子进程失败"。Host 接线：`plane.ts` 的 `RemoteConfig.wslRuntimePaths`、`refreshWindowsPersonal`（configure 令牌串行＋首读观察先按 revision/后端/发行版清场 `windows-initiator-resolving`）、`publishWindowsPersonal`（manifest/digest/快照/冻结身份原子发布，所有结果保持 `platform-deferred`）、`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席；`registry.ts` 在 configure/init/refresh/后台恢复/releaseAuthority 接线该异步刷新；`personal-endpoints.ts` 的 `requirePersonal` 在 win32 拒绝 `remote-personal-unavailable`。运行时代次：`contract.ts` 的 `retireInitiator` 合同与 `bindSshInitiatorRebind`（同引用内换绑、引用漂移永久退役）、`tools.ts` 在捕获身份非空时不构造 POSIX 运行时、`exec.ts` 在 Prep 捕获身份引用并在通知变化瞬间终止在飞命令（B 准入同样比对引用）。真实 NTFS＋真实 v1 命名管道双 Context（owner+follower）覆盖 B→Ubuntu→Debian→unset→B 收敛、同值未观察 CAS ABA、ACL 放宽/畸形边车/畸形个人配置拒绝、owner 接管重解析、configure 废弃在飞解析、绑定运行时即时退役；可选原生用例以 `DSH_TEST_WSL_INITIATOR_PATHS` 显式注入两发行版绝对路径走真实 `probeWslRuntime`。完整命令、计数与原生/替身证据见[交付报告 §4 接续核对](./2026-11-25-windows-ssh-initiator-report.md)。范围声明：这是产品身份解析与 Host 接线的验收切片——Windows remote-2 hello/共享认证、B/C 生产运行时、远端准入在真实后端上的验收、ARM64 仍未完成，生产门禁与 capability 不变。
 
 ## W3-B 阶段报告
 

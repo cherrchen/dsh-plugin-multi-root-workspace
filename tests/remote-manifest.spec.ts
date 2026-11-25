@@ -219,13 +219,20 @@ describe('deployment manifest', () => {
     expect(() => parseDeploymentManifest(missing, '/m.json', { personal: true })).toThrowError(invalid)
   })
 
-  it.runIf(process.platform === 'win32')('defers configure on Windows and refresh never publishes a manifest', () => {
-    const plane = new RemoteControlPlane({ personalPath: join(dir(), 'missing.json'), credentialRoot: join(dir(), 'cred') }, { warn: () => {} })
+  it.runIf(process.platform === 'win32')('defers configure on Windows: a supplied identity is ignored and nothing untrusted publishes', async () => {
+    const plane = new RemoteControlPlane({ personalPath: join(dir(), 'private', 'missing.json'), credentialRoot: join(dir(), 'cred') }, { warn: () => {} })
     plane.configure({ enabled: true, mode: 'personal', initiator: { kind: 'windows-openssh' } })
+    // A caller-supplied identity is never accepted on Windows — the initiator
+    // is resolved from the protected store, which does not exist here.
+    expect(plane.initiator).toBeUndefined()
     expect(plane.status.state).toBe('platform-deferred')
     expect(plane.refreshPersonal()).toBe('disabled')
     expect(plane.manifest).toBeUndefined()
     expect(plane.manifestDigest).toBeUndefined()
-    expect(plane.status.state).toBe('platform-deferred')
+    await plane.refreshWindowsPersonal(() => {})
+    expect(plane.status).toMatchObject({ state: 'platform-deferred', code: 'manifest-untrusted' })
+    expect(plane.manifest).toBeUndefined()
+    expect(plane.manifestDigest).toBeUndefined()
+    expect(plane.initiator).toBeUndefined()
   })
 })

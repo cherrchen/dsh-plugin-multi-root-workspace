@@ -49,6 +49,10 @@ interface PersonalPaths {
 }
 
 function requirePersonal(registry: MultiRootRegistry): PersonalPaths {
+  // A direct RPC must not reach POSIX alias/credential management on Windows.
+  if (process.platform === 'win32') {
+    throw new RemoteAdmissionError('remote-personal-unavailable', 'personal SSH management has no Windows backend')
+  }
   if (!registry.remoteEnabled || registry.remoteMode !== 'personal') {
     throw new RemoteAdmissionError('remote-personal-unavailable', 'personal SSH management requires the switch on in personal custody mode')
   }

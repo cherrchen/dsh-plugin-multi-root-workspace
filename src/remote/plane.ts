@@ -16,6 +16,7 @@ import type {
 import { RemoteAdmissionError } from './contract.ts'
 import { bindingDigest, environmentDigest, type loadDeploymentManifest, ManifestError, type DeploymentManifest } from './manifest.ts'
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiator/identity.ts'
+import { resolveWindowsInitiator, type WslRuntimePaths } from './initiator/windows-selection.ts'
 import { loadPersonalManifest, type PersonalManifest } from './personal/config.ts'
 import { findBinding, grantState, remoteDomainSpec, REMOTE_TABLE_NAME, type PersistedRemoteGrants } from './records.ts'
 import { RemoteClient, RemoteServer, type RemoteRequestTimeouts } from './protocol.ts'
@@ -32,6 +33,12 @@ export interface RemoteConfig {
   readonly personalPath?: string
   /** Personal-mode credential root (0700, user-owned). */
   readonly credentialRoot?: string
+  /**
+   * Trusted per-distribution WSL Node/OpenSSH overrides, keyed by the exact
+   * distribution name. Candidates are never saved to the sidecar; there is
+   * no default distribution, profile, or PATH lookup.
+   */
+  readonly wslRuntimePaths?: Readonly<Record<string, WslRuntimePaths>>
 }
 
 /** One live re-evaluation of the plane (ADR-0049 §5). */
@@ -61,6 +68,16 @@ export class RemoteControlPlane {
   personalRevision = 0
   private personalSnapshot: PersonalManifest | undefined
   private liveInitiator: WindowsInitiatorIdentity | undefined
+  /**
+   * Windows only: the configure() generation token. A queued resolution
+   * checks it at start, during the sidecar-read observation, and after every
+   * await — a newer configure never resurrects an older refresh.
+   */
+  private windowsConfiguration = {}
+  /** The sidecar selection revision the published initiator was resolved from. */
+  private windowsRevision: number | undefined
+  /** Serializes async Windows initiator resolutions (probes never overlap). */
+  private windowsRefreshChain = Promise.resolve()
   private state: RemoteStatus
   private domain: { close(): Promise<void> } | undefined
   private table: KvTable<string, PersistedRemoteGrants> | undefined
@@ -87,7 +104,9 @@ export class RemoteControlPlane {
   effectiveConfig(next: RemoteLiveConfig): RemoteLiveConfig {
     // Deployment fixtures inject their own loader in source tests. No profile
     // configuration or Settings value can supply that constructor dependency.
-    const supplied = next.enabled && next.mode === 'personal' ? next.initiator : undefined
+    // Windows never accepts a caller-supplied identity: the effective
+    // initiator is resolved from the protected store only.
+    const supplied = process.platform !== 'win32' && next.enabled && next.mode === 'personal' ? next.initiator : undefined
     const initiator = supplied === undefined ? undefined : Object.freeze({ ...supplied })
     if (this.loadDeploymentForTesting !== undefined) return { ...next, initiator }
     const enabled = next.enabled === true && next.mode === 'personal' && this.profileMode() === 'personal'
@@ -101,6 +120,12 @@ export class RemoteControlPlane {
    */
   configure(request: RemoteLiveConfig): void {
     const next = this.effectiveConfig(request)
+    if (process.platform === 'win32') {
+      // Rotate the resolution epoch and drop the resolved generation: a
+      // queued refresh observing a stale token can no longer publish.
+      this.windowsConfiguration = {}
+      this.windowsRevision = undefined
+    }
     this.enabled = next.enabled
     this.mode = next.mode
     this.liveManifestPath = next.manifestPath
@@ -168,6 +193,94 @@ export class RemoteControlPlane {
     this.personalSnapshot = loaded
     if (this.table !== undefined && this.state.state === 'config-invalid') this.setState('ready')
     return changed ? 'reloaded' : 'unchanged'
+  }
+
+  /**
+   * Windows personal mode: resolve the effective initiator from the
+   * protected sidecar — async because a WSL selection is probed. Serialized
+   * on {@link windowsRefreshChain} so resolutions never overlap, and bound
+   * to the configure() token so a newer configure never resurrects an older
+   * refresh. Every outcome keeps `platform-deferred`; the resolved facts
+   * reach the manifest/digest/identity atomically through
+   * {@link publishWindowsPersonal}.
+   */
+  async refreshWindowsPersonal(changed: () => void): Promise<void> {
+    if (process.platform !== 'win32') return
+    if (!this.enabled || this.mode !== 'personal' || this.state.state === 'storage-failed') return
+    const configuration = this.windowsConfiguration
+    const current = () => this.windowsConfiguration === configuration && this.enabled && this.mode === 'personal'
+    const run = this.windowsRefreshChain.then(async () => {
+      if (!current()) return
+      const target = this.liveManifestPath ?? this.config?.personalPath
+      const result = await resolveWindowsInitiator(target, this.config?.wslRuntimePaths, requested => {
+        // First-read observation: the requested selection is already a new
+        // generation when its revision, backend, or distribution differs —
+        // retire the published binding immediately, before the probe runs.
+        if (!current() || this.liveInitiator === undefined) return
+        const choice = requested.selection
+        if (requested.revision !== this.windowsRevision
+          || choice?.kind !== this.liveInitiator.kind
+          || (choice?.kind === 'wsl' && this.liveInitiator.kind === 'wsl' && choice.distribution !== this.liveInitiator.distribution)) {
+          this.publishWindowsPersonal(undefined, undefined,
+            'windows-initiator-resolving', 'the Windows SSH initiator selection is being resolved', changed)
+        }
+      })
+      if (!current()) return
+      if (result.state === 'unset') {
+        this.publishWindowsPersonal(undefined, undefined,
+          'windows-initiator-unset', 'no Windows SSH initiator is selected', changed)
+        return
+      }
+      if (result.state === 'refused') {
+        this.publishWindowsPersonal(undefined, undefined, result.code, result.reason, changed)
+        return
+      }
+      // An unchanged selection keeps the published references: the frozen
+      // identity stays the same object so bound runtimes never see a move.
+      const stable = this.windowsRevision === result.revision && this.matchesInitiator(result.identity)
+      const initiator = stable ? this.liveInitiator! : result.identity
+      let loaded: PersonalManifest
+      try {
+        loaded = loadPersonalManifest(target!, stable ? this.personalSnapshot : undefined, initiator)
+      } catch (error) {
+        this.publishWindowsPersonal(undefined, undefined,
+          error instanceof ManifestError ? error.code : 'manifest-unreadable',
+          'the protected personal SSH config could not be projected',
+          changed)
+        return
+      }
+      this.publishWindowsPersonal(loaded, { identity: initiator, revision: result.revision },
+        'windows-initiator-runtime-unavailable', 'the Windows SSH initiator identity is verified; no runtime backend is connected yet', changed)
+    })
+    this.windowsRefreshChain = run.then(() => undefined, () => undefined)
+    await run
+  }
+
+  /**
+   * Publish one Windows resolution outcome synchronously: manifest, digest,
+   * snapshot, identity, and revision move together — there is no state in
+   * which a new identity rides on old manifest bytes. `changed()` fires only
+   * when the published facts actually moved (manifest reference, digest,
+   * identity reference, or status code/reason).
+   */
+  private publishWindowsPersonal(
+    loaded: PersonalManifest | undefined,
+    binding: { readonly identity: Readonly<WindowsInitiatorIdentity>; readonly revision: number } | undefined,
+    code: string,
+    reason: string,
+    changed: () => void,
+  ): void {
+    const moved = loaded?.manifest !== this.manifest || loaded?.digest !== this.manifestDigest
+      || binding?.identity !== this.liveInitiator
+      || this.state.state !== 'platform-deferred' || this.state.code !== code || this.state.reason !== reason
+    this.manifest = loaded?.manifest
+    this.manifestDigest = loaded?.digest
+    this.personalRevision = loaded?.revision ?? 0
+    this.personalSnapshot = loaded
+    this.liveInitiator = binding?.identity
+    this.windowsRevision = binding?.revision
+    this.setState('platform-deferred', reason, code)
+    if (moved) changed()
   }
 
   /** The immutable effective identity also used for personal writes. */
@@ -383,6 +496,7 @@ export class RemoteControlPlane {
    * Failures degrade the remote side only — the local registry commits normally.
    */
   async openOwner(ctx: Context, medium: Medium, epoch: string, dispatch: (method: string, args: unknown[], manifestDigest?: string, signal?: AbortSignal) => Promise<unknown>): Promise<void> {
+    if (process.platform === 'win32') return
     if (!this.enabled || (this.manifest === undefined && !(this.mode === 'personal' && this.state.state === 'config-invalid'))) return
     // A retryable v1 failure keeps this handle open; never stack a second one.
     await this.closeOwner()
@@ -403,6 +517,9 @@ export class RemoteControlPlane {
   }
 
   private digestForHello(): string | undefined {
+    // The diagnostic shared projection is not an owner hello/ACK: no Windows
+    // remote-2 channel exists in W2 even when a manifest digest was published.
+    if (process.platform === 'win32') return undefined
     if (this.mode !== 'personal') return this.manifestDigest
     const path = this.liveManifestPath ?? this.config?.personalPath
     if (path === undefined) return undefined
@@ -429,6 +546,7 @@ export class RemoteControlPlane {
    * Never throws — failures become the remote state.
    */
   async connectFollower(medium: Medium, epoch: string, changed: () => void = () => {}): Promise<void> {
+    if (process.platform === 'win32') return
     if (!this.enabled || this.manifest === undefined) return
     try {
       const adopted: { client: RemoteClient | undefined } = { client: undefined }

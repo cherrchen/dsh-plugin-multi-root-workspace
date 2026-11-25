@@ -522,6 +522,7 @@ export class MultiRootRegistry extends Service {
       run: async () => {
         if (this.authorityState.kind === 'follower' && this.pendingSync.size > 0) { await this.syncProjection(); return }
         await this.ensureAuthority({ background: true })
+        if (process.platform === 'win32') await this.refreshRemotePersonal()
         if (this.client) await this.syncProjection()
         this.noteRecoveryTransition()
       },
@@ -578,6 +579,7 @@ export class MultiRootRegistry extends Service {
       return
     }
     await this.ensureAuthority()
+    if (process.platform === 'win32') await this.refreshRemotePersonal()
   }
 
   /**
@@ -1151,6 +1153,7 @@ export class MultiRootRegistry extends Service {
    */
   async refresh(primaryRoot: string): Promise<readonly RootStatus[]> {
     await this.ensureAuthority()
+    if (process.platform === 'win32') await this.refreshRemotePersonal()
     if (this.client) {
       try { return await this.remote('snapshot', [primaryRoot]) }
       catch (error) {
@@ -1740,7 +1743,9 @@ export class MultiRootRegistry extends Service {
     await this.serializeAuthority(async () => {
       if (this.disposed) return
       const same = this.remotePlane.enabled === next.enabled && this.remotePlane.mode === next.mode
-        && this.remotePlane.matchesInitiator(next.initiator)
+        // The effective Windows initiator comes from the protected store,
+        // never the request — compare the request only against "none".
+        && (process.platform === 'win32' || this.remotePlane.matchesInitiator(next.initiator))
       if (same && (!next.enabled || next.manifestPath === undefined || next.manifestPath === this.remotePlane.liveManifestPath)) return
       rebound = true
       this.remotePlane.dropFollower()
@@ -1756,6 +1761,9 @@ export class MultiRootRegistry extends Service {
     // Notify only on a real rebind — a no-op read must not re-queue the
     // listener's own sync (it would loop forever).
     if (rebound) this.notifyRemoteChange()
+    // A real rebind starts the async Windows initiator resolution; a
+    // same-settings configure must not, or refresh/notify would feed back.
+    if (rebound && process.platform === 'win32') await this.refreshRemotePersonal()
   }
 
   /**
@@ -1766,6 +1774,12 @@ export class MultiRootRegistry extends Service {
    */
   async refreshRemotePersonal(): Promise<void> {
     if (this.remotePlane.mode !== 'personal' || !this.remotePlane.enabled) return
+    if (process.platform === 'win32') {
+      // The Windows resolution runs its own chain outside serializeAuthority —
+      // a WSL probe must never hold the local v1 queue.
+      if (!this.disposed) await this.remotePlane.refreshWindowsPersonal(() => this.notifyRemoteChange())
+      return
+    }
     await this.serializeAuthority(async () => {
       if (this.disposed) return
       const result = this.remotePlane.refreshPersonal()
@@ -2828,6 +2842,13 @@ export class MultiRootRegistry extends Service {
    */
   private async releaseAuthority(): Promise<void> {
     this.disposed = true
+    if (process.platform === 'win32') {
+      // Invalidate any queued initiator resolution and retire a published
+      // identity so a bound runtime does not outlive this Host.
+      const published = this.remotePlane.initiator !== undefined
+      this.remotePlane.configure({ enabled: false, mode: 'personal' })
+      if (published) this.notifyRemoteChange()
+    }
     this.connectionGeneration++
     this.recovery.dispose()
     // Aborted BEFORE queueing behind `authorityChain`: the in-flight handshake

@@ -3,6 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { classifyInstallation, classifySshCapability, sshPackageVersion, sshPrivateCopy } from '../src/compat/dsh-version.ts'
 import { hostKeyFingerprint, parseSshConfig, SshEnvironmentManager } from '../src/remote/ssh-environment.ts'
+import { bindSshInitiatorRebind } from '../src/remote/initiator/contract.ts'
+import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import { SftpClient } from '../src/remote/sftp.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
 
@@ -210,6 +212,102 @@ describe('SshEnvironmentManager refusal ordering', () => {
       expect(connect).toHaveBeenCalledTimes(2)
       await manager.disposeAll()
       for (const client of clients) expect(client.dispose).toHaveBeenCalledExactlyOnceWith()
+    } finally {
+      await manager.disposeAll()
+    }
+  })
+
+  it('retires the bound backend for good when the published initiator generation moves (B to unset to B)', async () => {
+    const A = { kind: 'windows-openssh' as const }
+    const connection = environment({
+      transfer: { maxBytes: 1024, timeoutMs: 10_000 },
+      personalIdentity: { hostname: '203.0.113.95', port: 22, credentialDigest: 'a'.repeat(64), initiator: A },
+    })
+    const boundManifest = { ...manifest([connection]), personalInitiator: A }
+    const clients: { dispose: ReturnType<typeof vi.fn> }[] = []
+    const connect = vi.fn(() => {
+      const client = { init: async () => ({ version: 3, extensions: { 'hardlink@openssh.com': '1', 'fsync@openssh.com': '1' } }), dispose: vi.fn() }
+      clients.push(client)
+      return client as unknown as SftpClient
+    })
+    // The Host's published view: what the registry currently holds.
+    const source: { remoteInitiator: WindowsInitiatorIdentity | undefined; remoteManifest: DeploymentManifest | undefined } = {
+      remoteInitiator: A, remoteManifest: boundManifest,
+    }
+    const manager = new SshEnvironmentManager({
+      manifest: boundManifest, logger, gate: eligible, custody: 'personal', exec, readFile: () => KEY_LINE,
+      sftpFactory: connect, initiator: A,
+    })
+    const rebind = bindSshInitiatorRebind(manager, source, source.remoteInitiator)
+    try {
+      const first = await manager.openSftp('vps-app')
+      const copy = await manager.openTransferSftp('vps-app', new AbortController().signal)
+      expect(connect).toHaveBeenCalledTimes(2)
+      expect(manager.sftpGenerationOf('vps-app')).toBe(first.generation)
+
+      // A same-generation manifest rebind keeps the cached session alive.
+      source.remoteManifest = { ...boundManifest, configVersion: 'personal-2' }
+      await rebind()
+      expect(manager.sftpGenerationOf('vps-app')).toBe(first.generation)
+
+      // The published generation moving on retires: a pending open already
+      // resolves before the check resumes and must fail instead of being
+      // handed out.
+      source.remoteInitiator = undefined
+      source.remoteManifest = undefined
+      const cached = manager.openSftp('vps-app')
+      const rejection = expect(cached).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      await rebind()
+      await rejection
+      expect(manager.capability).toEqual({ eligible: false, reason: 'initiator-mismatch' })
+      expect(manager.sftpGenerationOf('vps-app')).toBe('stale')
+      expect(manager.generationOf('vps-app')).toBe('stale')
+      expect(copy.live()).toBe(false)
+      expect(manager.deployment.environments).toHaveLength(0)
+
+      // The same spelling returning is a NEW generation — this manager's
+      // access is gone for good, never rebound.
+      source.remoteInitiator = { kind: 'windows-openssh' }
+      source.remoteManifest = boundManifest
+      await rebind()
+      await expect(manager.openSftp('vps-app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      await expect(manager.openTransferSftp('vps-app', new AbortController().signal)).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      await expect(manager.open('vps-app', '/srv/dsh/work/app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      expect(connect).toHaveBeenCalledTimes(2)
+      await manager.disposeAll()
+      for (const client of clients) expect(client.dispose).toHaveBeenCalledExactlyOnceWith()
+    } finally {
+      await manager.disposeAll()
+    }
+  })
+
+  it('retires on an Ubuntu to Debian switch and ignores an equal spelling on a new reference', async () => {
+    const A = { kind: 'wsl' as const, distribution: 'Ubuntu 24.04', user: 'ci' }
+    const C = { kind: 'wsl' as const, distribution: 'Debian 13', user: 'ci' }
+    const connection = environment({
+      transfer: { maxBytes: 1024, timeoutMs: 10_000 },
+      personalIdentity: { hostname: '203.0.113.95', port: 22, credentialDigest: 'a'.repeat(64), initiator: A },
+    })
+    const boundManifest = { ...manifest([connection]), personalInitiator: A }
+    const source: { remoteInitiator: WindowsInitiatorIdentity | undefined; remoteManifest: DeploymentManifest | undefined } = {
+      remoteInitiator: A, remoteManifest: boundManifest,
+    }
+    const manager = new SshEnvironmentManager({
+      manifest: boundManifest, logger, gate: eligible, custody: 'personal', exec, readFile: () => KEY_LINE,
+      initiator: A,
+    })
+    const rebind = bindSshInitiatorRebind(manager, source, source.remoteInitiator)
+    try {
+      // Generations are compared by reference: the published identity moving
+      // to another distribution retires, and so does an equal spelling on a
+      // new object.
+      for (const next of [C, { ...A }]) {
+        source.remoteInitiator = next
+        await rebind()
+      }
+      expect(manager.capability).toEqual({ eligible: false, reason: 'initiator-mismatch' })
+      await expect(manager.openSftp('vps-app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      await expect(manager.open('vps-app', '/srv/dsh/work/app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
     } finally {
       await manager.disposeAll()
     }

@@ -232,10 +232,20 @@ export class SshEnvironmentManager {
 
   private retireMismatchedInitiator(manifest: DeploymentManifest | undefined): boolean {
     if (manifest === undefined || sameInitiatorIdentity(this.initiator, manifest.personalInitiator)) return false
+    this.retireInitiator()
+    return true
+  }
+
+  /**
+   * Permanently retire this backend: the initiator generation it was built
+   * for is gone, so every connection closes and no new work is admitted —
+   * a later manifest, even an identical one, never revives it.
+   */
+  retireInitiator(): void {
+    if (this.initiatorRetired) return
     this.initiatorRetired = true
     this.manifest = UNAVAILABLE_MANIFEST
     void this.disposeAll().catch(() => {})
-    return true
   }
 
   /** Rebind personal facts while retaining unchanged connections and Root helpers. */

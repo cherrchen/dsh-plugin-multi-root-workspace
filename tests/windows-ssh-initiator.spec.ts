@@ -217,11 +217,11 @@ describe('probeWslRuntime', () => {
     expect(runtime.identity.distribution).toBe('Ubuntu 24.04')
   })
 
-  it('maps a failed subprocess to a fixed refusal without subprocess stderr', async () => {
+  it('maps a failed probe subprocess to a fixed refusal without subprocess stderr', async () => {
     const run = runner(() => { throw new Error('SECRET /root/.ssh/key material') })
     const error = await probeWslRuntime(selection, run).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(WslRuntimeError)
-    expect((error as WslRuntimeError).code).toBe('wsl-distribution-unavailable')
+    expect((error as WslRuntimeError).code).toBe('wsl-runtime-probe-failed')
     expect((error as Error).message).not.toContain('SECRET')
   })
 

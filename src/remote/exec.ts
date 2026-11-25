@@ -172,6 +172,7 @@ interface Prep {
   readonly authorizationFingerprint: string
   readonly effectiveMode: string
   readonly endpoint: AdmittedRemoteEndpoint
+  readonly initiator: MultiRootRegistry['remoteInitiator']
   readonly generation: string
   readonly argv: readonly string[]
   readonly remoteCwd: string
@@ -219,6 +220,7 @@ export async function runRemoteCommand(
     prep = await registry.withRemoteOperation(admission(), async operation => {
       const denied = (code: string): RemoteCommandResult => refuse({ ...base, operationId: operation.identity.operationId }, code)
       const admitted = operation.endpoints[0]!
+      const initiator = registry.remoteInitiator
       guidance.displayPath = admitted.displayPath
       const backend = backendFor(request.environmentId, admitted.displayPath, admitted.environmentDigest ?? undefined)
       if (backend === undefined) return denied('backend-unavailable')
@@ -245,7 +247,7 @@ export async function runRemoteCommand(
         operationId: operation.identity.operationId,
         epoch: operation.identity.authorityEpoch, authorizationFingerprint: operation.identity.authorizationFingerprint,
         effectiveMode: operation.identity.effectiveMode,
-        endpoint: admitted, generation: confined.generation, argv: confined.argv, remoteCwd, deployment,
+        endpoint: admitted, initiator, generation: confined.generation, argv: confined.argv, remoteCwd, deployment,
       } satisfies Prep
     })
   } catch (error) {
@@ -284,6 +286,7 @@ export async function runRemoteCommand(
         && admitted.displayPath === prep!.endpoint.displayPath && admitted.bindingDigest === prep!.endpoint.bindingDigest
         && (admitted.verifiedTarget?.kind ?? null) === (prep!.endpoint.verifiedTarget?.kind ?? null)
         && (admitted.verifiedTarget?.value ?? null) === (prep!.endpoint.verifiedTarget?.value ?? null)
+        && registry.remoteInitiator === prep!.initiator
         && backend.currentGeneration() === prep!.generation
       if (!unchanged) return denied('admission-changed')
       const stdout = createSink(effectivePreviewLimit(request.maxOutputBytes, prep!.deployment.stdoutLimit))
@@ -313,8 +316,8 @@ export async function runRemoteCommand(
   const exited = handle.exited
   void exited.catch(() => {})
 
-  // Observe from spawn, including the asynchronous start acknowledgement.
-  // A notification is only a reason to re-admit; it never grants authority.
+  // Observe from spawn, including the asynchronous start acknowledgement. A
+  // notification never grants authority.
   let active = true
   let checking = false
   let termination: 'timeout' | 'cancelled' | 'revoked' | undefined
@@ -330,7 +333,11 @@ export async function runRemoteCommand(
     }
   }
   const checkGrant = async () => {
-    if (!active || checking || termination !== undefined) return
+    if (!active || termination !== undefined) return
+    // A superseded local initiator can never regain this process's authority,
+    // even while a re-admission is waiting on the next backend's preflight.
+    if (registry.remoteInitiator !== prep.initiator) { terminateOnce('revoked'); return }
+    if (checking) return
     checking = true
     const timer = setTimeout(() => terminateOnce('revoked'), 5_500)
     try {

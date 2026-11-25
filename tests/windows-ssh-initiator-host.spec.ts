@@ -1,0 +1,389 @@
+/**
+ * The Windows effective SSH initiator on the Host (W2): the protected
+ * sidecar selection resolves the published initiator identity on real NTFS
+ * through the real shared store (the v1 named pipe) on the owner AND on a
+ * follower — while remote admission, the remote-2 channel, and direct
+ * personal management stay refused. Only the WSL distribution probe is
+ * mocked; platform, storage, and the personal stores are real.
+ */
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
+import { bindSshInitiatorRebind } from '../src/remote/initiator/contract.ts'
+import type { WslRuntimePaths } from '../src/remote/initiator/windows-selection.ts'
+import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
+import { savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
+import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
+import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
+import { REMOTE_DOMAIN_NAME } from '../src/remote/records.ts'
+import type { RemoteControlPlane } from '../src/remote/plane.ts'
+import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
+import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
+import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
+
+vi.mock('../src/remote/initiator/wsl-runtime.ts', async importOriginal => {
+  const real = await importOriginal<typeof import('../src/remote/initiator/wsl-runtime.ts')>()
+  return { ...real, probeWslRuntime: vi.fn() }
+})
+const probe = vi.mocked(probeWslRuntime)
+
+const dirs: string[] = []
+const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrw-wininit-')); dirs.push(dir); return dir }
+
+const B = { kind: 'windows-openssh' as const }
+const wsl = (distribution: string): WindowsInitiatorIdentity => ({ kind: 'wsl', distribution, user: 'wsluser' })
+
+const ENV = {
+  environmentId: 'dev-box',
+  platform: 'linux' as const,
+  endpoint: { hostname: 'build.internal', port: 22, user: 'builder' },
+  credential: { kind: 'ssh-config' as const, alias: 'devbox' },
+  hostKey: 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  helper: null,
+}
+const CONFIG = (revision = 0): PersonalConfig => ({ schemaVersion: 2, revision, environments: [ENV], bindings: [] })
+
+interface PersonalHost {
+  readonly personalPath: string
+  readonly credentialRoot: string
+  readonly selPath: string
+}
+
+let fixture: FixtureWorkspace
+let stacks: RegistryStack[]
+
+beforeEach(() => {
+  fixture = createFixtureWorkspace('windows-ssh-initiator')
+  stacks = []
+  probe.mockReset()
+  probe.mockImplementation(async selection =>
+    ({ identity: { kind: 'wsl', distribution: selection.distribution, user: 'wsluser' } }) as never)
+})
+afterEach(async () => {
+  vi.restoreAllMocks()
+  for (const stack of stacks.reverse()) await stack.dispose()
+  fixture.dispose()
+  // The NTFS stores outlive their stacks: dispose first, then remove.
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+/** One real protected personal store; returns its file paths. */
+const personal = async (): Promise<PersonalHost> => {
+  const root = tmp()
+  const personalPath = join(root, 'private', 'remote-personal.json')
+  const credentialRoot = join(root, 'cred')
+  await savePersonalConfig(personalPath, CONFIG(1), 0, undefined, B)
+  return { personalPath, credentialRoot, selPath: `${personalPath}.initiator.json` }
+}
+
+const mount = async (host: PersonalHost, wslRuntimePaths?: Record<string, { node: string; ssh: string }>): Promise<RegistryStack> => {
+  const stack = await mountRegistryStack(join(fixture.base, 'store'), {
+    remoteEnvironments: {
+      enabled: true, personalPath: host.personalPath, credentialRoot: host.credentialRoot,
+      ...(wslRuntimePaths === undefined ? {} : { wslRuntimePaths }),
+    },
+  })
+  stacks.push(stack)
+  return stack
+}
+
+const plane = (stack: RegistryStack) => (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
+const deferred = (stack: RegistryStack, code: string) => {
+  expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code })
+}
+const noRemoteChannel = (stack: RegistryStack) => {
+  const remote = plane(stack) as unknown as { client?: unknown; server?: unknown }
+  expect(remote.client).toBeUndefined()
+  expect(remote.server).toBeUndefined()
+  expect(existsSync(join(fixture.base, 'store', `${REMOTE_DOMAIN_NAME}.json`))).toBe(false)
+}
+
+describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator', () => {
+  it('resolves the native OpenSSH selection on owner and follower over the shared store', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+
+    const owner = await mount(host)
+    expect(owner.registry.authority.kind).toBe('active')
+    expect(owner.registry.remoteInitiator).toEqual(B)
+    expect(Object.isFrozen(owner.registry.remoteInitiator)).toBe(true)
+    deferred(owner, 'windows-initiator-runtime-unavailable')
+    expect(owner.registry.remoteManifest?.personalInitiator).toEqual(B)
+    expect(owner.registry.remoteManifestDigest).toMatch(/^[0-9a-f]{64}$/)
+    noRemoteChannel(owner)
+    await expect(owner.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
+
+    // A second Host on the same store resolves the same generation
+    // independently through the follower path — same digest, its own frozen ref.
+    const follower = await mount(host)
+    expect(follower.registry.authority.kind).toBe('follower')
+    expect(follower.registry.epoch).toBe(owner.registry.epoch)
+    expect(follower.registry.remoteInitiator).toEqual(B)
+    expect(follower.registry.remoteInitiator).not.toBe(owner.registry.remoteInitiator)
+    expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
+    deferred(follower, 'windows-initiator-runtime-unavailable')
+    noRemoteChannel(follower)
+    await expect(follower.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
+
+    // Even with an effective identity, direct personal management has no
+    // Windows backend — the RPC refuses without reaching exec.
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
+      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    expect(probe).not.toHaveBeenCalled()
+  })
+
+  it('converges owner and follower through B to WSL to unset to B, one generation at a time', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host, { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh' } })
+    const follower = await mount(host)
+    const first = owner.registry.remoteInitiator
+    const firstDigest = owner.registry.remoteManifestDigest
+
+    // B -> Ubuntu: the trusted row paths reach the probe verbatim.
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+    expect(probe).toHaveBeenLastCalledWith(expect.objectContaining({
+      node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', distribution: 'Ubuntu 24.04',
+    }))
+    expect(owner.registry.remoteInitiator).toEqual(wsl('Ubuntu 24.04'))
+    deferred(owner, 'windows-initiator-runtime-unavailable')
+    expect(owner.registry.remoteManifestDigest).not.toBe(firstDigest)
+    expect(owner.registry.remoteManifest?.personalInitiator).toEqual(wsl('Ubuntu 24.04'))
+
+    // The follower is intentionally stale until it refreshes, then converges.
+    expect(follower.registry.remoteInitiator).toEqual(B)
+    await follower.registry.refreshRemotePersonal()
+    const followerUbuntu = follower.registry.remoteInitiator
+    expect(followerUbuntu).toEqual(wsl('Ubuntu 24.04'))
+    expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
+
+    // Ubuntu -> Debian: another distribution, another generation.
+    const ubuntu = owner.registry.remoteInitiator
+    const ubuntuDigest = owner.registry.remoteManifestDigest
+    await saveWindowsInitiatorSelection(host.personalPath, 2, { kind: 'wsl', distribution: 'Debian 13' })
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteInitiator).toEqual(wsl('Debian 13'))
+    expect(owner.registry.remoteManifestDigest).not.toBe(ubuntuDigest)
+
+    // Debian -> unset: no identity and no manifest publish at all.
+    await saveWindowsInitiatorSelection(host.personalPath, 3, null)
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteInitiator).toBeUndefined()
+    expect(owner.registry.remoteManifest).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    deferred(owner, 'windows-initiator-unset')
+
+    // Unset -> B: the identity is a NEW frozen reference — ABA never reuses one.
+    await saveWindowsInitiatorSelection(host.personalPath, 4, B)
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteInitiator).toEqual(B)
+    expect(owner.registry.remoteInitiator).not.toBe(first)
+    expect(owner.registry.remoteInitiator).not.toBe(ubuntu)
+    expect(owner.registry.remoteManifestDigest).toBe(firstDigest)
+
+    // An unchanged refresh keeps the published references (stable reuse).
+    const manifest = owner.registry.remoteManifest
+    const identity = owner.registry.remoteInitiator
+    const changed = vi.fn()
+    const unsubscribe = owner.registry.onRemoteChange(changed)
+    await owner.registry.refreshRemotePersonal()
+    unsubscribe()
+    expect(owner.registry.remoteInitiator).toBe(identity)
+    expect(owner.registry.remoteManifest).toBe(manifest)
+    expect(changed).not.toHaveBeenCalled()
+
+    // The follower skipped Debian and unset entirely; its refresh still lands
+    // on B with a fresh frozen reference — never its old Ubuntu generation.
+    await follower.registry.refreshRemotePersonal()
+    const earlierFollowerB = follower.registry.remoteInitiator
+    expect(earlierFollowerB).toEqual(B)
+    expect(earlierFollowerB).not.toBe(followerUbuntu)
+    expect(Object.isFrozen(earlierFollowerB)).toBe(true)
+    expect(follower.registry.remoteManifestDigest).toBe(firstDigest)
+
+    // A same-value ABA the follower never observed (B -> unset -> B while it
+    // was stale) is still a new generation: same digest, a different ref.
+    await saveWindowsInitiatorSelection(host.personalPath, 5, null)
+    await saveWindowsInitiatorSelection(host.personalPath, 6, B)
+    await follower.registry.refreshRemotePersonal()
+    expect(follower.registry.remoteInitiator).not.toBe(earlierFollowerB)
+    expect(follower.registry.remoteInitiator).toEqual(B)
+    expect(follower.registry.remoteManifestDigest).toBe(firstDigest)
+    noRemoteChannel(owner)
+    noRemoteChannel(follower)
+  })
+
+  it('retires the bound runtime as soon as a pending resolution supersedes the published selection', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const priorB = owner.registry.remoteInitiator!
+    const priorDigest = owner.registry.remoteManifestDigest
+    expect(priorDigest).toMatch(/^[0-9a-f]{64}$/)
+
+    // A runtime bound to B retires on the first read of a new generation —
+    // before the WSL probe finishes, and it never rebinds afterwards.
+    const runtime = { rebind: vi.fn(), retireInitiator: vi.fn() }
+    const unsubscribe = owner.registry.onRemoteChange(bindSshInitiatorRebind(runtime, owner.registry, priorB))
+    try {
+      const pending = Promise.withResolvers<unknown>()
+      const probeStarted = Promise.withResolvers<void>()
+      probe.mockImplementation(() => { probeStarted.resolve(); return pending.promise as Promise<never> })
+      await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+      const refresh = owner.registry.refreshRemotePersonal()
+      await probeStarted.promise
+      expect(owner.registry.remoteInitiator).toBeUndefined()
+      expect(owner.registry.remoteManifest).toBeUndefined()
+      expect(owner.registry.remoteManifestDigest).toBeUndefined()
+      deferred(owner, 'windows-initiator-resolving')
+      expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
+
+      // The selection moves again while the Ubuntu probe is still blocked:
+      // the superseded probe is refused instead of published.
+      await saveWindowsInitiatorSelection(host.personalPath, 2, { kind: 'wsl', distribution: 'Debian 13' })
+      pending.resolve({ identity: wsl('Ubuntu 24.04') })
+      await refresh
+      deferred(owner, 'personal-config-conflict')
+      expect(owner.registry.remoteInitiator).toBeUndefined()
+      expect(owner.registry.remoteManifest).toBeUndefined()
+
+      // A retry resolves the CURRENT selection — never the superseded probe.
+      probe.mockImplementation(async selection =>
+        ({ identity: { kind: 'wsl', distribution: selection.distribution, user: 'wsluser' } }) as never)
+      await owner.registry.refreshRemotePersonal()
+      expect(owner.registry.remoteInitiator).toEqual(wsl('Debian 13'))
+      deferred(owner, 'windows-initiator-runtime-unavailable')
+      expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
+      expect(runtime.rebind).not.toHaveBeenCalled()
+    } finally { unsubscribe() }
+  })
+
+  it('invalidates a pending resolution when the remote configuration changes', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const pending = Promise.withResolvers<unknown>()
+    const probeStarted = Promise.withResolvers<void>()
+    probe.mockImplementation(() => { probeStarted.resolve(); return pending.promise as Promise<never> })
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    const refresh = owner.registry.refreshRemotePersonal()
+    await probeStarted.promise
+
+    // Disabling rotates the configure token: the blocked probe must not
+    // resurrect the pre-disable generation once it returns.
+    await owner.registry.configureRemote({ enabled: false, mode: 'personal' })
+    pending.resolve({ identity: wsl('Ubuntu 24.04') })
+    await refresh
+    expect(owner.registry.remoteEnabled).toBe(false)
+    expect(owner.registry.remoteStatus).toMatchObject({ state: 'disabled' })
+    expect(owner.registry.remoteInitiator).toBeUndefined()
+    expect(owner.registry.remoteManifest).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+  })
+
+  it('refuses a widened ACL and a malformed sidecar and never reuses earlier refs', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const digest = owner.registry.remoteManifestDigest
+    expect(digest).toMatch(/^[0-9a-f]{64}$/)
+
+    // Widening the sidecar's ACL past the trusted boundary breaks its read.
+    execFileSync(join(windowsSystem32(), 'icacls.exe'), [host.selPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteInitiator).toBeUndefined()
+    expect(owner.registry.remoteManifest).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    deferred(owner, 'manifest-untrusted')
+
+    // A malformed sidecar in the still-trusted directory refuses the same way.
+    execFileSync(join(windowsSystem32(), 'icacls.exe'), [host.selPath, '/remove', '*S-1-1-0'], { stdio: 'ignore' })
+    writeFileSync(host.selPath, 'not json')
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteInitiator).toBeUndefined()
+    deferred(owner, 'invalid-manifest')
+
+    // Repairing the record resolves fresh — the earlier digest is recomputed,
+    // not replayed from the refused window. (A CAS save cannot repair a
+    // malformed record: it reads the stored revision first and refuses.)
+    writeFileSync(host.selPath, `${JSON.stringify({ schemaVersion: 1, revision: 2, selection: B })}\n`)
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteInitiator).toEqual(B)
+    expect(owner.registry.remoteManifestDigest).toBe(digest)
+    deferred(owner, 'windows-initiator-runtime-unavailable')
+
+    // A malformed personal config clears the projection with a fixed reason —
+    // the raw parser text never reaches the diagnostic surface.
+    writeFileSync(host.personalPath, '{"privateMarker":"DO-NOT-EXPOSE"')
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteStatus).toMatchObject({
+      state: 'platform-deferred', code: 'invalid-manifest',
+      reason: 'the protected personal SSH config could not be projected',
+    })
+    expect(owner.registry.remoteInitiator).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+  })
+
+  it('re-resolves the selection on a replacement process, including owner takeover', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const follower = await mount(host)
+    const digest = owner.registry.remoteManifestDigest
+    const ownerEpoch = owner.registry.epoch
+    expect(follower.registry.authority.kind).toBe('follower')
+    expect(follower.registry.epoch).toBe(ownerEpoch)
+
+    // The owner dies; the follower takes the lease over a real refresh and
+    // still resolves the same protected selection.
+    await owner.dispose()
+    stacks.splice(stacks.indexOf(owner), 1)
+    await follower.registry.refresh(fixture.workspace)
+    expect(follower.registry.authority.kind).toBe('active')
+    expect(follower.registry.epoch).not.toBe(ownerEpoch)
+    expect(follower.registry.remoteInitiator).toEqual(B)
+    expect(follower.registry.remoteManifestDigest).toBe(digest)
+    deferred(follower, 'windows-initiator-runtime-unavailable')
+
+    // A full process replacement re-reads the selection at startup.
+    await follower.dispose()
+    stacks.splice(stacks.indexOf(follower), 1)
+    const replacement = await mount(host)
+    expect(replacement.registry.remoteInitiator).toEqual(B)
+    expect(replacement.registry.remoteManifestDigest).toBe(digest)
+    noRemoteChannel(replacement)
+  })
+
+  it('applies a pending selection inside a real remoteList before refusing it', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Debian 13' })
+    await expect(owner.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
+    // The preflight already resolved the new generation.
+    expect(owner.registry.remoteInitiator).toEqual(wsl('Debian 13'))
+    deferred(owner, 'windows-initiator-runtime-unavailable')
+  })
+
+  const nativePaths = process.env.DSH_TEST_WSL_INITIATOR_PATHS
+  it.runIf(nativePaths !== undefined)('resolves both explicitly configured WSL distributions with the native probe', async () => {
+    const paths = JSON.parse(nativePaths!) as Record<string, WslRuntimePaths>
+    const actual = await vi.importActual<typeof import('../src/remote/initiator/wsl-runtime.ts')>('../src/remote/initiator/wsl-runtime.ts')
+    probe.mockImplementation(actual.probeWslRuntime)
+    const host = await personal()
+    let revision = 0
+    const stack = await mount(host, paths)
+    expect(Object.keys(paths)).toEqual(['Ubuntu', 'Debian'])
+    for (const distribution of Object.keys(paths)) {
+      await saveWindowsInitiatorSelection(host.personalPath, revision++, { kind: 'wsl', distribution })
+      await stack.registry.refreshRemotePersonal()
+      expect(stack.registry.remoteInitiator).toMatchObject({ kind: 'wsl', distribution, user: expect.any(String) })
+      deferred(stack, 'windows-initiator-runtime-unavailable')
+      noRemoteChannel(stack)
+    }
+  }, 60_000)
+})

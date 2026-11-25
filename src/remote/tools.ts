@@ -12,6 +12,7 @@ import { configValue, volatileField } from '../compat/skills.ts'
 import { captureSshProfile, inspectSshProfile } from '../compat/ssh-profile.ts'
 import { installRemoteSettings, readRemoteSettingsValue, type RemoteSettingsValue } from '../compat/remote-settings.ts'
 import { mountRemoteTools } from './tools-registration.ts'
+import { bindSshInitiatorRebind } from './initiator/contract.ts'
 
 export interface Config {
   readonly enabled?: boolean
@@ -46,12 +47,16 @@ export function apply(ctx: Context, config: Config = {}): void {
     void scope.effect(async function* () {
       const { createPosixInitiator } = await import('./initiator/posix.ts')
       const credentialRoot = registry.remoteCredentialRoot
+      const initiator = registry.remoteInitiator
+      // A Windows identity is never handed to the POSIX factory; if one
+      // appears after this runtime exists, the rebind retires it instead.
+      if (initiator !== undefined) return
       const { runtime } = createPosixInitiator({
         manifest: registry.remoteManifest, logger: scope.logger, custody: 'personal', gate, resolveGate,
         managedKnownHostsFile: credentialRoot === undefined ? undefined : join(credentialRoot, 'known_hosts'),
       })
       yield () => runtime.disposeAll()
-      const rebind = () => runtime.rebind(registry.remoteManifest)
+      const rebind = bindSshInitiatorRebind(runtime, registry, initiator)
       const rebindFailed = () => { scope.logger.warn('multi-root remote tools: initiator manifest rebind failed') }
       scope.effect(() => registry.onRemoteChange(() => {
         try {
