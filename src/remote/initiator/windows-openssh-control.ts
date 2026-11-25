@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { TLSSocket } from 'node:tls'
 import { z } from 'zod'
-import { windowsOpenSshCommands, windowsOpenSshHelperArgs } from './windows-openssh.ts'
+import { windowsOpenSshCommands, windowsOpenSshFixtureOptions, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs } from './windows-openssh.ts'
+import { openWindowsSshStream } from './windows-openssh-stream.ts'
 
 type OfficialProtocol = Pick<typeof import('@deepseek-ai/dsh-ssh/protocol'), 'SshRpcPeer' | 'SSH_PROTOCOL_VERSION'>
 type OfficialSchemas = Pick<typeof import('@deepseek-ai/dsh-ssh/schemas'), 'helloSchema'>
@@ -33,9 +35,10 @@ export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions,
   if (!/^[a-f0-9]{64}$/u.test(digest) || !workspace.startsWith('/') || workspace.includes('\0') || !config) throw new Error('Windows SSH Helper requires an explicit managed configuration and identity')
   const commands = windowsOpenSshCommands()
   const args = windowsOpenSshHelperArgs({ alias, node, helper, config })
-  if (fixture) args.unshift('-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityFile=none')
+  if (fixture) args.unshift(...windowsOpenSshFixtureOptions)
   const child = start(commands.ssh, args)
   const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
+  const relays = new Map<ChildProcessWithoutNullStreams, Promise<void>>()
   child.stderr.resume()
   const life = new AbortController()
   let heartbeat: NodeJS.Timeout | undefined
@@ -57,34 +60,53 @@ export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions,
   const ready: Promise<Hello> = peer.request('hello', { protocol: protocol.SSH_PROTOCOL_VERSION, workspace, leaseMs }, schemas.helloSchema, AbortSignal.any([life.signal, AbortSignal.timeout(helloMs)]))
     .catch(() => { throw failure ?? new Error('Windows SSH Helper handshake failed') })
     .then(hello => {
-    if (failure !== undefined) throw failure
-    if (hello.protocol !== protocol.SSH_PROTOCOL_VERSION || hello.kind !== 'node-script' || hello.hash !== digest || hello.executable !== node || hello.workspace !== workspace || hello.platform !== platform || hello.bootstrapHash !== undefined) throw new Error('Windows SSH Helper identity mismatch')
-    if (!stopping) {
-      heartbeat = setInterval(() => {
-        // The injected peer's request signature brands schemas with the zod copy the SSH package resolved; this package's zod minor differs, so `as never` crosses only this call boundary — runtime parse is version-agnostic.
-        pendingBeat ??= peer.request('heartbeat', {}, z.null() as never, AbortSignal.any([life.signal, AbortSignal.timeout(leaseMs / 2)])).then(() => {}).catch(() => { if (!stopping) fail() }).finally(() => { pendingBeat = undefined })
-      }, leaseMs / 3)
-      heartbeat.unref()
-    }
-    return hello
-  })
+      if (failure !== undefined) throw failure
+      if (hello.protocol !== protocol.SSH_PROTOCOL_VERSION || hello.kind !== 'node-script' || hello.hash !== digest || hello.executable !== node || hello.workspace !== workspace || hello.platform !== platform || hello.bootstrapHash !== undefined) throw new Error('Windows SSH Helper identity mismatch')
+      if (!stopping) {
+        heartbeat = setInterval(() => {
+          // The injected peer's request signature brands schemas with the zod copy the SSH package resolved; this package's zod minor differs, so `as never` crosses only this call boundary — runtime parse is version-agnostic.
+          pendingBeat ??= peer.request('heartbeat', {}, z.null() as never, AbortSignal.any([life.signal, AbortSignal.timeout(leaseMs / 2)])).then(() => {}).catch(() => { if (!stopping) fail() }).finally(() => { pendingBeat = undefined })
+        }, leaseMs / 3)
+        heartbeat.unref()
+      }
+      return hello
+    })
   void ready.catch(() => { if (!stopping) fail() })
+  async function awaitReady(signal: AbortSignal): Promise<Hello> {
+    signal.throwIfAborted()
+    const aborted = Promise.withResolvers<never>()
+    const onAbort = (): void => { aborted.reject(signal.reason) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await Promise.race([ready, aborted.promise])
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
   async function request<T>(method: string, params: unknown, schema: z.ZodType<T>, signal?: AbortSignal, wait = false): Promise<T> {
     assertOpen()
     const signals = [life.signal, ...(signal === undefined ? [] : [signal]), ...(wait ? [] : [AbortSignal.timeout(30_000)])]
     const requestSignal = AbortSignal.any(signals)
     requestSignal.throwIfAborted()
-    const aborted = Promise.withResolvers<never>()
-    const onAbort = (): void => { aborted.reject(requestSignal.reason) }
-    requestSignal.addEventListener('abort', onAbort, { once: true })
-    try {
-      // Upstream open() obtains ready before returning; this check also bounds pre-ready requests.
-      await Promise.race([ready, aborted.promise])
-    } finally {
-      requestSignal.removeEventListener('abort', onAbort)
-    }
+    // Upstream open() obtains ready before returning; this check also bounds pre-ready requests.
+    await awaitReady(requestSignal)
     assertOpen(); requestSignal.throwIfAborted()
     return await peer.request(method, params, schema as never, requestSignal)
+  }
+  async function connectStream(endpoint: { readonly path: string; readonly capability: string }, signal?: AbortSignal): Promise<TLSSocket> {
+    assertOpen()
+    const { path, capability } = endpoint
+    const combined = signal === undefined ? life.signal : AbortSignal.any([life.signal, signal])
+    const hello = await awaitReady(combined)
+    assertOpen(); combined.throwIfAborted()
+    if (!/^[a-f0-9]{64}$/u.test(capability)) throw new Error('Windows SSH Helper returned an invalid stream capability')
+    if (relays.size >= 32) throw new Error('too many Windows SSH stream relays')
+    const options = windowsOpenSshRelayArgs({ config, alias, node, root: hello.root, path })
+    if (fixture) options.unshift(...windowsOpenSshFixtureOptions)
+    const relay = start(commands.ssh, options)
+    const relayClosed = new Promise<void>(resolve => relay.once('close', () => { relays.delete(relay); resolve() }))
+    relays.set(relay, relayClosed)
+    return await openWindowsSshStream(relay, capability, combined)
   }
   async function disposeOnce(): Promise<void> {
     stopping = true; stopHeartbeat()
@@ -101,9 +123,9 @@ export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions,
     } finally {
       life.abort(); peer.close(); detach()
       let timer: NodeJS.Timeout | undefined
-      try { await Promise.race([closed, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Windows OpenSSH child did not close')), closeMs) })]) }
+      try { await Promise.race([Promise.all([closed, ...relays.values()]), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Windows OpenSSH child did not close')), closeMs) })]) }
       finally { clearTimeout(timer) }
     }
   }
-  return { ready, request, assertOpen, dispose: (): Promise<void> => disposal ??= disposeOnce() }
+  return { ready, request, connectStream, assertOpen, dispose: (): Promise<void> => disposal ??= disposeOnce() }
 }

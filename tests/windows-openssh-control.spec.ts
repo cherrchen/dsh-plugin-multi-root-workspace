@@ -69,6 +69,19 @@ describe('openWindowsOpenSshControl', () => {
     }
   })
 
+  it('refuses stream endpoints outside the Helper root or with a bad capability before spawning a relay', async () => {
+    const { session, start } = makeSession(async method => method === 'hello' ? { ...HELLO } : null)
+    try {
+      await session.ready
+      await expect(session.connectStream({ path: '/h/../x.sock', capability: 'c'.repeat(64) })).rejects.toThrow('invalid stream path')
+      await expect(session.connectStream({ path: '/other/x.sock', capability: 'c'.repeat(64) })).rejects.toThrow('invalid stream path')
+      await expect(session.connectStream({ path: '/h/x.sock', capability: 'not-hex' })).rejects.toThrow('invalid stream capability')
+      expect(start).toHaveBeenCalledTimes(1)
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+
   it('refuses a mismatched Helper identity before any user RPC', async () => {
     const calls: string[] = []
     const { session } = makeSession(async method => {
@@ -112,6 +125,21 @@ describe('openWindowsOpenSshControl', () => {
       const settled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
       controller.abort()
       await settled
+      child.emit('close', 1, null)
+      await expect(session.dispose()).rejects.toThrow(/remote outcomes and cleanup are unknown/)
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+
+  it('rejects a pre-aborted stream connect without spawning a relay', async () => {
+    const { child, session, start } = makeSession(async () => new Promise(() => {}))
+    try {
+      const controller = new AbortController()
+      controller.abort()
+      await expect(session.connectStream({ path: '/h/x.sock', capability: 'c'.repeat(64) }, controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(start).toHaveBeenCalledTimes(1)
       child.emit('close', 1, null)
       await expect(session.dispose()).rejects.toThrow(/remote outcomes and cleanup are unknown/)
     } finally {

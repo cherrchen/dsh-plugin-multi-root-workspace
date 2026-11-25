@@ -14,7 +14,49 @@ const run = (file, args, input) => execFileSync(file, args, {
   input, timeout: 30_000, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
 })
 
-async function probeHelper([config, alias, node, helper, workspace, digest, platform]) {
+async function collect(stream, cap = 128 * 1024) {
+  const chunks = []
+  let total = 0
+  for await (const chunk of stream) {
+    total += chunk.length
+    if (total > cap) throw new Error('bounded stream payload exceeded')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+async function probeStreams(session, schemas, node, workspace) {
+  const signal = AbortSignal.timeout(15_000)
+  const prepared = await session.request('process.prepare', {
+    argv: [node, '-e', 'process.stdin.pipe(process.stdout); process.stderr.write("relay\\n")'],
+    cwd: workspace, graceMs: 3000,
+    stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+  }, schemas.preparedSchema, signal)
+  const names = ['stdin', 'stdout', 'stderr']
+  const sockets = {}
+  try {
+    await Promise.all(names.map(async name => { sockets[name] = await session.connectStream(prepared.streams[name], signal) }))
+    // Observe consumers before start so a mid-run loss rejects the awaited join, never escapes unhandled.
+    const output = Promise.all([collect(sockets.stdout), collect(sockets.stderr)])
+    void output.catch(() => {})
+    sockets.stdout.end()
+    sockets.stderr.end()
+    await session.request('process.start', { id: prepared.id }, z.object({}).strict(), signal)
+    const payload = randomBytes(65537)
+    sockets.stdin.resume()
+    sockets.stdin.end(payload)
+    const done = await session.request('process.done', { id: prepared.id }, schemas.doneSchema, signal)
+    const [out, err] = await output
+    if (!out.equals(payload) || !err.equals(Buffer.from('relay\n')) || done.outcome.exitCode !== 0 || done.outcome.signal !== null) {
+      fail('stream relay bytes or exit facts did not match')
+    }
+  } finally {
+    for (const name of names) sockets[name]?.destroy()
+    await session.request('process.terminate', { id: prepared.id }, z.null(), AbortSignal.timeout(5000)).catch(() => {})
+  }
+}
+
+async function probeHelper([config, alias, node, helper, workspace, digest, platform], streams = false) {
   if (!workspace?.startsWith('/') || !/^[a-f0-9]{64}$/u.test(digest ?? '') || !['linux', 'darwin'].includes(platform)) {
     fail('Helper probe requires canonical workspace, SHA-256 and Linux/macOS target')
   }
@@ -26,10 +68,15 @@ async function probeHelper([config, alias, node, helper, workspace, digest, plat
   try {
     await session.ready
     await session.request('heartbeat', {}, z.null(), AbortSignal.timeout(5000))
+    if (streams) await probeStreams(session, schemas, node, workspace)
     await session.dispose()
-    console.log('PASS: official Helper stdio RPC, identity, heartbeat and close acknowledgements')
+    console.log(streams
+      ? 'PASS: official Helper stdio RPC, identity, heartbeat, authenticated stream relay and close acknowledgements'
+      : 'PASS: official Helper stdio RPC, identity, heartbeat and close acknowledgements')
   } catch {
-    fail('Helper control-channel probe failed; check the explicit fixture, known host, Node and Helper')
+    fail(streams
+      ? 'Helper stream relay probe failed; check the explicit fixture, known host, Node, Helper and TLS-PSK support'
+      : 'Helper control-channel probe failed; check the explicit fixture, known host, Node and Helper')
   } finally {
     await session.dispose().catch(() => {})
   }
@@ -59,6 +106,8 @@ async function main() {
     } finally { rmSync(scratch, { recursive: true, force: true }) }
   } else if (backend === 'windows-openssh-helper' && distributions.length === 7) {
     await probeHelper(distributions)
+  } else if (backend === 'windows-openssh-stream' && distributions.length === 7) {
+    await probeHelper(distributions, true)
   } else if (backend === 'wsl-list' && distributions.length === 0) {
     const names = parseWslDistributions(run(wslExecutable(), ['--list', '--quiet']))
     console.log(JSON.stringify(names))
@@ -86,7 +135,7 @@ async function main() {
     const runtime = await probeWslRuntime({ distribution: distributions[0], node: distributions[1], ssh: distributions[2] })
     console.log(`PASS: ${JSON.stringify(runtime.identity.distribution)}: ${runtime.version}, ${runtime.sshVersion}, ${runtime.kernel}; default user and home, canonical Linux executables and native filesystem verified`)
   } else {
-    fail('usage: node scripts/probe-windows-ssh-initiator.mjs windows-openssh | windows-openssh-helper <fixture-ssh-config> <alias> <remote-node> <remote-helper> <canonical-workspace> <entry-sha256> <linux|darwin> | wsl-list | wsl <first-dist> <second-dist> [more-dist...] | wsl-runtime <distribution> <absolute-linux-node> <absolute-linux-ssh>')
+    fail('usage: node scripts/probe-windows-ssh-initiator.mjs windows-openssh | windows-openssh-helper <fixture-ssh-config> <alias> <remote-node> <remote-helper> <canonical-workspace> <entry-sha256> <linux|darwin> | windows-openssh-stream <same seven fixture arguments> | wsl-list | wsl <first-dist> <second-dist> [more-dist...] | wsl-runtime <distribution> <absolute-linux-node> <absolute-linux-ssh>')
   }
   return 0
 }

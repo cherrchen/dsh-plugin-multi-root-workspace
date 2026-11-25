@@ -1,6 +1,6 @@
 /** Windows OpenSSH/WSL initiator command construction; pure argv shaping, no processes, no network. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
+import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { windowsInitiatorIdentitySchema } from '../src/remote/initiator/identity.ts'
 import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
 import { probeWslRuntime, supportsWslNode, WslRuntimeError } from '../src/remote/initiator/wsl-runtime.ts'
@@ -63,6 +63,32 @@ describe('windowsOpenSshHelperArgs', () => {
       .toThrow('Helper launch requires absolute POSIX paths')
     expect(() => windowsOpenSshHelperArgs({ alias: 'ci', node: '/usr/bin/node', helper: '/h.mjs', config: '\\\\server\\share\\config' }))
       .toThrow('Managed SSH config requires an absolute local Windows path')
+  })
+})
+
+describe('windowsOpenSshRelayArgs', () => {
+  it('builds a quoted relay argv under the Helper root without forwarding or multiplexing', () => {
+    const args = windowsOpenSshRelayArgs({
+      alias: 'ci', config: 'C:\\fixture\\config', node: '/usr/bin/node',
+      root: '/tmp/dsh-ssh-x', path: "/tmp/dsh-ssh-x/s'ck",
+    })
+    expect(args[args.length - 2]).toBe('ci')
+    const command = args[args.length - 1]!
+    expect(command).toContain(`'/tmp/dsh-ssh-x/s'\\''ck'`)
+    for (const option of ['BatchMode=yes', 'ClearAllForwardings=yes', 'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no']) {
+      expect(args).toContain(option)
+    }
+    expect(args).not.toContain('-L')
+    expect(args).not.toContain('-R')
+    expect(args).not.toContain('-M')
+  })
+
+  it('refuses stream paths outside the Helper root or with traversal and control bytes', () => {
+    const base = { alias: 'ci', config: 'C:\\fixture\\config', node: '/usr/bin/node', root: '/tmp/dsh-ssh-x' }
+    expect(() => windowsOpenSshRelayArgs({ ...base, path: '/tmp/dsh-ssh-x2/s' })).toThrow('invalid stream path')
+    expect(() => windowsOpenSshRelayArgs({ ...base, path: '/tmp/dsh-ssh-x/../s' })).toThrow('invalid stream path')
+    expect(() => windowsOpenSshRelayArgs({ ...base, path: 'relative/s' })).toThrow('invalid stream path')
+    expect(() => windowsOpenSshRelayArgs({ ...base, path: '/tmp/dsh-ssh-x/\ns' })).toThrow('invalid stream path')
   })
 })
 
