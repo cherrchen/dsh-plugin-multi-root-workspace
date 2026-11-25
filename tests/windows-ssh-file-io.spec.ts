@@ -2,11 +2,13 @@
  * suite — stage/write/flush/read/state, no-replace publish, delete-on-close,
  * reparse and multi-link refusals. The native block runs real kernel I/O on a
  * temp NTFS directory; no platform mocks, no network. */
+import { execFileSync } from 'node:child_process'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { checkWindowsFileName, normalizeWindowsFilePath, openWindowsFileDirectory } from '../src/compat/windows-file-io.ts'
+import { windowsOpenSshCommands, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrw-winfile-')); dirs.push(dir); return dir }
@@ -142,6 +144,81 @@ describe.skipIf(process.platform !== 'win32')('native NTFS file I/O', () => {
         expect(() => source.removeOnClose()).toThrow()
       } finally {
         source.close()
+      }
+    } finally {
+      directory.close()
+    }
+  })
+
+  it('creates owner-protected private stores and refuses relaxed ACLs', () => {
+    const root = tmp()
+    // An ordinary inheriting directory is not a private store.
+    const ordinary = join(root, 'ordinary')
+    mkdirSync(ordinary)
+    expect(() => openWindowsFileDirectory(ordinary, { requirePrivate: true })).toThrow(/private file security/)
+
+    const directory = openWindowsFileDirectory(root)
+    try {
+      directory.createPrivateDirectory('private')
+      // The create is exclusive — an existing child is never adopted.
+      expect(() => directory.createPrivateDirectory('private')).toThrow()
+      const privateDir = openWindowsFileDirectory(join(root, 'private'), { requirePrivate: true })
+      try {
+        const stage = privateDir.createStage('candidate')
+        try {
+          stage.write(Buffer.from('private'), 0)
+          stage.flush()
+          stage.renameNoReplace('secret')
+        } finally {
+          stage.close()
+        }
+        const source = privateDir.openRead('secret')
+        try {
+          const buffer = Buffer.alloc(8)
+          expect(source.read(buffer, 0)).toBe(7)
+          expect(buffer.subarray(0, 7).toString()).toBe('private')
+        } finally {
+          source.close()
+        }
+        // The owner reads the protected file through the ordinary Win32 path…
+        expect(readFileSync(join(root, 'private', 'secret')).toString()).toBe('private')
+        // …but one external grant to Everyone ends the private boundary even
+        // though the file is still perfectly readable by permission.
+        execFileSync(join(windowsSystem32(), 'icacls.exe'), [join(root, 'private', 'secret'), '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+        expect(() => privateDir.openRead('secret')).toThrow(/private file security/)
+      } finally {
+        privateDir.close()
+      }
+    } finally {
+      directory.close()
+    }
+  })
+
+  it('publishes a protected private-key file the Windows OpenSSH tools still accept', () => {
+    const root = tmp()
+    const { keygen } = windowsOpenSshCommands()
+    const fixtureKey = join(root, 'fixture-key')
+    execFileSync(keygen, ['-t', 'ed25519', '-N', '', '-f', fixtureKey], { stdio: 'ignore' })
+    const keyBytes = readFileSync(fixtureKey)
+    const directory = openWindowsFileDirectory(root)
+    try {
+      directory.createPrivateDirectory('keystore')
+      const privateDir = openWindowsFileDirectory(join(root, 'keystore'), { requirePrivate: true })
+      try {
+        const stage = privateDir.createStage('key.tmp')
+        try {
+          stage.write(keyBytes, 0)
+          stage.flush()
+          stage.renameNoReplace('id_fixture')
+        } finally {
+          stage.close()
+        }
+        const destination = join(root, 'keystore', 'id_fixture')
+        const derived = execFileSync(keygen, ['-y', '-f', destination], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 })
+        const fields = (text: string): string[] => text.trim().split(/\s+/u).slice(0, 2)
+        expect(fields(derived)).toEqual(fields(readFileSync(`${fixtureKey}.pub`, 'utf8')))
+      } finally {
+        privateDir.close()
       }
     } finally {
       directory.close()

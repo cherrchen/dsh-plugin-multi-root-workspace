@@ -15,6 +15,7 @@
 
 import { win32 } from 'node:path'
 import { loadHostKoffiSync, type Koffi } from './koffi.ts'
+import { windowsPrivateFileSecurity } from './windows-private-file-security.ts'
 import { assertWindowsHandlePath, pinWindowsDirectoryChain, readWindowsPathIdentity, type WindowsPathGuard } from './windows-path-guard.ts'
 import type { NativeApi, NativeFunction, NativePointer } from './windows-native.ts'
 
@@ -39,6 +40,9 @@ const HANDLE_FLAGS = 0x02200000
 /** FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE |
  * FILE_SYNCHRONOUS_IO_NONALERT for relative file opens. */
 const NT_OPEN_OPTIONS = 0x200060
+/** FILE_OPEN_REPARSE_POINT | FILE_DIRECTORY_FILE |
+ * FILE_SYNCHRONOUS_IO_NONALERT for the private-directory create. */
+const NT_DIR_OPTIONS = 0x200021
 const FILE_ATTRIBUTE_NORMAL = 0x80
 const FILE_TYPE_DISK = 1
 const FILE_ATTRIBUTE_DIRECTORY = 0x10
@@ -113,6 +117,9 @@ export interface WindowsFileDirectory {
   readonly path: string
   openRead(name: string): WindowsBoundFile
   createStage(name: string): WindowsBoundFile
+  /** Create `name` as a new owner-protected directory; an existing child is
+   * never adopted. */
+  createPrivateDirectory(name: string): void
   /** Refused while any handed-out file handle is still open. */
   close(): void
 }
@@ -120,6 +127,7 @@ export interface WindowsFileDirectory {
 interface WindowsFileBindings {
   readonly api: NativeApi
   readonly koffi: Koffi
+  readonly privateSecurity: () => ReturnType<typeof windowsPrivateFileSecurity>
 }
 
 let nativeBindings: WindowsFileBindings | undefined
@@ -151,7 +159,9 @@ function bindings(): WindowsFileBindings {
     ntSetInformationFile: bind(ntdll, 'NtSetInformationFile', 'int32', ['intptr', 'void*', 'void*', 'uint32', 'int32']),
     rtlNtStatusToDosError: bind(ntdll, 'RtlNtStatusToDosError', 'uint32', ['int32']),
   }
-  return nativeBindings = { api, koffi }
+  // ACL machinery binds lazily — only a stage create or a private check pays it.
+  let security: ReturnType<typeof windowsPrivateFileSecurity> | undefined
+  return nativeBindings = { api, koffi, privateSecurity: () => security ??= windowsPrivateFileSecurity(koffi) }
 }
 
 const isInvalidHandle = (handle: NativePointer): boolean =>
@@ -171,10 +181,23 @@ function failure(api: NativeApi, operation: string, status = Number(api.getLastE
   throw Object.assign(new Error(`${operation}: Win32 ${status}`), { code, win32: status })
 }
 
+/** Canonical-path, non-reparse real-directory verification shared by the
+ * dedicated parent and freshly created private directories. */
+function assertPlainDirectory(api: NativeApi, handle: NativePointer, expected: string): void {
+  assertWindowsHandlePath(api, handle, expected)
+  const identity = readWindowsPathIdentity(api, handle)
+  if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || (identity.attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) {
+    throw new Error(`the Windows file directory is not a plain directory: ${expected}`)
+  }
+}
+
 /** Open `name` relative to the verified `parent` directory handle via
  * NtCreateFile — the kernel resolves the name against the handle, so a mutable
- * ancestor spelling can never be re-resolved mid-mutation. */
-function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name: string, stage: boolean): NativePointer {
+ * ancestor spelling can never be re-resolved mid-mutation. `descriptor` is an
+ * optional security descriptor for the created object (stage/private only). */
+function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name: string, mode: 'source' | 'stage' | 'directory', descriptor = 0n): NativePointer {
+  const isDirectory = mode === 'directory'
+  const stage = mode === 'stage'
   const nameBytes = Buffer.from(`${name}\0`, 'utf16le')
   const wide = koffi.alloc('uint8_t', nameBytes.length)
   const unicode = koffi.alloc('uint8_t', 16)
@@ -192,10 +215,12 @@ function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name:
     oa.writeBigUInt64LE(BigInt(parent as number), 8)
     oa.writeBigUInt64LE(koffi.address(unicode), 16)
     oa.writeUInt32LE(OBJ_ATTRIBUTES, 24)
+    oa.writeBigUInt64LE(descriptor, 32) // SecurityDescriptor
     const out = Buffer.alloc(8)
     const status = api.ntCreateFile!(out, stage ? STAGE_ACCESS : SOURCE_ACCESS, oa, Buffer.alloc(16), null, FILE_ATTRIBUTE_NORMAL,
-      stage ? SHARE_DELETE : SHARE_READ, stage ? NT_CREATE : NT_OPEN, NT_OPEN_OPTIONS, null, 0)
-    if (status !== 0) failure(api, stage ? 'create relative stage' : 'open relative source', Number(api.rtlNtStatusToDosError!(status)))
+      stage ? SHARE_DELETE : isDirectory ? SHARE_READ_WRITE : SHARE_READ,
+      mode === 'source' ? NT_OPEN : NT_CREATE, isDirectory ? NT_DIR_OPTIONS : NT_OPEN_OPTIONS, null, 0)
+    if (status !== 0) failure(api, mode === 'source' ? 'open relative source' : isDirectory ? 'create relative directory' : 'create relative stage', Number(api.rtlNtStatusToDosError!(status)))
     return out.readBigInt64LE()
   } finally {
     koffi.free(unicode)
@@ -305,11 +330,12 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
  * handle, and hand out file handles relative to it. Refuses to close while any
  * handed-out file handle is still open.
  */
-export function openWindowsFileDirectory(path: string): WindowsFileDirectory {
+export function openWindowsFileDirectory(path: string, options: { readonly requirePrivate?: boolean } = {}): WindowsFileDirectory {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
     throw new Error('Windows NTFS file handles require win32 x64/arm64')
   }
-  const { api, koffi } = bindings()
+  const requirePrivate = options.requirePrivate === true
+  const { api, koffi, privateSecurity } = bindings()
   const directory = normalizeWindowsFilePath(path)
   const drive = win32.parse(directory).root
   if (api.getDriveTypeW!(drive) !== DRIVE_FIXED) {
@@ -330,11 +356,10 @@ export function openWindowsFileDirectory(path: string): WindowsFileDirectory {
     // verification as the pins, then it anchors every relative child call.
     parent = api.createFileW!(directory, GENERIC_READ, SHARE_READ_WRITE, null, OPEN_EXISTING, HANDLE_FLAGS, null)
     if (isInvalidHandle(parent)) failure(api, 'open file directory')
-    assertWindowsHandlePath(api, parent, directory)
-    const identity = readWindowsPathIdentity(api, parent)
-    if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || (identity.attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) {
-      throw new Error(`the Windows file directory is not a plain directory: ${directory}`)
-    }
+    assertPlainDirectory(api, parent, directory)
+    // A private store additionally proves the directory's own ACL is
+    // owner-bounded before any child handle is ever minted from it.
+    if (requirePrivate) privateSecurity().assertPrivate(parent)
   } catch (error) {
     try {
       if (parent !== undefined && !isInvalidHandle(parent)) api.closeHandle!(parent)
@@ -352,7 +377,11 @@ export function openWindowsFileDirectory(path: string): WindowsFileDirectory {
     live()
     checkWindowsFileName(name)
     const candidate = win32.join(directory, name)
-    const handle = openRelative(koffi, api, parent!, name, stage)
+    // Every stage is born with an owner-only protected DACL — the POSIX-0600
+    // analogue — applied at kernel object creation, never by path afterwards.
+    const handle = stage
+      ? privateSecurity().withDescriptor(descriptor => openRelative(koffi, api, parent!, name, 'stage', descriptor))
+      : openRelative(koffi, api, parent!, name, 'source')
     try {
       assertWindowsHandlePath(api, handle, candidate)
       if (api.getFileType!(handle) !== FILE_TYPE_DISK) {
@@ -368,6 +397,9 @@ export function openWindowsFileDirectory(path: string): WindowsFileDirectory {
       if (identity.links !== 1) {
         throw new Error(`the Windows file has ${identity.links} links: ${candidate}`)
       }
+      // Stage handles always prove their create-time DACL stuck; a private
+      // store applies the same boundary to source reads.
+      if (stage || requirePrivate) privateSecurity().assertPrivate(handle)
     } catch (error) {
       try {
         if (stage) api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1)
@@ -383,6 +415,19 @@ export function openWindowsFileDirectory(path: string): WindowsFileDirectory {
     path: directory,
     openRead: name => open(name, false),
     createStage: name => open(name, true),
+    createPrivateDirectory(name) {
+      live()
+      checkWindowsFileName(name)
+      const handle = privateSecurity().withDescriptor(descriptor => openRelative(koffi, api, parent!, name, 'directory', descriptor))
+      try {
+        assertPlainDirectory(api, handle, win32.join(directory, name))
+        privateSecurity().assertPrivate(handle)
+      } finally {
+        // On a failed proof the descriptor-protected artifact stays on disk —
+        // reported, never deleted by path.
+        if (api.closeHandle!(handle) === 0) failure(api, 'close private directory')
+      }
+    },
     close() {
       if (closed) return
       if (liveFiles > 0) {
