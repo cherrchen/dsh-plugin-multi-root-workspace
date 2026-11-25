@@ -161,7 +161,7 @@ describe('SshEnvironmentManager refusal ordering', () => {
     const run = vi.fn(exec)
     const entry = environment({ personalIdentity: { hostname: 'host', port: 22, credentialDigest: 'a'.repeat(64), initiator: { kind: 'wsl', distribution: 'Ubuntu 24.04', user: 'ci' } } })
     const manager = new SshEnvironmentManager({
-      manifest: manifest([entry]), logger, gate: eligible, custody: 'personal', exec: run,
+      manifest: { ...manifest([entry]), personalInitiator: { kind: 'windows-openssh' as const } }, logger, gate: eligible, custody: 'personal', exec: run,
       initiator: { kind: 'windows-openssh' },
     })
     try {
@@ -169,6 +169,50 @@ describe('SshEnvironmentManager refusal ordering', () => {
       await expect(manager.openSftp('vps-app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
       expect(run).not.toHaveBeenCalled()
     } finally { await manager.disposeAll() }
+  })
+
+  it('permanently retires the backend when the manifest envelope belongs to another initiator', async () => {
+    const A = { kind: 'wsl' as const, distribution: 'Ubuntu 24.04', user: 'ci' }
+    const B = { kind: 'wsl' as const, distribution: 'Debian 13', user: 'ci' }
+    const connection = environment({
+      transfer: { maxBytes: 1024, timeoutMs: 10_000 },
+      personalIdentity: { hostname: '203.0.113.95', port: 22, credentialDigest: 'a'.repeat(64), initiator: A },
+    })
+    const bound = { ...manifest([connection]), personalInitiator: A }
+    const clients: { dispose: ReturnType<typeof vi.fn> }[] = []
+    const connect = vi.fn(() => {
+      const client = { init: async () => ({ version: 3, extensions: { 'hardlink@openssh.com': '1', 'fsync@openssh.com': '1' } }), dispose: vi.fn() }
+      clients.push(client)
+      return client as unknown as SftpClient
+    })
+    const manager = new SshEnvironmentManager({
+      manifest: bound, logger, gate: eligible, custody: 'personal', exec, readFile: () => KEY_LINE,
+      sftpFactory: connect, initiator: A,
+    })
+    try {
+      const first = await manager.openSftp('vps-app')
+      const copy = await manager.openTransferSftp('vps-app', new AbortController().signal)
+      expect(connect).toHaveBeenCalledTimes(2)
+      expect(manager.sftpGenerationOf('vps-app')).toBe(first.generation)
+      const cached = manager.openSftp('vps-app')
+      const rejection = expect(cached).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      manager.rebind({ ...manifest([]), personalInitiator: B })
+      await rejection
+      manager.rebind(bound)
+      expect(manager.capability).toEqual({ eligible: false, reason: 'initiator-mismatch' })
+      expect(manager.sftpGenerationOf('vps-app')).toBe('stale')
+      expect(manager.generationOf('vps-app')).toBe('stale')
+      expect(copy.live()).toBe(false)
+      expect(manager.deployment.environments).toHaveLength(0)
+      await expect(manager.openSftp('vps-app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      await expect(manager.openTransferSftp('vps-app', new AbortController().signal)).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      await expect(manager.open('vps-app', '/srv/dsh/work/app')).rejects.toMatchObject({ code: 'initiator-mismatch' })
+      expect(connect).toHaveBeenCalledTimes(2)
+      await manager.disposeAll()
+      for (const client of clients) expect(client.dispose).toHaveBeenCalledExactlyOnceWith()
+    } finally {
+      await manager.disposeAll()
+    }
   })
 })
 

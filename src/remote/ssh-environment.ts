@@ -207,6 +207,7 @@ export class SshEnvironmentManager {
   private readonly sftpDisposals = new Map<string, { readonly opening: Promise<SftpEnvironment> | undefined; readonly disposal: Promise<void> }>()
   private readonly cleanups = new Set<Promise<void>>()
   private closed = false
+  private initiatorRetired = false
   private disposal: Promise<void> | undefined
 
   constructor(options: SshEnvironmentManagerOptions) {
@@ -225,12 +226,21 @@ export class SshEnvironmentManager {
     this.readFile = options.readFile ?? (path => readFileSync(path, 'utf8'))
     this.connectionFactory = options.connectionFactory
     this.sftpFactory = options.sftpFactory
-    this.initiator = options.initiator
+    this.initiator = options.initiator === undefined ? undefined : Object.freeze({ ...options.initiator })
+    this.retireMismatchedInitiator(options.manifest)
+  }
+
+  private retireMismatchedInitiator(manifest: DeploymentManifest | undefined): boolean {
+    if (manifest === undefined || sameInitiatorIdentity(this.initiator, manifest.personalInitiator)) return false
+    this.initiatorRetired = true
+    this.manifest = UNAVAILABLE_MANIFEST
+    void this.disposeAll().catch(() => {})
+    return true
   }
 
   /** Rebind personal facts while retaining unchanged connections and Root helpers. */
   rebind(manifest: DeploymentManifest | undefined): void {
-    if (this.closed) return
+    if (this.closed || this.retireMismatchedInitiator(manifest)) return
     const previous = this.manifest
     const next = manifest ?? UNAVAILABLE_MANIFEST
     if (previous === next) return
@@ -252,11 +262,14 @@ export class SshEnvironmentManager {
   get deployment(): DeploymentManifest { return this.manifest }
 
   get capability(): { readonly eligible: boolean; readonly reason?: string } {
+    if (this.initiatorRetired) return { eligible: false, reason: 'initiator-mismatch' }
+    if (this.closed) return { eligible: false, reason: 'remote-unavailable' }
     const gate = this.gate
     return gate.status === 'eligible' ? { eligible: true } : { eligible: false, reason: gate.reason }
   }
 
   private assertOpen(): void {
+    if (this.initiatorRetired) throw new SshEnvironmentError('initiator-mismatch', 'the SSH runtime belongs to another initiator')
     if (this.closed) throw new SshEnvironmentError('remote-unavailable', 'the SSH environment manager is closed')
   }
 
@@ -274,6 +287,7 @@ export class SshEnvironmentManager {
 
   /** The live generation of a deployment connection or personal Root helper. */
   generationOf(environmentId: string, workspace?: string): string {
+    if (this.closed) return 'stale'
     return this.resolved.get(this.helperKey(environmentId, workspace))?.generation ?? 'stale'
   }
 
@@ -300,6 +314,7 @@ export class SshEnvironmentManager {
     if (existing !== undefined) {
       this.requireGate()
       const env = await existing
+      this.assertOpen()
       if (this.openings.get(key) !== existing) throw new SshEnvironmentError('remote-unavailable', 'the Helper generation was superseded')
       try {
         env.assertAlive()
@@ -424,6 +439,7 @@ export class SshEnvironmentManager {
 
   /** The live SFTP generation — a sentinel when none is open. */
   sftpGenerationOf(environmentId: string): string {
+    if (this.closed) return 'stale'
     return this.sftpResolved.get(environmentId)?.generation ?? 'stale'
   }
 
@@ -453,11 +469,18 @@ export class SshEnvironmentManager {
       opening = pending
       this.sftpOpenings.set(environmentId, opening)
     }
-    if (signal === undefined) return await opening
+    const current = opening
+    const resolveCurrent = async (promise: Promise<SftpEnvironment>): Promise<SftpEnvironment> => {
+      const env = await promise
+      this.assertOpen()
+      if (this.sftpOpenings.get(environmentId) !== current) throw new SshEnvironmentError('remote-unavailable', 'the SFTP opening was superseded')
+      return env
+    }
+    if (signal === undefined) return await resolveCurrent(opening)
     const aborted = Promise.withResolvers<never>()
     const abort = () => aborted.reject(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
-    try { return await Promise.race([opening, aborted.promise]) }
+    try { return await resolveCurrent(Promise.race([opening, aborted.promise])) }
     finally { signal.removeEventListener('abort', abort) }
   }
 
@@ -522,7 +545,7 @@ export class SshEnvironmentManager {
         if (this.closed) throw new SshEnvironmentError('remote-unavailable', 'the SSH environment manager is closed')
         openingSignal.throwIfAborted()
       }
-      return { ...env, live: () => this.transferSessions.has(session), dispose }
+      return { ...env, live: () => !this.closed && this.transferSessions.has(session), dispose }
     } catch (error) {
       disown()
       settled.resolve()
