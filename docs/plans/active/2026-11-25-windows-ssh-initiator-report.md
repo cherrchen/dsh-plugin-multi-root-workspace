@@ -2,7 +2,7 @@
 
 ## 1. 结论
 
-此分支完成 POSIX 共用接缝与有序准入，并补齐控制面的发起端身份投影（配置、刷新、owner hello 与共享摘要）和 B/C 开发探针；没有交付完整原生 Windows SSH 支持。B 与 C 都未由产品入口启用。没有 Windows Node、Electron、Rivetdeck、WSL1、WSL2 或 Windows OS 版本的新增支持声明；远端 Windows 仍不支持。继续按[专项计划](./2026-11-25-windows-ssh-initiator.md)恢复，设计仍为 [Proposed ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md)。
+此分支完成 POSIX 共用接缝与有序准入，补齐控制面的发起端身份投影（配置、刷新、owner hello 与共享摘要）、x64 NTFS 受保护原语上的 Windows 个人配置存储与 `remote_copy` 本地 source/sink 单元级接入，以及 B/C 开发探针；没有交付完整原生 Windows SSH 支持。B 与 C 都未由产品入口启用，两个生产门禁均保持关闭，无 Settings 面。没有 Windows Node、Electron、Rivetdeck、WSL1、WSL2 或 Windows OS 版本的新增支持声明；远端 Windows 仍不支持。继续按[专项计划](./2026-11-25-windows-ssh-initiator.md)恢复，设计仍为 [Proposed ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md)。
 
 ## 2. 架构与实际范围
 
@@ -12,14 +12,14 @@ B 提供 System32 可执行路径和严格、无 ControlMaster 参数的 Helper 
 
 ## 3. 阶段交付
 
-| 阶段 | 状态 | 提交 | 证据与剩余门禁 |
-| --- | --- | --- | --- |
-| W0 | BLOCKED | `013f59d` | 两版上游发包源码比较完成；接续原生探针原始输出见[计划 W0](./2026-11-25-windows-ssh-initiator.md#w0-阶段报告)；完整门禁未过 |
-| W1 | PASS（共用接缝、本机回归） | `4a4bd02` | 真实 Cordis/provider 挂载合同、SFTP 注入、关闭/准入用例；非全平台矩阵 |
-| W2 | BLOCKED | `cbf0a10`、`edd83e6`、`2771bda`、`0b4beed`、`0231c68`、`88f0251` | 发起端身份投影与 POSIX IPC owner–follower 合同通过；x64 NTFS 钉扎目录的句柄相对文件原语（相对打开／独占暂存／不替换发布）及创建时受保护所有者 DACL 的私有文件/目录 ACL 原语（含 `icacls` 放宽拒绝、`ssh-keygen -y` 接受）真机验证，Windows 个人配置已按平台分流接入该原语（受保护目录内句柄读写、首建不替换、受检私有仓库内受保护替换、ACL 放宽使投影失效），remote_copy 本地 source/sink 亦按平台分流接入（钉扎句柄源稳定复核、所有者保护暂存与句柄不替换发布、重准入 protected 边界复核、displaced 暂存拒绝；fake SFTP/Registry 单元级证据），见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告)；选择持久化的产品面、传输生产接线、切换及 Win32 多 Host 复验未完成 |
-| W3-B | BLOCKED | `4e3c9e7`、`246577e` 的评审修订 | 原生命令探针与 Windows Node TLS 本机回环通过；经 OpenSSH 的官方 Helper 探针、SftpClient 与三路 TLS Relay 已在测试设施实测通过（见[计划 W3-B](./2026-11-25-windows-ssh-initiator.md#w3-b-阶段报告)）；以上为传输证明，仍缺 Electron、生产接线、Personal SSH 适配与管理面 |
-| W3-C | BLOCKED | `246577e` | 原生只读枚举与精确选择校验通过；绝对路径 Node + 65537 字节 stdin/stdout 探针已在 Ubuntu 与 Debian 双发行版通过（见计划 R0 接续）；Bridge、发行版内依赖部署、协议/ACK、管理、重连和清理仍未验收 |
-| W4 | BLOCKED | `b7816f8`、本报告提交 | 接续 Windows 本机窄门禁与 POSIX 合同复验；Windows Settings、端到端矩阵与正式放行未完成 |
+| 阶段 | 状态 | 提交 | 证据 | 遗留问题 |
+| --- | --- | --- | --- | --- |
+| W0 | BLOCKED | `013f59d` | 两版上游发包源码比较完成；接续原生探针原始输出见[计划 W0](./2026-11-25-windows-ssh-initiator.md#w0-阶段报告) | 完整门禁未过 |
+| W1 | PASS（共用接缝、本机回归） | `4a4bd02` | 真实 Cordis/provider 挂载合同、SFTP 注入、关闭/准入用例 | 非全平台矩阵 |
+| W2 | BLOCKED | `cbf0a10`、`edd83e6`、`2771bda`、`0b4beed`、`0231c68`、`88f0251`、`521f84c` | 发起端身份投影与 POSIX IPC owner–follower 合同通过；x64 NTFS 钉扎目录的句柄相对文件原语（相对打开／独占暂存／不替换发布）及创建时受保护所有者 DACL 的私有文件/目录 ACL 原语（含 `icacls` 放宽拒绝、`ssh-keygen -y` 接受）真机验证，Windows 个人配置已按平台分流接入该原语（受保护目录内句柄读写、首建不替换、受检私有仓库内受保护替换、ACL 放宽使投影失效），remote_copy 本地 source/sink 亦按平台分流接入（钉扎句柄源稳定复核、所有者保护暂存与句柄不替换发布、重准入 protected 边界复核、displaced 暂存拒绝；fake SFTP/Registry 单元级证据），见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告) | 选择持久化的产品面、传输生产接线、切换及 Win32 多 Host 复验未完成 |
+| W3-B | BLOCKED | `4e3c9e7`、`246577e` 的评审修订 | 原生命令探针与 Windows Node TLS 本机回环通过；经 OpenSSH 的官方 Helper 探针、SftpClient 与三路 TLS Relay 已在测试设施实测通过（见[计划 W3-B](./2026-11-25-windows-ssh-initiator.md#w3-b-阶段报告)） | 以上为传输证明，仍缺 Electron、生产接线、Personal SSH 适配与管理面 |
+| W3-C | BLOCKED | `246577e` | 原生只读枚举与精确选择校验通过；绝对路径 Node + 65537 字节 stdin/stdout 探针已在 Ubuntu 与 Debian 双发行版通过（见计划 R0 接续）；开发期受限运行时预检（`wsl-runtime`，精确选择＋规范路径＋ext 系魔数＋stock WSL2 内核＋Node 下限）在两发行版实测 PASS | Bridge、发行版内依赖部署、协议/ACK、管理、重连和清理仍未验收 |
+| W4 | BLOCKED | `b7816f8`、本报告提交 | 接续 Windows 本机窄门禁与 POSIX 合同复验 | Windows Settings、端到端矩阵与正式放行未完成 |
 
 ## 4. 实际测试与退出验收
 
@@ -64,6 +64,25 @@ scratch 首轮未设 `DSH_TEST_FIXTURE_PARENT`，11 个 fixture 环境准备失�
 
 接续核对（基准 `88f0251`，W2.2 remote_copy 本地 source/sink）：`local-sink.ts` 新增内部 `WindowsBinarySink` 与三个共享函数，`LocalBinarySink.open` 在 win32 分流；`transfer.ts` 的 `BoundLocalSource` 收敛为 `{handle:{read,close},size,isStable}` 并新增 `openWindowsLocalSource`，远端→本地发布前重准入对 win32 追加 protected 边界复核；`windows-file-io.ts` 在 publish/removeOnClose 追加 displaced 暂存句柄路径守卫。POSIX 授权、代码路径与结果语义未动。Win32 `pnpm exec vitest run tests/local-sink.spec.ts tests/remote-copy.spec.ts tests/windows-ssh-file-io.spec.ts tests/windows-ssh-personal-config.spec.ts tests/remote-copy-local-link-classification.spec.ts` —— 33 通过、52 跳过（link-classification 为 POSIX 专属套件按平台跳过），exit 0；Ubuntu WSL 同依赖批次 `tests/local-sink.spec.ts tests/remote-copy.spec.ts tests/remote-local-source-redirect.spec.ts tests/remote-copy-local-link-classification.spec.ts` 68 通过、8 跳过，exit 0（Windows-only 修订未复跑）；lint/typecheck/docs:check exit 0，`git diff --check` 干净，详见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告)。范围为注入 fake SFTP/Registry 的单元级证据，非真实工具或后端实测；两端 B/C 生产门禁依旧关闭，无 Windows URL/pipeline 假设。本会话另执行一次突断 Helper 失联探针：Helper hello/prepared 保留完成后，后续 SSH 校验超时、无清理结论——记为 NOT VERIFIED。无真实 SSH E2E PASS。
 
+接续核对（基准 `521f84c`，W3-C 开发期受限运行时预检）：新增 `src/remote/initiator/wsl-runtime.ts`、探针分支 `wsl-runtime <distribution> <absolute-linux-node> <absolute-linux-ssh>` 与 spec 用例。预检仅经 `wsl --list --quiet` 与一次 `wsl --distribution <所选> --exec` 联系显式选择的发行版（精确匹配、无默认/回退、无可替换启动器路径；distribution/node/ssh 在选择字段入口快照，两次 subprocess 间对象突变不影响执行）；发行版内 `realpath` 的 node/ssh/home 须落在 Linux ext 系文件系统魔数上（不证明挂载独占属于该发行版，不主张 Bridge 目录树完整性），`ssh -V` 须成功；回报经 fatal UTF-8＋JSON＋zod strict 校验，`distro` 须与选择一致且与默认用户形成合法 `wsl` 身份，内核须为 stock `microsoft-standard-WSL2` 后缀，Node 须过保守下限 `^24.22.3 || >=26.13.1`；四段固定错误码，不泄露子进程 stderr 或宿主路径，uid/user/home 被校验但不进入输出。Win32 `pnpm exec vitest run tests/windows-ssh-initiator.spec.ts` 20 通过 exit 0（新增：argv 精确形状、SystemRoot 缺失→probe-unavailable、入口选择快照抗突变、WSL1 内核与低于下限 Node→incompatible）；真实命令 `node scripts/probe-windows-ssh-initiator.mjs wsl-runtime <发行版> <发行版内绝对 node> <发行版内绝对 ssh>`：Ubuntu PASS exit 0（Node `v24.22.3`、OpenSSH `9.6p1`、内核 `6.6.87.2-microsoft-standard-WSL2`），Debian PASS exit 0（Node `v24.22.3`、OpenSSH `10.0p2`、同一 WSL2 内核后缀）；lint/typecheck/docs:check exit 0，`git diff --check` 干净，详见[计划 W3-C](./2026-11-25-windows-ssh-initiator.md#w3-c-阶段报告)。范围为 dev-only 预检：不部署运行时、不握手协议、不打开 capability，不计生产验收。无真实 SSH E2E PASS。
+
+### W4 验证矩阵实际状态
+
+对应[计划测试矩阵](./2026-11-25-windows-ssh-initiator.md#测试矩阵与证据)的 L1–L6 十格。B 的注入 fake SFTP/Registry 传输证明与 C 的双发行版运行时预检均为开发证据，不计生产测试；所有生产端到端格实质未跑。
+
+| 行 | 矩阵格 | 实际状态 |
+| --- | --- | --- |
+| 1 | L1：现有 `ssh-*`、`remote-*` 合同 | PARTIAL：Windows 本机与 Ubuntu scratch 定向复验通过；非全平台矩阵 |
+| 2 | L2：Registry／多 Host | PARTIAL：共享 Registry authority 与 owner–follower IPC 用例通过；Win32 多 Host 复验未完成 |
+| 3 | L3：传输并发与客户端 Settings | PARTIAL：既有 POSIX 用例通过；Windows SSH Settings 与 i18n 未实现 |
+| 4 | L4：Linux/macOS POSIX 对照 | PARTIAL：macOS 首跑（2759 通过/1 失败后定向修正 PASS）与 Ubuntu scratch 批次有结果；完整双平台回归未按发布口径完成 |
+| 5 | L5a：Windows OpenSSH Node/Electron → Linux（B） | BLOCKED：fixture SFTP/Registry 单元级传输与 TLS 本机回环为开发证据；生产 e2e NOT_RUN |
+| 6 | L5b：WSL Node/Electron → Linux（C） | BLOCKED：枚举、绝对路径 stdio 探针与运行时预检为开发证据；Bridge/协议未实现；生产 e2e NOT_RUN |
+| 7 | L5c：Windows B/C → macOS | NOT_RUN |
+| 8 | L5d：两发行版同名 alias | NOT_RUN |
+| 9 | L5e：Windows 文件 ACL/NTFS 与进程退出 | PARTIAL：NTFS 钉扎原语、所有者保护 DACL、暂存/发布/置换守卫与个人配置/传输分流真机通过；后端进程退出矩阵未验 |
+| 10 | L6：typecheck、lint、build、兼容、许可、文档、pack、packed smoke | PARTIAL：W4 首跑与 `2771bda` 复验各 exit 0、smoke:compose/behavior PASS；本批未重跑全链 |
+
 ## 5. 评审
 
 W1 独立评审的同步异常、ACK 合同、结构检查和官方挂载覆盖已处理，见 `4a4bd02` 和计划复验。W2/W3 独立评审没有发现打开现有生产门禁的回归；落实统一发行版名称校验、UTF-16LE 单行、SystemRoot 点分量拒绝、显式 fixture SSH 配置与关闭上界（`246577e`）。中等严重度遗留发现已关闭：有效发起端身份现贯穿 `RemoteControlPlane` 配置、操作前刷新、owner hello 与 `loadPersonalManifest` 的加载/缓存键，owner 与 follower 对同一摘要达成一致；同时关闭 Windows 刷新在平台延期状态下发布空清单的泄漏（configure 后 refresh 直接 `disabled`，含 win32 用例断言）。W4 全量套件发现缺 `initiator-mismatch` 文案，`b7816f8` 补八语言，定向复验通过；修正后未重复全量。
@@ -83,4 +102,4 @@ W1 独立评审的同步异常、ACK 合同、结构检查和官方挂载覆盖�
 
 基线 `287b39a73b407736b0fc20afc0bfab75283d4d97`，分支 `feat/windows-ssh-initiator`，接续前最后一个代码提交 `b7816f8`。接续从已推送到 origin 的分支提交 `6e8957b` 开始；本次 W2 代码、测试与证据同一提交，提交主题 `feat(ssh): bind the effective initiator to the remote control plane`。本轮未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。未追踪构建和环境资料未列入提交。
 
-再次接续（基准 `c7cb184` 起的 R0 恢复核对后）：已评审落库提交为 `92a7ea1`（复测基线修正）、`edd83e6`（有效发起端绑定个人配置提交）、`2771bda`（钉扎目录句柄相对 NTFS 暂存原语）、`0b4beed`（W4 基线复验与三处测试可移植性修订：junction、relative-format `git config` 对、`performance.now()`）、`0231c68`（W2.1 私有 ACL 原语：`windows-private-file-security.ts` 及 `windows-file-io.ts` 接线与用例）、`88f0251`（W2.1 个人配置接入：`windows-config-file.ts`、`config.ts` 平台分流、`replacePrivate` 与用例）；本批 W2.2 remote_copy 本地 source/sink（`local-sink.ts` 的 `WindowsBinarySink` 与共享函数、`transfer.ts` 的 `BoundLocalSource`/`openWindowsLocalSource` 与重准入复核、`windows-file-io.ts` displaced 守卫及用例）截至记录时未提交。未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。
+再次接续（基准 `c7cb184` 起的 R0 恢复核对后）：已评审落库提交为 `92a7ea1`（复测基线修正）、`edd83e6`（有效发起端绑定个人配置提交）、`2771bda`（钉扎目录句柄相对 NTFS 暂存原语）、`0b4beed`（W4 基线复验与三处测试可移植性修订：junction、relative-format `git config` 对、`performance.now()`）、`0231c68`（W2.1 私有 ACL 原语：`windows-private-file-security.ts` 及 `windows-file-io.ts` 接线与用例）、`88f0251`（W2.1 个人配置接入：`windows-config-file.ts`、`config.ts` 平台分流、`replacePrivate` 与用例）、`521f84c`（W2.2 remote_copy 本地 source/sink：`local-sink.ts` 的 `WindowsBinarySink` 与共享函数、`transfer.ts` 的 `BoundLocalSource`/`openWindowsLocalSource` 与重准入复核、`windows-file-io.ts` displaced 守卫及用例）；本批 W3-C 运行时预检（`src/remote/initiator/wsl-runtime.ts`、探针 `wsl-runtime` 分支、`tests/windows-ssh-initiator.spec.ts` 及文档）截至记录时未提交。未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。

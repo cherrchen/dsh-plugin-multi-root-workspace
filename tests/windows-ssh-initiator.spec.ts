@@ -1,8 +1,9 @@
 /** Windows OpenSSH/WSL initiator command construction; pure argv shaping, no processes, no network. */
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { windowsInitiatorIdentitySchema } from '../src/remote/initiator/identity.ts'
 import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
+import { probeWslRuntime, supportsWslNode, WslRuntimeError } from '../src/remote/initiator/wsl-runtime.ts'
 
 describe('windowsOpenSshCommands', () => {
   it('resolves the bundled OpenSSH tools under a drive-letter SystemRoot', () => {
@@ -103,5 +104,128 @@ describe('wslExecArgs', () => {
     expect(() => wslExecArgs(installed, 'debian 开发', ['node'])).toThrow('Selected WSL distribution is not installed')
     expect(() => wslExecArgs([...installed, '--exec'], '--exec', ['node'])).toThrow('Selected WSL distribution is not installed')
     expect(windowsInitiatorIdentitySchema.safeParse({ kind: 'wsl', distribution: '--exec', user: 'ci' }).success).toBe(false)
+  })
+})
+
+describe('probeWslRuntime', () => {
+  const executable = 'C:\\Windows\\System32\\wsl.exe'
+  beforeEach(() => vi.stubEnv('SystemRoot', 'C:\\Windows'))
+  afterEach(() => vi.unstubAllEnvs())
+  const list = Buffer.from('Ubuntu 24.04\r\nDebian 开发\r\n', 'utf16le')
+  const selection = { distribution: 'Ubuntu 24.04', node: '/opt/node-v24.22.3/bin/node', ssh: '/usr/bin/ssh' }
+  const factsJson = (over: Record<string, unknown> = {}) => JSON.stringify({
+    platform: 'linux', arch: 'x64', distro: 'Ubuntu 24.04', uid: 0, user: 'root',
+    home: '/root', node: '/opt/node-v24.22.3/bin/node', version: 'v24.22.3',
+    ssh: '/usr/bin/ssh', sshVersion: 'OpenSSH_9.6p1 Ubuntu-3ubuntu13.5',
+    kernel: '5.15.167.4-microsoft-standard-WSL2', ...over,
+  })
+  const runner = (probe: () => Uint8Array = () => Buffer.from(factsJson(), 'utf8')) =>
+    vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> =>
+      args[0] === '--list' ? list : probe())
+
+  it('returns verified facts and the bound identity for the exact selected distribution', async () => {
+    const run = runner()
+    const runtime = await probeWslRuntime(selection, run)
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(run.mock.calls[0]).toEqual([executable, ['--list', '--quiet']])
+    const [file, args] = run.mock.calls[1]!
+    expect(file).toBe(executable)
+    expect(args.slice(0, 4)).toEqual(['--distribution', 'Ubuntu 24.04', '--exec', '/usr/bin/env'])
+    expect(args.slice(4, 10)).toEqual(['-u', 'NODE_OPTIONS', '-u', 'NODE_PATH', selection.node, '-e'])
+    expect(args.at(-2)).toBe('--')
+    expect(args.at(-1)).toBe(selection.ssh)
+    expect(runtime).toMatchObject({
+      identity: { kind: 'wsl', distribution: 'Ubuntu 24.04', user: 'root' },
+      arch: 'x64', uid: 0, home: '/root', node: selection.node,
+      version: 'v24.22.3', ssh: '/usr/bin/ssh', sshVersion: 'OpenSSH_9.6p1 Ubuntu-3ubuntu13.5',
+    })
+    expect(runtime.kernel).toContain('WSL2')
+    expect(Object.isFrozen(runtime.identity)).toBe(true)
+  })
+
+  it('only lists distributions when the selection is absent or malformed', async () => {
+    for (const distribution of ['Not Installed', 'debian 开发', '--bad']) {
+      const run = runner()
+      await expect(probeWslRuntime({ ...selection, distribution }, run))
+        .rejects.toMatchObject({ code: 'wsl-distribution-unavailable' })
+      expect(run).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('rejects non-Linux executable spellings before any subprocess call', async () => {
+    const run = runner()
+    for (const bad of ['C:\\node.exe', '../node', 'node', '/x/../node', '/usr/bin/node\0']) {
+      await expect(probeWslRuntime({ ...selection, node: bad }, run))
+        .rejects.toMatchObject({ code: 'wsl-runtime-invalid' })
+    }
+    await expect(probeWslRuntime({ ...selection, ssh: 'ssh' }, run))
+      .rejects.toMatchObject({ code: 'wsl-runtime-invalid' })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('fails the probe when the System32 launcher cannot be resolved', async () => {
+    vi.stubEnv('SystemRoot', undefined)
+    const run = runner()
+    await expect(probeWslRuntime(selection, run))
+      .rejects.toMatchObject({ code: 'wsl-probe-unavailable' })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('executes the selection captured at entry, not a mutated object', async () => {
+    const mutable = { ...selection }
+    const run = vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> => {
+      if (args[0] === '--list') {
+        mutable.distribution = 'Debian 开发'
+        mutable.node = '/other/node'
+        mutable.ssh = '/other/ssh'
+        return list
+      }
+      return Buffer.from(factsJson(), 'utf8')
+    })
+    const runtime = await probeWslRuntime(mutable, run)
+    const [, args] = run.mock.calls[1]!
+    expect(args[1]).toBe('Ubuntu 24.04')
+    expect(args[8]).toBe(selection.node)
+    expect(args.at(-1)).toBe(selection.ssh)
+    expect(runtime.identity.distribution).toBe('Ubuntu 24.04')
+  })
+
+  it('maps a failed subprocess to a fixed refusal without subprocess stderr', async () => {
+    const run = runner(() => { throw new Error('SECRET /root/.ssh/key material') })
+    const error = await probeWslRuntime(selection, run).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(WslRuntimeError)
+    expect((error as WslRuntimeError).code).toBe('wsl-distribution-unavailable')
+    expect((error as Error).message).not.toContain('SECRET')
+  })
+
+  it('rejects mismatched, malformed or unverifiable probe output', async () => {
+    for (const output of [
+      Buffer.from(factsJson({ distro: 'Debian 开发' }), 'utf8'),
+      Buffer.from(factsJson({ user: 'bad\tuser' }), 'utf8'),
+      Buffer.from(factsJson({ home: 'C:\\root' }), 'utf8'),
+      Buffer.from([0xff, 0xfe, 0x00]),
+      Buffer.from('{"platform":"linux"}', 'utf8'),
+    ]) {
+      await expect(probeWslRuntime(selection, runner(() => output)))
+        .rejects.toMatchObject({ code: 'wsl-runtime-invalid' })
+    }
+  })
+
+  it('rejects a non-stock kernel and a Node below the floor as incompatible', async () => {
+    for (const over of [{ kernel: '4.4.0-19041-Microsoft' }, { version: 'v24.22.2' }, { version: 'v25.0.0' }]) {
+      await expect(probeWslRuntime(selection, runner(() => Buffer.from(factsJson(over), 'utf8'))))
+        .rejects.toMatchObject({ code: 'wsl-runtime-incompatible' })
+    }
+  })
+})
+
+describe('supportsWslNode', () => {
+  it('enforces the conservative alpha.2 engines floor', () => {
+    for (const version of ['v24.22.3', 'v24.23.0', 'v26.13.1', 'v27.0.0']) {
+      expect(supportsWslNode(version), version).toBe(true)
+    }
+    for (const version of ['v24.22.2', 'v25.99.0', 'v26.13.0', 'v24.22.3-rc.1']) {
+      expect(supportsWslNode(version), version).toBe(false)
+    }
   })
 })

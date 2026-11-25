@@ -21,7 +21,7 @@ Host 独占 Registry、manifest、短事务准入和本地路径授权；发起�
 
 B 候选：不使用 ControlMaster 的官方 stdio RPC，另开 SSH 会话，以已验证的远端 Node 转发当前 Helper 的 Unix socket；不把 PSK 放进命令行。须实测双向 EOF、资源回收、Node/Electron PSK、Windows Askpass，以及同一 SSH 配置贯穿测试、核验和运行。SFTP hardlink/fsync 由远端 server 宣告；B 只载运现有 SFTP 协议。
 
-C 候选：用户显式初始化后，在所选发行版的 Linux 文件系统中部署精确锁定的 Linux Runtime。拒绝直接共享 Windows pnpm 树：包源码相同不代表依赖可跨 OS；lockfile 可见 `dsh-subprocess-local` 含 `node-pty` 原生依赖，另有平台 optional 包及链接布局风险。复用官方 POSIX Runtime，manifest 只在 ACK 后可用，二进制回到 Host 授权的 Windows 文件句柄。Linux 依赖安装与 WSL2 双发行版实际加载/回收仍待验证；不承诺 WSL1 或默认安装系统软件。
+C 候选：用户显式初始化后，在所选发行版的 Linux 文件系统中部署精确锁定的 Linux Runtime。拒绝直接共享 Windows pnpm 树：包源码相同不代表依赖可跨 OS；lockfile 可见 `dsh-subprocess-local` 含 `node-pty` 原生依赖，另有平台 optional 包及链接布局风险。复用官方 POSIX Runtime，manifest 只在 ACK 后可用，二进制回到 Host 授权的 Windows 文件句柄。Linux 依赖安装与 WSL2 双发行版实际加载/回收仍待验证；不承诺 WSL1 或默认安装系统软件。所选发行版的开发期运行时预检现已可执行：仅对显式命名的发行版做 `wsl --list` 与一次 `--exec` 事实采集，规范化的 Linux 可执行与 home 须落在 ext 系文件系统魔数上（不证明挂载独占属于该发行版）、内核须为 stock WSL2、Node 须过保守下限，回报经 schema 校验且不泄露 stderr 或宿主路径；这是开发证据而非 Bridge 部署或生产验收，capability 门禁依旧关闭。
 
 有效身份须区分 B、C 发行版与可选 Linux 用户；POSIX 缺省保留旧摘要。切换停止新准入并退役旧代次；不迁移 SSH 配置、密钥或 known_hosts；登记记录保留，新上下文不得使用旧授权。后端选择的权威必须与 owner/follower 看到的 manifest 摘要绑定，不以本地 UI 状态替代。
 

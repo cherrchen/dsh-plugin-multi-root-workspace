@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { windowsOpenSshCommands, windowsOpenSshHelperArgs } from '../src/remote/initiator/windows-openssh.ts'
 import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
+import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
 
 const fail = (message) => { throw new Error(message) }
 const run = (file, args, input) => execFileSync(file, args, {
@@ -100,8 +101,11 @@ async function main() {
       if (!bytes.equals(result)) fail('WSL stdio did not preserve the binary payload')
       console.log(`PASS: ${JSON.stringify(distribution)}: Node ${runtime.version}, validated default user/home, OpenSSH, binary stdio and EOF`)
     }
+  } else if (backend === 'wsl-runtime' && distributions.length === 3) {
+    const runtime = await probeWslRuntime({ distribution: distributions[0], node: distributions[1], ssh: distributions[2] })
+    console.log(`PASS: ${JSON.stringify(runtime.identity.distribution)}: ${runtime.version}, ${runtime.sshVersion}, ${runtime.kernel}; default user and home, canonical Linux executables and native filesystem verified`)
   } else {
-    fail('usage: node scripts/probe-windows-ssh-initiator.mjs windows-openssh | windows-openssh-helper <fixture-ssh-config> <alias> <remote-node> <remote-helper> <canonical-workspace> <entry-sha256> <linux|darwin> | wsl-list | wsl <first-dist> <second-dist> [more-dist...]')
+    fail('usage: node scripts/probe-windows-ssh-initiator.mjs windows-openssh | windows-openssh-helper <fixture-ssh-config> <alias> <remote-node> <remote-helper> <canonical-workspace> <entry-sha256> <linux|darwin> | wsl-list | wsl <first-dist> <second-dist> [more-dist...] | wsl-runtime <distribution> <absolute-linux-node> <absolute-linux-ssh>')
   }
   return 0
 }

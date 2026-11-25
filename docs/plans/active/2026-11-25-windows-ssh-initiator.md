@@ -191,6 +191,10 @@ node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper <fixture-ssh
 
 接续的原生枚举见 W0。现有环境只有一个合格发行版，双发行版 stdio 探针 `NOT_RUN`；WSL 版本判定、产品运行时部署、manifest ACK、Bridge、管理与工具、异常清理与代次隔离均未验收或未实现。Ubuntu 只用于 POSIX 合同测试；不计为 Bridge 或双发行版证据。生产路径和 capability 保持关闭。
 
+接续（基准 `521f84c`，开发期受限运行时预检，仍非 Bridge 部署/协议握手/capability）：新增 `src/remote/initiator/wsl-runtime.ts` 与探针分支 `wsl-runtime <distribution> <absolute-linux-node> <absolute-linux-ssh>`——仅经 `wsl --list --quiet` 与一次 `wsl --distribution <所选> --exec` 联系显式选择的发行版（精确匹配、无默认/回退、无其他进程），发行版内 `realpath` 的 node/ssh/home 须落在 Linux ext 系文件系统魔数上（不证明挂载独占属于该发行版，不主张 Bridge 目录树完整性），`ssh -V` 须成功；回包经 fatal UTF-8＋JSON＋zod strict 校验，`distro` 必须与选择一致且与默认用户形成合法 `wsl` 身份，内核须为 stock `microsoft-standard-WSL2` 后缀，Node 须过保守下限 `^24.22.3 || >=26.13.1`（开发探针口径，非全局发布合同）。四段固定错误码 `wsl-probe-unavailable`/`wsl-distribution-unavailable`/`wsl-runtime-invalid`/`wsl-runtime-incompatible`，不泄露子进程 stderr 或宿主路径；选择三字段在函数入口快照，两次 subprocess 之间的对象突变不影响执行；uid/user/home 被采集并校验但不进入输出。单元用例覆盖 argv 精确形状、SystemRoot 缺失、入口选择捕获、固定错误映射、畸形输出、内核/版本拒绝与支持下限，20 通过 exit 0。
+
+实测（显式授权的开发发行版，非新增信任主体）：`node scripts/probe-windows-ssh-initiator.mjs wsl-runtime <发行版> <发行版内绝对 node> <发行版内绝对 ssh>` —— Ubuntu：Node `v24.22.3`、OpenSSH `9.6p1`、内核 `6.6.87.2-microsoft-standard-WSL2`，PASS exit 0；Debian：Node `v24.22.3`、OpenSSH `10.0p2`、同一 WSL2 内核后缀，PASS exit 0。范围为 dev-only 预检：不部署运行时、不握手协议、不打开 capability；Bridge、发行版内依赖部署、manifest ACK、异常清理与 Windows Electron/macOS 门禁依旧 BLOCKED。探针启动两次发行版均顺序进行且随即退出，不保留服务。
+
 ## W4 阶段报告
 
 本机验证与制品证据、评审闭环及发布决定汇总于[阶段交付报告](./2026-11-25-windows-ssh-initiator-report.md)。支持平台、DSH 版本合同与 CHANGELOG 均未改；Windows capability 门禁保持关闭。
