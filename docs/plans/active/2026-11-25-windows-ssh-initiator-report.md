@@ -16,9 +16,9 @@ B 提供 System32 可执行路径和严格、无 ControlMaster 参数的 Helper 
 | --- | --- | --- | --- |
 | W0 | BLOCKED | `013f59d` | 两版上游发包源码比较完成；接续原生探针原始输出见[计划 W0](./2026-11-25-windows-ssh-initiator.md#w0-阶段报告)；完整门禁未过 |
 | W1 | PASS（共用接缝、本机回归） | `4a4bd02` | 真实 Cordis/provider 挂载合同、SFTP 注入、关闭/准入用例；非全平台矩阵 |
-| W2 | BLOCKED | `cbf0a10`、`edd83e6` 的接续工作区 | 发起端身份投影与 POSIX IPC owner–follower 合同通过；x64 NTFS 钉扎目录的句柄相对文件原语（相对打开／独占暂存／不替换发布）真机验证，见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告)；ACL、选择持久化、传输接线、切换及 Win32 多 Host 复验未完成 |
+| W2 | BLOCKED | `cbf0a10`、`edd83e6`、`2771bda` | 发起端身份投影与 POSIX IPC owner–follower 合同通过；x64 NTFS 钉扎目录的句柄相对文件原语（相对打开／独占暂存／不替换发布）真机验证，见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告)；ACL、选择持久化、传输接线、切换及 Win32 多 Host 复验未完成 |
 | W3-B | BLOCKED | `4e3c9e7`、`246577e` 的评审修订 | 原生命令探针与 Windows Node TLS 本机回环通过；经 OpenSSH 的官方 Helper 探针、SftpClient 与三路 TLS Relay 已在测试设施实测通过（见[计划 W3-B](./2026-11-25-windows-ssh-initiator.md#w3-b-阶段报告)）；以上为传输证明，仍缺 Electron、生产接线、Personal SSH 适配与管理面 |
-| W3-C | BLOCKED | `246577e` | 原生只读枚举与精确选择校验通过；缺双发行版、发行版内依赖与 Bridge 部署、协议/ACK、管理、重连和清理 |
+| W3-C | BLOCKED | `246577e` | 原生只读枚举与精确选择校验通过；绝对路径 Node + 65537 字节 stdin/stdout 探针已在 Ubuntu 与 Debian 双发行版通过（见计划 R0 接续）；Bridge、发行版内依赖部署、协议/ACK、管理、重连和清理仍未验收 |
 | W4 | BLOCKED | `b7816f8`、本报告提交 | 接续 Windows 本机窄门禁与 POSIX 合同复验；Windows Settings、端到端矩阵与正式放行未完成 |
 
 ## 4. 实际测试与退出验收
@@ -56,21 +56,25 @@ scratch 首轮未设 `DSH_TEST_FIXTURE_PARENT`，11 个 fixture 环境准备失�
 
 接续核对（基准 `edd83e6`）：Windows x64 原生 NTFS 句柄相对文件原语（专用父句柄 + `NtCreateFile`/`NtSetInformationFile` 相对打开与发布）与 W3-B 传输层实测（官方 Helper 7 参探针、SftpClient v3、三路 SSH Relay + TLS PSK Helper 流程）的证据、复跑计数与范围声明见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告)与[计划 W3-B](./2026-11-25-windows-ssh-initiator.md#w3-b-阶段报告)接续记录；本文不重复证据。实测缩窄了 §6 的实物阻塞（隔离 SSH fixture 与双发行版 Linux Node 已具），不改变任何一行门禁状态。
 
+接续核对（基准 `2771bda`，W4 合格回归首跑）：Win32 顺序链 `compat:check`/`lint`/`typecheck`/`build`/`licenses:check`/`docs:check`/`pack:check`/`smoke:packed` 各 exit 0（打包 338 成员、smoke 122 通过、1 Windows ACL runner 环境跳过）；`pnpm test` exit 1 —— 2399 通过、509 跳过、1 失败：`remote-local-source-redirect` 的 `symlinkSync` EPERM（本机无符号链接特权/Developer Mode，环境限制）。Ubuntu WSL scratch `pnpm build` exit 0 后 `pnpm test` exit 1 —— 2776 通过、131 跳过、2 失败：`worktrees-metadata` 因 scratch git `2.43.0` 无 `worktree add --relative-paths`（git ≥2.48 才支持，环境版本缺口，非原生 Linux 结果）；`remote-follower-add-timeout` 计时断言 `3942ms<5500ms` 为满载并行下的墙钟抖动（隔离复跑 6225ms 通过，根因未证实）。测试可移植性修订三处：win32 重定向改 junction（目录重定向语义不变，免特权）、relative-format 用例改以 `git config` 显式构造同一不支持配置对（免 2.48 fixture CLI，拒绝语义不变）、计时断言改 `performance.now()` 单调钟（6000ms 延迟与 5500ms 断言不变）。定向复验：Win32 `pnpm exec vitest run tests/remote-local-source-redirect.spec.ts tests/worktrees-metadata.spec.ts` —— 20 通过、3 跳过，exit 0；Ubuntu scratch `pnpm exec vitest run tests/remote-follower-add-timeout.spec.ts tests/worktrees-metadata.spec.ts tests/remote-local-source-redirect.spec.ts` —— 25 通过、1 跳过，exit 0。未做第二次全量套件；无真实 SSH E2E PASS。
+
 ## 5. 评审
 
 W1 独立评审的同步异常、ACK 合同、结构检查和官方挂载覆盖已处理，见 `4a4bd02` 和计划复验。W2/W3 独立评审没有发现打开现有生产门禁的回归；落实统一发行版名称校验、UTF-16LE 单行、SystemRoot 点分量拒绝、显式 fixture SSH 配置与关闭上界（`246577e`）。中等严重度遗留发现已关闭：有效发起端身份现贯穿 `RemoteControlPlane` 配置、操作前刷新、owner hello 与 `loadPersonalManifest` 的加载/缓存键，owner 与 follower 对同一摘要达成一致；同时关闭 Windows 刷新在平台延期状态下发布空清单的泄漏（configure 后 refresh 直接 `disabled`，含 win32 用例断言）。W4 全量套件发现缺 `initiator-mismatch` 文案，`b7816f8` 补八语言，定向复验通过；修正后未重复全量。
 
 ## 6. 恢复与限制
 
-实物阻塞已缩窄：隔离 SSH fixture 与两个真实用户发行版内的 Linux Node 均已提供并完成传输层证明（见计划 R0/W3-B 接续记录），仍未确认支持版本的 Windows Electron Host（B/C 的 Electron 门禁）、原生 macOS 回归环境及 macOS SSH 目标（矩阵中对应各格均未运行）。W2 剩余原生 ACL 与配置读写、选择持久化与 Win32 多 Host／在飞代次（钉扎目录文件原语已验证但未接线，ARM64 未验）；W3-B 剩余经 OpenSSH 的 Helper/Relay/PSK/Askpass 与 SFTP 扩展的生产接线验收（测试设施传输证明不等于生产验收）；W3-C 剩余 WSL 版本判定、精确 Linux 依赖树、Bridge 与 manifest ACK、异常清理。补齐缺失环境后再运行尚未执行的探针。Helper 实测只使用隔离 SSH 服务和测试配置，不复用个人密钥。完成上述门禁后再做 Settings、双发行版和 Node/Electron 全旅程。无运行条件的测试维持 `NOT_RUN`，不得以 POSIX 模拟替代。
+实物阻塞已缩窄：隔离 SSH fixture 与两个真实用户发行版内的 Linux Node 均已提供并完成传输层证明（见计划 R0/W3-B 接续记录），仍未确认支持版本的 Windows Electron Host（B/C 的 Electron 门禁）、原生 macOS 回归环境及 macOS SSH 目标（矩阵中对应各格均未运行）。只读元数据：已安装桌面 ASAR 为 `@deepseek-ai/dsh-desktop` `0.2.2-rc.5`，其独立 CLI runtime 的 Node 元数据为 `24.21.0`；这是静态事实，不构成 Electron 启动、Cordis 运行时或 SSH 证明，也不构成"不存在安装"的证据。W2 剩余原生 ACL 与配置读写、选择持久化与 Win32 多 Host／在飞代次（钉扎目录文件原语已验证但未接线，ARM64 未验）；W3-B 剩余经 OpenSSH 的 Helper/Relay/PSK/Askpass 与 SFTP 扩展的生产接线验收（测试设施传输证明不等于生产验收）；W3-C 剩余 WSL 版本判定、精确 Linux 依赖树、Bridge 与 manifest ACK、异常清理。补齐缺失环境后再运行尚未执行的探针。Helper 实测只使用隔离 SSH 服务和测试配置，不复用个人密钥。完成上述门禁后再做 Settings、双发行版和 Node/Electron 全旅程。无运行条件的测试维持 `NOT_RUN`，不得以 POSIX 模拟替代。
 
 ## 7. 发布决定
 
 - POSIX Regression：BLOCKED（此次 POSIX 定向合同通过，Linux/macOS 完整原生回归未跑）。
 - Windows Native OpenSSH：BLOCKED（命令探针、Node 本机 TLS 与测试设施内官方 Helper/SftpClient/TLS Relay 传输证明通过；Electron、生产接线及 E2E 尚未实测）。
-- WSL Bridge：BLOCKED（只读枚举通过；双发行版及 Bridge 未验收）。
+- WSL Bridge：BLOCKED（只读枚举与双发行版绝对 Node/stdout 探针通过；Bridge 及发行版内部署未验收）。
 - Overall：BLOCKED；不满足本功能合并或正式发布条件。
 
 ## 8. Git 交付
 
 基线 `287b39a73b407736b0fc20afc0bfab75283d4d97`，分支 `feat/windows-ssh-initiator`，接续前最后一个代码提交 `b7816f8`。接续从已推送到 origin 的分支提交 `6e8957b` 开始；本次 W2 代码、测试与证据同一提交，提交主题 `feat(ssh): bind the effective initiator to the remote control plane`。本轮未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。未追踪构建和环境资料未列入提交。
+
+再次接续（基准 `c7cb184` 起的 R0 恢复核对后）：已评审落库提交为 `92a7ea1`（复测基线修正）、`edd83e6`（有效发起端绑定个人配置提交）、`2771bda`（钉扎目录句柄相对 NTFS 暂存原语）；本批 W4 基线复验与三处测试可移植性修订（junction、relative-format `git config` 对、`performance.now()`）截至记录时未提交。未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。

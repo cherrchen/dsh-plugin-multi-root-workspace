@@ -160,7 +160,7 @@ describe('checkout activation', () => {
     expectActive(second, 'linked')
   })
 
-  it('refuses bare-derived linked worktrees and --relative-paths version 1', () => {
+  it('refuses a linked worktree derived from a bare repository', () => {
     const area = fixture('metadata-bare')
     const bare = join(area.base, 'bare.git')
     git(area.base, ['init', '-q', '--bare', bare])
@@ -171,13 +171,21 @@ describe('checkout activation', () => {
     const bareWorktree = join(area.base, 'bare-wt')
     git(bare, ['worktree', 'add', '-q', bareWorktree, 'main'])
     expectInactive(bareWorktree, 'unsupported-layout')
+  })
 
+  it('refuses a linked worktree whose common config requires relative-worktree format 1', () => {
+    const area = fixture('metadata-relative-format')
     const relativeBase = join(area.base, 'relative')
     initRepo(relativeBase)
     const relativeWorktree = join(area.base, 'relative-wt')
-    git(relativeBase, ['worktree', 'add', '-q', '--relative-paths', relativeWorktree, '-b', 'relative'])
+    git(relativeBase, ['worktree', 'add', '-q', relativeWorktree, '-b', 'relative'])
+    expectActive(relativeWorktree, 'linked')
+    // The unsupported gate is the common-config pair itself; constructing it
+    // directly keeps the case off the git ≥2.48 --relative-paths fixture CLI.
+    git(relativeBase, ['config', 'core.repositoryformatversion', '1'])
+    git(relativeBase, ['config', 'extensions.relativeWorktrees', 'true'])
     const version = readFileSync(join(relativeBase, '.git', 'config'), 'utf8')
-    expect(version).toContain('relativeWorktrees')
+    expect(version).toMatch(/relativeworktrees\s*=\s*true/i)
     expectInactive(relativeWorktree, 'unsupported-config')
   })
 

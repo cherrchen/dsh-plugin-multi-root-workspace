@@ -142,7 +142,7 @@ function redirect() {
   // The path the registry recorded: the canonical form of the dir AS REGISTERED.
   const canonical = realpathSync(data)
   renameSync(data, `${data}.moved`)
-  symlinkSync(other, data)
+  symlinkSync(other, data, process.platform === 'win32' ? 'junction' : 'dir')
   return { data, other, canonical }
 }
 
@@ -162,7 +162,7 @@ describe('remote_copy refuses a redirected local source root', () => {
       mkdirSync(other)
       writeFileSync(join(other, 'secret.txt'), 'outside-secret')
       renameSync(data, `${data}.moved`)
-      symlinkSync(other, data)
+      symlinkSync(other, data, process.platform === 'win32' ? 'junction' : 'dir')
 
       // list() is a read of the in-memory state — the swap is invisible until refresh.
       const cached = stack.registry.list(fixture.workspace).find(entry => entry.aliasId === 'data')!

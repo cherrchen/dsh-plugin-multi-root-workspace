@@ -183,6 +183,8 @@ node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper <fixture-ssh
 
 本机验证与制品证据、评审闭环及发布决定汇总于[阶段交付报告](./2026-11-25-windows-ssh-initiator-report.md)。支持平台、DSH 版本合同与 CHANGELOG 均未改；Windows capability 门禁保持关闭。
 
+接续（基准 `2771bda`，W4 合格回归首跑，生产代码未动）：Win32 顺序链 `compat:check`/`lint`/`typecheck`/`build`/`licenses:check`/`docs:check`/`pack:check`/`smoke:packed` 各 exit 0（打包 338 成员、smoke 122 通过、1 Windows ACL runner 环境跳过）；`pnpm test` exit 1 —— 2399 通过、509 跳过、1 失败（`remote-local-source-redirect` 的 `symlinkSync` EPERM，本机无符号链接特权）。Ubuntu WSL scratch（816 个受控文件与 HEAD 逐字节一致）`pnpm build` exit 0、`pnpm test` exit 1 —— 2776 通过、131 跳过、2 失败：scratch git `2.43.0` 缺 `worktree add --relative-paths`（环境版本缺口）；follower-add 计时断言满载墙钟抖动（隔离复跑通过）。三处测试可移植性修订（junction、relative-format `git config` 对、`performance.now()`），定向复验 Win32 20 通过/3 跳过与 Ubuntu 25 通过/1 跳过均 exit 0；未做第二次全量套件，拒绝与跳过均未放宽。
+
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。

@@ -9,6 +9,7 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nativeHostAvailability, storeIdentity } from '../src/authority/native.ts'
@@ -64,9 +65,9 @@ describe.skipIf(process.platform === 'win32')('follower remote-add outlives the 
     expect(follower.registry.authority.kind).toBe('follower')
     expect(follower.registry.remoteStatus.state).toBe('ready')
 
-    const started = Date.now()
+    const started = performance.now()
     const snapshot = await follower.registry.addRemote(fixture.workspace, REF)
-    const elapsed = Date.now() - started
+    const elapsed = performance.now() - started
 
     // Past the old uniform 5 s timer, yet the request completed normally.
     expect(elapsed).toBeGreaterThanOrEqual(5_500)
