@@ -103,12 +103,13 @@ export function readWindowsPathIdentity(api: NativeApi, handle: NativePointer): 
  * spelling the caller expected. Anything else — a junction-resolved target, a
  * UNC share, a device path — is a refusal, never an assumption.
  */
-function readFinalPathName(api: NativeApi, handle: NativePointer, expected: string): void {
+export function assertWindowsHandlePath(api: NativeApi, handle: NativePointer, expected: string): void {
   let capacity = 260
   for (;;) {
     const buffer = Buffer.alloc(capacity * 2)
     const written = api.getFinalPathNameByHandleW!(handle, buffer, capacity, 0)
     if (written === 0) throw new Error(`GetFinalPathNameByHandleW(${expected}) failed (Win32 ${api.getLastError!()})`)
+    if (written > 32768) throw new Error(`handle path exceeds the final-name bound: ${expected}`)
     if (written >= capacity) {
       capacity = written + 1
       continue
@@ -116,10 +117,10 @@ function readFinalPathName(api: NativeApi, handle: NativePointer, expected: stri
     const name = buffer.subarray(0, written * 2).toString('utf16le')
     const finalPath = name.startsWith(DOS_PREFIX) ? name.slice(DOS_PREFIX.length) : name
     if (finalPath.startsWith('UNC\\') || finalPath.startsWith('\\\\')) {
-      throw new Error(`deny path ancestor resolves to a non-local device: ${expected}`)
+      throw new Error(`path resolves to a non-local device: ${expected}`)
     }
     if (finalPath.toLowerCase() !== expected.toLowerCase()) {
-      throw new Error(`deny path ancestor resolves to "${finalPath}" instead of "${expected}"`)
+      throw new Error(`path resolves to "${finalPath}" instead of "${expected}"`)
     }
     return
   }
@@ -171,7 +172,7 @@ function closeAll(api: NativeApi, handles: readonly NativePointer[]): Error[] {
 }
 
 /**
- * Open a pin handle on every ancestor of every deny root — including the deny
+ * Open a pin handle on every ancestor of every `roots` path — including each
  * root itself — and hold them all until {@link WindowsPathGuard.close}. Each
  * handle is opened with GENERIC_READ, read+write sharing, and a null security
  * descriptor so it is non-inheritable; the missing DELETE sharing is what
@@ -186,8 +187,7 @@ function closeAll(api: NativeApi, handles: readonly NativePointer[]): Error[] {
  * other component already holds — closes every earlier pin in reverse order
  * and refuses, keeping the launch fail-closed before spawn.
  */
-export function pinWindowsDenyPaths(native: WindowsNative, roots: readonly string[]): WindowsPathGuard {
-  const api = pathGuardBindings(native)
+export function pinWindowsDirectoryChain(api: NativeApi, roots: readonly string[]): WindowsPathGuard {
   const chain = denyPathChain(roots)
   const handles: NativePointer[] = []
   try {
@@ -200,19 +200,19 @@ export function pinWindowsDenyPaths(native: WindowsNative, roots: readonly strin
       handles.push(handle)
       const identity = readWindowsPathIdentity(api, handle)
       if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
-        throw new Error(`deny path ancestor is a reparse point: ${path}`)
+        throw new Error(`path ancestor is a reparse point: ${path}`)
       }
       if ((identity.attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) {
-        throw new Error(`deny path ancestor is not a directory: ${path}`)
+        throw new Error(`path ancestor is not a directory: ${path}`)
       }
       const flags = Buffer.alloc(4)
       if (api.getHandleInformation!(handle, flags) === 0) {
         throw new Error(`GetHandleInformation(${path}) failed (Win32 ${api.getLastError!()})`)
       }
       if ((flags.readUInt32LE() & HANDLE_FLAG_INHERIT) !== 0) {
-        throw new Error(`deny path handle is inheritable: ${path}`)
+        throw new Error(`path handle is inheritable: ${path}`)
       }
-      readFinalPathName(api, handle, path)
+      assertWindowsHandlePath(api, handle, path)
     }
   } catch (primary) {
     const cleanup = closeAll(api, handles)
@@ -233,4 +233,9 @@ export function pinWindowsDenyPaths(native: WindowsNative, roots: readonly strin
       if (errors.length > 0) throw new AggregateError(errors, 'WindowsPathGuard close failed')
     },
   }
+}
+
+/** {@link pinWindowsDirectoryChain} on the confined process's native bindings. */
+export function pinWindowsDenyPaths(native: WindowsNative, roots: readonly string[]): WindowsPathGuard {
+  return pinWindowsDirectoryChain(pathGuardBindings(native), roots)
 }

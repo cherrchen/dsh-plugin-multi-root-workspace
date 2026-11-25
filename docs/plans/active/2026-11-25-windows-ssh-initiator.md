@@ -131,6 +131,10 @@ POSIX 旧行为未动：不传 `initiator` 时摘要与投影逐字节一致（�
 
 验证（基准 `92a7ea1`）：win32 `pnpm lint` / `pnpm typecheck` / `pnpm docs:check` 各 exit 0；`pnpm exec vitest run tests/remote-manifest.spec.ts tests/remote-personal-stat-cache.spec.ts` —— 2 文件 46 通过、6 跳过，exit 0（win32 跳过项不计通过）。Ubuntu 隔离 scratch（Node `24.22.3` x64 / pnpm `11.25.0` / frozen-lockfile 依赖树，`DSH_TEST_FIXTURE_PARENT=/var/tmp`）`pnpm exec vitest run tests/remote-personal.spec.ts tests/remote-personal-ops.spec.ts tests/remote-personal-stat-cache.spec.ts` —— 3 文件 113 通过、0 跳过，exit 0，含新增 store 级身份投影用例、mutate 换绑冲突与同身份成功用例、Helper 提交 `initiator changed` 分支（结构化 `personal-config-conflict`，远端状态 `verified`、Host 注册 `unconfirmed`、文件保持 revision 0）。Registry/compat 与 Windows capability 门禁保持关闭。
 
+接续（基准 `edd83e6`，开发者侧原生文件基础，未接线生产）：新增 `src/compat/windows-file-io.ts`，在经校验的目录对象上提供句柄相对的 Win32 原语——目录经 `pinWindowsDirectoryChain`（由 `pinWindowsDenyPaths` 复用的同一实现）钉扎全链，`GENERIC_READ` + `FILE_SHARE_READ|FILE_SHARE_WRITE`、不授 DELETE 共享：钉住的是目录对象本身的移动，子项改名仍可进行。另持一个经同一规范路径与身份复核的专用父句柄；文件一律以 `NtCreateFile` 相对该父句柄打开（UNICODE_STRING / OBJECT_ATTRIBUTES 经 koffi alloc/encode/address 编排，`OBJ_DONT_REPARSE|OBJ_CASE_INSENSITIVE`，`FILE_OPEN_REPARSE_POINT|FILE_NON_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT`，FILE_CREATE/FILE_OPEN），发布用 `NtSetInformationFile` FileRenameInformation（RootDirectory=父句柄、仅相对文件名、ReplaceIfExists=FALSE）后以同句柄规范路径复核——不存在任何绝对路径回退。暂存句柄 `GENERIC_READ|GENERIC_WRITE|DELETE|SYNCHRONIZE` + 仅 `FILE_SHARE_DELETE`（CREATE_NEW 独占、不授数据共享）；源句柄 `GENERIC_READ|SYNCHRONIZE` + `FILE_SHARE_READ`。守卫覆盖：磁盘文件、非 reparse、非目录、`links===1`、关闭后拒绝、发布后可 `assertAt` 复核、`removeOnClose` 发布后拒绝、目录在存活子句柄时 close 拒绝 `EBUSY`。评审修复一并合入：打开与改名均改为相对已验证目录对象的 NT 调用；`FILE_SYNCHRONOUS_IO_NONALERT` 实测要求 DesiredAccess 显式携带 `SYNCHRONIZE`（否则 Win32 87）；词法名上限 255 UTF-16 单元；单个尾部分隔符归一、重复分隔拒绝；源文件 `\0` 与 `\u00b9\u00b2\u00b3` 字面量修正。
+
+验证（基准 `edd83e6`，Windows x64 真机，隔离 Node `24.22.3` + pnpm `11.25.0`）：`pnpm exec vitest run tests/windows-ssh-file-io.spec.ts tests/windows-ssh-initiator.spec.ts tests/windows-native-adapter.spec.ts` —— 3 文件 50 通过、0 失败，exit 0（file-io 6 用例：词法守卫套件 + 真实 NTFS 套件含暂存写/回读/状态稳定、不替换发布且目标逐字节不变、发布后 `removeOnClose` 拒绝、junction 与多链接源拒绝、普通只读共享并存、父目录钉扎期间 `renameSync` 拒绝、存活子句柄时 close 拒绝）；`pnpm exec oxlint` 三个触及文件 exit 0；`pnpm typecheck` exit 0；`git diff --check` 干净；源文件零 NUL 字节。范围声明：本切片仅为开发者侧 x64 NTFS 文件原语；ARM64、产品接线、ACL、端到端传输均未验收，不接入 capability/PersonalConfig/传输，Windows fail-closed 语义不变。
+
 ## W3-B 阶段报告
 
 基准 HEAD `cbf0a10`（W2 提交后，工作区干净）。本轮为受限开发切片：只交付 Windows OpenSSH 命令构造与官方 Helper 控制面校验，未做任何生产启用、TLS PSK、SFTP 或管理面声明。
@@ -154,6 +158,8 @@ node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper <fixture-ssh
 评审修复（W3-B 范围，已合入工作区）：`windows-openssh-helper` 参数由 6 增至 7（新增 fixture 配置，经 `windowsOpenSshHelperArgs` 盘符校验后作为 `-F` 传递）；spawn 追加身份固定选项；`SystemRoot` 校验追加 `.`/`..` 段拒绝。剩余 `NOT_RUN` 原生缺口不变。
 
 接续的原生命令探针见 W0。Windows Node 运行已有 TLS PSK 兼容测试通过，包含本机回环握手；这不是经 OpenSSH 的 Helper 流测试。隔离目标的官方 Helper、SSH 流转发、Node/Electron 间的 PSK、SFTP 扩展、Askpass、配置同源和异常清理仍未验收；生产路径和 capability 保持关闭。
+
+接续实测环境（开发者手工验证；IP、登录细节、私有路径与凭据不写入仓库）：Windows 11 x64 真机，PATH 与隔离 SHA-256 校验的 Node 均为 `24.22.3`，System32 `OpenSSH_for_Windows_9.5p2`；对端为独立 VPS 上严格 fixture 配置 + 专用密钥 + 非 root 运行的 Debian x64 `OpenSSH_10.0p2 Debian-7+deb13u4`，主机密钥经用户控制台指纹只读核验后才进入专用 config/known_hosts；官方 Helper 取 `0.2.3-alpha.2` 精确条目，SHA-256 `8cf436d3657343765ea0031bcc6e78edb20580fb9c2595fd7bb08b193021f40e` 与已安装 Host 字节一致。按本节命令实际执行恰 7 参 `node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper …`，输出 `PASS: official Helper stdio RPC, identity, heartbeat and close acknowledgements`，exit 0。同一专用配置与二进制下的手工集成：仓库 SftpClient v3 完成真实 EXCL 创建、回读、fsync、hardlink 不替换与清理，exit 0；Helper `process.prepare`/`start`/`done`/`wait` 经三路独立 SSH Node Relay（`Duplex.from` 转发）与 TLS 1.2 `PSK-AES256-GCM-SHA384` 完成二进制输入 EOF、stdout/stderr 区分与关闭，exit 0。以上为传输层证明，不是生产 Windows 后端、Electron、工具、管理面或 E2E 验收；生产路径和 capability 保持关闭。
 
 ## W3-C 阶段报告
 

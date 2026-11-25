@@ -1,0 +1,399 @@
+/** Win32 NTFS file state, staged writes and no-replace publish, all by handle.
+ *
+ * Foundational primitives for the Windows initiator: a source read handle and
+ * an exclusive staging handle inside a pinned, NTFS-verified directory. The
+ * directory's ancestor chain is pinned read/write-shared but never
+ * delete-shared for the object's whole lifetime — deleting or moving a pinned
+ * directory object itself is refused — and a dedicated, identity-verified
+ * parent handle anchors every child operation: files are opened by `NtCreateFile`
+ * relative to it and renamed by `NtSetInformationFile` relative to it, so no
+ * absolute path is ever re-resolved against a mutable ancestor while mutating.
+ *
+ * Nothing here is wired into capability, PersonalConfig, or transfers.
+ * win32 x64/arm64 only; koffi is resolved lazily through the host copy.
+ */
+
+import { win32 } from 'node:path'
+import { loadHostKoffiSync, type Koffi } from './koffi.ts'
+import { assertWindowsHandlePath, pinWindowsDirectoryChain, readWindowsPathIdentity, type WindowsPathGuard } from './windows-path-guard.ts'
+import type { NativeApi, NativeFunction, NativePointer } from './windows-native.ts'
+
+const GENERIC_READ = 0x80000000
+/** GENERIC_READ | SYNCHRONIZE — FILE_SYNCHRONOUS_IO_NONALERT opens require the
+ * SYNCHRONIZE right or NtCreateFile fails INVALID_PARAMETER. */
+const SOURCE_ACCESS = 0x80100000
+/** GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE — the stage must read
+ * back its own bytes, rename itself and mark itself delete-on-close. */
+const STAGE_ACCESS = 0xc0110000
+const SHARE_READ = 0x1
+const SHARE_READ_WRITE = 0x3
+/** FILE_SHARE_DELETE — a rename-by-handle is itself a delete operation, so the
+ * stage handle must permit it; still no read or write sharing for anyone else. */
+const SHARE_DELETE = 0x4
+const OPEN_EXISTING = 3
+/** FILE_OPEN (relative open) / FILE_CREATE (relative create). */
+const NT_OPEN = 1
+const NT_CREATE = 2
+/** BACKUP_SEMANTICS | OPEN_REPARSE_POINT for the parent handle. */
+const HANDLE_FLAGS = 0x02200000
+/** FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE |
+ * FILE_SYNCHRONOUS_IO_NONALERT for relative file opens. */
+const NT_OPEN_OPTIONS = 0x200060
+const FILE_ATTRIBUTE_NORMAL = 0x80
+const FILE_TYPE_DISK = 1
+const FILE_ATTRIBUTE_DIRECTORY = 0x10
+const FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+const FILE_BEGIN = 0
+const FILE_INFO_BASIC = 0
+const FILE_INFO_DISPOSITION = 4
+const NT_INFO_RENAME = 10
+const DRIVE_FIXED = 3
+/** OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE. */
+const OBJ_ATTRIBUTES = 0x1040
+/** DOS device basenames (with extension or trailing space already split off). */
+const DOS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])$/iu
+
+const invalidPath = (): Error => Object.assign(new Error('Invalid local Windows path'), { code: 'EINVAL' })
+
+/** A single lexical file name segment — never a path, stream, or device, and
+ * short enough to fit a UNICODE_STRING MaximumLength. */
+export function checkWindowsFileName(name: string): void {
+  if (name.length === 0 || name.length > 255 || name === '.' || name === '..' || /[<>:"/\\|?*]/.test(name)
+    || /[. ]$/.test(name) || DOS_DEVICE.test(name.split('.', 1)[0]!.trimEnd())) {
+    throw invalidPath()
+  }
+  for (const char of name) {
+    const code = char.charCodeAt(0)
+    if (code < 32 || code === 127) throw invalidPath()
+  }
+}
+
+/** Canonical drive-absolute DOS spelling; UNC, ADS, devices and traversal refuse. */
+export function normalizeWindowsFilePath(path: string): string {
+  const raw = path.replaceAll('/', '\\')
+  if (!/^[a-z]:\\/i.test(raw)) throw invalidPath()
+  // One trailing separator normalizes away; a repeated one leaves an empty
+  // segment that refuses below.
+  const trimmed = raw.length > 3 && raw.endsWith('\\') ? raw.slice(0, -1) : raw
+  if (trimmed.length <= 3) return `${trimmed[0]}:\\`
+  for (const segment of trimmed.slice(3).split('\\')) checkWindowsFileName(segment)
+  return trimmed
+}
+
+/** Live byte state of a bound file, read fresh on every call. */
+export interface WindowsFileState {
+  readonly size: bigint
+  readonly links: number
+  readonly volumeSerial: number
+  readonly fileIndex: bigint
+  /** 100ns FILETIME units, signed like the kernel reports them. */
+  readonly lastWrite: bigint
+  readonly change: bigint
+}
+
+/** One open file bound to its parent directory. */
+export interface WindowsBoundFile {
+  readonly path: string
+  readonly stage: boolean
+  read(buffer: Buffer, position: number): number
+  write(buffer: Buffer, position: number): void
+  flush(): void
+  state(): WindowsFileState
+  /** Verify the handle still sits at `directory/name`. */
+  assertAt(name: string): void
+  /** Publish the staged bytes under `name`; never replaces an existing file. */
+  renameNoReplace(name: string): void
+  /** Mark the staged file delete-on-close; refused once published. */
+  removeOnClose(): void
+  close(): void
+}
+
+/** A pinned NTFS directory that hands out source and staging file handles. */
+export interface WindowsFileDirectory {
+  readonly path: string
+  openRead(name: string): WindowsBoundFile
+  createStage(name: string): WindowsBoundFile
+  /** Refused while any handed-out file handle is still open. */
+  close(): void
+}
+
+interface WindowsFileBindings {
+  readonly api: NativeApi
+  readonly koffi: Koffi
+}
+
+let nativeBindings: WindowsFileBindings | undefined
+
+function bindings(): WindowsFileBindings {
+  if (nativeBindings !== undefined) return nativeBindings
+  const koffi = loadHostKoffiSync()
+  const kernel32 = koffi.load('kernel32.dll')
+  const ntdll = koffi.load('ntdll.dll')
+  const bind = (library: ReturnType<Koffi['load']>, name: string, returns: string, args: readonly string[]): NativeFunction =>
+    library.func(name, returns, [...args]) as unknown as NativeFunction
+  const api: NativeApi = {
+    createFileW: bind(kernel32, 'CreateFileW', 'intptr', ['str16', 'uint32', 'uint32', 'void*', 'uint32', 'uint32', 'void*']),
+    getFileInformationByHandle: bind(kernel32, 'GetFileInformationByHandle', 'int', ['intptr', 'void*']),
+    getFileInformationByHandleEx: bind(kernel32, 'GetFileInformationByHandleEx', 'int', ['intptr', 'int', 'void*', 'uint32']),
+    getFinalPathNameByHandleW: bind(kernel32, 'GetFinalPathNameByHandleW', 'uint32', ['intptr', 'void*', 'uint32', 'uint32']),
+    getHandleInformation: bind(kernel32, 'GetHandleInformation', 'int', ['intptr', 'void*']),
+    getFileType: bind(kernel32, 'GetFileType', 'uint32', ['intptr']),
+    setFilePointerEx: bind(kernel32, 'SetFilePointerEx', 'int', ['intptr', 'int64', 'void*', 'uint32']),
+    readFile: bind(kernel32, 'ReadFile', 'int', ['intptr', 'void*', 'uint32', 'void*', 'void*']),
+    writeFile: bind(kernel32, 'WriteFile', 'int', ['intptr', 'void*', 'uint32', 'void*', 'void*']),
+    flushFileBuffers: bind(kernel32, 'FlushFileBuffers', 'int', ['intptr']),
+    setFileInformationByHandle: bind(kernel32, 'SetFileInformationByHandle', 'int', ['intptr', 'int', 'void*', 'uint32']),
+    closeHandle: bind(kernel32, 'CloseHandle', 'int', ['intptr']),
+    getDriveTypeW: bind(kernel32, 'GetDriveTypeW', 'uint32', ['str16']),
+    getVolumeInformationW: bind(kernel32, 'GetVolumeInformationW', 'int', ['str16', 'void*', 'uint32', 'void*', 'void*', 'void*', 'void*', 'uint32']),
+    getLastError: bind(kernel32, 'GetLastError', 'uint32', []),
+    ntCreateFile: bind(ntdll, 'NtCreateFile', 'int32', ['void*', 'uint32', 'void*', 'void*', 'void*', 'uint32', 'uint32', 'uint32', 'uint32', 'void*', 'uint32']),
+    ntSetInformationFile: bind(ntdll, 'NtSetInformationFile', 'int32', ['intptr', 'void*', 'void*', 'uint32', 'int32']),
+    rtlNtStatusToDosError: bind(ntdll, 'RtlNtStatusToDosError', 'uint32', ['int32']),
+  }
+  return nativeBindings = { api, koffi }
+}
+
+const isInvalidHandle = (handle: NativePointer): boolean =>
+  handle === null || handle === undefined
+    || BigInt(handle as bigint) === -1n || BigInt(handle as bigint) === 0n
+    || BigInt(handle as bigint) === 0xffffffffffffffffn
+
+/** Win32 status → errno code; `status` is either GetLastError or the
+ * RtlNtStatusToDosError mapping of an NTSTATUS — never file bytes. */
+function failure(api: NativeApi, operation: string, status = Number(api.getLastError!())): never {
+  const code = status === 2 || status === 3 ? 'ENOENT'
+    : status === 80 || status === 183 ? 'EEXIST'
+    : status === 32 || status === 33 ? 'EBUSY'
+    : status === 5 ? 'EACCES'
+    : status === 39 || status === 112 ? 'ENOSPC'
+    : 'EIO'
+  throw Object.assign(new Error(`${operation}: Win32 ${status}`), { code, win32: status })
+}
+
+/** Open `name` relative to the verified `parent` directory handle via
+ * NtCreateFile — the kernel resolves the name against the handle, so a mutable
+ * ancestor spelling can never be re-resolved mid-mutation. */
+function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name: string, stage: boolean): NativePointer {
+  const nameBytes = Buffer.from(`${name}\0`, 'utf16le')
+  const wide = koffi.alloc('uint8_t', nameBytes.length)
+  const unicode = koffi.alloc('uint8_t', 16)
+  try {
+    koffi.encode(wide, 'uint8_t', nameBytes, nameBytes.length)
+    // UNICODE_STRING { Length (no NUL), MaximumLength (with NUL), Buffer }.
+    const us = Buffer.alloc(16)
+    us.writeUInt16LE(nameBytes.length - 2, 0)
+    us.writeUInt16LE(nameBytes.length, 2)
+    us.writeBigUInt64LE(koffi.address(wide), 8)
+    koffi.encode(unicode, 'uint8_t', us, us.length)
+    // OBJECT_ATTRIBUTES { Length, RootDirectory, ObjectName, Attributes, … }.
+    const oa = Buffer.alloc(48)
+    oa.writeUInt32LE(oa.length, 0)
+    oa.writeBigUInt64LE(BigInt(parent as number), 8)
+    oa.writeBigUInt64LE(koffi.address(unicode), 16)
+    oa.writeUInt32LE(OBJ_ATTRIBUTES, 24)
+    const out = Buffer.alloc(8)
+    const status = api.ntCreateFile!(out, stage ? STAGE_ACCESS : SOURCE_ACCESS, oa, Buffer.alloc(16), null, FILE_ATTRIBUTE_NORMAL,
+      stage ? SHARE_DELETE : SHARE_READ, stage ? NT_CREATE : NT_OPEN, NT_OPEN_OPTIONS, null, 0)
+    if (status !== 0) failure(api, stage ? 'create relative stage' : 'open relative source', Number(api.rtlNtStatusToDosError!(status)))
+    return out.readBigInt64LE()
+  } finally {
+    koffi.free(unicode)
+    koffi.free(wide)
+  }
+}
+
+function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void): WindowsBoundFile {
+  let closed = false
+  let renamed = false
+  const live = (): void => {
+    if (closed) throw Object.assign(new Error('file handle is closed'), { code: 'EBADF' })
+  }
+  const stageOnly = (operation: string): void => {
+    if (!stage) throw Object.assign(new Error(`${operation} requires a staging file handle`), { code: 'EPERM' })
+  }
+  const seek = (position: number): void => {
+    if (!Number.isSafeInteger(position) || position < 0) throw invalidPath()
+    if (api.setFilePointerEx!(handle, position, null, FILE_BEGIN) === 0) failure(api, 'seek file')
+  }
+  return {
+    path, stage,
+    read(buffer, position) {
+      live()
+      seek(position)
+      const count = Buffer.alloc(4)
+      if (api.readFile!(handle, buffer, buffer.length, count, null) === 0) failure(api, 'read file')
+      return count.readUInt32LE(0)
+    },
+    write(buffer, position) {
+      live()
+      stageOnly('write file')
+      seek(position)
+      for (let offset = 0; offset < buffer.length;) {
+        const count = Buffer.alloc(4)
+        if (api.writeFile!(handle, buffer.subarray(offset), buffer.length - offset, count, null) === 0) failure(api, 'write file')
+        const written = count.readUInt32LE(0)
+        if (written === 0) throw Object.assign(new Error('write file: Win32 made no progress'), { code: 'EIO' })
+        offset += written
+      }
+    },
+    flush() {
+      live()
+      stageOnly('flush file')
+      if (api.flushFileBuffers!(handle) === 0) failure(api, 'flush file')
+    },
+    state() {
+      live()
+      const info = Buffer.alloc(52) // BY_HANDLE_FILE_INFORMATION
+      if (api.getFileInformationByHandle!(handle, info) === 0) failure(api, 'inspect file')
+      const basic = Buffer.alloc(40) // FILE_BASIC_INFO
+      if (api.getFileInformationByHandleEx!(handle, FILE_INFO_BASIC, basic, basic.length) === 0) failure(api, 'inspect file times')
+      return {
+        size: (BigInt(info.readUInt32LE(32)) << 32n) | BigInt(info.readUInt32LE(36)),
+        links: info.readUInt32LE(40),
+        volumeSerial: info.readUInt32LE(28),
+        fileIndex: (BigInt(info.readUInt32LE(44)) << 32n) | BigInt(info.readUInt32LE(48)),
+        lastWrite: basic.readBigInt64LE(16),
+        change: basic.readBigInt64LE(24),
+      }
+    },
+    assertAt(name) {
+      live()
+      checkWindowsFileName(name)
+      assertWindowsHandlePath(api, handle, win32.join(directory, name))
+    },
+    renameNoReplace(name) {
+      live()
+      stageOnly('rename file')
+      if (renamed) throw Object.assign(new Error('a published file cannot be renamed again'), { code: 'EPERM' })
+      checkWindowsFileName(name)
+      const nameBytes = Buffer.from(name, 'utf16le')
+      // FILE_RENAME_INFO: ReplaceIfExists=FALSE @0, RootDirectory=parent @8,
+      // FileNameLength (bytes) @16, UTF-16LE relative name @20.
+      const info = Buffer.alloc(Math.max(24, 20 + nameBytes.length + 2))
+      info.writeBigUInt64LE(BigInt(parent as number), 8)
+      info.writeUInt32LE(nameBytes.length, 16)
+      nameBytes.copy(info, 20)
+      const status = api.ntSetInformationFile!(handle, Buffer.alloc(16), info, info.length, NT_INFO_RENAME)
+      if (status !== 0) failure(api, 'rename file without replace', Number(api.rtlNtStatusToDosError!(status)))
+      renamed = true
+      try {
+        assertWindowsHandlePath(api, handle, win32.join(directory, name))
+      } catch (error) {
+        throw Object.assign(new Error('the published name could not be verified'), { code: 'publish-unverified', cause: error })
+      }
+    },
+    removeOnClose() {
+      live()
+      stageOnly('remove file')
+      if (renamed) throw Object.assign(new Error('a published file cannot be marked delete-on-close'), { code: 'EPERM' })
+      if (api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1) === 0) failure(api, 'mark file delete-on-close')
+    },
+    close() {
+      if (closed) return
+      if (api.closeHandle!(handle) === 0) failure(api, 'close file')
+      closed = true
+      onClosed()
+    },
+  }
+}
+
+/**
+ * Verify `path` is a canonical directory on a fixed local NTFS volume, pin its
+ * ancestor chain read/write-shared but never delete-shared (renames of the
+ * pinned objects themselves refuse), open a dedicated identity-verified parent
+ * handle, and hand out file handles relative to it. Refuses to close while any
+ * handed-out file handle is still open.
+ */
+export function openWindowsFileDirectory(path: string): WindowsFileDirectory {
+  if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
+    throw new Error('Windows NTFS file handles require win32 x64/arm64')
+  }
+  const { api, koffi } = bindings()
+  const directory = normalizeWindowsFilePath(path)
+  const drive = win32.parse(directory).root
+  if (api.getDriveTypeW!(drive) !== DRIVE_FIXED) {
+    throw invalidPath()
+  }
+  const fsName = Buffer.alloc(64)
+  if (api.getVolumeInformationW!(drive, null, 0, null, null, null, fsName, 32) === 0) {
+    failure(api, 'inspect volume filesystem')
+  }
+  if (fsName.toString('utf16le').split('\0', 1)[0] !== 'NTFS') {
+    throw new Error(`the Windows file directory requires an NTFS volume: ${drive}`)
+  }
+  let pins: WindowsPathGuard | undefined
+  let parent: NativePointer | undefined
+  try {
+    pins = pinWindowsDirectoryChain(api, [directory])
+    // Dedicated parent handle: same canonical-path and non-reparse directory
+    // verification as the pins, then it anchors every relative child call.
+    parent = api.createFileW!(directory, GENERIC_READ, SHARE_READ_WRITE, null, OPEN_EXISTING, HANDLE_FLAGS, null)
+    if (isInvalidHandle(parent)) failure(api, 'open file directory')
+    assertWindowsHandlePath(api, parent, directory)
+    const identity = readWindowsPathIdentity(api, parent)
+    if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || (identity.attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) {
+      throw new Error(`the Windows file directory is not a plain directory: ${directory}`)
+    }
+  } catch (error) {
+    try {
+      if (parent !== undefined && !isInvalidHandle(parent)) api.closeHandle!(parent)
+    } finally {
+      pins?.close()
+    }
+    throw error
+  }
+  let closed = false
+  let liveFiles = 0
+  const live = (): void => {
+    if (closed) throw Object.assign(new Error('file directory is closed'), { code: 'EBADF' })
+  }
+  const open = (name: string, stage: boolean): WindowsBoundFile => {
+    live()
+    checkWindowsFileName(name)
+    const candidate = win32.join(directory, name)
+    const handle = openRelative(koffi, api, parent!, name, stage)
+    try {
+      assertWindowsHandlePath(api, handle, candidate)
+      if (api.getFileType!(handle) !== FILE_TYPE_DISK) {
+        throw new Error(`the Windows file is not a disk file: ${candidate}`)
+      }
+      const identity = readWindowsPathIdentity(api, handle)
+      if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
+        throw new Error(`the Windows file is a reparse point: ${candidate}`)
+      }
+      if ((identity.attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) {
+        throw new Error(`the Windows file is a directory: ${candidate}`)
+      }
+      if (identity.links !== 1) {
+        throw new Error(`the Windows file has ${identity.links} links: ${candidate}`)
+      }
+    } catch (error) {
+      try {
+        if (stage) api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1)
+      } finally {
+        api.closeHandle!(handle)
+      }
+      throw error
+    }
+    liveFiles += 1
+    return boundFile(api, handle, parent!, directory, candidate, stage, () => { liveFiles -= 1 })
+  }
+  return {
+    path: directory,
+    openRead: name => open(name, false),
+    createStage: name => open(name, true),
+    close() {
+      if (closed) return
+      if (liveFiles > 0) {
+        throw Object.assign(new Error(`${liveFiles} file handle(s) still open`), { code: 'EBUSY' })
+      }
+      closed = true
+      try {
+        if (api.closeHandle!(parent!) === 0) failure(api, 'close file directory')
+      } finally {
+        pins!.close()
+      }
+    },
+  }
+}
