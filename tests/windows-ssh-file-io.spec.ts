@@ -194,9 +194,10 @@ describe.skipIf(process.platform !== 'win32')('native NTFS file I/O', () => {
     }
   })
 
-  it('publishes a protected private-key file the Windows OpenSSH tools still accept', () => {
+  it('publishes a protected private-key file the Windows OpenSSH tools still accept', (context) => {
     const root = tmp()
     const { keygen } = windowsOpenSshCommands()
+    if (!existsSync(keygen)) context.skip('Windows OpenSSH Client is not installed')
     const fixtureKey = join(root, 'fixture-key')
     execFileSync(keygen, ['-t', 'ed25519', '-N', '', '-f', fixtureKey], { stdio: 'ignore' })
     const keyBytes = readFileSync(fixtureKey)

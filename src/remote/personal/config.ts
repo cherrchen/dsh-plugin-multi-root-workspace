@@ -1,7 +1,8 @@
 /**
  * Personal custody (ADR-0049 §2): global SSH environments and Workspace
  * bindings have separate protected stores. Their snapshot feeds the shared
- * remote admission plane. POSIX only.
+ * remote admission plane. POSIX enforces uid/mode bits; Windows opens the
+ * same two stores through the verified private NTFS primitives instead.
  */
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync, type Stats } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -11,6 +12,7 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { isCanonicallyUnder } from '../../roots.ts'
 import { bindingSchema, ManifestError, parseDeploymentManifest, type DeploymentManifest } from '../manifest.ts'
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from '../initiator/identity.ts'
+import { openWindowsPersonalFiles, type WindowsPersonalFiles } from './windows-config-file.ts'
 import { RegistryAuthorityLease, RegistryLeaseContendedError } from '../../registry-lease.ts'
 
 const hostName = z.string().min(1).max(253).regex(/^\S+$/).refine(value => !value.startsWith('-'), 'hostname must not start with "-"')
@@ -134,6 +136,15 @@ export function managedAlias(environment: PersonalEnvironment): string {
  * uid and not group/other-writable, and never inside a bound local primary.
  */
 export function checkPersonalFileProtection(path: string, bindings: readonly { primary: string }[] = []): void {
+  if (process.platform === 'win32') {
+    const files = openWindowsPersonalFiles(path)
+    try {
+      files.check(path, bindings, true)
+    } finally {
+      files.close()
+    }
+    return
+  }
   if (!isAbsolute(path)) throw new ManifestError('manifest-untrusted', `the personal config path must be absolute: ${JSON.stringify(path)}`)
   if (typeof process.getuid !== 'function') throw new ManifestError('manifest-untrusted', 'personal config protection checks require a POSIX host')
   const uid = process.getuid()
@@ -246,6 +257,16 @@ const sameIdentity = (left: FileIdentity | null, right: FileIdentity | null): bo
 const snapshotCache = new Map<string, { stats: readonly [FileIdentity | null, FileIdentity | null, FileIdentity | null]; snapshot: PersonalSnapshot }>()
 
 function readSnapshot(path: string): PersonalSnapshot {
+  if (process.platform === 'win32') {
+    // No Windows stat cache: every full read re-proves the directory ACL and
+    // the file identity on the live handle.
+    const files = openWindowsPersonalFiles(path)
+    try {
+      return readSnapshotFull(path, files)
+    } finally {
+      files.close()
+    }
+  }
   // The parent dir is part of the identity: `checkPersonalDirectoryProtection`
   // reads its uid+mode on every full read, so a chmod/chown/symlink swap on
   // the directory must invalidate the cache just like a file change does.
@@ -261,15 +282,18 @@ function readSnapshot(path: string): PersonalSnapshot {
   return snapshot
 }
 
-function readSnapshotFull(path: string): PersonalSnapshot {
-  if (!filePresent(path)) {
+function readSnapshotFull(path: string, files?: WindowsPersonalFiles): PersonalSnapshot {
+  const read = files === undefined ? readProtected : files.read
+  const check = files === undefined ? checkPersonalFileProtection
+    : (file: string, bindings: readonly { primary: string }[]): void => files.check(file, bindings, true)
+  const text = files === undefined ? (filePresent(path) ? readProtected(path) : undefined) : files.readOptional(path)
+  if (text === undefined) {
     return { config: { schemaVersion: 2, revision: 0, environments: [], bindings: [] }, identity: '', split: false }
   }
-  const text = readProtected(path)
   const stored = parseFile(path, text, z.union([environmentsSchema, legacyConfigSchema]))
   if (stored.schemaVersion === 1) {
     const { revision, environments, bindings } = stored
-    checkPersonalFileProtection(path, bindings)
+    check(path, bindings)
     return {
       config: { schemaVersion: 2, revision, environments: environments.map(({ workspace: _workspace, ...environment }) => environment), bindings },
       identity: createHash('sha256').update(text).digest('hex'),
@@ -278,15 +302,15 @@ function readSnapshotFull(path: string): PersonalSnapshot {
   }
 
   const bindingsPath = bindingStorePath(path)
-  const bindingsText = readProtected(bindingsPath)
+  const bindingsText = read(bindingsPath)
   const { revision, bindings } = parseFile(bindingsPath, bindingsText, workspaceBindingsSchema)
   // A writer can change only one store at a time. If the environment file
   // changed around the binding read, no coherent revision was observed.
-  if (readProtected(path) !== text) {
+  if (read(path) !== text) {
     throw new ManifestError('personal-config-conflict', 'the SSH environment store changed during the read; retry')
   }
-  checkPersonalFileProtection(path, bindings)
-  checkPersonalFileProtection(bindingsPath, bindings)
+  check(path, bindings)
+  check(bindingsPath, bindings)
   return {
     config: { ...stored, revision: Math.max(stored.revision, revision), bindings },
     identity: createHash('sha256').update(JSON.stringify([text, bindingsText])).digest('hex'),
@@ -327,7 +351,7 @@ function writeProtected(path: string, data: unknown): void {
 /** Both stores share the revision check and kernel lease, including during migration. */
 export async function savePersonalConfig(path: string, next: PersonalConfig, expectedRevision: number, beforeCommit?: () => void, initiator?: WindowsInitiatorIdentity): Promise<PersonalManifest> {
   if (!isAbsolute(path)) throw new ManifestError('manifest-untrusted', `the personal config path must be absolute: ${JSON.stringify(path)}`)
-  if (typeof process.getuid !== 'function') throw new ManifestError('manifest-untrusted', 'personal config protection checks require a POSIX host')
+  if (process.platform !== 'win32' && typeof process.getuid !== 'function') throw new ManifestError('manifest-untrusted', 'personal config protection checks require a POSIX host')
   const effectiveInitiator = initiator === undefined ? undefined : Object.freeze({ ...initiator })
   const checked = personalConfigSchema.safeParse(next)
   if (!checked.success) throw new ManifestError('personal-config-invalid', `${path}: ${checked.error.message}`)
@@ -336,10 +360,23 @@ export async function savePersonalConfig(path: string, next: PersonalConfig, exp
   } catch (error) {
     throw new ManifestError('personal-config-invalid', `${path}: ${error instanceof Error ? error.message : String(error)}`)
   }
+  // Windows opens (and only then if missing creates) the protected store
+  // directory up front; POSIX keeps the original uid/mode path below.
+  const files = process.platform === 'win32' ? openWindowsPersonalFiles(path, true) : undefined
+  try {
+    return await saveValidatedPersonalConfig(path, checked.data, expectedRevision, beforeCommit, effectiveInitiator, files)
+  } finally {
+    files?.close()
+  }
+}
+
+async function saveValidatedPersonalConfig(path: string, next: PersonalConfig, expectedRevision: number, beforeCommit: (() => void) | undefined, effectiveInitiator: WindowsInitiatorIdentity | undefined, files: WindowsPersonalFiles | undefined): Promise<PersonalManifest> {
   const dir = dirname(path)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
-  checkPersonalDirectoryProtection(dir)
-  const canonicalDir = realpathSync(dir)
+  if (files === undefined) {
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    checkPersonalDirectoryProtection(dir)
+  }
+  const canonicalDir = files?.parent ?? realpathSync(dir)
   const leasePath = join(canonicalDir, `${basename(path)}.lock`)
   let lease: RegistryAuthorityLease
   try {
@@ -351,13 +388,17 @@ export async function savePersonalConfig(path: string, next: PersonalConfig, exp
     throw error
   }
   try {
-    const current = readSnapshot(path)
+    const current = files === undefined ? readSnapshot(path) : readSnapshotFull(path, files)
     if (current.config.revision !== expectedRevision) {
       throw new ManifestError('personal-config-conflict', `the personal config revision changed (expected ${expectedRevision}, found ${current.config.revision}); reload and retry`)
     }
-    const { environments, bindings, revision } = checked.data
+    const { environments, bindings, revision } = next
     const bindingsPath = bindingStorePath(path)
     for (const target of [path, bindingsPath]) {
+      if (files !== undefined) {
+        files.check(target, bindings)
+        continue
+      }
       if (filePresent(target)) checkPersonalFileProtection(target, bindings)
       const canonical = join(canonicalDir, basename(target))
       if (bindings.some(binding => isCanonicallyUnder(canonical, canonicalPath(binding.primary)))) {
@@ -374,8 +415,9 @@ export async function savePersonalConfig(path: string, next: PersonalConfig, exp
       throw new ManifestError('personal-config-conflict', 'a changed personal store requires a new revision')
     }
     beforeCommit?.()
-    if (!current.split || bindingsChanged) writeProtected(bindingsPath, { schemaVersion: 1, revision, bindings })
-    if (!current.split || !bindingsChanged) writeProtected(path, { schemaVersion: 2, revision, environments })
+    const write = files === undefined ? writeProtected : files.write
+    if (!current.split || bindingsChanged) write(bindingsPath, { schemaVersion: 1, revision, bindings })
+    if (!current.split || !bindingsChanged) write(path, { schemaVersion: 2, revision, environments })
     return loadPersonalManifest(path, undefined, effectiveInitiator)
   } finally {
     await lease.release()

@@ -24,10 +24,27 @@ vi.mock('node:fs', async importOriginal => {
 })
 
 import { loadPersonalManifest, savePersonalConfig, type PersonalConfig, type PersonalEnvironment } from '../src/remote/personal/config.ts'
+import { openWindowsFileDirectory } from '../src/compat/windows-file-io.ts'
 
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'statcache-')); dirs.push(dir); return dir }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+
+// On Windows a personal store can only ever live inside an owner-protected
+// NTFS directory; build one through the native primitive so the absent-file
+// cases below exercise the same fail-closed path they document.
+const storeDir = (): string => {
+  if (process.platform !== 'win32') return tmp()
+  const root = tmp()
+  const directory = openWindowsFileDirectory(root)
+  try {
+    directory.createPrivateDirectory('private')
+  } finally {
+    directory.close()
+  }
+  return join(root, 'private')
+}
+const missingPath = (): string => join(storeDir(), 'remote-personal.json')
 
 const MANAGED: PersonalEnvironment = {
   environmentId: 'dev-box', platform: 'linux',
@@ -85,7 +102,7 @@ describe.skipIf(process.platform === 'win32')('personal store stat-identity cach
 })
 
 it('keys even an empty manifest by path and effective initiator', () => {
-  const missing = join(tmp(), 'remote-personal.json')
+  const missing = missingPath()
   const posix = loadPersonalManifest(missing)
   expect(JSON.stringify(posix.manifest)).toBe('{"schemaVersion":1,"configVersion":"personal-0","environments":[],"bindings":[]}')
   expect(posix.digest).toBe(createHash('sha256').update('{"bindings":[],"configVersion":"personal-0","environments":[],"schemaVersion":1}').digest('hex'))
@@ -114,7 +131,7 @@ it('keys even an empty manifest by path and effective initiator', () => {
   expect(recovered.manifest).toEqual(posix.manifest)
   expect(recovered.digest).toBe(posix.digest)
   // A different missing path can never return the previous projection.
-  const elsewhere = join(tmp(), 'remote-personal.json')
+  const elsewhere = missingPath()
   const moved = loadPersonalManifest(elsewhere, other)
   expect(moved).not.toBe(other)
   expect(moved.path).toBe(elsewhere)

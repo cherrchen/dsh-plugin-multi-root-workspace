@@ -9,7 +9,8 @@
  * relative to it and renamed by `NtSetInformationFile` relative to it, so no
  * absolute path is ever re-resolved against a mutable ancestor while mutating.
  *
- * Nothing here is wired into capability, PersonalConfig, or transfers.
+ * Consumer imports do not grant a Windows initiator capability; the file
+ * layer is not a transfer authority.
  * win32 x64/arm64 only; koffi is resolved lazily through the host copy.
  */
 
@@ -107,6 +108,12 @@ export interface WindowsBoundFile {
   assertAt(name: string): void
   /** Publish the staged bytes under `name`; never replaces an existing file. */
   renameNoReplace(name: string): void
+  /** Publish the staged bytes over `name`, replacing it — only inside a
+   * `requirePrivate` parent (revisioned stores). The parent's ACL and the
+   * target's own protection are re-proven before the swap; absent or
+   * untrusted targets refuse instead of being silently replaced. Ordinary
+   * transfers keep using `renameNoReplace`. */
+  replacePrivate(name: string): void
   /** Mark the staged file delete-on-close; refused once published. */
   removeOnClose(): void
   close(): void
@@ -228,7 +235,7 @@ function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name:
   }
 }
 
-function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void): WindowsBoundFile {
+function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void, checkPrivateReplacement?: (name: string) => void): WindowsBoundFile {
   let closed = false
   let renamed = false
   const live = (): void => {
@@ -240,6 +247,35 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
   const seek = (position: number): void => {
     if (!Number.isSafeInteger(position) || position < 0) throw invalidPath()
     if (api.setFilePointerEx!(handle, position, null, FILE_BEGIN) === 0) failure(api, 'seek file')
+  }
+  const publish = (name: string, replace: boolean): void => {
+    live()
+    stageOnly('rename file')
+    if (renamed) throw Object.assign(new Error('a published file cannot be renamed again'), { code: 'EPERM' })
+    checkWindowsFileName(name)
+    if (replace) {
+      // Replacing publish is reserved for a verified private parent: re-prove
+      // the directory ACL and the target's own protection before the kernel
+      // swap so an absent or untrusted object is never silently replaced.
+      if (checkPrivateReplacement === undefined) throw Object.assign(new Error('replacement requires a checked private directory'), { code: 'EPERM' })
+      checkPrivateReplacement(name)
+    }
+    const nameBytes = Buffer.from(name, 'utf16le')
+    // FILE_RENAME_INFO: ReplaceIfExists @0, RootDirectory=parent @8,
+    // FileNameLength (bytes) @16, UTF-16LE relative name @20.
+    const info = Buffer.alloc(Math.max(24, 20 + nameBytes.length + 2))
+    if (replace) info[0] = 1
+    info.writeBigUInt64LE(BigInt(parent as number), 8)
+    info.writeUInt32LE(nameBytes.length, 16)
+    nameBytes.copy(info, 20)
+    const status = api.ntSetInformationFile!(handle, Buffer.alloc(16), info, info.length, NT_INFO_RENAME)
+    if (status !== 0) failure(api, replace ? 'replace private file' : 'rename file without replace', Number(api.rtlNtStatusToDosError!(status)))
+    renamed = true
+    try {
+      assertWindowsHandlePath(api, handle, win32.join(directory, name))
+    } catch (error) {
+      throw Object.assign(new Error('the published name could not be verified'), { code: 'publish-unverified', cause: error })
+    }
   }
   return {
     path, stage,
@@ -287,27 +323,8 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
       checkWindowsFileName(name)
       assertWindowsHandlePath(api, handle, win32.join(directory, name))
     },
-    renameNoReplace(name) {
-      live()
-      stageOnly('rename file')
-      if (renamed) throw Object.assign(new Error('a published file cannot be renamed again'), { code: 'EPERM' })
-      checkWindowsFileName(name)
-      const nameBytes = Buffer.from(name, 'utf16le')
-      // FILE_RENAME_INFO: ReplaceIfExists=FALSE @0, RootDirectory=parent @8,
-      // FileNameLength (bytes) @16, UTF-16LE relative name @20.
-      const info = Buffer.alloc(Math.max(24, 20 + nameBytes.length + 2))
-      info.writeBigUInt64LE(BigInt(parent as number), 8)
-      info.writeUInt32LE(nameBytes.length, 16)
-      nameBytes.copy(info, 20)
-      const status = api.ntSetInformationFile!(handle, Buffer.alloc(16), info, info.length, NT_INFO_RENAME)
-      if (status !== 0) failure(api, 'rename file without replace', Number(api.rtlNtStatusToDosError!(status)))
-      renamed = true
-      try {
-        assertWindowsHandlePath(api, handle, win32.join(directory, name))
-      } catch (error) {
-        throw Object.assign(new Error('the published name could not be verified'), { code: 'publish-unverified', cause: error })
-      }
-    },
+    renameNoReplace: name => publish(name, false),
+    replacePrivate: name => publish(name, true),
     removeOnClose() {
       live()
       stageOnly('remove file')
@@ -409,7 +426,13 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
       throw error
     }
     liveFiles += 1
-    return boundFile(api, handle, parent!, directory, candidate, stage, () => { liveFiles -= 1 })
+    // A private store also hands each stage a replacement gate: re-prove the
+    // parent's ACL and re-verify the target through a fresh source open so a
+    // replace publish can only ever land on an existing, trusted file.
+    const checkPrivateReplacement = requirePrivate
+      ? (target: string): void => { privateSecurity().assertPrivate(parent!); open(target, false).close() }
+      : undefined
+    return boundFile(api, handle, parent!, directory, candidate, stage, () => { liveFiles -= 1 }, checkPrivateReplacement)
   }
   return {
     path: directory,
