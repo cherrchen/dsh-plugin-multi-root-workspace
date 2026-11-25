@@ -52,6 +52,8 @@ Windows x64 原生进程加显式指定的 Ubuntu 发行版内 Linux x64 scratch
 
 scratch 首轮未设 `DSH_TEST_FIXTURE_PARENT`，11 个 fixture 环境准备失败（不计入 PASS）；改设合格的 `/var/tmp` fixture 路径后同批全部通过。pnpm lockfile 与前置核验均未绕过。
 
+接续核对（基准 `c7cb184`）：Windows 真机环境与 PATH/隔离运行时、原生探针原始输出与退出码、六文件 vitest 复跑计数（含一次真实命名管道 remote-2 hello）、测试修正与 VPS/fixture 状态见[计划 R0 恢复核对](./2026-11-25-windows-ssh-initiator.md#r0-恢复核对基准-c7cb184)；本文不重复证据。
+
 ## 5. 评审
 
 W1 独立评审的同步异常、ACK 合同、结构检查和官方挂载覆盖已处理，见 `4a4bd02` 和计划复验。W2/W3 独立评审没有发现打开现有生产门禁的回归；落实统一发行版名称校验、UTF-16LE 单行、SystemRoot 点分量拒绝、显式 fixture SSH 配置与关闭上界（`246577e`）。中等严重度遗留发现已关闭：有效发起端身份现贯穿 `RemoteControlPlane` 配置、操作前刷新、owner hello 与 `loadPersonalManifest` 的加载/缓存键，owner 与 follower 对同一摘要达成一致；同时关闭 Windows 刷新在平台延期状态下发布空清单的泄漏（configure 后 refresh 直接 `disabled`，含 win32 用例断言）。W4 全量套件发现缺 `initiator-mismatch` 文案，`b7816f8` 补八语言，定向复验通过；修正后未重复全量。

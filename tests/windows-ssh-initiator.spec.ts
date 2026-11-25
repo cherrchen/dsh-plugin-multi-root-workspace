@@ -1,5 +1,5 @@
 /** Windows OpenSSH/WSL initiator command construction; pure argv shaping, no processes, no network. */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { windowsInitiatorIdentitySchema } from '../src/remote/initiator/identity.ts'
 import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
@@ -18,8 +18,13 @@ describe('windowsOpenSshCommands', () => {
     for (const value of ['\\\\server\\share', '\\Windows', '/Windows', 'C:Windows', 'C:\\Wi\0ndows', '']) {
       expect(() => windowsSystem32(value)).toThrow('Windows SystemRoot is unavailable')
     }
-    expect(() => windowsSystem32(undefined)).toThrow('Windows SystemRoot is unavailable')
     expect(() => windowsOpenSshCommands('C:\\fake\\..\\Windows')).toThrow('Windows SystemRoot is unavailable')
+  })
+
+  it('rejects a missing SystemRoot environment variable', () => {
+    vi.stubEnv('SystemRoot', undefined)
+    try { expect(() => windowsSystem32()).toThrow('Windows SystemRoot is unavailable') }
+    finally { vi.unstubAllEnvs() }
   })
 })
 

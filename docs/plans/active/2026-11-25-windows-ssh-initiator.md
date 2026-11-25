@@ -33,6 +33,29 @@ L1–L3：现有 `ssh-*`、`remote-*` 合同、Registry/多 Host、传输并发�
 
 原生先决条件探针（无网络、无安装）：在 Windows 执行 `node scripts/probe-windows-ssh-initiator.mjs windows-openssh`，`node scripts/probe-windows-ssh-initiator.mjs wsl-list`（只读列出 `--list --quiet`，不启动任何发行版），以及 `node scripts/probe-windows-ssh-initiator.mjs wsl "<发行版 A>" "<发行版 B>"`。只启动显式列出的发行版。Helper 控制面探针（一次性测试设施，连接显式给出的 alias，不读取个人凭据）：`node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper <fixture-ssh-config> <alias> <remote-node> <remote-helper> <canonical-workspace> <entry-sha256> <linux|darwin>`，见 W3-B 阶段报告。`<fixture-ssh-config>` 必须是显式绝对路径的测试专用 SSH 配置，只含测试 key 与 known_hosts，不得 Include 其他文件、不得指向用户主配置；探针同时以 `IdentityAgent=none`/`IdentitiesOnly=yes`/`IdentityFile=none` 关闭 agent 与默认身份。该脚本不验证 sshd、PSK 或托管凭据。
 
+## R0 恢复核对（基准 c7cb184）
+
+2026-11-25 恢复核对：HEAD 与已抓取的 `origin/feat/windows-ssh-initiator` 同为 `c7cb184`，分支与跟踪分支差异为 0/0，工作区干净；相对 `origin/main` 多 8 个提交，merge base `287b39a`。当前分支仍无通用 SSH Files Provider Routing。源码核对：`RemoteControlPlane.configure()`、`refreshPersonal()` 与 `digestForHello()` 均传递有效发起端身份；`savePersonalConfig` 的写入前校验与返回值绕过该身份，涉及通用 mutate 与 Helper 注册两个写入口；POSIX uid/mode 与传输守卫保持原位，Registry/compat 门禁仍关闭。
+
+环境（Windows x64 真机 shell）：Windows 11 Home China `10.0.26200.9974`；PATH 默认 Node `v24.22.3`（`C:\nvm4w\nodejs` 联接至 `%LOCALAPPDATA%\nvm\v24.22.3`），另有 SHA-256 校验后解压的隔离 Node `24.22.3`（`%TEMP%\mrw-node-24.22.3\node-v24.22.3-win-x64`，zip 哈希与 `SHASUMS256.txt` 一致），pnpm `11.25.0`（经 `pnpm.cjs` 调用，PATH 无 pnpm）；`OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2`；WSL `2.6.3.0`、内核 `6.6.87.2-1`。已安装发行版：`Ubuntu`（默认，WSL2）、`Debian`（WSL2）、`docker-desktop`（WSL2，不算用户发行版）。已发现桌面宿主安装（`DeepSeek Harness` `0.1.7-beta.2` 与 nightly 通道各一份），未做精确宿主兼容核对或实机运行；PATH 无 `dsh` CLI。
+
+原生探针（隔离 Node，真机 Windows shell；第三条错误截取至失败命令）：
+
+```text
+> node scripts/probe-windows-ssh-initiator.mjs windows-openssh
+PASS: Windows OpenSSH config and disposable key tooling        (exit 0)
+> node scripts/probe-windows-ssh-initiator.mjs wsl-list
+["Ubuntu","Debian","docker-desktop"]                           (exit 0)
+> node scripts/probe-windows-ssh-initiator.mjs wsl Ubuntu Debian
+FAIL: Command failed: C:\windows\System32\wsl.exe --distribution Ubuntu --exec node -e …   (exit 1)
+```
+
+`wsl` 双发行版探针未能完成：Ubuntu 登录 shell 内亦无 `node`（`command -v node` 退出 1），Debian 有 `/usr/local/bin/node` `v24.22.3`；本次探针未安装或修改发行版运行时，双发行版 stdio 证明仍为 `BLOCKED`。
+
+代码基准：`pnpm compat:check` / `lint` / `typecheck` / `build` / `docs:check` 各 exit 0（docs:check 11 项全 PASS）。`pnpm exec vitest run tests/windows-ssh-initiator.spec.ts tests/remote-manifest.spec.ts tests/remote-personal-stat-cache.spec.ts tests/ssh-environment.spec.ts tests/ssh-stream-ciphers.spec.ts tests/remote-protocol.spec.ts` 首轮 exit 1：6 文件 95 用例，83 通过、11 跳过、1 失败——`windowsSystem32(undefined)` 期望抛错，而默认参数读取真实 `process.env.SystemRoot`（真机 Windows 恒有值），属环境相关断言；已修正为 `vi.stubEnv` 显式删除 `SystemRoot` 的独立用例，复跑 6 文件 96 用例、85 通过、11 跳过、0 失败，exit 0。其中 `remote-protocol.spec.ts` 的 `hello binds store, epoch and digest` 在 win32 真机上经命名管道完成一次真实 remote-2 hello（含 `config-digest-mismatch` 显式错误），同文件其余 4 例按 `nativeTest` 设计跳过。
+
+VPS 状态：宿主密钥已控制台固定 ED25519、独立 SSH 配置已解析；登录 fixture 尚未下发，仓库内无主机/IP/账号/口令。入口门禁：先修测试与 manifest save，再做原生 ACL 与文件 pinning/source/sink；生产开关保持关闭。
+
 ## W0 阶段报告
 
 基准 HEAD `287b39a73b407736b0fc20afc0bfab75283d4d97`（分支 `feat/windows-ssh-initiator`，工作区干净）。W0-A 上游发包合同 PASS：对 `@deepseek-ai/dsh-{ssh,fs-ssh,subprocess-ssh,sandbox-ssh}` 的 `0.2.2-rc.5` 与 `0.2.3-alpha.2` 各执行 `npm pack`，四次 `diff -qr <rc.5>/package/src <alpha.2>/package/src` 全部 exit 0（四包 `src` 树逐字节一致）；合同结论固化于 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md)。
@@ -109,7 +132,7 @@ POSIX 旧行为未动：不传 `initiator` 时摘要与投影逐字节一致（�
 变更面：
 
 - 新增 `src/remote/initiator/windows-openssh.ts`：`windowsSystem32`（仅接受盘符 SystemRoot，拒绝 UNC/根相对/盘相对/NUL）、`windowsOpenSshCommands`（`System32/OpenSSH` 下 ssh/ssh-keygen/ssh-keyscan 三个绝对路径）、`windowsOpenSshHelperArgs`（alias 白名单、远端 node/helper 必须 POSIX 绝对路径、托管 config 必须盘符绝对路径；argv 为 `-T`、可选 `-F`、BatchMode/StrictHostKeyChecking/ForwardAgent=no/ClearAllForwardings/UpdateHostKeys=no/ConnectTimeout/ServerAlive，尾部 `<alias> '<node>' '--disable-sigusr1' '<helper>'` 单引号转义命令；无 `-M`/`-S` 复用、无 `/dev/null`）。
-- `scripts/probe-windows-ssh-initiator.mjs`：`windows-openssh` 分支改用 `windowsOpenSshCommands()` 三个路径，并 `statSync` 拒绝缺失的 `ssh-keyscan`（不发起网络扫描）；新增 `windows-openssh-helper` 分支，恰 6 参 `[alias, node, helper, workspace, digest, platform]`，`probeHelper` 经官方 `SshRpcPeer` 发 `hello`（断言 hash/kind=`node-script`/platform/workspace/无 bootstrapHash）、`heartbeat`、`close` 并各自确认，`SSH_PROTOCOL_VERSION !== 3` 直接拒绝；`main` 改 async。探针 argv 只接受显式操作者输入，无生产挂载、不读取个人凭据。
+- `scripts/probe-windows-ssh-initiator.mjs`：`windows-openssh` 分支改用 `windowsOpenSshCommands()` 三个路径，并 `statSync` 拒绝缺失的 `ssh-keyscan`（不发起网络扫描）；新增 `windows-openssh-helper` 分支，恰 6 参 `[alias, node, helper, workspace, digest, platform]`，`probeHelper` 经官方 `SshRpcPeer` 发 `hello`（断言 hash/kind=`node-script`/platform/workspace/无 bootstrapHash）、`heartbeat`、`close` 并各自确认，`SSH_PROTOCOL_VERSION !== 3` 直接拒绝；`main` 改 async。原说明为评审前的 6 参数版本；当前固定为 7 个参数，以本节复跑命令为准。探针 argv 只接受显式操作者输入，无生产挂载、不读取个人凭据。
 - 新增 `tests/windows-ssh-initiator.spec.ts`：纯 argv 断言，5 用例，不启动进程、不访问网络。
 
 验证（本机 macOS arm64 / Node 24.18.0 / pnpm 11.25.0，`pnpm_config_verify_deps_before_run=false`）：`pnpm exec vitest run tests/windows-ssh-initiator.spec.ts` —— 1 文件、5 通过，exit 0；`pnpm typecheck` exit 0；`pnpm exec oxlint` 两个新文件 exit 0；`node --check scripts/probe-windows-ssh-initiator.mjs` exit 0；`node scripts/probe-windows-ssh-initiator.mjs windows-openssh` 在 macOS 按设计输出 BLOCKED、exit 2。
