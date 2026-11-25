@@ -9,9 +9,12 @@
  * primitive. Nothing is ever overwritten and a target that appears at any
  * point is reported, never replaced.
  *
- * The port is POSIX-only on purpose: the SSH experiment has no Windows
- * initiator (ADR-0030), and a Windows binary sink would need the ACL and
- * reparse-point machinery this gate does not audit.
+ * On Windows the same contract is served by the native NTFS layer instead:
+ * the destination parent is opened as a pinned, handle-verified directory
+ * (reparse points and non-directory parents refuse), the staging object is
+ * created through it under the same exclusive name with an owner-protected
+ * DACL, and publication is the stage handle's own no-replace rename. Nothing
+ * is ever overwritten on either platform.
  *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/remote/local-sink
  */
@@ -29,8 +32,16 @@ import {
   unlinkSync,
   writeSync,
 } from 'node:fs'
-import { isAbsolute, join, sep } from 'node:path'
+import { isAbsolute, join, sep, win32 } from 'node:path'
 import { samePath, type RootAccess } from '../roots.ts'
+import {
+  checkWindowsFileName,
+  normalizeWindowsFilePath,
+  openWindowsFileDirectory,
+  type WindowsBoundFile,
+  type WindowsFileDirectory,
+  type WindowsFileState,
+} from '../compat/windows-file-io.ts'
 
 /** A transfer refusal with a stable code the result reports verbatim. */
 export class LocalTransferError extends Error {
@@ -138,9 +149,9 @@ export class LocalBinarySink {
    * @param maxBytes - the transfer byte cap.
    * @returns the bound sink; every refusal happens before the first byte.
    */
-  static open(authority: LocalDestinationAuthority, relativePath: string, operationId: string, maxBytes: number): LocalBinarySink {
+  static open(authority: LocalDestinationAuthority, relativePath: string, operationId: string, maxBytes: number): LocalBinarySink | WindowsBinarySink {
     if (process.platform === 'win32') {
-      throw new LocalTransferError('local-platform-unsupported', 'the local transfer sink is POSIX-only; a Windows initiator is deferred (ADR-0030)')
+      return WindowsBinarySink.open(authority, relativePath, operationId, maxBytes)
     }
     checkTransferRelativePath(relativePath)
     if (!isAbsolute(authority.root)) throw new LocalTransferError('local-root-unavailable', `the granted local root is not absolute: ${JSON.stringify(authority.root)}`)
@@ -378,5 +389,253 @@ export class LocalBinarySink {
     this.closed = true
     try { closeSync(this.fd) } catch { /* already closed */ }
     try { closeSync(this.parent.fd) } catch { /* already closed */ }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Windows sink: the same contract over the pinned NTFS primitives             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Resolve a transfer-relative path under a granted root into Windows parts.
+ * The root must normalize as a local NTFS path and every segment must be a
+ * legal Windows name; failures fail closed, never through a Node `fs` call.
+ */
+export function windowsLocalTransferPath(root: string, relativePath: string): { parent: string; name: string; target: string } {
+  checkTransferRelativePath(relativePath)
+  const parts = relativePath.split('/')
+  try {
+    for (const part of parts) checkWindowsFileName(part)
+  } catch {
+    throw new LocalTransferError('invalid-relative-path', 'the relative path is not a Windows file path')
+  }
+  let base: string
+  try { base = normalizeWindowsFilePath(root) } catch {
+    throw new LocalTransferError('local-root-unavailable', 'the granted local root is not a local Windows path')
+  }
+  const parent = win32.join(base, ...parts.slice(0, -1))
+  const name = parts.at(-1)!
+  return { parent, name, target: win32.join(parent, name) }
+}
+
+/**
+ * A target path must not land inside any protected boundary the authority
+ * carries. A deny entry that cannot spell a local path fails closed — a
+ * malformed boundary must never silently pass.
+ */
+function assertWindowsUnprotectedPath(target: string, deny: readonly string[]): void {
+  for (const denied of deny) {
+    let boundary: string
+    try { boundary = normalizeWindowsFilePath(denied) } catch {
+      throw new LocalTransferError('protected-path', 'the transfer would publish inside a protected DSH path')
+    }
+    if (isUnder(target, boundary)) {
+      throw new LocalTransferError('protected-path', 'the transfer would publish inside a protected DSH path')
+    }
+  }
+}
+
+/**
+ * The Windows destination gate: relative-path and name rules plus every
+ * protected boundary the authority carries.
+ */
+export function assertWindowsTransferDestination(authority: LocalDestinationAuthority, relativePath: string): ReturnType<typeof windowsLocalTransferPath> {
+  const path = windowsLocalTransferPath(authority.root, relativePath)
+  assertWindowsUnprotectedPath(path.target, authority.deny)
+  if (path.name.toLowerCase().startsWith('.dsh-staging-')) {
+    throw new LocalTransferError('reserved-name', 'the destination uses the reserved transfer staging prefix')
+  }
+  return path
+}
+
+/** The staged object must be exactly the same file in the state it finished in. */
+export function sameWindowsLocalFileState(before: WindowsFileState, after: WindowsFileState): boolean {
+  return after.size === before.size && after.links === 1 && after.volumeSerial === before.volumeSerial
+    && after.fileIndex === before.fileIndex && after.lastWrite === before.lastWrite && after.change === before.change
+}
+
+/** The destination name must be provably absent — present or unproven refuse. */
+const assertWindowsAbsent = (directory: WindowsFileDirectory, name: string): void => {
+  try {
+    directory.openRead(name).close()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw new LocalTransferError('target-exists', 'the destination name is occupied or cannot be proven absent')
+  }
+  throw new LocalTransferError('target-exists', 'the destination already exists')
+}
+
+/**
+ * One staged Windows destination. The sink holds two handles — the pinned
+ * parent directory and the exclusive staged file — so every step between the
+ * first byte and the no-replace rename re-checks the same live objects; no
+ * Node path API ever re-enters the grant.
+ */
+class WindowsBinarySink {
+  private bytes = 0
+  private closed = false
+  private published = false
+  private uncertain = false
+  private finished: WindowsFileState | undefined
+
+  private constructor(
+    private readonly directory: WindowsFileDirectory,
+    private readonly stage: WindowsBoundFile,
+    private readonly stageName: string,
+    private readonly targetName: string,
+    readonly targetPath: string,
+    private readonly maxBytes: number,
+  ) {}
+
+  /** How many bytes this operation has written to staging so far. */
+  get written(): number { return this.bytes }
+
+  /**
+   * Open a staged destination under a Registry-issued authority. A junction,
+   * a missing parent, or an unverifiable name all refuse before the first
+   * byte; only a real directory pinned by handle may host staging.
+   */
+  static open(authority: LocalDestinationAuthority, relativePath: string, operationId: string, maxBytes: number): WindowsBinarySink {
+    const path = assertWindowsTransferDestination(authority, relativePath)
+    let directory: WindowsFileDirectory
+    try {
+      directory = openWindowsFileDirectory(path.parent)
+    } catch (error) {
+      throw new LocalTransferError('local-root-unavailable', `the granted local root is unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      assertWindowsAbsent(directory, path.name)
+      // The staging basename is independently validated by the native API, and
+      // even the temporary name may never sit inside a protected boundary.
+      const stageName = `.dsh-staging-${operationId}`
+      assertWindowsUnprotectedPath(win32.join(path.parent, stageName), authority.deny)
+      let stage: WindowsBoundFile
+      try {
+        stage = directory.createStage(stageName)
+      } catch (error) {
+        throw new LocalTransferError('staging-unavailable', `cannot create the local staging object: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return new WindowsBinarySink(directory, stage, stageName, path.name, path.target, maxBytes)
+    } catch (error) {
+      try { directory.close() } catch { /* release the pin on a refused open */ }
+      throw error
+    }
+  }
+
+  /** Append one chunk, bounded by the transfer budget. */
+  write(chunk: Uint8Array): void {
+    if (this.closed) throw new LocalTransferError('staging-closed', 'the local staging file is already closed')
+    if (this.finished !== undefined) throw new LocalTransferError('staging-closed', 'the local staging file is already finished')
+    if (this.bytes + chunk.length > this.maxBytes) {
+      throw new LocalTransferError('transfer-too-large', `the transfer exceeded its ${this.maxBytes}-byte limit`)
+    }
+    try {
+      this.stage.write(Buffer.from(chunk), this.bytes)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      throw new LocalTransferError(
+        code === 'ENOSPC' || code === 'EDQUOT' ? 'staging-full' : 'staging-write-failed',
+        `cannot write the local staging file: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    this.bytes += chunk.length
+  }
+
+  /** Make the staged bytes durable and capture their provable state. */
+  finish(): void {
+    if (this.closed) throw new LocalTransferError('staging-closed', 'the local staging file is already closed')
+    try { this.stage.flush() } catch (error) {
+      throw new LocalTransferError('staging-write-failed', `cannot flush the local staging file: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const state = this.stage.state()
+    if (state.size !== BigInt(this.bytes) || state.links !== 1) {
+      throw new LocalTransferError('staging-changed', 'the local staging file changed while it was being written')
+    }
+    this.finished = state
+  }
+
+  /** Re-read the staged bytes through the same handle and compare the SHA-256. */
+  verify(expectedSha256: string): boolean {
+    if (this.finished === undefined || !sameWindowsLocalFileState(this.finished, this.stage.state())) return false
+    const hash = createHash('sha256')
+    const buffer = Buffer.alloc(64 * 1024)
+    for (let position = 0; position < this.bytes;) {
+      const read = this.stage.read(buffer, position)
+      if (read === 0) return false
+      hash.update(buffer.subarray(0, read))
+      position += read
+    }
+    return hash.digest('hex') === expectedSha256 && sameWindowsLocalFileState(this.finished, this.stage.state())
+  }
+
+  /**
+   * Re-check the publish preconditions under the live handles: the staging
+   * object still sits at its exclusive name with the finished identity, and
+   * the target name is still provably absent.
+   */
+  checkPublishable(): void {
+    if (this.closed) throw new LocalTransferError('staging-closed', 'the local staging file is already closed')
+    if (this.finished === undefined) {
+      throw new LocalTransferError('staging-changed', 'the local staging file was never finished')
+    }
+    try {
+      this.stage.assertAt(this.stageName)
+      if (!sameWindowsLocalFileState(this.finished, this.stage.state())) {
+        throw new LocalTransferError('staging-changed', 'the local staging file changed before publication')
+      }
+    } catch (error) {
+      if (error instanceof LocalTransferError) throw error
+      throw new LocalTransferError('staging-changed', 'the local staging file changed before publication')
+    }
+    assertWindowsAbsent(this.directory, this.targetName)
+  }
+
+  /**
+   * Publish with the stage handle's atomic no-replace rename. The atomic swap
+   * consumes the staging name, so a published sink has no staging to clean.
+   */
+  publish(): 'removed' | 'residual' {
+    this.checkPublishable()
+    try {
+      this.stage.renameNoReplace(this.targetName)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      // The rename may have landed while verification failed: never remove
+      // the possibly-ours name, the caller reports the unknown outcome.
+      if (code === 'publish-unverified') {
+        this.uncertain = true
+        throw new LocalTransferError('publish-unverified', 'the published local name could not be verified')
+      }
+      if (code === 'EEXIST') throw new LocalTransferError('target-exists', 'the destination name appeared before publication')
+      throw new LocalTransferError('publish-failed', `cannot publish the local destination: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    this.published = true
+    return 'removed'
+  }
+
+  /** Remove only this operation's staging name by handle; any doubt leaves it. */
+  cleanup(): 'removed' | 'residual' {
+    if (this.published) return 'removed'
+    if (this.uncertain || this.closed) return 'residual'
+    try {
+      this.stage.removeOnClose()
+      this.stage.close()
+    } catch {
+      return 'residual'
+    }
+    try {
+      this.directory.openRead(this.stageName).close()
+      return 'residual'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'removed' : 'residual'
+    }
+  }
+
+  /** Close the stage then the parent pin; safe to call more than once. */
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    try { this.stage.close() } catch { /* already closed */ }
+    try { this.directory.close() } catch { /* the pin release is best-effort */ }
   }
 }

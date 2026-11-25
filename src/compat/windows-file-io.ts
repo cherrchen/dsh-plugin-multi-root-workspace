@@ -252,6 +252,9 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
     live()
     stageOnly('rename file')
     if (renamed) throw Object.assign(new Error('a published file cannot be renamed again'), { code: 'EPERM' })
+    // The stage handle is delete-shared and may have been displaced by another
+    // caller: publish only the object still provably at its own staged name.
+    assertWindowsHandlePath(api, handle, path)
     checkWindowsFileName(name)
     if (replace) {
       // Replacing publish is reserved for a verified private parent: re-prove
@@ -329,6 +332,8 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
       live()
       stageOnly('remove file')
       if (renamed) throw Object.assign(new Error('a published file cannot be marked delete-on-close'), { code: 'EPERM' })
+      // A displaced stage must never be marked for deletion by name.
+      assertWindowsHandlePath(api, handle, path)
       if (api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1) === 0) failure(api, 'mark file delete-on-close')
     },
     close() {

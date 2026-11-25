@@ -37,11 +37,15 @@ import type { MultiRootRegistry } from '../registry.ts'
 import { samePath } from '../roots.ts'
 import type { AdmittedLocalRoot, AdmittedRemoteEndpoint, RemoteOperationRequest, RemoteOperationSession } from './contract.ts'
 import {
+  assertWindowsTransferDestination,
   checkTransferRelativePath,
   LocalBinarySink,
   LocalTransferError,
+  sameWindowsLocalFileState,
+  windowsLocalTransferPath,
   type LocalDestinationAuthority,
 } from './local-sink.ts'
+import { openWindowsFileDirectory, type WindowsBoundFile, type WindowsFileDirectory } from '../compat/windows-file-io.ts'
 import {
   isRecord,
   parseRemoteCopyArguments,
@@ -463,10 +467,13 @@ async function openSftpEndpoint(ctx: CopyContext, environment: RemoteEnvironment
 /* -------------------------------------------------------------------------- */
 
 interface BoundLocalSource {
-  readonly handle: NativeHandle
+  readonly handle: {
+    read(buffer: Buffer, position: number): number
+    close(): void
+  }
   readonly size: number
-  readonly mtimeMs: number
-  readonly ctimeMs: number
+  /** The source object must still be the observed file with the read state. */
+  isStable(): boolean
 }
 
 /**
@@ -495,7 +502,7 @@ function localRoot(registry: MultiRootRegistry, session: RemoteOperationSession,
 
 /** Walk from a pinned directory handle, refusing symlinks at every component. */
 function openLocalSource(root: string, relativePath: string, maxBytes: number, registered: boolean): BoundLocalSource {
-  if (process.platform === 'win32') throw new RemoteCopyError('local-platform-unsupported', 'local transfer requires POSIX directory handles')
+  if (process.platform === 'win32') return openWindowsLocalSource(root, relativePath, maxBytes)
   let rootReal: string
   try { rootReal = realpathSync(root) } catch {
     throw new RemoteCopyError('local-root-unavailable', 'the granted local root is unavailable')
@@ -525,9 +532,68 @@ function openLocalSource(root: string, relativePath: string, maxBytes: number, r
     }
     if (size > maxBytes) throw new RemoteCopyError('source-too-large', 'the local source exceeds the transfer budget')
     handles.pop()
-    return { handle, size, mtimeMs, ctimeMs }
+    return {
+      handle: {
+        read: (buffer: Buffer, position: number) => handle.read(buffer, position),
+        close: () => handle.close(),
+      },
+      size,
+      isStable: () => {
+        const after = handle.posixFileState!()
+        return after.size === size && after.mtimeMs === mtimeMs && after.ctimeMs === ctimeMs
+      },
+    }
   } finally {
     for (const handle of handles.reverse()) handle.close()
+  }
+}
+
+/**
+ * The Windows local source: the parent opens as a pinned directory, the file
+ * itself must be a single-link non-reparse regular object verified by handle,
+ * and stability is the same live object re-proven at its name and state.
+ */
+function openWindowsLocalSource(root: string, relativePath: string, maxBytes: number): BoundLocalSource {
+  const path = windowsLocalTransferPath(root, relativePath)
+  let directory: WindowsFileDirectory
+  try {
+    directory = openWindowsFileDirectory(path.parent)
+  } catch {
+    throw new RemoteCopyError('local-root-unavailable', 'the local source is unavailable or redirected')
+  }
+  let file: WindowsBoundFile
+  try {
+    file = directory.openRead(path.name)
+  } catch (error) {
+    try { directory.close() } catch { /* release the pin on a refused source */ }
+    throw new RemoteCopyError('source-not-regular', `the local source is unavailable or redirected: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  try {
+    const before = file.state()
+    if (before.size > BigInt(maxBytes)) {
+      throw new RemoteCopyError('source-too-large', 'the local source exceeds the transfer budget')
+    }
+    return {
+      size: Number(before.size),
+      handle: {
+        read: (buffer: Buffer, position: number) => file.read(buffer, position),
+        close() {
+          try { file.close() } catch { /* close must not override the transfer result */ }
+          try { directory.close() } catch { /* best effort */ }
+        },
+      },
+      isStable() {
+        try {
+          file.assertAt(path.name)
+          return sameWindowsLocalFileState(before, file.state())
+        } catch {
+          return false
+        }
+      },
+    }
+  } catch (error) {
+    try { file.close() } finally { directory.close() }
+    throw error
   }
 }
 
@@ -800,8 +866,7 @@ async function copyLocalToRemote(ctx: CopyContext, destinationEnvironment: Remot
     }
     await staging.finish()
     await ctx.stage('staging')
-    const after = source.handle.posixFileState!()
-    if (digest.bytes !== source.size || after.size !== source.size || after.mtimeMs !== source.mtimeMs || after.ctimeMs !== source.ctimeMs) {
+    if (digest.bytes !== source.size || !source.isStable()) {
       stagingStatus = await staging.cleanup()
       return ctx.fail('source-changed', 'staging', { bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
@@ -854,7 +919,7 @@ async function copyRemoteToLocal(ctx: CopyContext, sourceEnvironment: RemoteEnvi
   catch (error) { return ctx.fail(codeOf(error), 'preflight') }
   const digest = new Digest()
   let source: RemoteSource | undefined
-  let sink: LocalBinarySink | undefined
+  let sink: ReturnType<typeof LocalBinarySink.open> | undefined
   let stagingStatus: RemoteCopyStaging = 'none'
   let committed = false
   try {
@@ -897,6 +962,9 @@ async function copyRemoteToLocal(ctx: CopyContext, sourceEnvironment: RemoteEnvi
         ctx.request.session.header.cwd, ctx.request.to.rootId, ctx.prepared.effectiveMode, ctx.toolName,
         again?.destination.localRoot,
       )
+      if (process.platform === 'win32') {
+        assertWindowsTransferDestination(authorityAgain, ctx.request.to.relativePath)
+      }
     } catch { authorityAgain = undefined }
     if (ctx.signal.aborted || again === undefined || authorityAgain === undefined || !sameAdmission(ctx.prepared, again)
       || authorityAgain.root !== authority.root || endpoint.generationNow() !== endpoint.generation) {

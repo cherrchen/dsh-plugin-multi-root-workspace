@@ -775,14 +775,44 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(s.mem.hardlinkCalls + s.memB.hardlinkCalls).toBe(0)
   })
 
-  it.runIf(process.platform === 'win32')('refuses a download before reading from SFTP on Windows', async () => {
-    fixture = createFixtureWorkspace('copy-unsupported-sink')
+  it.runIf(process.platform === 'win32')('commits a download through the native Windows sink', async () => {
+    fixture = createFixtureWorkspace('copy-windows-sink')
     const s = stack()
-    s.mem.seed('/import/source.txt', 'bounded')
+    s.mem.seed('/import/source.txt', 'from-the-vps')
+    expect(await run(s, remoteToLocal())).toMatchObject({ status: 'committed', staging: 'removed' })
+    expect(readFileSync(join(fixture.workspace, 'downloaded.bin'), 'utf8')).toBe('from-the-vps')
+    expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
+    // A second download over the same name refuses before the wire is read.
+    s.mem.seed('/import/source.txt', 'changed')
+    const readCalls = s.mem.readCalls
     expect(await run(s, remoteToLocal())).toMatchObject({
-      status: 'failed', code: 'local-platform-unsupported', stage: 'preflight', staging: 'none',
+      status: 'failed', code: 'target-exists', stage: 'preflight', staging: 'none',
     })
-    expect(s.mem.readCalls).toBe(0)
+    expect(readFileSync(join(fixture.workspace, 'downloaded.bin'), 'utf8')).toBe('from-the-vps')
+    expect(s.mem.readCalls).toBe(readCalls)
+  })
+
+  it.runIf(process.platform === 'win32')('commits an upload from the native Windows source', async () => {
+    fixture = createFixtureWorkspace('copy-windows-source')
+    writeFileSync(join(fixture.workspace, 'source.txt'), 'windows-local')
+    const s = stack()
+    expect(await run(s, localToRemote())).toMatchObject({ status: 'committed', staging: 'removed' })
+    expect(s.mem.files.get('/import/dest.txt')?.data.toString()).toBe('windows-local')
+    expect(s.mem.calls).toContain('fsync')
+  })
+
+  it.runIf(process.platform === 'win32')('fails the re-admission when a new protected boundary appears before publish', async () => {
+    fixture = createFixtureWorkspace('copy-windows-revoked')
+    const s = stack({
+      localAuthority: call => ({
+        rootId: 'primary', root: fixture.workspace, access: 'primary',
+        deny: call === 1 ? [] : [fixture.workspace],
+      }),
+    })
+    s.mem.seed('/import/source.txt', 'payload')
+    expect(await run(s, remoteToLocal())).toMatchObject({ status: 'cancelled', code: 'admission-changed', staging: 'removed' })
+    expect(existsSync(join(fixture.workspace, 'downloaded.bin'))).toBe(false)
+    expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
   })
 
   it.skipIf(process.platform === 'win32')('abandons a timed-out opening without closing a shared session returned later', async () => {

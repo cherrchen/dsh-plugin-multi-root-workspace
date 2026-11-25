@@ -150,6 +150,29 @@ describe.skipIf(process.platform !== 'win32')('native NTFS file I/O', () => {
     }
   })
 
+  it('refuses to publish or mark a staging object displaced by an external rename', () => {
+    const root = tmp()
+    const directory = openWindowsFileDirectory(root)
+    try {
+      const stage = directory.createStage('pending')
+      try {
+        stage.write(Buffer.from('pending'), 0)
+        stage.flush()
+        // The stage shares delete access, so an external rename displaces it;
+        // the moved object must never be published or marked under its old name.
+        renameSync(join(root, 'pending'), join(root, 'displaced'))
+        expect(() => stage.renameNoReplace('target')).toThrow()
+        expect(() => stage.removeOnClose()).toThrow()
+      } finally {
+        stage.close()
+      }
+      expect(existsSync(join(root, 'target'))).toBe(false)
+      expect(readFileSync(join(root, 'displaced')).toString()).toBe('pending')
+    } finally {
+      directory.close()
+    }
+  })
+
   it('creates owner-protected private stores and refuses relaxed ACLs', () => {
     const root = tmp()
     // An ordinary inheriting directory is not a private store.
