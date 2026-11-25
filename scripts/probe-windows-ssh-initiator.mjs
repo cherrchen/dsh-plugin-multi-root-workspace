@@ -1,10 +1,11 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { windowsOpenSshCommands, windowsOpenSshHelperArgs } from '../src/remote/initiator/windows-openssh.ts'
+import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.ts'
+import { openWindowsOpenSshControl } from '../src/remote/initiator/windows-openssh-control.ts'
 import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
 import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
 
@@ -17,40 +18,20 @@ async function probeHelper([config, alias, node, helper, workspace, digest, plat
   if (!workspace?.startsWith('/') || !/^[a-f0-9]{64}$/u.test(digest ?? '') || !['linux', 'darwin'].includes(platform)) {
     fail('Helper probe requires canonical workspace, SHA-256 and Linux/macOS target')
   }
-  const { SshRpcPeer, SSH_PROTOCOL_VERSION } = await import('@deepseek-ai/dsh-ssh/protocol')
-  const { helloSchema } = await import('@deepseek-ai/dsh-ssh/schemas')
-  if (SSH_PROTOCOL_VERSION !== 3) fail('Unsupported Helper protocol for this probe')
-  const args = windowsOpenSshHelperArgs({ alias, node, helper, config })
+  const protocol = await import('@deepseek-ai/dsh-ssh/protocol')
+  const schemas = await import('@deepseek-ai/dsh-ssh/schemas')
   const { ssh } = windowsOpenSshCommands()
   if (!statSync(ssh).isFile()) fail('Windows OpenSSH client is unavailable')
-  const child = spawn(ssh, ['-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityFile=none', ...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
-  const closed = new Promise(resolve => { child.once('close', resolve) })
-  const peer = new SshRpcPeer(child.stdout, child.stdin, 64 * 1024 * 1024, 128)
-  child.on('error', () => peer.close(new Error('Native OpenSSH could not start')))
+  const session = openWindowsOpenSshControl({ config, alias, node, helper, digest, workspace, platform, fixture: true }, protocol, schemas)
   try {
-    const hello = await peer.request('hello', { protocol: SSH_PROTOCOL_VERSION, workspace, leaseMs: 30_000 }, helloSchema, AbortSignal.timeout(15_000))
-    if (hello.hash !== digest || hello.kind !== 'node-script' || hello.platform !== platform || hello.workspace !== workspace || hello.bootstrapHash !== undefined) {
-      fail('Helper identity did not match the test fixture')
-    }
-    await peer.request('heartbeat', {}, z.null(), AbortSignal.timeout(5_000))
-    await peer.request('close', {}, z.null(), AbortSignal.timeout(5_000))
+    await session.ready
+    await session.request('heartbeat', {}, z.null(), AbortSignal.timeout(5000))
+    await session.dispose()
     console.log('PASS: official Helper stdio RPC, identity, heartbeat and close acknowledgements')
   } catch {
     fail('Helper control-channel probe failed; check the explicit fixture, known host, Node and Helper')
   } finally {
-    peer.close()
-    child.stdin.destroy()
-    child.stdout.destroy()
-    child.kill()
-    let timer
-    try {
-      await Promise.race([closed, new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          child.unref()
-          reject(new Error('Windows OpenSSH child did not close within the probe deadline'))
-        }, 5000)
-      })])
-    } finally { clearTimeout(timer) }
+    await session.dispose().catch(() => {})
   }
 }
 

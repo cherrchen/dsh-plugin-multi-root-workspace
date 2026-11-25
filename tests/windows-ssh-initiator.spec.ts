@@ -38,7 +38,8 @@ describe('windowsOpenSshHelperArgs', () => {
     expect(args[args.indexOf('-F') + 1]).toBe('C:\\Users\\A B\\config')
     for (const option of ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'ForwardAgent=no',
       'ClearAllForwardings=yes', 'UpdateHostKeys=no', 'ConnectTimeout=10',
-      'ServerAliveInterval=10', 'ServerAliveCountMax=3']) {
+      'ServerAliveInterval=10', 'ServerAliveCountMax=3',
+      'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no']) {
       expect(args).toContain(option)
     }
     expect(args).not.toContain('-M')

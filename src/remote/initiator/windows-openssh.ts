@@ -33,6 +33,7 @@ export function windowsOpenSshHelperArgs(input: {
     '-T', ...(input.config === undefined ? [] : ['-F', input.config]),
     '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no',
     '-o', 'ClearAllForwardings=yes', '-o', 'UpdateHostKeys=no', '-o', 'ConnectTimeout=10',
-    '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', input.alias, command,
+    '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
+    '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ControlPersist=no', input.alias, command,
   ]
 }

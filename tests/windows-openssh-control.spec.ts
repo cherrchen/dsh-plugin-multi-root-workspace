@@ -1,0 +1,121 @@
+/** Windows OpenSSH Helper control transport — synthetic child with official peer frames, no network. */
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+import { openWindowsOpenSshControl } from '../src/remote/initiator/windows-openssh-control.ts'
+
+const protocol = await import('@deepseek-ai/dsh-ssh/protocol')
+const schemas = await import('@deepseek-ai/dsh-ssh/schemas')
+
+const DIGEST = 'a'.repeat(64)
+const OPTIONS = {
+  config: 'C:\\fixture\\config', alias: 'ci', node: '/usr/bin/node', helper: '/h.mjs',
+  digest: DIGEST, workspace: '/srv/app', platform: 'linux' as const, fixture: true,
+}
+const HELLO = {
+  protocol: 3, hash: DIGEST, kind: 'node-script', platform: 'linux',
+  nodeVersion: 'v24.22.3', executable: '/usr/bin/node', root: '/h', workspace: '/srv/app',
+}
+
+type FakeChild = EventEmitter & {
+  stdin: PassThrough
+  stdout: PassThrough
+  stderr: PassThrough
+  kill: ReturnType<typeof vi.fn>
+}
+
+const makeSession = (handler?: (method: string, params: unknown) => Promise<unknown>) => {
+  const child = new EventEmitter() as FakeChild
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = vi.fn(() => { queueMicrotask(() => child.emit('close', 0, null)); return true })
+  const server = new protocol.SshRpcPeer(child.stdin, child.stdout, 64 * 1024 * 1024, 128, handler)
+  const start = vi.fn(() => child as never)
+  const session = openWindowsOpenSshControl(OPTIONS, protocol, schemas, start)
+  return { child, server, session, start }
+}
+
+describe('openWindowsOpenSshControl', () => {
+  beforeEach(() => { vi.stubEnv('SystemRoot', 'C:\\Windows') })
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('runs hello, heartbeat and close over the official protocol on a dedicated control channel', async () => {
+    const calls: string[] = []
+    const { child, session, start } = makeSession(async method => {
+      calls.push(method)
+      return method === 'hello' ? { ...HELLO } : null
+    })
+    try {
+      expect(start).toHaveBeenCalledExactlyOnceWith('C:\\Windows\\System32\\OpenSSH\\ssh.exe', expect.any(Array))
+      const argv = start.mock.calls[0]![1] as string[]
+      expect(argv.slice(0, 6)).toEqual(['-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityFile=none'])
+      for (const option of ['ControlMaster=no', 'ControlPath=none', 'ControlPersist=no', 'BatchMode=yes', 'ClearAllForwardings=yes']) {
+        expect(argv).toContain(option)
+      }
+      expect(argv[argv.indexOf('-F') + 1]).toBe('C:\\fixture\\config')
+      expect(argv[argv.length - 2]).toBe('ci')
+      const hello = await session.ready
+      expect(hello).toMatchObject({ hash: DIGEST, executable: '/usr/bin/node', workspace: '/srv/app', platform: 'linux' })
+      expect(await session.request('heartbeat', {}, z.null())).toBeNull()
+      expect(calls).toEqual(['hello', 'heartbeat'])
+      await session.dispose()
+      await session.dispose()
+      expect(calls).toEqual(['hello', 'heartbeat', 'close'])
+      expect(child.kill).toHaveBeenCalled()
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+
+  it('refuses a mismatched Helper identity before any user RPC', async () => {
+    const calls: string[] = []
+    const { session } = makeSession(async method => {
+      calls.push(method)
+      return method === 'hello' ? { ...HELLO, hash: 'b'.repeat(64) } : null
+    })
+    try {
+      await expect(session.ready).rejects.toThrow('Windows SSH Helper identity mismatch')
+      await expect(session.request('heartbeat', {}, z.null())).rejects.toThrow('Windows SSH Helper')
+      expect(calls).toEqual(['hello'])
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+
+  it('rejects pending and subsequent RPCs with a fixed error when the child closes', async () => {
+    const entered = Promise.withResolvers<void>()
+    const { child, session } = makeSession(async method => {
+      if (method === 'hello') return { ...HELLO }
+      entered.resolve()
+      return new Promise(() => {})
+    })
+    try {
+      await session.ready
+      const pending = session.request('heartbeat', {}, z.null(), undefined, true)
+      const settled = expect(pending).rejects.toThrow('SSH operation cancelled')
+      await entered.promise
+      child.emit('close', 1, null)
+      await settled
+      await expect(session.request('heartbeat', {}, z.null())).rejects.toThrow('Windows SSH Helper disconnected; remote outcomes and cleanup are unknown')
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+
+  it('bounds a user request waiting on the handshake when its signal aborts', async () => {
+    const { child, session } = makeSession(async () => new Promise(() => {}))
+    try {
+      const controller = new AbortController()
+      const pending = session.request('heartbeat', {}, z.null(), controller.signal)
+      const settled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      controller.abort()
+      await settled
+      child.emit('close', 1, null)
+      await expect(session.dispose()).rejects.toThrow(/remote outcomes and cleanup are unknown/)
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+})
