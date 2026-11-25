@@ -1695,6 +1695,10 @@ export class MultiRootRegistry extends Service {
     return this.remotePlane.manifestDigest
   }
 
+  get remoteInitiator(): RemoteControlPlane['initiator'] {
+    return this.remotePlane.initiator
+  }
+
   private readonly remoteListeners = new Set<() => void>()
 
   /** Subscribe to remote plane rebinds and grant removals. */

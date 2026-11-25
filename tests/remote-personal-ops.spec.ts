@@ -278,6 +278,51 @@ describe.skipIf(process.platform === 'win32')('personal endpoint behaviours (R1/
       { exec })).rejects.toMatchObject({ code: 'host-key-mismatch' })
   })
 
+  it('refuses to commit an ssh-config save when the effective initiator changed mid-flight', async () => {
+    const { registry, personalPath } = world()
+    await savePersonalConfig(personalPath, CONFIG([SSH_CONFIG_ENV]), 0)
+    let initiator: MultiRootRegistry['remoteInitiator'] = { kind: 'windows-openssh' }
+    Object.defineProperty(registry, 'remoteInitiator', { get: () => initiator })
+    const exec: ExecFile = async (file, args) => {
+      if (args[0] === '-G') {
+        initiator = { kind: 'wsl', distribution: 'Ubuntu', user: 'builder' }
+        return { stdout: 'user builder\nhostname build.internal\nport 22\nuserknownhostsfile /u/.ssh/known_hosts\n', stderr: '' }
+      }
+      if (args[0] === '-F') return { stdout: 'build.internal ssh-ed25519 AAAAKEY\n', stderr: '' }
+      return { stdout: `256 ${SSH_CONFIG_ENV.hostKey} (ED25519)\n`, stderr: '' }
+    }
+    await expect(handlePersonalEndpoint(undefined as never, registry, '/w', {
+      endpoint: 'sshEnvironmentSave', sessionId: 's', intent: 'update', revision: 0,
+      fingerprint: SSH_CONFIG_ENV.hostKey,
+      environment: {
+        environmentId: SSH_CONFIG_ENV.environmentId, platform: 'linux',
+        endpoint: SSH_CONFIG_ENV.endpoint, credential: { kind: 'ssh-config', alias: 'devbox' }, displayName: 'changed',
+      },
+    }, { exec })).rejects.toMatchObject({ code: 'personal-config-conflict' })
+    expect(loadPersonalConfig(personalPath)).toMatchObject({ revision: 0, environments: [SSH_CONFIG_ENV] })
+  })
+
+  it('commits an ssh-config save while the effective initiator stays unchanged', async () => {
+    const { registry, personalPath } = world()
+    await savePersonalConfig(personalPath, CONFIG([SSH_CONFIG_ENV]), 0)
+    const initiator: MultiRootRegistry['remoteInitiator'] = { kind: 'windows-openssh' }
+    Object.defineProperty(registry, 'remoteInitiator', { get: () => initiator })
+    const exec: ExecFile = async (file, args) => {
+      if (args[0] === '-G') return { stdout: 'user builder\nhostname build.internal\nport 22\nuserknownhostsfile /u/.ssh/known_hosts\n', stderr: '' }
+      if (args[0] === '-F') return { stdout: 'build.internal ssh-ed25519 AAAAKEY\n', stderr: '' }
+      return { stdout: `256 ${SSH_CONFIG_ENV.hostKey} (ED25519)\n`, stderr: '' }
+    }
+    await handlePersonalEndpoint(undefined as never, registry, '/w', {
+      endpoint: 'sshEnvironmentSave', sessionId: 's', intent: 'update', revision: 0,
+      fingerprint: SSH_CONFIG_ENV.hostKey,
+      environment: {
+        environmentId: SSH_CONFIG_ENV.environmentId, platform: 'linux',
+        endpoint: SSH_CONFIG_ENV.endpoint, credential: { kind: 'ssh-config', alias: 'devbox' }, displayName: 'changed',
+      },
+    }, { exec })
+    expect(loadPersonalConfig(personalPath)).toMatchObject({ revision: 1 })
+  })
+
   it('an alias scan returns the known_hosts fingerprint and the resolved endpoint', async () => {
     const { registry, personalPath } = world()
     writeConfig(personalPath, CONFIG([]))
@@ -633,9 +678,11 @@ printf %s HELPER-BYTES > "$lib/helper.js"
     expect(exec).toHaveBeenCalledTimes(3)
   })
 
-  it.each(['saved', 'conflict', 'write failure'] as const)('records remote completion separately from Host outcome %s', async outcome => {
+  it.each(['saved', 'conflict', 'write failure', 'initiator changed'] as const)('records remote completion separately from Host outcome %s', async outcome => {
     const { registry, personalPath } = world()
     writeConfig(personalPath, CONFIG())
+    let initiator: MultiRootRegistry['remoteInitiator'] = { kind: 'windows-openssh' }
+    Object.defineProperty(registry, 'remoteInitiator', { get: () => initiator })
     const ctx = new Context()
     const release = '0.2.2-rc.5'
     ctx.provide('multiRootCompat', { report: { release, verdict: 'supported' } } as never)
@@ -645,6 +692,7 @@ printf %s HELPER-BYTES > "$lib/helper.js"
     const helperHash = hashServerKey('sha256').update('HELPER-BYTES').digest('hex')
     const exec = fakeHelper(helperHash, { 'entry-generation': () => {
       if (outcome === 'conflict') writeConfig(personalPath, { ...CONFIG(), revision: 1 })
+      if (outcome === 'initiator changed') initiator = { kind: 'wsl', distribution: 'Ubuntu', user: 'builder' }
       if (outcome === 'write failure') { rmSync(personalPath); writeFileSync(personalPath, 'secret config bytes') }
       return { written: true }
     } })
@@ -655,11 +703,12 @@ printf %s HELPER-BYTES > "$lib/helper.js"
     } else {
       const failure = await result.catch((error: unknown) => error)
       expect(failure).toMatchObject({
-        code: outcome === 'conflict' ? 'personal-config-conflict' : 'helper-config-commit',
+        code: outcome === 'write failure' ? 'helper-config-commit' : 'personal-config-conflict',
         details: { stage: 'config-commit', remoteState: 'verified', registration: 'unconfirmed', retryable: false },
       })
       expect(JSON.stringify(failure)).not.toContain('secret')
     }
+    if (outcome === 'initiator changed') expect(loadPersonalConfig(personalPath)).toMatchObject({ revision: 0, environments: [MANAGED] })
     expect(exec.mock.calls.filter(([, args]) => args.at(-1)!.includes('mkdirSync'))).toHaveLength(1)
     await ctx.fiber.dispose()
   })

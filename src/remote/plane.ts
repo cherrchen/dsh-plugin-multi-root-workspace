@@ -170,6 +170,9 @@ export class RemoteControlPlane {
     return changed ? 'reloaded' : 'unchanged'
   }
 
+  /** The immutable effective identity also used for personal writes. */
+  get initiator(): Readonly<WindowsInitiatorIdentity> | undefined { return this.liveInitiator }
+
   /** Whether the live effective initiator matches a requested one (absence preserves POSIX). */
   matchesInitiator(initiator: WindowsInitiatorIdentity | undefined): boolean {
     return sameInitiatorIdentity(this.liveInitiator, initiator)

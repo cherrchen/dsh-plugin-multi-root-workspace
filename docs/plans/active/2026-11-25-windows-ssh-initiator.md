@@ -52,6 +52,8 @@ FAIL: Command failed: C:\windows\System32\wsl.exe --distribution Ubuntu --exec n
 
 `wsl` 双发行版探针未能完成：Ubuntu 登录 shell 内亦无 `node`（`command -v node` 退出 1），Debian 有 `/usr/local/bin/node` `v24.22.3`；本次探针未安装或修改发行版运行时，双发行版 stdio 证明仍为 `BLOCKED`。
 
+补充：按 `wslExecArgs` 拼装的 `--distribution`/`--exec` 裸 `node` PATH 探测维持上述 FAIL 不变。随后以真实 Windows `spawnSync` 复用同一 `wslExecArgs` 结构、改用发行版内显式绝对 Node 运行时的独立探针通过：Ubuntu `/var/tmp/mrw-wsl/node-v24.22.3-linux-x64/bin/node`（`v24.22.3` x64，`OpenSSH_9.6p1 Ubuntu-3ubuntu13.20`）与 Debian `/opt/node-v24.22.3/bin/node`（`v24.22.3` x64，`OpenSSH_10.0p2 Debian-7+deb13u4`，`/usr/local/bin/node` 为配置入口）各完成 65,537 随机字节 stdin/stdout 回环与 EOF 校验。此前未知 Ubuntu scratch 自带隔离 Node；该结果不构成 Bridge、依赖部署或 manifest ACK 证明，B/C 门禁不放行。
+
 代码基准：`pnpm compat:check` / `lint` / `typecheck` / `build` / `docs:check` 各 exit 0（docs:check 11 项全 PASS）。`pnpm exec vitest run tests/windows-ssh-initiator.spec.ts tests/remote-manifest.spec.ts tests/remote-personal-stat-cache.spec.ts tests/ssh-environment.spec.ts tests/ssh-stream-ciphers.spec.ts tests/remote-protocol.spec.ts` 首轮 exit 1：6 文件 95 用例，83 通过、11 跳过、1 失败——`windowsSystem32(undefined)` 期望抛错，而默认参数读取真实 `process.env.SystemRoot`（真机 Windows 恒有值），属环境相关断言；已修正为 `vi.stubEnv` 显式删除 `SystemRoot` 的独立用例，复跑 6 文件 96 用例、85 通过、11 跳过、0 失败，exit 0。其中 `remote-protocol.spec.ts` 的 `hello binds store, epoch and digest` 在 win32 真机上经命名管道完成一次真实 remote-2 hello（含 `config-digest-mismatch` 显式错误），同文件其余 4 例按 `nativeTest` 设计跳过。
 
 VPS 状态：宿主密钥已控制台固定 ED25519、独立 SSH 配置已解析；登录 fixture 尚未下发，仓库内无主机/IP/账号/口令。入口门禁：先修测试与 manifest save，再做原生 ACL 与文件 pinning/source/sink；生产开关保持关闭。
@@ -124,6 +126,10 @@ POSIX 旧行为未动：不传 `initiator` 时摘要与投影逐字节一致（�
 接续关闭身份接线的评审发现：配置、操作前刷新与 owner hello 现在共同使用 `loadPersonalManifest` 的有效发起端身份，缓存不复用其他路径、后端、发行版或用户的投影。顶层及环境内摘要的分工见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md)。无身份时验证了旧空清单的序列化与原摘要；Windows 端额外锁定首次配置和后续刷新都不能发布清单。
 
 共享 Registry 合同：同身份且文件未变不重启远端面；仅改变 owner 发起端后，旧 follower 不能重新握手或获取列表；不同发行版或用户均拒绝，匹配后恢复。该测试在显式指定的 Ubuntu 内以 POSIX IPC 运行，不证明 Win32 remote-2 命名管道或实际发起端运行时。命令及结果见[阶段交付报告](./2026-11-25-windows-ssh-initiator-report.md)。W2 仍缺原生 ACL 与配置读写、路径钉扎与 no-replace I/O、选择持久化与 Win32 多 Host／在飞代次验证；不开放 Windows capability。
+
+接续（基准 `92a7ea1`）：个人配置两条写路径（通用 mutate 与 Helper 安装提交）现在都在请求入口捕获有效发起端身份（`PersonalPaths.initiator` = `registry.remoteInitiator`，来自 `RemoteControlPlane.initiator` 的同一冻结引用），并传给 `savePersonalConfig` 做保存前语义校验与保存后 manifest 投影；租约内 `beforeCommit` 先经 `requireCurrentInitiator` 引用比较，有效身份已换绑的旧请求不得提交。身份不落盘（连接与绑定文件不含该事实），v1/POSIX 形状不变——不传身份时序列化与摘要逐字节一致。独立评审无 Critical/High；唯一诊断项已修：守卫原抛 `RemoteAdmissionError`，Helper 提交处理器只认 `ManifestError`——`requireCurrentInitiator` 改抛 `ManifestError('personal-config-conflict')`，保留引用比较（真实 rebind 必然换引用，含 ABA 换绑换回，按设计 fail-closed；仅本机换绑守卫，不含 Windows 排干或运行时注入）。
+
+验证（基准 `92a7ea1`）：win32 `pnpm lint` / `pnpm typecheck` / `pnpm docs:check` 各 exit 0；`pnpm exec vitest run tests/remote-manifest.spec.ts tests/remote-personal-stat-cache.spec.ts` —— 2 文件 46 通过、6 跳过，exit 0（win32 跳过项不计通过）。Ubuntu 隔离 scratch（Node `24.22.3` x64 / pnpm `11.25.0` / frozen-lockfile 依赖树，`DSH_TEST_FIXTURE_PARENT=/var/tmp`）`pnpm exec vitest run tests/remote-personal.spec.ts tests/remote-personal-ops.spec.ts tests/remote-personal-stat-cache.spec.ts` —— 3 文件 113 通过、0 跳过，exit 0，含新增 store 级身份投影用例、mutate 换绑冲突与同身份成功用例、Helper 提交 `initiator changed` 分支（结构化 `personal-config-conflict`，远端状态 `verified`、Host 注册 `unconfirmed`、文件保持 revision 0）。Registry/compat 与 Windows capability 门禁保持关闭。
 
 ## W3-B 阶段报告
 

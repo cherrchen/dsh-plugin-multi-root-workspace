@@ -325,13 +325,14 @@ function writeProtected(path: string, data: unknown): void {
 }
 
 /** Both stores share the revision check and kernel lease, including during migration. */
-export async function savePersonalConfig(path: string, next: PersonalConfig, expectedRevision: number, beforeCommit?: () => void): Promise<PersonalManifest> {
+export async function savePersonalConfig(path: string, next: PersonalConfig, expectedRevision: number, beforeCommit?: () => void, initiator?: WindowsInitiatorIdentity): Promise<PersonalManifest> {
   if (!isAbsolute(path)) throw new ManifestError('manifest-untrusted', `the personal config path must be absolute: ${JSON.stringify(path)}`)
   if (typeof process.getuid !== 'function') throw new ManifestError('manifest-untrusted', 'personal config protection checks require a POSIX host')
+  const effectiveInitiator = initiator === undefined ? undefined : Object.freeze({ ...initiator })
   const checked = personalConfigSchema.safeParse(next)
   if (!checked.success) throw new ManifestError('personal-config-invalid', `${path}: ${checked.error.message}`)
   try {
-    toDeploymentManifest(checked.data, path)
+    toDeploymentManifest(checked.data, path, effectiveInitiator)
   } catch (error) {
     throw new ManifestError('personal-config-invalid', `${path}: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -375,7 +376,7 @@ export async function savePersonalConfig(path: string, next: PersonalConfig, exp
     beforeCommit?.()
     if (!current.split || bindingsChanged) writeProtected(bindingsPath, { schemaVersion: 1, revision, bindings })
     if (!current.split || !bindingsChanged) writeProtected(path, { schemaVersion: 2, revision, environments })
-    return loadPersonalManifest(path)
+    return loadPersonalManifest(path, undefined, effectiveInitiator)
   } finally {
     await lease.release()
   }
