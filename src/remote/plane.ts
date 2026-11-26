@@ -93,7 +93,7 @@ export class RemoteControlPlane {
 
   constructor(
     private readonly config: RemoteConfig | undefined,
-    private readonly logger: { warn(message: string): unknown },
+    private readonly logger: { debug?(message: string): unknown; warn(message: string): unknown },
     private readonly loadDeploymentForTesting?: typeof loadDeploymentManifest,
     private readonly windowsBridgeFactory?: (options: {
       readonly facts: import('./initiator/wsl-runtime.ts').WslRuntimeFacts
@@ -326,7 +326,7 @@ export class RemoteControlPlane {
           backend = factory({
             facts: result.facts,
             pin: result.pin,
-            logger: { debug: () => {}, warn: message => this.logger.warn(message) },
+            logger: { debug: message => this.logger.debug?.(message), warn: message => this.logger.warn(message) },
             onLoss: () => {
               if (slot !== undefined && this.windowsBridge === slot && current()) {
                 this.dropWindowsBridge()

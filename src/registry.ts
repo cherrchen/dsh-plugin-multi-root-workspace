@@ -1939,7 +1939,10 @@ export class MultiRootRegistry extends Service {
     }
     if (this.disposed) deny('remote-unavailable', 'the registry is disposed')
     await this.ensureAuthority()
-    try { await this.refreshRemotePersonal() } catch { /* a reload failure lands in status.reason below */ }
+    // A deferred Windows tool request cannot admit anything or restart a lost Bridge.
+    if (process.platform !== 'win32' || this.remotePlane.status.state !== 'platform-deferred') {
+      try { await this.refreshRemotePersonal() } catch { /* a reload failure lands in status.reason below */ }
+    }
     if (this.remotePlane.status.state !== 'ready') {
       deny('remote-unavailable', `the remote control plane is ${this.remotePlane.status.state}${this.remotePlane.status.reason === undefined ? '' : `: ${this.remotePlane.status.reason}`}`)
     }

@@ -204,14 +204,17 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
 
   private trackClose(slot: ReadySlot, graceful: boolean): void {
     const drain = (async () => {
+      let outcome = 'wsl-bridge-close-local-unknown'
       try {
         if (graceful) {
           await slot.channel.request('close', {}, wslBridgeSchemas.closeResult, 3_000)
+          outcome = 'wsl-bridge-close-local-acknowledged'
         }
       } catch {
-        // A failed close is only Bridge teardown uncertainty; it is never remote Helper cleanup evidence.
+        // The ACK only confirms the bounded Linux runtime close flow, not remote Helper cleanup.
       } finally {
         slot.channel.close()
+        try { this.options.logger.debug(outcome) } catch {}
       }
     })()
     this.drains.add(drain)

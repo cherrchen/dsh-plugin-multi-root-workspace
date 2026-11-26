@@ -348,6 +348,30 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
   })
 
+  it('does not redial or admit a deferred Windows tool request after WSL loss', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const owned = fakeWsl()
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, owned.factory as never)
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+    deferred(owner, 'windows-initiator-runtime-wired')
+    expect(owned.factory).toHaveBeenCalledTimes(1)
+
+    owned.lose()
+    deferred(owner, 'windows-initiator-runtime-unavailable')
+    const probes = probe.mock.calls.length
+    await expect(owner.registry.withRemoteOperation({ session: undefined, toolName: 'remote_bash', purpose: 'exec', endpoints: [] }, () => { throw new Error('admitted') }))
+      .rejects.toMatchObject({ code: 'remote-unavailable' })
+    expect(owned.factory).toHaveBeenCalledTimes(1)
+    expect(probe.mock.calls.length).toBe(probes)
+    expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    expect(owner.registry.remoteManifest).toBeUndefined()
+  })
+
   it('never publishes a delayed WSL ACK after the protected sidecar moves', async () => {
     const host = await personal()
     await saveWindowsInitiatorSelection(host.personalPath, 0, B)

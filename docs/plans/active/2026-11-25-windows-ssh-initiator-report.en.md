@@ -1,6 +1,6 @@
 # Windows SSH Initiator — Phase Delivery Report (English companion)
 
-中文：[2026-11-25-windows-ssh-initiator-report.md](./2026-11-25-windows-ssh-initiator-report.md)（canonical — the Chinese report owns the full history; this companion covers only the W2 continuation at baseline `5b12f72`）
+中文：[2026-11-25-windows-ssh-initiator-report.md](./2026-11-25-windows-ssh-initiator-report.md)（canonical — the Chinese report owns the full history; this companion records the major continuation evidence in natural English）
 
 Canonical semantics live in [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md); milestones in the [plan](./2026-11-25-windows-ssh-initiator.md).
 
@@ -120,12 +120,82 @@ Setup printed one JSON object and exited 0. The first transitional setup only ap
 
 The final complete live command exited 0: 1 file, 7 tests passed, 42.24s. Timings: Ubuntu direct+tools 9256ms, Debian direct+tools 14115ms, hostname mismatch 845ms; Host stdout-cut Ubuntu 2064ms and Debian 2148ms; exact `/proc`-argv-verified guest SIGKILL Ubuntu 2060ms and Debian 1684ms. The production plane live configuration used deterministic fixture wrapper `ssh` native paths. The same alias `fixture` resolves to `127.0.0.1` for Ubuntu and `localhost` for Debian; setup validated both with `ssh -G` and `ssh fixture true`. A wrong expected hostname is refused as `host-identity-unverifiable` before Helper/SFTP spawn. This PASS covers real ACK/plane/runtime behavior, official POSIX Helper collected stdout, exact binary SFTP, registry/admission/copy/bash inside the documented test composition, stdout-cut loss, and exact guest SIGKILL loss. It is not full raw stdin streaming, product admission/capability, Settings/Electron, independent Linux host, or distribution-migration matrix evidence. Both localhost endpoints reach the shared Ubuntu fixture/WSL VM and do not replace an independent Linux matrix.
 
-Remote cleanup after channel or Bridge death remains unproven. A Bridge `close` ACK confirms only that the local Linux runtime finished its shutdown sequence; it does not confirm remote Helper cleanup. Without remote confirmation, cleanup remains unknown. Remote SSH/SFTP hardlink ACK uncertainty remains synthetic; owner/follower ACK re-read, late ACK, and sidecar ABA remain synthetic Host evidence. No WSL global shutdown, distribution terminate+restart, cleanup deletion, push, or commit was performed; the fixture daemon and generated data were left in place. The POSIX Ubuntu source-only scratch ran exactly `tests/remote-manifest.spec.ts tests/remote-personal.spec.ts tests/remote-personal-stat-cache.spec.ts tests/remote-exec.spec.ts tests/remote-copy.spec.ts tests/ssh-environment.spec.ts tests/ssh-environment-shutdown.spec.ts` with `DSH_TEST_FIXTURE_PARENT=/var/tmp node ./node_modules/vitest/vitest.mjs run ... --reporter=dot`: 7 files, 206 passed, 4 skipped, exit 0. There is still no independent POSIX matrix. Matrix effect: L5b remains BLOCKED for independent Host/Electron and production admission despite the limited fixture PASS; L5d is PASS only for the explicit dual selected-alias fixture. The deployment CLI re-exports `WslRuntimeError` and preserves fixed probe/deployment codes; after the final Host runtime stalled-output fix, `tests/wsl-bridge-runtime.spec.ts` passed 13 tests with exit 0.
+At the slice-2 boundary, remote cleanup after channel or Bridge death remained unproven. A Bridge `close` ACK confirmed only that the local Linux runtime finished its shutdown sequence; it did not confirm remote Helper cleanup. Without remote confirmation, cleanup remained unknown. At that time, remote SSH/SFTP hardlink ACK uncertainty remained synthetic; owner/follower ACK re-read, late ACK, and sidecar ABA remained synthetic Host evidence; and no WSL global shutdown, distribution terminate+restart, cleanup deletion, push, or commit had been performed. The fixture daemon and generated data were left in place. The later closure evidence is recorded in the W3-C closure section rather than by rewriting this historical result. The POSIX Ubuntu source-only scratch ran exactly `tests/remote-manifest.spec.ts tests/remote-personal.spec.ts tests/remote-personal-stat-cache.spec.ts tests/remote-exec.spec.ts tests/remote-copy.spec.ts tests/ssh-environment.spec.ts tests/ssh-environment-shutdown.spec.ts` with `DSH_TEST_FIXTURE_PARENT=/var/tmp node ./node_modules/vitest/vitest.mjs run ... --reporter=dot`: 7 files, 206 passed, 4 skipped, exit 0. There is still no independent POSIX matrix. Matrix effect: L5b remains BLOCKED for independent Host/Electron and production admission despite the limited fixture PASS; L5d is PASS only for the explicit dual selected-alias fixture. The deployment CLI re-exports `WslRuntimeError` and preserves fixed probe/deployment codes; after the final Host runtime stalled-output fix, `tests/wsl-bridge-runtime.spec.ts` passed 13 tests with exit 0.
 
 After the final Host change, the runs reused the saved fixture JSON without redeploying the guests. The targeted `pnpm exec vitest run` covered 16 files (14 passed, 2 skipped): 273 passed, 202 skipped, 0 failed, exit 0. The rerun of `pnpm exec vitest run tests/wsl-bridge-runtime.live.e2e.ts --reporter=verbose` passed all 7 tests in 1 file, 56.31s, exit 0. `pnpm lint`, `pnpm typecheck`, `pnpm docs:check`, and `git diff --check` all exited 0.
 
+## W3-C closure verification (baseline 4306e46)
+
+This section is the canonical evidence record for the W3-C closure slice; durable policy belongs to [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md). The W3-C live results are copied from the frozen safe transcript `$TEMP/wsl-w3c-evidence/live-full-final.txt`, which preserves the safe evidence lines and final counters but is not byte-complete raw stdout; the final gate counters come from the corresponding gate transcripts in the same evidence directory. No test was rerun for this document. The fixture sshd services on 32223 and 32225 were left running. `$TEMP`, receipt/config placeholders, and support wrappers are explicit test composition only; they do not expose personal credentials, raw argv, or private host paths.
+
+The final live command and gate commands were:
+
+```bash
+unset MSYS_NO_PATHCONV
+export PATH="$TEMP/dsh-pnpm-shim.vtqW8x:$PATH"
+DSH_TEST_WSL_BRIDGE_FIXTURE="$(cat "$TEMP/wsl-fix-final.json")" \
+  DSH_TEST_WSL_BRIDGE_TERMINATE=Debian \
+  pnpm exec vitest run tests/wsl-bridge-runtime.live.e2e.ts --reporter=verbose
+pnpm exec vitest run tests/wsl-bridge-runtime.spec.ts tests/windows-ssh-initiator-host.spec.ts tests/windows-ssh-initiator.spec.ts tests/wsl-deployment.spec.ts tests/remote-exec.spec.ts tests/remote-copy.spec.ts tests/ssh-environment.spec.ts tests/ssh-environment-shutdown.spec.ts --reporter=dot
+pnpm lint
+pnpm typecheck
+pnpm docs:check
+git diff --check
+```
+
+The final live run passed 1 file / 22 tests in 238.68s with exit 0. The targeted regression passed 7 files with 1 file skipped: 113 passed, 82 skipped, 6.21s, exit 0, with only the pre-existing dynamic-export Vite warning. `pnpm lint`, `pnpm typecheck`, `pnpm docs:check`, and `git diff --check` each exited 0.
+
+### Lifecycle fault matrix
+
+The clock starts at fault injection and ends at the first successful independent SSH response proving that the exact process exited. It is therefore an observation upper bound, not a shutdown duration. Each `PID:starttick` pair comes from the matching `W3C-OBSERVE` line, and every matching-helper record had `probeErrors=0`.
+
+| Event/distro | ACK-only (no Helper) | Idle Helper | In flight |
+| --- | --- | --- | --- |
+| exact Bridge SIGKILL Ubuntu | PASS, N/A | 25268:2984275 / 798 ms | 25419:2985047 / 740 ms |
+| exact Bridge SIGKILL Debian | PASS, N/A | 25613:2987933 / 690 ms | 25704:2988629 / 672 ms |
+| stdout cut Ubuntu | PASS, direct runtime explicit rebind only, no Helper (original test) | 25816:2989305 / 524 ms | NOT_RUN |
+| stdout cut Debian | PASS, direct runtime explicit rebind only, no Helper (original test) | 25911:2989922 / 488 ms | NOT_RUN |
+| Debian terminate | PASS, N/A | 26074:2993230 / 10,555 ms | 26248:2995969 / 10,643 ms |
+| Ubuntu terminate | NOT_RUN | NOT_RUN | NOT_RUN |
+| WSL global shutdown | NOT_RUN | NOT_RUN | NOT_RUN |
+
+All 11 new lifecycle cases (SIGKILL in three states on both distributions, stdout-cut idle Helper on both distributions, and Debian terminate in three states) recorded `loss=windows-initiator-runtime-unavailable/wsl-bridge-unavailable close=wsl-bridge-close-local-unknown noLaunchBeforeRefresh=true recovered=true`. The plane stayed `platform-deferred`; standard tool admission rejected `remote-unavailable` without running the callback body; the old runtime remained permanently ineligible; a `done` that was pending before an actual loss rejected; and nothing replayed. The two stdout-cut ACK-only rows are the original direct-runtime explicit-rebind cases and are not counted among those 11 new lifecycle cases.
+
+The initial read-only `wsl.exe --list --verbose` exited 0 with Ubuntu `Running`, Debian `Stopped`, and `docker-desktop` `Stopped`, all version 2; ports 32223 and 32225 were listening. The run reused the previously validated setup-generated fixture. Temporary configs were not hand-combined, and no fresh rebuild is claimed here; the setup and rebuild workflow remains the one documented in the preceding fixture section. Three `wsl.exe --terminate Debian` invocations each exited 0. In each case Ubuntu stayed `Running` before termination, after the loss, and after explicit refresh, while Debian moved `Running/2 -> Stopped/2 -> Running/2`. Endpoints were verified independently and both ports connected. Recovery used Helper open for the ACK-only case and SFTP realpath for the other two. This is positive restart/recovery evidence after explicit refresh, not automatic reconnection evidence. Neither sshd service ever went down, so both were intentionally left untouched and were not rebuilt.
+
+Ubuntu terminate and WSL global shutdown were not run because either action would kill the installed Ubuntu fixture observer and could affect unrelated WSL workloads. The scoped Debian terminate is downgraded evidence: it is neither a VM shutdown nor an independent host, and it must not be described as taking down every WSL session or proving cleanup through VM exit.
+
+### Observer method and first-run facts
+
+After the official Helper completed its handshake under the isolated OpenSSH fixture, the observer opened a fresh multiplex-off authenticated session through the Ubuntu fixture wrapper. It first discovered exactly one added process by exact node/helper argv and start tick, then verified that the same exact `PID:starttick` identity was alive immediately before injection. Thereafter it polled only `/proc/<pid>/stat`: disappearance, replacement with a different start tick, or an exited/zombie state counted as exit. The deadline was the 30-second lease plus a 2-second allowance. An unsuccessful probe never counted as absence. This method does not attribute the cause of exit and makes no guarantee outside this fixture. No personal material was used.
+
+The synthetic normal/malformed/lost local ACK and deferred-tool no-redial evidence is separate. The filtered RED run exited 1 with the four expected failures (three missing diagnostics and one extra factory call). The filtered GREEN run passed 4 tests with 25 skips and exit 0. The two-file regression passed 28 tests with 1 skip and exit 0. The first complete 18-case lifecycle run passed 17 tests, failed 1, and exited 1: the Ubuntu in-flight SIGKILL case failed before injection because its independent SSH probe timed out at 10 seconds. After the observer was tightened, the targeted rerun passed 1 test with 21 skips and exit 0, observing exit in 734ms; the later complete 22-case run passed fully. One filtered run also timed out in the setup Helper-install hook for 180 seconds before reaching any selected test ID; after a read-only fixture-health check, the retry passed 4 tests with 18 skips and exit 0. That setup timeout is not attributed to a root cause and is not reported as a product assertion result.
+
+### Generation switching, pins, and owner/follower ACK evidence
+
+Four fixture generation switches ran. For `Ubuntu→Debian`, `Debian→Ubuntu`, and `Ubuntu→windows-openssh`, the old process outcome was `flight=lost` (the RPC result rejected). For `windows-openssh→Debian`, it was `flight=terminated` (a non-successful exit result, not proof of remote resource cleanup). In every step the old runtime was stale, ineligible, and non-rebindable, while the new generation used a fresh, frozen initiator identity reference. Standard admission rejected `remote-unavailable` in all four states. Endpoint changes were explicit fixture config edits, not automatic migration. The alias `fixture` resolved to `127.0.0.1` for Ubuntu and `localhost` for Debian; B used port 32223 and the WSL Bridge used 32225.
+
+A foreign pin was tested for each distribution: `eligible=false children=1 crossFallback=false`. The first launch argv began with `--distribution` for the selected distribution, and no launch targeted the other distribution. A correct explicit pin plus ACK newly establishes a runtime; credentials and known_hosts are not migrated. Coverage lives in [tests/wsl-bridge-runtime.live.e2e.ts](../../../tests/wsl-bridge-runtime.live.e2e.ts); durable generation-retention rules live in ADR-0052.
+
+```text
+W3C-PIN distro=Ubuntu foreign=Debian eligible=false children=1 crossFallback=false
+W3C-PIN distro=Debian foreign=Ubuntu eligible=false children=1 crossFallback=false
+W3C-SWITCH from=Ubuntu to=Debian old=stale flight=lost digest=05f329a89316 admission=remote-unavailable
+W3C-SWITCH from=Debian to=Ubuntu old=stale flight=lost digest=8327b466df37 admission=remote-unavailable
+W3C-SWITCH from=Ubuntu to=windows-openssh old=stale flight=lost digest=7709b55a1701 admission=remote-unavailable
+W3C-SWITCH from=windows-openssh to=Debian old=stale flight=terminated digest=b99579e8df03 admission=remote-unavailable
+W3C-ACK-REREAD kind=sidecar-aba owner=personal-config-conflict follower=personal-config-conflict retired=true
+W3C-ACK-REREAD kind=config-revision owner=personal-config-conflict follower=personal-config-conflict retired=true
+```
+
+The owner/follower late-ACK evidence ran in one Windows process with two real Host contexts, real NTFS, and a real local v1 named pipe. The v1 snapshot, roles, and epoch were verified. Post-wire-ACK consumption was deliberately held at the test seam. In both the sidecar `Ubuntu→Debian→Ubuntu` CAS phase and the independent config-revision mutation phase, owner and follower each refused with `personal-config-conflict`; both captured runtimes retired and no projection was published. Explicit fresh ACKs then converged on the same digest with distinct runtime/identity references and no remote-2. Raw-wire delayed/cancelled ACK timing and configure-disable races remain synthetic; cross-process Host timing was not run.
+
+Real no-replace behavior and real SFTP success already existed, but interrupt-after-submit/before-hardlink-reply uncertainty remains synthetic. A random cut cannot place the fault exactly on the correct SFTP acknowledgement boundary, while a deterministic fault proxy would change the fixture protocol and instrumentation. The standing semantics therefore remain: uncertain outcome is `unknown`, never replayed, and a committed outcome is not rolled back.
+
 ## Limitations (unchanged release gates)
 
-This slice verifies product identity resolution and Host wiring only. Still NOT verified / BLOCKED: production remote admission — every enabled resolution outcome stays `platform-deferred`; a successful B projection carries `windows-initiator-runtime-wired`, a no-pin WSL projection carries `windows-initiator-runtime-unavailable`, and a pinned WSL projection whose ACK/re-reads agree may carry `windows-initiator-runtime-wired` without opening admission; Windows remote-2 hello / shared authentication (`openOwner`/`connectFollower`/`digestForHello` absent on win32); product admission/remote-2, the installed Host profile, Settings/i18n, ARM64, and macOS comparison. The trusted-row `wslRuntimePaths`/`personalPath` overrides were exercised inside the source Host stack (fixture-injected override paths reached the probe verbatim); the installed Windows CLI/Electron profile was not exercised for this W2 delta (overrides remain trusted-row only, no automatic repair). The fixture-backed Windows OpenSSH backend/tool E2E now passes, but it is not production admission evidence.
+The W3-C closure evidence narrows the lifecycle gap but does not open the release gates. Still BLOCKED: production admission and capability, Windows remote-2 hello/shared authentication (`openOwner`/`connectFollower`/`digestForHello` remain absent on win32), product personal management (`requirePersonal` is still rejected by design), Settings/i18n/Electron, independent Linux/macOS/ARM64 acceptance, installed-profile verification, a complete production migration/reconnect matrix, and remote cleanup or rollback beyond exit of the exact observed Helper process instance. Upstream and POSIX behavior and assertions are unchanged, and nothing was released or pushed. The trusted-row `wslRuntimePaths`/`personalPath` overrides were exercised inside the source Host stack, but the installed Windows CLI/Electron profile was not exercised (overrides remain trusted-row only, with no automatic repair). The fixture-backed Windows OpenSSH backend/tool E2E and the WSL fixture closure evidence are not production admission evidence.
 
 Delivery: this W2 continuation (working-tree changes from baseline `5b12f72`) ships as one local commit with subject `feat(ssh): resolve the Windows initiator on the Host`; no push, PR, merge, tag, version bump, npm publish, or formal Release.
+
+The W3-C closure work (working-tree changes from baseline `4306e46`: close/loss/refresh semantics, live lifecycle/switch/pin/ACK evidence, and this documentation) is local-commit delivery only; no hash is invented here. The commit subject is `fix(ssh): close the WSL Bridge lifecycle evidence gaps`. No push, PR, merge, tag, version bump, npm publish, or formal Release was performed.

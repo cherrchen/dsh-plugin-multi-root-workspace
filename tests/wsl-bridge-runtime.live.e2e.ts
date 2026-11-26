@@ -17,12 +17,12 @@ import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
 import { openAuthorityStorage } from '../src/compat/authority-storage.ts'
-import { createWindowsOpenSshPersonalOperations } from '../src/remote/initiator/windows-openssh-runtime.ts'
+import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
 import { probeWslRuntime, type WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
-import { wslExecutable } from '../src/remote/initiator/wsl.ts'
+import { decodeWslList, wslExecutable } from '../src/remote/initiator/wsl.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
-import type { SshInitiatorRuntime } from '../src/remote/initiator/contract.ts'
+import { bindSshInitiatorRebind, type SshInitiatorRuntime } from '../src/remote/initiator/contract.ts'
 import type { HelperInstallResult } from '../src/remote/personal/operations.ts'
 import { savePersonalConfig, toDeploymentManifest, type PersonalConfig, type PersonalEnvironment } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
@@ -138,9 +138,15 @@ function personalConfig(distro: Distro, primary: string, installed: HelperInstal
   }
 }
 
+interface LiveLifecycle {
+  readonly children: ChildProcessWithoutNullStreams[]
+  readonly diagnostics: string[]
+}
+
 interface LiveRig {
   readonly distro: Distro
   readonly local: FixtureWorkspace
+  readonly personalPath: string
   readonly stack: RegistryStack
   readonly facts: WslRuntimeFacts
   readonly runtime: SshInitiatorRuntime
@@ -174,7 +180,7 @@ function factsFor(distro: Distro): Promise<WslRuntimeFacts> {
   return facts
 }
 
-async function openRig(distro: Distro, installed: HelperInstallResult): Promise<LiveRig> {
+async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle?: LiveLifecycle): Promise<LiveRig> {
   const local = createFixtureWorkspace(`wsl-bridge-live-${distro.toLowerCase()}`)
   let stack: RegistryStack | undefined
   try {
@@ -183,6 +189,11 @@ async function openRig(distro: Distro, installed: HelperInstallResult): Promise<
     const credentialRoot = join(local.base, 'cred')
     const saved = await savePersonalConfig(personalPath, personalConfig(distro, local.workspace, installed), 0, undefined, facts.identity)
     await saveWindowsInitiatorSelection(personalPath, 0, { kind: 'wsl', distribution: distro })
+    const wslInitiatorFactoryForTesting: typeof createWslInitiator | undefined = lifecycle === undefined ? undefined : options => createWslInitiator({
+      ...options,
+      start: realStart(lifecycle.children),
+      logger: { ...options.logger, debug: message => { lifecycle.diagnostics.push(message) } },
+    })
     stack = await mountRegistryStack(join(local.base, 'store'), {
       remoteEnvironments: { enabled: true, personalPath, credentialRoot, wslRuntimePaths: fixture.records },
     }, {
@@ -191,6 +202,7 @@ async function openRig(distro: Distro, installed: HelperInstallResult): Promise<
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: local.workspace })
       },
+      ...(wslInitiatorFactoryForTesting === undefined ? {} : { wslInitiatorFactoryForTesting }),
     })
     expect(stack.registry.authority.kind).toBe('active')
     expect(stack.registry.remoteInitiator).toEqual(facts.identity)
@@ -213,6 +225,7 @@ async function openRig(distro: Distro, installed: HelperInstallResult): Promise<
     return {
       distro,
       local,
+      personalPath,
       stack,
       facts,
       runtime: runtime!,
@@ -438,6 +451,320 @@ async function killExactBridge(distro: Distro, facts: WslRuntimeFacts, pid: numb
   await runWslNode(distro, facts.node, KILL_BRIDGE_SOURCE, [String(pid), id])
 }
 
+const shellQuote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'"
+
+const SCAN_HELPER_SOURCE = String.raw`const fs=require('node:fs');
+const helper=process.argv[1];
+for(const pid of fs.readdirSync('/proc').filter(name=>/^[1-9][0-9]*$/.test(name))){
+  try{
+    const args=fs.readFileSync('/proc/'+pid+'/cmdline','utf8').split('\0');
+    if(args.length!==4||args[0]!==process.execPath||args[1]!=='--disable-sigusr1'||args[2]!==helper||args[3]!=='') continue;
+    const stat=fs.readFileSync('/proc/'+pid+'/stat','utf8');
+    const fields=stat.slice(stat.lastIndexOf(')')+2).split(' ');
+    if(!/^[0-9]+$/.test(fields[19])) throw new Error('fixture-process-stat-invalid');
+    if(fields[0]!=='Z'&&fields[0]!=='X') process.stdout.write(pid+':'+fields[19]+'\n');
+  }catch(error){if(!['ENOENT','ESRCH','EACCES','EPERM'].includes(error.code)) throw error;}
+}`
+
+interface HelperIdentity {
+  readonly pid: number
+  readonly startTick: string
+  readonly key: string
+}
+
+/** One bounded independent fixture SSH session; observer failures never expose argv, credentials, or fixture paths. */
+async function fixtureSsh(source: string, args: readonly string[], timeoutMs = 8_000): Promise<string> {
+  const command = [fixture.targetNode, '-e', source, '--', ...args].map(shellQuote).join(' ')
+  return await new Promise<string>((resolve, reject) => {
+    execFile(wslExecutable(), [
+      '--distribution', 'Ubuntu', '--exec', fixture.records.Ubuntu.ssh,
+      '-n', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ConnectTimeout=3', 'fixture', command,
+    ], {
+      encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024, windowsHide: true,
+    }, (error, output) => {
+      if (error !== null) {
+        reject(new Error(`fixture-observer-ssh-failed: ${String(error.code ?? 'timeout')}`))
+        return
+      }
+      resolve(output as string)
+    })
+  })
+}
+
+async function scanOfficialHelpersOnce(installed: HelperInstallResult): Promise<Map<string, HelperIdentity>> {
+  const stdout = await fixtureSsh(SCAN_HELPER_SOURCE, [installed.helperPath])
+  const helpers = new Map<string, HelperIdentity>()
+  for (const line of stdout.split('\n').filter(entry => entry !== '')) {
+    const match = /^([1-9][0-9]*):([0-9]+)$/u.exec(line)
+    if (match === null) throw new Error('fixture-helper-scan-invalid')
+    const pid = Number(match[1])
+    const startTick = match[2]!
+    const key = `${pid}:${startTick}`
+    if (helpers.has(key)) throw new Error('fixture-helper-scan-duplicate')
+    helpers.set(key, { pid, startTick, key })
+  }
+  return helpers
+}
+
+/** Fresh independent fixture SSH scan of the official Helper identity; transport errors are never process absence. */
+async function scanOfficialHelpers(installed: HelperInstallResult): Promise<Map<string, HelperIdentity>> {
+  try {
+    return await scanOfficialHelpersOnce(installed)
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.startsWith('fixture-observer-ssh-failed:')) throw error
+    return await scanOfficialHelpersOnce(installed)
+  }
+}
+
+const SCAN_HELPER_IDENTITY_SOURCE = String.raw`const fs=require('node:fs'); const [pid,tick]=process.argv.slice(1); if(!/^[1-9][0-9]*$/.test(pid)||!/^[0-9]+$/.test(tick)) throw new Error('fixture-process-identity-invalid'); let stat; try { stat=fs.readFileSync('/proc/'+pid+'/stat','utf8'); } catch(e){if(e.code!=='ENOENT'&&e.code!=='ESRCH')throw e;} if(stat===undefined){process.stdout.write('exited');}else{const f=stat.slice(stat.lastIndexOf(')')+2).split(' ');if(!/^[0-9]+$/.test(f[19]))throw new Error('fixture-process-stat-invalid');process.stdout.write(f[19]!==tick||f[0]==='Z'||f[0]==='X'?'exited':'alive');}`
+
+interface HelperExitObservation {
+  readonly exited: boolean
+  readonly outcome: 'exited' | 'last-seen-alive' | 'unknown'
+  readonly elapsedMs: number
+  readonly probeErrors: number
+}
+
+async function waitForOfficialHelperExit(identity: HelperIdentity, injectionStarted: number): Promise<HelperExitObservation> {
+  const deadline = injectionStarted + 32_000
+  let probeErrors = 0
+  let lastSuccessfulAlive = false
+  const observation = (outcome: HelperExitObservation['outcome']): HelperExitObservation => ({
+    exited: outcome === 'exited',
+    outcome,
+    elapsedMs: Math.round(performance.now() - injectionStarted),
+    probeErrors,
+  })
+  for (;;) {
+    let remaining = Math.floor(deadline - performance.now())
+    if (remaining <= 0) return observation(lastSuccessfulAlive ? 'last-seen-alive' : 'unknown')
+    try {
+      const output = await fixtureSsh(SCAN_HELPER_IDENTITY_SOURCE, [String(identity.pid), identity.startTick], Math.min(5_000, remaining))
+      const completedBeforeDeadline = performance.now() < deadline
+      if (output === 'exited') {
+        if (completedBeforeDeadline) return observation('exited')
+      } else if (output === 'alive') {
+        if (completedBeforeDeadline) lastSuccessfulAlive = true
+      } else {
+        throw new Error('fixture-helper-identity-scan-invalid')
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith('fixture-observer-ssh-failed:')) throw error
+      probeErrors += 1
+    }
+    remaining = Math.floor(deadline - performance.now())
+    if (remaining <= 0) return observation(lastSuccessfulAlive ? 'last-seen-alive' : 'unknown')
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, remaining)))
+  }
+}
+
+interface WslDistributionState {
+  readonly name: string
+  readonly state: string
+  readonly version: string
+}
+
+async function selectedWslDistributionStates(): Promise<WslDistributionState[]> {
+  const stdout = await new Promise<Buffer>((resolve, reject) => {
+    execFile(wslExecutable(), ['--list', '--verbose'], {
+      encoding: 'buffer', timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true,
+    }, (error, output) => error === null ? resolve(output as Buffer) : reject(error))
+  })
+  const rows: WslDistributionState[] = []
+  for (const line of decodeWslList(stdout).replace(/\r\n/gu, '\n').split('\n').filter(entry => entry !== '').slice(1)) {
+    const row = /^(?:\* |  )([^\r\n]+)$/u.exec(line)
+    if (row === null) continue
+    const columns = row[1]!.split(/[ \t]{2,}/u)
+    if (columns.length !== 3) continue
+    const [name, state, version] = columns as [string, string, string]
+    if (name === 'Ubuntu' || name === 'Debian') rows.push({ name, state, version })
+  }
+  if (!rows.some(row => row.name === 'Ubuntu') || !rows.some(row => row.name === 'Debian')) throw new Error('fixture-wsl-state-invalid')
+  return rows
+}
+
+const formatWslStates = (rows: readonly WslDistributionState[]): string => rows.map(row => `${row.name}:${row.state}/${row.version}`).join(',')
+
+async function terminateDebian(): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    execFile(wslExecutable(), ['--terminate', 'Debian'], { timeout: 15_000, windowsHide: true }, error => error === null ? resolve() : reject(error))
+  })
+}
+
+async function assertUbuntuFixturePorts(): Promise<void> {
+  const source = `const ports=process.argv.slice(1).map(Number);
+let remaining=ports.length,failed=false;
+for(const port of ports){
+  const socket=require("node:net").connect(port,"127.0.0.1");
+  socket.setTimeout(2000);
+  const finish=ok=>{socket.destroy();failed||=!ok;if(--remaining===0&&failed)process.exit(1)};
+  socket.once("connect",()=>finish(true));
+  socket.once("timeout",()=>finish(false));
+  socket.once("error",()=>finish(false));
+}`
+  await runWslNode('Ubuntu', fixture.records.Ubuntu.node, source, ['32223', '32225'])
+}
+
+type LifecycleState = 'ack-only' | 'idle-helper' | 'in-flight'
+type LifecycleEvent = 'sigkill' | 'stdout-cut' | 'terminate'
+type LiveOpened = Awaited<ReturnType<SshInitiatorRuntime['open']>>
+type DoneObservation = Promise<{ rejected: boolean; value?: unknown; error?: unknown }>
+
+interface LifecyclePreparation {
+  readonly opened?: LiveOpened
+  readonly identity?: HelperIdentity
+  readonly doneResult?: DoneObservation
+}
+
+async function startLiveFlight(opened: LiveOpened): Promise<{ doneResult: DoneObservation }> {
+  const confined = await opened.sandbox.confine(['/bin/sleep', '90'], { mode: 'workspace-write', workspaceRoot: fixture.workspace, sessionId: 'wsl-live-lifecycle' })
+  const handle = opened.subprocess.spawn({
+    argv: confined.argv,
+    cwd: fixture.workspace,
+    stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } },
+    graceMs: 1000,
+  }) as unknown as { started: Promise<void>; done: Promise<{ exitCode: number | null }> }
+  expect(handle.started).toBeInstanceOf(Promise)
+  await handle.started
+  let doneSettled = false
+  const doneResult: DoneObservation = handle.done.then(
+    value => ({ rejected: false, value }),
+    error => ({ rejected: true, error }),
+  ).then(result => {
+    doneSettled = true
+    return result
+  })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(doneSettled).toBe(false)
+  return { doneResult }
+}
+
+async function prepareLifecycleState(rig: LiveRig, installed: HelperInstallResult, state: LifecycleState): Promise<LifecyclePreparation> {
+  if (state === 'ack-only') return {}
+  const before = await scanOfficialHelpers(installed)
+  const opened = await rig.runtime.open('fixture-box', fixture.workspace, rig.digest)
+  const after = await scanOfficialHelpers(installed)
+  const added = [...after.values()].filter(entry => !before.has(entry.key))
+  expect(added).toHaveLength(1)
+  const identity = added[0]!
+  if (state === 'idle-helper') return { opened, identity }
+  return { opened, identity, ...(await startLiveFlight(opened)) }
+}
+
+async function runLifecycleLossCase(distro: Distro, event: LifecycleEvent, state: LifecycleState, installed: HelperInstallResult): Promise<void> {
+  await disposeTrackedRuntimes(distro)
+  const facts = await factsFor(distro)
+  const pin = fixture.records[distro].bridge
+  if (event === 'sigkill') {
+    await expect.poll(async () => (await scanBridgePids(distro, facts, pin.id)).length, { timeout: 8_000, interval: 250 }).toBe(0)
+  }
+  const lifecycle: LiveLifecycle = { children: [], diagnostics: [] }
+  const rig = await openRig(distro, installed, lifecycle)
+  const originalDigest = rig.stack.registry.remoteManifestDigest
+  expect(originalDigest).toMatch(/^[0-9a-f]{64}$/u)
+  expect(lifecycle.children).toHaveLength(1)
+  let replacementRuntime: SshInitiatorRuntime | undefined
+  let recovered = false
+  try {
+    const preparation = await prepareLifecycleState(rig, installed, state)
+    let bridgePid: number | undefined
+    if (event !== 'stdout-cut') {
+      const pids = await scanBridgePids(distro, facts, pin.id)
+      expect(pids).toHaveLength(1)
+      bridgePid = pids[0]
+    }
+    const statesBefore = event === 'terminate' ? await selectedWslDistributionStates() : undefined
+    const immediatelyBefore = await scanOfficialHelpers(installed)
+    if (preparation.identity !== undefined) expect(immediatelyBefore.has(preparation.identity.key)).toBe(true)
+
+    const injectionStarted = performance.now()
+    if (event === 'sigkill') await killExactBridge(distro, facts, bridgePid!, pin.id)
+    else if (event === 'stdout-cut') lifecycle.children[0]!.stdout.destroy()
+    else await terminateDebian()
+    const helperExit = preparation.identity === undefined ? undefined : waitForOfficialHelperExit(preparation.identity, injectionStarted)
+    void helperExit?.catch(() => {})
+
+    await expect.poll(() => rig.runtime.capability.eligible, { timeout: 8_000, interval: 100 }).toBe(false)
+    await expect.poll(() => rig.stack.registry.remoteStatus.code, { timeout: 8_000, interval: 100 }).toBe('windows-initiator-runtime-unavailable')
+    const lossCode = rig.stack.registry.remoteStatus.code
+    expect(rig.runtime.capability).toEqual({ eligible: false, reason: 'wsl-bridge-unavailable' })
+    expect(rig.stack.registry.remoteWslInitiatorRuntime).toBeUndefined()
+    expect(rig.stack.registry.remoteInitiator).toBeUndefined()
+    expect(rig.stack.registry.remoteManifest).toBeUndefined()
+    expect(rig.stack.registry.remoteManifestDigest).toBeUndefined()
+    expect(rig.stack.registry.remoteStatus.state).toBe('platform-deferred')
+    if (preparation.opened !== undefined) expect(() => preparation.opened!.assertAlive()).toThrow()
+    if (preparation.doneResult !== undefined) expect(await preparation.doneResult).toMatchObject({ rejected: true })
+
+    await expect.poll(() => lifecycle.diagnostics.filter(message => message.startsWith('wsl-bridge-close-local-')).join(','), { timeout: 3_000, interval: 50 })
+      .toBe('wsl-bridge-close-local-unknown')
+    const closeDiagnostic = lifecycle.diagnostics.find(message => message.startsWith('wsl-bridge-close-local-'))!
+    const childrenAtLoss = lifecycle.children.length
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(lifecycle.children).toHaveLength(childrenAtLoss)
+    await expect(rig.stack.registry.withRemoteOperation({ session: undefined, toolName: 'remote_bash', purpose: 'exec', endpoints: [] }, () => { throw new Error('admitted') }))
+      .rejects.toMatchObject({ code: 'remote-unavailable' })
+    expect(lifecycle.children).toHaveLength(childrenAtLoss)
+
+    let statesAfterLoss: readonly WslDistributionState[] | undefined
+    if (event === 'terminate') {
+      await expect.poll(async () => (await selectedWslDistributionStates()).find(row => row.name === 'Debian')?.state, { timeout: 8_000, interval: 250 }).toMatch(/^stopped$/iu)
+      statesAfterLoss = await selectedWslDistributionStates()
+      expect(statesAfterLoss.find(row => row.name === 'Ubuntu')?.state).toMatch(/^running$/iu)
+      await scanOfficialHelpers(installed)
+    }
+
+    const exitObservation = helperExit === undefined ? undefined : await helperExit
+    if (exitObservation !== undefined) {
+      console.info(`W3C-OBSERVE distro=${distro} event=${event} state=${state} helper=${preparation.identity?.key ?? '-'} outcome=${exitObservation.outcome} elapsedMs=${exitObservation.elapsedMs} probeErrors=${exitObservation.probeErrors}`)
+    }
+
+    await rig.stack.registry.refreshRemotePersonal()
+    const replacement = rig.stack.registry.remoteWslInitiatorRuntime
+    replacementRuntime = replacement
+    expect(replacement).toBeDefined()
+    expect(replacement).not.toBe(rig.runtime)
+    expect(replacement!.capability.eligible).toBe(true)
+    expect(rig.stack.registry.remoteInitiator).toEqual(rig.facts.identity)
+    expect(rig.stack.registry.remoteManifestDigest).toBe(originalDigest)
+    expect(lifecycle.children).toHaveLength(childrenAtLoss + 1)
+    const childrenBeforeRetiredRebind = lifecycle.children.length
+    await rig.runtime.rebind(rig.manifest)
+    expect(lifecycle.children).toHaveLength(childrenBeforeRetiredRebind)
+    expect(rig.runtime.capability.eligible).toBe(false)
+
+    let recoveryCheck = 'not-required'
+    if (event === 'terminate') {
+      if (state === 'ack-only') {
+        const reopened = await replacement!.open('fixture-box', fixture.workspace, rig.digest)
+        expect(reopened.hello).toMatchObject({ protocol: 3, platform: 'linux', workspace: fixture.workspace })
+        await reopened.dispose()
+        recoveryCheck = 'helper-open'
+      } else {
+        const sftp = await replacement!.openSftp('fixture-box', undefined, rig.digest)
+        expect(await sftp.client.realpath(fixture.workspace)).toBe(fixture.workspace)
+        await sftp.dispose()
+        recoveryCheck = 'sftp-realpath'
+      }
+      await assertUbuntuFixturePorts()
+    }
+    recovered = true
+    const statesAfterRefresh = event === 'terminate' ? await selectedWslDistributionStates() : undefined
+    if (statesAfterRefresh !== undefined) expect(statesAfterRefresh.find(row => row.name === 'Debian')?.state).toMatch(/^running$/iu)
+    console.info(`W3C-LIVE distro=${distro} event=${event} state=${state} helper=${preparation.identity?.key ?? '-'} elapsedMs=${exitObservation?.elapsedMs ?? '-'} probeErrors=${exitObservation?.probeErrors ?? '-'} loss=${lossCode}/${rig.runtime.capability.eligible ? 'eligible' : 'wsl-bridge-unavailable'} close=${closeDiagnostic} noLaunchBeforeRefresh=true recovered=${recovered} recoveryCheck=${recoveryCheck}${statesBefore === undefined ? '' : ` wslBefore=${formatWslStates(statesBefore)}`}${statesAfterLoss === undefined ? '' : ` wslAfterLoss=${formatWslStates(statesAfterLoss)}`}${statesAfterRefresh === undefined ? '' : ` wslAfterRefresh=${formatWslStates(statesAfterRefresh)}`}`)
+    if (exitObservation !== undefined) expect(exitObservation).toMatchObject({ exited: true, outcome: 'exited' })
+  } finally {
+    if (replacementRuntime !== undefined) await replacementRuntime.disposeAll().catch(() => {})
+    await rig.dispose()
+  }
+}
+
+const lifecycleStates: readonly { readonly state: LifecycleState; readonly label: string }[] = [
+  { state: 'ack-only', label: 'ACK-only' },
+  { state: 'idle-helper', label: 'idle Helper' },
+  { state: 'in-flight', label: 'in-flight process' },
+]
+
 liveDescribe('WSL Bridge live fixture runtime', () => {
   let installed: HelperInstallResult & { protocol: number }
 
@@ -524,4 +851,393 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       await backend.runtime.disposeAll().catch(() => {})
     }
   }, 120_000)
+
+  it.each(distros.flatMap(distro => lifecycleStates.map(entry => ({ distro, ...entry }))))(
+    'fails closed and recovers after SIGKILL with $label on $distro',
+    async ({ distro, state }) => { await runLifecycleLossCase(distro, 'sigkill', state, installed) },
+    150_000,
+  )
+
+  it.each(distros)(
+    'fails closed and recovers after a stdout cut with idle Helper on %s',
+    async distro => { await runLifecycleLossCase(distro, 'stdout-cut', 'idle-helper', installed) },
+    150_000,
+  )
+
+  // Terminate stops every process in the selected distro; opt in only for this isolated fixture Debian, never a shared or personal distro.
+  it.skipIf(process.env.DSH_TEST_WSL_BRIDGE_TERMINATE !== 'Debian').each(lifecycleStates)(
+    'fails closed and recovers after Debian terminate with $label',
+    async ({ state }) => { await runLifecycleLossCase('Debian', 'terminate', state, installed) },
+    180_000,
+  )
+
+  it.each(distros)('rejects a foreign deployment pin on %s', async distro => {
+    await disposeTrackedRuntimes(distro)
+    const facts = await factsFor(distro)
+    const foreign: Distro = distro === 'Ubuntu' ? 'Debian' : 'Ubuntu'
+    const pin = fixture.records[foreign].bridge
+    const children: ChildProcessWithoutNullStreams[] = []
+    const launches: string[][] = []
+    const backend = createWslInitiator({
+      facts,
+      pin,
+      logger,
+      start: (file, args, options) => {
+        launches.push([...args])
+        return realStart(children)(file, args, options)
+      },
+    })
+    trackRuntime(distro, backend.runtime)
+    try {
+      await backend.runtime.rebind(emptyManifest(facts.identity, `wsl-live-wrong-pin-${distro}`))
+      expect(backend.runtime.capability.eligible).toBe(false)
+      expect(backend.runtime.capability.reason).toBe('wsl-bridge-unavailable')
+      expect(backend.runtime.deployment.configVersion).toBe('unavailable')
+      expect(children).toHaveLength(1)
+      expect(launches).toHaveLength(1)
+      expect(launches[0]?.slice(0, 2)).toEqual(['--distribution', distro])
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(children).toHaveLength(1)
+      expect(launches).toHaveLength(1)
+      expect(await scanBridgePids(distro, facts, pin.id)).toEqual([])
+      expect(await scanBridgePids(distro, facts, fixture.records[distro].bridge.id)).toEqual([])
+      console.info(`W3C-PIN distro=${distro} foreign=${foreign} eligible=false children=${children.length} crossFallback=false`)
+    } finally {
+      untrackRuntime(backend.runtime)
+      await backend.runtime.disposeAll().catch(() => {})
+    }
+  }, 120_000)
+
+  it('retires live generations across Ubuntu, Debian and Windows OpenSSH selection changes', async () => {
+    interface SwitchGeneration {
+      readonly label: string
+      readonly runtime: SshInitiatorRuntime
+      readonly manifest: DeploymentManifest
+      readonly opened: LiveOpened
+      readonly doneResult?: DoneObservation
+    }
+
+    const openSwitchFlight = async (label: string, runtime: SshInitiatorRuntime, manifest: DeploymentManifest, startFlight = true): Promise<SwitchGeneration> => {
+      const remoteEnvironment = manifest.environments.find(entry => entry.environmentId === 'fixture-box')!
+      const opened = await runtime.open('fixture-box', fixture.workspace, environmentDigest(remoteEnvironment))
+      if (!startFlight) return { label, runtime, manifest, opened }
+      const { doneResult } = await startLiveFlight(opened)
+      return { label, runtime, manifest, opened, doneResult }
+    }
+
+    const rig = await openRig('Ubuntu', installed)
+    const registry = rig.stack.registry
+    const runtimes = new Set<SshInitiatorRuntime>([rig.runtime])
+    let bRuntime: SshInitiatorRuntime | undefined
+    let offB: (() => void) | undefined
+    try {
+      let current = await openSwitchFlight('Ubuntu', rig.runtime, rig.manifest)
+      expect(registry.remoteInitiator).toEqual(rig.facts.identity)
+      let configRevision = 1
+      let sidecarRevision = 1
+      const chain = ['Debian', 'Ubuntu', 'windows-openssh', 'Debian'] as const
+      const observeFlight = async (doneResult: DoneObservation): Promise<'lost' | 'terminated' | 'pending'> => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          const outcome = await Promise.race([
+            doneResult,
+            new Promise<'pending'>(resolve => {
+              timer = setTimeout(() => resolve('pending'), 3_000)
+            }),
+          ])
+          if (outcome === 'pending') return 'pending'
+          if (!outcome.rejected) expect((outcome.value as { exitCode: number | null }).exitCode).not.toBe(0)
+          return outcome.rejected ? 'lost' : 'terminated'
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
+      }
+      for (const [step, target] of chain.entries()) {
+        const outgoing = current
+        const previousInitiator = registry.remoteInitiator
+        const finalDestination = step === chain.length - 1
+        const configDistro: Distro = target === 'windows-openssh' ? 'Ubuntu' : target
+        const effectiveIdentity = target === 'windows-openssh'
+          ? { kind: 'windows-openssh' as const }
+          : (await factsFor(target)).identity
+        const nextConfig = structuredClone(personalConfig(configDistro, rig.local.workspace, installed))
+        nextConfig.revision = configRevision + 1
+        if (target === 'windows-openssh') {
+          nextConfig.environments[0]!.endpoint = { ...nextConfig.environments[0]!.endpoint, port: 32223 }
+        }
+        const saved = await savePersonalConfig(rig.personalPath, nextConfig, configRevision, undefined, effectiveIdentity)
+        configRevision = nextConfig.revision
+        await saveWindowsInitiatorSelection(
+          rig.personalPath,
+          sidecarRevision,
+          target === 'windows-openssh' ? { kind: 'windows-openssh' } : { kind: 'wsl', distribution: target },
+        )
+        sidecarRevision += 1
+        await registry.refreshRemotePersonal()
+
+        expect(registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
+        expect(registry.remoteInitiator).toEqual(effectiveIdentity)
+        expect(registry.remoteInitiator).not.toBe(previousInitiator)
+        expect(Object.isFrozen(registry.remoteInitiator)).toBe(true)
+        expect(registry.remoteManifestDigest).toBe(saved.digest)
+        const publishedEnvironment = registry.remoteManifest!.environments.find(entry => entry.environmentId === 'fixture-box')!
+        expect(publishedEnvironment.connection.host).toBe('fixture')
+        expect(publishedEnvironment.personalIdentity).toMatchObject({
+          hostname: fixture.hostnames[configDistro],
+          port: target === 'windows-openssh' ? 32223 : fixture.port,
+        })
+        await expect(registry.withRemoteOperation({ session: undefined, toolName: 'remote_bash', purpose: 'exec', endpoints: [] }, () => { throw new Error('admitted') }))
+          .rejects.toMatchObject({ code: 'remote-unavailable' })
+
+        await expect.poll(() => outgoing.runtime.generationOf('fixture-box', fixture.workspace), { timeout: 5_000, interval: 100 }).toBe('stale')
+        expect(outgoing.runtime.capability.eligible).toBe(false)
+        await outgoing.runtime.rebind(outgoing.manifest)
+        expect(outgoing.runtime.capability.eligible).toBe(false)
+        await expect(outgoing.runtime.open('fixture-box', fixture.workspace, environmentDigest(outgoing.manifest.environments[0]!))).rejects.toThrow()
+        expect(outgoing.doneResult).toBeDefined()
+        const flight = await observeFlight(outgoing.doneResult!)
+
+        if (target === 'windows-openssh') {
+          if (bRuntime === undefined) {
+            const created = createWindowsOpenSshInitiator({
+              manifest: registry.remoteManifest!,
+              initiator: registry.remoteInitiator as Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>,
+              gate,
+              logger,
+              testing: { configFile: fixture.windowsConfig },
+            })
+            bRuntime = created.runtime
+            runtimes.add(created.runtime)
+            const rebind = bindSshInitiatorRebind(created.runtime, registry)
+            offB = registry.onRemoteChange(() => { void rebind() })
+          }
+          current = await openSwitchFlight(target, bRuntime, registry.remoteManifest!, !finalDestination)
+        } else {
+          const runtime = registry.remoteWslInitiatorRuntime
+          expect(runtime).toBeDefined()
+          expect(runtime).not.toBe(outgoing.runtime)
+          runtimes.add(runtime!)
+          current = await openSwitchFlight(target, runtime!, registry.remoteManifest!, !finalDestination)
+        }
+        console.info(`W3C-SWITCH from=${outgoing.label} to=${target} old=stale flight=${flight} digest=${registry.remoteManifestDigest?.slice(0, 12) ?? '-'} admission=remote-unavailable`)
+      }
+    } finally {
+      offB?.()
+      await Promise.allSettled([...runtimes].map(async runtime => { await runtime.disposeAll() }))
+      await rig.dispose()
+    }
+  }, 300_000)
+
+  it('rejects late genuine WSL ACK publication on owner and follower after protected re-read', async () => {
+    type HostRole = 'owner' | 'follower'
+    interface HeldAck {
+      readonly arrived: PromiseWithResolvers<SshInitiatorRuntime>
+      readonly release: PromiseWithResolvers<void>
+    }
+    interface HeldPair {
+      readonly owner: HeldAck
+      readonly follower: HeldAck
+    }
+    interface CapturedRuntime {
+      readonly runtime: SshInitiatorRuntime
+      retired: boolean
+    }
+
+    const local = createFixtureWorkspace('wsl-ack-reread')
+    const personalPath = join(local.base, 'private', `ack-reread-${randomUUID()}.json`)
+    const storeRoot = join(local.base, 'ack-reread-store')
+    const initial = personalConfig('Ubuntu', local.workspace, installed)
+
+    const activeGates: Partial<Record<HostRole, HeldAck>> = {}
+    const armedPairs: HeldPair[] = []
+    const pendingRefreshes: Promise<void>[] = []
+    const ownerCaptured: CapturedRuntime[] = []
+    const followerCaptured: CapturedRuntime[] = []
+    const factoryFor = (role: HostRole, captured: CapturedRuntime[]): typeof createWslInitiator => options => {
+      const backend = createWslInitiator(options)
+      const runtime = backend.runtime
+      const record: CapturedRuntime = { runtime, retired: false }
+      captured.push(record)
+      const originalRetire = runtime.retireInitiator.bind(runtime)
+      runtime.retireInitiator = () => {
+        record.retired = true
+        originalRetire()
+      }
+      const original = runtime.rebind.bind(runtime)
+      runtime.rebind = async manifest => {
+        await original(manifest)
+        const held = activeGates[role]
+        if (manifest !== undefined && runtime.capability.eligible && held !== undefined) {
+          held.arrived.resolve(runtime)
+          await held.release.promise
+        }
+      }
+      return backend
+    }
+    const armAckGates = (): HeldPair => {
+      const pair: HeldPair = {
+        owner: { arrived: Promise.withResolvers(), release: Promise.withResolvers() },
+        follower: { arrived: Promise.withResolvers(), release: Promise.withResolvers() },
+      }
+      activeGates.owner = pair.owner
+      activeGates.follower = pair.follower
+      armedPairs.push(pair)
+      return pair
+    }
+    const disarmAckGates = (): void => {
+      activeGates.owner = undefined
+      activeGates.follower = undefined
+    }
+    const bounded = async <T>(promise: Promise<T>, label: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<T>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`${label}-timeout`)), 30_000)
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+
+    const registryConfig = {
+      remoteEnvironments: {
+        enabled: true,
+        personalPath,
+        credentialRoot: join(local.base, 'cred'),
+        wslRuntimePaths: fixture.records,
+      },
+    }
+    let owner: RegistryStack | undefined
+    let follower: RegistryStack | undefined
+    try {
+      await savePersonalConfig(personalPath, initial, 0, undefined, { kind: 'windows-openssh' })
+      await saveWindowsInitiatorSelection(personalPath, 0, { kind: 'windows-openssh' })
+      owner = await mountRegistryStack(storeRoot, registryConfig, {
+        wslInitiatorFactoryForTesting: factoryFor('owner', ownerCaptured),
+      })
+      await expect.poll(() => owner!.registry.authority.kind, { timeout: 10_000, interval: 50 }).toBe('active')
+      follower = await mountRegistryStack(storeRoot, registryConfig, {
+        wslInitiatorFactoryForTesting: factoryFor('follower', followerCaptured),
+      })
+      await expect.poll(() => follower!.registry.authority.kind, { timeout: 10_000, interval: 50 }).toBe('follower')
+      expect(owner.registry.authority.kind).toBe('active')
+      await Promise.all([owner.registry.refreshRemotePersonal(), follower.registry.refreshRemotePersonal()])
+      expect(owner.registry.remoteInitiator).toEqual({ kind: 'windows-openssh' })
+      expect(follower.registry.remoteInitiator).toEqual({ kind: 'windows-openssh' })
+      expect(owner.registry.remoteManifestDigest).toBe(follower.registry.remoteManifestDigest)
+
+      let configRevision = 1
+      let sidecarRevision = 1
+      await saveWindowsInitiatorSelection(personalPath, sidecarRevision, { kind: 'wsl', distribution: 'Ubuntu' })
+      sidecarRevision += 1
+
+      const runHeldPhase = async (
+        kind: 'sidecar-aba' | 'config-revision',
+        capturedOwnerOffset: number,
+        capturedFollowerOffset: number,
+        mutateProtected: () => Promise<void>,
+      ): Promise<void> => {
+        const pair = armAckGates()
+        const refreshes = [owner!.registry.refreshRemotePersonal(), follower!.registry.refreshRemotePersonal()]
+        pendingRefreshes.push(...refreshes)
+        try {
+          await bounded(Promise.all([pair.owner.arrived.promise, pair.follower.arrived.promise]), `${kind}-ack-arrival`)
+          for (const stack of [owner!, follower!]) {
+            expect(stack.registry.remoteManifest).toBeUndefined()
+            expect(stack.registry.remoteManifestDigest).toBeUndefined()
+            expect(stack.registry.remoteWslInitiatorRuntime).toBeUndefined()
+          }
+          await mutateProtected()
+          pair.owner.release.resolve()
+          pair.follower.release.resolve()
+          await Promise.all(refreshes)
+        } catch (error) {
+          pair.owner.release.resolve()
+          pair.follower.release.resolve()
+          await Promise.allSettled(refreshes)
+          throw error
+        } finally {
+          disarmAckGates()
+        }
+        for (const stack of [owner!, follower!]) {
+          expect(stack.registry.remoteStatus.code).toBe('personal-config-conflict')
+          expect(stack.registry.remoteStatus.state).toBe('platform-deferred')
+          expect(stack.registry.remoteManifest).toBeUndefined()
+          expect(stack.registry.remoteManifestDigest).toBeUndefined()
+          expect(stack.registry.remoteWslInitiatorRuntime).toBeUndefined()
+        }
+        const ownerPhase = ownerCaptured.slice(capturedOwnerOffset)
+        const followerPhase = followerCaptured.slice(capturedFollowerOffset)
+        expect(ownerPhase).toHaveLength(1)
+        expect(followerPhase).toHaveLength(1)
+        expect(ownerPhase[0]!.retired).toBe(true)
+        expect(followerPhase[0]!.retired).toBe(true)
+        expect(ownerPhase[0]!.runtime.capability.eligible).toBe(false)
+        expect(followerPhase[0]!.runtime.capability.eligible).toBe(false)
+      }
+
+      await runHeldPhase('sidecar-aba', 0, 0, async () => {
+        await saveWindowsInitiatorSelection(personalPath, sidecarRevision, { kind: 'wsl', distribution: 'Debian' })
+        sidecarRevision += 1
+        await saveWindowsInitiatorSelection(personalPath, sidecarRevision, { kind: 'wsl', distribution: 'Ubuntu' })
+        sidecarRevision += 1
+      })
+      console.info(`W3C-ACK-REREAD kind=sidecar-aba owner=personal-config-conflict follower=personal-config-conflict retired=true`)
+
+      const ownerOffset = ownerCaptured.length
+      const followerOffset = followerCaptured.length
+      await runHeldPhase('config-revision', ownerOffset, followerOffset, async () => {
+        const ubuntuIdentity = (await factsFor('Ubuntu')).identity
+        const changed = structuredClone(personalConfig('Ubuntu', local.workspace, installed))
+        changed.revision = configRevision + 1
+        const transfer = changed.environments[0]!.transfer
+        changed.environments[0]!.transfer = {
+          maxBytes: transfer?.maxBytes ?? 64 * 1024 * 1024,
+          timeoutMs: (transfer?.timeoutMs ?? 120_000) + 1,
+        }
+        await savePersonalConfig(personalPath, changed, configRevision, undefined, ubuntuIdentity)
+        configRevision = changed.revision
+      })
+      console.info(`W3C-ACK-REREAD kind=config-revision owner=personal-config-conflict follower=personal-config-conflict retired=true`)
+
+      disarmAckGates()
+      await Promise.all([owner.registry.refreshRemotePersonal(), follower.registry.refreshRemotePersonal()])
+      expect(owner.registry.remoteManifestDigest).toBeDefined()
+      expect(owner.registry.remoteManifestDigest).toBe(follower.registry.remoteManifestDigest)
+      expect(owner.registry.remoteWslInitiatorRuntime).toBeDefined()
+      expect(follower.registry.remoteWslInitiatorRuntime).toBeDefined()
+      expect(owner.registry.remoteWslInitiatorRuntime).not.toBe(follower.registry.remoteWslInitiatorRuntime)
+      expect(owner.registry.remoteInitiator).not.toBe(follower.registry.remoteInitiator)
+      expect(owner.registry.remoteInitiator).toEqual((await factsFor('Ubuntu')).identity)
+      expect(follower.registry.remoteInitiator).toEqual((await factsFor('Ubuntu')).identity)
+      expect(owner.registry.remoteStatus.state).toBe('platform-deferred')
+      expect(follower.registry.remoteStatus.state).toBe('platform-deferred')
+      for (const stack of [owner!, follower!]) {
+        const plane = (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane as unknown as { client?: unknown; server?: unknown }
+        expect(plane.client).toBeUndefined()
+        expect(plane.server).toBeUndefined()
+      }
+
+      expect(owner.registry.authority.kind).toBe('active')
+      expect(follower.registry.authority.kind).toBe('follower')
+      expect(follower.registry.epoch).toBe(owner.registry.epoch)
+      const snapshot = await follower.registry.refresh(local.workspace)
+      expect(Array.isArray(snapshot)).toBe(true)
+      expect(follower.registry.epoch).toBe(owner.registry.epoch)
+    } finally {
+      for (const pair of armedPairs) {
+        pair.owner.release.resolve()
+        pair.follower.release.resolve()
+      }
+      disarmAckGates()
+      await Promise.allSettled(pendingRefreshes)
+      if (follower !== undefined) await follower.dispose().catch(() => {})
+      if (owner !== undefined) await owner.dispose().catch(() => {})
+      await Promise.allSettled([...ownerCaptured, ...followerCaptured].map(async ({ runtime }) => { await runtime.disposeAll() }))
+      local.dispose()
+    }
+  }, 300_000)
 })

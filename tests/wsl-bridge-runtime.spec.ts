@@ -209,6 +209,58 @@ describe('WSL Bridge production runtime regressions', () => {
     expect(bridge.fixture.calls).toContain('manager.dispose')
   })
 
+  it.each([
+    { label: 'valid acknowledgement', closeResult: { closed: true as const }, expected: 'wsl-bridge-close-local-acknowledged' },
+    { label: 'malformed acknowledgement', closeResult: { closed: false as const }, expected: 'wsl-bridge-close-local-unknown' },
+  ])('local close diagnostic is exact and idempotent for a $label', async ({ closeResult, expected }) => {
+    const diagnostics: string[] = []
+    let closeRequests = 0
+    const fake = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'close') {
+        closeRequests += 1
+        return closeResult
+      }
+      throw new Error(`unexpected method ${method}`)
+    })
+    const runtime = createWslInitiator({
+      facts, pin,
+      logger: { debug: message => { diagnostics.push(message) }, warn: () => {} },
+      runner: fake.runner,
+    }).runtime
+    await bind(runtime)
+    await runtime.disposeAll()
+    await runtime.disposeAll()
+    expect(closeRequests).toBe(1)
+    expect(diagnostics.filter(message => message.startsWith('wsl-bridge-close-local-'))).toEqual([expected])
+    fake.peer.close()
+  })
+
+  it('local close diagnostic is unknown and sends zero close requests after transport loss', async () => {
+    const diagnostics: string[] = []
+    let closeRequests = 0
+    const fake = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'close') {
+        closeRequests += 1
+        return { closed: true }
+      }
+      throw new Error(`unexpected method ${method}`)
+    })
+    const runtime = createWslInitiator({
+      facts, pin,
+      logger: { debug: message => { diagnostics.push(message) }, warn: () => {} },
+      runner: fake.runner,
+    }).runtime
+    await bind(runtime)
+    fake.peer.close()
+    await expect.poll(() => runtime.capability.eligible, { timeout: 2_000, interval: 20 }).toBe(false)
+    await runtime.disposeAll()
+    await runtime.disposeAll()
+    expect(closeRequests).toBe(0)
+    expect(diagnostics.filter(message => message.startsWith('wsl-bridge-close-local-'))).toEqual(['wsl-bridge-close-local-unknown'])
+  })
+
   it('refuses operations before ACK and malformed spawn tickets', async () => {
     const bridge = realBridge()
     const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime

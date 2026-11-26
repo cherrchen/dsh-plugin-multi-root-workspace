@@ -85,3 +85,13 @@ B 后端现在有 `windows-openssh-runtime` 工厂：它只在 `kind === 'window
 [ADR-0030](./ADR-0030-environment-and-root-identity.md)、[ADR-0032](./ADR-0032-upstream-ssh-backend.md)、[ADR-0033](./ADR-0033-remote-command-and-sandbox.md)、[ADR-0049](./ADR-0049-ssh-custody-modes.md)。
 
 W3-C slice 2 边界：stdio WSL Bridge 是专用子进程传输，不是 broker、listener 或准入机构。无 pin 的 WSL 投影不发布 manifest/digest 并保持 `windows-initiator-runtime-unavailable`；只有受信 pin、Bridge ACK、configure token 与两项受保护复读均一致时才发布 `windows-initiator-runtime-wired`，而且状态仍为 `platform-deferred`。显式双发行版 fixture live PASS 只覆盖该隔离共享 VM 环境内的 ACK/runtime/tools 与故障损失语义；不构成生产 admission、Windows remote-2、独立 Linux host、Electron、发行版迁移/重连、远端 cleanup 或 capability 验收。
+
+### W3-C：关闭确认、恢复与代次保留
+
+`wsl-bridge-close-local-acknowledged` 只表示有界本地 Linux runtime 关闭流程收到了 schema-valid `{closed:true}` ACK：该流程最多等待 2.5 秒做 best-effort drain，Host 侧总上界最多 3 秒；它不是每一项 cleanup 都已完成的证明。未收到该 ACK（包括 malformed ACK、close 失败或 transport loss）只产生 `wsl-bridge-close-local-unknown`。两种诊断都不泄露凭据、argv、进程列表或宿主路径。
+
+Bridge loss 使精确 slot 及其全部 handles 失效，并清除 plane 的 runtime/identity/manifest/digest 投影；系统不自动 replay、reconnect 或重放 mutation。处于 `platform-deferred` 时，工具准入直接拒绝且不先执行 refresh/restart；plane 恢复只能由显式 refresh 触发并取得 fresh slot。standalone runtime 的显式 `rebind` 可以创建新 slot；已退役 runtime 永久 ineligible。既有显式 diagnostic `remoteList` refresh 以及 Registry/Host configure policy 不变；本节不声称每一个可能代码路径都永远不会发起 refresh。
+
+远端 Helper 仍有独立的默认 30 秒 lease 与约 10 秒 heartbeat；stdio EOF 可能更早关闭它。fixture 观测只证明被跟踪的精确 `PID:starttick` 实例已退出，不证明触发因果、后代进程清理或远端效果 rollback；没有远端确认时 cleanup 仍为 unknown。
+
+部署决策是无限期原地保留旧 immutable generations：`initialize-wsl-bridge` 只分配新树，不提供自动 GC、容量上限或内建 remove action；磁盘压力必须 fail closed，不得自动删除。out-of-band removal 只能在操作者确认没有任何 config/Host pin 且没有 live runtime 引用该 generation 后进行；当前没有自动化证明该前置条件，本范围也未执行删除。W3-C live 证据记录于[交付报告的收尾核对](../plans/active/2026-11-25-windows-ssh-initiator-report.md#w3-c-收尾核对基准-4306e46)。
