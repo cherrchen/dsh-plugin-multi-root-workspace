@@ -65,6 +65,23 @@ describe('parseSshConfig', () => {
     expect(parsed.knownHostsFiles).toEqual(['/home/t/.dsh-ssh-test/known_hosts'])
     expect(parsed.globalKnownHostsFiles).toEqual(['/etc/ssh/ssh_known_hosts'])
   })
+
+  it('matches fixed Windows default known_hosts sequences by complete field, not whitespace guessing', () => {
+    vi.stubEnv('USERPROFILE', 'C:\\Users\\fixture')
+    vi.stubEnv('ProgramData', 'C:\\ProgramData')
+    try {
+      const parsed = parseSshConfig([
+        'user u', 'hostname x',
+        'userknownhostsfile C:\\Users\\fixture\\.ssh\\known_hosts C:\\Users\\fixture\\.ssh\\known_hosts2',
+        'globalknownhostsfile C:\\ProgramData\\ssh\\ssh_known_hosts C:\\ProgramData\\ssh\\ssh_known_hosts2',
+      ].join('\n'), { relaxed: true, windows: true })
+      expect(parsed.knownHostsFiles).toEqual(['C:\\Users\\fixture/.ssh/known_hosts', 'C:\\Users\\fixture/.ssh/known_hosts2'])
+      expect(parsed.globalKnownHostsFiles).toEqual(['C:\\ProgramData\\ssh/ssh_known_hosts', 'C:\\ProgramData\\ssh/ssh_known_hosts2'])
+      expect(() => parseSshConfig('user u\nhostname x\nuserknownhostsfile C:\\one file C:\\two', { relaxed: true, windows: true })).toThrowError(/ambiguous/)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })
 
 describe('hostKeyFingerprint', () => {
@@ -72,6 +89,13 @@ describe('hostKeyFingerprint', () => {
     expect(await hostKeyFingerprint('203.0.113.95', ['/kh'], exec)).toEqual({ keys: 1, fingerprint: FP })
     expect(await hostKeyFingerprint('h', ['/kh'], async () => ({ stdout: '', stderr: '' }))).toEqual({ keys: 0, fingerprint: undefined })
     expect(await hostKeyFingerprint('h', ['/kh'], async (f, a) => a[0] === '-F' ? { stdout: `${KEY_LINE}\n${KEY_LINE}\n`, stderr: '' } : { stdout: '', stderr: '' })).toEqual({ keys: 2, fingerprint: undefined })
+  })
+
+  it('strict lookup treats only a clean exit-1 miss as absent', async () => {
+    const failure = (stdout: string, processStderr: string) => Object.assign(new Error('failed'), { exitCode: 1, stdout, stderr: '', processStderr })
+    await expect(hostKeyFingerprint('h', ['/kh'], async () => { throw failure('', '') }, { strict: true })).resolves.toEqual({ keys: 0, fingerprint: undefined })
+    await expect(hostKeyFingerprint('h', ['/kh'], async () => { throw failure('partial', '') }, { strict: true })).rejects.toThrow('failed')
+    await expect(hostKeyFingerprint('h', ['/kh'], async () => { throw failure('', 'bad known_hosts') }, { strict: true })).rejects.toThrow('failed')
   })
 })
 
@@ -335,6 +359,7 @@ it.skipIf(officialGate.status !== 'eligible')('mounts the injected connection wi
     const opened = await manager.open('vps-app')
     expect(connectionFactory).toHaveBeenCalledExactlyOnceWith({
       environment: binding, gate: officialGate,
+      lifetime: expect.objectContaining({ current: expect.any(Function), lost: expect.any(Function) }),
       config: { host: binding.connection.host, launch: { kind: 'node-script', node: binding.connection.nodePath },
         helper: binding.connection.helperPath, helperHash: binding.helper.sha256, workspace: binding.connection.workspace },
     })

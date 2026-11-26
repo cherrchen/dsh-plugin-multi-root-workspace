@@ -45,16 +45,27 @@ export function apply(ctx: Context, config: Config = {}): void {
   const resolveGate = () => inspectSshProfile(ctx).gate
   const mount = (scope: Context, gate: NonNullable<ReturnType<typeof resolveGate>>): void => {
     void scope.effect(async function* () {
-      const { createPosixInitiator } = await import('./initiator/posix.ts')
       const credentialRoot = registry.remoteCredentialRoot
       const initiator = registry.remoteInitiator
-      // A Windows identity is never handed to the POSIX factory; if one
-      // appears after this runtime exists, the rebind retires it instead.
-      if (initiator !== undefined) return
-      const { runtime } = createPosixInitiator({
-        manifest: registry.remoteManifest, logger: scope.logger, custody: 'personal', gate, resolveGate,
+      const managerOptions = {
+        manifest: registry.remoteManifest, logger: scope.logger, custody: 'personal' as const, gate, resolveGate,
         managedKnownHostsFile: credentialRoot === undefined ? undefined : join(credentialRoot, 'known_hosts'),
-      })
+      }
+      let runtime: import('./initiator/contract.ts').SshInitiatorRuntime
+      if (initiator?.kind === 'windows-openssh' && process.platform === 'win32') {
+        const { createWindowsOpenSshInitiator } = await import('./initiator/windows-openssh-runtime.ts')
+        // Dynamic loading is an await boundary: never construct for a stale reference.
+        if (registry.remoteInitiator !== initiator) return
+        runtime = createWindowsOpenSshInitiator({ ...managerOptions, initiator }).runtime
+      } else {
+        // POSIX remains exactly the undefined-initiator/non-Windows backend;
+        // a WSL identity mounts no backend and a Windows identity is never
+        // handed to the POSIX factory.
+        if (initiator !== undefined || process.platform === 'win32') return
+        const { createPosixInitiator } = await import('./initiator/posix.ts')
+        if (registry.remoteInitiator !== initiator) return
+        runtime = createPosixInitiator(managerOptions).runtime
+      }
       yield () => runtime.disposeAll()
       const rebind = bindSshInitiatorRebind(runtime, registry, initiator)
       const rebindFailed = () => { scope.logger.warn('multi-root remote tools: initiator manifest rebind failed') }
@@ -62,6 +73,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         try {
           void rebind()?.catch(rebindFailed)
         } catch { rebindFailed() }
+        // Retirement is synchronous through rebind; the fiber teardown itself
+        // is queued so a moved reference cannot continue serving tools.
+        if (registry.remoteInitiator !== initiator) chain = chain.then(unmount).catch(rebindFailed)
       }))
       const initial = rebind()
       if (initial !== undefined) await initial

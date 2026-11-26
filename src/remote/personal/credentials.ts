@@ -216,6 +216,7 @@ export class CommandExecutionError extends Error {
     readonly timedOut: boolean,
     stderr: string,
     cause: unknown,
+    readonly stdout?: string,
   ) {
     super(exitCode === undefined ? 'External command failed' : `External command failed (exit ${exitCode})`, { cause })
     this.name = 'CommandExecutionError'

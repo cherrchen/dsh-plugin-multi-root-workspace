@@ -249,8 +249,10 @@ export class RemoteControlPlane {
           changed)
         return
       }
+      const wired = initiator.kind === 'windows-openssh'
       this.publishWindowsPersonal(loaded, { identity: initiator, revision: result.revision },
-        'windows-initiator-runtime-unavailable', 'the Windows SSH initiator identity is verified; no runtime backend is connected yet', changed)
+        wired ? 'windows-initiator-runtime-wired' : 'windows-initiator-runtime-unavailable',
+        wired ? 'the Windows OpenSSH runtime is wired; Windows SSH admission remains deferred' : 'the Windows SSH initiator identity is verified; no runtime backend is connected yet', changed)
     })
     this.windowsRefreshChain = run.then(() => undefined, () => undefined)
     await run

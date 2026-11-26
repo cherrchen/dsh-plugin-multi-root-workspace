@@ -44,15 +44,39 @@ W2 已实现 Win32 remote-2 命名管道端点命名，以及发起端身份的�
 | 内核/Node 不支持 | `wsl-runtime-incompatible` |
 | 探针后边车复读漂移（含同值 CAS ABA） | `personal-config-conflict`：被取代的探针不发布 |
 | 有效身份下个人配置投影失败 | 清场无身份/digest：ManifestError 代码＋固定理由 `the protected personal SSH config could not be projected` |
-| `windows-openssh` 或已验证的 WSL 选择 | 冻结身份＋manifest/digest 发布；状态 `platform-deferred`/`windows-initiator-runtime-unavailable` |
+| `windows-openssh` 或已验证的 WSL 选择 | 冻结身份＋manifest/digest 发布；B 为 `platform-deferred`/`windows-initiator-runtime-wired`，WSL 仍 `platform-deferred`/`windows-initiator-runtime-unavailable` |
 
 有效身份只有两种：`windows-openssh` 是仅元数据的后端选择——不启动、不校验任何 SSH 可执行；`wsl`{distribution,user} 携带实测的发行版与 Linux 用户。探针只联系显式命名的发行版，无默认、无回退，拒绝不含 stderr 或宿主路径。`remoteEnvironments.wslRuntimePaths` 为受信行的按发行版精确键覆盖（缺省候选 `/usr/bin/node`/`/usr/bin/ssh`），仅 Host profile 可配、不入边车、不读个人 SSH 凭据；`remoteEnvironments.personalPath` 要求已存在的受保护 NTFS 父级——默认路径照常支持但同样要求受保护父级，profile 可换用专用私有目录，不做策略修复、迁移或 profile 改写。
 
 Host 生命周期：按 configure 令牌串行解析（`refreshWindowsPersonal`），configure/废弃使在飞解析失效；首读观察先按 revision/后端/发行版比较，新代次立即以 `windows-initiator-resolving` 清场——退役的是身份引用绑定，不是投影。发布的有效身份是冻结引用对象，`remoteManifestDigest` 只是 manifest 内容摘要：`A→B→A` 的同字节同身份可得到相同 digest，而内容摘要一致不等于准入代次——revision 换绑产生新本地代次，旧引用与旧失效记录永不复用授权。
 
-全部已启用解析结果保持 `platform-deferred`，仅成功投影携带 `windows-initiator-runtime-unavailable`；`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席——生产门禁路径没有 Windows remote-2 hello（POSIX hello 不变；既有按身份投影同一摘要输入不变，不声称 Windows remote-2 握手或共享认证）。v1 命名管道不受影响；follower 各自独立重读并按相同事实收敛，刷新前只能是陈旧诊断、不做准入。直接个人管理（`requirePersonal`）在 win32 一律 `remote-personal-unavailable`。
+全部已启用解析结果保持 `platform-deferred`；成功的 B 投影携带 `windows-initiator-runtime-wired` 及固定理由 `the Windows OpenSSH runtime is wired; Windows SSH admission remains deferred`，成功的 WSL 投影仍携带 `windows-initiator-runtime-unavailable`。`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席——生产门禁路径没有 Windows remote-2 hello（POSIX hello 不变；既有按身份投影同一摘要输入不变，不声称 Windows remote-2 握手或共享认证）。v1 命名管道不受影响；follower 各自独立重读并按相同事实收敛，刷新前只能是陈旧诊断、不做准入。直接个人管理（`requirePersonal`）在 win32 一律 `remote-personal-unavailable`。
 
 运行时代次绑定构造时捕获的身份引用：`bindSshInitiatorRebind` 在同引用内做 manifest 换绑，引用漂移即 `retireInitiator` 永久退役、不复活；POSIX 工厂严格无身份。执行中的 `remote_bash` 在通知的引用变化瞬间即终止（即使重准入仍在飞；无 ACK 报 `unknown`，不重放），`remote_copy` 在既有 owned-session abort、发布前重准入与代次复核外，还在入口冻结 Registry initiator 引用：引用漂移（包括同值 ABA）撤销该次复制的准入与后续普通 I/O，三个发布分支在提交前无间隔复核；已开始 hardlink 的 ACK 不确定仍报 `unknown`、绝不重放，已 committed 的效果不回滚，本地精确暂存仍按原所有权清理。
+
+
+### W3-B：Windows OpenSSH 后端接线边界
+
+B 后端现在有 `windows-openssh-runtime` 工厂：它只在 `kind === 'windows-openssh'` 且 `process.platform === 'win32'` 的 Host 工具接线中使用，构造单个 personal-custody `SshEnvironmentManager`；WSL 无 factory，POSIX factory 仍只服务未带 Windows 身份的非 Windows Host。运行时捕获 Registry 当时的身份引用并经 `bindSshInitiatorRebind` 同步退役；引用移动后即使下一代尚未 ready，也不会继续用旧运行时服务。该项只是后端与 Host 刷新接线，不开放 Windows remote-2 admission、产品个人端点或 Settings 选择界面。
+
+同一 argv 源头是 `windowsOpenSshSessionArgs(alias, config?, flags?)`：mode flag（`-G`/`-s`）永远在 alias 前，远端命令或 `sftp` 子系统名在 alias 后；`-G` 主机核验、Helper entry 核验、连接测试、安装、控制会话、stream relay 与 SFTP 都不得另造一套选项。B 不引入 Windows Askpass、密码引导或自动 keyscan：所有 OpenSSH 子进程强制 `BatchMode=yes`、`PasswordAuthentication=no`、`KbdInteractiveAuthentication=no`、`KnownHostsCommand=none`、`VerifyHostKeyDNS=no`、`PermitLocalCommand=no`、`RemoteCommand=none`，并显式禁用 forwarding/multiplex；子进程环境强制 `SSH_ASKPASS_REQUIRE=never`，在 win32 按大小写不敏感移除继承的 `SSH_ASKPASS`、`DISPLAY` 与 `DSH_SSH_SECRET_FILE`，同时保留 agent 环境、用户 `IdentityFile` 与 `Include` 语义。生产进程只用 System32 绝对路径 `ssh.exe`/`ssh-keygen.exe`，无 shell、`windowsHide`、stdin error 有监听，非零退出永远失败；注入 start/config 仅是测试缝，Host 生产调用不携带 fixture identity 选项。
+
+精确 artifact 合同集中在 `loadHostSshProtocol`/`requireHostSshArtifact`：两者只从 capability gate 记录的 `@deepseek-ai/dsh-ssh` root 经 `createRequire` 解析 `/protocol`、`/schemas` 与 `lib/helper.js`，realpath 必须留在该 root 内，包 `name/version` 必须等于 gate 的精确支持 release；没有 PATH、插件私有副本或隐式 fallback。B 在远端启动前先要求记录的 `lib/helper.js` sha256 与 Host artifact 完全相同，随后仍执行既有 entry/tree 核验；安装使用同一 Host artifact 与精确 npm release，成功才记录 protocol 3。错误 digest 是 `helper-hash-mismatch`，绝不启动远端 Helper。
+
+控制、stream、SFTP 的清理语义保持分离：ControlMaster 显式关闭，控制会话和每个 relay 都是独立子进程；stdio EOF、非请求退出、心跳失败或 helper 无 close ACK 都按该 Helper 代次丢失处理，成功 ACK 才表示已确认远端 close，本地 kill 永远不冒充远端清理。relay 端点在 spawn 前验证路径和 capability，TLS-PSK 认证或非零 relay 退出属于同一 Helper 代次丢失；调用方取消、合法 half-close 或有意的本地 teardown 不算丢失。`SftpClient.fromChild` 复用同一 packet state machine 接入 Windows 子进程；SFTP loss 只撤销该 SFTP channel，不撤销 Helper 或兄弟 SFTP。POSIX `SftpClient.connect` argv 与行为保持原样。
+
+| 面 | 上游 POSIX ControlMaster 后端 | B Windows OpenSSH 后端 |
+| --- | --- | --- |
+| 认证与本地凭据 | 部署者提供 OpenSSH alias/config；上游 `ssh` 强制 BatchMode、strict host key、禁 agent forwarding，但按 PATH 查 `ssh` 并继承 POSIX 进程环境 | 同一 alias/config 语义；System32 绝对 `ssh.exe`/`ssh-keygen.exe`，另外强制禁 password/kbd-interactive、`SSH_ASKPASS_REQUIRE=never` 并移除继承 Askpass/display/secret-file，保留 agent 与 IdentityFile/Include |
+| 控制通道 | 一个 `ssh -M -S <temporary-master>` ControlMaster 子进程承载 Helper stdio RPC | 一个直接 `ssh` Helper 子进程承载同一 stdio RPC；`ControlMaster=no`、`ControlPath=none`，无 master socket |
+| 请求与握手 | protocol v3 `hello` 后按 lease heartbeat；校验 helper hash、launch kind、bootstrap hash；请求有 deadline，取消不重放模糊 mutation | 同一 protocol v3/hello/heartbeat/request 帧与 lease；另外逐字段校验 executable/workspace/platform，仍不重放模糊 mutation |
+| stream 建立 | 经 master `ssh -S … -O forward -L local:remote` 添加转发，连接本地 Unix socket 后进行同一 capability TLS-PSK 认证；master 故障共享影响所有转发 | 每个 stream 一个独立 relay `ssh` 子进程，用 stdio 桥接远端 Unix socket 后进行同一 TLS-PSK 认证；端点/capability 在 spawn 前拒绝，relay 非零退出或认证失败撤销所属 Helper 代次 |
+| EOF/half-close/故障范围 | upstream 连接失败会销毁已跟踪 socket；stream close 后 best-effort cancel forwarding；调用方取消不代表远端效果撤销 | 合法 EOF/half-close、调用方取消与有意 teardown 不报丢失；stdio EOF、控制子进程退出、心跳失败、relay/TLS 意外失败只撤销对应 Helper 代次，不撤销兄弟 SFTP |
+| SFTP | 独立 `ssh -s <alias> sftp` 子进程，显式 `ControlMaster=no`，不经过 master | 独立 System32 `ssh -s <alias> sftp` 子进程，同样 `ControlMaster=no`；复用同一 packet state machine，loss 只撤销该 SFTP channel |
+| 重试 | 连接不重连；已开始 mutation ACK 不确定时不重放 | 相同：无自动重连、无 mutation replay；uncertain outcome 只能走 reconciliation |
+| 清理确认 | upstream 请求 `close` 后本地 teardown，但 API 不把 ACK 缺失分类给调用方；远端 lease 是 helper 独立兜底 | 只有 `close` ACK 是已确认远端 close；无 ACK/本地 kill/pipe teardown 均为 cleanup unknown，不冒充远端清理；远端 lease 仍是同一 helper 独立兜底 |
+
+本机 x64 Windows OpenSSH 的离线 `ssh -G localhost` 冒烟已确认该组选项被接受（退出 0、无 stderr）；其 `-G` 输出不打印 `knownhostscommand`/`remotecommand` 行，`verifyhostkeydns` 打印为 `false`，因此解析器只拒绝显式解析出的危险值，而把强制性留给每个子进程 argv。Windows `-G` known_hosts 路径不猜测空白分词：完整匹配受管路径或观察到的默认字段才能拆分；单个无空白显式路径照常支持，含空白的多义列表拒绝而非猜测。`__PROGRAMDATA__`、`~/` 与 `%d` 只做确定性展开，同一 Windows 路径 canonical 后去重；展开后必须是真正盘符绝对路径（如 `C:\` 或 `C:/`），根相对路径、UNC、控制字符、未展开 `%`/`${` 残片以及驱动器冒号后的 alternate-data-stream 拼写均在读取文件或调用 `ssh-keygen -F` 前拒绝。非默认字段只接受单个无空白显式路径或完整拼写的 `none`；`none` 表示无文件，POSIX `/dev/null` 不在 Windows 被静默丢弃，而是按非盘符路径拒绝。非默认的已配置 known_hosts 源不可读时拒绝核验，避免静默改用另一来源接受主机钥。strict B 核验还有意要求 returned known_hosts 行直接标识服务器 host key：`@cert-authority` 等 `@` marker 只认证 CA，不等价于该服务器的直接密钥，因此在任何 `ssh-keygen -lf` fingerprint 输入前以固定 `host-identity-unverifiable` 拒绝；普通直接 host key 行不受影响。`KnownHostsCommand`/DNS 永远不能绕过 fingerprint；每个子进程仍由 OpenSSH strict host-key checking 自己执行。
 
 ## 相关
 

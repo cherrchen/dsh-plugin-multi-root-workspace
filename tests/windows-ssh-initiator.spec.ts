@@ -1,6 +1,6 @@
 /** Windows OpenSSH/WSL initiator command construction; pure argv shaping, no processes, no network. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
+import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { windowsInitiatorIdentitySchema } from '../src/remote/initiator/identity.ts'
 import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
 import { probeWslRuntime, supportsWslNode, WslRuntimeError } from '../src/remote/initiator/wsl-runtime.ts'
@@ -29,6 +29,21 @@ describe('windowsOpenSshCommands', () => {
   })
 })
 
+
+describe('windowsOpenSshSessionArgs', () => {
+  it('keeps mode flags before the alias across query, command and subsystem spellings', () => {
+    const query = windowsOpenSshSessionArgs('ci', 'C:\\fixture\\config', ['-G'])
+    expect(query.indexOf('-G')).toBeLessThan(query.lastIndexOf('ci'))
+    const subsystem = [...windowsOpenSshSessionArgs('ci', undefined, ['-s']), 'sftp']
+    expect(subsystem.indexOf('-s')).toBeLessThan(subsystem.lastIndexOf('ci'))
+    expect(subsystem.at(-1)).toBe('sftp')
+    for (const option of ['PasswordAuthentication=no', 'KbdInteractiveAuthentication=no', 'KnownHostsCommand=none', 'VerifyHostKeyDNS=no', 'PermitLocalCommand=no', 'RemoteCommand=none']) {
+      expect(query).toContain(option)
+      expect(subsystem).toContain(option)
+    }
+  })
+})
+
 describe('windowsOpenSshHelperArgs', () => {
   it('builds a strict BatchMode argv that keeps the managed config as one argument', () => {
     const args = windowsOpenSshHelperArgs({
@@ -39,7 +54,9 @@ describe('windowsOpenSshHelperArgs', () => {
     for (const option of ['BatchMode=yes', 'StrictHostKeyChecking=yes', 'ForwardAgent=no',
       'ClearAllForwardings=yes', 'UpdateHostKeys=no', 'ConnectTimeout=10',
       'ServerAliveInterval=10', 'ServerAliveCountMax=3',
-      'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no']) {
+      'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no',
+      'PasswordAuthentication=no', 'KbdInteractiveAuthentication=no', 'KnownHostsCommand=none',
+      'VerifyHostKeyDNS=no', 'PermitLocalCommand=no', 'RemoteCommand=none']) {
       expect(args).toContain(option)
     }
     expect(args).not.toContain('-M')
@@ -75,7 +92,9 @@ describe('windowsOpenSshRelayArgs', () => {
     expect(args[args.length - 2]).toBe('ci')
     const command = args[args.length - 1]!
     expect(command).toContain(`'/tmp/dsh-ssh-x/s'\\''ck'`)
-    for (const option of ['BatchMode=yes', 'ClearAllForwardings=yes', 'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no']) {
+    for (const option of ['BatchMode=yes', 'ClearAllForwardings=yes', 'ControlMaster=no', 'ControlPath=none', 'ControlPersist=no',
+      'PasswordAuthentication=no', 'KbdInteractiveAuthentication=no', 'KnownHostsCommand=none',
+      'VerifyHostKeyDNS=no', 'PermitLocalCommand=no', 'RemoteCommand=none']) {
       expect(args).toContain(option)
     }
     expect(args).not.toContain('-L')

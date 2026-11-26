@@ -110,7 +110,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(owner.registry.authority.kind).toBe('active')
     expect(owner.registry.remoteInitiator).toEqual(B)
     expect(Object.isFrozen(owner.registry.remoteInitiator)).toBe(true)
-    deferred(owner, 'windows-initiator-runtime-unavailable')
+    deferred(owner, 'windows-initiator-runtime-wired')
     expect(owner.registry.remoteManifest?.personalInitiator).toEqual(B)
     expect(owner.registry.remoteManifestDigest).toMatch(/^[0-9a-f]{64}$/)
     noRemoteChannel(owner)
@@ -124,7 +124,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(follower.registry.remoteInitiator).toEqual(B)
     expect(follower.registry.remoteInitiator).not.toBe(owner.registry.remoteInitiator)
     expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
-    deferred(follower, 'windows-initiator-runtime-unavailable')
+    deferred(follower, 'windows-initiator-runtime-wired')
     noRemoteChannel(follower)
     await expect(follower.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
 
@@ -184,6 +184,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(owner.registry.remoteInitiator).not.toBe(first)
     expect(owner.registry.remoteInitiator).not.toBe(ubuntu)
     expect(owner.registry.remoteManifestDigest).toBe(firstDigest)
+    deferred(owner, 'windows-initiator-runtime-wired')
 
     // An unchanged refresh keeps the published references (stable reuse).
     const manifest = owner.registry.remoteManifest
@@ -213,6 +214,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(follower.registry.remoteInitiator).not.toBe(earlierFollowerB)
     expect(follower.registry.remoteInitiator).toEqual(B)
     expect(follower.registry.remoteManifestDigest).toBe(firstDigest)
+    deferred(follower, 'windows-initiator-runtime-wired')
     noRemoteChannel(owner)
     noRemoteChannel(follower)
   })
@@ -314,7 +316,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     await owner.registry.refreshRemotePersonal()
     expect(owner.registry.remoteInitiator).toEqual(B)
     expect(owner.registry.remoteManifestDigest).toBe(digest)
-    deferred(owner, 'windows-initiator-runtime-unavailable')
+    deferred(owner, 'windows-initiator-runtime-wired')
 
     // A malformed personal config clears the projection with a fixed reason —
     // the raw parser text never reaches the diagnostic surface.
@@ -347,7 +349,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(follower.registry.epoch).not.toBe(ownerEpoch)
     expect(follower.registry.remoteInitiator).toEqual(B)
     expect(follower.registry.remoteManifestDigest).toBe(digest)
-    deferred(follower, 'windows-initiator-runtime-unavailable')
+    deferred(follower, 'windows-initiator-runtime-wired')
 
     // A full process replacement re-reads the selection at startup.
     await follower.dispose()
@@ -355,6 +357,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     const replacement = await mount(host)
     expect(replacement.registry.remoteInitiator).toEqual(B)
     expect(replacement.registry.remoteManifestDigest).toBe(digest)
+    deferred(replacement, 'windows-initiator-runtime-wired')
     noRemoteChannel(replacement)
   })
 

@@ -25,7 +25,7 @@ type FakeChild = EventEmitter & {
   kill: ReturnType<typeof vi.fn>
 }
 
-const makeSession = (handler?: (method: string, params: unknown) => Promise<unknown>) => {
+const makeSession = (handler?: (method: string, params: unknown) => Promise<unknown>, onLoss?: () => void) => {
   const child = new EventEmitter() as FakeChild
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
@@ -33,7 +33,7 @@ const makeSession = (handler?: (method: string, params: unknown) => Promise<unkn
   child.kill = vi.fn(() => { queueMicrotask(() => child.emit('close', 0, null)); return true })
   const server = new protocol.SshRpcPeer(child.stdin, child.stdout, 64 * 1024 * 1024, 128, handler)
   const start = vi.fn(() => child as never)
-  const session = openWindowsOpenSshControl(OPTIONS, protocol, schemas, start)
+  const session = openWindowsOpenSshControl(OPTIONS, protocol, schemas, start, onLoss)
   return { child, server, session, start }
 }
 
@@ -146,4 +146,35 @@ describe('openWindowsOpenSshControl', () => {
       await session.dispose().catch(() => {})
     }
   })
+
+  it('reports generation loss when stdout EOFs while the control child is still running', async () => {
+    const onLoss = vi.fn()
+    const { child, session } = makeSession(async method => method === 'hello' ? { ...HELLO } : null, onLoss)
+    try {
+      await session.ready
+      child.stdout.end()
+      await expect.poll(() => onLoss.mock.calls.length).toBe(1)
+      await expect(session.request('heartbeat', {}, z.null())).rejects.toThrow('Windows SSH Helper disconnected; remote outcomes and cleanup are unknown')
+      expect(child.kill).toHaveBeenCalled()
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  })
+
+  it('rejects a close that never acknowledges and still invalidates the generation locally', async () => {
+    const onLoss = vi.fn()
+    const { child, session } = makeSession(async method => {
+      if (method === 'hello') return { ...HELLO }
+      return new Promise(() => {})
+    }, onLoss)
+    try {
+      await session.ready
+      await expect(session.dispose()).rejects.toThrow('Windows SSH Helper did not acknowledge close; remote cleanup is unknown')
+      expect(onLoss).toHaveBeenCalled()
+      expect(child.kill).toHaveBeenCalled()
+    } finally {
+      await session.dispose().catch(() => {})
+    }
+  }, 8_000)
+
 })

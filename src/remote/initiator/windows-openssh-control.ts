@@ -1,7 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { TLSSocket } from 'node:tls'
 import { z } from 'zod'
-import { windowsOpenSshCommands, windowsOpenSshFixtureOptions, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs } from './windows-openssh.ts'
+import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshFixtureOptions, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs } from './windows-openssh.ts'
 import { openWindowsSshStream } from './windows-openssh-stream.ts'
 
 type OfficialProtocol = Pick<typeof import('@deepseek-ai/dsh-ssh/protocol'), 'SshRpcPeer' | 'SSH_PROTOCOL_VERSION'>
@@ -9,7 +9,7 @@ type OfficialSchemas = Pick<typeof import('@deepseek-ai/dsh-ssh/schemas'), 'hell
 type Hello = z.infer<OfficialSchemas['helloSchema']>
 
 export interface WindowsOpenSshControlOptions {
-  readonly config: string
+  readonly config?: string | undefined
   readonly alias: string
   readonly node: string
   readonly helper: string
@@ -24,18 +24,21 @@ const leaseMs = 30_000
 const helloMs = 15_000
 const closeMs = 5_000
 
-function spawnSsh(file: string, args: string[]): ChildProcessWithoutNullStreams {
-  return spawn(file, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-}
-
-export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions, protocol: OfficialProtocol, schemas: OfficialSchemas, start: typeof spawnSsh = spawnSsh) {
+export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions, protocol: OfficialProtocol, schemas: OfficialSchemas, start: typeof spawnWindowsOpenSsh = spawnWindowsOpenSsh, onLoss: () => void = () => {}) {
   const { config, alias, node, helper, digest, workspace, platform, fixture } = options
-  if (start === spawnSsh && process.platform !== 'win32') throw new Error('Windows OpenSSH requires a native Windows host')
+  if (start === spawnWindowsOpenSsh && process.platform !== 'win32') throw new Error('Windows OpenSSH requires a native Windows host')
   if (protocol.SSH_PROTOCOL_VERSION !== 3) throw new Error('unsupported Windows SSH Helper protocol')
-  if (!/^[a-f0-9]{64}$/u.test(digest) || !workspace.startsWith('/') || workspace.includes('\0') || !config) throw new Error('Windows SSH Helper requires an explicit managed configuration and identity')
+  if (fixture === true && config === undefined) throw new Error('Windows SSH fixture requires an explicit configuration')
+  if (!/^[a-f0-9]{64}$/u.test(digest) || !workspace.startsWith('/') || workspace.includes('\0')) throw new Error('Windows SSH Helper requires an explicit identity')
   const commands = windowsOpenSshCommands()
   const args = windowsOpenSshHelperArgs({ alias, node, helper, config })
   if (fixture) args.unshift(...windowsOpenSshFixtureOptions)
+  let lossReported = false
+  const reportLoss = (): void => {
+    if (lossReported) return
+    lossReported = true
+    try { onLoss() } catch { /* loss invalidation must not mask transport teardown */ }
+  }
   const child = start(commands.ssh, args)
   const closed = new Promise<void>(resolve => child.once('close', () => resolve()))
   const relays = new Map<ChildProcessWithoutNullStreams, Promise<void>>()
@@ -52,10 +55,11 @@ export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions,
   const fail = (): void => {
     if (failure !== undefined) return
     failure = new Error('Windows SSH Helper disconnected; remote outcomes and cleanup are unknown')
+    if (!stopping) reportLoss()
     life.abort(failure); stopHeartbeat(); peer.close(failure); if (!stopping) detach()
   }
   child.on('error', fail); child.once('close', fail)
-  child.stdin.on('error', fail); child.stdout.on('error', fail); peer.once('closed', fail)
+  child.stdin.on('error', fail); child.stdout.on('error', fail); child.stdout.once('end', fail); child.stdout.once('close', fail); peer.once('closed', fail)
   const assertOpen = (): void => { if (failure !== undefined) throw failure; if (stopping) throw new Error('Windows SSH Helper is closed') }
   const ready: Promise<Hello> = peer.request('hello', { protocol: protocol.SSH_PROTOCOL_VERSION, workspace, leaseMs }, schemas.helloSchema, AbortSignal.any([life.signal, AbortSignal.timeout(helloMs)]))
     .catch(() => { throw failure ?? new Error('Windows SSH Helper handshake failed') })
@@ -106,7 +110,7 @@ export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions,
     const relay = start(commands.ssh, options)
     const relayClosed = new Promise<void>(resolve => relay.once('close', () => { relays.delete(relay); resolve() }))
     relays.set(relay, relayClosed)
-    return await openWindowsSshStream(relay, capability, combined)
+    return await openWindowsSshStream(relay, capability, combined, () => { if (!combined.aborted && !stopping) fail() })
   }
   async function disposeOnce(): Promise<void> {
     stopping = true; stopHeartbeat()
@@ -127,5 +131,16 @@ export function openWindowsOpenSshControl(options: WindowsOpenSshControlOptions,
       finally { clearTimeout(timer) }
     }
   }
-  return { ready, request, connectStream, assertOpen, dispose: (): Promise<void> => disposal ??= disposeOnce() }
+  return {
+    ready, request, connectStream, assertOpen,
+    dispose: (): Promise<void> => {
+      // Direct disposal retires this generation immediately. Only a close ACK
+      // is confirmed remote cleanup; absence of one is still a loss report.
+      if (disposal === undefined) {
+        disposal = disposeOnce()
+        reportLoss()
+      }
+      return disposal
+    },
+  }
 }

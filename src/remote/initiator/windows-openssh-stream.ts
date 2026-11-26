@@ -14,10 +14,18 @@ const handshakeMs = 10_000
  * @param signal - cancels authentication and governs the resulting stream's life.
  * @returns the authenticated paused stream; the caller owns its readable flow.
  */
-export async function openWindowsSshStream(child: ChildProcessWithoutNullStreams, capability: string, signal: AbortSignal): Promise<TLSSocket> {
+export async function openWindowsSshStream(child: ChildProcessWithoutNullStreams, capability: string, signal: AbortSignal, onLoss: () => void = () => {}): Promise<TLSSocket> {
   let duplex: Duplex | undefined
+  let locallyClosing = false
+  let lossReported = false
+  const reportLoss = (): void => {
+    if (lossReported || locallyClosing || signal.aborted) return
+    lossReported = true
+    try { onLoss() } catch { /* loss notification must not alter transport teardown */ }
+  }
   // Attach before any early return so an async spawn ENOENT cannot escape uncaught.
-  child.on('error', () => duplex?.destroy(new Error('Windows SSH stream relay disconnected')))
+  child.on('error', () => { reportLoss(); duplex?.destroy(new Error('Windows SSH stream relay disconnected')) })
+  child.once('exit', code => { if (code !== 0) reportLoss() })
   child.stderr.resume()
   try {
     signal.throwIfAborted()
@@ -39,8 +47,19 @@ export async function openWindowsSshStream(child: ChildProcessWithoutNullStreams
     } catch {
       throw new Error('Windows SSH stream authentication failed')
     }
-    stream.on('error', () => {})
-    const abort = (): void => { stream.destroy(new Error('Windows SSH stream relay disconnected')) }
+    stream.on('error', () => { reportLoss() })
+    const closable = stream as unknown as {
+      end: (...args: unknown[]) => unknown
+      destroy: (error?: Error) => unknown
+    }
+    const end = closable.end.bind(stream)
+    closable.end = (...args: unknown[]) => { locallyClosing = true; return end(...args) }
+    const destroy = closable.destroy.bind(stream)
+    closable.destroy = (error?: Error) => {
+      if (error === undefined) locallyClosing = true
+      return destroy(error)
+    }
+    const abort = (): void => { destroy(new Error('Windows SSH stream relay disconnected')) }
     signal.addEventListener('abort', abort, { once: true })
     stream.once('close', () => { signal.removeEventListener('abort', abort); duplex?.destroy(); child.kill() })
     signal.throwIfAborted()
@@ -61,6 +80,7 @@ export async function openWindowsSshStream(child: ChildProcessWithoutNullStreams
         stream.once('close', failed)
       })
     } catch (error) {
+      if (!signal.aborted) reportLoss()
       stream.destroy()
       throw error
     }
