@@ -7,7 +7,7 @@
  */
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, type Stats } from 'node:fs'
-import { dirname, isAbsolute } from 'node:path'
+import { dirname, isAbsolute, win32 } from 'node:path'
 import { z } from 'zod'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { isCanonicallyUnder, primaryKey } from '../roots.ts'
@@ -126,6 +126,10 @@ function canonicalJson(value: unknown): string {
 const sha256hex = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** sha256 of the parsed manifest's canonical JSON. */
+export function deploymentManifestCanonicalJson(manifest: DeploymentManifest): string {
+  return canonicalJson(manifest)
+}
+
 export function manifestDigest(manifest: DeploymentManifest): string {
   return sha256hex(canonicalJson(manifest))
 }
@@ -161,7 +165,7 @@ function pathNested(left: string, right: string): boolean {
  * @param manifestPath - used for messages only; protection lives in {@link loadDeploymentManifest}.
  * @returns the manifest plus the digest both Host sides must agree on.
  */
-export function parseDeploymentManifest(text: string, manifestPath: string, options?: { personal?: boolean }): { manifest: DeploymentManifest; digest: string } {
+export function parseDeploymentManifest(text: string, manifestPath: string, options?: { personal?: boolean; windowsPrimary?: boolean }): { manifest: DeploymentManifest; digest: string } {
   let data: unknown
   try {
     data = JSON.parse(text)
@@ -223,23 +227,26 @@ export function parseDeploymentManifest(text: string, manifestPath: string, opti
     if (byId.has(environment.environmentId)) throw new ManifestError('duplicate-environment', `duplicate environmentId "${environment.environmentId}"`)
     byId.set(environment.environmentId, environment)
   }
+  const windowsPrimary = options?.personal === true && options.windowsPrimary === true
+  const absolutePrimary = (primary: string): boolean => windowsPrimary ? win32.isAbsolute(primary) : isAbsolute(primary)
+  const logicalPrimaryKey = (primary: string): string => windowsPrimary ? win32.resolve(primary).toLowerCase() : primaryKey(primary)
   const seen = new Set<string>()
   const byPrimary = new Map<string, RemoteBinding[]>()
   for (const binding of manifest.bindings) {
     if (binding.bindingId !== undefined && options?.personal !== true) {
       throw new ManifestError('invalid-manifest', 'bindingId is reserved for personal Workspace bindings')
     }
-    if (!isAbsolute(binding.primary)) throw new ManifestError('invalid-manifest', `binding primary must be an absolute local path: ${JSON.stringify(binding.primary)}`)
+    if (!absolutePrimary(binding.primary)) throw new ManifestError('invalid-manifest', `binding primary must be an absolute local path: ${JSON.stringify(binding.primary)}`)
     checkRemotePath(binding.path)
     const environment = byId.get(binding.environmentId)
     if (environment === undefined) throw new ManifestError('unknown-environment', `binding "${binding.rootId}" names unknown environment "${binding.environmentId}"`)
-    const key = `${primaryKey(binding.primary)} ${binding.environmentId} ${binding.rootId}`
+    const key = `${logicalPrimaryKey(binding.primary)} ${binding.environmentId} ${binding.rootId}`
     if (seen.has(key)) throw new ManifestError('duplicate-binding', `duplicate binding ${key}`)
     seen.add(key)
     if (new Set(binding.actions).size !== binding.actions.length) {
       throw new ManifestError('invalid-manifest', `binding "${binding.rootId}" repeats an action`)
     }
-    const primary = primaryKey(binding.primary)
+    const primary = logicalPrimaryKey(binding.primary)
     const list = byPrimary.get(primary) ?? []
     list.push(binding)
     byPrimary.set(primary, list)

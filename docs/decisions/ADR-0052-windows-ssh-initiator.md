@@ -44,20 +44,22 @@ W2 已实现 Win32 remote-2 命名管道端点命名，以及发起端身份的�
 | 内核/Node 不支持 | `wsl-runtime-incompatible` |
 | 探针后边车复读漂移（含同值 CAS ABA） | `personal-config-conflict`：被取代的探针不发布 |
 | 有效身份下个人配置投影失败 | 清场无身份/digest：ManifestError 代码＋固定理由 `the protected personal SSH config could not be projected` |
-| `windows-openssh` 或已验证的 WSL 选择 | 冻结身份＋manifest/digest 发布；B 为 `platform-deferred`/`windows-initiator-runtime-wired`，WSL 仍 `platform-deferred`/`windows-initiator-runtime-unavailable` |
+| 已验证的 `windows-openssh` 选择 | 冻结身份＋manifest/digest 发布；`platform-deferred`/`windows-initiator-runtime-wired` |
+| 已验证但无 pin 的 WSL 选择 | 无 manifest/digest；`platform-deferred`/`windows-initiator-runtime-unavailable` |
+| 有 pin 且 ACK/复读一致的 WSL 选择 | manifest/digest 与 wired runtime 发布；`platform-deferred`/`windows-initiator-runtime-wired` |
 
 有效身份只有两种：`windows-openssh` 是仅元数据的后端选择——不启动、不校验任何 SSH 可执行；`wsl`{distribution,user} 携带实测的发行版与 Linux 用户。探针只联系显式命名的发行版，无默认、无回退，拒绝不含 stderr 或宿主路径。`remoteEnvironments.wslRuntimePaths` 为受信行的按发行版精确键覆盖（缺省候选 `/usr/bin/node`/`/usr/bin/ssh`），仅 Host profile 可配、不入边车、不读个人 SSH 凭据；`remoteEnvironments.personalPath` 要求已存在的受保护 NTFS 父级——默认路径照常支持但同样要求受保护父级，profile 可换用专用私有目录，不做策略修复、迁移或 profile 改写。
 
 Host 生命周期：按 configure 令牌串行解析（`refreshWindowsPersonal`），configure/废弃使在飞解析失效；首读观察先按 revision/后端/发行版比较，新代次立即以 `windows-initiator-resolving` 清场——退役的是身份引用绑定，不是投影。发布的有效身份是冻结引用对象，`remoteManifestDigest` 只是 manifest 内容摘要：`A→B→A` 的同字节同身份可得到相同 digest，而内容摘要一致不等于准入代次——revision 换绑产生新本地代次，旧引用与旧失效记录永不复用授权。
 
-全部已启用解析结果保持 `platform-deferred`；成功的 B 投影携带 `windows-initiator-runtime-wired` 及固定理由 `the Windows OpenSSH runtime is wired; Windows SSH admission remains deferred`，成功的 WSL 投影仍携带 `windows-initiator-runtime-unavailable`。`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席——生产门禁路径没有 Windows remote-2 hello（POSIX hello 不变；既有按身份投影同一摘要输入不变，不声称 Windows remote-2 握手或共享认证）。v1 命名管道不受影响；follower 各自独立重读并按相同事实收敛，刷新前只能是陈旧诊断、不做准入。直接个人管理（`requirePersonal`）在 win32 一律 `remote-personal-unavailable`。
+全部已启用解析结果保持 `platform-deferred`；成功的 B 投影携带 `windows-initiator-runtime-wired` 及固定理由 `the Windows OpenSSH runtime is wired; Windows SSH admission remains deferred`。无 pin 的 WSL 投影无 manifest/digest 并携带 `windows-initiator-runtime-unavailable`；有 pin 且 Bridge ACK、configure token、受保护边车 revision/choice 与个人文件 identity/digest 复读均一致的 WSL 投影携带 `windows-initiator-runtime-wired` 及固定理由 `the WSL Bridge runtime is wired; Windows SSH admission remains deferred`，但准入仍关闭。`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席——生产门禁路径没有 Windows remote-2 hello（POSIX hello 不变；既有按身份投影同一摘要输入不变，不声称 Windows remote-2 握手或共享认证）。v1 命名管道不受影响；follower 各自独立重读并按相同事实收敛，刷新前只能是陈旧诊断、不做准入。直接个人管理（`requirePersonal`）在 win32 一律 `remote-personal-unavailable`。
 
 运行时代次绑定构造时捕获的身份引用：`bindSshInitiatorRebind` 在同引用内做 manifest 换绑，引用漂移即 `retireInitiator` 永久退役、不复活；POSIX 工厂严格无身份。执行中的 `remote_bash` 在通知的引用变化瞬间即终止（即使重准入仍在飞；无 ACK 报 `unknown`，不重放），`remote_copy` 在既有 owned-session abort、发布前重准入与代次复核外，还在入口冻结 Registry initiator 引用：引用漂移（包括同值 ABA）撤销该次复制的准入与后续普通 I/O，三个发布分支在提交前无间隔复核；已开始 hardlink 的 ACK 不确定仍报 `unknown`、绝不重放，已 committed 的效果不回滚，本地精确暂存仍按原所有权清理。
 
 
 ### W3-B：Windows OpenSSH 后端接线边界
 
-B 后端现在有 `windows-openssh-runtime` 工厂：它只在 `kind === 'windows-openssh'` 且 `process.platform === 'win32'` 的 Host 工具接线中使用，构造单个 personal-custody `SshEnvironmentManager`；WSL 无 factory，POSIX factory 仍只服务未带 Windows 身份的非 Windows Host。运行时捕获 Registry 当时的身份引用并经 `bindSshInitiatorRebind` 同步退役；引用移动后即使下一代尚未 ready，也不会继续用旧运行时服务。该项只是后端与 Host 刷新接线，不开放 Windows remote-2 admission、产品个人端点或 Settings 选择界面。
+B 后端现在有 `windows-openssh-runtime` 工厂：它只在 `kind === 'windows-openssh'` 且 `process.platform === 'win32'` 的 Host 工具接线中使用，构造单个 personal-custody `SshEnvironmentManager`；WSL 不复用该 B factory，受信 pin/ACK wired 时由 control plane 私有持有 `createWslInitiator` runtime 并经 Registry getter 暴露，POSIX factory 仍只服务未带 Windows 身份的非 Windows Host。运行时捕获 Registry 当时的身份引用并经 `bindSshInitiatorRebind` 同步退役；引用移动后即使下一代尚未 ready，也不会继续用旧运行时服务。该项只是后端与 Host 刷新接线，不开放 Windows remote-2 admission、产品个人端点或 Settings 选择界面。
 
 同一 argv 源头是 `windowsOpenSshSessionArgs(alias, config?, flags?)`：mode flag（`-G`/`-s`）永远在 alias 前，远端命令或 `sftp` 子系统名在 alias 后；`-G` 主机核验、Helper entry 核验、连接测试、安装、控制会话、stream relay 与 SFTP 都不得另造一套选项。B 不引入 Windows Askpass、密码引导或自动 keyscan：所有 OpenSSH 子进程强制 `BatchMode=yes`、`PasswordAuthentication=no`、`KbdInteractiveAuthentication=no`、`KnownHostsCommand=none`、`VerifyHostKeyDNS=no`、`PermitLocalCommand=no`、`RemoteCommand=none`，并显式禁用 forwarding/multiplex；子进程环境强制 `SSH_ASKPASS_REQUIRE=never`，在 win32 按大小写不敏感移除继承的 `SSH_ASKPASS`、`DISPLAY` 与 `DSH_SSH_SECRET_FILE`，同时保留 agent 环境、用户 `IdentityFile` 与 `Include` 语义。生产进程只用 System32 绝对路径 `ssh.exe`/`ssh-keygen.exe`，无 shell、`windowsHide`、stdin error 有监听，非零退出永远失败；注入 start/config 仅是测试缝，Host 生产调用不携带 fixture identity 选项。
 
@@ -81,3 +83,5 @@ B 后端现在有 `windows-openssh-runtime` 工厂：它只在 `kind === 'window
 ## 相关
 
 [ADR-0030](./ADR-0030-environment-and-root-identity.md)、[ADR-0032](./ADR-0032-upstream-ssh-backend.md)、[ADR-0033](./ADR-0033-remote-command-and-sandbox.md)、[ADR-0049](./ADR-0049-ssh-custody-modes.md)。
+
+W3-C slice 2 边界：stdio WSL Bridge 是专用子进程传输，不是 broker、listener 或准入机构。无 pin 的 WSL 投影不发布 manifest/digest 并保持 `windows-initiator-runtime-unavailable`；只有受信 pin、Bridge ACK、configure token 与两项受保护复读均一致时才发布 `windows-initiator-runtime-wired`，而且状态仍为 `platform-deferred`。显式双发行版 fixture live PASS 只覆盖该隔离共享 VM 环境内的 ACK/runtime/tools 与故障损失语义；不构成生产 admission、Windows remote-2、独立 Linux host、Electron、发行版迁移/重连、远端 cleanup 或 capability 验收。

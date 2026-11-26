@@ -106,6 +106,8 @@
     "LICENSE",
     "THIRD_PARTY_LICENSE",
     "scripts/install-ssh-deps.mjs",
+    "scripts/initialize-wsl-bridge.mjs",
+    "runtime/wsl-bridge/**",
     "scripts/windows-broker/*.ps1",
     "scripts/windows-broker/*.cs",
     "src/auto-review/FORK.md",

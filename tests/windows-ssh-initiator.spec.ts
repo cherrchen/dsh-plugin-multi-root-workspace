@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { windowsOpenSshCommands, windowsOpenSshHelperArgs, windowsOpenSshRelayArgs, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { windowsInitiatorIdentitySchema } from '../src/remote/initiator/identity.ts'
-import { parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
+import { isWslUserDistribution, parseWslDistributionVersion, parseWslDistributions, wslExecutable, wslExecArgs } from '../src/remote/initiator/wsl.ts'
 import { probeWslRuntime, supportsWslNode, WslRuntimeError } from '../src/remote/initiator/wsl-runtime.ts'
 
 describe('windowsOpenSshCommands', () => {
@@ -137,6 +137,55 @@ describe('parseWslDistributions', () => {
   })
 })
 
+describe('isWslUserDistribution', () => {
+  it('accepts ordinary user distributions and rejects system runtime distributions exactly', () => {
+    for (const name of ['Ubuntu', 'Debian 开发', 'docker-desktop-tools']) {
+      expect(isWslUserDistribution(name), name).toBe(true)
+    }
+    for (const name of ['docker-desktop', 'DOCKER-DESKTOP-DATA', 'rancher-desktop', 'Rancher-Desktop-Data', 'podman-machine', 'podman-machine-default', 'podman-machine-default-dev']) {
+      expect(isWslUserDistribution(name), name).toBe(false)
+    }
+    expect(isWslUserDistribution('')).toBe(false)
+    expect(isWslUserDistribution(' docker-desktop')).toBe(false)
+  })
+})
+
+describe('parseWslDistributionVersion', () => {
+  const verboseTable = (rows: readonly string[], header = '  NAME                   STATE           VERSION') =>
+    `${header}\r\n${rows.join('\r\n')}\r\n`
+  const row = (name: string, state = 'Running', version = '2', marker = ' ') =>
+    `${marker} ${name}${' '.repeat(Math.max(2, 24 - name.length))}${state}         ${version}`
+
+  it('parses UTF-8 and UTF-16 verbose tables without relying on localized labels', () => {
+    const text = verboseTable([row('Ubuntu 24.04', '运行', '2', '*'), row('Debian 开发', '已停止', '2')], '  名称                   状态           版本')
+    for (const bytes of [Buffer.from(text, 'utf8'), Buffer.from(text, 'utf16le')]) {
+      expect(parseWslDistributionVersion(bytes, 'Ubuntu 24.04')).toBe(2)
+      expect(parseWslDistributionVersion(bytes, 'Debian 开发')).toBe(2)
+    }
+  })
+
+  it('uses exact case spelling and column splitting so similarly spaced names do not prefix-match', () => {
+    const text = verboseTable([row('Distro', 'Running', '1'), row('Distro Tools', 'Running', '2')])
+    expect(parseWslDistributionVersion(Buffer.from(text, 'utf8'), 'Distro')).toBe(1)
+    expect(parseWslDistributionVersion(Buffer.from(text, 'utf8'), 'Distro Tools')).toBe(2)
+    expect(() => parseWslDistributionVersion(Buffer.from(text, 'utf8'), 'distro')).toThrow('WSL verbose distribution list is malformed')
+  })
+
+  it('refuses duplicates, malformed rows, extra columns, absent selections and bad versions', () => {
+    const selected = row('Ubuntu', 'Running', '2')
+    for (const text of [
+      verboseTable([selected, selected]),
+      verboseTable(['  Ubuntu                       Running']), // no version column
+      verboseTable(['  Ubuntu  Running  2  extra']), // split-column garbage
+      verboseTable(['  Ubuntu                       Running         3']),
+      verboseTable(['  Distro  Tools                Running         2']), // two spaces inside a name are not a column contract
+      verboseTable([row('Debian', 'Running', '2')]),
+    ]) {
+      expect(() => parseWslDistributionVersion(Buffer.from(text, 'utf8'), 'Ubuntu'), text).toThrow('WSL verbose distribution list is malformed')
+    }
+  })
+})
+
 describe('wslExecArgs', () => {
   const installed = ['Ubuntu 24.04', 'Debian 开发', 'Arch Linux']
 
@@ -158,6 +207,7 @@ describe('probeWslRuntime', () => {
   beforeEach(() => vi.stubEnv('SystemRoot', 'C:\\Windows'))
   afterEach(() => vi.unstubAllEnvs())
   const list = Buffer.from('Ubuntu 24.04\r\nDebian 开发\r\n', 'utf16le')
+  const verboseRows = (version = '2') => Buffer.from(`  NAME                   STATE           VERSION\r\n* Ubuntu 24.04           Running         ${version}\r\n  Debian 开发            Stopped         2\r\n`, 'utf16le')
   const selection = { distribution: 'Ubuntu 24.04', node: '/opt/node-v24.22.3/bin/node', ssh: '/usr/bin/ssh' }
   const factsJson = (over: Record<string, unknown> = {}) => JSON.stringify({
     platform: 'linux', arch: 'x64', distro: 'Ubuntu 24.04', uid: 0, user: 'root',
@@ -165,16 +215,20 @@ describe('probeWslRuntime', () => {
     ssh: '/usr/bin/ssh', sshVersion: 'OpenSSH_9.6p1 Ubuntu-3ubuntu13.5',
     kernel: '5.15.167.4-microsoft-standard-WSL2', ...over,
   })
-  const runner = (probe: () => Uint8Array = () => Buffer.from(factsJson(), 'utf8')) =>
-    vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> =>
-      args[0] === '--list' ? list : probe())
+  const runner = (probe: () => Uint8Array = () => Buffer.from(factsJson(), 'utf8'), verbose: () => Uint8Array = () => verboseRows()) =>
+    vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> => {
+      if (args[0] === '--list' && args[1] === '--quiet') return list
+      if (args[0] === '--list' && args[1] === '--verbose') return verbose()
+      return probe()
+    })
 
   it('returns verified facts and the bound identity for the exact selected distribution', async () => {
     const run = runner()
     const runtime = await probeWslRuntime(selection, run)
-    expect(run).toHaveBeenCalledTimes(2)
+    expect(run).toHaveBeenCalledTimes(3)
     expect(run.mock.calls[0]).toEqual([executable, ['--list', '--quiet']])
-    const [file, args] = run.mock.calls[1]!
+    expect(run.mock.calls[1]).toEqual([executable, ['--list', '--verbose']])
+    const [file, args] = run.mock.calls[2]!
     expect(file).toBe(executable)
     expect(args.slice(0, 4)).toEqual(['--distribution', 'Ubuntu 24.04', '--exec', '/usr/bin/env'])
     expect(args.slice(4, 10)).toEqual(['-u', 'NODE_OPTIONS', '-u', 'NODE_PATH', selection.node, '-e'])
@@ -220,20 +274,54 @@ describe('probeWslRuntime', () => {
   it('executes the selection captured at entry, not a mutated object', async () => {
     const mutable = { ...selection }
     const run = vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> => {
-      if (args[0] === '--list') {
+      if (args[0] === '--list' && args[1] === '--quiet') {
         mutable.distribution = 'Debian 开发'
         mutable.node = '/other/node'
         mutable.ssh = '/other/ssh'
         return list
       }
+      if (args[0] === '--list' && args[1] === '--verbose') return verboseRows()
       return Buffer.from(factsJson(), 'utf8')
     })
     const runtime = await probeWslRuntime(mutable, run)
-    const [, args] = run.mock.calls[1]!
+    const [, args] = run.mock.calls[2]!
     expect(args[1]).toBe('Ubuntu 24.04')
     expect(args[8]).toBe(selection.node)
     expect(args.at(-1)).toBe(selection.ssh)
     expect(runtime.identity.distribution).toBe('Ubuntu 24.04')
+  })
+
+  it('refuses a WSL1 selection as incompatible before executing inside it', async () => {
+    const run = runner(undefined, () => verboseRows('1'))
+    await expect(probeWslRuntime(selection, run))
+      .rejects.toMatchObject({ code: 'wsl-runtime-incompatible' })
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('maps malformed verbose output or a verbose subprocess failure to probe-unavailable before executing', async () => {
+    const malformed = runner(undefined, () => Buffer.from('not a table', 'utf8'))
+    await expect(probeWslRuntime(selection, malformed))
+      .rejects.toMatchObject({ code: 'wsl-probe-unavailable' })
+    expect(malformed).toHaveBeenCalledTimes(2)
+    const failed = vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> => {
+      if (args[1] === '--quiet') return list
+      throw new Error('localized verbose failure')
+    })
+    await expect(probeWslRuntime(selection, failed))
+      .rejects.toMatchObject({ code: 'wsl-probe-unavailable' })
+    expect(failed).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects system runtime distributions after quiet validation without verbose or exec calls', async () => {
+    const systems = Buffer.from('docker-desktop\r\npodman-machine-default\r\nUbuntu 24.04\r\n', 'utf16le')
+    for (const distribution of ['docker-desktop', 'podman-machine-default']) {
+      const run = vi.fn(async (_file: string, args: readonly string[]): Promise<Uint8Array> =>
+        args[1] === '--quiet' ? systems : probe())
+      const probe = () => Buffer.from(factsJson(), 'utf8')
+      await expect(probeWslRuntime({ ...selection, distribution }, run))
+        .rejects.toMatchObject({ code: 'wsl-distribution-unavailable' })
+      expect(run).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('maps a failed probe subprocess to a fixed refusal without subprocess stderr', async () => {

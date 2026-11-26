@@ -504,7 +504,7 @@ export class MultiRootRegistry extends Service {
    * @param ctx - the host context; `storage` and `multiRootScope` are injected.
    * @param config - the patch row's `sharedStorageRoot`, `leasePath`, and `maxAdditionalRoots`.
    */
-  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest } = {}) {
+  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator } = {}) {
     super(ctx, 'multiRootRegistry')
     this.authorityStorageContext = ctx
     this.leasePath = config.leasePath
@@ -513,7 +513,7 @@ export class MultiRootRegistry extends Service {
       ? config.promptsRoot
       : undefined
     this.remoteConfig = config.remoteEnvironments
-    this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest)
+    this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest, internals.wslInitiatorFactory)
     this.recovery = new RecoveryScheduler({
       enabled: config.backgroundRecovery !== false,
       eligible: () => !this.disposed && (this.authorityState.kind === 'contended'
@@ -1700,6 +1700,11 @@ export class MultiRootRegistry extends Service {
 
   get remoteInitiator(): RemoteControlPlane['initiator'] {
     return this.remotePlane.initiator
+  }
+
+  /** The current ACKed WSL initiator runtime, if the plane owns one. */
+  get remoteWslInitiatorRuntime(): RemoteControlPlane['wslInitiatorRuntime'] {
+    return this.remotePlane.wslInitiatorRuntime
   }
 
   private readonly remoteListeners = new Set<() => void>()

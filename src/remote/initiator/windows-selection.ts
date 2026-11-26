@@ -10,15 +10,17 @@ import { ManifestError } from '../manifest.ts'
 import { loadWindowsInitiatorSelection, type WindowsInitiatorSelection } from '../personal/windows-initiator-selection.ts'
 import { windowsInitiatorIdentitySchema, type WindowsInitiatorIdentity } from './identity.ts'
 import { probeWslRuntime, WslRuntimeError, type WslRuntimeFacts } from './wsl-runtime.ts'
+import { parseWslBridgePin, type WslBridgePin } from './wsl-deployment.ts'
 
 /** Per-distribution Node/OpenSSH overrides from the trusted row; never persisted. */
 export interface WslRuntimePaths {
   readonly node: string
   readonly ssh: string
+  readonly bridge?: WslBridgePin
 }
 
 export type WindowsInitiatorResolution =
-  | { readonly state: 'effective'; readonly revision: number; readonly identity: Readonly<WindowsInitiatorIdentity> }
+  | { readonly state: 'effective'; readonly revision: number; readonly identity: Readonly<WindowsInitiatorIdentity>; readonly facts?: WslRuntimeFacts; readonly pin?: WslBridgePin }
   | { readonly state: 'unset' }
   | { readonly state: 'refused'; readonly code: string; readonly reason: string }
 
@@ -88,17 +90,35 @@ export async function resolveWindowsInitiator(
   const paths = wslRuntimePaths !== undefined && Object.hasOwn(wslRuntimePaths, distribution)
     ? wslRuntimePaths[distribution]
     : { node: '/usr/bin/node', ssh: '/usr/bin/ssh' }
-  let result: WindowsInitiatorResolution
-  if (typeof paths?.node !== 'string' || typeof paths?.ssh !== 'string') {
+  const node = paths?.node
+  const ssh = paths?.ssh
+  const bridge = paths?.bridge
+  let result: WindowsInitiatorResolution | undefined
+  let pin: WslBridgePin | undefined
+  try {
+    pin = bridge === undefined ? undefined : parseWslBridgePin(bridge)
+  } catch {
     result = refused('wsl-runtime-invalid', WSL_REASONS['wsl-runtime-invalid'])
-  } else {
+  }
+  if (result === undefined && (typeof node !== 'string' || typeof ssh !== 'string')) {
+    result = refused('wsl-runtime-invalid', WSL_REASONS['wsl-runtime-invalid'])
+  } else if (result === undefined) {
     try {
-      const facts = await deps.probe({ node: paths.node, ssh: paths.ssh, distribution })
+      const facts = await deps.probe({ node: node!, ssh: ssh!, distribution })
       const identity = windowsInitiatorIdentitySchema.safeParse(facts.identity)
       if (!identity.success || identity.data.kind !== 'wsl' || identity.data.distribution !== distribution) {
         result = refused('wsl-runtime-invalid', WSL_REASONS['wsl-runtime-invalid'])
       } else {
-        result = { state: 'effective', revision: requested.revision, identity: Object.freeze(identity.data) }
+        const full = typeof (facts as Partial<WslRuntimeFacts>).arch === 'string' && typeof (facts as Partial<WslRuntimeFacts>).uid === 'number'
+          && typeof (facts as Partial<WslRuntimeFacts>).home === 'string' && typeof (facts as Partial<WslRuntimeFacts>).node === 'string'
+          && typeof (facts as Partial<WslRuntimeFacts>).version === 'string' && typeof (facts as Partial<WslRuntimeFacts>).ssh === 'string'
+          && typeof (facts as Partial<WslRuntimeFacts>).sshVersion === 'string' && typeof (facts as Partial<WslRuntimeFacts>).kernel === 'string'
+          ? facts as WslRuntimeFacts : undefined
+        if (pin !== undefined && full === undefined) {
+          result = refused('wsl-runtime-invalid', WSL_REASONS['wsl-runtime-invalid'])
+        } else {
+          result = { state: 'effective', revision: requested.revision, identity: Object.freeze(identity.data), ...(full === undefined ? {} : { facts: full }), ...(pin === undefined ? {} : { pin }) }
+        }
       }
     } catch (error) {
       result = wslRefusal(error)
@@ -117,5 +137,5 @@ export async function resolveWindowsInitiator(
   if (current.revision !== requested.revision || current.selection?.kind !== 'wsl' || current.selection.distribution !== distribution) {
     return refused('personal-config-conflict', 'the Windows SSH initiator selection changed during resolution; reload and retry')
   }
-  return result
+  return result ?? refused('wsl-runtime-invalid', WSL_REASONS['wsl-runtime-invalid'])
 }

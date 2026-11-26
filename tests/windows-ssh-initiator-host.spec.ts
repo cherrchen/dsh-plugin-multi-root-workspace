@@ -36,6 +36,12 @@ const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrw-wininit-
 const B = { kind: 'windows-openssh' as const }
 const wsl = (distribution: string): WindowsInitiatorIdentity => ({ kind: 'wsl', distribution, user: 'wsluser' })
 
+const wslFacts = (distribution: string) => ({
+  identity: wsl(distribution), arch: 'x64', uid: 1000, home: '/home/wsluser',
+  node: '/opt/node-v24/bin/node', version: 'v24.22.3', ssh: '/opt/ssh/bin/ssh', sshVersion: 'OpenSSH_9.9', kernel: '6.6.0-microsoft-standard-WSL2',
+})
+const bridgePin = { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) }
+
 const ENV = {
   environmentId: 'dev-box',
   platform: 'linux' as const,
@@ -79,13 +85,17 @@ const personal = async (): Promise<PersonalHost> => {
   return { personalPath, credentialRoot, selPath: `${personalPath}.initiator.json` }
 }
 
-const mount = async (host: PersonalHost, wslRuntimePaths?: Record<string, { node: string; ssh: string }>): Promise<RegistryStack> => {
+const mount = async (
+  host: PersonalHost,
+  wslRuntimePaths?: Record<string, WslRuntimePaths>,
+  wslInitiatorFactoryForTesting?: typeof import('../src/remote/initiator/wsl-bridge-runtime.ts').createWslInitiator,
+): Promise<RegistryStack> => {
   const stack = await mountRegistryStack(join(fixture.base, 'store'), {
     remoteEnvironments: {
       enabled: true, personalPath: host.personalPath, credentialRoot: host.credentialRoot,
       ...(wslRuntimePaths === undefined ? {} : { wslRuntimePaths }),
     },
-  })
+  }, { ...(wslInitiatorFactoryForTesting === undefined ? {} : { wslInitiatorFactoryForTesting }) })
   stacks.push(stack)
   return stack
 }
@@ -99,6 +109,23 @@ const noRemoteChannel = (stack: RegistryStack) => {
   expect(remote.client).toBeUndefined()
   expect(remote.server).toBeUndefined()
   expect(existsSync(join(fixture.base, 'store', `${REMOTE_DOMAIN_NAME}.json`))).toBe(false)
+}
+
+const fakeWsl = () => {
+  let eligible = false
+  let onLoss: (() => void) | undefined
+  const runtime = {
+    get capability() { return eligible ? { eligible: true } : { eligible: false, reason: 'test-not-ready' } },
+    rebind: vi.fn(async (manifest: unknown) => { eligible = manifest !== undefined }),
+    retireInitiator: vi.fn(() => { eligible = false }),
+    disposeAll: vi.fn(async () => {}),
+  }
+  const factory = vi.fn((options: { onLoss?: () => void }) => {
+    onLoss = options.onLoss
+    return { kind: 'wsl' as const, runtime: runtime as never }
+  })
+  const lose = (): void => { eligible = false; onLoss?.() }
+  return { factory, runtime, lose }
 }
 
 describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator', () => {
@@ -151,23 +178,23 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     }))
     expect(owner.registry.remoteInitiator).toEqual(wsl('Ubuntu 24.04'))
     deferred(owner, 'windows-initiator-runtime-unavailable')
-    expect(owner.registry.remoteManifestDigest).not.toBe(firstDigest)
-    expect(owner.registry.remoteManifest?.personalInitiator).toEqual(wsl('Ubuntu 24.04'))
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    expect(owner.registry.remoteManifest).toBeUndefined()
 
     // The follower is intentionally stale until it refreshes, then converges.
     expect(follower.registry.remoteInitiator).toEqual(B)
     await follower.registry.refreshRemotePersonal()
     const followerUbuntu = follower.registry.remoteInitiator
     expect(followerUbuntu).toEqual(wsl('Ubuntu 24.04'))
-    expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
+    expect(follower.registry.remoteManifestDigest).toBeUndefined()
+    expect(follower.registry.remoteManifest).toBeUndefined()
 
     // Ubuntu -> Debian: another distribution, another generation.
     const ubuntu = owner.registry.remoteInitiator
-    const ubuntuDigest = owner.registry.remoteManifestDigest
     await saveWindowsInitiatorSelection(host.personalPath, 2, { kind: 'wsl', distribution: 'Debian 13' })
     await owner.registry.refreshRemotePersonal()
     expect(owner.registry.remoteInitiator).toEqual(wsl('Debian 13'))
-    expect(owner.registry.remoteManifestDigest).not.toBe(ubuntuDigest)
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
 
     // Debian -> unset: no identity and no manifest publish at all.
     await saveWindowsInitiatorSelection(host.personalPath, 3, null)
@@ -262,6 +289,126 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
       expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
       expect(runtime.rebind).not.toHaveBeenCalled()
     } finally { unsubscribe() }
+  })
+
+  it('wires owner and follower WSL runtimes only after ACK and reuses an unchanged generation', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const ownerWsl = fakeWsl()
+    const followerWsl = fakeWsl()
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, ownerWsl.factory as never)
+    const follower = await mount(host, paths, followerWsl.factory as never)
+
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+    await follower.registry.refreshRemotePersonal()
+
+    deferred(owner, 'windows-initiator-runtime-wired')
+    deferred(follower, 'windows-initiator-runtime-wired')
+    expect(owner.registry.remoteManifestDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
+    expect(owner.registry.remoteWslInitiatorRuntime).toBe(ownerWsl.runtime)
+    expect(follower.registry.remoteWslInitiatorRuntime).toBe(followerWsl.runtime)
+    expect(ownerWsl.runtime.rebind).toHaveBeenCalledTimes(1)
+    expect(followerWsl.runtime.rebind).toHaveBeenCalledTimes(1)
+    expect(ownerWsl.factory).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ identity: wsl('Ubuntu 24.04') }), pin: bridgePin }))
+
+    const ownerRuntime = owner.registry.remoteWslInitiatorRuntime
+    const ownerDigest = owner.registry.remoteManifestDigest
+    await owner.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteWslInitiatorRuntime).toBe(ownerRuntime)
+    expect(owner.registry.remoteManifestDigest).toBe(ownerDigest)
+    expect(ownerWsl.runtime.rebind).toHaveBeenCalledTimes(1)
+    expect(ownerWsl.runtime.retireInitiator).not.toHaveBeenCalled()
+
+    noRemoteChannel(owner)
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
+      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+  })
+
+  it('clears WSL manifest, digest, and runtime facts when the exact ACKed slot is lost', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const owned = fakeWsl()
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, owned.factory as never)
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+    deferred(owner, 'windows-initiator-runtime-wired')
+    expect(owner.registry.remoteManifestDigest).toMatch(/^[0-9a-f]{64}$/)
+
+    owned.lose()
+    deferred(owner, 'windows-initiator-runtime-unavailable')
+    expect(owner.registry.remoteManifest).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    expect(owner.registry.remoteInitiator).toBeUndefined()
+    expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
+  })
+
+  it('never publishes a delayed WSL ACK after the protected sidecar moves', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const ack = Promise.withResolvers<void>()
+    let eligible = false
+    const runtime = {
+      get capability() { return eligible ? { eligible: true } : { eligible: false, reason: 'test-not-ready' } },
+      rebind: vi.fn(async (manifest: unknown) => { await ack.promise; eligible = manifest !== undefined }),
+      retireInitiator: vi.fn(() => { eligible = false }),
+      disposeAll: vi.fn(async () => {}),
+    }
+    const factory = vi.fn(() => ({ kind: 'wsl' as const, runtime: runtime as never }))
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, factory as never)
+
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    const refresh = owner.registry.refreshRemotePersonal()
+    await vi.waitFor(() => expect(runtime.rebind).toHaveBeenCalledTimes(1))
+    await saveWindowsInitiatorSelection(host.personalPath, 2, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    ack.resolve()
+    await refresh
+
+    deferred(owner, 'personal-config-conflict')
+    expect(owner.registry.remoteManifest).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
+    expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
+    noRemoteChannel(owner)
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
+      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+  })
+
+  it('keeps a disabled configure state when a delayed WSL ACK settles', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const ack = Promise.withResolvers<void>()
+    let eligible = false
+    const runtime = {
+      get capability() { return eligible ? { eligible: true } : { eligible: false, reason: 'test-not-ready' } },
+      rebind: vi.fn(async (manifest: unknown) => { await ack.promise; eligible = manifest !== undefined }),
+      retireInitiator: vi.fn(() => { eligible = false }),
+      disposeAll: vi.fn(async () => {}),
+    }
+    const factory = vi.fn(() => ({ kind: 'wsl' as const, runtime: runtime as never }))
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, factory as never)
+
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    const refresh = owner.registry.refreshRemotePersonal()
+    await vi.waitFor(() => expect(runtime.rebind).toHaveBeenCalledTimes(1))
+    await owner.registry.configureRemote({ enabled: false, mode: 'personal' })
+    ack.resolve()
+    await refresh
+
+    expect(owner.registry.remoteStatus).toMatchObject({ state: 'disabled' })
+    expect(owner.registry.remoteManifest).toBeUndefined()
+    expect(owner.registry.remoteManifestDigest).toBeUndefined()
+    expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
+    expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
   })
 
   it('invalidates a pending resolution when the remote configuration changes', async () => {

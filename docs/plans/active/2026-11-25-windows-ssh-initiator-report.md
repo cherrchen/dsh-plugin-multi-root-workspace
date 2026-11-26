@@ -20,7 +20,7 @@ B 已具 Windows OpenSSH Helper 控制与 TLS-PSK 流适配器及生产形状后
 | W1 | PASS（共用接缝、本机回归） | `4a4bd02` | 真实 Cordis/provider 挂载合同、SFTP 注入、关闭/准入用例 | 非全平台矩阵 |
 | W2 | BLOCKED | `cbf0a10`、`edd83e6`、`2771bda`、`0b4beed`、`0231c68`、`88f0251`、`521f84c`、`34c6b41`、本批 | 发起端身份投影与 POSIX IPC owner–follower 合同通过；x64 NTFS 钉扎目录的句柄相对文件原语（相对打开／独占暂存／不替换发布）及创建时受保护所有者 DACL 的私有文件/目录 ACL 原语（含 `icacls` 放宽拒绝、`ssh-keygen -y` 接受）真机验证，Windows 个人配置已按平台分流接入该原语（受保护目录内句柄读写、首建不替换、受检私有仓库内受保护替换、ACL 放宽使投影失效），remote_copy 本地 source/sink 亦按平台分流接入（钉扎句柄源稳定复核、所有者保护暂存与句柄不替换发布、重准入 protected 边界复核、displaced 暂存拒绝；fake SFTP/Registry 单元级证据），发起端选择偏好的受保护持久化 API 已落地（受保护目录内 `.initiator.json` 边车、命名内核租约 CAS、schema 拒绝前导 `-` 与 guest `user`、缺席即显式未置无回退、边车 ACL 放宽拒绝），见[计划 W2](./2026-11-25-windows-ssh-initiator.md#w2-阶段报告) | 偏好仅是持久化 scoped API：产品集成、重启后对真实 Host 的选择生效、传输生产接线、切换及 Win32 多 Host 在飞代次未完成 |
 | W3-B | BLOCKED | `4e3c9e7`、`246577e` 的评审修订、`c6b799a`、`db5d3aa` | 原生命令探针与 Windows Node TLS 本机回环通过；经 OpenSSH 的官方 Helper 探针、SftpClient 与三路 TLS Relay 已在测试设施实测通过；本轮生产形状后端 install/open/heartbeat/SFTP、close ACK、流/relay/Helper 故障分代、错误 digest 开前拒绝及真实 Registry 工具链 upload/download/`remote_bash` live E2E 8/8 通过（见[计划 W3-B](./2026-11-25-windows-ssh-initiator.md#w3-b-阶段报告)） | 以上为传输证明，仍缺 Electron、生产接线、Personal SSH 适配、SDK 集成与管理面 |
-| W3-C | BLOCKED | `246577e`、`ca7878e` | 原生只读枚举与精确选择校验通过；绝对路径 Node + 65537 字节 stdin/stdout 探针已在 Ubuntu 与 Debian 双发行版通过（见计划 R0 接续）；开发期受限运行时预检（`wsl-runtime`，精确选择＋规范路径＋ext 系魔数＋stock WSL2 内核＋Node 下限）在两发行版实测 PASS | Bridge、发行版内依赖部署、协议/ACK、管理、重连和清理仍未验收 |
+| W3-C | BLOCKED | `246577e`、`ca7878e` | 原生只读枚举与精确选择校验通过；绝对路径 Node + 65537 字节 stdin/stdout 探针已在 Ubuntu 与 Debian 双发行版通过（见计划 R0 接续）；开发期受限运行时预检在两发行版实测 PASS；显式 WSL2/版本判定、独立部署 substrate、真实 Bridge ACK 与显式双发行版 fixture live（7/7）具备有限证据 | 独立 Host/Electron、生产 admission/remote-2/Settings/capability、发行版迁移/重连与远端 cleanup 仍未验收 |
 | W4 | BLOCKED | `b7816f8`、本报告提交 | `db5d3aaa` 合格回归终跑：Win32 六项检查全 exit 0、`smoke:packed` 122 通过/1 ACL runner 环境跳过、全量测试顺序复跑 exit 0（2432 通过/509 跳过；首跑并发 pack/smoke 下 4 失败/2 文件，已辨识一例 `MODULE_NOT_FOUND`，未在复跑复现，根因未证实）；Ubuntu WSL scratch 823/823 blob 核对一致后 build/test 各 exit 0（2797 通过/144 跳过），见[计划 W4](./2026-11-25-windows-ssh-initiator.md#w4-阶段报告) | 合格开发回归非 Linux/macOS 原生矩阵或 Electron 验收；Windows Settings、端到端矩阵与正式放行未完成 |
 
 ## 4. 实际测试与退出验收
@@ -79,9 +79,9 @@ scratch 首轮未设 `DSH_TEST_FIXTURE_PARENT`，11 个 fixture 环境准备失�
 | 3 | L3：传输并发与客户端 Settings | PARTIAL：既有 POSIX 用例通过；Windows SSH Settings 与 i18n 未实现 |
 | 4 | L4：Linux/macOS POSIX 对照 | PARTIAL：macOS 首跑（2759 通过/1 失败后定向修正 PASS）与 Ubuntu scratch 批次有结果；完整双平台回归未按发布口径完成 |
 | 5 | L5a：Windows OpenSSH Node/Electron → Linux（B） | BLOCKED：fixture SFTP/Registry 单元级传输与 TLS 本机回环为开发证据；生产 e2e NOT_RUN |
-| 6 | L5b：WSL Node/Electron → Linux（C） | BLOCKED：枚举、绝对路径 stdio 探针与运行时预检为开发证据；Bridge/协议未实现；生产 e2e NOT_RUN |
+| 6 | L5b：WSL Node/Electron → Linux（C） | BLOCKED：显式双发行版 fixture live PASS（有限）；独立 Host/Electron、生产 admission、迁移/重连矩阵仍未验收 |
 | 7 | L5c：Windows B/C → macOS | NOT_RUN |
-| 8 | L5d：两发行版同名 alias | NOT_RUN |
+| 8 | L5d：两发行版同名 alias | PASS（有限）：同名 `fixture` alias 在 Ubuntu/Debian 分别解析 `127.0.0.1`/`localhost` 并经真实 ACK/runtime/tools；对端共享同一 WSL VM，非独立 Linux 矩阵 |
 | 9 | L5e：Windows 文件 ACL/NTFS 与进程退出 | PARTIAL：NTFS 钉扎原语、所有者保护 DACL、暂存/发布/置换守卫与个人配置/传输分流真机通过；后端进程退出矩阵未验 |
 | 10 | L6：typecheck、lint、build、兼容、许可、文档、pack、packed smoke | PARTIAL：W4 首跑与 `2771bda` 复验各 exit 0、smoke:compose/behavior PASS；本批未重跑全链 |
 
@@ -164,6 +164,42 @@ Tests  8 passed (8)
 Duration  51.02s
 ```
 
+### W3-C slice 1 核对（显式 WSL2/版本选择与部署 substrate，非 Bridge 验收）
+
+RED 先行记录：新增/更新 WSL verbose、系统发行版和 deployment spec 后，`tests/windows-ssh-initiator.spec.ts` 在实现前为 21 通过/9 失败/共 30（exit 1）；`tests/wsl-deployment.spec.ts` 因目标模块尚不存在整 suite 拒绝加载（1 文件失败、0 测试运行，exit 1）。实现后两文件合成结果为 2 文件通过、39 通过/0 失败（exit 0）。实现范围与限制以[计划 W3-C 接续段](./2026-11-25-windows-ssh-initiator.md#w3-c-阶段报告)为正本：verbose 表格只按列分隔解析，不依赖本地化标签；系统运行发行版在 verbose/exec 前拒绝；WSL1 在发行版内执行前拒绝。
+
+制品核对：`runtime/wsl-bridge/package-lock.json` 为 npm lockfileVersion 3，72 个 resolved 包（含 root 共 73 项），全部带 integrity 与 registry URL；无 `@deepseek-ai/dsh` CLI。`dsh-subprocess-local` 与 `node-pty@1.2.0-beta.15` 是 npm peer closure 的一部分而非直接依赖；在 `--ignore-scripts` 安装的 Debian 生成树中 `require('node-pty')` 返回的 `spawn` 为 function，证明所发 Linux prebuild 可被 Node `v24.22.3` 加载。安装实证据为 exit 0 与 strict receipt（id `57c41f5288f51cac68c232c4db29f823`，treeSha256 `7d72f75d2ea8aa5ec80d07b5451b558baebc5181fc9a60c832d40525092b1d3e`）；fake entry launch exit 0、stdout/stderr 为空。该测试同时确认 Windows `wsl.exe` 能无损传递 `node -e` trusted bootstrap argv。它不是 live Bridge、协议握手、manifest ACK、capability 或发行版变更路径证据。
+
+已记录的实现偏离：npm 11.19.1 对 `--userconfig=/dev/null --globalconfig=/dev/null` 在 Linux 上直接拒绝为 `double-loading config "/dev/null"`；bootstrap 因此把 userconfig 保持为 `/dev/null`，并把 globalconfig 指到 generation 内新建的空 owner 文件，达到不读取用户/系统 npm 配置的同一隔离目的，但不是原计划的字面拼写。digest 语义仅是对 Host-held expected tree 的损坏/漂移检测；不称为 broker attestation，也不主张能防御同一 Linux uid 在检查和 import 之间改写文件。
+
+### W3-C slice 2 核对（合成 stdio Bridge 与控制面 ACK，非 live 验收）
+
+本批实现专用 stdio Bridge 线协议、Linux POSIX manager RPC server、Windows `SshInitiatorRuntime`、Linux entry 与控制面 pin/ACK 接线。Bridge 只使用官方 `SshRpcPeer` 的长度前缀 JSON codec，不引入 broker/listener 语义；`lib/wsl-bridge.js` 为单文件且无相对 import，仅内联精确 `@deepseek-ai/dsh-ssh/protocol`，上游 provider 包仍从锁定 Linux 树外部解析。Helper 打开/健康检查/confinement ticket/spawn、进程 started/done/output/terminate/wait/dispose、共享与独立 transfer SFTP token、二进制 SFTP 数据、hardlink ACK 丢失映射、进程上限与 ticket TTL/上限均在合成服务器/管理器上覆盖；输出测试包含 150KB 级 Unicode 文本与 upstream `nextOffset`/`lossy` 坐标。
+
+控制面行为：无 pin 的 WSL 投影不发布 manifest/digest；有 pin 时先撤销旧 slot，ACK 成功后复核 configure token、受保护边车 revision/choice、个人文件 identity/digest，全部仍匹配才发布 `windows-initiator-runtime-wired` 与固定原因 `the WSL Bridge runtime is wired; Windows SSH admission remains deferred`。Host 合成测试覆盖 owner/follower 同 digest、稳定刷新复用同一 runtime、slot loss 清除 manifest/digest/identity/runtime、delayed ACK 期间边车 revision 改变后 fail-closed 且不创建 remote-2 或个人管理能力。工具层补了同 initiator 引用的 WSL runtime 选择分支，但既有 `ready` 条件仍阻止 Windows 挂载；Windows OpenSSH 路径未改。
+
+本批最终定向命令 `node node_modules/vitest/vitest.mjs run tests/wsl-bridge-runtime.spec.ts tests/windows-ssh-initiator-host.spec.ts tests/ssh-environment.spec.ts tests/ssh-environment-shutdown.spec.ts`：4 文件通过，48 通过、2 跳过、0 失败，exit 0。slice 1 两文件回归为 39 通过、0 失败，exit 0。`tsdown` build exit 0；`lib/wsl-bridge.js` 相对 import 数为 0，emitted host JS 对可选 `@deepseek-ai/dsh-ssh` 的运行时外部 import 数为 0。`pack:check` 在本 shell 无直接 `pnpm` 命令的情况下经临时 corepack shim 运行，exit 0，输出 `[pack:check] the packed artifact is complete`（script 同时打印既有 YAML `!!js` tag warning）。这些本身只是合成/构建证据；真实显式 fixture live 证据见下一节，发行版迁移/重连矩阵与生产 admission/remote-2/Settings/Electron/capability 仍未验收。
+
+### W3-C live fixture 核对（显式双发行版 PASS，有限）
+
+环境为 Windows Node `v24.22.3` x64。两个发行版使用各自独立的 Linux Bridge 树，tree digest 同为 `bfa2b5bcbf3eba0fae2dc2bf308360f2a2e628bdaf739715f73b32ad85e74362`；receipt id 为 Ubuntu `dae0c923c116cce1b6c95a54451f89b8`、Debian `eb14105f8db14e096bbd34ee093cd53e`。两次安装均 exit 0，empty-manifest ACK smoke 均 exit 0，manifest digest 为 Ubuntu `7c8ba7d8bccfd0de96172bd773dbad54deaf96b43f6227ced3dbcb836032f420`、Debian `4512bf90ddb29b39e69fe55bc9ff654471d50e485522895b12e26cfb3bc2f2ae`。记录命令形状如下（占位符表示恢复时提供的 canonical 路径，不写私有 home 绝对路径）：
+
+```bash
+node scripts/initialize-wsl-bridge.mjs Ubuntu <canonical-linux-node> /usr/bin/ssh <canonical-linux-npm-cli-js>
+node scripts/initialize-wsl-bridge.mjs Debian <canonical-linux-node> /usr/bin/ssh <canonical-linux-npm-cli-js>
+DSH_TEST_WSL_BRIDGE_FIXTURE=$(node tests/support/wsl-bridge-live-setup.mjs '<receipts-json-file>' '<windows-openssh-fixture-config>')
+export DSH_TEST_WSL_BRIDGE_FIXTURE
+pnpm exec vitest run tests/wsl-bridge-runtime.live.e2e.ts --reporter=verbose
+```
+
+setup stdout 为单个 JSON、exit 0。最早的过渡 setup 曾只向原 fixture `authorized_keys` 追加两条测试公钥；最终形态不编辑原 32223 sshd/config/service，而是在 Ubuntu home 下新建 0700 私有目录，authorized_keys 只含两条新生成测试公钥。最终 Bridge fixture 是 32225 loopback-only 用户态 sshd：publickey-only，`AllowStreamLocalForwarding local`；因该 Ubuntu OpenSSH build 对 Unix socket 也检查 local forwarding 权限，suite-only config 同时设 `AllowTcpForwarding local`（源码注释记录此行为），但不允许 remote/reverse forwarding，Bridge 自身无 TCP listener，agent/X11/tunnel 关闭。原 Windows config 的 Helper install 仍走 32223。废弃的 32224 中间形态曾完整复跑为 5 通过/2 失败、48.28s、exit 1，日志为 `Received request to connect to path /tmp/dsh-ssh-…/stdout, but the request was denied.`；该失败分类为 fixture 转发语义不足，不是生产 auth/forwarding 放宽依据。
+
+最终完整 live 命令 exit 0：1 文件、7 通过、42.24s。计时：Ubuntu direct+tools 9256ms，Debian direct+tools 14115ms，hostname mismatch 845ms；Host stdout-cut Ubuntu 2064ms、Debian 2148ms；严格 `/proc` argv 复核后的单进程 SIGKILL Ubuntu 2060ms、Debian 1684ms。生产 plane live config 使用确定性 fixture wrapper `ssh` 原生路径；两个发行版的同名 alias `fixture` 分别解析到 `127.0.0.1`（Ubuntu）与 `localhost`（Debian），setup 对每个发行版以 `ssh -G` 和 `ssh fixture true` 验证。错误 expected hostname 在 Helper/SFTP spawn 前以 `host-identity-unverifiable` 拒绝。该 PASS 证明真实 ACK/plane/runtime、官方 POSIX Helper collected stdout、精确二进制 SFTP、测试组合内 registry/admission/copy/bash、stdout cut 与精确 guest SIGKILL 损失语义；它不是完整 raw stdin streaming、产品 admission/capability、Settings/Electron、独立 Linux host 或发行版迁移矩阵证据。两个 localhost 终点共享同一 Ubuntu fixture/WSL VM，不替代独立 Linux matrix。
+
+仍未证明：channel/Bridge death 后的远端 cleanup。Bridge 的 `close` ACK 仅确认本地 Linux runtime 完成关闭流程，不证明远端 Helper 已清理；没有远端确认时结果仍未知。远端 SSH/SFTP hardlink ACK 不确定性只有合成证据；owner/follower ACK re-read、late ACK 与 sidecar ABA 仍为合成 Host 证据。未做 WSL global shutdown、发行版 terminate+restart 或清理删除（会中断既有环境），fixture daemon 与生成物保持现状。POSIX Ubuntu source-only scratch 在 Linux dev pin `0.2.3-alpha.2` 下运行精确七文件 `tests/remote-manifest.spec.ts tests/remote-personal.spec.ts tests/remote-personal-stat-cache.spec.ts tests/remote-exec.spec.ts tests/remote-copy.spec.ts tests/ssh-environment.spec.ts tests/ssh-environment-shutdown.spec.ts`（`DSH_TEST_FIXTURE_PARENT=/var/tmp node ./node_modules/vitest/vitest.mjs run ... --reporter=dot`）：7 文件、206 通过、4 跳过、exit 0；仍无独立 POSIX matrix。部署 CLI re-export `WslRuntimeError` 并透传 probe/deployment 固定码；最终 Host runtime stalled-output 修复的合成 spec 为 `tests/wsl-bridge-runtime.spec.ts` 13 通过、exit 0。
+
+最终 Host 修订后，复用已保存的 fixture JSON 顺序复跑，不重新部署 guest。定向 `pnpm exec vitest run` 共 16 文件（14 通过、2 跳过），273 通过、202 跳过、0 失败，exit 0。再次执行 `pnpm exec vitest run tests/wsl-bridge-runtime.live.e2e.ts --reporter=verbose`：1 文件、7 通过、56.31s、exit 0。`pnpm lint`、`pnpm typecheck`、`pnpm docs:check`、`git diff --check` 均 exit 0。
+
 ## 5. 评审
 
 W1 独立评审的同步异常、ACK 合同、结构检查和官方挂载覆盖已处理，见 `4a4bd02` 和计划复验。W2/W3 独立评审没有发现打开现有生产门禁的回归；落实统一发行版名称校验、UTF-16LE 单行、SystemRoot 点分量拒绝、显式 fixture SSH 配置与关闭上界（`246577e`）。中等严重度遗留发现已关闭：有效发起端身份现贯穿 `RemoteControlPlane` 配置、操作前刷新、owner hello 与 `loadPersonalManifest` 的加载/缓存键，owner 与 follower 对同一摘要达成一致；同时关闭 Windows 刷新在平台延期状态下发布空清单的泄漏（configure 后 refresh 直接 `disabled`，含 win32 用例断言）。W4 全量套件发现缺 `initiator-mismatch` 文案，`b7816f8` 补八语言，定向复验通过；当时未重复全量，后续结果见 §4。接续评审：W4 终跑首跑的 4 个失败未在顺序全量复跑复现（已辨识文件隔离通过、第二文件名未知、根因未证实；首跑时段 pack/smoke 在仓库 `.dsh-smoke` 内并发执行，并发归因不成立为定论），未做代码修订；本批 W2.3 偏好持久化（`windows-initiator-selection.ts`＋真实 NTFS 用例）与文档随本报告一并评审。
@@ -172,15 +208,15 @@ W2.5 评审收口（基准 `5b12f72`，全部修复随本批合入）：① 直�
 
 ## 6. 恢复与限制
 
-实物阻塞已缩窄：隔离 SSH fixture 与两个真实用户发行版内的 Linux Node 均已提供并完成传输层证明（见计划 R0/W3-B 接续记录）；其中 B 端 fixture 已有可复现形态——Ubuntu 用户态 sshd 构造、Windows 侧 fixture 配置与两轮探针命令完整记录于计划 W3-B 接续段，恢复时不再依赖 VPS 登录材料，但其对端仍与本机同 WSL VM，不替代独立 Linux/macOS 矩阵格。仍未确认支持版本的 Windows Electron Host（B/C 的 Electron 门禁）、原生 macOS 回归环境及 macOS SSH 目标（矩阵中对应各格均未运行；macOS 仅历史会话证据）。真实 Host 启动路径已建立：deepseek-harness 源码仓库在本机可构建并以 web profile 启动，插件 tarball 已在隔离临时 `DSH_HOME` 真实加载（见 §4 接续核对），这是入口设施证据而非 capability 证据。只读元数据：已安装桌面 ASAR 为 `@deepseek-ai/dsh-desktop` `0.2.2-rc.5`，其独立 CLI runtime 的 Node 元数据为 `24.21.0`；这是静态事实，不构成 Electron 启动、Cordis 运行时或 SSH 证明，也不构成"不存在安装"的证据。W4 合格回归终跑已在干净 `db5d3aaa` 双端通过（§4 记录；首跑 4 失败未在顺序复跑复现、根因未证实）；测试时工作区干净，支持版本的 Windows Electron Host 与原生 macOS 环境尚未确认在役。已完成项不再挂起：发起端选择偏好的受保护持久化 API（`.initiator.json` 边车＋CAS）。剩余未完成的是工作项而非单纯环境缺口——W2：偏好持久化的产品集成与重启后对真实 Host 的选择生效、生产级 Windows Host 软件包加载、原生命令管理与 Askpass、`remote_copy`/`remote_bash` 实线、Win32 多 Host 在飞代次与 ARM64 复验（NTFS 原语已接入个人配置与本地传输，生产端到端仍未验证）；W3-B：产品 admission/remote-2 与已安装 Host profile 验收（隔离 fixture 的真实后端/工具链 E2E 已通过，但不等于产品放行，SDK 集成与 Electron 缺失）；W3-C：stock WSL2 发行版的开发期运行时预检已具备，WSL 版本判定、精确 Linux 依赖树、真实 Bridge 包与 manifest ACK、发行版变更路径、异常清理仍未验收。补齐缺失环境后再运行尚未执行的探针。Helper 实测只使用隔离 SSH 服务和测试配置，不复用个人密钥。完成上述门禁后再做 Settings、双发行版和 Node/Electron 全旅程。无运行条件的测试维持 `NOT_RUN`，不得以 POSIX 模拟替代。
+实物阻塞已缩窄：隔离 SSH fixture 与两个真实用户发行版内的 Linux Node 均已提供并完成传输层证明（见计划 R0/W3-B 接续记录）；其中 B 端 fixture 已有可复现形态——Ubuntu 用户态 sshd 构造、Windows 侧 fixture 配置与两轮探针命令完整记录于计划 W3-B 接续段，恢复时不再依赖 VPS 登录材料，但其对端仍与本机同 WSL VM，不替代独立 Linux/macOS 矩阵格。仍未确认支持版本的 Windows Electron Host（B/C 的 Electron 门禁）、原生 macOS 回归环境及 macOS SSH 目标（矩阵中对应各格均未运行；macOS 仅历史会话证据）。真实 Host 启动路径已建立：deepseek-harness 源码仓库在本机可构建并以 web profile 启动，插件 tarball 已在隔离临时 `DSH_HOME` 真实加载（见 §4 接续核对），这是入口设施证据而非 capability 证据。只读元数据：已安装桌面 ASAR 为 `@deepseek-ai/dsh-desktop` `0.2.2-rc.5`，其独立 CLI runtime 的 Node 元数据为 `24.21.0`；这是静态事实，不构成 Electron 启动、Cordis 运行时或 SSH 证明，也不构成"不存在安装"的证据。W4 合格回归终跑已在干净 `db5d3aaa` 双端通过（§4 记录；首跑 4 失败未在顺序复跑复现、根因未证实）；测试时工作区干净，支持版本的 Windows Electron Host 与原生 macOS 环境尚未确认在役。已完成项不再挂起：发起端选择偏好的受保护持久化 API（`.initiator.json` 边车＋CAS）。剩余未完成的是工作项而非单纯环境缺口——W2：偏好持久化的产品集成与重启后对真实 Host 的选择生效、生产级 Windows Host 软件包加载、原生命令管理与 Askpass、`remote_copy`/`remote_bash` 实线、Win32 多 Host 在飞代次与 ARM64 复验（NTFS 原语已接入个人配置与本地传输，生产端到端仍未验证）；W3-B：产品 admission/remote-2 与已安装 Host profile 验收（隔离 fixture 的真实后端/工具链 E2E 已通过，但不等于产品放行，SDK 集成与 Electron 缺失）；W3-C：stock WSL2 发行版的开发期运行时预检、显式 WSL2/版本判定、独立 Linux 部署 substrate、真实 Bridge bundle/entry、协议握手、manifest ACK、双发行版显式 fixture runtime/tools live 已具备证据；发行版变更/重连矩阵、channel/Bridge death 后远端 cleanup、独立 Host/Electron、生产 admission/remote-2/Settings/capability 仍未验收。补齐缺失环境后再运行尚未执行的探针。Helper 实测只使用隔离 SSH 服务和测试配置，不复用个人密钥。完成上述门禁后再做 Settings、双发行版和 Node/Electron 全旅程。无运行条件的测试维持 `NOT_RUN`，不得以 POSIX 模拟替代。
 
-W2.5 已完成项不再挂起：受保护偏好的产品级有效身份解析（`resolveWindowsInitiator`）与 Host 接线——owner/follower 经共享 v1 store 各自独立解析并按相同事实收敛（刷新前 follower 可以是陈旧诊断，不做准入）。剩余未完成：生产远端准入仍未开放——所有已启用解析结果恒 `platform-deferred`，成功的 B 投影携带 `windows-initiator-runtime-wired`，成功的 WSL 投影携带 `windows-initiator-runtime-unavailable`；Windows remote-2 hello/共享认证不存在（`openOwner`/`connectFollower`/`digestForHello` 在 win32 缺席）；产品 admission/remote-2、已安装 Host profile、Settings/i18n、ARM64 与 macOS 对照均未验证；`wslRuntimePaths`/`personalPath` 的受信行覆盖已在源码 Host stack 内实测，但已安装 Windows CLI/Electron profile 未在本批演练（覆盖仅受信行、无自动修复）。
+W2.5 已完成项不再挂起：受保护偏好的产品级有效身份解析（`resolveWindowsInitiator`）与 Host 接线——owner/follower 经共享 v1 store 各自独立解析并按相同事实收敛（刷新前 follower 可以是陈旧诊断，不做准入）。剩余未完成：生产远端准入仍未开放——所有已启用解析结果恒 `platform-deferred`；成功的 B 投影携带 `windows-initiator-runtime-wired`，无 pin 的 WSL 投影携带 `windows-initiator-runtime-unavailable`，有 pin 且 ACK/复读一致的 WSL 投影可携带 `windows-initiator-runtime-wired` 但仍不开放准入；Windows remote-2 hello/共享认证不存在（`openOwner`/`connectFollower`/`digestForHello` 在 win32 缺席）；产品 admission/remote-2、已安装 Host profile、Settings/i18n、ARM64 与 macOS 对照均未验证；`wslRuntimePaths`/`personalPath` 的受信行覆盖已在源码 Host stack 内实测，但已安装 Windows CLI/Electron profile 未在本批演练（覆盖仅受信行、无自动修复）。
 
 ## 7. 发布决定
 
 - POSIX Regression：BLOCKED（W4 合格回归在 WSL Ubuntu scratch 全量通过——2797 通过/144 跳过，仍非 Linux/macOS 原生矩阵验收）。
 - Windows Native OpenSSH：BLOCKED（命令探针、Node 本机 TLS、测试设施内官方 Helper/SftpClient/TLS Relay、生产形状后端与真实 Registry 工具链 fixture E2E 及 `db5d3aaa` Win32 合格回归通过；产品 admission、remote-2、Electron、独立平台矩阵尚未实测或开放）。
-- WSL Bridge：BLOCKED（只读枚举与双发行版绝对 Node/stdout 探针通过；Bridge 及发行版内部署未验收）。
+- WSL Bridge：BLOCKED（只读枚举、双发行版绝对 Node/stdout 探针、显式 WSL2/版本判定、slice 1 独立部署 substrate、slice 2 合成 stdio/ACK 与显式双发行版 fixture live 证据通过；独立 Host/Electron、生产 admission/管理能力、发行版变更/重连矩阵与 cleanup 证据未验收）。
 - Overall：BLOCKED；W4 合格回归不构成放行证据，不满足本功能合并或正式发布条件。
 - 本轮（基准 `5b12f72`）W2 产品身份解析与 Host 接线通过为阶段切片验收，不改变上述发布决定：B/C 生产运行时、Windows remote-2 与远端准入在真实后端上的验收仍 BLOCKED。
 

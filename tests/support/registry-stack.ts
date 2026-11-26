@@ -60,6 +60,8 @@ export interface RegistryStackOptions {
   allowUserOwnedRemoteManifestForTesting?: boolean
   /** Source-only: opt in to a legacy root-owned deployment fixture. */
   useDeploymentManifestForTesting?: boolean
+  /** TEST-ONLY: controlled WSL Bridge factory; never part of model/profile configuration. */
+  wslInitiatorFactoryForTesting?: typeof import('../../src/remote/initiator/wsl-bridge-runtime.ts').createWslInitiator
 }
 
 export async function mountRegistryStack(storeRoot: string, registryConfig: RegistryConfig = {}, options: RegistryStackOptions = {}): Promise<RegistryStack> {
@@ -85,9 +87,9 @@ export async function mountRegistryStack(storeRoot: string, registryConfig: Regi
   const loadRemoteManifest = options.allowUserOwnedRemoteManifestForTesting === true
     ? (path: string) => loadDeploymentManifest(path, { allowUserOwnedForTesting: true })
     : options.useDeploymentManifestForTesting === true ? loadDeploymentManifest : undefined
-  const Registry = loadRemoteManifest === undefined ? MultiRootRegistry : class DeploymentFixtureRegistry extends MultiRootRegistry {
+  const Registry = loadRemoteManifest === undefined && options.wslInitiatorFactoryForTesting === undefined ? MultiRootRegistry : class DeploymentFixtureRegistry extends MultiRootRegistry {
     constructor(scope: Context, config: RegistryConfig) {
-      super(scope, config, { loadRemoteManifest })
+      super(scope, config, { loadRemoteManifest, wslInitiatorFactory: options.wslInitiatorFactoryForTesting })
     }
   }
   const registryFiber = await ctx.plugin(

@@ -52,21 +52,26 @@ export function apply(ctx: Context, config: Config = {}): void {
         managedKnownHostsFile: credentialRoot === undefined ? undefined : join(credentialRoot, 'known_hosts'),
       }
       let runtime: import('./initiator/contract.ts').SshInitiatorRuntime
-      if (initiator?.kind === 'windows-openssh' && process.platform === 'win32') {
+      let ownsRuntime = true
+      if (initiator?.kind === 'wsl' && process.platform === 'win32') {
+        const selected = registry.remoteWslInitiatorRuntime
+        if (selected === undefined || registry.remoteInitiator !== initiator) return
+        runtime = selected
+        ownsRuntime = false
+      } else if (initiator?.kind === 'windows-openssh' && process.platform === 'win32') {
         const { createWindowsOpenSshInitiator } = await import('./initiator/windows-openssh-runtime.ts')
         // Dynamic loading is an await boundary: never construct for a stale reference.
         if (registry.remoteInitiator !== initiator) return
         runtime = createWindowsOpenSshInitiator({ ...managerOptions, initiator }).runtime
       } else {
         // POSIX remains exactly the undefined-initiator/non-Windows backend;
-        // a WSL identity mounts no backend and a Windows identity is never
-        // handed to the POSIX factory.
+        // a Windows identity is never handed to the POSIX factory.
         if (initiator !== undefined || process.platform === 'win32') return
         const { createPosixInitiator } = await import('./initiator/posix.ts')
         if (registry.remoteInitiator !== initiator) return
         runtime = createPosixInitiator(managerOptions).runtime
       }
-      yield () => runtime.disposeAll()
+      yield () => ownsRuntime ? runtime.disposeAll() : Promise.resolve()
       const rebind = bindSshInitiatorRebind(runtime, registry, initiator)
       const rebindFailed = () => { scope.logger.warn('multi-root remote tools: initiator manifest rebind failed') }
       scope.effect(() => registry.onRemoteChange(() => {

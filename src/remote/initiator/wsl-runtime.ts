@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process'
 import { TextDecoder } from 'node:util'
 import { z } from 'zod'
 import { windowsInitiatorIdentitySchema, type WindowsInitiatorIdentity } from './identity.ts'
-import { parseWslDistributions, wslExecutable, wslExecArgs } from './wsl.ts'
+import { isWslUserDistribution, parseWslDistributionVersion, parseWslDistributions, wslExecutable, wslExecArgs } from './wsl.ts'
 
 /** A preflight refusal with a stable code the caller reports verbatim. */
 export class WslRuntimeError extends Error {
@@ -90,7 +90,7 @@ const PROBE = [
 /**
  * Run the runtime preflight inside the explicitly selected distribution.
  * Only the named distribution is contacted — never a default or a fallback —
- * and only through `wsl --list --quiet` plus one `wsl --exec` probe. Facts are
+ * and only through quiet/verbose enumeration plus one `wsl --exec` probe. Facts are
  * schema-validated; no raw subprocess stderr or host path is reported.
  */
 export async function probeWslRuntime(
@@ -115,6 +115,18 @@ export async function probeWslRuntime(
     installed = parseWslDistributions(await run(wsl, ['--list', '--quiet']))
   } catch {
     throw new WslRuntimeError('wsl-probe-unavailable', 'cannot enumerate the installed WSL distributions')
+  }
+  if (!installed.includes(distribution) || !isWslUserDistribution(distribution)) {
+    throw new WslRuntimeError('wsl-distribution-unavailable', 'the selected WSL distribution is not installed')
+  }
+  let version: 1 | 2
+  try {
+    version = parseWslDistributionVersion(await run(wsl, ['--list', '--verbose']), distribution)
+  } catch {
+    throw new WslRuntimeError('wsl-probe-unavailable', 'cannot determine the selected WSL distribution version')
+  }
+  if (version === 1) {
+    throw new WslRuntimeError('wsl-runtime-incompatible', 'the selected WSL distribution does not provide a supported Linux runtime')
   }
   let args: string[]
   try {

@@ -1,0 +1,322 @@
+/** Linux-side WSL Bridge RPC server. It owns only manager-issued environment, process, and SFTP tokens. */
+import { randomUUID } from 'node:crypto'
+import { posix } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
+import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
+import type { SftpEnvironment, SshEnvironment, SshEnvironmentManager } from '../ssh-environment.ts'
+import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas } from './wsl-bridge-wire.ts'
+
+interface Ticket { readonly argv: readonly string[]; readonly expires: number }
+interface HelperEntry { readonly environment: SshEnvironment; readonly generation: string; readonly workspace: string | undefined; readonly tickets: Map<string, Ticket> }
+interface ProcessHandle {
+  readonly done: Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>
+  terminate(): void | Promise<void>
+  waitForExit?(signal?: AbortSignal): Promise<boolean>
+  readonly collected: Record<string, { readFrom(offset: number): { text: string; nextOffset: number; lossy?: boolean } }>
+}
+interface ProcessEntry { readonly handle: ProcessHandle; readonly helper: string; doneSettled: boolean }
+interface SftpEntry { readonly environment: SftpEnvironment; readonly generation: string }
+
+const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
+const unit = { ok: true as const }
+const MAX_HELPERS = 32
+const MAX_PROCESSES = 32
+const MAX_SFTP = 32
+const MAX_TICKETS = 32
+const TICKET_TTL_MS = 30_000
+
+async function bounded<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('WSL Bridge close timed out')), timeoutMs) }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+export class WslBridgeServer {
+  private readonly peer: SshRpcPeer
+  private readonly prepare: (params: unknown) => Promise<SshEnvironmentManager>
+  private manager: SshEnvironmentManager | undefined
+  private handshakeRequested = false
+  private handshakeDone = false
+  private readonly helpers = new Map<string, HelperEntry>()
+  private readonly processes = new Map<string, ProcessEntry>()
+  private readonly sftps = new Map<string, SftpEntry>()
+  private closed = false
+  private closing: Promise<{ closed: true }> | undefined
+
+  constructor(input: Readable, output: Writable, prepare: (params: unknown) => Promise<SshEnvironmentManager>) {
+    this.prepare = prepare
+    this.peer = new SshRpcPeer(input, output, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, (method, params, signal) => this.handle(method, params, signal))
+    this.peer.once('closed', () => { void this.beginClose().catch(() => {}) })
+  }
+
+  private helper(tokenValue: unknown): HelperEntry {
+    const entry = this.helpers.get(String(tokenValue))
+    if (entry === undefined) throw new Error('unknown helper token')
+    return entry
+  }
+
+  private processEntry(tokenValue: unknown): ProcessEntry {
+    const entry = this.processes.get(String(tokenValue))
+    if (entry === undefined) throw new Error('unknown process token')
+    return entry
+  }
+
+  private sftpEntry(tokenValue: unknown): SftpEntry {
+    const entry = this.sftps.get(String(tokenValue))
+    if (entry === undefined) throw new Error('unknown SFTP token')
+    return entry
+  }
+
+  private pruneTickets(entry: HelperEntry): void {
+    const now = Date.now()
+    for (const [ticket, record] of entry.tickets) if (record.expires <= now) entry.tickets.delete(ticket)
+  }
+
+  private async terminateHelperProcesses(token: string): Promise<void> {
+    const endings: Promise<unknown>[] = []
+    for (const entry of this.processes.values()) {
+      if (entry.helper !== token) continue
+      endings.push(Promise.resolve(entry.handle.terminate()).catch(() => {}))
+    }
+    await Promise.allSettled(endings)
+  }
+
+  private async handle(method: string, raw: unknown, signal: AbortSignal): Promise<unknown> {
+    try {
+      if (method === 'close') return await this.beginClose()
+      if (this.closed) throw new Error('WSL Bridge is closed')
+      if (method === 'bridge.manifest') {
+        if (this.handshakeRequested) throw new Error('WSL Bridge manifest is already bound')
+        this.handshakeRequested = true
+        const params = wslBridgeManifestParamsSchema.parse(raw)
+        const manager = await this.prepare(params)
+        if (this.closed || signal.aborted) {
+          await manager.disposeAll().catch(() => {})
+          throw new Error('manifest bind cancelled')
+        }
+        this.manager = manager
+        this.handshakeDone = true
+        return { protocol: params.protocol, release: params.release, nonce: params.nonce, digest: params.digest }
+      }
+      if (!this.handshakeDone || this.manager === undefined) throw wslBridgeProtocolError()
+      const manager = this.manager
+      switch (method) {
+        case 'helper.open': {
+          if (this.helpers.size >= MAX_HELPERS) throw new Error('too many active helpers')
+          const params = wslBridgeSchemas.helperOpenParams.parse(raw)
+          const environment = await manager.open(params.environmentId, params.workspace, params.expectedDigest)
+          if (signal.aborted || this.closed) { void environment.dispose().catch(() => {}); throw new Error('open cancelled') }
+          if (this.helpers.size >= MAX_HELPERS) { void environment.dispose().catch(() => {}); throw new Error('too many active helpers') }
+          const id = randomUUID()
+          this.helpers.set(id, { environment, generation: environment.generation, workspace: params.workspace, tickets: new Map() })
+          return { token: id, generation: environment.generation, hello: environment.hello }
+        }
+        case 'helper.dispose': {
+          const params = wslBridgeSchemas.helperTokenParams.parse(raw)
+          const entry = this.helpers.get(params.token)
+          if (entry !== undefined) {
+            this.helpers.delete(params.token)
+            await this.terminateHelperProcesses(params.token)
+            await entry.environment.dispose().catch(() => {})
+          }
+          return unit
+        }
+        case 'helper.health': {
+          const params = wslBridgeSchemas.helperTokenParams.parse(raw)
+          this.helper(params.token).environment.assertAlive()
+          return unit
+        }
+        case 'helper.confine': {
+          const params = wslBridgeSchemas.helperConfineParams.parse(raw)
+          const entry = this.helper(params.token)
+          if (entry.workspace === undefined || params.policy.workspaceRoot !== entry.workspace) throw new Error('confinement workspace does not match the helper binding')
+          this.pruneTickets(entry)
+          if (entry.tickets.size >= MAX_TICKETS) throw new Error('too many pending confinement tickets')
+          const confined = await entry.environment.sandbox.confine(params.argv, params.policy, signal)
+          if (signal.aborted) throw new Error('confinement cancelled')
+          const ticket = randomUUID()
+          entry.tickets.set(ticket, { argv: Object.freeze([...confined.argv]), expires: Date.now() + TICKET_TTL_MS })
+          return { argv: confined.argv, enforcement: confined.enforcement, ticket }
+        }
+        case 'helper.spawn': {
+          const params = wslBridgeSchemas.helperSpawnParams.parse(raw)
+          const entry = this.helper(params.token)
+          if (this.processes.size >= MAX_PROCESSES) throw new Error('too many active processes')
+          this.pruneTickets(entry)
+          const ticket = entry.tickets.get(params.ticket)
+          if (ticket === undefined) throw new Error('unknown or consumed spawn ticket')
+          entry.tickets.delete(params.ticket)
+          if (ticket.argv.length !== params.spec.argv.length || ticket.argv.some((part, index) => part !== params.spec.argv[index])) throw new Error('spawn argv does not match its confinement ticket')
+          if (entry.workspace === undefined) throw new Error('helper workspace is unavailable')
+          const relative = posix.relative(entry.workspace, params.spec.cwd)
+          if (relative === '..' || relative.startsWith('../') || posix.isAbsolute(relative)) throw new Error('spawn cwd escapes the helper workspace')
+          if (this.processes.size >= MAX_PROCESSES) throw new Error('too many active processes')
+          const spec = {
+            ...params.spec,
+            env: params.spec.env === undefined ? undefined : Object.fromEntries(Object.entries(params.spec.env).map(([key, value]) => [key, value ?? undefined])),
+          } as never
+          const handle = entry.environment.subprocess.spawn(spec) as ProcessHandle
+          const id = randomUUID()
+          const processEntry: ProcessEntry = { handle, helper: params.token, doneSettled: false }
+          this.processes.set(id, processEntry)
+          void Promise.resolve(handle.done).then(() => { processEntry.doneSettled = true }, () => { processEntry.doneSettled = true })
+          return { process: id }
+        }
+        case 'process.started': {
+          const params = wslBridgeSchemas.helperTokenParams.parse(raw)
+          const entry = this.processEntry(params.token)
+          await (entry.handle as { started?: Promise<void> }).started
+          signal.throwIfAborted()
+          return { started: true as const }
+        }
+        case 'process.done': {
+          const params = wslBridgeSchemas.helperTokenParams.parse(raw)
+          const outcome = await this.processEntry(params.token).handle.done
+          return { exitCode: outcome.exitCode, signal: outcome.signal }
+        }
+        case 'process.output': {
+          const params = wslBridgeSchemas.processOutputParams.parse(raw)
+          const entry = this.processEntry(params.token)
+          if (!entry.doneSettled) throw new Error('process output is not final')
+          const collected = entry.handle.collected[params.stream]
+          if (collected === undefined) throw new Error('process stream is not collected')
+          const snapshot = collected.readFrom(0)
+          if (params.cursor > snapshot.text.length) throw new Error('process output cursor is outside the final snapshot')
+          const text = snapshot.text.slice(params.cursor, params.cursor + 65_536)
+          const nextCursor = params.cursor + text.length
+          return { text, nextCursor, done: nextCursor >= snapshot.text.length, totalBytes: snapshot.nextOffset, lossy: snapshot.lossy ?? false }
+        }
+        case 'process.terminate': {
+          const params = wslBridgeSchemas.helperTokenParams.parse(raw)
+          await this.processEntry(params.token).handle.terminate()
+          return unit
+        }
+        case 'process.wait': {
+          const params = wslBridgeSchemas.processWaitParams.parse(raw)
+          const entry = this.processEntry(params.token)
+          if (entry.handle.waitForExit === undefined) return { exited: false }
+          try {
+            const waitSignal = AbortSignal.any([signal, AbortSignal.timeout(params.timeoutMs)])
+            return { exited: await entry.handle.waitForExit(waitSignal) }
+          } catch (error) {
+            if (signal.aborted) return { exited: false }
+            throw error
+          }
+        }
+        case 'process.dispose': {
+          const params = wslBridgeSchemas.helperTokenParams.parse(raw)
+          const entry = this.processEntry(params.token)
+          if (entry.doneSettled) this.processes.delete(params.token)
+          else await entry.handle.terminate()
+          return unit
+        }
+        case 'sftp.open': {
+          if (this.sftps.size >= MAX_SFTP) throw new Error('too many active SFTP endpoints')
+          const params = wslBridgeSchemas.sftpOpenParams.parse(raw)
+          const environment = await manager.openTransferSftp(params.environmentId, signal, params.expectedDigest)
+          if (signal.aborted || this.closed) { void environment.dispose().catch(() => {}); throw new Error('open cancelled') }
+          if (this.sftps.size >= MAX_SFTP) { void environment.dispose().catch(() => {}); throw new Error('too many active SFTP endpoints') }
+          const id = randomUUID()
+          this.sftps.set(id, { environment, generation: environment.generation })
+          return { token: id, generation: environment.generation, version: environment.version }
+        }
+        case 'sftp.dispose': {
+          const params = wslBridgeSchemas.sftpTokenParams.parse(raw)
+          const entry = this.sftps.get(params.token)
+          if (entry !== undefined) {
+            this.sftps.delete(params.token)
+            await entry.environment.dispose().catch(() => {})
+          }
+          return unit
+        }
+        case 'sftp.realpath': {
+          const params = wslBridgeSchemas.sftpRealpathParams.parse(raw)
+          return { path: await this.sftpEntry(params.token).environment.client.realpath(params.path) }
+        }
+        case 'sftp.lstat': {
+          const params = wslBridgeSchemas.sftpLstatParams.parse(raw)
+          return { attrs: await this.sftpEntry(params.token).environment.client.lstat(params.path) }
+        }
+        case 'sftp.openfile': {
+          const params = wslBridgeSchemas.sftpOpenFileParams.parse(raw)
+          const handle = await this.sftpEntry(params.token).environment.client.open(params.path, params.pflags, params.permissions)
+          return { handle: Buffer.from(handle).toString('base64') }
+        }
+        case 'sftp.read': {
+          const params = wslBridgeSchemas.sftpReadParams.parse(raw)
+          const data = await this.sftpEntry(params.token).environment.client.read(Buffer.from(params.handle, 'base64'), BigInt(params.offset), params.length)
+          return { data: Buffer.from(data).toString('base64') }
+        }
+        case 'sftp.write': {
+          const params = wslBridgeSchemas.sftpWriteParams.parse(raw)
+          await this.sftpEntry(params.token).environment.client.write(Buffer.from(params.handle, 'base64'), BigInt(params.offset), Buffer.from(params.data, 'base64'))
+          return unit
+        }
+        case 'sftp.closefile': {
+          const params = wslBridgeSchemas.sftpHandleParams.parse(raw)
+          await this.sftpEntry(params.token).environment.client.close(Buffer.from(params.handle, 'base64'))
+          return unit
+        }
+        case 'sftp.remove': {
+          const params = wslBridgeSchemas.sftpRemoveParams.parse(raw)
+          await this.sftpEntry(params.token).environment.client.remove(params.path)
+          return unit
+        }
+        case 'sftp.hardlink': {
+          const params = wslBridgeSchemas.sftpHardlinkParams.parse(raw)
+          await this.sftpEntry(params.token).environment.client.hardlink(params.oldPath, params.newPath)
+          return unit
+        }
+        case 'sftp.fsync': {
+          const params = wslBridgeSchemas.sftpHandleParams.parse(raw)
+          await this.sftpEntry(params.token).environment.client.fsync(Buffer.from(params.handle, 'base64'))
+          return unit
+        }
+        default:
+          throw wslBridgeProtocolError()
+      }
+    } catch (error) {
+      fixed(error)
+    }
+  }
+
+  private beginClose(): Promise<{ closed: true }> {
+    if (this.closing !== undefined) return this.closing
+    this.closed = true
+    const processes = [...this.processes.values()]
+    const helpers = [...this.helpers.values()].map(entry => entry.environment)
+    const sftps = [...this.sftps.values()].map(entry => entry.environment)
+    const manager = this.manager
+    this.processes.clear()
+    this.helpers.clear()
+    this.sftps.clear()
+    const work = (async (): Promise<{ closed: true }> => {
+      const cleanup = (async () => {
+        await Promise.allSettled(processes.map(entry => Promise.resolve(entry.handle.terminate())))
+        await Promise.allSettled([
+          ...helpers.map(environment => environment.dispose()),
+          ...sftps.map(environment => environment.dispose()),
+          manager?.disposeAll() ?? Promise.resolve(),
+        ])
+      })()
+      await bounded(cleanup, 2_500)
+      return { closed: true as const }
+    })()
+    this.closing = work
+    return work
+  }
+
+  async close(): Promise<void> {
+    await this.beginClose().catch(() => {})
+  }
+}
+
+export function serveWslBridge(input: Readable, output: Writable, prepare: (params: unknown) => Promise<SshEnvironmentManager>): WslBridgeServer {
+  return new WslBridgeServer(input, output, prepare)
+}

@@ -1,0 +1,16 @@
+{
+  "name": "dsh-wsl-bridge-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.0-alpha.1",
+    "@deepseek-ai/dsh-ssh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-fs-ssh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-sandbox-ssh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-subprocess-ssh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-sandbox-policy": "0.2.3-alpha.2",
+    "zod": "4.6.7"
+  }
+}

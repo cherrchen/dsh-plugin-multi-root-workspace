@@ -22,7 +22,7 @@ English: [2026-11-25-windows-ssh-initiator.en.md](./2026-11-25-windows-ssh-initi
 | W1 | PASS (限定：共享接缝、本机回归) | 官方 provider 的实际接入合同明确；记录 POSIX 基线 | 通过共享运行时接缝运行原有 POSIX 用例；缺包与 Windows 门禁不改；无 Root 迁移 |
 | W2 | 产品身份解析与 Host 接线 PASS；生产代次/远端准入验收仍 BLOCKED | W1 合同稳定；Windows 共用信任边界明确 | 配置及本地文件授权/发布、后端身份、切换及多 Host 一致性用例通过；未验收的 capability 保持关闭 |
 | W3-B | BLOCKED（原生命令探针通过；Helper、流转发、SFTP、管理未验收） | W1/W2 可用；W0-B 已验证或明确限定为不可发布的开发验证 | 严格主机验证、官方 Helper RPC、TLS PSK、SFTP、管理和清理通过 Windows Node/Electron 实机与独立版本门禁 |
-| W3-C | BLOCKED（原生枚举通过；双发行版、依赖部署、Bridge、ACK 未验收） | W1/W2 可用；在所选真实发行版上验证 stdio/依赖/退出 | 显式多发行版选择与初始化、manifest ACK、管理与工具、异常清理及代次隔离通过 |
+| W3-C | BLOCKED（原生枚举、双发行版预检、显式 WSL2/版本判定与 slice 1 部署 substrate 开发证据通过；真实 Bridge、ACK、管理未验收） | W1/W2 可用；在所选真实发行版上验证 stdio/依赖/退出 | 显式多发行版选择与初始化、manifest ACK、管理与工具、异常清理及代次隔离通过 |
 | W4 | BLOCKED（本机回归与制品验证已运行；缺完整后端及实机验收） | W1/W2 可用；分别确认 B/C 的可验收项 | 现有 SSH Settings/i18n，完整用户旅程，真实矩阵、安装制品、回归、评审及发布决策 |
 
 各阶段记录基准 HEAD、变更面、验证环境、命令与退出码、独立评审/修复、下一阶段条件。未通过项目不标 PASS；阶段形成独立提交或记录未提交阻塞。发布能力不能由测试环境变量或默认回退打开。
@@ -211,6 +211,16 @@ node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper <fixture-ssh
 
 实测（显式授权的开发发行版，非新增信任主体）：`node scripts/probe-windows-ssh-initiator.mjs wsl-runtime <发行版> <发行版内绝对 node> <发行版内绝对 ssh>` —— Ubuntu：Node `v24.22.3`、OpenSSH `9.6p1`、内核 `6.6.87.2-microsoft-standard-WSL2`，PASS exit 0；Debian：Node `v24.22.3`、OpenSSH `10.0p2`、同一 WSL2 内核后缀，PASS exit 0。范围为 dev-only 预检：不部署运行时、不握手协议、不打开 capability；Bridge、发行版内依赖部署、manifest ACK、异常清理与 Windows Electron/macOS 门禁依旧 BLOCKED。探针启动两次发行版均顺序进行且随即退出，不保留服务。
 
+W3-C 接续（基准 `3c9b2cf`，slice 1：显式 WSL2/版本选择与独立 Linux 部署 substrate，仍未实现 Bridge）：`wsl.ts` 现在共享 fatal UTF-8/UTF-16LE 列表解码，`isWslUserDistribution` 精确排除 docker-desktop/rancher-desktop/podman-machine 系统发行版，`parseWslDistributionVersion` 丢弃本地化表头并仅按 2 个以上横向空白分列解析数据行；名称严格区分大小写，`Distro`/`Distro Tools` 不前缀匹配，重复、缺行、额外列和非法版本均拒绝。`probeWslRuntime` 顺序固定为 quiet 清单与缺席/系统发行版拒绝、verbose 版本判定（WSL1 在执行前拒绝）、再进入所选发行版做既有 Linux 内核与运行时事实检查；成功路径恰 3 次 `wsl.exe` 调用，缺席或系统发行版恰 1 次。定向 spec 覆盖 UTF-16/本地化表头/大小写/空格陷阱/畸形 verbose/WSL1/系统发行版零 exec。
+
+同一接续新增 `runtime/wsl-bridge/` 独立 npm 制品，只钉 `0.2.3-alpha.2`：Cordis `4.2.0-alpha.1`、`dsh-ssh`/`dsh-fs-ssh`/`dsh-sandbox-ssh`/`dsh-subprocess-ssh`/`dsh-session-projection`/`dsh-sandbox-policy` 六个 `0.2.3-alpha.2` 包与 zod `4.6.7`；不修改全局 compat allowlist，也不声称其他 DSH release 适用于 W3-C。npm v3 lock 有 72 个 resolved 包（含 root 共 73 项），全部有 integrity 与 registry URL，无 `@deepseek-ai/dsh` CLI；peer closure 拉入 `dsh-subprocess-local` 与 `node-pty@1.2.0-beta.15`——这不是直接依赖，但 npm peer 语义要求它。实测在用 `--ignore-scripts` 安装的生成树中 `require('node-pty')` 成功（`spawn` 为 function），未全局启用 install scripts。
+
+`runtime/wsl-bridge/bootstrap.cjs` 是 Node stdlib-only trusted bytes，以 `node -e <source> -- install|launch <json>` 执行；install 从有界 stdin 读取 UTF-8 `{entry,packageJson,lockfile}`，在规范 home 下 `.dsh-wsl-bridge/<32-hex-generation>` 新建 0700 代次，不覆盖、不删除、不复用旧树，写 owner 文件后仅以钉住 Linux Node 执行显式 npmCli `ci --ignore-scripts --include=optional --no-audit --no-fund`。npm 实测拒绝同一路径同时作为 user/global config（`double-loading config "/dev/null"`），因此实现保留 `--userconfig=/dev/null`，并把 globalconfig 指到生成树内一个空 owner 文件；这是对本计划原字面命令的唯一偏离，隔离语义等价但拼写不同。安装后校验 lock 逐字节不变、直接 provider `name/version`、同一 device、ext 魔数、属主/mode/硬链接/特殊文件/内部相对 symlink/规模上界，并用 `O_NOFOLLOW`+`fstat` 身份核对后哈希确定性树记录。launch 先复核精确 runtime/SSH facts、父目录与代次的 private/canonical 状态及 Host-held tree digest，再只导入该代次 `bridge.js`；stdin 留给 Bridge。该 digest 是损坏/漂移检测，不是 broker attestation，也不能防御检查与 load 之间同一 Linux uid 的改写。
+
+`src/remote/initiator/wsl-deployment.ts` 提供 `WSL_BRIDGE_RELEASE`、strict pin parser、`wslBridgeLaunch` 与 `initializeWslBridge`；后者入口快照 `{distribution,node,ssh,npmCli}`，probe 后强制发行版一致，安装 stdin/stdout 有界且超时数分钟，错误只映射固定码。显式命令形状为 `node scripts/initialize-wsl-bridge.mjs <distribution> <linux-node> <linux-ssh> <linux-npm-cli-js>`，成功只打印 strict `{id,treeSha256}`。repair/update 的语义是显式再创建一个全新 generation；没有自动修复、静默安装、sidecar 变更或旧树删除。
+
+slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge：Windows `wsl.exe` 对 `node -e` trusted bootstrap argv 的引用/quoting 在 Debian 用户发行版中实际成立；install exit 0，receipt id `57c41f5288f51cac68c232c4db29f823`、treeSha256 `7d72f75d2ea8aa5ec80d07b5451b558baebc5181fc9a60c832d40525092b1d3e`；launch 以同一 pin exit 0、stdout/stderr 为空。该生成树约 11,440 个条目、108,023,739 字节。slice 1 合并定向 RED→GREEN 后 `tests/windows-ssh-initiator.spec.ts` 与 `tests/wsl-deployment.spec.ts` 共 39 通过/0 失败。Bridge bundle/entry、真实协议握手、manifest ACK、发行版变更路径、管理/工具接线、异常清理、Settings/Electron/capability 与其他 DSH release 仍未实现或未验收；本节不主张这些项目可用。
+
 ## W4 阶段报告
 
 本机验证与制品证据、评审闭环及发布决定汇总于[阶段交付报告](./2026-11-25-windows-ssh-initiator-report.md)。支持平台、DSH 版本合同与 CHANGELOG 均未改；Windows capability 门禁保持关闭。
@@ -224,3 +234,7 @@ node scripts/probe-windows-ssh-initiator.mjs windows-openssh-helper <fixture-ssh
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。
+
+W3-C slice 2 当前实现边界：已加入专用 stdio WSL Bridge 线协议、Linux 入口与 POSIX 管理器桥接、Windows 客户端运行时和单文件 `lib/wsl-bridge.js` 构建；控制面现在只在受信 pin 存在、Bridge ACK 成功、configure token 仍当前、受保护边车 revision/choice 与个人文件身份/digest 复读未变后发布 `windows-initiator-runtime-wired`。Host 合成测试覆盖 owner/follower 同 digest、稳定复用、slot loss 清除和 delayed-ACK 边车竞态 fail-closed；工具侧仅有同一 initiator 引用的 WSL runtime 选择分支，既有 `ready` 条件仍阻止 Windows 挂载。显式双发行版 fixture live 已 PASS（见下文），但仍未做生产准入、独立 Host/Electron、发行版迁移/重连矩阵或 capability 验收；Windows SSH admission、remote-2、Settings/Electron/capability 仍关闭。
+
+W3-C live suite/preparation 已完成显式双发行版 fixture PASS（有限）：准备脚本不改原 32223 sshd/config/service，在 32225 新建 loopback-only 用户态 sshd，新 authorized_keys 仅含两条测试公钥；config 允许 `AllowStreamLocalForwarding local`，并因该 Ubuntu OpenSSH build 对 Unix socket 也检查 local forwarding 权限而设置 suite-only `AllowTcpForwarding local`，无 remote/reverse forwarding、Bridge 无 TCP listener，agent/X11/tunnel 关闭。最终 `tests/wsl-bridge-runtime.live.e2e.ts` 为 1 文件、7 通过、42.24s、exit 0，覆盖真实 ACK/plane/runtime、直接 Helper/SFTP、测试组合内 admission/copy/bash、hostname mismatch、stdout cut 与精确 guest SIGKILL；详细命令、digest、计时和限制见[交付报告 §4](./2026-11-25-windows-ssh-initiator-report.md#w3-c-live-fixture-核对显式双发行版-pass有限)。这不是生产 admission/capability、Settings/Electron、独立 Linux host 或迁移/重连矩阵验收；`initialize-wsl-bridge.mjs` 同步透传 re-export 的 `WslRuntimeError` 固定码。

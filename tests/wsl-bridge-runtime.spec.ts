@@ -1,0 +1,382 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import { describe, expect, it } from 'vitest'
+import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
+import { environmentDigest, parseDeploymentManifest, type DeploymentManifest } from '../src/remote/manifest.ts'
+import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
+import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
+import type { WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
+import { serveWslBridge } from '../src/remote/initiator/wsl-bridge-server.ts'
+import { SftpConnectionLost } from '../src/remote/sftp.ts'
+import { BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS } from '../src/remote/initiator/wsl-bridge-wire.ts'
+
+const identity: WindowsInitiatorIdentity = { kind: 'wsl', distribution: 'Debian', user: 'alice' }
+const facts: WslRuntimeFacts = {
+  identity, arch: 'x64', uid: 1000, home: '/home/alice', node: '/usr/bin/node', version: 'v24.22.3', ssh: '/usr/bin/ssh', sshVersion: 'OpenSSH_9.2', kernel: '6.6.0',
+}
+const pin = { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) }
+const logger = { debug: () => {}, warn: () => {} }
+const policy = { mode: 'workspace-write' as const, workspaceRoot: '/workspace', sessionId: 'session-1' }
+
+function manifest(withEnvironment = false): DeploymentManifest {
+  const environments = withEnvironment ? [{
+    environmentId: 'build-01', platform: 'linux', account: 'alice', personalIdentity: { hostname: 'host.example', port: 22, credentialDigest: 'c'.repeat(64), initiator: identity },
+    hostKey: 'SHA256:' + 'A'.repeat(43), namespace: 'build-01', transport: 'helper', helper: { sha256: 'd'.repeat(64), protocol: 3 },
+    connection: { host: 'dsh-build-01', nodePath: '/usr/bin/node', helperPath: '/opt/helper.js', workspace: '/workspace' },
+    exec: { shell: ['/bin/sh'], env: {}, maxTimeoutMs: 3_600_000, stdoutLimit: 16 * 1024 * 1024, stderrLimit: 16 * 1024 * 1024, terminateGraceMs: 1000 },
+    credentialIsolation: 'unattested',
+  }] : []
+  return parseDeploymentManifest(JSON.stringify({
+    schemaVersion: 1, configVersion: 'cfg-1', personalInitiator: identity, environments,
+    bindings: withEnvironment ? [{ rootId: 'root', environmentId: 'build-01', path: '/workspace', actions: ['read'], primary: 'C:\\workspace' }] : [],
+  }), '<test>', { personal: true, windowsPrimary: true }).manifest
+}
+
+function pair() {
+  const clientToServer = new PassThrough()
+  const serverToClient = new PassThrough()
+  return {
+    client: { input: serverToClient, output: clientToServer, close: () => { clientToServer.destroy(); serverToClient.destroy() } },
+    server: { input: clientToServer, output: serverToClient },
+  }
+}
+
+function rawServer(handler: (method: string, params: any, signal: AbortSignal) => Promise<unknown> | unknown) {
+  const endpoints = pair()
+  const peer = new SshRpcPeer(endpoints.server.input, endpoints.server.output, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, async (method, params, signal) => await handler(method, params, signal))
+  return { runner: endpoints.client, peer }
+}
+
+function ack(method: string, params: any): unknown {
+  if (method !== 'bridge.manifest') throw new Error('unexpected pre-ACK operation')
+  return { protocol: params.protocol, release: params.release, nonce: params.nonce, digest: params.digest }
+}
+
+class TestCollector {
+  constructor(private readonly value: string, private readonly bytes: number, private readonly truncated = false) {}
+  readFrom(offset: number): { text: string; nextOffset: number; lossy: boolean } {
+    if (offset !== 0) throw new Error('test collector expects a stable zero-offset snapshot')
+    return { text: this.value, nextOffset: this.bytes, lossy: this.truncated }
+  }
+}
+
+function testProcess(output: string, startedGate?: Promise<void>) {
+  const state = { terminateCalls: 0, waitThis: false, spec: undefined as unknown }
+  const outcome = { exitCode: 0, signal: null }
+  const handle = {
+    started: startedGate ?? Promise.resolve(),
+    done: Promise.resolve(outcome),
+    collected: { stdout: new TestCollector(output, Buffer.byteLength(output)), stderr: new TestCollector('', 0) },
+    terminate() { state.terminateCalls++; return Promise.resolve() },
+    waitForExit(this: unknown, signal?: AbortSignal) {
+      state.waitThis = this === handle
+      return new Promise<boolean>(resolve => {
+        signal?.addEventListener('abort', () => resolve(false), { once: true })
+        setTimeout(() => resolve(true), 5).unref()
+      })
+    },
+  }
+  return { handle, state }
+}
+
+function fakeManager(output = '') {
+  const calls: string[] = []
+  const processFixture = testProcess(output)
+  const environment = {
+    environmentId: 'build-01', generation: 'hgen', hello: { platform: 'linux' }, fs: undefined,
+    sandbox: { confine: async (argv: readonly string[]) => ({ argv, enforcement: 'full' }) },
+    subprocess: { spawn: (spec: unknown) => { processFixture.state.spec = spec; return processFixture.handle } },
+    assertAlive: () => {},
+    dispose: async () => { calls.push('helper.dispose') },
+  }
+  const data = new Map<string, Buffer>()
+  const client = {
+    realpath: async (path: string) => path,
+    lstat: async () => ({ flags: 0 }),
+    open: async (_path: string) => { data.set('handle', Buffer.alloc(0)); return Buffer.from('handle') },
+    write: async (_handle: Buffer, offset: bigint, chunk: Buffer) => {
+      const old = data.get('handle') ?? Buffer.alloc(0)
+      const next = Buffer.alloc(Math.max(old.length, Number(offset) + chunk.length))
+      old.copy(next); chunk.copy(next, Number(offset)); data.set('handle', next)
+    },
+    read: async (_handle: Buffer, offset: bigint, length: number) => (data.get('handle') ?? Buffer.alloc(0)).subarray(Number(offset), Number(offset) + length),
+    close: async () => {}, remove: async () => {}, hardlink: async () => {}, fsync: async () => {},
+  }
+  const sftp = {
+    environmentId: 'build-01', generation: 'sgen', client, version: { version: 3, extensions: {} },
+    live: () => true,
+    dispose: async () => { calls.push('sftp.dispose') },
+  }
+  const manager = {
+    open: async () => environment,
+    openTransferSftp: async () => sftp,
+    openSftp: async () => { throw new Error('shared server SFTP must not be used') },
+    disposeSftp: async () => {},
+    disposeAll: async () => { calls.push('manager.dispose') },
+  }
+  return { manager, calls, processFixture, data }
+}
+
+function realBridge(fixture = fakeManager()) {
+  const endpoints = pair()
+  const server = serveWslBridge(endpoints.server.input, endpoints.server.output, async () => fixture.manager as never)
+  return { runner: endpoints.client, server, fixture }
+}
+
+async function bind(runtime: ReturnType<typeof createWslInitiator>['runtime'], value = manifest(true)): Promise<void> {
+  await runtime.rebind(value)
+}
+
+describe('WSL Bridge production runtime regressions', () => {
+  it('launches the real child with writable stdin and closes it when channel construction fails', () => {
+    let options: { stdio?: unknown; windowsHide?: boolean } | undefined
+    const backend = createWslInitiator({
+      facts, pin, logger,
+      start: (file, args, launchOptions) => {
+        options = launchOptions as { stdio?: unknown; windowsHide?: boolean }
+        return spawn(process.execPath, ['-e', 'setTimeout(()=>{},1000)'], launchOptions as never) as ChildProcessWithoutNullStreams
+      },
+    })
+    const binding = backend.runtime.rebind(manifest())
+    expect(options?.stdio).toEqual(['pipe', 'pipe', 'pipe'])
+    expect(options?.windowsHide).toBe(true)
+    backend.runtime.retireInitiator()
+    return binding
+  })
+
+  it('captures immutable wire bytes and dedupes an in-flight same-digest rebind', async () => {
+    let requests = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const fake = rawServer(async (method, params) => {
+      if (method !== 'bridge.manifest') throw new Error('unexpected')
+      requests++
+      await gate
+      return { protocol: params.protocol, release: params.release, nonce: params.nonce, digest: params.digest }
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    const value = manifest(true)
+    const first = runtime.rebind(value)
+    const second = runtime.rebind(value)
+    value.configVersion = 'retconned'
+    release()
+    await first
+    await second
+    expect(requests).toBe(1)
+    expect(runtime.capability.eligible).toBe(true)
+    expect(runtime.deployment.configVersion).toBe('cfg-1')
+    fake.peer.close()
+  })
+
+  it('refuses a mismatched ACK field and never publishes capability', async () => {
+    const fake = rawServer(async (method, params) => ({ ...ack(method, params) as Record<string, unknown>, nonce: '00000000-0000-4000-8000-000000000000' }))
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    await bind(runtime)
+    expect(runtime.capability.eligible).toBe(false)
+    expect(runtime.deployment.configVersion).toBe('unavailable')
+    await expect(runtime.open('build-01')).rejects.toThrow('WSL Bridge runtime unavailable')
+    fake.peer.close()
+  })
+
+  it('does not resurrect a retired or superseded slot from a late ACK', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const fake = rawServer(async (method, params) => {
+      if (method !== 'bridge.manifest') throw new Error('unexpected')
+      await gate
+      return ack(method, params)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    const binding = runtime.rebind(manifest(true))
+    runtime.rebind(undefined)
+    release()
+    await binding
+    expect(runtime.capability.eligible).toBe(false)
+    expect(runtime.deployment.configVersion).toBe('unavailable')
+    runtime.retireInitiator()
+    await runtime.rebind(manifest(true))
+    expect(runtime.capability.eligible).toBe(false)
+    fake.peer.close()
+  })
+
+  it('uses a close RPC for a previously ACKed slot and never treats local exit as helper cleanup', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    expect(runtime.capability.eligible).toBe(true)
+    runtime.rebind(undefined)
+    await runtime.disposeAll()
+    expect(bridge.fixture.calls).toContain('manager.dispose')
+  })
+
+  it('refuses operations before ACK and malformed spawn tickets', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await expect(runtime.open('build-01')).rejects.toThrow('WSL Bridge runtime unavailable')
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    expect(() => env.subprocess.spawn({
+      argv: ['/bin/echo', 'x'], cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
+    })).toThrow('confinement')
+    await runtime.disposeAll()
+  })
+
+  it('runs a confined process and preserves large Unicode output coordinates', async () => {
+    const output = (`line-α😀${'x'.repeat(120)}\n`).repeat(1250)
+    const fixture = fakeManager(output)
+    let started!: () => void
+    const startedGate = new Promise<void>(resolve => { started = resolve })
+    fixture.processFixture.handle.started = startedGate
+    const bridge = realBridge(fixture)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    const confined = await env.sandbox.confine(['/bin/echo', ''], policy)
+    const handle = env.subprocess.spawn({
+      argv: confined.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 32 * 1024 * 1024 }, stderr: { maxBytes: 32 * 1024 * 1024 } }, graceMs: 1000,
+    }) as { started: Promise<void>; done: Promise<{ exitCode: number | null; signal: string | null }>; collected: { stdout: { readFrom(offset: number): { text: string; nextOffset: number; lossy: boolean } } } }
+    let startedDone = false
+    void handle.started.then(() => { startedDone = true })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(startedDone).toBe(false)
+    started()
+    await handle.started
+    const outcome = await handle.done
+    expect(outcome.exitCode).toBe(0)
+    const collected = handle.collected.stdout.readFrom(0)
+    expect(collected.text).toBe(output)
+    expect(collected.nextOffset).toBe(Buffer.byteLength(output))
+    expect(collected.lossy).toBe(false)
+    expect((fixture.processFixture.state.spec as { argv: readonly string[] }).argv).toEqual(['/bin/echo', ''])
+    await runtime.disposeAll()
+  })
+
+  it('rejects a stalled output page without re-requesting it', async () => {
+    let outputRequests = 0
+    const server = rawServer((method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'helper.open') return { token: '11111111-1111-4111-8111-111111111111', generation: 'helper-generation', hello: { platform: 'linux' } }
+      if (method === 'helper.health') return { ok: true }
+      if (method === 'helper.confine') return { argv: params.argv, enforcement: 'full', ticket: '22222222-2222-4222-8222-222222222222' }
+      if (method === 'helper.spawn') return { process: '33333333-3333-4333-8333-333333333333' }
+      if (method === 'process.started') return { started: true }
+      if (method === 'process.done') return { exitCode: 0, signal: null }
+      if (method === 'process.output') {
+        if (params.stream === 'stderr') return { text: '', nextCursor: params.cursor, done: true, totalBytes: 0, lossy: false }
+        outputRequests += 1
+        if (outputRequests > 1) throw new Error('stalled output was re-requested')
+        return { text: '', nextCursor: 0, totalBytes: 0, lossy: false, done: false }
+      }
+      if (method === 'process.dispose' || method === 'helper.dispose') return { ok: true }
+      if (method === 'close') return { closed: true }
+      throw new Error(`unexpected method ${method}`)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: server.runner }).runtime
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    const confined = await env.sandbox.confine(['/bin/echo', 'x'], policy)
+    const handle = env.subprocess.spawn({
+      argv: confined.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
+    }) as { done: Promise<unknown> }
+    await expect(handle.done).rejects.toThrow()
+    expect(outputRequests).toBe(1)
+    await runtime.disposeAll()
+  })
+
+  it('binds waitForExit to the remote handle and maps caller cancellation to false', async () => {
+    const fixture = fakeManager('out')
+    const bridge = realBridge(fixture)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    const confined = await env.sandbox.confine(['/bin/echo'], policy)
+    const handle = env.subprocess.spawn({
+      argv: confined.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
+    }) as { waitForExit(signal?: AbortSignal): Promise<boolean>; terminate(): void; done: Promise<unknown> }
+    expect(await handle.waitForExit(AbortSignal.timeout(1000))).toBe(true)
+    expect(fixture.processFixture.state.waitThis).toBe(true)
+    const controller = new AbortController()
+    const waiting = handle.waitForExit(controller.signal)
+    controller.abort()
+    expect(await waiting).toBe(false)
+    await handle.done
+    await runtime.disposeAll()
+  })
+
+  it('rejects confinement for the wrong workspace and cwd escaping the helper workspace', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    await expect(env.sandbox.confine(['/bin/echo'], { ...policy, workspaceRoot: '/other' })).rejects.toThrow()
+    const confined = await env.sandbox.confine(['/bin/echo'], policy)
+    const escaped = env.subprocess.spawn({
+      argv: confined.argv, cwd: '/etc', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
+    }) as { done: Promise<unknown> }
+    await expect(escaped.done).rejects.toThrow()
+    await runtime.disposeAll()
+  })
+
+  it('uses owned transfer SFTP for verifier opens and preserves exact binary data', async () => {
+    const fixture = fakeManager()
+    const bridge = realBridge(fixture)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const sftp = await runtime.openSftp('build-01', undefined, environmentDigest(manifest(true).environments[0]!))
+    const bytes = Buffer.alloc(65537)
+    for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251
+    const handle = await sftp.client.open('/workspace/file', 66, 0o600)
+    await sftp.client.write(handle, 0n, bytes)
+    await sftp.client.fsync(handle)
+    const read = await sftp.client.read(handle, 0n, bytes.length)
+    expect(read.equals(bytes)).toBe(true)
+    await sftp.client.close(handle)
+    expect(fixture.calls).not.toContain('shared server SFTP must not be used')
+    await runtime.disposeAll()
+  })
+
+  it('maps a lost hardlink acknowledgement to connection loss and retires only that token', async () => {
+    let sawHardlink = false
+    const fake = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'sftp.open') return { token: '11111111-1111-4111-8111-111111111111', generation: 'sgen', version: { version: 3, extensions: {} } }
+      if (method === 'sftp.hardlink') {
+        sawHardlink = true
+        queueMicrotask(() => fake.peer.close())
+        return await new Promise(() => {})
+      }
+      if (method === 'sftp.dispose') return { ok: true as const }
+      throw new Error(`unexpected ${method}`)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    await bind(runtime)
+    const digest = environmentDigest(manifest(true).environments[0]!)
+    const owned = await runtime.openTransferSftp('build-01', new AbortController().signal, digest)
+    await expect(owned.client.hardlink('/workspace/a', '/workspace/b')).rejects.toBeInstanceOf(SftpConnectionLost)
+    expect(sawHardlink).toBe(true)
+    expect(owned.live()).toBe(false)
+    expect(runtime.capability.eligible).toBe(false)
+    await runtime.disposeAll()
+  })
+
+  it('dedupes concurrent helper and shared SFTP opens without disposing a replacement sibling', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const digest = environmentDigest(manifest(true).environments[0]!)
+    const [left, right] = await Promise.all([
+      runtime.open('build-01', '/workspace', digest),
+      runtime.open('build-01', '/workspace', digest),
+    ])
+    expect(left).toBe(right)
+    const [sftpLeft, sftpRight] = await Promise.all([
+      runtime.openSftp('build-01', undefined, digest),
+      runtime.openSftp('build-01', undefined, digest),
+    ])
+    expect(sftpLeft).toBe(sftpRight)
+    runtime.markStale('build-01', '/workspace', left.generation)
+    expect(runtime.generationOf('build-01', '/workspace')).toBe('stale')
+    expect(() => left.assertAlive()).toThrow()
+    await runtime.disposeAll()
+  })
+})
