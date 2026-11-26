@@ -52,7 +52,7 @@ Host 生命周期：按 configure 令牌串行解析（`refreshWindowsPersonal`�
 
 全部已启用解析结果保持 `platform-deferred`，仅成功投影携带 `windows-initiator-runtime-unavailable`；`openOwner`/`connectFollower`/`digestForHello` 在 win32 直接缺席——生产门禁路径没有 Windows remote-2 hello（POSIX hello 不变；既有按身份投影同一摘要输入不变，不声称 Windows remote-2 握手或共享认证）。v1 命名管道不受影响；follower 各自独立重读并按相同事实收敛，刷新前只能是陈旧诊断、不做准入。直接个人管理（`requirePersonal`）在 win32 一律 `remote-personal-unavailable`。
 
-运行时代次绑定构造时捕获的身份引用：`bindSshInitiatorRebind` 在同引用内做 manifest 换绑，引用漂移即 `retireInitiator` 永久退役、不复活；POSIX 工厂严格无身份。执行中的 `remote_bash` 在通知的引用变化瞬间即终止（即使重准入仍在飞；无 ACK 报 `unknown`，不重放），`remote_copy` 由既有 owned-session abort、发布前重准入与代次复核接管——无远端确认时报 uncertain，不承诺回滚已提交效果。
+运行时代次绑定构造时捕获的身份引用：`bindSshInitiatorRebind` 在同引用内做 manifest 换绑，引用漂移即 `retireInitiator` 永久退役、不复活；POSIX 工厂严格无身份。执行中的 `remote_bash` 在通知的引用变化瞬间即终止（即使重准入仍在飞；无 ACK 报 `unknown`，不重放），`remote_copy` 在既有 owned-session abort、发布前重准入与代次复核外，还在入口冻结 Registry initiator 引用：引用漂移（包括同值 ABA）撤销该次复制的准入与后续普通 I/O，三个发布分支在提交前无间隔复核；已开始 hardlink 的 ACK 不确定仍报 `unknown`、绝不重放，已 committed 的效果不回滚，本地精确暂存仍按原所有权清理。
 
 ## 相关
 
