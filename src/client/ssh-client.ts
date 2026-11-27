@@ -8,7 +8,7 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/client/ssh-client
  */
 import { PANEL_CHANNEL, parseErrorView } from '../contract.ts'
-import { SSH_SETTINGS_CHANNEL, sshSettingsViewSchema, parseSshAnswer, type SshSettingsView, type SshEndpoint, type SshStateView, type CredentialPublicView, type SshEnvironmentView, type SshBindingDraft, type SshBindingView, type SshAliasesView, type RemoteDirectoryListing } from '../remote/personal-contract.ts'
+import { SSH_SETTINGS_CHANNEL, sshSettingsViewSchema, parseSshAnswer, type SshSettingsView, type SshEndpoint, type SshInitiatorView, type SshInitiatorSelectRequest, type WindowsInitiatorChoiceView, sshInitiatorViewSchema, type SshStateView, type CredentialPublicView, type SshEnvironmentView, type SshBindingDraft, type SshBindingView, type SshAliasesView, type RemoteDirectoryListing } from '../remote/personal-contract.ts'
 import { PanelError } from './panel-client.ts'
 
 interface Channel {
@@ -52,9 +52,10 @@ export type { SshSettingsView }
 export interface SshSettingsClient {
   readonly management: SshManagementClient
   status(signal?: AbortSignal): Promise<SshSettingsView>
+  selectInitiator(request: SshInitiatorSelectRequest, signal?: AbortSignal): Promise<SshInitiatorView>
 }
 
-export type { CredentialPublicView, SshStateView, SshEnvironmentView, SshBindingDraft, SshBindingView, SshAliasesView, RemoteDirectoryListing }
+export type { CredentialPublicView, SshStateView, SshInitiatorView, SshInitiatorSelectRequest, WindowsInitiatorChoiceView, SshEnvironmentView, SshBindingDraft, SshBindingView, SshAliasesView, RemoteDirectoryListing }
 
 /**
  * Build the personal-mode client; every wire failure is a `PanelError`.
@@ -76,11 +77,21 @@ async function request(connection: Channel, channel: string, endpoint: string, p
   return result.value
 }
 
+
+async function requestInitiator(connection: Channel, payload: SshInitiatorSelectRequest, signal?: AbortSignal): Promise<unknown> {
+  return await request(connection, SSH_SETTINGS_CHANNEL, 'sshInitiatorSelect', payload, signal)
+}
+
 export function createSshSettingsClient(connection: Channel): SshSettingsClient {
   return {
     management: createSshClient(connection, SSH_SETTINGS_CHANNEL),
     async status(signal) {
       const parsed = sshSettingsViewSchema.safeParse(await request(connection, SSH_SETTINGS_CHANNEL, 'status', {}, signal))
+      if (!parsed.success) throw new PanelError('panel/bad-response', parsed.error.message)
+      return parsed.data
+    },
+    async selectInitiator(request, signal) {
+      const parsed = sshInitiatorViewSchema.safeParse(await requestInitiator(connection, request, signal))
       if (!parsed.success) throw new PanelError('panel/bad-response', parsed.error.message)
       return parsed.data
     },

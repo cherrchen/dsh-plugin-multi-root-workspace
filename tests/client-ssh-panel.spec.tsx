@@ -17,7 +17,7 @@ import type { RemotesView } from '../src/remote/panel-contract.ts'
 import { PanelError } from '../src/client/panel-client.ts'
 import { SshManagementDialog, SshWorkspaceBindingsDialog, type SshManagementDialogProps } from '../src/client/ssh-panel.tsx'
 import { WorkspaceFoldersDialog, type Translate } from '../src/client/WorkspaceFoldersAction.tsx'
-import type { SshBindingDraft, SshClient, SshEnvironmentView, SshStateView } from '../src/client/ssh-client.ts'
+import type { SshBindingDraft, SshClient, SshEnvironmentView, SshStateView, SshInitiatorView, SshSettingsClient } from '../src/client/ssh-client.ts'
 import { zh } from '../src/client/locales.ts'
 
 const t: Translate = key => key
@@ -190,6 +190,50 @@ function fakeSsh(initial: SshStateView): SshClient & {
     },
   }
   return fake as SshClient & typeof fake
+}
+
+function initiatorView(overrides: Partial<SshInitiatorView> = {}): SshInitiatorView {
+  return {
+    revision: 2,
+    selection: null,
+    effective: null,
+    status: { state: 'platform-deferred', code: 'windows-initiator-unset' },
+    wslDistributions: ['Ubuntu 24.04'],
+    ...overrides,
+  }
+}
+
+function fakeSettings(initial: SshInitiatorView): SshSettingsClient & {
+  readonly calls: { method: string; args: unknown[] }[]
+  fail: (error: PanelError) => void
+} {
+  let failure: PanelError | undefined
+  const calls: { method: string; args: unknown[] }[] = []
+  const management = fakeSsh(sshState())
+  return {
+    calls,
+    fail(error) { failure = error },
+    management,
+    status: async () => ({
+      custodyMode: 'personal',
+      status: initial.status,
+      connections: [],
+      initiator: initial,
+    }),
+    async selectInitiator(request) {
+      calls.push({ method: 'selectInitiator', args: [request] })
+      if (failure !== undefined) throw failure
+      const next: SshInitiatorView = {
+        ...initial,
+        revision: request.revision + 1,
+        selection: request.choice,
+        effective: request.choice?.kind === 'windows-openssh' ? { kind: 'windows-openssh' } : null,
+        status: request.choice?.kind === 'windows-openssh' ? { state: 'ready' } : initial.status,
+      }
+      Object.assign(initial, next)
+      return next
+    },
+  }
 }
 
 function renderDialog(options: {
@@ -499,6 +543,89 @@ describe('the SSH management dialog', () => {
     expect(screen.queryByText('panel.remoteList')).toBeNull()
     expect(screen.queryByRole('button', { name: 'panel.remoteManage' })).toBeNull()
     expect(ssh.calls).toHaveLength(0)
+  })
+
+  it('shows the Windows initiator section only from Settings and requires an explicit confirmation', async () => {
+    const settings = fakeSettings(initiatorView())
+    let changed = 0
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings, initiator: initiatorView(), fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() { changed++ }, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    const navigation = within(dialog).getByRole('navigation', { name: 'ssh.tab.listLabel' })
+    expect(within(navigation).getAllByRole('button').map(node => node.textContent))
+      .toEqual(['ssh.tab.connections', 'ssh.tab.keys', 'ssh.tab.initiator'])
+    expect(within(dialog).getByRole('region', { name: 'ssh.initiator.title' })).toBeTruthy()
+    expect(within(dialog).getByText('ssh.initiator.authorityNote')).toBeTruthy()
+
+    selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.windowsOpenssh')
+    expect(await within(dialog).findByText('ssh.initiator.switchWarning')).toBeTruthy()
+    expect(settings.calls).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.cancel' }))
+    expect(within(dialog).queryByText('ssh.initiator.switchWarning')).toBeNull()
+
+    selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.windowsOpenssh')
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'ssh.initiator.confirmSwitch' }))
+    await waitFor(() => expect(settings.calls).toEqual([{ method: 'selectInitiator', args: [{ revision: 2, choice: { kind: 'windows-openssh' } }] }]))
+    await waitFor(() => expect(changed).toBe(1))
+    await within(dialog).findByText('ssh.initiator.stored')
+    expect(within(dialog).queryByText('ssh.initiator.switchWarning')).toBeNull()
+  })
+
+  it('renders the initiator choice and backend state in the selected interface language', async () => {
+    const settings = fakeSettings(initiatorView())
+    const tZh: Translate = (key, params) => {
+      let text = (zh as unknown as Record<string, string>)[key as string] ?? key
+      for (const [name, value] of Object.entries(params ?? {})) text = text.replaceAll('{' + name + '}', String(value))
+      return text
+    }
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings, initiator: initiatorView(), fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() {}, t: tZh,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'SSH 设置' })
+    expect(within(dialog).getByText('尚未选择 Windows SSH 发起端；远端 SSH 保持关闭。')).toBeTruthy()
+    const menu = openPicker(dialog, '发起端后端')
+    expect(within(menu).getByRole('button', { name: 'WSL Bridge：Ubuntu 24.04' })).toBeTruthy()
+    expect(within(dialog).getByText(/此设置通过受保护边车 CAS 写入/)).toBeTruthy()
+  })
+
+  it('offers only trusted WSL distributions and sends the exact selected distribution', async () => {
+    const settings = fakeSettings(initiatorView())
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings, initiator: initiatorView(), fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() {}, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    const menu = openPicker(dialog, 'ssh.initiator.select')
+    expect(within(menu).getAllByRole('button').map(node => node.textContent))
+      .toEqual(['ssh.initiator.unset', 'ssh.initiator.windowsOpenssh', 'ssh.initiator.wsl'])
+    expect(within(menu).queryByRole('button', { name: /Debian/ })).toBeNull()
+    fireEvent.click(within(menu).getByRole('button', { name: 'ssh.initiator.wsl' }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'ssh.initiator.confirmSwitch' }))
+    await waitFor(() => expect(settings.calls).toEqual([{ method: 'selectInitiator', args: [{ revision: 2, choice: { kind: 'wsl', distribution: 'Ubuntu 24.04' } }] }]))
+  })
+
+  it('shows an untrusted selection and reloads after a CAS conflict instead of retrying silently', async () => {
+    const settings = fakeSettings(initiatorView({
+      selectionError: { code: 'manifest-untrusted', message: 'protected fact changed' },
+    }))
+    settings.fail(new PanelError('personal-config-conflict', 'revision moved'))
+    let changed = 0
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings, initiator: initiatorView({
+        selectionError: { code: 'manifest-untrusted', message: 'protected fact changed' },
+      }), fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() { changed++ }, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    expect(within(dialog).getByText('ssh.initiator.selectionError')).toBeTruthy()
+    selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.windowsOpenssh')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.confirmSwitch' }))
+    await screen.findByText('error.personal-config-conflict')
+    await waitFor(() => expect(changed).toBe(1))
+    expect(settings.calls).toHaveLength(1)
   })
 
   it('shows the no-client note instead of an add entry without an ssh client', async () => {

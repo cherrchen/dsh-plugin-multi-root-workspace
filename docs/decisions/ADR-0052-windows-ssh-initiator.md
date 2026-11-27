@@ -125,3 +125,11 @@ Windows 特有的认证事实是受保护个人配置的投影而不是一份静
 B 的独立准入证据是：显式 `windows-openssh` 选择、当前代次 `SshEnvironmentManager` 已由 plane 构造并绑定当前 manifest、Host 精确 `dsh-ssh` artifact 可钉扎、固定 System32 OpenSSH 命令集存在，且接线后两项受保护复读一致。B 没有也不假装有 Bridge ACK。C 的独立准入证据仍是：确切 WSL2 发行版/用户、受信 pin、当前进程 release/nonce/digest ACK、live slot、configure token 与接线后两项受保护复读一致。B/C 的证据互不借用；宿主四个 SSH 包与精确版本只是共同前提，不证明任一后端有效。
 
 保留的 `platform-deferred` 形态语义如下：`windows-initiator-unset` 表示无显式选择；`windows-initiator-resolving` 表示解析或 runtime wiring 正在进行；`manifest-untrusted`、`invalid-manifest`、`manifest-unreadable` 与 `personal-config-conflict` 表示受保护存储事实缺失、畸形、不可读或接线期间移动；`windows-initiator-runtime-unavailable` 表示 B/C 各自 runtime 证据不足或已丢失；WSL probe 的既有拒绝码不变。它们都不会自动重拨、回退后端或继承旧代权限；显式 refresh 才可重新解析。`owner-without-remote-protocol` 与 `config-digest-mismatch` 不是降级形态，而是 wired 证据存在后 transport/admission 尚未认证或 owner 所服务代次不同的状态。
+
+### W4 Settings 选择面修订（阶段 B）
+
+Windows 发起端选择只通过插件详情页的全局 Settings 入口暴露，不作为项目级 Workspace Folders 状态。界面可呈现并提交三类事实：未选择、`windows-openssh`、以及 Host 受信 `wslRuntimePaths` 中按精确名称登记的 WSL 发行版。受信 runtime path、部署 pin、个人凭据和文件内容一律不进入 Settings 投影；发行版名称不是 runtime 有效性证明。
+
+写入路径是 Settings scoped RPC → `sshInitiatorSelect` 严格 schema → 受保护 `.initiator.json` 边车 CAS → `refreshRemotePersonal()` 重新解析。UI 的切换确认与风险提示是产品必需交互，但不是授权根；真正授权仍只来自 Host/Registry 对受保护事实、digest/epoch 和后端独立证据的判定。界面因此分别显示 stored choice、effective identity 与 backend status，禁止把“已保存”渲染成“已准入”。并发冲突只提示刷新，不静默重试；不可信/不可读选择以稳定 code 呈现，不泄露原始路径或 parser 文本。
+
+该选择面不开放 `requirePersonal`、连接/凭据管理、绑定编辑或工具授权；这些 win32 拒绝保持不变。它也不自动初始化 WSL Bridge、不枚举任意发行版、不补写 profile、不做后端 fallback。C 发行版只有先由受信 Host profile 行精确登记后才出现在选项中；直接 RPC 绕过确认交互也不能绕过受信行过滤、CAS 或准入证据。全部用户可见选择、错误与不可信状态文案纳入八语言字典，CANONICAL key 缺失或复制占位由 locale parity 测试 fail closed。

@@ -54,8 +54,9 @@ import {
   type RemoteTransferView,
   type RemotesView,
 } from './remote/panel-contract.ts'
-import { parseSshCall, parseSshSettingsCall, SSH_SETTINGS_CHANNEL, type SshSettingsView, SSH_ENDPOINTS, type SshEndpoint } from './remote/personal-contract.ts'
+import { parseSshCall, parseSshSettingsCall, SSH_SETTINGS_CHANNEL, type SshSettingsView, SSH_ENDPOINTS, type SshEndpoint, sshInitiatorSelectRequestSchema } from './remote/personal-contract.ts'
 import { handlePersonalEndpoint } from './remote/personal-endpoints.ts'
+import { selectWindowsInitiator, windowsInitiatorView } from './remote/initiator/settings.ts'
 import { HelperInstallError } from './remote/personal/helper-error.ts'
 import { captureSshProfile, inspectSshProfile } from './compat/ssh-profile.ts'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
@@ -866,9 +867,11 @@ async function dispatchPanelRequest(
       const registry = ctx.multiRootRegistry
       if (endpoint === 'status' && payload !== null && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0) {
         await registry.refreshRemotePersonal()
+        const initiator = windowsInitiatorView(registry)
         const value: SshSettingsView = {
           custodyMode: registry.remoteMode,
           status: registry.remoteStatus,
+          ...(initiator === undefined ? {} : { initiator }),
           // The settings write may settle before the remote plane applies its
           // switch. Dependency inspection is read-only and independent of it.
           ...(registry.remoteMode === 'personal' ? { dependencies: inspectSshProfile(ctx).view } : {}),
@@ -877,6 +880,11 @@ async function dispatchPanelRequest(
           connections: [],
         }
         return { ok: true, value }
+      }
+      if (endpoint === 'sshInitiatorSelect') {
+        const parsed = sshInitiatorSelectRequestSchema.safeParse(payload)
+        if (!parsed.success) return { ok: false, error: { code: 'panel/bad-request', message: 'the sshInitiatorSelect request is invalid', details: {} } }
+        return { ok: true, value: await selectWindowsInitiator(registry, parsed.data) }
       }
       const call = parseSshSettingsCall(endpoint, payload)
       if (!call.ok) return { ok: false, error: { code: 'panel/bad-request', message: call.message, details: {} } }

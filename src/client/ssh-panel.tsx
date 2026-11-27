@@ -8,10 +8,10 @@ import { IconButton, SshButton as Button } from './panel-buttons.tsx'
 import { PendingBar, StatusLine } from './pending.tsx'
 import { sshLocation, sshTarget } from '../remote/ssh-location.ts'
 import { RemoteRootConfirm } from './remote-root-confirm.tsx'
-import { PanelError } from './panel-client.ts'
+import { PanelError, errorKeyOf } from './panel-client.ts'
 import { PanelErrorToast, SshErrorDetail } from './error-toast.tsx'
 import { SshDependencyNotice } from './ssh-dependencies.tsx'
-import type { CredentialPublicView, SshBindingView, SshClient, SshManagementClient, SshEnvironmentView, SshScanResult, SshStateView } from './ssh-client.ts'
+import type { CredentialPublicView, SshBindingView, SshClient, SshManagementClient, SshEnvironmentView, SshScanResult, SshStateView, SshInitiatorView, SshSettingsClient, WindowsInitiatorChoiceView } from './ssh-client.ts'
 import {
   bindingDraftOf, blankBinding, editorIdentity, editorOf, environmentDraftOf, execHelperReady,
   newEnvironmentId, recordedFingerprint, remotePath, scanReady, scanTargetOf, sshPort, sshToken, togglePeer,
@@ -31,9 +31,9 @@ import type { Translate } from './WorkspaceFoldersAction.tsx'
 import type { RemotesView } from '../remote/panel-contract.ts'
 
 /** The two management sections. Adding a connection is a separate dialog. */
-export type SshDialogTab = 'connections' | 'keys'
+export type SshDialogTab = 'connections' | 'keys' | 'initiator'
 
-const SSH_TABS: readonly SshDialogTab[] = ['connections', 'keys']
+const SSH_TABS: readonly SshDialogTab[] = ['connections', 'keys', 'initiator']
 
 const tabKey = (tab: SshDialogTab): Key => `ssh.tab.${tab}` as Key
 
@@ -57,7 +57,7 @@ type CredentialMode = 'alias' | 'managed'
  * cover the dialogs' own scan/save/credential flows.
  */
 type ManageOp =
-  | { readonly kind: 'scan' | 'save' | 'credential' }
+  | { readonly kind: 'scan' | 'save' | 'credential' | 'initiator' }
   | { readonly kind: 'remove' | 'helper' | 'accessKey' | 'link'; readonly id?: string }
 
 /** Whether the pending op is the row-scoped kind targeting this environment. */
@@ -188,22 +188,27 @@ const managedCredentials = (credentials: readonly CredentialPublicView[], t: Tra
 /** The operator-facing reason for one remote control-plane state. */
 function statusText(status: RemotesView['status'], t: Translate): string {
   if (status.code === 'owner-without-remote-plane') return t('remote.status.ownerWithoutRemotePlane')
+  if (status.code !== undefined) {
+    const key = errorKeyOf(status.code)
+    if (key !== 'error.fallback') return t(key)
+  }
   return status.reason ?? status.state
 }
 
-function SshSettingsNavigation({ value, onChange, t }: {
+function SshSettingsNavigation({ value, onChange, tabs, t }: {
   readonly value: SshDialogTab
   readonly onChange: (value: SshDialogTab) => void
+  readonly tabs: readonly SshDialogTab[]
   readonly t: Translate
 }): ReactNode {
   return <nav aria-label={t('ssh.tab.listLabel')} className="mrfw-sshSettingsNav">
-    {SSH_TABS.map(tab => (
+    {tabs.map(tab => (
       <button key={tab} type="button" aria-current={value === tab || undefined}
         data-modal-autofocus={value === tab || undefined}
         className="mrfw-sshSettingsNavItem"
         onFocus={event => event.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })}
         onClick={() => { if (value !== tab) onChange(tab) }}>
-        {tab === 'connections' ? <IconLink size={16} aria-hidden="true" /> : <IconShield size={16} aria-hidden="true" />}
+        {tab === 'connections' ? <IconLink size={16} aria-hidden="true" /> : tab === 'keys' ? <IconShield size={16} aria-hidden="true" /> : <IconPlay size={16} aria-hidden="true" />}
         <span>{t(tabKey(tab))}</span>
       </button>
     ))}
@@ -605,6 +610,9 @@ export interface SshManagementDialogProps {
   readonly initialTab: SshDialogTab
   /** Personal-mode client; absent when the host exposes no personal contract. */
   readonly ssh: SshManagementClient | undefined
+  /** Settings-scoped client and Windows initiator projection; present only in plugin Settings. */
+  readonly settings?: SshSettingsClient | undefined
+  readonly initiator?: SshInitiatorView | undefined
   /** Plugin settings owns the global connection inventory and requires no session. */
   readonly fromSettings?: boolean
   readonly overviewError?: PanelError | undefined
@@ -619,6 +627,23 @@ export interface SshManagementDialogProps {
   /** Ask the Workspace Folders panel to re-read its remote section. */
   readonly onChanged: () => void
   readonly t: Translate
+}
+
+/** Encode one Settings draft choice without exposing distribution-free text as authority. */
+function initiatorChoiceKey(choice: WindowsInitiatorChoiceView | null): string {
+  if (choice === null) return 'none'
+  return choice.kind === 'windows-openssh' ? 'windows-openssh' : `wsl:${choice.distribution}`
+}
+
+function decodeInitiatorChoice(key: string): WindowsInitiatorChoiceView | null {
+  if (key === 'none') return null
+  if (key === 'windows-openssh') return { kind: 'windows-openssh' }
+  return { kind: 'wsl', distribution: key.slice(4) }
+}
+
+function initiatorLabel(choice: WindowsInitiatorChoiceView | null, t: Translate): string {
+  if (choice === null) return t('ssh.initiator.unset')
+  return choice.kind === 'windows-openssh' ? t('ssh.initiator.windowsOpenssh') : t('ssh.initiator.wsl', { distribution: choice.distribution })
 }
 
 /**
@@ -649,9 +674,12 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
   const [copiedId, setCopiedId] = useState<string | undefined>(undefined)
   const [addOpen, setAddOpen] = useState(false)
   const [aliases, setAliases] = useState<readonly string[]>([])
+  const [initiatorView, setInitiatorView] = useState<SshInitiatorView | undefined>(props.initiator)
+  const [initiatorChoice, setInitiatorChoice] = useState<string | undefined>(undefined)
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { setTab(props.initialTab) }, [props.initialTab])
+  useEffect(() => { setInitiatorView(props.initiator); setInitiatorChoice(undefined) }, [props.initiator])
 
   const canRequest = sessionId !== undefined || props.fromSettings === true
   const blocked = props.dependencies !== undefined && props.dependencies.code !== 'ready'
@@ -887,6 +915,66 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
       ? t('ssh.credential.sshConfig', { alias: credential.alias })
       : t(credentialOf(credential.credentialId)?.kind === 'password' ? 'ssh.credential.managedPassword' : 'ssh.credential.managedKey')
 
+  const applyInitiator = async (): Promise<void> => {
+    if (props.settings === undefined || initiatorView === undefined || initiatorChoice === undefined) return
+    const choice = decodeInitiatorChoice(initiatorChoice)
+    const requestId = ++stateRequest.current
+    setPending({ kind: 'initiator' })
+    try {
+      const next = await props.settings.selectInitiator({ revision: initiatorView.revision, choice })
+      if (!current() || requestId !== stateRequest.current) return
+      setInitiatorView(next)
+      setInitiatorChoice(undefined)
+      setError(undefined)
+      props.onChanged()
+    } catch (cause: unknown) {
+      const failure = cause instanceof PanelError ? cause : new PanelError('unavailable', String(cause))
+      if (current() && requestId === stateRequest.current) {
+        setError(failure)
+        if (failure.code === 'personal-config-conflict') props.onChanged()
+      }
+    } finally {
+      if (current()) setPending(undefined)
+    }
+  }
+
+  const renderInitiator = (): ReactNode => {
+    if (props.settings === undefined || initiatorView === undefined) return <p className="mrfw-note">{t('ssh.initiator.unavailable')}</p>
+    const currentKey = initiatorChoiceKey(initiatorView.selection)
+    const draftKey = initiatorChoice ?? currentKey
+    const dirty = draftKey !== currentKey
+    const items = [
+      { id: 'none', label: t('ssh.initiator.unset') },
+      { id: 'windows-openssh', label: t('ssh.initiator.windowsOpenssh') },
+      ...initiatorView.wslDistributions.map(distribution => ({ id: `wsl:${distribution}`, label: t('ssh.initiator.wsl', { distribution }) })),
+    ]
+    return <section className="mrfw-sshSettingsInventory">
+      <div className="mrfw-sshForm">
+        <Field label={t('ssh.initiator.select')} hint={t('ssh.initiator.selectHint')}>
+          <SshPicker label={t('ssh.initiator.select')} value={draftKey} items={items} disabled={busy}
+            onChange={value => setInitiatorChoice(value)} />
+        </Field>
+        <div className="mrfw-sshSettingsFacts">
+          <span>{t('ssh.initiator.stored', { value: initiatorLabel(initiatorView.selection, t) })}</span>
+          <span>{t('ssh.initiator.effective', { value: initiatorView.effective === null ? t('ssh.initiator.noneEffective') : initiatorLabel(initiatorView.effective.kind === 'wsl' ? { kind: 'wsl', distribution: initiatorView.effective.distribution } : { kind: 'windows-openssh' }, t) })}</span>
+          <Tag tone={initiatorView.status.state === 'ready' ? 'neutral' : 'warning'} className="mrfw-sshTag">{statusText(initiatorView.status, t)}</Tag>
+        </div>
+        {initiatorView.selectionError === undefined ? null : <p className="mrfw-note" role="alert">{t('ssh.initiator.selectionError', { code: initiatorView.selectionError.code })}</p>}
+        {dirty ? (
+          <div className="mrfw-alert" role="note">
+            <p className="mrfw-note">{t('ssh.initiator.switchWarning')}</p>
+            {pending?.kind === 'initiator' ? <StatusLine state="ongoing">{t('ssh.pending.initiator')}</StatusLine> : null}
+            <div className="mrfw-sshRowActions">
+              <Button variant="primary" size="sm" disabled={busy} loading={pending?.kind === 'initiator'} onClick={() => { void applyInitiator() }}>{t('ssh.initiator.confirmSwitch')}</Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => setInitiatorChoice(undefined)}>{t('ssh.cancel')}</Button>
+            </div>
+          </div>
+        ) : null}
+        <p className="mrfw-note">{t('ssh.initiator.authorityNote')}</p>
+      </div>
+    </section>
+  }
+
   const renderUnavailable = (): ReactNode =>
     status === undefined
       ? <p className="mrfw-note">{t('panel.loading')}</p>
@@ -1063,6 +1151,7 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
   </section>
 
   const renderManagement = (): ReactNode => {
+    if (tab === 'initiator') return renderInitiator()
     if (props.overviewError !== undefined) return <><PanelErrorToast error={props.overviewError} t={t} />
       <p className="mrfw-note">{t('ssh.loadFailed')}</p><Button onClick={props.onChanged}>{t('ssh.recheckDependencies')}</Button></>
     if (blocked) return <SshDependencyNotice view={props.dependencies!} onCheck={props.onChanged} t={t} />
@@ -1081,12 +1170,12 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
       closeLabel={t('panel.close')}
       onClose={props.onClose}
       busy={busy || testing.size > 0}
-      navigation={<SshSettingsNavigation value={tab} onChange={changeTab} t={t} />}
+      navigation={<SshSettingsNavigation value={tab} onChange={changeTab} tabs={props.initiator === undefined ? SSH_TABS.filter(entry => entry !== 'initiator') : SSH_TABS} t={t} />}
     >
       <section aria-labelledby={headingId} className="mrfw-sshSettingsPane" key={tab}>
         <div className="mrfw-sshSettingsHeading">
-          <h3 id={headingId}>{t(tab === 'connections' ? 'ssh.environments' : 'ssh.credentials')}</h3>
-          <p>{t(tab === 'connections' ? 'ssh.connections.personalGuide' : 'ssh.keys.personalGuide')}</p>
+          <h3 id={headingId}>{t(tab === 'connections' ? 'ssh.environments' : tab === 'keys' ? 'ssh.credentials' : 'ssh.initiator.title')}</h3>
+          <p>{t(tab === 'connections' ? 'ssh.connections.personalGuide' : tab === 'keys' ? 'ssh.keys.personalGuide' : 'ssh.initiator.guide')}</p>
         </div>
         <SshErrorDetail error={error} t={t} />
         {renderManagement()}

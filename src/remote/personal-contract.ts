@@ -11,6 +11,7 @@
  */
 import { z } from 'zod'
 import { sshDependencyViewSchema } from './ssh-diagnostics.ts'
+import { isWslDistributionName, windowsInitiatorIdentitySchema } from './initiator/identity.ts'
 
 export const SSH_SETTINGS_CHANNEL = '/multi-root-workspace-ssh-settings'
 
@@ -77,6 +78,33 @@ export const environmentDraftSchema = z.object({
     maxBytes: z.number().int().min(1), timeoutMs: z.number().int().min(1),
   }).optional(),
 })
+
+
+/** The stored Windows initiator choice; never a runtime path, pin, or secret. */
+export const windowsInitiatorChoiceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('windows-openssh') }).strict(),
+  z.object({ kind: z.literal('wsl'), distribution: z.string().refine(isWslDistributionName) }).strict(),
+])
+export type WindowsInitiatorChoiceView = z.infer<typeof windowsInitiatorChoiceSchema>
+
+const sshRemoteStatusSchema = z.object({ state: z.string(), reason: z.string().optional(), code: z.string().optional() }).strict()
+
+/** The Settings-facing initiator projection: names and status only, never trusted paths or pins. */
+export const sshInitiatorViewSchema = z.object({
+  revision: z.number().int().min(0),
+  selection: windowsInitiatorChoiceSchema.nullable(),
+  effective: windowsInitiatorIdentitySchema.nullable(),
+  status: sshRemoteStatusSchema,
+  wslDistributions: z.array(z.string()),
+  selectionError: z.object({ code: z.string(), message: z.string() }).strict().optional(),
+}).strict()
+export type SshInitiatorView = z.infer<typeof sshInitiatorViewSchema>
+
+export const sshInitiatorSelectRequestSchema = z.object({
+  revision: z.number().int().min(0),
+  choice: windowsInitiatorChoiceSchema.nullable(),
+}).strict()
+export type SshInitiatorSelectRequest = z.infer<typeof sshInitiatorSelectRequestSchema>
 
 const requestSchemas = {
   sshState: z.object({}).strict(),
@@ -173,7 +201,8 @@ export function parseSshSettingsCall(endpoint: string, payload: unknown): SshPar
 export const sshSettingsViewSchema = z.strictObject({
   dependencies: sshDependencyViewSchema.optional(),
   custodyMode: z.enum(['personal', 'team', 'hardened']),
-  status: z.object({ state: z.string(), reason: z.string().optional(), code: z.string().optional() }),
+  status: sshRemoteStatusSchema,
+  initiator: sshInitiatorViewSchema.optional(),
   connections: z.array(z.strictObject({
     environmentId: z.string(),
     platform: z.string(),

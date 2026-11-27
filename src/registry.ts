@@ -1740,6 +1740,11 @@ export class MultiRootRegistry extends Service {
     return this.remoteConfig?.credentialRoot
   }
 
+  /** Exact WSL distribution names with a trusted runtime row; paths and pins never leave the Host. */
+  get remoteWslRuntimeDistributions(): readonly string[] {
+    return Object.keys(this.remoteConfig?.wslRuntimePaths ?? {})
+  }
+
   /**
    * Re-evaluate the remote plane against new live facts, serialized with
    * every other authority transition: teardown (remote-2 listener / remote

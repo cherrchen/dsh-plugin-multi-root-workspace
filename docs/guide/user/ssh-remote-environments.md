@@ -6,10 +6,10 @@ English: [ssh-remote-environments.en.md](./ssh-remote-environments.en.md)
 
 > [!WARNING]
 > **平台与版本前提**：
-> - 仅支持 **Linux** 和 **macOS** 发起端，远端目标主机也仅支持 **Linux** 和 **macOS**（Windows 发起端和 Windows 目标目前均延后或不支持）。
+> - 远端目标主机仅支持 **Linux** 和 **macOS**；Windows 目标仍不支持。Linux/macOS 发起端沿用既有 Personal SSH 路径。Windows 发起端是独立、默认关闭的实验性准入面：必须显式选择 Windows OpenSSH 或受信 WSL 发行版，且每一后端自己的证据齐全后才可生效；这不是 Windows 平台支持声明，也不开放 Windows 目标。
 > - 需要 DSH 运行时在 SSH 支持矩阵内（当前为 `0.2.2-rc.1` ～ `0.2.3-alpha.2`），且宿主安装有对应的四个官方 SSH 可选包（`@deepseek-ai/dsh-ssh`、`dsh-fs-ssh`、`dsh-subprocess-ssh`、`dsh-sandbox-ssh`）。
 >
-> Windows Host 若显示“平台延后”，这是当前支持门禁，不是凭据或 Helper 安装错误。安装 OpenSSH 或 WSL 不会解锁插件的 SSH 功能。
+> 在 Windows Host 上，仅安装 OpenSSH 或 WSL 不会解锁 SSH：还必须在设置中显式选择后端，并由 Host/Registry 完成解析、受保护复读与 remote-2 认证。任一证据不足都会保持关闭，不会自动改拨另一后端。
 
 ## 远端访问边界
 
@@ -26,6 +26,15 @@ English: [ssh-remote-environments.en.md](./ssh-remote-environments.en.md)
 4. 打开管理界面的两种方式：
    - **插件详情页**：开启后设置卡顶部会出现「**SSH 远端 → 管理**」按钮（此入口可在无活动会话时管理全局连接）。
    - **工作区面板**：点击侧栏底部的 **工作区目录（Folders）**（或新会话页工作区行右侧入口）→ 在「远端工作目录」区点击 **管理 SSH 远端…**。
+
+## Windows 发起端后端（仅 Windows Host）
+
+Windows Host 的「SSH 设置」会多出 **发起端** 分类。该分类只出现在插件详情页的全局设置入口；项目级 Workspace Folders 对话框不把它伪装成项目设置。
+
+1. 可选项为 **未选择（停用）**、**Windows OpenSSH（不使用 WSL）**，以及 Host 受信配置中已精确登记的 WSL 发行版。界面不会枚举任意发行版、不会自动探测运行时，也不会显示或保存受信路径、部署 pin 或 SSH 凭据。
+2. 切换或停用前必须再次确认：该操作会退役当前后端代次，活动远端连接可能断开；新后端只有在它自己的独立准入证据全部满足后才生效。B（Windows OpenSSH）与 C（WSL Bridge）的证据互不借用，失败时不自动回退。
+3. 确认后，选择经受保护边车的 scoped RPC 与 CAS 写入，然后由 Host/Registry 重新解析。界面显示的“已保存选择”和“当前生效身份”是两个不同事实：已保存不代表已准入，当前生效身份和后端状态才反映 Registry 投影。
+4. 若显示选择不可信、不可读、发行版无受信运行时、运行时证据不足或并发冲突，按界面提示修复或刷新后重试；不要手工编辑边车或复制他人运行时目录。
 
 ## 安装当前 Profile 的 SSH 依赖
 

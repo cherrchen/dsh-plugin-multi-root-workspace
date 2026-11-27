@@ -232,7 +232,7 @@ function EnabledSshManagementSetting({ client, revision, takeEnableRequest, t }:
     {dialog === 'repair' && blocked ? <SshDependencyDialog view={dependencies} checking={checking}
       error={error} onClose={close} onCheck={recheck} t={t} /> : null}
     {dialog === 'management' ? <SshManagementDialog initialTab="connections" fromSettings sessionId={undefined} ssh={client.management}
-      custodyMode={view?.custodyMode} status={view?.status} dependencies={dependencies}
+      custodyMode={view?.custodyMode} status={view?.status} dependencies={dependencies} settings={client} initiator={view?.initiator}
       overviewError={error} onClose={close} onChanged={recheck} t={t} /> : null}
   </>
 }

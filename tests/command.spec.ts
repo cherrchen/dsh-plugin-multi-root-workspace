@@ -21,6 +21,7 @@ import { SshEnvironmentError } from '../src/remote/ssh-environment.ts'
 import { parseFoldersCommand, renderRootsReport, revealAccepted, revealArgv } from '../src/command.ts'
 import { PANEL_CHANNEL, type PanelRequest, type RootsView } from '../src/contract.ts'
 import { SSH_SETTINGS_CHANNEL } from '../src/remote/personal-contract.ts'
+import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { primaryKey } from '../src/roots.ts'
 import type { RootStatus } from '../src/roots.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
@@ -631,6 +632,72 @@ describe('the panel channel', () => {
     // The primary root is host-derived; a client-named path is out of contract.
     const spoof = await callPanel('remotes', { sessionId: PANEL_SESSION, primaryRoot: '/elsewhere' })
     expect(spoof.error?.code).toBe('panel/bad-request')
+  })
+
+  it.skipIf(process.platform !== 'win32')('manages the Windows SSH initiator only through the scoped settings CAS API', async () => {
+    const personalPath = join(fixture.base, 'private', 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'remote-credentials')
+    await saveWindowsInitiatorSelection(personalPath, 0, null)
+    await mount({ withConnection: true, sessions: false,
+      registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot,
+        wslRuntimePaths: { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) } } } } },
+    })
+    const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
+    const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
+
+    const initial = await call('status')
+    expect(initial.ok).toBe(true)
+    expect(initial.value.initiator).toMatchObject({
+      revision: 1,
+      selection: null,
+      effective: null,
+      wslDistributions: ['Ubuntu 24.04'],
+    })
+    // Names are a Settings projection only: trusted runtime paths and pins stay Host-side.
+    expect(JSON.stringify(initial.value.initiator)).not.toContain('/opt/')
+    expect(JSON.stringify(initial.value.initiator)).not.toContain('a'.repeat(32))
+    expect(JSON.stringify(initial.value.initiator)).not.toContain('b'.repeat(64))
+
+    const selected = await call('sshInitiatorSelect', { revision: 1, choice: { kind: 'windows-openssh' } })
+    expect(selected.ok).toBe(true)
+    expect(selected.value).toMatchObject({
+      revision: 2,
+      selection: { kind: 'windows-openssh' },
+      wslDistributions: ['Ubuntu 24.04'],
+    })
+
+    const stale = await call('sshInitiatorSelect', { revision: 1, choice: null })
+    expect(stale.ok).toBe(false)
+    expect(stale.error?.code).toBe('personal-config-conflict')
+
+    const malformed = await call('sshInitiatorSelect', { revision: 2, choice: { kind: 'wsl', distribution: ' Debian' } })
+    expect(malformed.ok).toBe(false)
+    expect(malformed.error?.code).toBe('panel/bad-request')
+
+    const untrusted = await call('sshInitiatorSelect', { revision: 2, choice: { kind: 'wsl', distribution: 'Debian' } })
+    expect(untrusted.ok).toBe(false)
+    expect(untrusted.error?.code).toBe('wsl-distribution-untrusted')
+
+    // The scoped API is deliberately not the legacy personal-management entry.
+    const legacy = await call('sshState')
+    expect(legacy.ok).toBe(false)
+    expect(legacy.error?.code).toBe('remote-personal-unavailable')
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps the Windows initiator settings endpoint closed on POSIX', async () => {
+    const personalPath = join(fixture.base, 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'remote-credentials')
+    await mount({ withConnection: true, sessions: false,
+      registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot } },
+    })
+    const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
+    const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
+    const status = await call('status')
+    expect(status.ok).toBe(true)
+    expect(status.value.initiator).toBeUndefined()
+    const selected = await call('sshInitiatorSelect', { revision: 0, choice: { kind: 'windows-openssh' } })
+    expect(selected.ok).toBe(false)
+    expect(selected.error?.code).toBe('remote-personal-unavailable')
   })
 
   it.skipIf(process.platform === 'win32')('manages SSH connections from settings without a session and rejects workspace operations', async () => {

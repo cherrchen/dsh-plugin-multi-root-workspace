@@ -27,6 +27,15 @@ Personal SSH is experimental and off by default. Once enabled, the Agent can use
    - **Plugin detail page**: once enabled, a **Remote SSH → Manage** button appears at the top of the card (manages global connections without an active session).
    - **Workspace Folders dialog**: click **Folders** at the bottom of the sidebar (or the New Session hero entry) → under **Remote working directories**, click **Manage SSH remotes…**.
 
+## Windows initiator backend (Windows Host only)
+
+On a Windows Host, **SSH settings** contains an additional **Initiator** section. It appears only in the global Settings entry on the plugin detail page; the project-level Workspace Folders dialog does not present it as project state.
+
+1. The choices are **Not selected (disabled)**, **Windows OpenSSH (no WSL)**, and the exact WSL distributions already registered in trusted Host configuration. The UI does not enumerate arbitrary distributions, probe runtimes automatically, or display/store trusted paths, deployment pins, or SSH credentials.
+2. Switching or disabling requires a separate confirmation: it retires the current backend generation and may disconnect active remote connections. The new backend becomes effective only after all of its own independent admission evidence is present. B (Windows OpenSSH) and C (WSL Bridge) never borrow each other's evidence, and failure never falls back automatically.
+3. After confirmation, the choice is written through the protected sidecar's scoped RPC and CAS, then the Host/Registry resolves it again. **Saved choice** and **Effective identity** are deliberately different facts: saving is not admission; only the effective identity and backend status reflect the Registry projection.
+4. If the UI reports an untrusted or unreadable selection, a distribution without a trusted runtime, insufficient runtime evidence, or a concurrent conflict, repair or refresh as instructed. Do not edit the sidecar by hand or copy another runtime tree.
+
 ## Install the SSH dependencies for the current profile
 
 Installing Multi-root Workspace makes the local workspace features available. After you confirm that you want to enable personal SSH, **Install SSH dependencies** opens automatically if the active profile needs attention. You can close it and check the four packages later in **Manage SSH environments**. If the dependencies are ready, proceed to connection setup.

@@ -304,6 +304,14 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 - 行为证据：B owner/follower 在构造、绑定、复读和 hello 后可 `remoteList`；B 接线期间 sidecar 移动会退役 runtime 且拒绝；C 只有 Bridge ACK 后 ready，loss 后工具准入拒绝且不 redial。跨进程 hello、错误 digest 拒绝、ABA peer 退役与 takeover 新 epoch 仍通过；非 hello `remote-snapshot` 现在按授权域返回，而未登记 endpoint 的 operation 到达 `endpoint-not-registered`。
 - 限制：跨进程测试子进程使用受控 B runtime double 以隔离 remote-2/admission 面；它不构成真实 SSH 网络、Helper、TLS-PSK、Settings、产品旅程、Electron、独立 Linux/macOS/ARM64 或发布验收。W4 仍 BLOCKED。
 
+### W4 阶段 B 接续核对（Settings 与 i18n，非发布决定）
+
+- 设计：ADR-0052 新增「W4 Settings 选择面修订（阶段 B）」。Settings scoped `sshInitiatorSelect` 严格 schema 只接受 unset、`windows-openssh` 或 Host 受信 `wslRuntimePaths` 精确发行版；写入是受保护 `.initiator.json` CAS，随后 `refreshRemotePersonal()` 重新解析。UI 不暴露 runtime path、pin 或凭据，`requirePersonal` 与连接/凭据管理的 win32 拒绝不变。
+- 实现：插件详情页全局 SSH Settings 增加发起端分类，项目级 Workspace Folders 对话框不伪装该项目状态。选择、确认、风险、并发冲突、不可信/不可读选择、stored/effective/status 与常见后端拒绝均八语言化；stored choice 不渲染成准入。
+- RED→green/门禁：Windows scoped API 用例最初因 `initiator` 投影缺席失败，实现后通过；locale parity 初次揭露非英语占位与 `windows-openssh-unavailable` 文案缺失，修正后 `tests/locale-parity.spec.ts` + `tests/client-ssh-panel.spec.tsx` 81/81 通过，后续新增中文插值用例单独通过。`tests/command.spec.ts` 全文件 80 通过/3 跳过；`pnpm lint`、`pnpm typecheck`、`pnpm docs:check`、`git diff --check` exit 0。
+- 明确证据：Windows 用例覆盖首次 B 选择、CAS conflict、畸形发行版 wire 拒绝、无受信行发行版 `wsl-distribution-untrusted`、投影不泄漏 `/opt` path 或 pin；POSIX 用例证明 status 无 initiator 投影且 select 拒绝 `remote-personal-unavailable`。UI 用例覆盖确认前不写、取消不写、确认后精确发送 B/WSL 选择、只列受信 Ubuntu、冲突后要求宿主刷新、中文 WSL 名称插值与后端状态文案。
+- 限制：未启动真实产品 Host 或浏览器；未验证重启后生效、B↔C 产品切换、发行版消失、多 Host、remote tools、Electron 或八语言人工视觉审查。W4 仍 BLOCKED。
+
 ### W4 发布评估输入
 
 基准 `9f4c6ff`；Windows 11 x64、Node `24.22.3`、pnpm `11.25.0`。以下覆盖当前 Windows 环境，不覆盖历史 W4 广扫或独立平台。遥测与其他待验证边界保持可见。
