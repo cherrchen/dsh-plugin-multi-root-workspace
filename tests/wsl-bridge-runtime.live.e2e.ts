@@ -210,8 +210,10 @@ async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle
     expect(stack.registry.remoteManifest?.personalInitiator).toEqual(facts.identity)
     expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
     const plane = (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
-    expect((plane as unknown as { client?: unknown }).client).toBeUndefined()
-    expect((plane as unknown as { server?: unknown }).server).toBeUndefined()
+    expect(plane.client).toBeUndefined()
+    const transport = plane as unknown as { server?: unknown; table?: unknown }
+    expect(transport.server).toBeDefined()
+    expect(transport.table).toBeUndefined()
     await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshState', sessionId: 'live' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
     const runtime = stack.registry.remoteWslInitiatorRuntime
@@ -1204,7 +1206,8 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       console.info(`W3C-ACK-REREAD kind=config-revision owner=personal-config-conflict follower=personal-config-conflict retired=true`)
 
       disarmAckGates()
-      await Promise.all([owner.registry.refreshRemotePersonal(), follower.registry.refreshRemotePersonal()])
+      await owner.registry.refreshRemotePersonal()
+      await follower.registry.refreshRemotePersonal()
       expect(owner.registry.remoteManifestDigest).toBeDefined()
       expect(owner.registry.remoteManifestDigest).toBe(follower.registry.remoteManifestDigest)
       expect(owner.registry.remoteWslInitiatorRuntime).toBeDefined()
@@ -1215,11 +1218,13 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       expect(follower.registry.remoteInitiator).toEqual((await factsFor('Ubuntu')).identity)
       expect(owner.registry.remoteStatus.state).toBe('platform-deferred')
       expect(follower.registry.remoteStatus.state).toBe('platform-deferred')
-      for (const stack of [owner!, follower!]) {
-        const plane = (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane as unknown as { client?: unknown; server?: unknown }
-        expect(plane.client).toBeUndefined()
-        expect(plane.server).toBeUndefined()
-      }
+      const ownerPlane = (owner.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
+      const followerPlane = (follower.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
+      expect(ownerPlane.client).toBeUndefined()
+      expect((ownerPlane as unknown as { table?: unknown }).table).toBeUndefined()
+      expect(followerPlane.client?.epoch).toBe(owner.registry.epoch)
+      await expect(followerPlane.remoteRequest('remote-snapshot', [local.workspace]))
+        .rejects.toMatchObject({ code: 'remote-unavailable' })
 
       expect(owner.registry.authority.kind).toBe('active')
       expect(follower.registry.authority.kind).toBe('follower')

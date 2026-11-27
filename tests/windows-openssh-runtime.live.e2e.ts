@@ -242,15 +242,17 @@ async function openLiveToolHarness(
     expect(stack.registry.authority.kind).toBe('active')
     expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
     const plane = (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
-    expect((plane as unknown as { client?: unknown }).client).toBeUndefined()
-    expect((plane as unknown as { server?: unknown }).server).toBeUndefined()
+    expect(plane.client).toBeUndefined()
+    const transport = plane as unknown as { server?: unknown; table?: unknown }
+    expect(transport.server).toBeDefined()
+    expect(transport.table).toBeUndefined()
     await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshState', sessionId: 'live' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
 
     // TEST-ONLY composition seam required for backend evidence on win32:
-    // production still returns before openOwner/connectFollower. Here the
-    // real remote domain is opened and only the personal-refresh re-entry is
-    // frozen; admission, verification, sandboxing, SFTP and the wire are real.
+    // production remote-2 authenticates hello but does not admit requests.
+    // Here the real remote domain is opened and only the personal-refresh
+    // re-entry is frozen; verification, sandboxing, SFTP and the wire are real.
     const medium = (stack.registry as unknown as { medium?: ReturnType<typeof storeIdentity> }).medium
     expect(medium).toBeDefined()
     const domain = await openAuthorityStorage(stack.ctx, medium!.root, remoteDomainSpec)

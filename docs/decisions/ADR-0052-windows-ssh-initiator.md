@@ -103,3 +103,15 @@ Bridge loss 使精确 slot 及其全部 handles 失效，并清除 plane 的 run
 Windows 特有的认证事实是受保护个人配置的投影而不是一份静态 digest：每次 hello 都重读 initiator sidecar 的 revision/choice，并在读取 personal manifest 前后各证明一次；只有投影仍为 `windows-initiator-runtime-wired`、digest 与当前 snapshot 相同、WSL 运行时（如适用）仍属于当前 slot 时才回答 digest。投影移动（包括 follower 未观察到的同 digest ABA 换绑）立即退役 follower client 并断开 owner 已接入 peers；因此相同 digest 只表示字节相同，不表示旧代次仍可继续说话。
 
 本修订只交付传输认证边界：Windows 不打开 remote grant domain，remote-2 上每个非 `hello` RPC 都固定拒绝 `remote-unavailable`，`hello` 成功不表示 tool、personal management、admission 或 capability ready；公开 Registry 门禁仍要求 `ready`，而 Windows 投影保持 `platform-deferred`。POSIX wire、domain、authority 行为不变。生产 admission、scope 2 remote grant domain、Settings/Electron 与发布门禁不因本修订打开。前述 W2/W3 中“remote-2 缺席”的句子是相应历史阶段的边界记录，以本段为当前传输设计。
+
+### W4 生产准入的后续条件
+
+以下是继续实现和验收的条件，不是当前开启的行为。`classifySshCapability` 的精确 Host 版本、四个 SSH 包的版本与安装身份是宿主前提，不是有效发起端或准入证明。仅允许显式开启的 Windows Personal 模式；不接受客户端提供有效身份、运行时路径、pin、摘要或 `ready`，也不从另一后端借用证据。未实现或未证实的 Windows 分支继续 `platform-deferred`；无选择、解析中、受保护文件不可信、运行时不可用或丢失分别保留当前拒绝诊断。`windows-initiator-runtime-wired` 仍只是投影，不能替换 `ready`。
+
+| 边界 | 开放前必须证明 |
+| --- | --- |
+| B：Windows OpenSSH | 显式选择 `windows-openssh` 后，生产组合成功构造并绑定该代的原生运行时；Host 精确 artifact 与固定 System32 命令核验通过；边车 revision/choice 与受保护个人文件身份/digest 在接线后复读一致。B 没有 Bridge ACK，不得用 C 的 ACK 补证。实际连接还须按原条件核验账户、严格 host key、Helper 与 TLS-PSK。 |
+| C：WSL Bridge | 仅探测选中的确切 WSL2 发行版及 Linux 用户，使用受信 profile 给出的该发行版部署 pin。当前进程对同一 manifest 的 release/nonce/digest ACK 成功，slot 仍可用，configure token、边车 revision/choice 和受保护个人文件身份/digest 复读均一致。两 Host 不得仅凭同一 digest 推断其 Bridge 部署配置相同；须另外验证 Owner/Follower 当前部署一致。丢失或不一致拒绝；不改拨其他发行版、不回退到 B、不重放。 |
+| 共同认证及准入 | owner 在当前 v1 lease/epoch 下打开远端授权域，follower 以当前 v1 代次认证 remote-2；成功 hello 后每条请求仍需对受保护事实、epoch、role 和当前发起端代次复核，且在 owner 的排序准入／提交边界及 follower 用结果前再次校验。相同摘要的 ABA 不继承权限。切换和失联撤销旧运行时；不确定的提交为 `unknown`，不得重放或回滚已确认效果。 |
+
+`requirePersonal` **继续在 Windows 拒绝**。旧入口调 POSIX alias、凭据、配置输出与 SSH 管理路径，不能仅因为 B 或 C 可执行工具就开放。后续 Settings 发起端选择应是独立的、Host 授权的 scoped API，只允许经受保护的 selection store 做 CAS；选择操作不调用旧管理入口，并不能授予工具权限。解绑、删除和重绑等产品管理动作，需要对应 Windows 安全文件写入和后端管理边界的独立验收，不能通过解除旧入口的全局拒绝实现。

@@ -234,6 +234,8 @@ slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge�
 
 接续（基准 `70f6893` 工作区，W4 scope 1：Windows remote-2 认证传输，非生产 admission）：win32 Personal owner 在同一 v1 Registry lease 下打开既有派生 remote-2 endpoint 的第二 listener；wire、store、内核 token peer 校验、v1 epoch、上限与 POSIX 相同，不新增 endpoint、不改 native transport、不打开 remote grant domain。hello digest 每次从受保护 sidecar revision/choice 与 personal manifest 投影重证，投影移动（含同 digest ABA）退役 follower/client peers；每个非 hello RPC 固定 `remote-unavailable`，hello 不代表 tool/personal/admission ready。新增跨真实 Windows 子进程 RED→green 证据：初轮 2/2 失败（follower 无 remote epoch、remote pipe 未监听），实现后新 e2e 2/2 通过；三文件定向组合 14 通过、6 跳过（`remote-multiprocess.e2e.ts` 五项为 win32 平台跳过、原生 WSL probe 一项因未注入 fixture 跳过），`pnpm lint` 与 `pnpm typecheck` 各 exit 0。完整命令、RED 输出、最终 docs/diff 门禁与限制以[交付报告 §4 的 W4 scope 1 接续核对](./2026-11-25-windows-ssh-initiator-report.md#w4-scope-1-接续核对基准-70f6893工作区windows-remote-2-认证传输)为准。protected CAS 边界的实际 in-flight hello 已由 harness-only event-loop interlock 实测（真实 pipe frame 在 CAS 前投递、CAS 后按新事实拒绝）；未证明 in-flight tool/operation 或完整 fault matrix，未覆盖 installed Host、Electron、WSL-side C 生产运行时、独立 Linux/macOS/ARM64 或真实 SSH admission；W4、Windows Native OpenSSH、WSL Bridge 与 Overall 门禁均保持 BLOCKED。
 
+接续（基准 `9f4c6ff`，W4 制品与实机证据更新）：Windows x64 全量质量链及 B/C 的隔离 SSH fixture 复验通过；桌面安装包 `0.2.2-rc.5` 的真实 Desktop Host 经隔离 `desktop` profile 加载本批制品，完成 v1/remote-2 同 epoch hello，非 hello 仍拒绝。详见[交付报告的 W4 发布评估输入](./2026-11-25-windows-ssh-initiator-report.md#w4-发布评估输入)。本阶段仍 BLOCKED：B/C 产品准入、Settings/i18n、完整用户旅程、独立平台与五项独立评审未验收；不改支持范围或发布状态。设计条件见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md#w4-生产准入的后续条件)。
+
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。

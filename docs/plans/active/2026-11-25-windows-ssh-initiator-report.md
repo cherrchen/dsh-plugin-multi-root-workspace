@@ -296,6 +296,33 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 
 真实 no-replace 与真实 SFTP success 已存在，但 interrupt-after-submit/before-hardlink-reply 的不确定性仍是合成证据：random cut 不能把故障精确放在正确 SFTP acknowledgement boundary；deterministic fault proxy 又会改变 fixture protocol/instrumentation。因此继续保持：uncertain outcome 报 `unknown`、绝不 replay、committed outcome 不 rollback。
 
+### W4 发布评估输入
+
+基准 `9f4c6ff`；Windows 11 x64、Node `24.22.3`、pnpm `11.25.0`。以下覆盖当前 Windows 环境，不覆盖历史 W4 广扫或独立平台。遥测与其他待验证边界保持可见。
+
+| 证据项 | 结果 |
+| --- | --- |
+| L6 顺序门禁 | `compat:check`、`lint`、`typecheck`、`build`、`licenses:check`、`docs:check`、`pack:check`、`smoke:packed` 各 exit 0。制品清单 365 成员；真实 `dsh plugin add` 装入隔离 `DSH_HOME`，无 koffi 构建审批；packed battery 122 通过、1 跳过（只有 MSIX `pwsh`，无可用 Windows ACL runner）。 |
+| L1–L3：全量与定向 | `pnpm test` exit 0，164 文件通过／26 跳过，2520 用例通过／542 跳过；SSH 定向套件 exit 0，33 文件通过／12 跳过，398 用例通过／303 跳过。跳过不计为已验证。跨进程 remote-2 及在飞 hello 证据见本节 scope 1。 |
+| L5a：B Windows Node → 同 VM fixture | `tests/windows-openssh-runtime.live.e2e.ts` 最终 exit 0，8/8，51.32s。实测 Helper、TLS-PSK、SFTP、失联与 digest 拒绝，以及已有测试组合下的 `remote_bash`、上传和下载。生产路径 NOT_RUN。 |
+| L5b/d/e：C Windows Node → 同 VM fixture | `tests/wsl-bridge-runtime.live.e2e.ts` 最终 exit 0，22/22，201.49s。实测双发行版同名 alias、Bridge ACK、两边的 Helper/SFTP、stdout cut、精确 SIGKILL、foreign pin、换代及晚 ACK 复读；三项 Debian scoped terminate 均到达故障注入并在显式 refresh 后恢复。两个同进程 Host context 用真实管道验证 C 的 ACK 后同 epoch hello 及 `remote-snapshot` 拒绝。不是 C 跨进程产品或完整远端 cleanup 证据；Windows NTFS 定向通过不补报 packed ACL runner。 |
+| L4 / L5c / 独立目标 | 独立 Linux、macOS、ARM64 与 Windows B/C 至 macOS 均 NOT_RUN；同 VM fixture 不替代独立 Linux。 |
+
+Live 首跑：32223/32225 拒绝连接；B exit 1（8 失败），C 安装前置失败 exit 1（22 用例未进入，未 terminate）。验证原 fixture 配置、fingerprint 和 `sshd -t` 后原样重启 32223；用 `tests/support/wsl-bridge-live-setup.mjs` 与既有 receipts 独立重建 32225，不改原配置或使用个人凭据。恢复后 RED：B 5 通过／3 失败，C 7 通过／15 失败，均为历史 harness 仍断言无 remote-2 server。两套测试改为校验有传输、无 grant table，C 同时校验真机 follower epoch 和非 hello 拒绝；随后用实际 fixture 重跑上述两套 green（C 启用 `DSH_TEST_WSL_BRIDGE_TERMINATE=Debian`）。只修验收断言，生产门禁未动；admitted-tool fixture 仍使用历史测试组合，不能计作产品路径。本轮未运行需单独目标授权的旧 POSIX SSH/Broker live suite。
+
+**Desktop 实物核对。** 安装包 ASAR 与内置 `dsh-desktop-host` 均为 `0.2.2-rc.5`，在精确 Host 合同内；实际可执行文件报告 Electron `44.7.0`、Node `24.21.0`、win32 x64。用安装包的 `dsh plugin --profile desktop add <tarball>` 安装到新建、隔离的 `DSH_HOME`（同时隔离 HOME、APPDATA、LOCALAPPDATA 与 temp）；退出 0，依赖、bundle 登记和安装文件都存在，无构建审批。用同一 Electron 可执行文件按安装包的启动参数和 `ELECTRON_RUN_AS_NODE` 执行其 `dsh-desktop-host` 入口，非独立 Node/web。真实 Host 报 loopback ready、提供本插件客户端注入；隔离受信 profile 通过真实受保护边车选择 B（空 manifest，不拨 SSH），v1/remote-2 epoch 相同，`remote-snapshot` 返回 `remote-unavailable`，收到 shutdown ACK，Host exit 0。一次探针因 worktree 路径拼写不符被 v1 拒绝，改用与 profile 相同的路径拼写后才通过；未改变 Host 实现。隔离环境中 `desktop-product-telemetry` 配置验证失败，`product-analytics` 等待该 service；没有把这两条上游组件记为启动通过。GUI shell 未启动：打包入口会注册 `dsh:` 系统协议，未对当前账户做这类改动。安装 ASAR 的 bundled project 未携带四个可选 SSH 包；未在 Desktop lane 安装它们或验证 TLS 握手。Electron × B/C 的完整 SSH 矩阵格均为 NOT_RUN，不以此加载或 Node fixture 代替。
+
+| 真实产品旅程 | 本批状态 |
+| --- | --- |
+| Settings 首选 B、首选 C，重启后生效 | NOT_RUN：Settings/八语言选择与 scoped RPC 未交付。桌面空 manifest 用的是隔离受信 profile/边车设置，不算 Settings。 |
+| B ↔ C、切换 WSL 发行版 | NOT_RUN：fixture 有代次退役证据，不是产品切换。 |
+| 无效选择、发行版消失 | NOT_RUN：拒绝和失联仅在已列测试范围内验证，未跑 Settings 路径。 |
+| 多 Host 同时打开 | PARTIAL：B 两个源树进程、C 同进程 Host context、安装的 Desktop owner 的真实 pipe 均有各自证据；未跑已安装的双 Host 产品准入。 |
+| `remote_bash`、`remote_copy` | NOT_RUN（产品）；B/C fixture 各自通过真实工具后端，不带产品授权。 |
+| 解绑、删除、重绑 | NOT_RUN：Windows `requirePersonal` 仍拒绝；不调用旧 POSIX 写入和凭据路径。 |
+
+**评审与发布输入。** 当前提交核对了认证接线、ABA 和 epoch 测试、Windows 受保护复读、B 的 SSH/TLS-PSK fixture 与 C 的 WSL pin/ACK 边界；安全、并发/代次、文件安全、SSH/TLS/PSK、WSL 信任边界的完整独立签核均未完成，不作「无未关闭 High/Critical」声明。B、C 的生产 gate 均保持关闭；`classifySshCapability`、`configure` 的准入状态及 `requirePersonal` 不变。后续分后端开放条件见 ADR。W4 仍 BLOCKED；独立平台或目标范围的处置由用户决定。未更新支持平台、版本或 CHANGELOG，未推送、发 PR、打 tag 或发布。
+
 ## 5. 评审
 
 W1 独立评审的同步异常、ACK 合同、结构检查和官方挂载覆盖已处理，见 `4a4bd02` 和计划复验。W2/W3 独立评审没有发现打开现有生产门禁的回归；落实统一发行版名称校验、UTF-16LE 单行、SystemRoot 点分量拒绝、显式 fixture SSH 配置与关闭上界（`246577e`）。中等严重度遗留发现已关闭：有效发起端身份现贯穿 `RemoteControlPlane` 配置、操作前刷新、owner hello 与 `loadPersonalManifest` 的加载/缓存键，owner 与 follower 对同一摘要达成一致；同时关闭 Windows 刷新在平台延期状态下发布空清单的泄漏（configure 后 refresh 直接 `disabled`，含 win32 用例断言）。W4 全量套件发现缺 `initiator-mismatch` 文案，`b7816f8` 补八语言，定向复验通过；当时未重复全量，后续结果见 §4。接续评审：W4 终跑首跑的 4 个失败未在顺序全量复跑复现（已辨识文件隔离通过、第二文件名未知、根因未证实；首跑时段 pack/smoke 在仓库 `.dsh-smoke` 内并发执行，并发归因不成立为定论），未做代码修订；本批 W2.3 偏好持久化（`windows-initiator-selection.ts`＋真实 NTFS 用例）与文档随本报告一并评审。
