@@ -81,6 +81,7 @@ export class RemoteControlPlane {
   /** Serializes async Windows initiator resolutions (probes never overlap). */
   private windowsRefreshChain = Promise.resolve()
   private windowsBridge: { readonly runtime: SshInitiatorRuntime; readonly fingerprint: string } | undefined
+  private windowsFollowerAttempt: object | undefined
   private state: RemoteStatus
   private domain: { close(): Promise<void> } | undefined
   private table: KvTable<string, PersistedRemoteGrants> | undefined
@@ -414,7 +415,11 @@ export class RemoteControlPlane {
     this.liveInitiator = binding?.identity
     this.windowsRevision = binding?.revision
     this.setState('platform-deferred', reason, code)
-    if (moved) changed()
+    if (moved) {
+      this.dropFollower()
+      this.server?.disconnectPeers()
+      changed()
+    }
   }
 
   /** The immutable effective identity also used for personal writes. */
@@ -629,8 +634,19 @@ export class RemoteControlPlane {
    * Open the remote domain and the remote-2 listener under the held lease.
    * Failures degrade the remote side only — the local registry commits normally.
    */
-  async openOwner(ctx: Context, medium: Medium, epoch: string, dispatch: (method: string, args: unknown[], manifestDigest?: string, signal?: AbortSignal) => Promise<unknown>): Promise<void> {
-    if (process.platform === 'win32') return
+  async openOwner(ctx: Context, medium: Medium, epoch: string, dispatch: (method: string, args: unknown[], manifestDigest?: string, signal?: AbortSignal) => Promise<unknown>, ownsV1?: () => boolean): Promise<void> {
+    if (process.platform === 'win32') {
+      if (!this.enabled || this.mode !== 'personal' || ownsV1 === undefined) return
+      await this.closeOwner()
+      try {
+        this.server = await RemoteServer.listen(medium.remoteEndpoint!, {
+          store: medium.id, epoch, manifestDigest: () => ownsV1() ? this.digestForHello() : undefined,
+        }, async () => { throw new RemoteAdmissionError('remote-unavailable', 'Windows SSH admission remains deferred') })
+      } catch {
+        this.logger.warn('multi-root-workspace: Windows remote-2 listener failed; followers cannot reach the remote plane')
+      }
+      return
+    }
     if (!this.enabled || (this.manifest === undefined && !(this.mode === 'personal' && this.state.state === 'config-invalid'))) return
     // A retryable v1 failure keeps this handle open; never stack a second one.
     await this.closeOwner()
@@ -651,13 +667,28 @@ export class RemoteControlPlane {
   }
 
   private digestForHello(): string | undefined {
-    // The diagnostic shared projection is not an owner hello/ACK: no Windows
-    // remote-2 channel exists in W2 even when a manifest digest was published.
-    if (process.platform === 'win32') return undefined
+    if (process.platform === 'win32') return this.windowsDigestForHello()
     if (this.mode !== 'personal') return this.manifestDigest
     const path = this.liveManifestPath ?? this.config?.personalPath
     if (path === undefined) return undefined
     try { return loadPersonalManifest(path, this.personalSnapshot, this.liveInitiator).digest } catch { return undefined }
+  }
+
+  private windowsDigestForHello(): string | undefined {
+    const path = this.liveManifestPath ?? this.config?.personalPath
+    const initiator = this.liveInitiator, snapshot = this.personalSnapshot, revision = this.windowsRevision
+    if (!this.enabled || this.mode !== 'personal' || path === undefined || initiator === undefined || snapshot === undefined
+      || revision === undefined || this.manifestDigest !== snapshot.digest || this.state.code !== 'windows-initiator-runtime-wired'
+      || (initiator.kind === 'wsl' && this.wslInitiatorRuntime === undefined)) return undefined
+    const stillSelected = () => {
+      const { revision: currentRevision, selection } = loadWindowsInitiatorSelection(path)
+      return currentRevision === revision && selection?.kind === initiator.kind
+        && (selection.kind !== 'wsl' || (initiator.kind === 'wsl' && selection.distribution === initiator.distribution))
+    }
+    try {
+      if (stillSelected() && loadPersonalManifest(path, snapshot, initiator) === snapshot && stillSelected()) return snapshot.digest
+    } catch { /* inaccessible or shifted protected facts cannot authenticate hello */ }
+    return undefined
   }
 
   notifyFollowers(): void { this.server?.changed() }
@@ -679,8 +710,11 @@ export class RemoteControlPlane {
    * Follower-side: adopt the remote-2 channel of the just-connected v1 epoch.
    * Never throws — failures become the remote state.
    */
-  async connectFollower(medium: Medium, epoch: string, changed: () => void = () => {}): Promise<void> {
-    if (process.platform === 'win32') return
+  async connectFollower(medium: Medium, epoch: string, changed: () => void = () => {}, followsV1?: () => boolean): Promise<void> {
+    if (process.platform === 'win32') {
+      if (followsV1 !== undefined) await this.connectWindowsFollower(medium, epoch, changed, followsV1)
+      return
+    }
     if (!this.enabled || this.manifest === undefined) return
     try {
       const adopted: { client: RemoteClient | undefined } = { client: undefined }
@@ -713,8 +747,31 @@ export class RemoteControlPlane {
     }
   }
 
+  private async connectWindowsFollower(medium: Medium, epoch: string, changed: () => void, followsV1: () => boolean): Promise<void> {
+    if (this.client !== undefined || this.windowsFollowerAttempt !== undefined || !followsV1()) return
+    const digest = this.digestForHello()
+    if (digest === undefined) return
+    const attempt = {}
+    this.windowsFollowerAttempt = attempt
+    let adopted: RemoteClient | undefined
+    try {
+      const client = await RemoteClient.connect(medium.remoteEndpoint!, medium.id, digest, () => {
+        if (adopted === undefined || this.client !== adopted) return
+        this.client = undefined
+        changed()
+      }, this.requestTimeouts, () => { if (adopted !== undefined && this.client === adopted) changed() })
+      if (client.isClosed || client.epoch !== epoch || this.windowsFollowerAttempt !== attempt || !followsV1() || this.digestForHello() !== digest) {
+        client.close()
+        return
+      }
+      this.client = adopted = client
+    } catch { /* no transport adoption; leave Windows admission deferred */ }
+    finally { if (this.windowsFollowerAttempt === attempt) this.windowsFollowerAttempt = undefined }
+  }
+
   /** The v1 client died: the remote channel dies with it; a new epoch needs a new hello. */
   dropFollower(): void {
+    this.windowsFollowerAttempt = undefined
     const client = this.client
     this.client = undefined
     client?.close()

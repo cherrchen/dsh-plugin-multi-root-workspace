@@ -95,3 +95,11 @@ Bridge loss 使精确 slot 及其全部 handles 失效，并清除 plane 的 run
 远端 Helper 仍有独立的默认 30 秒 lease 与约 10 秒 heartbeat；stdio EOF 可能更早关闭它。fixture 观测只证明被跟踪的精确 `PID:starttick` 实例已退出，不证明触发因果、后代进程清理或远端效果 rollback；没有远端确认时 cleanup 仍为 unknown。
 
 部署决策是无限期原地保留旧 immutable generations：`initialize-wsl-bridge` 只分配新树，不提供自动 GC、容量上限或内建 remove action；磁盘压力必须 fail closed，不得自动删除。out-of-band removal 只能在操作者确认没有任何 config/Host pin 且没有 live runtime 引用该 generation 后进行；当前没有自动化证明该前置条件，本范围也未执行删除。W3-C live 证据记录于[交付报告的收尾核对](../plans/active/2026-11-25-windows-ssh-initiator-report.md#w3-c-收尾核对基准-4306e46)。
+
+### W4 scope 1 修订：Windows remote-2 认证传输（不含生产准入）
+
+在 win32 且 Personal SSH 已启用时，持有同一 v1 Registry lease 的 owner 现在在既有 `storeIdentity(...).remoteEndpoint` 上打开第二个 remote-2 listener。传输复用同一 remote-2 wire、store 校验、内核 token peer 校验、v1 epoch、pending/peer 上限与超时；不新增 endpoint，也不修改 native transport。listener 的 `manifestDigest` 回调与 follower/owner 的 v1 归属回调都是 live check：lease、active epoch 或 follower v1 代次移动后，旧回调结果不得继续认证或采纳 channel。
+
+Windows 特有的认证事实是受保护个人配置的投影而不是一份静态 digest：每次 hello 都重读 initiator sidecar 的 revision/choice，并在读取 personal manifest 前后各证明一次；只有投影仍为 `windows-initiator-runtime-wired`、digest 与当前 snapshot 相同、WSL 运行时（如适用）仍属于当前 slot 时才回答 digest。投影移动（包括 follower 未观察到的同 digest ABA 换绑）立即退役 follower client 并断开 owner 已接入 peers；因此相同 digest 只表示字节相同，不表示旧代次仍可继续说话。
+
+本修订只交付传输认证边界：Windows 不打开 remote grant domain，remote-2 上每个非 `hello` RPC 都固定拒绝 `remote-unavailable`，`hello` 成功不表示 tool、personal management、admission 或 capability ready；公开 Registry 门禁仍要求 `ready`，而 Windows 投影保持 `platform-deferred`。POSIX wire、domain、authority 行为不变。生产 admission、scope 2 remote grant domain、Settings/Electron 与发布门禁不因本修订打开。前述 W2/W3 中“remote-2 缺席”的句子是相应历史阶段的边界记录，以本段为当前传输设计。

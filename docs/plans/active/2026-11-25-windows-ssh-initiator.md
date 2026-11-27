@@ -231,6 +231,9 @@ slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge�
 
 接续（基准 `2836c3d`，真实 Host 启动路径环境建立，非 capability 证据）：deepseek-harness 源码仓库存在于本机开发目录（`master` 处于 `0.2.3-alpha.2` release 合并提交，工作区干净）；依赖修复后 `pnpm dsh --help` 可用，`run-gates` 8 项通过、389 个 client 制品。插件在 HEAD `2836c3d` 以 `pnpm build` 构建（62 ESM 文件）并打包 tarball，在隔离临时 `DSH_HOME` 的 web profile 中经 `dsh plugin add` 安装成功（profile 捆绑 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 与本插件），`dsh web` 达到 ready URL 且无 incompatibility 警告后正常终止。这验证了 Windows Node web Host 的真实插件加载路径——是后续真实验收的入口设施，不构成 SSH capability、Electron、远程连接或任何 B/C 门禁证据；矩阵格状态不变。
 
+
+接续（基准 `70f6893` 工作区，W4 scope 1：Windows remote-2 认证传输，非生产 admission）：win32 Personal owner 在同一 v1 Registry lease 下打开既有派生 remote-2 endpoint 的第二 listener；wire、store、内核 token peer 校验、v1 epoch、上限与 POSIX 相同，不新增 endpoint、不改 native transport、不打开 remote grant domain。hello digest 每次从受保护 sidecar revision/choice 与 personal manifest 投影重证，投影移动（含同 digest ABA）退役 follower/client peers；每个非 hello RPC 固定 `remote-unavailable`，hello 不代表 tool/personal/admission ready。新增跨真实 Windows 子进程 RED→green 证据：初轮 2/2 失败（follower 无 remote epoch、remote pipe 未监听），实现后新 e2e 2/2 通过；三文件定向组合 14 通过、6 跳过（`remote-multiprocess.e2e.ts` 五项为 win32 平台跳过、原生 WSL probe 一项因未注入 fixture 跳过），`pnpm lint` 与 `pnpm typecheck` 各 exit 0。完整命令、RED 输出、最终 docs/diff 门禁与限制以[交付报告 §4 的 W4 scope 1 接续核对](./2026-11-25-windows-ssh-initiator-report.md#w4-scope-1-接续核对基准-70f6893工作区windows-remote-2-认证传输)为准。protected CAS 边界的实际 in-flight hello 已由 harness-only event-loop interlock 实测（真实 pipe frame 在 CAS 前投递、CAS 后按新事实拒绝）；未证明 in-flight tool/operation 或完整 fault matrix，未覆盖 installed Host、Electron、WSL-side C 生产运行时、独立 Linux/macOS/ARM64 或真实 SSH admission；W4、Windows Native OpenSSH、WSL Bridge 与 Overall 门禁均保持 BLOCKED。
+
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。

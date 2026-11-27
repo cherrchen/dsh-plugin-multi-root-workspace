@@ -1759,8 +1759,10 @@ export class MultiRootRegistry extends Service {
       if (this.authorityState.kind === 'follower') {
         await this.remotePlane.connectFollower(this.medium!, this.authorityState.epoch, () => this.notifyRemoteChange())
       } else if (this.authorityState.kind === 'active') {
-        await this.remotePlane.openOwner(this.authorityStorageContext, this.medium!, this.operationEpoch!,
-          (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal))
+        const epoch = this.operationEpoch!
+        await this.remotePlane.openOwner(this.authorityStorageContext, this.medium!, epoch,
+          (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal),
+          () => !this.disposed && this.authorityState.kind === 'active' && this.operationEpoch === epoch && this.lease !== undefined)
       }
     })
     // Notify only on a real rebind — a no-op read must not re-queue the
@@ -1783,6 +1785,13 @@ export class MultiRootRegistry extends Service {
       // The Windows resolution runs its own chain outside serializeAuthority —
       // a WSL probe must never hold the local v1 queue.
       if (!this.disposed) await this.remotePlane.refreshWindowsPersonal(() => this.notifyRemoteChange())
+      const v1 = this.client, generation = this.connectionGeneration
+      if (!this.disposed && v1 !== undefined && this.medium !== undefined && this.authorityState.kind === 'follower') {
+        const epoch = this.authorityState.epoch
+        await this.remotePlane.connectFollower(this.medium, epoch, () => this.notifyRemoteChange(),
+          () => !this.disposed && this.client === v1 && this.connectionGeneration === generation
+            && this.authorityState.kind === 'follower' && this.authorityState.epoch === epoch)
+      }
       return
     }
     await this.serializeAuthority(async () => {
@@ -2767,7 +2776,8 @@ export class MultiRootRegistry extends Service {
       // exactly what a remote-capable follower reports as
       // `owner-without-remote-protocol`. Remote failures degrade only remote.
       await this.remotePlane.openOwner(this.authorityStorageContext, this.medium, epoch,
-        (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal))
+        (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal),
+        () => !this.disposed && this.authorityState.kind === 'active' && this.operationEpoch === epoch && this.lease !== undefined)
       // Remote tools can mount when the owner plane becomes ready.
       this.notifyRemoteChange()
     }

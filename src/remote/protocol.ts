@@ -102,6 +102,7 @@ export class RemoteClient {
     })
   }
   close() { this.channel.destroy() }
+  get isClosed(): boolean { return this.closed }
 }
 
 export class RemoteServer {
@@ -177,6 +178,10 @@ export class RemoteServer {
   }
   changed() {
     for (const peer of this.readyPeers) send(peer, { type: 'change' })
+  }
+
+  disconnectPeers(): void {
+    for (const peer of this.peers) peer.destroy()
   }
 
   close() {
