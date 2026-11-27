@@ -1,10 +1,10 @@
 /** Windows OpenSSH personal runtime: one binary family, one noninteractive environment, exact Host artifacts. */
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { requireHostSshArtifact, loadHostSshProtocol } from '../../compat/ssh-packages.ts'
-import type { SshCapability } from '../../compat/dsh-version.ts'
+import { classifyInstallation, classifySshCapability, sshPackageVersion, sshPrivateCopy, type SshCapability } from '../../compat/dsh-version.ts'
 import { SshEnvironmentError, SshEnvironmentManager, verifySshHostIdentity, type SshEnvironmentManagerOptions } from '../ssh-environment.ts'
 import { managedAlias, toDeploymentManifest, type PersonalEnvironment } from '../personal/config.ts'
 import { installHelper, testConnection, type ConnectionTest, type HelperInstallResult, type SshOperationArgsBuilder } from '../personal/operations.ts'
@@ -156,11 +156,23 @@ export function createWindowsOpenSshInitiator(options: WindowsOpenSshRuntimeOpti
 } {
   const start = options.testing?.start ?? spawnWindowsOpenSsh
   if (options.testing?.start === undefined && process.platform !== 'win32') throw new Error('Windows OpenSSH requires a native Windows host')
+  const gate = options.gate ?? classifySshCapability({
+    platform: process.platform, local: classifyInstallation(), readVersion: sshPackageVersion, privateCopy: sshPrivateCopy,
+  })
+  if (gate.status !== 'eligible') throw new SshEnvironmentError('ssh-capability-absent', 'the exact Host SSH capability is unavailable')
+  // Construction itself pins the Host helper artifact: a backend whose exact
+  // package bytes cannot be read is never a wired generation.
+  requireHostSshArtifact(gate)
   const commands = windowsOpenSshCommands()
+  if (options.testing?.start === undefined) {
+    for (const file of [commands.ssh, commands.keygen, commands.keyscan]) {
+      if (!lstatSync(file).isFile()) throw new SshEnvironmentError('windows-openssh-unavailable', 'the fixed System32 OpenSSH command set is unavailable')
+    }
+  }
   const manager = new SshEnvironmentManager({
     manifest: options.manifest,
     logger: options.logger,
-    ...(options.gate === undefined ? {} : { gate: options.gate }),
+    gate,
     ...(options.resolveGate === undefined ? {} : { resolveGate: options.resolveGate }),
     ...(options.managedKnownHostsFile === undefined ? {} : { managedKnownHostsFile: options.managedKnownHostsFile }),
     custody: 'personal',

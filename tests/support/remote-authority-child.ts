@@ -5,6 +5,16 @@ import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { mountRegistryStack } from './registry-stack.ts'
+const windowsOpenSshFactoryForTesting = () => {
+  let eligible = false
+  const runtime = {
+    get capability() { return eligible ? { eligible: true } : { eligible: false, reason: 'test-not-ready' } },
+    rebind: (manifest: unknown) => { eligible = manifest !== undefined },
+    retireInitiator: () => { eligible = false },
+    disposeAll: async () => {},
+  }
+  return { kind: 'windows-openssh' as const, runtime: runtime as never }
+}
 const { root, primary, manifest, mode, personalPath } = JSON.parse(process.argv[2]!) as { root: string; primary: string; manifest?: string; mode?: string; personalPath?: string }
 const personal = personalPath !== undefined
 const stack = await mountRegistryStack(root, {
@@ -13,7 +23,7 @@ const stack = await mountRegistryStack(root, {
     ? { enabled: true, personalPath }
     : manifest === undefined ? undefined : { enabled: true, manifestPath: manifest },
 }, {
-  ...(personal ? {} : { allowUserOwnedRemoteManifestForTesting: true }),
+  ...(personal ? { windowsOpenSshFactoryForTesting: windowsOpenSshFactoryForTesting as never } : { allowUserOwnedRemoteManifestForTesting: true }),
   beforeGate: async ctx => {
   await ctx.plugin(Projections)
   await ctx.plugin(Sessions)

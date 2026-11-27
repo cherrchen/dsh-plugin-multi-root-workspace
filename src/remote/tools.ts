@@ -59,10 +59,10 @@ export function apply(ctx: Context, config: Config = {}): void {
         runtime = selected
         ownsRuntime = false
       } else if (initiator?.kind === 'windows-openssh' && process.platform === 'win32') {
-        const { createWindowsOpenSshInitiator } = await import('./initiator/windows-openssh-runtime.ts')
-        // Dynamic loading is an await boundary: never construct for a stale reference.
-        if (registry.remoteInitiator !== initiator) return
-        runtime = createWindowsOpenSshInitiator({ ...managerOptions, initiator }).runtime
+        const selected = registry.remoteWindowsOpenSshInitiatorRuntime
+        if (selected === undefined || registry.remoteInitiator !== initiator) return
+        runtime = selected
+        ownsRuntime = false
       } else {
         // POSIX remains exactly the undefined-initiator/non-Windows backend;
         // a Windows identity is never handed to the POSIX factory.

@@ -115,3 +115,13 @@ Windows 特有的认证事实是受保护个人配置的投影而不是一份静
 | 共同认证及准入 | owner 在当前 v1 lease/epoch 下打开远端授权域，follower 以当前 v1 代次认证 remote-2；成功 hello 后每条请求仍需对受保护事实、epoch、role 和当前发起端代次复核，且在 owner 的排序准入／提交边界及 follower 用结果前再次校验。相同摘要的 ABA 不继承权限。切换和失联撤销旧运行时；不确定的提交为 `unknown`，不得重放或回滚已确认效果。 |
 
 `requirePersonal` **继续在 Windows 拒绝**。旧入口调 POSIX alias、凭据、配置输出与 SSH 管理路径，不能仅因为 B 或 C 可执行工具就开放。后续 Settings 发起端选择应是独立的、Host 授权的 scoped API，只允许经受保护的 selection store 做 CAS；选择操作不调用旧管理入口，并不能授予工具权限。解绑、删除和重绑等产品管理动作，需要对应 Windows 安全文件写入和后端管理边界的独立验收，不能通过解除旧入口的全局拒绝实现。
+
+### W4 生产准入开放修订（阶段 A）
+
+本次修订把上一节“后续条件”中的共同准入面落成实现，但不改变其证据标准，也不做发布裁量。Windows Personal 模式仍只接受受保护 sidecar 的显式选择；`requirePersonal` 继续在 win32 拒绝；POSIX 的 wire、manifest/digest、存储域和工具行为不变。
+
+开放的共同判定是：有效发起端 identity、当前代次 runtime、受保护 sidecar revision/choice、受保护 personal 文件身份/digest 和 remote-2/v1 epoch 必须同时属于同一代。`windows-initiator-runtime-wired` 不再只是终态投影：owner 侧只有在该证据链出现后才开始打开 remote grant domain，打开完成后才 `ready`；follower 侧只有 remote-2 hello 以当前 digest/epoch 认证成功后才 `ready`。grant domain 文件存在与否不是授权证明；授权只来自 owner 排序边界和当前 `ready` 状态。hello 之后的 owner snapshot/admission/commit 边界及 follower 使用 admission 前都会再次复读受保护事实；任一复读失败均 fail closed，通常表现为 `config-digest-mismatch` 或 `remote-unavailable`。
+
+B 的独立准入证据是：显式 `windows-openssh` 选择、当前代次 `SshEnvironmentManager` 已由 plane 构造并绑定当前 manifest、Host 精确 `dsh-ssh` artifact 可钉扎、固定 System32 OpenSSH 命令集存在，且接线后两项受保护复读一致。B 没有也不假装有 Bridge ACK。C 的独立准入证据仍是：确切 WSL2 发行版/用户、受信 pin、当前进程 release/nonce/digest ACK、live slot、configure token 与接线后两项受保护复读一致。B/C 的证据互不借用；宿主四个 SSH 包与精确版本只是共同前提，不证明任一后端有效。
+
+保留的 `platform-deferred` 形态语义如下：`windows-initiator-unset` 表示无显式选择；`windows-initiator-resolving` 表示解析或 runtime wiring 正在进行；`manifest-untrusted`、`invalid-manifest`、`manifest-unreadable` 与 `personal-config-conflict` 表示受保护存储事实缺失、畸形、不可读或接线期间移动；`windows-initiator-runtime-unavailable` 表示 B/C 各自 runtime 证据不足或已丢失；WSL probe 的既有拒绝码不变。它们都不会自动重拨、回退后端或继承旧代权限；显式 refresh 才可重新解析。`owner-without-remote-protocol` 与 `config-digest-mismatch` 不是降级形态，而是 wired 证据存在后 transport/admission 尚未认证或 owner 所服务代次不同的状态。

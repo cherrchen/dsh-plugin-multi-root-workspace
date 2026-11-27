@@ -66,6 +66,7 @@ import type { RegistryOperation, RegistryOperationKind } from './registry-operat
 import { RemoteAdmissionError, type RemoteOperation, type RemoteOperationIdentity, type RemoteOperationRequest, type RemoteStatus } from './remote/contract.ts'
 import { effectiveRootAccess } from './contract.ts'
 import type { LocalDestinationAuthority } from './remote/local-sink.ts'
+import { inspectSshProfile } from './compat/ssh-profile.ts'
 import { RemoteControlPlane, type RemoteConfig } from './remote/plane.ts'
 import type { loadDeploymentManifest } from './remote/manifest.ts'
 import { parseRemoteArguments, REMOTE_MUTATION_BUDGET_MS, remoteAdmitSchema, remoteSnapshotSchema, type RemoteMethod } from './remote/protocol.ts'
@@ -504,7 +505,7 @@ export class MultiRootRegistry extends Service {
    * @param ctx - the host context; `storage` and `multiRootScope` are injected.
    * @param config - the patch row's `sharedStorageRoot`, `leasePath`, and `maxAdditionalRoots`.
    */
-  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator } = {}) {
+  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator; windowsOpenSshFactory?: typeof import('./remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator } = {}) {
     super(ctx, 'multiRootRegistry')
     this.authorityStorageContext = ctx
     this.leasePath = config.leasePath
@@ -513,7 +514,7 @@ export class MultiRootRegistry extends Service {
       ? config.promptsRoot
       : undefined
     this.remoteConfig = config.remoteEnvironments
-    this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest, internals.wslInitiatorFactory)
+    this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest, internals.wslInitiatorFactory, internals.windowsOpenSshFactory, () => inspectSshProfile(ctx).gate)
     this.recovery = new RecoveryScheduler({
       enabled: config.backgroundRecovery !== false,
       eligible: () => !this.disposed && (this.authorityState.kind === 'contended'
@@ -1707,6 +1708,11 @@ export class MultiRootRegistry extends Service {
     return this.remotePlane.wslInitiatorRuntime
   }
 
+  /** The current bound Windows OpenSSH initiator runtime, if the plane owns one. */
+  get remoteWindowsOpenSshInitiatorRuntime(): RemoteControlPlane['windowsOpenSshInitiatorRuntime'] {
+    return this.remotePlane.windowsOpenSshInitiatorRuntime
+  }
+
   private readonly remoteListeners = new Set<() => void>()
 
   /** Subscribe to remote plane rebinds and grant removals. */
@@ -1974,6 +1980,11 @@ export class MultiRootRegistry extends Service {
       ? remoteAdmitSchema.parse(await this.remotePlane.remoteRequest('remote-admit', [key, args])) as import('./remote/contract.ts').RemoteAdmission
       : await this.admitRemoteOperation(key, args)
     if (admission.epoch !== this.remoteEpoch()) deny('stale-epoch', 'the remote admission epoch does not match the live channel')
+    try {
+      this.remotePlane.validateWindowsAdmissionCurrent()
+    } catch (error) {
+      deny((error as { code?: string }).code ?? 'remote-unavailable', error instanceof Error ? error.message : String(error))
+    }
     trace('admitted', 'decision=admit')
     const identity: RemoteOperationIdentity = Object.freeze({
       operationId, purpose: request.purpose, toolName: request.toolName, sessionId: request.session!.id,

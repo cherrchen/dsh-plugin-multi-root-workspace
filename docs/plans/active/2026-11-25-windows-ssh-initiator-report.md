@@ -296,6 +296,14 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 
 真实 no-replace 与真实 SFTP success 已存在，但 interrupt-after-submit/before-hardlink-reply 的不确定性仍是合成证据：random cut 不能把故障精确放在正确 SFTP acknowledgement boundary；deterministic fault proxy 又会改变 fixture protocol/instrumentation。因此继续保持：uncertain outcome 报 `unknown`、绝不 replay、committed outcome 不 rollback。
 
+### W4 阶段 A 接续核对（生产准入开放，非发布决定）
+
+- 设计：ADR-0052 新增「W4 生产准入开放修订（阶段 A）」。准入条件为有效 identity + 当前代 runtime + B/C 各自证据 + 两项受保护复读 + 当前 v1/remote-2 epoch；`requirePersonal` 继续拒绝；POSIX 不变。
+- RED→green：新增 `tests/windows-remote-admission.spec.ts` 初次 3/3 失败（B owner/follower 不 ready、B binding 不开始、C owner 不 ready）；实现后 3/3 通过。
+- 定向复跑：`tests/windows-ssh-initiator-host.spec.ts` 12 通过/1 跳过；`tests/windows-remote-multiprocess.e2e.ts` 2/2 通过；`tests/ssh-compat.spec.ts` 7/7；`pnpm lint` 与 `pnpm typecheck` 均 exit 0。
+- 行为证据：B owner/follower 在构造、绑定、复读和 hello 后可 `remoteList`；B 接线期间 sidecar 移动会退役 runtime 且拒绝；C 只有 Bridge ACK 后 ready，loss 后工具准入拒绝且不 redial。跨进程 hello、错误 digest 拒绝、ABA peer 退役与 takeover 新 epoch 仍通过；非 hello `remote-snapshot` 现在按授权域返回，而未登记 endpoint 的 operation 到达 `endpoint-not-registered`。
+- 限制：跨进程测试子进程使用受控 B runtime double 以隔离 remote-2/admission 面；它不构成真实 SSH 网络、Helper、TLS-PSK、Settings、产品旅程、Electron、独立 Linux/macOS/ARM64 或发布验收。W4 仍 BLOCKED。
+
 ### W4 发布评估输入
 
 基准 `9f4c6ff`；Windows 11 x64、Node `24.22.3`、pnpm `11.25.0`。以下覆盖当前 Windows 环境，不覆盖历史 W4 广扫或独立平台。遥测与其他待验证边界保持可见。

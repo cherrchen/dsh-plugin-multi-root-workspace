@@ -19,6 +19,7 @@ import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiato
 import { resolveWindowsInitiator, type WslRuntimePaths } from './initiator/windows-selection.ts'
 import { loadWindowsInitiatorSelection } from './personal/windows-initiator-selection.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './initiator/contract.ts'
+import type { SshCapability } from '../compat/dsh-version.ts'
 import { loadPersonalManifest, type PersonalManifest } from './personal/config.ts'
 import { findBinding, grantState, remoteDomainSpec, REMOTE_TABLE_NAME, type PersistedRemoteGrants } from './records.ts'
 import { RemoteClient, RemoteServer, type RemoteRequestTimeouts } from './protocol.ts'
@@ -82,6 +83,17 @@ export class RemoteControlPlane {
   private windowsRefreshChain = Promise.resolve()
   private windowsBridge: { readonly runtime: SshInitiatorRuntime; readonly fingerprint: string } | undefined
   private windowsFollowerAttempt: object | undefined
+  private windowsOwner: {
+    readonly binding: object
+    readonly generation: object
+    readonly ctx: Context
+    readonly medium: Medium
+    readonly epoch: string
+    readonly dispatch: (method: string, args: unknown[], manifestDigest?: string, signal?: AbortSignal) => Promise<unknown>
+    readonly ownsV1: () => boolean
+  } | undefined
+  private windowsOwnerGeneration = {}
+  private windowsOwnerChain: Promise<void> = Promise.resolve()
   private state: RemoteStatus
   private domain: { close(): Promise<void> } | undefined
   private table: KvTable<string, PersistedRemoteGrants> | undefined
@@ -102,6 +114,13 @@ export class RemoteControlPlane {
       readonly logger: { debug(message: string): void; warn(message: string): void }
       readonly onLoss?: () => void
     }) => SshInitiatorBackend,
+    private readonly windowsOpenSshFactory?: (options: {
+      readonly manifest: DeploymentManifest | undefined
+      readonly logger: { debug(message: string): void; warn(message: string): void }
+      readonly initiator: Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>
+      readonly gate?: SshCapability
+    }) => SshInitiatorBackend,
+    private readonly windowsSshGate?: () => SshCapability | undefined,
   ) {
     this.state = { state: 'disabled' }
     this.enabled = false
@@ -224,6 +243,16 @@ export class RemoteControlPlane {
     return this.liveInitiator?.kind === 'wsl' && this.manifest !== undefined && bridge?.runtime.capability.eligible === true ? bridge.runtime : undefined
   }
 
+  /** The bound Windows OpenSSH runtime owned by the current Windows plane slot, if any. */
+  get windowsOpenSshInitiatorRuntime(): SshInitiatorRuntime | undefined {
+    const bridge = this.windowsBridge
+    return this.liveInitiator?.kind === 'windows-openssh' && this.manifest !== undefined && bridge?.runtime.capability.eligible === true ? bridge.runtime : undefined
+  }
+
+  private windowsRuntimeFor(initiator: WindowsInitiatorIdentity): SshInitiatorRuntime | undefined {
+    return initiator.kind === 'wsl' ? this.wslInitiatorRuntime : this.windowsOpenSshInitiatorRuntime
+  }
+
   /**
    * Windows personal mode: resolve the effective initiator from the
    * protected sidecar — async because a WSL selection is probed. Serialized
@@ -282,64 +311,70 @@ export class RemoteControlPlane {
           changed)
         return
       }
-      if (initiator.kind === 'windows-openssh') {
-        this.dropWindowsBridge()
-        this.publishWindowsPersonal(loaded, { identity: initiator, revision: result.revision },
-          'windows-initiator-runtime-wired', 'the Windows OpenSSH runtime is wired; Windows SSH admission remains deferred', changed)
-        return
-      }
-      if (result.pin === undefined || result.facts === undefined) {
+      if (initiator.kind === 'wsl' && (result.pin === undefined || result.facts === undefined)) {
         this.dropWindowsBridge()
         this.publishWindowsPersonal(undefined, { identity: initiator, revision: result.revision },
           'windows-initiator-runtime-unavailable', 'the WSL Bridge deployment pin is unavailable; Windows SSH admission remains deferred', changed)
         return
       }
 
-      const fingerprint = JSON.stringify({ revision: result.revision, digest: loaded.digest, pin: result.pin, facts: result.facts })
+      const fingerprint = JSON.stringify({
+        revision: result.revision, digest: loaded.digest, kind: initiator.kind,
+        ...(initiator.kind === 'wsl' ? { pin: result.pin, facts: result.facts } : {}),
+      })
       let bridge = this.windowsBridge
       const runtimeInitiator = bridge?.fingerprint === fingerprint ? initiator : result.identity
       if (bridge?.fingerprint === fingerprint && bridge.runtime.capability.eligible) {
         // Stable generation: keep the exact runtime object and digest.
-      } else if (bridge?.fingerprint === fingerprint) {
-        this.dropWindowsBridge()
-        bridge = undefined
       } else {
         this.dropWindowsBridge()
+        bridge = undefined
         this.publishWindowsPersonal(undefined, { identity: result.identity, revision: result.revision },
-          'windows-initiator-resolving', 'the WSL Bridge runtime is being wired', changed)
-        let factory = this.windowsBridgeFactory
-        if (factory === undefined) {
-          try {
-            factory = (await import('./initiator/wsl-bridge-runtime.ts')).createWslInitiator
-          } catch {
-            factory = undefined
-          }
-        }
-        if (!current()) return
-        if (factory === undefined) {
-          this.publishWindowsPersonal(undefined, undefined,
-            'windows-initiator-runtime-unavailable', 'the WSL Bridge runtime is unavailable; Windows SSH admission remains deferred', changed)
-          return
-        }
-        let slot: { readonly runtime: SshInitiatorRuntime; readonly fingerprint: string } | undefined
+          'windows-initiator-resolving', initiator.kind === 'wsl' ? 'the WSL Bridge runtime is being wired' : 'the Windows OpenSSH runtime is being wired', changed)
         let backend: SshInitiatorBackend
+        let slot: { readonly runtime: SshInitiatorRuntime; readonly fingerprint: string } | undefined
         try {
-          backend = factory({
-            facts: result.facts,
-            pin: result.pin,
-            logger: { debug: message => this.logger.debug?.(message), warn: message => this.logger.warn(message) },
-            onLoss: () => {
-              if (slot !== undefined && this.windowsBridge === slot && current()) {
-                this.dropWindowsBridge()
-                this.publishWindowsPersonal(undefined, undefined,
-                  'windows-initiator-runtime-unavailable', 'the WSL Bridge runtime was lost; Windows SSH admission remains deferred', changed)
+          if (initiator.kind === 'windows-openssh') {
+            let factory = this.windowsOpenSshFactory
+            if (factory === undefined) {
+              factory = (await import('./initiator/windows-openssh-runtime.ts')).createWindowsOpenSshInitiator as never
+            }
+            if (!current()) return
+            if (factory === undefined) throw new Error('the Windows OpenSSH runtime is unavailable')
+            backend = factory({
+              manifest: loaded.manifest,
+              logger: { debug: message => this.logger.debug?.(message), warn: message => this.logger.warn(message) },
+              initiator,
+              ...(this.windowsSshGate?.() === undefined ? {} : { gate: this.windowsSshGate()! }),
+            })
+          } else {
+            let factory = this.windowsBridgeFactory
+            if (factory === undefined) {
+              try {
+                factory = (await import('./initiator/wsl-bridge-runtime.ts')).createWslInitiator
+              } catch {
+                factory = undefined
               }
-            },
-          })
+            }
+            if (!current()) return
+            if (factory === undefined) throw new Error('the WSL Bridge runtime is unavailable')
+            backend = factory({
+              facts: result.facts!,
+              pin: result.pin!,
+              logger: { debug: message => this.logger.debug?.(message), warn: message => this.logger.warn(message) },
+              onLoss: () => {
+                if (slot !== undefined && this.windowsBridge === slot && current()) {
+                  this.dropWindowsBridge()
+                  this.publishWindowsPersonal(undefined, undefined,
+                    'windows-initiator-runtime-unavailable', 'the WSL Bridge runtime was lost; Windows SSH admission remains deferred', changed)
+                }
+              },
+            })
+          }
         } catch {
           if (!current()) return
           this.publishWindowsPersonal(undefined, undefined,
-            'windows-initiator-runtime-unavailable', 'the WSL Bridge runtime is unavailable; Windows SSH admission remains deferred', changed)
+            'windows-initiator-runtime-unavailable', initiator.kind === 'wsl' ? 'the WSL Bridge runtime is unavailable; Windows SSH admission remains deferred' : 'the Windows OpenSSH runtime is unavailable; Windows SSH admission remains deferred', changed)
           return
         }
         try {
@@ -347,14 +382,12 @@ export class RemoteControlPlane {
           slot = created
           this.windowsBridge = created
           bridge = created
-          this.publishWindowsPersonal(undefined, { identity: runtimeInitiator, revision: result.revision },
-            'windows-initiator-resolving', 'the WSL Bridge runtime is being wired', changed)
           await backend.runtime.rebind(loaded.manifest)
         } catch {
           if (!current()) return
           if (slot !== undefined && this.windowsBridge === slot) this.dropWindowsBridge()
           this.publishWindowsPersonal(undefined, undefined,
-            'windows-initiator-runtime-unavailable', 'the WSL Bridge runtime is unavailable; Windows SSH admission remains deferred', changed)
+            'windows-initiator-runtime-unavailable', initiator.kind === 'wsl' ? 'the WSL Bridge runtime is unavailable; Windows SSH admission remains deferred' : 'the Windows OpenSSH runtime is unavailable; Windows SSH admission remains deferred', changed)
           return
         }
       }
@@ -364,31 +397,35 @@ export class RemoteControlPlane {
       if (!bridge.runtime.capability.eligible) {
         this.dropWindowsBridge()
         this.publishWindowsPersonal(undefined, undefined,
-          'windows-initiator-runtime-unavailable', 'the WSL Bridge runtime did not acknowledge the current manifest; Windows SSH admission remains deferred', changed)
+          'windows-initiator-runtime-unavailable', initiator.kind === 'wsl' ? 'the WSL Bridge runtime did not acknowledge the current manifest; Windows SSH admission remains deferred' : 'the Windows OpenSSH runtime did not bind the current manifest; Windows SSH admission remains deferred', changed)
         return
       }
       try {
         const sidecar = loadWindowsInitiatorSelection(target!)
         const choice = sidecar.selection
-        if (sidecar.revision !== result.revision || choice?.kind !== 'wsl' || choice.distribution !== initiator.distribution) {
-          throw new ManifestError('personal-config-conflict', 'the Windows SSH initiator selection changed during WSL Bridge acknowledgement')
+        if (sidecar.revision !== result.revision || choice?.kind !== initiator.kind
+          || (choice.kind === 'wsl' && (initiator.kind !== 'wsl' || choice.distribution !== initiator.distribution))) {
+          throw new ManifestError('personal-config-conflict', 'the Windows SSH initiator selection changed during runtime binding')
         }
         const verified = loadPersonalManifest(target!, loaded, initiator)
-        if (verified !== loaded) throw new ManifestError('personal-config-conflict', 'the protected personal SSH config changed during WSL Bridge acknowledgement')
+        if (verified !== loaded) throw new ManifestError('personal-config-conflict', 'the protected personal SSH config changed during runtime binding')
       } catch {
         if (!current()) return
         if (this.windowsBridge !== bridge) return
         this.dropWindowsBridge()
         this.publishWindowsPersonal(undefined, undefined,
-          'personal-config-conflict', 'the protected personal SSH state changed during WSL Bridge acknowledgement; reload and retry', changed)
+          'personal-config-conflict', 'the protected personal SSH state changed during runtime binding; reload and retry', changed)
         return
       }
       if (!current() || this.windowsBridge !== bridge || !bridge.runtime.capability.eligible) return
       this.publishWindowsPersonal(loaded, { identity: runtimeInitiator, revision: result.revision },
-        'windows-initiator-runtime-wired', 'the WSL Bridge runtime is wired; Windows SSH admission remains deferred', changed)
+        'windows-initiator-runtime-wired', initiator.kind === 'wsl' ? 'the WSL Bridge runtime is wired for the current initiator generation' : 'the Windows OpenSSH runtime is wired for the current initiator generation', changed)
     })
     this.windowsRefreshChain = run.then(() => undefined, () => undefined)
     await run
+    // Owner-side grant-domain opening is evidence-gated but asynchronous; a
+    // refresh is not complete until that serialized opening has settled.
+    await this.windowsOwnerChain
   }
 
   /**
@@ -405,20 +442,27 @@ export class RemoteControlPlane {
     reason: string,
     changed: () => void,
   ): void {
+    const wired = code === 'windows-initiator-runtime-wired'
+    const nextState = !wired ? 'platform-deferred'
+      : this.table !== undefined || this.client !== undefined ? 'ready' : 'owner-without-remote-protocol'
     const moved = loaded?.manifest !== this.manifest || loaded?.digest !== this.manifestDigest
       || binding?.identity !== this.liveInitiator
-      || this.state.state !== 'platform-deferred' || this.state.code !== code || this.state.reason !== reason
+      || this.state.state !== nextState || this.state.code !== code || this.state.reason !== reason
     this.manifest = loaded?.manifest
     this.manifestDigest = loaded?.digest
     this.personalRevision = loaded?.revision ?? 0
     this.personalSnapshot = loaded
     this.liveInitiator = binding?.identity
     this.windowsRevision = binding?.revision
-    this.setState('platform-deferred', reason, code)
+    this.setState(nextState, reason, code)
     if (moved) {
       this.dropFollower()
       this.server?.disconnectPeers()
       changed()
+    }
+    if (wired) {
+      const owner = this.windowsOwner
+      if (owner !== undefined) void this.syncWindowsOwnerAdmission(owner, changed)
     }
   }
 
@@ -440,6 +484,22 @@ export class RemoteControlPlane {
     }
   }
 
+  private setWindowsReady(): void {
+    if (process.platform === 'win32' && this.state.code === 'windows-initiator-runtime-wired') {
+      this.setState('ready', this.state.reason, this.state.code)
+    } else {
+      this.setState('ready')
+    }
+  }
+
+  /** Revalidate the protected Windows facts at an owner admission/commit boundary. */
+  validateWindowsAdmissionCurrent(): void {
+    if (process.platform !== 'win32' || !this.enabled || this.mode !== 'personal') return
+    if (this.manifestDigest === undefined || this.digestForHello() !== this.manifestDigest) {
+      throw new RemoteAdmissionError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+    }
+  }
+
   requireReady(): void {
     if (this.state.state !== 'ready') {
       throw new RemoteAdmissionError('remote-unavailable', `the remote control plane is ${this.state.state}${this.state.reason === undefined ? '' : `: ${this.state.reason}`}`)
@@ -449,6 +509,7 @@ export class RemoteControlPlane {
   private requireOwner(): void {
     this.requireReady()
     if (this.table === undefined) throw new RemoteAdmissionError('remote-unavailable', 'the remote grant store is closed')
+    this.validateWindowsAdmissionCurrent()
   }
 
   private grantsOf(key: string): readonly RemoteGrant[] {
@@ -638,13 +699,18 @@ export class RemoteControlPlane {
     if (process.platform === 'win32') {
       if (!this.enabled || this.mode !== 'personal' || ownsV1 === undefined) return
       await this.closeOwner()
+      const generation = this.windowsOwnerGeneration
+      const binding = {}
+      const owner = { binding, generation, ctx, medium, epoch, dispatch, ownsV1 }
+      this.windowsOwner = owner
       try {
         this.server = await RemoteServer.listen(medium.remoteEndpoint!, {
           store: medium.id, epoch, manifestDigest: () => ownsV1() ? this.digestForHello() : undefined,
-        }, async () => { throw new RemoteAdmissionError('remote-unavailable', 'Windows SSH admission remains deferred') })
+        }, dispatch)
       } catch {
         this.logger.warn('multi-root-workspace: Windows remote-2 listener failed; followers cannot reach the remote plane')
       }
+      if (this.windowsOwner === owner) await this.syncWindowsOwnerAdmission(owner)
       return
     }
     if (!this.enabled || (this.manifest === undefined && !(this.mode === 'personal' && this.state.state === 'config-invalid'))) return
@@ -666,6 +732,40 @@ export class RemoteControlPlane {
     }
   }
 
+  /**
+   * Open the remote grant domain only after the Windows evidence chain has
+   * produced a wired generation. The async open is serialized and bounded by
+   * the owner binding/generation captured at openOwner; a stale opener closes
+   * what it opened and publishes nothing.
+   */
+  private async syncWindowsOwnerAdmission(owner: NonNullable<RemoteControlPlane['windowsOwner']>, changed: () => void = () => {}): Promise<void> {
+    const run = this.windowsOwnerChain.then(async () => {
+      const current = () => this.windowsOwner === owner && this.windowsOwnerGeneration === owner.generation && owner.ownsV1()
+      if (!current() || this.digestForHello() !== this.manifestDigest) return
+      if (this.table !== undefined) {
+        if (current() && this.digestForHello() === this.manifestDigest) this.setWindowsReady()
+        return
+      }
+      let domain: { close(): Promise<void> } | undefined
+      try {
+        domain = await openAuthorityStorage(owner.ctx, owner.medium.root, remoteDomainSpec)
+        if (!current() || this.digestForHello() !== this.manifestDigest) {
+          await domain.close().catch(() => {})
+          return
+        }
+        this.domain = domain
+        this.table = (domain as unknown as { table(name: string): unknown }).table(REMOTE_TABLE_NAME) as KvTable<string, PersistedRemoteGrants>
+        this.setWindowsReady()
+        changed()
+      } catch (error) {
+        if (domain !== undefined) await domain.close().catch(() => {})
+        if (current()) this.setState('storage-failed', error instanceof Error ? error.message : String(error))
+      }
+    })
+    this.windowsOwnerChain = run.catch(() => {})
+    await run
+  }
+
   private digestForHello(): string | undefined {
     if (process.platform === 'win32') return this.windowsDigestForHello()
     if (this.mode !== 'personal') return this.manifestDigest
@@ -679,7 +779,7 @@ export class RemoteControlPlane {
     const initiator = this.liveInitiator, snapshot = this.personalSnapshot, revision = this.windowsRevision
     if (!this.enabled || this.mode !== 'personal' || path === undefined || initiator === undefined || snapshot === undefined
       || revision === undefined || this.manifestDigest !== snapshot.digest || this.state.code !== 'windows-initiator-runtime-wired'
-      || (initiator.kind === 'wsl' && this.wslInitiatorRuntime === undefined)) return undefined
+      || this.windowsRuntimeFor(initiator) === undefined) return undefined
     const stillSelected = () => {
       const { revision: currentRevision, selection } = loadWindowsInitiatorSelection(path)
       return currentRevision === revision && selection?.kind === initiator.kind
@@ -700,6 +800,8 @@ export class RemoteControlPlane {
   }
 
   async closeOwner(): Promise<void> {
+    this.windowsOwner = undefined
+    this.windowsOwnerGeneration = {}
     this.server?.close(); this.server = undefined
     const domain = this.domain
     this.domain = undefined; this.table = undefined
@@ -758,6 +860,7 @@ export class RemoteControlPlane {
       const client = await RemoteClient.connect(medium.remoteEndpoint!, medium.id, digest, () => {
         if (adopted === undefined || this.client !== adopted) return
         this.client = undefined
+        if (this.state.state === 'ready') this.setState('owner-without-remote-protocol', 'the remote channel closed', 'windows-initiator-runtime-wired')
         changed()
       }, this.requestTimeouts, () => { if (adopted !== undefined && this.client === adopted) changed() })
       if (client.isClosed || client.epoch !== epoch || this.windowsFollowerAttempt !== attempt || !followsV1() || this.digestForHello() !== digest) {
@@ -765,7 +868,16 @@ export class RemoteControlPlane {
         return
       }
       this.client = adopted = client
-    } catch { /* no transport adoption; leave Windows admission deferred */ }
+      this.setWindowsReady()
+      changed()
+    } catch (error) {
+      if (this.windowsFollowerAttempt === attempt) {
+        const code = (error as { code?: unknown })?.code
+        const message = error instanceof Error ? error.message : String(error)
+        if (code === 'config-digest-mismatch') this.setState('config-digest-mismatch', 'the owner serves a different Windows personal SSH generation')
+        else this.setState('owner-without-remote-protocol', message, 'windows-initiator-runtime-wired')
+      }
+    }
     finally { if (this.windowsFollowerAttempt === attempt) this.windowsFollowerAttempt = undefined }
   }
 
@@ -773,10 +885,15 @@ export class RemoteControlPlane {
   dropFollower(): void {
     this.windowsFollowerAttempt = undefined
     const client = this.client
+    const hadClient = client !== undefined
     this.client = undefined
     client?.close()
-    if (this.enabled && this.manifest !== undefined && this.state.state === 'ready') {
-      this.setState('owner-without-remote-protocol', 'the remote channel closed with the registry connection')
+    if (this.enabled && this.manifest !== undefined && this.state.state === 'ready' && (process.platform !== 'win32' || hadClient)) {
+      if (process.platform === 'win32' && this.state.code === 'windows-initiator-runtime-wired') {
+        this.setState('owner-without-remote-protocol', 'the remote channel closed with the registry connection', this.state.code)
+      } else {
+        this.setState('owner-without-remote-protocol', 'the remote channel closed with the registry connection')
+      }
     }
   }
 

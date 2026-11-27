@@ -7,7 +7,6 @@ import { connectNative, nativeHostAvailability, storeIdentity } from '../src/aut
 import { receive, send } from '../src/authority/protocol.ts'
 import { RemoteClient } from '../src/remote/protocol.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
-import { REMOTE_DOMAIN_NAME } from '../src/remote/records.ts'
 import { RemoteHost } from './support/remote-host.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 
@@ -88,7 +87,7 @@ function expectDistinctPids(...processes: RemoteHost[]): void {
   expect(new Set(pids).size).toBe(pids.length)
 }
 
-windowsTest('owner and follower share an authenticated remote-2 hello while admission stays closed', async () => {
+windowsTest('owner and follower share an authenticated remote-2 hello and admission opens', async () => {
   const personalPath = await selectedPersonalPath()
   const owner = await mount(personalPath), follower = await mount(personalPath)
   expectDistinctPids(owner, follower)
@@ -102,9 +101,8 @@ windowsTest('owner and follower share an authenticated remote-2 hello while admi
   expect(ownerProjection.digest).toMatch(/^[0-9a-f]{64}$/)
   expect(followerProjection.digest).toBe(ownerProjection.digest)
   expect(followerProjection.epoch).toBe(followerDiagnostics.epoch)
-  await expect(owner.request('remote-status')).resolves.toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
-  await expect(follower.request('remote-status')).resolves.toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
-  expect(existsSync(join(fixture.base, 'store', `${REMOTE_DOMAIN_NAME}.json`))).toBe(false)
+  await expect(owner.request('remote-status')).resolves.toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
+  await expect(follower.request('remote-status')).resolves.toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
 
   const medium = storeIdentity(join(fixture.base, 'store'))
   const endpoint = medium.remoteEndpoint!
@@ -115,11 +113,11 @@ windowsTest('owner and follower share an authenticated remote-2 hello while admi
   const direct = await connect(endpoint, medium.id, digest)
   try {
     expect(direct.epoch).toBe(ownerDiagnostics.epoch)
-    await expect(direct.request('remote-snapshot', [fixture.workspace])).rejects.toMatchObject({ code: 'remote-unavailable' })
+    await expect(direct.request('remote-snapshot', [fixture.workspace], digest)).resolves.toMatchObject({ grants: [], manifestDigest: digest })
   } finally {
     direct.close()
   }
-  await expect(follower.request('remote-op', ['read', [REF]])).rejects.toMatchObject({ code: 'remote-unavailable' })
+  await expect(follower.request('remote-op', ['read', [REF]])).rejects.toMatchObject({ code: 'endpoint-not-registered' })
 
   await owner.request('add', [fixture.outside])
   expect(await follower.request('list')).toHaveLength(1)
@@ -201,12 +199,13 @@ windowsTest('protected publication movement retires remote-2 peers and takeover 
   }, 'the follower to take the v1 lease', 30_000)
   expect(successorEpoch).not.toBe(firstEpoch)
 
+  await until(async () => (await follower.request('remote-status')).state === 'ready' ? true : undefined, 'the successor owner to open admission')
   const successorDigest = (await transport(follower)).digest!
   expect(successorDigest).toBe(firstDigest)
   const direct = await connect(endpoint, medium.id, successorDigest)
   try {
     expect(direct.epoch).toBe(successorEpoch)
-    await expect(direct.request('remote-snapshot', [fixture.workspace])).rejects.toMatchObject({ code: 'remote-unavailable' })
+    await expect(direct.request('remote-snapshot', [fixture.workspace], successorDigest)).resolves.toMatchObject({ grants: [], manifestDigest: successorDigest })
   } finally {
     direct.close()
   }
@@ -220,5 +219,4 @@ windowsTest('protected publication movement retires remote-2 peers and takeover 
   }, 'the second follower to adopt the successor remote-2 epoch')
   expect(adoptedEpoch).toBe(successorEpoch)
   expect((await transport(secondFollower)).digest).toBe(successorDigest)
-  expect(existsSync(join(fixture.base, 'store', `${REMOTE_DOMAIN_NAME}.json`))).toBe(false)
 }, 90_000)

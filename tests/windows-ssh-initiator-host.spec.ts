@@ -7,7 +7,7 @@
  * mocked; platform, storage, and the personal stores are real.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,6 @@ import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
-import { REMOTE_DOMAIN_NAME } from '../src/remote/records.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
@@ -88,22 +87,39 @@ const mount = async (
   host: PersonalHost,
   wslRuntimePaths?: Record<string, WslRuntimePaths>,
   wslInitiatorFactoryForTesting?: typeof import('../src/remote/initiator/wsl-bridge-runtime.ts').createWslInitiator,
+  windowsOpenSshFactoryForTesting?: typeof import('../src/remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator,
 ): Promise<RegistryStack> => {
   const stack = await mountRegistryStack(join(fixture.base, 'store'), {
     remoteEnvironments: {
       enabled: true, personalPath: host.personalPath, credentialRoot: host.credentialRoot,
       ...(wslRuntimePaths === undefined ? {} : { wslRuntimePaths }),
     },
-  }, { ...(wslInitiatorFactoryForTesting === undefined ? {} : { wslInitiatorFactoryForTesting }) })
+  }, {
+    ...(wslInitiatorFactoryForTesting === undefined ? {} : { wslInitiatorFactoryForTesting }),
+    windowsOpenSshFactoryForTesting: windowsOpenSshFactoryForTesting ?? fakeB().factory as never,
+  })
   stacks.push(stack)
   return stack
 }
 
 const deferred = (stack: RegistryStack, code: string) => {
+  if (code === 'windows-initiator-runtime-wired') {
+    expect(stack.registry.remoteStatus).toMatchObject({ code })
+    expect(['ready', 'owner-without-remote-protocol']).toContain(stack.registry.remoteStatus.state)
+    return
+  }
   expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code })
 }
-const noRemoteDomain = () => {
-  expect(existsSync(join(fixture.base, 'store', `${REMOTE_DOMAIN_NAME}.json`))).toBe(false)
+const fakeB = () => {
+  let eligible = false
+  const runtime = {
+    get capability() { return eligible ? { eligible: true } : { eligible: false, reason: 'test-not-ready' } },
+    rebind: vi.fn(async (manifest: unknown) => { eligible = manifest !== undefined }),
+    retireInitiator: vi.fn(() => { eligible = false }),
+    disposeAll: vi.fn(async () => {}),
+  }
+  const factory = vi.fn(() => ({ kind: 'windows-openssh' as const, runtime: runtime as never }))
+  return { factory, runtime }
 }
 
 const fakeWsl = () => {
@@ -135,8 +151,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     deferred(owner, 'windows-initiator-runtime-wired')
     expect(owner.registry.remoteManifest?.personalInitiator).toEqual(B)
     expect(owner.registry.remoteManifestDigest).toMatch(/^[0-9a-f]{64}$/)
-    noRemoteDomain()
-    await expect(owner.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
+    await expect(owner.registry.remoteList(fixture.workspace)).resolves.toMatchObject({ grants: [], manifestDigest: owner.registry.remoteManifestDigest })
 
     // A second Host on the same store resolves the same generation
     // independently through the follower path — same digest, its own frozen ref.
@@ -147,8 +162,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(follower.registry.remoteInitiator).not.toBe(owner.registry.remoteInitiator)
     expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
     deferred(follower, 'windows-initiator-runtime-wired')
-    noRemoteDomain()
-    await expect(follower.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
+    await expect(follower.registry.remoteList(fixture.workspace)).resolves.toMatchObject({ grants: [], manifestDigest: owner.registry.remoteManifestDigest })
 
     // Even with an effective identity, direct personal management has no
     // Windows backend — the RPC refuses without reaching exec.
@@ -236,8 +250,14 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(follower.registry.remoteInitiator).not.toBe(earlierFollowerB)
     expect(follower.registry.remoteInitiator).toEqual(B)
     expect(follower.registry.remoteManifestDigest).toBe(firstDigest)
+    // The owner is still on the pre-ABA generation, so its hello cannot
+    // authenticate the follower's new generation even though bytes and digest
+    // are identical. Refreshing the owner, then the follower, converges both.
+    expect(follower.registry.remoteStatus.state).toBe('config-digest-mismatch')
+    await owner.registry.refreshRemotePersonal()
+    await follower.registry.refreshRemotePersonal()
+    deferred(owner, 'windows-initiator-runtime-wired')
     deferred(follower, 'windows-initiator-runtime-wired')
-    noRemoteDomain()
   })
 
   it('retires the bound runtime as soon as a pending resolution supersedes the published selection', async () => {
@@ -317,7 +337,6 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(ownerWsl.runtime.rebind).toHaveBeenCalledTimes(1)
     expect(ownerWsl.runtime.retireInitiator).not.toHaveBeenCalled()
 
-    noRemoteDomain()
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
   })
@@ -394,7 +413,6 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(owner.registry.remoteManifestDigest).toBeUndefined()
     expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
     expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
-    noRemoteDomain()
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
   })
@@ -523,7 +541,6 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(replacement.registry.remoteInitiator).toEqual(B)
     expect(replacement.registry.remoteManifestDigest).toBe(digest)
     deferred(replacement, 'windows-initiator-runtime-wired')
-    noRemoteDomain()
   })
 
   it('applies a pending selection inside a real remoteList before refusing it', async () => {
@@ -551,7 +568,6 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
       await stack.registry.refreshRemotePersonal()
       expect(stack.registry.remoteInitiator).toMatchObject({ kind: 'wsl', distribution, user: expect.any(String) })
       deferred(stack, 'windows-initiator-runtime-unavailable')
-      noRemoteDomain()
-    }
+      }
   }, 60_000)
 })

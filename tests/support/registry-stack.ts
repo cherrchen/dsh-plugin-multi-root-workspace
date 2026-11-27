@@ -62,6 +62,8 @@ export interface RegistryStackOptions {
   useDeploymentManifestForTesting?: boolean
   /** TEST-ONLY: controlled WSL Bridge factory; never part of model/profile configuration. */
   wslInitiatorFactoryForTesting?: typeof import('../../src/remote/initiator/wsl-bridge-runtime.ts').createWslInitiator
+  /** TEST-ONLY: controlled Windows OpenSSH factory; never part of model/profile configuration. */
+  windowsOpenSshFactoryForTesting?: typeof import('../../src/remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator
 }
 
 export async function mountRegistryStack(storeRoot: string, registryConfig: RegistryConfig = {}, options: RegistryStackOptions = {}): Promise<RegistryStack> {
@@ -87,9 +89,9 @@ export async function mountRegistryStack(storeRoot: string, registryConfig: Regi
   const loadRemoteManifest = options.allowUserOwnedRemoteManifestForTesting === true
     ? (path: string) => loadDeploymentManifest(path, { allowUserOwnedForTesting: true })
     : options.useDeploymentManifestForTesting === true ? loadDeploymentManifest : undefined
-  const Registry = loadRemoteManifest === undefined && options.wslInitiatorFactoryForTesting === undefined ? MultiRootRegistry : class DeploymentFixtureRegistry extends MultiRootRegistry {
+  const Registry = loadRemoteManifest === undefined && options.wslInitiatorFactoryForTesting === undefined && options.windowsOpenSshFactoryForTesting === undefined ? MultiRootRegistry : class DeploymentFixtureRegistry extends MultiRootRegistry {
     constructor(scope: Context, config: RegistryConfig) {
-      super(scope, config, { loadRemoteManifest, wslInitiatorFactory: options.wslInitiatorFactoryForTesting })
+      super(scope, config, { loadRemoteManifest, wslInitiatorFactory: options.wslInitiatorFactoryForTesting, windowsOpenSshFactory: options.windowsOpenSshFactoryForTesting })
     }
   }
   const registryFiber = await ctx.plugin(
