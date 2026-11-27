@@ -43,6 +43,7 @@ import {
   type CompatReport,
 } from './compat/dsh-version.ts'
 import { assertAgentPtyMarker } from './compat/pty-marker.ts'
+import { captureSshProfile } from './compat/ssh-profile.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -151,4 +152,9 @@ export function apply(ctx: Context): void {
   // marker contract IS the finding that lane exists to surface.
   assertAgentPtyMarker()
   ctx.plugin(MultiRootCompatService, report)
+  // SSH admission judges only the package identities present when the Host
+  // composition starts. The capture must happen in this first gated row:
+  // dependent rows (the Registry and remote tools) resolve SSH during their
+  // own startup, before their later capture calls would run.
+  captureSshProfile(ctx, report)
 }

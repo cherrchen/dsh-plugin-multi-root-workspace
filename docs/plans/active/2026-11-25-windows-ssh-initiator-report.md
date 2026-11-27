@@ -312,6 +312,14 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 - 明确证据：Windows 用例覆盖首次 B 选择、CAS conflict、畸形发行版 wire 拒绝、无受信行发行版 `wsl-distribution-untrusted`、投影不泄漏 `/opt` path 或 pin；POSIX 用例证明 status 无 initiator 投影且 select 拒绝 `remote-personal-unavailable`。UI 用例覆盖确认前不写、取消不写、确认后精确发送 B/WSL 选择、只列受信 Ubuntu、冲突后要求宿主刷新、中文 WSL 名称插值与后端状态文案。
 - 限制：未启动真实产品 Host 或浏览器；未验证重启后生效、B↔C 产品切换、发行版消失、多 Host、remote tools、Electron 或八语言人工视觉审查。W4 仍 BLOCKED。
 
+### W4 阶段 C 接续核对（真实产品旅程探针，非发布决定）
+
+- 实现/设施：新增 `scripts/probe-windows-product-journeys.mjs`。探针在隔离 `DSH_HOME` 中通过真实 `dsh plugin add` 安装当前插件，再按精确 `0.2.3-alpha.2` 安装四个 SSH peer 包，写入真实 profile patch，使用 `bootProfile()` 的 Host 组合、受保护 personal store、scoped Settings 选择实现、Windows OpenSSH/WSL runtime、fixture sshd 与远端 Helper。它不启动 GUI shell，不读取或复用个人凭据。Windows OpenSSH 不遵循进程内覆盖的用户目录，因此探针只有在显式 `W4_PRODUCT_ALLOW_OPERATOR_SSH_CONFIG=1` 时才向真实用户 SSH config 写一个精确 fixture-only `Host fixture` stanza；退出时仅当内容逐字节未变才删除。本轮结束后已确认该文件不存在。
+- 运行形状：`DSH_HARNESS_REPO=<harness-checkout> W4_FIXTURE_JSON=<authorized-fixture.json> W4_PRODUCT_ALLOW_OPERATOR_SSH_CONFIG=1 W4_PRODUCT_KEEP=1 node --experimental-transform-types scripts/probe-windows-product-journeys.mjs`。本轮进程 exit 0；结构化证据保存在本轮保留的 `%TEMP%\dsh-w4-product-cznSBs\product-journey-evidence.json`。exit 0 只表示探针完成取证，不表示每个附加 shutdown 细胞均已证明；证据内 `host-dispose-multi-host-a` 明确为失败/NOT_RUN。
+- 启动顺序缺陷及修复：首轮真实探针暴露 `multi-root-registry` 早于后续行解析 SSH，而 profile package capture 只在后续行发生，重启后可保持 deferred。现在 compatibility row 在挂载时用同一 startup report 捕获 SSH package identity；`tests/ssh-profile.spec.ts` 新增排序回归，定向结果 1 通过/5 平台跳过。真实探针随后的重启细胞通过。
+- 产品旅程结果：初始未选 fail-closed（`windows-initiator-unset`）；首次选 B 后 `ready/windows-initiator-runtime-wired`；注册 endpoint 后 `remote_bash` stdout 精确等于 token、`remote_copy` committed、远端复读 `copy-verified`。重启后 B 选择仍生效且工具再次通过。B→C(Ubuntu) 与 Ubuntu→Debian 切换均达到 `ready`；切换后旧 endpoint 先正确 `endpoint-withheld`，重新登记后两个发行版的 `remote_bash`/`remote_copy`/verify 均通过。Settings 对无受信行的 `NotARealDistro` 拒绝 `wsl-distribution-untrusted` 且 stored revision/choice 不变。用受保护 sidecar CAS 精确置入“发行版已消失”的事后状态后，真实 Registry 解析为 `platform-deferred/wsl-distribution-unavailable` 且 WSL runtime 不发布。两个同时打开的 Host 均 remote ready，authority 分别为 active/follower，未出现双 owner。
+- 明确边界：这是真实 profile/plugin/Host/runtime/SSH/Helper 证据，但 personal manifest 与 binding 由探针直接写入隔离 store，不是桌面 GUI 点击；多 Host 是同一探针进程内的两个真实 Host composition，不是两个独立 OS 进程。`requirePersonal` 在 win32 仍按设计拒绝，因此解绑/删除/重绑为 BLOCKED/NOT_RUN，未用 POSIX 管理路径替代。owner Host 的 in-process fiber shutdown 在先行运行中保持 pending，本轮未再等待或伪装通过；这不是产品旅程矩阵的放行证据，列入后续评审。Electron、独立 Linux/macOS/ARM64、GUI shell、八语言人工视觉审查与五项独立评审仍 NOT_RUN。
+
 ### W4 发布评估输入
 
 基准 `9f4c6ff`；Windows 11 x64、Node `24.22.3`、pnpm `11.25.0`。以下覆盖当前 Windows 环境，不覆盖历史 W4 广扫或独立平台。遥测与其他待验证边界保持可见。
@@ -330,12 +338,12 @@ Live 首跑：32223/32225 拒绝连接；B exit 1（8 失败），C 安装前置
 
 | 真实产品旅程 | 本批状态 |
 | --- | --- |
-| Settings 首选 B、首选 C，重启后生效 | NOT_RUN：Settings/八语言选择与 scoped RPC 未交付。桌面空 manifest 用的是隔离受信 profile/边车设置，不算 Settings。 |
-| B ↔ C、切换 WSL 发行版 | NOT_RUN：fixture 有代次退役证据，不是产品切换。 |
-| 无效选择、发行版消失 | NOT_RUN：拒绝和失联仅在已列测试范围内验证，未跑 Settings 路径。 |
-| 多 Host 同时打开 | PARTIAL：B 两个源树进程、C 同进程 Host context、安装的 Desktop owner 的真实 pipe 均有各自证据；未跑已安装的双 Host 产品准入。 |
-| `remote_bash`、`remote_copy` | NOT_RUN（产品）；B/C fixture 各自通过真实工具后端，不带产品授权。 |
-| 解绑、删除、重绑 | NOT_RUN：Windows `requirePersonal` 仍拒绝；不调用旧 POSIX 写入和凭据路径。 |
+| Settings 首选 B、首选 C，重启后生效 | PASS（限定）：真实安装 profile/Host composition、scoped Settings 写入与受保护边车路径；B 首选、重启后生效、B→C 均有证据。不是桌面 GUI 点击。 |
+| B ↔ C、切换 WSL 发行版 | PASS（限定）：B→Ubuntu 与 Ubuntu→Debian 均 ready；旧 endpoint 正确 withheld，重新登记后工具通过。 |
+| 无效选择、发行版消失 | PASS（限定）：无受信行选择在 Settings 拒绝且不写；消失发行版以受保护 sidecar CAS 置入事后状态，真实解析 fail-closed。未真实注销操作员 WSL 发行版。 |
+| 多 Host 同时打开 | PASS（限定）：同一探针进程内两个真实 Host composition 均 ready，authority 为 active/follower；非两个独立 OS 进程，owner shutdown 未证明。 |
+| `remote_bash`、`remote_copy` | PASS（限定）：B、重启后的 B、C/Ubuntu、C/Debian 均完成 exec、upload commit 与远端内容复读；目标为授权同 VM fixture。 |
+| 解绑、删除、重绑 | BLOCKED/NOT_RUN：Windows `requirePersonal` 仍按设计拒绝；未调用旧 POSIX 写入和凭据路径。 |
 
 **评审与发布输入。** 当前提交核对了认证接线、ABA 和 epoch 测试、Windows 受保护复读、B 的 SSH/TLS-PSK fixture 与 C 的 WSL pin/ACK 边界；安全、并发/代次、文件安全、SSH/TLS/PSK、WSL 信任边界的完整独立签核均未完成，不作「无未关闭 High/Critical」声明。B、C 的生产 gate 均保持关闭；`classifySshCapability`、`configure` 的准入状态及 `requirePersonal` 不变。后续分后端开放条件见 ADR。W4 仍 BLOCKED；独立平台或目标范围的处置由用户决定。未更新支持平台、版本或 CHANGELOG，未推送、发 PR、打 tag 或发布。
 
