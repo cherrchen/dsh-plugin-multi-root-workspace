@@ -312,24 +312,93 @@ Strict maintenance SSH to the same Debian 13.7 x64 target later recovered. After
 - Third, one `wsl-bridge-runtime` case and three `wsl-deployment` cases either lacked `wsl.exe` on native Linux or were explicitly rejected by the win32 guard. These tests entered Windows-specific paths on Linux and are not evidence of a native POSIX behavior regression, but they still counted as FAIL in the full result; no tests were changed or skipped. Fourth, the single `remote-personal-ops` R6 case produced `credential secret is missing` instead of the expected remote key refusal; both the full and focused two-file runs reproduced it (the focused run was 81 PASS / 1 FAIL). The same symptom is also recorded in earlier WSL test evidence. Isolated instrumented in-place and atomic-replacement cases both passed; in the in-place case the mtime changed, so the same-identity-cache hypothesis remains unconfirmed. That result neither establishes a fix nor rules out a regression. No production change was made. The original full red result is preserved, and the full suite was not rerun after diagnostics.
 - User-owned scratch now also contains the user-space bubblewrap extraction and follow-up diagnostic logs; the residue inventory in the previous subsection remains the historical last-verifiable state.
 
+### W4 closeout stage 1: C live repeatability and timing
+
+On clean `7473ee7`, we ran five consecutive serial repetitions against the same VPS fixture with `DSH_TEST_WSL_BRIDGE_TERMINATE=Debian`. Source, fixture configuration and test parameters were unchanged. Earlier independent review runs both finished 21/22; the Debian idle-Helper stdout-cut case failed in 24.2 s in one of them. These earlier observations are not part of the five-run denominator.
+
+The network sampler used the pinned `fixture` alias with multiplexing disabled. TCP connect is the local `connect` callback latency, including lookup and the client stack; it is not end-to-end RTT. SSH echo RTT is the round trip for individual tokens over one authenticated session, excluding the warm-up. Fresh SSH includes process start, handshake, authentication and command execution. Values are `n: min/p50/p95/max` in ms (nearest-rank quantiles).
+
+| Client → target | TCP connect | SSH echo RTT | Fresh SSH |
+| --- | --- | --- | --- |
+| Windows → same VM | 24: 0.9/1.5/2.8/4.5 | 24: 0.5/1.1/4.3/4.6 | 24: 200.5/247.5/304.6/393.0 |
+| Windows → VPS | 24: 0.5/1.7/3.2/6.3 | 24: 134.2/136.7/432.1/444.3 | 24: 1348.1/1868.8/4163.5/4514.7 |
+| Ubuntu WSL → same VM | 24: 0.2/0.6/4.9/8.4 | 24: 0.9/1.5/2.1/2.4 | 24: 229.8/265.2/300.5/325.2 |
+| Ubuntu WSL → VPS | 24: 0.7/1.1/2.8/3.4 | 24: 107.4/109.7/112.8/117.3 | 23: 1423.2/1746.8/3283.8/4073.6 |
+| Debian WSL → same VM | 24: 0.8/1.5/8.8/18.1 | 24: 0.7/1.1/2.1/2.3 | 24: 210.3/236.0/270.7/290.3 |
+| Debian WSL → VPS | 24: 3.3/6.6/11.2/16.5 | 24: 67.5/69.1/90.2/95.4 | 24: 1048.9/1433.2/2811.4/3178.6 |
+
+The first burst of bare TCP connections triggered the VPS fixture sshd's no-auth penalty, confirmed by the server log. The immediately following Ubuntu and Debian fresh-SSH batches (21/24 and 17/24 failures respectively) are excluded from the table. A separate SSH-only sample after cooldown still had one Ubuntu exit 255, retained in its attempt count; its cause is unknown. Strict authentication was confirmed for both Windows paths and Ubuntu→VPS before the five repetitions. Server logs during the repetitions show deferred penalty records but no penalty drops. No daemon limits were changed.
+
+| Lifecycle case (distribution) | 1 (s) | 2 (s) | 3 (s) | 4 (s) | 5 (s) | Failures |
+| --- | --- | --- | --- | --- | --- | --- |
+| stdout-cut / explicit rebind (Ubuntu) | P 5.316 | P 2.336 | P 2.200 | P 2.330 | P 2.343 | 0/5 |
+| stdout-cut / explicit rebind (Debian) | P 1.671 | P 1.968 | P 1.804 | P 1.974 | P 2.024 | 0/5 |
+| exact SIGKILL (Ubuntu) | P 1.815 | P 1.861 | P 1.643 | P 2.035 | P 1.960 | 0/5 |
+| exact SIGKILL (Debian) | P 1.497 | P 1.746 | P 1.561 | P 1.630 | P 1.966 | 0/5 |
+| SIGKILL / ACK-only (Ubuntu) | P 4.792 | P 8.779 | P 6.581 | P 4.691 | P 6.727 | 0/5 |
+| SIGKILL / idle (Ubuntu) | P 27.863 | P 23.023 | P 28.323 | P 21.226 | P 24.867 | 0/5 |
+| SIGKILL / in-flight (Ubuntu) | P 23.917 | P 13.666 | P 18.708 | P 14.603 | P 14.041 | 0/5 |
+| SIGKILL / ACK-only (Debian) | P 11.595 | P 12.876 | P 10.580 | P 9.957 | P 12.946 | 0/5 |
+| SIGKILL / idle (Debian) | P 22.940 | P 15.304 | P 18.047 | P 15.814 | P 20.825 | 0/5 |
+| SIGKILL / in-flight (Debian) | P 16.767 | P 17.531 | P 20.495 | P 17.054 | P 17.265 | 0/5 |
+| stdout-cut / idle (Ubuntu) | P 15.668 | P 30.283 | P 28.351 | P 31.556 | P 26.039 | 0/5 |
+| stdout-cut / idle (Debian) | P 37.342 | P 21.180 | P 27.862 | P 25.078 | P 22.219 | 0/5 |
+| Debian terminate / ACK-only | P 31.026 | P 31.461 | P 32.343 | P 33.552 | P 33.073 | 0/5 |
+| Debian terminate / idle | P 40.600 | P 40.512 | P 40.081 | P 36.704 | P 41.023 | 0/5 |
+| Debian terminate / in-flight | P 40.776 | P 34.766 | P 48.722 | P 40.488 | P 45.851 | 0/5 |
+| Full C (passes / duration) | 22/22 / 501.59 | 22/22 / 455.94 | 21/22 / 447.03 | 22/22 / 467.43 | 22/22 / 475.87 | 1/5 runs |
+
+The sole failure in run 3 was a different case: Ubuntu `ACKs the current owner generation and executes direct and admitted tool evidence` (7.570 s). Its first `helper.open` in `directRuntimeEvidence` returned `wsl-bridge-operation-failed`; there is no inner error available for attribution. Debian idle stdout-cut exact Helper exit observations were 2209/1377/1739/1652/2277 ms, with no probe errors. Ubuntu observations were 2410/13333/14992/14609/1783 ms, with 0/2/2/2/0 probe errors. Two failed probes consumed observer budget but did not fail those cases; neither the earlier Debian failure nor the new Ubuntu Helper-open failure can be attributed to that observation.
+
+Temporary Node Inspector timing points on unchanged source captured a separate focused run covering both idle stdout-cut cases on each topology: both runs had 2 PASS, 0 FAIL, and 20 filtered. Timing is relative to stdout cut except for refresh, which is measured separately. Registry time is when the poll saw withholding. Independent SSH confirmation of the exact Helper instance leaving is an upper bound, not the process exit time.
+
+| Target / initiating distribution | Local Bridge invalidation (ms) | Registry withheld (ms) | Exact Helper exit observed (ms) | Explicit refresh (ms) |
+| --- | --- | --- | --- | --- |
+| VPS / Ubuntu | 41 | 143 | 1701 | 1707 |
+| VPS / Debian | 29 | 136 | 3024 | 1662 |
+| same VM / Ubuntu | 22 | 129 | 519 | 1524 |
+| same VM / Debian | 42 | 150 | 613 | 1836 |
+
+In all four traces, even the interval from the pre-open scan completing to injection was under 10 s. Local runtime loss followed Bridge channel closure without waiting for the roughly 10 s first heartbeat or the 30 s lease. Exact exit was observed before the lease could expire; heartbeat arrival and the cause of remote exit were not measured. VPS overhead was concentrated in the independent SSH observation, not in local loss or refresh. The earlier Debian case's 24.2 s wall-clock time was shorter than the 32 s observer deadline, so it cannot be described as deadline exhaustion.
+
+Disposition: use the evidence downgrade allowed by option (b), without claiming that observation over a real network is infeasible. The five runs did not reproduce the earlier Debian failure. The evidence supports neither a tolerance change under (a) nor a confirmed semantic bug under (c). No deadline, test, or production change was made; three consecutive post-adjustment greens were not obtained. Scratch evidence: `network*.jsonl`, `c-base-{1..5}.{log,json,exit}`, and `c-trace-{vps,loop}.{log,jsonl}`. Fixture material stays outside Git.
+
+### W4 closeout stage 2: R6 investigation
+
+Native Debian x64, Node `24.22.3`, pnpm `11.25.0`, `umask 022`: separate clean archives compared the feature base `287b39a` (804/804 paths, executable bits and blob hashes) with `91e5b75` (850/850; only the report differs from `7473ee7`). Frozen install exited 0 in both. Isolated R6 passed 1/1 on both; the uninstrumented two-file run was 78/78 at the base and 81/82 at HEAD (only R6 failed). With read-only filesystem event instrumentation (real stat unchanged), five two-file runs reproduced `credential-not-found` 2/5 at the base and 3/5 at HEAD. A separate forced run on each revision held reported mtime constant for the same inode and was deterministically red; neither isolated nor forced runs are included in the five-run counts.
+
+Natural RED at HEAD, relative to the in-place test config write: the password file was created at −1,288 µs, its metadata at −829 µs, and a read cached the placeholder credential at −672 µs. At t=0 the config was written with the new ID. The +111 µs `lstat` still saw the same device, inode, 479-byte size, mode, owner and mtime, and the sidecar and directory identities also matched. Credential metadata was read at +236 µs, but `sshAccessKeyInstall` took the stale ID from the config cache and `secretFileOf()` returned nothing. It threw `credential-not-found` before reading the password file, generating an access key, or attempting SSH. In a natural green run, mtime advanced 4 ms, so the config and correct password file were read. Natural failures on both revisions rule out a Windows-initiator regression, premature password deletion and an upstream SSH fault for this symptom.
+
+R6's equal-length in-place overwrite bypassed the documented production publication contract: POSIX `writeProtected()` writes a new mode-0600 file and renames it atomically within the directory (see [ADR-0049](../../decisions/ADR-0049-ssh-custody-modes.md)). Only the fixture changed, to write `.next` and rename. Remote refusal, orphan-key and environment-removal checks are unchanged, as are production POSIX, cache, admission and credential behavior. With the same mtime injection on the 850/850 verified candidate, the file remained 479 bytes but its inode changed, the password was read, and access-key counts were 0→1→0→1→0 without deleting the password. Targeted RED→GREEN: 1/1, exit 0. Eight-file POSIX regression: 282 PASS / 4 skip, exit 0. Scratch logs: `r6-{pre,head}-paired-trace.log` and `r6-candidate/{result,trace}.log`; no secret bytes or real credentials.
+
+### W4 closeout stage 3: Native Linux suite and Windows regression checks
+
+Candidate tree `242db2aa02a1d79e8b8a5689daf9244428ec67ea` adds only two test platform guards to R6 commit `2d6597a`. A fresh `git archive` extraction matched all 850/850 tracked paths, executable bits and Git blob SHA-1s. NUL manifest SHA-256: `de6e9523c63af23d9225783fbc683a9334cfd638e32ab31de3910025f5470354`. The real child-launch test in `wsl-bridge-runtime` requires Windows `SystemRoot`; the three `initializeWslBridge` tests in `wsl-deployment` enter an explicit native-Windows guard. Only those four cases use `skipIf(process.platform !== 'win32')`. Synthetic Bridge, argv, pin and artifact checks still run on Linux; Windows assertions and production code are unchanged.
+
+VPS setup reused the previously verified Debian `bubblewrap_0.12.0-1~deb13u1_amd64.deb` (see the resized rerun), checking SHA-256 `70aca4fa8daeacb677ec00e8063eb586f08ae3d94b1f11e684370b5524c43431` before extracting with `dpkg-deb -x` to scratch `bwrap-local/`. With its `usr/bin` prepended, `bwrap --version` and `bwrap --ro-bind / / /bin/true` passed. The harness uses `umask 022`; `077` masks the expected `0640` to `0600` in the symlink-mode test, which was left unchanged. The existing user-space Node `24.22.3`, pnpm `11.25.0` and Git `2.47.3` were reused; no system packages, sshd or firewall changed.
+
+`pnpm install --frozen-lockfile --network-concurrency=1 --child-concurrency=1`, `pnpm build`, and `DSH_TEST_FIXTURE_PARENT=/var/tmp pnpm test --maxWorkers=1 --no-file-parallelism` all exited 0. The full suite finished in 361.69 s: **178 files passed / 13 skipped; 2,862 PASS / 0 FAIL / 212 skip (3,074 tests)**. The first scratch wrapper omitted a `shift` and invoked the system `install` before pnpm ran. In the corrected attempt, maintenance SSH disconnected during the test, but the same running process finished and its exit 0 and complete JSON were recovered on reconnect. No concurrent or replacement test was started. Comparing named cases with the previous red run: the bwrap launcher, umask-sensitive test, and R6 moved from FAIL to PASS; four Windows-specific cases moved from FAIL to platform skip; eight previous skips passed (`authority-boundaries` 2, `missing-deny-root` 3, `parity-matrix` 2, current Auto Review PTC 1). No other test statuses changed. `native-vitest.json` SHA-256: `988127d390f1773b065ad47ff2531049ae01902ba3d07da4be240437937914bc`.
+
+On Windows, `lint`, `typecheck`, `docs:check`, and `git diff --check` exited 0 on the same candidate. The SSH/remote/WSL/SFTP filename selection covered 58 files: 38 passed / 20 skipped, 415 PASS / 386 skip, exit 0; its selection differs from the earlier 53-file run. Against the same independent VPS, B passed 8/8 in 159.59 s and C 22/22 in 524.61 s, both exit 0, with scoped Debian terminate enabled. Live test files did not change. Keep the same-VM targeted timing runs separate from the VPS results. This green run neither erases the stage-1 failures nor constitutes three post-adjustment greens. Installed product, Electron, GUI, macOS, ARM64, and independent installed OS-process lanes were not rerun; prior NOT_RUN entries remain. Raw evidence: `native-resume-test-remote.log`, `native-vitest.json`, `windows.log`, `win-vps-{b,c}.log`.
+
 ## W4 release assessment inputs
 
 ### Current W4 inputs (2026-11-28)
 
-The following matrix is the current frozen input after the phase-3 fixes and independent VPS evidence. It is not a release decision, version/support declaration, or external signoff.
+The following matrix is frozen at the W4 native closeout verification. It is not a release decision, version/support declaration, or external signoff.
 
 | Evidence item | Current result |
 | --- | --- |
 | L1 Windows full and SSH-targeted suites | PASS (limited): full `pnpm test` passed 166 files with 25 skipped and 2,534 tests with 540 skipped; SSH-targeted passed 40 files with 13 skipped and 516 tests with 323 skipped. Skips are not acceptance, and the scope is the current supported Windows environment. |
 | L2 Windows real-source cross-process v1/remote-2 and installed same-process dual Host | PASS (limited): real-source cross-process v1/remote-2, same-epoch follower, and v1 takeover tests passed; installed same-process dual-Host active/follower and actual shutdown passed. Independent OS-process installed product journey NOT_RUN. |
 | L3 Settings/i18n/transfer-fault surface | PASS (limited): scoped Settings CAS, trust allowlist, stale-revision rejection, bundled eight-language key parity, and transfer/fault checks passed; human GUI shell and manual i18n review NOT_RUN. |
-| L4 independent platforms | PARTIAL / full-suite FAIL: native Debian x64 archived-source verification, frozen dependency install, and build passed; the full suite exited 1 with 2,851 PASS / 7 FAIL / 216 skip. Five failed files contain seven failed tests in total, without double-counting; R6 remains outstanding along with Windows-specific fixture applicability. Details are linked in [W4 independent Linux VPS evidence](#w4-independent-linux-vps-evidence). macOS/ARM64 remain NOT_RUN; WSL is not a native run. |
-| L5a Windows Node B → independent Linux | PASS (limited): direct Debian x64 8/8 live and B/restart installed journeys passed. The earlier same-VM PASS remains separate; Electron B NOT_RUN. |
-| L5b Windows Node C → independent Linux, two distributions | PASS (limited): direct Debian x64 22/22 live, including all three scoped Debian terminate cases, and installed B→C plus Ubuntu→Debian passed. The earlier same-VM PASS remains separate; Electron C NOT_RUN. |
+| L4 independent platforms | PASS (native Debian x64 only): 850/850 archive verification, frozen install, build, and full native suite exit 0, with 2,862 PASS / 0 FAIL / 212 skip. R6 was a pre-existing fixture bug. See [closeout stage 3](#w4-closeout-stage-3-native-linux-suite-and-windows-regression-checks) for the four Windows-only guards and environment setup. macOS/ARM64 remain NOT_RUN; WSL is not a native run. |
+| L5a Windows Node B → independent Linux | PASS (limited): final direct Debian x64 live run 8/8. Earlier B/restart installed journey and same-VM evidence remain separate; Electron B NOT_RUN. |
+| L5b Windows Node C → independent Linux, two distributions | PARTIAL (repeatability not established): final direct live run 22/22, including three scoped Debian terminate cases; earlier installed B→C and Ubuntu→Debian evidence stands. Four of five unchanged runs passed; one Ubuntu Helper open failed and the earlier Debian idle stdout-cut failure did not recur. See [closeout stage 1](#w4-closeout-stage-1-c-live-repeatability-and-timing). Same-VM evidence remains separate; Electron C NOT_RUN. |
 | L5c Windows B/C → macOS | NOT_RUN. |
 | L5d dual-distribution same-alias isolation | PASS (limited): Ubuntu/Debian used the same alias with independent authorized clients and distinct hostname spellings to the same independent SSH service; mismatch, pin no-fallback, and four switches were evidenced. |
 | L5e NTFS protected files, runtime loss/recovery, and owner actual shutdown | PASS (limited): NTFS protected files, runtime loss/recovery, and actual owner shutdown passed, while the MSIX ACL packed runner remains skipped; independent-target runtime loss/explicit recovery and bounded exact Helper exit are evidenced. The product copy reported `staging=residual`; arbitrary remote cleanup is not proven. |
-| L6 whole gate chain | PASS (phase-3 baseline `11b9218`): `compat:check`/`lint`/`typecheck`/`build`/`licenses:check`/`docs:check`/`pack:check`/`smoke:packed`/`pnpm test` all exited 0, including the named skips and isolated packed-load evidence above. For this evidence update, `lint`, `typecheck`, `docs:check`, `git diff --check`, and focused Windows Vitest (4 files, 65/65) all exited 0; this historical full chain was not rerun. |
+| L6 whole gate chain | PASS (full-chain baseline `11b9218`): `compat:check`/`lint`/`typecheck`/`build`/`licenses:check`/`docs:check`/`pack:check`/`smoke:packed`/`pnpm test` exited 0, with historical named skips and isolated packed-load evidence. Closeout `lint`/`typecheck`/`docs:check`/`git diff --check`, Windows SSH-targeted suite, and B/C live runs exited 0; the complete Windows chain was not rerun. |
 
 **Current real user journey.** The independent VPS journey is recorded in [W4 independent Linux VPS evidence](#w4-independent-linux-vps-evidence): real installed profile/Host composition, first B selection/restart activation, B→C, Ubuntu→Debian, stale-endpoint withholding/re-registration, invalid selection and seeded disappearance, multi-Host operation, and exec/copy all PASS. `product-evidence.json` is `completed=true`, 24/24 with no failed cells, all four disposals fulfilled, and the operator config confirmed absent afterward. The historical same-VM JSON remains historical evidence only. Standalone first-ever C, the reverse installed journey, GUI shell/manual i18n review, actual distribution unregistration, and independent installed processes are NOT_RUN; unbind/delete/rebind remains BLOCKED/NOT_RUN because `requirePersonal` is retained. Electron B/C remain sealed as NOT_RUN by the phase-2 result.
 
@@ -341,7 +410,7 @@ The following matrix is the current frozen input after the phase-3 fixes and ind
 4. **SSH/TLS/PSK:** fixed System32 tooling, strict host identity/account checks, pinned official Helper hashes/trees, TLS-PSK relay authentication, and loss were verified in the B fixture; `unknown` and no-replay semantics are unchanged. No Electron or separate host/target TLS claim is made.
 5. **WSL trust:** different independently eligible deployment pins could previously reach follower readiness with the same earlier manifest digest. This was confirmed RED and fixed by the deterministic C remote-2 deployment proof plus same-epoch/current-runtime checks. Exact WSL2 distribution/user, local release/nonce/digest ACK, and foreign-pin/no-fallback evidence are unchanged; no broad distribution-trust claim is made.
 
-No confirmed High/Critical finding remains within the reviewed Windows scope. This is not a CVE or generalized-attack statement, and the review is limited to the touched W4 surfaces. This review does not grant Electron, native POSIX acceptance, GUI or external signoff; the named residual gaps remain. W4/Overall remain BLOCKED, with no new release, version, or support declaration.
+No confirmed High/Critical finding remains within the reviewed Windows scope. This is not a CVE or generalized-attack statement, and the review is limited to the touched W4 surfaces. This review does not grant Electron, GUI or external signoff. L4 defines the limited native Linux verification; other gaps remain. W4/Overall remain BLOCKED, with no new release, version, or support declaration.
 
 ### Historical inputs (before phase 3; first matrix baseline `9f4c6ff`)
 
