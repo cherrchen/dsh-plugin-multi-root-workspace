@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { bootProfile } from './lib/profile-boot.mjs'
 import { captureDsh, installPluginProfile } from './lib/dsh-runtime.mjs'
 import { SSH_PEER_PACKAGES } from '../src/compat/dsh-version.ts'
-import { savePersonalConfig } from '../src/remote/personal/config.ts'
+import { loadPersonalConfig, savePersonalConfig } from '../src/remote/personal/config.ts'
 import { treeDigestSource } from '../src/remote/personal/operations.ts'
 import { loadWindowsInitiatorSelection, saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { selectWindowsInitiator as selectWindowsInitiatorSettings } from '../src/remote/initiator/settings.ts'
@@ -27,6 +27,10 @@ if (fixturePath === undefined || fixturePath === '') throw new Error('W4_FIXTURE
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'))
 const HOST = '127.0.0.1'
 const PORT = fixture.port
+assert(Number.isInteger(PORT) && PORT > 0 && PORT <= 65535, 'invalid WSL SSH fixture port')
+const WINDOWS_PORT = fixture.windowsPort ?? 32223
+assert(Number.isInteger(WINDOWS_PORT) && WINDOWS_PORT > 0 && WINDOWS_PORT <= 65535, 'invalid Windows SSH fixture port')
+// Port 32223 serves the dedicated Windows test identity; the WSL fixture on PORT serves only generated distro keys.
 const USER = fixture.account
 const ENV_ID = 'fixture-box'
 const ROOT_ID = 'workspace'
@@ -57,7 +61,7 @@ function record(step, ok, detail = {}) {
 }
 function writeEvidence(final) {
   const failed = evidence.filter(item => !item.ok).map(item => item.step)
-  writeFileSync(evidencePath, `${JSON.stringify({ fixture: { host: HOST, port: PORT, user: USER }, final, failed, evidence }, null, 2)}\n`, 'utf8')
+  writeFileSync(evidencePath, `${JSON.stringify({ fixture: { host: HOST, port: PORT, windowsPort: WINDOWS_PORT, user: USER }, final, failed, evidence }, null, 2)}\n`, 'utf8')
 }
 async function waitFor(label, predicate, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
@@ -125,17 +129,13 @@ function writeIsolatedWindowsSshConfig() {
   const fixtureDir = dirname(fixture.windowsConfig)
   const keyPath = join(fixtureDir, 'fixture_ed25519')
   const sourceKnownHosts = readFileSync(join(fixtureDir, 'known_hosts'), 'utf8').trim().split(/\r?\n/u)[0]
-  const knownHosts = sourceKnownHosts.replace(`[${HOST}]:32223`, `[${HOST}]:${PORT}`).replace(/\[127\.0\.0\.1\]:\d+/u, `[${HOST}]:${PORT}`)
+  const knownHosts = sourceKnownHosts.replace(`[${HOST}]:32223`, `[${HOST}]:${WINDOWS_PORT}`).replace(/\[127\.0\.0\.1\]:\d+/u, `[${HOST}]:${WINDOWS_PORT}`)
   const knownHostsPath = join(sshDir, 'known_hosts')
   writeFileSync(knownHostsPath, `${knownHosts}\n`, 'utf8')
   const operatorConfig = join(operatorProfile, '.ssh', 'config')
   const marker = '# dsh-w4-product-journey-fixture'
-  const text = `${marker}\nHost fixture\n  HostName ${HOST}\n  Port ${PORT}\n  User ${USER}\n  IdentityFile ${keyPath.replace(/\\/g, '/')}\n  UserKnownHostsFile ${knownHostsPath.replace(/\\/g, '/')}\n  IdentitiesOnly yes\n  AddressFamily inet\n  StrictHostKeyChecking yes\n  BatchMode yes\n  ConnectTimeout 8\n`
-  if (existsSync(operatorConfig)) {
-    const existing = readFileSync(operatorConfig, 'utf8')
-    if (!existing.startsWith(marker)) throw new Error(`the operator SSH config already exists; refusing to overwrite it: ${operatorConfig}`)
-  }
-  writeFileSync(operatorConfig, text, 'utf8')
+  const text = `${marker}\nHost fixture\n  HostName ${HOST}\n  Port ${WINDOWS_PORT}\n  User ${USER}\n  IdentityFile ${keyPath.replace(/\\/g, '/')}\n  UserKnownHostsFile ${knownHostsPath.replace(/\\/g, '/')}\n  IdentitiesOnly yes\n  AddressFamily inet\n  StrictHostKeyChecking yes\n  BatchMode yes\n  ConnectTimeout 8\n`
+  writeFileSync(operatorConfig, text, { encoding: 'utf8', flag: 'wx' })
   return { path: operatorConfig, text }
 }
 function removeOperatorFixtureConfig(installed) {
@@ -200,7 +200,7 @@ async function seedPersonal(personalPath, helperTree) {
       environmentId: ENV_ID,
       displayName: 'isolated SSH fixture',
       platform: 'linux',
-      endpoint: { hostname: HOST, port: PORT, user: USER },
+      endpoint: { hostname: HOST, port: WINDOWS_PORT, user: USER },
       credential: { kind: 'ssh-config', alias: 'fixture' },
       hostKey: fixture.hostKey,
       helper: {
@@ -328,10 +328,10 @@ async function runRemoteTools(ctx, label) {
 async function disposeQuietly(ctx, label) {
   let timer
   const timeout = new Promise(resolveWait => { timer = setTimeout(() => resolveWait(false), 5000) })
-  const disposal = ctx.fiber.dispose().then(() => true, () => true)
+  const disposal = Promise.resolve().then(() => ctx.fiber.dispose()).then(() => 'fulfilled', error => ({ outcome: 'rejected', error: error instanceof Error ? error.name : typeof error }))
   const settled = await Promise.race([disposal, timeout])
   clearTimeout(timer)
-  record(`host-dispose-${label}`, settled === true, settled === true ? {} : { outcome: 'timed-out-after-5000ms' })
+  record(`host-dispose-${label}`, settled === 'fulfilled', settled === 'fulfilled' ? { outcome: 'fulfilled' } : settled === false ? { outcome: 'timed-out-after-5000ms' } : settled)
 }
 
 let operatorSshConfig
@@ -382,6 +382,9 @@ async function main() {
     const toolsRestart = await runRemoteTools(ctx2, 'restartB')
     record('remote-tools-after-restart', remoteToolsPass(toolsRestart, toolsRestart.token), toolsRestart)
 
+    // The switch uses the dedicated WSL-only target port; Windows OpenSSH evidence above used WINDOWS_PORT.
+    const personal = loadPersonalConfig(personalPath)
+    await savePersonalConfig(personalPath, { ...personal, revision: personal.revision + 1, environments: personal.environments.map(environment => environment.environmentId === ENV_ID ? { ...environment, endpoint: { ...environment.endpoint, port: PORT } } : environment) }, personal.revision)
     const switchUbuntu = await selectInitiator(personalPath, registry2, { kind: 'wsl', distribution: 'Ubuntu' })
     record('switch-windows-openssh-to-wsl-ubuntu', switchUbuntu.view.remoteInitiator?.kind === 'wsl' && switchUbuntu.view.remoteInitiator?.distribution === 'Ubuntu' && switchUbuntu.saved.revision === 2, { selectionRevision: switchUbuntu.saved.revision, ...switchUbuntu.view })
     const withheldUbuntu = await runRemoteBashOnly(ctx2, 'ubuntu-withheld')
@@ -432,18 +435,15 @@ async function main() {
       b: { authority: hostB.ctx.multiRootRegistry.authority.kind, remote: hostB.ctx.multiRootRegistry.remoteStatus },
     }
     const usable = states.a.remote.state === 'ready' && states.b.remote.state === 'ready'
-    const noBothOwners = !(states.a.authority === 'active' && states.b.authority === 'active')
-    record('multiple-hosts-open', usable && noBothOwners, states)
+    const expectedRoles = states.a.authority === 'active' && states.b.authority === 'follower'
+    record('multiple-hosts-open', usable && expectedRoles, states)
   } finally {
     if (hostB) await disposeQuietly(hostB.ctx, 'multi-host-b')
-    // The in-process owner Host's fiber disposal remained pending in probe
-    // runs while the follower was active. Do not masquerade that unproven
-    // shutdown as product evidence; the explicit process exit below bounds
-    // this composition-level probe after evidence capture.
-    record('host-dispose-multi-host-a', false, { outcome: 'not-run', reason: 'in-process owner-host shutdown remained pending in probe runs' })
+    await disposeQuietly(hostA.ctx, 'multi-host-a')
   }
 
   writeEvidence({ completed: true })
+  if (evidence.some(item => !item.ok)) process.exitCode = 1
   console.log(`W4JOURNEY evidence=${evidencePath}`)
 }
 

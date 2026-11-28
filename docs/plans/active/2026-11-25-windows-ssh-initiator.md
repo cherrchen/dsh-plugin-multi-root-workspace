@@ -244,6 +244,8 @@ slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge�
 
 接续（W4 live 证据链和解设计，当前工作区）：本轮只和解 live 验收组合与已经落地的阶段 A 共同准入语义，不做生产代码修改或发布裁量。设计边界与逐套件要求记录在[交付报告的 W4 live 证据链和解](./2026-11-25-windows-ssh-initiator-report.md#w4-live-证据链和解)；其 RED/green 实测与限制已写入同一节。`9f4c6ff` 的历史计数继续作为历史证据保留，W4 与 Overall 仍 BLOCKED。
 
+接续（W4 phase 2 收口，当前工作区）：Electron 真实安装可行性已封存为 `ssh-deps-resolution` 与 `.cmd` 发现风险，B/C NOT_RUN；修正端口拓扑后的产品旅程两轮均完成前 23/24 步且全部 PASS，但 owner Host shutdown 仍未完成。inspector/CDP 已把 pending 边界定位到 lease release 中 lazy host-Koffi `require` 触发 upstream HMR CommonJS hook 递归重入，而不是 upstream fiber provision 空等或已测 semaphore close 阻塞。完整事实、artifact 与限制见[交付报告的 W4 phase 2 收口](./2026-11-25-windows-ssh-initiator-report.md#w4-phase-2-electron-与产品旅程收口)；在 stage 3 更新前本节为当前证据，W4 与 Overall 仍 BLOCKED。
+
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。
