@@ -343,9 +343,9 @@ upstream `src/client/` tree, so the copies stay as reviewed at `0.2.2-rc.3`:
 
 | Module | Upstream source | Copy delta |
 | --- | --- | --- |
-| `search-rules.ts` | `search-rules.ts` | logic verbatim; JSDoc condensed |
+| `search-rules.ts` | `search-rules.ts` | Local rules keep upstream spelling. SSH rules preserve literal backslashes and disable stored rules above the remote RPC enabled-rule cap. |
 | `search-tree.ts` | `search-tree.ts` | `buildSearchTree` returns this fork's `FilesTabState`, imports `childPath` from `resource-path.ts`, and takes an optional `joinChild` (defaults to `childPath`) that remote providers pass their own POSIX join through |
-| `search-preferences.ts` | `search-preferences.ts` | plugin-owned Storage seam (same localStorage key and stored format) instead of `@deepseek-ai/dsh-client-store` persist; no upstream runtime import |
+| `search-preferences.ts` | `search-preferences.ts` | The plugin-owned Storage seam keeps the same localStorage key and format. A logical SSH root selects the POSIX rule parser and its existing environment/root key. |
 
 `0.2.3-alpha.1` also moved upstream's `face.ts` (a held search re-runs when
 the held cwd changes) and rewrote `FilesBody.module.css`'s covered-row rule as

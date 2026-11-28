@@ -55,6 +55,7 @@ export const ja = {
   'remoteFiles.error.busy': 'リモートのファイルバックエンドがビジーです。しばらくしてから再試行してください。',
   'remoteFiles.error.invalid': 'リモートホストが無効な一覧を返しました。',
   'remoteFiles.error.cancelled': 'リモートディレクトリの読み取りはキャンセルされました。',
+  'remoteFiles.search.exclusionLimit': '有効にできる除外ルールは {count} 件までです。先にルールを 1 件無効にしてください。',
   'remoteFiles.menu.sidebar': 'サイドバーで開く',
   'remoteFiles.menu.float': 'フローティングパネルで開く',
   'remoteFiles.menu.copyFile': 'ファイルパスをコピー',

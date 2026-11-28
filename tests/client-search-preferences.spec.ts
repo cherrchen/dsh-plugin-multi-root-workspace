@@ -9,7 +9,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createSearchPreferenceBook, SEARCH_PREFERENCES_KEY, workspaceKey, type SearchPreferenceStorage,
 } from '../src/client/files-tree/search-preferences.ts'
-import { defaultSearchPreferences } from '../src/client/files-tree/search-rules.ts'
+import { defaultSearchPreferences, enabledPaths } from '../src/client/files-tree/search-rules.ts'
+import { REMOTE_FILES_SEARCH_LIMITS } from '../src/remote/files-contract.ts'
 
 /** A storage-like object this spec can read back and rewrite directly. */
 interface StorageHarness extends SearchPreferenceStorage {
@@ -53,6 +54,22 @@ describe('workspaceKey', () => {
 })
 
 describe('createSearchPreferenceBook', () => {
+  it('rehydrates SSH rules as literal POSIX paths and keeps overflow rules disabled', () => {
+    const root = { environmentId: 'env-dev', rootId: 'app' }
+    const key = JSON.stringify(['mrfw-ssh-search-v1', root.environmentId, root.rootId])
+    const limit = REMOTE_FILES_SEARCH_LIMITS.excludedPaths
+    const paths = ['literal\\name.txt', 'literal/name.txt', ...Array.from({ length: limit - 1 }, (_, index) => `path-${index}`)]
+    const storage = memoryStorage(JSON.stringify({
+      [key]: { rules: paths.map(path => ({ path, enabled: true })) },
+    }))
+    const book = createSearchPreferenceBook(storage)
+    const preferences = book.source(root).getSnapshot()
+    expect(enabledPaths(preferences.rules)).toEqual(paths.slice(0, limit))
+    expect(preferences.rules.at(-1)).toEqual({ path: paths.at(-1), enabled: false })
+    book.update(root, { showHidden: true })
+    expect(createSearchPreferenceBook(storage).source(root).getSnapshot()).toEqual({ ...preferences, showHidden: true })
+  })
+
   it('persists under the upstream key with only the fields that differ from the defaults', () => {
     const storage = memoryStorage()
     const book = createSearchPreferenceBook(storage)

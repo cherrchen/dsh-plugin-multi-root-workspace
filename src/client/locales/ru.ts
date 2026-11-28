@@ -55,6 +55,7 @@ export const ru = {
   'remoteFiles.error.busy': 'Удалённая служба файлов занята; повторите попытку позже.',
   'remoteFiles.error.invalid': 'Удалённый хост вернул недопустимый список.',
   'remoteFiles.error.cancelled': 'Чтение удалённого каталога отменено.',
+  'remoteFiles.search.exclusionLimit': 'Можно включить до {count} правил исключения. Сначала отключите одно из правил.',
   'remoteFiles.menu.sidebar': 'Открыть в боковой панели',
   'remoteFiles.menu.float': 'Открыть в плавающей панели',
   'remoteFiles.menu.copyFile': 'Скопировать путь к файлу',

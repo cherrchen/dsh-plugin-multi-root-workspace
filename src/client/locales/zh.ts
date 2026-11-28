@@ -54,6 +54,7 @@ export const zh = {
   'remoteFiles.error.busy': '远端文件服务忙，请稍后重试。',
   'remoteFiles.error.invalid': '远端主机返回了无效的目录列表。',
   'remoteFiles.error.cancelled': '远端目录读取已取消。',
+  'remoteFiles.search.exclusionLimit': '最多可启用 {count} 条排除规则。请先停用一条规则。',
   'remoteFiles.menu.sidebar': '在侧栏打开',
   'remoteFiles.menu.float': '在浮窗中打开',
   'remoteFiles.menu.copyFile': '复制路径',

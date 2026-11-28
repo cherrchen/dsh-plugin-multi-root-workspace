@@ -55,6 +55,7 @@ export const fr = {
   'remoteFiles.error.busy': 'Le service distant des fichiers est occupé ; réessayez dans un instant.',
   'remoteFiles.error.invalid': 'L’hôte distant a répondu avec une liste invalide.',
   'remoteFiles.error.cancelled': 'La lecture du répertoire distant a été annulée.',
+  'remoteFiles.search.exclusionLimit': 'Vous pouvez activer jusqu’à {count} règles d’exclusion. Désactivez d’abord une règle.',
   'remoteFiles.menu.sidebar': 'Ouvrir dans la barre latérale',
   'remoteFiles.menu.float': 'Ouvrir dans le panneau flottant',
   'remoteFiles.menu.copyFile': 'Copier le chemin du fichier',

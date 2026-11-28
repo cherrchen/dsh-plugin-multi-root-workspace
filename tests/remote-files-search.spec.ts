@@ -139,6 +139,18 @@ describe('searchRemoteWorkspace matching', () => {
     expect(paths(all.matches)).toContain('f:.x-hidden.txt')
   })
 
+  it('includes hidden files and directories that an ignore rule explicitly allows', async () => {
+    const fs = fsOf({
+      '': { entries: [file('.ignore'), file('.x-allowed.txt'), file('.x-hidden.txt'), dir('.hidden'), dir('.git')] },
+      '.hidden': { entries: [file('x-child.txt')] },
+    }, { '.ignore': '!.x-allowed.txt\n!/.hidden/\n!/.git/' })
+    const filters = { includeHidden: false, respectGitignore: true }
+    expect(paths((await run(fs, filters)).matches)).toEqual(['f:.x-allowed.txt', 'f:.hidden/x-child.txt'])
+    expect(fs.listCalls).toEqual(['', '.hidden'])
+    expect(paths((await run(fs, { ...filters, excludedPaths: ['.hidden'] })).matches)).toEqual(['f:.x-allowed.txt'])
+    expect(paths((await run(fs, { ...filters, respectGitignore: false })).matches)).toEqual([])
+  })
+
   it('never lists or traverses VCS metadata at any depth', async () => {
     const fs = fsOf({
       '': { entries: [dir('.git'), file('.svn'), dir('sub')] },
@@ -204,15 +216,24 @@ describe('searchRemoteWorkspace ignore rules', () => {
     expect(result.matches.map(match => match.path)).not.toContain('x-ign.txt')
   })
 
-  it('a nested in-root repo activates parent `.gitignore` rules for its subtree', async () => {
+  it.each([false, true])('starts a new Git rule scope in a nested repo (outer repo: %s)', async outerRepo => {
     const fs = fsOf({
-      '': { entries: [file('.gitignore'), dir('sub')] },
-      'sub': { entries: [dir('.git'), file('x-top.txt')] },
-      'sub/.git': { entries: [dir('info')] },
-      'sub/.git/info': { entries: [] },
-    }, { '.gitignore': 'x-top.txt' })
+      '': { entries: [file('.gitignore'), file('.ignore'), dir('sub'), file('x-top.txt'), ...(outerRepo ? [dir('.git')] : [])] },
+      'sub': { entries: [dir('.git'), file('.gitignore'), file('x-top.txt'), file('x-outer-exclude.txt'),
+        file('x-general.txt'), file('x-inner.txt'), file('x-inner-exclude.txt')] },
+    }, {
+      '.gitignore': 'x-top.txt',
+      '.git/info/exclude': 'x-outer-exclude.txt',
+      '.ignore': 'x-general.txt',
+      'sub/.gitignore': 'x-inner.txt',
+      'sub/.git/info/exclude': 'x-inner-exclude.txt',
+    })
     const result = await run(fs, { query: 'x', respectGitignore: true })
-    expect(result.matches.map(match => match.path)).not.toContain('sub/x-top.txt')
+    expect(paths(result.matches)).toEqual([
+      ...(outerRepo ? [] : ['f:x-top.txt']),
+      'f:sub/x-outer-exclude.txt', 'f:sub/x-top.txt',
+    ])
+    expect(result.incomplete).toBe(false)
   })
 
   it('resolves tier precedence `.rgignore` > `.ignore` > `.gitignore` and deeper sources first', async () => {

@@ -70,6 +70,7 @@ export const REMOTE_FILE_PREVIEW_LIMITS = {
 export const REMOTE_FILES_SEARCH_LIMITS = {
   concurrent: 2,
   deadlineMs: 20_000,
+  excludedPaths: 64,
   entries: 20_000,
   directories: 256,
   depth: 32,
@@ -205,7 +206,7 @@ export type RemoteFilesAuthorizationAnswer = z.infer<typeof remoteFilesAuthoriza
  */
 export const remoteFilesSearchRequest = remoteFilesAuthorizationRequest.extend({
   query: z.string().min(1).max(256).refine(value => value === value.trim() && !value.includes('\0') && wellFormed(value)),
-  excludedPaths: z.array(z.string().min(1).max(4096).refine(validRemoteRelativePath)).max(64),
+  excludedPaths: z.array(z.string().min(1).max(4096).refine(validRemoteRelativePath)).max(REMOTE_FILES_SEARCH_LIMITS.excludedPaths),
   includeHidden: z.boolean(),
   respectGitignore: z.boolean(),
 }).strict()

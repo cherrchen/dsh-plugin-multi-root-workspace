@@ -40,7 +40,7 @@ import { resolveWorkspaceFilesProvider, type FilesRootSelection, type RemoteRoot
 import type { RemoteFilesClient } from '../remote-files-client.ts'
 import type { RemoteFilesAuthorizationBook, SshFilesIdentity } from '../file-preview/authorization.ts'
 import type { RemoteRowMenuBinder } from './remote-row-menu.ts'
-import { REMOTE_FILE_PREVIEW_TRANSPORT, REMOTE_FILES_SEARCH_TRANSPORT, type RemoteFilesFailureCode } from '../../remote/files-contract.ts'
+import { REMOTE_FILE_PREVIEW_TRANSPORT, REMOTE_FILES_SEARCH_LIMITS, REMOTE_FILES_SEARCH_TRANSPORT, type RemoteFilesFailureCode } from '../../remote/files-contract.ts'
 import { createRemotePreviewPort } from '../file-preview/open-port.ts'
 import type { RemotePreviewIntegration } from '../file-preview/install.tsx'
 import { createFilesStore } from './store.ts'
@@ -229,6 +229,8 @@ export interface FilesTreeSearchSeat {
   readonly store: SearchPaneStore
   /** The workspace's preferences (exclusion rules, hidden entries, ignore files). */
   readonly preferences: WorkspaceSearchPreferenceBook
+  /** Localized explanation when an SSH root reaches its enabled-rule limit. */
+  readonly remoteRuleLimit?: (() => string) | undefined
   /** The host call: search one additional root by registry id. */
   readonly run: FilesSearchRun
 }
@@ -412,6 +414,7 @@ export function createFilesTreeSeats(
   readonly remoteAuthorization: RemoteFilesAuthorizationBook | undefined
   /** Code → localized message for the fixed `remoteFiles` vocabulary (plugin dictionary). */
   readonly remoteFilesLocalize: ((code: RemoteFilesFailureCode) => string) | undefined
+  readonly remoteRuleLimit: (() => string) | undefined
 } {
   const store = createFilesStore()
   const remote = lazyFilesRemote(ctx)
@@ -623,7 +626,9 @@ export function createFilesTreeSeats(
   const remoteFilesLocalize = remoteT === undefined
     ? undefined
     : (code: RemoteFilesFailureCode): string => remoteT(`remoteFiles.error.${REMOTE_FILES_FAILURE_GROUPS[code]}`)
-  return { store, inject, menuKinds, canOpenViewer: () => canOpenViewer, searchSupported, list, watch, remoteFiles: deps.remoteFiles, remoteAuthorization: deps.remoteAuthorization, remoteFilesLocalize }
+  const remoteRuleLimit = remoteT === undefined ? undefined
+    : () => remoteT('remoteFiles.search.exclusionLimit', { count: REMOTE_FILES_SEARCH_LIMITS.excludedPaths })
+  return { store, inject, menuKinds, canOpenViewer: () => canOpenViewer, searchSupported, list, watch, remoteFiles: deps.remoteFiles, remoteAuthorization: deps.remoteAuthorization, remoteFilesLocalize, remoteRuleLimit }
 }
 
 /**
@@ -653,6 +658,7 @@ export interface FilesTreeSurfaceDeps {
   readonly remoteAuthorization?: RemoteFilesAuthorizationBook | undefined
   /** Code → localized message for the fixed `remoteFiles` failure groups (plugin dictionary). */
   readonly remoteFilesLocalize?: ((code: RemoteFilesFailureCode) => string) | undefined
+  readonly remoteRuleLimit?: (() => string) | undefined
   /**
    * The remote file preview's open route (ADR-0053 P6): present only when
    * the preview surface installed. An endpoint whose live view still hints
@@ -705,6 +711,7 @@ export function createFilesTreeSurface(
       useSearchState: props.useSearchState,
       store: props.search,
       preferences: props.searchPreferences,
+      remoteRuleLimit: deps.remoteRuleLimit,
       run: props.searchFiles,
     } satisfies FilesTreeSearchSeat
     : undefined

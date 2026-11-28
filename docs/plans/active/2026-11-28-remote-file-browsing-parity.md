@@ -84,3 +84,5 @@ P4（有界下载）已实现——仍未发布；P7 Web 验收见末节记录�
 
 - 退出判定：PASS WITH LIMITATIONS。真实 Web/SSH 及 macOS 门禁通过；Desktop 原生另存为未实测，计划保留 active，不视为完整生产验收。
 - 开发 pin 的 51 条 GUI 断言已在 Node 24.22.3 同产物复验（evidence: `.dsh-smoke/remote-preview/0.2.3-alpha.2-912fbe8c/evidence.json`）。
+
+- 分支审查修正覆盖两个添加向导的独立能力开关、独立安装命令的超时清理、远端搜索的仓库边界和隐藏项放行，以及排除规则的 POSIX 拼写和启用上限。定向回归覆盖首次保存、独立进程退出、匹配结果与已存设置的恢复。用户行为见[个人 SSH 指南](../../guide/user/ssh-remote-environments.md#在远端根内搜索文件名与路径可选)，超时顺序见[SSH 技术参考](../../reference/ssh-remote-environments.md#host-一键修复与-desktop-重启接缝)。

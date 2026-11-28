@@ -23,6 +23,7 @@ import { AddBindingWizard, type BindingSaveResult } from './wizard/add-binding.t
 import type { RemotesClient } from './remotes-client.ts'
 import { AddConnectionWizard } from './wizard/add-connection.tsx'
 import { WizardPathBrowser } from './wizard/add-remote.tsx'
+import { BindingFileOptions } from './wizard/binding-file-options.tsx'
 import { ChoiceCard, WizardActions, WizardCheckbox, WizardField, WizardPicker } from './wizard/kit.tsx'
 import type { Key } from './locales.ts'
 import { localBindingPeers } from './remote-root-menu.tsx'
@@ -1348,45 +1349,9 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                 <p className="mrfw-note">{t('ssh.binding.directoryListingHint')}</p>
               </section>
             )}
-            {/* The stable-path file preview opt-in (ADR-0053): extends the
-                listing assertion to file contents, so it requires read AND
-                listing and drops with either prerequisite. Same re-registration
-                flow — a saved change changes binding identity. */}
             {environment === undefined ? null : (
-              <section className="mrfw-wizSection" aria-label={t('ssh.binding.filePreview')}>
-                <div className="mrfw-wizCheckRow">
-                  <WizardCheckbox checked={draft.filePreview} disabled={busy || !draft.read || !draft.directoryListing}
-                    label={t('ssh.binding.filePreview')}
-                    onChange={next => setDraft({ ...draft, filePreview: next })} />
-                </div>
-                <p className="mrfw-note">{t('ssh.binding.filePreviewHint')}</p>
-              </section>
-            )}
-            {/* The stable-path workspace search opt-in (ADR-0054): same
-                prerequisites and re-registration flow as preview — never
-                inherited from it. */}
-            {environment === undefined ? null : (
-              <section className="mrfw-wizSection" aria-label={t('ssh.binding.fileSearch')}>
-                <div className="mrfw-wizCheckRow">
-                  <WizardCheckbox checked={draft.fileSearch} disabled={busy || !draft.read || !draft.directoryListing}
-                    label={t('ssh.binding.fileSearch')}
-                    onChange={next => setDraft({ ...draft, fileSearch: next })} />
-                </div>
-                <p className="mrfw-note">{t('ssh.binding.fileSearchHint')}</p>
-              </section>
-            )}
-            {/* The stable-path bounded-download opt-in (ADR-0054 P4): same
-                prerequisites and re-registration flow as search — never
-                inherited from it. */}
-            {environment === undefined ? null : (
-              <section className="mrfw-wizSection" aria-label={t('ssh.binding.fileDownload')}>
-                <div className="mrfw-wizCheckRow">
-                  <WizardCheckbox checked={draft.fileDownload} disabled={busy || !draft.read || !draft.directoryListing}
-                    label={t('ssh.binding.fileDownload')}
-                    onChange={next => setDraft({ ...draft, fileDownload: next })} />
-                </div>
-                <p className="mrfw-note">{t('ssh.binding.fileDownloadHint')}</p>
-              </section>
+              <BindingFileOptions value={draft} busy={busy} t={t}
+                onChange={(option, checked) => setDraft(current => current === undefined ? current : { ...current, [option]: checked })} />
             )}
             {pending?.kind === 'save' ? <StatusLine state="ongoing">{t('ssh.pending.bindingSave')}</StatusLine> : null}
             <div className="mrfw-sshRowActions">

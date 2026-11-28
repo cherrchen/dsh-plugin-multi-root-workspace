@@ -22,6 +22,7 @@ import { blankBinding, remotePath, togglePeer, type BindingDraft } from '../ssh-
 import type { Translate } from '../WorkspaceFoldersAction.tsx'
 import { WizardPathBrowser } from './add-remote.tsx'
 import { CheckMark, WizardActions, WizardCheckbox, WizardField, WizardPicker, WizardShell } from './kit.tsx'
+import { BindingFileOptions } from './binding-file-options.tsx'
 
 type BindingStage = 'binding' | 'register'
 
@@ -172,14 +173,8 @@ export function AddBindingWizard(props: {
         </section>
       )}
       {environment === undefined ? null : (
-        <section className="mrfw-wizSection" aria-label={t('ssh.binding.filePreview')}>
-          <div className="mrfw-wizCheckRow">
-            <WizardCheckbox checked={draft.filePreview} disabled={busy || !draft.read || !draft.directoryListing}
-              label={t('ssh.binding.filePreview')}
-              onChange={next => setDraft({ ...draft, filePreview: next })} />
-          </div>
-          <p className="mrfw-note">{t('ssh.binding.filePreviewHint')}</p>
-        </section>
+        <BindingFileOptions value={draft} busy={busy} t={t}
+          onChange={(option, checked) => setDraft(current => ({ ...current, [option]: checked }))} />
       )}
       {localPeers.length === 0 ? null : (
         <section className="mrfw-wizSection" aria-label={t('ssh.binding.transfers')}>

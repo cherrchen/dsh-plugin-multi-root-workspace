@@ -21,6 +21,7 @@ import { createFilesStore, type FilesState } from '../src/client/files-tree/stor
 import { filesFace } from '../src/client/files-tree/face.ts'
 import { providerKey, treeBucketId, type WorkspaceFilesProvider } from '../src/client/files-tree/provider.ts'
 import { createList, createLocalWorkspaceProvider, createWatch } from '../src/client/files-tree/providers/local.ts'
+import { createSshWorkspaceProvider } from '../src/client/files-tree/providers/ssh.ts'
 import { createSearchPaneStore, searchStateKey, type SearchPaneStates } from '../src/client/files-tree/search-state.ts'
 import { createSearchPreferenceBook } from '../src/client/files-tree/search-preferences.ts'
 import { FilesPane } from '../src/client/files-tree/pane.tsx'
@@ -28,6 +29,7 @@ import type { FilesTreeSearchSeat, FilesTreeSurface } from '../src/client/files-
 import type { WorkspaceSearchAnswer, WorkspaceSearchRequest } from '../src/client/files-tree/search-client.ts'
 import type { SearchMatch } from '../src/client/files-tree/search-tree.ts'
 import { defaultRules, enabledPaths } from '../src/client/files-tree/search-rules.ts'
+import { REMOTE_FILES_SEARCH_LIMITS, remoteFilesSearchRequest } from '../src/remote/files-contract.ts'
 
 const SESSION = 'session-1' as SessionId
 const TAB = 'tab-1' as TabId
@@ -37,6 +39,8 @@ const ROOT_ID = 'root-a'
 const IDENTITY = { sessionId: SESSION, root: { kind: 'additional' as const, rootId: ROOT_ID }, incarnation: '2026-09-12T00:00:00.000Z' }
 const KEY = searchStateKey(TAB, providerKey(IDENTITY))
 const BUCKET = treeBucketId(TAB, IDENTITY)
+const SSH_ROOT = { kind: 'remote' as const, environmentId: 'env-dev', rootId: 'app' }
+const SSH_IDENTITY = { sessionId: SESSION, root: SSH_ROOT, incarnation: 'a'.repeat(64) }
 
 /** The exclusion paths the default preferences send. */
 function defaultExcluded(): readonly string[] {
@@ -118,6 +122,7 @@ function mount(options: {
   readonly withSearch?: boolean
   readonly mode?: 'page' | 'preview' | undefined
   readonly previewPath?: string | undefined
+  readonly remote?: boolean
 } = {}): Harness {
   const calls: TreeCall[] = []
   const runs: Harness['runs'] = []
@@ -162,7 +167,7 @@ function mount(options: {
     if (options.answer !== undefined) return await options.answer(request)
     return { root: ROOT, matches: matchesFor(request.query), truncated: false, incomplete: false }
   })
-  const search: FilesTreeSearchSeat = { useSearchState, store: searchStore, preferences, run }
+  const search: FilesTreeSearchSeat = { useSearchState, store: searchStore, preferences, run, remoteRuleLimit: () => 'remote rule limit' }
   const onOpenFile = vi.fn<(address: string) => void>()
   /** One local provider bound to this mount's stubs — the composition slot a root switch re-runs. */
   const providerFor = (rootId: string, absoluteRoot: string): WorkspaceFilesProvider =>
@@ -193,10 +198,20 @@ function mount(options: {
     search: options.withSearch === false ? undefined : search,
   } as FilesTreeSurface
   const controller = new AbortController()
+  const provider = options.remote
+    ? createSshWorkspaceProvider(SSH_IDENTITY, {
+      list: async () => ({ entries: [], truncated: false }),
+      wait: async () => {},
+      search: async request => {
+        runs.push({ rootId: request.rootId, request: remoteFilesSearchRequest.parse(request) })
+        return { matches: [], truncated: false, incomplete: false }
+      },
+    }, code => code, () => {}, undefined, undefined, true)
+    : providerFor(ROOT_ID, ROOT)
   const inputs: PaneInputs = {
-    stateKey: KEY,
-    provider: providerFor(ROOT_ID, ROOT),
-    tabId: BUCKET,
+    stateKey: options.remote ? searchStateKey(TAB, providerKey(SSH_IDENTITY)) : KEY,
+    provider,
+    tabId: options.remote ? treeBucketId(TAB, SSH_IDENTITY) : BUCKET,
     mode: options.mode ?? 'page',
     previewPath: options.previewPath,
   }
@@ -441,6 +456,35 @@ describe('the additional-root search review regressions', () => {
     expect(harness.runs.length).toBe(runsBefore)
     expect(harness.store.state(KEY).expanded).not.toContain('/repos/payments/src')
     await waitFor(() => { expect(document.querySelector<HTMLElement>('[data-mrfw-files-results]')?.scrollTop).toBe(96) })
+  })
+})
+
+describe('SSH search settings', () => {
+  it('rejects adding or enabling a rule at the limit and sends a literal backslash after a slot is freed', async () => {
+    const harness = mount({ mode: 'preview', remote: true })
+    const limit = REMOTE_FILES_SEARCH_LIMITS.excludedPaths
+    const rules = Array.from({ length: limit + 1 }, (_, index) => ({ path: `ignored-${index}`, enabled: index < limit }))
+    act(() => harness.preferences.update(SSH_ROOT, { rules }))
+    await typeInPreview(harness, 'notes')
+    const toggle = document.querySelector<HTMLElement>('[data-files-search-settings-toggle]')!
+    fireEvent.click(toggle)
+    const addInput = await screen.findByPlaceholderText('settings.add')
+    const last = document.querySelector<HTMLInputElement>(`[data-files-rule="ignored-${limit}"] input`)!
+    fireEvent.click(last)
+    expect(last.checked).toBe(false)
+    expect(screen.getByRole('alert').textContent).toBe('remote rule limit')
+    fireEvent.change(addInput, { target: { value: 'literal\\name.txt' } })
+    fireEvent.keyDown(addInput, { key: 'Enter' })
+    expect(screen.getByRole('alert').textContent).toBe('remote rule limit')
+    expect(addInput).toHaveProperty('value', 'literal\\name.txt')
+
+    fireEvent.click(document.querySelector<HTMLInputElement>('[data-files-rule="ignored-0"] input')!)
+    fireEvent.keyDown(addInput, { key: 'Enter' })
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(harness.runs.at(-1)?.request.excludedPaths).toEqual([
+      'literal\\name.txt', ...rules.slice(1, limit).map(rule => rule.path),
+    ]))
   })
 })
 

@@ -55,6 +55,7 @@ export const de = {
   'remoteFiles.error.busy': 'Das Remote-Dateibackend ist ausgelastet; bitte gleich erneut versuchen.',
   'remoteFiles.error.invalid': 'Der Remote-Host hat eine ungültige Auflistung geliefert.',
   'remoteFiles.error.cancelled': 'Das Lesen des Remote-Verzeichnisses wurde abgebrochen.',
+  'remoteFiles.search.exclusionLimit': 'Du kannst bis zu {count} Ausschlussregeln aktivieren. Deaktiviere zuerst eine Regel.',
   'remoteFiles.menu.sidebar': 'In Seitenleiste öffnen',
   'remoteFiles.menu.float': 'In schwebendem Panel öffnen',
   'remoteFiles.menu.copyFile': 'Dateipfad kopieren',

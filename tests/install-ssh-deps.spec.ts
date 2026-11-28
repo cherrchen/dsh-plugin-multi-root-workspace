@@ -1,7 +1,9 @@
 /** The published SSH dependency installer: exact target, one CLI operation, idempotent. */
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import {
   main, parseSshDependencyInstallArgs, runSshDependencyInstall, SshDependencyInstallError,
@@ -170,31 +172,44 @@ describe.skipIf(process.platform === 'win32')('runSshDependencyInstall', () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  it('terminates the whole subprocess tree on timeout, including a SIGTERM-proof package manager', async () => {
+  it('escalates to the whole process group before a standalone installer exits on timeout', async () => {
     const { root, home, profile } = fixture()
-    process.env.FAKE_PID_LOG = join(root, 'pids.log')
+    const pidLog = join(root, 'pids.log')
     const dsh = fakeDsh(root, { treeHang: true })
+    const installer = new URL('../src/remote/install-ssh-deps.ts', import.meta.url).href
+    const source = `
+      import { runSshDependencyInstall } from ${JSON.stringify(installer)}
+      const [home, profile, release, dsh] = process.argv.slice(1)
+      try {
+        await runSshDependencyInstall({ home, profile, release, dsh }, { timeoutMs: 1_000 })
+      } catch (error) {
+        console.error(error.code)
+        process.exitCode = 1
+      }
+    `
     try {
-      await expect(runSshDependencyInstall({ profile, home, release, dsh }, { timeoutMs: 1_000 }))
-        .rejects.toMatchObject({ code: 'install-timeout' })
-      // The grandchild ignores SIGTERM and never writes, so only the
-      // escalated group SIGKILL can end it; the signal lands two seconds
-      // after the timeout. Poll instead of asserting a fixed clock.
-      const pid = Number(readFileSync(join(root, 'pids.log'), 'utf8').trim().split('\n').at(-1))
-      const deadline = Date.now() + 6_000
-      let alive = true
-      while (alive && Date.now() < deadline) {
+      await expect(promisify(execFile)(process.execPath, [
+        '--experimental-transform-types', '--input-type=module', '-e', source, home, profile, release, dsh,
+      ], { env: { ...process.env, FAKE_PID_LOG: pidLog }, timeout: 8_000 }))
+        .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('install-timeout') })
+      const pid = Number(readFileSync(pidLog, 'utf8').trim())
+      // A successful signal can precede the kernel reaping the grandchild.
+      await expect.poll(() => {
         try {
           process.kill(pid, 0)
-          await new Promise(resolve => setTimeout(resolve, 100))
-        } catch { alive = false }
-      }
-      expect(alive).toBe(false)
+          return false
+        } catch { return true }
+      }, { timeout: 1_500 }).toBe(true)
     } finally {
-      delete process.env.FAKE_PID_LOG
+      if (existsSync(pidLog)) {
+        const pid = Number(readFileSync(pidLog, 'utf8').trim())
+        if (Number.isInteger(pid) && pid > 0) {
+          try { process.kill(pid, 'SIGKILL') } catch { /* already reaped */ }
+        }
+      }
       rmSync(root, { recursive: true, force: true })
     }
-  })
+  }, 10_000)
 
   it('settles within a bounded period when an escaped descendant keeps the pipes open', async () => {
     const { root, home, profile } = fixture()

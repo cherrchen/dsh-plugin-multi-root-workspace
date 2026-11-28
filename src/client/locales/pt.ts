@@ -55,6 +55,7 @@ export const pt = {
   'remoteFiles.error.busy': 'O serviço remoto de arquivos está ocupado; tente novamente em breve.',
   'remoteFiles.error.invalid': 'O host remoto respondeu com uma listagem inválida.',
   'remoteFiles.error.cancelled': 'A leitura do diretório remoto foi cancelada.',
+  'remoteFiles.search.exclusionLimit': 'Você pode ativar até {count} regras de exclusão. Desative uma regra primeiro.',
   'remoteFiles.menu.sidebar': 'Abrir na barra lateral',
   'remoteFiles.menu.float': 'Abrir em painel flutuante',
   'remoteFiles.menu.copyFile': 'Copiar caminho do arquivo',

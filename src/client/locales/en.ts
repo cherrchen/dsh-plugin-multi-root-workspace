@@ -55,6 +55,7 @@ export const en = {
   'remoteFiles.error.busy': 'The remote Files backend is busy; try again shortly.',
   'remoteFiles.error.invalid': 'The remote host answered with an invalid listing.',
   'remoteFiles.error.cancelled': 'The remote directory read was cancelled.',
+  'remoteFiles.search.exclusionLimit': 'You can enable up to {count} exclusion rules. Turn off a rule first.',
   'remoteFiles.menu.sidebar': 'Open in sidebar',
   'remoteFiles.menu.float': 'Open in floating panel',
   'remoteFiles.menu.copyFile': 'Copy file path',

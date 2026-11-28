@@ -140,9 +140,6 @@ export async function searchRemoteWorkspace(
   let ignoreAttempts = 0
   let ignoreBytesUsed = 0
   let ignoreWork = 0
-  // Once the match-work budget is spent no more rules run — CPU stays
-  // bounded against hostile rule files, and the result is `incomplete`.
-  let ignoreSpent = false
 
   const decoder = new TextDecoder('utf-8', { fatal: true })
 
@@ -202,33 +199,29 @@ export async function searchRemoteWorkspace(
   }
 
   /**
-   * Whether `path` (root-relative, known to sit under the sources' bases)
-   * is ignored by the applicable rule stack. Sources are decided
+   * The applicable rule stack's decision for a root-relative path. Sources are decided
    * highest-precedence first: `.rgignore`, then `.ignore`, then
-   * `.gitignore` (only inside a Git marker), then `.git/info/exclude`;
+   * `.gitignore`, then `.git/info/exclude`;
    * deeper sources first within each tier. A negation decision is final —
    * it overrides any less-precedent match — and an ignored directory is
    * never descended, since a negation cannot resurrect its descendant.
    */
-  const isIgnored = (path: string, directory: boolean, sources: readonly RuleSource[], inRepo: boolean): boolean => {
+  const ignoreDecision = (path: string, directory: boolean, sources: readonly RuleSource[]): 'ignored' | 'unignored' | undefined => {
     for (const source of sources) {
-      if (source.tier === TIER_GITIGNORE && !inRepo) continue
       const rel = source.base === '' ? path
         : path.startsWith(`${source.base}/`) ? path.slice(source.base.length + 1)
         : undefined
       if (rel === undefined || rel === '') continue
       // The work account is spent BEFORE the engine runs — once over, the
       // budget stays spent and no further rules ever execute.
-      if (ignoreSpent) return false
       ignoreWork += source.rules * (1 + rel.length)
       if (ignoreWork > limits.ignoreWork) {
         // Over the total threshold the traversal stops outright: admitting
         // the entry unfiltered would keep producing results the rules never
         // judged, so the breach ends the walk like the entry budget does.
-        ignoreSpent = true
         incomplete = true
         exhausted = true
-        return false
+        return undefined
       }
       let verdict: ReturnType<Ignore['test']>
       try {
@@ -237,10 +230,10 @@ export async function searchRemoteWorkspace(
         incomplete = true
         continue
       }
-      if (verdict.ignored) return true
-      if (verdict.unignored) return false
+      if (verdict.ignored) return 'ignored'
+      if (verdict.unignored) return 'unignored'
     }
-    return false
+    return undefined
   }
 
   const pending: DirectoryFrame[] = [{ rel: '', inRepo: false, sources: [] }]
@@ -261,14 +254,15 @@ export async function searchRemoteWorkspace(
     if (listing.truncated) incomplete = true
     const entries = [...listing.entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
-    // The Git marker participates in repo detection before the hidden/VCS
-    // filters: ripgrep honors `.gitignore` anywhere below a `.git` entry —
-    // a `.git` file included — but never resolves an external gitdir, and
-    // only an ordinary file or real directory marks a repo: a symlinked or
-    // special `.git` cannot smuggle gitignore scope in.
+    // A real directory or an ordinary `.git` file starts a new repo scope.
+    // The marker is inspected before filtering entries, without resolving
+    // a worktree's external gitdir.
     const gitMarker = entries.find(entry => entry.name === '.git'
       && (entry.type === 'file' || entry.type === 'directory'))
     const inRepo = frame.inRepo || gitMarker !== undefined
+    // A nested repo inherits .ignore and .rgignore from its ancestors.
+    // Its Git-specific rules start at the nested repo's own boundary.
+    const inherited = gitMarker === undefined ? frame.sources : frame.sources.filter(source => source.tier < TIER_GITIGNORE)
 
     // Rule reads are part of the traversal, not of the hidden filter:
     // ignore files contribute their rules even while dot-entries are
@@ -277,6 +271,7 @@ export async function searchRemoteWorkspace(
     if (request.respectGitignore && !exhausted) {
       for (const [name, tier] of IGNORE_FILENAMES) {
         if (exhausted) break
+        if (tier === TIER_GITIGNORE && !inRepo) continue
         if (!entries.some(entry => entry.name === name && entry.type === 'file')) continue
         const rules = await readRules(frame.rel === '' ? name : `${frame.rel}/${name}`, false)
         if (rules !== undefined) ownSources.push({ base: frame.rel, tier, depth: depthOf(frame.rel), engine: rules.engine, rules: rules.rules })
@@ -289,7 +284,7 @@ export async function searchRemoteWorkspace(
         if (rules !== undefined) ownSources.push({ base: frame.rel, tier: TIER_EXCLUDE, depth: depthOf(frame.rel), engine: rules.engine, rules: rules.rules })
       }
     }
-    const sources = [...frame.sources, ...ownSources].sort((a, b) => a.tier - b.tier || b.depth - a.depth)
+    const sources = [...inherited, ...ownSources].sort((a, b) => a.tier - b.tier || b.depth - a.depth)
 
     const descend: DirectoryFrame[] = []
     for (const entry of entries) {
@@ -300,13 +295,14 @@ export async function searchRemoteWorkspace(
       // names already passed `validRemoteName` on the wire, so a violation
       // here can only be path-length drift.
       if (!validRemoteRelativePath(path)) { incomplete = true; continue }
-      if (!request.includeHidden && entry.name.startsWith('.')) continue
       if (VCS_NAMES.has(entry.name)) continue
       if (excluded(entry.name, path)) continue
       if (entry.type === 'symlink' || entry.type === 'other') continue
       const directory = entry.type === 'directory'
-      if (request.respectGitignore && isIgnored(path, directory, sources, inRepo)) continue
+      const decision = request.respectGitignore ? ignoreDecision(path, directory, sources) : undefined
       if (exhausted) break
+      if (decision === 'ignored') continue
+      if (!request.includeHidden && entry.name.startsWith('.') && decision !== 'unignored') continue
       if (!directory) {
         admit(path, 'file')
         let end = path.lastIndexOf('/')

@@ -21,6 +21,7 @@ import { PanelError } from '../panel-client.ts'
 import { ErrorToast, PanelErrorToast, SshErrorDetail } from '../error-toast.tsx'
 import { PendingBar, StatusLine } from '../pending.tsx'
 import { CheckMark, ChoiceCard, WizardActions, WizardCheckbox, WizardField, WizardShell } from './kit.tsx'
+import { BindingFileOptions } from './binding-file-options.tsx'
 import { ConnectForm, EnvironmentSetup, HostKeyPick, nodeCheckOf, type NodeCheck } from './env-parts.tsx'
 import {
   blankEditor, connectionReady, draftFieldError, editorOf, environmentDraftOf,
@@ -599,14 +600,8 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
           </div>
           <p className="mrfw-note">{t('ssh.binding.directoryListingHint')}</p>
         </section>
-        <section className="mrfw-wizSection" aria-label={t('ssh.binding.filePreview')}>
-          <div className="mrfw-wizCheckRow">
-            <WizardCheckbox checked={binding.filePreview} disabled={busy || !binding.read || !binding.directoryListing}
-              label={t('ssh.binding.filePreview')}
-              onChange={next => setBinding({ ...binding, filePreview: next })} />
-          </div>
-          <p className="mrfw-note">{t('ssh.binding.filePreviewHint')}</p>
-        </section>
+        <BindingFileOptions value={binding} busy={busy} t={t}
+          onChange={(option, checked) => setBinding(current => ({ ...current, [option]: checked }))} />
         {localPeers.length === 0 ? null : (
           <section className="mrfw-wizSection" aria-label={t('ssh.binding.transfers')}>
             <span className="mrfw-wizFieldLabel">{t('ssh.binding.transfers')}</span>
