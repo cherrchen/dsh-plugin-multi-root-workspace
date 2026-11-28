@@ -1,6 +1,6 @@
 # SSH 远端 Files 浏览功能对齐
 
-> 状态：active；未发布。开发分支：`feat/remote-file-search`。起点为 `origin/main` 的 `76e2cfc23a2ec9e9fc70c2f51c3db38e8a3ec7ca`；插件 `0.1.25-beta.3`，DSH 开发 pin `0.2.3-alpha.2`。
+> 状态：active；已随 `v0.1.25-beta.4` 发版（P8 判定 PASS WITH LIMITATIONS，Desktop 原生另存为未实测，计划保留 active）。开发分支：`feat/remote-file-search`。起点为 `origin/main` 的 `76e2cfc23a2ec9e9fc70c2f51c3db38e8a3ec7ca`；插件 `0.1.25-beta.4`，DSH 开发 pin `0.2.3-alpha.2`。
 
 ## 目标与范围
 
@@ -40,7 +40,7 @@
 
 ## P5/P6 落地记录
 
-P5（Host 搜索）与 P6（搜索 UI）已实现——仍未发布；P7 Web 验收见末节记录。
+P5（Host 搜索）与 P6（搜索 UI）已实现，并随 `v0.1.25-beta.4` 发版；P7 Web 验收见末节记录。
 
 - **Host**：`fileSearch:'stable-path'` 接入 manifest/personal 合同与全部绑定编辑面（默认关闭，随 `read`/`directoryListing` 清除，仅与两者同发）；`remotesViewOf` 仅在已签发 `browseAuthorization` 且 `supportsSearch` 时通告 `search:'sftp-search-v1'`。`remoteFiles.search` 走 `purpose:'search'` 的独立槽池与搜索预算（全局至多 2、20 s），`searchRemoteWorkspace` 在 owned SFTP 上做有界 DFS：目录列举前后各一次 canonical 探测，忽略文件经预览同款普通文件管线读取（96 个 / 单个 32 KiB / 合计 512 KiB），所有拼出的绝对路径先做 UTF-8 定界再进入 I/O。
 - **刻意的范围裁剪**：忽略规则只认根内 `.rgignore` > `.ignore` > `.gitignore` > `.git/info/exclude`；`.gitignore`/`info/exclude` 仅在 in-root Git 标记下生效（`.git` 文件视为 worktree 标记但**不解析外部 gitdir**），`info/exclude` 仅当 `.git` 是真实目录时读取且静默可选；不读取任何远端全局/用户忽略配置与根外祖先——需要根外状态的 rg 语义刻意缺席。未声明 `fileSearch` 时准入以非失效固定码 `search-not-authorized` 拒绝。
@@ -52,7 +52,7 @@ P5（Host 搜索）与 P6（搜索 UI）已实现——仍未发布；P7 Web 验
 
 ## P4 落地记录
 
-P4（有界下载）已实现——仍未发布；P7 Web 验收见末节记录。
+P4（有界下载）已实现，并随 `v0.1.25-beta.4` 发版；P7 Web 验收见末节记录。
 
 - **绑定与视图**：`fileDownload:'stable-path'` 接入 manifest/personal 合同与全部绑定编辑面（默认关闭，随 `read`/`directoryListing` 清除，仅与两者同发；旧存配置与 digest 不变，任何显式改动经既有全量 digest 失效）。`remotesViewOf` 仅在已签发 `browseAuthorization` 且 `supportsDownload` 时通告 `download:'sftp-download-v1'`。
 - **Host 传输**：`remoteFiles.downloadStart/downloadNext/downloadCancel` 走 `purpose:'download'` 独立槽池（至多 2 个在途、120 s 总长、12 s 空闲）；`downloadStart` 铸造 UUID 句柄，`downloadNext` 校验完整身份 + 严格递增偏移 + 单在途拉取、每次恰好一个 `['bytes']` attachment（256 KiB 帧，末帧 `done:true` + 空字节 + Host 侧 sha256），`downloadCancel` 幂等且要求完整身份与相对路径逐字相等。读取复用预览同款 `withVerifiedFile` 严格管线（OPEN/FSTAT/分块 READ/EOF 探测/复核/CLOSE）；提交帧仅在 CLOSE/dispose 与最终有序准入后解析。未勾选断言以非失效固定码 `download-not-authorized` 拒绝；槽位保留至真实清理完成。

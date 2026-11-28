@@ -2,7 +2,7 @@
 
 ## 状态
 
-Proposed，2026-11-28。P2–P6 已实现，并在现有 SSH 支持矩阵通过真实 DSH Web + OpenSSH 验收；Desktop 原生对话框尚未实测。证据与验收范围见[配套计划](../plans/active/2026-11-28-remote-file-browsing-parity.md)，接受与否由维护者决定。本 ADR 不创建 tag、不改版本号、不改兼容与 peer 矩阵。承接 [ADR-0052](ADR-0052-provider-file-browsing.md) 与 [ADR-0053](ADR-0053-provider-remote-file-preview.md)：仅扩展两者「无行菜单／无搜索／无下载」的范围声明，保留原有列举、预览与授权合同。
+Proposed，2026-11-28。P2–P6 已实现，并在现有 SSH 支持矩阵通过真实 DSH Web + OpenSSH 验收；Desktop 原生对话框尚未实测。实施已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main`，并随 `v0.1.25-beta.4` 发版（P8 判定 PASS WITH LIMITATIONS）。证据与验收范围见[配套计划](../plans/active/2026-11-28-remote-file-browsing-parity.md)，接受与否由维护者决定。本 ADR 不创建 tag、不改版本号、不改兼容与 peer 矩阵。承接 [ADR-0052](ADR-0052-provider-file-browsing.md) 与 [ADR-0053](ADR-0053-provider-remote-file-preview.md)：仅扩展两者「无行菜单／无搜索／无下载」的范围声明，保留原有列举、预览与授权合同。
 
 ## 背景
 

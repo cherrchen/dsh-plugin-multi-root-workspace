@@ -2,7 +2,7 @@
 
 ## 状态
 
-Proposed，2026-11-24。实施计划见[配套计划](../plans/completed/2026-11-24-provider-remote-file-tree.md)；接受与否由维护者在 P1 合同评审时决定。实施已随 PR [#80](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/80)（`03762a2`）合入 `main`，并随 `v0.1.25-beta.1` 发版。范围扩展（Proposed，2026-11-28）：行菜单、侧栏／浮窗打开、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 提案；实施完成时仅取代本 ADR 的「无行菜单／无搜索／无下载」范围排除句，读取与授权合同不改写。
+Proposed，2026-11-24。实施计划见[配套计划](../plans/completed/2026-11-24-provider-remote-file-tree.md)；接受与否由维护者在 P1 合同评审时决定。实施已随 PR [#80](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/80)（`03762a2`）合入 `main`，并随 `v0.1.25-beta.1` 发版。范围扩展（Proposed，2026-11-28）：行菜单、侧栏／浮窗打开、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 承接，已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main` 并随 `v0.1.25-beta.4` 发版；仅取代本 ADR 的「无行菜单／无搜索／无下载」范围排除句，读取与授权合同不改写。
 
 ## 背景
 

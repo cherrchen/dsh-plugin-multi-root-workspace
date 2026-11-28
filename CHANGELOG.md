@@ -8,6 +8,31 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.25-beta.4] - 2026-11-29
+
+本版是 `0.1.25` 线的第四个 beta，两条用户可见改动都落在个人 SSH 远端环境上。其一，SSH 依赖的修复拆成**安装／升级**与**重启**两个阶段：新增用户显式触发、请求体为空的固定端点 `sshDependencyInstall`，Host 每次从当前精确版本与 `SUPPORTED_SSH_RELEASES` 重新推导目标，只写当前 Profile 的四个固定 SSH 包，任何写入都统一进入「需要重启」而不做热激活；Host 升级后遗留的旧版依赖现在有明确的「升级 SSH 运行时」引导，「稍后」按 Profile、Host 版本与四包状态记忆，Desktop 启动器协议升到 v2，把 `install` 与 `restart` 拆成彼此独立的能力。其二，Files 页签的 SSH 远端行获得与本地附加根对齐的浏览能力：原生风格行菜单与远端绝对路径复制、开启预览后可「在侧栏打开／在浮动面板打开」，以及两个各自独立的默认关闭部署断言——`fileDownload: 'stable-path'` 的有界下载与 `fileSearch: 'stable-path'` 的根内有界文件名／路径搜索；两者都要求既有的 `read` + `directoryListing`，既不从预览继承，也互不继承。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览、预览、下载与搜索均按绑定默认关闭，精确支持合同仍为 27 个精确发布。
+
+### Added
+
+- **SSH 依赖的一键安装、修复与升级（Host 支持时）**：新增固定端点 `sshDependencyInstall`——请求体为空且 strict，调用方不能传包名、版本、argv、shell 命令、Profile、home 或 cwd；Host 每次从可信 `profileContext`、当前 compat release 与 `SUPPORTED_SSH_RELEASES` 重新推导目标，JavaScript CLI 入口由当前 Host 运行时启动（不依赖 PATH 中的 `node`），先核对 `dsh --version`，再以结构化 argv 执行一次 `dsh plugin --profile <name> add --save-exact <四个固定包>@<Host 精确版本>`。同一目标的并发调用合并、不同写入串行化；版本预检与写入各有五分钟上限；CLI 在 POSIX 上以独立进程组启动，超时先向整个进程组发 SIGTERM 并关闭捕获管道、两秒后升级 SIGKILL，终端中断同样转发进进程组。真正写入后不做热激活，结果一律是 `restart-required`；四包已对齐但当前进程尚未加载时也返回 `restart-required`。结果只含 `ready | restart-required` 与新的依赖视图，包管理器输出在 Host 内有界捕获，原始输出、环境变量与完整日志不进入面板响应。`ssh-deps-missing`、`ssh-deps-partial` 与 `ssh-deps-version` 现在可以一键安装／修复／升级；`ssh-deps-private`、`ssh-deps-resolution`、`ssh-host-unsupported` 与 `ssh-host-platform` 不提供一键按钮。
+- **升级引导与 Desktop 重启接缝（协议 v2）**：Host 升级后若当前 Profile 的四包仍是旧版，会打开 **SSH 运行时需要升级** 对话框，显示当前 Profile、Host 的精确 DSH 版本、四包现状与目标版本；升级只写当前 Profile 的依赖，不修改工作区、SSH 连接、凭据或绑定。「稍后」只关闭本次提示，并按 `(profile, hostRelease, 四包状态)` 记忆，任一状态变化后可以再次提示。Desktop 启动器能力对象升级为协议 v2：`capabilities.install` 与 `capabilities.restart` 独立表达，声明能力时必须提供同名方法，`restart` 是显式重启操作、不得由重新执行安装冒充；没有重启能力时界面只显示「完全退出并重新启动当前 Host」的手动指引与 **我已重启，重新检测**。v1 的「安装并重启」单体协议从未在任何上游 Desktop release 中实现，因此直接替换、不保留兼容分支；Host RPC 与启动器能力都不可用时，复制命令仍是最后的降级路径。
+- **SSH 远端行的原生风格菜单、侧栏／浮窗打开与路径复制**：远端文件与目录行现在有与本地附加根对齐的右键菜单，经专用 `'mrfw-remote-file'` target 注册，target 只携带结构化远端引用（会话、环境、根、授权代次、相对路径、行类型），绝不携带绝对路径或合成树键。**复制路径**写入的是按最新授权视图推导的服务端绝对 POSIX 路径，仅在端点仍 `registered`、`read` 成立且 `browseAuthorization` 与捕获代次逐字相等时提供；目录行只有复制项，符号链接／FIFO 等特殊行保持惰性。开启预览后，文件行还会出现 **在侧栏打开** 与 **在浮动面板打开**，沿用同一只读预览通道与不透明资源，不引入新的授权；浮窗目的地只在宿主提供 `float`/`dock` 控制器时出现。`Add to chat`、`Show in Finder`、默认应用打开与 `Copy image` 刻意不提供。
+- **有界下载远端文件到本地（按绑定开启，默认关闭）**：新增独立断言 `fileDownload: 'stable-path'`，只在同时允许 `read` 与 `directoryListing` 时可用，保存会改变绑定摘要并使其进入待重新登记。下载经三条拉式 RPC `remoteFiles.downloadStart` / `downloadNext` / `downloadCancel`：`downloadStart` 铸造不透明随机传输 ID，`downloadNext` 要求完整身份、严格递增偏移与单在途拉取，每次恰好一个 256 KiB 二进制帧，末帧携带 `done` 与 Host 侧 sha256；单文件上限 16 MiB、至多 2 个在途传输、120 秒总长与 12 秒空闲封顶，传输读取复用预览同款的严格文件管线（realpath、只读打开、类型／尺寸／mtime／祖先复核、严格关闭），只在关闭与最终有序准入之后才提交字节。客户端按偏移与帧长校验、拼入单个有界缓冲并以 `crypto.subtle` 核对 sha256，之后才交给宿主原生保存流程（Desktop「另存为」/ Web 浏览器下载）；Host 不落任何本地目的地，UI 不写入或显示远端绝对路径，文件名只取清洗过 Windows 非法字符的 basename。**移交不可逆**：字节交给浏览器或原生对话框后界面无法召回，Web 应答只承诺「已开始下载」；取消是正常路径、不报错。
+- **远端根内的有界文件名／路径搜索（按绑定开启，默认关闭）**：新增独立断言 `fileSearch: 'stable-path'`，同样要求 `read` + `directoryListing` 且不从预览或下载继承。`remoteFiles.search` 在 owned SFTP 通道上做有界遍历：不含 `/` 的查询按文件**名**小写子串匹配，含 `/` 的按根内相对路径匹配，目录只作为命中文件的祖先出现；预算为全局至多 2 个请求、20 秒、256 个目录、20000 个条目、32 层深度、512 个命中与 512 KiB 编码应答。忽略规则刻意只读根内的 `.rgignore` > `.ignore` > `.gitignore` > `.git/info/exclude`，后两者只在各自的 in-root Git 仓库内生效，不读取远端全局／用户配置与根外祖先，不跟随符号链接、不访问特殊文件。`incomplete`（遍历／忽略预算或部分文件系统结果）与 `truncated`（命中数／编码上限）是两个独立标志，互不混淆且都不中断搜索。Files 页与预览的目录导航器共用搜索结果与偏好（按逻辑根引用与授权代次键控），结果可打开、右键复制路径并把已预览文件标记为当前项；宿主没有搜索席位（`0.2.2-rc.1` 等）时不渲染搜索入口。远端排除规则按 POSIX 拼写保存，每个根最多启用 64 条。
+
+### Changed
+
+- **SSH 依赖修复界面收敛为单一流程控制器**：安装／补全、升级／重新对齐、重启引导与重新检测现在由一个 controller 串行驱动，区分 `ssh-deps-missing` / `ssh-deps-partial` / `ssh-deps-version` 三种可修复状态，阻止重复执行，并提供「稍后」记忆、重启引导与复制命令降级；界面结果分为「初次安装／补全完成」「升级／重新对齐完成」「待重启」与「依赖已就绪」四种。开关、工具启动与普通状态 RPC 仍不运行本地包管理器，`sshDependencyInstall` 是唯一且用户显式触发的窄化例外。
+- **Desktop 启动器接缝从 v1 升到 v2**：原先把安装与重启绑成单体操作的 v1 协议直接替换为独立的 `install` / `restart` 能力；启动器必须诚实表达能力组合、回显请求中的同一 Profile 与 release，客户端也不再用重新执行安装冒充重启。Web、旧版 Desktop 与未暴露能力的桥接继续走复制命令与手动重启指引。
+
+### Fixed
+
+- **SSH 依赖写入超时可能悬挂修复请求**：超时原先只杀直接 CLI 子进程，持有继承管道写端的包管理器后代仍存活，`close` 事件永不触发，修复 RPC 的写入链被永久占住。现在 POSIX 上 CLI 以独立进程组启动，超时对整个进程组先 SIGTERM、两秒后 SIGKILL，Host 侧同时关闭捕获管道并以额外退出等待兜底，终端 SIGINT/SIGTERM 也转发进进程组，孤儿包管理器不会再持有 Profile 写锁。
+- **真实宿主上「在浮动面板打开」被静默抑制**：浮窗目的地探测引用了宿主并不存在的 `unfloat`，导致真实宿主上该项被静默过滤。现改为探测宿主 `ISidebarRight` 实有的 `float`/`dock` 能力，并在全部六个受支持 SSH 版本的 GUI 验收中保持一致。
+- **远端搜索结果的字面反斜杠路径与当前项标记**：预览目录导航器中的搜索结果现在传递 `previewPath` 并由 provider 自己的键→资源解码还原，字面反斜杠文件名不再被折成分隔符，「当前项」标记落在正确的行上。
+- **搜索忽略规则预算耗尽后仍可能放行未过滤结果**：忽略规则的工作预算耗尽时，遍历现在终结并置 `incomplete`，不再继续放出未经规则过滤的结果。
+- **下载进度通知的终态条目清理**：传输 Toast 的终态条目按显示状态收敛清理，映射以在途传输加一条终态为界，不再随每次下载累积。
+
 ## [0.1.25-beta.3] - 2026-11-28
 
 本版是 `0.1.25` 线的第三个 beta，只扩大 SSH 远端文件预览的宿主覆盖范围：`sftp-binary-v1` 预览能力原先只在 DSH `0.2.3-alpha.2` 上签发，现在与 SSH 远端浏览共用同一份精确支持矩阵（`0.2.2-rc.1`–`0.2.2-rc.5` 与 `0.2.3-alpha.2` 共 6 个版本），因此在 `0.2.2` 线的受支持宿主上，已开启预览的绑定也能打开远端文件，不必先升级到 `0.2.3`。版本门直接读取 `SUPPORTED_SSH_RELEASES`，不再维护第二份预览版本表；SSH 浏览地板以下的宿主本来就不能选择远端根，行为不变。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览与预览按绑定默认关闭，精确支持合同仍为 27 个精确发布。
@@ -507,7 +532,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.3...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.4...HEAD
+[0.1.25-beta.4]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.3...v0.1.25-beta.4
 [0.1.25-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.2...v0.1.25-beta.3
 [0.1.25-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.1...v0.1.25-beta.2
 [0.1.25-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25-beta.1

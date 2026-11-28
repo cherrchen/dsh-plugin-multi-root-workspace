@@ -2,7 +2,7 @@
 
 ## 状态
 
-Proposed，2026-11-27。实现与验收见[配套计划](../plans/completed/2026-11-27-provider-remote-file-preview.md)，接受与否由维护者决定；实施已随 PR [#81](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/81)（`4ea9312`）合入 `main`，并随 `v0.1.25-beta.2` 发版；签发范围随后由 PR [#82](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/82)（`48f3205`）扩至完整 `SUPPORTED_SSH_RELEASES`，随 `v0.1.25-beta.3` 发版；冻结合同见 [remote-file-preview](../architecture/remote-file-preview.md)。承接 [ADR-0052](ADR-0052-provider-file-browsing.md)（远端浏览身份/权威/传输分层，不改写）。范围扩展（Proposed，2026-11-28）：行菜单、侧栏／浮窗目的地、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 提案；实施完成时仅取代本 ADR 的「无搜索／无下载」范围排除句，预览读取与授权合同不改写。
+Proposed，2026-11-27。实现与验收见[配套计划](../plans/completed/2026-11-27-provider-remote-file-preview.md)，接受与否由维护者决定；实施已随 PR [#81](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/81)（`4ea9312`）合入 `main`，并随 `v0.1.25-beta.2` 发版；签发范围随后由 PR [#82](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/82)（`48f3205`）扩至完整 `SUPPORTED_SSH_RELEASES`，随 `v0.1.25-beta.3` 发版；冻结合同见 [remote-file-preview](../architecture/remote-file-preview.md)。承接 [ADR-0052](ADR-0052-provider-file-browsing.md)（远端浏览身份/权威/传输分层，不改写）。范围扩展（Proposed，2026-11-28）：行菜单、侧栏／浮窗目的地、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 承接，已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main` 并随 `v0.1.25-beta.4` 发版；仅取代本 ADR 的「无搜索／无下载」范围排除句，预览读取与授权合同不改写。
 
 ## 背景
 
