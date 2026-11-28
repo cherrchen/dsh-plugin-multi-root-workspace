@@ -374,8 +374,17 @@ C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-
 #### 原生 POSIX 与已知遗留
 
 - `git archive` 经严格维护 SSH 展开干净 `65f9852493280f2bacaf3f6ed2ac4bff56c652ca`；VPS 逐文件核对路径、可执行位及 `SHA1("blob <size>\0" + bytes)`，850/850 与本地 HEAD 等同（NUL 清单 SHA-256 `6d6a6bfe890263b9e1c446a88cda5ca05e79b5a8c8b5993439b0ce9a54083e80`）。只在该用户目录解包 Debian Git `2.47.3` 并安装精确 pnpm `11.25.0`，无系统软件变更。
-- 1 vCPU / 864 MiB、无 swap。`pnpm install --frozen-lockfile` 锁文件检查通过后，在 753/817 已下载、52 已添加时被 SIGKILL（exit 137；`user.slice/memory.events` 的 `oom_kill=1`）。复用缓存的续跑在 SSH 断开时返回 255，远端最终安装状态未知；随后 22 仍超时在 banner exchange，原因未证实。`pnpm build` 与全量 `pnpm test` 均 NOT_RUN；同 VM `db5d3aa` 的 2,797 PASS / 144 skip 不是 VPS 对照结果，不能量化原生 POSIX 计数差异或评估回归。本轮未改生产代码或 POSIX 行为；恢复 SSH 后在内存足够的环境继续。
+- 1 vCPU / 864 MiB、无 swap。`pnpm install --frozen-lockfile` 锁文件检查通过后，在 753/817 已下载、52 已添加时被 SIGKILL（exit 137；`user.slice/memory.events` 的 `oom_kill=1`）。复用缓存的续跑在 SSH 断开时返回 255，远端最终安装状态未知；随后 22 仍超时在 banner exchange，原因未证实。`pnpm build` 与全量 `pnpm test` 均 NOT_RUN；同 VM `db5d3aa` 的 2,797 PASS / 144 skip 不是 VPS 对照结果，不能量化原生 POSIX 计数差异或评估回归。本轮未改生产代码或 POSIX 行为；恢复 SSH 后在内存足够的环境继续。本段保留第一次尝试的历史状态，扩容后结果见下节。
 - 遗留清单（最后可核验状态）：专用用户 `dshfix`、`~/dsh-vps-live/` 的两用户态 sshd / 日志 / workspace / Node（最后确认 B/C master 分别 63199/63201；后续失联时存活未知），`~/.dsh-helper/0.2.3-alpha.2/`、`~/w4-native-65f9852493280f2bacaf3f6ed2ac4bff56c652ca/` 的源码树、用户态 Git/pnpm、安装记录和部分依赖、用户态 npm/pnpm 缓存、workspace 下产品测试写入（含 `.w4-product`）。未删除遗留；维护入口恢复后由操作者决定清理。临时本机测试材料不入库。原始安全证据文件 basename 可写 `b-vps.log` / `c-vps.log` / `c-vps-fixed.log` / `product-evidence.json` / `native.log`，不含凭据，禁止提交日志。
+
+#### 扩容后原生 Linux 复验
+
+同一 Debian 13.7 x64 对端的严格维护 SSH 后来恢复。扩容后实测 3,936 MiB 内存、无 swap；CPU present `0-1`、online 仅 `0`，`nproc=1`。未重启，也未更改 CPU 或系统配置。复验复用提交 `65f9852` 的源树与依赖缓存；忽略仅由工具生成且不在 HEAD 的 `lib/` 和 `node_modules/` 后，再次核对 850/850 路径、可执行位与 blob 字节，清单摘要不变。早前对 receipt 的调查不能证明 warm retry 的最终状态；`lib/` 仅被识别为工具生成物。
+
+- 工具仍为 Node `v24.22.3` / pnpm `11.25.0` / Git `2.47.3`。`pnpm install --frozen-lockfile --network-concurrency=1 --child-concurrency=1` 和 `pnpm build` 均 exit 0。`DSH_TEST_FIXTURE_PARENT=/var/tmp pnpm test --maxWorkers=1 --no-file-parallelism` 的全量运行只调整并发及 reporter，无过滤、跳过规则、超时或断言修改：357.03 s、exit 1；173 个文件通过、5 个失败、13 个全跳过；测试为 2,851 通过 / 7 失败 / 216 跳过。最初一次 stdin 是 CRLF，bash 在 `set -o pipefail` 前置解析时报错 exit 2，未开始任何步骤；规范 LF 后跑出上述完整结果。原始 reporter 文件 basename 为 `native-2h4g-vitest.json`（SHA-256 `ebbfe568528d13ad3def95a83825817a39d1ac9fa8b2b95ed922fcc72fe66175`）。历史 WSL `db5d3aa` 的 2,797 PASS / 144 skip 属于不同 SHA/集合，不是同类回归计数。
+- 7 个失败覆盖四类。第一类是 `authority-native` 1 项 `spawn bwrap ENOENT`；仅在用户 scratch 内解包经 checksum 核验的 Debian bubblewrap `0.12.0`（非系统安装）、验证真实 launcher 后，定向 authority 测试 1 PASS，另 13 项为过滤未选。第二类是 `ssh-config-link-symlink` 1 项：测试期望 `0640`，但复验 recipe 的 `umask 077` 产生 `0600`；同一断言在 `umask 022` 子 shell 中 4/4 通过。这两类均确认为 harness/environment 因素，未证明对应生产回归。
+- 第三类是 `wsl-bridge-runtime` 1 项与 `wsl-deployment` 3 项：原生 Linux 缺少 `wsl.exe`，或被 win32 guard 明确拒绝；这些测试在 Linux 上进入了 Windows-specific 路径，不构成 native POSIX 行为回归证据，但在全量结果中仍全部计为 FAIL，未修改或跳过测试。第四类是 `remote-personal-ops` R6 1 项：实际为 `credential secret is missing`，而期望 remote key refusal；全量和两文件定向运行均复现（定向 81 PASS / 1 FAIL）。同一症状也记录在较早 WSL 测试证据中。隔离插桩的 in-place 与 atomic replacement 两案均通过；in-place 的 mtime 已变化，因此 same-identity-cache 假设仍未确认，该结果既没有确立修复，也不能排除回归。未做生产改动。保留原始全量 red；诊断后未重跑全量 suite。
+- 用户拥有的 scratch 现在还包含 user-space bubblewrap 与后续定向日志；上一节的遗留清单仍按当时最后可核验状态保留。
 
 ### W4 发布评估输入
 
@@ -388,7 +397,7 @@ C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-
 | L1 Windows 全量与 SSH targeted | PASS（限定）：完整 `pnpm test` 166 files passed / 25 skipped，2534 tests passed / 540 skipped；SSH targeted 40 files passed / 13 skipped，516 passed / 323 skipped。跳过不记为验收，范围限当前受支持 Windows 环境。 |
 | L2 Windows real source cross-process v1/remote-2 与 installed same-process dual Host | PASS（限定）：real source cross-process v1/remote-2、same-epoch follower、v1 takeover 测试通过；installed same-process 双 Host active/follower 与实际 shutdown 通过。独立 OS-process installed product journey NOT_RUN。 |
 | L3 Settings/i18n/transfer-fault 面 | PASS（限定）：scoped Settings CAS、trust allowlist、stale revision rejection、随包八语言 key parity、transfer/fault checks 通过；human GUI shell 与人工 i18n 审查 NOT_RUN。 |
-| L4 独立平台 | BLOCKED（环境）：原生 Debian x64 archive verification 850/850 通过；frozen dependency install 因 OOM 被杀后维护 SSH 失联，build/full suite NOT_RUN。macOS/ARM64 NOT_RUN；WSL 不是 native run。 |
+| L4 独立平台 | PARTIAL（未通过）：原生 Debian x64 归档源树核对、冻结依赖安装与 build 均通过；全量 suite exit 1，2,851 PASS / 7 FAIL / 216 skip。5 个失败文件合计 7 个失败用例，按用例计数不重复；R6 未解决，另有 Windows-specific fixture applicability，细节见[W4 独立 Linux VPS 补证](#w4-独立-linux-vps-补证)。macOS/ARM64 仍 NOT_RUN；WSL 不是 native run。 |
 | L5a Windows Node B → independent Linux | PASS（限定）：直连 Debian x64 8/8 live 与 B/restart installed journeys 通过；此前 same-VM PASS 单独保留；Electron B NOT_RUN。 |
 | L5b Windows Node C → independent Linux 双发行版 | PASS（限定）：直连 Debian x64 22/22 live（含三个 scoped Debian terminate cases）以及 installed B→C、Ubuntu→Debian 通过；此前 same-VM PASS 单独保留；Electron C NOT_RUN。 |
 | L5c Windows B/C → macOS | NOT_RUN。 |
