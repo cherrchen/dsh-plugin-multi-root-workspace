@@ -157,7 +157,7 @@ export function AddBindingWizard(props: {
             <WizardCheckbox key={action} checked={draft[action]}
               disabled={busy || (action === 'exec' && !draft.exec && environment?.exec === undefined)}
               label={t(`remote.capability.${action}`)}
-              onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { directoryListing: false, filePreview: false } : {}) })} />
+              onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false } : {}) })} />
           ))}
         </div>
       </section>
@@ -166,7 +166,7 @@ export function AddBindingWizard(props: {
           <div className="mrfw-wizCheckRow">
             <WizardCheckbox checked={draft.directoryListing} disabled={busy || !draft.read}
               label={t('ssh.binding.directoryListing')}
-              onChange={next => setDraft({ ...draft, directoryListing: next, ...(next ? {} : { filePreview: false }) })} />
+              onChange={next => setDraft({ ...draft, directoryListing: next, ...(next ? {} : { filePreview: false, fileSearch: false, fileDownload: false }) })} />
           </div>
           <p className="mrfw-note">{t('ssh.binding.directoryListingHint')}</p>
         </section>
@@ -237,6 +237,10 @@ export function AddBindingWizard(props: {
         <div className="mrfw-wizSummaryRow">
           <dt>{t('ssh.binding.filePreview')}</dt>
           <dd>{draft.filePreview && draft.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
+          <dt>{t('ssh.binding.fileSearch')}</dt>
+          <dd>{draft.fileSearch && draft.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
+          <dt>{t('ssh.binding.fileDownload')}</dt>
+          <dd>{draft.fileDownload && draft.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
         </div>
         <div className="mrfw-wizSummaryRow">
           <dt>{t('wizard.summaryTransfers')}</dt>

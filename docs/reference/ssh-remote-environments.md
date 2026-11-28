@@ -199,4 +199,10 @@ exec 与 transfer 独立授权：执行前用 helper 的只读受限 stat/realpa
 
 ## Files 标签页目录浏览
 
-绑定声明 `directoryListing: 'stable-path'`（纯 SFTP 与 Helper 连接均可勾选，且必须同时允许 `read`；Helper 登记在对象核验后追加独立的 SFTP v3 路径核验，见[使用指南](../guide/user/ssh-remote-environments.md#在-files-标签页浏览远端目录可选)）后，宿主在面板通道上提供两个端点：`remoteFiles.list`（受限目录列举，17 个固定错误码）与 `remotes.waitForAuthorizationChange`（授权元数据租约，非文件监视）。二者与上面传输端点共用同一套会话/登记/令牌权威。组件依赖、时序、生命周期与安全姿态的唯一真源见 [file-browsing-providers.md](../architecture/file-browsing-providers.md)，决策见 [ADR-0052](../decisions/ADR-0052-provider-file-browsing.md)。
+绑定声明 `directoryListing: 'stable-path'`（纯 SFTP 与 Helper 连接均可勾选，且必须同时允许 `read`；Helper 登记在对象核验后追加独立的 SFTP v3 路径核验，见[使用指南](../guide/user/ssh-remote-environments.md#在-files-标签页浏览远端目录可选)）后，宿主在面板通道上提供 `remoteFiles.list`（受限目录列举）与 `remotes.waitForAuthorizationChange`（授权元数据租约，非文件监视）。三个进一步的绑定断言各自独立、默认关闭，都在 `read`+`directoryListing` 之上叠加（`filePreview`/`fileSearch`/`fileDownload`，均为 `'stable-path'`）并分别解锁：
+
+- `remoteFiles.read`——预览用的有界普通文件读取（单文件 2 MiB、内容经 binary attachment），见 [remote-file-preview.md](../architecture/remote-file-preview.md) 与 ADR-0053。
+- `remoteFiles.search`——根内有界文件名/路径搜索（`fileSearch`），应答仅相对命中路径/类型加 `incomplete`/`truncated` 两个独立标志，见 [file-browsing-providers.md](../architecture/file-browsing-providers.md) §12 与 [ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md)。
+- `remoteFiles.downloadStart` / `remoteFiles.downloadNext` / `remoteFiles.downloadCancel`——拉式下载（`fileDownload`）：`downloadStart` 按 `remoteFiles.read` 同款请求铸造不透明 UUID 传输句柄并应答 `{transferId, size}`；`downloadNext` 要求完整身份 + 严格递增偏移、单在途拉取、每次恰好一个 `['bytes']` binary attachment（256 KiB 帧，末帧为 `done:true` + 空字节 + sha256）；`downloadCancel` 幂等、要求完整身份与相对路径逐字相等。预算：单文件 16 MiB、至多 2 个在途、120 s 总长 / 12 s 空闲。未勾选断言的准入以非失效固定码 `download-not-authorized` 拒绝。
+
+这些端点与上面传输端点共用同一套会话/登记/令牌权威，全部应答使用同一组固定错误码。组件依赖、时序、生命周期与安全姿态的唯一真源见 [file-browsing-providers.md](../architecture/file-browsing-providers.md)，决策见 [ADR-0052](../decisions/ADR-0052-provider-file-browsing.md)、[ADR-0053](../decisions/ADR-0053-provider-remote-file-preview.md) 与 [ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md)。

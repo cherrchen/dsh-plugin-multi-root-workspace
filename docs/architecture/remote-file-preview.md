@@ -20,7 +20,7 @@ RootSwitcher/FilesPane → SSH WorkspaceFilesProvider.preview
   → live Registry 有序准入 + owned SFTP v3
 ```
 
-- **复用 provider 端口**：`WorkspaceFilesProvider.preview` 是可选端口；SSH provider 在行打开时调用 `preview.open`，由它走 `sidebarRight.openResourceIn`，`replaceTab` 使用**真实 tab ID**（不使用 pane id 当 TabId）。本地 Viewer 路径完全不变。
+- **复用 provider 端口**：`WorkspaceFilesProvider.preview` 是可选端口；SSH provider 在行打开时调用 `preview.open`，由它走 `sidebarRight.openResourceIn`，`replaceTab` 使用**真实 tab ID**（不使用 pane id 当 TabId）。第四参数为判别化 `FilesPreviewPlacement`（ADR-0054 P3）：缺省/`{replaceTab}` 原位替换并携带 `mrfwFolder` 参数；`{destination:'sidebar'|'float'}` 走宿主侧栏/浮窗目的地，float 仅在宿主 `float`/`dock` 控制器在位时挂出（`canOpenIn(resource, destination)` 预检）。本地 Viewer 路径完全不变。
 - **记忆键**：Navigator 的展开/滚动/reveal 记忆以 `session + provider incarnation + PaneId` 键控，pane 移动不吊销授权。
 - **reveal 输入**：FilesTree 接受判别化/类型化的相对路径 reveal 输入；远端键绝不经过本地 `relativeUnderRoot`（它会把字面反斜杠规范化）。
 - **行闸**：只对普通文件行（既有 row kind）开放预览；打开时复核根范围、非空已验证路径、活 grant 与 Viewer candidates——**Host 不信任行类型**，所有校验在服务端重做。
@@ -45,6 +45,8 @@ RootSwitcher/FilesPane → SSH WorkspaceFilesProvider.preview
 - 预览设置变更走正常的绑定摘要重登记/重选语义；`browse` 能力独立。
 - 范围仅个人托管（SFTP 直连与带独立 SFTP 路径授予的 Helper；其余 transport/custody 一律 fail closed）。
 - `RemoteEndpointView.preview?: 'sftp-binary-v1'` 仅为发现提示：只在 `browseAuthorization` 与 Host 服务/transport/标志门禁全部通过后设置；未知或缺失值只丢预览。服务/Host 处理器内部同样有 API 门禁，旧 Host 保持 list-only 兼容。
+- `RemoteEndpointView.search?: 'sftp-search-v1'`（ADR-0054 P5/P6）是同形的独立发现提示：只在签发 `browseAuthorization` 且 `fileSearch:'stable-path'` 断言生效时设置，未知值静默降级为无提示。预览记录只携带**捕获时**的 `search` 提示（`RemotePreviewIntegration.open` → `RemotePreviewBook.register` → record → Folder provider），身份/去重键不变；Files 页根与预览导航器共用同一 provider 代码路径，RootSwitcher 的 providerCache 连同 `searchHint` 一起比对。搜索本身的授权、预算与匹配语义见 [Provider 浏览架构 §12](file-browsing-providers.md)。
+- `RemoteEndpointView.download?: 'sftp-download-v1'`（ADR-0054 P4）是第三个同形提示，只在 `fileDownload:'stable-path'` 断言生效时设置；它只驱动行菜单的下载项（不经预览记录），拉式传输、sha256 核验与不可逆原生移交见 [Provider 浏览架构 §13](file-browsing-providers.md)。
 - 客户端额外要求 RPC 服务与活的 Viewer candidates；宿主版本范围与 SSH 远端浏览相同，即完整 `SUPPORTED_SSH_RELEASES`。低于 SSH 浏览地板的宿主本来就不能选择远端根，保持 list-only/无远端根语义。
 - 不维护第二份版本真值表：`src/compat/remote-file-preview.ts` 直接读取 `SUPPORTED_SSH_RELEASES`，没有独立的预览 release 列表。
 

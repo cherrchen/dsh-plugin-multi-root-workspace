@@ -38,8 +38,9 @@ import { createList, createLocalWorkspaceProvider, createWatch, type ListWorkspa
 import { createSshWorkspaceProvider, REMOTE_FILES_FAILURE_GROUPS } from './providers/ssh.ts'
 import { resolveWorkspaceFilesProvider, type FilesRootSelection, type RemoteRootSelection } from './providers/resolver.ts'
 import type { RemoteFilesClient } from '../remote-files-client.ts'
-import type { RemoteFilesAuthorizationBook } from '../file-preview/authorization.ts'
-import { REMOTE_FILE_PREVIEW_TRANSPORT, type RemoteFilesFailureCode } from '../../remote/files-contract.ts'
+import type { RemoteFilesAuthorizationBook, SshFilesIdentity } from '../file-preview/authorization.ts'
+import type { RemoteRowMenuBinder } from './remote-row-menu.ts'
+import { REMOTE_FILE_PREVIEW_TRANSPORT, REMOTE_FILES_SEARCH_TRANSPORT, type RemoteFilesFailureCode } from '../../remote/files-contract.ts'
 import { createRemotePreviewPort } from '../file-preview/open-port.ts'
 import type { RemotePreviewIntegration } from '../file-preview/install.tsx'
 import { createFilesStore } from './store.ts'
@@ -255,6 +256,13 @@ export interface FilesTreeSurface {
    * native tree's absence there.
    */
   readonly menu: FilesMenuSeat | undefined
+  /**
+   * The remote row-menu binder (ADR-0054 P2), pre-captured with this
+   * surface's `useContextMenu` prop: turns an SSH provider identity and its
+   * preview port into the provider's `rowMenu` port. `undefined` on a host
+   * without the context-menu registry.
+   */
+  readonly remoteRowMenu?: ((identity: SshFilesIdentity, preview?: WorkspaceFilesProvider['preview']) => WorkspaceFilesProvider['rowMenu']) | undefined
   /**
    * Whether the host's registered viewers can open one file address, or
    * `undefined` where the right-sidebar viewer registry does not exist (every
@@ -652,6 +660,12 @@ export interface FilesTreeSurfaceDeps {
    * selection stays listing-only.
    */
   readonly remotePreview?: RemotePreviewIntegration | undefined
+  /**
+   * The shared remote row-menu installer (ADR-0054 P2): the surface binds
+   * it with its own `useContextMenu` prop per provider. Absent without the
+   * `remotes` channel.
+   */
+  readonly remoteRowMenu?: RemoteRowMenuBinder | undefined
 }
 
 /** Selector hook stand-in for a composition without the viewer registry: a constant zero. */
@@ -695,10 +709,18 @@ export function createFilesTreeSurface(
     } satisfies FilesTreeSearchSeat
     : undefined
   const menu = filesMenuSeat(filesMenuHookOf(props), sessionId, deps.menuKinds)
+  // The remote binder captures THIS surface's menu hook — the Folder body
+  // and the Files page each hand their provider the same composition the
+  // local seat already proved out.
+  const remoteRowMenu = deps.remoteRowMenu === undefined
+    ? undefined
+    : (identity: SshFilesIdentity, preview?: WorkspaceFilesProvider['preview']) =>
+      deps.remoteRowMenu!(filesMenuHookOf(props), identity, preview)
   const searchRun = search !== undefined && props.searchFiles !== undefined ? props.searchFiles : undefined
   return {
     sessionId, useStore, actions, face, openFile, openFileIn, useTreeSelection, selectRoot, takeover, t,
     menu,
+    ...(remoteRowMenu === undefined ? {} : { remoteRowMenu }),
     canOpen: deps.canOpenViewer(),
     useCanOpen: props.useCanOpen ?? noViewerSource,
     search,
@@ -735,7 +757,8 @@ export function createFilesTreeSurface(
             // selection's: an endpoint that dropped `sftp-binary-v1` resolves
             // to a listing-only provider even under the same incarnation.
             const preview = selection.view.preview === REMOTE_FILE_PREVIEW_TRANSPORT && deps.remotePreview !== undefined
-              ? createRemotePreviewPort(identity, selection.view.displayName ?? selection.ref.environmentId, deps.remotePreview)
+              ? createRemotePreviewPort(identity, selection.view.displayName ?? selection.ref.environmentId, deps.remotePreview,
+                selection.view.search)
               : undefined
             return createSshWorkspaceProvider(
               identity,
@@ -743,6 +766,10 @@ export function createFilesTreeSurface(
               deps.remoteFilesLocalize ?? (code => `remoteFiles.error.${REMOTE_FILES_FAILURE_GROUPS[code]}`),
               reason => { onInvalidated?.(reason) },
               preview,
+              remoteRowMenu?.(identity, preview),
+              // Same live-view rule as the preview hint: an endpoint that
+              // dropped `sftp-search-v1` resolves without a search port.
+              selection.view.search === REMOTE_FILES_SEARCH_TRANSPORT,
             )
           },
         }),

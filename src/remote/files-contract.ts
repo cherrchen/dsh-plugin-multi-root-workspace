@@ -39,6 +39,12 @@ export const REMOTE_FILES_LIMITS = {
 
 export const REMOTE_FILES_READ = 'remoteFiles.read'
 export const REMOTE_FILE_PREVIEW_TRANSPORT = 'sftp-binary-v1'
+export const REMOTE_FILES_SEARCH = 'remoteFiles.search'
+export const REMOTE_FILES_SEARCH_TRANSPORT = 'sftp-search-v1'
+export const REMOTE_FILES_DOWNLOAD_START = 'remoteFiles.downloadStart'
+export const REMOTE_FILES_DOWNLOAD_NEXT = 'remoteFiles.downloadNext'
+export const REMOTE_FILES_DOWNLOAD_CANCEL = 'remoteFiles.downloadCancel'
+export const REMOTE_FILE_DOWNLOAD_TRANSPORT = 'sftp-download-v1'
 
 /** Content operations have a separate pool; both pools use the same owned-channel cap. */
 export const REMOTE_FILE_PREVIEW_LIMITS = {
@@ -52,6 +58,47 @@ export const REMOTE_FILE_PREVIEW_LIMITS = {
   clientReadConcurrent: 2,
   markdownBytes: 128 * 1024,
   markdownNodes: 4096,
+} as const
+
+/**
+ * The in-root workspace-search budgets (ADR-0054 P5): one bounded DFS over
+ * the owned SFTP channel — at most 2 global, 20s overall, 256 directories,
+ * 20k checked entries, 32 nested depth, 512 matches and 512 KiB encoded —
+ * plus the ignore-file reads it may spend (96 files, 32 KiB each, 512 KiB
+ * total).
+ */
+export const REMOTE_FILES_SEARCH_LIMITS = {
+  concurrent: 2,
+  deadlineMs: 20_000,
+  entries: 20_000,
+  directories: 256,
+  depth: 32,
+  matches: 512,
+  responseBytes: 512 * 1024,
+  ignoreFiles: 96,
+  ignoreFileBytes: 32 * 1024,
+  ignoreBytes: 512 * 1024,
+  /** One parsed ignore rule's UTF-8 byte bound (P5 review: bound hostile regex input). */
+  ignorePatternBytes: 512,
+  /** One parsed ignore rule's wildcard-group bound (`*+`, `?`, `[` groups; conservative). */
+  ignorePatternWildcards: 2,
+  /** Total ignore-match work bound: ruleCount * (1 + relativePath length) summed over tests. */
+  ignoreWork: 2_000_000,
+} as const
+
+/**
+ * The bounded download budgets (ADR-0054 P4): one pull-rendezvous transfer
+ * over the owned SFTP channel — at most 2 global, 120s overall, 12s idle
+ * between pulls, 16 MiB per file in 256 KiB frames, and a hard cap on SFTP
+ * READ requests so a short-read loop cannot spin forever.
+ */
+export const REMOTE_FILES_DOWNLOAD_LIMITS = {
+  bytes: 16 * 1024 * 1024,
+  blockBytes: 256 * 1024,
+  deadlineMs: 120_000,
+  idleMs: 12_000,
+  concurrent: 2,
+  maxReadRequests: 513,
 } as const
 
 /**
@@ -151,6 +198,89 @@ export const remoteFilesAuthorizationAnswer = z.object({ unchanged: z.literal(tr
 export type RemoteFilesAuthorizationAnswer = z.infer<typeof remoteFilesAuthorizationAnswer>
 
 /**
+ * The in-root workspace-search request (ADR-0054 P5): the authorization base
+ * plus the query and the filters the pane's settings carry. Answers only
+ * relative matched path/type plus the deterministic incomplete/truncated
+ * flags — never an absolute path, a root, or file contents.
+ */
+export const remoteFilesSearchRequest = remoteFilesAuthorizationRequest.extend({
+  query: z.string().min(1).max(256).refine(value => value === value.trim() && !value.includes('\0') && wellFormed(value)),
+  excludedPaths: z.array(z.string().min(1).max(4096).refine(validRemoteRelativePath)).max(64),
+  includeHidden: z.boolean(),
+  respectGitignore: z.boolean(),
+}).strict()
+export type RemoteFilesSearchRequest = z.infer<typeof remoteFilesSearchRequest>
+
+export const remoteFilesSearchMatch = z.object({
+  path: z.string().min(1).refine(validRemoteRelativePath),
+  type: z.enum(['file', 'directory']),
+}).strict()
+export type RemoteFilesSearchMatch = z.infer<typeof remoteFilesSearchMatch>
+
+export const remoteFilesSearchResult = z.object({
+  matches: z.array(remoteFilesSearchMatch).max(REMOTE_FILES_SEARCH_LIMITS.matches),
+  incomplete: z.boolean(),
+  truncated: z.boolean(),
+}).strict().refine(
+  value => new TextEncoder().encode(JSON.stringify(value)).byteLength <= REMOTE_FILES_SEARCH_LIMITS.responseBytes,
+)
+export type RemoteFilesSearchResult = z.infer<typeof remoteFilesSearchResult>
+
+/**
+ * The bounded download trio (ADR-0054 P4). `downloadStart` takes the read
+ * request shape verbatim — full session/environment/root/grant identity and
+ * a nonempty root-relative path. `downloadNext`/`downloadCancel` re-send the
+ * whole identity plus the opaque transfer id, which is ONLY a lookup key,
+ * never an authority.
+ */
+export const remoteFilesDownloadStartRequest = remoteFilesReadRequest
+export type RemoteFilesDownloadStartRequest = RemoteFilesReadRequest
+
+export const remoteFilesDownloadStartResult = z.object({
+  transferId: z.string().uuid(),
+  size: z.number().int().min(0).max(REMOTE_FILES_DOWNLOAD_LIMITS.bytes),
+}).strict()
+export type RemoteFilesDownloadStartResult = z.infer<typeof remoteFilesDownloadStartResult>
+
+const remoteFilesDownloadTransfer = remoteFilesListRequest.extend({
+  transferId: z.string().uuid(),
+}).strict()
+
+export const remoteFilesDownloadCancelRequest = remoteFilesDownloadTransfer
+  .refine(value => value.relativePath !== '')
+export type RemoteFilesDownloadCancelRequest = z.infer<typeof remoteFilesDownloadCancelRequest>
+
+export const remoteFilesDownloadNextRequest = remoteFilesDownloadTransfer.extend({
+  offset: z.number().int().min(0).max(REMOTE_FILES_DOWNLOAD_LIMITS.bytes),
+}).strict().refine(value => value.relativePath !== '')
+export type RemoteFilesDownloadNextRequest = z.infer<typeof remoteFilesDownloadNextRequest>
+
+export const remoteFilesDownloadCancelResult = z.object({ cancelled: z.literal(true) }).strict()
+export type RemoteFilesDownloadCancelResult = z.infer<typeof remoteFilesDownloadCancelResult>
+
+/**
+ * One pull frame after Connection decoded the single `bytes` binary
+ * attachment — always exactly one attachment, including the final empty
+ * frame: mid-transfer `{offset, done:false, 1..256KiB}` or the commit frame
+ * `{offset:size, done:true, empty bytes, sha256}`.
+ */
+export const remoteFilesDownloadChunk = z.discriminatedUnion('done', [
+  z.object({
+    offset: z.number().int().min(0).max(REMOTE_FILES_DOWNLOAD_LIMITS.bytes),
+    done: z.literal(false),
+    bytes: z.instanceof(Uint8Array).refine(
+      value => value.byteLength >= 1 && value.byteLength <= REMOTE_FILES_DOWNLOAD_LIMITS.blockBytes),
+  }).strict(),
+  z.object({
+    offset: z.number().int().min(0).max(REMOTE_FILES_DOWNLOAD_LIMITS.bytes),
+    done: z.literal(true),
+    bytes: z.instanceof(Uint8Array).refine(value => value.byteLength === 0),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  }).strict(),
+])
+export type RemoteFilesDownloadChunk = z.infer<typeof remoteFilesDownloadChunk>
+
+/**
  * The complete failure vocabulary of the listing service. Every code has one
  * fixed message and a fixed retry hint — the envelope NEVER carries a raw
  * error string, an SSH fact, or a remote path detail; a remote provider maps
@@ -184,6 +314,16 @@ export const REMOTE_FILES_FAILURES = {
   'file-changed': { message: 'the remote file changed during reading', retryable: true },
   /** The response failed strict wire/shape/length validation on either side. */
   'invalid-content': { message: 'the remote file response is invalid', retryable: false },
+  /** The remote root did not opt in to workspace search (`fileSearch`), or the live grant lost it. */
+  'search-not-authorized': { message: 'workspace search is not authorized for this remote root', retryable: false },
+  /** The search response failed strict wire/shape/length validation on either side. */
+  'invalid-search': { message: 'the remote search response is invalid', retryable: false },
+  /** The remote root did not opt in to file download (`fileDownload`), or the live grant lost it. */
+  'download-not-authorized': { message: 'file download is not authorized for this remote root', retryable: false },
+  /** A transfer id was used by a request whose identity or path does not mint it. */
+  'invalid-transfer': { message: 'the remote download request does not match the transfer', retryable: false },
+  /** The download stream failed strict offset/shape verification on either side. */
+  'invalid-download': { message: 'the remote download response is invalid', retryable: false },
 } as const
 
 export type RemoteFilesFailureCode = keyof typeof REMOTE_FILES_FAILURES

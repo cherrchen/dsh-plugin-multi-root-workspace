@@ -42,7 +42,7 @@ import {
   searchRequestKey, type SearchFailureInfo, type SearchPaneState, type SearchPaneStates, type SearchResultView,
 } from './search-state.ts'
 import type { FilesTabState } from './store.ts'
-import { locateFile, relativeUnderRoot } from './locate.ts'
+import { locateFile } from './locate.ts'
 import { TreeView } from './tree-view.tsx'
 
 /**
@@ -541,6 +541,15 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
     onScrollOffset, describeFailure, mode = 'page', previewPath,
   } = props
   const root = provider.treeRoot
+  // Preference storage keys must distinguish remote roots: every SSH root
+  // shares the synthetic `/mrfw` tree key, so a remote provider keys its
+  // preferences by environment/root identity instead (ADR-0054 P6). The
+  // JSON form never ends in a separator, so `workspaceKey` normalization
+  // maps it to itself — one entry per remote root, no collision with local
+  // roots or between remotes.
+  const preferencesKey = provider.identity.root.kind === 'remote'
+    ? JSON.stringify(['mrfw-ssh-search-v1', provider.identity.root.environmentId, provider.identity.root.rootId])
+    : root
   // The row gestures, bound to this record's lifetime — the listed tree and
   // the result tree share them so a stale key maps to no resource on either.
   const rows = useMemo(() => rowActions(provider, signal, replaceTab), [provider, signal, replaceTab])
@@ -558,7 +567,7 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
   // but the takeover's first render may still be resolving.
   const useSearchState = search?.useSearchState ?? NO_SEARCH_STATES
   const state: SearchPaneState | undefined = useSearchState(states => states[stateKey])
-  const preferencesSource = search?.preferences.source(root)
+  const preferencesSource = search?.preferences.source(preferencesKey)
   const subscribePreferences = useCallback(
     (notify: () => void): (() => void) => preferencesSource?.subscribe(notify) ?? (() => {}),
     [preferencesSource],
@@ -635,7 +644,10 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
       store.searched(stateKey, {
         kind: 'found',
         query: trimmed,
-        tree: buildSearchTree(answer.root, answer.matches),
+        // Remote tree keys join with '/' only: the provider's own
+        // join keeps a literal backslash in a POSIX name a name
+        // character, never a separator.
+        tree: buildSearchTree(answer.root, answer.matches, provider.joinChild),
         count: answer.matches.length,
         truncated: answer.truncated,
         incomplete: answer.incomplete,
@@ -674,17 +686,17 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
     // Upstream's `closeSettings` returns focus to the bar's magnifier, the
     // control that owns the popover — not to the field.
     if (refocus) settingsTrigger.current?.focus()
-    if (draft !== preferences.rules) search?.preferences.update(root, { rules: draft })
+    if (draft !== preferences.rules) search?.preferences.update(preferencesKey, { rules: draft })
   }
   // The preview marks its own file when the search results contain it. The
   // mark is drawn, not scrolled: the reveal that owns the viewport belongs to
   // the listed tree this result body replaces (ADR-0043 D4).
   const resultCurrent = useMemo(() => {
     if (!preview || previewPath === undefined || result?.kind !== 'found') return undefined
-    const relative = relativeUnderRoot(previewPath, root)
+    const relative = provider.resource(previewPath)?.relativePath
     if (relative === undefined) return undefined
     return locateFile(result.tree, relative, provider.joinChild).current
-  }, [preview, previewPath, result, root, provider])
+  }, [preview, previewPath, result, provider])
   if (search === undefined) {
     return (
       <FilesTree
@@ -707,7 +719,7 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
           inputRef={inputRef}
           triggerRef={triggerRef}
           onQuery={value => { store?.setQuery(stateKey, value) }}
-          onShowHidden={(value) => { search.preferences.update(root, { showHidden: value }) }}
+          onShowHidden={(value) => { search.preferences.update(preferencesKey, { showHidden: value }) }}
           // The toggle is a close path too: while the panel is open the click
           // must save the draft exactly like Escape or a blur does, otherwise
           // the exclusion edits vanish (the panel's own mousedown guard keeps
@@ -770,7 +782,7 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
           rules={settings}
           respectGitignore={preferences.respectGitignore}
           onRules={setSettingsDraft}
-          onRespectGitignore={(value) => { search.preferences.update(root, { respectGitignore: value }) }}
+          onRespectGitignore={(value) => { search.preferences.update(preferencesKey, { respectGitignore: value }) }}
           onClose={refocus => { closeSettings(settings, refocus) }}
           t={filesTree.t}
         />

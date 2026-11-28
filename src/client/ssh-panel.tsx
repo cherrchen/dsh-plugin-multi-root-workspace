@@ -1205,6 +1205,8 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
       // The opt-in stays opted-in while its prerequisites hold; a binding
       // saved without listing can never silently re-gain preview.
       filePreview: binding.filePreview === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
+      fileSearch: binding.fileSearch === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
+      fileDownload: binding.fileDownload === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
     })
   }
   const save = async (value: BindingDraft): Promise<BindingSaveResult> =>
@@ -1312,7 +1314,7 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                   <WizardCheckbox key={action} checked={draft[action]}
                     disabled={busy || (action === 'exec' && !draft.exec && environment?.exec === undefined)}
                     label={t(`remote.capability.${action}`)}
-                    onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { directoryListing: false, filePreview: false } : {}) })} />
+                    onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false } : {}) })} />
                 ))}
               </div>
             </section>
@@ -1341,7 +1343,7 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                 <div className="mrfw-wizCheckRow">
                   <WizardCheckbox checked={draft.directoryListing} disabled={busy || !draft.read}
                     label={t('ssh.binding.directoryListing')}
-                    onChange={next => setDraft({ ...draft, directoryListing: next, ...(next ? {} : { filePreview: false }) })} />
+                    onChange={next => setDraft({ ...draft, directoryListing: next, ...(next ? {} : { filePreview: false, fileSearch: false, fileDownload: false }) })} />
                 </div>
                 <p className="mrfw-note">{t('ssh.binding.directoryListingHint')}</p>
               </section>
@@ -1358,6 +1360,32 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                     onChange={next => setDraft({ ...draft, filePreview: next })} />
                 </div>
                 <p className="mrfw-note">{t('ssh.binding.filePreviewHint')}</p>
+              </section>
+            )}
+            {/* The stable-path workspace search opt-in (ADR-0054): same
+                prerequisites and re-registration flow as preview — never
+                inherited from it. */}
+            {environment === undefined ? null : (
+              <section className="mrfw-wizSection" aria-label={t('ssh.binding.fileSearch')}>
+                <div className="mrfw-wizCheckRow">
+                  <WizardCheckbox checked={draft.fileSearch} disabled={busy || !draft.read || !draft.directoryListing}
+                    label={t('ssh.binding.fileSearch')}
+                    onChange={next => setDraft({ ...draft, fileSearch: next })} />
+                </div>
+                <p className="mrfw-note">{t('ssh.binding.fileSearchHint')}</p>
+              </section>
+            )}
+            {/* The stable-path bounded-download opt-in (ADR-0054 P4): same
+                prerequisites and re-registration flow as search — never
+                inherited from it. */}
+            {environment === undefined ? null : (
+              <section className="mrfw-wizSection" aria-label={t('ssh.binding.fileDownload')}>
+                <div className="mrfw-wizCheckRow">
+                  <WizardCheckbox checked={draft.fileDownload} disabled={busy || !draft.read || !draft.directoryListing}
+                    label={t('ssh.binding.fileDownload')}
+                    onChange={next => setDraft({ ...draft, fileDownload: next })} />
+                </div>
+                <p className="mrfw-note">{t('ssh.binding.fileDownloadHint')}</p>
               </section>
             )}
             {pending?.kind === 'save' ? <StatusLine state="ongoing">{t('ssh.pending.bindingSave')}</StatusLine> : null}

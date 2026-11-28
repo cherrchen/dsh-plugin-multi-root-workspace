@@ -103,8 +103,8 @@ Toggling the checkbox **changes the binding's identity**: after saving, the bind
 
 ### Supported and unsupported actions
 
-- **Supported**: selecting the remote binding as the current root in the Files tab (the menu row reads like `out · Build Box (device) · /srv/root · SSH`), expanding level by level to browse names and types; names containing spaces, Unicode or a literal backslash are displayed verbatim.
-- **Unsupported**: opening or previewing files (clicking a file row does not open a local viewer), workspace search, context menus, "open in app", and any file-content reads.
+- **Supported**: selecting the remote binding as the current root in the Files tab (the menu row reads like `out · Build Box (device) · /srv/root · SSH`), expanding level by level to browse names and types; names containing spaces, Unicode or a literal backslash are displayed verbatim. File and directory rows have a context menu that copies the entry's absolute remote path (spelled from the server-advertised root path under the latest authorization view).
+- **Unsupported**: "open in app" and writing or modifying remote files. Opening/previewing, save-as and workspace search are each separate opt-ins described below.
 - **No watching**: the remote tree does no filesystem watching, no polling and no automatic re-listing. Directories are listed on demand — on expansion or a manual refresh.
 
 ### Refresh and invalidation
@@ -122,6 +122,30 @@ With browsing enabled, the same binding can also tick **Preview files (stable SF
 The preview is read-only and follows the regular file viewer's interaction model: the tab carries the same colored file-type icon as the host, the header shows the path, Markdown/code/plain-text views can be selected, source view supports line numbers, copying and line wrapping, and the refresh and folder navigator controls sit at the right. The navigator can be resized like the host one and moves between wide, overlay and narrow layouts. Markdown is still a bounded subset (no images, links or arbitrary markup); anything larger than the size limit or not text shows "cannot be previewed". The host's open-in-app handoff is intentionally absent. The folder navigator inside the preview is read-only too — it does not watch the remote and never caches beyond the grant; when authorization lapses the preview expires immediately and the file must be reopened from Files.
 
 Like browsing, this is a **deployment assertion** — saving moves the binding to `withheld` and it takes effect only after re-registration. The preview transport covers the same host versions as SSH remote browsing; on a host outside the SSH support matrix the setting can be saved but the host never issues the preview capability, so file rows stay inert, and upgrading later needs no re-ticking.
+
+With preview enabled, a remote file row's context menu also offers **Open in sidebar** and **Open in floating panel** ahead of the copy-path item (same order as the native row menu); both ride the same read-only preview channel and grant nothing new.
+
+### Searching file names and paths inside a remote root (optional)
+
+With browsing enabled, the same binding can also tick **Enable workspace search** so the Files tab (and the preview's folder navigator) can search the remote root by file name or relative path, like a local root. The checkbox is available only when **read** and **List in Files** are both ticked. The hint next to it states its precondition:
+
+> Allow bounded SSH traversal and reading workspace ignore files. Enable only when the root, its ancestors, and ignore file paths cannot be redirected by untrusted processes.
+
+The search is a bounded traversal on the managed SFTP channel: a query without `/` matches file **names** as a lowercase substring, a query with `/` matches the root-relative path; directories never match directly and appear only as ancestors of matched files. The search settings' hidden-entries, exclusion-rule and gitignore toggles apply to remote roots as well; ignore rules are read only from in-root `.rgignore`, `.ignore`, `.gitignore` and `.git/info/exclude` (the last two only when an in-root Git marker exists), never from remote global or per-user ignore configuration, and symlinks and special files are never followed.
+
+Traversal depth, directory and entry counts, duration and the ignore-file budget are all capped, as are the result count and the encoded answer size: hitting a traversal/ignore bound marks the answer "incomplete", hitting a result bound marks it "truncated" — the two flags are distinct and neither aborts the search. Result rows can be opened directly (with preview enabled), right-clicked to copy their path, and mark the currently previewed file.
+
+Like browsing and preview, this is a **deployment assertion** — saving moves the binding to `withheld` and it takes effect only after re-registration. When the host does not issue the search capability — a runtime older than the surface's version floor, or a binding without the tick — the Files tab shows no search entry; on a host outside the SSH support matrix the setting can be saved but stays inert, and upgrading later needs no re-ticking.
+
+### Downloading remote files to this client (optional)
+
+With browsing enabled, the same binding can also tick **Allow file downloads** so a remote file row's context menu gains a **Download file** item. The checkbox is available only when **read** and **List in Files** are both ticked. The hint next to it states its precondition:
+
+> Allow saving remote files on this client. Enable only when the root, its ancestors, file paths, and hard-link sources cannot be redirected by untrusted processes.
+
+The download pulls sequential 256 KiB frames over the managed SFTP channel: a single file caps at 16 MiB, at most 2 transfers run at once, and the whole transfer is bounded by 120 s total and 12 s idle — exceeding either fails or aborts it. A cancellable progress notice shows while bytes stream; cancelling is normal and reports no error. Only after the host and the client have both verified the sha256 of the complete bytes does the native save pipeline take over — Desktop shows a save-as dialog (overwrite confirmation belongs to the OS dialog), Web issues a browser download (the answer means "download started", not "saved"). **The handoff is irreversible**: once the bytes reach the browser or the native dialog the UI cannot recall them and fetches nothing further; the suggested name is only a basename sanitized of Windows-forbidden characters, and no remote absolute path is written to or shown on the local side. Directory rows never offer the item.
+
+Like the other opt-ins, this is a **deployment assertion** — saving moves the binding to `withheld` and it takes effect only after re-registration. When the host does not issue the download capability — a runtime older than the surface's version floor, a host without the native save service, or a binding without the tick — the menu shows no download item; on a host outside the SSH support matrix the setting can be saved but stays inert, and upgrading later needs no re-ticking.
 
 ## Using the remote tools
 

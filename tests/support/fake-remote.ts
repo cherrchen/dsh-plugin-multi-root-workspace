@@ -137,6 +137,14 @@ export class FakeRemote {
       const bytes = file.data.subarray(offset, Math.min(offset + length, file.data.length))
       return bytes.byteLength === 0 ? undefined : bytes
     },
+    readDownload: async (handle: Buffer, offset: number, length: number) => {
+      this.sftpCalls.push(`download-read ${handle.toString()} ${offset} ${length}`)
+      const file = this.files.get(handle.toString())
+      if (file === undefined) throw new SftpStatusError(NO_SUCH_FILE, 'No such file')
+      if (offset >= file.data.length) return undefined
+      const bytes = file.data.subarray(offset, Math.min(offset + length, file.data.length))
+      return bytes.byteLength === 0 ? undefined : bytes
+    },
     closePreview: async (handle: Buffer) => {
       this.sftpCalls.push(`preview-close ${handle.toString()}`)
     },
@@ -309,6 +317,10 @@ export function fakeManifest(options: {
   buildListing?: boolean
   /** Opt the device binding into `filePreview: 'stable-path'` (implies listing). */
   devicePreview?: boolean
+  /** Opt the device binding into `fileSearch: 'stable-path'` (implies listing). */
+  deviceSearch?: boolean
+  /** Opt the device binding into `fileDownload: 'stable-path'` (implies listing). */
+  deviceDownload?: boolean
 }): DeploymentManifest {
   const buildPath = options.buildPath ?? '/srv/root'
   const devicePath = options.devicePath ?? '/srv/root'
@@ -345,8 +357,10 @@ export function fakeManifest(options: {
       },
       {
         primary: options.primary, environmentId: 'device', rootId: 'out', path: devicePath,
-        ...(options.deviceListing === true || options.devicePreview === true ? { directoryListing: 'stable-path' as const } : {}),
+        ...(options.deviceListing === true || options.devicePreview === true || options.deviceSearch === true || options.deviceDownload === true ? { directoryListing: 'stable-path' as const } : {}),
         ...(options.devicePreview === true ? { filePreview: 'stable-path' as const } : {}),
+        ...(options.deviceSearch === true ? { fileSearch: 'stable-path' as const } : {}),
+        ...(options.deviceDownload === true ? { fileDownload: 'stable-path' as const } : {}),
         actions: [...(options.deviceActions ?? ['read', 'write'])],
         transfers: [
           { direction: 'import' as const, peer: { environmentId: 'build', rootId: 'app' } },

@@ -25,6 +25,7 @@ import {
   type RemoteFilesReadContent,
 } from '../../remote/files-contract.ts'
 import { providerKey } from '../files-tree/provider.ts'
+import { REMOTE_FILES_SEARCH_TRANSPORT } from '../../remote/files-contract.ts'
 import type { RemoteFileContentClient } from '../remote-files-client.ts'
 import { remoteFileAddress, remoteFileId } from './resource-address.ts'
 import { authorizationRequest, type RemoteFilesAuthorizationBook, type SshFilesIdentity } from './authorization.ts'
@@ -39,6 +40,12 @@ export interface RemotePreviewRecord {
   readonly relativePath: string
   /** The environment displayName (or environmentId) — never the SSH target. */
   readonly label: string
+  /**
+   * The search hint the minting endpoint advertised (ADR-0054 P6): carried
+   * for the Folder's provider only — it is not part of the dedupe key and
+   * never a path or SSH fact.
+   */
+  readonly search?: typeof REMOTE_FILES_SEARCH_TRANSPORT | undefined
   /** Dies with the record: grant loss, retirement, or book disposal. */
   readonly signal: AbortSignal
 }
@@ -132,7 +139,8 @@ export class RemotePreviewBook {
    * one replacement with no pin or view until the host commits the handoff.
    * A request that needs another slot throws `resource-budget`.
    */
-  register(identity: SshFilesIdentity, relativePath: string, label: string, replace?: RemotePreviewReplacement): string | undefined {
+  register(identity: SshFilesIdentity, relativePath: string, label: string, replace?: RemotePreviewReplacement,
+    search?: typeof REMOTE_FILES_SEARCH_TRANSPORT): string | undefined {
     if (this.disposed || this.activeSession() !== identity.sessionId) return undefined
     const request = { ...authorizationRequest(identity), relativePath }
     if (!remoteFilesReadRequest.safeParse(request).success) return undefined
@@ -162,6 +170,7 @@ export class RemotePreviewBook {
         },
         relativePath,
         label,
+        ...(search === undefined ? {} : { search }),
         signal: control.signal,
       },
       key,

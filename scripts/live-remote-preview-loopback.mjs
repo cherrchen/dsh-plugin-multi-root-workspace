@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttp } from 'node:http'
 import { createServer as createTcp, Socket } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
@@ -24,6 +24,9 @@ const sshdPath = ['/usr/sbin/sshd', '/usr/bin/sshd', '/sbin/sshd'].find(existsSy
 if (process.platform === 'win32' || !sshdPath) throw new Error('A usable POSIX sshd is required.')
 const version = runtimeRequire()('@deepseek-ai/dsh/package.json').version
 const previewExpected = SUPPORTED_SSH_RELEASES.includes(version)
+// The Web host's fileActions cannot saveAs — the row is labelled 'Download file';
+// a Desktop lane would read 'Save as'. This run only packs Web.
+const dlLabel = 'Download file'
 const run = realpathSync(mkdtempSync(join(tmpdir(), 'mrfw-preview-live-')))
 const artifacts = join(REPO_ROOT, '.dsh-smoke', 'remote-preview', `${version}-${randomUUID().slice(0, 8)}`)
 mkdirSync(artifacts, { recursive: true })
@@ -52,7 +55,7 @@ const reachable = port => new Promise(resolve => {
 let sshd, model, context, browser, page
 try {
   for (const dir of ['dsh/storages', 'preview-workspace', 'remote-files/nested', 'remote-files/side',
-    'second-files/nested', 'list-only', 'additional', 'keys', 'bin', 'pack']) {
+    'remote-files/nested/deep', 'remote-files/repo/.git', 'second-files/nested', 'list-only', 'additional', 'keys', 'bin', 'pack']) {
     mkdirSync(join(run, dir), { recursive: true, mode: 0o700 })
   }
   const text = `ssh-only-${randomUUID()}\n`
@@ -67,6 +70,23 @@ try {
   writeFileSync(join(remote, 'bulk.ts'), bulk)
   for (const name of extraFiles) writeFileSync(join(remote, name), name)
   writeFileSync(join(remote, 'oversize.txt'), Buffer.alloc(2 * 1024 * 1024 + 1, 65))
+  // P7 fixtures: a file reachable only by search (its directory is never
+  // expanded), a hidden entry, a nested in-root Git repo for the ignore
+  // lane, a symlink for the inert-row check, and a >2 MiB binary with a
+  // Unicode basename for the real browser download.
+  writeFileSync(join(remote, 'nested', 'deep', 'only-search.txt'), `search-only-${randomUUID()}\n`)
+  // A remote name that literally contains a backslash: POSIX keeps it as
+  // one segment, so every surface must too — never folded into `literal/name.txt`.
+  writeFileSync(join(remote, 'literal\\name.txt'), 'backslash-fixture\n')
+  writeFileSync(join(remote, '.hidden-target.txt'), 'hidden-fixture\n')
+  writeFileSync(join(remote, 'repo', '.gitignore'), 'ignored.txt\n')
+  writeFileSync(join(remote, 'repo', 'ignored.txt'), 'ignored-fixture\n')
+  writeFileSync(join(remote, 'repo', 'findme.txt'), 'gitignore-control\n')
+  symlinkSync('nested/a.txt', join(remote, 'link.txt'))
+  const bigName = 'big-ユニコード.bin'
+  const bigBytes = Buffer.alloc(3 * 1024 * 1024)
+  for (let i = 0; i < bigBytes.length; i += 4096) bigBytes.fill((i / 4096) & 0xff, i, Math.min(i + 4096, bigBytes.length))
+  writeFileSync(join(remote, bigName), bigBytes)
   writeFileSync(join(workspace, 'local.txt'), 'native-local-control\n')
   writeFileSync(join(run, 'additional', 'extra.txt'), 'native-additional-control\n')
   writeFileSync(join(run, 'second-files', 'nested', 'a.txt'), secondText)
@@ -118,7 +138,8 @@ try {
   }
   const firstBinding = {
     primary: workspace, environmentId: endpoint.environmentId, rootId: endpoint.rootId, bindingId: randomUUID(),
-    path: remote, directoryListing: 'stable-path', filePreview: 'stable-path', actions: ['read'],
+    path: remote, directoryListing: 'stable-path', filePreview: 'stable-path',
+    fileSearch: 'stable-path', fileDownload: 'stable-path', actions: ['read'],
   }
   const second = { sessionId: session, environmentId: 'second-ssh', rootId: 'second-root' }
   const listOnly = { sessionId: session, environmentId: endpoint.environmentId, rootId: 'list-only' }
@@ -130,7 +151,8 @@ try {
     firstBinding,
     ...(previewExpected ? [
       { ...firstBinding, environmentId: second.environmentId, rootId: second.rootId, path: join(run, 'second-files'), bindingId: randomUUID() },
-      { ...firstBinding, rootId: listOnly.rootId, path: join(run, 'list-only'), bindingId: randomUUID(), filePreview: undefined },
+      { ...firstBinding, rootId: listOnly.rootId, path: join(run, 'list-only'), bindingId: randomUUID(),
+        filePreview: undefined, fileSearch: undefined, fileDownload: undefined },
     ] : []),
   ] }), { mode: 0o600 })
 
@@ -284,6 +306,218 @@ try {
     await page.screenshot({ path: join(artifacts, 'viewer-dark.png') })
     await page.emulateMedia({ colorScheme: 'light' })
 
+    // ── P7: remote row menus + destinations, in-root search, real download ──
+    const searchExpected = version !== '0.2.2-rc.1' // the host seat exists 0.2.2-rc.2+
+    const menuItems = async () => (await page.getByRole('menuitem').allTextContents()).map(name => name.trim())
+    // Panes remount collapsed, so a menu open expands the row's ancestor
+    // directories first — a no-op where they are already expanded or absent
+    // (flat search results carry no directory rows).
+    const expandTo = async (parent, path) => {
+      const parts = path.split('/')
+      for (let i = 1; i < parts.length; i++) {
+        const dir = row(parent, parts.slice(0, i).join('/'))
+        await dir.waitFor({ timeout: 5_000 }).catch(() => {})
+        if (await dir.count() === 0) continue
+        if (await dir.getAttribute('aria-expanded') !== 'true') await dir.click()
+        await row(parent, parts.slice(0, i + 1).join('/')).waitFor()
+      }
+    }
+    const openMenu = async (parent, path) => {
+      await expandTo(parent, path)
+      await row(parent, path).click({ button: 'right' })
+      await page.getByRole('menuitem').first().waitFor()
+      return menuItems()
+    }
+    const dlItem = page.getByRole('menuitem', { name: /^(Download file|Save as)$/u })
+    const sidebarPanes = page.locator('[data-dockkit-pane]')
+    const floatPanes = page.locator('[data-dockkit-float]')
+
+    await showFiles()
+    await selectRoot()
+    // `nested` may sit collapsed on the Files page even though the navigator
+    // expanded its own copy — expand it before addressing the children.
+    if (await row(page, 'nested').getAttribute('aria-expanded') !== 'true') await row(page, 'nested').click()
+    await row(page, 'nested/a.txt').waitFor()
+    const fileNames = await openMenu(page, 'nested/a.txt')
+    await page.screenshot({ path: join(artifacts, 'menu-file.png') })
+    check('file row menu is sidebar, float, copy, download — in that order',
+      JSON.stringify(fileNames) === JSON.stringify(
+        ['Open in sidebar', 'Open in floating panel', 'Copy file path', dlLabel]),
+      { fileNames })
+    // Keyboard opens the same menu; Escape closes it and returns focus.
+    const aRow = row(page, 'nested/a.txt')
+    await aRow.focus()
+    await page.keyboard.press('ContextMenu')
+    const menuOpenedByKey = await page.getByRole('menuitem').first().isVisible().catch(() => false)
+    if (!menuOpenedByKey) await page.keyboard.press('Shift+F10')
+    await page.getByRole('menuitem').first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('menuitem').first().waitFor({ state: 'detached' }).catch(() => {})
+    check('keyboard opens the menu and Escape returns focus to the row',
+      await page.evaluate(() => document.activeElement?.closest('[data-files-path]')?.getAttribute('data-files-path')) === '/mrfw/nested/a.txt')
+    const dirNames = await openMenu(page, 'nested')
+    await page.screenshot({ path: join(artifacts, 'menu-dir.png') })
+    check('directory row menu is copy only', JSON.stringify(dirNames) === JSON.stringify(['Copy folder path']), { dirNames })
+    await page.keyboard.press('Escape')
+    // A symlink lists as an inert `other` row: a labelled span, never an
+    // enabled button, so neither pointer nor key can activate it.
+    check('symlink/special row stays inert',
+      await page.locator('[data-files-path="/mrfw/link.txt"] [aria-disabled="true"]').count() > 0
+      && await page.locator('[data-files-path="/mrfw/link.txt"] button:not([disabled])').count() === 0)
+
+    // Copy actions write the literal remote POSIX path to the real system
+    // clipboard — the endpoint's advertised absolute path joined with the
+    // row's relative path, never a synthetic resource URI.
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin })
+    const clip = () => page.evaluate(() => navigator.clipboard.readText())
+    await openMenu(page, 'nested/a.txt')
+    await page.getByRole('menuitem', { name: 'Copy file path', exact: true }).click()
+    check('copy file path writes the literal remote path to the clipboard', await clip() === join(remote, 'nested/a.txt'))
+    await openMenu(page, 'nested')
+    await page.getByRole('menuitem', { name: 'Copy folder path', exact: true }).click()
+    check('copy folder path writes the literal remote path to the clipboard', await clip() === join(remote, 'nested'))
+
+    // Destinations: explicit sidebar open lands in a sidebar pane; float in a
+    // float pane; repeating the same destination reuses the same resource tab.
+    const beforePanes = await sidebarPanes.count() + await floatPanes.count()
+    await openMenu(page, 'nested/a.txt')
+    await page.getByRole('menuitem', { name: 'Open in sidebar', exact: true }).click()
+    await ready()
+    check('sidebar destination opens the remote file in a sidebar pane',
+      await floatPanes.count() === 0 && await pane() !== undefined)
+    // Each destination open activates its own pane, so return to the Files
+    // listing — root selection and expansion persist — before the next menu.
+    await showFiles()
+    await openMenu(page, 'nested/a.txt')
+    await page.getByRole('menuitem', { name: 'Open in floating panel', exact: true }).click()
+    await ready()
+    await floatPanes.first().waitFor()
+    check('float destination opens a dockkit float while the sidebar stays open', await floatPanes.count() === 1)
+    await page.screenshot({ path: join(artifacts, 'float.png') })
+    await showFiles()
+    await openMenu(page, 'nested/a.txt')
+    await page.getByRole('menuitem', { name: 'Open in floating panel', exact: true }).click()
+    await delay(300)
+    check('repeating the same destination dedupes the resource tab', await floatPanes.count() === 1)
+    check('both destinations coexist', await sidebarPanes.count() + await floatPanes.count() > beforePanes)
+    await floatPanes.first().locator('[data-dockkit-tab-close], [data-dockkit-float-close], button[aria-label*="lose" i]').first().click().catch(() => {})
+
+    // Workspace search on the remote root (seat absent on 0.2.2-rc.1).
+    const searchToggle = page.locator('.mrfw-switcherSearch').first()
+    if (searchExpected) {
+      await showFiles()
+      await selectRoot()
+      check('search toggle renders for the opted remote root', await searchToggle.isVisible())
+      await searchToggle.click()
+      const searchField = page.locator('[data-files-root] [data-mrfw-files-search]:visible, [data-files-page] [data-mrfw-files-search]:visible').first()
+      await searchField.waitFor()
+      await searchField.fill('only-search')
+      const deepHit = page.locator('[data-mrfw-files-pane] [data-files-path="/mrfw/nested/deep/only-search.txt"]')
+      await deepHit.waitFor()
+      check('search reaches a file inside a never-expanded directory', true)
+      await page.screenshot({ path: join(artifacts, 'files-search.png') })
+      // A result row's menu is the same remote menu.
+      const resultNames = await openMenu(page, 'nested/deep/only-search.txt')
+      check('search result context menu is identical', JSON.stringify(resultNames) === JSON.stringify(fileNames), { resultNames })
+      await page.keyboard.press('Escape')
+      // Hidden entries.
+      await searchField.fill('hidden-target')
+      await delay(300)
+      check('dotfile stays hidden while hidden entries are off',
+        await page.locator('[data-mrfw-files-pane] [data-files-path="/mrfw/.hidden-target.txt"]').count() === 0)
+      await page.locator('[data-files-show-hidden]:visible').first().click()
+      await page.locator('[data-mrfw-files-pane] [data-files-path="/mrfw/.hidden-target.txt"]').waitFor()
+      check('hidden toggle admits the dotfile', true)
+      // Gitignore lane: nested `.gitignore` under a real `.git` marker.
+      await searchField.fill('ignored')
+      await delay(300)
+      check('nested .gitignore hides the ignored file while respectGitignore is on',
+        await page.locator('[data-mrfw-files-pane] [data-files-path="/mrfw/repo/ignored.txt"]').count() === 0)
+      await page.locator('[data-files-search-settings-toggle]:visible').first().click()
+      const settings = page.locator('[data-files-search-settings]').first()
+      await settings.waitFor()
+      await settings.locator('[data-files-respect-gitignore]').click()
+      await page.locator('[data-mrfw-files-pane] [data-files-path="/mrfw/repo/ignored.txt"]').waitFor()
+      check('respectGitignore off reveals the ignored file', true)
+      await settings.locator('[data-files-respect-gitignore]').click()
+      await settings.getByRole('button', { name: /close/iu }).first().click()
+      // Clearing restores the tree.
+      await searchField.fill('only-search')
+      await deepHit.waitFor()
+      await page.locator('[data-files-search-clear]:visible').first().click()
+      await deepHit.waitFor({ state: 'detached' })
+      check('clearing the query restores the tree', await row(page, 'nested').count() > 0)
+
+      // The same pane inside the preview navigator shares the preferences.
+      await openFile('nested/a.txt')
+      await ready()
+      await viewer.getByRole('button', { name: 'Show file tree', exact: true }).click()
+      const navSearch = folder.locator('[data-mrfw-files-search]')
+      await navSearch.waitFor()
+      await navSearch.fill('only-search')
+      const navHit = folder.locator('[data-files-path="/mrfw/nested/deep/only-search.txt"]')
+      await navHit.waitFor()
+      check('Folder navigator searches the same remote root', true)
+      check('hidden-entry preference is shared across both entrances',
+        await folder.locator('[data-files-show-hidden]').getAttribute('aria-pressed')
+          === await page.locator('[data-files-show-hidden]:visible').first().getAttribute('aria-pressed'))
+      // The previewed file is marked current among the matches.
+      await navSearch.fill('a.txt')
+      await folder.locator('[data-files-path="/mrfw/nested/a.txt"][data-files-current], [data-files-path="/mrfw/nested/a.txt"] [aria-current="true"]').first().waitFor()
+      check('the previewed file is marked current in the matches', true)
+      await page.screenshot({ path: join(artifacts, 'folder-search.png') })
+      await navSearch.fill('')
+      // A remote name that literally contains a backslash keeps its POSIX
+      // spelling end-to-end: opened in its own Viewer and searched, it is
+      // the current row — never folded into a `literal/name.txt` that does
+      // not exist. Accessible-name queries avoid CSS-escaping the backslash.
+      await showFiles()
+      await page.getByRole('button', { name: 'literal\\name.txt', exact: true }).click()
+      await ready()
+      await viewer.getByRole('button', { name: 'Show file tree', exact: true }).click()
+      await navSearch.fill('literal')
+      await folder.getByRole('button', { name: 'literal\\name.txt', exact: true })
+        .and(folder.locator('[aria-current="true"]')).waitFor()
+      check('a literal-backslash remote name is marked current in its own search', true)
+      await navSearch.fill('')
+    } else {
+      check('this host exposes no workspace-search seat — the toggle is absent', !await searchToggle.isVisible())
+    }
+
+    // The real browser download: >2 MiB binary, Unicode basename, sha256.
+    await showFiles()
+    await selectRoot()
+    await row(page, bigName).waitFor()
+    await row(page, bigName).click()
+    await display.and(page.locator('[data-mrfw-preview-state="error"]')).waitFor()
+    check('the download fixture still refuses the 2 MiB preview',
+      /larger than 2 MiB/u.test(await display.textContent()))
+    // The error preview owns the active pane; return to the Files listing
+    // before the download gesture.
+    await showFiles()
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 60_000 }),
+      (async () => {
+        await row(page, bigName).click({ button: 'right' })
+        await dlItem.click()
+      })(),
+    ])
+    check('the native handoff suggests the sanitized Unicode basename', download.suggestedFilename() === bigName)
+    const savedFile = join(artifacts, `downloaded-${bigName}`)
+    await download.saveAs(savedFile)
+    const savedBytes = readFileSync(savedFile)
+    const actualSha = createHash('sha256').update(savedBytes).digest('hex')
+    check('downloaded bytes verify against the fixture sha256',
+      actualSha === createHash('sha256').update(bigBytes).digest('hex'),
+      { bytes: savedBytes.length, sha256: actualSha })
+    await page.screenshot({ path: join(artifacts, 'download.png') })
+
+    // The Folder navigator lives inside a preview tab: reopen one and show
+    // its tree before driving further rows through it.
+    await openFile('nested/a.txt')
+    await ready()
+    await viewer.getByRole('button', { name: 'Show file tree', exact: true }).click()
+    await row(folder, 'source.ts').waitFor()
     await row(folder, 'source.ts').click()
     await ready()
     await display.locator('[data-code-preview]').waitFor()
@@ -313,17 +547,24 @@ try {
 
     const previewTab = name => dockTabs.filter({ has: page.getByText(name, { exact: true }) })
     const previewCount = () => dockTabs.filter({ has: page.locator('.mrfw-previewTitleIcon') }).count()
+    // Earlier lanes already hold previews open (b.md, a.txt, the download
+    // fixture, maybe the float), so fill up to the 8-tab limit rather than a
+    // fixed count; the loop's last successful open becomes the replaceTab
+    // target below.
+    let lastOpened
     for (const name of extraFiles) {
+      if (await previewCount() >= 8) break
       await showFiles()
       await openFile(name)
       await ready()
+      lastOpened = name
     }
     assert.equal(await previewCount(), 8)
     await showFiles()
     await openFile('source.ts')
     await page.getByText('You can have up to 8 remote file previews open.', { exact: false }).waitFor()
     check('a ninth distinct preview shows the tab-limit message', await previewCount() === 8)
-    const previous = extraFiles.at(-1)
+    const previous = lastOpened
     await previewTab(previous).click()
     await ready()
     await viewer.getByRole('button', { name: 'Show file tree', exact: true }).click()
@@ -352,9 +593,19 @@ try {
 
     await showFiles()
     await selectRoot(/list-only.*SSH/iu)
+    // Since P2 a listing-only remote row stays enabled for its menu alone:
+    // the button is live but copy-path is the only action and the primary
+    // click opens nothing — no preview, search, or download affordance.
     const inert = page.locator('[data-files-path="/mrfw/names-only.txt"]')
     await inert.waitFor()
-    check('same-release file without explicit opt-in is inert', await inert.locator('[aria-disabled="true"], button:disabled').count() > 0)
+    const inertMenu = await openMenu(page, 'names-only.txt')
+    await page.keyboard.press('Escape')
+    check('same-release file without explicit opt-in is inert',
+      JSON.stringify(inertMenu) === JSON.stringify(['Copy file path'])
+      && await inert.locator('button:not([disabled])').count() === 1, { inertMenu })
+    await row(page, 'names-only.txt').click()
+    await delay(300)
+    check('an inert row opens nothing on click', await viewer.count() === 0)
     await openFile('nested/a.txt', /second-root.*SSH/iu)
     await ready()
     check('same relative path in another environment resolves only to its own bytes', await display.locator('pre').textContent() === secondText)

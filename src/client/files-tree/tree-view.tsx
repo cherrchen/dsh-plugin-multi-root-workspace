@@ -128,20 +128,25 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
     // the button carries the scroll target ref like upstream's `currentRef`.
     const current = tree.current === path
     const openable = tree.onOpen !== undefined
+    // One trigger evaluation serves both verdicts below: a `menuOnlyRows`
+    // seat keeps the row enabled for its menu alone, while a plain
+    // menu-less row stays inert exactly like before.
+    const trigger = tree.menu?.trigger(path, 'file')
     return (
       <li className={css.item} data-files-entry="file" data-files-path={path}>
         <button
           type="button"
           className={css.row}
-          // A provider without a preview port draws the row inert: `disabled`
-          // keeps it out of the keyboard order AND swallows the click, so the
-          // row cannot activate by either hand.
-          {...(openable ? {} : { disabled: true, 'aria-disabled': true as const })}
+          // `disabled` keeps an inert row out of the keyboard order AND
+          // swallows the click; a row that only carries a menu stays
+          // enabled — its primary click is a plain no-op.
+          {...(openable || (tree.menu?.menuOnlyRows === true && trigger !== undefined)
+            ? {} : { disabled: true, 'aria-disabled': true as const })}
           onClick={openable ? () => { tree.onOpen?.(path) } : undefined}
           ref={current ? tree.currentRef as ((row: unknown) => void) | undefined : undefined}
           data-files-current={current ? '' : undefined}
           aria-current={current ? true : undefined}
-          {...(tree.menu === undefined ? {} : tree.menu.trigger(path, 'file'))}
+          {...trigger}
         >
           <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
           {label}
@@ -253,7 +258,12 @@ export function TreeView(props: TreeViewProps): ReactNode {
     : (entry: NativeTreeEntry, kind: 'file' | 'directory') => menu.trigger(entry.path, kind)
   const canOpenEntry = canOpen === undefined
     ? undefined
-    : (entry: NativeTreeEntry) => canOpen(entry.path)
+    : (entry: NativeTreeEntry) =>
+      // A `menuOnlyRows` seat — remote listing-only roots — keeps a file row
+      // reachable for its menu even when no viewer claims it. The Factory's
+      // `onOpen` still runs the provider-guarded open, a no-op there.
+      canOpen(entry.path)
+      || (menu?.menuOnlyRows === true && entry.meta.kind === 'file' && menu.trigger(entry.path, 'file') !== undefined)
   return nativeTree(
     'sidebar.files.tree',
     nativeTreeInput(state, failure => failureLine(t, failure), onToggle, (path) => { onOpen?.(path) }, {

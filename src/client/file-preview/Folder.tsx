@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { NativeTreeRenderer } from '../../compat/files-tree.ts'
 import type { RemoteFilesClient } from '../remote-files-client.ts'
 import type { RemoteFilesFailureCode } from '../../remote/files-contract.ts'
 import type { FilesTreeSurface } from '../files-tree/adapter.tsx'
@@ -58,6 +59,8 @@ export interface RemotePreviewFolderProps {
   readonly preview: RemotePreviewIntegration
   /** Code → localized message for the fixed `remoteFiles` failure groups. */
   readonly localize: (code: RemoteFilesFailureCode) => string
+  /** The composed tab's host tree Factory; absent leaves the fork's own rows. */
+  readonly nativeTree?: NativeTreeRenderer | undefined
 }
 
 /** One Folder hold: the takeover identity the body mounted under. */
@@ -68,7 +71,7 @@ interface FolderHold {
 }
 
 export function RemotePreviewFolder(props: RemotePreviewFolderProps): ReactNode {
-  const { record, info, surface, client, preview, localize } = props
+  const { record, info, surface, client, preview, localize, nativeTree } = props
   const takeoverCtl = surface.takeover
   const owner = `mrfw-remote-preview:${info.panel.id}` as TabId
   const pKey = providerKey(record.identity)
@@ -79,16 +82,26 @@ export function RemotePreviewFolder(props: RemotePreviewFolderProps): ReactNode 
   // same root, new incarnation — remounts this component and re-proves
   // everything, while same-record renders reuse the one instance the
   // takeover identity was minted against.
-  const provider = useMemo((): WorkspaceFilesProvider => createSshWorkspaceProvider(
-    record.identity,
-    client,
-    localize,
-    () => {
-      takeoverCtl.invalidate(owner, pKey)
-      setInvalid(true)
-    },
-    createRemotePreviewPort(record.identity, record.label, preview),
-  ), [record, client, localize, preview, takeoverCtl, owner, pKey])
+  const provider = useMemo((): WorkspaceFilesProvider => {
+    // The same factory invocation the Files page makes — preview port plus
+    // the surface-bound remote row menu; no independent menu logic here.
+    const previewPort = createRemotePreviewPort(record.identity, record.label, preview, record.search)
+    return createSshWorkspaceProvider(
+      record.identity,
+      client,
+      localize,
+      () => {
+        takeoverCtl.invalidate(owner, pKey)
+        setInvalid(true)
+      },
+      previewPort,
+      surface.remoteRowMenu?.(record.identity, previewPort),
+      // The search hint the minting endpoint carried: a record minted
+      // before the hint appeared keeps a listing-only provider, exactly as
+      // the Files page's live-view gate resolves (ADR-0054 P6).
+      record.search === 'sftp-search-v1',
+    )
+  }, [record, client, localize, preview, surface, takeoverCtl, owner, pKey])
 
   const bucketId = treeBucketId(owner, provider.identity)
   const bucket = surface.useStore(store => store.byTab[bucketId])
@@ -153,6 +166,11 @@ export function RemotePreviewFolder(props: RemotePreviewFolderProps): ReactNode 
       }}
       saved={savedTree}
       onScrollOffset={onScrollOffset}
+      nativeTree={nativeTree}
+      // The synthetic tree path doubles as the result tree's `previewPath`
+      // (`relativeUnderRoot` folds `/mrfw` back out of it), so the remote
+      // navigator marks its own file current like the local one does.
+      previewPath={`${provider.treeRoot}/${record.relativePath}`}
     />
   )
 }

@@ -30,6 +30,8 @@ interface CapabilityDraft {
   readonly actions: ReadonlySet<RemoteAction>
   readonly directoryListing: boolean
   readonly filePreview: boolean
+  readonly fileSearch: boolean
+  readonly fileDownload: boolean
   readonly transfers: readonly Transfer[]
 }
 
@@ -86,6 +88,8 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         actions: new Set(binding.actions),
         directoryListing: binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
         filePreview: binding.filePreview === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
+        fileSearch: binding.fileSearch === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
+        fileDownload: binding.fileDownload === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
         transfers: binding.transfers ?? [],
       })
     }).catch((cause: unknown) => {
@@ -109,6 +113,12 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         // Same assertion class extended to file contents: serialized only
         // while read AND listing hold — never re-gained silently.
         ...(draft.filePreview && draft.actions.has('read') && draft.directoryListing ? { filePreview: 'stable-path' as const } : {}),
+        // Search is its own opt-in under the same prerequisites — never
+        // inherited from preview, and serialized under the same conditions.
+        ...(draft.fileSearch && draft.actions.has('read') && draft.directoryListing ? { fileSearch: 'stable-path' as const } : {}),
+        // Download is likewise its own opt-in — never inherited, serialized
+        // under the same read + listing prerequisites.
+        ...(draft.fileDownload && draft.actions.has('read') && draft.directoryListing ? { fileDownload: 'stable-path' as const } : {}),
         ...(draft.transfers.length === 0 ? {} : { transfers: draft.transfers }),
       })
       props.onClose()
@@ -155,7 +165,7 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
           const actions = new Set(draft.actions)
           if (selected) actions.delete(action)
           else actions.add(action)
-          setDraft({ ...draft, actions, ...(actions.has('read') ? {} : { directoryListing: false, filePreview: false }) })
+          setDraft({ ...draft, actions, ...(actions.has('read') ? {} : { directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false }) })
         })
       }
       const listingSelected = draft.directoryListing
@@ -172,7 +182,7 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         </span>,
         disabled: saving || !draft.actions.has('read'),
       })
-      update.set('directoryListing', () => setDraft({ ...draft, directoryListing: !draft.directoryListing, ...(draft.directoryListing ? { filePreview: false } : {}) }))
+      update.set('directoryListing', () => setDraft({ ...draft, directoryListing: !draft.directoryListing, ...(draft.directoryListing ? { filePreview: false, fileSearch: false, fileDownload: false } : {}) }))
 
       const previewSelected = draft.filePreview
       if (previewSelected) checked.add('filePreview')
@@ -187,6 +197,34 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         disabled: saving || !draft.actions.has('read') || !draft.directoryListing,
       })
       update.set('filePreview', () => setDraft({ ...draft, filePreview: !draft.filePreview }))
+
+      const searchSelected = draft.fileSearch
+      if (searchSelected) checked.add('fileSearch')
+      items.push({
+        id: 'fileSearch',
+        // Same assertion class as preview, extended to bounded traversal and
+        // in-root ignore-file reads — same in-row warning posture.
+        label: <span className="mrfw-menuCapability">
+          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.fileSearch')}</span>
+          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.fileSearchHint')}</span>
+        </span>,
+        disabled: saving || !draft.actions.has('read') || !draft.directoryListing,
+      })
+      update.set('fileSearch', () => setDraft({ ...draft, fileSearch: !draft.fileSearch }))
+
+      const downloadSelected = draft.fileDownload
+      if (downloadSelected) checked.add('fileDownload')
+      items.push({
+        id: 'fileDownload',
+        // Same assertion class extended to whole-file pull transfers —
+        // hard-link source stability included; same in-row warning posture.
+        label: <span className="mrfw-menuCapability">
+          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.fileDownload')}</span>
+          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.fileDownloadHint')}</span>
+        </span>,
+        disabled: saving || !draft.actions.has('read') || !draft.directoryListing,
+      })
+      update.set('fileDownload', () => setDraft({ ...draft, fileDownload: !draft.fileDownload }))
 
       const peers = localBindingPeers(roots, t)
       for (const direction of ['import', 'export'] satisfies Direction[]) {
@@ -209,6 +247,8 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
       const changed = draft.actions.size !== draft.binding.actions.length || draft.binding.actions.some(action => !draft.actions.has(action))
         || draft.directoryListing !== (draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
         || draft.filePreview !== (draft.binding.filePreview === 'stable-path' && draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
+        || draft.fileSearch !== (draft.binding.fileSearch === 'stable-path' && draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
+        || draft.fileDownload !== (draft.binding.fileDownload === 'stable-path' && draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
         || draft.transfers.length !== (draft.binding.transfers?.length ?? 0)
         || draft.transfers.some(transfer => !draft.binding.transfers?.some(entry => entry.direction === transfer.direction
           && entry.peer.environmentId === transfer.peer.environmentId && entry.peer.rootId === transfer.peer.rootId))

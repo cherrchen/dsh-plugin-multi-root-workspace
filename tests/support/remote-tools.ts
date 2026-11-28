@@ -73,6 +73,10 @@ export interface RemoteToolsWorldOptions {
   readonly deviceListing?: boolean
   /** Opt the device binding into `filePreview: 'stable-path'` (implies listing). */
   readonly devicePreview?: boolean
+  /** Opt the device binding into `fileSearch: 'stable-path'` (implies listing). */
+  readonly deviceSearch?: boolean
+  /** Opt the device binding into `fileDownload: 'stable-path'` (implies listing). */
+  readonly deviceDownload?: boolean
   /** Opt the Helper-backed build binding into `directoryListing: 'stable-path'`. */
   readonly buildListing?: boolean
   /** Session sandbox policy mode; default `workspace-write`. */
@@ -83,6 +87,8 @@ function manifestFile(fixture: FixtureWorkspace, options: RemoteToolsWorldOption
   const manifest = fakeManifest({
     deviceListing: options.deviceListing,
     devicePreview: options.devicePreview,
+    deviceSearch: options.deviceSearch,
+    deviceDownload: options.deviceDownload,
     buildListing: options.buildListing,
     primary: fixture.workspace,
     localRootIds: options.localRootIds ?? ['primary'],

@@ -384,7 +384,12 @@ export function RootSwitcher(props: RootSwitcherProps): ReactNode {
   // rebuilt every render, so a plain memo would hand the takeover effect a
   // fresh provider each pass — one slot suffices because only the current
   // selection's provider is ever live, and a key change replaces it whole.
-  const providerCache = useRef<{ readonly key: string; readonly previewHint: string | undefined; readonly provider: WorkspaceFilesProvider } | undefined>(undefined)
+  const providerCache = useRef<{
+    readonly key: string
+    readonly previewHint: string | undefined
+    readonly searchHint: string | undefined
+    readonly provider: WorkspaceFilesProvider
+  } | undefined>(undefined)
   const selectedProvider = useMemo(() => {
     if (selected === 'primary' || filesTree === undefined || tabId === undefined) return undefined
     // A remote provider is resolved against the FRESH view's selection, not
@@ -396,6 +401,7 @@ export function RootSwitcher(props: RootSwitcherProps): ReactNode {
     // session, no provider.
     let resolved: FilesRootSelection = selected
     let previewHint: string | undefined
+    let searchHint: string | undefined
     if (selected.kind === 'remote') {
       const session = props.sessionId?.()
       if (session === undefined || session === '' || pane === null) { providerCache.current = undefined; return undefined }
@@ -405,10 +411,15 @@ export function RootSwitcher(props: RootSwitcherProps): ReactNode {
       if (proof === undefined || proof.incarnation !== selected.incarnation) { providerCache.current = undefined; return undefined }
       resolved = proof
       previewHint = proof.view.preview
+      // The search hint gates the port the same way: a hint flip under the
+      // same incarnation re-resolves the provider rather than re-keying.
+      searchHint = proof.view.search
     }
     const key = providerKey({ sessionId: filesTree.sessionId, root: selected.ref, incarnation: selected.incarnation })
     const cached = providerCache.current
-    if (cached !== undefined && cached.key === key && cached.previewHint === previewHint) return cached.provider
+    if (cached !== undefined && cached.key === key && cached.previewHint === previewHint && cached.searchHint === searchHint) {
+      return cached.provider
+    }
     const created = filesTree.resolveProvider(resolved, () => {
       invalidateNow(tabId, key)
     })
@@ -429,7 +440,7 @@ export function RootSwitcher(props: RootSwitcherProps): ReactNode {
       }
       provider = wrapped
     }
-    providerCache.current = { key, previewHint, provider }
+    providerCache.current = { key, previewHint, searchHint, provider }
     return provider
   }, [selected, filesTree, remoteView, tabId, pane, props.sessionId, invalidateNow])
   // Exactly the portal condition: the forked tree — and the header reload
