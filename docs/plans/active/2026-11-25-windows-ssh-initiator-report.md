@@ -437,6 +437,14 @@ C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-
 
 结论：按（b）的降级处置保留真实通过证据，不将 C 写成稳定绿；这不是断言 observer 在真实网络不可行。历史 Debian 失败未在新五轮复现，现有证据不足以选（a）调整容差，亦未证明（c）生产语义缺陷。无 deadline、测试或生产改动，未取得「调整后 3 连绿」。原始证据留在本机 scratch：`network*.jsonl`、`c-base-{1..5}.{log,json,exit}`、`c-trace-{vps,loop}.{log,jsonl}`；不提交夹具材料。
 
+#### W4 收官阶段 2：R6 决定性调查
+
+同一台原生 Debian x64、Node `24.22.3`、pnpm `11.25.0`、`umask 022`，在独立干净归档上对照 Windows initiator 特性基点 `287b39a`（804/804 blob、路径和可执行位一致）和当前代码 `91e5b75`（850/850，较 `7473ee7` 只差报告）。两边冻结依赖安装 exit 0，R6 独跑各 1/1；未插桩的两文件定向分别为 78/78、81/82（当前仅 R6 失败）。只读文件事件插桩不改变 stat：相同两文件连跑五次，特性前 2/5、当前 3/5 复现 R6 的 `credential-not-found`，两边各做一次额外的「固定相同 inode 的报告 mtime」定向，均确定性 RED。此处的分母不混算 1/1 独跑或人为 RED。
+
+自然 RED 的当前样本（以测试覆盖写 `remote-personal.json` 为 t=0）：-1,288 µs 写新密码文件，-829 µs 写含该密码路径的凭据记录，-672 µs 读配置并缓存旧占位凭据；t=0 写入新凭据 ID，+111 µs 的 `lstat` 仍是同一 dev/inode、479 B、mode/uid/mtime 相同，sidecar 与目录身份也未变；+236 µs 命中凭据元数据读取，但 `sshAccessKeyInstall` 从缓存取得旧 ID，`secretFileOf()` 查不到它，直接抛出 `credential-not-found`。本次没有读密码文件、生成 access key 或尝试 SSH。自然 GREEN 对照的 mtime 增加 4 ms，配置重读后读取了正确密码文件。两边的自然 RED 证明这不是 Windows 发起端回归，也不是密码文件被提前删除或上游 SSH 缺陷。
+
+问题是 R6 夹具在同一 inode 上覆盖等长配置，绕开本插件已文档化的写入合同：生产 POSIX `writeProtected()` 经 0600 新文件和同目录原子 rename 发布（见 [ADR-0049](../../decisions/ADR-0049-ssh-custody-modes.md)）。R6 仅改为先写同目录 `.next` 再 rename；旧的拒绝、孤儿 key 与环境删除清理断言原样保留。不是生产 POSIX 行为变更，未改变缓存、鉴权或凭据逻辑。对 850/850 核对的修复候选以同一 mtime 注入再次验证：文件长度仍为 479 B，inode 变化，读到了密码；access key 记录数量依次为 0→1→0→1→0，密码未被误删。定向 RED→GREEN 为 1/1、exit 0；POSIX 回归八文件 282 PASS / 4 skip、exit 0。原始日志保留 `r6-{pre,head}-paired-trace.log` 及 `r6-candidate/{result,trace}.log`，无明文或真实凭据。
+
 ### W4 发布评估输入
 
 #### 当前 W4 输入（2026-11-28）

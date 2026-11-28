@@ -467,7 +467,10 @@ describe.skipIf(process.platform === 'win32')('personal endpoint behaviours (R1/
     writeFileSync(join(credentialRoot, 'known_hosts'), `build.internal ssh-ed25519 ${serverKey}\n`, { mode: 0o600 })
     const env = { ...MANAGED, hostKey: 'SHA256:' + fingerprint, credential: { kind: 'managed' as const, credentialId: '' } }
     env.credential = { kind: 'managed', credentialId: JSON.parse(readFileSync(join(credentialRoot, 'credentials.json'), 'utf8'))[0].id }
-    writeConfig(personalPath, { ...saved, environments: [env] })
+    // Match the real store's atomic publication instead of relying on an mtime tick.
+    const nextPath = `${personalPath}.next`
+    writeConfig(nextPath, { ...saved, environments: [env] })
+    renameSync(nextPath, personalPath)
     await expect(handlePersonalEndpoint(undefined as never as Context, registry, '/w',
       { endpoint: 'sshAccessKeyInstall', sessionId: 's', revision: 0, environmentId: 'dev-box' }, { exec }))
       .rejects.toThrowError(/remote refused the key/)
