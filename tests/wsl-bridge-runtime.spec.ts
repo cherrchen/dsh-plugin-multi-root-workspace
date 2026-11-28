@@ -128,7 +128,7 @@ async function bind(runtime: ReturnType<typeof createWslInitiator>['runtime'], v
 }
 
 describe('WSL Bridge production runtime regressions', () => {
-  it('launches the real child with writable stdin and closes it when channel construction fails', () => {
+  it.skipIf(process.platform !== 'win32')('launches the real child with writable stdin and closes it when channel construction fails', () => {
     let options: { stdio?: unknown; windowsHide?: boolean } | undefined
     const backend = createWslInitiator({
       facts, pin, logger,

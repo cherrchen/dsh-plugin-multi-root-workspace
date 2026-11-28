@@ -83,7 +83,7 @@ describe('wslBridgeLaunch', () => {
   })
 })
 
-describe('initializeWslBridge', () => {
+describe.skipIf(process.platform !== 'win32')('initializeWslBridge', () => {
   const selection = {
     distribution: 'Ubuntu 24.04',
     node: '/opt/node-v24.22.3/bin/node',

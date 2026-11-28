@@ -252,6 +252,8 @@ slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge�
 
 接续（VPS 扩容）：SSH 恢复，3,936 MiB 实测、1 vCPU online；原生冻结安装、构建通过，全量 Vitest 2,851/7/216、exit 1。定向 bwrap、umask 设施验证及 R6 续查详见[扩容后原生 Linux 复验](./2026-11-25-windows-ssh-initiator-report.md#扩容后原生-linux-复验)。L4 尚未通过；不改变 B/C 或既有发布状态。
 
+接续（W4 收官）：L4 的原生 Debian x64 全量已通过；R6 确认为特性前既有夹具缺陷，已修正测试发布方式，未改生产 POSIX 行为。C 独立 VPS 重复性仍 PARTIAL，不以单次全绿覆盖已记录失败。原始对照与最终计数只在[交付报告的当前 W4 输入](./2026-11-25-windows-ssh-initiator-report.md#当前-w4-输入2026-11-28)维护；Electron、GUI、macOS/ARM64 及独立 installed processes 结论不变，不作发布裁量。
+
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。
