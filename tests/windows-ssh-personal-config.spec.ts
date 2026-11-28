@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { openWindowsFileDirectory } from '../src/compat/windows-file-io.ts'
 import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { loadPersonalManifest, savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { loadWindowsInitiatorSelection, saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 
 const dirs: string[] = []
@@ -165,6 +166,47 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
       }
     } finally {
       directory.close()
+    }
+  })
+
+  it('raw protected bytes enforce limits and replacement identity, and deletion stays scoped', () => {
+    const root = tmp()
+    const storePath = join(root, 'private', 'remote-personal.json')
+    const rawPath = join(root, 'private', 'raw.bin')
+    const otherPath = join(root, 'private', 'other.bin')
+    const files = openWindowsPersonalFiles(storePath, true)
+    try {
+      const payload = Buffer.from([0, 0xff, 0xfe, 65, 0])
+      files.writeBytes(rawPath, payload)
+      expect(files.readOptionalBytes(rawPath)).toEqual(payload)
+      expect(() => files.read(rawPath)).toThrowError(/valid UTF-8/)
+      expect(() => files.readOptionalBytes(rawPath, 2)).toThrowError(/exceeds the read limit/)
+      expect(files.readOptionalBytes(rawPath, payload.length)).toEqual(payload)
+
+      const before = files.fileState(rawPath)
+      expect(before?.size).toBe(BigInt(payload.length))
+      const replacement = Buffer.from('replacement\x00bytes', 'utf8')
+      expect(() => files.writeBytes(rawPath, replacement, false)).toThrowError(/already exists/)
+      expect(files.readOptionalBytes(rawPath)).toEqual(payload)
+
+      files.writeBytes(rawPath, replacement, true)
+      expect(files.readOptionalBytes(rawPath)).toEqual(replacement)
+      const after = files.fileState(rawPath)
+      expect(after?.size).toBe(BigInt(replacement.length))
+      expect(after?.fileIndex).not.toBe(before?.fileIndex)
+
+      files.writeBytes(otherPath, Buffer.from('other', 'utf8'))
+      files.remove(rawPath)
+      expect(files.readOptionalBytes(rawPath)).toBeUndefined()
+      expect(files.readOptionalBytes(otherPath)).toEqual(Buffer.from('other', 'utf8'))
+      expect(() => files.remove(rawPath)).not.toThrow()
+
+      const outside = join(root, 'outside.bin')
+      expect(() => files.writeBytes(outside, Buffer.from('x'))).toThrowError(/protected local NTFS/)
+      expect(() => files.fileState(outside)).toThrowError(/protected local NTFS/)
+      expect(() => files.remove(outside)).toThrowError(/protected local NTFS/)
+    } finally {
+      files.close()
     }
   })
 })

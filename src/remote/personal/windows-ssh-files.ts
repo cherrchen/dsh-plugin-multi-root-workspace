@@ -1,0 +1,93 @@
+/** Windows managed OpenSSH config and known_hosts writers: protected derived files only. */
+import { isIP } from 'node:net'
+import { win32 } from 'node:path'
+import { normalizeWindowsFilePath } from '../../compat/windows-file-io.ts'
+import { ManifestError } from '../manifest.ts'
+import type { PersonalConfig } from './config.ts'
+import { managedHostAlias } from './ssh-files.ts'
+import { openWindowsPersonalFiles } from './windows-config-file.ts'
+
+const invalidTarget = (): ManifestError => new ManifestError('personal-config-invalid', 'the managed SSH target is invalid')
+const unsafeRoot = (): ManifestError => new ManifestError('manifest-untrusted', 'the Windows personal store requires a protected local NTFS directory')
+
+const checkedRoot = (root: string): string => {
+  try {
+    return normalizeWindowsFilePath(root)
+  } catch {
+    throw unsafeRoot()
+  }
+}
+
+function configPathArgument(path: string): string {
+  let normalized: string
+  try {
+    normalized = normalizeWindowsFilePath(path).replaceAll('\\', '/')
+  } catch {
+    throw unsafeRoot()
+  }
+  if (/[%$\p{Cc}"]/u.test(normalized)) throw unsafeRoot()
+  return `"${normalized}"`
+}
+
+function checkTarget(hostname: string, port: number): void {
+  if (hostname.includes('%') || (isIP(hostname) === 0 && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u.test(hostname)) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw invalidTarget()
+  }
+}
+
+/** Regenerate the managed ssh_config. The caller holds the personal management transaction lease. */
+export function renderWindowsSshConfig(config: PersonalConfig, credentialRoot: string): void {
+  const root = checkedRoot(credentialRoot)
+  const path = win32.join(root, 'ssh_config')
+  const knownHosts = configPathArgument(win32.join(root, 'known_hosts'))
+  const blocks = config.environments.flatMap(environment => {
+    if (environment.credential.kind !== 'managed') return []
+    const { hostname, user, port } = environment.endpoint
+    const id = environment.credential.accessKeyId ?? environment.credential.credentialId
+    const alias = managedHostAlias(environment.environmentId)
+    checkTarget(hostname, port)
+    if (!/^[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,63}$/u.test(user) || !/^dsh-[a-z0-9][a-z0-9-]{2,62}$/u.test(alias) || !/^[0-9a-f]{12}$/u.test(id)) throw invalidTarget()
+    return [
+      `Host ${alias}`,
+      `  HostName ${hostname}`,
+      `  Port ${port}`,
+      `  User ${user}`,
+      `  IdentityFile ${configPathArgument(win32.join(root, 'keys', id))}`,
+      '  IdentitiesOnly yes',
+      '  IdentityAgent none',
+      `  UserKnownHostsFile ${knownHosts}`,
+      '  GlobalKnownHostsFile none',
+      '  StrictHostKeyChecking yes',
+      '  BatchMode yes',
+      '  ForwardAgent no',
+      '  UpdateHostKeys no',
+      '',
+    ]
+  })
+  const files = openWindowsPersonalFiles(path)
+  try {
+    files.writeBytes(path, Buffer.from(['# Managed by @dsh-electron/dsh-plugin-multi-root-workspace', ...blocks, ''].join('\n')))
+  } finally {
+    files.close()
+  }
+}
+
+/** Replace one target's confirmed host keys. The caller holds the personal management transaction lease. */
+export function recordWindowsKnownHost(credentialRoot: string, hostname: string, port: number, lines: readonly string[]): void {
+  const root = checkedRoot(credentialRoot)
+  checkTarget(hostname, port)
+  const lookup = port === 22 ? hostname : `[${hostname}]:${port}`
+  const lookupKey = lookup.toLowerCase()
+  if (lines.length === 0 || lines.some(line => {
+    const fields = line.split(' ')
+    return /[\p{Cc}]/u.test(line) || fields.length !== 3 || fields[0]?.toLowerCase() !== lookupKey || !/^(?:ssh-|ecdsa-|sk-)[\w@.-]+$/u.test(fields[1] ?? '') || !/^[A-Za-z0-9+/]+={0,2}$/u.test(fields[2] ?? '')
+  })) throw new ManifestError('host-identity-unverifiable', 'the confirmed host key lines do not match their target')
+  const path = win32.join(root, 'known_hosts')
+  const files = openWindowsPersonalFiles(path)
+  try {
+    const kept = (files.readOptional(path) ?? '').split(/\r?\n/u).filter(line => line.trim() !== '' && line.split(/\s+/u, 1)[0]?.toLowerCase() !== lookupKey)
+    files.writeBytes(path, Buffer.from([...kept, ...new Set(lines), ''].join('\n')))
+  } finally {
+    files.close()
+  }
+}

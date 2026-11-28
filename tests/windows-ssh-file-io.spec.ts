@@ -249,6 +249,79 @@ describe.skipIf(process.platform !== 'win32')('native NTFS file I/O', () => {
     }
   })
 
+  it('private deletion requires protection, honors shared readers, and is idempotent', () => {
+    const root = tmp()
+    const ordinary = openWindowsFileDirectory(root)
+    try {
+      expect(() => ordinary.removePrivate('absent')).toThrow()
+      ordinary.createPrivateDirectory('private')
+    } finally {
+      ordinary.close()
+    }
+
+    const privateDir = openWindowsFileDirectory(join(root, 'private'), { requirePrivate: true })
+    let source: ReturnType<typeof privateDir.openRead> | undefined
+    try {
+      const publish = (name: string, text: string): void => {
+        const stage = privateDir.createStage(`${name}.stage`)
+        try {
+          stage.write(Buffer.from(text), 0)
+          stage.flush()
+          stage.renameNoReplace(name)
+        } finally {
+          stage.close()
+        }
+      }
+      publish('secret', 'secret-bytes')
+      publish('disposable', 'discard')
+      const stateOf = (name: string): ReturnType<ReturnType<typeof privateDir.openRead>['state']> => {
+        const file = privateDir.openRead(name)
+        try {
+          return file.state()
+        } finally {
+          file.close()
+        }
+      }
+      const secretState = stateOf('secret')
+      const disposableState = stateOf('disposable')
+
+      expect(() => privateDir.removePrivate('disposable', secretState)).toThrow(/replaced/)
+      expect(readFileSync(join(root, 'private', 'disposable')).toString()).toBe('discard')
+      privateDir.removePrivate('disposable', disposableState)
+      expect(existsSync(join(root, 'private', 'disposable'))).toBe(false)
+      expect(readFileSync(join(root, 'private', 'secret')).toString()).toBe('secret-bytes')
+      expect(() => privateDir.removePrivate('disposable')).not.toThrow()
+
+      source = privateDir.openRead('secret')
+      expect(() => privateDir.removePrivate('secret')).toThrow()
+      expect(readFileSync(join(root, 'private', 'secret')).toString()).toBe('secret-bytes')
+
+      const target = join(root, 'private', 'secret')
+      const icacls = join(windowsSystem32(), 'icacls.exe')
+      let relaxedWhileHeld = true
+      try {
+        execFileSync(icacls, [target, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+      } catch {
+        relaxedWhileHeld = false
+      }
+      if (relaxedWhileHeld) {
+        expect(() => source!.assertPrivate()).toThrow(/private file security/)
+        source.close()
+        source = undefined
+      } else {
+        source.close()
+        source = undefined
+        execFileSync(icacls, [target, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+        expect(() => privateDir.openRead('secret')).toThrow(/private file security/)
+      }
+      expect(() => privateDir.removePrivate('secret')).toThrow()
+      expect(readFileSync(target).toString()).toBe('secret-bytes')
+    } finally {
+      source?.close()
+      privateDir.close()
+    }
+  })
+
   it('refuses operations on closed handles, and refuses to close while children live', () => {
     const root = tmp()
     const directory = openWindowsFileDirectory(root)

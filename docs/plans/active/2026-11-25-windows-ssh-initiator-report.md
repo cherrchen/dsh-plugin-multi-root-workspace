@@ -575,3 +575,15 @@ W4 scope 1（基准 `70f6893` 起的工作区变更：Windows remote-2 认证传
 | 两端 live、POSIX 定向/全量、原生 Linux 归档与安全评审 | W5 NOT_RUN；没有远端改动，不借用 W4 测试计数。macOS／ARM64 仍 NOT_RUN。 |
 
 下一提交边界是 Windows 私有文件／CredentialStore 基础，随后分族接通。W4 发布评估冻结，无版本或发布决定。
+
+## W5 阶段 2：Windows 受保护托管基础
+
+基线 `bfb5f04`，Windows x64 本机 NTFS 与 System32 OpenSSH；仅一次性本地夹具。沿用现有受保护个人配置和绑定 CAS，在同一 I/O 层增加受限字节读写、同句柄 ACL 复核，以及核对卷/文件身份后删除。`WindowsCredentialStore` 以独立凭据 lease 串行化元数据更新；密钥、密码和元数据分别保护发布，列表只返回白名单元数据。托管 `ssh_config` 和 `known_hosts` 可保护发布；`ssh -G -F` 只读取夹具，不连接远端。POSIX 管理实现与 GUI 不动。
+
+| 验收面 | 结果 |
+| --- | --- |
+| NTFS 受保护删除／字节 I/O | RED 2 项（初始 API 缺失）→ GREEN 2 项；三文件合跑中复核。覆盖不替换、松动 ACL 拒绝、共享冲突与文件身份错配不误删。 |
+| 凭据与 SSH 派生文件 | 新测试文件先因模块缺失失败；实现后 4 项通过。含真实 System32 生成和无口令导入、密码 CRUD、lease 冲突、保护式 known_hosts 定向替换，以及显式 `-F` 的离线解析。 |
+| Windows 定向门禁 | 3 文件、20 PASS / 0 FAIL / 0 skip；`lint`、`typecheck`、`docs:check`、`git diff --check` exit 0。 |
+| 已加密私钥、密码引导及全部管理 RPC | 已加密私钥没有可信解锁器时拒绝；原生 Askpass 正向证明、后端接线及所有端点 RED→green 待阶段 3。`requirePersonal` 保持拒绝；unbind/delete/rebind 仍 BLOCKED／NOT_RUN。 |
+| 阶段 4 回归与产品旅程 | 未访问 VPS 或修改远端授权；B/C live、原生 Linux 独立归档全量及真实产品旅程未在本切片运行。macOS／ARM64 仍 NOT_RUN；W4 历史证据不变。 |

@@ -475,3 +475,15 @@ Baseline `be68efb`; the local branch matched origin and the worktree was clean. 
 | B/C live, targeted/full POSIX regression, native Linux archive, and security review | NOT_RUN for W5; no remote mutation and no W4 test counts reused. macOS and ARM64 remain NOT_RUN. |
 
 The next commit boundary is the Windows private-file and CredentialStore foundation, followed by endpoint families. The W4 release inputs remain frozen; no version or release decision is made here.
+
+## W5 Phase 2: Protected Windows Custody Foundation
+
+Baseline `bfb5f04`, native Windows x64 NTFS and System32 OpenSSH, with disposable local fixtures only. The existing protected personal configuration and binding CAS are unchanged. The same I/O layer now supports bounded byte I/O, repeat ACL verification on the live handle, and deletion conditional on volume/file identity. `WindowsCredentialStore` serializes metadata updates with a dedicated credential lease. Keys, passwords, and metadata are published separately under protection, and listing exposes allowlisted metadata only. The managed `ssh_config` and `known_hosts` are published through the protected writer. `ssh -G -F` reads only the fixture configuration and does not connect. The POSIX management implementation and GUI are unchanged.
+
+| Acceptance surface | Result |
+| --- | --- |
+| Protected NTFS deletion and byte I/O | RED in 2 cases (APIs absent), then GREEN in both; covered by the combined run. Covers no-replace, widened ACL refusal, sharing conflicts, and refusing to delete a different file identity. |
+| Credentials and derived SSH files | The new test file first failed because the modules were absent; all 4 cases passed after implementation. Includes real System32 generation and unencrypted import, password CRUD, lease contention, target-specific protected known_hosts replacement, and offline parsing with an explicit `-F`. |
+| Targeted Windows checks | 3 files, 20 PASS / 0 FAIL / 0 skip; `lint`, `typecheck`, `docs:check`, and `git diff --check` exit 0. |
+| Encrypted private keys, password bootstrap, and all management RPCs | Encrypted private keys refuse without a trusted unlocker. Positive native Askpass evidence, backend wiring, and endpoint RED→green are pending Phase 3. `requirePersonal` still refuses; unbind/delete/rebind remain BLOCKED/NOT_RUN. |
+| Phase 4 regression and product journey | No VPS access or remote authorization edits in this slice. B/C live, the full independently archived native Linux suite, and real product journeys were not rerun here. macOS and ARM64 remain NOT_RUN; historical W4 evidence is unchanged. |

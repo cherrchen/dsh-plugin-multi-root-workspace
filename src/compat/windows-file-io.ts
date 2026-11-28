@@ -116,6 +116,8 @@ export interface WindowsBoundFile {
   replacePrivate(name: string): void
   /** Mark the staged file delete-on-close; refused once published. */
   removeOnClose(): void
+  /** Re-prove the owner/DACL on this same live file and its private parent. */
+  assertPrivate(): void
   close(): void
 }
 
@@ -127,6 +129,9 @@ export interface WindowsFileDirectory {
   /** Create `name` as a new owner-protected directory; an existing child is
    * never adopted. */
   createPrivateDirectory(name: string): void
+  /** Unlink only a proven, locally opened private file; absence is a no-op.
+   * When `expected` is supplied, the opened file must be that same identity. */
+  removePrivate(name: string, expected?: Pick<WindowsFileState, 'volumeSerial' | 'fileIndex'>): void
   /** Refused while any handed-out file handle is still open. */
   close(): void
 }
@@ -202,9 +207,10 @@ function assertPlainDirectory(api: NativeApi, handle: NativePointer, expected: s
  * NtCreateFile — the kernel resolves the name against the handle, so a mutable
  * ancestor spelling can never be re-resolved mid-mutation. `descriptor` is an
  * optional security descriptor for the created object (stage/private only). */
-function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name: string, mode: 'source' | 'stage' | 'directory', descriptor = 0n): NativePointer {
+function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name: string, mode: 'source' | 'stage' | 'directory' | 'delete', descriptor = 0n): NativePointer {
   const isDirectory = mode === 'directory'
   const stage = mode === 'stage'
+  const remove = mode === 'delete'
   const nameBytes = Buffer.from(`${name}\0`, 'utf16le')
   const wide = koffi.alloc('uint8_t', nameBytes.length)
   const unicode = koffi.alloc('uint8_t', 16)
@@ -224,10 +230,10 @@ function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name:
     oa.writeUInt32LE(OBJ_ATTRIBUTES, 24)
     oa.writeBigUInt64LE(descriptor, 32) // SecurityDescriptor
     const out = Buffer.alloc(8)
-    const status = api.ntCreateFile!(out, stage ? STAGE_ACCESS : SOURCE_ACCESS, oa, Buffer.alloc(16), null, FILE_ATTRIBUTE_NORMAL,
-      stage ? SHARE_DELETE : isDirectory ? SHARE_READ_WRITE : SHARE_READ,
-      mode === 'source' ? NT_OPEN : NT_CREATE, isDirectory ? NT_DIR_OPTIONS : NT_OPEN_OPTIONS, null, 0)
-    if (status !== 0) failure(api, mode === 'source' ? 'open relative source' : isDirectory ? 'create relative directory' : 'create relative stage', Number(api.rtlNtStatusToDosError!(status)))
+    const status = api.ntCreateFile!(out, stage ? STAGE_ACCESS : remove ? SOURCE_ACCESS | 0x10000 : SOURCE_ACCESS, oa, Buffer.alloc(16), null, FILE_ATTRIBUTE_NORMAL,
+      stage ? SHARE_DELETE : isDirectory ? SHARE_READ_WRITE : remove ? 0 : SHARE_READ,
+      mode === 'source' || remove ? NT_OPEN : NT_CREATE, isDirectory ? NT_DIR_OPTIONS : NT_OPEN_OPTIONS, null, 0)
+    if (status !== 0) failure(api, mode === 'source' ? 'open relative source' : remove ? 'open private file for deletion' : isDirectory ? 'create relative directory' : 'create relative stage', Number(api.rtlNtStatusToDosError!(status)))
     return out.readBigInt64LE()
   } finally {
     koffi.free(unicode)
@@ -235,7 +241,7 @@ function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name:
   }
 }
 
-function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void, checkPrivateReplacement?: (name: string) => void): WindowsBoundFile {
+function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void, assertProtection: () => void, checkPrivateReplacement?: (name: string) => void): WindowsBoundFile {
   let closed = false
   let renamed = false
   const live = (): void => {
@@ -271,11 +277,13 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
     info.writeBigUInt64LE(BigInt(parent as number), 8)
     info.writeUInt32LE(nameBytes.length, 16)
     nameBytes.copy(info, 20)
+    if (checkPrivateReplacement !== undefined) assertProtection()
     const status = api.ntSetInformationFile!(handle, Buffer.alloc(16), info, info.length, NT_INFO_RENAME)
     if (status !== 0) failure(api, replace ? 'replace private file' : 'rename file without replace', Number(api.rtlNtStatusToDosError!(status)))
     renamed = true
     try {
       assertWindowsHandlePath(api, handle, win32.join(directory, name))
+      if (checkPrivateReplacement !== undefined) assertProtection()
     } catch (error) {
       throw Object.assign(new Error('the published name could not be verified'), { code: 'publish-unverified', cause: error })
     }
@@ -336,6 +344,10 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
       assertWindowsHandlePath(api, handle, path)
       if (api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1) === 0) failure(api, 'mark file delete-on-close')
     },
+    assertPrivate() {
+      live()
+      assertProtection()
+    },
     close() {
       if (closed) return
       if (api.closeHandle!(handle) === 0) failure(api, 'close file')
@@ -395,33 +407,38 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
   const live = (): void => {
     if (closed) throw Object.assign(new Error('file directory is closed'), { code: 'EBADF' })
   }
+  const proveFile = (handle: NativePointer, candidate: string, verifyPrivate: boolean): ReturnType<typeof readWindowsPathIdentity> => {
+    assertWindowsHandlePath(api, handle, candidate)
+    if (api.getFileType!(handle) !== FILE_TYPE_DISK) {
+      throw new Error(`the Windows file is not a disk file: ${candidate}`)
+    }
+    const identity = readWindowsPathIdentity(api, handle)
+    if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
+      throw new Error(`the Windows file is a reparse point: ${candidate}`)
+    }
+    if ((identity.attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) {
+      throw new Error(`the Windows file is a directory: ${candidate}`)
+    }
+    if (identity.links !== 1) {
+      throw new Error(`the Windows file has ${identity.links} links: ${candidate}`)
+    }
+    if (verifyPrivate) privateSecurity().assertPrivate(handle)
+    return identity
+  }
   const open = (name: string, stage: boolean): WindowsBoundFile => {
     live()
     checkWindowsFileName(name)
     const candidate = win32.join(directory, name)
+    if (requirePrivate) privateSecurity().assertPrivate(parent!)
     // Every stage is born with an owner-only protected DACL — the POSIX-0600
     // analogue — applied at kernel object creation, never by path afterwards.
     const handle = stage
       ? privateSecurity().withDescriptor(descriptor => openRelative(koffi, api, parent!, name, 'stage', descriptor))
       : openRelative(koffi, api, parent!, name, 'source')
     try {
-      assertWindowsHandlePath(api, handle, candidate)
-      if (api.getFileType!(handle) !== FILE_TYPE_DISK) {
-        throw new Error(`the Windows file is not a disk file: ${candidate}`)
-      }
-      const identity = readWindowsPathIdentity(api, handle)
-      if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
-        throw new Error(`the Windows file is a reparse point: ${candidate}`)
-      }
-      if ((identity.attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) {
-        throw new Error(`the Windows file is a directory: ${candidate}`)
-      }
-      if (identity.links !== 1) {
-        throw new Error(`the Windows file has ${identity.links} links: ${candidate}`)
-      }
       // Stage handles always prove their create-time DACL stuck; a private
       // store applies the same boundary to source reads.
-      if (stage || requirePrivate) privateSecurity().assertPrivate(handle)
+      proveFile(handle, candidate, stage || requirePrivate)
     } catch (error) {
       try {
         if (stage) api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1)
@@ -431,13 +448,17 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
       throw error
     }
     liveFiles += 1
+    const assertProtection = (): void => {
+      if (requirePrivate) privateSecurity().assertPrivate(parent!)
+      privateSecurity().assertPrivate(handle)
+    }
     // A private store also hands each stage a replacement gate: re-prove the
     // parent's ACL and re-verify the target through a fresh source open so a
     // replace publish can only ever land on an existing, trusted file.
     const checkPrivateReplacement = requirePrivate
       ? (target: string): void => { privateSecurity().assertPrivate(parent!); open(target, false).close() }
       : undefined
-    return boundFile(api, handle, parent!, directory, candidate, stage, () => { liveFiles -= 1 }, checkPrivateReplacement)
+    return boundFile(api, handle, parent!, directory, candidate, stage, () => { liveFiles -= 1 }, assertProtection, checkPrivateReplacement)
   }
   return {
     path: directory,
@@ -446,6 +467,7 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
     createPrivateDirectory(name) {
       live()
       checkWindowsFileName(name)
+      if (requirePrivate) privateSecurity().assertPrivate(parent!)
       const handle = privateSecurity().withDescriptor(descriptor => openRelative(koffi, api, parent!, name, 'directory', descriptor))
       try {
         assertPlainDirectory(api, handle, win32.join(directory, name))
@@ -454,6 +476,28 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
         // On a failed proof the descriptor-protected artifact stays on disk —
         // reported, never deleted by path.
         if (api.closeHandle!(handle) === 0) failure(api, 'close private directory')
+      }
+    },
+    removePrivate(name, expected) {
+      live()
+      checkWindowsFileName(name)
+      if (!requirePrivate) throw Object.assign(new Error('deletion requires a checked private directory'), { code: 'EPERM' })
+      privateSecurity().assertPrivate(parent!)
+      let handle: NativePointer
+      try {
+        handle = openRelative(koffi, api, parent!, name, 'delete')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+        throw error
+      }
+      try {
+        const identity = proveFile(handle, win32.join(directory, name), true)
+        if (expected !== undefined && (identity.fileIndex !== expected.fileIndex || identity.volumeSerial !== expected.volumeSerial)) {
+          throw Object.assign(new Error('the protected file being removed was replaced'), { code: 'EBUSY' })
+        }
+        if (api.setFileInformationByHandle!(handle, FILE_INFO_DISPOSITION, Buffer.from([1]), 1) === 0) failure(api, 'mark private file delete-on-close')
+      } finally {
+        if (api.closeHandle!(handle) === 0) failure(api, 'close private file')
       }
     },
     close() {

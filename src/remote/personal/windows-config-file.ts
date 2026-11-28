@@ -24,6 +24,10 @@ export interface WindowsPersonalFiles {
   readOptional(path: string): string | undefined
   /** Protected read of a store file that must exist. */
   read(path: string): string
+  readOptionalBytes(path: string, limit?: number): Buffer | undefined
+  fileState(path: string): WindowsFileState | undefined
+  writeBytes(path: string, bytes: Buffer, allowReplace?: boolean): void
+  remove(path: string, expected?: Pick<WindowsFileState, 'volumeSerial' | 'fileIndex'>): void
   /** Bound-root check plus a protection proof; `required` also proves the
    * file exists rather than silently accepting its absence. */
   check(path: string, bindings: readonly { primary: string }[], required?: boolean): void
@@ -115,70 +119,82 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
     }
   }
 
-  const readOptionalFile = (file: string): string | undefined => {
+  const readOptionalBytes = (file: string, limit = LIMIT): Buffer | undefined => {
     const handle = openOptional(file)
     if (handle === undefined) return undefined
     try {
       const before = handle.state()
-      if (before.size > BigInt(LIMIT)) {
+      if (before.size > BigInt(limit) || before.size > BigInt(LIMIT)) {
         throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the read limit')
       }
       const buffer = Buffer.alloc(Number(before.size))
-      for (let offset = 0; offset < buffer.length;) {
-        const count = handle.read(buffer.subarray(offset), offset)
-        if (count === 0) throw new ManifestError('personal-config-conflict', 'the Windows personal store changed during the read; retry')
-        offset += count
-      }
-      // Same file, same bytes the whole read: identity and timestamps must
-      // be identical afterwards, and the handle still sits at the same name.
-      if (!sameFileState(before, handle.state())) {
-        throw new ManifestError('personal-config-conflict', 'the Windows personal store changed during the read; retry')
-      }
-      handle.assertAt(nameFor(file))
       try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
-      } catch {
-        throw new ManifestError('invalid-manifest', 'the Windows personal store is not valid UTF-8')
+        handle.assertPrivate()
+        for (let offset = 0; offset < buffer.length;) {
+          const count = handle.read(buffer.subarray(offset), offset)
+          if (count === 0) throw new ManifestError('personal-config-conflict', 'the Windows personal store changed during the read; retry')
+          offset += count
+        }
+        // Same file, same bytes the whole read: identity and timestamps must
+        // be identical afterwards, and the handle still sits at the same name.
+        if (!sameFileState(before, handle.state())) {
+          throw new ManifestError('personal-config-conflict', 'the Windows personal store changed during the read; retry')
+        }
+        handle.assertAt(nameFor(file))
+        handle.assertPrivate()
+        return buffer
+      } catch (error) {
+        buffer.fill(0)
+        throw error
       }
     } finally {
       handle.close()
     }
   }
 
-  return {
-    parent,
-    readOptional: readOptionalFile,
-    read(file) {
-      const text = readOptionalFile(file)
-      if (text === undefined) throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing')
-      return text
-    },
-    check(file, bindings, required = false) {
-      const canonical = win32.join(parent, nameFor(file))
-      if (bindings.some(binding => isCanonicallyUnder(canonical, canonicalPath(binding.primary)))) {
-        throw new ManifestError('manifest-untrusted', 'the personal config must not lie inside a bound local primary root')
-      }
-      const opened = openOptional(file)
-      if (opened === undefined && required) {
-        throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing')
-      }
-      opened?.close()
-    },
-    write(file, data) {
-      const bytes = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, 'utf8')
-      if (bytes.length > LIMIT) {
-        throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the write limit')
-      }
-      const name = nameFor(file)
-      const existing = openOptional(file)
-      existing?.close()
-      const stage = directory.createStage(`.dsh-personal-${randomUUID()}`)
-      let published = false
+  const readOptionalFile = (file: string): string | undefined => {
+    const bytes = readOptionalBytes(file)
+    if (bytes === undefined) return undefined
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch {
+      throw new ManifestError('invalid-manifest', 'the Windows personal store is not valid UTF-8')
+    } finally {
+      bytes.fill(0)
+    }
+  }
+
+  const fileState = (file: string): WindowsFileState | undefined => {
+    const handle = openOptional(file)
+    if (handle === undefined) return undefined
+    try {
+      handle.assertAt(nameFor(file))
+      handle.assertPrivate()
+      return handle.state()
+    } finally {
+      handle.close()
+    }
+  }
+
+  const writeBytes = (file: string, bytes: Buffer, allowReplace = true): void => {
+    if (bytes.length > LIMIT) {
+      throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the write limit')
+    }
+    const name = nameFor(file)
+    const existing = openOptional(file)
+    existing?.close()
+    if (!allowReplace && existing !== undefined) {
+      throw new ManifestError('personal-config-conflict', 'the protected file already exists')
+    }
+    const stage = directory.createStage(`.dsh-personal-${randomUUID()}`)
+    let published = false
+    try {
+      stage.write(bytes, 0)
+      stage.flush()
+      stage.assertPrivate()
+      // Same-handle readback must reproduce the exact payload.
+      const back = Buffer.alloc(bytes.length)
       try {
-        stage.write(bytes, 0)
-        stage.flush()
-        // Same-handle readback must reproduce the exact payload.
-        const back = Buffer.alloc(bytes.length)
         for (let offset = 0; offset < back.length;) {
           const count = stage.read(back.subarray(offset), offset)
           if (count === 0) throw new ManifestError('manifest-unreadable', 'the Windows personal store write could not be verified')
@@ -206,12 +222,44 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
         }
         published = true
       } finally {
-        try {
-          if (!published) stage.removeOnClose()
-        } finally {
-          stage.close()
-        }
+        back.fill(0)
       }
+    } finally {
+      try {
+        if (!published) stage.removeOnClose()
+      } finally {
+        stage.close()
+      }
+    }
+  }
+
+  return {
+    parent,
+    readOptional: readOptionalFile,
+    read(file) {
+      const text = readOptionalFile(file)
+      if (text === undefined) throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing')
+      return text
+    },
+    readOptionalBytes,
+    fileState,
+    check(file, bindings, required = false) {
+      const canonical = win32.join(parent, nameFor(file))
+      if (bindings.some(binding => isCanonicallyUnder(canonical, canonicalPath(binding.primary)))) {
+        throw new ManifestError('manifest-untrusted', 'the personal config must not lie inside a bound local primary root')
+      }
+      const opened = openOptional(file)
+      if (opened === undefined && required) {
+        throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing')
+      }
+      opened?.close()
+    },
+    writeBytes,
+    write(file, data) {
+      writeBytes(file, Buffer.from(`${JSON.stringify(data, null, 2)}\n`, 'utf8'))
+    },
+    remove(file, expected) {
+      directory.removePrivate(nameFor(file), expected)
     },
     close: () => directory.close(),
   }
