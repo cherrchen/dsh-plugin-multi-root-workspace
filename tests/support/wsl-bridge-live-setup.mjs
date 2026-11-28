@@ -6,7 +6,8 @@
  */
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { win32 } from 'node:path'
+import { resolve, win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const EXPECTED_HOST_KEY = 'SHA256:z87JkGHtTIbaV5FtHeMLeN0wUnpQMXs2oaJgFbVVKZM'
 const PORT = 32225
@@ -58,7 +59,7 @@ process.stdout.write(JSON.stringify({home,user:os.userInfo().username,hostKeyPub
 const GENERATE_SOURCE = `
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
 const fail=message=>{process.stderr.write(message+'\\n');process.exit(2)};
-const [hostname,account,hostKeyPublic]=process.argv.slice(1);
+const [hostname,account,hostKeyPublic,port]=process.argv.slice(1);
 const home=fs.realpathSync(os.userInfo().homedir);
 if(!home.startsWith('/')) fail('home-invalid');
 const dir=fs.mkdtempSync(path.join(home,'dsh-wsl-live-'));
@@ -69,14 +70,14 @@ if(generated.status!==0) fail('client-key-generation-failed');
 const publicKey=fs.readFileSync(key+'.pub','utf8').trim();
 if(!/^ssh-ed25519\\s+[A-Za-z0-9+/=]+(?:\\s+\\S+)?$/.test(publicKey)) fail('client-key-generation-failed');
 const hostParts=hostKeyPublic.trim().split(/\\s+/);
-const knownHosts='['+hostname+']:${PORT} '+hostParts[0]+' '+hostParts[1]+'\\n';
+const knownHosts='['+hostname+']:'+port+' '+hostParts[0]+' '+hostParts[1]+'\\n';
 const knownHostsPath=path.join(dir,'known_hosts');
 fs.writeFileSync(knownHostsPath,knownHosts,{mode:0o600});
 const configPath=path.join(dir,'ssh_config');
 const config=[
   'Host fixture',
   '  HostName '+hostname,
-  '  Port ${PORT}',
+  '  Port '+port,
   '  User '+account,
   '  AddressFamily inet',
   '  IdentityFile '+key,
@@ -88,6 +89,7 @@ const config=[
   '  StrictHostKeyChecking yes',
   '  ForwardAgent no',
   '  UpdateHostKeys no',
+  '  ConnectTimeout 8',
   '',
 ].join('\\n');
 fs.writeFileSync(configPath,config,{mode:0o600});
@@ -249,11 +251,11 @@ function main() {
   const hostnames = { Ubuntu: '127.0.0.1', Debian: 'localhost' }
   const generated = {}
   for (const distro of ['Ubuntu', 'Debian']) {
-    generated[distro] = JSON.parse(runNode(distro, receipts[distro].node, GENERATE_SOURCE, [hostnames[distro], ubuntu.user, ubuntu.hostKeyPublic]))
+    generated[distro] = generateWslFixtureClient(runNode, distro, receipts[distro].node, hostnames[distro], ubuntu.user, ubuntu.hostKeyPublic, PORT)
   }
   runNode('Ubuntu', receipts.Ubuntu.node, START_ISOLATED_SSHD_SOURCE, [ubuntu.hostKeyPrivate, ubuntu.sshd, ubuntu.sftp, generated.Ubuntu.publicKey, generated.Debian.publicKey])
   for (const distro of ['Ubuntu', 'Debian']) {
-    runNode(distro, receipts[distro].node, VALIDATE_SOURCE, [generated[distro].wrapper, hostnames[distro]])
+    validateWslFixtureClient(runNode, distro, receipts[distro].node, generated[distro].wrapper, hostnames[distro])
   }
 
   const records = Object.fromEntries(['Ubuntu', 'Debian'].map(distro => [distro, {
@@ -281,8 +283,18 @@ function main() {
   })}\n`)
 }
 
-try {
-  main()
-} catch {
-  fail()
+export function generateWslFixtureClient(runNode, distro, node, hostname, account, hostKeyPublic, port) {
+  return JSON.parse(runNode(distro, node, GENERATE_SOURCE, [hostname, account, hostKeyPublic, String(port)]))
+}
+
+export function validateWslFixtureClient(runNode, distro, node, wrapper, hostname) {
+  runNode(distro, node, VALIDATE_SOURCE, [wrapper, hostname])
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main()
+  } catch {
+    fail()
+  }
 }
