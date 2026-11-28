@@ -246,7 +246,9 @@ slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge�
 
 接续（W4 phase 2 收口，当前工作区）：Electron 真实安装可行性已封存为 `ssh-deps-resolution` 与 `.cmd` 发现风险，B/C NOT_RUN；修正端口拓扑后的产品旅程两轮均完成前 23/24 步且全部 PASS，但 owner Host shutdown 仍未完成。inspector/CDP 已把 pending 边界定位到 lease release 中 lazy host-Koffi `require` 触发 upstream HMR CommonJS hook 递归重入，而不是 upstream fiber provision 空等或已测 semaphore close 阻塞。完整事实、artifact 与限制见[交付报告的 W4 phase 2 收口](./2026-11-25-windows-ssh-initiator-report.md#w4-phase-2-electron-与产品旅程收口)；在 stage 3 更新前本节为当前证据，W4 与 Overall 仍 BLOCKED。
 
-接续（W4 阶段 3 修正与复验，当前工作区）：三项聚焦修正与完整冻结复验已记录：lease acquisition-time release closure、owner grant-table evidence guard、C deterministic deployment proof；准入 RED→green、Windows 门禁链、SSH targeted、B/C live 与最终 24/24 产品旅程证据均见[交付报告的 W4 阶段 3 修正与复验](./2026-11-25-windows-ssh-initiator-report.md#w4-阶段-3-修正与复验)及[当前 W4 输入](./2026-11-25-windows-ssh-initiator-report.md#当前-w4-输入2026-11-28)。Electron/独立平台/GUI/独立 installed processes 仍 NOT_RUN；W4 与 Overall 保持 BLOCKED，无新发布、版本、支持声明或外部 signoff。
+接续（W4 阶段 3 修正与复验，当前工作区）：三项聚焦修正与完整冻结复验已记录：lease acquisition-time release closure、owner grant-table evidence guard、C deterministic deployment proof；准入 RED→green、Windows 门禁链、SSH targeted、B/C live 与最终 24/24 产品旅程证据均见[交付报告的 W4 阶段 3 修正与复验](./2026-11-25-windows-ssh-initiator-report.md#w4-阶段-3-修正与复验)及[当前 W4 输入](./2026-11-25-windows-ssh-initiator-report.md#当前-w4-输入2026-11-28)。该阶段结束时，Electron/独立平台/GUI/独立 installed processes 仍 NOT_RUN；W4 与 Overall 保持 BLOCKED，无新发布、版本、支持声明或外部 signoff。
+
+接续（W4 独立 Linux VPS，基准 `11b9218`）：独立 Debian x64 为 B/C Node live（8/8、22/22）和同进程已安装产品旅程（24/24）提供直连证据。原生 POSIX 仅归档 850/850 核对通过；依赖安装 OOM、维护 SSH 失联，build/full test NOT_RUN。拓扑、复现、设施故障定性及遗留清单见[交付报告的 W4 独立 Linux VPS 补证](./2026-11-25-windows-ssh-initiator-report.md#w4-独立-linux-vps-补证)。不替代 macOS/ARM64/Electron/GUI 或独立 installed processes；既有 BLOCKED 状态不变，不作发布裁量。
 
 ## 恢复与验收
 

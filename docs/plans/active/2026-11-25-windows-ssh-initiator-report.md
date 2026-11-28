@@ -350,26 +350,53 @@ Live/product 证据：B live 8/8 PASS，53.61s。C 首跑 21/22、219.03s、exit
 
 owner release 现在捕获 acquisition-time bindings；对旧 pending 边界的精确复现为绿色。旧 trace 是在 registry mutation queues 与两个 domain 都已 drain/close 之后停在 lease release，因此该故障损害的是 cleanup/takeover availability，没有证据表明它扩大 admission 或 authorization。产品证据仍是同一探针进程内真实 Host composition，不是完整跨进程 installed product，也不是独立平台证明。日志 basename 前缀为 `%TEMP%/dsh-w4-live.HxF3GX` 下的 `p3-*`。
 
+### W4 独立 Linux VPS 补证
+
+2026-11-28，执行基线 `11b9218`，测试设施提交 `9b18c76`、`65f9852`。发起侧 Windows 11 x64 / Node `24.22.3` / pnpm `11.25.0`，C 仅显式 Ubuntu 与 Debian WSL2。对端是独立 VPS `64.118.132.14`（Debian 13.7 / Linux `6.12.115+deb13.1-amd64` / x64 / OpenSSH `10.0p2`），不是同 VM，发起端未配置 SSH 代理或隧道。22 仅用于严格核验的维护连接；B `32223`、C `32225` 均直连 `0.0.0.0` 上的 `dshfix`（UID 1001）用户态 sshd，两监听器共用独立主机指纹 `SHA256:9yMsEZR6iExN9sZZwfWL28AAfZYbxdPUwqr4RwTlf4Y`，与维护端口指纹和同 VM 指纹不同。旧用户、系统 sshd、防火墙、系统包及同 VM fixture 未改动。
+
+#### 构造与逐步验收
+
+- 只读探明确认 22、发行版、用户、无系统 Node/Git 以及官方 Node/npm HTTPS。先前高位 TCP connect 不代表直达，首次 marker 缺少有效同期 loopback 对照，不作因果推断；同步探针经 VPS 内 loopback 阳性对照后，Windows 两端口读到精确 marker 且 VPS 同窗口记录 external accept（0/0），临时监听自然退出。
+- 专用非特权账户先在 22 完成严格 BatchMode；按 [VPS setup](../../../tests/support/vps-live-setup.mjs) 使用 `node --experimental-transform-types tests/support/vps-live-setup.mjs <host> <user> <windows-port> <bridge-port> <debian-host> <receipts-json> <output-dir>`，参数为明确目标、已有两发行版本地 Node/Bridge 部署 receipts 和已准备好的独立维护材料/空白 fixture 输出目录，细节以脚本为准。它使用专用账户 home 下的 `dsh-vps-live/workspace`、官方 SHA-256 核对的用户目录 Node `v24.22.3`，为 B 及两个 C 客户端分别生成独立身份。服务端 B 仅允许 B 身份且禁止转发；C 只允许两发行版身份、仅 local TCP/StreamLocal，禁反向转发、agent/X11/tunnel，供官方 Helper 的 Unix sockets 使用。Windows 初次无认证 accept-new 与已钉死 22 上取得的独立指纹交叉核验，之后 strict；Windows 和 Ubuntu/Debian 独立 `ssh -G` 与 strict 会话通过，C `fixture` alias 分别解析为 `64.118.132.14` / `64.118.132.14.` 并实证指向同一 IPv4。生产形状 installer 部署 `@deepseek-ai/dsh-ssh@0.2.3-alpha.2`，校验 Host artifact 及 npm tree，官方 Helper 实测 stdio RPC、identity、heartbeat、close ACK；该探针在已运行 endpoint 另复验 exit 0。最终源码以 Node transform flag 替代初跑临时 transpile；仅在现有 endpoint 做 probe 复验，未声称最终脚本冷启再铺设。
+- 在 Git Bash 下，用 `MSYS_NO_PATHCONV=1` 直接运行 setup/旅程的 Node 命令；`pnpm` 测试调用不设该变量。把 setup 的 JSON stdout 留在 `%TEMP%`，分别投影为 B 的 `DSH_TEST_WINDOWS_OPENSSH_FIXTURE`（config/alias/node/workspace/account/hostname/port/hostKey）与 C 的 `DSH_TEST_WSL_BRIDGE_FIXTURE`（完整 JSON）；`W4_FIXTURE_JSON` 则是该文件的正斜杠路径。产品探针需 `W4_PRODUCT_ALLOW_OPERATOR_SSH_CONFIG=1` 且操作员 SSH 配置原先缺席；它不覆盖已有文件。
+- 设施差异：Git/MSYS 生成的首个维护测试身份被原生 Windows OpenSSH ACL 拒绝，只收紧该 scratch 文件；setup 早期拒绝已存在的预期临时输入及生成脚本 shell `case` 转义错误均在 fixture 层修正，仅清理一次失败产生的专用临时目录后完成构造。无密码写入产物。
+
+#### Windows 独立远端结果
+
+| 证据 | 结果 |
+| --- | --- |
+| B `windows-openssh-runtime.live.e2e.ts` | 8/8、exit 0、171.78 s；真实 Helper、三路 TLS-PSK、SFTP、精确远端 Helper 停止和本地 stdout cut、分代、digest 预拒绝、Registry `remote_bash`／上传／下载。 |
+| C `wsl-bridge-runtime.live.e2e.ts` | 首跑 16/22、exit 1（311.15 s）；更正 fixture 后 22/22、exit 0（497.86 s）。两发行版真实 ACK、工具/SFTP、foreign pin/no fallback、晚 ACK/sidecar ABA/config revision、四次切换旧端点拒绝/新端点准入。三个 Debian scoped terminate（ACK-only、idle Helper、in-flight）均跑到故障、保持 Ubuntu 在运行，显式 refresh 后重新 open 或 SFTP realpath；未测 Ubuntu terminate、全局 WSL shutdown 或自动重连。 |
+| 已安装产品旅程 | `W4_FIXTURE_JSON` 指向 VPS fixture，真实 `dsh plugin add`、独立 `DSH_HOME` 和真实 profile；24/24、`completed=true`、exit 0、187.62 s，零失败、四项 disposal fulfilled、operator SSH config 最终缺席。首选/重启 B、B→C/Ubuntu→Debian、withheld/re-register、拒绝不可信及 seeded disappearance、同进程双 Host active/follower、四个 exec/copy 内容复读通过；已提交 copy 仍报告 `staging=residual`，不主张完整远端清理。 |
+
+C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-flight terminate、切换链）均对应 VPS 的 12 条 stdout/stderr StreamLocal 拒绝：OpenSSH 10.0p2 对 direct-streamlocal 也执行 `PermitOpen none`。移除该 C fixture 专用限制、保留 local-only，`sshd -t` 后仅重载 C daemon（B PID/配置不变），复跑无新增拒绝。此为已定性的夹具配置问题，不是网络 flake 或生产回归；无测试断言或 timeout 调整。观察器仍通过独立、禁 multiplex 的 SSH 逐个核对 `/proc` 精确 `PID:starttick`；Debian terminate 的 idle `65804:25618838`（13,423 ms）与 in-flight `65885:25622287`（11,947 ms）均退出，`probeErrors=0`。其他六个精确实例也在 1,878–4,115 ms 被观察退出；时间是观察上界，不是清理时长或因果证明。产品首跑 exit 1 发生于漏载 Windows pnpm shim 的 `dsh plugin add`（未启动 Host）；补 PATH 后复跑通过，和 C 设施故障分别记录。运行使用同一 harness，C 显式 `DSH_TEST_WSL_BRIDGE_TERMINATE=Debian`，无断言降级。
+
+#### 原生 POSIX 与已知遗留
+
+- `git archive` 经严格维护 SSH 展开干净 `65f9852493280f2bacaf3f6ed2ac4bff56c652ca`；VPS 逐文件核对路径、可执行位及 `SHA1("blob <size>\0" + bytes)`，850/850 与本地 HEAD 等同（NUL 清单 SHA-256 `6d6a6bfe890263b9e1c446a88cda5ca05e79b5a8c8b5993439b0ce9a54083e80`）。只在该用户目录解包 Debian Git `2.47.3` 并安装精确 pnpm `11.25.0`，无系统软件变更。
+- 1 vCPU / 864 MiB、无 swap。`pnpm install --frozen-lockfile` 锁文件检查通过后，在 753/817 已下载、52 已添加时被 SIGKILL（exit 137；`user.slice/memory.events` 的 `oom_kill=1`）。复用缓存的续跑在 SSH 断开时返回 255，远端最终安装状态未知；随后 22 仍超时在 banner exchange，原因未证实。`pnpm build` 与全量 `pnpm test` 均 NOT_RUN；同 VM `db5d3aa` 的 2,797 PASS / 144 skip 不是 VPS 对照结果，不能量化原生 POSIX 计数差异或评估回归。本轮未改生产代码或 POSIX 行为；恢复 SSH 后在内存足够的环境继续。
+- 遗留清单（最后可核验状态）：专用用户 `dshfix`、`~/dsh-vps-live/` 的两用户态 sshd / 日志 / workspace / Node（最后确认 B/C master 分别 63199/63201；后续失联时存活未知），`~/.dsh-helper/0.2.3-alpha.2/`、`~/w4-native-65f9852493280f2bacaf3f6ed2ac4bff56c652ca/` 的源码树、用户态 Git/pnpm、安装记录和部分依赖、用户态 npm/pnpm 缓存、workspace 下产品测试写入（含 `.w4-product`）。未删除遗留；维护入口恢复后由操作者决定清理。临时本机测试材料不入库。原始安全证据文件 basename 可写 `b-vps.log` / `c-vps.log` / `c-vps-fixed.log` / `product-evidence.json` / `native.log`，不含凭据，禁止提交日志。
+
 ### W4 发布评估输入
 
 #### 当前 W4 输入（2026-11-28）
 
-以下矩阵是 phase 3 修正后的当前冻结输入；它不是发布决定、版本/支持声明或外部 signoff。
+以下矩阵是 phase 3 修正与独立 VPS 补证后的当前冻结输入；它不是发布决定、版本/支持声明或外部 signoff。
 
 | 证据项 | 当前结果 |
 | --- | --- |
 | L1 Windows 全量与 SSH targeted | PASS（限定）：完整 `pnpm test` 166 files passed / 25 skipped，2534 tests passed / 540 skipped；SSH targeted 40 files passed / 13 skipped，516 passed / 323 skipped。跳过不记为验收，范围限当前受支持 Windows 环境。 |
 | L2 Windows real source cross-process v1/remote-2 与 installed same-process dual Host | PASS（限定）：real source cross-process v1/remote-2、same-epoch follower、v1 takeover 测试通过；installed same-process 双 Host active/follower 与实际 shutdown 通过。独立 OS-process installed product journey NOT_RUN。 |
 | L3 Settings/i18n/transfer-fault 面 | PASS（限定）：scoped Settings CAS、trust allowlist、stale revision rejection、随包八语言 key parity、transfer/fault checks 通过；human GUI shell 与人工 i18n 审查 NOT_RUN。 |
-| L4 独立平台 | NOT_RUN：独立 Linux、macOS、ARM64 未运行。同 VM WSL scratch 不是 native POSIX；本 diff 中 POSIX behavior/wire paths 未变。 |
-| L5a Windows Native Node B → same-VM fixture | PASS（限定）：installed journey 与 8/8 live 均通过；Electron B NOT_RUN。 |
-| L5b Windows Node C → same-VM fixture 双发行版 | PASS（限定）：installed switch 与 22/22 live 均通过；Electron C NOT_RUN。 |
+| L4 独立平台 | BLOCKED（环境）：原生 Debian x64 archive verification 850/850 通过；frozen dependency install 因 OOM 被杀后维护 SSH 失联，build/full suite NOT_RUN。macOS/ARM64 NOT_RUN；WSL 不是 native run。 |
+| L5a Windows Node B → independent Linux | PASS（限定）：直连 Debian x64 8/8 live 与 B/restart installed journeys 通过；此前 same-VM PASS 单独保留；Electron B NOT_RUN。 |
+| L5b Windows Node C → independent Linux 双发行版 | PASS（限定）：直连 Debian x64 22/22 live（含三个 scoped Debian terminate cases）以及 installed B→C、Ubuntu→Debian 通过；此前 same-VM PASS 单独保留；Electron C NOT_RUN。 |
 | L5c Windows B/C → macOS | NOT_RUN。 |
-| L5d 双发行版 same-alias isolation | PASS（限定 fixture）：同一 alias 在 Ubuntu/Debian 两发行版间保持隔离并参与切换证据。 |
-| L5e NTFS protected files、runtime loss/recovery、owner actual shutdown | PASS（限定）：受保护文件、runtime 丢失/恢复与 owner 实际 shutdown 通过；MSIX ACL packed runner 仍 skip，任意远端 cleanup 未证明。 |
-| L6 全部门禁链 | PASS：`compat:check`/`lint`/`typecheck`/`build`/`licenses:check`/`docs:check`/`pack:check`/`smoke:packed`/`pnpm test` 均 exit 0，含上述命名 skip 与隔离 packed-load 证据。 |
+| L5d 双发行版 same-alias isolation | PASS（限定）：Ubuntu/Debian same alias 使用独立授权客户端与不同 hostname spellings 指向同一独立 SSH service；mismatch、pin no fallback 与四次切换均已实证。 |
+| L5e NTFS protected files、runtime loss/recovery、owner actual shutdown | PASS（限定）：NTFS protected files、runtime loss/recovery 与实际 owner shutdown 通过，MSIX ACL packed runner 仍 skip；独立目标 runtime loss/explicit recovery 与 bounded exact Helper exit 已实证，产品复制实测报告 `staging=residual`，任意远端 cleanup 未证明。 |
+| L6 全部门禁链 | PASS（phase 3 基准 `11b9218`）：`compat:check`/`lint`/`typecheck`/`build`/`licenses:check`/`docs:check`/`pack:check`/`smoke:packed`/`pnpm test` 均 exit 0，含上述命名 skip 与隔离 packed-load 证据。本次补证的 `lint`、`typecheck`、`docs:check`、`git diff --check` 与 Windows 定向 Vitest（4 文件、65/65）均 exit 0；未重跑此历史全链。 |
 
-**当前真实用户旅程。** 在授权 same-VM fixture、真实 profile/plugin/Host composition 范围内，首选 B 与重启生效、B→C、Ubuntu→Debian、stale endpoint withholding/re-registration、无效选择与 seeded disappearance、多 Host 以及 exec/copy 均 PASS。standalone first-ever C、反向 installed journey、GUI shell/人工 i18n、真实注销发行版、独立 installed processes 均 NOT_RUN；unbind/delete/rebind 因 `requirePersonal` 保留而 BLOCKED/NOT_RUN。Electron B/C 仍按 phase 2 结论封存为 NOT_RUN。最终产品证据 `%TEMP%/dsh-w4-product-c97rpQ/product-journey-evidence.json` 为 `completed=true`、24/24 PASS、无 failed cells，四项 disposal 全 fulfilled；operator config 事后确认缺席。
+**当前真实用户旅程。** VPS 独立远端旅程见 [W4 独立 Linux VPS 补证](#w4-独立-linux-vps-补证)：真实 installed profile/Host composition、首选 B 与重启生效、B→C、Ubuntu→Debian、stale endpoint withholding/re-registration、无效选择与 seeded disappearance、多 Host 以及 exec/copy 均 PASS，`product-evidence.json` 为 `completed=true`、24/24、无 failed cells，四项 disposal 全 fulfilled，operator config 事后确认缺席。历史 same-VM JSON 仅作为历史证据保留。standalone first-ever C、反向 installed journey、GUI shell/人工 i18n、真实注销发行版、独立 installed processes 均 NOT_RUN；unbind/delete/rebind 因 `requirePersonal` 保留而 BLOCKED/NOT_RUN。Electron B/C 仍按 phase 2 结论封存为 NOT_RUN。
 
 **五项独立代码/证据复核发现（当前输入，不是第三方 signoff）。**
 
@@ -379,7 +406,7 @@ owner release 现在捕获 acquisition-time bindings；对旧 pending 边界的�
 4. **SSH/TLS/PSK：** fixed System32 tooling、strict host identity/account、pinned official Helper hash/trees、TLS-PSK relay authentication 与 loss 已在 B fixture 验证；`unknown` 与 no replay 语义不变。没有 Electron 或 separate host/target TLS 声明。
 5. **WSL trust：** 不同但各自 eligible 的 deployment pins 曾可凭相同旧 manifest digest 达到 follower ready；该问题经 RED 确认，并由 C remote-2 的 deterministic deployment proof 加 same epoch/current runtime 修复。exact WSL2 distro/user、本地 release/nonce/digest ACK 与 foreign pin/no fallback 证据不变；不作宽泛 distro trust 声明。
 
-在已复核 Windows scope 内没有剩余 confirmed High/Critical finding；这不是 CVE 或 generalized attack 声明，review 限于 touched W4 surfaces。Electron、独立平台、GUI 与外部 signoff 不因本复核授予；上述残余缺口保留。W4/Overall 保持 BLOCKED，无新发布、版本或支持声明。
+在已复核 Windows scope 内没有剩余 confirmed High/Critical finding；这不是 CVE 或 generalized attack 声明，review 限于 touched W4 surfaces。本复核不授予 Electron、原生 POSIX 验收、GUI 或外部 signoff；上述残余缺口保留。W4/Overall 保持 BLOCKED，无新发布、版本或支持声明。
 
 #### 历史输入（phase 3 前；首个矩阵基准 `9f4c6ff`）
 
