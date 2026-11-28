@@ -138,7 +138,7 @@ Windows 发起端选择只通过插件详情页的全局 Settings 入口暴露�
 
 ### W5 个人 SSH 管理面（阶段 1：设计，尚未开放）
 
-W4 的 `requirePersonal` 拒绝在此阶段仍有效。实现时在 `handlePersonalEndpoint` 平台分流，保留整个非 Windows dispatch 和文件写入路径；不能把旧 handler 的 win32 guard 删掉后调用 POSIX 实现。两个现有 Connection 通道、`personal-contract.ts` 的请求和回答、Host 从活动 Session 推导 primary 的规则及 GUI 都不变。`sshConfigIdentity` 是两个 RPC 共用的内部校验，不新增独立 RPC。关闭开关、非 personal、任一配置路径未配置仍为 `remote-personal-unavailable`，且不得产生 I/O。下表最后一列是**设计对齐度**，不是测试结果。
+W4 的 `requirePersonal` 拒绝在设计阶段仍有效；当前逐项实现状态见[交付报告](../plans/active/2026-11-25-windows-ssh-initiator-report.md#w5-阶段-3a只读状态与原生别名)。实现时在 `handlePersonalEndpoint` 平台分流，保留整个非 Windows dispatch 和文件写入路径；不能把旧 handler 的 win32 guard 删掉后调用 POSIX 实现。两个现有 Connection 通道、`personal-contract.ts` 的请求和回答、Host 从活动 Session 推导 primary 的规则及 GUI 都不变。`sshConfigIdentity` 是两个 RPC 共用的内部校验，不新增独立 RPC。关闭开关、非 personal、任一配置路径未配置仍为 `remote-personal-unavailable`，且不得产生 I/O。下表最后一列是**设计对齐度**，不是测试结果。
 
 #### 逐端点合同
 

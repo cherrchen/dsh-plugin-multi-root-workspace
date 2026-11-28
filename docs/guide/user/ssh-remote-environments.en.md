@@ -6,7 +6,7 @@ Personal SSH is experimental and off by default. Once enabled, the Agent can use
 
 > [!WARNING]
 > **Platform and release prerequisites**:
-> - Supported on **Linux** and **macOS** initiators only, targeting **Linux** or **macOS** remote hosts (Windows initiators and Windows targets are deferred / unsupported).
+> - Targets are **Linux** or **macOS** only; Windows targets remain unsupported. Linux and macOS initiators use the existing personal SSH path. The Windows initiator is a separate, default-off experiment: explicitly select native Windows OpenSSH or a trusted WSL distribution, and the backend must pass its own admission checks. This does not imply general Windows platform support.
 > - Requires a DSH runtime inside the SSH support matrix (currently `0.2.2-rc.1` through `0.2.3-alpha.2`) with the four matching official SSH optional packages installed (`@deepseek-ai/dsh-ssh`, `dsh-fs-ssh`, `dsh-subprocess-ssh`, `dsh-sandbox-ssh`).
 >
 > If a Windows Host reports that SSH is deferred on this platform, this is a support limit, not a credential or Helper installation error. Installing OpenSSH or WSL does not enable SSH in the plugin.
@@ -35,6 +35,8 @@ On a Windows Host, **SSH settings** contains an additional **Initiator** section
 2. Switching or disabling requires a separate confirmation: it retires the current backend generation and may disconnect active remote connections. The new backend becomes effective only after all of its own independent admission evidence is present. B (Windows OpenSSH) and C (WSL Bridge) never borrow each other's evidence, and failure never falls back automatically.
 3. After confirmation, the choice is written through the protected sidecar's scoped RPC and CAS, then the Host/Registry resolves it again. **Saved choice** and **Effective identity** are deliberately different facts: saving is not admission; only the effective identity and backend status reflect the Registry projection.
 4. If the UI reports an untrusted or unreadable selection, a distribution without a trusted runtime, insufficient runtime evidence, or a concurrent conflict, repair or refresh as instructed. Do not edit the sidecar by hand or copy another runtime tree.
+
+With personal custody enabled and both protected paths configured, Windows can show saved connections, credential metadata, and the current workspace's bindings even without an effective initiator. When native Windows OpenSSH is effective, it can list literal aliases in the Windows user's configuration. It does not expand Includes or fall back to WSL or another backend. Creating, editing, or deleting connections or bindings, browsing directories, and linking the managed configuration remain unavailable. Viewing state or aliases does not open an SSH connection.
 
 ## Install the SSH dependencies for the current profile
 

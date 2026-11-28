@@ -587,3 +587,9 @@ W4 scope 1（基准 `70f6893` 起的工作区变更：Windows remote-2 认证传
 | Windows 定向门禁 | 3 文件、20 PASS / 0 FAIL / 0 skip；`lint`、`typecheck`、`docs:check`、`git diff --check` exit 0。 |
 | 已加密私钥、密码引导及全部管理 RPC | 已加密私钥没有可信解锁器时拒绝；原生 Askpass 正向证明、后端接线及所有端点 RED→green 待阶段 3。`requirePersonal` 保持拒绝；unbind/delete/rebind 仍 BLOCKED／NOT_RUN。 |
 | 阶段 4 回归与产品旅程 | 未访问 VPS 或修改远端授权；B/C live、原生 Linux 独立归档全量及真实产品旅程未在本切片运行。macOS／ARM64 仍 NOT_RUN；W4 历史证据不变。 |
+
+## W5 阶段 3A：只读状态与原生别名
+
+基线 `bbeebe4`。连接通道和线协议不变；Windows 单独分流。`sshState` 读取受保护配置与凭据元数据，按 Host 推导的主目录筛选绑定，不回传本机主目录、身份 ID 或秘密。原生 B 的字面别名先后复核当前运行时和受保护选择；同值选择修订变化也拒绝。对 C 别名不回退。`linked` 的检查仅是已知 Include 语法，不授予工具权限。
+
+Windows x64 定向：状态与拒绝断言先在旧总拒绝下失败；替换后 Settings 信道、Host/sidecar 与隔离 NTFS 夹具通过（3 文件、100 PASS／4 skip／0 FAIL）。`lint`、`typecheck`、`docs:check`、`git diff --check` 均 exit 0。W4 live 断言改为检查仍关闭的配置链接，未重跑 live。C 别名、身份解析、目录浏览、写入、解绑／删除／重绑和现实 RPC 全旅程均未验收；未访问 VPS 或操作者配置。

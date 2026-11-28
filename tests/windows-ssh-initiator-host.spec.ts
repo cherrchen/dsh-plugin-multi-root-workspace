@@ -2,8 +2,8 @@
  * The Windows effective SSH initiator on the Host (W2): the protected
  * sidecar selection resolves the published initiator identity on real NTFS
  * through the real shared store (the v1 named pipe) on the owner AND on a
- * follower — while remote admission and direct personal management stay
- * refused; the remote-2 pipe is transport-only. Only the WSL distribution probe is
+ * follower — while personal writes and unimplemented backends stay refused;
+ * the remote-2 pipe is transport-only. Only the WSL distribution probe is
  * mocked; platform, storage, and the personal stores are real.
  */
 import { execFileSync } from 'node:child_process'
@@ -18,6 +18,9 @@ import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
+import { parseSshAnswer } from '../src/remote/personal-contract.ts'
+import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
+import * as windowsSshFiles from '../src/remote/personal/windows-ssh-files.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
@@ -164,11 +167,106 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     deferred(follower, 'windows-initiator-runtime-wired')
     await expect(follower.registry.remoteList(fixture.workspace)).resolves.toMatchObject({ grants: [], manifestDigest: owner.registry.remoteManifestDigest })
 
-    // Even with an effective identity, direct personal management has no
-    // Windows backend — the RPC refuses without reaching exec.
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
+      .resolves.toMatchObject({ linked: false, revision: 1, credentials: [] })
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigLink' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
     expect(probe).not.toHaveBeenCalled()
+  })
+
+  it('serves literal aliases only for bound native B and refuses stale proof or WSL fallback', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const read = vi.spyOn(windowsSshFiles, 'readWindowsUserSshConfig').mockReturnValue('Host literal *.wild !negated\n  HostName fixture\nHost second\n')
+
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigAliases' }))
+      .resolves.toEqual({ aliases: ['literal', 'second'] })
+    expect(read).toHaveBeenCalledTimes(1)
+
+    await saveWindowsInitiatorSelection(host.personalPath, 1, B)
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigAliases' }))
+      .rejects.toMatchObject({ code: 'personal-config-conflict' })
+    expect(read).toHaveBeenCalledTimes(1)
+
+    await saveWindowsInitiatorSelection(host.personalPath, 2, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigAliases' }))
+      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('projects a sanitized state projection for workspace and settings callers', async () => {
+    const host = await personal()
+    const identityId = '00000000-0000-4000-8000-000000000000'
+    const bindingId = '11111111-1111-4111-8111-111111111111'
+    const config: PersonalConfig = {
+      schemaVersion: 2,
+      revision: 2,
+      environments: [{ ...ENV, identityId }],
+      bindings: [
+        { primary: fixture.workspace, environmentId: 'dev-box', rootId: 'app', bindingId, path: '/work/app', actions: ['read'] },
+        { primary: fixture.base, environmentId: 'dev-box', rootId: 'other', path: '/work/other', actions: ['exec'] },
+      ],
+    }
+    await savePersonalConfig(host.personalPath, { ...config, bindings: [] }, 1, undefined, B)
+    await savePersonalConfig(host.personalPath, { ...config, revision: 3 }, 2, undefined, B)
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const credentials = new WindowsCredentialStore(host.credentialRoot)
+    const saved = await credentials.savePassword('state projection', 'synthetic-state-secret')
+
+    const workspaceState = await handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' })
+    const settingsState = await handlePersonalEndpoint(owner.ctx, owner.registry, undefined, { endpoint: 'sshState' })
+    expect(workspaceState).toMatchObject({
+      mode: 'personal', enabled: true, linked: false, revision: 3,
+      credentials: [{ id: saved.id, label: 'state projection', kind: 'password' }],
+      bindings: [{ environmentId: 'dev-box', rootId: 'app', path: '/work/app', actions: ['read'] }],
+    })
+    expect(settingsState).toMatchObject({ revision: 3, bindings: [], credentials: [{ id: saved.id }] })
+    expect((workspaceState as { environments: object[] }).environments[0]).not.toHaveProperty('identityId')
+    expect((workspaceState as { bindings: object[] }).bindings[0]).not.toHaveProperty('bindingId')
+    expect((workspaceState as { bindings: object[] }).bindings[0]).not.toHaveProperty('primary')
+    const serialized = JSON.stringify(workspaceState)
+    expect(serialized).not.toContain('synthetic-state-secret')
+    expect(serialized).not.toContain(identityId)
+    expect(serialized).not.toContain(bindingId)
+    expect(serialized).not.toContain(JSON.stringify(fixture.workspace).slice(1, -1))
+    expect(serialized).not.toContain(JSON.stringify(host.credentialRoot).slice(1, -1))
+    expect(serialized).not.toContain(JSON.stringify(host.personalPath).slice(1, -1))
+    const parsed = parseSshAnswer('sshState', workspaceState)
+    expect(parsed).toMatchObject({ ok: true })
+  })
+
+  it('refuses disabled or incomplete personal settings before touching config, credentials, or user aliases', async () => {
+    const read = vi.spyOn(windowsSshFiles, 'readWindowsUserSshConfig')
+    const hidden = (message: string): never => { throw new Error(message) }
+    const registry = {
+      get remoteEnabled() { return false },
+      get remoteMode() { return hidden('remoteMode touched') },
+      get remotePersonalPath() { return hidden('personalPath touched') },
+      get remoteCredentialRoot() { return hidden('credentialRoot touched') },
+    }
+    for (const call of [{ endpoint: 'sshState', sessionId: 's' } as const, { endpoint: 'sshConfigAliases' } as const]) {
+      await expect(handlePersonalEndpoint(undefined as never, registry as never, fixture.workspace, call))
+        .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    }
+    expect(read).not.toHaveBeenCalled()
+
+    const incomplete = (enabled: boolean, mode: string, personalPath?: string, credentialRoot?: string) => ({
+      remoteEnabled: enabled, remoteMode: mode, remotePersonalPath: personalPath, remoteCredentialRoot: credentialRoot,
+    })
+    for (const stub of [
+      incomplete(true, 'deployment', 'x', 'y'),
+      incomplete(true, 'personal', undefined, 'y'),
+      incomplete(true, 'personal', 'x', undefined),
+    ]) {
+      await expect(handlePersonalEndpoint(undefined as never, stub as never, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
+        .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      await expect(handlePersonalEndpoint(undefined as never, stub as never, fixture.workspace, { endpoint: 'sshConfigAliases' }))
+        .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    }
+    expect(read).not.toHaveBeenCalled()
   })
 
   it('converges owner and follower through B to WSL to unset to B, one generation at a time', async () => {
@@ -338,7 +436,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(ownerWsl.runtime.retireInitiator).not.toHaveBeenCalled()
 
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
-      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      .resolves.toMatchObject({ linked: false, revision: 1, credentials: [] })
   })
 
   it('clears WSL manifest, digest, and runtime facts when the exact ACKed slot is lost', async () => {
@@ -414,7 +512,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(owner.registry.remoteWslInitiatorRuntime).toBeUndefined()
     expect(runtime.retireInitiator).toHaveBeenCalledTimes(1)
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
-      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      .resolves.toMatchObject({ linked: false, revision: 1, credentials: [] })
   })
 
   it('keeps a disabled configure state when a delayed WSL ACK settles', async () => {

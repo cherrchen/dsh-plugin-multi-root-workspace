@@ -1,7 +1,8 @@
 /** Windows managed OpenSSH config and known_hosts writers: protected derived files only. */
 import { isIP } from 'node:net'
+import { homedir } from 'node:os'
 import { win32 } from 'node:path'
-import { normalizeWindowsFilePath } from '../../compat/windows-file-io.ts'
+import { normalizeWindowsFilePath, openWindowsFileDirectory } from '../../compat/windows-file-io.ts'
 import { ManifestError } from '../manifest.ts'
 import type { PersonalConfig } from './config.ts'
 import { managedHostAlias } from './ssh-files.ts'
@@ -33,6 +34,48 @@ function checkTarget(hostname: string, port: number): void {
   if (hostname.includes('%') || (isIP(hostname) === 0 && !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u.test(hostname)) || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw invalidTarget()
   }
+}
+
+/** Read an existing ordinary user config through a pinned plain-file handle. Reparse, hard-linked, absent, shifting, or overlarge input is empty. */
+export function readWindowsUserSshConfig(home = homedir()): string {
+  try {
+    const directory = openWindowsFileDirectory(win32.join(normalizeWindowsFilePath(home), '.ssh'))
+    try {
+      const source = directory.openRead('config')
+      try {
+        const before = source.state()
+        const { size } = before
+        if (size > 1024n * 1024n) return ''
+        const bytes = Buffer.alloc(Number(size))
+        for (let offset = 0; offset < bytes.length;) {
+          const count = source.read(bytes.subarray(offset), offset)
+          if (count === 0) return ''
+          offset += count
+        }
+        source.assertAt('config')
+        const after = source.state()
+        if (after.size !== size || after.links !== 1 || after.lastWrite !== before.lastWrite || after.change !== before.change) return ''
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      } finally { source.close() }
+    } finally { directory.close() }
+  } catch { return '' }
+}
+
+/** This is a syntactic status check, not a runtime authorization proof. */
+export function windowsSshConfigLinked(credentialRoot: string, readUserConfig = readWindowsUserSshConfig): boolean {
+  try {
+    const path = win32.join(checkedRoot(credentialRoot), 'ssh_config')
+    const files = openWindowsPersonalFiles(path)
+    try { if (files.fileState(path) === undefined) return false }
+    finally { files.close() }
+    const include = `Include ${configPathArgument(path)}`
+    for (const raw of readUserConfig().split('\n')) {
+      const line = raw.trim()
+      if (line === include) return true
+      if (/^(host|match)\s/iu.test(line)) break
+    }
+  } catch { /* not linked to a usable protected file */ }
+  return false
 }
 
 /** Regenerate the managed ssh_config. The caller holds the personal management transaction lease. */

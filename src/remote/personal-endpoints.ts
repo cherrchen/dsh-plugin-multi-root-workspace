@@ -19,6 +19,7 @@ import { helperProtocol, HostKeyScans, installAccessKey, installHelper, pinAcces
 import { link, linkStatus, listSshConfigAliases, recordKnownHost, renderSshConfig } from './personal/ssh-files.ts'
 import { listRemoteDirectories } from './personal/remote-paths.ts'
 import { primaryKey } from '../roots.ts'
+import { handleWindowsPersonalEndpoint } from './personal/windows-endpoints.ts'
 
 const scans = new HostKeyScans(defaultExec)
 const injectedScans = new WeakMap<ExecFile, HostKeyScans>()
@@ -184,6 +185,7 @@ async function verifyStoredAlias(exec: ExecFile, environment: PersonalEnvironmen
 export async function handlePersonalEndpoint(
   ctx: Context, registry: MultiRootRegistry, primary: string | undefined, call: SshCall | SshSettingsCall, deps: PersonalDeps = {},
 ): Promise<unknown> {
+  if (process.platform === 'win32') return handleWindowsPersonalEndpoint(registry, primary, call)
   if (call.endpoint !== 'sshState' && call.endpoint !== 'sshHostKeyScan' && call.endpoint !== 'sshEnvironmentTest'
     && call.endpoint !== 'sshConfigAliases' && call.endpoint !== 'sshListDirectories') {
     return await enqueueMutation(async () => await runPersonalEndpoint(ctx, registry, primary, call, deps))

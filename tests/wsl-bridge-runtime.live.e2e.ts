@@ -217,7 +217,7 @@ async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle
     const transport = plane as unknown as { server?: unknown; table?: unknown }
     expect(transport.server).toBeDefined()
     expect(transport.table).toBeDefined()
-    await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshState', sessionId: 'live' }))
+    await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshConfigLink', sessionId: 'live' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
     const runtime = stack.registry.remoteWslInitiatorRuntime
     expect(runtime).toBeDefined()

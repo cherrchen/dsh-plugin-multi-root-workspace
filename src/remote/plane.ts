@@ -249,6 +249,11 @@ export class RemoteControlPlane {
     return this.liveInitiator?.kind === 'windows-openssh' && this.manifest !== undefined && bridge?.runtime.capability.eligible === true ? bridge.runtime : undefined
   }
 
+  /** Fresh join of the wired slot with protected personal and selection facts. */
+  get windowsPersonalManagementDigest(): string | undefined {
+    return this.windowsDigestForHello()
+  }
+
   private windowsRuntimeFor(initiator: WindowsInitiatorIdentity): SshInitiatorRuntime | undefined {
     return initiator.kind === 'wsl' ? this.wslInitiatorRuntime : this.windowsOpenSshInitiatorRuntime
   }

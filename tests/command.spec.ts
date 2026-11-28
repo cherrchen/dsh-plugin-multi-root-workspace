@@ -22,6 +22,7 @@ import { parseFoldersCommand, renderRootsReport, revealAccepted, revealArgv } fr
 import { PANEL_CHANNEL, type PanelRequest, type RootsView } from '../src/contract.ts'
 import { SSH_SETTINGS_CHANNEL } from '../src/remote/personal-contract.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { primaryKey } from '../src/roots.ts'
 import type { RootStatus } from '../src/roots.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
@@ -645,6 +646,11 @@ describe('the panel channel', () => {
     const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
     const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
 
+    await expect(call('sshState')).resolves.toMatchObject({
+      ok: true,
+      value: { revision: 0, linked: false, bindings: [], environments: [], credentials: [] },
+    })
+
     const initial = await call('status')
     expect(initial.ok).toBe(true)
     expect(initial.value.initiator).toMatchObject({
@@ -678,10 +684,10 @@ describe('the panel channel', () => {
     expect(untrusted.ok).toBe(false)
     expect(untrusted.error?.code).toBe('wsl-distribution-untrusted')
 
-    // The scoped API is deliberately not the legacy personal-management entry.
-    const legacy = await call('sshState')
-    expect(legacy.ok).toBe(false)
-    expect(legacy.error?.code).toBe('remote-personal-unavailable')
+    // Selecting an initiator does not open personal writes.
+    const write = await call('sshConfigLink')
+    expect(write.ok).toBe(false)
+    expect(write.error?.code).toBe('remote-personal-unavailable')
   })
 
   it.skipIf(process.platform === 'win32')('keeps the Windows initiator settings endpoint closed on POSIX', async () => {
@@ -799,10 +805,19 @@ describe('the panel channel', () => {
     // A malformed personal config makes sshState throw ManifestError; its
     // stable code must survive the channel so the client can localize it —
     // collapsing to panel/internal is the failure this regression watches.
-    // On Windows personal management has no backend, so the refusal fires
-    // first; what must never appear is panel/internal.
-    const personalPath = join(fixture.base, 'personal.json')
-    writeFileSync(personalPath, '{ not json', { mode: 0o600 })
+    // Windows reads the same malformed bytes through the protected store;
+    // what must never appear is panel/internal or the local fixture path.
+    const personalPath = process.platform === 'win32' ? join(fixture.base, 'private', 'personal.json') : join(fixture.base, 'personal.json')
+    if (process.platform === 'win32') {
+      const files = openWindowsPersonalFiles(personalPath, true)
+      try {
+        files.writeBytes(personalPath, Buffer.from('{ not json'))
+      } finally {
+        files.close()
+      }
+    } else {
+      writeFileSync(personalPath, '{ not json', { mode: 0o600 })
+    }
     const stack = await mount({
       withConnection: true,
       registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot: join(fixture.base, 'cred') } },
@@ -810,7 +825,8 @@ describe('the panel channel', () => {
     expect(stack.registry.remoteMode).toBe('personal')
     const answer = await callPanel('sshState', { sessionId: PANEL_SESSION })
     expect(answer.ok).toBe(false)
-    expect(answer.error?.code).toBe(process.platform === 'win32' ? 'remote-personal-unavailable' : 'invalid-manifest')
+    expect(answer.error?.code).toBe('invalid-manifest')
+    if (process.platform === 'win32') expect(JSON.stringify(answer.error)).not.toContain(JSON.stringify(fixture.base).slice(1, -1))
   })
 
   it('relays helper-outdated from remotes.add instead of laundering it', async () => {

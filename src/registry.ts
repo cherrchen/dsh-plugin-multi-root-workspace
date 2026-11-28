@@ -1713,6 +1713,10 @@ export class MultiRootRegistry extends Service {
     return this.remotePlane.windowsOpenSshInitiatorRuntime
   }
 
+  get remoteWindowsPersonalManagementDigest(): string | undefined {
+    return this.remotePlane.windowsPersonalManagementDigest
+  }
+
   private readonly remoteListeners = new Set<() => void>()
 
   /** Subscribe to remote plane rebinds and grant removals. */

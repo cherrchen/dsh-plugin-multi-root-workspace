@@ -2,7 +2,7 @@
  * fixed System32 OpenSSH parsing evidence. All keys, passwords and targets are
  * synthetic temporary fixtures; no network and no operator SSH file is read. */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,7 +10,8 @@ import { windowsOpenSshCommands, windowsSystem32 } from '../src/remote/initiator
 import type { PersonalConfig } from '../src/remote/personal/config.ts'
 import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
-import { recordWindowsKnownHost, renderWindowsSshConfig } from '../src/remote/personal/windows-ssh-files.ts'
+import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked } from '../src/remote/personal/windows-ssh-files.ts'
+import { parseSshConfigAliases } from '../src/remote/personal/ssh-files.ts'
 import { RegistryAuthorityLease } from '../src/registry-lease.ts'
 
 const dirs: string[] = []
@@ -177,6 +178,10 @@ describe.skipIf(process.platform !== 'win32')('Windows managed SSH files', () =>
     expect(text).not.toContain('synthetic-password')
     expect(text).not.toContain('BEGIN OPENSSH PRIVATE KEY')
 
+    const managedInclude = `Include "${configPath.replaceAll('\\', '/')}"`
+    expect(windowsSshConfigLinked(credentialRoot, () => `${managedInclude}\nHost other\n`)).toBe(true)
+    expect(windowsSshConfigLinked(credentialRoot, () => `Host other\n${managedInclude}\n`)).toBe(false)
+
     const resolved = execFileSync(ssh, ['-F', configPath, '-G', 'dsh-dev-box'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 })
     expect(resolved).toMatch(/^hostname fixture\.internal$/mu)
     expect(resolved).toMatch(/^user builder$/mu)
@@ -209,5 +214,22 @@ describe.skipIf(process.platform !== 'win32')('Windows managed SSH files', () =>
 
     execFileSync(join(windowsSystem32(), 'icacls.exe'), [configPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
     expect(() => renderWindowsSshConfig(config, credentialRoot)).toThrowError(/protected local NTFS|private file security/)
+  })
+
+  it('reads only a pinned ordinary user config with a one MiB bound', () => {
+    const root = tmp()
+    const home = join(root, 'home')
+    mkdirSync(join(home, '.ssh'), { recursive: true })
+    const configPath = join(home, '.ssh', 'config')
+    writeFileSync(configPath, 'Host literal *.wildcard !negated\n  HostName fixture.internal\n')
+    expect(parseSshConfigAliases(readWindowsUserSshConfig(home))).toEqual(['literal'])
+
+    writeFileSync(configPath, `#${'x'.repeat(1024 * 1024)}`)
+    expect(readWindowsUserSshConfig(home)).toBe('')
+
+    rmSync(join(home, '.ssh'), { recursive: true, force: true })
+    mkdirSync(join(root, 'real-ssh'))
+    symlinkSync(join(root, 'real-ssh'), join(home, '.ssh'), 'junction')
+    expect(readWindowsUserSshConfig(home)).toBe('')
   })
 })
