@@ -53,8 +53,13 @@ const fixture = RAW === undefined ? {} as never : JSON.parse(RAW) as {
   readonly workspace: string
   readonly hostKey: string
   readonly port: number
+  readonly windowsPort?: number
+  readonly windowsHostname?: string
   readonly hostnames: Record<Distro, string>
 }
+
+const windowsPort = fixture.windowsPort ?? 32223
+const windowsHostname = (): string => fixture.windowsHostname ?? fixture.hostnames.Ubuntu
 
 const require = createRequire(import.meta.url)
 const sshPackageJson = require.resolve('@deepseek-ai/dsh-ssh/package.json')
@@ -91,7 +96,7 @@ async function installFixtureHelper(): Promise<HelperInstallResult & { protocol:
   const bridgeEnvironment = environment('Ubuntu')
   const installEnvironment: PersonalEnvironment = {
     ...bridgeEnvironment,
-    endpoint: { ...bridgeEnvironment.endpoint, port: 32223 },
+    endpoint: { ...bridgeEnvironment.endpoint, hostname: windowsHostname(), port: windowsPort },
   }
   const probe = await operations.testConnection(installEnvironment)
   expect(probe.platform).toBe('linux')
@@ -577,17 +582,18 @@ async function terminateDebian(): Promise<void> {
 }
 
 async function assertUbuntuFixturePorts(): Promise<void> {
-  const source = `const ports=process.argv.slice(1).map(Number);
-let remaining=ports.length,failed=false;
-for(const port of ports){
-  const socket=require("node:net").connect(port,"127.0.0.1");
+  const endpoints = [{ host: windowsHostname(), port: windowsPort }, { host: fixture.hostnames.Ubuntu, port: fixture.port }]
+  const source = `const endpoints=JSON.parse(process.argv[1]);
+let remaining=endpoints.length,failed=false;
+for(const endpoint of endpoints){
+  const socket=require("node:net").connect(endpoint);
   socket.setTimeout(2000);
   const finish=ok=>{socket.destroy();failed||=!ok;if(--remaining===0&&failed)process.exit(1)};
   socket.once("connect",()=>finish(true));
   socket.once("timeout",()=>finish(false));
   socket.once("error",()=>finish(false));
 }`
-  await runWslNode('Ubuntu', fixture.records.Ubuntu.node, source, ['32223', '32225'])
+  await runWslNode('Ubuntu', fixture.records.Ubuntu.node, source, [JSON.stringify(endpoints)])
 }
 
 type LifecycleState = 'ack-only' | 'idle-helper' | 'in-flight'
@@ -956,7 +962,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
         const nextConfig = structuredClone(personalConfig(configDistro, rig.local.workspace, installed))
         nextConfig.revision = configRevision + 1
         if (target === 'windows-openssh') {
-          nextConfig.environments[0]!.endpoint = { ...nextConfig.environments[0]!.endpoint, port: 32223 }
+          nextConfig.environments[0]!.endpoint = { ...nextConfig.environments[0]!.endpoint, hostname: windowsHostname(), port: windowsPort }
         }
         const saved = await savePersonalConfig(rig.personalPath, nextConfig, configRevision, undefined, effectiveIdentity)
         configRevision = nextConfig.revision
@@ -977,8 +983,8 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
         const publishedEnvironment = registry.remoteManifest!.environments.find(entry => entry.environmentId === 'fixture-box')!
         expect(publishedEnvironment.connection.host).toBe('fixture')
         expect(publishedEnvironment.personalIdentity).toMatchObject({
-          hostname: fixture.hostnames[configDistro],
-          port: target === 'windows-openssh' ? 32223 : fixture.port,
+          hostname: target === 'windows-openssh' ? windowsHostname() : fixture.hostnames[configDistro],
+          port: target === 'windows-openssh' ? windowsPort : fixture.port,
         })
         await expect(registry.withRemoteOperation(request, () => { throw new Error('admitted stale grant') }))
           .rejects.toMatchObject({ code: 'endpoint-withheld' })

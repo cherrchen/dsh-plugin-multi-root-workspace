@@ -131,19 +131,21 @@ mkdir -m 700 "$fixture"
 mkdir -m 700 "$fixture/workspace"
 /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$fixture/ssh_host_ed25519_key"
 cd "$fixture"
-node_archive=node-v24.22.3-linux-x64.tar.xz
-curl --fail --silent --show-error --location --connect-timeout 10 --max-time 160 --output "$node_archive" "https://nodejs.org/dist/v24.22.3/$node_archive"
+node_archive=node-${NODE_VERSION}-linux-x64.tar.xz
+curl --fail --silent --show-error --location --connect-timeout 10 --max-time 160 --output "$node_archive" "https://nodejs.org/dist/${NODE_VERSION}/$node_archive"
 printf '%s  %s\n' ${NODE_ARCHIVE_SHA256} "$node_archive" | sha256sum -c - >&2
 tar -xJf "$node_archive"
 rm -- "$node_archive"
-node=$(realpath node-v24.22.3-linux-x64/bin/node)
-[ "$($node --version)" = v24.22.3 ]
+node=$(realpath node-${NODE_VERSION}-linux-x64/bin/node)
+[ "$($node --version)" = ${NODE_VERSION} ]
 printf '%s\n' "$fixture" "$node"
 cat "$fixture/ssh_host_ed25519_key.pub"
 /usr/bin/ssh-keygen -lf "$fixture/ssh_host_ed25519_key.pub" | awk '{print $2}'
 `
 }
 
+// OpenSSH applies PermitOpen to direct-streamlocal channels too.
+// The bridge lane needs local TCP/StreamLocal forwarding, matching the passing WSL fixture.
 function remoteStartScript(account, windowsPort, bridgePort, windowsKey, ubuntuKey, debianKey) {
   return `set -eu
 umask 077
@@ -196,7 +198,6 @@ AllowUsers $account
 AllowAgentForwarding no
 AllowTcpForwarding $forward
 AllowStreamLocalForwarding $forward
-PermitOpen none
 X11Forwarding no
 PermitTunnel no
 GatewayPorts no

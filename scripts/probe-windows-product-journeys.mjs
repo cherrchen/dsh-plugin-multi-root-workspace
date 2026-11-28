@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { bootProfile } from './lib/profile-boot.mjs'
@@ -25,7 +25,7 @@ process.env.DSH_CLI = CLI
 const fixturePath = process.env.W4_FIXTURE_JSON
 if (fixturePath === undefined || fixturePath === '') throw new Error('W4_FIXTURE_JSON must name the authorized SSH fixture JSON')
 const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'))
-const HOST = '127.0.0.1'
+const HOST = fixture.windowsHostname ?? '127.0.0.1'
 const PORT = fixture.port
 assert(Number.isInteger(PORT) && PORT > 0 && PORT <= 65535, 'invalid WSL SSH fixture port')
 const WINDOWS_PORT = fixture.windowsPort ?? 32223
@@ -34,9 +34,9 @@ assert(Number.isInteger(WINDOWS_PORT) && WINDOWS_PORT > 0 && WINDOWS_PORT <= 655
 const USER = fixture.account
 const ENV_ID = 'fixture-box'
 const ROOT_ID = 'workspace'
-const WSL_PRODUCT_DIR = `/home/${USER}/dsh-wsl-product-journey`
-const HELPER_ROOT = `/home/${USER}/.dsh-helper/0.2.3-alpha.2`
+const HELPER_PATH = fixture.helper?.helperPath ?? `/home/${USER}/.dsh-helper/0.2.3-alpha.2/helper-entry.mjs`
 const runId = `w4-${process.pid}-${Date.now().toString(36)}`
+const wslProductDir = distro => `${fixture.generated[distro].dir}/w4-product-${runId}`
 
 const root = mkdtempSync(join(tmpdir(), 'dsh-w4-product-'))
 const home = join(root, 'home')
@@ -78,7 +78,7 @@ async function waitFor(label, predicate, timeoutMs = 30000) {
 const shellQuote = value => `'${String(value).replace(/'/g, `'\\''`)}'`
 function wsl(distro, script) {
   const encoded = Buffer.from(script, 'utf8').toString('base64')
-  return execFileSync('wsl.exe', ['-d', distro, '-u', USER, '--exec', '/bin/sh', '-c', `echo ${encoded} | base64 -d | /bin/sh`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  return execFileSync('wsl.exe', ['-d', distro, '-u', fixture.generated[distro].user ?? USER, '--exec', '/bin/sh', '-c', `echo ${encoded} | base64 -d | /bin/sh`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 }
 function yamlScalar(value) { return JSON.stringify(String(value).replace(/\\/g, '/')) }
 
@@ -87,8 +87,9 @@ function prepareWslProductClients() {
     const generated = fixture.generated[distro]
     const script = `set -eu
 src=${shellQuote(generated.dir)}
-dst=${shellQuote(WSL_PRODUCT_DIR)}
-mkdir -p "$dst"
+dst=${shellQuote(wslProductDir(distro))}
+umask 077
+mkdir -m 700 "$dst"
 cp "$src/client" "$dst/client"
 cp "$src/client.pub" "$dst/client.pub"
 chmod 600 "$dst/client"
@@ -103,15 +104,19 @@ Host fixture
   User ${USER}
   IdentityFile $dst/client
   UserKnownHostsFile $dst/known_hosts
+  GlobalKnownHostsFile /dev/null
+  IdentityAgent none
   IdentitiesOnly yes
   AddressFamily inet
   StrictHostKeyChecking yes
+  UpdateHostKeys no
+  ForwardAgent no
   BatchMode yes
   ConnectTimeout 8
 EOF
 cat > "$dst/ssh" <<EOF
 #!/bin/sh
-exec /usr/bin/ssh -F $dst/ssh_config "\\$@"
+exec /usr/bin/ssh -F ${shellQuote(`${wslProductDir(distro)}/ssh_config`)} "\\$@"
 EOF
 chmod 755 "$dst/ssh"
 "$dst/ssh" fixture true
@@ -120,24 +125,37 @@ chmod 755 "$dst/ssh"
   }
 }
 
+function operatorSshConfigPath() {
+  return join(operatorProfile, '.ssh', 'config')
+}
+function assertOperatorConfigAbsent(phase) {
+  const path = operatorSshConfigPath()
+  if (existsSync(path)) throw new Error(`operator SSH config is present ${phase}; refusing to touch unrelated state`)
+}
 function writeIsolatedWindowsSshConfig() {
   if (process.env.W4_PRODUCT_ALLOW_OPERATOR_SSH_CONFIG !== '1') {
     throw new Error('W4_PRODUCT_ALLOW_OPERATOR_SSH_CONFIG=1 is required because Windows OpenSSH reads the real operator user config path; the probe writes one exact fixture-only stanza and removes it only if unchanged')
   }
+  assertOperatorConfigAbsent('before product fixture enrollment')
   const sshDir = join(userProfile, '.ssh')
   mkdirSync(sshDir, { recursive: true })
   const fixtureDir = dirname(fixture.windowsConfig)
   const keyPath = join(fixtureDir, 'fixture_ed25519')
-  const sourceKnownHosts = readFileSync(join(fixtureDir, 'known_hosts'), 'utf8').trim().split(/\r?\n/u)[0]
-  const knownHosts = sourceKnownHosts.replace(`[${HOST}]:32223`, `[${HOST}]:${WINDOWS_PORT}`).replace(/\[127\.0\.0\.1\]:\d+/u, `[${HOST}]:${WINDOWS_PORT}`)
+  const hostPattern = `[${HOST}]:${WINDOWS_PORT}`
+  const knownHostsLine = readFileSync(join(fixtureDir, 'known_hosts'), 'utf8').split(/\r?\n/u)
+    .map(line => line.trim())
+    .filter(line => line !== '' && !line.startsWith('#'))
+    .find(line => line.split(/\s+/u)[0] === hostPattern && line.split(/\s+/u)[1] === 'ssh-ed25519')
+  assert.notEqual(knownHostsLine, undefined, `the fixture known_hosts does not pin ${hostPattern} with a direct Ed25519 entry`)
   const knownHostsPath = join(sshDir, 'known_hosts')
-  writeFileSync(knownHostsPath, `${knownHosts}\n`, 'utf8')
-  const operatorConfig = join(operatorProfile, '.ssh', 'config')
+  writeFileSync(knownHostsPath, `${knownHostsLine}\n`, 'utf8')
+  const operatorConfig = operatorSshConfigPath()
   const marker = '# dsh-w4-product-journey-fixture'
-  const text = `${marker}\nHost fixture\n  HostName ${HOST}\n  Port ${WINDOWS_PORT}\n  User ${USER}\n  IdentityFile ${keyPath.replace(/\\/g, '/')}\n  UserKnownHostsFile ${knownHostsPath.replace(/\\/g, '/')}\n  IdentitiesOnly yes\n  AddressFamily inet\n  StrictHostKeyChecking yes\n  BatchMode yes\n  ConnectTimeout 8\n`
+  const text = `${marker}\nHost fixture\n  HostName ${HOST}\n  Port ${WINDOWS_PORT}\n  User ${USER}\n  IdentityFile ${keyPath.replace(/\\/g, '/')}\n  UserKnownHostsFile ${knownHostsPath.replace(/\\/g, '/')}\n  GlobalKnownHostsFile none\n  IdentityAgent none\n  IdentitiesOnly yes\n  AddressFamily inet\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n  ForwardAgent no\n  BatchMode yes\n  ConnectTimeout 8\n`
   writeFileSync(operatorConfig, text, { encoding: 'utf8', flag: 'wx' })
   return { path: operatorConfig, text }
 }
+
 function removeOperatorFixtureConfig(installed) {
   if (!existsSync(installed.path)) return
   if (readFileSync(installed.path, 'utf8') === installed.text) rmSync(installed.path, { force: true })
@@ -166,7 +184,7 @@ function profilePatch() {
     lines.push(
       `        ${distro}:`,
       `          node: ${yamlScalar(recordInfo.node)}`,
-      `          ssh: ${yamlScalar(`${WSL_PRODUCT_DIR}/ssh`)}`,
+      `          ssh: ${yamlScalar(`${wslProductDir(distro)}/ssh`)}`,
       '          bridge:',
       `            id: ${yamlScalar(recordInfo.bridge.id)}`,
       `            treeSha256: ${yamlScalar(recordInfo.bridge.treeSha256)}`,
@@ -180,17 +198,17 @@ function profilePatch() {
   return `${lines.join('\n')}\n`
 }
 
-function windowsPathForWsl(path) {
-  const normalized = path.replace(/\\/g, '/')
-  const match = /^([A-Za-z]):\/(.*)$/u.exec(normalized)
-  if (match === null) throw new Error(`cannot translate Windows path for WSL: ${path}`)
-  return `/mnt/${match[1].toLowerCase()}/${match[2]}`
-}
 function helperTreeDigest() {
-  const digestPath = join(root, 'digest-helper.cjs')
-  writeFileSync(digestPath, `const{createHash}=require("node:crypto"),{readdirSync,readFileSync,readlinkSync}=require("node:fs"),{join}=require("node:path");const digest=${treeDigestSource};console.log(digest(process.argv[2]))\n`, 'utf8')
-  return wsl('Ubuntu', `${fixture.targetNode} ${shellQuote(windowsPathForWsl(digestPath))} ${HELPER_ROOT}/node_modules`).trim()
+  const source = `const{createHash}=require("node:crypto"),{readdirSync,readFileSync,readlinkSync}=require("node:fs"),{join}=require("node:path");const digest=${treeDigestSource};console.log(digest(process.argv[1]))`
+  const helperTree = posix.join(posix.dirname(HELPER_PATH), 'node_modules')
+  const command = `${shellQuote(fixture.targetNode)} -e ${shellQuote(source)} -- ${shellQuote(helperTree)}`
+  const ssh = join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe')
+  const digest = execFileSync(ssh, ['-F', fixture.windowsConfig, '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', 'fixture', command], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).trim()
+  assert.match(digest, /^[0-9a-f]{64}$/u)
+  if (fixture.helper !== undefined) assert.equal(digest, fixture.helper.treeSha256, 'remote Helper tree differs from its setup receipt')
+  return digest
 }
+
 
 async function seedPersonal(personalPath, helperTree) {
   const config = {
@@ -204,8 +222,8 @@ async function seedPersonal(personalPath, helperTree) {
       credential: { kind: 'ssh-config', alias: 'fixture' },
       hostKey: fixture.hostKey,
       helper: {
-        helperPath: `${HELPER_ROOT}/helper-entry.mjs`,
-        sha256: '8cf436d3657343765ea0031bcc6e78edb20580fb9c2595fd7bb08b193021f40e',
+        helperPath: HELPER_PATH,
+        sha256: fixture.helper?.sha256 ?? '8cf436d3657343765ea0031bcc6e78edb20580fb9c2595fd7bb08b193021f40e',
         protocol: 3,
         integrity: 2,
         treeSha256: helperTree,
@@ -337,6 +355,7 @@ async function disposeQuietly(ctx, label) {
 let operatorSshConfig
 
 async function main() {
+  assertOperatorConfigAbsent('before product launch')
   process.stdout.write(`W4JOURNEY setup root=${root}\n`)
   prepareWslProductClients()
   operatorSshConfig = writeIsolatedWindowsSshConfig()
@@ -457,6 +476,7 @@ try {
 } finally {
   if (operatorSshConfig !== undefined) removeOperatorFixtureConfig(operatorSshConfig)
   if (process.env.W4_PRODUCT_KEEP !== '1') rmSync(root, { recursive: true, force: true })
+  if (operatorSshConfig !== undefined) assertOperatorConfigAbsent('after product fixture cleanup')
   // In-process profile boots can retain host runtime handles even after a
   // bounded fiber disposal. Evidence and operator cleanup are complete here;
   // exiting explicitly keeps the probe bounded and the disposal cells above
