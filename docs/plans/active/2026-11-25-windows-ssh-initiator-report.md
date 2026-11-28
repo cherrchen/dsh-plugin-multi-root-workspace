@@ -562,3 +562,16 @@ W4/Overall 保持 BLOCKED；当前输入看本节上方链接的[W4 发布评估
 W3-C 收尾（基准 `4306e46` 起的工作区变更：close/loss/refresh 语义、live lifecycle/switch/pin/ACK 证据与本文档）只作为本地提交交付，不预判提交哈希；提交主题为 `fix(ssh): close the WSL Bridge lifecycle evidence gaps`。未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。
 
 W4 scope 1（基准 `70f6893` 起的工作区变更：Windows remote-2 认证传输、测试与本文档）只作为本地交付，不预判提交哈希。未执行 push、PR、合并、tag、版本提升、npm 发布或正式 Release。
+
+## W5 阶段 1：设计边界
+
+基线 `be68efb`，本地分支与 origin 一致，初始工作区干净。逐端点 POSIX 合同、Windows 实现目标及论证过的差异见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md#w5-个人-ssh-管理面阶段-1设计尚未开放)。这里只记录证据，不将设计表升级为验证结论。
+
+| W5 验收面 | 当前证据 |
+| --- | --- |
+| POSIX 语义清单与 B/C 管理设计 | 阶段 1 文档交付；16 个线协议端点及内部 alias 校验。未改生产或测试源码。 |
+| Windows 保护式凭据与配置、逐端点 RED→green | NOT_RUN；阶段 2/3 待实现。`requirePersonal` 仍拒绝。 |
+| Windows B/C 真实 Connection RPC：录入、安装密钥、绑定、exec/copy、解绑、删除、重绑 | BLOCKED／NOT_RUN；待 W5 后端。W4 seeded product journey 不补报这些格。 |
+| 两端 live、POSIX 定向/全量、原生 Linux 归档与安全评审 | W5 NOT_RUN；没有远端改动，不借用 W4 测试计数。macOS／ARM64 仍 NOT_RUN。 |
+
+下一提交边界是 Windows 私有文件／CredentialStore 基础，随后分族接通。W4 发布评估冻结，无版本或发布决定。

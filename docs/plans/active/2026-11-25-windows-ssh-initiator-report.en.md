@@ -462,3 +462,16 @@ Delivery: this W2 continuation (working-tree changes from baseline `5b12f72`) sh
 The W3-C closure work (working-tree changes from baseline `4306e46`: close/loss/refresh semantics, live lifecycle/switch/pin/ACK evidence, and this documentation) is local-commit delivery only; no hash is invented here. The commit subject is `fix(ssh): close the WSL Bridge lifecycle evidence gaps`. No push, PR, merge, tag, version bump, npm publish, or formal Release was performed.
 
 The W4 scope 1 working-tree batch (Windows remote-2 authenticated transport, tests, and documentation) is local-only delivery; no hash is invented here. No push, PR, merge, tag, version bump, npm publish, or formal Release was performed.
+
+## W5 Phase 1: Design Boundary
+
+Baseline `be68efb`; the local branch matched origin and the worktree was clean. [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md#w5-个人-ssh-管理面阶段-1设计尚未开放) owns the endpoint-by-endpoint POSIX contract, the Windows design, and the justified differences. This section records evidence, not acceptance of the design matrix.
+
+| W5 acceptance surface | Current evidence |
+| --- | --- |
+| POSIX semantics and B/C management design | Phase 1 documentation delivered: 16 wire endpoints and the internal alias verification. No production or test code changed. |
+| Protected Windows credentials/configuration and endpoint RED→green | NOT_RUN; phases 2 and 3 are pending. `requirePersonal` still refuses Windows. |
+| Real Windows B/C Connection RPC: add a connection, install a key, bind, exec/copy, unbind, delete, and rebind | BLOCKED/NOT_RUN pending the W5 backends. The W4 journeys used seeded state and cannot fill these cells. |
+| B/C live, targeted/full POSIX regression, native Linux archive, and security review | NOT_RUN for W5; no remote mutation and no W4 test counts reused. macOS and ARM64 remain NOT_RUN. |
+
+The next commit boundary is the Windows private-file and CredentialStore foundation, followed by endpoint families. The W4 release inputs remain frozen; no version or release decision is made here.
