@@ -242,6 +242,8 @@ slice 1 实测只使用 fake Bridge bytes（`export {}`），不是 live Bridge�
 
 接续（基准 `9f4c6ff`，W4 制品与实机证据更新）：Windows x64 全量质量链及 B/C 的隔离 SSH fixture 复验通过；桌面安装包 `0.2.2-rc.5` 的真实 Desktop Host 经隔离 `desktop` profile 加载本批制品，完成 v1/remote-2 同 epoch hello，非 hello 仍拒绝。详见[交付报告的 W4 发布评估输入](./2026-11-25-windows-ssh-initiator-report.md#w4-发布评估输入)。本阶段仍 BLOCKED：B/C 产品准入、Settings/i18n、完整用户旅程、独立平台与五项独立评审未验收；不改支持范围或发布状态。设计条件见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md#w4-生产准入的后续条件)。
 
+接续（W4 live 证据链和解设计，当前工作区）：本轮只和解 live 验收组合与已经落地的阶段 A 共同准入语义，不做生产代码修改或发布裁量。设计边界与逐套件要求记录在[交付报告的 W4 live 证据链和解](./2026-11-25-windows-ssh-initiator-report.md#w4-live-证据链和解)；其 RED/green 实测与限制已写入同一节。`9f4c6ff` 的历史计数继续作为历史证据保留，W4 与 Overall 仍 BLOCKED。
+
 ## 恢复与验收
 
 从本计划、阶段提交及证据继续；接续前核对 `git status --short --branch`、HEAD 和对应 Exit Gate。真实目标使用授权的一次性测试设施，不读取或复用个人 SSH 凭据。不能验证的后端继续关闭；不阻塞其他不依赖该证据的阶段。

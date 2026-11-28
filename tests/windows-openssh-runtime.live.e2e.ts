@@ -1,8 +1,10 @@
 /**
  * Live Windows OpenSSH backend evidence against the dedicated user-mode Ubuntu fixture.
  * This composition uses the real backend, real System32 OpenSSH children, the real
- * official Helper protocol and real SFTP. It never runs unless the caller explicitly
- * supplies the fixture description; it is not product admission evidence.
+ * official Helper protocol and real SFTP. Its admitted tool cases exercise the
+ * fixture-backed Registry admission path; they do not represent the installed
+ * product journey. It never runs unless the caller explicitly supplies the
+ * fixture description.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -16,7 +18,6 @@ import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
 import { loadHostSshProtocol, requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
-import { openAuthorityStorage } from '../src/compat/authority-storage.ts'
 import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, windowsOpenSshExec } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { helperEntryCurrentPath, type HelperInstallResult } from '../src/remote/personal/operations.ts'
 import { clientPskPlan } from '../src/compat/ssh-stream-ciphers.ts'
@@ -26,13 +27,11 @@ import { P_CREAT, P_EXCL, P_READ, P_WRITE } from '../src/remote/sftp.ts'
 import { savePersonalConfig, toDeploymentManifest, type PersonalConfig, type PersonalEnvironment } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
-import { remoteDomainSpec, REMOTE_TABLE_NAME } from '../src/remote/records.ts'
+import type { RemoteControlPlane } from '../src/remote/plane.ts'
 import { remoteBashTool } from '../src/remote/exec-tool.ts'
 import { remoteCopyTool } from '../src/remote/transfer.ts'
 import { lazySshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
-import type { RemoteControlPlane } from '../src/remote/plane.ts'
-import type { storeIdentity } from '../src/authority/native.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack } from './support/registry-stack.ts'
 
@@ -238,44 +237,32 @@ async function openLiveToolHarness(
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: local.workspace })
       },
+      windowsOpenSshFactoryForTesting: options => {
+        backend = createWindowsOpenSshInitiator({ ...options, gate: options.gate ?? gate, testing })
+        return backend
+      },
     })
     expect(stack.registry.authority.kind).toBe('active')
-    expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
+    expect(stack.registry.remoteStatus).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
     const plane = (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
     expect(plane.client).toBeUndefined()
     const transport = plane as unknown as { server?: unknown; table?: unknown }
     expect(transport.server).toBeDefined()
-    expect(transport.table).toBeUndefined()
+    expect(transport.table).toBeDefined()
     await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshState', sessionId: 'live' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
 
-    // TEST-ONLY composition seam required for backend evidence on win32:
-    // production remote-2 authenticates hello but does not admit requests.
-    // Here the real remote domain is opened and only the personal-refresh
-    // re-entry is frozen; verification, sandboxing, SFTP and the wire are real.
-    const medium = (stack.registry as unknown as { medium?: ReturnType<typeof storeIdentity> }).medium
-    expect(medium).toBeDefined()
-    const domain = await openAuthorityStorage(stack.ctx, medium!.root, remoteDomainSpec)
-    const mutablePlane = plane as unknown as {
-      state: unknown
-      domain: unknown
-      table: unknown
-      refreshWindowsPersonal: () => Promise<void>
-    }
-    mutablePlane.domain = domain
-    mutablePlane.table = domain.table(REMOTE_TABLE_NAME)
-    mutablePlane.state = { state: 'ready' }
-    mutablePlane.refreshWindowsPersonal = async () => {}
-
-    const manifest = deployment(installed, local.workspace)
-    backend = createWindowsOpenSshInitiator({ manifest, logger, gate, initiator: { kind: 'windows-openssh' }, testing })
-    const unsetVerifier = stack.registry.setRemoteEndpointVerifier(new SshEndpointVerifier(backend.runtime))
+    const liveBackend = backend!
+    expect(stack.registry.remoteWindowsOpenSshInitiatorRuntime).toBe(liveBackend.runtime)
+    expect(liveBackend.runtime.capability.eligible).toBe(true)
+    const manifest = stack.registry.remoteManifest!
+    const unsetVerifier = stack.registry.setRemoteEndpointVerifier(new SshEndpointVerifier(liveBackend.runtime))
     const disposeVerifier = dispose
     const disposeAll = async (): Promise<void> => { unsetVerifier(); await disposeVerifier() }
     try {
       await stack.registry.addRemote(local.workspace, { environmentId: 'fixture-box', rootId: 'app' })
       const remoteEnvironment = manifest.environments.find(entry => entry.environmentId === 'fixture-box')!
-      const execBackend = lazySshExecBackend(remoteEnvironment, backend.runtime, fixture.workspace)
+      const execBackend = lazySshExecBackend(remoteEnvironment, liveBackend.runtime, fixture.workspace)
       expect(execBackend).toBeDefined()
       const session = stack.ctx.sessions.create(SessionId(`windows-live-${randomUUID()}`), { meta: { cwd: local.workspace } })
       const signal = new AbortController().signal
@@ -283,8 +270,8 @@ async function openLiveToolHarness(
         registry: stack.registry,
         backendFor: environmentId => environmentId === 'fixture-box' ? execBackend : undefined,
       })
-      const copy = remoteCopyTool({ registry: stack.registry, deps: { manager: backend.runtime } })
-      return { local, stack, backend, session, signal, bash, copy, dispose: disposeAll }
+      const copy = remoteCopyTool({ registry: stack.registry, deps: { manager: liveBackend.runtime } })
+      return { local, stack, backend: liveBackend, session, signal, bash, copy, dispose: disposeAll }
     } catch (error) {
       unsetVerifier()
       throw error
@@ -534,7 +521,7 @@ liveDescribe('Windows OpenSSH live fixture backend', () => {
     }
   }, 60_000)
 
-  it.each(['bash', 'upload', 'download'] as const)('runs remote %s evidence through real registry admission without changing production gates', async action => {
+  it.each(['bash', 'upload', 'download'] as const)('admits remote %s through the current Windows OpenSSH owner generation', async action => {
     const children: TracedChild[] = []
     const start = tracedStart(children)
     const testing = { configFile: fixture.config, start }

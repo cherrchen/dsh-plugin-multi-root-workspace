@@ -16,26 +16,23 @@ import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
-import { openAuthorityStorage } from '../src/compat/authority-storage.ts'
 import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
 import { probeWslRuntime, type WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
 import { decodeWslList, wslExecutable } from '../src/remote/initiator/wsl.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
-import { bindSshInitiatorRebind, type SshInitiatorRuntime } from '../src/remote/initiator/contract.ts'
+import type { SshInitiatorRuntime } from '../src/remote/initiator/contract.ts'
 import type { HelperInstallResult } from '../src/remote/personal/operations.ts'
 import { savePersonalConfig, toDeploymentManifest, type PersonalConfig, type PersonalEnvironment } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { environmentDigest, parseDeploymentManifest, type DeploymentManifest, type RemoteEnvironment } from '../src/remote/manifest.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
-import { remoteDomainSpec, REMOTE_TABLE_NAME } from '../src/remote/records.ts'
+import type { RemoteControlPlane } from '../src/remote/plane.ts'
 import { remoteBashTool } from '../src/remote/exec-tool.ts'
 import { remoteCopyTool } from '../src/remote/transfer.ts'
 import { lazySshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
-import type { RemoteControlPlane } from '../src/remote/plane.ts'
 import { P_CREAT, P_EXCL, P_READ, P_WRITE } from '../src/remote/sftp.ts'
-import type { storeIdentity } from '../src/authority/native.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 
@@ -203,17 +200,18 @@ async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: local.workspace })
       },
       ...(wslInitiatorFactoryForTesting === undefined ? {} : { wslInitiatorFactoryForTesting }),
+      windowsOpenSshFactoryForTesting: options => createWindowsOpenSshInitiator({ ...options, gate: options.gate ?? gate, testing: { configFile: fixture.windowsConfig } }),
     })
     expect(stack.registry.authority.kind).toBe('active')
     expect(stack.registry.remoteInitiator).toEqual(facts.identity)
     expect(stack.registry.remoteManifestDigest).toBe(saved.digest)
     expect(stack.registry.remoteManifest?.personalInitiator).toEqual(facts.identity)
-    expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
+    expect(stack.registry.remoteStatus).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
     const plane = (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
     expect(plane.client).toBeUndefined()
     const transport = plane as unknown as { server?: unknown; table?: unknown }
     expect(transport.server).toBeDefined()
-    expect(transport.table).toBeUndefined()
+    expect(transport.table).toBeDefined()
     await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshState', sessionId: 'live' }))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
     const runtime = stack.registry.remoteWslInitiatorRuntime
@@ -252,21 +250,6 @@ async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle
 }
 
 async function openLiveToolHarness(rig: LiveRig) {
-  const plane = (rig.stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
-  const medium = (rig.stack.registry as unknown as { medium?: ReturnType<typeof storeIdentity> }).medium
-  expect(medium).toBeDefined()
-  const domain = await openAuthorityStorage(rig.stack.ctx, medium!.root, remoteDomainSpec)
-  const mutablePlane = plane as unknown as {
-    state: unknown
-    domain: unknown
-    table: unknown
-    refreshWindowsPersonal: () => Promise<void>
-  }
-  mutablePlane.domain = domain
-  mutablePlane.table = domain.table(REMOTE_TABLE_NAME)
-  mutablePlane.state = { state: 'ready' }
-  mutablePlane.refreshWindowsPersonal = async () => {}
-
   const unsetVerifier = rig.stack.registry.setRemoteEndpointVerifier(new SshEndpointVerifier(rig.runtime))
   try {
     await rig.stack.registry.addRemote(rig.local.workspace, { environmentId: 'fixture-box', rootId: 'app' })
@@ -729,6 +712,7 @@ async function runLifecycleLossCase(distro: Distro, event: LifecycleEvent, state
     expect(replacement!.capability.eligible).toBe(true)
     expect(rig.stack.registry.remoteInitiator).toEqual(rig.facts.identity)
     expect(rig.stack.registry.remoteManifestDigest).toBe(originalDigest)
+    expect(rig.stack.registry.remoteStatus).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
     expect(lifecycle.children).toHaveLength(childrenAtLoss + 1)
     const childrenBeforeRetiredRebind = lifecycle.children.length
     await rig.runtime.rebind(rig.manifest)
@@ -774,7 +758,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
     installed = await installFixtureHelper()
   }, 180_000)
 
-  it.each(distros)('ACKs through the plane and executes direct plus admitted tool evidence on %s', async distro => {
+  it.each(distros)('ACKs the current owner generation and executes direct and admitted tool evidence on %s', async distro => {
     const rig = await openRig(distro, installed)
     try {
       await directRuntimeEvidence(rig)
@@ -930,9 +914,16 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
     const rig = await openRig('Ubuntu', installed)
     const registry = rig.stack.registry
     const runtimes = new Set<SshInitiatorRuntime>([rig.runtime])
-    let bRuntime: SshInitiatorRuntime | undefined
-    let offB: (() => void) | undefined
     try {
+      const ref = { environmentId: 'fixture-box', rootId: 'app' }
+      const session = rig.stack.ctx.sessions.create(SessionId(`wsl-live-switch-${randomUUID()}`), { meta: { cwd: rig.local.workspace } })
+      const request = { session, toolName: 'remote_bash', purpose: 'exec' as const, endpoints: [ref] }
+      const plane = (registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
+      const register = async (runtime: SshInitiatorRuntime): Promise<void> => {
+        const off = registry.setRemoteEndpointVerifier(new SshEndpointVerifier(runtime))
+        try { await registry.addRemote(rig.local.workspace, ref) } finally { off() }
+      }
+      await register(rig.runtime)
       let current = await openSwitchFlight('Ubuntu', rig.runtime, rig.manifest)
       expect(registry.remoteInitiator).toEqual(rig.facts.identity)
       let configRevision = 1
@@ -975,9 +966,10 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
           target === 'windows-openssh' ? { kind: 'windows-openssh' } : { kind: 'wsl', distribution: target },
         )
         sidecarRevision += 1
+        expect(() => plane.validateWindowsAdmissionCurrent()).toThrow(expect.objectContaining({ code: 'config-digest-mismatch' }))
         await registry.refreshRemotePersonal()
 
-        expect(registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-runtime-wired' })
+        expect(registry.remoteStatus).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
         expect(registry.remoteInitiator).toEqual(effectiveIdentity)
         expect(registry.remoteInitiator).not.toBe(previousInitiator)
         expect(Object.isFrozen(registry.remoteInitiator)).toBe(true)
@@ -988,8 +980,8 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
           hostname: fixture.hostnames[configDistro],
           port: target === 'windows-openssh' ? 32223 : fixture.port,
         })
-        await expect(registry.withRemoteOperation({ session: undefined, toolName: 'remote_bash', purpose: 'exec', endpoints: [] }, () => { throw new Error('admitted') }))
-          .rejects.toMatchObject({ code: 'remote-unavailable' })
+        await expect(registry.withRemoteOperation(request, () => { throw new Error('admitted stale grant') }))
+          .rejects.toMatchObject({ code: 'endpoint-withheld' })
 
         await expect.poll(() => outgoing.runtime.generationOf('fixture-box', fixture.workspace), { timeout: 5_000, interval: 100 }).toBe('stale')
         expect(outgoing.runtime.capability.eligible).toBe(false)
@@ -999,38 +991,22 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
         expect(outgoing.doneResult).toBeDefined()
         const flight = await observeFlight(outgoing.doneResult!)
 
-        if (target === 'windows-openssh') {
-          if (bRuntime === undefined) {
-            const created = createWindowsOpenSshInitiator({
-              manifest: registry.remoteManifest!,
-              initiator: registry.remoteInitiator as Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>,
-              gate,
-              logger,
-              testing: { configFile: fixture.windowsConfig },
-            })
-            bRuntime = created.runtime
-            runtimes.add(created.runtime)
-            const rebind = bindSshInitiatorRebind(created.runtime, registry)
-            offB = registry.onRemoteChange(() => { void rebind() })
-          }
-          current = await openSwitchFlight(target, bRuntime, registry.remoteManifest!, !finalDestination)
-        } else {
-          const runtime = registry.remoteWslInitiatorRuntime
-          expect(runtime).toBeDefined()
-          expect(runtime).not.toBe(outgoing.runtime)
-          runtimes.add(runtime!)
-          current = await openSwitchFlight(target, runtime!, registry.remoteManifest!, !finalDestination)
-        }
-        console.info(`W3C-SWITCH from=${outgoing.label} to=${target} old=stale flight=${flight} digest=${registry.remoteManifestDigest?.slice(0, 12) ?? '-'} admission=remote-unavailable`)
+        const runtime = target === 'windows-openssh' ? registry.remoteWindowsOpenSshInitiatorRuntime : registry.remoteWslInitiatorRuntime
+        expect(runtime).toBeDefined()
+        expect(runtime).not.toBe(outgoing.runtime)
+        runtimes.add(runtime!)
+        await register(runtime!)
+        await expect(registry.withRemoteOperation(request, operation => operation.endpoints.map(endpoint => endpoint.environmentId))).resolves.toEqual(['fixture-box'])
+        current = await openSwitchFlight(target, runtime!, registry.remoteManifest!, !finalDestination)
+        console.info(`W3C-SWITCH from=${outgoing.label} to=${target} old=stale flight=${flight} digest=${registry.remoteManifestDigest?.slice(0, 12) ?? '-'} admission=old-withheld,new-admitted`)
       }
     } finally {
-      offB?.()
       await Promise.allSettled([...runtimes].map(async runtime => { await runtime.disposeAll() }))
       await rig.dispose()
     }
   }, 300_000)
 
-  it('rejects late genuine WSL ACK publication on owner and follower after protected re-read', async () => {
+  it('rejects late genuine WSL ACK publication and recovers owner and follower only after explicit refresh', async () => {
     type HostRole = 'owner' | 'follower'
     interface HeldAck {
       readonly arrived: PromiseWithResolvers<SshInitiatorRuntime>
@@ -1119,10 +1095,12 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       await saveWindowsInitiatorSelection(personalPath, 0, { kind: 'windows-openssh' })
       owner = await mountRegistryStack(storeRoot, registryConfig, {
         wslInitiatorFactoryForTesting: factoryFor('owner', ownerCaptured),
+        windowsOpenSshFactoryForTesting: options => createWindowsOpenSshInitiator({ ...options, gate: options.gate ?? gate }),
       })
       await expect.poll(() => owner!.registry.authority.kind, { timeout: 10_000, interval: 50 }).toBe('active')
       follower = await mountRegistryStack(storeRoot, registryConfig, {
         wslInitiatorFactoryForTesting: factoryFor('follower', followerCaptured),
+        windowsOpenSshFactoryForTesting: options => createWindowsOpenSshInitiator({ ...options, gate: options.gate ?? gate }),
       })
       await expect.poll(() => follower!.registry.authority.kind, { timeout: 10_000, interval: 50 }).toBe('follower')
       expect(owner.registry.authority.kind).toBe('active')
@@ -1130,11 +1108,17 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       expect(owner.registry.remoteInitiator).toEqual({ kind: 'windows-openssh' })
       expect(follower.registry.remoteInitiator).toEqual({ kind: 'windows-openssh' })
       expect(owner.registry.remoteManifestDigest).toBe(follower.registry.remoteManifestDigest)
+      await expect.poll(() => owner!.registry.remoteStatus, { timeout: 8_000, interval: 100 }).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
+      await expect.poll(() => follower!.registry.remoteStatus, { timeout: 8_000, interval: 100 }).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
 
       let configRevision = 1
       let sidecarRevision = 1
       await saveWindowsInitiatorSelection(personalPath, sidecarRevision, { kind: 'wsl', distribution: 'Ubuntu' })
       sidecarRevision += 1
+      const ownerPlane = (owner.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
+      const followerPlane = (follower.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
+      const ownerTable = (ownerPlane as unknown as { table?: unknown }).table
+      expect(ownerTable).toBeDefined()
 
       const runHeldPhase = async (
         kind: 'sidecar-aba' | 'config-revision',
@@ -1148,6 +1132,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
         try {
           await bounded(Promise.all([pair.owner.arrived.promise, pair.follower.arrived.promise]), `${kind}-ack-arrival`)
           for (const stack of [owner!, follower!]) {
+            expect(stack.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-resolving' })
             expect(stack.registry.remoteManifest).toBeUndefined()
             expect(stack.registry.remoteManifestDigest).toBeUndefined()
             expect(stack.registry.remoteWslInitiatorRuntime).toBeUndefined()
@@ -1170,7 +1155,11 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
           expect(stack.registry.remoteManifest).toBeUndefined()
           expect(stack.registry.remoteManifestDigest).toBeUndefined()
           expect(stack.registry.remoteWslInitiatorRuntime).toBeUndefined()
+          await expect(stack.registry.withRemoteOperation({ session: undefined, toolName: 'remote_bash', purpose: 'exec', endpoints: [] }, () => { throw new Error('admitted') }))
+            .rejects.toMatchObject({ code: 'remote-unavailable' })
         }
+        expect((ownerPlane as unknown as { table?: unknown }).table).toBe(ownerTable)
+        expect(followerPlane.client).toBeUndefined()
         const ownerPhase = ownerCaptured.slice(capturedOwnerOffset)
         const followerPhase = followerCaptured.slice(capturedFollowerOffset)
         expect(ownerPhase).toHaveLength(1)
@@ -1208,6 +1197,8 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       disarmAckGates()
       await owner.registry.refreshRemotePersonal()
       await follower.registry.refreshRemotePersonal()
+      await expect.poll(() => owner.registry.remoteStatus, { timeout: 8_000, interval: 100 }).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
+      await expect.poll(() => follower.registry.remoteStatus, { timeout: 8_000, interval: 100 }).toMatchObject({ state: 'ready', code: 'windows-initiator-runtime-wired' })
       expect(owner.registry.remoteManifestDigest).toBeDefined()
       expect(owner.registry.remoteManifestDigest).toBe(follower.registry.remoteManifestDigest)
       expect(owner.registry.remoteWslInitiatorRuntime).toBeDefined()
@@ -1216,15 +1207,15 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
       expect(owner.registry.remoteInitiator).not.toBe(follower.registry.remoteInitiator)
       expect(owner.registry.remoteInitiator).toEqual((await factsFor('Ubuntu')).identity)
       expect(follower.registry.remoteInitiator).toEqual((await factsFor('Ubuntu')).identity)
-      expect(owner.registry.remoteStatus.state).toBe('platform-deferred')
-      expect(follower.registry.remoteStatus.state).toBe('platform-deferred')
-      const ownerPlane = (owner.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
-      const followerPlane = (follower.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
       expect(ownerPlane.client).toBeUndefined()
-      expect((ownerPlane as unknown as { table?: unknown }).table).toBeUndefined()
+      expect((ownerPlane as unknown as { table?: unknown }).table).toBeDefined()
+      expect((followerPlane as unknown as { table?: unknown }).table).toBeUndefined()
       expect(followerPlane.client?.epoch).toBe(owner.registry.epoch)
-      await expect(followerPlane.remoteRequest('remote-snapshot', [local.workspace]))
-        .rejects.toMatchObject({ code: 'remote-unavailable' })
+      await expect(follower.registry.remoteList(local.workspace)).resolves.toMatchObject({
+        epoch: owner.registry.epoch,
+        manifestDigest: owner.registry.remoteManifestDigest,
+        grants: [],
+      })
 
       expect(owner.registry.authority.kind).toBe('active')
       expect(follower.registry.authority.kind).toBe('follower')
