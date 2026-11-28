@@ -386,6 +386,57 @@ C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-
 - 第三类是 `wsl-bridge-runtime` 1 项与 `wsl-deployment` 3 项：原生 Linux 缺少 `wsl.exe`，或被 win32 guard 明确拒绝；这些测试在 Linux 上进入了 Windows-specific 路径，不构成 native POSIX 行为回归证据，但在全量结果中仍全部计为 FAIL，未修改或跳过测试。第四类是 `remote-personal-ops` R6 1 项：实际为 `credential secret is missing`，而期望 remote key refusal；全量和两文件定向运行均复现（定向 81 PASS / 1 FAIL）。同一症状也记录在较早 WSL 测试证据中。隔离插桩的 in-place 与 atomic replacement 两案均通过；in-place 的 mtime 已变化，因此 same-identity-cache 假设仍未确认，该结果既没有确立修复，也不能排除回归。未做生产改动。保留原始全量 red；诊断后未重跑全量 suite。
 - 用户拥有的 scratch 现在还包含 user-space bubblewrap 与后续定向日志；上一节的遗留清单仍按当时最后可核验状态保留。
 
+#### W4 收官阶段 1：C live 重复性与时序
+
+干净 `7473ee7`、相同 VPS fixture、`DSH_TEST_WSL_BRIDGE_TERMINATE=Debian`、五轮串行，未改源码、夹具配置或测试参数。此前独立复核两轮为 21/22，其中一轮的 Debian idle stdout-cut 于 24.2 s 失败；该历史结果不混入本轮分母。
+
+网络采样用现有、严格校验的 `fixture` alias，禁 multiplex。TCP 记录本机 `connect` 回调（含解析和客户端协议栈，**不是端到端 RTT**）；SSH RTT 是一条已认证会话内串行发送独立 token 并读回同一 token，首个 warm-up 不计；fresh SSH 含进程启动、握手、认证和远端命令。表内为 `n：min/p50/p95/max`（ms，最近秩分位数）。
+
+| 客户端 → 目标 | TCP connect | SSH echo RTT | Fresh SSH |
+| --- | --- | --- | --- |
+| Windows → 同 VM | 24：0.9/1.5/2.8/4.5 | 24：0.5/1.1/4.3/4.6 | 24：200.5/247.5/304.6/393.0 |
+| Windows → VPS | 24：0.5/1.7/3.2/6.3 | 24：134.2/136.7/432.1/444.3 | 24：1348.1/1868.8/4163.5/4514.7 |
+| Ubuntu WSL → 同 VM | 24：0.2/0.6/4.9/8.4 | 24：0.9/1.5/2.1/2.4 | 24：229.8/265.2/300.5/325.2 |
+| Ubuntu WSL → VPS | 24：0.7/1.1/2.8/3.4 | 24：107.4/109.7/112.8/117.3 | 23：1423.2/1746.8/3283.8/4073.6 |
+| Debian WSL → 同 VM | 24：0.8/1.5/8.8/18.1 | 24：0.7/1.1/2.1/2.3 | 24：210.3/236.0/270.7/290.3 |
+| Debian WSL → VPS | 24：3.3/6.6/11.2/16.5 | 24：67.5/69.1/90.2/95.4 | 24：1048.9/1433.2/2811.4/3178.6 |
+
+最初连续裸 TCP connect 自身触发 VPS fixture sshd 的 no-auth penalty，服务端日志明确记录拒绝。其后紧接的 Ubuntu/Debian fresh SSH 失败 21/24、17/24，整组 fresh SSH 不并入表；待限流恢复后另做纯 SSH 采样，Ubuntu 仍有一个 exit 255，原因未定，保留在样本分母。开始五轮前重新确认两处 Windows 及 Ubuntu→VPS 严格会话成功；五轮覆盖的服务端日志无 penalty drop，仅有 deferred penalty 记录。未修改 sshd 限流。
+
+| 生命周期用例（发行版） | 1（s） | 2（s） | 3（s） | 4（s） | 5（s） | 失败率 |
+| --- | --- | --- | --- | --- | --- | --- |
+| stdout-cut / explicit rebind（Ubuntu） | P 5.316 | P 2.336 | P 2.200 | P 2.330 | P 2.343 | 0/5 |
+| stdout-cut / explicit rebind（Debian） | P 1.671 | P 1.968 | P 1.804 | P 1.974 | P 2.024 | 0/5 |
+| exact SIGKILL（Ubuntu） | P 1.815 | P 1.861 | P 1.643 | P 2.035 | P 1.960 | 0/5 |
+| exact SIGKILL（Debian） | P 1.497 | P 1.746 | P 1.561 | P 1.630 | P 1.966 | 0/5 |
+| SIGKILL / ACK-only（Ubuntu） | P 4.792 | P 8.779 | P 6.581 | P 4.691 | P 6.727 | 0/5 |
+| SIGKILL / idle（Ubuntu） | P 27.863 | P 23.023 | P 28.323 | P 21.226 | P 24.867 | 0/5 |
+| SIGKILL / in-flight（Ubuntu） | P 23.917 | P 13.666 | P 18.708 | P 14.603 | P 14.041 | 0/5 |
+| SIGKILL / ACK-only（Debian） | P 11.595 | P 12.876 | P 10.580 | P 9.957 | P 12.946 | 0/5 |
+| SIGKILL / idle（Debian） | P 22.940 | P 15.304 | P 18.047 | P 15.814 | P 20.825 | 0/5 |
+| SIGKILL / in-flight（Debian） | P 16.767 | P 17.531 | P 20.495 | P 17.054 | P 17.265 | 0/5 |
+| stdout-cut / idle（Ubuntu） | P 15.668 | P 30.283 | P 28.351 | P 31.556 | P 26.039 | 0/5 |
+| stdout-cut / idle（Debian） | P 37.342 | P 21.180 | P 27.862 | P 25.078 | P 22.219 | 0/5 |
+| Debian terminate / ACK-only | P 31.026 | P 31.461 | P 32.343 | P 33.552 | P 33.073 | 0/5 |
+| Debian terminate / idle | P 40.600 | P 40.512 | P 40.081 | P 36.704 | P 41.023 | 0/5 |
+| Debian terminate / in-flight | P 40.776 | P 34.766 | P 48.722 | P 40.488 | P 45.851 | 0/5 |
+| 完整 C（通过数 / 耗时） | 22/22 / 501.59 | 22/22 / 455.94 | 21/22 / 447.03 | 22/22 / 467.43 | 22/22 / 475.87 | 1/5 轮 |
+
+第三轮失败是另一处：`ACKs the current owner generation and executes direct and admitted tool evidence on Ubuntu`（7.570 s，0 skip），在 `directRuntimeEvidence` 的第一次 `helper.open` 返回 `wsl-bridge-operation-failed`；无更内层可归因的错误。其余用例全通过。五次 Debian idle stdout-cut 的精确 Helper exit 观察为 2209/1377/1739/1652/2277 ms（均零 probe error）；Ubuntu 为 2410/13333/14992/14609/1783 ms（probe error 为 0/2/2/2/0）。双探针失败确实消耗 observer 预算，但没有造成该轮测试失败，不能与历史 Debian 失败或本轮 Ubuntu Helper open 失败合并归因。
+
+在同一源码上额外用临时 Node Inspector 时间点（未改测试文件、待测逻辑或 deadline）对两个拓扑各定向跑一次，两边均 2/2、0 fail（其余 20 为过滤未选）。以下从 stdout cut 起算，refresh 单独计时；Registry 列是轮询看到 withheld 的时刻，Helper 列是独立 SSH 证实精确实例退出的**上界**，不是退出时间。
+
+| 路径 / 发起发行版 | 本地 Bridge 失代（ms） | Registry withheld（ms） | 精确 Helper 退出观察（ms） | 显式 refresh（ms） |
+| --- | --- | --- | --- | --- |
+| VPS / Ubuntu | 41 | 143 | 1701 | 1707 |
+| VPS / Debian | 29 | 136 | 3024 | 1662 |
+| 同 VM / Ubuntu | 22 | 129 | 519 | 1524 |
+| 同 VM / Debian | 42 | 150 | 613 | 1836 |
+
+四次带时间点的开通与故障注入间隔即使从首次连接前的 scan 完成起算也不足 10 s；本地失代由 Bridge 通道关闭触发，未等约 10 s 的首次 heartbeat 或 30 s 的 lease。退出观察也在 lease 可能超时前完成；没有直接采样远端 heartbeat 接收或退出原因，因此不宣称具体清理路径。VPS 增量主要出现在独立 SSH 观察（慢样本有两次探针错误），未发生于本地失代或 refresh。历史 Debian 24.2 s 是整用例用时，短于 32 s observer deadline，不能把它解释为 observer deadline 耗尽。
+
+结论：按（b）的降级处置保留真实通过证据，不将 C 写成稳定绿；这不是断言 observer 在真实网络不可行。历史 Debian 失败未在新五轮复现，现有证据不足以选（a）调整容差，亦未证明（c）生产语义缺陷。无 deadline、测试或生产改动，未取得「调整后 3 连绿」。原始证据留在本机 scratch：`network*.jsonl`、`c-base-{1..5}.{log,json,exit}`、`c-trace-{vps,loop}.{log,jsonl}`；不提交夹具材料。
+
 ### W4 发布评估输入
 
 #### 当前 W4 输入（2026-11-28）
@@ -399,7 +450,7 @@ C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-
 | L3 Settings/i18n/transfer-fault 面 | PASS（限定）：scoped Settings CAS、trust allowlist、stale revision rejection、随包八语言 key parity、transfer/fault checks 通过；human GUI shell 与人工 i18n 审查 NOT_RUN。 |
 | L4 独立平台 | PARTIAL（未通过）：原生 Debian x64 归档源树核对、冻结依赖安装与 build 均通过；全量 suite exit 1，2,851 PASS / 7 FAIL / 216 skip。5 个失败文件合计 7 个失败用例，按用例计数不重复；R6 未解决，另有 Windows-specific fixture applicability，细节见[W4 独立 Linux VPS 补证](#w4-独立-linux-vps-补证)。macOS/ARM64 仍 NOT_RUN；WSL 不是 native run。 |
 | L5a Windows Node B → independent Linux | PASS（限定）：直连 Debian x64 8/8 live 与 B/restart installed journeys 通过；此前 same-VM PASS 单独保留；Electron B NOT_RUN。 |
-| L5b Windows Node C → independent Linux 双发行版 | PASS（限定）：直连 Debian x64 22/22 live（含三个 scoped Debian terminate cases）以及 installed B→C、Ubuntu→Debian 通过；此前 same-VM PASS 单独保留；Electron C NOT_RUN。 |
+| L5b Windows Node C → independent Linux 双发行版 | PARTIAL（重复性未通过）：历史直连 22/22、三个 scoped Debian terminate 及 installed B→C、Ubuntu→Debian 通过；未改动五轮中四轮 22/22、一轮 Ubuntu Helper open 失败，历史 Debian idle stdout cut 未复现，见[收官阶段 1](#w4-收官阶段-1c-live-重复性与时序)。同 VM 证据独立；Electron C NOT_RUN。 |
 | L5c Windows B/C → macOS | NOT_RUN。 |
 | L5d 双发行版 same-alias isolation | PASS（限定）：Ubuntu/Debian same alias 使用独立授权客户端与不同 hostname spellings 指向同一独立 SSH service；mismatch、pin no fallback 与四次切换均已实证。 |
 | L5e NTFS protected files、runtime loss/recovery、owner actual shutdown | PASS（限定）：NTFS protected files、runtime loss/recovery 与实际 owner shutdown 通过，MSIX ACL packed runner 仍 skip；独立目标 runtime loss/explicit recovery 与 bounded exact Helper exit 已实证，产品复制实测报告 `staging=residual`，任意远端 cleanup 未证明。 |
