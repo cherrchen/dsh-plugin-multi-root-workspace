@@ -437,6 +437,18 @@ C 首跑六项（两发行版 ACK/工具、两项 in-flight SIGKILL、Debian in-
 
 结论：按（b）的降级处置保留真实通过证据，不将 C 写成稳定绿；这不是断言 observer 在真实网络不可行。历史 Debian 失败未在新五轮复现，现有证据不足以选（a）调整容差，亦未证明（c）生产语义缺陷。无 deadline、测试或生产改动，未取得「调整后 3 连绿」。原始证据留在本机 scratch：`network*.jsonl`、`c-base-{1..5}.{log,json,exit}`、`c-trace-{vps,loop}.{log,jsonl}`；不提交夹具材料。
 
+**三轮后续复验（2026-11-28）。** 以 `24f1ff5` 开始串行补测，仍用同一 VPS fixture、`DSH_TEST_WSL_BRIDGE_TERMINATE=Debian` 和完整套件；`73a6d49` 仅同步英文文档。与五轮基线相比，生产和 live 测试源码均未变。与前五轮、阶段 3 单轮及历史独立复核分开计数。
+
+| 轮次 | PASS / FAIL / skip | 全套耗时（s） | Ubuntu / Debian idle stdout-cut 的 Helper 退出确认（ms） |
+| --- | --- | --- | --- |
+| 1 | 22 / 0 / 0 | 511.01 | 1445 / 1986 |
+| 2 | 22 / 0 / 0 | 496.58 | 1803 / 3196 |
+| 3 | 21 / 1 / 0 | 563.70 | 1632 / 4018 |
+
+六次 idle stdout-cut 观察均零 probe error；各轮的 15 项生命周期用例中仅第三轮 Ubuntu idle Helper SIGKILL 失败（13.831 s；1/3 轮、1/45 生命周期用例）。堆栈为 `fixture-observer-ssh-failed: timeout`：在此用例，能原样抛出该错误的是注入前的 `scanOfficialHelpers`，其中单次调用上限 8 s，遇到传输类错误仅重试一次；具体是哪次前置扫描、首次尝试的错误、以及是 WSL 启动、SSH 握手还是远端执行卡住，日志未区分。注入后的 `waitForOfficialHelperExit` 会把同类错误计为 probe error，不会原样抛出；因此该红跑不是 32 s 退出观察耗尽，也未执行注入后的产品断言。找回的历史 Debian 失败 Shell 摘录只保留用例名及 24.204 s 耗时，无法补齐原失败异常栈或分段耗时，也不能与这次错误合并归因。
+
+继续执行（b）的证据降级：独立 SSH 观察器的可用性会影响真实网络上的套件重复性，尚未证明观察法整体不可行、历史 stdout-cut 根因或生产缺陷。未通过三连绿、不调整容差或重试、保留失代/恢复/禁止重拨断言；L5b 维持 PARTIAL。完整逐用例状态与时长留在 `c-follow-{1..3}.{log,json,exit}`。
+
 #### W4 收官阶段 2：R6 决定性调查
 
 同一台原生 Debian x64、Node `24.22.3`、pnpm `11.25.0`、`umask 022`，在独立干净归档上对照 Windows initiator 特性基点 `287b39a`（804/804 blob、路径和可执行位一致）和当前代码 `91e5b75`（850/850，较 `7473ee7` 只差报告）。两边冻结依赖安装 exit 0，R6 独跑各 1/1；未插桩的两文件定向分别为 78/78、81/82（当前仅 R6 失败）。只读文件事件插桩不改变 stat：相同两文件连跑五次，特性前 2/5、当前 3/5 复现 R6 的 `credential-not-found`，两边各做一次额外的「固定相同 inode 的报告 mtime」定向，均确定性 RED。此处的分母不混算 1/1 独跑或人为 RED。
@@ -468,7 +480,7 @@ VPS 环境准备：固定 Debian `bubblewrap_0.12.0-1~deb13u1_amd64.deb`，用�
 | L3 Settings/i18n/transfer-fault 面 | PASS（限定）：scoped Settings CAS、trust allowlist、stale revision rejection、随包八语言 key parity、transfer/fault checks 通过；human GUI shell 与人工 i18n 审查 NOT_RUN。 |
 | L4 独立平台 | PASS（仅原生 Debian x64）：850/850 归档核对、冻结安装、build、原生全量 exit 0，2,862 PASS / 0 FAIL / 212 skip。R6 为既有夹具缺陷，四项 win32 专用守卫与环境准备见[收官阶段 3](#w4-收官阶段-3原生-linux-全量与-windows-回归)。macOS/ARM64 仍 NOT_RUN；WSL 不是 native run。 |
 | L5a Windows Node B → independent Linux | PASS（限定）：收官直连 Debian x64 8/8 live；历史 B/restart installed journeys 与 same-VM PASS 独立保留；Electron B NOT_RUN。 |
-| L5b Windows Node C → independent Linux 双发行版 | PARTIAL（重复性未通过）：收官直连 22/22（含三个 scoped Debian terminate），历史 installed B→C、Ubuntu→Debian 证据保留。未改动五轮中四轮 22/22、一轮 Ubuntu Helper open 失败，历史 Debian idle stdout cut 未复现，见[收官阶段 1](#w4-收官阶段-1c-live-重复性与时序)。同 VM 证据独立；Electron C NOT_RUN。 |
+| L5b Windows Node C → independent Linux 双发行版 | PARTIAL（重复性未通过）：收官直连单轮 22/22（含三个 scoped Debian terminate），历史 installed B→C、Ubuntu→Debian 证据保留。五轮基线 4/5 全绿（Ubuntu Helper open 失败），三轮补测 2/3 全绿（Ubuntu 注入前独立 SSH 扫描超时）；历史 Debian idle stdout cut 未复现，见[收官阶段 1](#w4-收官阶段-1c-live-重复性与时序)。同 VM 证据独立；Electron C NOT_RUN。 |
 | L5c Windows B/C → macOS | NOT_RUN。 |
 | L5d 双发行版 same-alias isolation | PASS（限定）：Ubuntu/Debian same alias 使用独立授权客户端与不同 hostname spellings 指向同一独立 SSH service；mismatch、pin no fallback 与四次切换均已实证。 |
 | L5e NTFS protected files、runtime loss/recovery、owner actual shutdown | PASS（限定）：NTFS protected files、runtime loss/recovery 与实际 owner shutdown 通过，MSIX ACL packed runner 仍 skip；独立目标 runtime loss/explicit recovery 与 bounded exact Helper exit 已实证，产品复制实测报告 `staging=residual`，任意远端 cleanup 未证明。 |
