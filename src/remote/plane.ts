@@ -258,9 +258,9 @@ export class RemoteControlPlane {
    * protected sidecar — async because a WSL selection is probed. Serialized
    * on {@link windowsRefreshChain} so resolutions never overlap, and bound
    * to the configure() token so a newer configure never resurrects an older
-   * refresh. Every outcome keeps `platform-deferred`; the resolved facts
-   * reach the manifest/digest/identity atomically through
-   * {@link publishWindowsPersonal}.
+   * refresh. A refusal remains deferred; only a wired outcome can reach
+   * owner/follower readiness. The resolved facts reach the
+   * manifest/digest/identity atomically through {@link publishWindowsPersonal}.
    */
   async refreshWindowsPersonal(changed: () => void): Promise<void> {
     if (process.platform !== 'win32') return
@@ -705,7 +705,7 @@ export class RemoteControlPlane {
       this.windowsOwner = owner
       try {
         this.server = await RemoteServer.listen(medium.remoteEndpoint!, {
-          store: medium.id, epoch, manifestDigest: () => ownsV1() ? this.digestForHello() : undefined,
+          store: medium.id, epoch, manifestDigest: () => ownsV1() ? this.windowsHelloProof() : undefined,
         }, dispatch)
       } catch {
         this.logger.warn('multi-root-workspace: Windows remote-2 listener failed; followers cannot reach the remote plane')
@@ -740,16 +740,20 @@ export class RemoteControlPlane {
    */
   private async syncWindowsOwnerAdmission(owner: NonNullable<RemoteControlPlane['windowsOwner']>, changed: () => void = () => {}): Promise<void> {
     const run = this.windowsOwnerChain.then(async () => {
+      const bridge = this.windowsBridge
+      const snapshot = this.personalSnapshot
+      const digest = this.windowsDigestForHello()
       const current = () => this.windowsOwner === owner && this.windowsOwnerGeneration === owner.generation && owner.ownsV1()
-      if (!current() || this.digestForHello() !== this.manifestDigest) return
+        && this.windowsBridge === bridge && this.personalSnapshot === snapshot && this.windowsDigestForHello() === digest
+      if (digest === undefined || !current()) return
       if (this.table !== undefined) {
-        if (current() && this.digestForHello() === this.manifestDigest) this.setWindowsReady()
+        this.setWindowsReady()
         return
       }
       let domain: { close(): Promise<void> } | undefined
       try {
         domain = await openAuthorityStorage(owner.ctx, owner.medium.root, remoteDomainSpec)
-        if (!current() || this.digestForHello() !== this.manifestDigest) {
+        if (!current()) {
           await domain.close().catch(() => {})
           return
         }
@@ -789,6 +793,14 @@ export class RemoteControlPlane {
       if (stillSelected() && loadPersonalManifest(path, snapshot, initiator) === snapshot && stillSelected()) return snapshot.digest
     } catch { /* inaccessible or shifted protected facts cannot authenticate hello */ }
     return undefined
+  }
+
+  // B keeps the legacy personal-manifest hello digest. C additionally binds the deterministic
+  // revision/digest/kind/pin/facts fingerprint so two Hosts must prove the same selected deployment.
+  private windowsHelloProof(): string | undefined {
+    const digest = this.windowsDigestForHello()
+    if (digest === undefined || this.liveInitiator?.kind !== 'wsl') return digest
+    return createHash('sha256').update(this.windowsBridge!.fingerprint).digest('hex')
   }
 
   notifyFollowers(): void { this.server?.changed() }
@@ -851,7 +863,8 @@ export class RemoteControlPlane {
 
   private async connectWindowsFollower(medium: Medium, epoch: string, changed: () => void, followsV1: () => boolean): Promise<void> {
     if (this.client !== undefined || this.windowsFollowerAttempt !== undefined || !followsV1()) return
-    const digest = this.digestForHello()
+    const digest = this.windowsHelloProof()
+    const bridge = this.windowsBridge
     if (digest === undefined) return
     const attempt = {}
     this.windowsFollowerAttempt = attempt
@@ -863,7 +876,7 @@ export class RemoteControlPlane {
         if (this.state.state === 'ready') this.setState('owner-without-remote-protocol', 'the remote channel closed', 'windows-initiator-runtime-wired')
         changed()
       }, this.requestTimeouts, () => { if (adopted !== undefined && this.client === adopted) changed() })
-      if (client.isClosed || client.epoch !== epoch || this.windowsFollowerAttempt !== attempt || !followsV1() || this.digestForHello() !== digest) {
+      if (client.isClosed || client.epoch !== epoch || this.windowsFollowerAttempt !== attempt || !followsV1() || this.windowsBridge !== bridge || this.windowsHelloProof() !== digest) {
         client.close()
         return
       }

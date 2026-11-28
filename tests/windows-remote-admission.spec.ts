@@ -95,6 +95,7 @@ const fakeWsl = () => {
 const mount = async (
   host: { personalPath: string; credentialRoot: string },
   options: {
+    enabled?: boolean
     wslRuntimePaths?: Record<string, WslRuntimePaths>
     wslFactory?: typeof import('../src/remote/initiator/wsl-bridge-runtime.ts').createWslInitiator
     bFactory?: typeof import('../src/remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator
@@ -102,7 +103,7 @@ const mount = async (
 ): Promise<RegistryStack> => {
   const stack = await mountRegistryStack(join(fixture.base, 'store'), {
     remoteEnvironments: {
-      enabled: true, personalPath: host.personalPath, credentialRoot: host.credentialRoot,
+      enabled: options.enabled ?? true, personalPath: host.personalPath, credentialRoot: host.credentialRoot,
       ...(options.wslRuntimePaths === undefined ? {} : { wslRuntimePaths: options.wslRuntimePaths }),
     },
   }, {
@@ -112,6 +113,8 @@ const mount = async (
   stacks.push(stack)
   return stack
 }
+
+const grantTable = (stack: RegistryStack): unknown => (stack.registry as unknown as { remotePlane: { table?: unknown } }).remotePlane.table
 
 const until = async (read: () => boolean, label: string, timeoutMs = 10_000): Promise<void> => {
   const deadline = Date.now() + timeoutMs
@@ -204,5 +207,45 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     await expect(owner.registry.withRemoteOperation({ session: undefined, toolName: 'remote_bash', purpose: 'exec', endpoints: [] }, () => { throw new Error('admitted') }))
       .rejects.toMatchObject({ code: 'remote-unavailable' })
     expect(ownerBridge.factory).toHaveBeenCalledTimes(factoryCalls)
+  })
+
+  it('does not open the owner grant table when a live enable is still binding its first runtime', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const gate = Promise.withResolvers<void>()
+    const backend = fakeB()
+    backend.runtime.rebind.mockImplementationOnce(async manifest => {
+      await gate.promise
+      await backend.runtime.rebind(manifest)
+    })
+    const owner = await mount(host, { enabled: false, bFactory: backend.factory as never })
+    const enabling = owner.registry.configureRemote({ enabled: true, mode: 'personal' })
+    try {
+      await until(() => backend.runtime.rebind.mock.calls.length === 1, 'the first runtime binding to wait')
+      expect(owner.registry.remoteStatus).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-resolving' })
+      expect(grantTable(owner)).toBeUndefined()
+    } finally {
+      gate.resolve()
+      await enabling
+    }
+    expect(owner.registry.remoteStatus.state).toBe('ready')
+    expect(grantTable(owner)).toBeDefined()
+  })
+
+  it('refuses a follower whose independently ACKed WSL deployment does not match the owner', async () => {
+    const host = await personal()
+    const distribution = 'Ubuntu 24.04'
+    await saveWindowsInitiatorSelection(host.personalPath, 0, { kind: 'wsl', distribution })
+    const row = { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin }
+    const owner = await mount(host, { wslRuntimePaths: { [distribution]: row }, wslFactory: fakeWsl().factory as never })
+    const follower = await mount(host, { wslRuntimePaths: { [distribution]: { ...row, bridge: { ...bridgePin, id: 'c'.repeat(32) } } }, wslFactory: fakeWsl().factory as never })
+    await follower.registry.refreshRemotePersonal()
+    expect(owner.registry.remoteStatus.state).toBe('ready')
+    expect(follower.registry.remoteWslInitiatorRuntime?.capability.eligible).toBe(true)
+    expect(follower.registry.remoteManifestDigest).toBe(owner.registry.remoteManifestDigest)
+    expect(follower.registry.epoch).toBe(owner.registry.epoch)
+    expect(follower.registry.remoteStatus.state).toBe('config-digest-mismatch')
+    expect(grantTable(follower)).toBeUndefined()
+    await expect(follower.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
   })
 })

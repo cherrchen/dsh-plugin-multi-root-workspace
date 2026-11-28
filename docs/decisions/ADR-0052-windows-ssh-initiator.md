@@ -126,6 +126,8 @@ B 的独立准入证据是：显式 `windows-openssh` 选择、当前代次 `Ssh
 
 保留的 `platform-deferred` 形态语义如下：`windows-initiator-unset` 表示无显式选择；`windows-initiator-resolving` 表示解析或 runtime wiring 正在进行；`manifest-untrusted`、`invalid-manifest`、`manifest-unreadable` 与 `personal-config-conflict` 表示受保护存储事实缺失、畸形、不可读或接线期间移动；`windows-initiator-runtime-unavailable` 表示 B/C 各自 runtime 证据不足或已丢失；WSL probe 的既有拒绝码不变。它们都不会自动重拨、回退后端或继承旧代权限；显式 refresh 才可重新解析。`owner-without-remote-protocol` 与 `config-digest-mismatch` 不是降级形态，而是 wired 证据存在后 transport/admission 尚未认证或 owner 所服务代次不同的状态。
 
+Windows active owner 在证据缺失时绝不打开 grant table，并在异步打开前后检查同一 runtime/snapshot；C 的 remote-2 hello 另认证所选 WSL 部署事实摘要（受保护选择 revision、manifest digest、精确 ACKed pin 与探测到的 runtime facts），而不是 guest 进程 nonce。摘要不匹配即拒绝；不借用 B 证据，不改变 POSIX wire，已存储 grant digest 不变。
+
 ### W4 Settings 选择面修订（阶段 B）
 
 Windows 发起端选择只通过插件详情页的全局 Settings 入口暴露，不作为项目级 Workspace Folders 状态。界面可呈现并提交三类事实：未选择、`windows-openssh`、以及 Host 受信 `wslRuntimePaths` 中按精确名称登记的 WSL 发行版。受信 runtime path、部署 pin、个人凭据和文件内容一律不进入 Settings 投影；发行版名称不是 runtime 有效性证明。
