@@ -206,11 +206,15 @@ export interface BindingDraft {
   directoryListing: boolean
   /** The stable-path file preview opt-in (ADR-0053); requires read + listing. */
   filePreview: boolean
+  /** The stable-path workspace search opt-in (ADR-0054); requires read + listing. */
+  fileSearch: boolean
+  /** The stable-path bounded-download opt-in (ADR-0054); requires read + listing. */
+  fileDownload: boolean
 }
 
 export const blankBinding = (environmentId: string | undefined): BindingDraft => ({
   environmentId: environmentId ?? '', path: '', read: true, write: false, exec: false,
-  imports: new Set(), exports: new Set(), directoryListing: false, filePreview: false,
+  imports: new Set(), exports: new Set(), directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false,
 })
 
 /** The `sshBindingSave` wire object for one draft. */
@@ -224,6 +228,8 @@ export function bindingDraftOf(value: BindingDraft): SshBindingDraft {
     environmentId: value.environmentId, path: value.path.trim(), actions,
     ...(value.directoryListing ? { directoryListing: 'stable-path' as const } : {}),
     ...(value.filePreview && value.read && value.directoryListing ? { filePreview: 'stable-path' as const } : {}),
+    ...(value.fileSearch && value.read && value.directoryListing ? { fileSearch: 'stable-path' as const } : {}),
+    ...(value.fileDownload && value.read && value.directoryListing ? { fileDownload: 'stable-path' as const } : {}),
     ...(value.rootId === undefined ? {} : { rootId: value.rootId }),
     ...(transfers.length === 0 ? {} : { transfers }),
   }

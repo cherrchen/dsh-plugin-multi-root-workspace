@@ -67,6 +67,15 @@ export type DirectoryListing =
   | { readonly ok: false; readonly error: RemoteFailure }
 
 /**
+ * Where an opened preview lands: the document navigator's replace-tab route
+ * (the preview's own tab), or an explicit host destination — a docked
+ * `'sidebar'` pane or a detached `'float'` window.
+ */
+export type FilesPreviewPlacement =
+  | { readonly replaceTab: TabId; readonly destination?: never }
+  | { readonly destination: 'sidebar' | 'float'; readonly replaceTab?: never }
+
+/**
  * One workspace root's browsing capability.
  *
  * `treeRoot` is the tree-key spelling of the root resource; `resource` maps
@@ -109,11 +118,28 @@ export interface WorkspaceFilesProvider {
   readonly preview?: {
     /** Whether some registered viewer claims this resource right now. */
     readonly canOpen: (resource: WorkspaceResourceRef) => boolean
-    /** Open the resource; `replaceTab` is the document navigator's route. */
-    readonly open: (resource: WorkspaceResourceRef, options?: { readonly replaceTab?: TabId }) => void
+    /**
+     * Whether this resource can be routed to an explicit host destination
+     * (`'sidebar'` or `'float'`), live like `canOpen`. Absent or `false`
+     * means the destination is not offered — no menu item, no route.
+     */
+    readonly canOpenIn?: ((resource: WorkspaceResourceRef, destination: 'sidebar' | 'float') => boolean) | undefined
+    /** Open the resource; the options spell the placement — replace-tab or destination. */
+    readonly open: (resource: WorkspaceResourceRef, options?: FilesPreviewPlacement) => void
   } | undefined
-  /** Row context-menu attachment, or `undefined` where this root has none. */
-  readonly rowMenu?: ((resource: WorkspaceResourceRef, kind: FilesRowKind) => FilesMenuTriggerProps | undefined) | undefined
+  /**
+   * Whether a file row may stay enabled for its context menu alone when no
+   * viewer claims it: a remote listing-only root still offers path actions
+   * on otherwise unopenable rows. `undefined` keeps the local precedent —
+   * an unopenable row is disabled entirely.
+   */
+  readonly menuOnlyRows?: true | undefined
+  /**
+   * Row context-menu attachment, or `undefined` where this root has none.
+   * Called with the row's resource and the owning surface's lifetime — the
+   * bound trigger must die with it.
+   */
+  readonly rowMenu?: ((resource: WorkspaceResourceRef, kind: FilesRowKind, signal: AbortSignal) => FilesMenuTriggerProps | undefined) | undefined
   /** The path an open-in-app control should offer for this resource, if any. */
   readonly openInApp?: ((resource: WorkspaceResourceRef) => string | undefined) | undefined
   /**
@@ -219,14 +245,16 @@ export function rowActions(provider: WorkspaceFilesProvider, signal: AbortSignal
     open: preview === undefined ? undefined : (path) => {
       if (signal.aborted) return
       const resource = provider.resource(path)
-      if (resource === undefined) return
+      // A menu-reachable row whose port refuses it stays a no-op.
+      if (resource === undefined || !preview.canOpen(resource)) return
       preview.open(resource, replaceTab === undefined ? undefined : { replaceTab })
     },
     menu: menuPort === undefined ? undefined : {
+      ...(provider.menuOnlyRows === true ? { menuOnlyRows: true } : {}),
       trigger: (path, kind) => {
         if (signal.aborted) return undefined
         const resource = provider.resource(path)
-        return resource === undefined ? undefined : menuPort(resource, kind)
+        return resource === undefined ? undefined : menuPort(resource, kind, signal)
       },
     },
   }

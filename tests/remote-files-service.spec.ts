@@ -4,19 +4,21 @@
  * is bounded, owned, and re-admitted before bytes are trusted. Helper-backed
  * object grants are admissible only when their binding explicitly opts in.
  */
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRemoteTools, registerRemote, type RemoteToolsWorld } from './support/remote-tools.ts'
 import { RemoteFilesService, type RemoteFilesManager, type RemoteFilesRegistry } from '../src/remote/files-service.ts'
 import {
   RemoteFilesError,
+  REMOTE_FILES_DOWNLOAD_LIMITS,
   REMOTE_FILES_LIMITS,
   REMOTE_FILE_PREVIEW_LIMITS,
   remoteFilesListRequest,
   validRemoteRelativePath,
   type RemoteFilesListing,
 } from '../src/remote/files-contract.ts'
-import { SftpConnectionLost, SftpInvalidContent, type SftpClient } from '../src/remote/sftp.ts'
+import { SftpConnectionLost, SftpInvalidContent, SftpStatusError, SSH_FX_PERMISSION_DENIED, type SftpClient } from '../src/remote/sftp.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
 import type { SftpEnvironment } from '../src/remote/ssh-environment.ts'
 
@@ -1054,5 +1056,390 @@ describe.skipIf(process.platform === 'win32')('remoteFiles.read admission', () =
       expect(answer.error?.code).toBe('panel/bad-request')
     }
     expect(manager.opens).toBe(0)
+  })
+})
+
+// P5: `remoteFiles.search` — the same ordered-admission frame, its own opt-in,
+// its own slot pool, and answers that carry only relative matches.
+describe.skipIf(process.platform === 'win32')('remoteFiles.search admission', () => {
+  const searchRequest = (over: Record<string, unknown> = {}) => ({
+    sessionId: world!.session.id as string, environmentId: 'device', rootId: 'out',
+    authorization: '', query: 'x', excludedPaths: [] as string[], includeHidden: true, respectGitignore: false,
+    ...over,
+  })
+
+  it('mints the search hint only for a fileSearch-opted registered grant under the live flag', async () => {
+    await mount({ deviceSearch: true, preview: true })
+    await registerRemote(world!, 'device', 'out')
+    const view = await world!.panel('remotes', { sessionId: world!.session.id })
+    const endpoint = (view.value as { endpoints: { rootId: string; search?: string }[] })
+      .endpoints.find(entry => entry.rootId === 'out')!
+    expect(endpoint.search).toBe('sftp-search-v1')
+  })
+
+  it('omits the hint when the live flag is off even though the binding opted in', async () => {
+    await mount({ deviceSearch: true })
+    await registerRemote(world!, 'device', 'out')
+    const view = await world!.panel('remotes', { sessionId: world!.session.id })
+    const endpoint = (view.value as { endpoints: { rootId: string; search?: string; browseAuthorization?: string }[] })
+      .endpoints.find(entry => entry.rootId === 'out')!
+    expect(endpoint.browseAuthorization).toMatch(/^[0-9a-f]{64}$/)
+    expect(endpoint.search).toBeUndefined()
+  })
+
+  it('refuses a search without the opt-in as search-not-authorized before any I/O', async () => {
+    await mount({ deviceListing: true, preview: true })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    await expect(service!.search(searchRequest({ authorization: token }) as never))
+      .rejects.toMatchObject({ code: 'search-not-authorized' })
+    expect(manager.opens).toBe(0)
+  })
+
+  it('refuses a search while the live flag is off as capability-unsupported', async () => {
+    await mount({ deviceSearch: true })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    await expect(service!.search(searchRequest({ authorization: token }) as never))
+      .rejects.toMatchObject({ code: 'capability-unsupported' })
+    expect(manager.opens).toBe(0)
+  })
+
+  it('searches end to end on one owned channel, returning relative matches only', async () => {
+    await mount({
+      deviceSearch: true, preview: true, seed: { device: {
+        '/srv/root/a.txt': 'd',
+        '/srv/root/src/x-target.txt': 'a',
+        '/srv/root/src/inner/x-deep.txt': 'b',
+        '/srv/root/dist/unrelated.txt': 'c',
+      } },
+    })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const result = await service!.search(searchRequest({ authorization: token, query: 'x' }) as never)
+    expect(result.incomplete).toBe(false)
+    expect(result.truncated).toBe(false)
+    const paths = result.matches.map(match => match.path)
+    expect(paths).toContain('src/x-target.txt')
+    expect(paths).toContain('src/inner/x-deep.txt')
+    expect(paths).toContain('a.txt')
+    expect(paths.every(path => !path.startsWith('/') && !path.includes('srv'))).toBe(true)
+    expect(manager.opens).toBe(1)
+    expect(manager.disposals).toBe(1)
+  })
+
+  it('answers the wire endpoint with the strict result shape', async () => {
+    await mount({
+      deviceSearch: true, preview: true, seed: { device: { '/srv/root/src/x-target.txt': 'a' } },
+    })
+    await registerRemote(world!, 'device', 'out')
+    const answer = await world!.panel('remoteFiles.search', searchRequest({ authorization: await authorization(), query: 'x-target' }))
+    expect(answer.ok).toBe(true)
+    const value = answer.value as { matches: { path: string; type: string }[]; incomplete: boolean; truncated: boolean }
+    expect(value).toMatchObject({
+      matches: [{ path: 'src/x-target.txt', type: 'file' }],
+      incomplete: false, truncated: false,
+    })
+  })
+
+  it('rejects malformed search requests before admission', async () => {
+    await mount({ deviceSearch: true, preview: true })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    for (const bad of [
+      { ...searchRequest({ authorization: token }), query: '   ' },
+      { ...searchRequest({ authorization: token }), query: '' },
+      { ...searchRequest({ authorization: token }), relativePath: '' },
+      { ...searchRequest({ authorization: token }), excludedPaths: ['/abs'] },
+      { ...searchRequest({ authorization: token }), includeHidden: 'yes' },
+    ]) {
+      const answer = await world!.panel('remoteFiles.search', bad)
+      expect(answer.ok).toBe(false)
+      expect(answer.error?.code).toBe('panel/bad-request')
+    }
+    expect(manager.opens).toBe(0)
+  })
+
+  it('an unreadable descendant marks the answer incomplete without losing the rest', async () => {
+    await mount({
+      deviceSearch: true, preview: true, seed: { device: {
+        '/srv/root/bad/x-secret.txt': 'a',
+        '/srv/root/src/x-open.txt': 'b',
+      } },
+    })
+    await registerRemote(world!, 'device', 'out')
+    const remote = world!.remotes.get('device')!
+    const inner = remote.sftp.readdirBounded.bind(remote.sftp)
+    remote.sftp.readdirBounded = async (path: string, signal: AbortSignal) => {
+      if (path === '/srv/root/bad') throw new SftpStatusError(SSH_FX_PERMISSION_DENIED, 'denied')
+      return await inner(path, signal)
+    }
+    const result = await service!.search(searchRequest({ authorization: await authorization(), query: 'x' }) as never)
+    expect(result.incomplete).toBe(true)
+    expect(result.matches.map(match => match.path)).toContain('src/x-open.txt')
+  })
+
+  it('in-root ignore reads honor the opt-in but stay off the preview admission', async () => {
+    // `fileSearch` alone must not require `filePreview`: the ignore files are
+    // read through the same verified pipeline under the search purpose.
+    await mount({
+      deviceSearch: true, preview: true, seed: { device: {
+        '/srv/root/.gitignore': 'x-ruled.txt',
+        '/srv/root/x-ruled.txt': 'a',
+        '/srv/root/x-open.txt': 'b',
+      } },
+    })
+    world!.remotes.get('device')!.directory('/srv/root/.git')
+    await registerRemote(world!, 'device', 'out')
+    const result = await service!.search(
+      searchRequest({ authorization: await authorization(), query: 'x', respectGitignore: true }) as never)
+    const paths = result.matches.map(match => match.path)
+    expect(paths).not.toContain('x-ruled.txt')
+    expect(paths).toContain('x-open.txt')
+  })
+})
+
+// P4: `remoteFiles.downloadStart/Next/Cancel` — the pull-rendezvous transfer:
+// the same ordered-admission frame, its own opt-in and slot pool, one
+// outstanding pull at a time, the commit frame answered only after the owned
+// channel's ordered cleanup, and full-identity re-proof on every call.
+describe.skipIf(process.platform === 'win32')('remoteFiles.download admission', () => {
+  const dlRequest = (over: Record<string, unknown> = {}) => ({
+    sessionId: world!.session.id as string, environmentId: 'device', rootId: 'out',
+    relativePath: 'a.txt', authorization: '', ...over,
+  })
+  const next = (req: Record<string, unknown>, transferId: string, offset: number) =>
+    service!.downloadNext({ ...req, transferId, offset } as never)
+
+  it('mints the download hint only for a fileDownload-opted registered grant under the live flag', async () => {
+    await mount({ deviceDownload: true, preview: true })
+    await registerRemote(world!, 'device', 'out')
+    const view = await world!.panel('remotes', { sessionId: world!.session.id })
+    const endpoint = (view.value as { endpoints: { rootId: string; download?: string }[] })
+      .endpoints.find(entry => entry.rootId === 'out')!
+    expect(endpoint.download).toBe('sftp-download-v1')
+  })
+
+  it('omits the hint while the live flag is off even though the binding opted in', async () => {
+    await mount({ deviceDownload: true })
+    await registerRemote(world!, 'device', 'out')
+    const view = await world!.panel('remotes', { sessionId: world!.session.id })
+    const endpoint = (view.value as { endpoints: { rootId: string; download?: string; browseAuthorization?: string }[] })
+      .endpoints.find(entry => entry.rootId === 'out')!
+    expect(endpoint.browseAuthorization).toMatch(/^[0-9a-f]{64}$/)
+    expect(endpoint.download).toBeUndefined()
+  })
+
+  it('download-not-authorized without the opt-in, and capability-unsupported while the flag is off', async () => {
+    await mount({ deviceListing: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd' } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    await expect(service!.downloadStart(dlRequest({ authorization: token }) as never))
+      .rejects.toMatchObject({ code: 'download-not-authorized' })
+    expect(manager.opens).toBe(0)
+  })
+
+  it('refuses a start while the live flag is off as capability-unsupported', async () => {
+    await mount({ deviceDownload: true, seed: { device: { '/srv/root/a.txt': 'd' } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    await expect(service!.downloadStart(dlRequest({ authorization: token }) as never))
+      .rejects.toMatchObject({ code: 'capability-unsupported' })
+    expect(manager.opens).toBe(0)
+  })
+
+  it('streams a >2 MiB file exactly and verifies sha256 while preview stays 2 MiB-capped', async () => {
+    const payload = '0123456789abcdef'.repeat(160_000) // 2_560_000 bytes
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/big.bin': payload } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token, relativePath: 'big.bin' })
+    const started = await service!.downloadStart(req as never)
+    expect(started.size).toBe(payload.length)
+    const parts: Uint8Array[] = []
+    let sha256 = ''
+    for (let offset = 0;;) {
+      const chunk = await next(req, started.transferId, offset)
+      if (chunk.done) {
+        expect(chunk.offset).toBe(started.size)
+        expect(chunk.bytes.byteLength).toBe(0)
+        sha256 = chunk.sha256
+        break
+      }
+      expect(chunk.offset).toBe(offset)
+      expect(chunk.bytes.byteLength).toBe(Math.min(REMOTE_FILES_DOWNLOAD_LIMITS.blockBytes, started.size - offset))
+      parts.push(chunk.bytes)
+      offset += chunk.bytes.byteLength
+    }
+    const bytes = Buffer.concat(parts.map(part => Buffer.from(part)))
+    expect(bytes.toString()).toBe(payload)
+    expect(sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+    // The same bytes never fit the preview contract: its 2 MiB ceiling is unchanged.
+    await expect(service!.read({ ...req } as never)).rejects.toMatchObject({ code: 'file-too-large' })
+    expect(manager.opens).toBe(2)
+    expect(manager.disposals).toBe(2)
+  })
+
+  it('downloads an empty file with one commit frame', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/zero.bin': '' } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token, relativePath: 'zero.bin' })
+    const started = await service!.downloadStart(req as never)
+    expect(started.size).toBe(0)
+    const chunk = await next(req, started.transferId, 0)
+    expect(chunk).toMatchObject({ offset: 0, done: true })
+    expect(chunk.bytes.byteLength).toBe(0)
+    expect(chunk.sha256).toBe(createHash('sha256').update(new Uint8Array(0)).digest('hex'))
+  })
+
+  it('rejects an over-cap file before any READ', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/huge.bin': 'x'.repeat(REMOTE_FILES_DOWNLOAD_LIMITS.bytes + 1) } } })
+    await registerRemote(world!, 'device', 'out')
+    const remote = world!.remotes.get('device')!
+    await expect(service!.downloadStart(dlRequest({ authorization: await authorization(), relativePath: 'huge.bin' }) as never))
+      .rejects.toMatchObject({ code: 'file-too-large' })
+    expect(remote.sftpCalls.filter(call => call.startsWith('preview-read') || call.startsWith('download-read'))).toEqual([])
+  })
+
+  it('rejects wrong offsets, foreign identities and unknown transfers before reading', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd'.repeat(10) } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token })
+    const started = await service!.downloadStart(req as never)
+    await expect(next(req, started.transferId, 1)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    await expect(next({ ...req, relativePath: 'other.txt' }, started.transferId, 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    await expect(next({ ...req, sessionId: 'forged' }, started.transferId, 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    await expect(next({ ...req, authorization: '0'.repeat(64) }, started.transferId, 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    await expect(next(req, crypto.randomUUID(), 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    // A second pull while the first is parked is refused too.
+    const parked = next(req, started.transferId, 0)
+    await expect(next(req, started.transferId, 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    const first = await parked
+    expect(first.bytes.byteLength).toBe(10)
+    const done = await next(req, started.transferId, 10)
+    expect(done.done).toBe(true)
+    expect(manager.disposals).toBe(1)
+  })
+
+  it('an early EOF or a mid-transfer source drift fails the transfer coded', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd'.repeat(10) } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const remote = world!.remotes.get('device')!
+    const req = dlRequest({ authorization: token })
+    const started = await service!.downloadStart(req as never)
+    remote.sftp.readDownload = async () => undefined // server reports EOF before the count
+    await expect(next(req, started.transferId, 0)).rejects.toMatchObject({ code: 'file-changed' })
+    await expect(next(req, started.transferId, 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    expect(manager.disposals).toBe(1)
+  })
+
+  it('a mid-transfer grant flip without notify is caught by the post-read admission — the pull rejects with no frame', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd'.repeat(10) } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token })
+    const started = await service!.downloadStart(req as never)
+    const remote = world!.remotes.get('device')!
+    const inner = remote.sftp.readDownload.bind(remote.sftp)
+    let reads = 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    remote.sftp.readDownload = async (handle: Buffer, offset: number, length: number) => {
+      if (++reads === 1) await gate // park the first frame's read mid-I/O
+      return inner(handle, offset, length)
+    }
+    const pull = next(req, started.transferId, 0)
+    await vi.waitFor(() => { expect(reads).toBe(1) })
+    // Flip the deployment binding out from under the live grant — no
+    // onRemoteChange fires, so only the post-read ordered admission can
+    // catch it before the bytes join the hash.
+    const binding = (world!.manager.deployment.bindings as { path: string; rootId?: string; environmentId?: string }[])
+      .find(entry => entry.rootId === 'out' && entry.environmentId === 'device')!
+    binding.path = '/srv/elsewhere'
+    release!()
+    const outcome = await pull.then(() => 'ok' as const, (error: RemoteFilesError) => error.code)
+    expect(['binding-changed', 'root-unregistered', 'root-identity-changed']).toContain(outcome)
+    // No frame shipped and the transfer is dead.
+    await expect(next(req, started.transferId, 0)).rejects.toMatchObject({ code: 'invalid-transfer' })
+    expect(manager.disposals).toBe(1)
+  })
+
+  it('cancel is idempotent, frees the slot, and a parked pull rejects cancelled', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd'.repeat(10) } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token })
+    const started = await service!.downloadStart(req as never)
+    const parked = next(req, started.transferId, 0)
+    expect(await service!.downloadCancel({ ...req, transferId: started.transferId } as never)).toEqual({ cancelled: true })
+    await expect(parked).rejects.toMatchObject({ code: 'cancelled' })
+    // Unknown now — cancel stays idempotent without minting authority.
+    expect(await service!.downloadCancel({ ...req, transferId: started.transferId } as never)).toEqual({ cancelled: true })
+    expect(await service!.downloadCancel({ ...req, transferId: crypto.randomUUID() } as never)).toEqual({ cancelled: true })
+    // A foreign identity may not touch a live transfer either.
+    const again = await service!.downloadStart(req as never)
+    await expect(service!.downloadCancel({ ...req, relativePath: 'other.txt', transferId: again.transferId } as never))
+      .rejects.toMatchObject({ code: 'invalid-transfer' })
+    await expect(service!.downloadCancel({ ...req, transferId: again.transferId } as never)).resolves.toEqual({ cancelled: true })
+    expect(manager.disposals).toBe(2)
+  })
+
+  it('the commit frame resolves only after the owned channel closed and final admission passed', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd'.repeat(10) } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token })
+    const started = await service!.downloadStart(req as never)
+    await next(req, started.transferId, 0)
+    const commit = next(req, started.transferId, 10)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    // While the final pull is parked the channel is already being torn down;
+    // once it resolves the ordered cleanup is complete.
+    const chunk = await commit
+    expect(chunk.done).toBe(true)
+    expect(manager.disposals).toBe(1)
+  })
+
+  it('a third transfer is resource-budget; the two holders keep their slots', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'd'.repeat(10) } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    const req = dlRequest({ authorization: token })
+    const first = await service!.downloadStart(req as never)
+    const second = await service!.downloadStart(req as never)
+    await expect(service!.downloadStart(req as never)).rejects.toMatchObject({ code: 'resource-budget' })
+    // Listing answers unaffected while both download slots are held.
+    const listing = await service!.list(request({ authorization: token }) as never)
+    expect(listing.entries.map(entry => entry.name)).toContain('a.txt')
+    await service!.downloadCancel({ ...req, transferId: first.transferId } as never)
+    await service!.downloadCancel({ ...req, transferId: second.transferId } as never)
+    // Two downloads plus the listing — every owned channel is disposed.
+    expect(manager.disposals).toBe(3)
+  })
+
+  it('answers the wire endpoints with strict shapes and the bytes attachment', async () => {
+    await mount({ deviceDownload: true, preview: true, seed: { device: { '/srv/root/a.txt': 'abc' } } })
+    await registerRemote(world!, 'device', 'out')
+    const req = dlRequest({ authorization: await authorization() })
+    const bad = await world!.panel('remoteFiles.downloadStart', { ...req, relativePath: '' })
+    expect(bad).toMatchObject({ ok: false, error: { code: 'panel/bad-request' } })
+    const started = await world!.panel('remoteFiles.downloadStart', req)
+    expect(started.ok).toBe(true)
+    const { transferId, size } = started.value as { transferId: string; size: number }
+    expect(size).toBe(3)
+    const frame = await world!.panel('remoteFiles.downloadNext', { ...req, transferId, offset: 0 })
+    expect(frame.ok).toBe(true)
+    const value = frame.value as { offset: number; done: boolean; bytes: null }
+    expect(value).toMatchObject({ offset: 0, done: false, bytes: null })
+    const attachments = (frame as { attachments?: { path: string[]; bytes: Uint8Array }[] }).attachments
+    expect(attachments).toEqual([{ path: ['bytes'], bytes: new Uint8Array(Buffer.from('abc')) }])
+    const commit = await world!.panel('remoteFiles.downloadNext', { ...req, transferId, offset: 3 })
+    expect(commit.ok).toBe(true)
+    expect((commit.value as { done: boolean }).done).toBe(true)
+    const cancelled = await world!.panel('remoteFiles.downloadCancel', { ...req, transferId })
+    expect(cancelled).toMatchObject({ ok: true, value: { cancelled: true } })
   })
 })

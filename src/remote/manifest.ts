@@ -96,6 +96,22 @@ export const bindingSchema = z.object({
    * mapping for the duration of a read. Requires `directoryListing` and `read`.
    */
   filePreview: z.literal('stable-path').optional(),
+  /**
+   * Operator opt-in to Host-side workspace search (ADR-0054 P5): the same
+   * stable-path deployment assertion extended to bounded name/path traversal
+   * and reads of in-root regular ignore files only (`.gitignore`, `.ignore`,
+   * `.rgignore`, `.git/info/exclude`). Requires `directoryListing` and `read`;
+   * never inherited from `filePreview`, which it leaves independent.
+   */
+  fileSearch: z.literal('stable-path').optional(),
+  /**
+   * Operator opt-in to bounded pull downloads (ADR-0054 P4): the same
+   * stable-path assertion extended to the target file's name/object mapping
+   * AND hard-link source stability for the duration of a transfer. Requires
+   * `directoryListing` and `read`; never inherited from `filePreview` or
+   * `fileSearch`, which it leaves independent.
+   */
+  fileDownload: z.literal('stable-path').optional(),
   actions: z.array(z.enum(['read', 'write', 'exec'])).min(1),
   transfers: z.array(z.object({
     direction: z.enum(['import', 'export']),
@@ -249,7 +265,7 @@ export function parseDeploymentManifest(text: string, manifestPath: string, opti
     if (binding.directoryListing !== undefined && !binding.actions.includes('read')) {
       throw new ManifestError('invalid-manifest', `binding "${binding.rootId}" declares directoryListing without read`)
     }
-    if (binding.filePreview !== undefined && (binding.directoryListing !== 'stable-path' || !binding.actions.includes('read'))) {
+    if ((binding.filePreview !== undefined || binding.fileSearch !== undefined || binding.fileDownload !== undefined) && (binding.directoryListing !== 'stable-path' || !binding.actions.includes('read'))) {
       throw new ManifestError('invalid-manifest', `binding "${binding.rootId}" declares filePreview without read and stable-path directoryListing`)
     }
     // The listing contract bounds the absolute lookup path: an opt-in root

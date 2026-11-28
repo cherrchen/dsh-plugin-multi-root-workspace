@@ -22,21 +22,34 @@
 import { PANEL_CHANNEL } from '../contract.ts'
 import {
   REMOTE_FILES_AUTHORIZATION_WAIT,
+  REMOTE_FILES_DOWNLOAD_CANCEL,
+  REMOTE_FILES_DOWNLOAD_LIMITS,
+  REMOTE_FILES_DOWNLOAD_NEXT,
+  REMOTE_FILES_DOWNLOAD_START,
   REMOTE_FILES_FAILURES,
   REMOTE_FILES_LIMITS,
   REMOTE_FILES_LIST,
   REMOTE_FILES_READ,
+  REMOTE_FILES_SEARCH,
   RemoteFilesError,
   remoteFilesAuthorizationAnswer,
+  remoteFilesDownloadChunk,
+  remoteFilesDownloadStartRequest,
+  remoteFilesDownloadStartResult,
   remoteFilesListing,
   remoteFilesReadContent,
   remoteFilesReadRequest,
+  remoteFilesSearchRequest,
+  remoteFilesSearchResult,
   type RemoteFilesAuthorizationRequest,
+  type RemoteFilesDownloadStartRequest,
   type RemoteFilesFailureCode,
   type RemoteFilesListRequest,
   type RemoteFilesListing,
   type RemoteFilesReadContent,
   type RemoteFilesReadRequest,
+  type RemoteFilesSearchRequest,
+  type RemoteFilesSearchResult,
 } from '../remote/files-contract.ts'
 
 interface Channel {
@@ -60,6 +73,23 @@ export interface RemoteFilesClient {
    * or the host fails.
    */
   wait(request: RemoteFilesAuthorizationRequest, signal: AbortSignal): Promise<void>
+  /**
+   * Search one registered remote root through the Host's bounded traversal
+   * (ADR-0054 P5). Optional so fixtures that only exercise browsing need
+   * not implement it; the SSH provider advertises its search port only
+   * when this member exists.
+   */
+  search?(request: RemoteFilesSearchRequest, signal: AbortSignal): Promise<RemoteFilesSearchResult>
+  /**
+   * Pull one bounded whole-file transfer (ADR-0054 P4): sequential
+   * `downloadNext` frames verified by offset and sha256 into one bounded
+   * in-memory buffer, handed out as an `application/octet-stream` Blob.
+   * Optional so fixtures that only exercise browsing need not implement it;
+   * `crypto.subtle` availability is additionally required by the caller.
+   * @param progress - invoked with `(received, total)` after each frame.
+   */
+  download?(request: RemoteFilesDownloadStartRequest, signal: AbortSignal,
+    progress?: (received: number, total: number) => void): Promise<Blob | undefined>
 }
 
 /**
@@ -238,6 +268,17 @@ export function createRemoteFilesClient(connection: Channel): RemoteFilesClient 
       const value = await call(REMOTE_FILES_AUTHORIZATION_WAIT, { ...request }, signal)
       if (!remoteFilesAuthorizationAnswer.safeParse(value).success) throw unavailable()
     },
+    search: async (request, signal) => {
+      if (signal.aborted) throw new RemoteFilesError('cancelled')
+      const parsedRequest = remoteFilesSearchRequest.safeParse(request)
+      if (!parsedRequest.success) throw new RemoteFilesError('invalid-request')
+      const value = await call(REMOTE_FILES_SEARCH, { ...parsedRequest.data }, signal)
+      // A malformed answer is the search contract's own fixed failure —
+      // never a raw wire shape forwarded to the pane.
+      const result = remoteFilesSearchResult.safeParse(value)
+      if (!result.success) throw new RemoteFilesError('invalid-search')
+      return result.data
+    },
     read: async (request, signal) => {
       if (signal.aborted) throw new RemoteFilesError('cancelled')
       const parsedRequest = remoteFilesReadRequest.safeParse(request)
@@ -248,6 +289,58 @@ export function createRemoteFilesClient(connection: Channel): RemoteFilesClient 
       const result = remoteFilesReadContent.safeParse(value)
       if (!result.success) throw new RemoteFilesError('invalid-content')
       return result.data
+    },
+    download: async (request, signal, progress) => {
+      if (signal.aborted) throw new RemoteFilesError('cancelled')
+      const parsedRequest = remoteFilesDownloadStartRequest.safeParse(request)
+      if (!parsedRequest.success) throw new RemoteFilesError('invalid-request')
+      const started = remoteFilesDownloadStartResult.safeParse(
+        await call(REMOTE_FILES_DOWNLOAD_START, { ...parsedRequest.data }, signal))
+      if (!started.success) throw new RemoteFilesError('invalid-download')
+      const { transferId, size } = started.data
+      const bytes = new Uint8Array(size)
+      let received = 0
+      let done = false
+      let sha256 = ''
+      const pull = { ...parsedRequest.data, transferId }
+      try {
+        while (!done) {
+          signal.throwIfAborted()
+          const frame = remoteFilesDownloadChunk.safeParse(
+            await call(REMOTE_FILES_DOWNLOAD_NEXT, { ...pull, offset: received }, signal))
+          // The pull protocol is strict on both sides: a malformed frame or
+          // a wrong offset/size is never trusted or partially surfaced.
+          if (!frame.success || frame.data.offset !== received) throw new RemoteFilesError('invalid-download')
+          if (frame.data.done) {
+            if (frame.data.offset !== size || frame.data.bytes.byteLength !== 0) {
+              throw new RemoteFilesError('invalid-download')
+            }
+            sha256 = frame.data.sha256
+            done = true
+          } else {
+            const want = Math.min(REMOTE_FILES_DOWNLOAD_LIMITS.blockBytes, size - received)
+            if (frame.data.bytes.byteLength !== want) throw new RemoteFilesError('invalid-download')
+            bytes.set(frame.data.bytes, received)
+            received += frame.data.bytes.byteLength
+            progress?.(received, size)
+          }
+        }
+        signal.throwIfAborted()
+        // The integrity check runs on the verified bytes only — nothing is
+        // handed out until the digest the Host committed matches.
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+        const hex = [...digest].map(value => value.toString(16).padStart(2, '0')).join('')
+        if (hex !== sha256) throw new RemoteFilesError('invalid-download')
+        signal.throwIfAborted()
+        return new Blob([bytes], { type: 'application/octet-stream' })
+      } finally {
+        // Best-effort teardown: a cancelled/failed transfer leaves the
+        // Host's slot held only until its own idle deadline, but the cancel
+        // releases it immediately when the channel still answers.
+        if (!done) {
+          await call(REMOTE_FILES_DOWNLOAD_CANCEL, { ...pull }, AbortSignal.timeout(2000)).catch(() => {})
+        }
+      }
     },
   }
 }

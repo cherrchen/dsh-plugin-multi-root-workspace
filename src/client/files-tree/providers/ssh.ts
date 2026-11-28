@@ -11,10 +11,15 @@
  * validates it as a remote relative path, so no key can address outside the
  * grant.
  *
- * Capabilities: listing only. There is no watch (no filesystem stream
- * exists — invalidation is the authorization lease the owner runs), no
- * search, no preview, no menu, no open-in-app; `retainHiddenLevels` is
- * `false` because a hidden owner cannot keep re-proving its authorization.
+ * Capabilities: listing only, plus whatever the caller binds in — the
+ * preview port opens file rows in the remote viewer, the row-menu port
+ * attaches the remote context menu, and the search hint plus a `search`
+ * client member expose the Host's bounded in-root search (ADR-0054 P5).
+ * There is no watch (no filesystem stream exists — invalidation is the
+ * authorization lease the owner runs) and no open-in-app;
+ * `retainHiddenLevels` is `false` because a hidden owner cannot keep
+ * re-proving its authorization. `menuOnlyRows` follows the menu port: a
+ * listing-only row stays enabled for its menu.
  *
  * Failures are values: the fixed `remoteFiles` codes map to the upstream
  * `workspace-file` vocabulary where an equivalent exists, and everything
@@ -100,6 +105,11 @@ export const REMOTE_FILES_FAILURE_GROUPS: Record<RemoteFilesFailureCode, RemoteF
   'invalid-content': 'invalid',
   'invalid-request': 'invalid',
   'invalid-listing': 'invalid',
+  'search-not-authorized': 'capability',
+  'invalid-search': 'invalid',
+  'download-not-authorized': 'capability',
+  'invalid-transfer': 'invalid',
+  'invalid-download': 'invalid',
   'cancelled': 'cancelled',
 }
 
@@ -132,6 +142,13 @@ const levelOf = (listing: RemoteFilesListing): DirLevel => ({
  * @param localize - code → display message for the failure the row shows.
  * @param invalidated - the grant lost its authorization: the owner retires
  *   the tree and re-proves. Only called for the invalidating codes.
+ * @param preview - the remote preview's open port; absent keeps rows
+ *   listing-only (ADR-0053 P6).
+ * @param rowMenu - the surface's remote row-menu binder; absent leaves the
+ *   rows menu-less, as a host without the context-menu plugin.
+ * @param canSearch - the live endpoint's search hint (`sftp-search-v1`);
+ *   combined with a `search` member on the client it exposes the search
+ *   port, absent it leaves the provider listing-only (ADR-0054 P6).
  * @returns the workspace provider.
  */
 export function createSshWorkspaceProvider(
@@ -139,8 +156,9 @@ export function createSshWorkspaceProvider(
   client: RemoteFilesClient,
   localize: (code: RemoteFilesFailureCode) => string,
   invalidated: (reason: RemoteFilesFailureCode) => void,
-  /** The remote preview's open port; absent keeps rows listing-only (ADR-0053 P6). */
   preview?: WorkspaceFilesProvider['preview'],
+  rowMenu?: WorkspaceFilesProvider['rowMenu'],
+  canSearch?: boolean,
 ): WorkspaceFilesProvider {
   const { sessionId, root } = identity
   const resource = (treePath: string): WorkspaceResourceRef | undefined => {
@@ -170,6 +188,35 @@ export function createSshWorkspaceProvider(
     joinChild: (parent, name) => `${parent}/${name}`,
     retainHiddenLevels: false,
     ...(preview === undefined ? {} : { preview }),
+    ...(rowMenu === undefined ? {} : { rowMenu, menuOnlyRows: true as const }),
+    // The search port exists only when the live endpoint advertised the
+    // hint AND the client can speak it: same identity and authorization as
+    // `list`, answers prefixed by the synthetic root for the shared pane,
+    // and the same authorization-invalidation normalization — with the
+    // localized `RemoteFilesError` message preserved for pane display,
+    // never a raw wire error.
+    ...(canSearch === true && typeof client.search === 'function' ? {
+      search: async (request, signal) => {
+        const ref: WorkspaceResourceRef = { root, relativePath: '' }
+        try {
+          const result = await (client.search as NonNullable<RemoteFilesClient['search']>)({
+            sessionId,
+            environmentId: root.environmentId,
+            rootId: root.rootId,
+            authorization: identity.incarnation,
+            query: request.query,
+            excludedPaths: [...request.excludedPaths],
+            includeHidden: request.includeHidden,
+            respectGitignore: request.respectGitignore,
+          }, signal)
+          if (signal.aborted) throw new RemoteFilesError('cancelled')
+          return { root: REMOTE_TREE_ROOT, matches: result.matches, truncated: result.truncated, incomplete: result.incomplete }
+        } catch (error: unknown) {
+          if (signal.aborted) throw failureOf(new RemoteFilesError('cancelled'), ref)
+          throw failureOf(error, ref)
+        }
+      },
+    } : {}),
     resource,
     listDirectory: async (ref, signal): Promise<DirectoryListing> => {
       if (!belongsTo(identity, ref) || !validRemoteRelativePath(ref.relativePath)) {

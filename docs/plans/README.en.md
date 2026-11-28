@@ -49,6 +49,8 @@ active:
 
 
 
+- [2026-11-28-remote-file-browsing-parity.md](./active/2026-11-28-remote-file-browsing-parity.md) (Chinese) — SSH remote Files browsing parity (unreleased): native-style row menus, sidebar/float opens, path copy, save-as, and in-root name/path search, with both entry points reusing `FilesPane`; decision in [ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md), release status in the [progress ledger](./active/2026-09-12-multi-root-workspace.md#进度总账).
+
 - [Issue #32 implementation and verification plan](./active/2026-11-06-multi-environment-gates.md) (Chinese) — Passed external technical review; in progress: the personal SSH tier is implemented and released in the `v0.1.24-beta` line (experimental, off by default) while the team and hardened broker tiers stay disabled. Covers PR dependencies, implementation details, fault injection and rollback.
 
 

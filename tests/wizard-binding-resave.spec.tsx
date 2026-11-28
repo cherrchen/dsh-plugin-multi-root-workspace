@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it } from 'vitest'
 import { AddBindingWizard } from '../src/client/wizard/add-binding.tsx'
 import type { BindingDraft } from '../src/client/ssh-draft.ts'
+import { bindingDraftOf } from '../src/client/ssh-draft.ts'
 import type { SshClient, SshEnvironmentView, SshStateView } from '../src/client/ssh-client.ts'
 import type { RemotesClient } from '../src/client/remotes-client.ts'
 import type { RootsView } from '../src/contract.ts'
@@ -62,6 +63,9 @@ describe('AddBindingWizard Back → Next resaves the same binding', () => {
     }))
 
     fireEvent.change(await screen.findByLabelText('ssh.binding.path'), { target: { value: '/srv/app' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.directoryListing' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.fileSearch' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.fileDownload' }))
     fireEvent.click(screen.getByRole('button', { name: 'ssh.step.next' }))
     await screen.findByRole('button', { name: 'wizard.register' })
     expect(saves).toHaveLength(1)
@@ -75,5 +79,9 @@ describe('AddBindingWizard Back → Next resaves the same binding', () => {
     expect(saves[0]!.rootId).toBeUndefined()
     expect(saves[1]!.rootId).toBe('app')
     expect(saves[1]).toMatchObject({ environmentId: 'env-prod', path: '/srv/app' })
+    for (const draft of saves) {
+      expect(bindingDraftOf(draft)).toMatchObject({ fileSearch: 'stable-path', fileDownload: 'stable-path' })
+      expect(bindingDraftOf(draft)).not.toHaveProperty('filePreview')
+    }
   })
 })

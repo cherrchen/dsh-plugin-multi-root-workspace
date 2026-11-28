@@ -14,7 +14,7 @@
  * registry's own `addRemote`.
  */
 import { z } from 'zod'
-import { REMOTE_FILE_PREVIEW_TRANSPORT } from './files-contract.ts'
+import { REMOTE_FILE_DOWNLOAD_TRANSPORT, REMOTE_FILE_PREVIEW_TRANSPORT, REMOTE_FILES_SEARCH_TRANSPORT } from './files-contract.ts'
 import { sshDependencyViewSchema, type SshDependencyView } from './ssh-diagnostics.ts'
 
 /** The endpoints this module owns. */
@@ -81,6 +81,20 @@ export interface RemoteEndpointView {
    * has passed. An unknown or absent value drops only preview — never listing.
    */
   readonly preview?: typeof REMOTE_FILE_PREVIEW_TRANSPORT | undefined
+  /**
+   * Search discovery hint (ADR-0054 P5): present only while
+   * `browseAuthorization` is live AND the binding opted in to
+   * `fileSearch` and the host service/transport/version gate has passed.
+   * An unknown or absent value drops only search — never listing or preview.
+   */
+  readonly search?: typeof REMOTE_FILES_SEARCH_TRANSPORT | undefined
+  /**
+   * Download discovery hint (ADR-0054 P4): present only while
+   * `browseAuthorization` is live AND the binding opted in to `fileDownload`
+   * and the host service/transport/version gate has passed. An unknown or
+   * absent value drops only download — never listing, preview or search.
+   */
+  readonly download?: typeof REMOTE_FILE_DOWNLOAD_TRANSPORT | undefined
   /** Why the endpoint is not usable; a code the panel localizes. */
   readonly reason?: string | undefined
 }
@@ -120,6 +134,8 @@ const endpointViewSchema = z.object({
   // An unrecognized preview value degrades to "absent" instead of failing the
   // whole endpoint view — the hint is advisory, listing must survive.
   preview: z.preprocess(v => v === REMOTE_FILE_PREVIEW_TRANSPORT ? v : undefined, z.literal(REMOTE_FILE_PREVIEW_TRANSPORT).optional()),
+  search: z.preprocess(v => v === REMOTE_FILES_SEARCH_TRANSPORT ? v : undefined, z.literal(REMOTE_FILES_SEARCH_TRANSPORT).optional()),
+  download: z.preprocess(v => v === REMOTE_FILE_DOWNLOAD_TRANSPORT ? v : undefined, z.literal(REMOTE_FILE_DOWNLOAD_TRANSPORT).optional()),
   reason: z.string().optional(),
 })
 

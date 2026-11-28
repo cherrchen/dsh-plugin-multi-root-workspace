@@ -29,6 +29,9 @@ import type { RemotePreviewBook, RemotePreviewRecord } from './resource-book.ts'
 import type { SshFilesIdentity } from './authorization.ts'
 import { RemotePreviewViewer } from './Viewer.tsx'
 import { RemotePreviewFolder } from './Folder.tsx'
+import type { FilesPreviewPlacement } from '../files-tree/provider.ts'
+import { nativeTreeRenderer } from '../../compat/files-tree.ts'
+import type { RemoteRowMenuBinder } from '../files-tree/remote-row-menu.ts'
 import { createFilesTreeSurface } from '../files-tree/adapter.tsx'
 import type { createFilesTreeSeats } from '../files-tree/adapter.tsx'
 import { REMOTE_FILES_FAILURE_GROUPS } from '../files-tree/providers/ssh.ts'
@@ -59,8 +62,20 @@ export interface PreviewTabInfo {
 export interface RemotePreviewIntegration {
   /** Whether an open for this session would actually reach a live preview tab. */
   canRoute(sessionId: string): boolean
-  /** Register + route one remote file; silently no-ops where routing is unavailable. */
-  open(identity: SshFilesIdentity, relativePath: string, label: string, replaceTab?: TabId): void
+  /**
+   * Whether an explicit host destination is routable for this session:
+   * `'sidebar'` follows `canRoute`; `'float'` additionally requires the
+   * host's float/dock controllers. Absent on integrations that cannot
+   * answer — `canOpenIn` then refuses every destination.
+   */
+  canRouteDestination?(sessionId: string, destination: 'sidebar' | 'float'): boolean
+  /**
+   * Register + route one remote file; silently no-ops where routing is
+   * unavailable. `searchHint` is the live endpoint's search transport hint,
+   * carried onto the record for the Folder's provider (ADR-0054 P6).
+   */
+  open(identity: SshFilesIdentity, relativePath: string, label: string, options?: FilesPreviewPlacement,
+    searchHint?: 'sftp-search-v1'): void
 }
 
 /** One resource-stream frame — lifetime facts only, never content. */
@@ -92,8 +107,15 @@ interface ViewerTabsSlice {
 
 /** The `sidebarRight` controller's open slice. */
 interface SidebarRightSlice {
-  openResourceIn?(sessionId: string, address: string, options?: { readonly replaceTab?: TabId; readonly params?: unknown }): void
+  openResourceIn?(sessionId: string, address: string, options?: {
+    readonly replaceTab?: TabId
+    readonly destination?: 'sidebar' | 'float'
+    readonly params?: unknown
+  }): void
   tabsIn?(sessionId: string): readonly { readonly id: TabId; readonly kind: string; readonly contentId: string }[]
+  /** The host's float/dock controllers — published on every SSH-tag host. */
+  float?: unknown
+  dock?: unknown
 }
 
 /** The `slots` service slice for the keyed body seat. */
@@ -151,6 +173,12 @@ export interface RemotePreviewDeps {
   /** The `sidebarFiles` translate the Folder's tree surface binds. */
   readonly filesTreeT: Parameters<typeof createFilesTreeSurface>[1]
   readonly seats: ReturnType<typeof createFilesTreeSeats>
+  /**
+   * The shared remote row-menu binder (ADR-0054 P2): merged into the
+   * Folder's surface so its navigator rows get the same menu the Files
+   * page's do. Absent without the `remotes` channel.
+   */
+  readonly remoteRowMenu?: RemoteRowMenuBinder | undefined
 }
 
 /**
@@ -305,7 +333,11 @@ export function installRemotePreview(ctx: ClientContext, deps: RemotePreviewDeps
             // The Folder navigator's tree surface — rebuilt per render like
             // the Files-page callers do; every member it composes is a
             // framework-stable prop. `undefined` keeps the body file-only.
-            const surface = createFilesTreeSurface(props as Parameters<typeof createFilesTreeSurface>[0], deps.filesTreeT, deps.seats)
+            const surface = createFilesTreeSurface(
+              props as Parameters<typeof createFilesTreeSurface>[0],
+              deps.filesTreeT,
+              deps.remoteRowMenu === undefined ? deps.seats : { ...deps.seats, remoteRowMenu: deps.remoteRowMenu },
+            )
             const client = deps.seats.remoteFiles
             const renderFolder = surface === undefined || client === undefined
               ? undefined
@@ -316,6 +348,7 @@ export function installRemotePreview(ctx: ClientContext, deps: RemotePreviewDeps
                 client,
                 preview: integration,
                 localize: deps.seats.remoteFilesLocalize ?? FALLBACK_LOCALIZE,
+                nativeTree: nativeTreeRenderer((props as { readonly renderFactorySlot?: unknown }).renderFactorySlot),
               })
             return createElement(RemotePreviewViewer, {
               sessionId: props.sessionId,
@@ -388,10 +421,28 @@ export function installRemotePreview(ctx: ClientContext, deps: RemotePreviewDeps
     }
   }
 
+  const canRouteDestination = (sessionId: string, destination: 'sidebar' | 'float'): boolean => {
+    try {
+      if (!canRoute(sessionId)) return false
+      const sidebar = readService<SidebarRightSlice>('sidebarRight')
+      return destination === 'sidebar'
+        || (typeof sidebar?.float === 'function' && typeof sidebar.dock === 'function')
+    } catch {
+      return false
+    }
+  }
+
   const integration: RemotePreviewIntegration = {
     canRoute,
-    open(identity: SshFilesIdentity, relativePath: string, label: string, replaceTab?: TabId): void {
+    canRouteDestination,
+    open(identity: SshFilesIdentity, relativePath: string, label: string, options?: FilesPreviewPlacement,
+      searchHint?: 'sftp-search-v1'): void {
       if (!canRoute(identity.sessionId)) return
+      const replaceTab = options?.replaceTab
+      // An explicit destination is guarded here again, not only by the
+      // caller's `canOpenIn`: a stale row can never force an unsupported
+      // float through this port.
+      if (options?.destination !== undefined && !canRouteDestination(identity.sessionId, options.destination)) return
       let address: string | undefined
       try {
         const sessionId = identity.sessionId
@@ -413,7 +464,7 @@ export function installRemotePreview(ctx: ClientContext, deps: RemotePreviewDeps
         }
         const canTransfer = replacement !== undefined
           && openTabs.filter(tab => tab.contentId === replacement.address).length === 1
-        address = book.register(identity, relativePath, label, canTransfer ? replacement : undefined)
+        address = book.register(identity, relativePath, label, canTransfer ? replacement : undefined, searchHint)
         if (address === undefined) return
         const tabs = readService<ViewerTabsSlice>('sidebarRightTabs')
         const claimed = tabs?.candidates(address).some(candidate => candidate.id === DEFINITION_ID) === true
@@ -423,7 +474,7 @@ export function installRemotePreview(ctx: ClientContext, deps: RemotePreviewDeps
         }
         // A replace-in-place open — only ever the Folder's own tree — marks
         // the fresh tab so its Folder mounts open instead of closed.
-        sidebar.openResourceIn(sessionId, address, replaceTab === undefined ? {} : { replaceTab, params: { mrfwFolder: true } })
+        sidebar.openResourceIn(sessionId, address, replaceTab === undefined ? options ?? {} : { replaceTab, params: { mrfwFolder: true } })
         if (outgoing !== undefined && !readTabs().some(tab => tab.contentId === address)) book.forgetUnpinned(address)
       } catch (error) {
         // A thrown mint/route never escapes the gesture; only a minted

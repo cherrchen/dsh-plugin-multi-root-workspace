@@ -78,7 +78,7 @@ function licenseOf(manifest) {
  */
 function licenseTextOf(packageDirectory) {
   const candidates = readdirSync(packageDirectory)
-    .filter((name) => /^(?:licen[cs]e|copying|notice)(?:\..*)?$/i.test(name))
+    .filter((name) => /^(?:licen[cs]e|copying|notice)(?:[.\-_].*)?$/i.test(name))
     .sort((left, right) => {
       const rank = (name) => name.toLowerCase() === 'license' ? 0 : 1
       return rank(left) - rank(right) || (left < right ? -1 : left > right ? 1 : 0)

@@ -6,7 +6,7 @@
  * loss and no request is ever retried.
  */
 import { spawn } from 'node:child_process'
-import { REMOTE_FILE_PREVIEW_LIMITS, REMOTE_FILES_LIMITS, validRemoteName, type RemoteEntry, type RemoteFilesListing } from './files-contract.ts'
+import { REMOTE_FILE_PREVIEW_LIMITS, REMOTE_FILES_DOWNLOAD_LIMITS, REMOTE_FILES_LIMITS, validRemoteName, type RemoteEntry, type RemoteFilesListing } from './files-contract.ts'
 
 export class SftpStatusError extends Error {
   constructor(readonly code: number, message: string) {
@@ -329,8 +329,28 @@ export class SftpClient {
     return decodeAttrs(body).attrs
   }
 
+  /**
+   * One strict bounded READ inside the preview byte ceiling. An SSH_FX_EOF
+   * status is `undefined`; a well-formed-but-empty or over-long DATA reply
+   * is `SftpInvalidContent`.
+   */
   async readPreview(handle: Buffer, offset: number, length: number): Promise<Buffer | undefined> {
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > REMOTE_FILE_PREVIEW_LIMITS.bytes
+    return this.readBoundedFile(handle, offset, length, REMOTE_FILE_PREVIEW_LIMITS.bytes)
+  }
+
+  /** The same strict bounded READ inside the download byte ceiling. */
+  async readDownload(handle: Buffer, offset: number, length: number): Promise<Buffer | undefined> {
+    return this.readBoundedFile(handle, offset, length, REMOTE_FILES_DOWNLOAD_LIMITS.bytes)
+  }
+
+  /**
+   * `offset`/`length` are validated against `maxOffset` BEFORE the wire so
+   * the 16 MiB download can probe past the 2 MiB preview ceiling; the READ
+   * length itself never exceeds the 128 KiB block a server may cap at.
+   */
+  private async readBoundedFile(handle: Buffer, offset: number, length: number,
+    maxOffset: number): Promise<Buffer | undefined> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > maxOffset
       || !Number.isSafeInteger(length) || length < 1 || length > REMOTE_FILE_PREVIEW_LIMITS.blockBytes) throw new SftpInvalidContent()
     const reply = await this.send(5, 'preview-read', sfData(handle), be64(offset), be32(length))
     if (reply.type === 101 && reply.body.readUInt32BE(0) === SSH_FX_EOF) return undefined

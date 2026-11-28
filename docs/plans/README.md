@@ -49,6 +49,8 @@ active：
 
 
 
+- [2026-11-28-remote-file-browsing-parity.md](./active/2026-11-28-remote-file-browsing-parity.md) — SSH 远端 Files 浏览功能对齐（未发布）：原生风格行菜单、侧栏／浮窗打开、路径复制、另存为与全根搜索，两个入口复用 `FilesPane`；决策见 [ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md)，发布状态见[进度总账](./active/2026-09-12-multi-root-workspace.md#进度总账)。
+
 - [Issue #32 多执行环境实施与验证计划](./active/2026-11-06-multi-environment-gates.md) — 外部评审通过，实施中：个人 SSH 档位已实施并随 `v0.1.24-beta` 线发版（实验性、默认关闭），team / hardened broker 档位仍未开放；含 PR 依赖、实施细节、故障注入与回滚验收。
 
 

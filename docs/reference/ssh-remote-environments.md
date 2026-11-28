@@ -18,7 +18,7 @@
 
 `sshDependencyInstall` 是面板通道和插件设置通道上的固定修复端点。请求体为空且 strict：调用方不能传包名、版本、argv、shell 命令、Profile、home 或 cwd。Host 每次从可信 `profileContext`、当前 compat release 与 `SUPPORTED_SSH_RELEASES` 重新推导目标；Desktop 使用 `process.resourcesPath/runtime/cli/bin/dsh`，Web 从当前 Host 的 `@deepseek-ai/dsh` manifest 解析 `bin.dsh`。端点复用 `src/remote/install-ssh-deps.ts` 的安装核心：JavaScript CLI 入口由当前 Host 的 `process.execPath` 启动（Desktop 同时设置 `ELECTRON_RUN_AS_NODE=1`），不依赖 PATH 中的 `node`；先核对 `dsh --version`，再以结构化 argv 执行一次 `dsh plugin --profile <name> add --save-exact <四个固定包>@<Host 精确版本>`。它不经过 shell 字符串拼接，不接收上游 `PluginManager.installBundle()`（普通 npm 依赖会被 `not-bundle` 拒绝）。
 
-同一目标的并发调用合并，不同写入串行化。版本预检和固定写入各有五分钟执行上限。CLI 在 POSIX 上以独立进程组启动：超时先向整个进程组（含包管理器后代）发 SIGTERM、两秒后升级为 SIGKILL 且升级链收束到底，同时从 Host 侧关闭捕获管道——即使某个后代逃逸进程组并继续持有管道写端，操作也在有界时间内收束，重试队列随之释放；终端中断（SIGINT/SIGTERM）同样转发进进程组，孤儿包管理器不会继续持有 Profile 写锁。四包已对齐时安装核心不重写；如果当前进程尚未加载这份磁盘状态，端点仍返回 `restart-required`。真正写入后不做热激活，也统一返回 `restart-required`。结果只含 `ready | restart-required` 和新的依赖视图；包管理器输出在 Host 内有界捕获，原始输出、环境变量和完整日志不进入面板响应。`ssh-deps-missing`、`ssh-deps-partial` 与 `ssh-deps-version` 可自动修复；`ssh-deps-private`、`ssh-deps-resolution`、`ssh-host-unsupported` 与 `ssh-host-platform` 不提供一键按钮。
+同一目标的并发调用合并，不同写入串行化。版本预检和固定写入各有五分钟执行上限。CLI 在 POSIX 上以独立进程组启动：超时先向整个进程组（含包管理器后代）发 SIGTERM、同时关闭捕获管道，两秒后升级为 SIGKILL。Host 修复队列和独立安装命令都至少等到升级信号发出才报告超时。捕获管道的关闭和额外的退出等待上限确保操作按时收束，即使逃逸进程组的后代继续持有管道写端。终端中断（SIGINT/SIGTERM）也会转发给进程组。四包已对齐时安装核心不重写；如果当前进程尚未加载这份磁盘状态，端点仍返回 `restart-required`。真正写入后不做热激活，也统一返回 `restart-required`。结果只含 `ready | restart-required` 和新的依赖视图；包管理器输出在 Host 内有界捕获，原始输出、环境变量和完整日志不进入面板响应。`ssh-deps-missing`、`ssh-deps-partial` 与 `ssh-deps-version` 可自动修复；`ssh-deps-private`、`ssh-deps-resolution`、`ssh-host-unsupported` 与 `ssh-host-platform` 不提供一键按钮。
 
 Desktop 启动器只补充**可选能力**，不再把安装和重启绑成单体操作。能力对象是 `window.dshDesktop.sshDependencies`（Rivetdeck 桥为 `window.deepseekDesktop.sshDependencies`），协议 v2 形状固定为：
 
@@ -199,4 +199,10 @@ exec 与 transfer 独立授权：执行前用 helper 的只读受限 stat/realpa
 
 ## Files 标签页目录浏览
 
-绑定声明 `directoryListing: 'stable-path'`（纯 SFTP 与 Helper 连接均可勾选，且必须同时允许 `read`；Helper 登记在对象核验后追加独立的 SFTP v3 路径核验，见[使用指南](../guide/user/ssh-remote-environments.md#在-files-标签页浏览远端目录可选)）后，宿主在面板通道上提供两个端点：`remoteFiles.list`（受限目录列举，17 个固定错误码）与 `remotes.waitForAuthorizationChange`（授权元数据租约，非文件监视）。二者与上面传输端点共用同一套会话/登记/令牌权威。组件依赖、时序、生命周期与安全姿态的唯一真源见 [file-browsing-providers.md](../architecture/file-browsing-providers.md)，决策见 [ADR-0052](../decisions/ADR-0052-provider-file-browsing.md)。
+绑定声明 `directoryListing: 'stable-path'`（纯 SFTP 与 Helper 连接均可勾选，且必须同时允许 `read`；Helper 登记在对象核验后追加独立的 SFTP v3 路径核验，见[使用指南](../guide/user/ssh-remote-environments.md#在-files-标签页浏览远端目录可选)）后，宿主在面板通道上提供 `remoteFiles.list`（受限目录列举）与 `remotes.waitForAuthorizationChange`（授权元数据租约，非文件监视）。三个进一步的绑定断言各自独立、默认关闭，都在 `read`+`directoryListing` 之上叠加（`filePreview`/`fileSearch`/`fileDownload`，均为 `'stable-path'`）并分别解锁：
+
+- `remoteFiles.read`——预览用的有界普通文件读取（单文件 2 MiB、内容经 binary attachment），见 [remote-file-preview.md](../architecture/remote-file-preview.md) 与 ADR-0053。
+- `remoteFiles.search`——根内有界文件名/路径搜索（`fileSearch`），应答仅相对命中路径/类型加 `incomplete`/`truncated` 两个独立标志，见 [file-browsing-providers.md](../architecture/file-browsing-providers.md) §12 与 [ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md)。
+- `remoteFiles.downloadStart` / `remoteFiles.downloadNext` / `remoteFiles.downloadCancel`——拉式下载（`fileDownload`）：`downloadStart` 按 `remoteFiles.read` 同款请求铸造不透明 UUID 传输句柄并应答 `{transferId, size}`；`downloadNext` 要求完整身份 + 严格递增偏移、单在途拉取、每次恰好一个 `['bytes']` binary attachment（256 KiB 帧，末帧为 `done:true` + 空字节 + sha256）；`downloadCancel` 幂等、要求完整身份与相对路径逐字相等。预算：单文件 16 MiB、至多 2 个在途、120 s 总长 / 12 s 空闲。未勾选断言的准入以非失效固定码 `download-not-authorized` 拒绝。
+
+这些端点与上面传输端点共用同一套会话/登记/令牌权威，全部应答使用同一组固定错误码。组件依赖、时序、生命周期与安全姿态的唯一真源见 [file-browsing-providers.md](../architecture/file-browsing-providers.md)，决策见 [ADR-0052](../decisions/ADR-0052-provider-file-browsing.md)、[ADR-0053](../decisions/ADR-0053-provider-remote-file-preview.md) 与 [ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md)。

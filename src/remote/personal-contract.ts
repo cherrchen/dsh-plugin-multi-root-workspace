@@ -134,6 +134,13 @@ const requestSchemas = {
       // The stable-path file preview opt-in (ADR-0053): same assertion class
       // as directoryListing extended to the target file's name/object mapping.
       filePreview: z.literal('stable-path').optional(),
+      // The stable-path workspace search opt-in (ADR-0054): same assertion
+      // class extended to bounded traversal and in-root ignore-file reads.
+      fileSearch: z.literal('stable-path').optional(),
+      // The stable-path bounded-download opt-in (ADR-0054): same assertion
+      // class extended to whole-file pull transfers incl. hard-link source
+      // stability.
+      fileDownload: z.literal('stable-path').optional(),
       actions: z.array(z.enum(['read', 'write', 'exec'])).min(1),
       transfers: z.array(z.object({
         direction: z.enum(['import', 'export']),
@@ -252,6 +259,10 @@ export interface SshBindingView {
   readonly directoryListing?: 'stable-path' | undefined
   /** The stable-path file preview opt-in; absent means read-only browsing only. */
   readonly filePreview?: 'stable-path' | undefined
+  /** The stable-path workspace search opt-in; absent means no Host-side search. */
+  readonly fileSearch?: 'stable-path' | undefined
+  /** The stable-path bounded-download opt-in; absent means no save/download rows. */
+  readonly fileDownload?: 'stable-path' | undefined
   readonly actions: readonly ('read' | 'write' | 'exec')[]
   readonly transfers?: readonly {
     readonly direction: 'import' | 'export'
@@ -301,6 +312,8 @@ const bindingViewSchema = z.object({
   environmentId: z.string(), rootId: z.string(), path: z.string(),
   directoryListing: z.literal('stable-path').optional(),
   filePreview: z.literal('stable-path').optional(),
+  fileSearch: z.literal('stable-path').optional(),
+  fileDownload: z.literal('stable-path').optional(),
   actions: z.array(z.enum(['read', 'write', 'exec'])),
   transfers: z.array(z.object({
     direction: z.enum(['import', 'export']),

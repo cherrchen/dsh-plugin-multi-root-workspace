@@ -429,6 +429,107 @@ describe('the ssh provider cancellation fence', () => {
   })
 })
 
+describe('the ssh provider search port', () => {
+  const id: FilesProviderIdentity = {
+    sessionId: SESSION,
+    root: { kind: 'remote', environmentId: 'device', rootId: 'out' },
+    incarnation: 'a'.repeat(64),
+  }
+  const searchRequest = { query: 'x', excludedPaths: ['build'], includeHidden: true, respectGitignore: false }
+  const ssh = (client: RemoteFilesClient, canSearch?: boolean, invalidated = vi.fn()) => ({
+    provider: createSshWorkspaceProvider(id, client, code => `localized:${code}`, invalidated,
+      undefined, undefined, canSearch),
+    invalidated,
+  })
+
+  it('exposes no search port without the hint or a search-capable client', () => {
+    const searching: RemoteFilesClient = {
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+      search: vi.fn(async () => ({ matches: [], incomplete: false, truncated: false })),
+    }
+    expect(ssh(searching).provider.search).toBeUndefined()
+    expect(ssh(searching, false).provider.search).toBeUndefined()
+    const listingOnly: RemoteFilesClient = {
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+    }
+    expect(ssh(listingOnly, true).provider.search).toBeUndefined()
+  })
+
+  it('sends the full identity and a defensive copy of excluded paths, answering under /mrfw', async () => {
+    const answer = {
+      matches: [{ path: 'src/x.txt', type: 'file' as const }, { path: 'src', type: 'directory' as const }],
+      incomplete: true, truncated: true,
+    }
+    const search = vi.fn(async () => answer)
+    const { provider } = ssh({
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+      search,
+    }, true)
+    const request = { ...searchRequest, excludedPaths: ['build', 'dist'] }
+    const result = await provider.search!(request, new AbortController().signal)
+    expect(search).toHaveBeenCalledWith({
+      sessionId: SESSION,
+      environmentId: 'device',
+      rootId: 'out',
+      authorization: 'a'.repeat(64),
+      query: 'x',
+      excludedPaths: ['build', 'dist'],
+      includeHidden: true,
+      respectGitignore: false,
+    }, expect.any(AbortSignal))
+    // The caller's array is not handed over — a mutation cannot reach the wire.
+    expect(search.mock.calls[0]?.[0].excludedPaths).not.toBe(request.excludedPaths)
+    expect(result).toEqual({ root: '/mrfw', matches: answer.matches, truncated: true, incomplete: true })
+  })
+
+  it('normalizes failures like list, with localized messages and selective invalidation', async () => {
+    const unauthorized = ssh({
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+      search: vi.fn(async () => { throw new RemoteFilesError('search-not-authorized') }),
+    }, true)
+    await expect(unauthorized.provider.search!(searchRequest, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'gateway/internal', message: 'localized:search-not-authorized' })
+    // Non-invalidating: search loss must not evict the browsed tree.
+    expect(unauthorized.invalidated).not.toHaveBeenCalled()
+
+    const bound = ssh({
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+      search: vi.fn(async () => { throw new RemoteFilesError('binding-changed') }),
+    }, true)
+    await expect(bound.provider.search!(searchRequest, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'gateway/internal', message: 'localized:binding-changed' })
+    expect(bound.invalidated).toHaveBeenCalledWith('binding-changed')
+
+    const raw = ssh({
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+      search: vi.fn(async () => { throw new Error('socket hang up 10.0.0.1') }),
+    }, true)
+    await expect(raw.provider.search!(searchRequest, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'gateway/internal', message: 'localized:connection-failed' })
+  })
+
+  it('reports a post-response abort as cancelled, never a late answer', async () => {
+    const controller = new AbortController()
+    const search = vi.fn(async (_request: never, _signal: AbortSignal) => {
+      controller.abort()
+      return { matches: [], incomplete: false, truncated: false }
+    })
+    const { provider } = ssh({
+      list: vi.fn(async () => ({ entries: [], truncated: false })),
+      wait: vi.fn(async () => {}),
+      search,
+    }, true)
+    await expect(provider.search!(searchRequest, controller.signal))
+      .rejects.toMatchObject({ code: 'gateway/internal', message: 'localized:cancelled' })
+  })
+})
+
 describe('the remote preview port', () => {
   const identity: SshFilesIdentity = {
     sessionId: SESSION,
@@ -453,9 +554,9 @@ describe('the remote preview port', () => {
     const resource = ref('src/inner.ts')
     expect(port.canOpen(resource)).toBe(true)
     port.open(resource)
-    expect(open).toHaveBeenCalledWith(identity, 'src/inner.ts', 'prod box', undefined)
+    expect(open).toHaveBeenCalledWith(identity, 'src/inner.ts', 'prod box', undefined, undefined)
     port.open(resource, { replaceTab: 'tab-9' as TabId })
-    expect(open).toHaveBeenLastCalledWith(identity, 'src/inner.ts', 'prod box', 'tab-9')
+    expect(open).toHaveBeenLastCalledWith(identity, 'src/inner.ts', 'prod box', { replaceTab: 'tab-9' }, undefined)
   })
 
   it('answers canOpen with the LIVE route answer, not the construction-time one', () => {

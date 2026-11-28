@@ -167,7 +167,20 @@ describe('the add-remote wizard', () => {
     const path = await screen.findByLabelText('ssh.binding.path')
     fireEvent.change(path, { target: { value: '/srv/app' } })
     fireEvent.click(screen.getByRole('checkbox', { name: 'remote.capability.write' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.directoryListing' }))
+    const listing = screen.getByRole('checkbox', { name: 'ssh.binding.directoryListing' })
+    const search = screen.getByRole('checkbox', { name: 'ssh.binding.fileSearch' })
+    const download = screen.getByRole('checkbox', { name: 'ssh.binding.fileDownload' })
+    expect(search).toHaveProperty('disabled', true)
+    expect(download).toHaveProperty('disabled', true)
+    fireEvent.click(listing)
+    fireEvent.click(search)
+    fireEvent.click(download)
+    fireEvent.click(listing)
+    expect(search).toHaveProperty('checked', false)
+    expect(download).toHaveProperty('checked', false)
+    fireEvent.click(listing)
+    fireEvent.click(search)
+    fireEvent.click(download)
     const bindingNext = screen.getByRole('button', { name: 'ssh.step.next' })
     expect(bindingNext).toHaveProperty('disabled', false)
     fireEvent.click(bindingNext)
@@ -180,7 +193,10 @@ describe('the add-remote wizard', () => {
       path: '/srv/app',
       actions: ['read', 'write'],
       directoryListing: 'stable-path',
+      fileSearch: 'stable-path',
+      fileDownload: 'stable-path',
     })
+    expect(ssh.calls.find(call => call.method === 'bindingSave')?.args[2]).not.toHaveProperty('filePreview')
 
     // Step three registers the root the binding answer assigned.
     const register = await screen.findByRole('button', { name: 'wizard.register' })

@@ -25,20 +25,36 @@
  * the service cancels in-flight work only when THIS endpoint's admission
  * stops matching; an unrelated registry write never aborts a listing.
  */
+import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { RemoteAdmissionError, type RemoteEndpointRef } from './contract.ts'
 import { remoteFilesAuthorization } from './files-authorization.ts'
 import {
   RemoteFilesError,
+  remoteFilesDownloadCancelRequest,
+  remoteFilesDownloadNextRequest,
+  remoteFilesDownloadStartRequest,
   remoteFilesReadRequest,
+  remoteFilesSearchRequest,
   REMOTE_FILE_PREVIEW_LIMITS,
+  REMOTE_FILES_DOWNLOAD_LIMITS,
   REMOTE_FILES_LIMITS,
+  REMOTE_FILES_SEARCH_LIMITS,
   type RemoteFilesAuthorizationRequest,
+  type RemoteFilesDownloadCancelRequest,
+  type RemoteFilesDownloadCancelResult,
+  type RemoteFilesDownloadChunk,
+  type RemoteFilesDownloadNextRequest,
+  type RemoteFilesDownloadStartRequest,
+  type RemoteFilesDownloadStartResult,
   type RemoteFilesFailureCode,
   type RemoteFilesListRequest,
   type RemoteFilesListing,
   type RemoteFilesReadContent,
   type RemoteFilesReadRequest,
+  type RemoteFilesSearchRequest,
+  type RemoteFilesSearchResult,
 } from './files-contract.ts'
+import { searchRemoteWorkspace } from './files-search.ts'
 import { bindingDigest, environmentDigest, type DeploymentManifest, type RemoteBinding } from './manifest.ts'
 import { SftpClient, SftpConnectionLost, SftpInvalidContent, SftpStatusError, SSH_FX_NO_SUCH_FILE, SSH_FX_PERMISSION_DENIED } from './sftp.ts'
 import { SshEnvironmentError, type SftpEnvironment } from './ssh-environment.ts'
@@ -87,6 +103,37 @@ interface AdmittedGrant {
   readonly token: string
 }
 
+/**
+ * One outstanding pull on a transfer (ADR-0054 P4): the client's awaited
+ * `downloadNext`. Exactly one exists at a time — no queue, no prefetch; the
+ * Host answers it only after the bytes were verified into the hash sequence.
+ */
+interface DownloadPull {
+  readonly offset: number
+  readonly reply: PromiseWithResolvers<RemoteFilesDownloadChunk>
+}
+
+/** The bounded per-transfer state inside {@link RemoteFilesService.downloads}. */
+interface DownloadTransfer {
+  readonly transferId: string
+  readonly request: RemoteFilesDownloadStartRequest
+  readonly controller: AbortController
+  readonly ready: PromiseWithResolvers<RemoteFilesDownloadStartResult>
+  readonly deadline: ReturnType<typeof setTimeout>
+  /** The pull `downloadNext` parked and the consume loop is serving. */
+  pending: DownloadPull | undefined
+  /** The consume loop's wait slot for the next pull. */
+  waiter: PromiseWithResolvers<DownloadPull> | undefined
+  /** The commit pull (offset === size), answered only after ordered cleanup. */
+  finalPull: DownloadPull | undefined
+  nextOffset: number
+  size: number
+  reads: number
+  hash: Hash | undefined
+  readySettled: boolean
+  settled: boolean
+}
+
 /** RemoteAdmissionError code → vocabulary entry; everything else degrades. */
 const ADMISSION_CODES: Record<string, RemoteFilesFailureCode> = {
   'remote-unavailable': 'provider-unavailable',
@@ -119,8 +166,10 @@ function environmentCode(code: string): RemoteFilesFailureCode {
 }
 
 export class RemoteFilesService {
-  /** Separate pools for listings and content reads (ADR-0053 P3). */
-  private readonly active = { list: 0, read: 0 }
+  /** Separate pools for listings, content reads, searches and downloads (ADR-0053 P3, ADR-0054 P4/P5). */
+  private readonly active = { list: 0, read: 0, search: 0, download: 0 }
+  /** Live download transfers, keyed by the opaque transfer id — lookup only, never authority. */
+  private readonly downloads = new Map<string, DownloadTransfer>()
   private waits = 0
   private live = true
   private readonly jobs = new Set<Promise<void>>()
@@ -153,6 +202,28 @@ export class RemoteFilesService {
   supportsPreview(environmentId: string, binding: RemoteBinding): boolean {
     return this.previewEnabled() && this.supports(environmentId, binding)
       && binding.filePreview === 'stable-path' && binding.actions.includes('read')
+  }
+
+  /**
+   * Whether one binding may be WORKSPACE-SEARCHED right now (ADR-0054 P5):
+   * the browse gate plus the same live transport/version flag the preview
+   * feature carries, the `fileSearch` opt-in and the `read` action — the
+   * same triple the operation-side admission re-checks.
+   */
+  supportsSearch(environmentId: string, binding: RemoteBinding): boolean {
+    return this.previewEnabled() && this.supports(environmentId, binding)
+      && binding.fileSearch === 'stable-path' && binding.actions.includes('read')
+  }
+
+  /**
+   * Whether one binding may be DOWNLOADED right now (ADR-0054 P4): the
+   * browse gate plus the same live transport/version flag, the `fileDownload`
+   * opt-in and the `read` action — the same triple the per-pull admission
+   * re-checks.
+   */
+  supportsDownload(environmentId: string, binding: RemoteBinding): boolean {
+    return this.previewEnabled() && this.supports(environmentId, binding)
+      && binding.fileDownload === 'stable-path' && binding.actions.includes('read')
   }
 
   /**
@@ -192,18 +263,325 @@ export class RemoteFilesService {
   }
 
   /**
-   * The shared execution frame for `list` and `read` (ADR-0053 P3): per-purpose
+   * One bounded in-root workspace search (ADR-0054 P5): the same
+   * ordered-admission + owned channel + post-I/O re-admission frame as
+   * {@link list}, on the separate `search` pool with the search budgets.
+   * Every absolute path assembled for I/O — including the ignore-file and
+   * traversal paths the algorithm generates — is UTF-8-bound before it
+   * reaches the wire.
+   */
+  async search(request: RemoteFilesSearchRequest, callerSignal?: AbortSignal): Promise<RemoteFilesSearchResult> {
+    const parsed = remoteFilesSearchRequest.safeParse(request)
+    if (!parsed.success) throw new RemoteFilesError('invalid-request')
+    return await this.execute('search', { ...parsed.data, relativePath: '' }, callerSignal, (client, admitted, signal) => {
+      const checkAbsolutePathBound = (relative: string): void => {
+        if (Buffer.byteLength(`${admitted.path}/${relative}`, 'utf8') > REMOTE_FILES_LIMITS.absolutePathBytes) {
+          throw new RemoteFilesError('invalid-request')
+        }
+      }
+      // Raw SFTP/I/O failures are translated into RemoteFilesError codes so
+      // the algorithm can classify an unreadable descendant as `incomplete`
+      // while connection, identity and abort failures stay fatal.
+      return searchRemoteWorkspace(parsed.data, {
+        list: async relative => {
+          checkAbsolutePathBound(relative)
+          try {
+            const dir = await this.probe(client, admitted, relative, signal)
+            const listing = await client.readdirBounded(dir, signal)
+            signal.throwIfAborted()
+            // The same canonical probes repeat AFTER the listing — a swap
+            // landing mid-listing still fails closed.
+            await this.probe(client, admitted, relative, signal)
+            return listing
+          } catch (error) {
+            throw this.translateError(error) ?? error
+          }
+        },
+        readIgnore: async (relative, maxBytes) => {
+          checkAbsolutePathBound(relative)
+          try {
+            return (await this.readFile(client, admitted, relative, signal, maxBytes)).bytes
+          } catch (error) {
+            throw this.translateError(error) ?? error
+          }
+        },
+      }, signal)
+    })
+  }
+
+  /**
+   * Mint one bounded pull-rendezvous transfer (ADR-0054 P4): the request is
+   * the read request verbatim — full session/environment/root/grant identity
+   * plus a nonempty root-relative path. The transfer id is a random lookup
+   * key ONLY: `downloadNext`/`downloadCancel` must re-send the whole minting
+   * identity AND the same path before they may operate. The start answers
+   * with the verified size once OPEN + FSTAT proved the target; a lost start
+   * response still unwinds through the per-pull idle budget and the 120s
+   * overall deadline.
+   */
+  async downloadStart(request: RemoteFilesDownloadStartRequest, callerSignal?: AbortSignal): Promise<RemoteFilesDownloadStartResult> {
+    const parsed = remoteFilesDownloadStartRequest.safeParse(request)
+    if (!parsed.success) throw new RemoteFilesError('invalid-request')
+    if (!this.live) throw new RemoteFilesError('provider-unavailable')
+    if (this.downloads.size >= REMOTE_FILES_DOWNLOAD_LIMITS.concurrent) throw new RemoteFilesError('resource-budget')
+    if (callerSignal?.aborted) throw new RemoteFilesError('cancelled')
+    const transferId = randomUUID()
+    const state: DownloadTransfer = {
+      transferId,
+      request: parsed.data,
+      controller: new AbortController(),
+      ready: Promise.withResolvers<RemoteFilesDownloadStartResult>(),
+      deadline: setTimeout(() => state.controller.abort(new RemoteFilesError('timeout')), REMOTE_FILES_DOWNLOAD_LIMITS.deadlineMs),
+      pending: undefined,
+      waiter: undefined,
+      finalPull: undefined,
+      nextOffset: 0,
+      size: 0,
+      reads: 0,
+      hash: undefined,
+      readySettled: false,
+      settled: false,
+    }
+    state.deadline.unref()
+    // The map entry exists BEFORE `execute` so a pull racing the start can
+    // never mint a second transfer, and a lost start response still leaves
+    // a state the idle budget reaps.
+    this.downloads.set(transferId, state)
+    const onStartAbort = (): void => {
+      state.controller.abort(callerSignal?.reason instanceof Error ? callerSignal.reason : new RemoteFilesError('cancelled'))
+    }
+    callerSignal?.addEventListener('abort', onStartAbort, { once: true })
+    const run = this.execute('download', parsed.data, state.controller.signal, (client, admitted, signal) =>
+      this.runDownload(state, client, admitted, signal))
+    // Settle EVERY awaiter from the run's own terminal state — the consume
+    // loop only answers pulls while it runs.
+    void run.then(
+      () => this.finishDownload(state, undefined),
+      (error: unknown) => this.finishDownload(state, error),
+    )
+    try {
+      const result = await state.ready.promise
+      // A caller abort that landed while the file was being verified must
+      // not report a minted transfer — the idle budget reaps the orphan.
+      if (callerSignal?.aborted) throw new RemoteFilesError('cancelled')
+      return result
+    } finally {
+      callerSignal?.removeEventListener('abort', onStartAbort)
+    }
+  }
+
+  /**
+   * Serve the next pull frame: the request must re-send the minting identity
+   * AND path, the offset must be exactly `nextOffset` (the commit pull uses
+   * `offset === size`), and no other pull may be in flight. An in-flight
+   * request abort tears the whole transfer down — hashed bytes cannot un-
+   * happen — and the handler detaches on settle.
+   */
+  async downloadNext(request: RemoteFilesDownloadNextRequest, callerSignal?: AbortSignal): Promise<RemoteFilesDownloadChunk> {
+    const parsed = remoteFilesDownloadNextRequest.safeParse(request)
+    if (!parsed.success) throw new RemoteFilesError('invalid-request')
+    const data = parsed.data
+    const state = this.downloads.get(data.transferId)
+    if (state === undefined || state.settled) throw new RemoteFilesError('invalid-transfer')
+    if (data.sessionId !== state.request.sessionId
+      || data.environmentId !== state.request.environmentId
+      || data.rootId !== state.request.rootId
+      || data.authorization !== state.request.authorization
+      || data.relativePath !== state.request.relativePath) {
+      throw new RemoteFilesError('invalid-transfer')
+    }
+    if (data.offset !== state.nextOffset || state.pending !== undefined || state.finalPull !== undefined) {
+      throw new RemoteFilesError('invalid-transfer')
+    }
+    const pull: DownloadPull = { offset: data.offset, reply: Promise.withResolvers<RemoteFilesDownloadChunk>() }
+    state.pending = pull
+    const waiter = state.waiter
+    state.waiter = undefined
+    waiter?.resolve(pull)
+    const onAbort = (): void => {
+      pull.reply.reject(callerSignal?.reason instanceof Error ? callerSignal.reason : new RemoteFilesError('cancelled'))
+      state.controller.abort(new RemoteFilesError('cancelled'))
+    }
+    callerSignal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await pull.reply.promise
+    } finally {
+      callerSignal?.removeEventListener('abort', onAbort)
+      if (state.pending === pull) state.pending = undefined
+    }
+  }
+
+  /**
+   * End a transfer: idempotent for an unknown id, and a known id operates
+   * only when the request re-sends the whole minting identity AND path —
+   * nothing is checked or mutated before that proof.
+   */
+  async downloadCancel(request: RemoteFilesDownloadCancelRequest, _callerSignal?: AbortSignal): Promise<RemoteFilesDownloadCancelResult> {
+    const parsed = remoteFilesDownloadCancelRequest.safeParse(request)
+    if (!parsed.success) throw new RemoteFilesError('invalid-request')
+    const state = this.downloads.get(parsed.data.transferId)
+    if (state === undefined || state.settled) return { cancelled: true }
+    const data = parsed.data
+    if (data.sessionId !== state.request.sessionId
+      || data.environmentId !== state.request.environmentId
+      || data.rootId !== state.request.rootId
+      || data.authorization !== state.request.authorization
+      || data.relativePath !== state.request.relativePath) {
+      throw new RemoteFilesError('invalid-transfer')
+    }
+    state.controller.abort(new RemoteFilesError('cancelled'))
+    return { cancelled: true }
+  }
+
+  /**
+   * The consume side of the transfer, inside the owned-channel execution
+   * frame: the initial OPEN + FSTAT (inside {@link withVerifiedFile}) mints
+   * the start answer; each pull then re-admits the live grant, reads its
+   * exact 256 KiB frame out of strictly bounded SFTP READs, folds it into
+   * the running sha256 and answers the waiting `downloadNext`. The pull at
+   * `offset === size` is returned UNANSWERED: its wire frame is resolved
+   * only after the channel's ordered cleanup and the final admission.
+   */
+  private async runDownload(state: DownloadTransfer, client: SftpClient, admitted: AdmittedGrant, signal: AbortSignal): Promise<void> {
+    await this.withVerifiedFile(client, admitted, state.request.relativePath, signal, REMOTE_FILES_DOWNLOAD_LIMITS.bytes,
+      (handle, offset, length) => client.readDownload(handle, offset, length),
+      async (handle, size) => {
+        state.size = size
+        state.hash = createHash('sha256')
+        // The start answer exists only after the verified OPEN + FSTAT.
+        state.readySettled = true
+        state.ready.resolve({ transferId: state.transferId, size })
+        while (state.nextOffset < size) {
+          const pull = await this.waitForPull(state, signal)
+          // Every frame re-proves the live grant — the ordered admission is
+          // what stops a mid-transfer revoke from shipping more bytes.
+          await this.admit(state.request, admitted.token, 'download')
+          signal.throwIfAborted()
+          // downloadNext validates the offset before parking the pull; a
+          // drift here would mean the immutable sequence broke — never
+          // answer a frame at an offset the pull did not ask for.
+          if (pull.offset !== state.nextOffset) throw new RemoteFilesError('invalid-transfer')
+          const want = Math.min(REMOTE_FILES_DOWNLOAD_LIMITS.blockBytes, size - state.nextOffset)
+          const frame = await this.readDownloadBlock(state, client, handle, state.nextOffset, want, signal)
+          // The I/O that filled the frame is done — prove the grant again
+          // before the bytes join the hash and the wire.
+          await this.admit(state.request, admitted.token, 'download')
+          signal.throwIfAborted()
+          state.hash.update(frame)
+          state.nextOffset += frame.byteLength
+          signal.throwIfAborted()
+          pull.reply.resolve({ offset: pull.offset, done: false, bytes: new Uint8Array(frame) })
+          // `pending` stays occupied until the reply is out — a racing pull
+          // is refused, never queued or double-served.
+          state.pending = undefined
+        }
+        // The commit pull is returned UNANSWERED: its wire frame resolves
+        // only after the channel's ordered cleanup and the final admission
+        // — `finishDownload` owns that ordering.
+        state.finalPull = await this.waitForPull(state, signal)
+        // The commit pull arrived — prove the grant once more before the
+        // trailing EOF + recheck I/O commits the transfer.
+        await this.admit(state.request, admitted.token, 'download')
+        signal.throwIfAborted()
+        return state.finalPull
+      })
+  }
+
+  /**
+   * Wait for one pull — the consume loop's rendezvous with `downloadNext`.
+   * An idle window with no pull aborts the transfer `timeout`-coded; the
+   * caller's signal rejection and the timer are both detached in `finally`.
+   */
+  private waitForPull(state: DownloadTransfer, signal: AbortSignal): Promise<DownloadPull> {
+    if (state.pending !== undefined) return Promise.resolve(state.pending)
+    const waiter = Promise.withResolvers<DownloadPull>()
+    state.waiter = waiter
+    const idle = setTimeout(() => state.controller.abort(new RemoteFilesError('timeout')), REMOTE_FILES_DOWNLOAD_LIMITS.idleMs)
+    idle.unref()
+    const onAbort = (): void => {
+      waiter.reject(signal.reason instanceof Error ? signal.reason : new RemoteFilesError('cancelled'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    return waiter.promise.finally(() => {
+      clearTimeout(idle)
+      signal.removeEventListener('abort', onAbort)
+      if (state.waiter === waiter) state.waiter = undefined
+    })
+  }
+
+  /**
+   * One exact wire frame: `length` bytes out of strictly bounded sequential
+   * SFTP READs — each bounded by the preview block size because a server may
+   * refuse or cap a larger single READ — concatenated ONLY into the one
+   * 256 KiB frame buffer, never a whole-file host buffer. EOF before the
+   * count is `file-changed`; the read-request cap is `invalid-download`.
+   */
+  private async readDownloadBlock(state: DownloadTransfer, client: SftpClient, handle: Buffer, offset: number, length: number, signal: AbortSignal): Promise<Uint8Array> {
+    const frame = new Uint8Array(length)
+    for (let filled = 0; filled < length;) {
+      signal.throwIfAborted()
+      // `>=` reserves the final request slot for the trailing EOF probe:
+      // data READs stop at 512 of the 513-request budget.
+      if (++state.reads >= REMOTE_FILES_DOWNLOAD_LIMITS.maxReadRequests) throw new RemoteFilesError('invalid-download')
+      const want = Math.min(REMOTE_FILE_PREVIEW_LIMITS.blockBytes, length - filled)
+      const chunk = await client.readDownload(handle, offset + filled, want)
+      signal.throwIfAborted()
+      if (chunk === undefined) throw new RemoteFilesError('file-changed')
+      if (chunk.byteLength < 1 || chunk.byteLength > want) throw new RemoteFilesError('invalid-download')
+      frame.set(chunk, filled)
+      filled += chunk.byteLength
+    }
+    return frame
+  }
+
+  /** Settle every awaiter from the run's terminal state and forget the transfer. */
+  private finishDownload(state: DownloadTransfer, error: unknown): void {
+    if (state.settled) return
+    state.settled = true
+    clearTimeout(state.deadline)
+    this.downloads.delete(state.transferId)
+    const failure = error === undefined ? undefined
+      : (this.translateError(error) ?? new RemoteFilesError('connection-failed'))
+    if (!state.readySettled) {
+      state.readySettled = true
+      state.ready.reject(failure ?? new RemoteFilesError('connection-failed'))
+    }
+    if (failure === undefined) {
+      // Ordered cleanup finished: the commit frame answers LAST, after the
+      // channel close and the final ordered admission inside `execute`.
+      const final = state.finalPull ?? state.pending
+      if (final !== undefined) {
+        final.reply.resolve({
+          offset: state.size, done: true, bytes: new Uint8Array(0),
+          sha256: state.hash?.digest('hex') ?? '',
+        })
+      }
+    } else {
+      state.pending?.reply.reject(failure)
+      state.finalPull?.reply.reject(failure)
+    }
+    state.pending = undefined
+    state.finalPull = undefined
+    state.waiter?.reject(failure ?? new RemoteFilesError('connection-failed'))
+    state.waiter = undefined
+  }
+
+  /**
+   * The shared execution frame for `list`, `read`, `search` and `download`
+   * (ADR-0053 P3, ADR-0054 P4/P5): per-purpose
    * slot pool and deadline, the abort race, and the owned-lifecycle contract —
    * a claimed slot is held until the work actually unwinds, never when the
    * race merely returned early.
    */
   private async execute<T>(
-    purpose: 'list' | 'read',
+    purpose: 'list' | 'read' | 'search' | 'download',
     request: RemoteFilesListRequest,
     callerSignal: AbortSignal | undefined,
     consume: (client: SftpClient, admitted: AdmittedGrant, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    const limits = purpose === 'read' ? REMOTE_FILE_PREVIEW_LIMITS : REMOTE_FILES_LIMITS
+    const limits = purpose === 'read' ? REMOTE_FILE_PREVIEW_LIMITS
+      : purpose === 'search' ? REMOTE_FILES_SEARCH_LIMITS
+        : purpose === 'download' ? REMOTE_FILES_DOWNLOAD_LIMITS : REMOTE_FILES_LIMITS
     if (!this.live) throw new RemoteFilesError('provider-unavailable')
     // 0 waiting: a request that cannot start immediately never queues.
     if (this.active[purpose] >= limits.concurrent) throw new RemoteFilesError('resource-budget')
@@ -438,7 +816,7 @@ export class RemoteFilesService {
     stateAbort: AbortController,
     callerSignal: AbortSignal | undefined,
     deadline: AbortController,
-    purpose: 'list' | 'read',
+    purpose: 'list' | 'read' | 'search' | 'download',
     consume: (client: SftpClient, admitted: AdmittedGrant, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     signal.throwIfAborted()
@@ -523,7 +901,7 @@ export class RemoteFilesService {
         // the final admission (idempotent with the finally's cleanup), with
         // the recheck listener still attached for the duration of the close.
         // The handle itself is already closed strictly inside consume.
-        if (purpose === 'read') {
+        if (purpose !== 'list') {
           await closeOwned()
           signal.throwIfAborted()
         }
@@ -571,7 +949,7 @@ export class RemoteFilesService {
   private async admit(
     request: { readonly sessionId: string; readonly environmentId: string; readonly rootId: string; readonly authorization: string },
     expectedToken?: string,
-    purpose: 'list' | 'read' = 'list',
+    purpose: 'list' | 'read' | 'search' | 'download' = 'list',
   ): Promise<AdmittedGrant> {
     return await this.registry.withRemoteFilesRead(
       request.sessionId,
@@ -627,6 +1005,26 @@ export class RemoteFilesService {
             throw new RemoteFilesError('preview-not-authorized')
           }
         }
+        // The search gate is likewise enforced AT THE OPERATION: the live
+        // transport/version flag plus the `fileSearch` opt-in on every
+        // admission — a non-invalidating refusal, since search loss must
+        // never tear down the browsed tree (ADR-0054 P5).
+        if (purpose === 'search') {
+          if (!this.previewEnabled()) throw new RemoteFilesError('capability-unsupported')
+          if (binding.fileSearch !== 'stable-path' || !binding.actions.includes('read')) {
+            throw new RemoteFilesError('search-not-authorized')
+          }
+        }
+        // The download gate (ADR-0054 P4): the live transport/version flag
+        // plus the `fileDownload` opt-in on every admission — including the
+        // re-admission before each frame pull. Non-invalidating: losing the
+        // flag never tears the browsed tree down.
+        if (purpose === 'download') {
+          if (!this.previewEnabled()) throw new RemoteFilesError('capability-unsupported')
+          if (binding.fileDownload !== 'stable-path' || !binding.actions.includes('read')) {
+            throw new RemoteFilesError('download-not-authorized')
+          }
+        }
         return { path: binding.path, environmentDigest: endpoint.environmentDigest, token }
       },
     )
@@ -676,7 +1074,46 @@ export class RemoteFilesService {
    * strict CLOSE while the channel is still live. Post-open anomalies are
    * `file-changed`, never a re-run of the first-pass vocabulary.
    */
-  private async readFile(client: SftpClient, admitted: AdmittedGrant, relativePath: string, signal: AbortSignal): Promise<RemoteFilesReadContent> {
+  private async readFile(client: SftpClient, admitted: AdmittedGrant, relativePath: string, signal: AbortSignal,
+    maxBytes: number = REMOTE_FILE_PREVIEW_LIMITS.bytes): Promise<RemoteFilesReadContent> {
+    const verified = await this.withVerifiedFile(client, admitted, relativePath, signal, maxBytes,
+      (handle, offset, length) => client.readPreview(handle, offset, length),
+      async (handle, size) => {
+        const bytes = new Uint8Array(size)
+        for (let offset = 0, requests = 0; offset < bytes.byteLength;) {
+          signal.throwIfAborted()
+          if (++requests >= REMOTE_FILE_PREVIEW_LIMITS.maxReadRequests) throw new RemoteFilesError('invalid-content')
+          const length = Math.min(bytes.byteLength - offset, REMOTE_FILE_PREVIEW_LIMITS.blockBytes)
+          const chunk = await client.readPreview(handle, offset, length)
+          signal.throwIfAborted()
+          if (chunk === undefined) throw new RemoteFilesError('file-changed')
+          if (chunk.byteLength < 1 || chunk.byteLength > length) throw new RemoteFilesError('invalid-content')
+          bytes.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        return bytes
+      })
+    return {
+      kind: 'file', size: verified.size, complete: true,
+      ...(verified.mtime === undefined ? {} : { modifiedAt: verified.mtime }), bytes: verified.value,
+    }
+  }
+
+  /**
+   * The verified-file frame both `readFile` and the download transfer share:
+   * canonical parent probe (reusing the listing's root/ancestor assertions),
+   * LSTAT + realpath on the target, strict read-only OPEN, FSTAT, the
+   * caller's `consume`, an exact trailing EOF probe, FSTAT and path probes
+   * again before publication, then a strict CLOSE while the channel is
+   * still live. Post-open anomalies are `file-changed`, never a re-run of
+   * the first-pass vocabulary.
+   */
+  private async withVerifiedFile<T>(
+    client: SftpClient, admitted: AdmittedGrant, relativePath: string, signal: AbortSignal,
+    maxBytes: number,
+    read: (handle: Buffer, offset: number, length: number) => Promise<Buffer | undefined>,
+    consume: (handle: Buffer, size: number, signal: AbortSignal) => Promise<T>,
+  ): Promise<{ size: number; mtime?: number; value: T }> {
     const slash = relativePath.lastIndexOf('/')
     const parent = slash < 0 ? '' : relativePath.slice(0, slash)
     const name = relativePath.slice(slash + 1)
@@ -695,7 +1132,7 @@ export class RemoteFilesService {
       if ((attrs.flags & 0x7ffffff0) !== 0 || attrs.size === undefined || !Number.isSafeInteger(attrs.size) || attrs.size < 0) {
         throw new RemoteFilesError('invalid-content')
       }
-      if (attrs.size > REMOTE_FILE_PREVIEW_LIMITS.bytes) {
+      if (attrs.size > maxBytes) {
         if (post) throw new RemoteFilesError('file-changed')
         throw new RemoteFilesError('file-too-large')
       }
@@ -752,26 +1189,15 @@ export class RemoteFilesService {
       signal.throwIfAborted()
       const opened = checkFileAttrs(await client.fstatPreview(handle).catch((error: unknown) => { throw fileError(error, true) }), true)
       compare(before, opened)
-      const bytes = new Uint8Array(opened.size)
-      for (let offset = 0, requests = 0; offset < bytes.byteLength;) {
-        signal.throwIfAborted()
-        if (++requests >= REMOTE_FILE_PREVIEW_LIMITS.maxReadRequests) throw new RemoteFilesError('invalid-content')
-        const length = Math.min(bytes.byteLength - offset, REMOTE_FILE_PREVIEW_LIMITS.blockBytes)
-        const chunk = await client.readPreview(handle, offset, length)
-        signal.throwIfAborted()
-        if (chunk === undefined) throw new RemoteFilesError('file-changed')
-        if (chunk.byteLength < 1 || chunk.byteLength > length) throw new RemoteFilesError('invalid-content')
-        bytes.set(chunk, offset)
-        offset += chunk.byteLength
-      }
+      const value = await consume(handle, opened.size, signal)
       signal.throwIfAborted()
-      if (await client.readPreview(handle, bytes.byteLength, 1) !== undefined) throw new RemoteFilesError('file-changed')
+      if (await read(handle, opened.size, 1) !== undefined) throw new RemoteFilesError('file-changed')
       signal.throwIfAborted()
       compare(opened, checkFileAttrs(await client.fstatPreview(handle).catch((error: unknown) => { throw fileError(error, true) }), true))
       compare(opened, await targetAttrs(true))
       signal.throwIfAborted()
       succeeded = true
-      return { kind: 'file', size: opened.size, complete: true, ...(opened.mtime === undefined ? {} : { modifiedAt: opened.mtime }), bytes }
+      return { size: opened.size, ...(opened.mtime === undefined ? {} : { mtime: opened.mtime }), value }
     } finally {
       if (!signal.aborted) {
         if (succeeded) await client.closePreview(handle)
@@ -815,6 +1241,16 @@ export class RemoteFilesService {
     if (callerSignal?.aborted) return new RemoteFilesError('cancelled')
     if (deadline?.signal.aborted === true) return new RemoteFilesError('timeout')
     if (this.shutdown.signal.aborted || !this.live) return new RemoteFilesError('provider-unavailable')
+    return this.translateError(error) ?? new RemoteFilesError('connection-failed')
+  }
+
+  /**
+   * The error-type half of {@link normalize} — everything that is not an
+   * abort/timeout/shutdown outcome — reused by the search callbacks so an
+   * in-descendant SFTP failure arrives at the algorithm as the same
+   * RemoteFilesError vocabulary `list`/`read` would surface.
+   */
+  private translateError(error: unknown): RemoteFilesError | undefined {
     if (error instanceof RemoteFilesError) return error
     if (error instanceof RemoteAdmissionError) return new RemoteFilesError(ADMISSION_CODES[error.code] ?? 'provider-unavailable')
     if (error instanceof SftpStatusError) {
@@ -826,6 +1262,6 @@ export class RemoteFilesService {
     if (error instanceof SftpInvalidContent) return new RemoteFilesError('invalid-content')
     if (error instanceof SftpConnectionLost) return new RemoteFilesError('connection-lost')
     if (error instanceof SshEnvironmentError) return new RemoteFilesError(environmentCode(error.code))
-    return new RemoteFilesError('connection-failed')
+    return undefined
   }
 }

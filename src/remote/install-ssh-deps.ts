@@ -197,6 +197,9 @@ function runDsh(file: string, args: readonly string[], options: { readonly cwd: 
     let stderr = ''
     let timedOut = false
     let settled = false
+    let closeCode: number | null | undefined
+    let waitingForKill = false
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined
 
     // A detached child leaves the terminal's foreground process group, so an
     // interactive Ctrl+C would otherwise orphan the package manager while it
@@ -224,36 +227,37 @@ function runDsh(file: string, args: readonly string[], options: { readonly cwd: 
       process.on(signal, listener)
     }
 
-    const finish = (result: { code: number | null; stdout: string; stderr: string; timedOut: boolean }): void => {
+    const finish = (code: number | null): void => {
       if (settled) return
       settled = true
       clearTimeout(timeout)
+      clearTimeout(cleanupTimer)
       removeForwarders()
-      resolvePromise(result)
+      resolvePromise({ code, stdout, stderr, timedOut })
     }
 
     const timeout = setTimeout(() => {
       timedOut = true
+      waitingForKill = true
       killTree(child, 'SIGTERM')
       // Closing the pipes from this side unblocks settlement even when a
       // descendant keeps its inherited copies open: 'close' can fire as soon
       // as the direct child is reaped, and the descendant's next write fails.
       child.stdout?.destroy()
       child.stderr?.destroy()
-      // The escalation chain deliberately completes even when the operation
-      // settles earlier: a package manager that ignored SIGTERM still has to
-      // die, or it keeps the profile writer lock and defeats the retry.
-      const forceKill = setTimeout(() => {
+      // The standalone installer must stay alive through escalation even
+      // when the direct child has already closed. Its process group can
+      // still own the Profile writer lock until the remaining members exit.
+      cleanupTimer = setTimeout(() => {
         killTree(child, 'SIGKILL')
-        const backstop = setTimeout(() => {
-          // SIGKILL is unconditional on POSIX, so reaching this line means the
-          // platform never reported the exit. Settle anyway: a hung pipe must
-          // not pin the profile-write queue open forever.
-          finish({ code: null, stdout, stderr, timedOut })
-        }, 2_000)
-        backstop.unref()
+        waitingForKill = false
+        if (closeCode === undefined) {
+          // Bound settlement even if the platform never reports close.
+          cleanupTimer = setTimeout(() => finish(null), 2_000)
+        } else {
+          finish(closeCode)
+        }
       }, 2_000)
-      forceKill.unref()
     }, options.timeoutMs)
     timeout.unref()
     child.stdout?.setEncoding('utf8')
@@ -261,12 +265,14 @@ function runDsh(file: string, args: readonly string[], options: { readonly cwd: 
     child.stdout?.on('data', (chunk: string) => { stdout = boundedAppend(stdout, chunk) })
     child.stderr?.on('data', (chunk: string) => { stderr = boundedAppend(stderr, chunk) })
     child.once('error', error => {
+      if (timedOut) return
       clearTimeout(timeout)
       removeForwarders()
       reject(error)
     })
     child.once('close', code => {
-      finish({ code, stdout, stderr, timedOut })
+      closeCode = code
+      if (!waitingForKill) finish(code)
     })
   })
 }
