@@ -10,7 +10,7 @@ import { WindowsCredentialStore } from '../src/remote/personal/windows-credentia
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { recordWindowsKnownHost } from '../src/remote/personal/windows-ssh-files.ts'
 import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.ts'
-import { withWindowsKeyBootstrap } from '../src/remote/initiator/windows-access-key.ts'
+import { withWindowsKeyBootstrap, withWindowsPasswordBootstrap } from '../src/remote/initiator/windows-access-key.ts'
 import { editManagementAccessKey } from '../src/remote/initiator/management-access-key.ts'
 import { RemoteOperationError } from '../src/remote/personal/operations.ts'
 
@@ -20,13 +20,14 @@ vi.mock('../src/remote/personal/config.ts', async importOriginal => {
 })
 vi.mock('../src/remote/initiator/windows-access-key.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/remote/initiator/windows-access-key.ts')>()
-  return { ...actual, withWindowsKeyBootstrap: vi.fn() }
+  return { ...actual, withWindowsKeyBootstrap: vi.fn(), withWindowsPasswordBootstrap: vi.fn() }
 })
 vi.mock('../src/remote/initiator/management-access-key.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/remote/initiator/management-access-key.ts')>()
   return { ...actual, editManagementAccessKey: vi.fn() }
 })
 const bootstrap = vi.mocked(withWindowsKeyBootstrap)
+const passwordBootstrap = vi.mocked(withWindowsPasswordBootstrap)
 const edit = vi.mocked(editManagementAccessKey)
 const saveConfig = vi.mocked(savePersonalConfig)
 
@@ -77,6 +78,17 @@ const call = async (registry: unknown, revision = 1, environmentId = 'dev-box'):
 function mockSuccessfulTransport(captures: { privateKey?: Buffer } = {}): void {
   bootstrap.mockImplementation(async (target, _assert, use, onRemoteStart) => {
     captures.privateKey = Buffer.from(target.privateKey)
+    return await use(async () => {
+      onRemoteStart?.()
+      return { stdout: '', stderr: '' }
+    }, ['-T', '-F', 'pinned', 'dsh-dev-box'])
+  })
+  edit.mockResolvedValue(undefined)
+}
+
+function mockSuccessfulPasswordTransport(captures: { password?: Buffer } = {}): void {
+  passwordBootstrap.mockImplementation(async (target, _assert, use, onRemoteStart) => {
+    captures.password = Buffer.from(target.password)
     return await use(async () => {
       onRemoteStart?.()
       return { stdout: '', stderr: '' }
@@ -141,12 +153,13 @@ describe.skipIf(process.platform !== 'win32')('Windows sshAccessKeyInstall endpo
     await savePersonalConfig(host.personalPath, { ...current, revision: 2, environments: [aliasTarget] }, 1)
     await expect(call(host.registry, 2)).rejects.toMatchObject({ code: 'credential-kind-mismatch' })
 
-    const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', 'never-read')
+    const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', `never${String.fromCharCode(10)}usable`)
     const passwordTarget: PersonalEnvironment = { ...current.environments[0]!, credential: { kind: 'managed', credentialId: password.id } }
     const aliased = loadPersonalConfig(host.personalPath)
     await savePersonalConfig(host.personalPath, { ...aliased, revision: 3, environments: [passwordTarget] }, 2)
-    await expect(call(host.registry, 3)).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    await expect(call(host.registry, 3)).rejects.toMatchObject({ code: 'credential-kind-mismatch' })
     expect(bootstrap).not.toHaveBeenCalled()
+    expect(passwordBootstrap).not.toHaveBeenCalled()
     expect(edit).not.toHaveBeenCalled()
     const metadata = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
     expect(metadata.some(entry => entry.purpose === 'access-key')).toBe(false)
@@ -261,6 +274,37 @@ describe.skipIf(process.platform !== 'win32')('Windows sshAccessKeyInstall endpo
     expect(loadPersonalConfig(host.personalPath).revision).toBe(1)
   })
 
+  it('uses the exact pinned password for rollback after a deterministic pre-publish commit failure', async (context) => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const host = await fixture()
+    const syntheticPassword = 'rollback-synthetic-password'
+    const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', syntheticPassword)
+    const current = loadPersonalConfig(host.personalPath)
+    await savePersonalConfig(host.personalPath, {
+      ...current,
+      revision: 2,
+      environments: [{ ...current.environments[0]!, credential: { kind: 'managed', credentialId: password.id } }],
+    }, 1)
+    const captures: { password?: Buffer } = {}
+    mockSuccessfulPasswordTransport(captures)
+    saveConfig.mockImplementationOnce(async () => {
+      throw new Error('synthetic pre-publish commit failure')
+    })
+    await expect(call(host.registry, 2)).rejects.toMatchObject({ code: 'personal-config-invalid' })
+    expect(passwordBootstrap).toHaveBeenCalledTimes(2)
+    expect(bootstrap).not.toHaveBeenCalled()
+    expect(edit).toHaveBeenCalledTimes(2)
+    expect(edit.mock.calls[0]![3]).toBe('install')
+    expect(edit.mock.calls[1]![3]).toBe('remove')
+    expect(edit.mock.calls[1]![2].id).toBe(edit.mock.calls[0]![2].id)
+    expect(captures.password?.toString('utf8')).toBe(syntheticPassword)
+    expect(passwordBootstrap.mock.calls[0]![0].password.every(byte => byte === 0)).toBe(true)
+    expect(passwordBootstrap.mock.calls[1]![0].password.every(byte => byte === 0)).toBe(true)
+    const metadata = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
+    expect(metadata.filter(entry => entry.purpose === 'access-key')).toHaveLength(0)
+    expect(loadPersonalConfig(host.personalPath).revision).toBe(2)
+  })
+
   it('keeps the generated key and never rolls back when publication was attempted but unconfirmed', async (context) => {
     if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
     const host = await fixture()
@@ -303,6 +347,94 @@ describe.skipIf(process.platform !== 'win32')('Windows sshAccessKeyInstall endpo
     expect(credential.kind === 'managed' ? credential.accessKeyId : undefined).toMatch(/^[0-9a-f]{12}$/u)
     const metadata = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
     expect(metadata.filter(entry => entry.purpose === 'access-key')).toHaveLength(1)
+  })
+
+  it('refuses unsupported password byte shapes before generation or dial', async (context) => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const host = await fixture()
+    mockSuccessfulPasswordTransport()
+    const unsupported = [
+      `bad${String.fromCharCode(0)}shape`,
+      `bad${String.fromCharCode(13)}shape`,
+      '密'.repeat(1369),
+    ]
+    let revision = 2
+    for (const value of unsupported) {
+      const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', value)
+      const current = loadPersonalConfig(host.personalPath)
+      await savePersonalConfig(host.personalPath, {
+        ...current,
+        revision,
+        environments: [{ ...current.environments[0]!, credential: { kind: 'managed', credentialId: password.id } }],
+      }, revision - 1)
+      const failure = await call(host.registry, revision).catch(error => error)
+      expect(failure).toMatchObject({ code: 'credential-kind-mismatch' })
+      expect(String(failure.message)).not.toContain(value)
+      revision += 1
+    }
+    expect(passwordBootstrap).not.toHaveBeenCalled()
+    expect(edit).not.toHaveBeenCalled()
+    const metadata = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
+    expect(metadata.some(entry => entry.purpose === 'access-key')).toBe(false)
+  })
+
+  it('installs through the exact pinned password buffer without exposing plaintext', async (context) => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const host = await fixture()
+    const syntheticPassword = 'printable-synthetic-password'
+    const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', syntheticPassword)
+    const current = loadPersonalConfig(host.personalPath)
+    await savePersonalConfig(host.personalPath, {
+      ...current,
+      revision: 2,
+      environments: [{ ...current.environments[0]!, credential: { kind: 'managed', credentialId: password.id } }],
+    }, 1)
+    const captures: { password?: Buffer } = {}
+    mockSuccessfulPasswordTransport(captures)
+    const answer = await call(host.registry, 2)
+    expect(answer.revision).toBe(3)
+    expect(passwordBootstrap).toHaveBeenCalledTimes(1)
+    expect(bootstrap).not.toHaveBeenCalled()
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(edit.mock.calls[0]![3]).toBe('install')
+    expect(captures.password?.toString('utf8')).toBe(syntheticPassword)
+    const target = passwordBootstrap.mock.calls[0]![0]
+    expect(target.password.every(byte => byte === 0)).toBe(true)
+    expect(JSON.stringify(answer)).not.toContain(syntheticPassword)
+    const stored = loadPersonalConfig(host.personalPath)
+    const credential = stored.environments[0]!.credential
+    const accessKeyId = credential.kind === 'managed' ? credential.accessKeyId : undefined
+    expect(accessKeyId).toMatch(/^[0-9a-f]{12}$/u)
+    expect(edit.mock.calls[0]![2].id).toBe(accessKeyId)
+    expect(edit.mock.calls[0]![2].publicKey).toContain(` dsh-${accessKeyId}`)
+    const metadata = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
+    expect(metadata.some(entry => entry.id === accessKeyId && entry.purpose === 'access-key' && entry.environmentId === 'dev-box')).toBe(true)
+  })
+
+  it('refuses password target drift before any remote send and cleans the generated key', async (context) => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const host = await fixture()
+    const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', 'drift-probe-password')
+    const current = loadPersonalConfig(host.personalPath)
+    await savePersonalConfig(host.personalPath, {
+      ...current,
+      revision: 2,
+      environments: [{ ...current.environments[0]!, credential: { kind: 'managed', credentialId: password.id } }],
+    }, 1)
+    passwordBootstrap.mockImplementation(async (_target, _assert, use) => {
+      const shiftedConfig = loadPersonalConfig(host.personalPath)
+      await savePersonalConfig(host.personalPath, {
+        ...shiftedConfig,
+        revision: 3,
+        environments: [{ ...shiftedConfig.environments[0]!, endpoint: { ...shiftedConfig.environments[0]!.endpoint, hostname: 'other.internal' } }],
+      }, 2)
+      return await use(async () => ({ stdout: '', stderr: '' }), ['-T', '-F', 'pinned', 'dsh-dev-box'])
+    })
+    await expect(call(host.registry, 2)).rejects.toMatchObject({ code: 'personal-config-conflict' })
+    expect(edit).not.toHaveBeenCalled()
+    expect(passwordBootstrap).toHaveBeenCalledTimes(1)
+    const metadata = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
+    expect(metadata.some(entry => entry.purpose === 'access-key')).toBe(false)
   })
 
   it('keeps C backends and missing original credentials deferred or not-found before any local generation', async (context) => {

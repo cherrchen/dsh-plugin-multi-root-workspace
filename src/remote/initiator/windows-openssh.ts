@@ -25,21 +25,30 @@ const quote = (value: string): string => `'${value.replaceAll("'", "'" + String.
  * selectors such as `-G` or `-s`; they always precede the alias, and the
  * remote command/subsystem name follows it.
  */
-export function windowsOpenSshSessionArgs(alias: string, config?: string, flags: readonly string[] = []): string[] {
+export function windowsOpenSshSessionArgs(alias: string, config?: string, flags: readonly string[] = [], auth: 'key' | 'password-bootstrap' = 'key'): string[] {
   if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,127}$/u.test(alias)) throw new Error('Invalid SSH alias')
   if (config !== undefined && (!windowsAbsoluteLocal(config) || config.includes(String.fromCharCode(0)))) {
     throw new Error('Managed SSH config requires an absolute local Windows path')
   }
+  const authentication = auth === 'password-bootstrap'
+    ? ['-o', 'BatchMode=no', '-o', 'PubkeyAuthentication=no', '-o', 'PreferredAuthentications=password', '-o', 'PasswordAuthentication=yes', '-o', 'KbdInteractiveAuthentication=no', '-o', 'NumberOfPasswordPrompts=1', '-o', 'IdentityFile=none', '-o', 'IdentityAgent=none']
+    : ['-o', 'BatchMode=yes', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no']
 
   return [
     '-T', ...(config === undefined ? [] : ['-F', config]), ...flags,
-    '-o', 'BatchMode=yes', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
+    ...authentication,
     '-o', 'StrictHostKeyChecking=yes', '-o', 'KnownHostsCommand=none', '-o', 'VerifyHostKeyDNS=no',
     '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes', '-o', 'UpdateHostKeys=no',
     '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'ConnectTimeout=10',
     '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
     '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ControlPersist=no', alias,
   ]
+}
+
+/** Password bootstrap is the one scoped exception to the default key-only
+ * noninteractive argv; it is still fixed, pinned, and single-purpose. */
+export function windowsOpenSshPasswordBootstrapArgs(alias: string, config: string): string[] {
+  return windowsOpenSshSessionArgs(alias, config, [], 'password-bootstrap')
 }
 
 /** Force every OpenSSH child noninteractive while preserving agent/identity configuration. */

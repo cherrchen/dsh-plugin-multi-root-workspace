@@ -1,17 +1,28 @@
 /** B private-key bootstrap staging: synthetic protected keys and local `ssh -G` parsing only; no network/operator files. */
-import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { PassThrough, Writable } from 'node:stream'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.ts'
-import { withWindowsKeyBootstrap, type WindowsBootstrapTarget } from '../src/remote/initiator/windows-access-key.ts'
+import { withWindowsKeyBootstrap, withWindowsPasswordBootstrap, type WindowsBootstrapTarget } from '../src/remote/initiator/windows-access-key.ts'
 import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
 import type { PersonalEnvironment } from '../src/remote/personal/config.ts'
 
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return { ...actual, spawn: vi.fn() }
+})
+const spawnMock = vi.mocked(spawn)
+
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrw-winboot-')); dirs.push(dir); return dir }
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => {
+  spawnMock.mockReset()
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 const environment: PersonalEnvironment = {
   environmentId: 'dev-box', platform: 'linux',
@@ -115,6 +126,196 @@ describe.skipIf(process.platform !== 'win32')('Windows access-key bootstrap', ()
     expect(result).toBe('verified')
     expect(called).toBe(true)
     expect(readdirSync(join(target.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-bootstrap-'))).toEqual([])
+  })
+
+  it('stages password-only config and argv without any private-key reference', async (context) => {
+    const target = fixture(context)
+    if (target === undefined) return
+    const password = Buffer.from('printable-synthetic-password', 'utf8')
+    await withWindowsPasswordBootstrap({
+      environment: target.environment,
+      knownHost: target.knownHost,
+      password,
+      credentialRoot: target.credentialRoot,
+    }, () => {}, async (_exec, argv) => {
+      const secrets = join(target.credentialRoot, 'secrets')
+      const names = readdirSync(secrets).filter(name => name.startsWith('.dsh-bootstrap-'))
+      expect(names.map(name => name.split('.').at(-1)).sort()).toEqual(['config', 'known_hosts'])
+      const config = readFileSync(join(secrets, names.find(name => name.endsWith('.config'))!), 'utf8')
+      expect(config).toContain('IdentityFile none')
+      expect(config).toContain('IdentityAgent none')
+      expect(config).toContain('BatchMode no')
+      expect(config).toContain('PreferredAuthentications password')
+      expect(config).not.toContain('.key')
+      expect(config).not.toContain('PRIVATE KEY')
+      const words = argv.join(' ')
+      expect(words).toContain('BatchMode=no')
+      expect(words).toContain('PubkeyAuthentication=no')
+      expect(words).toContain('PreferredAuthentications=password')
+      expect(words).toContain('PasswordAuthentication=yes')
+      expect(words).toContain('NumberOfPasswordPrompts=1')
+      expect(words).toContain('IdentityFile=none')
+      expect(words).toContain('IdentityAgent=none')
+      expect(words).toContain('StrictHostKeyChecking=yes')
+      expect(words).not.toContain('BatchMode=yes')
+      return 'checked'
+    })
+    expect(password.every(byte => byte === 0)).toBe(false)
+    password.fill(0)
+    expect(readdirSync(join(target.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-bootstrap-'))).toEqual([])
+  })
+
+  it('rejects invalid UTF-8 password bytes before staging or invoking the callback', async (context) => {
+    const target = fixture(context)
+    if (target === undefined) return
+    const password = Buffer.from([0xff])
+    let called = false
+    await expect(withWindowsPasswordBootstrap({
+      environment: target.environment,
+      knownHost: target.knownHost,
+      password,
+      credentialRoot: target.credentialRoot,
+    }, () => {}, async () => {
+      called = true
+      return undefined
+    })).rejects.toMatchObject({ code: 'credential-generation-failed' })
+    expect(called).toBe(false)
+    password.fill(0)
+    expect(readdirSync(join(target.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-bootstrap-') || name.startsWith('.dsh-askpass-'))).toEqual([])
+  })
+
+  it('passes only a protected file reference to password Askpass and accepts a consumed secret', async (context) => {
+    const target = fixture(context)
+    if (target === undefined) return
+    const password = Buffer.from('consume-me-synthetic', 'utf8')
+    let current: { child: EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: Writable; kill: ReturnType<typeof vi.fn> }; input: () => string } | undefined
+    spawnMock.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: Writable; kill: ReturnType<typeof vi.fn> }
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      let input = ''
+      child.stdin = new Writable({
+        write(chunk, _encoding, callback) {
+          input += Buffer.from(chunk).toString('utf8')
+          callback()
+        },
+      })
+      child.kill = vi.fn()
+      current = { child, input: () => input }
+      return child as never
+    })
+    process.env.COMPLUS_DSH_TEST_INJECTION = 'injected'
+    process.env.SSH_AUTH_SOCK = 'implicit-agent-probe'
+    try {
+      await withWindowsPasswordBootstrap({
+        environment: target.environment,
+        knownHost: target.knownHost,
+        password,
+        credentialRoot: target.credentialRoot,
+      }, () => {}, async (exec, argv) => {
+        const publicLine = 'ssh-ed25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= dsh-0123456789ab'
+        const pending = exec('ssh', [...argv, 'fixed-editor-script'], { input: `${publicLine}${String.fromCharCode(10)}` })
+        expect(spawnMock).toHaveBeenCalledTimes(1)
+        const [, args, options] = spawnMock.mock.calls[0]!
+        const env = (options as { env: NodeJS.ProcessEnv }).env
+        expect(args.join(' ')).not.toContain(password.toString('utf8'))
+        expect(JSON.stringify(env)).not.toContain(password.toString('utf8'))
+        expect(env.SSH_ASKPASS_REQUIRE).toBe('force')
+        expect(env.DISPLAY).toBe('dsh')
+        expect(env.SSH_AUTH_SOCK).toBeUndefined()
+        expect(Object.keys(env).some(key => key.toLowerCase().startsWith('complus_'))).toBe(false)
+        const secretPath = env.DSH_SSH_SECRET_FILE!
+        const exePath = env.SSH_ASKPASS!
+        expect(existsSync(exePath)).toBe(true)
+        expect(existsSync(secretPath)).toBe(true)
+        expect(secretPath).not.toBe(exePath)
+        expect(current?.input()).toBe(`${publicLine}${String.fromCharCode(10)}`)
+        current?.child.stdout.write(`dsh-access-key-ok${String.fromCharCode(10)}`)
+        unlinkSync(secretPath)
+        current?.child.emit('close', 0)
+        await expect(pending).resolves.toEqual({ stdout: `dsh-access-key-ok${String.fromCharCode(10)}`, stderr: '' })
+        return undefined
+      })
+    } finally {
+      delete process.env.COMPLUS_DSH_TEST_INJECTION
+      delete process.env.SSH_AUTH_SOCK
+      password.fill(0)
+    }
+    expect(readdirSync(join(target.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-askpass-') || name.startsWith('.dsh-bootstrap-'))).toEqual([])
+  })
+
+  it('times out password SSH with a fixed error and cleans exact staged files', async (context) => {
+    const target = fixture(context)
+    if (target === undefined) return
+    const password = Buffer.from('timeout-synthetic', 'utf8')
+    spawnMock.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: Writable; kill: ReturnType<typeof vi.fn> }
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback() } })
+      child.kill = vi.fn(() => {
+        queueMicrotask(() => child.emit('close', 1))
+        return true
+      })
+      return child as never
+    })
+    try {
+      const outcome = await withWindowsPasswordBootstrap({
+        environment: target.environment,
+        knownHost: target.knownHost,
+        password,
+        credentialRoot: target.credentialRoot,
+      }, () => {}, async (exec, argv) => {
+        vi.useFakeTimers()
+        try {
+          const pending = exec('ssh', [...argv, 'fixed-editor-script'], { input: 'probe' })
+          const rejection = expect(pending).rejects.toThrow('Windows password bootstrap SSH failed')
+          await vi.advanceTimersByTimeAsync(30_000)
+          await rejection
+          return 'timeout'
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+      expect(outcome).toBe('timeout')
+    } finally {
+      password.fill(0)
+    }
+    expect(readdirSync(join(target.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-askpass-') || name.startsWith('.dsh-bootstrap-'))).toEqual([])
+  })
+
+  it('rejects an unconsumed one-shot password secret and cleans exact staged files', async (context) => {
+    const target = fixture(context)
+    if (target === undefined) return
+    const password = Buffer.from('unconsumed-synthetic', 'utf8')
+    let current: { child: EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: Writable; kill: ReturnType<typeof vi.fn> } } | undefined
+    spawnMock.mockImplementation(() => {
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: Writable; kill: ReturnType<typeof vi.fn> }
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback() } })
+      child.kill = vi.fn()
+      current = { child }
+      return child as never
+    })
+    try {
+      const outcome = await withWindowsPasswordBootstrap({
+        environment: target.environment,
+        knownHost: target.knownHost,
+        password,
+        credentialRoot: target.credentialRoot,
+      }, () => {}, async (exec, argv) => {
+        const pending = exec('ssh', [...argv, 'fixed-editor-script'], { input: `probe${String.fromCharCode(10)}` })
+        current?.child.stdout.write(`dsh-access-key-ok${String.fromCharCode(10)}`)
+        current?.child.emit('close', 0)
+        await expect(pending).rejects.toMatchObject({ code: 'credential-kind-mismatch' })
+        return 'denied'
+      })
+      expect(outcome).toBe('denied')
+    } finally {
+      password.fill(0)
+    }
+    expect(readdirSync(join(target.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-askpass-') || name.startsWith('.dsh-bootstrap-'))).toEqual([])
   })
 
   it('rejects a mismatched host pin before staging or invoking the callback', async (context) => {

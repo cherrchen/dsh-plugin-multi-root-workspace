@@ -1,5 +1,6 @@
 /** Windows-native personal SSH endpoints: only explicitly implemented scoped operations. */
 import { createHash } from 'node:crypto'
+import { isUtf8 } from 'node:buffer'
 import { win32 } from 'node:path'
 import type { MultiRootRegistry } from '../../registry.ts'
 import { primaryKey } from '../../roots.ts'
@@ -19,7 +20,7 @@ import { validManagementHost } from '../initiator/management-host-key-scan.ts'
 import { RemoteOperationError, type ScannedHostKey } from './operations.ts'
 import { CredentialError, type CredentialView } from './credentials.ts'
 import { editManagementAccessKey, validateManagementAccessKey } from '../initiator/management-access-key.ts'
-import { withWindowsKeyBootstrap } from '../initiator/windows-access-key.ts'
+import { withWindowsKeyBootstrap, withWindowsPasswordBootstrap } from '../initiator/windows-access-key.ts'
 import type { SshCall, SshSettingsCall, SshStateView } from '../personal-contract.ts'
 import type { PersonalEnvironment } from './config.ts'
 import { parseSshConfigAliases } from './ssh-files.ts'
@@ -85,10 +86,8 @@ const browseIdentityFailure = (): RemoteAdmissionError =>
 const credentialMissing = (): RemoteAdmissionError =>
   new RemoteAdmissionError('credential-not-found', 'the SSH credential was not found')
 
-/** Access exact protected managed browse bytes once, guarantee key zeroing, and avoid creating proof-only base64 copies. */
-function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, credentialRoot: string, use: (key: Buffer, knownHost: string) => T, missingMaterial: () => RemoteAdmissionError = browseMaterialFailure): T {
-  if (environment.credential.kind !== 'managed') throw browseMaterialFailure()
-  let keyBytes: Buffer | undefined
+/** Read the exact single managed known_hosts line without changing the opaque browse error policy. */
+function readWindowsManagedKnownHost(environment: PersonalEnvironment, credentialRoot: string): string {
   try {
     const knownHostsPath = win32.join(credentialRoot, 'known_hosts')
     const files = openWindowsPersonalFiles(knownHostsPath)
@@ -105,10 +104,23 @@ function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, c
       candidates.push(trimmed)
     }
     if (candidates.length !== 1) throw browseIdentityFailure()
+    return candidates[0]!
+  } catch (error) {
+    if (error instanceof RemoteAdmissionError || error instanceof ManifestError) throw error
+    throw browseMaterialFailure()
+  }
+}
+
+/** Access exact protected managed browse bytes once, guarantee key zeroing, and avoid creating proof-only base64 copies. */
+function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, credentialRoot: string, use: (key: Buffer, knownHost: string) => T, missingMaterial: () => RemoteAdmissionError = browseMaterialFailure): T {
+  if (environment.credential.kind !== 'managed') throw browseMaterialFailure()
+  let keyBytes: Buffer | undefined
+  try {
+    const knownHost = readWindowsManagedKnownHost(environment, credentialRoot)
     const id = environment.credential.accessKeyId ?? environment.credential.credentialId
     keyBytes = new WindowsCredentialStore(credentialRoot, undefined, undefined, false).readKey(id)
     if (keyBytes === undefined || keyBytes.length === 0) throw missingMaterial()
-    return use(keyBytes, candidates[0]!)
+    return use(keyBytes, knownHost)
   } catch (error) {
     if (error instanceof RemoteAdmissionError || error instanceof ManifestError) throw error
     throw browseMaterialFailure()
@@ -326,10 +338,9 @@ async function installWindowsEnvironmentAccessKey(
   const originalId = target.credential.credentialId
   const originalRecord = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false).list().find(entry => entry.id === originalId)
   if (originalRecord === undefined) throw credentialMissing()
-  if (originalRecord.kind === 'password') throw deferred()
-  if (originalRecord.kind !== 'key') throw credentialMissing()
+  if (originalRecord.kind !== 'key' && originalRecord.kind !== 'password') throw credentialMissing()
 
-  let privateKey: Buffer | undefined
+  let material: Buffer | undefined
   let generated: CredentialView | undefined
   let generatedKeyBytes: Buffer | undefined
   let generatedKeyDigest = ''
@@ -338,11 +349,15 @@ async function installWindowsEnvironmentAccessKey(
   let attached = false
   let rolledBack = false
   try {
-    const pinned = withWindowsManagedBrowseMaterial(target, paths.credentialRoot, (key, knownHost) => ({
-      privateKey: Buffer.from(key), knownHost,
-    }), credentialMissing)
-    privateKey = pinned.privateKey
-    const knownHost = pinned.knownHost
+    const knownHost = readWindowsManagedKnownHost(target, paths.credentialRoot)
+    const originalStore = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false)
+    material = originalRecord.kind === 'key' ? originalStore.readKey(originalId) : originalStore.readPassword(originalId)
+    if (material === undefined || material.length === 0) throw credentialMissing()
+    if (originalRecord.kind === 'password' && (material.length > 4096 || !isUtf8(material) || material.includes(0) || material.includes(10) || material.includes(13))) {
+      material.fill(0)
+      material = undefined
+      throw new RemoteAdmissionError('credential-kind-mismatch', 'the saved password cannot be used by the one-shot Askpass transport')
+    }
     const managed = target.credential
     const sameAccessTarget = (entry: PersonalEnvironment): boolean => entry.environmentId === target.environmentId
       && entry.credential.kind === 'managed'
@@ -358,9 +373,15 @@ async function installWindowsEnvironmentAccessKey(
       authority.assertCurrent()
       generation.assertCurrent()
       if (!readWindowsPersonalConfig(paths.personalPath).environments.some(sameAccessTarget)) throw shifted()
-      withWindowsManagedBrowseMaterial(target, paths.credentialRoot, (key, line) => {
-        if (privateKey === undefined || !key.equals(privateKey) || line !== knownHost) throw shifted()
-      }, credentialMissing)
+      if (readWindowsManagedKnownHost(target, paths.credentialRoot) !== knownHost || material === undefined) throw shifted()
+      const proofStore = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false)
+      const record = proofStore.list().find(entry => entry.id === originalId)
+      const proof = originalRecord.kind === 'key' ? proofStore.readKey(originalId) : proofStore.readPassword(originalId)
+      try {
+        if (record === undefined || record.kind !== originalRecord.kind || proof === undefined || !proof.equals(material)) throw shifted()
+      } finally {
+        proof?.fill(0)
+      }
     }
 
     const assertGeneratedStillStored = (): void => {
@@ -406,20 +427,22 @@ async function installWindowsEnvironmentAccessKey(
       generatedKeyDigest = createHash('sha256').update(keyBytes).update('\0', 'utf8').update(generated.publicKey, 'utf8').digest('hex')
       assertGeneratedStillStored()
 
-      await withWindowsKeyBootstrap({
-        environment: target,
-        knownHost,
-        privateKey,
-        credentialRoot: paths.credentialRoot,
-      }, assertTarget, async (exec, argv) => {
+      const installUse = async (exec: Parameters<typeof editManagementAccessKey>[0], argv: readonly string[]): Promise<void> => {
         assertTarget()
         if (generated?.publicKey === undefined) throw accessKeyGenerationFailed()
         await editManagementAccessKey(exec, argv, { id: generated.id, publicKey: generated.publicKey }, 'install')
         acknowledged = true
-      }, () => {
+      }
+      const markRemoteStart = (): void => {
         if (generated !== undefined) assertGeneratedStillStored()
         started = true
-      })
+      }
+      const bootstrapTarget = { environment: target, knownHost, credentialRoot: paths.credentialRoot }
+      if (originalRecord.kind === 'key') {
+        await withWindowsKeyBootstrap({ ...bootstrapTarget, privateKey: material! }, assertTarget, installUse, markRemoteStart)
+      } else {
+        await withWindowsPasswordBootstrap({ ...bootstrapTarget, password: material! }, assertTarget, installUse, markRemoteStart)
+      }
     } catch (error) {
       remoteFailure = error
     }
@@ -506,14 +529,15 @@ async function installWindowsEnvironmentAccessKey(
       if (acknowledged) {
         try {
           assertTarget()
-          await withWindowsKeyBootstrap({
-            environment: target,
-            knownHost,
-            privateKey,
-            credentialRoot: paths.credentialRoot,
-          }, assertTarget, async (exec, argv) => {
+          const rollbackUse = async (exec: Parameters<typeof editManagementAccessKey>[0], argv: readonly string[]): Promise<void> => {
             await editManagementAccessKey(exec, argv, { id: key.id, publicKey: key.publicKey! }, 'remove')
-          })
+          }
+          const rollbackTarget = { environment: target, knownHost, credentialRoot: paths.credentialRoot }
+          if (originalRecord.kind === 'key') {
+            await withWindowsKeyBootstrap({ ...rollbackTarget, privateKey: material! }, assertTarget, rollbackUse)
+          } else {
+            await withWindowsPasswordBootstrap({ ...rollbackTarget, password: material! }, assertTarget, rollbackUse)
+          }
           rolledBack = true
         } catch {
           rolledBack = false
@@ -533,7 +557,7 @@ async function installWindowsEnvironmentAccessKey(
   } catch (error) {
     throw fixedAccessKeyError(error)
   } finally {
-    privateKey?.fill(0)
+    material?.fill(0)
     generatedKeyBytes?.fill(0)
   }
 }
