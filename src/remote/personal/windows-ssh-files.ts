@@ -20,7 +20,7 @@ const checkedRoot = (root: string): string => {
   }
 }
 
-function configPathArgument(path: string): string {
+export function windowsSshConfigPathArgument(path: string): string {
   let normalized: string
   try {
     normalized = normalizeWindowsFilePath(path).replaceAll('\\', '/')
@@ -65,7 +65,7 @@ export function readWindowsUserSshConfig(home = homedir()): string {
 /** The one exact managed Include spelling shared by installation and status. */
 export function windowsManagedIncludeLine(credentialRoot: string): string {
   const path = win32.join(checkedRoot(credentialRoot), 'ssh_config')
-  return `Include ${configPathArgument(path)}`
+  return `Include ${windowsSshConfigPathArgument(path)}`
 }
 
 /** Syntactic leading-Include check: only lines before the first Host/Match can authorize the managed file. */
@@ -93,7 +93,7 @@ export function windowsSshConfigLinked(credentialRoot: string, readUserConfig = 
 /** The exact managed ssh_config payload, pure so writers and read-only proofs share one derivation. */
 export function windowsSshConfigText(config: PersonalConfig, credentialRoot: string): string {
   const root = checkedRoot(credentialRoot)
-  const knownHosts = configPathArgument(win32.join(root, 'known_hosts'))
+  const knownHosts = windowsSshConfigPathArgument(win32.join(root, 'known_hosts'))
   const blocks = config.environments.flatMap(environment => {
     if (environment.credential.kind !== 'managed') return []
     const { hostname, user, port } = environment.endpoint
@@ -106,7 +106,7 @@ export function windowsSshConfigText(config: PersonalConfig, credentialRoot: str
       `  HostName ${hostname}`,
       `  Port ${port}`,
       `  User ${user}`,
-      `  IdentityFile ${configPathArgument(win32.join(root, 'keys', id))}`,
+      `  IdentityFile ${windowsSshConfigPathArgument(win32.join(root, 'keys', id))}`,
       '  IdentitiesOnly yes',
       '  IdentityAgent none',
       `  UserKnownHostsFile ${knownHosts}`,

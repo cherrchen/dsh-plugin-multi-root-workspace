@@ -16,7 +16,10 @@ import { isRemoteNodePath } from '../ssh-diagnostics.ts'
 import { SshEnvironmentError } from '../ssh-environment.ts'
 import { loadWindowsInitiatorSelection } from './windows-initiator-selection.ts'
 import { validManagementHost } from '../initiator/management-host-key-scan.ts'
-import type { ScannedHostKey } from './operations.ts'
+import { RemoteOperationError, type ScannedHostKey } from './operations.ts'
+import { CredentialError, type CredentialView } from './credentials.ts'
+import { editManagementAccessKey, validateManagementAccessKey } from '../initiator/management-access-key.ts'
+import { withWindowsKeyBootstrap } from '../initiator/windows-access-key.ts'
 import type { SshCall, SshSettingsCall, SshStateView } from '../personal-contract.ts'
 import type { PersonalEnvironment } from './config.ts'
 import { parseSshConfigAliases } from './ssh-files.ts'
@@ -107,7 +110,7 @@ function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, c
     if (keyBytes === undefined || keyBytes.length === 0) throw missingMaterial()
     return use(keyBytes, candidates[0]!)
   } catch (error) {
-    if (error instanceof RemoteAdmissionError) throw error
+    if (error instanceof RemoteAdmissionError || error instanceof ManifestError) throw error
     throw browseMaterialFailure()
   } finally {
     keyBytes?.fill(0)
@@ -289,6 +292,252 @@ async function installWindowsEnvironmentHelper(
   }
 }
 
+const accessKeyReconcile = (id: string): RemoteAdmissionError =>
+  new RemoteAdmissionError('access-key-reconcile-required', `access-key install could not be reconciled; inspect the original host for key dsh-${id}`)
+
+const accessKeyGenerationFailed = (): CredentialError =>
+  new CredentialError('credential-generation-failed', 'the SSH access key could not be generated or validated')
+
+function fixedAccessKeyError(error: unknown): Error {
+  if (error instanceof RemoteAdmissionError || error instanceof ManifestError || error instanceof CredentialError
+    || error instanceof RemoteOperationError || error instanceof SshEnvironmentError) return error
+  return accessKeyGenerationFailed()
+}
+
+/** Install one generated access key through the exact already authorized B managed private key. */
+async function installWindowsEnvironmentAccessKey(
+  registry: MultiRootRegistry,
+  primary: string | undefined,
+  paths: ReturnType<typeof requireWindowsPersonal>,
+  call: Extract<SshCall | SshSettingsCall, { endpoint: 'sshAccessKeyInstall' }>,
+): Promise<SshStateView> {
+  const generation = captureWindowsManagement(registry, paths)
+  if (generation.initiator.kind !== 'windows-openssh') throw deferred()
+  const authority = captureWindowsPersonalWrite(registry, paths)
+  const initial = readWindowsPersonalConfig(paths.personalPath)
+  const target = initial.environments.find(entry => entry.environmentId === call.environmentId)
+  generation.assertCurrent()
+  authority.assertCurrent()
+  if (target === undefined) throw new RemoteAdmissionError('environment-not-found', 'the SSH environment is not saved')
+  if (target.credential.kind !== 'managed') throw new RemoteAdmissionError('credential-kind-mismatch', 'access-key bootstrap applies to managed credentials only')
+  if (initial.revision !== call.revision) throw shifted()
+  if (target.credential.accessKeyId !== undefined) return state(registry, paths, primary)
+
+  const originalId = target.credential.credentialId
+  const originalRecord = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false).list().find(entry => entry.id === originalId)
+  if (originalRecord === undefined) throw credentialMissing()
+  if (originalRecord.kind === 'password') throw deferred()
+  if (originalRecord.kind !== 'key') throw credentialMissing()
+
+  let privateKey: Buffer | undefined
+  let generated: CredentialView | undefined
+  let generatedKeyBytes: Buffer | undefined
+  let generatedKeyDigest = ''
+  let started = false
+  let acknowledged = false
+  let attached = false
+  let rolledBack = false
+  try {
+    const pinned = withWindowsManagedBrowseMaterial(target, paths.credentialRoot, (key, knownHost) => ({
+      privateKey: Buffer.from(key), knownHost,
+    }), credentialMissing)
+    privateKey = pinned.privateKey
+    const knownHost = pinned.knownHost
+    const managed = target.credential
+    const sameAccessTarget = (entry: PersonalEnvironment): boolean => entry.environmentId === target.environmentId
+      && entry.credential.kind === 'managed'
+      && entry.credential.credentialId === managed.credentialId
+      && entry.credential.accessKeyId === undefined
+      && entry.identityId === target.identityId
+      && entry.hostKey === target.hostKey
+      && entry.platform === target.platform
+      && entry.endpoint.hostname === target.endpoint.hostname
+      && entry.endpoint.user === target.endpoint.user
+      && entry.endpoint.port === target.endpoint.port
+    const assertTarget = (): void => {
+      authority.assertCurrent()
+      generation.assertCurrent()
+      if (!readWindowsPersonalConfig(paths.personalPath).environments.some(sameAccessTarget)) throw shifted()
+      withWindowsManagedBrowseMaterial(target, paths.credentialRoot, (key, line) => {
+        if (privateKey === undefined || !key.equals(privateKey) || line !== knownHost) throw shifted()
+      }, credentialMissing)
+    }
+
+    const assertGeneratedStillStored = (): void => {
+      const expected = generated
+      if (expected === undefined || generatedKeyBytes === undefined) throw accessKeyGenerationFailed()
+      const store = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false)
+      const record = store.list().find(entry => entry.id === expected.id)
+      if (record === undefined || record.kind !== 'key' || record.label !== expected.label
+        || record.purpose !== 'access-key' || record.environmentId !== target.environmentId
+        || record.publicKey !== expected.publicKey || record.fingerprint !== expected.fingerprint) throw shifted()
+      const proof = store.readKey(expected.id)
+      try {
+        if (proof === undefined) throw shifted()
+        const digest = createHash('sha256').update(proof).update('\0', 'utf8').update(expected.publicKey ?? '', 'utf8').digest('hex')
+        if (digest !== generatedKeyDigest || !proof.equals(generatedKeyBytes)) throw shifted()
+      } finally {
+        proof?.fill(0)
+      }
+    }
+
+    const cleanupGeneratedLocal = async (): Promise<void> => {
+      if (generated === undefined) return
+      const id = generated.id
+      await enqueueWindowsManagement(async () => await mutateWindowsLocalCredentials(authority, async (store, inUse) => {
+        await store.remove(id, inUse)
+      }, false))
+    }
+
+    let remoteFailure: unknown
+    try {
+      generated = await enqueueWindowsManagement(async () => await mutateWindowsLocalCredentials(authority, async store => {
+        assertTarget()
+        if (readWindowsPersonalConfig(paths.personalPath).revision !== call.revision) throw shifted()
+        return await store.generate(`env-${target.environmentId}`, { purpose: 'access-key', environmentId: target.environmentId })
+      }, false))
+      assertTarget()
+      if (generated.publicKey === undefined) throw accessKeyGenerationFailed()
+      validateManagementAccessKey(generated.publicKey, generated.id)
+      const store = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false)
+      const keyBytes = store.readKey(generated.id)
+      if (keyBytes === undefined || keyBytes.length === 0) throw accessKeyGenerationFailed()
+      generatedKeyBytes = keyBytes
+      generatedKeyDigest = createHash('sha256').update(keyBytes).update('\0', 'utf8').update(generated.publicKey, 'utf8').digest('hex')
+      assertGeneratedStillStored()
+
+      await withWindowsKeyBootstrap({
+        environment: target,
+        knownHost,
+        privateKey,
+        credentialRoot: paths.credentialRoot,
+      }, assertTarget, async (exec, argv) => {
+        assertTarget()
+        if (generated?.publicKey === undefined) throw accessKeyGenerationFailed()
+        await editManagementAccessKey(exec, argv, { id: generated.id, publicKey: generated.publicKey }, 'install')
+        acknowledged = true
+      }, () => {
+        if (generated !== undefined) assertGeneratedStillStored()
+        started = true
+      })
+    } catch (error) {
+      remoteFailure = error
+    }
+    if (remoteFailure !== undefined) {
+      if (started && generated !== undefined) throw accessKeyReconcile(generated.id)
+      if (!started && generated !== undefined) {
+        try {
+          await cleanupGeneratedLocal()
+        } catch (cleanupError) {
+          throw fixedAccessKeyError(cleanupError)
+        }
+      }
+      throw fixedAccessKeyError(remoteFailure)
+    }
+    if (!acknowledged || generated === undefined || generated.publicKey === undefined) throw accessKeyGenerationFailed()
+
+    const key = generated
+    let publicationAttempted = false
+    const attachOnce = async (revision: number): Promise<void> => {
+      await commitWindowsPersonalConfig(authority, revision, current => {
+        assertTarget()
+        assertGeneratedStillStored()
+        const same = current.environments.find(sameAccessTarget)
+        if (same === undefined || same.credential.kind !== 'managed') throw shifted()
+        const next = {
+          ...current,
+          environments: current.environments.map(entry => entry !== same ? entry : {
+            ...entry,
+            credential: { kind: 'managed' as const, credentialId: same.credential.kind === 'managed' ? same.credential.credentialId : originalId, accessKeyId: key.id },
+          }),
+        }
+        return {
+          next,
+          beforePublish: () => {
+            assertTarget()
+            assertGeneratedStillStored()
+            publicationAttempted = true
+          },
+          afterPublish: async () => {
+            renderWindowsSshConfig(next, paths.credentialRoot)
+          },
+        }
+      })
+    }
+
+    let attachFailure: unknown
+    try {
+      await enqueueWindowsManagement(async () => {
+        try {
+          await attachOnce(call.revision)
+        } catch (error) {
+          if (!(error instanceof ManifestError) || error.code !== 'personal-config-conflict' || publicationAttempted) throw error
+          const current = readWindowsPersonalConfig(paths.personalPath)
+          let retryable = current.revision !== call.revision
+          try {
+            assertTarget()
+          } catch {
+            retryable = false
+          }
+          if (current.environments.some(entry => entry.credential.kind === 'managed' && entry.credential.accessKeyId === key.id)
+            || !current.environments.some(sameAccessTarget)) retryable = false
+          if (!retryable) throw error
+          await attachOnce(current.revision)
+        }
+      })
+      attached = true
+    } catch (error) {
+      attachFailure = error
+    }
+
+    if (attachFailure !== undefined) {
+      let referenced = false
+      try {
+        referenced = readWindowsPersonalConfig(paths.personalPath).environments.some(entry =>
+          entry.credential.kind === 'managed' && entry.credential.accessKeyId === key.id)
+      } catch {
+        throw accessKeyReconcile(key.id)
+      }
+      if (referenced) {
+        attached = true
+        throw shifted()
+      }
+      if (publicationAttempted) throw accessKeyReconcile(key.id)
+      if (acknowledged) {
+        try {
+          assertTarget()
+          await withWindowsKeyBootstrap({
+            environment: target,
+            knownHost,
+            privateKey,
+            credentialRoot: paths.credentialRoot,
+          }, assertTarget, async (exec, argv) => {
+            await editManagementAccessKey(exec, argv, { id: key.id, publicKey: key.publicKey! }, 'remove')
+          })
+          rolledBack = true
+        } catch {
+          rolledBack = false
+        }
+      }
+      if (!rolledBack) throw accessKeyReconcile(key.id)
+      await cleanupGeneratedLocal()
+      throw fixedAccessKeyError(attachFailure)
+    }
+
+    if (!attached) throw shifted()
+    try {
+      return state(registry, paths, primary)
+    } catch {
+      throw shifted()
+    }
+  } catch (error) {
+    throw fixedAccessKeyError(error)
+  } finally {
+    privateKey?.fill(0)
+    generatedKeyBytes?.fill(0)
+  }
+}
+
 /** Local metadata is independent of tool admission and does not dial a backend. */
 function state(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>, primary: string | undefined): SshStateView {
   const config = readWindowsPersonalConfig(paths.personalPath)
@@ -420,6 +669,8 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
     }
     case 'sshHelperInstall':
       return await installWindowsEnvironmentHelper(registry, primary, paths, call)
+    case 'sshAccessKeyInstall':
+      return await installWindowsEnvironmentAccessKey(registry, primary, paths, call)
     case 'sshEnvironmentTest': {
       const generation = captureWindowsManagement(registry, paths)
       const config = readWindowsPersonalConfig(paths.personalPath)

@@ -167,6 +167,18 @@ async function verifyPersonalIdentity(environment: PersonalEnvironment, initiato
   await verifySshHostIdentity(managementEnvironment(environment, initiator), windowsIdentityOptions(testing))
 }
 
+/** Verify one explicit temporary management config/known_hosts pair through the same shared identity proof. */
+export async function verifyWindowsExplicitManagementIdentity(
+  environment: PersonalEnvironment,
+  initiator: Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>,
+  files: { readonly configFile: string; readonly knownHostsFile: string },
+): Promise<void> {
+  await verifySshHostIdentity(
+    managementEnvironment(environment, initiator),
+    windowsIdentityOptions(undefined, { configFile: files.configFile, knownHostsFile: files.knownHostsFile, stamp: '' }),
+  )
+}
+
 const browseIdentityMessages = {
   'account-mismatch': 'the SSH alias resolves a different account',
   'host-key-mismatch': 'the SSH alias resolves a different host key',
