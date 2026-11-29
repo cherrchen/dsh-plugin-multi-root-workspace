@@ -53,6 +53,8 @@ const REQUIRED = [
   'package/runtime/wsl-bridge/bootstrap.cjs',
   'package/runtime/wsl-bridge/package.json',
   'package/runtime/wsl-bridge/package-lock.json',
+  'package/runtime/windows-askpass/Askpass.cs',
+  'package/runtime/windows-askpass/askpass.exe',
   'package/scripts/windows-broker/install.ps1',
   'package/scripts/windows-broker/service.cs',
   'package/scripts/windows-broker/rights.cs',

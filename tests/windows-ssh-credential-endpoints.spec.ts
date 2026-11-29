@@ -94,25 +94,49 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH credential endpoints'
     expect(registry.refreshRemotePersonal).not.toHaveBeenCalled()
   })
 
-  it('rejects malformed and encrypted imports without metadata or orphan key state', async (context) => {
+  it('rejects malformed imports and accepts or rejects encrypted keys by passphrase without leaks or staging residue', async (context) => {
     const { keygen } = windowsOpenSshCommands()
     if (!existsSync(keygen)) context.skip('Windows OpenSSH Client is not installed')
-    fixture = createFixtureWorkspace('windows-credential-import-fail')
+    fixture = createFixtureWorkspace('windows-credential-import-encrypted')
     const host = await personal(emptyConfig())
     const registry = registryFor(host)
     const first = await call(registry, { endpoint: 'sshCredentialPassword', label: 'kept password', password: 'kept-secret' })
     const count = first.credentials.length
 
     await expectCode(call(registry, { endpoint: 'sshCredentialImport', label: 'bad', privateKey: 'not a private key' }), 'credential-import-failed')
+
     const encryptedPath = join(tmp(), 'encrypted-import')
     execFileSync(keygen, ['-q', '-t', 'ed25519', '-N', 'synthetic-passphrase', '-f', encryptedPath], { stdio: 'ignore', timeout: 10000 })
-    await expectCode(call(registry, {
-      endpoint: 'sshCredentialImport', label: 'encrypted', privateKey: readFileSync(encryptedPath, 'utf8'), passphrase: 'synthetic-passphrase',
-    }), 'credential-import-failed')
+    const encrypted = readFileSync(encryptedPath, 'utf8')
+    const importedState = await call(registry, {
+      endpoint: 'sshCredentialImport', label: 'encrypted', privateKey: encrypted, passphrase: 'synthetic-passphrase',
+    })
+    const imported = importedState.credentials.find((entry: any) => entry.label === 'encrypted')
+    expect(imported).toMatchObject({ kind: 'key', label: 'encrypted' })
+    expect(imported.fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/u)
+    expect(JSON.stringify(importedState)).not.toContain('synthetic-passphrase')
+    const finalKey = join(host.credentialRoot, 'keys', imported.id)
+    const derived = execFileSync(keygen, ['-y', '-f', finalKey], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 }).trim()
+    expect(derived.split(/\s+/u).slice(0, 2)).toEqual(imported.publicKey.split(/\s+/u).slice(0, 2))
+
+    const wrongPath = join(tmp(), 'encrypted-wrong')
+    execFileSync(keygen, ['-q', '-t', 'ed25519', '-N', 'right-passphrase', '-f', wrongPath], { stdio: 'ignore', timeout: 10000 })
+    let wrongError: unknown
+    try {
+      await call(registry, {
+        endpoint: 'sshCredentialImport', label: 'wrong encrypted', privateKey: readFileSync(wrongPath, 'utf8'), passphrase: 'wrong-passphrase',
+      })
+    } catch (error) {
+      wrongError = error
+    }
+    expect(wrongError).toMatchObject({ code: 'credential-import-failed' })
+    expect(String((wrongError as Error).message)).not.toContain('wrong-passphrase')
+    expect(String((wrongError as Error).stack)).not.toContain('wrong-passphrase')
 
     const after = new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list()
-    expect(after).toHaveLength(count)
+    expect(after).toHaveLength(count + 1)
     expect(readdirSync(join(host.credentialRoot, 'keys')).filter(name => name.includes('.dsh-key-'))).toEqual([])
+    expect(readdirSync(join(host.credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-askpass-'))).toEqual([])
     expect(loadPersonalConfig(host.personalPath).revision).toBe(1)
   })
 

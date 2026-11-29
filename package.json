@@ -108,6 +108,8 @@
     "scripts/install-ssh-deps.mjs",
     "scripts/initialize-wsl-bridge.mjs",
     "runtime/wsl-bridge/**",
+    "runtime/windows-askpass/askpass.exe",
+    "runtime/windows-askpass/Askpass.cs",
     "scripts/windows-broker/*.ps1",
     "scripts/windows-broker/*.cs",
     "src/auto-review/FORK.md",

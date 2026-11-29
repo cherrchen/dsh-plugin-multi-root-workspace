@@ -258,7 +258,8 @@ export class WindowsCredentialStore {
               if (this.unlock === undefined) throw this.keyFailure(input)
               try {
                 await this.unlock(pending, input.passphrase)
-              } catch {
+              } catch (error) {
+                if (error instanceof CredentialError && error.code === 'credential-store-cleanup-required') throw error
                 throw this.keyFailure(input)
               }
             }

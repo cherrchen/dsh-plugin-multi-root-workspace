@@ -651,3 +651,15 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - 3B Ubuntu 日志可见 locale 缺陷和 WSL 测试夹具失败；Windows 日志可见原生 ACL 夹具失败。这里只记录观测，不声称根因。其余完整门禁均未通过，不能把本切片计为发布证据。
 
 3D-A landing 联合复跑结果已确定：Windows 定向 Vitest 10 文件、148 PASS／5 skip／0 FAIL；5 个 skip 均为 Linux guest-only 用例。因 shell PATH 中没有 `pnpm`，测试、oxlint 与 TypeScript 使用仓库内直接二进制入口运行；`corepack pnpm docs:check` 与 `git diff --check` 均 exit 0。无 live 声明。
+
+## W5 阶段 3D-B1：加密 Windows 私钥导入的一次性 Askpass
+
+基准 `2b2132f`；本切片只开放 Windows 加密私钥导入。访问钥安装、密码登录/引导、C Link、managed 工具准入、CI 重写、VPS/live 验证和发布裁量仍关闭或未做。无操作者文件、真实凭据、网络或远端变更。
+
+| 面 | 已验证事实 | 边界 |
+| --- | --- | --- |
+| 包内 Askpass 构件 | 源码 `runtime/windows-askpass/Askpass.cs` 与 AnyCPU .NET Framework 构件 `runtime/windows-askpass/askpass.exe` 均在包内；构件 4,608 字节，SHA-256 `581492f3a40672767d545c3b688945f7945f52282cbb75019115d4e8cfb303d2`。构建命令为 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /platform:anycpu /optimize+ /out:runtime\windows-askpass\askpass.exe runtime\windows-askpass\Askpass.cs`。 | 运行时不在产品内编译、不从 PATH 查找；经包根锚定读取，64 KiB 上限并复核硬编码 SHA-256。 |
+| 原生兼容性探针 | System32 `OpenSSH_for_Windows_9.5p2` 的 detached 固定 `ssh-keygen -p -f <key> -N ''` 在 `SSH_ASKPASS_REQUIRE=force`、`DISPLAY` 与一次性文件引用下：正确口令 exit 0 且 Askpass 恰 1 次、argc 1；错误口令 exit 255 且恰 1 次；无 Askpass 空输入控制 exit 255 且 0 次。探针未记录口令、key、stdout/stderr。 | 探针使用合成 scratch 并已清理；不是 live/VPS 证据。发现剥离 `ProgramData` 会使 System32 OpenSSH 失败，因此 unlock 子环境保留非空 `SystemRoot`/`ProgramData` 并仅过滤 .NET 注入变量。 |
+| 导入控制 | 只接受凭据根 `keys` 下精确 `.dsh-key-<uuid>` pending basename；口令拒绝空、CR/LF/NUL、超过 1024 UTF-16 code units 或 UTF-8 4096 字节。 staged exe/secret 都在私有 `secrets` 下唯一命名、保护写入并即时捕获状态；secret 由 Askpass 以独占 delete-on-close 打开，成功后必须已消失。keygen 前后复核 key 物理身份，spawn 前复核权限、pending 状态、exe 状态与哈希字节、secret 身份；清理只按已知精确身份删除。 | 错误口令、缺失/篡改构件、stale authority 均固定为 `credential-import-failed`；精确清理失败固定为 `credential-store-cleanup-required`。不暴露原始 stderr、命令行、secret 路径或字节。 |
+| RED→green 与定向验证 | 旧端点用例仍断言加密导入拒绝，第一次运行时正确口令导入已经成功，构成预期行为变化的 RED；更新用例后两个 Windows 凭据文件共 14 PASS／0 FAIL。覆盖正确口令真实 System32 导入、错误口令无元数据、缺失/篡改 artifact 固定失败、stale authority 清理双 stage、错误不含口令、无 `.dsh-askpass-*` 残留；无 unlocker 的 store 仍拒绝加密输入。 | 仍是本机合成 fixture，不包含访问钥安装、密码拨号、CI、VPS 或完整套件。POSIX attach/personal 文件未改。 |
+| 构建与包门禁 | `corepack pnpm lint`、`corepack pnpm typecheck` exit 0；因 `pnpm` 不在 shell PATH，`corepack pnpm build` 的内部递归脚本失败，随后直接运行 `corepack pnpm run build:types && corepack pnpm run bundle` exit 0。用临时 PATH shim 运行 `corepack pnpm pack:check` exit 0，包检查确认 381 个成员且包含两个 Askpass 文件；`corepack pnpm docs:check` 为 0 errors/0 warnings，`git diff --check` exit 0。 | 临时 shim 只解析到 `corepack pnpm`，不属于产品或 Askpass 信任链；无 release/version/lock churn。 |

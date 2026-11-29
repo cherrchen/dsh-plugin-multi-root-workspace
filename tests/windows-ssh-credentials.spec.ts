@@ -2,11 +2,13 @@
  * fixed System32 OpenSSH parsing evidence. All keys, passwords and targets are
  * synthetic temporary fixtures; no network and no operator SSH file is read. */
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { windowsOpenSshCommands, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
+import { unlockWindowsPrivateKey } from '../src/remote/initiator/windows-key-unlock.ts'
 import type { PersonalConfig } from '../src/remote/personal/config.ts'
 import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
@@ -129,6 +131,75 @@ describe.skipIf(process.platform !== 'win32')('Windows credential store', () => 
     await expect(store.remove(generated.id, () => false)).resolves.toBeUndefined()
     expect(existsSync(finalKey)).toBe(false)
     expect(store.list().some(record => record.id === generated.id)).toBe(false)
+  })
+
+  it('cleans both one-shot Askpass stages when authority is stale before spawning', async (context) => {
+    const { keygen } = windowsOpenSshCommands()
+    if (!existsSync(keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const root = tmp()
+    const credentialRoot = join(root, 'credentials')
+    new WindowsCredentialStore(credentialRoot).list()
+    const encryptedPath = join(root, 'authority-encrypted-fixture')
+    execFileSync(keygen, ['-q', '-t', 'ed25519', '-N', 'authority-passphrase', '-f', encryptedPath], { stdio: 'ignore', timeout: 10000 })
+    const encrypted = readFileSync(encryptedPath, 'utf8')
+    const pending = join(credentialRoot, 'keys', `.dsh-key-${randomUUID()}`)
+    const files = openWindowsPersonalFiles(pending)
+    try {
+      files.writeBytes(pending, Buffer.from(encrypted, 'utf8'), false, null)
+    } finally {
+      files.close()
+    }
+
+    await expectCredentialCode(() => unlockWindowsPrivateKey(credentialRoot, pending, 'authority-passphrase', () => {
+      throw new Error('synthetic stale authority')
+    }), 'credential-import-failed')
+    expect(readdirSync(join(credentialRoot, 'secrets')).filter(name => name.startsWith('.dsh-askpass-'))).toEqual([])
+    const proof = openWindowsPersonalFiles(pending)
+    try {
+      expect(proof.readOptionalBytes(pending)?.equals(Buffer.from(encrypted, 'utf8'))).toBe(true)
+    } finally {
+      proof.close()
+    }
+  })
+
+  it('pins the packaged Askpass artifact and treats missing or tampered bytes as a fixed import failure', async () => {
+    const artifactSuffix = join('runtime', 'windows-askpass', 'askpass.exe')
+    const loadWithMock = async (tamper: 'missing' | 'bytes'): Promise<() => unknown> => {
+      vi.resetModules()
+      vi.doMock('node:fs', async importOriginal => {
+        const actual = await importOriginal<typeof import('node:fs')>()
+        let artifactDescriptor = -1
+        return {
+          ...actual,
+          openSync: (path: Parameters<typeof actual.openSync>[0], flags: Parameters<typeof actual.openSync>[1], mode?: Parameters<typeof actual.openSync>[2]) => {
+            const text = String(path)
+            if (text.endsWith(artifactSuffix)) {
+              if (tamper === 'missing') throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+              artifactDescriptor = actual.openSync(path, flags, mode)
+              return artifactDescriptor
+            }
+            return actual.openSync(path, flags, mode)
+          },
+          readSync: (fd: number, buffer: Buffer, offset: number, length: number, position: number | null) => {
+            const count = actual.readSync(fd, buffer, offset, length, position)
+            if (fd === artifactDescriptor && count > 0) buffer[offset] = (buffer[offset] ?? 0) ^ 1
+            return count
+          },
+        }
+      })
+      try {
+        const module = await import('../src/remote/initiator/windows-askpass-artifact.ts')
+        return () => module.readWindowsAskpassArtifact()
+      } finally {
+        vi.doUnmock('node:fs')
+        vi.resetModules()
+      }
+    }
+
+    for (const tamper of ['missing', 'bytes'] as const) {
+      const load = await loadWithMock(tamper)
+      await expectCredentialCode(() => load(), 'credential-import-failed')
+    }
   })
 
   it('re-proves mutation publication after material writes and cleans the orphan on conflict', async () => {

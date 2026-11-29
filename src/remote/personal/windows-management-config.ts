@@ -9,6 +9,7 @@ import type { SshCall } from '../personal-contract.ts'
 import { loadPersonalConfig, savePersonalConfig, type PersonalConfig } from './config.ts'
 import { renderWindowsSshConfig } from './windows-ssh-files.ts'
 import { WindowsCredentialStore } from './windows-credentials.ts'
+import { unlockWindowsPrivateKey } from '../initiator/windows-key-unlock.ts'
 import { loadWindowsInitiatorSelection } from './windows-initiator-selection.ts'
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
 import { withWindowsManagementLock } from './windows-management-lock.ts'
@@ -91,7 +92,13 @@ export async function mutateWindowsLocalCredentials<T>(
     authority.assertCurrent()
     const inUse = (id: string): boolean => readWindowsPersonalConfig(authority.paths.personalPath).environments.some(({ credential }) =>
       credential.kind === 'managed' && (credential.credentialId === id || credential.accessKeyId === id))
-    return await use(new WindowsCredentialStore(authority.paths.credentialRoot, undefined, undefined, initialize, () => authority.assertCurrent()), inUse)
+    return await use(new WindowsCredentialStore(
+      authority.paths.credentialRoot,
+      undefined,
+      async (key, pass) => await unlockWindowsPrivateKey(authority.paths.credentialRoot, key, pass, () => authority.assertCurrent()),
+      initialize,
+      () => authority.assertCurrent(),
+    ), inUse)
   })
 }
 

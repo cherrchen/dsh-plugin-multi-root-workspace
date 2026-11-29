@@ -19,7 +19,6 @@ import { validManagementHost } from '../initiator/management-host-key-scan.ts'
 import type { ScannedHostKey } from './operations.ts'
 import type { SshCall, SshSettingsCall, SshStateView } from '../personal-contract.ts'
 import type { PersonalEnvironment } from './config.ts'
-import { CredentialError } from './credentials.ts'
 import { parseSshConfigAliases } from './ssh-files.ts'
 import { WindowsCredentialStore } from './windows-credentials.ts'
 import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked, windowsSshConfigText } from './windows-ssh-files.ts'
@@ -546,9 +545,6 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
               await store.generate(call.label)
               break
             case 'sshCredentialImport': {
-              if (call.passphrase !== undefined && call.passphrase !== '') {
-                throw new CredentialError('credential-import-failed', 'the private key or passphrase was rejected')
-              }
               await store.importKey(call.label, call.privateKey, call.passphrase === '' ? undefined : call.passphrase)
               break
             }
