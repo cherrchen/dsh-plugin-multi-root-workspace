@@ -1,41 +1,27 @@
-/** Windows-native personal SSH endpoints: only explicitly implemented read-only operations. */
+/** Windows-native personal SSH endpoints: only explicitly implemented scoped operations. */
 import { createHash } from 'node:crypto'
 import { win32 } from 'node:path'
 import type { MultiRootRegistry } from '../../registry.ts'
 import { primaryKey } from '../../roots.ts'
 import { RemoteAdmissionError } from '../contract.ts'
-import { ManifestError } from '../manifest.ts'
+import { checkRemotePath, ManifestError } from '../manifest.ts'
+import { captureWindowsPersonalWrite, commitWindowsPersonalConfig, editWindowsBinding, editWindowsEnvironmentRemoval, readWindowsPersonalConfig, requireWindowsPersonal } from './windows-management-config.ts'
+import { enqueueWindowsManagement } from './windows-management-lock.ts'
+import { buildWindowsEnvironmentSave, requireWindowsHelperForExec, sameWindowsRequestIdentity, validateWindowsEnvironmentIntent, windowsEnvironmentDraft, windowsScanTokensFor } from './windows-management-environments.ts'
+import { listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../initiator/windows-openssh-runtime.ts'
+import { loadWindowsInitiatorSelection } from './windows-initiator-selection.ts'
+import { validManagementHost } from '../initiator/management-host-key-scan.ts'
+import type { ScannedHostKey } from './operations.ts'
 import type { SshCall, SshSettingsCall, SshStateView } from '../personal-contract.ts'
 import type { PersonalEnvironment } from './config.ts'
-import { loadPersonalConfig } from './config.ts'
 import { parseSshConfigAliases } from './ssh-files.ts'
 import { WindowsCredentialStore } from './windows-credentials.ts'
-import { readWindowsUserSshConfig, windowsSshConfigLinked } from './windows-ssh-files.ts'
-import { listWindowsOpenSshDirectories } from '../initiator/windows-openssh-runtime.ts'
+import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked } from './windows-ssh-files.ts'
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
-import type { WslPersonalBrowse } from '../initiator/wsl-bridge-wire.ts'
-
-function requireWindowsPersonal(registry: MultiRootRegistry) {
-  if (!registry.remoteEnabled || registry.remoteMode !== 'personal') {
-    throw new RemoteAdmissionError('remote-personal-unavailable', 'personal SSH management requires the switch on in personal custody mode')
-  }
-  const personalPath = registry.remotePersonalPath
-  const credentialRoot = registry.remoteCredentialRoot
-  if (personalPath === undefined || credentialRoot === undefined) {
-    throw new RemoteAdmissionError('remote-personal-unavailable', 'remoteEnvironments.personalPath / credentialRoot are not configured')
-  }
-  return { personalPath, credentialRoot }
-}
+import type { WslPersonalBrowse, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
 
 const shifted = () => new ManifestError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
 const deferred = () => new RemoteAdmissionError('remote-personal-unavailable', 'this personal operation has no backend for the selected Windows initiator')
-
-function readStateConfig(personalPath: string) {
-  try { return loadPersonalConfig(personalPath) } catch (error) {
-    if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH configuration could not be read')
-    throw error
-  }
-}
 
 /** Capture one wired management generation and freshly re-prove it at every use boundary. */
 function captureWindowsManagement(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>) {
@@ -63,6 +49,20 @@ function captureWindowsManagement(registry: MultiRootRegistry, paths: ReturnType
   return { initiator, runtime, assertCurrent }
 }
 
+/** Resolve one user alias through the selected Windows backend without giving the wire any argv or path control. */
+async function resolveWindowsAliasIdentity(
+  generation: ReturnType<typeof captureWindowsManagement>, alias: string,
+  operation: { readonly signal: AbortSignal; assertCurrent(): void },
+): Promise<{ endpoint: { hostname: string; port: number; user: string }; fingerprint: string } | undefined> {
+  const resolved = generation.initiator.kind === 'wsl'
+    ? await generation.runtime.personalManagement?.resolveIdentity(alias, operation)
+    : generation.initiator.kind === 'windows-openssh'
+      ? await resolveWindowsSshConfigIdentity(alias)
+      : undefined
+  generation.assertCurrent()
+  return resolved
+}
+
 interface WindowsManagedBrowseMaterial {
   readonly managed: NonNullable<WslPersonalBrowse['managed']>
   readonly keyDigest: string
@@ -73,9 +73,11 @@ const browseMaterialFailure = (): RemoteAdmissionError =>
   new RemoteAdmissionError('remote-path-listing-failed', 'the SSH directory listing could not be completed')
 const browseIdentityFailure = (): RemoteAdmissionError =>
   new RemoteAdmissionError('host-identity-unverifiable', 'the SSH host identity could not be verified')
+const credentialMissing = (): RemoteAdmissionError =>
+  new RemoteAdmissionError('credential-not-found', 'the SSH credential was not found')
 
 /** Access exact protected managed browse bytes once, guarantee key zeroing, and avoid creating proof-only base64 copies. */
-function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, credentialRoot: string, use: (key: Buffer, knownHost: string) => T): T {
+function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, credentialRoot: string, use: (key: Buffer, knownHost: string) => T, missingMaterial: () => RemoteAdmissionError = browseMaterialFailure): T {
   if (environment.credential.kind !== 'managed') throw browseMaterialFailure()
   let keyBytes: Buffer | undefined
   try {
@@ -96,7 +98,7 @@ function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, c
     if (candidates.length !== 1) throw browseIdentityFailure()
     const id = environment.credential.accessKeyId ?? environment.credential.credentialId
     keyBytes = new WindowsCredentialStore(credentialRoot, undefined, undefined, false).readKey(id)
-    if (keyBytes === undefined || keyBytes.length === 0) throw browseMaterialFailure()
+    if (keyBytes === undefined || keyBytes.length === 0) throw missingMaterial()
     return use(keyBytes, candidates[0]!)
   } catch (error) {
     if (error instanceof RemoteAdmissionError) throw error
@@ -106,20 +108,46 @@ function withWindowsManagedBrowseMaterial<T>(environment: PersonalEnvironment, c
   }
 }
 
-function readWindowsManagedBrowseMaterial(environment: PersonalEnvironment, credentialRoot: string): WindowsManagedBrowseMaterial {
+function readWindowsManagedBrowseMaterial(environment: PersonalEnvironment, credentialRoot: string, missingMaterial?: () => RemoteAdmissionError): WindowsManagedBrowseMaterial {
   return withWindowsManagedBrowseMaterial(environment, credentialRoot, (keyBytes, knownHost) => ({
     managed: { key: keyBytes.toString('base64'), knownHost },
     keyDigest: createHash('sha256').update(keyBytes).digest('hex'),
     knownHostDigest: createHash('sha256').update(knownHost, 'utf8').digest('hex'),
-  }))
+  }), missingMaterial)
 }
 
-function proveSameWindowsManagedBrowseMaterial(environment: PersonalEnvironment, credentialRoot: string, before: WindowsManagedBrowseMaterial): void {
+function proveSameWindowsManagedBrowseMaterial(environment: PersonalEnvironment, credentialRoot: string, before: WindowsManagedBrowseMaterial, missingMaterial?: () => RemoteAdmissionError): void {
   const after = withWindowsManagedBrowseMaterial(environment, credentialRoot, (keyBytes, knownHost) => ({
     keyDigest: createHash('sha256').update(keyBytes).digest('hex'),
     knownHostDigest: createHash('sha256').update(knownHost, 'utf8').digest('hex'),
-  }))
+  }), missingMaterial)
   if (after.keyDigest !== before.keyDigest || after.knownHostDigest !== before.knownHostDigest) throw browseIdentityFailure()
+}
+
+async function withWindowsManagedMaterialOperation<T>(
+  registry: MultiRootRegistry,
+  generation: ReturnType<typeof captureWindowsManagement>,
+  environment: PersonalEnvironment,
+  credentialRoot: string,
+  use: (operation: { readonly signal: AbortSignal; assertCurrent(): void }, managed: NonNullable<WslPersonalBrowse['managed']> | undefined) => Promise<T>,
+  missingMaterial?: () => RemoteAdmissionError,
+): Promise<T> {
+  const material = environment.credential.kind === 'managed' ? readWindowsManagedBrowseMaterial(environment, credentialRoot, missingMaterial) : undefined
+  generation.assertCurrent()
+  return await withManagementOperation(registry, generation, async operation => {
+    const boundOperation = material === undefined ? operation : {
+      ...operation,
+      assertCurrent: () => {
+        operation.assertCurrent()
+        proveSameWindowsManagedBrowseMaterial(environment, credentialRoot, material)
+      },
+    }
+    try {
+      return await use(boundOperation, material?.managed)
+    } finally {
+      if (material !== undefined) proveSameWindowsManagedBrowseMaterial(environment, credentialRoot, material)
+    }
+  })
 }
 
 async function withManagementOperation<T>(
@@ -145,7 +173,7 @@ async function withManagementOperation<T>(
 
 /** Local metadata is independent of tool admission and does not dial a backend. */
 function state(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>, primary: string | undefined): SshStateView {
-  const config = readStateConfig(paths.personalPath)
+  const config = readWindowsPersonalConfig(paths.personalPath)
   const key = primary === undefined ? undefined : primaryKey(primary)
   const credentials = new WindowsCredentialStore(paths.credentialRoot).list()
   const initiator = registry.remoteInitiator
@@ -167,6 +195,55 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
   const paths = requireWindowsPersonal(registry)
   switch (call.endpoint) {
     case 'sshState': return state(registry, paths, primary)
+    case 'sshHostKeyScan': {
+      if (call.alias === undefined && (!validManagementHost(call.hostname ?? '') || !Number.isInteger(call.port) || call.port < 1 || call.port > 65535)) {
+        throw new RemoteAdmissionError('host-key-scan-failed', 'OpenSSH could not obtain a usable SSH host key')
+      }
+      const generation = captureWindowsManagement(registry, paths)
+      const selectionRevision = loadWindowsInitiatorSelection(paths.personalPath).revision
+      const facts = { initiator: generation.initiator, selectionRevision, paths }
+      return await withManagementOperation(registry, generation, async operation => {
+        generation.assertCurrent()
+        let hostname: string
+        let port: number
+        let user: string | undefined
+        let scanned: readonly ScannedHostKey[] | undefined
+        if (call.alias !== undefined) {
+          const resolved = await resolveWindowsAliasIdentity(generation, call.alias, operation)
+          if (resolved === undefined) throw new RemoteAdmissionError('remote-personal-unavailable', 'the current Windows SSH personal management backend is unavailable')
+          hostname = resolved.endpoint.hostname
+          port = resolved.endpoint.port
+          user = resolved.endpoint.user
+          scanned = [{ type: 'known-hosts', fingerprint: resolved.fingerprint, line: '' }]
+        } else {
+          hostname = call.hostname ?? ''
+          port = call.port
+          scanned = generation.initiator.kind === 'windows-openssh'
+            ? await scanWindowsOpenSshHostKeys(hostname, port, operation.signal)
+            : generation.initiator.kind === 'wsl'
+              ? await generation.runtime.personalManagement?.scanHostKeys(hostname, port, operation)
+              : undefined
+          if (scanned === undefined) throw new RemoteAdmissionError('remote-personal-unavailable', 'the current Windows SSH personal management backend is unavailable')
+        }
+        generation.assertCurrent()
+        const token = windowsScanTokensFor(registry).remember({
+          initiator: facts.initiator,
+          selectionRevision: facts.selectionRevision,
+          paths: facts.paths,
+          hostname,
+          port,
+          ...(call.alias === undefined ? {} : { alias: call.alias, ...(user === undefined ? {} : { user }) }),
+          keys: scanned,
+        })
+        generation.assertCurrent()
+        return {
+          token,
+          keys: scanned.map(({ type, fingerprint }) => ({ type, fingerprint })),
+          ...(call.alias === undefined ? {} : { endpoint: { hostname, port, user: user ?? '' } }),
+        }
+      })
+    }
+
     case 'sshConfigAliases': {
       const generation = captureWindowsManagement(registry, paths)
       if (generation.initiator.kind === 'windows-openssh') {
@@ -183,7 +260,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
         throw new RemoteAdmissionError('remote-path-listing-failed', 'the remote path must be an absolute POSIX path')
       }
       const generation = captureWindowsManagement(registry, paths)
-      const config = readStateConfig(paths.personalPath)
+      const config = readWindowsPersonalConfig(paths.personalPath)
       const environment = config.environments.find(entry => entry.environmentId === call.environmentId)
       generation.assertCurrent()
       if (environment === undefined) throw new RemoteAdmissionError('environment-not-found', 'the SSH environment is not saved')
@@ -198,26 +275,125 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
       }
       const management = generation.runtime.personalManagement
       if (management === undefined) throw deferred()
-      const material = environment.credential.kind === 'managed' ? readWindowsManagedBrowseMaterial(environment, paths.credentialRoot) : undefined
-      generation.assertCurrent()
-      const input: WslPersonalBrowse = {
-        environmentId: environment.environmentId,
-        ...(call.path === undefined ? {} : { path: call.path }),
-        ...(material === undefined ? {} : { managed: material.managed }),
-      }
-      return await withManagementOperation(registry, generation, async operation => {
-        const boundOperation = material === undefined ? operation : {
-          ...operation,
-          assertCurrent: () => {
-            operation.assertCurrent()
-            proveSameWindowsManagedBrowseMaterial(environment, paths.credentialRoot, material)
-          },
+      return await withWindowsManagedMaterialOperation(registry, generation, environment, paths.credentialRoot, async (operation, managed) => {
+        const input: WslPersonalBrowse = {
+          environmentId: environment.environmentId,
+          ...(call.path === undefined ? {} : { path: call.path }),
+          ...(managed === undefined ? {} : { managed }),
         }
+        return await management.listDirectories(input, operation)
+      })
+    }
+    case 'sshBindingSave':
+    case 'sshBindingRemove': {
+      if (primary === undefined) throw new RemoteAdmissionError('panel/bad-request', 'a Workspace binding requires a live session')
+      if (call.endpoint === 'sshBindingSave') {
         try {
-          return await management.listDirectories(input, boundOperation)
-        } finally {
-          if (material !== undefined) proveSameWindowsManagedBrowseMaterial(environment, paths.credentialRoot, material)
+          checkRemotePath(call.binding.path)
+        } catch {
+          throw new RemoteAdmissionError('workspace-invalid', 'the remote Root must be a normalized absolute POSIX path')
         }
+      }
+      const authority = captureWindowsPersonalWrite(registry, paths)
+      return await enqueueWindowsManagement(async () => {
+        await commitWindowsPersonalConfig(authority, call.revision, current => editWindowsBinding(current, primary, call))
+        return state(registry, paths, primary)
+      })
+    }
+    case 'sshEnvironmentTest': {
+      const generation = captureWindowsManagement(registry, paths)
+      const config = readWindowsPersonalConfig(paths.personalPath)
+      const environment = config.environments.find(entry => entry.environmentId === call.environmentId)
+      generation.assertCurrent()
+      if (environment === undefined) throw new RemoteAdmissionError('environment-not-found', 'the SSH environment is not saved')
+      if (generation.initiator.kind === 'windows-openssh') {
+        const initiator = generation.initiator
+        return await withManagementOperation(registry, generation, async operation =>
+          await testWindowsOpenSshEnvironment(config, environment, paths.credentialRoot, {
+            initiator, assertCurrent: operation.assertCurrent, signal: operation.signal,
+          }))
+      }
+      const management = generation.runtime.personalManagement
+      if (management?.testConnection === undefined) throw deferred()
+      return await withWindowsManagedMaterialOperation(registry, generation, environment, paths.credentialRoot, async (operation, managed) => {
+        const input: WslPersonalTest = {
+          environmentId: environment.environmentId,
+          ...(managed === undefined ? {} : { managed }),
+        }
+        return await management.testConnection(input, operation)
+      }, credentialMissing)
+    }
+    case 'sshEnvironmentSave': {
+      const generation = captureWindowsManagement(registry, paths)
+      const authority = captureWindowsPersonalWrite(registry, paths)
+      const selectionRevision = loadWindowsInitiatorSelection(paths.personalPath).revision
+      const facts = { initiator: generation.initiator, selectionRevision, paths }
+      return await enqueueWindowsManagement(async () => {
+        generation.assertCurrent()
+        authority.assertCurrent()
+        const current = readWindowsPersonalConfig(paths.personalPath)
+        validateWindowsEnvironmentIntent(current, call)
+        const draft = windowsEnvironmentDraft(call)
+        const mayReuse = sameWindowsRequestIdentity(
+          current.environments.find(environment => environment.environmentId === draft.environmentId), draft,
+        ) && current.environments.find(environment => environment.environmentId === draft.environmentId)?.hostKey === call.fingerprint
+        requireWindowsHelperForExec(current.environments, draft, call.fingerprint)
+        if (call.hostKeyToken === undefined && !mayReuse) {
+          throw new RemoteAdmissionError('host-key-token-required', 'confirm a new host key scan when the SSH identity changes')
+        }
+        if (draft.credential.kind === 'ssh-config') {
+          const alias = draft.credential.alias
+          const resolved = await withManagementOperation(registry, generation, async operation =>
+            await resolveWindowsAliasIdentity(generation, alias, operation))
+          if (resolved === undefined) throw new RemoteAdmissionError('remote-personal-unavailable', 'the current Windows SSH personal management backend is unavailable')
+          generation.assertCurrent()
+          authority.assertCurrent()
+          if (resolved.fingerprint !== call.fingerprint) {
+            throw new RemoteAdmissionError('host-key-mismatch', 'the confirmed fingerprint does not match the SSH alias')
+          }
+          if (call.hostKeyToken === undefined
+            && (resolved.endpoint.hostname !== draft.endpoint.hostname || resolved.endpoint.port !== draft.endpoint.port || resolved.endpoint.user !== draft.endpoint.user)) {
+            throw new RemoteAdmissionError('host-key-mismatch', 'the saved target no longer matches the SSH alias')
+          }
+          draft.endpoint = resolved.endpoint
+        }
+        if (call.hostKeyToken !== undefined) {
+          windowsScanTokensFor(registry).peek(call.hostKeyToken, facts, {
+            hostname: draft.endpoint.hostname,
+            port: draft.endpoint.port,
+            ...(draft.credential.kind === 'ssh-config' ? { alias: draft.credential.alias, user: draft.endpoint.user } : {}),
+            fingerprint: call.fingerprint,
+          })
+        }
+        await commitWindowsPersonalConfig(authority, call.revision, config => {
+          const built = buildWindowsEnvironmentSave(config, call, draft, paths.credentialRoot)
+          return {
+            next: built.next,
+            beforePublish: () => {
+              generation.assertCurrent()
+              const lines = call.hostKeyToken === undefined ? undefined : windowsScanTokensFor(registry).consume(call.hostKeyToken, facts, {
+                hostname: draft.endpoint.hostname,
+                port: draft.endpoint.port,
+                ...(draft.credential.kind === 'ssh-config' ? { alias: draft.credential.alias, user: draft.endpoint.user } : {}),
+                fingerprint: call.fingerprint,
+              })
+              if (draft.credential.kind === 'managed' && lines !== undefined) {
+                recordWindowsKnownHost(paths.credentialRoot, draft.endpoint.hostname, draft.endpoint.port, lines)
+              }
+              if (draft.credential.kind === 'managed' || built.previous?.credential.kind === 'managed') {
+                renderWindowsSshConfig(built.next, paths.credentialRoot)
+              }
+            },
+          }
+        })
+        return state(registry, paths, primary)
+      })
+    }
+    case 'sshEnvironmentRemove': {
+      const authority = captureWindowsPersonalWrite(registry, paths)
+      return await enqueueWindowsManagement(async () => {
+        await commitWindowsPersonalConfig(authority, call.revision, current => editWindowsEnvironmentRemoval(current, call.environmentId, paths))
+        return state(registry, paths, primary)
       })
     }
     default: throw deferred()

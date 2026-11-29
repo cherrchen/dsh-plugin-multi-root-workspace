@@ -2,6 +2,7 @@
 import { RemoteAdmissionError } from '../contract.ts'
 import { ManifestError } from '../manifest.ts'
 import { loadWindowsInitiatorSelection, saveWindowsInitiatorSelection } from '../personal/windows-initiator-selection.ts'
+import { enqueueWindowsManagement } from '../personal/windows-management-lock.ts'
 import type { WindowsInitiatorIdentity } from './identity.ts'
 import type { SshInitiatorSelectRequest, SshInitiatorView } from '../personal-contract.ts'
 
@@ -55,7 +56,12 @@ export async function selectWindowsInitiator(source: WindowsInitiatorSettingsSou
   if (request.choice?.kind === 'wsl' && !source.remoteWslRuntimeDistributions.includes(request.choice.distribution)) {
     throw new RemoteAdmissionError('wsl-distribution-untrusted', 'the selected WSL distribution has no trusted runtime row')
   }
-  await saveWindowsInitiatorSelection(path, request.revision, request.choice)
+  await enqueueWindowsManagement(async () => await saveWindowsInitiatorSelection(path, request.revision, request.choice, () => {
+    if (source.remotePersonalPath !== path) throw new ManifestError('personal-config-conflict', 'the Windows SSH management store changed; reload and retry')
+    if (request.choice?.kind === 'wsl' && !source.remoteWslRuntimeDistributions.includes(request.choice.distribution)) {
+      throw new RemoteAdmissionError('wsl-distribution-untrusted', 'the selected WSL distribution has no trusted runtime row')
+    }
+  }))
   await source.refreshRemotePersonal()
   const view = windowsInitiatorView(source)
   if (view === undefined) throw new RemoteAdmissionError('remote-personal-unavailable', 'the Windows SSH initiator selection is unavailable on this platform')

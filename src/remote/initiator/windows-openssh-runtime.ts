@@ -9,6 +9,7 @@ import { resolveSshHostIdentity, SshEnvironmentError, SshEnvironmentManager, ver
 import { managedAlias, toDeploymentManifest, type PersonalConfig, type PersonalEnvironment } from '../personal/config.ts'
 import { installHelper, RemoteOperationError, testConnection, type ConnectionTest, type HelperInstallResult, type SshOperationArgsBuilder } from '../personal/operations.ts'
 import { CommandExecutionError, type ExecFile } from '../personal/credentials.ts'
+import { HelperInstallError } from '../personal/helper-error.ts'
 import { openWindowsOpenSshControl } from './windows-openssh-control.ts'
 import { openWindowsPersonalFiles } from '../personal/windows-config-file.ts'
 import { proveWindowsManagedSshFiles } from '../personal/windows-ssh-files.ts'
@@ -17,6 +18,7 @@ import { SftpClient } from '../sftp.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshFixtureOptions, windowsOpenSshSessionArgs } from './windows-openssh.ts'
 import type { WindowsInitiatorIdentity } from './identity.ts'
 import { browseManagementDirectories } from './management-directory-listing.ts'
+import { scanManagementHostKeys } from './management-host-key-scan.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './contract.ts'
 
 export interface WindowsOpenSshRuntimeOptions extends Pick<SshEnvironmentManagerOptions, 'manifest' | 'logger' | 'gate' | 'resolveGate' | 'managedKnownHostsFile'> {
@@ -34,6 +36,7 @@ const physicalCommand = (file: string): string => {
   const commands = windowsOpenSshCommands()
   if (file === 'ssh') return commands.ssh
   if (file === 'ssh-keygen') return commands.keygen
+  if (file === 'ssh-keyscan') return commands.keyscan
   throw new Error('Unsupported Windows OpenSSH command')
 }
 
@@ -41,8 +44,10 @@ const physicalCommand = (file: string): string => {
 const executeWindowsOpenSsh = (file: string, args: readonly string[], inputOrOptions?: WindowsExecInput) => new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
   const options = typeof inputOrOptions === 'object' && inputOrOptions !== null ? inputOrOptions : undefined
   const input = typeof inputOrOptions === 'string' ? inputOrOptions : options?.input
+  const environment = windowsOpenSshEnv()
+  if (options?.env?.LC_ALL === 'C') environment.LC_ALL = 'C'
   const child = execFile(physicalCommand(file), [...args], {
-    encoding: 'utf8', env: windowsOpenSshEnv(), windowsHide: true,
+    encoding: 'utf8', env: environment, windowsHide: true,
     timeout: options?.timeoutMs ?? 10_000, maxBuffer: 16 * 1024 * 1024,
   }, (error, stdout, stderr) => {
     if (error !== null) {
@@ -128,6 +133,11 @@ function windowsIdentityOptions(testing?: WindowsOpenSshRuntimeOptions['testing'
   }
 }
 
+/** Direct host-key scan through the fixed System32 OpenSSH keyscan/keygen pair; no user config or arbitrary argv. */
+export async function scanWindowsOpenSshHostKeys(hostname: string, port: number, signal: AbortSignal) {
+  return await scanManagementHostKeys(windowsOpenSshExec, hostname, port, signal)
+}
+
 /** Resolve an ordinary Windows OpenSSH alias for scan/save surfaces without trusting saved state as part of the proof. */
 export async function resolveWindowsSshConfigIdentity(alias: string): Promise<{ endpoint: { hostname: string; port: number; user: string }; fingerprint: string }> {
   try {
@@ -175,28 +185,27 @@ const browseListingError = (): RemoteOperationError =>
  * is deliberately outside the sanitized SFTP/identity boundary; every process,
  * ACL, key, or packet failure is a fixed RPC-safe diagnostic.
  */
-export async function listWindowsOpenSshDirectories(
-  config: PersonalConfig,
-  environment: PersonalEnvironment,
-  credentialRoot: string,
-  requested: string | undefined,
-  operation: {
-    readonly initiator: Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>
-    assertCurrent(): void
-    readonly signal: AbortSignal
-  },
-): Promise<RemoteDirectoryListing> {
+type WindowsPersonalOperation = {
+  readonly initiator: Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>
+  assertCurrent(): void
+  readonly signal: AbortSignal
+}
+
+async function prepareWindowsPersonalTarget(
+  config: PersonalConfig, environment: PersonalEnvironment, credentialRoot: string, operation: WindowsPersonalOperation,
+  missingKey: () => Error = browseListingError,
+): Promise<{ readonly alias: string; readonly managed: WindowsManagedIdentityFiles | undefined; readonly assertCurrent: () => void }> {
   operation.assertCurrent()
-  const proveManaged = (): WindowsManagedIdentityFiles | undefined => {
+  const proveManaged = (missingKeyError: () => Error): WindowsManagedIdentityFiles | undefined => {
     if (environment.credential.kind !== 'managed') return undefined
     try {
       return proveWindowsManagedSshFiles(config, environment, credentialRoot)
     } catch (error) {
-      if (error instanceof SshEnvironmentError && error.code === 'remote-path-listing-failed') throw browseListingError()
+      if (error instanceof SshEnvironmentError && error.code === 'remote-path-listing-failed') throw missingKeyError()
       throw browseIdentityError('host-identity-unverifiable')
     }
   }
-  const managed = proveManaged()
+  const managed = proveManaged(missingKey)
   const alias = managedAlias(environment)
   try {
     await verifySshHostIdentity(
@@ -207,11 +216,23 @@ export async function listWindowsOpenSshDirectories(
     const code = error instanceof SshEnvironmentError && Object.hasOwn(browseIdentityMessages, error.code) ? error.code as BrowseIdentityCode : 'host-identity-unverifiable'
     throw browseIdentityError(code)
   }
-  const proveSameManaged = (): void => {
-    if (managed !== undefined && proveManaged()?.stamp !== managed.stamp) throw browseIdentityError('host-identity-unverifiable')
+  const assertCurrent = (): void => {
+    operation.assertCurrent()
+    operation.signal.throwIfAborted()
+    if (managed !== undefined && proveManaged(browseListingError)?.stamp !== managed.stamp) throw browseIdentityError('host-identity-unverifiable')
   }
-  operation.assertCurrent()
-  proveSameManaged()
+  assertCurrent()
+  return { alias, managed, assertCurrent }
+}
+
+export async function listWindowsOpenSshDirectories(
+  config: PersonalConfig,
+  environment: PersonalEnvironment,
+  credentialRoot: string,
+  requested: string | undefined,
+  operation: WindowsPersonalOperation,
+): Promise<RemoteDirectoryListing> {
+  const { alias, managed, assertCurrent: proveSameManaged } = await prepareWindowsPersonalTarget(config, environment, credentialRoot, operation)
 
   let client: SftpClient
   try {
@@ -226,6 +247,42 @@ export async function listWindowsOpenSshDirectories(
   operation.assertCurrent()
   proveSameManaged()
   return listing
+}
+
+/** Test one saved Windows personal target through fixed System32 OpenSSH argv; diagnostics are cloned RPC-safe values with no process cause. */
+export async function testWindowsOpenSshEnvironment(
+  config: PersonalConfig,
+  environment: PersonalEnvironment,
+  credentialRoot: string,
+  operation: WindowsPersonalOperation,
+): Promise<ConnectionTest> {
+  const { alias, managed, assertCurrent } = await prepareWindowsPersonalTarget(config, environment, credentialRoot, operation,
+    () => new SshEnvironmentError('credential-not-found', 'the SSH credential was not found'))
+  const classifiedExec: ExecFile = async (file, args, options) => {
+    if (file !== 'ssh') throw new Error('unsupported test executable')
+    assertCurrent()
+    try {
+      const result = await windowsOpenSshExec(file, args, options)
+      assertCurrent()
+      return result
+    } catch (error) {
+      assertCurrent()
+      if (error instanceof CommandExecutionError) {
+        const stderr = typeof (error as { processStderr?: unknown }).processStderr === 'string' ? (error as unknown as { processStderr: string }).processStderr : ''
+        throw new CommandExecutionError(error.exitCode, error.systemCode, error.timedOut, stderr, undefined)
+      }
+      throw error
+    }
+  }
+  try {
+    const result = await testConnection(classifiedExec, environment, credentialRoot, () => windowsOpenSshSessionArgs(alias, managed?.configFile))
+    assertCurrent()
+    return result
+  } catch (error) {
+    assertCurrent()
+    if (error instanceof HelperInstallError) throw new HelperInstallError(error.code, error.message, error.details)
+    throw error
+  }
 }
 
 /**

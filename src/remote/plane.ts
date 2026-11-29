@@ -20,7 +20,7 @@ import { resolveWindowsInitiator, type WslRuntimePaths } from './initiator/windo
 import { loadWindowsInitiatorSelection } from './personal/windows-initiator-selection.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './initiator/contract.ts'
 import type { SshCapability } from '../compat/dsh-version.ts'
-import { loadPersonalManifest, type PersonalManifest } from './personal/config.ts'
+import { loadPersonalManifest, loadWindowsPersonalConfigForSnapshot, type PersonalManifest } from './personal/config.ts'
 import { findBinding, grantState, remoteDomainSpec, REMOTE_TABLE_NAME, type PersistedRemoteGrants } from './records.ts'
 import { RemoteClient, RemoteServer, type RemoteRequestTimeouts } from './protocol.ts'
 
@@ -497,6 +497,23 @@ export class RemoteControlPlane {
     }
   }
 
+  /** Until protected Link proof exists, never admit or register a Windows managed-credential environment as a tool target. */
+  private requireWindowsManagedToolLink(environmentId: string): void {
+    if (process.platform !== 'win32' || !this.enabled || this.mode !== 'personal') return
+    const snapshot = this.personalSnapshot
+    if (snapshot === undefined) throw new RemoteAdmissionError('remote-unavailable', 'the protected Windows SSH configuration is unavailable')
+    let managed: boolean
+    try {
+      const record = loadWindowsPersonalConfigForSnapshot(snapshot).environments.find(entry => entry.environmentId === environmentId)
+      if (record === undefined) throw new RemoteAdmissionError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+      managed = record.credential.kind === 'managed'
+    } catch {
+      throw new RemoteAdmissionError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+    }
+    this.validateWindowsAdmissionCurrent()
+    if (managed) throw new RemoteAdmissionError('ssh-config-not-linked', 'Windows managed SSH tools require the protected configuration link')
+  }
+
   /** Revalidate the protected Windows facts at an owner admission/commit boundary. */
   validateWindowsAdmissionCurrent(): void {
     if (process.platform !== 'win32' || !this.enabled || this.mode !== 'personal') return
@@ -557,6 +574,7 @@ export class RemoteControlPlane {
     if (found === undefined || bindingDigest(found.environment, found.binding) !== digest) {
       throw new RemoteAdmissionError('binding-changed', 'the deployment binding changed while the endpoint was being verified; retry the add')
     }
+    this.requireWindowsManagedToolLink(ref.environmentId)
     const grants = this.grantsOf(key)
     const existing = grants.findIndex(grant => grant.environmentId === ref.environmentId && grant.rootId === ref.rootId)
     const record: RemoteGrant = {
@@ -627,6 +645,7 @@ export class RemoteControlPlane {
       const state = grantState(manifest, key, grant)
       if (state === 'revoked') throw new RemoteAdmissionError('endpoint-revoked', `the remote grant for ${ref.environmentId}:${ref.rootId} was revoked`)
       if (state === 'withheld') throw new RemoteAdmissionError('endpoint-withheld', `the remote grant for ${ref.environmentId}:${ref.rootId} is withheld pending re-registration`)
+      this.requireWindowsManagedToolLink(ref.environmentId)
       identities.push([ref.environmentId, ref.rootId, grant.grantId ?? grant.addedAt, grant.bindingDigest, grant.verifiedTarget])
       return {
         environmentId: ref.environmentId, rootId: ref.rootId, displayPath: grant.displayPath,
@@ -685,6 +704,7 @@ export class RemoteControlPlane {
     this.requireOwner()
     const found = findBinding(this.manifest!, key, ref)
     if (found === undefined) throw new RemoteAdmissionError('binding-not-authorized', `no deployment binding authorizes ${ref.environmentId}:${ref.rootId} for this primary root`)
+    this.requireWindowsManagedToolLink(ref.environmentId)
     if (this.verifier === undefined) throw new RemoteAdmissionError('endpoint-unverifiable', 'no remote endpoint verifier is configured; remote endpoints cannot be registered')
     const verified = await this.verifier.verify(found.environment, found.binding, signal)
     if (verified.platform !== found.environment.platform) {

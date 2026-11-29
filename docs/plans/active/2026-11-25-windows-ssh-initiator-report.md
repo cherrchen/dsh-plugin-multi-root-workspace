@@ -612,3 +612,23 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - 有记录的 RED：C 私有管理操作 7 项；B 同字节文件替换 1 项。不把测试文件编写过程的解析错误算作生产 RED。Windows x64 定向最终 5 文件、92 PASS／4 skip／0 FAIL；其中 3 项 Linux 暂存权限及清理测试未在该主机执行。
 - `lint`、`typecheck`、`docs:check`、`build`、`pack:check`、`git diff --check` 均 exit 0。非 win32 dispatch、公开个人 wire 和 POSIX 目录浏览文件无字节变化；共享 resolver 有提取，继承原 POSIX 检查与返回形状。阶段 4 的 POSIX 定向和 VPS 原生归档全量未重跑。
 - 同一独立 VPS 复跑 W4 传输/工具回归：B 8/8（143.57 s），C 19 PASS／3 skip（351.63 s，两发行版原 pin，未启用 Debian terminate），均 exit 0。未改远端授权或操作者配置。此结果不是新 C 管理 Bridge、B/C 管理 RPC 全旅程、三项真实门槛或安全评审收口。macOS／ARM64 仍 NOT_RUN；无发布裁量。
+
+## W5 阶段 3C：环境和绑定管理
+
+本阶段只验收 Windows synthetic/隔离 NTFS 夹具；公开个人 wire、非 win32 dispatch 和 POSIX 行为不变。扫描、保存、测试需要当前已接线的 B/C 管理后端；绑定编辑/解绑和未被引用环境的删除是受保护本机事务，不要求后端在线。重新绑定不继承旧登记，必须显式重新注册。直到 3D 的受保护 Link 证明落地，managed 凭据环境即使管理面或 runtime 可用，也在 W4 工具注册、提交和准入三处拒绝；这不是就绪声明。
+
+| 端点 | 3C 当前行为与约束 |
+| --- | --- |
+| `sshHostKeyScan` | 先验证 host/port 再捕获后端；直连经 B 固定 System32 `ssh-keyscan`/`ssh-keygen` 或 C 专用 scan capability。token 60 秒、最多 64 个、一次性消费，绑定 initiator 引用、受保护路径和选择 revision；选择/路径/引用变化即失效。响应不回传 known_hosts 行。 |
+| `sshEnvironmentSave` | intent/CAS/Helper gate 先验证；alias 解析不持有内核管理 lease，随后在外层管理锁和配置 lease 内重读 CAS。`beforePublish` 复核代次、一次性消费 token、写托管 known_hosts 并派生 ssh_config；持久配置发布后才释放 lease、刷新并返回状态。无 token 仅允许身份完全不变的更新；exec 不绕过 Helper 要求。 |
+| `sshEnvironmentRemove` | 被任一 primary 引用时拒绝；未引用时走本机受保护 CAS，尽力清理该环境 access key 和派生配置，不编辑远端授权。 |
+| `sshEnvironmentTest` | 只读测试，不取管理 lease、不改 revision、不刷新。B 用固定 System32 argv 和受保护 `-F`；C 用独立 `personal.test` capability 与严格参数。缺失托管私钥为 `credential-not-found`；ACL/proof/漂移仍 fail closed，不把 guest 暂存失败伪装成传输错误。 |
+| `sshBindingSave` | live primary、POSIX 路径和 revision CAS 后经受保护配置事务保存；相同内容幂等，真实变更分配新 bindingId，不自动登记工具 Root。 |
+| `sshBindingRemove` | live primary 下受保护 CAS 解绑；旧 grant 因绑定撤销拒绝。以新 bindingId 重建后旧 grant 为 withheld，必须显式重新注册才准入。 |
+
+- Windows 锁/CAS/刷新：配置写入继续由跨 Host 管理锁、选择边车 CAS、personal config CAS 和受保护文件证明排序；保存/解绑/删除提交后释放 lease，再刷新 Registry 投影，返回刷新后的 `state()`。扫描/测试只捕获并复核代次，不提交、不增 revision。
+- 受保护信任/身份：Helper 只在同一已确认平台、目标/账户、凭据种类和主机钥下保留；access key 不移植给新对端；客户端传入的 `accessKeyId` 被丢弃；password 形态 managed 元数据不要求 key 文件，但执行测试仍需可证明的 key/access-key 文件。
+- 有记录的 RED：扫描初测因 runtime/contract/guest scan 方法缺失失败；保存初测 8 项以 `remote-personal-unavailable` 失败；连接测试初测 3 项同样因端点未接失败。finalize 的非回归 RED 是实质行为失败：managed 环境原本可完成注册、直接扫描的非法目标先命中后端不可用、缺失 managed key 不是 `credential-not-found`。不把测试编写过程中的语法/解析错误算作生产 RED。
+- 集成证据：真实 registry/store fixture 中，ssh-config alias 先经 verifier stub 注册；经新管理 dispatcher 解绑后实际 admission 拒绝，重绑后为 withheld，显式重新注册后恢复准入。managed 环境在 verifier 运行前拒绝；直接 commit 和预置 pre-gate grant 的 admission 也同样拒绝，ssh-config alias 不受该 gate 影响。未新增跨进程 native lease harness。
+- 最终定向验收为 9 文件、153 PASS／6 skip／0 FAIL；`lint`、`typecheck`、`docs:check`、`git diff --check` 均 exit 0。
+- `git diff --exit-code 4625cae -- src/remote/personal-endpoints.ts src/remote/personal-contract.ts src/remote/personal/operations.ts` 通过（exit 0）；config module 仅增加 Windows-only snapshot helper。POSIX server、native POSIX regression、VPS/live、真实产品 Connection RPC 全旅程或 installed Host profile 未运行；未访问 VPS、操作者 SSH 配置或 live host。3D 仍缺凭据 CRUD 端点、access key、Helper、受保护 Link 与 managed tool 证明；阶段 4 的 live、POSIX/原生矩阵和安全评审仍 NOT_RUN。macOS/ARM64 证据不变。

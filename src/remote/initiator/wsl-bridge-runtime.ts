@@ -6,6 +6,7 @@ import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import type { z } from 'zod'
 import { deploymentManifestCanonicalJson, environmentDigest, manifestDigest, type DeploymentManifest } from '../manifest.ts'
 import { SftpConnectionLost, SftpStatusError, type SftpClient, type SftpVersion } from '../sftp.ts'
+import { HelperInstallError } from '../personal/helper-error.ts'
 import { SshEnvironmentError, type SftpEnvironment, type SshEnvironment } from '../ssh-environment.ts'
 import { sameInitiatorIdentity } from './identity.ts'
 import { WSL_BRIDGE_RELEASE, wslBridgeLaunch, type WslBridgePin } from './wsl-deployment.ts'
@@ -188,6 +189,8 @@ const personalIdentityFailure = (): SshEnvironmentError =>
   new SshEnvironmentError('host-identity-unverifiable', 'the SSH host identity could not be verified')
 const personalListingFailure = (): SshEnvironmentError =>
   new SshEnvironmentError('remote-path-listing-failed', 'the SSH directory listing could not be completed')
+const personalScanFailure = (): SshEnvironmentError =>
+  new SshEnvironmentError('host-key-scan-failed', 'OpenSSH could not obtain a usable SSH host key')
 
 const personalStableMessages = {
   'account-mismatch': 'the SSH alias resolves a different account',
@@ -195,22 +198,44 @@ const personalStableMessages = {
   'host-identity-unverifiable': 'the SSH host identity could not be verified',
   'remote-path-listing-failed': 'the SSH directory listing could not be completed',
   'environment-not-found': 'the SSH environment is not saved',
+  'host-key-scan-failed': 'OpenSSH could not obtain a usable SSH host key',
+  'ssh-connect-host-key': 'OpenSSH could not complete the request.',
+  'ssh-connect-auth': 'OpenSSH could not complete the request.',
+  'ssh-connect-unreachable': 'OpenSSH could not complete the request.',
+  'ssh-connect-timeout': 'The SSH process exceeded its time limit.',
+  'ssh-connect-interrupted': 'OpenSSH could not complete the request.',
+  'ssh-connect-unknown': 'OpenSSH could not complete the request.',
+  'ssh-client-missing': 'The local ssh executable is unavailable.',
 } as const
 
 type PersonalStableCode = keyof typeof personalStableMessages
-type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse'
+type PersonalTestDiagnosticCode = 'ssh-connect-host-key' | 'ssh-connect-auth' | 'ssh-connect-unreachable' | 'ssh-connect-timeout' | 'ssh-connect-interrupted' | 'ssh-connect-unknown' | 'ssh-client-missing'
+type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse' | 'personal.scan' | 'personal.test'
 
 const personalMethodFailure = (method: PersonalMethod): SshEnvironmentError =>
-  method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : personalUnavailable()
+  method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : method === 'personal.scan' ? personalScanFailure() : personalUnavailable()
 
-const mapPersonalError = (method: PersonalMethod, error: unknown): SshEnvironmentError => {
+const mapPersonalError = (method: PersonalMethod, error: unknown): Error => {
   const code = (error as { code?: unknown })?.code
   const allowed: readonly PersonalStableCode[] = method === 'personal.browse'
     ? ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'remote-path-listing-failed', 'environment-not-found']
     : method === 'personal.identity'
       ? ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable']
-      : []
+      : method === 'personal.scan'
+        ? ['host-key-scan-failed']
+        : method === 'personal.test'
+          ? ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'environment-not-found', 'ssh-connect-host-key', 'ssh-connect-auth', 'ssh-connect-unreachable', 'ssh-connect-timeout', 'ssh-connect-interrupted', 'ssh-connect-unknown', 'ssh-client-missing']
+          : []
   if (typeof code === 'string' && (allowed as readonly string[]).includes(code)) {
+    if (method === 'personal.test' && code.startsWith('ssh-')) {
+      const diagnostic = code as PersonalTestDiagnosticCode
+      const missing = diagnostic === 'ssh-client-missing'
+      const authOrKey = diagnostic === 'ssh-connect-auth' || diagnostic === 'ssh-connect-host-key'
+      const remediation = missing ? 'host' : authOrKey ? diagnostic === 'ssh-connect-auth' ? 'authentication' : 'host-key' : 'connection'
+      return new HelperInstallError(diagnostic, personalStableMessages[diagnostic], {
+        stage: missing ? 'host-preflight' : 'ssh-connect', retryable: !missing && !authOrKey, remediation,
+      })
+    }
     return new SshEnvironmentError(code, personalStableMessages[code as PersonalStableCode])
   }
   return personalMethodFailure(method)
@@ -226,6 +251,8 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     aliases: async operation => await this.personalRequest('personal.aliases', {}, wslBridgeSchemas.personalAliasesResult, operation, 5_000),
     resolveIdentity: async (alias, operation) => await this.personalRequest('personal.identity', { alias }, wslBridgeSchemas.personalIdentityResult, operation, 30_000),
     listDirectories: async (input, operation) => await this.personalRequest('personal.browse', input, wslBridgeSchemas.personalBrowseResult, operation, 45_000),
+    scanHostKeys: async (hostname, port, operation) => (await this.personalRequest('personal.scan', { hostname, port }, wslBridgeSchemas.personalScanResult, operation, 35_000, 'personal.scan-capability')).keys,
+    testConnection: async (input, operation) => await this.personalRequest('personal.test', input, wslBridgeSchemas.personalTestResult, operation, 40_000, 'personal.test-capability'),
   }
 
   constructor(options: WslOptions) {
@@ -364,7 +391,7 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     if (!this.current(slot)) throw personalConflict()
   }
 
-  private async personalRequest<T>(method: PersonalMethod, params: unknown, schema: z.ZodType<T>, operation: WslPersonalManagementOperation, timeoutMs: number): Promise<T> {
+  private async personalRequest<T>(method: PersonalMethod, params: unknown, schema: z.ZodType<T>, operation: WslPersonalManagementOperation, timeoutMs: number, capabilityMethod: 'personal.capabilities' | 'personal.scan-capability' | 'personal.test-capability' = 'personal.capabilities'): Promise<T> {
     let slot: ReadySlot
     try {
       slot = this.requireSlot()
@@ -374,7 +401,7 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     }
     this.assertPersonalCurrent(slot, operation)
     try {
-      await slot.channel.request('personal.capabilities', {}, wslBridgeSchemas.personalCapabilitiesResult, 3_000, operation.signal)
+      await slot.channel.request(capabilityMethod, {}, capabilityMethod === 'personal.scan-capability' ? wslBridgeSchemas.personalScanCapabilityResult : capabilityMethod === 'personal.test-capability' ? wslBridgeSchemas.personalTestCapabilityResult : wslBridgeSchemas.personalCapabilitiesResult, 3_000, operation.signal)
     } catch {
       this.assertPersonalCurrent(slot, operation)
       throw personalUnavailable()

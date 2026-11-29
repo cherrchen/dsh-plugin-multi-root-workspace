@@ -6,7 +6,8 @@ import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import type { SftpEnvironment, SshEnvironment, SshEnvironmentManager } from '../ssh-environment.ts'
 import type { RemoteEnvironment } from '../manifest.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
-import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalBrowse, type WslPersonalIdentity } from './wsl-bridge-wire.ts'
+import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
+import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalTest } from './wsl-bridge-wire.ts'
 
 interface Ticket { readonly argv: readonly string[]; readonly expires: number }
 interface HelperEntry { readonly environment: SshEnvironment; readonly generation: string; readonly workspace: string | undefined; readonly tickets: Map<string, Ticket> }
@@ -24,6 +25,8 @@ export interface WslGuestPersonalManagement {
   aliases(signal: AbortSignal): Promise<{ aliases: string[] }>
   resolveIdentity(alias: string, signal: AbortSignal): Promise<WslPersonalIdentity>
   listDirectories(environment: RemoteEnvironment, params: WslPersonalBrowse, signal: AbortSignal): Promise<RemoteDirectoryListing>
+  scanHostKeys(hostname: string, port: number, signal: AbortSignal): Promise<readonly ScannedHostKey[]>
+  testConnection(environment: RemoteEnvironment, params: WslPersonalTest, signal: AbortSignal): Promise<ConnectionTest>
 }
 
 const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
@@ -145,6 +148,30 @@ export class WslBridgeServer {
           wslBridgeSchemas.empty.parse(raw)
           if (management === undefined) throw wslBridgeProtocolError()
           return personalResult({ version: 1 as const }, wslBridgeSchemas.personalCapabilitiesResult, 'remote-personal-unavailable')
+        }
+        case 'personal.scan-capability': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          return personalResult({ version: 1 as const }, wslBridgeSchemas.personalScanCapabilityResult, 'remote-personal-unavailable')
+        }
+        case 'personal.scan': {
+          const params = wslBridgeSchemas.personalScanParams.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          const keys = await this.runPersonal(signal, scope => management.scanHostKeys(params.hostname, params.port, scope))
+          return personalResult({ keys }, wslBridgeSchemas.personalScanResult, 'host-key-scan-failed')
+        }
+        case 'personal.test-capability': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          return personalResult({ version: 1 as const }, wslBridgeSchemas.personalTestCapabilityResult, 'remote-personal-unavailable')
+        }
+        case 'personal.test': {
+          const params = wslBridgeSchemas.personalTestParams.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          const environment = manager.deployment.environments.find(entry => entry.environmentId === params.environmentId)
+          if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
+          const result = await this.runPersonal(signal, scope => management.testConnection(environment, params, scope))
+          return personalResult(result, wslBridgeSchemas.personalTestResult, 'ssh-connect-unknown')
         }
         case 'personal.aliases': {
           wslBridgeSchemas.empty.parse(raw)

@@ -4,6 +4,7 @@ import { RegistryAuthorityLease, RegistryLeaseContendedError } from '../../regis
 import { ManifestError } from '../manifest.ts'
 import { isWslDistributionName } from '../initiator/identity.ts'
 import { openWindowsPersonalFiles, type WindowsPersonalFiles } from './windows-config-file.ts'
+import { withWindowsManagementLock } from './windows-management-lock.ts'
 
 const choiceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('windows-openssh') }).strict(),
@@ -56,9 +57,13 @@ export function loadWindowsInitiatorSelection(personalPath: string): WindowsInit
  * @returns the persisted selection record.
  * @throws {ManifestError} `personal-config-conflict` on contention or a stale revision; `invalid-manifest` on an out-of-range revision.
  */
-export async function saveWindowsInitiatorSelection(personalPath: string, expectedRevision: number, choice: WindowsInitiatorChoice | null): Promise<WindowsInitiatorSelection> {
+export async function saveWindowsInitiatorSelection(personalPath: string, expectedRevision: number, choice: WindowsInitiatorChoice | null, beforeCommit?: () => void): Promise<WindowsInitiatorSelection> {
   const checked = storeSchema.safeParse({ schemaVersion: 1, revision: expectedRevision + 1, selection: choice })
   if (!checked.success || !Number.isSafeInteger(expectedRevision)) throw new ManifestError('invalid-manifest', 'invalid Windows SSH initiator selection or revision')
+  return await withWindowsManagementLock(personalPath, true, async () => await saveWindowsInitiatorSelectionLocked(personalPath, expectedRevision, checked.data, beforeCommit))
+}
+
+async function saveWindowsInitiatorSelectionLocked(personalPath: string, expectedRevision: number, checked: WindowsInitiatorSelection, beforeCommit?: () => void): Promise<WindowsInitiatorSelection> {
   const path = selectionPath(personalPath)
   const files = openWindowsPersonalFiles(personalPath, true)
   try {
@@ -70,8 +75,9 @@ export async function saveWindowsInitiatorSelection(personalPath: string, expect
     }
     try {
       if (readSelection(files, path).revision !== expectedRevision) throw new ManifestError('personal-config-conflict', 'the Windows SSH initiator selection changed; reload and retry')
-      files.write(path, checked.data)
-      return checked.data
+      beforeCommit?.()
+      files.write(path, checked)
+      return checked
     } finally { await lease.release() }
   } finally { files.close() }
 }

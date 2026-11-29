@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,6 +34,9 @@ const fingerprint = `SHA256:${'A'.repeat(43)}`
 const sshDirectory = mkdtempSync(join(tmpdir(), 'dsh-wsl-ssh-fixture-'))
 const sshPath = join(sshDirectory, 'ssh')
 writeFileSync(sshPath, '')
+writeFileSync(join(sshDirectory, 'ssh-keyscan'), '')
+writeFileSync(join(sshDirectory, 'ssh-keygen'), '')
+for (const file of [sshPath, join(sshDirectory, 'ssh-keyscan'), join(sshDirectory, 'ssh-keygen')]) chmodSync(file, 0o700)
 const ssh = realpathSync(sshPath)
 afterAll(() => { rmSync(sshDirectory, { recursive: true, force: true }) })
 
@@ -245,4 +248,124 @@ describe('WSL guest personal management', () => {
     expect(readdirSync(home)).toEqual([])
     rmSync(base, { recursive: true, force: true })
   })
+  it.skipIf(process.platform === 'win32')('runs scan through the exact pinned sibling keyscan and keygen only', async () => {
+    const home = fixtureHome()
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    const key = 'A'.repeat(64)
+    const line = `build.internal ssh-ed25519 ${key}`
+    vi.mocked(execFile).mockImplementation(((file: string, args: readonly string[], _options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      const stdin = { on: () => {}, end: () => {} }
+      queueMicrotask(() => {
+        if (file.endsWith('ssh-keyscan')) callback(null, `${line}
+`, '')
+        else if (file.endsWith('ssh-keygen')) callback(null, `256 ${fingerprint} scanned (ED25519)
+`, '')
+        else callback(new Error('unexpected'), '', '')
+      })
+      return { stdin }
+    }) as never)
+
+    await expect(management.scanHostKeys('build.internal', 22, operation().signal)).resolves.toEqual([
+      { type: 'ssh-ed25519', fingerprint, line },
+    ])
+    expect(vi.mocked(execFile).mock.calls[0]?.[0]).toBe(posix.join(sshDirectory.replaceAll('\\', '/'), 'ssh-keyscan'))
+    expect(vi.mocked(execFile).mock.calls[0]?.[1]).toEqual(['-T', '5', '-p', '22', 'build.internal'])
+    expect(vi.mocked(execFile).mock.calls[1]?.[0]).toBe(posix.join(sshDirectory.replaceAll('\\', '/'), 'ssh-keygen'))
+    expect(vi.mocked(execFile).mock.calls[1]?.[1]).toEqual(['-lf', '-'])
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it('runs connection tests through the pinned ssh with exact fixed argv, command, timeout, and locale', async () => {
+    const home = fixtureHome()
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    vi.mocked(verifySshHostIdentity).mockResolvedValue({} as never)
+    vi.mocked(execFile).mockImplementation(((file: string, args: readonly string[], options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      const stdin = { on: () => {}, end: () => {} }
+      queueMicrotask(() => callback(null, 'Linux\n/usr/bin/node\nv24.22.3\n', ''))
+      return { stdin }
+    }) as never)
+
+    await expect(management.testConnection(environment(), { environmentId: 'dev-box' }, operation().signal))
+      .resolves.toEqual({ platform: 'linux', nodePath: '/usr/bin/node', nodeVersion: 'v24.22.3' })
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1)
+    const call = vi.mocked(execFile).mock.calls[0]!
+    expect(call[0]).toBe(ssh)
+    expect(call[1]).toEqual([...wslPersonalSshArgs('build-alias'), 'uname -s; command -v node || true; node -v 2>/dev/null || true'])
+    const options = call[2] as { timeout?: number; env?: NodeJS.ProcessEnv }
+    expect(options.timeout).toBe(30_000)
+    expect(options.env?.LC_ALL).toBe('C')
+    expect(options.env?.HOME).toBe(home)
+    expect(options.env?.SSH_ASKPASS_REQUIRE).toBe('never')
+    expect(vi.mocked(spawn)).not.toHaveBeenCalled()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it('maps a fixed OpenSSH authentication failure without exposing raw stderr in the diagnostic payload', async () => {
+    const home = fixtureHome()
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    vi.mocked(verifySshHostIdentity).mockResolvedValue({} as never)
+    vi.mocked(execFile).mockImplementation(((file: string, args: readonly string[], options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      const stdin = { on: () => {}, end: () => {} }
+      const failure = Object.assign(new Error('fixture exit'), { code: 255, killed: false, signal: null })
+      queueMicrotask(() => callback(failure, '', 'Permission denied (publickey).\nraw target argv secret'))
+      return { stdin }
+    }) as never)
+
+    const failure = await management.testConnection(environment(), { environmentId: 'dev-box' }, operation().signal).catch(error => error)
+    expect(failure).toMatchObject({
+      name: 'HelperInstallError', code: 'ssh-connect-auth', message: 'OpenSSH could not complete the request.',
+      details: { stage: 'ssh-connect', retryable: false, remediation: 'authentication', exitCode: 255, stderr: 'Permission denied (SSH authentication).' },
+    })
+    expect(JSON.stringify(failure?.details)).not.toContain('raw target')
+    expect(String(failure?.message)).not.toContain('raw target')
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it.skipIf(process.platform === 'win32')('stages managed material for connection tests and removes it after the fixed probe', async () => {
+    const home = fixtureHome()
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    const managed: NonNullable<WslPersonalBrowse['managed']> = {
+      key: Buffer.from('staged private key').toString('base64'),
+      knownHost: `build.internal ssh-ed25519 ${Buffer.from('host key').toString('base64')}`,
+    }
+    let identityOptions: { managedKnownHostsFile?: string } | undefined
+    vi.mocked(verifySshHostIdentity).mockImplementation((async (_environment: unknown, options: { managedKnownHostsFile?: string }) => {
+      identityOptions = options
+      return {}
+    }) as never)
+    vi.mocked(execFile).mockImplementation(((file: string, args: readonly string[], options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      const stdin = { on: () => {}, end: () => {} }
+      queueMicrotask(() => callback(null, 'Linux\n/usr/bin/node\nv24.22.3\n', ''))
+      return { stdin }
+    }) as never)
+
+    await expect(management.testConnection(environment('dsh-dev-box'), { environmentId: 'dev-box', managed }, operation().signal))
+      .resolves.toMatchObject({ platform: 'linux', nodePath: '/usr/bin/node', nodeVersion: 'v24.22.3' })
+    const call = vi.mocked(execFile).mock.calls[0]!
+    const args = call[1] as string[]
+    const configFile = args[args.indexOf('-F') + 1]!
+    const stage = posix.dirname(configFile)
+    expect(stage).toContain('.dsh-ssh-management-')
+    expect(args).toEqual([...wslPersonalSshArgs('dsh-dev-box', configFile), 'uname -s; command -v node || true; node -v 2>/dev/null || true'])
+    expect(identityOptions?.managedKnownHostsFile).toBe(posix.join(stage, 'known_hosts'))
+    expect(existsSync(stage)).toBe(false)
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it('maps managed staging ACL or filesystem failure in a connection test to fixed host-identity failure', async () => {
+    const home = fixtureHome()
+    const missingHome = posix.join(home.replaceAll(String.fromCharCode(92), '/'), 'missing')
+    const management = createWslGuestPersonalManagement({ home: missingHome, ssh })
+    const managed: NonNullable<WslPersonalBrowse['managed']> = {
+      key: Buffer.from('staged private key').toString('base64'),
+      knownHost: `build.internal ssh-ed25519 ${Buffer.from('host key').toString('base64')}`,
+    }
+
+    await expect(management.testConnection(environment('dsh-dev-box'), { environmentId: 'dev-box', managed }, operation().signal))
+      .rejects.toMatchObject({ code: 'host-identity-unverifiable' })
+    expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+    rmSync(home, { recursive: true, force: true })
+  })
+
 })

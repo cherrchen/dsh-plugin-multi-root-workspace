@@ -6,10 +6,14 @@ import { userInfo } from 'node:os'
 import { posix } from 'node:path'
 import type { RemoteEnvironment } from '../manifest.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
+import type { PersonalEnvironment } from '../personal/config.ts'
+import { testConnection as testPersonalConnection, type ConnectionTest } from '../personal/operations.ts'
+import { CommandExecutionError, type ExecFile } from '../personal/credentials.ts'
 import { parseSshConfigAliases } from '../personal/ssh-files.ts'
 import { SftpClient } from '../sftp.ts'
 import { resolveSshHostIdentity, SshEnvironmentError, verifySshHostIdentity, type SshIdentityOptions } from '../ssh-environment.ts'
 import { browseManagementDirectories } from './management-directory-listing.ts'
+import { scanManagementHostKeys } from './management-host-key-scan.ts'
 import type { WslGuestPersonalManagement } from './wsl-bridge-server.ts'
 import type { WslPersonalBrowse, WslPersonalIdentity } from './wsl-bridge-wire.ts'
 
@@ -93,14 +97,22 @@ function trustedSsh(ssh: string): string {
   }
 }
 
-function trustedKeygen(ssh: string): string {
-  const keygen = posix.join(posix.dirname(trustedSsh(ssh)), 'ssh-keygen')
+function trustedSibling(ssh: string, name: 'ssh-keygen' | 'ssh-keyscan'): string {
+  const sibling = posix.join(posix.dirname(trustedSsh(ssh)), name)
   try {
-    if (realpathSync(keygen) !== keygen || !regularExecutable(keygen)) throw new Error('untrusted keygen')
-    return keygen
+    if (realpathSync(sibling) !== sibling || !regularExecutable(sibling)) throw new Error('untrusted sibling')
+    return sibling
   } catch {
     throw identityFailure()
   }
+}
+
+function trustedKeygen(ssh: string): string {
+  return trustedSibling(ssh, 'ssh-keygen')
+}
+
+function trustedKeyscan(ssh: string): string {
+  return trustedSibling(ssh, 'ssh-keyscan')
 }
 
 interface GuestFiles {
@@ -109,21 +121,29 @@ interface GuestFiles {
   readonly requireNativeFs?: boolean
 }
 
-function runGuestExecutable(executable: string, args: readonly string[], inputText: string | undefined, input: GuestFiles, signal: AbortSignal): Promise<{ stdout: string; stderr: string }> {
+function runGuestExecutable(executable: string, args: readonly string[], inputText: string | undefined, input: GuestFiles, signal: AbortSignal, timeoutMs = 10_000, classify = false, cLocale = false): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     let child
     try {
       child = execFile(executable, [...args], {
         encoding: 'utf8',
-        timeout: 10_000,
+        timeout: timeoutMs,
         maxBuffer: EXEC_LIMIT,
         signal,
-        env: guestSshEnv(input.home),
+        env: cLocale ? { ...guestSshEnv(input.home), LC_ALL: 'C' } : guestSshEnv(input.home),
       }, (error, stdout, stderr) => {
         const emptyKeygenMiss = posix.basename(executable) === 'ssh-keygen' && args[0] === '-F'
           && (error as { code?: unknown } | null)?.code === 1 && stdout === '' && stderr === ''
-        if (error !== null && !emptyKeygenMiss) reject(identityFailure())
-        else resolve({ stdout: String(stdout), stderr: String(stderr) })
+        if (error !== null && !emptyKeygenMiss) {
+          if (classify) {
+            reject(new CommandExecutionError(
+              typeof error.code === 'number' ? error.code : undefined,
+              typeof error.code === 'string' ? error.code : undefined,
+              error.killed === true && error.signal === 'SIGTERM' && !signal.aborted,
+              String(stderr).slice(0, 4096), undefined,
+            ))
+          } else reject(identityFailure())
+        } else resolve({ stdout: String(stdout), stderr: String(stderr) })
       })
     } catch {
       reject(identityFailure())
@@ -304,6 +324,35 @@ async function resolveGuestIdentity(input: GuestFiles, alias: string, signal: Ab
   }
 }
 
+async function testGuestEnvironment(input: GuestFiles, environment: RemoteEnvironment, params: Omit<WslPersonalBrowse, 'path'>, signal: AbortSignal): Promise<ConnectionTest> {
+  const execute = async (configFile?: string, knownHostsFile?: string): Promise<ConnectionTest> => {
+    try {
+      await verifySshHostIdentity(environment, guestIdentityOptions(input, signal, configFile, knownHostsFile))
+    } catch (error) {
+      return sanitizeIdentityError(error)
+    }
+    signal.throwIfAborted()
+    const alias = environment.connection.host
+    const fixed = wslPersonalSshArgs(alias, configFile)
+    const command = 'uname -s; command -v node || true; node -v 2>/dev/null || true'
+    const expected = [...fixed, command]
+    const exec: ExecFile = async (file, args, options) => {
+      if (file !== 'ssh' || JSON.stringify(args) !== JSON.stringify(expected)) throw new Error('unsupported test argv')
+      return await runGuestExecutable(trustedSsh(input.ssh), args, options?.input, input, signal, options?.timeoutMs, true, options?.env?.LC_ALL === 'C')
+    }
+    return await testPersonalConnection(exec, environment as unknown as PersonalEnvironment, '', () => fixed)
+  }
+  if (params.managed === undefined) return await execute()
+  if (environment.connection.host !== `dsh-${environment.environmentId}`) throw identityFailure()
+  try {
+    return await withManagedBrowseFiles(input, environment, params.managed, async ({ configFile, knownHostsFile }) =>
+      await execute(configFile, knownHostsFile))
+  } catch (error) {
+    if (error instanceof SshEnvironmentError && error.code === 'remote-path-listing-failed') throw identityFailure()
+    throw error
+  }
+}
+
 async function browseGuestEnvironment(input: GuestFiles, environment: RemoteEnvironment, params: WslPersonalBrowse, signal: AbortSignal): Promise<RemoteDirectoryListing> {
   const execute = async (configFile?: string, knownHostsFile?: string): Promise<RemoteDirectoryListing> => {
     try {
@@ -348,7 +397,13 @@ export function createWslGuestPersonalManagement(input: GuestFiles, options: { r
         return { aliases: [] }
       }
     },
+    scanHostKeys: async (hostname, port, signal) => await scanManagementHostKeys(async (file, args, options) => {
+      if (file === 'ssh-keyscan') return await runGuestExecutable(trustedKeyscan(files.ssh), args, options?.input, files, signal, options?.timeoutMs)
+      if (file === 'ssh-keygen') return await runGuestExecutable(trustedKeygen(files.ssh), args, options?.input, files, signal, options?.timeoutMs)
+      throw new Error('unsupported scan executable')
+    }, hostname, port, signal),
     resolveIdentity: async (alias, signal) => await resolveGuestIdentity(files, alias, signal),
+    testConnection: async (environment, params, signal) => await testGuestEnvironment(files, environment, params, signal),
     listDirectories: async (environment, params, signal) => {
       try {
         return await browseGuestEnvironment(files, environment, params, signal)

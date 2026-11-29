@@ -1,4 +1,5 @@
 /** Shared WSL Bridge stdio wire contracts. The transport is the official length-prefixed JSON codec only; SSH/credential semantics stay upstream. */
+import { isIP } from 'node:net'
 import { z } from 'zod'
 import { WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
 
@@ -12,6 +13,9 @@ const token = z.string().uuid()
 const posixPath = z.string().min(1).max(4096).refine(value => value === '/' || (value.startsWith('/') && !value.includes('\0') && !value.split('/').slice(1).some(part => part === '' || part === '.' || part === '..')))
 const environmentId = z.string().regex(/^[a-z0-9][a-z0-9-]{2,62}$/u)
 const generation = z.string().min(1).max(128)
+const hostKeyFingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/u)
+const managedKnownHostLine = z.string().min(1).max(16384).regex(/^[^\s]+ (?:ssh-|ecdsa-|sk-)[\w@.-]+ [A-Za-z0-9+/]+={0,2}$/u)
+const validScanHost = (hostname: string): boolean => isIP(hostname) !== 0 || /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/u.test(hostname)
 
 export const wslBridgeAckSchema = z.object({
   protocol: z.literal(1),
@@ -29,6 +33,11 @@ const base64 = (maximum: number) => z.string().max(maximum * 2).refine(value => 
   const bytes = Buffer.from(value, 'base64')
   return bytes.length <= maximum && bytes.toString('base64') === value
 })
+
+const personalManaged = z.object({
+  key: base64(128 * 1024).refine(value => value.length > 0),
+  knownHost: managedKnownHostLine,
+}).strict()
 
 const attrsSchema = z.object({
   flags: z.number().int().nonnegative(),
@@ -62,6 +71,13 @@ export const wslBridgeConfinePolicySchema = z.object({
   sessionId: z.string().min(1).max(256),
 }).strict()
 
+const personalBrowseParams = z.object({
+  environmentId,
+  path: z.string().max(4096).refine(value => value === '' || (value.startsWith('/') && !value.includes('\0'))).optional(),
+  managed: personalManaged.optional(),
+}).strict()
+const personalTestParams = personalBrowseParams.omit({ path: true })
+
 export const wslBridgeSchemas = {
   empty: z.object({}).strict(),
   closeResult: z.object({ closed: z.literal(true) }).strict(),
@@ -75,15 +91,23 @@ export const wslBridgeSchemas = {
       port: z.number().int().min(1).max(65535),
       user: z.string().min(1).max(64),
     }).strict(),
-    fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/u),
+    fingerprint: hostKeyFingerprint,
   }).strict(),
-  personalBrowseParams: z.object({
-    environmentId,
-    path: z.string().max(4096).refine(value => value === '' || (value.startsWith('/') && !value.includes('\0'))).optional(),
-    managed: z.object({
-      key: base64(128 * 1024).refine(value => value.length > 0),
-      knownHost: z.string().min(1).max(16384).regex(/^[^\s]+ (?:ssh-|ecdsa-|sk-)[\w@.-]+ [A-Za-z0-9+/]+={0,2}$/u),
-    }).strict().optional(),
+  personalScanCapabilityResult: z.object({ version: z.literal(1) }).strict(),
+  personalScanParams: z.object({
+    hostname: z.string().max(253).refine(validScanHost),
+    port: z.number().int().min(1).max(65535),
+  }).strict(),
+  personalScanResult: z.object({
+    keys: z.array(z.object({ type: z.string().min(1).max(128), fingerprint: hostKeyFingerprint, line: managedKnownHostLine }).strict()).min(1).max(16),
+  }).strict(),
+  personalBrowseParams,
+  personalTestParams,
+  personalTestCapabilityResult: z.object({ version: z.literal(1) }).strict(),
+  personalTestResult: z.object({
+    platform: z.enum(['linux', 'darwin', 'unsupported']),
+    nodePath: z.string().max(4096).optional(),
+    nodeVersion: z.string().max(256).optional(),
   }).strict(),
   personalBrowseResult: z.object({
     path: posixPath,
@@ -126,6 +150,7 @@ export type WslBridgeAck = z.infer<typeof wslBridgeAckSchema>
 export type WslBridgeSpawnSpec = z.infer<typeof wslBridgeSpawnSpecSchema>
 export type WslPersonalBrowse = z.infer<typeof wslBridgeSchemas.personalBrowseParams>
 export type WslPersonalIdentity = z.infer<typeof wslBridgeSchemas.personalIdentityResult>
+export type WslPersonalTest = z.infer<typeof wslBridgeSchemas.personalTestParams>
 
 export const wslBridgeProtocolError = (): Error => new Error('wsl-bridge-protocol-invalid')
 

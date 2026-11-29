@@ -132,6 +132,7 @@ function personalFixture() {
     fingerprint: `SHA256:${'A'.repeat(43)}`,
   }
   const listing = { path: '/fixture', parent: '/', entries: [{ name: 'child', path: '/fixture/child' }] }
+  const scanKeys = [{ type: 'ssh-ed25519', fingerprint: identityResult.fingerprint, line: `host.example ssh-ed25519 ${'A'.repeat(64)}` }]
   const management = {
     aliases: async (signal: AbortSignal) => {
       signal.throwIfAborted()
@@ -148,8 +149,18 @@ function personalFixture() {
       calls.push(`browse:${environment.environmentId}:${params.path ?? ''}`)
       return listing
     },
+    scanHostKeys: async (hostname: string, port: number, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      calls.push(`scan:${hostname}:${port}`)
+      return scanKeys
+    },
+    testConnection: async (environment: { environmentId: string }, params: object, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      calls.push(`test:${environment.environmentId}:${JSON.stringify(params)}`)
+      return { platform: 'linux' as const, nodePath: '/usr/bin/node', nodeVersion: 'v24.0.0' }
+    },
   }
-  return { management, calls, identityResult, listing }
+  return { management, calls, identityResult, listing, scanKeys }
 }
 
 const personalOperation = () => ({ signal: new AbortController().signal, assertCurrent: () => {} })
@@ -489,6 +500,67 @@ describe('WSL Bridge production runtime regressions', () => {
     await runtime.disposeAll()
   })
 
+
+
+  it('serves connection tests only through the dedicated test capability', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.testConnection({ environmentId: 'build-01' }, personalOperation())).resolves.toEqual({ platform: 'linux', nodePath: '/usr/bin/node', nodeVersion: 'v24.0.0' })
+    expect(personal.calls).toEqual(['test:build-01:{"environmentId":"build-01"}'])
+    await runtime.disposeAll()
+  })
+
+  it('keeps connection tests unavailable on a scan-only bridge', async () => {
+    const fake = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'personal.capabilities') return { version: 1 }
+      if (method === 'personal.scan-capability') return { version: 1 }
+      throw new Error(`unknown ${method}`)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.testConnection({ environmentId: 'build-01' }, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    fake.peer.close()
+  })
+
+  it('serves scan only through its dedicated capability and never exposes known-host lines over the result surface', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.scanHostKeys('host.example', 22, personalOperation())).resolves.toEqual(personal.scanKeys)
+    expect(personal.calls).toEqual(['scan:host.example:22'])
+    await runtime.disposeAll()
+  })
+
+  it('keeps scan unavailable on an old 3B bridge while aliases still use the original capability', async () => {
+    const fake = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'personal.capabilities') return { version: 1 }
+      if (method === 'personal.aliases') return { aliases: ['alpha'] }
+      throw new Error(`unknown ${method}`)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.aliases(personalOperation())).resolves.toEqual({ aliases: ['alpha'] })
+    await expect(runtime.personalManagement!.scanHostKeys('host.example', 22, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    fake.peer.close()
+  })
+
+  it('rejects malformed scan input before the guest implementation and maps scan failure fixed', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.scanHostKeys('-bad', 22, personalOperation())).rejects.toMatchObject({ code: 'host-key-scan-failed' })
+    personal.management.scanHostKeys = async () => { throw new Error('raw guest stderr key material') }
+    await expect(runtime.personalManagement!.scanHostKeys('host.example', 22, personalOperation())).rejects.toMatchObject({ code: 'host-key-scan-failed' })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
   it('probes personal capabilities only for personal operations, never as part of the W4 ACK', async () => {
     let capabilities = 0
     const fake = rawServer(async (method, params) => {
@@ -652,6 +724,77 @@ describe('WSL Bridge production runtime regressions', () => {
     const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
     await bind(runtime)
     await expect(runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation())).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    await runtime.disposeAll()
+  })
+
+  it('passes only the ACK deployment environment to the guest test implementation', async () => {
+    const personal = personalFixture()
+    const fixture = fakeManager()
+    let seenEnvironment: unknown
+    personal.management.testConnection = async (environment: unknown, params: object, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      seenEnvironment = environment
+      personal.calls.push(`test:${JSON.stringify(params)}`)
+      return { platform: 'linux' as const }
+    }
+    const bridge = realBridge(fixture, personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.testConnection({ environmentId: 'build-01' }, personalOperation())).resolves.toEqual({ platform: 'linux' })
+    expect(seenEnvironment).toBe(fixture.manager.deployment.environments[0])
+    expect(personal.calls).toEqual(['test:{"environmentId":"build-01"}'])
+    await runtime.disposeAll()
+  })
+
+  it('rejects arbitrary test paths, argv, keys, and unknown environments before the guest implementation', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const key = Buffer.from('x').toString('base64')
+    const knownHost = `host.example ssh-ed25519 ${Buffer.from('host key').toString('base64')}`
+    for (const input of [
+      { environmentId: 'build-01', path: '/fixture' },
+      { environmentId: 'build-01', argv: ['/bin/sh', '-c', 'id'] },
+      { environmentId: 'build-01', managed: { key: '!!!!', knownHost } },
+      { environmentId: 'build-01', managed: { key, knownHost, configFile: '/etc/passwd' } },
+    ]) {
+      await expect(runtime.personalManagement!.testConnection(input as never, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    }
+    await expect(runtime.personalManagement!.testConnection({ environmentId: 'missing-env' }, personalOperation())).rejects.toMatchObject({
+      code: 'environment-not-found', message: 'the SSH environment is not saved',
+    })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
+  it('reconstructs every fixed connection diagnostic without the guest raw message or cause', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const cases = [
+      ['ssh-connect-host-key', 'OpenSSH could not complete the request.', 'ssh-connect', false, 'host-key'],
+      ['ssh-connect-auth', 'OpenSSH could not complete the request.', 'ssh-connect', false, 'authentication'],
+      ['ssh-connect-unreachable', 'OpenSSH could not complete the request.', 'ssh-connect', true, 'connection'],
+      ['ssh-connect-timeout', 'The SSH process exceeded its time limit.', 'ssh-connect', true, 'connection'],
+      ['ssh-connect-interrupted', 'OpenSSH could not complete the request.', 'ssh-connect', true, 'connection'],
+      ['ssh-connect-unknown', 'OpenSSH could not complete the request.', 'ssh-connect', true, 'connection'],
+      ['ssh-client-missing', 'The local ssh executable is unavailable.', 'host-preflight', false, 'host'],
+    ] as const
+    for (const [code, message, stage, retryable, remediation] of cases) {
+      personal.management.testConnection = async () => {
+        throw Object.assign(new Error(`raw guest stderr secret and argv ${code}`), { code })
+      }
+      const failure = await runtime.personalManagement!.testConnection({ environmentId: 'build-01' }, personalOperation()).catch(error => error)
+      expect(failure).toMatchObject({
+        name: 'HelperInstallError', code, message,
+        details: { stage, retryable, remediation },
+      })
+      expect(failure?.cause).toBeUndefined()
+      expect(JSON.stringify(failure?.details)).not.toContain('raw guest')
+      expect(String(failure?.message)).not.toContain('raw guest')
+    }
     await runtime.disposeAll()
   })
 

@@ -322,6 +322,14 @@ export function loadPersonalConfig(path: string): PersonalConfig {
   return readSnapshot(path).config
 }
 
+/** Re-read the exact protected configuration underlying an already admitted Windows projection. */
+export function loadWindowsPersonalConfigForSnapshot(snapshot: PersonalManifest): PersonalConfig {
+  if (process.platform !== 'win32') throw new ManifestError('manifest-untrusted', 'the protected Windows snapshot is unavailable')
+  const { config, identity } = readSnapshot(snapshot.path)
+  if (identity !== snapshot.identity) throw new ManifestError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+  return config
+}
+
 /** Reuse a projection only for the same path, protected store bytes and initiator. */
 export function loadPersonalManifest(path: string, previous?: PersonalManifest, initiator?: WindowsInitiatorIdentity): PersonalManifest {
   const { config, identity } = readSnapshot(path)

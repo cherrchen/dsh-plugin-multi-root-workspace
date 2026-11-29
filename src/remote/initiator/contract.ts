@@ -5,6 +5,8 @@ import type { RemoteToolsManager } from '../tools-registration.ts'
 import type { SshAliasesView } from '../personal-contract.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
 import type { WslPersonalBrowse, WslPersonalIdentity } from './wsl-bridge-wire.ts'
+import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
+import type { WslPersonalTest } from './wsl-bridge-wire.ts'
 
 export interface WslPersonalManagementOperation {
   readonly signal: AbortSignal
@@ -16,6 +18,8 @@ export interface WslPersonalManagement {
   aliases(operation: WslPersonalManagementOperation): Promise<SshAliasesView>
   resolveIdentity(alias: string, operation: WslPersonalManagementOperation): Promise<WslPersonalIdentity>
   listDirectories(input: WslPersonalBrowse, operation: WslPersonalManagementOperation): Promise<RemoteDirectoryListing>
+  scanHostKeys(hostname: string, port: number, operation: WslPersonalManagementOperation): Promise<readonly ScannedHostKey[]>
+  testConnection(input: WslPersonalTest, operation: WslPersonalManagementOperation): Promise<ConnectionTest>
 }
 
 export type SshInitiatorRuntime = RemoteToolsManager & SshExecManager & {

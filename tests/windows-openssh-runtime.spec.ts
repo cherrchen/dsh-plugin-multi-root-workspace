@@ -12,7 +12,7 @@ import { renderHelperEntry, renderLegacyHelperEntry } from '../src/remote/person
 import type { PersonalConfig, PersonalEnvironment } from '../src/remote/personal/config.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
-import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity } from '../src/remote/initiator/windows-openssh-runtime.ts'
+import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
 import { browseManagementDirectories } from '../src/remote/initiator/management-directory-listing.ts'
@@ -592,5 +592,155 @@ describe.skipIf(process.platform !== 'win32')('listWindowsOpenSshDirectories', (
     expect(child.kill).toHaveBeenCalled()
     expect(child.stdin.destroyed).toBe(true)
     expect(child.stdout.destroyed).toBe(true)
+  })
+  it('scans host keys through fixed System32 keyscan and sibling keygen without exposing lines', async () => {
+    execState.handler = (file, args, _input) => {
+      if (file.endsWith('ssh-keyscan.exe')) return { stdout: `# comment
+${KEY_LINE}
+`, stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-lf') return { stdout: `256 ${FP} scanned (ED25519)
+`, stderr: '', error: null }
+      return { stdout: '', stderr: '', error: null }
+    }
+    await expect(scanWindowsOpenSshHostKeys('build.internal', 22, new AbortController().signal)).resolves.toEqual([
+      { type: 'ssh-ed25519', fingerprint: FP, line: KEY_LINE },
+    ])
+    const scanCall = execState.calls.find(call => call.file.endsWith('ssh-keyscan.exe'))
+    expect(scanCall?.args).toEqual(['-T', '5', '-p', '22', 'build.internal'])
+    const keygenCall = execState.calls.find(call => call.file.endsWith('ssh-keygen.exe') && call.args[0] === '-lf')
+    expect(keygenCall?.args).toEqual(['-lf', '-'])
+    expect(keygenCall?.input).toBe(`${KEY_LINE}
+`)
+  })
+
+  it('refuses scan option injection and unrelated keyscan targets before keygen', async () => {
+    await expect(scanWindowsOpenSshHostKeys('-bad', 22, new AbortController().signal)).rejects.toMatchObject({ code: 'host-key-scan-failed' })
+    expect(execState.calls.filter(call => call.file.endsWith('ssh-keyscan.exe'))).toEqual([])
+    execState.handler = file => file.endsWith('ssh-keyscan.exe')
+      ? { stdout: `192.0.2.10 ssh-ed25519 ${'A'.repeat(64)}
+`, stderr: '', error: null }
+      : { stdout: '', stderr: '', error: null }
+    await expect(scanWindowsOpenSshHostKeys('build.internal', 22, new AbortController().signal)).rejects.toMatchObject({ code: 'host-key-scan-failed' })
+    expect(execState.calls.filter(call => call.file.endsWith('ssh-keygen.exe'))).toEqual([])
+  })
+
+})
+
+describe.skipIf(process.platform !== 'win32')('testWindowsOpenSshEnvironment', () => {
+  const operation = () => ({ initiator: B, assertCurrent: vi.fn(), signal: new AbortController().signal })
+  const configOf = (environment: PersonalEnvironment): PersonalConfig => ({ schemaVersion: 2, revision: 1, environments: [environment], bindings: [] })
+  const testCommand = 'uname -s; command -v node || true; node -v 2>/dev/null || true'
+
+  const managedFixture = (): { config: PersonalConfig; environment: PersonalEnvironment; credentialRoot: string } => {
+    const credentialRoot = join(tempdir(), 'credential-root')
+    new WindowsCredentialStore(credentialRoot)
+    const environment = personalEnvironment({ credential: { kind: 'managed', credentialId: '0123456789ab' } })
+    const config = configOf(environment)
+    renderWindowsSshConfig(config, credentialRoot)
+    recordWindowsKnownHost(credentialRoot, 'build.internal', 22, [KEY_LINE])
+    const keyPath = join(credentialRoot, 'keys', '0123456789ab')
+    const keys = openWindowsPersonalFiles(keyPath)
+    try { keys.writeBytes(keyPath, Buffer.from('synthetic private key bytes')) }
+    finally { keys.close() }
+    knownHosts = join(credentialRoot, 'known_hosts').replaceAll(String.fromCharCode(92), '/')
+    return { config, environment, credentialRoot }
+  }
+
+  const successfulHandler = () => {
+    execState.handler = (file, args) => {
+      if (file.endsWith('ssh.exe') && args.includes('-G')) return { stdout: sshG(), stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-F') return { stdout: `${KEY_LINE}\n`, stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-lf') return { stdout: `256 ${FP} fixture (ED25519)\n`, stderr: '', error: null }
+      if (file.endsWith('ssh.exe')) return { stdout: 'Linux\n/usr/bin/node\nv24.22.3\n', stderr: '', error: null }
+      return { stdout: '', stderr: '', error: null }
+    }
+  }
+
+  it('uses exact fixed System32 argv and the protected managed config for the connection probe', async () => {
+    const { config, environment, credentialRoot } = managedFixture()
+    successfulHandler()
+    const current = operation()
+
+    await expect(testWindowsOpenSshEnvironment(config, environment, credentialRoot, current))
+      .resolves.toEqual({ platform: 'linux', nodePath: '/usr/bin/node', nodeVersion: 'v24.22.3' })
+
+    const configFile = join(credentialRoot, 'ssh_config')
+    const sessions = execState.calls.filter(call => call.file === windowsOpenSshCommands().ssh && !call.args.includes('-G'))
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0]!.args).toEqual([...windowsOpenSshSessionArgs('dsh-dev-box', configFile), testCommand])
+    expect(sessions[0]!.args.filter((value, index) => value === 'BatchMode=yes' && sessions[0]!.args[index - 1] === '-o')).toHaveLength(1)
+    expect(sessions[0]!.input).toBeUndefined()
+    expect(sessions[0]!.env?.SSH_ASKPASS_REQUIRE).toBe('never')
+    expect(sessions[0]!.env?.LC_ALL).toBe('C')
+    for (const key of Object.keys(sessions[0]!.env ?? {})) expect(key.toLowerCase()).not.toBe('ssh_askpass')
+    const query = execState.calls.find(call => call.file.endsWith('ssh.exe') && call.args.includes('-G'))
+    expect(query).toBeDefined()
+    expect(query!.args[query!.args.indexOf('-F') + 1]).toBe(configFile)
+    expect(current.assertCurrent).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['hostname', 'host-identity-unverifiable'],
+    ['account', 'account-mismatch'],
+    ['fingerprint', 'host-key-mismatch'],
+  ] as const)('refuses saved %s drift before launching the connection probe', async (drift, code) => {
+    const base = personalEnvironment()
+    const environment = drift === 'hostname'
+      ? { ...base, endpoint: { ...base.endpoint, hostname: 'other.internal' } }
+      : drift === 'account'
+        ? { ...base, endpoint: { ...base.endpoint, user: 'someone' } }
+        : { ...base, hostKey: `SHA256:${'B'.repeat(43)}` }
+    await expect(testWindowsOpenSshEnvironment(configOf(environment), environment, join(tempdir(), 'credentials'), operation()))
+      .rejects.toMatchObject({ code })
+    expect(execState.calls.filter(call => call.file.endsWith('ssh.exe') && !call.args.includes('-G'))).toEqual([])
+  })
+
+  it('classifies OpenSSH stderr internally and returns only the fixed RPC-safe diagnostic', async () => {
+    const environment = personalEnvironment()
+    execState.handler = (file, args) => {
+      if (file.endsWith('ssh.exe') && args.includes('-G')) return { stdout: sshG(), stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-F') return { stdout: `${KEY_LINE}\n`, stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-lf') return { stdout: `256 ${FP} fixture (ED25519)\n`, stderr: '', error: null }
+      if (file.endsWith('ssh.exe')) {
+        const failure = Object.assign(new Error('fixture exit'), { code: 255, killed: false, signal: null })
+        return { stdout: 'partial stdout must not escape', stderr: 'Host key verification failed.\nraw target and argv secret', error: failure }
+      }
+      return { stdout: '', stderr: '', error: null }
+    }
+
+    const failure = await testWindowsOpenSshEnvironment(configOf(environment), environment, join(tempdir(), 'credentials'), operation()).catch(error => error)
+    expect(failure).toMatchObject({
+      name: 'HelperInstallError', code: 'ssh-connect-host-key', message: 'OpenSSH could not complete the request.',
+      details: { stage: 'ssh-connect', retryable: false, remediation: 'host-key', exitCode: 255, stderr: 'Host key verification failed.' },
+    })
+    expect(failure?.cause).toBeUndefined()
+    expect(String(failure?.message)).not.toContain('raw target')
+    expect(JSON.stringify(failure?.details)).not.toContain('raw target')
+    expect(JSON.stringify(failure?.details)).not.toContain('partial stdout')
+  })
+
+  it('refuses a managed password-shaped credential without a protected access key before any OpenSSH launch', async () => {
+    const credentialRoot = join(tempdir(), 'credential-root')
+    new WindowsCredentialStore(credentialRoot)
+    const environment = personalEnvironment({ credential: { kind: 'managed', credentialId: '0123456789ab' } })
+    const config = configOf(environment)
+    renderWindowsSshConfig(config, credentialRoot)
+    recordWindowsKnownHost(credentialRoot, 'build.internal', 22, [KEY_LINE])
+
+    await expect(testWindowsOpenSshEnvironment(config, environment, credentialRoot, operation()))
+      .rejects.toMatchObject({ code: 'credential-not-found', message: 'the SSH credential was not found' })
+    expect(execState.calls.filter(call => call.file.endsWith('ssh.exe'))).toEqual([])
+  })
+
+  it('keeps browse missing-key behavior unchanged while the environment test uses credential-not-found', async () => {
+    const credentialRoot = join(tempdir(), 'credential-root')
+    new WindowsCredentialStore(credentialRoot)
+    const environment = personalEnvironment({ credential: { kind: 'managed', credentialId: '0123456789ab' } })
+    const config = configOf(environment)
+    renderWindowsSshConfig(config, credentialRoot)
+    recordWindowsKnownHost(credentialRoot, 'build.internal', 22, [KEY_LINE])
+
+    await expect(listWindowsOpenSshDirectories(config, environment, credentialRoot, '/fixture', operation()))
+      .rejects.toMatchObject({ code: 'remote-path-listing-failed' })
   })
 })
