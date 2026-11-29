@@ -632,3 +632,22 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - 集成证据：真实 registry/store fixture 中，ssh-config alias 先经 verifier stub 注册；经新管理 dispatcher 解绑后实际 admission 拒绝，重绑后为 withheld，显式重新注册后恢复准入。managed 环境在 verifier 运行前拒绝；直接 commit 和预置 pre-gate grant 的 admission 也同样拒绝，ssh-config alias 不受该 gate 影响。未新增跨进程 native lease harness。
 - 最终定向验收为 9 文件、153 PASS／6 skip／0 FAIL；`lint`、`typecheck`、`docs:check`、`git diff --check` 均 exit 0。
 - `git diff --exit-code 4625cae -- src/remote/personal-endpoints.ts src/remote/personal-contract.ts src/remote/personal/operations.ts` 通过（exit 0）；config module 仅增加 Windows-only snapshot helper。POSIX server、native POSIX regression、VPS/live、真实产品 Connection RPC 全旅程或 installed Host profile 未运行；未访问 VPS、操作者 SSH 配置或 live host。3D 仍缺凭据 CRUD 端点、access key、Helper、受保护 Link 与 managed tool 证明；阶段 4 的 live、POSIX/原生矩阵和安全评审仍 NOT_RUN。macOS/ARM64 证据不变。
+
+## W5 阶段 3D-A：本机凭据、Helper 与 B 配置链接
+
+本切片是独立的 3D-A landing checkpoint，不表示 W5 已完成；3D-B（访问钥安装、密码 Askpass、C Link 与 managed 工具证明）保持关闭，未做发布裁量、live SSH/VPS 变更、远端授权变更或操作者配置写入。
+
+| 面 | 当前落地与既有 scoped 证据 | 仍然关闭或不声明 |
+| --- | --- | --- |
+| 本机凭据 | 初始 scoped 证据按 12 个测试记录：生成、未加密私钥导入、密码保管和未引用凭据删除都在受保护本机 store 内完成，不要求有效后端在线。加密私钥/非空口令在 Windows 端点层有意拒绝，因为可信 Askpass 未实现。 | 访问钥安装与密码引导未开放；加密私钥不声明 POSIX parity；不编辑远端 `authorized_keys`。 |
+| B protected Link / 内部 restore | 初始 scoped 证据按 24 个测试记录；本 checkpoint 修正为 byte-exact 派生 `ssh_config` 证明：Host 在管理锁内重读配置并生成期望文本，Link 稳定复读派生字节（期望长度上限 8 MiB），发布用户配置前复核同一对象状态和字节。拒绝 UTF-8 BOM、symlink/reparse、多硬链接或失信 ACL；同目录私有备份，重复 Link 无操作。 | 仅 B 开放；C Link 拒绝。不确定写入不自动恢复，内部 restore primitive 不是 RPC/产品入口。managed 凭据环境的模型/工具注册与准入仍拒绝。 |
+| Helper 安装 B/C | 初始 scoped 证据按 99 个测试记录：仅在当前已接线的 B/C 后端上，用环境已有的可用密钥或主机别名执行；核验精确 Host/Bridge artifact、protocol 3、tree/hash 和规范化路径，远端验证后再经本机受保护 CAS 登记。 | 只用 fixed mocked subprocess/stub 与临时 artifact fixture；没有 live SSH、VPS 或真实远端变更。不安装访问钥，不使仅密码凭据可拨号，不开放 managed 工具准入。 |
+| 前端 locale parity | `credential-generation-failed`、`credential-store-cleanup-required`、`credential-store-invalid`、`ssh-config-link-failed` 先由 locale parity 证明缺失，再补齐 8 语言翻译。 | 这只是平台无关翻译缺陷修正，不改变 UI 行为；其他 CI 失败未收口。 |
+
+已有 Actions 失败记录：
+
+- 3B run <https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/46232542266>（commit `4625cae`）失败。
+- 3C run <https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/46254717270>（commit `a4e15be`）失败。
+- 3B Ubuntu 日志可见 locale 缺陷和 WSL 测试夹具失败；Windows 日志可见原生 ACL 夹具失败。这里只记录观测，不声称根因。其余完整门禁均未通过，不能把本切片计为发布证据。
+
+3D-A landing 联合复跑结果已确定：Windows 定向 Vitest 10 文件、148 PASS／5 skip／0 FAIL；5 个 skip 均为 Linux guest-only 用例。因 shell PATH 中没有 `pnpm`，测试、oxlint 与 TypeScript 使用仓库内直接二进制入口运行；`corepack pnpm docs:check` 与 `git diff --check` 均 exit 0。无 live 声明。

@@ -33,7 +33,7 @@ interface PendingFile {
 
 /** Protected Windows credential store. Secret bytes never belong to the RPC surface. */
 export class WindowsCredentialStore {
-  constructor(readonly root: string, private readonly exec: ExecFile = windowsOpenSshExec, private readonly unlock?: WindowsPrivateKeyUnlock, initialize = true) {
+  constructor(readonly root: string, private readonly exec: ExecFile = windowsOpenSshExec, private readonly unlock?: WindowsPrivateKeyUnlock, initialize = true, private readonly beforeMutationPublish?: () => void) {
     try {
       this.root = normalizeWindowsFilePath(root)
       const rootFiles = openWindowsPersonalFiles(this.metadataPath, initialize)
@@ -151,16 +151,26 @@ export class WindowsCredentialStore {
     }
   }
 
+  private assertPublicationCurrent(): void {
+    try {
+      this.beforeMutationPublish?.()
+    } catch {
+      throw new CredentialError('personal-config-conflict', 'the Windows SSH management store or initiator changed; reload and retry')
+    }
+  }
+
   private publish(files: WindowsPersonalFiles, records: CredentialView[], record: CredentialView, material: WindowsPersonalFiles, blobs: readonly [string, Buffer][]): CredentialView {
     const published: { path: string; state: WindowsFileState }[] = []
     let metadataAttempted = false
     try {
+      this.assertPublicationCurrent()
       for (const [path, bytes] of blobs) {
         material.writeBytes(path, bytes, false)
         const state = material.fileState(path)
         if (state === undefined) throw cleanupRequired()
         published.push({ path, state })
       }
+      this.assertPublicationCurrent()
       metadataAttempted = true
       files.write(this.metadataPath, [...records, record])
       return record
@@ -343,6 +353,7 @@ export class WindowsCredentialStore {
       try {
         const paths = record.kind === 'key' ? [this.keyPath(id), `${this.keyPath(id)}.pub`] : [this.passwordPath(id)]
         const existing = paths.map(path => ({ path, state: material.fileState(path) }))
+        this.assertPublicationCurrent()
         files.write(this.metadataPath, records.filter(entry => entry.id !== id))
         let failed = false
         for (const { path, state } of existing) {

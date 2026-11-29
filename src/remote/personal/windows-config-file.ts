@@ -26,7 +26,7 @@ export interface WindowsPersonalFiles {
   read(path: string): string
   readOptionalBytes(path: string, limit?: number): Buffer | undefined
   fileState(path: string): WindowsFileState | undefined
-  writeBytes(path: string, bytes: Buffer, allowReplace?: boolean): void
+  writeBytes(path: string, bytes: Buffer, allowReplace?: boolean, expected?: WindowsFileState | null): void
   remove(path: string, expected?: Pick<WindowsFileState, 'volumeSerial' | 'fileIndex'>): void
   /** Bound-root check plus a protection proof; `required` also proves the
    * file exists rather than silently accepting its absence. */
@@ -50,10 +50,13 @@ const personalFilePath = (path: string): string => {
   }
 }
 
-const sameFileState = (before: WindowsFileState, after: WindowsFileState): boolean =>
-  after.size === before.size && after.links === 1
+/** Exact live-object comparison used by protected optimistic replacement. */
+export const sameWindowsPersonalFileState = (before: WindowsFileState, after: WindowsFileState): boolean =>
+  after.size === before.size && after.links === before.links && before.links === 1
   && after.volumeSerial === before.volumeSerial && after.fileIndex === before.fileIndex
   && after.lastWrite === before.lastWrite && after.change === before.change
+
+const sameFileState = sameWindowsPersonalFileState
 
 /**
  * Pin and open the private directory containing `path`. With `createParent`
@@ -176,14 +179,29 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
     }
   }
 
-  const writeBytes = (file: string, bytes: Buffer, allowReplace = true): void => {
+  const writeBytes = (file: string, bytes: Buffer, allowReplace = true, expected?: WindowsFileState | null): void => {
     if (bytes.length > LIMIT) {
       throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the write limit')
     }
     const name = nameFor(file)
-    const existing = openOptional(file)
-    existing?.close()
-    if (!allowReplace && existing !== undefined) {
+    const conflict = (): ManifestError => new ManifestError('personal-config-conflict', 'the Windows personal store changed during the write; reload and retry')
+    const currentState = (): WindowsFileState | undefined => {
+      const handle = openOptional(file)
+      if (handle === undefined) return undefined
+      try {
+        handle.assertPrivate()
+        return handle.state()
+      } finally {
+        handle.close()
+      }
+    }
+    const assertExpected = (state: WindowsFileState | undefined): void => {
+      if (expected === undefined) return
+      if (expected === null ? state !== undefined : state === undefined || !sameFileState(expected, state)) throw conflict()
+    }
+    const existingState = currentState()
+    assertExpected(existingState)
+    if (!allowReplace && existingState !== undefined) {
       throw new ManifestError('personal-config-conflict', 'the protected file already exists')
     }
     const stage = directory.createStage(`.dsh-personal-${randomUUID()}`)
@@ -205,9 +223,11 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
           throw new ManifestError('manifest-unreadable', 'the Windows personal store write could not be verified')
         }
         try {
-          if (existing === undefined) stage.renameNoReplace(name)
-          else stage.replacePrivate(name)
+          assertExpected(currentState())
+          if (existingState === undefined) stage.renameNoReplace(name)
+          else stage.replacePrivate(name, expected === undefined || expected === null ? undefined : expected)
         } catch (error) {
+          if (error instanceof ManifestError) throw error
           const code = (error as NodeJS.ErrnoException).code
           if (code === 'publish-unverified') {
             // The kernel swap happened but the outcome could not be proven —

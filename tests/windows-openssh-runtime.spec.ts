@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -12,7 +12,7 @@ import { renderHelperEntry, renderLegacyHelperEntry } from '../src/remote/person
 import type { PersonalConfig, PersonalEnvironment } from '../src/remote/personal/config.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
-import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../src/remote/initiator/windows-openssh-runtime.ts'
+import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, installWindowsOpenSshEnvironmentHelper, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
 import { browseManagementDirectories } from '../src/remote/initiator/management-directory-listing.ts'
@@ -676,6 +676,56 @@ describe.skipIf(process.platform !== 'win32')('testWindowsOpenSshEnvironment', (
     const query = execState.calls.find(call => call.file.endsWith('ssh.exe') && call.args.includes('-G'))
     expect(query).toBeDefined()
     expect(query!.args[query!.args.indexOf('-F') + 1]).toBe(configFile)
+    expect(current.assertCurrent).toHaveBeenCalled()
+  })
+
+  it('runs the B Helper install through fixed System32 argv and returns the exact release artifact record', async () => {
+    const host = await loadWindowsHostFixture()
+    const { config, environment, credentialRoot } = managedFixture()
+    const libRoot = join(host.artifact.root, 'lib')
+    const remoteLib = Object.fromEntries(readdirSync(libRoot)
+      .filter(name => statSync(join(libRoot, name)).isFile())
+      .map(name => [name, createHash('sha256').update(readFileSync(join(libRoot, name))).digest('hex')]))
+    const tree = 'e'.repeat(64)
+    execState.handler = (file, args) => {
+      if (file.endsWith('ssh.exe') && args.includes('-G')) return { stdout: sshG(), stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-F') return { stdout: `${KEY_LINE}\n`, stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-lf') return { stdout: `256 ${FP} fixture (ED25519)\n`, stderr: '', error: null }
+      if (file.endsWith('ssh.exe')) {
+        const command = args.at(-1) ?? ''
+        if (command.startsWith('printf')) return { stdout: 'Linux\n/usr/bin/node\n/home/builder\n', stderr: '', error: null }
+        if (command.includes('mkdirSync')) return { stdout: JSON.stringify({ outcome: 'installed' }), stderr: '', error: null }
+        if (command.includes('npm.status===0')) return { stdout: JSON.stringify({ version: 'v24.22.3', npm: true }), stderr: '', error: null }
+        if (command.includes('renameSync')) return { stdout: JSON.stringify({ written: true, count: 2 }), stderr: '', error: null }
+        return { stdout: JSON.stringify({ tree, lib: remoteLib }), stderr: '', error: null }
+      }
+      return { stdout: '', stderr: '', error: null }
+    }
+    const current = operation()
+
+    await expect(installWindowsOpenSshEnvironmentHelper(
+      config, environment, credentialRoot, { ...host.artifact, release: host.sshVersion }, undefined, current,
+    )).resolves.toEqual({
+      nodePath: '/usr/bin/node',
+      helperPath: `/home/builder/.dsh-helper/${host.sshVersion}/helper-entry.mjs`,
+      sha256: host.artifact.sha256,
+      integrity: 2,
+      treeSha256: tree,
+      protocol: 3,
+    })
+
+    const configFile = join(credentialRoot, 'ssh_config')
+    const sessions = execState.calls.filter(call => call.file === windowsOpenSshCommands().ssh && !call.args.includes('-G'))
+    expect(sessions).toHaveLength(5)
+    for (const call of sessions) {
+      expect(call.args.slice(0, -1)).toEqual(windowsOpenSshSessionArgs('dsh-dev-box', configFile))
+      expect(call.env?.LC_ALL).toBe('C')
+      expect(call.env?.SSH_ASKPASS_REQUIRE).toBe('never')
+    }
+    expect(sessions.map(call => call.args.at(-1)).join('\n')).toContain(host.sshVersion)
+    const entryInput = JSON.parse(sessions.at(-1)!.input ?? '{}') as { legacy?: string; current?: string }
+    expect(entryInput.legacy).toContain(tree)
+    expect(entryInput.current).toContain(tree)
     expect(current.assertCurrent).toHaveBeenCalled()
   })
 

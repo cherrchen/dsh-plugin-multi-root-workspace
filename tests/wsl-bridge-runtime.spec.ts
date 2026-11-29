@@ -8,6 +8,7 @@ import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.
 import type { WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
 import { serveWslBridge } from '../src/remote/initiator/wsl-bridge-server.ts'
 import { SftpConnectionLost } from '../src/remote/sftp.ts'
+import { HelperInstallError } from '../src/remote/personal/helper-error.ts'
 import { BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS } from '../src/remote/initiator/wsl-bridge-wire.ts'
 
 const identity: WindowsInitiatorIdentity = { kind: 'wsl', distribution: 'Debian', user: 'alice' }
@@ -795,6 +796,106 @@ describe('WSL Bridge production runtime regressions', () => {
       expect(JSON.stringify(failure?.details)).not.toContain('raw guest')
       expect(String(failure?.message)).not.toContain('raw guest')
     }
+    await runtime.disposeAll()
+  })
+
+
+  it('passes only the ACK environment and exact install params to the guest and returns the validated helper record', async () => {
+    const personal = personalFixture()
+    const fixture = fakeManager()
+    let seenEnvironment: unknown
+    let seenParams: unknown
+    const record = {
+      nodePath: '/opt/node/bin/node', helperPath: '/home/alice/.dsh-helper/x/helper-entry.mjs',
+      sha256: 'a'.repeat(64), integrity: 2 as const, treeSha256: 'b'.repeat(64), protocol: 3 as const,
+    }
+    ;(personal.management as { installHelper?: unknown }).installHelper = async (environment: unknown, params: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      seenEnvironment = environment
+      seenParams = params
+      personal.calls.push('install')
+      return record
+    }
+    const bridge = realBridge(fixture, personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.installHelper!({ environmentId: 'build-01', nodePath: '/opt/node/bin/node' }, personalOperation())).resolves.toEqual(record)
+    expect(seenEnvironment).toBe(fixture.manager.deployment.environments[0])
+    expect(seenParams).toEqual({ environmentId: 'build-01', nodePath: '/opt/node/bin/node' })
+    expect(personal.calls).toEqual(['install'])
+    await runtime.disposeAll()
+  })
+
+  it('rejects caller-controlled install artifact, command, path, and unknown environments before the guest implementation', async () => {
+    const personal = personalFixture()
+    ;(personal.management as { installHelper?: unknown }).installHelper = async () => {
+      personal.calls.push('install')
+      throw new Error('must not run')
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    for (const input of [
+      { environmentId: 'build-01', artifact: 'caller-controlled' },
+      { environmentId: 'build-01', command: 'id' },
+      { environmentId: 'build-01', nodePath: 'relative/node' },
+    ]) {
+      await expect(runtime.personalManagement!.installHelper!(input as never, personalOperation())).rejects.toMatchObject({
+        code: 'helper-stage-unexpected', details: { stage: 'remote-install', remoteState: 'may-have-changed', retryable: false },
+      })
+    }
+    await expect(runtime.personalManagement!.installHelper!({ environmentId: 'missing-env' }, personalOperation())).rejects.toMatchObject({
+      code: 'environment-not-found', message: 'the SSH environment is not saved',
+    })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
+  it('reconstructs structured guest install failures without raw messages, versions, stderr, or causes', async () => {
+    const personal = personalFixture()
+    ;(personal.management as { installHelper?: unknown }).installHelper = async () => {
+      throw new HelperInstallError('helper-npm-network', 'raw npm stderr and secret target', {
+        stage: 'remote-install', retryable: false, remediation: 'registry', remoteState: 'may-have-changed', exitCode: 7,
+        stderr: 'raw secret stderr', expectedVersion: 'secret-version',
+      }, new Error('raw secret cause'))
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const failure = await runtime.personalManagement!.installHelper!({ environmentId: 'build-01' }, personalOperation()).catch(error => error)
+    expect(failure).toMatchObject({
+      name: 'HelperInstallError', code: 'helper-npm-network', message: 'npm could not reach the package registry.',
+      details: { stage: 'remote-install', retryable: false, remediation: 'registry', remoteState: 'may-have-changed', exitCode: 7 },
+    })
+    expect(failure?.cause).toBeUndefined()
+    expect(JSON.stringify(failure)).not.toContain('raw secret')
+    expect(JSON.stringify(failure)).not.toContain('secret-version')
+    await runtime.disposeAll()
+  })
+
+  it('maps an arbitrary post-probe guest failure to fixed nonretryable uncertainty', async () => {
+    const personal = personalFixture()
+    ;(personal.management as { installHelper?: unknown }).installHelper = async () => { throw new Error('raw guest install secret') }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const failure = await runtime.personalManagement!.installHelper!({ environmentId: 'build-01' }, personalOperation()).catch(error => error)
+    expect(failure).toMatchObject({
+      code: 'helper-stage-unexpected', message: 'OpenSSH could not confirm the Helper installation.',
+      details: { stage: 'remote-install', remoteState: 'may-have-changed', retryable: false, remediation: 'verify' },
+    })
+    expect(String(failure?.message)).not.toContain('raw guest')
+    await runtime.disposeAll()
+  })
+
+  it('keeps helper install unavailable on an older pinned bridge while existing read operations remain usable', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.aliases(personalOperation())).resolves.toEqual({ aliases: ['alpha', 'beta'] })
+    await expect(runtime.personalManagement!.installHelper!({ environmentId: 'build-01' }, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    expect(personal.calls).toEqual(['aliases'])
     await runtime.disposeAll()
   })
 

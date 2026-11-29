@@ -19,6 +19,7 @@ import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windows
 import type { WindowsInitiatorIdentity } from './identity.ts'
 import { browseManagementDirectories } from './management-directory-listing.ts'
 import { scanManagementHostKeys } from './management-host-key-scan.ts'
+import { helperInstallUnexpectedError, type ManagementHelperRecord } from './management-helper-install.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './contract.ts'
 
 export interface WindowsOpenSshRuntimeOptions extends Pick<SshEnvironmentManagerOptions, 'manifest' | 'logger' | 'gate' | 'resolveGate' | 'managedKnownHostsFile'> {
@@ -189,6 +190,7 @@ type WindowsPersonalOperation = {
   readonly initiator: Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>
   assertCurrent(): void
   readonly signal: AbortSignal
+  readonly markRemoteStart?: () => void
 }
 
 async function prepareWindowsPersonalTarget(
@@ -249,19 +251,13 @@ export async function listWindowsOpenSshDirectories(
   return listing
 }
 
-/** Test one saved Windows personal target through fixed System32 OpenSSH argv; diagnostics are cloned RPC-safe values with no process cause. */
-export async function testWindowsOpenSshEnvironment(
-  config: PersonalConfig,
-  environment: PersonalEnvironment,
-  credentialRoot: string,
-  operation: WindowsPersonalOperation,
-): Promise<ConnectionTest> {
-  const { alias, managed, assertCurrent } = await prepareWindowsPersonalTarget(config, environment, credentialRoot, operation,
-    () => new SshEnvironmentError('credential-not-found', 'the SSH credential was not found'))
-  const classifiedExec: ExecFile = async (file, args, options) => {
-    if (file !== 'ssh') throw new Error('unsupported test executable')
+/** Classified System32 OpenSSH execution shared by connection test and Helper install. */
+function classifiedWindowsManagementExec(assertCurrent: () => void, noun: string, markRemoteStart?: () => void): ExecFile {
+  return async (file, args, options) => {
+    if (file !== 'ssh') throw new Error(`unsupported ${noun} executable`)
     assertCurrent()
     try {
+      markRemoteStart?.()
       const result = await windowsOpenSshExec(file, args, options)
       assertCurrent()
       return result
@@ -274,10 +270,50 @@ export async function testWindowsOpenSshEnvironment(
       throw error
     }
   }
+}
+
+/** Test one saved Windows personal target through fixed System32 OpenSSH argv; diagnostics are cloned RPC-safe values with no process cause. */
+export async function testWindowsOpenSshEnvironment(
+  config: PersonalConfig,
+  environment: PersonalEnvironment,
+  credentialRoot: string,
+  operation: WindowsPersonalOperation,
+): Promise<ConnectionTest> {
+  const { alias, managed, assertCurrent } = await prepareWindowsPersonalTarget(config, environment, credentialRoot, operation,
+    () => new SshEnvironmentError('credential-not-found', 'the SSH credential was not found'))
+  const classifiedExec = classifiedWindowsManagementExec(assertCurrent, 'test')
   try {
     const result = await testConnection(classifiedExec, environment, credentialRoot, () => windowsOpenSshSessionArgs(alias, managed?.configFile))
     assertCurrent()
     return result
+  } catch (error) {
+    assertCurrent()
+    if (error instanceof HelperInstallError) throw new HelperInstallError(error.code, error.message, error.details)
+    throw error
+  }
+}
+
+/** Install the exact Host helper for one saved B target through the same proved alias and fixed System32 OpenSSH argv. */
+export async function installWindowsOpenSshEnvironmentHelper(
+  config: PersonalConfig,
+  environment: PersonalEnvironment,
+  credentialRoot: string,
+  artifact: { readonly release: string; readonly root: string; readonly sha256: string },
+  nodePath: string | undefined,
+  operation: WindowsPersonalOperation,
+): Promise<ManagementHelperRecord> {
+  const { alias, managed, assertCurrent } = await prepareWindowsPersonalTarget(config, environment, credentialRoot, operation,
+    () => new SshEnvironmentError('credential-not-found', 'the SSH credential was not found'))
+  const classifiedExec = classifiedWindowsManagementExec(assertCurrent, 'Helper install', operation.markRemoteStart)
+  try {
+    const result = await installHelper(classifiedExec, environment, credentialRoot, {
+      sshVersion: artifact.release,
+      hostHelperPath: join(artifact.root, 'lib', 'helper.js'),
+      ...(nodePath === undefined ? {} : { nodePath }),
+    }, () => windowsOpenSshSessionArgs(alias, managed?.configFile))
+    assertCurrent()
+    if (result.sha256 !== artifact.sha256) throw helperInstallUnexpectedError()
+    return { ...result, protocol: 3 }
   } catch (error) {
     assertCurrent()
     if (error instanceof HelperInstallError) throw new HelperInstallError(error.code, error.message, error.details)

@@ -91,7 +91,7 @@ async function main(): Promise<void> {
         if (environment.helper.protocol !== 3) throw new SshEnvironmentError('helper-outdated', 'the locked Helper protocol does not match the reported entry')
       },
     })
-  }, createWslGuestPersonalManagement({ home, ssh: trusted.ssh }, { requireNativeFs: true }))
+  }, createWslGuestPersonalManagement({ home, ssh: trusted.ssh }, { requireNativeFs: true, helperArtifact: { ...artifact, release: WSL_BRIDGE_RELEASE } }))
   const shutdown = (): void => { void server.close().finally(() => { process.exit(0) }) }
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)

@@ -7,7 +7,9 @@ import { posix } from 'node:path'
 import type { RemoteEnvironment } from '../manifest.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
 import type { PersonalEnvironment } from '../personal/config.ts'
-import { testConnection as testPersonalConnection, type ConnectionTest } from '../personal/operations.ts'
+import { installHelper as installPersonalHelper, testConnection as testPersonalConnection, type ConnectionTest } from '../personal/operations.ts'
+import { helperInstallUnexpectedError, type ManagementHelperRecord } from './management-helper-install.ts'
+import { HelperInstallError } from '../personal/helper-error.ts'
 import { CommandExecutionError, type ExecFile } from '../personal/credentials.ts'
 import { parseSshConfigAliases } from '../personal/ssh-files.ts'
 import { SftpClient } from '../sftp.ts'
@@ -15,7 +17,7 @@ import { resolveSshHostIdentity, SshEnvironmentError, verifySshHostIdentity, typ
 import { browseManagementDirectories } from './management-directory-listing.ts'
 import { scanManagementHostKeys } from './management-host-key-scan.ts'
 import type { WslGuestPersonalManagement } from './wsl-bridge-server.ts'
-import type { WslPersonalBrowse, WslPersonalIdentity } from './wsl-bridge-wire.ts'
+import type { WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper } from './wsl-bridge-wire.ts'
 
 const CONFIG_LIMIT = 1024 * 1024
 const KNOWN_HOSTS_LIMIT = 8 * 1024 * 1024
@@ -218,6 +220,7 @@ export async function withManagedBrowseFiles<T>(
   environment: RemoteEnvironment,
   managed: NonNullable<WslPersonalBrowse['managed']>,
   callback: (files: { readonly configFile: string; readonly knownHostsFile: string }) => Promise<T>,
+  failures: { readonly stagingFailure?: () => Error; readonly cleanupFailure?: () => Error } = {},
 ): Promise<T> {
   const target = managedStagePreconditions(environment, managed)
   const created: string[] = []
@@ -277,7 +280,7 @@ export async function withManagedBrowseFiles<T>(
       ].join('\n')
       create(configFile, Buffer.from(config, 'utf8'))
     } catch (error) {
-      operationError = error instanceof SshEnvironmentError ? error : listingFailure()
+      operationError = error instanceof SshEnvironmentError ? error : (failures.stagingFailure?.() ?? listingFailure())
       hasOperationError = true
     }
     if (!hasOperationError) {
@@ -298,7 +301,7 @@ export async function withManagedBrowseFiles<T>(
     }
   }
   if (hasOperationError) throw operationError
-  if (cleanupFailed) throw listingFailure()
+  if (cleanupFailed) throw failures.cleanupFailure?.() ?? listingFailure()
   return result as T
 }
 
@@ -353,6 +356,57 @@ async function testGuestEnvironment(input: GuestFiles, environment: RemoteEnviro
   }
 }
 
+async function installGuestEnvironmentHelper(
+  input: GuestFiles,
+  environment: RemoteEnvironment,
+  params: WslPersonalInstallHelper,
+  artifact: { readonly release: string; readonly root: string; readonly sha256: string },
+  signal: AbortSignal,
+): Promise<ManagementHelperRecord> {
+  const execute = async (configFile?: string, knownHostsFile?: string): Promise<ManagementHelperRecord> => {
+    try {
+      await verifySshHostIdentity(environment, guestIdentityOptions(input, signal, configFile, knownHostsFile))
+    } catch (error) {
+      return sanitizeIdentityError(error)
+    }
+    signal.throwIfAborted()
+    const alias = environment.connection.host
+    const fixed = wslPersonalSshArgs(alias, configFile)
+    const exec: ExecFile = async (file, args, options) => {
+      if (file !== 'ssh' || args.length !== fixed.length + 1 || fixed.some((part, index) => args[index] !== part)) {
+        throw helperInstallUnexpectedError()
+      }
+      return await runGuestExecutable(trustedSsh(input.ssh), args, options?.input, input, signal, options?.timeoutMs, true, true)
+    }
+    try {
+      const result = await installPersonalHelper(exec, environment as unknown as PersonalEnvironment, '', {
+        sshVersion: artifact.release,
+        hostHelperPath: posix.join(artifact.root, 'lib', 'helper.js'),
+        ...(params.nodePath === undefined ? {} : { nodePath: params.nodePath }),
+      }, () => fixed)
+      signal.throwIfAborted()
+      if (result.sha256 !== artifact.sha256) throw helperInstallUnexpectedError()
+      return { ...result, protocol: 3 }
+    } catch (error) {
+      if (error instanceof HelperInstallError) throw new HelperInstallError(error.code, error.message, error.details)
+      if (error instanceof SshEnvironmentError && ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable'].includes(error.code)) throw error
+      throw helperInstallUnexpectedError()
+    }
+  }
+  if (params.managed === undefined) return await execute()
+  if (environment.connection.host !== `dsh-${environment.environmentId}`) throw identityFailure()
+  try {
+    return await withManagedBrowseFiles(input, environment, params.managed, async ({ configFile, knownHostsFile }) =>
+      await execute(configFile, knownHostsFile), {
+      stagingFailure: identityFailure,
+      cleanupFailure: helperInstallUnexpectedError,
+    })
+  } catch (error) {
+    if (error instanceof SshEnvironmentError && error.code === 'remote-path-listing-failed') throw identityFailure()
+    throw error
+  }
+}
+
 async function browseGuestEnvironment(input: GuestFiles, environment: RemoteEnvironment, params: WslPersonalBrowse, signal: AbortSignal): Promise<RemoteDirectoryListing> {
   const execute = async (configFile?: string, knownHostsFile?: string): Promise<RemoteDirectoryListing> => {
     try {
@@ -382,7 +436,7 @@ async function browseGuestEnvironment(input: GuestFiles, environment: RemoteEnvi
 }
 
 /** Create the lazy guest implementation; no keygen or user config is touched at bridge startup. */
-export function createWslGuestPersonalManagement(input: GuestFiles, options: { readonly requireNativeFs?: boolean } = {}): WslGuestPersonalManagement {
+export function createWslGuestPersonalManagement(input: GuestFiles, options: { readonly requireNativeFs?: boolean; readonly helperArtifact?: { readonly release: string; readonly root: string; readonly sha256: string } } = {}): WslGuestPersonalManagement {
   const files: GuestFiles = { ...input, requireNativeFs: options.requireNativeFs === true }
   return {
     aliases: async signal => {
@@ -404,6 +458,10 @@ export function createWslGuestPersonalManagement(input: GuestFiles, options: { r
     }, hostname, port, signal),
     resolveIdentity: async (alias, signal) => await resolveGuestIdentity(files, alias, signal),
     testConnection: async (environment, params, signal) => await testGuestEnvironment(files, environment, params, signal),
+    ...(options.helperArtifact === undefined ? {} : {
+      installHelper: async (environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal) =>
+        await installGuestEnvironmentHelper(files, environment, params, options.helperArtifact!, signal),
+    }),
     listDirectories: async (environment, params, signal) => {
       try {
         return await browseGuestEnvironment(files, environment, params, signal)

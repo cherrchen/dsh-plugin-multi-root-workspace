@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
@@ -368,4 +369,94 @@ describe('WSL guest personal management', () => {
     rmSync(home, { recursive: true, force: true })
   })
 
+  const installArtifact = () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-guest-helper-artifact-')).replaceAll('\\', '/')
+    mkdirSync(posix.join(root, 'lib'), { recursive: true })
+    writeFileSync(posix.join(root, 'lib', 'helper.js'), 'HELPER-BYTES')
+    return { root, sha256: createHash('sha256').update('HELPER-BYTES').digest('hex') }
+  }
+
+  const installResponses = (helperHash: string): Record<string, string> => ({
+    connect: 'Linux\n/usr/bin/node\n/home/builder\n',
+    preflight: JSON.stringify({ version: 'v24.9.0', npm: true }),
+    install: JSON.stringify({ outcome: 'installed' }),
+    verify: JSON.stringify({ tree: 'd'.repeat(64), lib: { 'helper.js': helperHash } }),
+    entry: JSON.stringify({ written: true }),
+  })
+
+  const installStage = (command: string): string => {
+    if (command.includes('uname -s')) return 'connect'
+    if (command.includes('npm.status===0') && !command.includes('mkdirSync')) return 'preflight'
+    if (command.includes('mkdirSync')) return 'install'
+    if (command.includes('renameSync')) return 'entry'
+    return 'verify'
+  }
+
+  const mockInstallExec = (helperHash: string): void => {
+    const responses = installResponses(helperHash)
+    vi.mocked(execFile).mockImplementation(((file: string, args: readonly string[], options: unknown, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      let input: string | undefined
+      const child = {
+        stdin: {
+          on: () => child,
+          end: (value?: string) => { input = value },
+        },
+      }
+      queueMicrotask(() => {
+        void input
+        callback(null, responses[installStage(args.at(-1) ?? '')], '')
+      })
+      return child
+    }) as never)
+  }
+
+  it('runs the shared Helper install through the exact fixed ssh argv prefix and C locale', async () => {
+    const home = fixtureHome()
+    const artifact = installArtifact()
+    const management = createWslGuestPersonalManagement({ home, ssh }, { helperArtifact: { release: '0.2.3-alpha.2', ...artifact } })
+    vi.mocked(verifySshHostIdentity).mockResolvedValue({} as never)
+    mockInstallExec(artifact.sha256)
+
+    const result = await management.installHelper!(environment(), { environmentId: 'dev-box' }, operation().signal)
+    expect(result).toEqual({
+      nodePath: '/usr/bin/node', helperPath: '/home/builder/.dsh-helper/0.2.3-alpha.2/helper-entry.mjs',
+      sha256: artifact.sha256, integrity: 2, treeSha256: 'd'.repeat(64), protocol: 3,
+    })
+    expect(vi.mocked(verifySshHostIdentity).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(execFile).mock.invocationCallOrder[0]!)
+    const calls = vi.mocked(execFile).mock.calls
+    expect(calls).toHaveLength(5)
+    for (const call of calls) {
+      expect(call[0]).toBe(ssh)
+      const args = call[1] as string[]
+      expect(args.slice(0, -1)).toEqual(wslPersonalSshArgs('build-alias'))
+      const options = call[2] as { env?: NodeJS.ProcessEnv; timeout?: number }
+      expect(options.env?.LC_ALL).toBe('C')
+      expect(options.env?.HOME).toBe(home)
+      expect(options.env?.SSH_ASKPASS_REQUIRE).toBe('never')
+    }
+    expect((calls[4]![2] as { input?: unknown }).input).toBeUndefined()
+    rmSync(home, { recursive: true, force: true })
+    rmSync(artifact.root, { recursive: true, force: true })
+  })
+
+  it('fails closed when the installed hash differs from the pinned guest artifact', async () => {
+    const home = fixtureHome()
+    const artifact = installArtifact()
+    const management = createWslGuestPersonalManagement({ home, ssh }, { helperArtifact: { release: '0.2.3-alpha.2', root: artifact.root, sha256: '0'.repeat(64) } })
+    vi.mocked(verifySshHostIdentity).mockResolvedValue({} as never)
+    mockInstallExec(artifact.sha256)
+
+    await expect(management.installHelper!(environment(), { environmentId: 'dev-box' }, operation().signal))
+      .rejects.toMatchObject({ code: 'helper-stage-unexpected', details: { stage: 'remote-install', remoteState: 'may-have-changed', retryable: false } })
+    expect(vi.mocked(execFile).mock.calls).toHaveLength(5)
+    rmSync(home, { recursive: true, force: true })
+    rmSync(artifact.root, { recursive: true, force: true })
+  })
+
+  it('exposes no install capability without the pinned local artifact', async () => {
+    const home = fixtureHome()
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    expect(management.installHelper).toBeUndefined()
+    rmSync(home, { recursive: true, force: true })
+  })
 })

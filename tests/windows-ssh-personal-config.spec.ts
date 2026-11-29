@@ -195,7 +195,17 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
       expect(after?.size).toBe(BigInt(replacement.length))
       expect(after?.fileIndex).not.toBe(before?.fileIndex)
 
+      // Conditional replacement pins the exact object and metadata, not just bytes.
+      const conditionalBase = files.fileState(rawPath)
+      files.writeBytes(rawPath, replacement, true)
+      expect(() => files.writeBytes(rawPath, Buffer.from('stale overwrite', 'utf8'), true, conditionalBase)).toThrowError(/changed during the write|reload and retry/)
+      expect(files.readOptionalBytes(rawPath)).toEqual(replacement)
+      const current = files.fileState(rawPath)
+      files.writeBytes(rawPath, Buffer.from('conditional', 'utf8'), true, current)
+      expect(files.readOptionalBytes(rawPath)).toEqual(Buffer.from('conditional', 'utf8'))
       files.writeBytes(otherPath, Buffer.from('other', 'utf8'))
+      expect(() => files.writeBytes(otherPath, Buffer.from('not absent', 'utf8'), false, null)).toThrowError(/changed during the write|reload and retry/)
+      expect(files.readOptionalBytes(otherPath)).toEqual(Buffer.from('other', 'utf8'))
       files.remove(rawPath)
       expect(files.readOptionalBytes(rawPath)).toBeUndefined()
       expect(files.readOptionalBytes(otherPath)).toEqual(Buffer.from('other', 'utf8'))

@@ -7,7 +7,10 @@ import type { SftpEnvironment, SshEnvironment, SshEnvironmentManager } from '../
 import type { RemoteEnvironment } from '../manifest.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
 import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
-import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalTest } from './wsl-bridge-wire.ts'
+import { HELPER_INSTALL_FAILURE_CODES } from './management-helper-install.ts'
+import { HelperInstallError } from '../personal/helper-error.ts'
+import type { ManagementHelperRecord } from './management-helper-install.ts'
+import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalInstallHelper, type WslPersonalTest } from './wsl-bridge-wire.ts'
 
 interface Ticket { readonly argv: readonly string[]; readonly expires: number }
 interface HelperEntry { readonly environment: SshEnvironment; readonly generation: string; readonly workspace: string | undefined; readonly tickets: Map<string, Ticket> }
@@ -27,6 +30,7 @@ export interface WslGuestPersonalManagement {
   listDirectories(environment: RemoteEnvironment, params: WslPersonalBrowse, signal: AbortSignal): Promise<RemoteDirectoryListing>
   scanHostKeys(hostname: string, port: number, signal: AbortSignal): Promise<readonly ScannedHostKey[]>
   testConnection(environment: RemoteEnvironment, params: WslPersonalTest, signal: AbortSignal): Promise<ConnectionTest>
+  installHelper?(environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal): Promise<ManagementHelperRecord>
 }
 
 const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
@@ -41,6 +45,30 @@ function personalResult<T>(value: unknown, schema: { parse(input: unknown): T },
     throw Object.assign(new Error('WSL Bridge operation failed'), { code })
   }
 }
+
+const helperInstallUncertainty = () => ({
+  ok: false as const,
+  code: 'helper-stage-unexpected' as const,
+  details: { stage: 'remote-install' as const, retryable: false, remediation: 'verify' as const, remoteState: 'may-have-changed' as const },
+})
+
+function helperInstallFailure(error: HelperInstallError): unknown {
+  if (!(HELPER_INSTALL_FAILURE_CODES as readonly string[]).includes(error.code)) return helperInstallUncertainty()
+  const candidate = {
+    ok: false as const,
+    code: error.code,
+    details: {
+      stage: error.details.stage,
+      remediation: error.details.remediation,
+      retryable: error.details.retryable,
+      ...(error.details.exitCode === undefined ? {} : { exitCode: error.details.exitCode }),
+      ...(error.details.remoteState === undefined ? {} : { remoteState: error.details.remoteState }),
+    },
+  }
+  const parsed = wslBridgeSchemas.personalInstallHelperResult.safeParse(candidate)
+  return parsed.success ? parsed.data : helperInstallUncertainty()
+}
+
 const MAX_HELPERS = 32
 const MAX_PROCESSES = 32
 const MAX_SFTP = 32
@@ -172,6 +200,26 @@ export class WslBridgeServer {
           if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
           const result = await this.runPersonal(signal, scope => management.testConnection(environment, params, scope))
           return personalResult(result, wslBridgeSchemas.personalTestResult, 'ssh-connect-unknown')
+        }
+        case 'personal.helper-install-capability': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management?.installHelper === undefined) throw wslBridgeProtocolError()
+          return personalResult({ version: 1 as const }, wslBridgeSchemas.personalInstallHelperCapabilityResult, 'remote-personal-unavailable')
+        }
+        case 'personal.helper-install': {
+          const params = wslBridgeSchemas.personalInstallHelperParams.parse(raw)
+          if (management?.installHelper === undefined) throw wslBridgeProtocolError()
+          const environment = manager.deployment.environments.find(entry => entry.environmentId === params.environmentId)
+          if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
+          try {
+            const result = await this.runPersonal(signal, scope => management.installHelper!(environment, params, scope))
+            return personalResult({ ok: true as const, helper: result }, wslBridgeSchemas.personalInstallHelperResult, 'helper-stage-unexpected')
+          } catch (error) {
+            if (error instanceof HelperInstallError) {
+              return personalResult(helperInstallFailure(error), wslBridgeSchemas.personalInstallHelperResult, 'helper-stage-unexpected')
+            }
+            throw error
+          }
         }
         case 'personal.aliases': {
           wslBridgeSchemas.empty.parse(raw)

@@ -5,20 +5,27 @@ import type { MultiRootRegistry } from '../../registry.ts'
 import { primaryKey } from '../../roots.ts'
 import { RemoteAdmissionError } from '../contract.ts'
 import { checkRemotePath, ManifestError } from '../manifest.ts'
-import { captureWindowsPersonalWrite, commitWindowsPersonalConfig, editWindowsBinding, editWindowsEnvironmentRemoval, readWindowsPersonalConfig, requireWindowsPersonal } from './windows-management-config.ts'
-import { enqueueWindowsManagement } from './windows-management-lock.ts'
+import { captureWindowsPersonalWrite, commitWindowsPersonalConfig, editWindowsBinding, editWindowsEnvironmentRemoval, mutateWindowsLocalCredentials, readWindowsPersonalConfig, requireWindowsPersonal } from './windows-management-config.ts'
+import { enqueueWindowsManagement, withWindowsManagementLock } from './windows-management-lock.ts'
 import { buildWindowsEnvironmentSave, requireWindowsHelperForExec, sameWindowsRequestIdentity, validateWindowsEnvironmentIntent, windowsEnvironmentDraft, windowsScanTokensFor } from './windows-management-environments.ts'
-import { listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../initiator/windows-openssh-runtime.ts'
+import { installWindowsOpenSshEnvironmentHelper, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../initiator/windows-openssh-runtime.ts'
+import { loadHostSshProtocol } from '../../compat/ssh-packages.ts'
+import { helperConfigCommitError, helperConfigReloadError, helperInstallUnexpectedError, managementHelperPreflight, validateManagementHelperRecord } from '../initiator/management-helper-install.ts'
+import { HelperInstallError } from './helper-error.ts'
+import { isRemoteNodePath } from '../ssh-diagnostics.ts'
+import { SshEnvironmentError } from '../ssh-environment.ts'
 import { loadWindowsInitiatorSelection } from './windows-initiator-selection.ts'
 import { validManagementHost } from '../initiator/management-host-key-scan.ts'
 import type { ScannedHostKey } from './operations.ts'
 import type { SshCall, SshSettingsCall, SshStateView } from '../personal-contract.ts'
 import type { PersonalEnvironment } from './config.ts'
+import { CredentialError } from './credentials.ts'
 import { parseSshConfigAliases } from './ssh-files.ts'
 import { WindowsCredentialStore } from './windows-credentials.ts'
-import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked } from './windows-ssh-files.ts'
+import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked, windowsSshConfigText } from './windows-ssh-files.ts'
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
-import type { WslPersonalBrowse, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
+import { linkWindowsSshConfig } from './windows-config-link.ts'
+import type { WslPersonalBrowse, WslPersonalInstallHelper, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
 
 const shifted = () => new ManifestError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
 const deferred = () => new RemoteAdmissionError('remote-personal-unavailable', 'this personal operation has no backend for the selected Windows initiator')
@@ -171,6 +178,118 @@ async function withManagementOperation<T>(
   }
 }
 
+const preInstallRevisionConflict = (): HelperInstallError =>
+  new HelperInstallError('personal-config-conflict', 'The SSH configuration revision changed before installation.', {
+    stage: 'config-commit', retryable: true, remediation: 'reload', registration: 'not-committed',
+  })
+
+const helperNodePathError = (): HelperInstallError =>
+  new HelperInstallError('helper-node-path', 'The requested Node path is invalid.', {
+    stage: 'host-preflight', retryable: false, remediation: 'node',
+  })
+
+const preExecutionCodes = new Set(['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'environment-not-found', 'credential-not-found', 'remote-personal-unavailable'])
+const definitelyPreExecutionCodes = new Set(['environment-not-found', 'remote-personal-unavailable'])
+
+/** Install one verified Helper outside the management queue, then take the queue only for the protected CAS commit. */
+async function installWindowsEnvironmentHelper(
+  registry: MultiRootRegistry,
+  primary: string | undefined,
+  paths: ReturnType<typeof requireWindowsPersonal>,
+  call: Extract<SshCall | SshSettingsCall, { endpoint: 'sshHelperInstall' }>,
+): Promise<SshStateView> {
+  const capability = registry.remotePersonalSshCapability
+  const artifact = managementHelperPreflight(capability)
+  if (call.nodePath !== undefined && !isRemoteNodePath(call.nodePath)) throw helperNodePathError()
+  const generation = captureWindowsManagement(registry, paths)
+  const authority = captureWindowsPersonalWrite(registry, paths)
+  const config = readWindowsPersonalConfig(paths.personalPath)
+  if (config.revision !== call.revision) throw preInstallRevisionConflict()
+  const environment = config.environments.find(entry => entry.environmentId === call.environmentId)
+  generation.assertCurrent()
+  authority.assertCurrent()
+  if (environment === undefined) throw new RemoteAdmissionError('environment-not-found', 'the SSH environment is not saved')
+
+  if (generation.initiator.kind === 'windows-openssh') {
+    try {
+      if (capability?.status !== 'eligible') throw new Error('capability shifted')
+      const { protocol } = await loadHostSshProtocol(capability)
+      if (protocol.SSH_PROTOCOL_VERSION !== 3) throw new Error('unsupported protocol')
+    } catch {
+      throw new HelperInstallError('helper-host-artifact', 'The Host cannot read its dsh-ssh Helper artifact.', {
+        stage: 'host-preflight', retryable: false, remediation: 'dependencies',
+      })
+    }
+  }
+
+  let didStart = false
+  let installed: unknown
+  try {
+    if (generation.initiator.kind === 'windows-openssh') {
+      const initiator = generation.initiator
+      installed = await withManagementOperation(registry, generation, async operation => await installWindowsOpenSshEnvironmentHelper(config, environment, paths.credentialRoot, artifact, call.nodePath, {
+        initiator, assertCurrent: operation.assertCurrent, signal: operation.signal,
+        markRemoteStart: () => { didStart = true },
+      }))
+    } else {
+      const management = generation.runtime.personalManagement
+      if (management?.installHelper === undefined) throw deferred()
+      installed = await withWindowsManagedMaterialOperation(registry, generation, environment, paths.credentialRoot, async (operation, managed) => {
+        const input: WslPersonalInstallHelper = {
+          environmentId: environment.environmentId,
+          ...(call.nodePath === undefined ? {} : { nodePath: call.nodePath }),
+          ...(managed === undefined ? {} : { managed }),
+        }
+        return await management.installHelper!(input, { ...operation, onRemoteStart: () => { didStart = true } })
+      }, credentialMissing)
+    }
+  } catch (error) {
+    if (error instanceof HelperInstallError) throw new HelperInstallError(error.code, error.message, error.details)
+    if ((error instanceof RemoteAdmissionError || error instanceof ManifestError || error instanceof SshEnvironmentError)
+      && (definitelyPreExecutionCodes.has(error.code) || (!didStart && preExecutionCodes.has(error.code)))) throw error
+    if (didStart) throw helperInstallUnexpectedError()
+    if (error instanceof RemoteAdmissionError || error instanceof ManifestError || error instanceof SshEnvironmentError) throw error
+    throw helperInstallUnexpectedError()
+  }
+
+  const verified = validateManagementHelperRecord(installed, artifact)
+  try {
+    generation.assertCurrent()
+    authority.assertCurrent()
+    const currentArtifact = managementHelperPreflight(registry.remotePersonalSshCapability)
+    if (currentArtifact.release !== artifact.release || currentArtifact.sha256 !== artifact.sha256) throw shifted()
+  } catch (error) {
+    throw helperConfigCommitError(error instanceof ManifestError && error.code === 'personal-config-conflict')
+  }
+
+  try {
+    await enqueueWindowsManagement(async () => await commitWindowsPersonalConfig(authority, call.revision, current => {
+      if (!current.environments.some(entry => entry.environmentId === environment.environmentId)) throw shifted()
+      return {
+        next: {
+          ...current,
+          environments: current.environments.map(entry => entry.environmentId === environment.environmentId
+            ? { ...entry, helper: verified }
+            : entry),
+        },
+        beforePublish: () => {
+          generation.assertCurrent()
+          const currentArtifact = managementHelperPreflight(registry.remotePersonalSshCapability)
+          if (currentArtifact.release !== artifact.release || currentArtifact.sha256 !== artifact.sha256) throw shifted()
+        },
+      }
+    }))
+  } catch (error) {
+    throw helperConfigCommitError(error instanceof ManifestError && error.code === 'personal-config-conflict')
+  }
+
+  try {
+    return state(registry, paths, primary)
+  } catch {
+    throw helperConfigReloadError()
+  }
+}
+
 /** Local metadata is independent of tool admission and does not dial a backend. */
 function state(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>, primary: string | undefined): SshStateView {
   const config = readWindowsPersonalConfig(paths.personalPath)
@@ -300,6 +419,8 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
         return state(registry, paths, primary)
       })
     }
+    case 'sshHelperInstall':
+      return await installWindowsEnvironmentHelper(registry, primary, paths, call)
     case 'sshEnvironmentTest': {
       const generation = captureWindowsManagement(registry, paths)
       const config = readWindowsPersonalConfig(paths.personalPath)
@@ -393,6 +514,52 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
       const authority = captureWindowsPersonalWrite(registry, paths)
       return await enqueueWindowsManagement(async () => {
         await commitWindowsPersonalConfig(authority, call.revision, current => editWindowsEnvironmentRemoval(current, call.environmentId, paths))
+        return state(registry, paths, primary)
+      })
+    }
+    case 'sshConfigLink': {
+      const generation = captureWindowsManagement(registry, paths)
+      if (generation.initiator.kind !== 'windows-openssh') throw deferred()
+      const authority = captureWindowsPersonalWrite(registry, paths)
+      return await enqueueWindowsManagement(async () => {
+        await withWindowsManagementLock(paths.personalPath, false, async () => {
+          authority.assertCurrent()
+          const config = readWindowsPersonalConfig(paths.personalPath)
+          generation.assertCurrent()
+          linkWindowsSshConfig(paths.credentialRoot, windowsSshConfigText(config, paths.credentialRoot), () => {
+            authority.assertCurrent()
+            generation.assertCurrent()
+          })
+        })
+        return state(registry, paths, primary)
+      })
+    }
+    case 'sshCredentialGenerate':
+    case 'sshCredentialImport':
+    case 'sshCredentialPassword':
+    case 'sshCredentialRemove': {
+      const authority = captureWindowsPersonalWrite(registry, paths)
+      return await enqueueWindowsManagement(async () => {
+        await mutateWindowsLocalCredentials(authority, async (store, inUse) => {
+          switch (call.endpoint) {
+            case 'sshCredentialGenerate':
+              await store.generate(call.label)
+              break
+            case 'sshCredentialImport': {
+              if (call.passphrase !== undefined && call.passphrase !== '') {
+                throw new CredentialError('credential-import-failed', 'the private key or passphrase was rejected')
+              }
+              await store.importKey(call.label, call.privateKey, call.passphrase === '' ? undefined : call.passphrase)
+              break
+            }
+            case 'sshCredentialPassword':
+              await store.savePassword(call.label, call.password)
+              break
+            case 'sshCredentialRemove':
+              await store.remove(call.id, inUse)
+              break
+          }
+        }, call.endpoint !== 'sshCredentialRemove')
         return state(registry, paths, primary)
       })
     }

@@ -2,6 +2,8 @@
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import { WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
+import { HELPER_INSTALL_FAILURE_CODES } from './management-helper-install.ts'
+import { isRemoteNodePath, sshFailureDetailsSchema } from '../ssh-diagnostics.ts'
 
 export const BRIDGE_PROTOCOL = 1
 export const BRIDGE_MAX_FRAME = 2 * 1024 * 1024
@@ -77,6 +79,25 @@ const personalBrowseParams = z.object({
   managed: personalManaged.optional(),
 }).strict()
 const personalTestParams = personalBrowseParams.omit({ path: true })
+const remoteNodePath = z.string().min(1).max(4096).refine(isRemoteNodePath)
+const personalInstallHelperParams = personalBrowseParams.omit({ path: true }).extend({
+  nodePath: z.string().max(4096).refine(isRemoteNodePath).optional(),
+}).strict()
+const personalInstallHelperRecord = z.object({
+  nodePath: remoteNodePath,
+  helperPath: remoteNodePath,
+  sha256: digest,
+  treeSha256: digest,
+  integrity: z.literal(2),
+  protocol: z.literal(3),
+}).strict()
+const personalInstallHelperDetails = sshFailureDetailsSchema.pick({
+  stage: true, remediation: true, retryable: true, exitCode: true, remoteState: true,
+}).strict()
+const personalInstallHelperResult = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), helper: personalInstallHelperRecord }).strict(),
+  z.object({ ok: z.literal(false), code: z.enum(HELPER_INSTALL_FAILURE_CODES), details: personalInstallHelperDetails }).strict(),
+])
 
 export const wslBridgeSchemas = {
   empty: z.object({}).strict(),
@@ -104,6 +125,9 @@ export const wslBridgeSchemas = {
   personalBrowseParams,
   personalTestParams,
   personalTestCapabilityResult: z.object({ version: z.literal(1) }).strict(),
+  personalInstallHelperCapabilityResult: z.object({ version: z.literal(1) }).strict(),
+  personalInstallHelperParams,
+  personalInstallHelperResult,
   personalTestResult: z.object({
     platform: z.enum(['linux', 'darwin', 'unsupported']),
     nodePath: z.string().max(4096).optional(),
@@ -151,6 +175,7 @@ export type WslBridgeSpawnSpec = z.infer<typeof wslBridgeSpawnSpecSchema>
 export type WslPersonalBrowse = z.infer<typeof wslBridgeSchemas.personalBrowseParams>
 export type WslPersonalIdentity = z.infer<typeof wslBridgeSchemas.personalIdentityResult>
 export type WslPersonalTest = z.infer<typeof wslBridgeSchemas.personalTestParams>
+export type WslPersonalInstallHelper = z.infer<typeof wslBridgeSchemas.personalInstallHelperParams>
 
 export const wslBridgeProtocolError = (): Error => new Error('wsl-bridge-protocol-invalid')
 

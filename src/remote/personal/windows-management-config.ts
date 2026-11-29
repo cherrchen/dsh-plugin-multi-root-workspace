@@ -81,6 +81,20 @@ export function captureWindowsPersonalWrite(registry: MultiRootRegistry, paths: 
   return authority
 }
 
+/** Mutate only local credential custody under the protected management lease; this never edits environments or refreshes admission. */
+export async function mutateWindowsLocalCredentials<T>(
+  authority: ReturnType<typeof captureWindowsPersonalWrite>,
+  use: (store: WindowsCredentialStore, inUse: (id: string) => boolean) => Promise<T>,
+  initialize = true,
+): Promise<T> {
+  return await withWindowsManagementLock(authority.paths.personalPath, false, async () => {
+    authority.assertCurrent()
+    const inUse = (id: string): boolean => readWindowsPersonalConfig(authority.paths.personalPath).environments.some(({ credential }) =>
+      credential.kind === 'managed' && (credential.credentialId === id || credential.accessKeyId === id))
+    return await use(new WindowsCredentialStore(authority.paths.credentialRoot, undefined, undefined, initialize, () => authority.assertCurrent()), inUse)
+  })
+}
+
 export interface WindowsPersonalEdit {
   readonly next: PersonalConfig
   readonly beforePublish?: (() => void) | undefined

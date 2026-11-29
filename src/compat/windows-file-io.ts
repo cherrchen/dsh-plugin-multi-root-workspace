@@ -113,7 +113,7 @@ export interface WindowsBoundFile {
    * target's own protection are re-proven before the swap; absent or
    * untrusted targets refuse instead of being silently replaced. Ordinary
    * transfers keep using `renameNoReplace`. */
-  replacePrivate(name: string): void
+  replacePrivate(name: string, expected?: WindowsFileState): void
   /** Mark the staged file delete-on-close; refused once published. */
   removeOnClose(): void
   /** Re-prove the owner/DACL on this same live file and its private parent. */
@@ -241,7 +241,12 @@ function openRelative(koffi: Koffi, api: NativeApi, parent: NativePointer, name:
   }
 }
 
-function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void, assertProtection: () => void, checkPrivateReplacement?: (name: string) => void): WindowsBoundFile {
+const sameWindowsFileState = (expected: WindowsFileState, actual: WindowsFileState): boolean =>
+  actual.volumeSerial === expected.volumeSerial && actual.fileIndex === expected.fileIndex
+  && actual.lastWrite === expected.lastWrite && actual.change === expected.change
+  && actual.size === expected.size && actual.links === expected.links
+
+function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer, directory: string, path: string, stage: boolean, onClosed: () => void, assertProtection: () => void, checkPrivateReplacement?: (name: string, expected?: WindowsFileState) => void): WindowsBoundFile {
   let closed = false
   let renamed = false
   const live = (): void => {
@@ -254,7 +259,7 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
     if (!Number.isSafeInteger(position) || position < 0) throw invalidPath()
     if (api.setFilePointerEx!(handle, position, null, FILE_BEGIN) === 0) failure(api, 'seek file')
   }
-  const publish = (name: string, replace: boolean): void => {
+  const publish = (name: string, replace: boolean, expected?: WindowsFileState): void => {
     live()
     stageOnly('rename file')
     if (renamed) throw Object.assign(new Error('a published file cannot be renamed again'), { code: 'EPERM' })
@@ -267,7 +272,7 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
       // the directory ACL and the target's own protection before the kernel
       // swap so an absent or untrusted object is never silently replaced.
       if (checkPrivateReplacement === undefined) throw Object.assign(new Error('replacement requires a checked private directory'), { code: 'EPERM' })
-      checkPrivateReplacement(name)
+      checkPrivateReplacement(name, expected)
     }
     const nameBytes = Buffer.from(name, 'utf16le')
     // FILE_RENAME_INFO: ReplaceIfExists @0, RootDirectory=parent @8,
@@ -335,7 +340,7 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
       assertWindowsHandlePath(api, handle, win32.join(directory, name))
     },
     renameNoReplace: name => publish(name, false),
-    replacePrivate: name => publish(name, true),
+    replacePrivate: (name, expected) => publish(name, true, expected),
     removeOnClose() {
       live()
       stageOnly('remove file')
@@ -456,7 +461,17 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
     // parent's ACL and re-verify the target through a fresh source open so a
     // replace publish can only ever land on an existing, trusted file.
     const checkPrivateReplacement = requirePrivate
-      ? (target: string): void => { privateSecurity().assertPrivate(parent!); open(target, false).close() }
+      ? (target: string, expected?: WindowsFileState): void => {
+        privateSecurity().assertPrivate(parent!)
+        const targetHandle = open(target, false)
+        try {
+          if (expected !== undefined && !sameWindowsFileState(expected, targetHandle.state())) {
+            throw Object.assign(new Error('the protected replacement target changed'), { code: 'EBUSY' })
+          }
+        } finally {
+          targetHandle.close()
+        }
+      }
       : undefined
     return boundFile(api, handle, parent!, directory, candidate, stage, () => { liveFiles -= 1 }, assertProtection, checkPrivateReplacement)
   }

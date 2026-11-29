@@ -7,6 +7,7 @@ import type { z } from 'zod'
 import { deploymentManifestCanonicalJson, environmentDigest, manifestDigest, type DeploymentManifest } from '../manifest.ts'
 import { SftpConnectionLost, SftpStatusError, type SftpClient, type SftpVersion } from '../sftp.ts'
 import { HelperInstallError } from '../personal/helper-error.ts'
+import { helperInstallUnexpectedError, managementHelperMessage } from './management-helper-install.ts'
 import { SshEnvironmentError, type SftpEnvironment, type SshEnvironment } from '../ssh-environment.ts'
 import { sameInitiatorIdentity } from './identity.ts'
 import { WSL_BRIDGE_RELEASE, wslBridgeLaunch, type WslBridgePin } from './wsl-deployment.ts'
@@ -206,17 +207,25 @@ const personalStableMessages = {
   'ssh-connect-interrupted': 'OpenSSH could not complete the request.',
   'ssh-connect-unknown': 'OpenSSH could not complete the request.',
   'ssh-client-missing': 'The local ssh executable is unavailable.',
+  'credential-not-found': 'the SSH credential was not found',
 } as const
 
 type PersonalStableCode = keyof typeof personalStableMessages
 type PersonalTestDiagnosticCode = 'ssh-connect-host-key' | 'ssh-connect-auth' | 'ssh-connect-unreachable' | 'ssh-connect-timeout' | 'ssh-connect-interrupted' | 'ssh-connect-unknown' | 'ssh-client-missing'
-type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse' | 'personal.scan' | 'personal.test'
+type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse' | 'personal.scan' | 'personal.test' | 'personal.helper-install'
+type PersonalCapabilityMethod = 'personal.capabilities' | 'personal.scan-capability' | 'personal.test-capability' | 'personal.helper-install-capability'
 
-const personalMethodFailure = (method: PersonalMethod): SshEnvironmentError =>
-  method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : method === 'personal.scan' ? personalScanFailure() : personalUnavailable()
+const personalMethodFailure = (method: PersonalMethod): Error =>
+  method === 'personal.helper-install' ? helperInstallUnexpectedError() : method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : method === 'personal.scan' ? personalScanFailure() : personalUnavailable()
 
 const mapPersonalError = (method: PersonalMethod, error: unknown): Error => {
   const code = (error as { code?: unknown })?.code
+  if (method === 'personal.helper-install') {
+    if (typeof code === 'string' && ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'environment-not-found', 'credential-not-found'].includes(code)) {
+      return new SshEnvironmentError(code, personalStableMessages[code as PersonalStableCode])
+    }
+    return helperInstallUnexpectedError()
+  }
   const allowed: readonly PersonalStableCode[] = method === 'personal.browse'
     ? ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'remote-path-listing-failed', 'environment-not-found']
     : method === 'personal.identity'
@@ -253,6 +262,11 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     listDirectories: async (input, operation) => await this.personalRequest('personal.browse', input, wslBridgeSchemas.personalBrowseResult, operation, 45_000),
     scanHostKeys: async (hostname, port, operation) => (await this.personalRequest('personal.scan', { hostname, port }, wslBridgeSchemas.personalScanResult, operation, 35_000, 'personal.scan-capability')).keys,
     testConnection: async (input, operation) => await this.personalRequest('personal.test', input, wslBridgeSchemas.personalTestResult, operation, 40_000, 'personal.test-capability'),
+    installHelper: async (input, operation) => {
+      const result = await this.personalRequest('personal.helper-install', input, wslBridgeSchemas.personalInstallHelperResult, operation, 480_000, 'personal.helper-install-capability')
+      if (result.ok) return result.helper
+      throw new HelperInstallError(result.code, managementHelperMessage(result.code), result.details)
+    },
   }
 
   constructor(options: WslOptions) {
@@ -391,7 +405,7 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     if (!this.current(slot)) throw personalConflict()
   }
 
-  private async personalRequest<T>(method: PersonalMethod, params: unknown, schema: z.ZodType<T>, operation: WslPersonalManagementOperation, timeoutMs: number, capabilityMethod: 'personal.capabilities' | 'personal.scan-capability' | 'personal.test-capability' = 'personal.capabilities'): Promise<T> {
+  private async personalRequest<T>(method: PersonalMethod, params: unknown, schema: z.ZodType<T>, operation: WslPersonalManagementOperation, timeoutMs: number, capabilityMethod: PersonalCapabilityMethod = 'personal.capabilities'): Promise<T> {
     let slot: ReadySlot
     try {
       slot = this.requireSlot()
@@ -400,8 +414,12 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       throw personalUnavailable()
     }
     this.assertPersonalCurrent(slot, operation)
+    const capabilitySchema = capabilityMethod === 'personal.scan-capability' ? wslBridgeSchemas.personalScanCapabilityResult
+      : capabilityMethod === 'personal.test-capability' ? wslBridgeSchemas.personalTestCapabilityResult
+        : capabilityMethod === 'personal.helper-install-capability' ? wslBridgeSchemas.personalInstallHelperCapabilityResult
+          : wslBridgeSchemas.personalCapabilitiesResult
     try {
-      await slot.channel.request(capabilityMethod, {}, capabilityMethod === 'personal.scan-capability' ? wslBridgeSchemas.personalScanCapabilityResult : capabilityMethod === 'personal.test-capability' ? wslBridgeSchemas.personalTestCapabilityResult : wslBridgeSchemas.personalCapabilitiesResult, 3_000, operation.signal)
+      await slot.channel.request(capabilityMethod, {}, capabilitySchema, 3_000, operation.signal)
     } catch {
       this.assertPersonalCurrent(slot, operation)
       throw personalUnavailable()
@@ -409,6 +427,7 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     this.assertPersonalCurrent(slot, operation)
     operation.signal.throwIfAborted()
     try {
+      if (method === 'personal.helper-install') operation.onRemoteStart?.()
       const result = await slot.channel.request(method, params, schema, timeoutMs, operation.signal)
       this.assertPersonalCurrent(slot, operation)
       return result

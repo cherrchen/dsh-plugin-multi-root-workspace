@@ -131,6 +131,32 @@ describe.skipIf(process.platform !== 'win32')('Windows credential store', () => 
     expect(store.list().some(record => record.id === generated.id)).toBe(false)
   })
 
+  it('re-proves mutation publication after material writes and cleans the orphan on conflict', async () => {
+    const root = tmp()
+    const credentialRoot = join(root, 'credentials')
+    let proofs = 0
+    const store = new WindowsCredentialStore(credentialRoot, undefined, undefined, true, () => {
+      proofs += 1
+      if (proofs === 2) throw new Error('synthetic generation shift')
+    })
+    await expectCredentialCode(() => store.savePassword('publication race', 'secret'), 'personal-config-conflict')
+    expect(proofs).toBe(2)
+    expect(store.list()).toEqual([])
+    expect(readdirSync(join(credentialRoot, 'secrets'))).toEqual([])
+
+    const established = new WindowsCredentialStore(credentialRoot)
+    const saved = await established.savePassword('remove race', 'secret')
+    let removeProofs = 0
+    const shifting = new WindowsCredentialStore(credentialRoot, undefined, undefined, false, () => {
+      removeProofs += 1
+      throw new Error('synthetic generation shift')
+    })
+    await expectCredentialCode(() => shifting.remove(saved.id, () => false), 'personal-config-conflict')
+    expect(removeProofs).toBe(1)
+    expect(established.list().some(record => record.id === saved.id)).toBe(true)
+    expect(existsSync(join(credentialRoot, 'secrets', saved.id))).toBe(true)
+  })
+
   it('serializes writers through the credentials lease and refuses unsafe child directories', async () => {
     const root = tmp()
     const credentialRoot = join(root, 'credentials')

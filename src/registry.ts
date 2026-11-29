@@ -1717,6 +1717,11 @@ export class MultiRootRegistry extends Service {
     return this.remotePlane.windowsPersonalManagementDigest
   }
 
+  /** The live Host SSH capability gate; re-inspected for every protected use rather than pinned by the plane. */
+  get remotePersonalSshCapability(): ReturnType<typeof inspectSshProfile>['gate'] {
+    return inspectSshProfile(this.ctx).gate
+  }
+
   private readonly remoteListeners = new Set<() => void>()
 
   /** Subscribe to remote plane rebinds and grant removals. */

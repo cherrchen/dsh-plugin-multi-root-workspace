@@ -62,6 +62,22 @@ export function readWindowsUserSshConfig(home = homedir()): string {
   } catch { return '' }
 }
 
+/** The one exact managed Include spelling shared by installation and status. */
+export function windowsManagedIncludeLine(credentialRoot: string): string {
+  const path = win32.join(checkedRoot(credentialRoot), 'ssh_config')
+  return `Include ${configPathArgument(path)}`
+}
+
+/** Syntactic leading-Include check: only lines before the first Host/Match can authorize the managed file. */
+export function isLeadingManagedInclude(text: string, include: string): boolean {
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (line === include) return true
+    if (/^(host|match)\s/iu.test(line)) break
+  }
+  return false
+}
+
 /** This is a syntactic status check, not a runtime authorization proof. */
 export function windowsSshConfigLinked(credentialRoot: string, readUserConfig = readWindowsUserSshConfig): boolean {
   try {
@@ -69,12 +85,7 @@ export function windowsSshConfigLinked(credentialRoot: string, readUserConfig = 
     const files = openWindowsPersonalFiles(path)
     try { if (files.fileState(path) === undefined) return false }
     finally { files.close() }
-    const include = `Include ${configPathArgument(path)}`
-    for (const raw of readUserConfig().split('\n')) {
-      const line = raw.trim()
-      if (line === include) return true
-      if (/^(host|match)\s/iu.test(line)) break
-    }
+    if (isLeadingManagedInclude(readUserConfig(), windowsManagedIncludeLine(credentialRoot))) return true
   } catch { /* not linked to a usable protected file */ }
   return false
 }
