@@ -10,6 +10,7 @@ import { WindowsCredentialStore } from '../src/remote/personal/windows-credentia
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { recordWindowsKnownHost } from '../src/remote/personal/windows-ssh-files.ts'
 import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { withWindowsKeyBootstrap, withWindowsPasswordBootstrap } from '../src/remote/initiator/windows-access-key.ts'
 import { editManagementAccessKey } from '../src/remote/initiator/management-access-key.ts'
 import { RemoteOperationError } from '../src/remote/personal/operations.ts'
@@ -458,6 +459,87 @@ describe.skipIf(process.platform !== 'win32')('Windows sshAccessKeyInstall endpo
     expect(edit).not.toHaveBeenCalled()
     for (const root of [host.credentialRoot, missing.credentialRoot]) {
       expect(new WindowsCredentialStore(root, undefined, undefined, false).list().some(entry => entry.purpose === 'access-key')).toBe(false)
+    }
+  })
+
+
+  it('uses the scoped C private bridge for original key or password without exposing paths or commands', async (context) => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    for (const kind of ['key', 'password'] as const) {
+      vi.clearAllMocks()
+      const host = await fixture()
+      let originalSecret = host.originalKey
+      if (kind === 'password') {
+        const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', 'c-bridge-synthetic-password')
+        const current = loadPersonalConfig(host.personalPath)
+        await savePersonalConfig(host.personalPath, { ...current, revision: 2, environments: [{ ...current.environments[0]!, credential: { kind: 'managed', credentialId: password.id } }] }, 1)
+        originalSecret = Buffer.from('c-bridge-synthetic-password', 'utf8')
+      }
+      const seen: unknown[] = []
+      const cEdit = vi.fn(async (input: unknown, operation: { onRemoteStart?: () => void }) => {
+        seen.push(input)
+        operation.onRemoteStart?.()
+      })
+      host.registry.remoteInitiator = { kind: 'wsl', distribution: 'Debian', user: 'alice' }
+      host.registry.remoteWindowsOpenSshInitiatorRuntime = undefined
+      host.registry.remoteWslInitiatorRuntime = { personalManagement: { editAccessKey: cEdit } }
+      const answer = await call(host.registry, kind === 'password' ? 2 : 1)
+      expect(answer.revision).toBe(kind === 'password' ? 3 : 2)
+      expect(cEdit).toHaveBeenCalledTimes(1)
+      expect(bootstrap).not.toHaveBeenCalled()
+      expect(passwordBootstrap).not.toHaveBeenCalled()
+      const wire = seen[0] as { auth: { kind: string; key?: string; secret?: string }; accessKey: { publicKey: string }; action: string }
+      expect(wire.action).toBe('install')
+      expect(wire.accessKey.publicKey).toContain(' dsh-')
+      expect(wire.auth.kind).toBe(kind)
+      expect(Buffer.from(kind === 'key' ? wire.auth.key! : wire.auth.secret!, 'base64').equals(originalSecret)).toBe(true)
+      expect(JSON.stringify(wire)).not.toContain(host.personalPath)
+      expect(JSON.stringify(wire)).not.toContain('ssh.exe')
+      originalSecret.fill(0)
+    }
+  })
+
+
+  it('re-proves original protected material after the C capability gap before any modeled send', async (context) => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    for (const kind of ['key', 'password'] as const) {
+      vi.clearAllMocks()
+      const host = await fixture()
+      let originalId = host.originalId
+      let revision = 1
+      if (kind === 'password') {
+        const password = await new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).savePassword('original password', 'c-race-synthetic-password')
+        originalId = password.id
+        const current = loadPersonalConfig(host.personalPath)
+        await savePersonalConfig(host.personalPath, { ...current, revision: 2, environments: [{ ...current.environments[0]!, credential: { kind: 'managed', credentialId: originalId } }] }, 1)
+        revision = 2
+      }
+      let sent = false
+      let started = false
+      const cEdit = vi.fn(async (_input: unknown, operation: { assertCurrent(): void; onRemoteStart?: () => void }) => {
+        await Promise.resolve()
+        const materialPath = join(host.credentialRoot, kind === 'key' ? 'keys' : 'secrets', originalId)
+        const files = openWindowsPersonalFiles(materialPath)
+        try { files.writeBytes(materialPath, Buffer.from(`replaced-${kind}-material`, 'utf8')) }
+        finally { files.close() }
+        operation.assertCurrent()
+        operation.onRemoteStart?.()
+        started = true
+        sent = true
+      })
+      host.registry.remoteInitiator = { kind: 'wsl', distribution: 'Debian', user: 'alice' }
+      host.registry.remoteWindowsOpenSshInitiatorRuntime = undefined
+      host.registry.remoteWslInitiatorRuntime = { personalManagement: { editAccessKey: cEdit } }
+      const failure = await call(host.registry, revision).catch(error => error)
+      expect(failure).toMatchObject({ code: 'personal-config-conflict' })
+      expect(sent).toBe(false)
+      expect(started).toBe(false)
+      expect(cEdit).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(failure)).not.toContain('c-race-synthetic-password')
+      expect(JSON.stringify(failure)).not.toContain('replaced-')
+      expect(loadPersonalConfig(host.personalPath).environments[0]!.credential.kind === 'managed'
+        ? loadPersonalConfig(host.personalPath).environments[0]!.credential.accessKeyId : 'attached').toBeUndefined()
+      expect(new WindowsCredentialStore(host.credentialRoot, undefined, undefined, false).list().some(entry => entry.purpose === 'access-key')).toBe(false)
     }
   })
 

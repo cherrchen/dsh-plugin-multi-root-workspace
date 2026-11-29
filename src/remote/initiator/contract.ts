@@ -4,7 +4,7 @@ import type { SshExecManager } from '../ssh-exec-backend.ts'
 import type { RemoteToolsManager } from '../tools-registration.ts'
 import type { SshAliasesView } from '../personal-contract.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
-import type { WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper } from './wsl-bridge-wire.ts'
+import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper } from './wsl-bridge-wire.ts'
 import type { ManagementHelperRecord } from './management-helper-install.ts'
 import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
 import type { WslPersonalTest } from './wsl-bridge-wire.ts'
@@ -23,6 +23,7 @@ export interface WslPersonalManagement {
   scanHostKeys(hostname: string, port: number, operation: WslPersonalManagementOperation): Promise<readonly ScannedHostKey[]>
   testConnection(input: WslPersonalTest, operation: WslPersonalManagementOperation): Promise<ConnectionTest>
   installHelper?(input: WslPersonalInstallHelper, operation: WslPersonalManagementOperation): Promise<ManagementHelperRecord>
+  editAccessKey?(input: WslPersonalAccessKey, operation: WslPersonalManagementOperation): Promise<void>
 }
 
 export type SshInitiatorRuntime = RemoteToolsManager & SshExecManager & {

@@ -10,7 +10,8 @@ import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
 import { HELPER_INSTALL_FAILURE_CODES } from './management-helper-install.ts'
 import { HelperInstallError } from '../personal/helper-error.ts'
 import type { ManagementHelperRecord } from './management-helper-install.ts'
-import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalInstallHelper, type WslPersonalTest } from './wsl-bridge-wire.ts'
+import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalAccessKey, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalInstallHelper, type WslPersonalTest } from './wsl-bridge-wire.ts'
+import { validateManagementAccessKey } from './management-access-key.ts'
 
 interface Ticket { readonly argv: readonly string[]; readonly expires: number }
 interface HelperEntry { readonly environment: SshEnvironment; readonly generation: string; readonly workspace: string | undefined; readonly tickets: Map<string, Ticket> }
@@ -31,6 +32,7 @@ export interface WslGuestPersonalManagement {
   scanHostKeys(hostname: string, port: number, signal: AbortSignal): Promise<readonly ScannedHostKey[]>
   testConnection(environment: RemoteEnvironment, params: WslPersonalTest, signal: AbortSignal): Promise<ConnectionTest>
   installHelper?(environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal): Promise<ManagementHelperRecord>
+  editAccessKey?(environment: RemoteEnvironment, params: WslPersonalAccessKey, signal: AbortSignal): Promise<void>
 }
 
 const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
@@ -220,6 +222,20 @@ export class WslBridgeServer {
             }
             throw error
           }
+        }
+        case 'personal.access-key-capability': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management?.editAccessKey === undefined) throw wslBridgeProtocolError()
+          return personalResult({ version: 1 as const }, wslBridgeSchemas.personalAccessKeyCapabilityResult, 'remote-personal-unavailable')
+        }
+        case 'personal.access-key': {
+          const params = wslBridgeSchemas.personalAccessKeyParams.parse(raw)
+          if (management?.editAccessKey === undefined) throw wslBridgeProtocolError()
+          validateManagementAccessKey(params.accessKey.publicKey, params.accessKey.id)
+          const environment = manager.deployment.environments.find(entry => entry.environmentId === params.environmentId)
+          if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
+          await this.runPersonal(signal, scope => management.editAccessKey!(environment, params, scope))
+          return unit
         }
         case 'personal.aliases': {
           wslBridgeSchemas.empty.parse(raw)

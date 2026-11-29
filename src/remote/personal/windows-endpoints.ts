@@ -28,7 +28,7 @@ import { WindowsCredentialStore } from './windows-credentials.ts'
 import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked, windowsSshConfigText } from './windows-ssh-files.ts'
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
 import { linkWindowsSshConfig } from './windows-config-link.ts'
-import type { WslPersonalBrowse, WslPersonalInstallHelper, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
+import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalInstallHelper, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
 
 const shifted = () => new ManifestError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
 const deferred = () => new RemoteAdmissionError('remote-personal-unavailable', 'this personal operation has no backend for the selected Windows initiator')
@@ -324,7 +324,9 @@ async function installWindowsEnvironmentAccessKey(
   call: Extract<SshCall | SshSettingsCall, { endpoint: 'sshAccessKeyInstall' }>,
 ): Promise<SshStateView> {
   const generation = captureWindowsManagement(registry, paths)
-  if (generation.initiator.kind !== 'windows-openssh') throw deferred()
+  const cEdit = generation.initiator.kind === 'wsl' ? generation.runtime.personalManagement?.editAccessKey : undefined
+  if (generation.initiator.kind === 'wsl' && cEdit === undefined) throw deferred()
+  if (generation.initiator.kind !== 'windows-openssh' && generation.initiator.kind !== 'wsl') throw deferred()
   const authority = captureWindowsPersonalWrite(registry, paths)
   const initial = readWindowsPersonalConfig(paths.personalPath)
   const target = initial.environments.find(entry => entry.environmentId === call.environmentId)
@@ -410,6 +412,50 @@ async function installWindowsEnvironmentAccessKey(
       }, false))
     }
 
+    async function editOriginal(
+      key: { id: string; publicKey: string },
+      action: 'install' | 'remove',
+      markStart?: () => void,
+    ): Promise<void> {
+      assertTarget()
+      if (generation.initiator.kind === 'wsl') {
+        await withManagementOperation(registry, generation, async operation => {
+          assertTarget()
+          operation.assertCurrent()
+          const auth: WslPersonalAccessKey['auth'] = originalRecord!.kind === 'key'
+            ? { kind: 'key', key: material!.toString('base64') }
+            : { kind: 'password', secret: material!.toString('base64') }
+          assertTarget()
+          operation.assertCurrent()
+          await cEdit!({
+            environmentId: target!.environmentId,
+            action,
+            accessKey: key,
+            knownHost,
+            auth,
+          }, {
+            ...operation,
+            assertCurrent: () => {
+              operation.assertCurrent()
+              assertTarget()
+            },
+            ...(markStart === undefined ? {} : { onRemoteStart: markStart }),
+          })
+        })
+        return
+      }
+      const use = async (exec: Parameters<typeof editManagementAccessKey>[0], argv: readonly string[]): Promise<void> => {
+        assertTarget()
+        await editManagementAccessKey(exec, argv, key, action)
+      }
+      const bootstrapTarget = { environment: target!, knownHost, credentialRoot: paths.credentialRoot }
+      if (originalRecord!.kind === 'key') {
+        await withWindowsKeyBootstrap({ ...bootstrapTarget, privateKey: material! }, assertTarget, use, markStart)
+      } else {
+        await withWindowsPasswordBootstrap({ ...bootstrapTarget, password: material! }, assertTarget, use, markStart)
+      }
+    }
+
     let remoteFailure: unknown
     try {
       generated = await enqueueWindowsManagement(async () => await mutateWindowsLocalCredentials(authority, async store => {
@@ -427,22 +473,13 @@ async function installWindowsEnvironmentAccessKey(
       generatedKeyDigest = createHash('sha256').update(keyBytes).update('\0', 'utf8').update(generated.publicKey, 'utf8').digest('hex')
       assertGeneratedStillStored()
 
-      const installUse = async (exec: Parameters<typeof editManagementAccessKey>[0], argv: readonly string[]): Promise<void> => {
-        assertTarget()
-        if (generated?.publicKey === undefined) throw accessKeyGenerationFailed()
-        await editManagementAccessKey(exec, argv, { id: generated.id, publicKey: generated.publicKey }, 'install')
-        acknowledged = true
-      }
+      if (generated.publicKey === undefined) throw accessKeyGenerationFailed()
       const markRemoteStart = (): void => {
         if (generated !== undefined) assertGeneratedStillStored()
         started = true
       }
-      const bootstrapTarget = { environment: target, knownHost, credentialRoot: paths.credentialRoot }
-      if (originalRecord.kind === 'key') {
-        await withWindowsKeyBootstrap({ ...bootstrapTarget, privateKey: material! }, assertTarget, installUse, markRemoteStart)
-      } else {
-        await withWindowsPasswordBootstrap({ ...bootstrapTarget, password: material! }, assertTarget, installUse, markRemoteStart)
-      }
+      await editOriginal({ id: generated.id, publicKey: generated.publicKey }, 'install', markRemoteStart)
+      acknowledged = true
     } catch (error) {
       remoteFailure = error
     }
@@ -529,15 +566,7 @@ async function installWindowsEnvironmentAccessKey(
       if (acknowledged) {
         try {
           assertTarget()
-          const rollbackUse = async (exec: Parameters<typeof editManagementAccessKey>[0], argv: readonly string[]): Promise<void> => {
-            await editManagementAccessKey(exec, argv, { id: key.id, publicKey: key.publicKey! }, 'remove')
-          }
-          const rollbackTarget = { environment: target, knownHost, credentialRoot: paths.credentialRoot }
-          if (originalRecord.kind === 'key') {
-            await withWindowsKeyBootstrap({ ...rollbackTarget, privateKey: material! }, assertTarget, rollbackUse)
-          } else {
-            await withWindowsPasswordBootstrap({ ...rollbackTarget, password: material! }, assertTarget, rollbackUse)
-          }
+          await editOriginal({ id: key.id, publicKey: key.publicKey! }, 'remove')
           rolledBack = true
         } catch {
           rolledBack = false

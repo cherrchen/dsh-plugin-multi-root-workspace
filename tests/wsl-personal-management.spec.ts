@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,6 +8,14 @@ import type { RemoteEnvironment } from '../src/remote/manifest.ts'
 import { resolveSshHostIdentity, SshEnvironmentError, verifySshHostIdentity } from '../src/remote/ssh-environment.ts'
 import { createWslGuestPersonalManagement, withManagedBrowseFiles, wslPersonalSshArgs } from '../src/remote/initiator/wsl-personal-management.ts'
 import type { WslPersonalBrowse } from '../src/remote/initiator/wsl-bridge-wire.ts'
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    writeSync: vi.fn((...args: unknown[]) => Reflect.apply(actual.writeSync, undefined, args) as number),
+  }
+})
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>()
@@ -31,6 +39,7 @@ vi.mock('../src/remote/ssh-environment.ts', async importOriginal => {
   }
 })
 
+const defaultWriteSyncImplementation = vi.mocked(writeSync).getMockImplementation()!
 const fingerprint = `SHA256:${'A'.repeat(43)}`
 const sshDirectory = mkdtempSync(join(tmpdir(), 'dsh-wsl-ssh-fixture-'))
 const sshPath = join(sshDirectory, 'ssh')
@@ -61,6 +70,7 @@ const operation = () => ({ signal: new AbortController().signal, assertCurrent: 
 beforeEach(() => {
   vi.mocked(execFile).mockClear()
   vi.mocked(spawn).mockReset()
+  vi.mocked(writeSync).mockImplementation(defaultWriteSyncImplementation)
   vi.mocked(resolveSshHostIdentity).mockReset()
   vi.mocked(verifySshHostIdentity).mockReset()
 })
@@ -459,4 +469,68 @@ describe('WSL guest personal management', () => {
     expect(management.installHelper).toBeUndefined()
     rmSync(home, { recursive: true, force: true })
   })
+
+  it.skipIf(process.platform !== 'linux')('runs one fixed password access-key edit through staged one-shot Askpass without exposing the secret', async () => {
+    const home = fixtureHome()
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 5)]).toString('base64')
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    vi.mocked(verifySshHostIdentity).mockResolvedValue({} as never)
+    let seen: { args?: readonly string[]; env?: NodeJS.ProcessEnv } = {}
+    vi.mocked(execFile).mockImplementation(((_file: string, args: readonly string[], options: { env?: NodeJS.ProcessEnv }, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+      seen = { args, env: options.env }
+      const secret = options.env?.DSH_SSH_SECRET_FILE
+      return { stdin: { on: () => {}, end: () => {
+        if (secret !== undefined) rmSync(secret, { force: true })
+        queueMicrotask(() => callback(null, 'dsh-access-key-ok\n', ''))
+      } } }
+    }) as never)
+    await expect(management.editAccessKey!(environment('dsh-dev-box'), {
+      environmentId: 'dev-box', action: 'install',
+      accessKey: { id: '0123456789ab', publicKey: `ssh-ed25519 ${blob} dsh-0123456789ab` },
+      knownHost: `build.internal ssh-ed25519 ${blob}`,
+      auth: { kind: 'password', secret: Buffer.from('guest-synthetic-password').toString('base64') },
+    }, operation().signal)).resolves.toBeUndefined()
+    expect(seen.args).toContain('BatchMode=no')
+    expect(seen.args).toContain('PubkeyAuthentication=no')
+    expect(seen.args).toContain('PreferredAuthentications=password')
+    expect(seen.env?.SSH_ASKPASS_REQUIRE).toBe('force')
+    expect(seen.env?.SSH_ASKPASS).toContain('.dsh-ssh-management-')
+    expect(seen.env?.DSH_SSH_SECRET_FILE).toContain('.dsh-ssh-management-')
+    expect(JSON.stringify(seen.env)).not.toContain('guest-synthetic-password')
+    expect(readdirSync(home).filter(name => name.startsWith('.dsh-ssh-management-'))).toEqual([])
+    rmSync(home, { recursive: true, force: true })
+  })
+
+
+  it.skipIf(process.platform !== 'linux')('removes a partially written one-shot secret after an ordinary write failure before any dial', async () => {
+    const home = fixtureHome()
+    const marker = 'partial-write-synthetic-secret'
+    let secretWrites = 0
+    vi.mocked(writeSync).mockImplementation((...args: unknown[]) => {
+      const bytes = args[1]
+      if (Buffer.isBuffer(bytes) && bytes.includes(marker)) {
+        secretWrites += 1
+        if (secretWrites === 1) return defaultWriteSyncImplementation(args[0], args[1], args[2], 1) as number
+        throw new Error('injected ordinary write failure')
+      }
+      return defaultWriteSyncImplementation(...args) as number
+    })
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 6)]).toString('base64')
+    const management = createWslGuestPersonalManagement({ home, ssh })
+    const failure = await management.editAccessKey!(environment('dsh-dev-box'), {
+      environmentId: 'dev-box', action: 'install',
+      accessKey: { id: '0123456789ab', publicKey: `ssh-ed25519 ${blob} dsh-0123456789ab` },
+      knownHost: `build.internal ssh-ed25519 ${blob}`,
+      auth: { kind: 'password', secret: Buffer.from(marker).toString('base64') },
+    }, operation().signal).catch(error => error)
+    expect(failure).toMatchObject({ code: 'access-key-reconcile-required' })
+    expect(String(failure?.message)).not.toContain(marker)
+    expect(String(failure?.message)).not.toContain(home)
+    expect(secretWrites).toBe(2)
+    expect(vi.mocked(verifySshHostIdentity)).not.toHaveBeenCalled()
+    expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+    expect(readdirSync(home).filter(name => name.startsWith('.dsh-ssh-management-'))).toEqual([])
+    rmSync(home, { recursive: true, force: true })
+  })
+
 })

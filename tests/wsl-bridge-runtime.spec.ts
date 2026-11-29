@@ -899,4 +899,104 @@ describe('WSL Bridge production runtime regressions', () => {
     await runtime.disposeAll()
   })
 
+
+  it('passes one strict access-key edit over the dedicated capability without caller paths or commands', async () => {
+    const personal = personalFixture()
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 4)]).toString('base64')
+    const input = {
+      environmentId: 'build-01', action: 'install' as const,
+      accessKey: { id: '0123456789ab', publicKey: `ssh-ed25519 ${blob} dsh-0123456789ab` },
+      knownHost: `host.example ssh-ed25519 ${blob}`,
+      auth: { kind: 'password' as const, secret: Buffer.from('synthetic-password').toString('base64') },
+    }
+    let seen: unknown
+    ;(personal.management as { editAccessKey?: unknown }).editAccessKey = async (_environment: unknown, params: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      seen = params
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.editAccessKey!(input, personalOperation())).resolves.toBeUndefined()
+    expect(seen).toEqual(input)
+    expect(JSON.stringify(seen)).not.toContain('/home/alice/.ssh')
+    await runtime.disposeAll()
+  })
+
+  it('keeps access-key editing unavailable on an older bridge and rejects unknown environments before the guest', async () => {
+    const personal = personalFixture()
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 4)]).toString('base64')
+    const input = {
+      environmentId: 'build-01', action: 'remove' as const,
+      accessKey: { id: '0123456789ab', publicKey: `ssh-ed25519 ${blob} dsh-0123456789ab` },
+      knownHost: `host.example ssh-ed25519 ${blob}`,
+      auth: { kind: 'key' as const, key: Buffer.from('private').toString('base64') },
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.aliases(personalOperation())).resolves.toEqual({ aliases: ['alpha', 'beta'] })
+    await expect(runtime.personalManagement!.editAccessKey!(input, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    expect(personal.calls).toEqual(['aliases'])
+    await runtime.disposeAll()
+
+    const capable = personalFixture()
+    ;(capable.management as { editAccessKey?: unknown }).editAccessKey = async () => { capable.calls.push('access') }
+    const secondBridge = realBridge(fakeManager(), capable.management)
+    const second = createWslInitiator({ facts, pin, logger, runner: secondBridge.runner }).runtime
+    await bind(second)
+    await expect(second.personalManagement!.editAccessKey!({ ...input, environmentId: 'missing' }, personalOperation())).rejects.toMatchObject({ code: 'environment-not-found' })
+    expect(capable.calls).toEqual([])
+    await second.disposeAll()
+  })
+
+  it('marks access-key start before send and maps malformed replies to fixed uncertainty', async () => {
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 4)]).toString('base64')
+    const raw = rawServer((method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'personal.access-key-capability') return { version: 1 }
+      if (method === 'personal.access-key') return { ok: false }
+      throw new Error('unexpected method')
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: raw.runner }).runtime
+    await bind(runtime)
+    let started = false
+    const operation = { ...personalOperation(), onRemoteStart: () => { started = true } }
+    await expect(runtime.personalManagement!.editAccessKey!({
+      environmentId: 'build-01', action: 'install',
+      accessKey: { id: '0123456789ab', publicKey: `ssh-ed25519 ${blob} dsh-0123456789ab` },
+      knownHost: `host.example ssh-ed25519 ${blob}`,
+      auth: { kind: 'password', secret: Buffer.from('synthetic-password').toString('base64') },
+    }, operation)).rejects.toMatchObject({ code: 'access-key-reconcile-required', message: 'the WSL access-key edit outcome is uncertain' })
+    expect(started).toBe(true)
+    await runtime.disposeAll()
+  })
+
+
+  it('keeps a local access-key start proof failure distinct from transport uncertainty', async () => {
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 4)]).toString('base64')
+    let accessSent = false
+    const raw = rawServer((method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'personal.access-key-capability') return { version: 1 }
+      if (method === 'personal.access-key') {
+        accessSent = true
+        return { ok: true as const }
+      }
+      throw new Error('unexpected method')
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: raw.runner }).runtime
+    await bind(runtime)
+    const local = Object.assign(new Error('local proof conflict'), { code: 'personal-config-conflict' })
+    const operation = { ...personalOperation(), onRemoteStart: () => { throw local } }
+    await expect(runtime.personalManagement!.editAccessKey!({
+      environmentId: 'build-01', action: 'install',
+      accessKey: { id: '0123456789ab', publicKey: `ssh-ed25519 ${blob} dsh-0123456789ab` },
+      knownHost: `host.example ssh-ed25519 ${blob}`,
+      auth: { kind: 'password', secret: Buffer.from('synthetic-password').toString('base64') },
+    }, operation)).rejects.toBe(local)
+    expect(accessSent).toBe(false)
+    await runtime.disposeAll()
+  })
+
 })
