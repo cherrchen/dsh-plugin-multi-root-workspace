@@ -33,14 +33,14 @@ interface PendingFile {
 
 /** Protected Windows credential store. Secret bytes never belong to the RPC surface. */
 export class WindowsCredentialStore {
-  constructor(readonly root: string, private readonly exec: ExecFile = windowsOpenSshExec, private readonly unlock?: WindowsPrivateKeyUnlock) {
+  constructor(readonly root: string, private readonly exec: ExecFile = windowsOpenSshExec, private readonly unlock?: WindowsPrivateKeyUnlock, initialize = true) {
     try {
       this.root = normalizeWindowsFilePath(root)
-      const rootFiles = openWindowsPersonalFiles(this.metadataPath, true)
+      const rootFiles = openWindowsPersonalFiles(this.metadataPath, initialize)
       try {
-        const keys = openWindowsPersonalFiles(this.keyPath('_'), true)
+        const keys = openWindowsPersonalFiles(this.keyPath('_'), initialize)
         try {
-          openWindowsPersonalFiles(this.passwordPath('_'), true).close()
+          openWindowsPersonalFiles(this.passwordPath('_'), initialize).close()
         } finally {
           keys.close()
         }

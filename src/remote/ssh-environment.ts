@@ -248,24 +248,20 @@ export async function hostKeyFingerprint(
 
 const windowsCanonical = (file: string): string => file.replaceAll('/', String.fromCharCode(92)).toLowerCase()
 
-/**
- * Host identity binding shared by the POSIX manager and the Windows runtime:
- * `ssh -G` resolves the alias the deployer named; the account and host key
- * must be the ones the manifest declares. POSIX call shape and diagnostics are
- * unchanged; `mapKnownHostsFile` opts into the Windows path mapping and its
- * stricter unreadable-source handling.
- */
-export async function verifySshHostIdentity(
-  environment: RemoteEnvironment,
-  options: {
-    readonly personalCustody: boolean
-    readonly exec: NonNullable<SshEnvironmentManagerOptions['exec']>
-    readonly managedKnownHostsFile?: string | undefined
-    readonly readFile: (file: string) => string
-    readonly mapKnownHostsFile?: (file: string) => string | undefined
-  },
-): Promise<SshHostIdentity> {
-  const { host } = environment.connection
+/** Options shared by saved-target verification and alias-only identity resolution. */
+export interface SshIdentityOptions {
+  readonly personalCustody: boolean
+  readonly exec: NonNullable<SshEnvironmentManagerOptions['exec']>
+  readonly managedKnownHostsFile?: string | undefined
+  readonly readFile: (file: string) => string
+  readonly mapKnownHostsFile?: (file: string) => string | undefined
+}
+
+export async function resolveSshHostIdentity(
+  host: string,
+  options: SshIdentityOptions,
+  environment?: RemoteEnvironment,
+): Promise<{ identity: SshHostIdentity; fingerprint: string | undefined }> {
   let stdout: string
   try {
     stdout = (await options.exec('ssh', ['-G', host])).stdout
@@ -279,14 +275,14 @@ export async function verifySshHostIdentity(
   })
   // A managed `dsh-*` alias that resolves to itself means the Include link
   // is absent (ADR-0049 §2): refuse with the actionable code.
-  if (options.personalCustody && host.startsWith('dsh-') && identity.hostname === host) {
+  if (environment !== undefined && options.personalCustody && host.startsWith('dsh-') && identity.hostname === host) {
     throw new SshEnvironmentError('ssh-config-not-linked', `managed alias "${host}" is not linked into ~/.ssh/config`)
   }
-  if (environment.personalIdentity !== undefined && (identity.hostname !== environment.personalIdentity.hostname
+  if (environment?.personalIdentity !== undefined && (identity.hostname !== environment.personalIdentity.hostname
     || Number(identity.port) !== environment.personalIdentity.port)) {
     throw new SshEnvironmentError('host-identity-unverifiable', 'the resolved SSH hostname or port differs from the saved target')
   }
-  if (identity.user !== environment.account) {
+  if (environment !== undefined && identity.user !== environment.account) {
     throw new SshEnvironmentError('account-mismatch', `manifest account "${environment.account}" but ssh resolves user "${identity.user}"`)
   }
   const files: string[] = []
@@ -323,10 +319,24 @@ export async function verifySshHostIdentity(
   }
   const { keys, fingerprint } = await hostKeyFingerprint(identity.lookupHost, files, options.exec, { strict: options.mapKnownHostsFile !== undefined })
   if (keys !== 1) throw new SshEnvironmentError('host-identity-unverifiable', `host "${host}" resolves ${keys} known_hosts keys, exactly one required`)
-  if (fingerprint !== environment.hostKey) {
+  if (environment !== undefined && fingerprint !== environment.hostKey) {
     throw new SshEnvironmentError('host-key-mismatch', `manifest hostKey "${environment.hostKey}" but known_hosts verifies "${fingerprint ?? 'none'}"`)
   }
-  return identity
+  return { identity, fingerprint }
+}
+
+/**
+ * Host identity binding shared by the POSIX manager and the Windows runtime:
+ * `ssh -G` resolves the alias the deployer named; the account and host key
+ * must be the ones the manifest declares. POSIX call shape and diagnostics are
+ * unchanged; `mapKnownHostsFile` opts into the Windows path mapping and its
+ * stricter unreadable-source handling.
+ */
+export async function verifySshHostIdentity(
+  environment: RemoteEnvironment,
+  options: SshIdentityOptions,
+): Promise<SshHostIdentity> {
+  return (await resolveSshHostIdentity(environment.connection.host, options, environment)).identity
 }
 
 const UNAVAILABLE_MANIFEST: DeploymentManifest = { schemaVersion: 1, configVersion: 'unavailable', environments: [], bindings: [] }

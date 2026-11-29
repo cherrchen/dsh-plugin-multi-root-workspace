@@ -4,7 +4,9 @@ import { posix } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import type { SftpEnvironment, SshEnvironment, SshEnvironmentManager } from '../ssh-environment.ts'
-import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas } from './wsl-bridge-wire.ts'
+import type { RemoteEnvironment } from '../manifest.ts'
+import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
+import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalBrowse, type WslPersonalIdentity } from './wsl-bridge-wire.ts'
 
 interface Ticket { readonly argv: readonly string[]; readonly expires: number }
 interface HelperEntry { readonly environment: SshEnvironment; readonly generation: string; readonly workspace: string | undefined; readonly tickets: Map<string, Ticket> }
@@ -17,8 +19,25 @@ interface ProcessHandle {
 interface ProcessEntry { readonly handle: ProcessHandle; readonly helper: string; doneSettled: boolean }
 interface SftpEntry { readonly environment: SftpEnvironment; readonly generation: string }
 
+/** Guest-provided read-only personal management implementation. Secrets may enter only through the bounded private browse params. */
+export interface WslGuestPersonalManagement {
+  aliases(signal: AbortSignal): Promise<{ aliases: string[] }>
+  resolveIdentity(alias: string, signal: AbortSignal): Promise<WslPersonalIdentity>
+  listDirectories(environment: RemoteEnvironment, params: WslPersonalBrowse, signal: AbortSignal): Promise<RemoteDirectoryListing>
+}
+
 const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
 const unit = { ok: true as const }
+
+function personalResult<T>(value: unknown, schema: { parse(input: unknown): T }, code: string): T {
+  try {
+    const parsed = schema.parse(value)
+    if (Buffer.byteLength(JSON.stringify(parsed)) > 1_800_000) throw new Error('personal result too large')
+    return parsed
+  } catch {
+    throw Object.assign(new Error('WSL Bridge operation failed'), { code })
+  }
+}
 const MAX_HELPERS = 32
 const MAX_PROCESSES = 32
 const MAX_SFTP = 32
@@ -48,8 +67,22 @@ export class WslBridgeServer {
   private readonly sftps = new Map<string, SftpEntry>()
   private closed = false
   private closing: Promise<{ closed: true }> | undefined
+  private readonly managementLifetime = new AbortController()
+  private readonly managementTasks = new Set<Promise<unknown>>()
 
-  constructor(input: Readable, output: Writable, prepare: (params: unknown) => Promise<SshEnvironmentManager>) {
+  private async runPersonal<T>(signal: AbortSignal, use: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const scope = AbortSignal.any([signal, this.managementLifetime.signal])
+    scope.throwIfAborted()
+    const task = (async () => {
+      const result = await use(scope)
+      scope.throwIfAborted()
+      return result
+    })()
+    this.managementTasks.add(task)
+    try { return await task } finally { this.managementTasks.delete(task) }
+  }
+
+  constructor(input: Readable, output: Writable, prepare: (params: unknown) => Promise<SshEnvironmentManager>, private readonly management?: WslGuestPersonalManagement) {
     this.prepare = prepare
     this.peer = new SshRpcPeer(input, output, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, (method, params, signal) => this.handle(method, params, signal))
     this.peer.once('closed', () => { void this.beginClose().catch(() => {}) })
@@ -106,7 +139,33 @@ export class WslBridgeServer {
       }
       if (!this.handshakeDone || this.manager === undefined) throw wslBridgeProtocolError()
       const manager = this.manager
+      const management = this.management
       switch (method) {
+        case 'personal.capabilities': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          return personalResult({ version: 1 as const }, wslBridgeSchemas.personalCapabilitiesResult, 'remote-personal-unavailable')
+        }
+        case 'personal.aliases': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          const result = await this.runPersonal(signal, scope => management.aliases(scope))
+          return personalResult(result, wslBridgeSchemas.personalAliasesResult, 'remote-personal-unavailable')
+        }
+        case 'personal.identity': {
+          const params = wslBridgeSchemas.personalIdentityParams.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          const result = await this.runPersonal(signal, scope => management.resolveIdentity(params.alias, scope))
+          return personalResult(result, wslBridgeSchemas.personalIdentityResult, 'host-identity-unverifiable')
+        }
+        case 'personal.browse': {
+          const params = wslBridgeSchemas.personalBrowseParams.parse(raw)
+          if (management === undefined) throw wslBridgeProtocolError()
+          const environment = manager.deployment.environments.find(entry => entry.environmentId === params.environmentId)
+          if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
+          const result = await this.runPersonal(signal, scope => management.listDirectories(environment, params, scope))
+          return personalResult(result, wslBridgeSchemas.personalBrowseResult, 'remote-path-listing-failed')
+        }
         case 'helper.open': {
           if (this.helpers.size >= MAX_HELPERS) throw new Error('too many active helpers')
           const params = wslBridgeSchemas.helperOpenParams.parse(raw)
@@ -289,6 +348,7 @@ export class WslBridgeServer {
   private beginClose(): Promise<{ closed: true }> {
     if (this.closing !== undefined) return this.closing
     this.closed = true
+    this.managementLifetime.abort()
     const processes = [...this.processes.values()]
     const helpers = [...this.helpers.values()].map(entry => entry.environment)
     const sftps = [...this.sftps.values()].map(entry => entry.environment)
@@ -300,6 +360,7 @@ export class WslBridgeServer {
       const cleanup = (async () => {
         await Promise.allSettled(processes.map(entry => Promise.resolve(entry.handle.terminate())))
         await Promise.allSettled([
+          ...this.managementTasks,
           ...helpers.map(environment => environment.dispose()),
           ...sftps.map(environment => environment.dispose()),
           manager?.disposeAll() ?? Promise.resolve(),
@@ -317,6 +378,6 @@ export class WslBridgeServer {
   }
 }
 
-export function serveWslBridge(input: Readable, output: Writable, prepare: (params: unknown) => Promise<SshEnvironmentManager>): WslBridgeServer {
-  return new WslBridgeServer(input, output, prepare)
+export function serveWslBridge(input: Readable, output: Writable, prepare: (params: unknown) => Promise<SshEnvironmentManager>, management?: WslGuestPersonalManagement): WslBridgeServer {
+  return new WslBridgeServer(input, output, prepare, management)
 }

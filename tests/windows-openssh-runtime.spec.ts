@@ -1,5 +1,6 @@
 /** Windows OpenSSH runtime backend — argv, environment, artifact and generation contracts. */
 import { EventEmitter } from 'node:events'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,12 +9,17 @@ import { createRequire } from 'node:module'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHelperEntry, renderLegacyHelperEntry } from '../src/remote/personal/operations.ts'
-import type { PersonalEnvironment } from '../src/remote/personal/config.ts'
+import type { PersonalConfig, PersonalEnvironment } from '../src/remote/personal/config.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
-import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations } from '../src/remote/initiator/windows-openssh-runtime.ts'
-import { windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshSessionArgs } from '../src/remote/initiator/windows-openssh.ts'
+import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity } from '../src/remote/initiator/windows-openssh-runtime.ts'
+import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
+import { browseManagementDirectories } from '../src/remote/initiator/management-directory-listing.ts'
+import { SftpClient } from '../src/remote/sftp.ts'
+import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
+import { recordWindowsKnownHost, renderWindowsSshConfig } from '../src/remote/personal/windows-ssh-files.ts'
 
 const execState = vi.hoisted(() => ({
   calls: [] as { file: string; args: string[]; env: NodeJS.ProcessEnv | undefined; input: string | undefined }[],
@@ -41,6 +47,11 @@ vi.mock('node:child_process', async importOriginal => {
       return child
     },
   }
+})
+
+vi.mock('../src/remote/initiator/windows-openssh.ts', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/remote/initiator/windows-openssh.ts')>()
+  return { ...actual, spawnWindowsOpenSsh: vi.fn() }
 })
 
 type WindowsHostFixture = {
@@ -133,6 +144,13 @@ describe('Windows OpenSSH common argv and environment', () => {
     expect(args.filter(value => value === 'ci')).toHaveLength(1)
   })
 
+  it('accepts the 128-character wire alias bound and rejects the next length', () => {
+    const longest = `a${'b'.repeat(127)}`
+    expect(longest).toHaveLength(128)
+    expect(windowsOpenSshSessionArgs(longest).at(-1)).toBe(longest)
+    expect(() => windowsOpenSshSessionArgs(`${longest}c`)).toThrow('Invalid SSH alias')
+  })
+
   it('suppresses inherited Askpass spellings case-insensitively while retaining agent configuration', () => {
     vi.stubEnv('SSH_AUTH_SOCK', 'C:\\agent.sock')
     vi.stubEnv('ssh_askpass', 'C:\\secret-askpass.exe')
@@ -148,6 +166,42 @@ describe('Windows OpenSSH common argv and environment', () => {
       expect(key.toLowerCase()).not.toBe('dsh_ssh_secret_file')
       if (key !== 'SSH_ASKPASS_REQUIRE') expect(key.toLowerCase()).not.toBe('ssh_askpass_require')
     }
+  })
+})
+
+
+describe.skipIf(process.platform !== 'win32')('resolveWindowsSshConfigIdentity', () => {
+  it('resolves an ordinary alias endpoint and exactly one fingerprint through the shared identity seam', async () => {
+    await expect(resolveWindowsSshConfigIdentity('ci')).resolves.toEqual({
+      endpoint: { hostname: 'build.internal', port: 22, user: 'builder' },
+      fingerprint: FP,
+    })
+    const query = execState.calls.find(call => call.file.endsWith('ssh.exe') && call.args.includes('-G'))
+    expect(query).toBeDefined()
+    expect(query!.args).not.toContain('-F')
+    expect(query!.args).not.toContain('IdentityAgent=none')
+    expect(query!.env?.SSH_ASKPASS_REQUIRE).toBe('never')
+  })
+
+  it('fails closed with one fixed error when no unique host key can be proven', async () => {
+    execState.handler = (file, args) => {
+      if (file.endsWith('ssh.exe') && args.includes('-G')) return { stdout: sshG(), stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-F') return { stdout: `${KEY_LINE}\n${KEY_LINE}\n`, stderr: '', error: null }
+      if (file.endsWith('ssh-keygen.exe') && args[0] === '-lf') return { stdout: `256 ${FP} fixture (ED25519)\n`, stderr: '', error: null }
+      return { stdout: '', stderr: '', error: null }
+    }
+    await expect(resolveWindowsSshConfigIdentity('ci')).rejects.toMatchObject({
+      code: 'host-identity-unverifiable',
+      message: 'the Windows SSH alias identity could not be verified',
+    })
+  })
+
+  it('fails closed with one fixed error when alias resolution itself fails', async () => {
+    execState.handler = () => ({ stdout: '', stderr: 'fixture stderr must not escape', error: new Error('spawn failed') })
+    await expect(resolveWindowsSshConfigIdentity('ci')).rejects.toMatchObject({
+      code: 'host-identity-unverifiable',
+      message: 'the Windows SSH alias identity could not be verified',
+    })
   })
 })
 
@@ -334,5 +388,209 @@ describe.skipIf(process.platform !== 'win32')('createWindowsOpenSshInitiator', (
     } finally {
       await backend.runtime.disposeAll().catch(() => {})
     }
+  })
+})
+
+const be32 = (value: number): Buffer => {
+  const out = Buffer.alloc(4)
+  out.writeUInt32BE(value)
+  return out
+}
+const sfString = (value: string | Buffer): Buffer => {
+  const bytes = typeof value === 'string' ? Buffer.from(value, 'utf8') : value
+  return Buffer.concat([be32(bytes.length), bytes])
+}
+const sftpFrame = (body: Buffer): Buffer => Buffer.concat([be32(body.length), body])
+const sftpStatus = (code: number, message = ''): Buffer => Buffer.concat([be32(code), sfString(message), sfString('')])
+const sftpEntry = (name: string, permissions: number): Buffer =>
+  Buffer.concat([sfString(name), sfString(''), be32(4), be32(permissions)])
+
+/** A packet-level SFTP server child: just enough v3 framing for init/realpath/readdir/close. */
+const sftpBrowseChild = (options: { failReaddir?: boolean; holdRealpath?: boolean } = {}): FakeChild & { realpathSeen: Promise<void> } => {
+  const child = new EventEmitter() as FakeChild
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = vi.fn(() => true)
+  let buffered = Buffer.alloc(0)
+  let readdirCount = 0
+  const realpathSeen = Promise.withResolvers<void>()
+  const reply = (type: number, id: number, payload: Buffer): void => {
+    child.stdout.write(sftpFrame(Buffer.concat([Buffer.from([type]), be32(id), payload])))
+  }
+  child.stdin.on('data', (chunk: Buffer) => {
+    buffered = Buffer.concat([buffered, chunk])
+    while (buffered.length >= 4 && buffered.length >= 4 + buffered.readUInt32BE(0)) {
+      const length = buffered.readUInt32BE(0)
+      const message = buffered.subarray(4, 4 + length)
+      buffered = buffered.subarray(4 + length)
+      const type = message.readUInt8(0)
+      if (type === 1) {
+        queueMicrotask(() => child.stdout.write(sftpFrame(Buffer.concat([Buffer.from([2]), be32(3)]))))
+        continue
+      }
+      const id = message.readUInt32BE(1)
+      const payload = message.subarray(5)
+      if (type === 16) {
+        realpathSeen.resolve()
+        const length = payload.readUInt32BE(0)
+        const requested = payload.toString('utf8', 4, 4 + length)
+        const resolved = requested === '.' ? '/fixture' : requested
+        if (options.holdRealpath !== true) reply(104, id, Buffer.concat([be32(1), sfString(resolved), sfString(''), be32(0)]))
+      } else if (type === 11) {
+        reply(102, id, sfString(Buffer.from('directory')))
+      } else if (type === 12) {
+        readdirCount++
+        if (options.failReaddir === true) reply(101, id, sftpStatus(4, 'fixture read failure'))
+        else if (readdirCount === 1) {
+          reply(104, id, Buffer.concat([
+            be32(2),
+            sftpEntry('child', 0o040755),
+            sftpEntry('file.txt', 0o100644),
+          ]))
+        } else reply(101, id, sftpStatus(1))
+      } else if (type === 4) {
+        reply(101, id, sftpStatus(0))
+      }
+    }
+  })
+  return Object.assign(child, { realpathSeen: realpathSeen.promise })
+}
+
+describe.skipIf(process.platform !== 'win32')('listWindowsOpenSshDirectories', () => {
+  const spawn = vi.mocked(spawnWindowsOpenSsh)
+  const operation = () => ({ initiator: B, assertCurrent: vi.fn(), signal: new AbortController().signal })
+  const configOf = (environment: PersonalEnvironment): PersonalConfig => ({ schemaVersion: 2, revision: 1, environments: [environment], bindings: [] })
+
+  beforeEach(() => {
+    spawn.mockReset()
+  })
+
+  const managedFixture = (): { config: PersonalConfig; environment: PersonalEnvironment; credentialRoot: string } => {
+    const credentialRoot = join(tempdir(), 'credential-root')
+    new WindowsCredentialStore(credentialRoot)
+    const environment = personalEnvironment({ credential: { kind: 'managed', credentialId: '0123456789ab' } })
+    const config = configOf(environment)
+    renderWindowsSshConfig(config, credentialRoot)
+    recordWindowsKnownHost(credentialRoot, 'build.internal', 22, [KEY_LINE])
+    const keyPath = join(credentialRoot, 'keys', '0123456789ab')
+    const keys = openWindowsPersonalFiles(keyPath)
+    try { keys.writeBytes(keyPath, Buffer.from('synthetic private key bytes')) }
+    finally { keys.close() }
+    knownHosts = join(credentialRoot, 'known_hosts').replaceAll('\\', '/')
+    return { config, environment, credentialRoot }
+  }
+
+  it('uses the exact managed config before Link, passes fixed System32 argv, and returns a bounded names view', async () => {
+    const { config, environment, credentialRoot } = managedFixture()
+    const child = sftpBrowseChild()
+    spawn.mockReturnValue(child as never)
+    const current = operation()
+
+    await expect(listWindowsOpenSshDirectories(config, environment, credentialRoot, '/fixture', current))
+      .resolves.toEqual({ path: '/fixture', parent: '/', entries: [{ name: 'child', path: '/fixture/child' }] })
+
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(windowsOpenSshCommands().ssh, expect.any(Array))
+    const argv = spawn.mock.calls[0]![1]
+    const configFile = join(credentialRoot, 'ssh_config')
+    expect(argv[argv.indexOf('-F') + 1]).toBe(configFile)
+    expect(argv).toContain('-s')
+    expect(argv.at(-2)).toBe('dsh-dev-box')
+    expect(argv.at(-1)).toBe('sftp')
+    expect(argv).toContain('PasswordAuthentication=no')
+    expect(argv).toContain('KbdInteractiveAuthentication=no')
+    expect(argv).not.toContain('IdentityAgent=none')
+    expect(argv).not.toContain('IdentitiesOnly=yes')
+    expect(argv).not.toContain('IdentityFile=none')
+
+    const query = execState.calls.find(call => call.file.endsWith('ssh.exe') && call.args.includes('-G'))
+    expect(query).toBeDefined()
+    expect(query!.args[query!.args.indexOf('-F') + 1]).toBe(configFile)
+    expect(query!.args).not.toContain('IdentityAgent=none')
+    expect(query!.args).not.toContain('IdentitiesOnly=yes')
+    expect(query!.args).not.toContain('IdentityFile=none')
+    expect(current.assertCurrent).toHaveBeenCalled()
+  })
+
+  it('refuses a replaced managed known_hosts object before SFTP spawn', async () => {
+    const { config, environment, credentialRoot } = managedFixture()
+    const hostsPath = join(credentialRoot, 'known_hosts')
+    const child = sftpBrowseChild()
+    spawn.mockReturnValue(child as never)
+    const base = execState.handler
+    let replaced = false
+    execState.handler = (file, args, input) => {
+      if (!replaced && file.endsWith('ssh-keygen.exe') && args[0] === '-lf') {
+        const files = openWindowsPersonalFiles(hostsPath)
+        try { files.writeBytes(hostsPath, Buffer.from(`${KEY_LINE}
+`)) }
+        finally { files.close() }
+        replaced = true
+      }
+      return base(file, args, input)
+    }
+    await expect(listWindowsOpenSshDirectories(config, environment, credentialRoot, '/fixture', operation()))
+      .rejects.toMatchObject({ code: 'host-identity-unverifiable' })
+    expect(replaced).toBe(true)
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('refuses a stale derived config before identity resolution or spawn', async () => {
+    const { config, environment, credentialRoot } = managedFixture()
+    const stale = {
+      ...config,
+      environments: [{ ...environment, endpoint: { ...environment.endpoint, hostname: 'stale.internal' } }],
+    }
+    await expect(listWindowsOpenSshDirectories(stale, environment, credentialRoot, '/fixture', operation()))
+      .rejects.toMatchObject({ code: 'host-identity-unverifiable', message: 'the Windows SSH host identity could not be verified' })
+    expect(spawn).not.toHaveBeenCalled()
+    expect(execState.calls.filter(call => call.file.endsWith('ssh.exe'))).toEqual([])
+  })
+
+  it('refuses an ACL-loosened managed key before identity resolution or spawn', async () => {
+    const { config, environment, credentialRoot } = managedFixture()
+    execFileSync(join(windowsSystem32(), 'icacls.exe'), [join(credentialRoot, 'keys', '0123456789ab'), '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+    await expect(listWindowsOpenSshDirectories(config, environment, credentialRoot, '/fixture', operation()))
+      .rejects.toMatchObject({ code: 'host-identity-unverifiable', message: 'the Windows SSH host identity could not be verified' })
+    expect(spawn).not.toHaveBeenCalled()
+    expect(execState.calls.filter(call => call.file.endsWith('ssh.exe'))).toEqual([])
+  })
+
+  it.each([
+    ['hostname', 'host-identity-unverifiable'],
+    ['account', 'account-mismatch'],
+    ['fingerprint', 'host-key-mismatch'],
+  ] as const)('refuses saved %s drift before launch', async (drift, code) => {
+    const base = personalEnvironment()
+    const environment = drift === 'hostname'
+      ? { ...base, endpoint: { ...base.endpoint, hostname: 'other.internal' } }
+      : drift === 'account'
+        ? { ...base, endpoint: { ...base.endpoint, user: 'someone' } }
+        : { ...base, hostKey: `SHA256:${'B'.repeat(43)}` }
+    await expect(listWindowsOpenSshDirectories(configOf(environment), environment, join(tempdir(), 'credentials'), '/fixture', operation()))
+      .rejects.toMatchObject({ code })
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('settles a pending SFTP command when disposal aborts the packet machine', async () => {
+    const child = sftpBrowseChild({ holdRealpath: true })
+    const client = SftpClient.fromChild(child as never)
+    const controller = new AbortController()
+    const pending = browseManagementDirectories(client, '/fixture', controller.signal)
+    await child.realpathSeen
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    expect(child.kill).toHaveBeenCalled()
+  })
+
+  it('closes the SFTP child and sanitizes a read failure', async () => {
+    const environment = personalEnvironment()
+    const child = sftpBrowseChild({ failReaddir: true })
+    spawn.mockReturnValue(child as never)
+    await expect(listWindowsOpenSshDirectories(configOf(environment), environment, join(tempdir(), 'credentials'), '/fixture', operation()))
+      .rejects.toMatchObject({ code: 'remote-path-listing-failed', message: 'the SSH directory listing could not be completed' })
+    expect(child.kill).toHaveBeenCalled()
+    expect(child.stdin.destroyed).toBe(true)
+    expect(child.stdout.destroyed).toBe(true)
   })
 })

@@ -10,7 +10,7 @@ import { windowsOpenSshCommands, windowsSystem32 } from '../src/remote/initiator
 import type { PersonalConfig } from '../src/remote/personal/config.ts'
 import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
-import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked } from '../src/remote/personal/windows-ssh-files.ts'
+import { proveWindowsManagedSshFiles, readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked, windowsSshConfigText } from '../src/remote/personal/windows-ssh-files.ts'
 import { parseSshConfigAliases } from '../src/remote/personal/ssh-files.ts'
 import { RegistryAuthorityLease } from '../src/registry-lease.ts'
 
@@ -175,6 +175,7 @@ describe.skipIf(process.platform !== 'win32')('Windows managed SSH files', () =>
     expect(text).toContain('IdentityFile "')
     expect(text).toContain('/keys/0123456789ab')
     expect(text).toContain('credential root'.replaceAll('\\', '/'))
+    expect(text).toBe(windowsSshConfigText(config, credentialRoot))
     expect(text).not.toContain('synthetic-password')
     expect(text).not.toContain('BEGIN OPENSSH PRIVATE KEY')
 
@@ -214,6 +215,38 @@ describe.skipIf(process.platform !== 'win32')('Windows managed SSH files', () =>
 
     execFileSync(join(windowsSystem32(), 'icacls.exe'), [configPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
     expect(() => renderWindowsSshConfig(config, credentialRoot)).toThrowError(/protected local NTFS|private file security/)
+  })
+
+  it('proves the current derived config, known_hosts and key presence without reading key bytes', () => {
+    const root = tmp()
+    const credentialRoot = join(root, 'credentials')
+    new WindowsCredentialStore(credentialRoot)
+    const config = managedConfig()
+    renderWindowsSshConfig(config, credentialRoot)
+    recordWindowsKnownHost(credentialRoot, 'fixture.internal', 2222, [`[fixture.internal]:2222 ssh-ed25519 ${keyMaterial('current')}`])
+    const keyPath = join(credentialRoot, 'keys', '0123456789ab')
+    const keys = openWindowsPersonalFiles(keyPath)
+    try { keys.writeBytes(keyPath, Buffer.from('synthetic key bytes')) }
+    finally { keys.close() }
+
+    const proof = proveWindowsManagedSshFiles(config, config.environments[0]!, credentialRoot)
+    expect(proof).toMatchObject({
+      configFile: join(credentialRoot, 'ssh_config'),
+      knownHostsFile: join(credentialRoot, 'known_hosts'),
+    })
+    expect(proveWindowsManagedSshFiles(config, config.environments[0]!, credentialRoot).stamp).toBe(proof.stamp)
+    const stamp = JSON.parse(proof.stamp) as Record<string, Record<string, unknown>>
+    expect(Object.keys(stamp)).toEqual(['config', 'knownHosts', 'key'])
+    for (const state of Object.values(stamp)) {
+      expect(Object.keys(state)).toEqual(['volumeSerial', 'fileIndex', 'lastWrite', 'change', 'size', 'links'])
+      expect(Object.values(state).every(value => typeof value === 'string')).toBe(true)
+    }
+
+    const stale = { ...config, environments: [{ ...config.environments[0]!, endpoint: { ...config.environments[0]!.endpoint, hostname: 'stale.internal' } }] }
+    expect(() => proveWindowsManagedSshFiles(stale, stale.environments[0]!, credentialRoot)).toThrowError(/managed SSH files could not be verified/)
+
+    execFileSync(join(windowsSystem32(), 'icacls.exe'), [keyPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
+    expect(() => proveWindowsManagedSshFiles(config, config.environments[0]!, credentialRoot)).toThrowError(/managed SSH files could not be verified|SSH directory listing could not be completed/i)
   })
 
   it('reads only a pinned ordinary user config with a one MiB bound', () => {

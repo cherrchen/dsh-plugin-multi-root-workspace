@@ -10,6 +10,7 @@ import { requireHostSshArtifact } from '../../compat/ssh-packages.ts'
 import { SSH_PEER_PACKAGES, type SshCapability } from '../../compat/dsh-version.ts'
 import { sameInitiatorIdentity } from './identity.ts'
 import { serveWslBridge } from './wsl-bridge-server.ts'
+import { createWslGuestPersonalManagement } from './wsl-personal-management.ts'
 import { WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
 
 const fail = (): never => { throw new Error('wsl-bridge-launch-invalid') }
@@ -90,7 +91,7 @@ async function main(): Promise<void> {
         if (environment.helper.protocol !== 3) throw new SshEnvironmentError('helper-outdated', 'the locked Helper protocol does not match the reported entry')
       },
     })
-  })
+  }, createWslGuestPersonalManagement({ home, ssh: trusted.ssh }, { requireNativeFs: true }))
   const shutdown = (): void => { void server.close().finally(() => { process.exit(0) }) }
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)

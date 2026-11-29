@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
+import { listWindowsOpenSshDirectories } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { bindSshInitiatorRebind } from '../src/remote/initiator/contract.ts'
 import type { WslRuntimePaths } from '../src/remote/initiator/windows-selection.ts'
 import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
@@ -20,6 +21,7 @@ import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-in
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
 import { parseSshAnswer } from '../src/remote/personal-contract.ts'
 import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import * as windowsSshFiles from '../src/remote/personal/windows-ssh-files.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
@@ -28,6 +30,11 @@ import { mountRegistryStack, type RegistryStack } from './support/registry-stack
 vi.mock('../src/remote/initiator/wsl-runtime.ts', async importOriginal => {
   const real = await importOriginal<typeof import('../src/remote/initiator/wsl-runtime.ts')>()
   return { ...real, probeWslRuntime: vi.fn() }
+})
+
+vi.mock('../src/remote/initiator/windows-openssh-runtime.ts', async importOriginal => {
+  const real = await importOriginal<typeof import('../src/remote/initiator/windows-openssh-runtime.ts')>()
+  return { ...real, listWindowsOpenSshDirectories: vi.fn() }
 })
 const probe = vi.mocked(probeWslRuntime)
 
@@ -66,6 +73,7 @@ beforeEach(() => {
   fixture = createFixtureWorkspace('windows-ssh-initiator')
   stacks = []
   probe.mockReset()
+  vi.mocked(listWindowsOpenSshDirectories).mockReset()
   probe.mockImplementation(async selection =>
     ({ identity: { kind: 'wsl', distribution: selection.distribution, user: 'wsluser' } }) as never)
 })
@@ -142,6 +150,48 @@ const fakeWsl = () => {
   return { factory, runtime, lose }
 }
 
+
+const mountC = async (personalManagement?: unknown) => {
+  const host = await personal()
+  await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+  probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+  const owned = fakeWsl()
+  if (personalManagement !== undefined) (owned.runtime as { personalManagement?: unknown }).personalManagement = personalManagement
+  const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+  const owner = await mount(host, paths, owned.factory as never)
+  await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+  await owner.registry.refreshRemotePersonal()
+  deferred(owner, 'windows-initiator-runtime-wired')
+  return { host, owner, owned }
+}
+
+const managedPersonal = async (): Promise<PersonalHost> => {
+  const root = tmp()
+  const personalPath = join(root, 'private', 'remote-personal.json')
+  const credentialRoot = join(root, 'cred')
+  const config: PersonalConfig = {
+    schemaVersion: 2,
+    revision: 1,
+    environments: [{ ...ENV, credential: { kind: 'managed', credentialId: '0123456789ab' } }],
+    bindings: [],
+  }
+  await savePersonalConfig(personalPath, config, 0, undefined, B)
+  new WindowsCredentialStore(credentialRoot)
+  const metadataPath = join(credentialRoot, 'credentials.json')
+  const metadata = openWindowsPersonalFiles(metadataPath)
+  try {
+    metadata.write(metadataPath, [{ id: '0123456789ab', label: 'fixture key', kind: 'key', createdAt: new Date(0).toISOString() }])
+  } finally {
+    metadata.close()
+  }
+  const keyPath = join(credentialRoot, 'keys', '0123456789ab')
+  const keys = openWindowsPersonalFiles(keyPath)
+  try { keys.writeBytes(keyPath, Buffer.from('synthetic c browse key')) }
+  finally { keys.close() }
+  windowsSshFiles.recordWindowsKnownHost(credentialRoot, 'build.internal', 22, [`build.internal ssh-ed25519 ${Buffer.from('fixture host key').toString('base64')}`])
+  return { personalPath, credentialRoot, selPath: `${personalPath}.initiator.json` }
+}
+
 describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator', () => {
   it('resolves the native OpenSSH selection on owner and follower over the shared store', async () => {
     const host = await personal()
@@ -192,8 +242,209 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     await saveWindowsInitiatorSelection(host.personalPath, 2, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
     await owner.registry.refreshRemotePersonal()
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigAliases' }))
-      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      .rejects.toMatchObject({ code: 'windows-initiator-runtime-unavailable' })
     expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('serves a native B directory listing through the captured generation without requiring grant-plane readiness', async () => {
+    const host = await personal()
+    const listing = { path: '/fixture', parent: '/', entries: [{ name: 'child', path: '/fixture/child' }] }
+    const list = vi.mocked(listWindowsOpenSshDirectories)
+    list.mockResolvedValue(listing)
+    const runtime = { capability: { eligible: true } }
+    const registry = {
+      remoteEnabled: true,
+      remoteMode: 'personal',
+      remotePersonalPath: host.personalPath,
+      remoteCredentialRoot: host.credentialRoot,
+      remoteInitiator: B,
+      remoteWindowsOpenSshInitiatorRuntime: runtime,
+      remoteWslInitiatorRuntime: undefined,
+      remoteWindowsPersonalManagementDigest: 'management-proof',
+      remoteStatus: { state: 'owner-without-remote-protocol', code: 'windows-initiator-runtime-wired' },
+      onRemoteChange: () => () => {},
+    }
+
+    await expect(handlePersonalEndpoint(undefined as never, registry as never, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' }))
+      .resolves.toEqual(listing)
+    expect(list).toHaveBeenCalledTimes(1)
+    const [config, environment, credentialRoot, requested, operation] = list.mock.calls[0]!
+    expect(config.environments[0]).toMatchObject({ environmentId: 'dev-box' })
+    expect(environment).toMatchObject({ environmentId: 'dev-box' })
+    expect(credentialRoot).toBe(host.credentialRoot)
+    expect(requested).toBe('/fixture')
+    expect(operation).toMatchObject({ initiator: B })
+    expect(operation.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('refuses an invalid browse path or unknown environment before any backend I/O', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const list = vi.mocked(listWindowsOpenSshDirectories)
+
+    for (const path of ['relative', '/fixture\0nul']) {
+      await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+        { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path }))
+        .rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    }
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'missing', path: '/fixture' }))
+      .rejects.toMatchObject({ code: 'environment-not-found', message: 'the SSH environment is not saved' })
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('refuses success when the same-choice sidecar mutates during an in-flight browse', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const owner = await mount(host)
+    const list = vi.mocked(listWindowsOpenSshDirectories)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    list.mockImplementation(async (_config, _environment, _credentialRoot, _requested, operation) => {
+      operation.assertCurrent()
+      started.resolve()
+      await release.promise
+      operation.assertCurrent()
+      return { path: '/fixture', parent: '/', entries: [] }
+    })
+
+    const pending = handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' })
+    await started.promise
+    await saveWindowsInitiatorSelection(host.personalPath, 1, B)
+    release.resolve()
+    await expect(pending).rejects.toMatchObject({ code: 'personal-config-conflict' })
+  })
+
+
+  it('routes C aliases only through the wired guest personal management surface', async () => {
+    const aliases = vi.fn(async () => ({ aliases: ['guest-alpha', 'guest-beta'] }))
+    const { owner } = await mountC({ aliases })
+    const read = vi.spyOn(windowsSshFiles, 'readWindowsUserSshConfig').mockReturnValue('Host native-fallback\n')
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigAliases', sessionId: 's' }))
+      .resolves.toEqual({ aliases: ['guest-alpha', 'guest-beta'] })
+    expect(aliases).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('refuses C aliases without a wired personal surface instead of falling back to the OS config', async () => {
+    const { owner } = await mountC()
+    vi.spyOn(windowsSshFiles, 'readWindowsUserSshConfig').mockReturnValue('Host native-fallback\n')
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigAliases', sessionId: 's' }))
+      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+  })
+
+  it('refuses a C directory browse without a wired personal surface', async () => {
+    const { owner } = await mountC()
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' }))
+      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+  })
+
+  it('routes a C directory browse without requiring grant readiness and rejects same-choice mutation in flight', async () => {
+    const listing = { path: '/fixture', parent: '/', entries: [{ name: 'child', path: '/fixture/child' }] }
+    const listDirectories = vi.fn(async () => listing)
+    const host = await personal()
+    const cInitiator = { kind: 'wsl' as const, distribution: 'Ubuntu 24.04', user: 'wsluser' }
+    const runtime = { personalManagement: { listDirectories } }
+    const unready = {
+      remoteEnabled: true,
+      remoteMode: 'personal',
+      remotePersonalPath: host.personalPath,
+      remoteCredentialRoot: host.credentialRoot,
+      remoteInitiator: cInitiator,
+      remoteWindowsOpenSshInitiatorRuntime: undefined,
+      remoteWslInitiatorRuntime: runtime,
+      remoteWindowsPersonalManagementDigest: 'management-proof',
+      remoteStatus: { state: 'owner-without-remote-protocol', code: 'windows-initiator-runtime-wired' },
+      onRemoteChange: () => () => {},
+    }
+    expect(unready.remoteStatus.state).not.toBe('ready')
+    await expect(handlePersonalEndpoint(undefined as never, unready as never, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' }))
+      .resolves.toEqual(listing)
+    expect(listDirectories).toHaveBeenCalledTimes(1)
+    expect(listDirectories.mock.calls[0]?.[0]).toEqual({ environmentId: 'dev-box', path: '/fixture' })
+
+    const { host: liveHost, owner } = await mountC({ listDirectories })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    listDirectories.mockImplementation(async (_input: unknown, operation: { assertCurrent(): void }) => {
+      operation.assertCurrent()
+      started.resolve()
+      await release.promise
+      operation.assertCurrent()
+      return listing
+    })
+    const pending = handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' })
+    await started.promise
+    await saveWindowsInitiatorSelection(liveHost.personalPath, 2, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    release.resolve()
+    await expect(pending).rejects.toMatchObject({ code: 'personal-config-conflict' })
+  })
+
+  it('passes exact protected managed material to C and refuses success when it changes before return', async () => {
+    const host = await managedPersonal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const owned = fakeWsl()
+    const listing = { path: '/fixture', parent: '/', entries: [] }
+    const listDirectories = vi.fn(async () => listing)
+    ;(owned.runtime as { personalManagement?: unknown }).personalManagement = { listDirectories }
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, owned.factory as never)
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' }))
+      .resolves.toEqual(listing)
+    const input = listDirectories.mock.calls[0]?.[0] as { managed?: { key: string; knownHost: string } }
+    expect(input.managed?.key).toBe(Buffer.from('synthetic c browse key').toString('base64'))
+    expect(input.managed?.knownHost).toContain('build.internal ssh-ed25519 ')
+
+    listDirectories.mockImplementation(async () => {
+      const keyPath = join(host.credentialRoot, 'keys', '0123456789ab')
+      const keys = openWindowsPersonalFiles(keyPath)
+      try { keys.writeBytes(keyPath, Buffer.from('replacement c browse key')) }
+      finally { keys.close() }
+      return listing
+    })
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' }))
+      .rejects.toMatchObject({ code: 'host-identity-unverifiable' })
+  })
+
+  it('re-proves C managed material at the pre-send assertion after a capability round trip', async () => {
+    const host = await managedPersonal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    probe.mockImplementation(async selection => wslFacts(selection.distribution) as never)
+    const owned = fakeWsl()
+    const listing = { path: '/fixture', parent: '/', entries: [] }
+    let sentAfterAssertion = false
+    const listDirectories = vi.fn(async (_input: unknown, operation: { assertCurrent(): void }) => {
+      const keyPath = join(host.credentialRoot, 'keys', '0123456789ab')
+      const keys = openWindowsPersonalFiles(keyPath)
+      try { keys.writeBytes(keyPath, Buffer.from('post-capability replacement key')) }
+      finally { keys.close() }
+      operation.assertCurrent()
+      sentAfterAssertion = true
+      return listing
+    })
+    ;(owned.runtime as { personalManagement?: unknown }).personalManagement = { listDirectories }
+    const paths = { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: bridgePin } }
+    const owner = await mount(host, paths, owned.factory as never)
+    await saveWindowsInitiatorSelection(host.personalPath, 1, { kind: 'wsl', distribution: 'Ubuntu 24.04' })
+    await owner.registry.refreshRemotePersonal()
+
+    await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace,
+      { endpoint: 'sshListDirectories', sessionId: 's', environmentId: 'dev-box', path: '/fixture' }))
+      .rejects.toMatchObject({ code: 'host-identity-unverifiable' })
+    expect(listDirectories).toHaveBeenCalledTimes(1)
+    expect(sentAfterAssertion).toBe(false)
   })
 
   it('projects a sanitized state projection for workspace and settings callers', async () => {

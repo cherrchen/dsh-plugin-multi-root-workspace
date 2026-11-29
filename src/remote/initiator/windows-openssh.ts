@@ -26,7 +26,7 @@ const quote = (value: string): string => `'${value.replaceAll("'", "'" + String.
  * remote command/subsystem name follows it.
  */
 export function windowsOpenSshSessionArgs(alias: string, config?: string, flags: readonly string[] = []): string[] {
-  if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$/u.test(alias)) throw new Error('Invalid SSH alias')
+  if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,127}$/u.test(alias)) throw new Error('Invalid SSH alias')
   if (config !== undefined && (!windowsAbsoluteLocal(config) || config.includes(String.fromCharCode(0)))) {
     throw new Error('Managed SSH config requires an absolute local Windows path')
   }

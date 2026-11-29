@@ -108,6 +108,7 @@ function fakeManager(output = '') {
     dispose: async () => { calls.push('sftp.dispose') },
   }
   const manager = {
+    deployment: manifest(true),
     open: async () => environment,
     openTransferSftp: async () => sftp,
     openSftp: async () => { throw new Error('shared server SFTP must not be used') },
@@ -117,11 +118,41 @@ function fakeManager(output = '') {
   return { manager, calls, processFixture, data }
 }
 
-function realBridge(fixture = fakeManager()) {
+function realBridge(fixture = fakeManager(), management?: unknown) {
   const endpoints = pair()
-  const server = serveWslBridge(endpoints.server.input, endpoints.server.output, async () => fixture.manager as never)
+  const server = serveWslBridge(endpoints.server.input, endpoints.server.output, async () => fixture.manager as never, management as never)
   return { runner: endpoints.client, server, fixture }
 }
+
+
+function personalFixture() {
+  const calls: string[] = []
+  const identityResult = {
+    endpoint: { hostname: 'host.example', port: 22, user: 'alice' },
+    fingerprint: `SHA256:${'A'.repeat(43)}`,
+  }
+  const listing = { path: '/fixture', parent: '/', entries: [{ name: 'child', path: '/fixture/child' }] }
+  const management = {
+    aliases: async (signal: AbortSignal) => {
+      signal.throwIfAborted()
+      calls.push('aliases')
+      return { aliases: ['alpha', 'beta'] }
+    },
+    resolveIdentity: async (alias: string, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      calls.push(`identity:${alias}`)
+      return identityResult
+    },
+    listDirectories: async (environment: { environmentId: string }, params: { path?: string }, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      calls.push(`browse:${environment.environmentId}:${params.path ?? ''}`)
+      return listing
+    },
+  }
+  return { management, calls, identityResult, listing }
+}
+
+const personalOperation = () => ({ signal: new AbortController().signal, assertCurrent: () => {} })
 
 async function bind(runtime: ReturnType<typeof createWslInitiator>['runtime'], value = manifest(true)): Promise<void> {
   await runtime.rebind(value)
@@ -431,4 +462,197 @@ describe('WSL Bridge production runtime regressions', () => {
     expect(() => left.assertAlive()).toThrow()
     await runtime.disposeAll()
   })
+
+  it('refuses personal methods before the current generation is ACKed', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await expect(runtime.personalManagement!.aliases(personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
+  it('serves personal capabilities, aliases, identity, and browse without touching W4 helper or SFTP tokens', async () => {
+    const personal = personalFixture()
+    const fixture = fakeManager()
+    const bridge = realBridge(fixture, personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const management = runtime.personalManagement
+    expect(management).toBeDefined()
+
+    await expect(management!.aliases(personalOperation())).resolves.toEqual({ aliases: ['alpha', 'beta'] })
+    await expect(management!.resolveIdentity('alpha', personalOperation())).resolves.toEqual(personal.identityResult)
+    await expect(management!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation())).resolves.toEqual(personal.listing)
+    expect(personal.calls).toEqual(['aliases', 'identity:alpha', 'browse:build-01:/fixture'])
+    expect(fixture.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
+  it('probes personal capabilities only for personal operations, never as part of the W4 ACK', async () => {
+    let capabilities = 0
+    const fake = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'personal.capabilities') {
+        capabilities++
+        return { version: 1 }
+      }
+      if (method === 'personal.aliases') return { aliases: ['alpha'] }
+      throw new Error(`unexpected ${method}`)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    await bind(runtime)
+    expect(capabilities).toBe(0)
+    await expect(runtime.personalManagement!.aliases(personalOperation())).resolves.toEqual({ aliases: ['alpha'] })
+    expect(capabilities).toBe(1)
+    await runtime.disposeAll()
+  })
+
+  it('keeps an old W4 bridge usable while personal management is fixed unavailable', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))).resolves.toBeDefined()
+    await expect(runtime.personalManagement!.aliases(personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    await runtime.disposeAll()
+  })
+
+  it('rejects malformed personal alias and browse frames before the guest management implementation', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.resolveIdentity('-malicious', personalOperation())).rejects.toMatchObject({ code: 'host-identity-unverifiable' })
+    await expect(runtime.personalManagement!.resolveIdentity('_malicious', personalOperation())).rejects.toMatchObject({ code: 'host-identity-unverifiable' })
+    await expect(runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: 'relative' } as never, personalOperation())).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    await expect(runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture', configFile: '/etc/passwd' } as never, personalOperation())).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    const key = Buffer.from('x').toString('base64')
+    const knownHost = `host.example ssh-ed25519 ${key}`
+    await expect(runtime.personalManagement!.listDirectories({ environmentId: 'build-01', managed: { key: '!!!!', knownHost } } as never, personalOperation())).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    await expect(runtime.personalManagement!.listDirectories({ environmentId: 'build-01', managed: { key, knownHost: `@cert-authority host.example ssh-ed25519 ${key}` } } as never, personalOperation())).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
+  it('looks up browse environments only from the ACK manifest and reports unknown IDs', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.listDirectories({ environmentId: 'missing', path: '/fixture' }, personalOperation())).rejects.toMatchObject({ code: 'environment-not-found' })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+  })
+
+  it('rejects a late personal result after its slot is retired', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const personal = personalFixture()
+    personal.management.listDirectories = async () => {
+      await gate
+      return personal.listing
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const pending = runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation())
+    runtime.rebind(undefined)
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'personal-config-conflict' })
+    await runtime.disposeAll()
+  })
+
+  it('bounds personal results and never echoes guest secret material in errors', async () => {
+    const sensitive = 'synthetic-private-key-material-that-must-not-cross'
+    const personal = personalFixture()
+    personal.management.listDirectories = async () => { throw new Error(`guest failure containing ${sensitive}`) }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    let failure: unknown
+    try {
+      await runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation())
+    } catch (error) { failure = error }
+    expect(failure).toMatchObject({ code: 'remote-path-listing-failed' })
+    expect(String((failure as Error).message)).not.toContain(sensitive)
+    await runtime.disposeAll()
+  })
+
+  it('aborts an in-flight personal management operation when the bridge closes', async () => {
+    const personal = personalFixture()
+    const aborted = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    personal.management.listDirectories = async (_environment: unknown, _params: unknown, signal: AbortSignal) => {
+      personal.calls.push('browse:build-01:/fixture')
+      started.resolve()
+      await new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted.resolve()
+          reject(new Error('aborted'))
+        }, { once: true })
+      })
+      return personal.listing
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const pending = runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation()).catch(error => error)
+    await started.promise
+    expect(personal.calls).toEqual(['browse:build-01:/fixture'])
+    await bridge.server.close()
+    await aborted.promise
+    await expect(pending).resolves.toMatchObject({ code: 'remote-path-listing-failed' })
+    await runtime.disposeAll()
+  })
+
+  it('close waits for a mocked managed staging finalizer instead of dropping the operation', async () => {
+    const personal = personalFixture()
+    const started = Promise.withResolvers<void>()
+    const finalizerStarted = Promise.withResolvers<void>()
+    const releaseFinalizer = Promise.withResolvers<void>()
+    personal.management.listDirectories = async (_environment: unknown, _params: unknown, signal: AbortSignal) => {
+      started.resolve()
+      try {
+        await new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      } finally {
+        finalizerStarted.resolve()
+        await releaseFinalizer.promise
+      }
+      return personal.listing
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const pending = runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation()).catch(error => error)
+    await started.promise
+    let closeSettled = false
+    const closing = bridge.server.close().then(() => { closeSettled = true })
+    await finalizerStarted.promise
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(closeSettled).toBe(false)
+    releaseFinalizer.resolve()
+    await closing
+    expect(closeSettled).toBe(true)
+    await expect(pending).resolves.toMatchObject({ code: 'remote-path-listing-failed' })
+    await runtime.disposeAll()
+  })
+
+  it('refuses an oversized but schema-valid personal browse projection', async () => {
+    const personal = personalFixture()
+    personal.management.listDirectories = async () => ({
+      path: '/fixture', parent: '/',
+      entries: Array.from({ length: 500 }, (_, index) => {
+        const name = `${index}${'x'.repeat(3900)}`
+        return { name, path: `/fixture/${name}`.slice(0, 4096) }
+      }),
+    })
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.listDirectories({ environmentId: 'build-01', path: '/fixture' }, personalOperation())).rejects.toMatchObject({ code: 'remote-path-listing-failed' })
+    await runtime.disposeAll()
+  })
+
 })

@@ -593,3 +593,22 @@ W4 scope 1（基准 `70f6893` 起的工作区变更：Windows remote-2 认证传
 基线 `bbeebe4`。连接通道和线协议不变；Windows 单独分流。`sshState` 读取受保护配置与凭据元数据，按 Host 推导的主目录筛选绑定，不回传本机主目录、身份 ID 或秘密。原生 B 的字面别名先后复核当前运行时和受保护选择；同值选择修订变化也拒绝。对 C 别名不回退。`linked` 的检查仅是已知 Include 语法，不授予工具权限。
 
 Windows x64 定向：状态与拒绝断言先在旧总拒绝下失败；替换后 Settings 信道、Host/sidecar 与隔离 NTFS 夹具通过（3 文件、100 PASS／4 skip／0 FAIL）。`lint`、`typecheck`、`docs:check`、`git diff --check` 均 exit 0。W4 live 断言改为检查仍关闭的配置链接，未重跑 live。C 别名、身份解析、目录浏览、写入、解绑／删除／重绑和现实 RPC 全旅程均未验收；未访问 VPS 或操作者配置。
+
+## W5 阶段 3B：Windows 只读管理族
+
+基线 `6186b5f`。原生 Windows OpenSSH（B）目录浏览使用固定 System32 argv、共享 host identity resolver、受保护的精确 `-F` 派生配置，并在启动和返回前复核 config/known_hosts/key 的文件身份与状态。托管浏览不需要用户 Include。WSL Bridge（C）目录浏览与别名走已钉住私有 stdio Bridge 的严格逐操作 RPC；`personal.capabilities` 不属于 W4 ACK。旧 Bridge pin、工具 ACK、manifest 与发行版/用户绑定保持不变。旧 Bridge 仍可运行既有工具，但不提供这些管理操作，不会自动升级。
+
+C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥行，并由 guest 在一次性私有目录生成配置。正常完成、失败或普通取消时清理；guest 异常中止时不保证清理。没有持久 Link 副本，不发送密码。
+
+| ADR 合同项 | 当前证据 |
+| --- | --- |
+| `sshState` | 阶段 3A 机制差异语义对齐：本机保护视图，无后端也可读；C 的 `linked` 仍为 `false`。 |
+| `sshConfigAliases` | B/C 机制差异语义对齐：B 本机受保护夹具；C Host 路由、合成 Bridge 与 guest 解析测试。C 新 pin 真实 Connection RPC NOT_RUN。 |
+| 内部 `sshConfigIdentity` | B 延续 ADR 所列严格路径和直属主机钥差异；C 共享 resolver 在 guest 运行。定向测试覆盖，不新增公开 RPC，真实扫描/保存集成留在 3C。 |
+| `sshListDirectories` | B/C 机制差异语义对齐（定向）：联接前复核身份、SFTP 只读、工作区信道，无 Root 登记或 `ready` 前提。B 同字节文件身份替换、C 拨号前凭据变化及 Bridge 关闭清理编排均有回归测试。两端真实管理 RPC NOT_RUN。 |
+| `sshHostKeyScan`、`sshEnvironmentSave`、`sshEnvironmentRemove`、`sshEnvironmentTest`、`sshBindingSave`、`sshBindingRemove` | BLOCKED：Windows 逐端点继续拒绝；3C 的代次令牌、保护 CAS、解绑／删除／重绑与跨 Host 管理锁未实现。 |
+| `sshCredentialGenerate`、`sshCredentialImport`、`sshCredentialPassword`、`sshCredentialRemove`、`sshAccessKeyInstall`、`sshHelperInstall`、`sshConfigLink` | BLOCKED：阶段 2 的保护式存储不是端点验收；3D 未接线，Askpass、密码路径、保护式备份／恢复及 C 持久副本均 NOT_RUN。 |
+
+- 有记录的 RED：C 私有管理操作 7 项；B 同字节文件替换 1 项。不把测试文件编写过程的解析错误算作生产 RED。Windows x64 定向最终 5 文件、92 PASS／4 skip／0 FAIL；其中 3 项 Linux 暂存权限及清理测试未在该主机执行。
+- `lint`、`typecheck`、`docs:check`、`build`、`pack:check`、`git diff --check` 均 exit 0。非 win32 dispatch、公开个人 wire 和 POSIX 目录浏览文件无字节变化；共享 resolver 有提取，继承原 POSIX 检查与返回形状。阶段 4 的 POSIX 定向和 VPS 原生归档全量未重跑。
+- 同一独立 VPS 复跑 W4 传输/工具回归：B 8/8（143.57 s），C 19 PASS／3 skip（351.63 s，两发行版原 pin，未启用 Debian terminate），均 exit 0。未改远端授权或操作者配置。此结果不是新 C 管理 Bridge、B/C 管理 RPC 全旅程、三项真实门槛或安全评审收口。macOS／ARM64 仍 NOT_RUN；无发布裁量。

@@ -10,7 +10,7 @@ import { SshEnvironmentError, type SftpEnvironment, type SshEnvironment } from '
 import { sameInitiatorIdentity } from './identity.ts'
 import { WSL_BRIDGE_RELEASE, wslBridgeLaunch, type WslBridgePin } from './wsl-deployment.ts'
 import type { WslRuntimeFacts } from './wsl-runtime.ts'
-import type { SshInitiatorBackend, SshInitiatorRuntime } from './contract.ts'
+import type { SshInitiatorBackend, SshInitiatorRuntime, WslPersonalManagement, WslPersonalManagementOperation } from './contract.ts'
 import { BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeAckSchema, wslBridgeSchemas, wslBridgeSpawnSpecSchema, type WslBridgeSpawnSpec } from './wsl-bridge-wire.ts'
 
 const unavailableManifest: DeploymentManifest = Object.freeze({ schemaVersion: 1, configVersion: 'unavailable', environments: [], bindings: [] })
@@ -180,11 +180,53 @@ function bridgeSftpClient(slot: ReadySlot, record: SftpRecord): SftpClient {
   return surface as SftpClient
 }
 
+const personalConflict = (): SshEnvironmentError =>
+  new SshEnvironmentError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
+const personalUnavailable = (): SshEnvironmentError =>
+  new SshEnvironmentError('remote-personal-unavailable', 'the selected WSL Bridge does not provide personal SSH management')
+const personalIdentityFailure = (): SshEnvironmentError =>
+  new SshEnvironmentError('host-identity-unverifiable', 'the SSH host identity could not be verified')
+const personalListingFailure = (): SshEnvironmentError =>
+  new SshEnvironmentError('remote-path-listing-failed', 'the SSH directory listing could not be completed')
+
+const personalStableMessages = {
+  'account-mismatch': 'the SSH alias resolves a different account',
+  'host-key-mismatch': 'the SSH alias resolves a different host key',
+  'host-identity-unverifiable': 'the SSH host identity could not be verified',
+  'remote-path-listing-failed': 'the SSH directory listing could not be completed',
+  'environment-not-found': 'the SSH environment is not saved',
+} as const
+
+type PersonalStableCode = keyof typeof personalStableMessages
+type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse'
+
+const personalMethodFailure = (method: PersonalMethod): SshEnvironmentError =>
+  method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : personalUnavailable()
+
+const mapPersonalError = (method: PersonalMethod, error: unknown): SshEnvironmentError => {
+  const code = (error as { code?: unknown })?.code
+  const allowed: readonly PersonalStableCode[] = method === 'personal.browse'
+    ? ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'remote-path-listing-failed', 'environment-not-found']
+    : method === 'personal.identity'
+      ? ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable']
+      : []
+  if (typeof code === 'string' && (allowed as readonly string[]).includes(code)) {
+    return new SshEnvironmentError(code, personalStableMessages[code as PersonalStableCode])
+  }
+  return personalMethodFailure(method)
+}
+
 class WslInitiatorRuntime implements SshInitiatorRuntime {
   private slot: ReadySlot | undefined
   private retired = false
   private readonly drains = new Set<Promise<void>>()
   private readonly options: WslOptions
+
+  readonly personalManagement: WslPersonalManagement = {
+    aliases: async operation => await this.personalRequest('personal.aliases', {}, wslBridgeSchemas.personalAliasesResult, operation, 5_000),
+    resolveIdentity: async (alias, operation) => await this.personalRequest('personal.identity', { alias }, wslBridgeSchemas.personalIdentityResult, operation, 30_000),
+    listDirectories: async (input, operation) => await this.personalRequest('personal.browse', input, wslBridgeSchemas.personalBrowseResult, operation, 45_000),
+  }
 
   constructor(options: WslOptions) {
     this.options = options
@@ -314,6 +356,38 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     } catch {
       if (this.slot === slot) this.invalidate(slot, true, false)
       this.options.logger.warn('the WSL Bridge runtime is unavailable')
+    }
+  }
+
+  private assertPersonalCurrent(slot: ReadySlot, operation: WslPersonalManagementOperation): void {
+    operation.assertCurrent()
+    if (!this.current(slot)) throw personalConflict()
+  }
+
+  private async personalRequest<T>(method: PersonalMethod, params: unknown, schema: z.ZodType<T>, operation: WslPersonalManagementOperation, timeoutMs: number): Promise<T> {
+    let slot: ReadySlot
+    try {
+      slot = this.requireSlot()
+    } catch {
+      operation.assertCurrent()
+      throw personalUnavailable()
+    }
+    this.assertPersonalCurrent(slot, operation)
+    try {
+      await slot.channel.request('personal.capabilities', {}, wslBridgeSchemas.personalCapabilitiesResult, 3_000, operation.signal)
+    } catch {
+      this.assertPersonalCurrent(slot, operation)
+      throw personalUnavailable()
+    }
+    this.assertPersonalCurrent(slot, operation)
+    operation.signal.throwIfAborted()
+    try {
+      const result = await slot.channel.request(method, params, schema, timeoutMs, operation.signal)
+      this.assertPersonalCurrent(slot, operation)
+      return result
+    } catch (error) {
+      this.assertPersonalCurrent(slot, operation)
+      throw mapPersonalError(method, error)
     }
   }
 

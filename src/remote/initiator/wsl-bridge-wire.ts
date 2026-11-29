@@ -66,6 +66,30 @@ export const wslBridgeSchemas = {
   empty: z.object({}).strict(),
   closeResult: z.object({ closed: z.literal(true) }).strict(),
   hello: z.record(z.string(), z.unknown()),
+  personalCapabilitiesResult: z.object({ version: z.literal(1) }).strict(),
+  personalAliasesResult: z.object({ aliases: z.array(z.string().min(1).max(1_048_576)).max(524_288) }).strict(),
+  personalIdentityParams: z.object({ alias: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u) }).strict(),
+  personalIdentityResult: z.object({
+    endpoint: z.object({
+      hostname: z.string().min(1).max(253),
+      port: z.number().int().min(1).max(65535),
+      user: z.string().min(1).max(64),
+    }).strict(),
+    fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/u),
+  }).strict(),
+  personalBrowseParams: z.object({
+    environmentId,
+    path: z.string().max(4096).refine(value => value === '' || (value.startsWith('/') && !value.includes('\0'))).optional(),
+    managed: z.object({
+      key: base64(128 * 1024).refine(value => value.length > 0),
+      knownHost: z.string().min(1).max(16384).regex(/^[^\s]+ (?:ssh-|ecdsa-|sk-)[\w@.-]+ [A-Za-z0-9+/]+={0,2}$/u),
+    }).strict().optional(),
+  }).strict(),
+  personalBrowseResult: z.object({
+    path: posixPath,
+    parent: posixPath,
+    entries: z.array(z.object({ name: z.string().min(1).max(4096), path: posixPath }).strict()).max(500),
+  }).strict(),
   helperOpenParams: z.object({ environmentId, workspace: posixPath.optional(), expectedDigest: digest.optional() }).strict(),
   helperOpenResult: z.object({ token, generation, hello: z.record(z.string(), z.unknown()) }).strict(),
   helperTokenParams: z.object({ token }).strict(),
@@ -100,6 +124,8 @@ export const wslBridgeSchemas = {
 
 export type WslBridgeAck = z.infer<typeof wslBridgeAckSchema>
 export type WslBridgeSpawnSpec = z.infer<typeof wslBridgeSpawnSpecSchema>
+export type WslPersonalBrowse = z.infer<typeof wslBridgeSchemas.personalBrowseParams>
+export type WslPersonalIdentity = z.infer<typeof wslBridgeSchemas.personalIdentityResult>
 
 export const wslBridgeProtocolError = (): Error => new Error('wsl-bridge-protocol-invalid')
 

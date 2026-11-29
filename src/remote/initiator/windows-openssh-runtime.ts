@@ -5,14 +5,18 @@ import { join, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { requireHostSshArtifact, loadHostSshProtocol } from '../../compat/ssh-packages.ts'
 import { classifyInstallation, classifySshCapability, sshPackageVersion, sshPrivateCopy, type SshCapability } from '../../compat/dsh-version.ts'
-import { SshEnvironmentError, SshEnvironmentManager, verifySshHostIdentity, type SshEnvironmentManagerOptions } from '../ssh-environment.ts'
-import { managedAlias, toDeploymentManifest, type PersonalEnvironment } from '../personal/config.ts'
-import { installHelper, testConnection, type ConnectionTest, type HelperInstallResult, type SshOperationArgsBuilder } from '../personal/operations.ts'
+import { resolveSshHostIdentity, SshEnvironmentError, SshEnvironmentManager, verifySshHostIdentity, type SshEnvironmentManagerOptions, type SshIdentityOptions } from '../ssh-environment.ts'
+import { managedAlias, toDeploymentManifest, type PersonalConfig, type PersonalEnvironment } from '../personal/config.ts'
+import { installHelper, RemoteOperationError, testConnection, type ConnectionTest, type HelperInstallResult, type SshOperationArgsBuilder } from '../personal/operations.ts'
 import { CommandExecutionError, type ExecFile } from '../personal/credentials.ts'
 import { openWindowsOpenSshControl } from './windows-openssh-control.ts'
+import { openWindowsPersonalFiles } from '../personal/windows-config-file.ts'
+import { proveWindowsManagedSshFiles } from '../personal/windows-ssh-files.ts'
+import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
 import { SftpClient } from '../sftp.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshFixtureOptions, windowsOpenSshSessionArgs } from './windows-openssh.ts'
 import type { WindowsInitiatorIdentity } from './identity.ts'
+import { browseManagementDirectories } from './management-directory-listing.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './contract.ts'
 
 export interface WindowsOpenSshRuntimeOptions extends Pick<SshEnvironmentManagerOptions, 'manifest' | 'logger' | 'gate' | 'resolveGate' | 'managedKnownHostsFile'> {
@@ -60,19 +64,19 @@ const executeWindowsOpenSsh = (file: string, args: readonly string[], inputOrOpt
 export const windowsOpenSshExec: WindowsExec = executeWindowsOpenSsh
 
 /** Replace the fixed POSIX argv inside the shared verification helpers with the same Windows source. */
-const windowsVerificationExec = (testing: WindowsOpenSshRuntimeOptions['testing']): WindowsExec => ((file, args, inputOrOptions) => {
+const windowsVerificationExec = (testing: WindowsOpenSshRuntimeOptions['testing'], configFile = testing?.configFile): WindowsExec => ((file, args, inputOrOptions) => {
   if (file === 'ssh') {
     if (args[0] === '-G' && typeof args[1] === 'string') {
       return windowsOpenSshExec(file, [
         ...(testing?.configFile === undefined ? [] : windowsOpenSshFixtureOptions),
-        ...windowsOpenSshSessionArgs(args[1], testing?.configFile, ['-G']),
+        ...windowsOpenSshSessionArgs(args[1], configFile, ['-G']),
       ], inputOrOptions)
     }
     const separator = args.indexOf('--')
     if (separator >= 0 && typeof args[separator + 1] === 'string') {
       return windowsOpenSshExec(file, [
         ...(testing?.configFile === undefined ? [] : windowsOpenSshFixtureOptions),
-        ...windowsOpenSshSessionArgs(args[separator + 1]!, testing?.configFile),
+        ...windowsOpenSshSessionArgs(args[separator + 1]!, configFile),
         ...args.slice(separator + 2),
       ], inputOrOptions)
     }
@@ -97,6 +101,45 @@ function mapWindowsKnownHostsFile(file: string): string {
   return win32.normalize(mapped)
 }
 
+interface WindowsManagedIdentityFiles {
+  readonly configFile: string
+  readonly knownHostsFile: string
+  readonly stamp: string
+}
+
+/** Verification options shared by management, scan, and browse; managed reads are pinned to the generated known_hosts file only. */
+function windowsIdentityOptions(testing?: WindowsOpenSshRuntimeOptions['testing'], managed?: WindowsManagedIdentityFiles): SshIdentityOptions {
+  return {
+    personalCustody: true,
+    exec: windowsVerificationExec(testing, managed?.configFile),
+    ...(managed === undefined ? {} : { managedKnownHostsFile: managed.knownHostsFile.replaceAll('\\', '/') }),
+    readFile: file => {
+      if (managed !== undefined) {
+        if (win32.normalize(file).toLowerCase() !== win32.normalize(managed.knownHostsFile).toLowerCase()) {
+          throw new SshEnvironmentError('host-identity-unverifiable', 'the managed known_hosts file could not be verified')
+        }
+        const files = openWindowsPersonalFiles(file)
+        try { return files.read(file) }
+        finally { files.close() }
+      }
+      return readFileSync(file, 'utf8')
+    },
+    mapKnownHostsFile: mapWindowsKnownHostsFile,
+  }
+}
+
+/** Resolve an ordinary Windows OpenSSH alias for scan/save surfaces without trusting saved state as part of the proof. */
+export async function resolveWindowsSshConfigIdentity(alias: string): Promise<{ endpoint: { hostname: string; port: number; user: string }; fingerprint: string }> {
+  try {
+    const { identity, fingerprint } = await resolveSshHostIdentity(alias, windowsIdentityOptions())
+    const port = Number(identity.port)
+    if (fingerprint === undefined || !Number.isInteger(port) || port < 1 || port > 65535 || !identity.hostname || !identity.user) throw new Error()
+    return { endpoint: { hostname: identity.hostname, port, user: identity.user }, fingerprint }
+  } catch {
+    throw new SshEnvironmentError('host-identity-unverifiable', 'the Windows SSH alias identity could not be verified')
+  }
+}
+
 const windowsOperationArgs = (testing: WindowsOpenSshRuntimeOptions['testing']): SshOperationArgsBuilder =>
   (environment, _credentialRoot, extra = []) => [
     ...(testing?.configFile === undefined ? [] : windowsOpenSshFixtureOptions),
@@ -110,12 +153,79 @@ function managementEnvironment(environment: PersonalEnvironment, initiator: Wind
 }
 
 async function verifyPersonalIdentity(environment: PersonalEnvironment, initiator: WindowsInitiatorIdentity, testing?: WindowsOpenSshRuntimeOptions['testing']): Promise<void> {
-  await verifySshHostIdentity(managementEnvironment(environment, initiator), {
-    personalCustody: true,
-    exec: windowsVerificationExec(testing),
-    readFile: file => readFileSync(file, 'utf8'),
-    mapKnownHostsFile: mapWindowsKnownHostsFile,
-  })
+  await verifySshHostIdentity(managementEnvironment(environment, initiator), windowsIdentityOptions(testing))
+}
+
+const browseIdentityMessages = {
+  'account-mismatch': 'the SSH alias resolves a different account',
+  'host-key-mismatch': 'the SSH alias resolves a different host key',
+  'host-identity-unverifiable': 'the Windows SSH host identity could not be verified',
+} as const
+
+type BrowseIdentityCode = keyof typeof browseIdentityMessages
+
+const browseIdentityError = (code: BrowseIdentityCode): RemoteOperationError =>
+  new RemoteOperationError(code, browseIdentityMessages[code])
+
+const browseListingError = (): RemoteOperationError =>
+  new RemoteOperationError('remote-path-listing-failed', 'the SSH directory listing could not be completed')
+
+/**
+ * Open one bounded native Windows SFTP browse. Management-generation shifting
+ * is deliberately outside the sanitized SFTP/identity boundary; every process,
+ * ACL, key, or packet failure is a fixed RPC-safe diagnostic.
+ */
+export async function listWindowsOpenSshDirectories(
+  config: PersonalConfig,
+  environment: PersonalEnvironment,
+  credentialRoot: string,
+  requested: string | undefined,
+  operation: {
+    readonly initiator: Extract<WindowsInitiatorIdentity, { kind: 'windows-openssh' }>
+    assertCurrent(): void
+    readonly signal: AbortSignal
+  },
+): Promise<RemoteDirectoryListing> {
+  operation.assertCurrent()
+  const proveManaged = (): WindowsManagedIdentityFiles | undefined => {
+    if (environment.credential.kind !== 'managed') return undefined
+    try {
+      return proveWindowsManagedSshFiles(config, environment, credentialRoot)
+    } catch (error) {
+      if (error instanceof SshEnvironmentError && error.code === 'remote-path-listing-failed') throw browseListingError()
+      throw browseIdentityError('host-identity-unverifiable')
+    }
+  }
+  const managed = proveManaged()
+  const alias = managedAlias(environment)
+  try {
+    await verifySshHostIdentity(
+      managementEnvironment(environment, operation.initiator),
+      windowsIdentityOptions(undefined, managed),
+    )
+  } catch (error) {
+    const code = error instanceof SshEnvironmentError && Object.hasOwn(browseIdentityMessages, error.code) ? error.code as BrowseIdentityCode : 'host-identity-unverifiable'
+    throw browseIdentityError(code)
+  }
+  const proveSameManaged = (): void => {
+    if (managed !== undefined && proveManaged()?.stamp !== managed.stamp) throw browseIdentityError('host-identity-unverifiable')
+  }
+  operation.assertCurrent()
+  proveSameManaged()
+
+  let client: SftpClient
+  try {
+    client = SftpClient.fromChild(spawnWindowsOpenSsh(windowsOpenSshCommands().ssh, [
+      ...windowsOpenSshSessionArgs(alias, managed?.configFile, ['-s']),
+      'sftp',
+    ]))
+  } catch {
+    throw browseListingError()
+  }
+  const listing = await browseManagementDirectories(client, requested, operation.signal)
+  operation.assertCurrent()
+  proveSameManaged()
+  return listing
 }
 
 /**

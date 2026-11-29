@@ -2,9 +2,10 @@
 import { isIP } from 'node:net'
 import { homedir } from 'node:os'
 import { win32 } from 'node:path'
-import { normalizeWindowsFilePath, openWindowsFileDirectory } from '../../compat/windows-file-io.ts'
+import { normalizeWindowsFilePath, openWindowsFileDirectory, type WindowsFileState } from '../../compat/windows-file-io.ts'
 import { ManifestError } from '../manifest.ts'
-import type { PersonalConfig } from './config.ts'
+import { SshEnvironmentError } from '../ssh-environment.ts'
+import type { PersonalConfig, PersonalEnvironment } from './config.ts'
 import { managedHostAlias } from './ssh-files.ts'
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
 
@@ -78,10 +79,9 @@ export function windowsSshConfigLinked(credentialRoot: string, readUserConfig = 
   return false
 }
 
-/** Regenerate the managed ssh_config. The caller holds the personal management transaction lease. */
-export function renderWindowsSshConfig(config: PersonalConfig, credentialRoot: string): void {
+/** The exact managed ssh_config payload, pure so writers and read-only proofs share one derivation. */
+export function windowsSshConfigText(config: PersonalConfig, credentialRoot: string): string {
   const root = checkedRoot(credentialRoot)
-  const path = win32.join(root, 'ssh_config')
   const knownHosts = configPathArgument(win32.join(root, 'known_hosts'))
   const blocks = config.environments.flatMap(environment => {
     if (environment.credential.kind !== 'managed') return []
@@ -107,12 +107,82 @@ export function renderWindowsSshConfig(config: PersonalConfig, credentialRoot: s
       '',
     ]
   })
+  return ['# Managed by @dsh-electron/dsh-plugin-multi-root-workspace', ...blocks, ''].join('\n')
+}
+
+/** Regenerate the managed ssh_config. The caller holds the personal management transaction lease. */
+export function renderWindowsSshConfig(config: PersonalConfig, credentialRoot: string): void {
+  const root = checkedRoot(credentialRoot)
+  const path = win32.join(root, 'ssh_config')
   const files = openWindowsPersonalFiles(path)
   try {
-    files.writeBytes(path, Buffer.from(['# Managed by @dsh-electron/dsh-plugin-multi-root-workspace', ...blocks, ''].join('\n')))
+    files.writeBytes(path, Buffer.from(windowsSshConfigText(config, root)))
   } finally {
     files.close()
   }
+}
+
+const managedFilesUnverifiable = (): SshEnvironmentError =>
+  new SshEnvironmentError('host-identity-unverifiable', 'the managed SSH files could not be verified')
+const directoryListingFailed = (): SshEnvironmentError =>
+  new SshEnvironmentError('remote-path-listing-failed', 'the SSH directory listing could not be completed')
+
+/**
+ * Read-only proof that the derived managed files still exactly authorize this
+ * environment: config bytes match the current personal config, known_hosts is
+ * a protected file, and the selected key exists as a protected file. No key
+ * bytes are read and nothing is written.
+ */
+export function proveWindowsManagedSshFiles(config: PersonalConfig, environment: PersonalEnvironment, credentialRoot: string): { configFile: string; knownHostsFile: string; stamp: string } {
+  if (environment.credential.kind !== 'managed') throw managedFilesUnverifiable()
+  const root = checkedRoot(credentialRoot)
+  const path = win32.join(root, 'ssh_config')
+  const knownHosts = win32.join(root, 'known_hosts')
+  const id = environment.credential.accessKeyId ?? environment.credential.credentialId
+  const keyPath = win32.join(root, 'keys', id)
+  const stampState = (state: WindowsFileState): Record<string, string> => ({
+    volumeSerial: String(state.volumeSerial),
+    fileIndex: String(state.fileIndex),
+    lastWrite: String(state.lastWrite),
+    change: String(state.change),
+    size: String(state.size),
+    links: String(state.links),
+  })
+  let configState: WindowsFileState | undefined
+  let knownHostsState: WindowsFileState | undefined
+  let keyState: WindowsFileState | undefined
+  try {
+    const expected = windowsSshConfigText(config, root)
+    const files = openWindowsPersonalFiles(path)
+    try {
+      configState = files.fileState(path)
+      if (configState === undefined) throw managedFilesUnverifiable()
+      if (files.readOptional(path) !== expected) throw managedFilesUnverifiable()
+      const after = files.fileState(path)
+      if (after === undefined || JSON.stringify(stampState(after)) !== JSON.stringify(stampState(configState))) throw managedFilesUnverifiable()
+      knownHostsState = files.fileState(knownHosts)
+      if (knownHostsState === undefined) throw managedFilesUnverifiable()
+    } finally {
+      files.close()
+    }
+  } catch (error) {
+    if (error instanceof SshEnvironmentError) throw error
+    throw managedFilesUnverifiable()
+  }
+  try {
+    const keys = openWindowsPersonalFiles(keyPath)
+    try {
+      keyState = keys.fileState(keyPath)
+      if (keyState === undefined) throw directoryListingFailed()
+    } finally {
+      keys.close()
+    }
+  } catch (error) {
+    if (error instanceof SshEnvironmentError) throw error
+    throw managedFilesUnverifiable()
+  }
+  const stamp = JSON.stringify({ config: stampState(configState), knownHosts: stampState(knownHostsState), key: stampState(keyState) })
+  return { configFile: path, knownHostsFile: knownHosts, stamp }
 }
 
 /** Replace one target's confirmed host keys. The caller holds the personal management transaction lease. */
