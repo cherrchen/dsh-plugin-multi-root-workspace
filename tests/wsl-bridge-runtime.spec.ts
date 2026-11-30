@@ -999,4 +999,88 @@ describe('WSL Bridge production runtime regressions', () => {
     await runtime.disposeAll()
   })
 
+  it('passes the scoped Link publish/status pair over its dedicated capability in exact manifest order', async () => {
+    const personal = personalFixture()
+    const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 4)]).toString('base64')
+    const input = {
+      store: 'a'.repeat(64),
+      digest: 'b'.repeat(64),
+      targets: [{ environmentId: 'build-01', key: Buffer.from('synthetic-private-key').toString('base64'), knownHost: `host.example ssh-ed25519 ${blob}` }],
+    }
+    const receipt = { store: input.store, digest: input.digest, userConfigDigest: 'd'.repeat(64) }
+    const seen: string[] = []
+    ;(personal.management as { publishLink?: unknown }).publishLink = async (environments: readonly { environmentId: string }[], params: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      seen.push(`publish:${environments.map(environment => environment.environmentId).join(',')}`)
+      expect(params).toEqual(input)
+      return receipt
+    }
+    ;(personal.management as { linkStatus?: unknown }).linkStatus = async (environments: readonly { environmentId: string }[], params: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      seen.push(`status:${environments.map(environment => environment.environmentId).join(',')}`)
+      expect(params).toEqual({ store: input.store, digest: input.digest, environmentIds: ['build-01'] })
+      return true
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    await expect(runtime.personalManagement!.publishLink!(input, personalOperation())).resolves.toEqual(receipt)
+    await expect(runtime.personalManagement!.linkStatus!({ store: input.store, digest: input.digest, environmentIds: ['build-01'] }, personalOperation())).resolves.toBe(true)
+    expect(seen).toEqual(['publish:build-01', 'status:build-01'])
+    expect(JSON.stringify(input)).not.toContain('/home/alice/.ssh')
+    await runtime.disposeAll()
+  })
+
+  it('keeps Link unavailable on an older bridge and rejects extra paths or password material before the guest', async () => {
+    const personal = personalFixture()
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const base = { store: 'a'.repeat(64), digest: 'b'.repeat(64) }
+    const target = { environmentId: 'build-01', key: Buffer.from('x').toString('base64'), knownHost: `host.example ssh-ed25519 ${Buffer.from('host-key').toString('base64')}` }
+    await expect(runtime.personalManagement!.publishLink!({ ...base, targets: [target] }, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+    await expect(runtime.personalManagement!.linkStatus!({ ...base, environmentIds: ['build-01'] }, personalOperation())).rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+
+    const capable = personalFixture()
+    ;(capable.management as { publishLink?: unknown }).publishLink = async () => { capable.calls.push('publish') }
+    ;(capable.management as { linkStatus?: unknown }).linkStatus = async () => { capable.calls.push('status') }
+    const secondBridge = realBridge(fakeManager(), capable.management)
+    const second = createWslInitiator({ facts, pin, logger, runner: secondBridge.runner }).runtime
+    await bind(second)
+    await expect(second.personalManagement!.publishLink!({ ...base, targets: [{ ...target, password: 'secret' }] } as never, personalOperation())).rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    await expect(second.personalManagement!.publishLink!({ ...base, targets: [target], path: '/etc/passwd' } as never, personalOperation())).rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    await expect(second.personalManagement!.linkStatus!({ ...base, environmentIds: ['build-01'], path: '/etc/passwd' } as never, personalOperation())).rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    expect(capable.calls).toEqual([])
+    await runtime.disposeAll()
+    await second.disposeAll()
+  })
+
+  it('refuses unknown Link environments before the guest handler and mismatched receipts after reply', async () => {
+    const personal = personalFixture()
+    ;(personal.management as { publishLink?: unknown }).publishLink = async () => { personal.calls.push('publish') }
+    ;(personal.management as { linkStatus?: unknown }).linkStatus = async () => { personal.calls.push('status') }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const input = {
+      store: 'a'.repeat(64), digest: 'b'.repeat(64),
+      targets: [{ environmentId: 'missing-env', key: Buffer.from('x').toString('base64'), knownHost: `host.example ssh-ed25519 ${Buffer.from('host-key').toString('base64')}` }],
+    }
+    await expect(runtime.personalManagement!.publishLink!(input, personalOperation())).rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    await expect(runtime.personalManagement!.linkStatus!({ store: input.store, digest: input.digest, environmentIds: ['missing-env'] }, personalOperation())).rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    expect(personal.calls).toEqual([])
+    await runtime.disposeAll()
+
+    const raw = rawServer((method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'personal.link-capability') return { version: 1 }
+      if (method === 'personal.link-publish') return { store: input.store, digest: '0'.repeat(64), userConfigDigest: 'd'.repeat(64) }
+      throw new Error('unexpected method')
+    })
+    const mismatched = createWslInitiator({ facts, pin, logger, runner: raw.runner }).runtime
+    await bind(mismatched)
+    await expect(mismatched.personalManagement!.publishLink!({ ...input, targets: [{ ...input.targets[0]!, environmentId: 'build-01' }] }, personalOperation()))
+      .rejects.toMatchObject({ code: 'ssh-config-link-failed', message: 'the WSL personal SSH configuration could not be linked' })
+    await mismatched.disposeAll()
+  })
 })

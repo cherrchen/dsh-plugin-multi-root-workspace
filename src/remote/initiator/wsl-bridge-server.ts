@@ -10,8 +10,9 @@ import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
 import { HELPER_INSTALL_FAILURE_CODES } from './management-helper-install.ts'
 import { HelperInstallError } from '../personal/helper-error.ts'
 import type { ManagementHelperRecord } from './management-helper-install.ts'
-import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalAccessKey, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalInstallHelper, type WslPersonalTest } from './wsl-bridge-wire.ts'
+import { encodeWslBridgeError, wslBridgeManifestParamsSchema, wslBridgeProtocolError, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeSchemas, type WslPersonalAccessKey, type WslPersonalBrowse, type WslPersonalIdentity, type WslPersonalInstallHelper, type WslPersonalLinkPublish, type WslPersonalLinkStatus, type WslPersonalTest } from './wsl-bridge-wire.ts'
 import { validateManagementAccessKey } from './management-access-key.ts'
+import type { WslLinkReceipt } from './wsl-personal-link.ts'
 
 interface Ticket { readonly argv: readonly string[]; readonly expires: number }
 interface HelperEntry { readonly environment: SshEnvironment; readonly generation: string; readonly workspace: string | undefined; readonly tickets: Map<string, Ticket> }
@@ -33,6 +34,8 @@ export interface WslGuestPersonalManagement {
   testConnection(environment: RemoteEnvironment, params: WslPersonalTest, signal: AbortSignal): Promise<ConnectionTest>
   installHelper?(environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal): Promise<ManagementHelperRecord>
   editAccessKey?(environment: RemoteEnvironment, params: WslPersonalAccessKey, signal: AbortSignal): Promise<void>
+  publishLink?(environments: readonly RemoteEnvironment[], params: WslPersonalLinkPublish, signal: AbortSignal): Promise<WslLinkReceipt>
+  linkStatus?(environments: readonly RemoteEnvironment[], params: WslPersonalLinkStatus, signal: AbortSignal): Promise<boolean>
 }
 
 const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
@@ -236,6 +239,33 @@ export class WslBridgeServer {
           if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
           await this.runPersonal(signal, scope => management.editAccessKey!(environment, params, scope))
           return unit
+        }
+        case 'personal.link-capability': {
+          wslBridgeSchemas.empty.parse(raw)
+          if (management?.publishLink === undefined || management.linkStatus === undefined) throw wslBridgeProtocolError()
+          return personalResult({ version: 1 as const }, wslBridgeSchemas.personalLinkCapabilityResult, 'remote-personal-unavailable')
+        }
+        case 'personal.link-publish': {
+          const params = wslBridgeSchemas.personalLinkPublishParams.parse(raw)
+          if (management?.publishLink === undefined || management.linkStatus === undefined) throw wslBridgeProtocolError()
+          const environments = params.targets.map(target => {
+            const environment = manager.deployment.environments.find(entry => entry.environmentId === target.environmentId)
+            if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
+            return environment
+          })
+          const result = await this.runPersonal(signal, scope => management.publishLink!(environments, params, scope))
+          return personalResult(result, wslBridgeSchemas.personalLinkReceipt, 'ssh-config-link-failed')
+        }
+        case 'personal.link-status': {
+          const params = wslBridgeSchemas.personalLinkStatusParams.parse(raw)
+          if (management?.publishLink === undefined || management.linkStatus === undefined) throw wslBridgeProtocolError()
+          const environments = params.environmentIds.map(environmentId => {
+            const environment = manager.deployment.environments.find(entry => entry.environmentId === environmentId)
+            if (environment === undefined) throw Object.assign(new Error('WSL Bridge operation failed'), { code: 'environment-not-found' })
+            return environment
+          })
+          const linked = await this.runPersonal(signal, scope => management.linkStatus!(environments, params, scope))
+          return personalResult({ linked }, wslBridgeSchemas.personalLinkStatusResult, 'ssh-config-link-failed')
         }
         case 'personal.aliases': {
           wslBridgeSchemas.empty.parse(raw)

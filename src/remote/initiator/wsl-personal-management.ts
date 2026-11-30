@@ -19,7 +19,8 @@ import { browseManagementDirectories } from './management-directory-listing.ts'
 import { scanManagementHostKeys } from './management-host-key-scan.ts'
 import type { WslGuestPersonalManagement } from './wsl-bridge-server.ts'
 import { editManagementAccessKey } from './management-access-key.ts'
-import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper } from './wsl-bridge-wire.ts'
+import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper, WslPersonalLinkPublish } from './wsl-bridge-wire.ts'
+import { publishWslPersonalLink, wslPersonalLinkStatus, type WslLinkTarget } from './wsl-personal-link.ts'
 
 const CONFIG_LIMIT = 1024 * 1024
 const KNOWN_HOSTS_LIMIT = 8 * 1024 * 1024
@@ -607,6 +608,23 @@ async function editGuestAccessKey(input: GuestFiles, environment: RemoteEnvironm
   }, { stagingFailure: fixedFailure, cleanupFailure: fixedFailure })
 }
 
+async function publishGuestLink(input: GuestFiles, environments: readonly RemoteEnvironment[], params: WslPersonalLinkPublish, signal: AbortSignal) {
+  const targets: WslLinkTarget[] = []
+  try {
+    for (const [index, target] of params.targets.entries()) {
+      targets.push({ environment: environments[index]!, key: Buffer.from(target.key, 'base64'), knownHost: target.knownHost })
+    }
+    return await publishWslPersonalLink(input, params.store, targets, () => signal.throwIfAborted(), async (verified, configFile, knownHostsById) => {
+      for (const environment of verified) {
+        signal.throwIfAborted()
+        await verifySshHostIdentity(environment, guestIdentityOptions(input, signal, configFile, knownHostsById.get(environment.environmentId)!))
+      }
+    }, params.digest)
+  } finally {
+    for (const target of targets) target.key.fill(0)
+  }
+}
+
 async function browseGuestEnvironment(input: GuestFiles, environment: RemoteEnvironment, params: WslPersonalBrowse, signal: AbortSignal): Promise<RemoteDirectoryListing> {
   const execute = async (configFile?: string, knownHostsFile?: string): Promise<RemoteDirectoryListing> => {
     try {
@@ -659,6 +677,11 @@ export function createWslGuestPersonalManagement(input: GuestFiles, options: { r
     resolveIdentity: async (alias, signal) => await resolveGuestIdentity(files, alias, signal),
     testConnection: async (environment, params, signal) => await testGuestEnvironment(files, environment, params, signal),
     editAccessKey: async (environment, params, signal) => await editGuestAccessKey(files, environment, params, signal),
+    publishLink: async (environments, params, signal) => await publishGuestLink(files, environments, params, signal),
+    linkStatus: async (environments, params, signal) => {
+      signal.throwIfAborted()
+      return wslPersonalLinkStatus(files, params.store, params.digest, environments)
+    },
     ...(options.helperArtifact === undefined ? {} : {
       installHelper: async (environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal) =>
         await installGuestEnvironmentHelper(files, environment, params, options.helperArtifact!, signal),

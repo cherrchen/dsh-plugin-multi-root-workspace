@@ -22,16 +22,18 @@ import { CredentialError, type CredentialView } from './credentials.ts'
 import { editManagementAccessKey, validateManagementAccessKey } from '../initiator/management-access-key.ts'
 import { withWindowsKeyBootstrap, withWindowsPasswordBootstrap } from '../initiator/windows-access-key.ts'
 import type { SshCall, SshSettingsCall, SshStateView } from '../personal-contract.ts'
-import type { PersonalEnvironment } from './config.ts'
+import { toDeploymentManifest, type PersonalConfig, type PersonalEnvironment } from './config.ts'
 import { parseSshConfigAliases } from './ssh-files.ts'
 import { WindowsCredentialStore } from './windows-credentials.ts'
 import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfig, windowsSshConfigLinked, windowsSshConfigText } from './windows-ssh-files.ts'
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
 import { linkWindowsSshConfig } from './windows-config-link.ts'
-import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalInstallHelper, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
+import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalInstallHelper, WslPersonalLinkPublish, WslPersonalLinkStatus, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
+import { wslPersonalLinkProjectionDigest, type WslPersonalLinkProjectionRecord } from '../initiator/wsl-personal-link.ts'
 
 const shifted = () => new ManifestError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
 const deferred = () => new RemoteAdmissionError('remote-personal-unavailable', 'this personal operation has no backend for the selected Windows initiator')
+const wslLinkFailed = (): ManifestError => new ManifestError('ssh-config-link-failed', 'the WSL personal SSH configuration could not be linked')
 
 /** Capture one wired management generation and freshly re-prove it at every use boundary. */
 function captureWindowsManagement(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>) {
@@ -192,6 +194,84 @@ async function withManagementOperation<T>(
   }
 }
 
+interface WindowsWslLinkProjection {
+  readonly store: string
+  readonly digest: string
+  readonly configDigest: string
+  readonly environmentIds: readonly string[]
+  readonly targets?: WslPersonalLinkPublish['targets']
+}
+
+/** Project only currently managed key targets for the selected C guest; passwords and user aliases never cross the wire. */
+function readWindowsWslLinkProjection(
+  config: PersonalConfig,
+  paths: ReturnType<typeof requireWindowsPersonal>,
+  initiator: NonNullable<MultiRootRegistry['remoteInitiator']>,
+  publish: boolean,
+): WindowsWslLinkProjection {
+  try {
+    const converted = toDeploymentManifest(config, paths.personalPath, initiator)
+    const manifestEnvironments = new Map(converted.manifest.environments.map(environment => [environment.environmentId, environment]))
+    const metadata = new Map(new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false).list().map(record => [record.id, record]))
+    const records: WslPersonalLinkProjectionRecord[] = []
+    const targets: { environmentId: string; key: string; knownHost: string }[] = []
+    let aggregate = 0
+    for (const environment of config.environments) {
+      if (environment.credential.kind !== 'managed') continue
+      const manifestEnvironment = manifestEnvironments.get(environment.environmentId)
+      if (manifestEnvironment?.personalIdentity === undefined) throw wslLinkFailed()
+      const original = metadata.get(environment.credential.credentialId)
+      if (original === undefined) throw wslLinkFailed()
+      if (original.kind === 'password' && environment.credential.accessKeyId === undefined) continue
+      const keyId = environment.credential.accessKeyId ?? environment.credential.credentialId
+      const selected = metadata.get(keyId)
+      if (selected?.kind !== 'key') throw wslLinkFailed()
+      if (environment.credential.accessKeyId !== undefined
+        && (selected.purpose !== 'access-key' || selected.environmentId !== environment.environmentId)) throw wslLinkFailed()
+      if (records.length >= 20) throw wslLinkFailed()
+      withWindowsManagedBrowseMaterial(environment, paths.credentialRoot, (key, knownHost) => {
+        aggregate += key.length + Buffer.byteLength(knownHost)
+        if (key.length === 0 || key.length > 128 * 1024 || aggregate > 1024 * 1024) throw wslLinkFailed()
+        records.push({
+          environmentId: environment.environmentId,
+          hostname: environment.endpoint.hostname,
+          port: environment.endpoint.port,
+          account: environment.endpoint.user,
+          hostKey: environment.hostKey,
+          credentialDigest: manifestEnvironment.personalIdentity!.credentialDigest,
+          keyDigest: createHash('sha256').update(key).digest('hex'),
+          knownHostDigest: createHash('sha256').update(knownHost).digest('hex'),
+        })
+        if (publish) targets.push({ environmentId: environment.environmentId, key: key.toString('base64'), knownHost })
+      }, wslLinkFailed)
+    }
+    const store = createHash('sha256').update(JSON.stringify([
+      primaryKey(paths.personalPath, 'win32'),
+      primaryKey(paths.credentialRoot, 'win32'),
+    ])).digest('hex')
+    const digest = wslPersonalLinkProjectionDigest(records)
+    return {
+      store,
+      digest,
+      configDigest: converted.digest,
+      environmentIds: records.map(record => record.environmentId),
+      ...(publish ? { targets } : {}),
+    }
+  } catch (error) {
+    if (error instanceof ManifestError && error.code === 'ssh-config-link-failed') throw error
+    throw wslLinkFailed()
+  }
+}
+
+function assertWindowsWslLinkProjectionCurrent(
+  paths: ReturnType<typeof requireWindowsPersonal>,
+  initiator: NonNullable<MultiRootRegistry['remoteInitiator']>,
+  captured: WindowsWslLinkProjection,
+): void {
+  const current = readWindowsWslLinkProjection(readWindowsPersonalConfig(paths.personalPath), paths, initiator, false)
+  if (current.store !== captured.store || current.digest !== captured.digest || current.configDigest !== captured.configDigest) throw shifted()
+}
+
 const preInstallRevisionConflict = (): HelperInstallError =>
   new HelperInstallError('personal-config-conflict', 'The SSH configuration revision changed before installation.', {
     stage: 'config-commit', retryable: true, remediation: 'reload', registration: 'not-committed',
@@ -298,7 +378,7 @@ async function installWindowsEnvironmentHelper(
   }
 
   try {
-    return state(registry, paths, primary)
+    return await state(registry, paths, primary)
   } catch {
     throw helperConfigReloadError()
   }
@@ -335,7 +415,7 @@ async function installWindowsEnvironmentAccessKey(
   if (target === undefined) throw new RemoteAdmissionError('environment-not-found', 'the SSH environment is not saved')
   if (target.credential.kind !== 'managed') throw new RemoteAdmissionError('credential-kind-mismatch', 'access-key bootstrap applies to managed credentials only')
   if (initial.revision !== call.revision) throw shifted()
-  if (target.credential.accessKeyId !== undefined) return state(registry, paths, primary)
+  if (target.credential.accessKeyId !== undefined) return await state(registry, paths, primary)
 
   const originalId = target.credential.credentialId
   const originalRecord = new WindowsCredentialStore(paths.credentialRoot, undefined, undefined, false).list().find(entry => entry.id === originalId)
@@ -579,7 +659,7 @@ async function installWindowsEnvironmentAccessKey(
 
     if (!attached) throw shifted()
     try {
-      return state(registry, paths, primary)
+      return await state(registry, paths, primary)
     } catch {
       throw shifted()
     }
@@ -591,16 +671,49 @@ async function installWindowsEnvironmentAccessKey(
   }
 }
 
-/** Local metadata is independent of tool admission and does not dial a backend. */
-function state(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>, primary: string | undefined): SshStateView {
+/** Local metadata is independent of tool admission; linked status only probes the selected backend locally. */
+async function state(registry: MultiRootRegistry, paths: ReturnType<typeof requireWindowsPersonal>, primary: string | undefined): Promise<SshStateView> {
   const config = readWindowsPersonalConfig(paths.personalPath)
   const key = primary === undefined ? undefined : primaryKey(primary)
   const credentials = new WindowsCredentialStore(paths.credentialRoot).list()
   const initiator = registry.remoteInitiator
-  const runtime = registry.remoteWindowsOpenSshInitiatorRuntime
-  const proof = initiator?.kind === 'windows-openssh' && runtime !== undefined ? registry.remoteWindowsPersonalManagementDigest : undefined
-  const linked = proof !== undefined && windowsSshConfigLinked(paths.credentialRoot) && initiator === registry.remoteInitiator
-    && runtime === registry.remoteWindowsOpenSshInitiatorRuntime && proof === registry.remoteWindowsPersonalManagementDigest
+  let linked = false
+  if (initiator?.kind === 'windows-openssh') {
+    const runtime = registry.remoteWindowsOpenSshInitiatorRuntime
+    const proof = runtime !== undefined ? registry.remoteWindowsPersonalManagementDigest : undefined
+    linked = proof !== undefined && windowsSshConfigLinked(paths.credentialRoot) && initiator === registry.remoteInitiator
+      && runtime === registry.remoteWindowsOpenSshInitiatorRuntime && proof === registry.remoteWindowsPersonalManagementDigest
+  } else if (initiator?.kind === 'wsl') {
+    try {
+      const generation = captureWindowsManagement(registry, paths)
+      if (generation.initiator.kind !== 'wsl') throw deferred()
+      const management = generation.runtime.personalManagement
+      if (management?.linkStatus === undefined) throw deferred()
+      const authority = captureWindowsPersonalWrite(registry, paths)
+      const captured = readWindowsWslLinkProjection(config, paths, generation.initiator, false)
+      const input: WslPersonalLinkStatus = {
+        store: captured.store,
+        digest: captured.digest,
+        environmentIds: [...captured.environmentIds],
+      }
+      linked = await withManagementOperation(registry, generation, async operation => {
+        const boundOperation = {
+          signal: operation.signal,
+          assertCurrent: () => {
+            operation.assertCurrent()
+            authority.assertCurrent()
+            assertWindowsWslLinkProjectionCurrent(paths, generation.initiator, captured)
+          },
+        }
+        boundOperation.assertCurrent()
+        const result = await management.linkStatus!(input, boundOperation)
+        boundOperation.assertCurrent()
+        return result
+      })
+    } catch {
+      linked = false
+    }
+  }
   return {
     mode: 'personal', enabled: registry.remoteEnabled, linked, revision: config.revision,
     environments: config.environments.map(({ identityId: _identityId, ...environment }) => environment),
@@ -614,7 +727,7 @@ function state(registry: MultiRootRegistry, paths: ReturnType<typeof requireWind
 export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry, primary: string | undefined, call: SshCall | SshSettingsCall): Promise<unknown> {
   const paths = requireWindowsPersonal(registry)
   switch (call.endpoint) {
-    case 'sshState': return state(registry, paths, primary)
+    case 'sshState': return await state(registry, paths, primary)
     case 'sshHostKeyScan': {
       if (call.alias === undefined && (!validManagementHost(call.hostname ?? '') || !Number.isInteger(call.port) || call.port < 1 || call.port > 65535)) {
         throw new RemoteAdmissionError('host-key-scan-failed', 'OpenSSH could not obtain a usable SSH host key')
@@ -717,7 +830,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
       const authority = captureWindowsPersonalWrite(registry, paths)
       return await enqueueWindowsManagement(async () => {
         await commitWindowsPersonalConfig(authority, call.revision, current => editWindowsBinding(current, primary, call))
-        return state(registry, paths, primary)
+        return await state(registry, paths, primary)
       })
     }
     case 'sshHelperInstall':
@@ -810,31 +923,62 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
             },
           }
         })
-        return state(registry, paths, primary)
+        return await state(registry, paths, primary)
       })
     }
     case 'sshEnvironmentRemove': {
       const authority = captureWindowsPersonalWrite(registry, paths)
       return await enqueueWindowsManagement(async () => {
         await commitWindowsPersonalConfig(authority, call.revision, current => editWindowsEnvironmentRemoval(current, call.environmentId, paths))
-        return state(registry, paths, primary)
+        return await state(registry, paths, primary)
       })
     }
     case 'sshConfigLink': {
       const generation = captureWindowsManagement(registry, paths)
-      if (generation.initiator.kind !== 'windows-openssh') throw deferred()
       const authority = captureWindowsPersonalWrite(registry, paths)
+      if (generation.initiator.kind === 'windows-openssh') {
+        return await enqueueWindowsManagement(async () => {
+          await withWindowsManagementLock(paths.personalPath, false, async () => {
+            authority.assertCurrent()
+            const config = readWindowsPersonalConfig(paths.personalPath)
+            generation.assertCurrent()
+            linkWindowsSshConfig(paths.credentialRoot, windowsSshConfigText(config, paths.credentialRoot), () => {
+              authority.assertCurrent()
+              generation.assertCurrent()
+            })
+          })
+          return await state(registry, paths, primary)
+        })
+      }
+      if (generation.initiator.kind !== 'wsl') throw deferred()
+      const management = generation.runtime.personalManagement
+      if (management?.publishLink === undefined || management.linkStatus === undefined) throw deferred()
       return await enqueueWindowsManagement(async () => {
         await withWindowsManagementLock(paths.personalPath, false, async () => {
           authority.assertCurrent()
-          const config = readWindowsPersonalConfig(paths.personalPath)
           generation.assertCurrent()
-          linkWindowsSshConfig(paths.credentialRoot, windowsSshConfigText(config, paths.credentialRoot), () => {
-            authority.assertCurrent()
-            generation.assertCurrent()
+          const config = readWindowsPersonalConfig(paths.personalPath)
+          const captured = readWindowsWslLinkProjection(config, paths, generation.initiator, true)
+          const input: WslPersonalLinkPublish = {
+            store: captured.store,
+            digest: captured.digest,
+            targets: [...captured.targets!],
+          }
+          await withManagementOperation(registry, generation, async operation => {
+            const boundOperation = {
+              signal: operation.signal,
+              assertCurrent: () => {
+                operation.assertCurrent()
+                authority.assertCurrent()
+                assertWindowsWslLinkProjectionCurrent(paths, generation.initiator, captured)
+              },
+            }
+            boundOperation.assertCurrent()
+            await management.publishLink!(input, boundOperation)
+            boundOperation.assertCurrent()
           })
         })
-        return state(registry, paths, primary)
+        return await state(registry, paths, primary)
       })
     }
     case 'sshCredentialGenerate':
@@ -860,7 +1004,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
               break
           }
         }, call.endpoint !== 'sshCredentialRemove')
-        return state(registry, paths, primary)
+        return await state(registry, paths, primary)
       })
     }
     default: throw deferred()

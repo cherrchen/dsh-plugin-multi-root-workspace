@@ -4,9 +4,10 @@ import type { SshExecManager } from '../ssh-exec-backend.ts'
 import type { RemoteToolsManager } from '../tools-registration.ts'
 import type { SshAliasesView } from '../personal-contract.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
-import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper } from './wsl-bridge-wire.ts'
+import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper, WslPersonalLinkPublish, WslPersonalLinkStatus } from './wsl-bridge-wire.ts'
 import type { ManagementHelperRecord } from './management-helper-install.ts'
 import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
+import type { WslLinkReceipt } from './wsl-personal-link.ts'
 import type { WslPersonalTest } from './wsl-bridge-wire.ts'
 
 export interface WslPersonalManagementOperation {
@@ -15,7 +16,7 @@ export interface WslPersonalManagementOperation {
   readonly onRemoteStart?: () => void
 }
 
-/** Read-only personal management surface of one wired WSL Bridge generation. */
+/** Scoped personal management surface of one wired WSL Bridge generation. */
 export interface WslPersonalManagement {
   aliases(operation: WslPersonalManagementOperation): Promise<SshAliasesView>
   resolveIdentity(alias: string, operation: WslPersonalManagementOperation): Promise<WslPersonalIdentity>
@@ -24,6 +25,8 @@ export interface WslPersonalManagement {
   testConnection(input: WslPersonalTest, operation: WslPersonalManagementOperation): Promise<ConnectionTest>
   installHelper?(input: WslPersonalInstallHelper, operation: WslPersonalManagementOperation): Promise<ManagementHelperRecord>
   editAccessKey?(input: WslPersonalAccessKey, operation: WslPersonalManagementOperation): Promise<void>
+  publishLink?(input: WslPersonalLinkPublish, operation: WslPersonalManagementOperation): Promise<WslLinkReceipt>
+  linkStatus?(input: WslPersonalLinkStatus, operation: WslPersonalManagementOperation): Promise<boolean>
 }
 
 export type SshInitiatorRuntime = RemoteToolsManager & SshExecManager & {

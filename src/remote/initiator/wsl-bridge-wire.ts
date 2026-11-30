@@ -116,6 +116,23 @@ const personalAccessKeyParams = z.object({
   ]),
 }).strict()
 
+const linkEnvironmentIds = z.array(environmentId).max(20).refine(ids => new Set(ids).size === ids.length)
+const personalLinkStatusParams = z.object({ store: digest, digest, environmentIds: linkEnvironmentIds }).strict()
+const personalLinkPublishParams = z.object({
+  store: digest,
+  digest,
+  targets: z.array(personalManaged.extend({ environmentId })).max(20).refine(targets =>
+    new Set(targets.map(({ environmentId: id }) => id)).size === targets.length
+    && targets.reduce((sum, target) => sum + Buffer.byteLength(target.key, 'base64') + Buffer.byteLength(target.knownHost), 0) <= 1024 * 1024),
+}).strict()
+const personalLinkReceipt = z.object({
+  store: digest,
+  digest,
+  userConfigDigest: digest,
+  backupName: z.string().regex(/^config\.dsh-backup-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u).optional(),
+  backupDigest: digest.optional(),
+}).strict().refine(receipt => (receipt.backupName === undefined) === (receipt.backupDigest === undefined))
+
 export const wslBridgeSchemas = {
   empty: z.object({}).strict(),
   closeResult: z.object({ closed: z.literal(true) }).strict(),
@@ -147,6 +164,11 @@ export const wslBridgeSchemas = {
   personalInstallHelperResult,
   personalAccessKeyCapabilityResult: z.object({ version: z.literal(1) }).strict(),
   personalAccessKeyParams,
+  personalLinkCapabilityResult: z.object({ version: z.literal(1) }).strict(),
+  personalLinkStatusParams,
+  personalLinkPublishParams,
+  personalLinkReceipt,
+  personalLinkStatusResult: z.object({ linked: z.boolean() }).strict(),
   personalTestResult: z.object({
     platform: z.enum(['linux', 'darwin', 'unsupported']),
     nodePath: z.string().max(4096).optional(),
@@ -196,6 +218,8 @@ export type WslPersonalIdentity = z.infer<typeof wslBridgeSchemas.personalIdenti
 export type WslPersonalTest = z.infer<typeof wslBridgeSchemas.personalTestParams>
 export type WslPersonalInstallHelper = z.infer<typeof wslBridgeSchemas.personalInstallHelperParams>
 export type WslPersonalAccessKey = z.infer<typeof wslBridgeSchemas.personalAccessKeyParams>
+export type WslPersonalLinkPublish = z.infer<typeof wslBridgeSchemas.personalLinkPublishParams>
+export type WslPersonalLinkStatus = z.infer<typeof wslBridgeSchemas.personalLinkStatusParams>
 
 export const wslBridgeProtocolError = (): Error => new Error('wsl-bridge-protocol-invalid')
 

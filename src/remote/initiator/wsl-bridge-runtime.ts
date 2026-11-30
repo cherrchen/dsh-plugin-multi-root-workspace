@@ -4,7 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Readable, Writable } from 'node:stream'
 import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import type { z } from 'zod'
-import { deploymentManifestCanonicalJson, environmentDigest, manifestDigest, type DeploymentManifest } from '../manifest.ts'
+import { deploymentManifestCanonicalJson, environmentDigest, ManifestError, manifestDigest, type DeploymentManifest } from '../manifest.ts'
 import { SftpConnectionLost, SftpStatusError, type SftpClient, type SftpVersion } from '../sftp.ts'
 import { HelperInstallError } from '../personal/helper-error.ts'
 import { helperInstallUnexpectedError, managementHelperMessage } from './management-helper-install.ts'
@@ -195,6 +195,8 @@ const personalScanFailure = (): SshEnvironmentError =>
   new SshEnvironmentError('host-key-scan-failed', 'OpenSSH could not obtain a usable SSH host key')
 const personalAccessKeyReconcile = (): SshEnvironmentError =>
   new SshEnvironmentError('access-key-reconcile-required', 'the WSL access-key edit outcome is uncertain')
+const personalLinkFailure = (): ManifestError =>
+  new ManifestError('ssh-config-link-failed', 'the WSL personal SSH configuration could not be linked')
 
 const personalStableMessages = {
   'account-mismatch': 'the SSH alias resolves a different account',
@@ -215,14 +217,18 @@ const personalStableMessages = {
 
 type PersonalStableCode = keyof typeof personalStableMessages
 type PersonalTestDiagnosticCode = 'ssh-connect-host-key' | 'ssh-connect-auth' | 'ssh-connect-unreachable' | 'ssh-connect-timeout' | 'ssh-connect-interrupted' | 'ssh-connect-unknown' | 'ssh-client-missing'
-type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse' | 'personal.scan' | 'personal.test' | 'personal.helper-install' | 'personal.access-key'
-type PersonalCapabilityMethod = 'personal.capabilities' | 'personal.scan-capability' | 'personal.test-capability' | 'personal.helper-install-capability' | 'personal.access-key-capability'
+type PersonalMethod = 'personal.aliases' | 'personal.identity' | 'personal.browse' | 'personal.scan' | 'personal.test' | 'personal.helper-install' | 'personal.access-key' | 'personal.link-publish' | 'personal.link-status'
+type PersonalCapabilityMethod = 'personal.capabilities' | 'personal.scan-capability' | 'personal.test-capability' | 'personal.helper-install-capability' | 'personal.access-key-capability' | 'personal.link-capability'
 
 const personalMethodFailure = (method: PersonalMethod): Error =>
-  method === 'personal.helper-install' ? helperInstallUnexpectedError() : method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : method === 'personal.scan' ? personalScanFailure() : personalUnavailable()
+  method === 'personal.helper-install' ? helperInstallUnexpectedError() : method === 'personal.browse' ? personalListingFailure() : method === 'personal.identity' ? personalIdentityFailure() : method === 'personal.scan' ? personalScanFailure() : method === 'personal.link-publish' || method === 'personal.link-status' ? personalLinkFailure() : personalUnavailable()
 
 const mapPersonalError = (method: PersonalMethod, error: unknown): Error => {
   const code = (error as { code?: unknown })?.code
+  if (method === 'personal.link-publish' || method === 'personal.link-status') {
+    if (code === 'personal-config-conflict') return personalConflict()
+    return personalLinkFailure()
+  }
   if (method === 'personal.access-key') {
     if (typeof code === 'string' && ['account-mismatch', 'host-key-mismatch', 'host-identity-unverifiable', 'environment-not-found', 'credential-not-found'].includes(code)) {
       return new SshEnvironmentError(code, personalStableMessages[code as PersonalStableCode])
@@ -285,6 +291,27 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
         throw new SshEnvironmentError('credential-generation-failed', 'the SSH access key could not be generated or validated')
       }
       await this.personalRequest('personal.access-key', wire, wslBridgeSchemas.unitResult, operation, 45_000, 'personal.access-key-capability')
+    },
+    publishLink: async (input, operation) => {
+      let wire
+      try {
+        wire = wslBridgeSchemas.personalLinkPublishParams.parse(input)
+      } catch {
+        throw personalLinkFailure()
+      }
+      const receipt = await this.personalRequest('personal.link-publish', wire, wslBridgeSchemas.personalLinkReceipt, operation, 120_000, 'personal.link-capability')
+      if (receipt.store !== wire.store || receipt.digest !== wire.digest) throw personalLinkFailure()
+      return receipt
+    },
+    linkStatus: async (input, operation) => {
+      let wire
+      try {
+        wire = wslBridgeSchemas.personalLinkStatusParams.parse(input)
+      } catch {
+        throw personalLinkFailure()
+      }
+      const result = await this.personalRequest('personal.link-status', wire, wslBridgeSchemas.personalLinkStatusResult, operation, 10_000, 'personal.link-capability')
+      return result.linked
     },
   }
 
@@ -437,7 +464,8 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       : capabilityMethod === 'personal.test-capability' ? wslBridgeSchemas.personalTestCapabilityResult
         : capabilityMethod === 'personal.helper-install-capability' ? wslBridgeSchemas.personalInstallHelperCapabilityResult
           : capabilityMethod === 'personal.access-key-capability' ? wslBridgeSchemas.personalAccessKeyCapabilityResult
-            : wslBridgeSchemas.personalCapabilitiesResult
+            : capabilityMethod === 'personal.link-capability' ? wslBridgeSchemas.personalLinkCapabilityResult
+              : wslBridgeSchemas.personalCapabilitiesResult
     try {
       await slot.channel.request(capabilityMethod, {}, capabilitySchema, 3_000, operation.signal)
     } catch {

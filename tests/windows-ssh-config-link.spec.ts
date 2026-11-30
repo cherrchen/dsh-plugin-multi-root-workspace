@@ -11,7 +11,9 @@ import { loadPersonalConfig, savePersonalConfig } from '../src/remote/personal/c
 import { linkWindowsSshConfig, restoreWindowsSshConfig } from '../src/remote/personal/windows-config-link.ts'
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
-import { renderWindowsSshConfig, windowsManagedIncludeLine } from '../src/remote/personal/windows-ssh-files.ts'
+import { recordWindowsKnownHost, renderWindowsSshConfig, windowsManagedIncludeLine } from '../src/remote/personal/windows-ssh-files.ts'
+import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
+import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.ts'
 
 const mocked = vi.hoisted(() => ({ home: '' }))
 vi.mock('node:os', async importOriginal => {
@@ -69,6 +71,58 @@ const expectSyncCode = (operation: () => unknown, code: string): void => {
     return
   }
   throw new Error(`expected error ${code}`)
+}
+
+const cHostKeyMaterial = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 9)])
+const cHostKeyLine = `build.internal ssh-ed25519 ${cHostKeyMaterial.toString('base64')}`
+const cHostFingerprint = `SHA256:${createHash('sha256').update(cHostKeyMaterial).digest('base64').replace(/=+$/u, '')}`
+const C = { kind: 'wsl' as const, distribution: 'Debian', user: 'alice' }
+
+async function seedCFixture(withKey: boolean): Promise<{
+  registry: Record<string, unknown>
+  personalPath: string
+  credentialRoot: string
+  originalKey: Buffer
+  publishLink: ReturnType<typeof vi.fn>
+  linkStatus: ReturnType<typeof vi.fn>
+}> {
+  const root = tmp()
+  const personalPath = join(root, 'private', 'remote-personal.json')
+  const credentialRoot = join(root, 'credentials')
+  const store = new WindowsCredentialStore(credentialRoot)
+  const original = await store.generate('original managed key')
+  const password = await store.savePassword('original password', 'wire-password-must-not-cross')
+  const originalKey = new WindowsCredentialStore(credentialRoot, undefined, undefined, false).readKey(original.id)!
+  const managed = {
+    environmentId: 'dev-box', platform: 'linux' as const, identityId: '11111111-2222-4333-8444-555555555555',
+    endpoint: { hostname: 'build.internal', port: 22, user: 'builder' },
+    credential: { kind: 'managed' as const, credentialId: original.id },
+    hostKey: cHostFingerprint, helper: null,
+  }
+  const passwordBacked = {
+    ...managed,
+    environmentId: 'pass-box',
+    identityId: '22222222-2222-4333-8444-555555555555',
+    credential: { kind: 'managed' as const, credentialId: password.id },
+  }
+  await savePersonalConfig(personalPath, { schemaVersion: 2, revision: 5, environments: withKey ? [managed, passwordBacked] : [], bindings: [] }, 0)
+  await saveWindowsInitiatorSelection(personalPath, 0, { kind: 'wsl', distribution: C.distribution })
+  recordWindowsKnownHost(credentialRoot, 'build.internal', 22, [cHostKeyLine])
+  const publishLink = vi.fn(async (input: any, operation: { assertCurrent(): void }) => {
+    operation.assertCurrent()
+    return { store: input.store, digest: input.digest, userConfigDigest: 'f'.repeat(64) }
+  })
+  const linkStatus = vi.fn(async (input: any, operation: { assertCurrent(): void }) => {
+    operation.assertCurrent()
+    return true
+  })
+  const registry = {
+    remoteEnabled: true, remoteMode: 'personal', remotePersonalPath: personalPath, remoteCredentialRoot: credentialRoot,
+    remoteInitiator: C, remoteStatus: { state: 'ready' }, remoteWslRuntimeDistributions: [],
+    remoteWindowsOpenSshInitiatorRuntime: undefined, remoteWslInitiatorRuntime: { personalManagement: { publishLink, linkStatus } },
+    remoteWindowsPersonalManagementDigest: 'proof', refreshRemotePersonal: vi.fn(async () => {}), onRemoteChange: vi.fn(() => () => {}),
+  }
+  return { registry, personalPath, credentialRoot, originalKey, publishLink, linkStatus }
 }
 
 describe.skipIf(process.platform !== 'win32')('Windows protected SSH config Link', () => {
@@ -242,5 +296,66 @@ describe.skipIf(process.platform !== 'win32')('Windows protected SSH config Link
     }
     await expect(handlePersonalEndpoint(undefined as never, cRegistry as never, undefined, { endpoint: 'sshConfigLink', sessionId: 's' } as never))
       .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+  })
+
+  it('publishes empty and managed-key C projections without password material and preserves the revision', async context => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const empty = await seedCFixture(false)
+    const emptyAnswer = await handlePersonalEndpoint(undefined as never, empty.registry as never, undefined, { endpoint: 'sshConfigLink', sessionId: 's' } as never) as any
+    expect(emptyAnswer).toMatchObject({ revision: 5, linked: true })
+    expect(empty.publishLink).toHaveBeenCalledTimes(1)
+    const emptyInput = empty.publishLink.mock.calls[0]![0]
+    expect(emptyInput.store).toMatch(/^[0-9a-f]{64}$/u)
+    expect(emptyInput.digest).toMatch(/^[0-9a-f]{64}$/u)
+    expect(emptyInput.targets).toEqual([])
+    expect(empty.linkStatus.mock.calls.at(-1)?.[0].environmentIds).toEqual([])
+    expect(loadPersonalConfig(empty.personalPath).revision).toBe(5)
+
+    const keyed = await seedCFixture(true)
+    const answer = await handlePersonalEndpoint(undefined as never, keyed.registry as never, undefined, { endpoint: 'sshConfigLink', sessionId: 's' } as never) as any
+    expect(answer).toMatchObject({ revision: 5, linked: true })
+    const input = keyed.publishLink.mock.calls[0]![0]
+    expect(input.targets).toHaveLength(1)
+    expect(input.targets[0].environmentId).toBe('dev-box')
+    expect(input.targets[0].key).toBe(keyed.originalKey.toString('base64'))
+    expect(input.targets[0].knownHost).toBe(cHostKeyLine)
+    expect(JSON.stringify(input)).not.toContain('wire-password-must-not-cross')
+    expect(JSON.stringify(input)).not.toContain('password')
+    expect(keyed.linkStatus.mock.calls.at(-1)?.[0].environmentIds).toEqual(['dev-box'])
+    expect(JSON.stringify(keyed.linkStatus.mock.calls.at(-1)?.[0])).not.toContain(keyed.originalKey.toString('base64'))
+    expect(loadPersonalConfig(keyed.personalPath).revision).toBe(5)
+    keyed.originalKey.fill(0)
+  })
+
+  it('ties C Link status to the current projection and fails closed when unavailable or stale', async context => {
+    if (!existsSync(windowsOpenSshCommands().keygen)) context.skip('Windows OpenSSH Client is not installed')
+    const live = await seedCFixture(true)
+    const stateAnswer = await handlePersonalEndpoint(undefined as never, live.registry as never, undefined, { endpoint: 'sshState', sessionId: 's' } as never) as any
+    expect(stateAnswer.linked).toBe(true)
+    const statusInput = live.linkStatus.mock.calls[0]![0]
+    expect(statusInput.environmentIds).toEqual(['dev-box'])
+    expect(Object.keys(statusInput).sort()).toEqual(['digest', 'environmentIds', 'store'])
+    expect(JSON.stringify(statusInput)).not.toContain(live.originalKey.toString('base64'))
+    live.originalKey.fill(0)
+
+    const unavailable = await seedCFixture(true)
+    ;(unavailable.registry.remoteWslInitiatorRuntime as any).personalManagement.linkStatus = undefined
+    const unavailableAnswer = await handlePersonalEndpoint(undefined as never, unavailable.registry as never, undefined, { endpoint: 'sshState', sessionId: 's' } as never) as any
+    expect(unavailableAnswer.linked).toBe(false)
+    expect(unavailableAnswer.environments).toHaveLength(2)
+    unavailable.originalKey.fill(0)
+
+    const stale = await seedCFixture(true)
+    stale.linkStatus.mockImplementation(async (_input: unknown, operation: { assertCurrent(): void }) => {
+      operation.assertCurrent()
+      const current = loadPersonalConfig(stale.personalPath)
+      await savePersonalConfig(stale.personalPath, { ...current, revision: current.revision + 1 }, current.revision)
+      return true
+    })
+    const staleAnswer = await handlePersonalEndpoint(undefined as never, stale.registry as never, undefined, { endpoint: 'sshState', sessionId: 's' } as never) as any
+    expect(staleAnswer.linked).toBe(false)
+    expect(staleAnswer.revision).toBe(5)
+    expect(staleAnswer.environments).toHaveLength(2)
+    stale.originalKey.fill(0)
   })
 })
