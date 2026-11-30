@@ -15,6 +15,7 @@ if (process.versions.node !== node || versions.length < 1 || versions.length > 4
 }
 
 const windows = process.platform === 'win32'
+const tempRoot = windows ? realpathSync.native(tmpdir()) : tmpdir()
 const full = os === 'ubuntu-latest'
 const resultRoot = join(RUNNER_TEMP, 'ci-results')
 const workspace = realpathSync.native(GITHUB_WORKSPACE)
@@ -23,7 +24,7 @@ for (let dir = parent; ; dir = dirname(dir)) {
   if (existsSync(join(dir, 'node_modules'))) throw new Error(`A parent node_modules would contaminate the test tree: ${dir}`)
   if (dirname(dir) === dir) break
 }
-for (const root of [tmpdir(), '/tmp']) {
+for (const root of [tempRoot, '/tmp']) {
   const temp = existsSync(root) ? realpathSync.native(root) : root
   const suffix = relative(temp, parent)
   if (!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep)) {
@@ -78,7 +79,7 @@ async function verify(version) {
   const output = join(resultRoot, version)
   mkdirSync(output, { recursive: true })
   const cwd = join(scratch, version)
-  const temp = mkdtempSync(join(tmpdir(), 'mr-'))
+  const temp = mkdtempSync(join(tempRoot, 'mr-'))
   const prefix = `${os}/${version}`
   const started = Date.now()
   const record = { os, group, version, sha, node, status: 'failure', dialects: [] }
@@ -95,6 +96,15 @@ async function verify(version) {
     }
     delete env.DSH_PROBE_VERIFIED_DIALECTS
     delete env.GITHUB_ENV
+    if (windows) {
+      // A hosted runner may give Node an 8.3 temp path. Native SSH fixtures
+      // require the lexical path to match the final NTFS handle path.
+      for (const name of Object.keys(env)) {
+        if (/^(tmp|temp)$/iu.test(name)) delete env[name]
+      }
+      env.TMP = tempRoot
+      env.TEMP = tempRoot
+    }
     const step = (name, command, args, limit = 42, stepEnv = env) => {
       stage = name
       console.log(`[${prefix}] ${stage}`)
