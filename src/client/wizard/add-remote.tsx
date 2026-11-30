@@ -21,12 +21,12 @@ import { PanelError } from '../panel-client.ts'
 import { ErrorToast, PanelErrorToast, SshErrorDetail } from '../error-toast.tsx'
 import { PendingBar, StatusLine } from '../pending.tsx'
 import { CheckMark, ChoiceCard, WizardActions, WizardCheckbox, WizardField, WizardShell } from './kit.tsx'
-import { BindingFileOptions } from './binding-file-options.tsx'
+import { WorkspaceFilesOption } from './workspace-files-option.tsx'
 import { ConnectForm, EnvironmentSetup, HostKeyPick, nodeCheckOf, type NodeCheck } from './env-parts.tsx'
 import {
-  blankEditor, connectionReady, draftFieldError, editorOf, environmentDraftOf,
+  bindingDraftOf, blankEditor, connectionReady, draftFieldError, editorOf, environmentDraftOf,
   newEnvironmentId, remotePath, togglePeer,
-  CONNECT_FIELDS, type ConnectField, type EditorDraft,
+  CONNECT_FIELDS, type BindingDraft, type ConnectField, type EditorDraft,
 } from '../ssh-draft.ts'
 import type { RemotesClient } from '../remotes-client.ts'
 import type { CredentialPublicView, RemoteDirectoryListing, SshBindingDraft, SshClient, SshScanResult, SshStateView } from '../ssh-client.ts'
@@ -39,24 +39,11 @@ type Pending =
   | 'load' | 'scan' | 'save' | 'helper' | 'accessKey' | 'link' | 'test' | 'credential'
   | 'binding' | 'register' | undefined
 
-interface BindingForm {
-  path: string
-  read: boolean
-  write: boolean
-  exec: boolean
-  imports: ReadonlySet<string>
-  exports: ReadonlySet<string>
-  /** The stable-SFTP-path Files browsing opt-in (ADR-0052); off by default. */
-  directoryListing: boolean
-  /** The stable-path file preview opt-in (ADR-0053); requires read + listing. */
-  filePreview: boolean
-  /** The stable-path workspace search opt-in (ADR-0054); requires read + listing. */
-  fileSearch: boolean
-  fileDownload: boolean
-}
+/** The selected environment names the draft's owner; the binding itself is the shared draft shape. */
+type BindingForm = Omit<BindingDraft, 'environmentId' | 'rootId'>
 
 const blankBinding = (): BindingForm => ({
-  path: '', read: true, write: false, exec: false, imports: new Set(), exports: new Set(), directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false,
+  path: '', read: true, write: false, exec: false, imports: new Set(), exports: new Set(), workspaceFiles: false,
 })
 
 /** The SFTP directory picker, restyled on the wizard kit. */
@@ -380,19 +367,7 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
 
   const saveBinding = async (): Promise<void> => {
     if (selected === undefined || view === undefined || sessionId === undefined || !remotePath(binding.path.trim())) return
-    const actions = (['read', 'write', 'exec'] as const).filter(action => binding[action])
-    const transfers = [
-      ...[...binding.imports].map(rootId => ({ direction: 'import' as const, peer: { environmentId: 'local', rootId } })),
-      ...[...binding.exports].map(rootId => ({ direction: 'export' as const, peer: { environmentId: 'local', rootId } })),
-    ]
-    const draftBinding: SshBindingDraft = {
-      environmentId: selected.environmentId, path: binding.path.trim(), actions,
-      ...(binding.directoryListing ? { directoryListing: 'stable-path' as const } : {}),
-      ...(binding.filePreview && binding.read && binding.directoryListing ? { filePreview: 'stable-path' as const } : {}),
-      ...(binding.fileSearch && binding.read && binding.directoryListing ? { fileSearch: 'stable-path' as const } : {}),
-      ...(binding.fileDownload && binding.read && binding.directoryListing ? { fileDownload: 'stable-path' as const } : {}),
-      ...(transfers.length === 0 ? {} : { transfers }),
-    }
+    const draftBinding: SshBindingDraft = bindingDraftOf({ ...binding, environmentId: selected.environmentId })
     const state = await submitState('binding', signal => ssh!.bindingSave(sessionId, view.revision, draftBinding, signal))
     if (state === undefined) return
     const created = state.bindings.find(entry => entry.environmentId === selected.environmentId && entry.path === draftBinding.path)
@@ -588,20 +563,12 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
               <WizardCheckbox key={action} checked={binding[action]}
                 disabled={busy || (action === 'exec' && !binding.exec && selected.exec === undefined)}
                 label={t(`remote.capability.${action}`)}
-                onChange={next => setBinding({ ...binding, [action]: next, ...(action === 'read' && !next ? { directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false } : {}) })} />
+                onChange={next => setBinding({ ...binding, [action]: next, ...(action === 'read' && !next ? { workspaceFiles: false } : {}) })} />
             ))}
           </div>
         </section>
-        <section className="mrfw-wizSection" aria-label={t('ssh.binding.directoryListing')}>
-          <div className="mrfw-wizCheckRow">
-            <WizardCheckbox checked={binding.directoryListing} disabled={busy || !binding.read}
-              label={t('ssh.binding.directoryListing')}
-              onChange={next => setBinding({ ...binding, directoryListing: next, ...(next ? {} : { filePreview: false, fileSearch: false, fileDownload: false }) })} />
-          </div>
-          <p className="mrfw-note">{t('ssh.binding.directoryListingHint')}</p>
-        </section>
-        <BindingFileOptions value={binding} busy={busy} t={t}
-          onChange={(option, checked) => setBinding(current => ({ ...current, [option]: checked }))} />
+        <WorkspaceFilesOption value={binding} busy={busy} t={t}
+          onChange={workspaceFiles => setBinding({ ...binding, workspaceFiles })} />
         {localPeers.length === 0 ? null : (
           <section className="mrfw-wizSection" aria-label={t('ssh.binding.transfers')}>
             <span className="mrfw-wizFieldLabel">{t('ssh.binding.transfers')}</span>
@@ -648,16 +615,8 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
           <dd>{actions.map(action => t(`remote.capability.${action}`)).join(', ') || t('wizard.summaryNone')}</dd>
         </div>
         <div className="mrfw-wizSummaryRow">
-          <dt>{t('ssh.binding.directoryListing')}</dt>
-          <dd>{binding.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
-        </div>
-        <div className="mrfw-wizSummaryRow">
-          <dt>{t('ssh.binding.filePreview')}</dt>
-          <dd>{binding.filePreview && binding.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
-          <dt>{t('ssh.binding.fileSearch')}</dt>
-          <dd>{binding.fileSearch && binding.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
-          <dt>{t('ssh.binding.fileDownload')}</dt>
-          <dd>{binding.fileDownload && binding.directoryListing ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
+          <dt>{t('ssh.binding.workspaceFiles')}</dt>
+          <dd>{binding.workspaceFiles && binding.read ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
         </div>
         <div className="mrfw-wizSummaryRow">
           <dt>{t('wizard.summaryTransfers')}</dt>

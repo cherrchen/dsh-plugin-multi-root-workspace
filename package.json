@@ -99,6 +99,7 @@
     "cordis.patch.yml",
     "detail",
     "locale",
+    "public/multi-root-mark.svg",
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
@@ -120,6 +121,7 @@
     "type": "git",
     "url": "git+https://github.com/cherrchen/dsh-plugin-multi-root-workspace.git"
   },
+  "icon": "./public/multi-root-mark.svg",
   "scripts": {
     "baseline:multi-environment": "node scripts/probe-multi-environment-baseline.mjs",
     "bench:roots": "node --experimental-transform-types scripts/bench-root-scale.mjs",

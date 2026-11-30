@@ -1,11 +1,11 @@
 /**
- * The `filePreview` draft flag's serialization rules (ADR-0053): the wire
- * field exists only while read AND stable-path listing hold, so a draft that
- * lost a prerequisite can never silently re-gain preview — the same posture
- * the checkbox cascade keeps in the editors.
+ * The merged workspace-file switch's serialization rules (ADR-0055): one draft
+ * flag writes the four stable-path deployment assertions together, and only
+ * while `read` holds, so a draft that lost the prerequisite can never silently
+ * keep or re-gain them.
  */
 import { describe, expect, it } from 'vitest'
-import { bindingDraftOf, blankBinding, type BindingDraft } from '../src/client/ssh-draft.ts'
+import { bindingDraftOf, blankBinding, workspaceFilesEnabled, type BindingDraft } from '../src/client/ssh-draft.ts'
 
 const draft = (patch: Partial<BindingDraft> = {}): BindingDraft => ({
   ...blankBinding('env-prod'),
@@ -13,39 +13,45 @@ const draft = (patch: Partial<BindingDraft> = {}): BindingDraft => ({
   ...patch,
 })
 
-describe('bindingDraftOf filePreview serialization', () => {
-  it('defaults off: a blank binding serializes no preview field', () => {
-    expect(blankBinding('env-prod').filePreview).toBe(false)
+/** The four assertions the merged switch materializes. */
+const assertions = {
+  directoryListing: 'stable-path',
+  filePreview: 'stable-path',
+  fileSearch: 'stable-path',
+  fileDownload: 'stable-path',
+} as const
+
+describe('bindingDraftOf merged workspace-file serialization', () => {
+  it('defaults off: a blank binding serializes none of the four assertions', () => {
+    expect(blankBinding('env-prod').workspaceFiles).toBe(false)
     const wire = bindingDraftOf(draft())
     expect(wire).toEqual({ environmentId: 'env-prod', path: '/srv/app', actions: ['read'] })
-    expect('filePreview' in wire).toBe(false)
+    for (const key of Object.keys(assertions)) expect(key in wire).toBe(false)
   })
 
-  it('serializes stable-path only while read AND listing hold', () => {
-    const wire = bindingDraftOf(draft({ directoryListing: true, filePreview: true }))
-    expect(wire.filePreview).toBe('stable-path')
-    expect(wire.directoryListing).toBe('stable-path')
+  it('writes the four assertions together while read holds', () => {
+    const wire = bindingDraftOf(draft({ workspaceFiles: true }))
+    expect(wire).toMatchObject(assertions)
   })
 
-  it('drops the flag when listing is off, even with read on', () => {
-    const wire = bindingDraftOf(draft({ filePreview: true, directoryListing: false }))
-    expect(wire.directoryListing).toBeUndefined()
-    expect(wire.filePreview).toBeUndefined()
-  })
-
-  it('drops the flag when read is off, even with listing on', () => {
-    const wire = bindingDraftOf(draft({ read: false, write: true, directoryListing: true, filePreview: true }))
-    // Listing without read already serializes nothing for either opt-in.
-    expect(wire.filePreview).toBeUndefined()
+  it('drops all four when read is off', () => {
+    const wire = bindingDraftOf(draft({ read: false, write: true, workspaceFiles: true }))
     expect(wire.actions).toEqual(['write'])
+    for (const key of Object.keys(assertions)) expect(key in wire).toBe(false)
   })
 
-  it('preserves the opt-in through unrelated field edits', () => {
-    const wire = bindingDraftOf(draft({
-      directoryListing: true, filePreview: true,
-      imports: new Set(['payments']),
-    }))
-    expect(wire.filePreview).toBe('stable-path')
+  it('preserves the switch through unrelated field edits', () => {
+    const wire = bindingDraftOf(draft({ workspaceFiles: true, imports: new Set(['payments']) }))
+    expect(wire).toMatchObject(assertions)
     expect(wire.transfers).toEqual([{ direction: 'import', peer: { environmentId: 'local', rootId: 'payments' } }])
+  })
+})
+
+describe('workspaceFilesEnabled', () => {
+  it('reads on only when browsing and its read prerequisite both hold', () => {
+    expect(workspaceFilesEnabled({ actions: ['read'], directoryListing: 'stable-path' })).toBe(true)
+    expect(workspaceFilesEnabled({ actions: ['read', 'write'], directoryListing: 'stable-path' })).toBe(true)
+    expect(workspaceFilesEnabled({ actions: ['write'], directoryListing: 'stable-path' })).toBe(false)
+    expect(workspaceFilesEnabled({ actions: ['read'] })).toBe(false)
   })
 })

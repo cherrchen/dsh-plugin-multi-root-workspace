@@ -93,21 +93,23 @@ A registered binding can also appear in the **Files tab's root-switcher menu**, 
 
 ### Enabling it
 
-Tick **List in Files (stable SFTP path)** in any binding-editing surface: the binding step of **+ → Add remote working directory**, **Add binding** in the project bindings dialog, an existing binding's **Edit** form, or **Edit capabilities** in the remote row's `…` menu. The checkbox is available only when **read** is also ticked. The hint next to it states its precondition:
+Tick **Workspace file features** in any binding-editing surface: the binding step of **+ → Add remote working directory**, **Add binding** in the project bindings dialog, an existing binding's **Edit** form, or **Edit capabilities** in the remote row's `…` menu. It is one merged switch that enables browsing, preview, search, and download together; it is available only when **read** is also ticked.
 
-> Enable only if untrusted processes cannot replace the root, its ancestors, or directories below it while browsing.
+This is a **deployment assertion**: you declare that the paths on the remote machine are stable while you browse, preview, search, and download. Host-side manifest validation stays authoritative — the binding still records the four assertions separately; the interface simply presents them as one feature. The remote SSH server must also provide the SFTP v3 subsystem. Installing the Helper no longer blocks enabling; a Helper connection completes both the Helper object verification and the browsing-only SFTP path verification during registration, and fails registration if either fails.
 
-This is a **deployment assertion**: you declare that the paths on the remote machine are stable while you browse. Host-side manifest validation stays authoritative — the declaration is part of the binding identity and requires `read`; simply ticking read does not silently enable browsing.
+If an older binding had **List in Files** enabled, the new switch appears on. Saving with the switch still on writes all four settings, even if you only changed a local transfer pairing. If a registered binding previously enabled only some of the features, it moves to **Withheld**, and all four features take effect after you register it again.
 
 Toggling the checkbox **changes the binding's identity**: after saving, the binding enters the `withheld` state; click **Register** in the row's `…` menu to complete a real connection check and restore it. For a Helper connection, registration performs both the Helper object verification used by `remote_bash` / `remote_copy` and the independent SFTP path verification used only for browsing.
 
 ### Supported and unsupported actions
 
 - **Supported**: selecting the remote binding as the current root in the Files tab (the menu row reads like `out · Build Box (device) · /srv/root · SSH`), expanding level by level to browse names and types; names containing spaces, Unicode or a literal backslash are displayed verbatim. File and directory rows have a context menu that copies the entry's absolute remote path (spelled from the server-advertised root path under the latest authorization view).
-- **Unsupported**: "open in app" and writing or modifying remote files. Opening/previewing, save-as and workspace search are each separate opt-ins described below.
+- **Unsupported**: "open in app" and writing or modifying remote files. Opening/previewing, save-as and workspace search are enabled together by the same **Workspace file features** switch, described below.
 - **No watching**: the remote tree does no filesystem watching, no polling and no automatic re-listing. Directories are listed on demand — on expansion or a manual refresh.
 
 ### Refresh and invalidation
+
+File features use the configured remote path. If a remote application replaces `/srv/work/app` with another real directory at the same path between operations, a later operation can read the new directory once the host's path and authorization checks pass. The `stable-path` assertion requires the relevant paths to stay stable for the duration of each operation. See [ADR-0055](../../decisions/ADR-0055-merged-workspace-file-opt-ins.md#决策).
 
 While browsing, the plugin holds an **authorization metadata lease** with the host (it only re-checks the token and the registration state — it produces no remote file I/O). The remote tree invalidates immediately and falls back to the primary root when any of these happen: re-registration, token replacement, binding edit or removal, remote environment or connection loss. Re-selecting browses under the new authorization. Hiding the tab or switching sessions releases the lease at once; reopening re-validates authorization rather than reusing cached listings.
 
@@ -115,37 +117,31 @@ Failures (for example permission denied or a remote timeout) render as an in-row
 
 ### Previewing remote files (optional)
 
-With browsing enabled, the same binding can also tick **Preview files (stable SFTP path)** so remote file rows in the Files tab open a read-only preview. The checkbox is available only when **read** and **List in Files** are both ticked. The hint next to it states its precondition:
-
-> Enable only if untrusted processes cannot replace files or their parent paths or introduce links while previewing. Changing this setting requires authorizing the root again.
+With **Workspace file features** enabled, remote file rows in the Files tab open a read-only preview. Preview shares the one switch and the one deployment assertion with browsing, search, and download, and likewise requires **read**.
 
 The preview is read-only and follows the regular file viewer's interaction model: the tab carries the same colored file-type icon as the host, the header shows the path, Markdown/code/plain-text views can be selected, source view supports line numbers, copying and line wrapping, and the refresh and folder navigator controls sit at the right. The navigator can be resized like the host one and moves between wide, overlay and narrow layouts. Markdown is still a bounded subset (no images, links or arbitrary markup); anything larger than the size limit or not text shows "cannot be previewed". The host's open-in-app handoff is intentionally absent. The folder navigator inside the preview is read-only too — it does not watch the remote and never caches beyond the grant; when authorization lapses the preview expires immediately and the file must be reopened from Files.
 
-Like browsing, this is a **deployment assertion** — saving moves the binding to `withheld` and it takes effect only after re-registration. The preview transport covers the same host versions as SSH remote browsing; on a host outside the SSH support matrix the setting can be saved but the host never issues the preview capability, so file rows stay inert, and upgrading later needs no re-ticking.
+Like browsing, this feature is part of the **deployment assertion** — saving moves the binding to `withheld` and it takes effect only after re-registration. The preview transport covers the same host versions as SSH remote browsing; on a host outside the SSH support matrix the setting can be saved but the host never issues the preview capability, so file rows stay inert, and upgrading later needs no re-ticking.
 
 With preview enabled, a remote file row's context menu also offers **Open in sidebar** and **Open in floating panel** ahead of the copy-path item (same order as the native row menu); both ride the same read-only preview channel and grant nothing new.
 
 ### Searching file names and paths inside a remote root (optional)
 
-When adding a remote working directory, adding a binding, or editing a binding, select **Enable workspace search** so the Files tab (and the preview's folder navigator) can search the remote root by file name or relative path, like a local root. The checkbox is available only when **read** and **List in Files** are both ticked. The hint next to it states its precondition:
-
-> Allow bounded SSH traversal and reading workspace ignore files. Enable only when the root, its ancestors, and ignore file paths cannot be redirected by untrusted processes.
+With **Workspace file features** enabled, the Files tab (and the preview's folder navigator) searches the remote root by file name or relative path, like a local root. Search shares the one switch and the one deployment assertion with browsing, preview, and download, and likewise requires **read**.
 
 The search is a bounded traversal on the managed SFTP channel: a query without `/` matches file **names** as a lowercase substring, a query with `/` matches the root-relative path; directories never match directly and appear only as ancestors of matched files. Search settings let you show hidden entries, set exclusions, and respect ignore files. Remote exclusions preserve literal backslashes in file names. You can enable up to 64 rules at a time. Previously saved rules above that limit remain in the list with their switches off. Search reads only in-root `.rgignore`, `.ignore`, `.gitignore` and `.git/info/exclude`. The last two apply within their own Git repository. Hidden entries explicitly allowed by ignore rules can still match. Search skips global and per-user ignore files, symlinks, and special files.
 
 Traversal depth, directory and entry counts, duration and the ignore-file budget are all capped, as are the result count and the encoded answer size: hitting a traversal/ignore bound marks the answer "incomplete", hitting a result bound marks it "truncated" — the two flags are distinct and neither aborts the search. Result rows can be opened directly (with preview enabled), right-clicked to copy their path, and mark the currently previewed file.
 
-Like browsing and preview, this is a **deployment assertion**. You can register a new binding in the same wizard. Editing a registered binding moves it to `withheld` until you re-register it. When the host does not issue the search capability — a runtime older than the surface's version floor, or a binding without the tick — the Files tab shows no search entry; on a host outside the SSH support matrix the setting can be saved but stays inert, and upgrading later needs no re-ticking.
+Like browsing and preview, this feature is part of the **deployment assertion**. You can register a new binding in the same wizard. Editing a registered binding moves it to `withheld` until you re-register it. When the host does not issue the search capability — a runtime older than the surface's version floor, or a binding without the tick — the Files tab shows no search entry; on a host outside the SSH support matrix the setting can be saved but stays inert, and upgrading later needs no re-ticking.
 
 ### Downloading remote files to this client (optional)
 
-When adding a remote working directory, adding a binding, or editing a binding, select **Allow file downloads** so a remote file row's context menu gains a **Download file** item. The checkbox is available only when **read** and **List in Files** are both ticked. The hint next to it states its precondition:
-
-> Allow saving remote files on this client. Enable only when the root, its ancestors, file paths, and hard-link sources cannot be redirected by untrusted processes.
+With **Workspace file features** enabled, a remote file row's context menu gains a **Download file** item. Download shares the one switch and the one deployment assertion with browsing, preview, and search, and likewise requires **read**.
 
 The download pulls sequential 256 KiB frames over the managed SFTP channel: a single file caps at 16 MiB, at most 2 transfers run at once, and the whole transfer is bounded by 120 s total and 12 s idle — exceeding either fails or aborts it. A cancellable progress notice shows while bytes stream; cancelling is normal and reports no error. Only after the host and the client have both verified the sha256 of the complete bytes does the native save pipeline take over — Desktop shows a save-as dialog (overwrite confirmation belongs to the OS dialog), Web issues a browser download (the answer means "download started", not "saved"). **The handoff is irreversible**: once the bytes reach the browser or the native dialog the UI cannot recall them and fetches nothing further; the suggested name is only a basename sanitized of Windows-forbidden characters, and no remote absolute path is written to or shown on the local side. Directory rows never offer the item.
 
-Like the other opt-ins, this is a **deployment assertion**. You can register a new binding in the same wizard. Editing a registered binding moves it to `withheld` until you re-register it. When the host does not issue the download capability — a runtime older than the surface's version floor, a host without the native save service, or a binding without the tick — the menu shows no download item; on a host outside the SSH support matrix the setting can be saved but stays inert, and upgrading later needs no re-ticking.
+Like the other features, this is part of the **deployment assertion**. You can register a new binding in the same wizard. Editing a registered binding moves it to `withheld` until you re-register it. When the host does not issue the download capability — a runtime older than the surface's version floor, a host without the native save service, or a binding without the tick — the menu shows no download item; on a host outside the SSH support matrix the setting can be saved but stays inert, and upgrading later needs no re-ticking.
 
 ## Using the remote tools
 

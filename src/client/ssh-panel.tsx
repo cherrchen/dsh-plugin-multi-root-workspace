@@ -15,6 +15,7 @@ import type { CredentialPublicView, SshBindingView, SshClient, SshManagementClie
 import {
   bindingDraftOf, blankBinding, editorIdentity, editorOf, environmentDraftOf, execHelperReady,
   newEnvironmentId, recordedFingerprint, remotePath, scanReady, scanTargetOf, sshPort, sshToken, togglePeer,
+  workspaceFilesEnabled,
   SSH_ALIAS,
   type BindingDraft,
   type EditorDraft,
@@ -23,7 +24,7 @@ import { AddBindingWizard, type BindingSaveResult } from './wizard/add-binding.t
 import type { RemotesClient } from './remotes-client.ts'
 import { AddConnectionWizard } from './wizard/add-connection.tsx'
 import { WizardPathBrowser } from './wizard/add-remote.tsx'
-import { BindingFileOptions } from './wizard/binding-file-options.tsx'
+import { WorkspaceFilesOption } from './wizard/workspace-files-option.tsx'
 import { ChoiceCard, WizardActions, WizardCheckbox, WizardField, WizardPicker } from './wizard/kit.tsx'
 import type { Key } from './locales.ts'
 import { localBindingPeers } from './remote-root-menu.tsx'
@@ -1202,12 +1203,9 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
       read: binding.actions.includes('read'), write: binding.actions.includes('write'), exec: binding.actions.includes('exec'),
       imports: new Set(binding.transfers?.filter(transfer => transfer.direction === 'import').map(transfer => transfer.peer.rootId)),
       exports: new Set(binding.transfers?.filter(transfer => transfer.direction === 'export').map(transfer => transfer.peer.rootId)),
-      directoryListing: binding.directoryListing === 'stable-path',
-      // The opt-in stays opted-in while its prerequisites hold; a binding
-      // saved without listing can never silently re-gain preview.
-      filePreview: binding.filePreview === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
-      fileSearch: binding.fileSearch === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
-      fileDownload: binding.fileDownload === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
+      // The merged switch reads as on while browsing and its read prerequisite
+      // hold; saving normalizes any older partial combination to the bundle.
+      workspaceFiles: workspaceFilesEnabled(binding),
     })
   }
   const save = async (value: BindingDraft): Promise<BindingSaveResult> =>
@@ -1315,7 +1313,7 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                   <WizardCheckbox key={action} checked={draft[action]}
                     disabled={busy || (action === 'exec' && !draft.exec && environment?.exec === undefined)}
                     label={t(`remote.capability.${action}`)}
-                    onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false } : {}) })} />
+                    onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { workspaceFiles: false } : {}) })} />
                 ))}
               </div>
             </section>
@@ -1334,24 +1332,13 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                 ))}
               </section>
             )}
-            {/* The stable-SFTP-path Files browsing opt-in (ADR-0052): a
-                binding-level read-only permission independent of the exec
-                transport. It requires read, stays off by default, and changing
-                it changes binding identity, so the existing re-registration
-                flow applies after saving. */}
+            {/* The merged workspace-file feature switch: one control for the
+                four stable-path deployment assertions. It requires read, stays
+                off by default, and changing it changes binding identity, so the
+                existing re-registration flow applies after saving. */}
             {environment === undefined ? null : (
-              <section className="mrfw-wizSection" aria-label={t('ssh.binding.directoryListing')}>
-                <div className="mrfw-wizCheckRow">
-                  <WizardCheckbox checked={draft.directoryListing} disabled={busy || !draft.read}
-                    label={t('ssh.binding.directoryListing')}
-                    onChange={next => setDraft({ ...draft, directoryListing: next, ...(next ? {} : { filePreview: false, fileSearch: false, fileDownload: false }) })} />
-                </div>
-                <p className="mrfw-note">{t('ssh.binding.directoryListingHint')}</p>
-              </section>
-            )}
-            {environment === undefined ? null : (
-              <BindingFileOptions value={draft} busy={busy} t={t}
-                onChange={(option, checked) => setDraft(current => current === undefined ? current : { ...current, [option]: checked })} />
+              <WorkspaceFilesOption value={draft} busy={busy} t={t}
+                onChange={workspaceFiles => setDraft({ ...draft, workspaceFiles })} />
             )}
             {pending?.kind === 'save' ? <StatusLine state="ongoing">{t('ssh.pending.bindingSave')}</StatusLine> : null}
             <div className="mrfw-sshRowActions">
