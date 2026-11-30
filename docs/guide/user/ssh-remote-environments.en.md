@@ -97,7 +97,7 @@ Tick **Workspace file features** in any binding-editing surface: the binding ste
 
 This is a **deployment assertion**: you declare that the paths on the remote machine are stable while you browse, preview, search, and download. Host-side manifest validation stays authoritative — the binding still records the four assertions separately; the interface simply presents them as one feature. The remote SSH server must also provide the SFTP v3 subsystem. Installing the Helper no longer blocks enabling; a Helper connection completes both the Helper object verification and the browsing-only SFTP path verification during registration, and fails registration if either fails.
 
-A binding saved by an older build with only some of the four assertions selected shows this switch as on when **List in Files** was enabled; saving again writes the four assertions together and, as always, moves the binding to `withheld` until it is registered again.
+If an older binding had **List in Files** enabled, the new switch appears on. Saving with the switch still on writes all four settings, even if you only changed a local transfer pairing. If a registered binding previously enabled only some of the features, it moves to **Withheld**, and all four features take effect after you register it again.
 
 Toggling the checkbox **changes the binding's identity**: after saving, the binding enters the `withheld` state; click **Register** in the row's `…` menu to complete a real connection check and restore it. For a Helper connection, registration performs both the Helper object verification used by `remote_bash` / `remote_copy` and the independent SFTP path verification used only for browsing.
 
@@ -108,6 +108,8 @@ Toggling the checkbox **changes the binding's identity**: after saving, the bind
 - **No watching**: the remote tree does no filesystem watching, no polling and no automatic re-listing. Directories are listed on demand — on expansion or a manual refresh.
 
 ### Refresh and invalidation
+
+File features use the configured remote path. If a remote application replaces `/srv/work/app` with another real directory at the same path between operations, a later operation can read the new directory once the host's path and authorization checks pass. The `stable-path` assertion requires the relevant paths to stay stable for the duration of each operation. See [ADR-0055](../../decisions/ADR-0055-merged-workspace-file-opt-ins.md#决策).
 
 While browsing, the plugin holds an **authorization metadata lease** with the host (it only re-checks the token and the registration state — it produces no remote file I/O). The remote tree invalidates immediately and falls back to the primary root when any of these happen: re-registration, token replacement, binding edit or removal, remote environment or connection loss. Re-selecting browses under the new authorization. Hiding the tab or switching sessions releases the lease at once; reopening re-validates authorization rather than reusing cached listings.
 
