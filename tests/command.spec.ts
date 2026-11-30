@@ -684,10 +684,10 @@ describe('the panel channel', () => {
     expect(untrusted.ok).toBe(false)
     expect(untrusted.error?.code).toBe('wsl-distribution-untrusted')
 
-    // Selecting an initiator does not open personal writes.
-    const write = await call('sshConfigLink')
-    expect(write.ok).toBe(false)
-    expect(write.error?.code).toBe('remote-personal-unavailable')
+    // A stored choice is not admission; after clearing it, no backend can Link.
+    await expect(call('sshInitiatorSelect', { revision: 2, choice: null }))
+      .resolves.toMatchObject({ ok: true, value: { revision: 3, selection: null } })
+    await expect(call('sshConfigLink')).resolves.toMatchObject({ ok: false, error: { code: 'windows-initiator-unset' } })
   })
 
   it.skipIf(process.platform === 'win32')('keeps the Windows initiator settings endpoint closed on POSIX', async () => {

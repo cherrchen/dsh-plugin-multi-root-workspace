@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHelperEntry, renderLegacyHelperEntry } from '../src/remote/personal/operations.ts'
 import type { PersonalConfig, PersonalEnvironment } from '../src/remote/personal/config.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
-import type { SshCapability } from '../src/compat/dsh-version.ts'
+import { classifyInstallation, SUPPORTED_SSH_RELEASES, type SshCapability } from '../src/compat/dsh-version.ts'
 import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, installWindowsOpenSshEnvironmentHelper, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
@@ -344,7 +344,7 @@ describe.skipIf(process.platform !== 'win32')('createWindowsOpenSshInitiator', (
     }
   }
 
-  it('opens a control generation through the production Windows argv without fixture switches', async () => {
+  it.skipIf(!(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))('opens a control generation through the production Windows argv without fixture switches', async () => {
     installRuntimeHandler()
     const child = controlChild(host.protocol, {
       protocol: 3, hash: host.artifact.sha256, kind: 'node-script', platform: 'linux',

@@ -1,12 +1,13 @@
 /** Windows OpenSSH Helper control transport — synthetic child with official peer frames, no network. */
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { openWindowsOpenSshControl } from '../src/remote/initiator/windows-openssh-control.ts'
+import { classifyInstallation, SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-version.ts'
 
-const protocol = await import('@deepseek-ai/dsh-ssh/protocol')
-const schemas = await import('@deepseek-ai/dsh-ssh/schemas')
+let protocol: typeof import('@deepseek-ai/dsh-ssh/protocol')
+let schemas: typeof import('@deepseek-ai/dsh-ssh/schemas')
 
 const DIGEST = 'a'.repeat(64)
 const OPTIONS = {
@@ -37,7 +38,11 @@ const makeSession = (handler?: (method: string, params: unknown) => Promise<unkn
   return { child, server, session, start }
 }
 
-describe('openWindowsOpenSshControl', () => {
+describe.skipIf(!(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))('openWindowsOpenSshControl', () => {
+  beforeAll(async () => {
+    protocol = await import('@deepseek-ai/dsh-ssh/protocol')
+    schemas = await import('@deepseek-ai/dsh-ssh/schemas')
+  })
   beforeEach(() => { vi.stubEnv('SystemRoot', 'C:\\Windows') })
   afterEach(() => { vi.unstubAllEnvs() })
 

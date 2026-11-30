@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SshCapability } from '../src/compat/dsh-version.ts'
+import { classifyInstallation, SUPPORTED_SSH_RELEASES, type SshCapability } from '../src/compat/dsh-version.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
 import { loadPersonalConfig, savePersonalConfig, type PersonalEnvironment } from '../src/remote/personal/config.ts'
@@ -75,7 +75,7 @@ const call = async (registry: unknown, request: Record<string, unknown> = {}): P
     endpoint: 'sshHelperInstall', sessionId: 's', revision: 1, environmentId: 'dev-box', ...request,
   } as never) as never
 
-describe.skipIf(process.platform !== 'win32')('Windows sshHelperInstall endpoint', () => {
+describe.skipIf(process.platform !== 'win32' || !(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))('Windows sshHelperInstall endpoint', () => {
   it('commits a verified B helper exactly once, preserves identity and access-key custody, and returns the incremented state', async () => {
     const managedEnvironment: PersonalEnvironment = {
       ...environment,

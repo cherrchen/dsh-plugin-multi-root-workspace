@@ -726,3 +726,13 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 本节只记录 CI 测试环境根因和本切片修复，不声称新一轮 workflow 已通过。完整日志证据：`46254717270` / `a4e15be` 的 Ubuntu group8 job `141320814382` 已到达 Vitest，唯一失败是 `locale-parity.spec.ts` 缺少 `error.credential-store-cleanup-required`；该问题由既有 `2b2132f` 的 8 语言修复覆盖。同一 run 的 Windows group8 job `141320814398` 先报 `windows-ssh-initiator-host` fixture 失败并累计 98 个 failing tests；可行动的下层栈在 `remote-personal-stat-cache.spec.ts`：`assertWindowsHandlePath` / `pinWindowsDirectoryChain` 证明 hosted `Users` 父目录下 lexical 输入用户组件精确为 `RUNNER~1`，而最终 NTFS handle 用户组件精确为 `runneradmin`。周围失败把该保护错误掩蔽成普通 config/credential unsafe。更早 Ubuntu run `46232542266` job `141251628275` 除同一 locale 失败外，还有 3 个 WSL guest management 用例使用不可执行的 mock ssh fixture；后续 `a4e15be` 已用 `chmodSync(..., 0o700)` 修复，下一次 Ubuntu job 不再有这些 WSL 失败。最新 run 共显示 30 个 failed verify jobs，另有 gate 失败；两条完整日志不能外推成所有 job 的统一根因。
 
 本切片只改 `scripts/ci/run-group.mjs` 的 CI Windows 环境：在 Windows 上先取 `realpathSync.native(tmpdir())`，fixture 临时目录和 preflight 使用该 canonical 拼写，并删除子进程环境中的大小写变体 `TMP`/`TEMP` 后只传递 canonical `TMP`/`TEMP`。NTFS production protection、路径继承边界、自动临时目录授权和测试断言均未放宽；无 package/lock/workflow 变更。新一轮 CI 尚未运行，是否消除 hosted-runner 8.3 拼写问题仍待该运行证明。
+
+### CI 复跑与夹具修正
+
+[手动 CI 46365257035](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/46365257035)（`8956c4a`）整体失败：两种 Ubuntu 镜像各 2/8 组通过，Windows 0/8。Ubuntu latest 开发版本组通过；Windows 开发版本组原先的 98 个失败降为 2 条旧 W4 断言（Link 仍应无条件拒绝），未再出现 8.3 路径错误。旧版 DSH 组还在 SSH 支持合同之外加载真正的 SSH peer 或断言 `ready`。本切片更新这两条 Link 拒绝断言，并仅按现有 `SUPPORTED_SSH_RELEASES` 约束依赖正式 SSH peer 的样本；不改变生产门禁、CI 矩阵或接管超时的测试。Windows 定向 6 文件，158 PASS、9 skip，lint、typecheck、diff 检查通过。部分 Windows 版本仍曾报告跨进程接管超时，尚未定因；修正后的 hosted CI 结果待复验。
+
+## W5 阶段 4：本轮验收证据
+
+- 原生 Debian VPS，已归档 `8956c4a`，核对 883/883 文件路径、blob 与可执行位，清单 SHA-256 `591ba4c6ed39b6dfe076e5e2a3a8ec3fa46f40187428e0875e75a514479adadc`。冻结安装（`--network-concurrency=1 --child-concurrency=1`）、构建、`NODE_OPTIONS=--max-old-space-size=2048` 下的单 worker 无文件并行全量均 exit 0：181 文件通过、23 跳过，2,935 PASS／0 FAIL／358 skip，364.58 s。三个 POSIX endpoint/contract/operations 基线文件仍与 `4625cae` 逐字节一致。
+- Windows 定向 6 文件、57 PASS／1 Linux-only skip，覆盖管理锁、ACL 放宽拒绝、同值 ABA、固定错误与秘密不回显。Debian WSL 隔离原生目录使用真实 OpenSSH 离线演练 C Link：受保护发布、`ssh -G`、0600 逐字节备份、漂移时拒绝还原、逐字节恢复及恢复后 `linked=false` 均通过；未更改操作者配置，不是已安装产品的 Connection RPC 旅程。
+- 维护端口恢复后确认既有 32223/32225 的 `AuthorizedKeysFile` 各自隔离，不读取产品安装写入的 `~/.ssh/authorized_keys`；`dshfix` 的系统密码状态为锁定。未重配既有 sshd、设密码或写入任何授权钥。B/C Connection RPC 全旅程和隔离密码 sshd 仍未验收，不能将离线演练算成 16/16 实证。

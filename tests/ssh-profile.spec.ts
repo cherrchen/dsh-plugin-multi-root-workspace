@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import { captureSshProfile, inspectSshProfile } from '../src/compat/ssh-profile.ts'
-import { classifyInstallation, SSH_PEER_PACKAGES } from '../src/compat/dsh-version.ts'
+import { classifyInstallation, SSH_PEER_PACKAGES, SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-version.ts'
 import * as Compat from '../src/compat.ts'
 import { installFixtureSsh, provideReadySshProfile, provideSshProfile } from './support/ssh-profile.ts'
 
@@ -133,7 +133,7 @@ describe.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('
 })
 
 
-describe('SSH profile capture ordering', () => {
+describe.skipIf(!(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))('SSH profile capture ordering', () => {
   it('captures the startup package identity in the compatibility row before dependent rows resolve SSH', async () => {
     const release = classifyInstallation().release
     expect(release).toBeDefined()

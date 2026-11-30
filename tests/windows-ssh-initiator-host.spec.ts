@@ -219,8 +219,9 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
 
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshState', sessionId: 's' }))
       .resolves.toMatchObject({ linked: false, revision: 1, credentials: [] })
+    // No protected derived configuration was published in this fixture.
     await expect(handlePersonalEndpoint(owner.ctx, owner.registry, fixture.workspace, { endpoint: 'sshConfigLink' }))
-      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      .rejects.toMatchObject({ code: 'ssh-config-link-failed' })
     expect(probe).not.toHaveBeenCalled()
   })
 
