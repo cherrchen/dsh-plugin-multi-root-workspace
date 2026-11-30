@@ -311,7 +311,6 @@ export const zh = {
   'ssh.binding.editCapabilitiesReregister': "保存后需要重新登记。",
   'ssh.binding.save': '保存绑定',
   'ssh.binding.workspaceFiles': '工作区文件功能',
-  'ssh.binding.workspaceFilesHint': '同时开启在文件中列出、预览文件、工作区搜索与文件下载。仅当不可信进程无法在浏览、预览、搜索或下载期间替换该根目录、其祖先或其中的目录与文件、引入链接，且无法重定向忽略文件路径与硬链接来源时才启用。更改此设置需要重新授权该根目录。',
   'ssh.credential.sshConfig': '主机别名：{alias}',
   'ssh.credential.managedKey': '托管密钥',
   'ssh.credential.managedPassword': '托管密码',

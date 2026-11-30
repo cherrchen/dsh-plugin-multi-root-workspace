@@ -312,7 +312,6 @@ export const ja = {
   'ssh.binding.editCapabilitiesReregister': "保存後に再登録してください。",
   'ssh.binding.save': 'バインディングを保存',
   'ssh.binding.workspaceFiles': 'ワークスペースのファイル機能',
-  'ssh.binding.workspaceFilesHint': 'Files での一覧表示、ファイルのプレビュー、ワークスペース検索、ファイルのダウンロードをまとめて有効にします。参照・プレビュー・検索・ダウンロードの間に、信頼できないプロセスがこのルート、その祖先、配下のディレクトリやファイルを置き換えたり、リンクを挿入したり、無視ファイルのパスやハードリンク元をリダイレクトしたりできない場合にのみ有効にしてください。この設定を変更すると、ルートの再認可が必要です。',
   'ssh.credential.sshConfig': 'ホストエイリアス：{alias}',
   'ssh.credential.managedKey': 'マネージドキー',
   'ssh.credential.managedPassword': 'マネージドパスワード',

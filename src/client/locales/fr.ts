@@ -312,7 +312,6 @@ export const fr = {
   'ssh.binding.editCapabilitiesReregister': "Réenregistrez le répertoire après avoir enregistré les changements.",
   'ssh.binding.save': 'Enregistrer la liaison',
   'ssh.binding.workspaceFiles': 'Fonctions de fichiers de l’espace de travail',
-  'ssh.binding.workspaceFilesHint': 'Active ensemble l’affichage dans Fichiers, la prévisualisation, la recherche dans l’espace de travail et le téléchargement de fichiers. N’activez cette option que si des processus non fiables ne peuvent pas remplacer la racine, ses ancêtres, les répertoires et fichiers qu’elle contient, introduire des liens, ni rediriger les chemins des fichiers d’exclusion ou les sources de liens durs pendant le parcours, la prévisualisation, la recherche ou le téléchargement. Modifier ce réglage nécessite une nouvelle autorisation de la racine.',
   'ssh.credential.sshConfig': 'Alias d’hôte : {alias}',
   'ssh.credential.managedKey': 'clé gérée',
   'ssh.credential.managedPassword': 'mot de passe géré',

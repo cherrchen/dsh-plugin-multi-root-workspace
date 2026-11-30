@@ -584,8 +584,8 @@ try {
 
     // --- quick capability menu: the deployment assertion is visible there ---
     // Unit coverage proves the save payload; this real-browser step proves the
-    // row painters actually carry the stable-path control and its warning in
-    // the same compact capability editor a user discovers from the row menu.
+    // row painters actually carry the merged workspace-file control in the
+    // same compact capability editor a user discovers from the row menu.
     const quickCapability = {}
     try {
       const row = remoteRows.filter({ hasText: '/root/coding' }).first()
@@ -599,14 +599,11 @@ try {
       await workspaceFilesItem.waitFor({ state: 'visible', timeout: 10_000 })
       quickCapability.visible = true
       quickCapability.enabled = !(await workspaceFilesItem.isDisabled().catch(() => true))
-      quickCapability.hintVisible = await page.getByText(
-        /Enables listing in Files|同时开启在文件中列出/,
-      ).first().isVisible().catch(() => false)
       await shot('05b-quick-capability-menu.png')
       await dumpDom('05b-quick-capability-menu.html')
       evidence.quickCapabilityMenu = quickCapability
-      recordCheck(quickCapability.visible && quickCapability.enabled && quickCapability.hintVisible,
-        'the quick capability editor shows the enabled workspace-file switch with its warning', quickCapability)
+      recordCheck(quickCapability.visible && quickCapability.enabled,
+        'the quick capability editor shows the enabled workspace-file switch', quickCapability)
     } catch (error) {
       quickCapability.error = String(error)
       evidence.quickCapabilityMenu = quickCapability

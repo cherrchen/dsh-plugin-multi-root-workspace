@@ -312,7 +312,6 @@ export const en = {
   'ssh.binding.editCapabilitiesReregister': "Re-register after saving.",
   'ssh.binding.save': 'Save binding',
   'ssh.binding.workspaceFiles': 'Workspace file features',
-  'ssh.binding.workspaceFilesHint': 'Enables listing in Files, file preview, workspace search, and file downloads together. Enable only if untrusted processes cannot replace the root, its ancestors, or the directories and files below it, introduce links, or redirect ignore-file paths or hard-link sources while browsing, previewing, searching, or downloading. Changing this setting requires authorizing the root again.',
   'ssh.credential.sshConfig': 'Host alias: {alias}',
   'ssh.credential.managedKey': 'managed key',
   'ssh.credential.managedPassword': 'managed password',

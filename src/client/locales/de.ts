@@ -312,7 +312,6 @@ export const de = {
   'ssh.binding.editCapabilitiesReregister': "Registriere das Verzeichnis nach dem Speichern erneut.",
   'ssh.binding.save': 'Bindung speichern',
   'ssh.binding.workspaceFiles': 'Dateifunktionen des Arbeitsbereichs',
-  'ssh.binding.workspaceFilesHint': 'Aktiviert das Auflisten in Dateien, die Dateianzeige, die Arbeitsbereichssuche und Dateidownloads gemeinsam. Nur aktivieren, wenn nicht vertrauenswürdige Prozesse während des Durchsuchens, der Anzeige, der Suche oder des Downloads weder das Stammverzeichnis noch dessen Vorgänger oder die darunter liegenden Verzeichnisse und Dateien ersetzen, keine Links einfügen und weder Pfade von Ausschlussdateien noch Quellen harter Links umleiten können. Eine Änderung dieser Einstellung erfordert eine erneute Autorisierung des Stammverzeichnisses.',
   'ssh.credential.sshConfig': 'Host-Alias: {alias}',
   'ssh.credential.managedKey': 'Verwalteter Schlüssel',
   'ssh.credential.managedPassword': 'Verwaltetes Passwort',

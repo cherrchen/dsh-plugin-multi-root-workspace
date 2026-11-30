@@ -312,7 +312,6 @@ export const es = {
   'ssh.binding.editCapabilitiesReregister': "Vuelve a registrar el directorio después de guardar.",
   'ssh.binding.save': 'Guardar vinculación',
   'ssh.binding.workspaceFiles': 'Funciones de archivos del espacio de trabajo',
-  'ssh.binding.workspaceFilesHint': 'Activa a la vez la lista en Archivos, la previsualización, la búsqueda del espacio de trabajo y la descarga de archivos. Actívalo solo si los procesos no confiables no pueden reemplazar la raíz, sus ancestros ni los directorios y archivos que contiene, introducir enlaces ni redirigir las rutas de los archivos de exclusión o los orígenes de enlaces duros mientras exploras, previsualizas, buscas o descargas. Cambiar este ajuste requiere volver a autorizar la raíz.',
   'ssh.credential.sshConfig': 'Alias de host: {alias}',
   'ssh.credential.managedKey': 'clave gestionada',
   'ssh.credential.managedPassword': 'contraseña gestionada',

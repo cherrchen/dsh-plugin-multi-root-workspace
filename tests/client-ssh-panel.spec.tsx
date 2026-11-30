@@ -1234,7 +1234,7 @@ describe('the SSH management dialog', () => {
     expect(screen.queryByRole('dialog', { name: 'ssh.bindings' })).toBeNull()
   })
 
-  it('enables the merged workspace-file features from the quick capability editor without weakening the warning', async () => {
+  it('enables the merged workspace-file features from the quick capability editor', async () => {
     const binding = {
       environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
       actions: ['read', 'write'] as const,
@@ -1256,7 +1256,6 @@ describe('the SSH management dialog', () => {
     const workspaceFiles = await screen.findByRole('button', { name: /ssh\.binding\.workspaceFiles/ })
     const menu = workspaceFiles.closest('[role="menu"], [data-menu]') as HTMLElement
     expect((workspaceFiles as HTMLButtonElement).disabled).toBe(false)
-    expect(within(menu).getByText('ssh.binding.workspaceFilesHint')).toBeTruthy()
     expect((within(menu).getByRole('button', { name: 'ssh.binding.save' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(workspaceFiles)
     expect((within(menu).getByRole('button', { name: 'ssh.binding.save' }) as HTMLButtonElement).disabled).toBe(false)

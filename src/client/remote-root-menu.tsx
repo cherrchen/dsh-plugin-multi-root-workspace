@@ -159,14 +159,9 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
       if (workspaceFilesSelected) checked.add('workspaceFiles')
       items.push({
         id: 'workspaceFiles',
-        // This is a deployment assertion rather than an ordinary capability.
-        // Keep its safety precondition inside the selectable row itself, so a
-        // compact-menu activation carries the same warning as the full forms
-        // and assistive technology announces it with the item.
-        label: <span className="mrfw-menuCapability">
-          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.workspaceFiles')}</span>
-          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.workspaceFilesHint')}</span>
-        </span>,
+        // A deployment assertion rather than an ordinary capability; the menu
+        // row carries the merged feature's label only.
+        label: t('ssh.binding.workspaceFiles'),
         disabled: saving || !draft.actions.has('read'),
       })
       update.set('workspaceFiles', () => setDraft({ ...draft, workspaceFiles: !draft.workspaceFiles }))

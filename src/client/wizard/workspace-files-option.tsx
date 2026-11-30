@@ -14,7 +14,7 @@ interface WorkspaceFilesOptionValue {
   readonly workspaceFiles: boolean
 }
 
-/** One checkbox and one hint replacing the four former per-feature switches. */
+/** One checkbox replacing the four former per-feature switches. */
 export function WorkspaceFilesOption({ value, busy, onChange, t }: {
   readonly value: WorkspaceFilesOptionValue
   readonly busy: boolean
@@ -27,7 +27,6 @@ export function WorkspaceFilesOption({ value, busy, onChange, t }: {
         <WizardCheckbox checked={value.workspaceFiles} disabled={busy || !value.read}
           label={t('ssh.binding.workspaceFiles')} onChange={onChange} />
       </div>
-      <p className="mrfw-note">{t('ssh.binding.workspaceFilesHint')}</p>
     </section>
   )
 }

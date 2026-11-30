@@ -93,9 +93,7 @@ A registered binding can also appear in the **Files tab's root-switcher menu**, 
 
 ### Enabling it
 
-Tick **Workspace file features** in any binding-editing surface: the binding step of **+ → Add remote working directory**, **Add binding** in the project bindings dialog, an existing binding's **Edit** form, or **Edit capabilities** in the remote row's `…` menu. It is one merged switch that enables browsing, preview, search, and download together; it is available only when **read** is also ticked, and the hint next to it states its precondition:
-
-> Enables listing in Files, file preview, workspace search, and file downloads together. Enable only if untrusted processes cannot replace the root, its ancestors, or the directories and files below it, introduce links, or redirect ignore-file paths or hard-link sources while browsing, previewing, searching, or downloading. Changing this setting requires authorizing the root again.
+Tick **Workspace file features** in any binding-editing surface: the binding step of **+ → Add remote working directory**, **Add binding** in the project bindings dialog, an existing binding's **Edit** form, or **Edit capabilities** in the remote row's `…` menu. It is one merged switch that enables browsing, preview, search, and download together; it is available only when **read** is also ticked.
 
 This is a **deployment assertion**: you declare that the paths on the remote machine are stable while you browse, preview, search, and download. Host-side manifest validation stays authoritative — the binding still records the four assertions separately; the interface simply presents them as one feature. The remote SSH server must also provide the SFTP v3 subsystem. Installing the Helper no longer blocks enabling; a Helper connection completes both the Helper object verification and the browsing-only SFTP path verification during registration, and fails registration if either fails.
 
