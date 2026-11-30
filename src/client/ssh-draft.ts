@@ -202,20 +202,34 @@ export interface BindingDraft {
   exec: boolean
   imports: ReadonlySet<string>
   exports: ReadonlySet<string>
-  /** The stable-SFTP-path Files browsing opt-in (ADR-0052); off by default. */
-  directoryListing: boolean
-  /** The stable-path file preview opt-in (ADR-0053); requires read + listing. */
-  filePreview: boolean
-  /** The stable-path workspace search opt-in (ADR-0054); requires read + listing. */
-  fileSearch: boolean
-  /** The stable-path bounded-download opt-in (ADR-0054); requires read + listing. */
-  fileDownload: boolean
+  /**
+   * The merged "workspace file features" switch. On writes the four stable-path
+   * deployment assertions (browsing, preview, search, download) together; it
+   * requires `read` and is presented as one control in every binding surface.
+   */
+  workspaceFiles: boolean
 }
 
 export const blankBinding = (environmentId: string | undefined): BindingDraft => ({
   environmentId: environmentId ?? '', path: '', read: true, write: false, exec: false,
-  imports: new Set(), exports: new Set(), directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false,
+  imports: new Set(), exports: new Set(), workspaceFiles: false,
 })
+
+/** The four stable-path assertions the merged workspace-file switch writes together. */
+export const workspaceFileAssertions = (): Pick<SshBindingDraft, 'directoryListing' | 'filePreview' | 'fileSearch' | 'fileDownload'> => ({
+  directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+})
+
+/**
+ * Whether a saved binding's merged switch reads as on: browsing plus its `read`
+ * prerequisite. A binding saved by an older build with only some of the four
+ * assertions shows on; saving it again normalizes the bundle and requires
+ * re-registration.
+ */
+export const workspaceFilesEnabled = (binding: {
+  readonly actions: readonly string[]
+  readonly directoryListing?: 'stable-path' | undefined
+}): boolean => binding.directoryListing === 'stable-path' && binding.actions.includes('read')
 
 /** The `sshBindingSave` wire object for one draft. */
 export function bindingDraftOf(value: BindingDraft): SshBindingDraft {
@@ -226,10 +240,7 @@ export function bindingDraftOf(value: BindingDraft): SshBindingDraft {
   ]
   return {
     environmentId: value.environmentId, path: value.path.trim(), actions,
-    ...(value.directoryListing ? { directoryListing: 'stable-path' as const } : {}),
-    ...(value.filePreview && value.read && value.directoryListing ? { filePreview: 'stable-path' as const } : {}),
-    ...(value.fileSearch && value.read && value.directoryListing ? { fileSearch: 'stable-path' as const } : {}),
-    ...(value.fileDownload && value.read && value.directoryListing ? { fileDownload: 'stable-path' as const } : {}),
+    ...(value.workspaceFiles && value.read ? workspaceFileAssertions() : {}),
     ...(value.rootId === undefined ? {} : { rootId: value.rootId }),
     ...(transfers.length === 0 ? {} : { transfers }),
   }

@@ -593,24 +593,24 @@ try {
       const editCapabilities = page.getByRole('menuitem', { name: /^(Edit capabilities|修改能力)/ }).first()
       await editCapabilities.waitFor({ state: 'visible', timeout: 10_000 })
       await editCapabilities.click({ timeout: 8_000 })
-      const listingItem = page.getByRole('menuitem', {
-        name: /List in Files \(stable SFTP path\)|在文件中列出（稳定的 SFTP 路径）/,
+      const workspaceFilesItem = page.getByRole('menuitem', {
+        name: /Workspace file features|工作区文件功能/,
       }).first()
-      await listingItem.waitFor({ state: 'visible', timeout: 10_000 })
+      await workspaceFilesItem.waitFor({ state: 'visible', timeout: 10_000 })
       quickCapability.visible = true
-      quickCapability.enabled = !(await listingItem.isDisabled().catch(() => true))
+      quickCapability.enabled = !(await workspaceFilesItem.isDisabled().catch(() => true))
       quickCapability.hintVisible = await page.getByText(
-        /Enable only if untrusted processes|仅当不可信进程/,
+        /Enables listing in Files|同时开启在文件中列出/,
       ).first().isVisible().catch(() => false)
       await shot('05b-quick-capability-menu.png')
       await dumpDom('05b-quick-capability-menu.html')
       evidence.quickCapabilityMenu = quickCapability
       recordCheck(quickCapability.visible && quickCapability.enabled && quickCapability.hintVisible,
-        'the quick capability editor shows the enabled stable-path row with its warning', quickCapability)
+        'the quick capability editor shows the enabled workspace-file switch with its warning', quickCapability)
     } catch (error) {
       quickCapability.error = String(error)
       evidence.quickCapabilityMenu = quickCapability
-      recordCheck(false, 'the quick capability editor did not expose stable-path browsing', String(error))
+      recordCheck(false, 'the quick capability editor did not expose the workspace-file switch', String(error))
     } finally {
       const menuOpen = await page.locator('[role="menu"]').first().isVisible().catch(() => false)
       if (menuOpen) await page.keyboard.press('Escape').catch(() => {})

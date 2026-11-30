@@ -10,6 +10,7 @@
  * runs on Windows CI), and asserts:
  *
  * - the metadata and entry files the bundle contract names are present;
+ * - the declared plugin-manager icon is a relative in-package path that ships;
  * - every `default`/`types` file `package.json` `exports` advertises exists;
  * - every module a `cordis.patch.yml` row resolves inside THIS package exists;
  * - every relative `import`/`from` specifier in every packed `lib/*.js`
@@ -42,6 +43,7 @@ const REQUIRED = [
   'package/CHANGELOG.en.md',
   'package/LICENSE',
   'package/THIRD_PARTY_LICENSE',
+  'package/public/multi-root-mark.svg',
   'package/lib/index.js',
   'package/lib/client.js',
   'package/lib/windows-runner.js',
@@ -177,6 +179,14 @@ function main() {
       process.exit(1)
     }
     const pkg = JSON.parse(manifestEntry.toString('utf8'))
+
+    // Plugin-manager artwork: DSH reads this relative path from the manifest
+    // and embeds the file as a data URL. An absolute path, an escaped path or
+    // a dropped file silently falls back to the default plugin glyph.
+    assert(typeof pkg.icon === 'string' && pkg.icon.startsWith('./') && !pkg.icon.split('/').includes('..'),
+      `package.json icon ${String(pkg.icon)} must be a relative in-package path`)
+    assert(typeof pkg.icon === 'string' && members.has(`package/${pkg.icon.slice(2)}`),
+      `package.json icon ${String(pkg.icon)} is not in the tarball`)
 
     for (const target of exportTargets(pkg.exports)) {
       if (!target.startsWith('./')) continue

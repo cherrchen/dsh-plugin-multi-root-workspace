@@ -7,6 +7,7 @@ import type { RemoteAction, RemoteEndpointView } from '../remote/panel-contract.
 import { errorHasDetail, errorKeyOf, PanelError } from './panel-client.ts'
 import { PendingSpinner } from './pending.tsx'
 import type { SshBindingView, SshClient } from './ssh-client.ts'
+import { workspaceFileAssertions, workspaceFilesEnabled } from './ssh-draft.ts'
 import type { Translate } from './WorkspaceFoldersAction.tsx'
 
 export function localBindingPeers(roots: RootsView | undefined, t: Translate): readonly { id: string; label: string }[] {
@@ -28,10 +29,8 @@ interface CapabilityDraft {
   readonly canExec: boolean
   readonly canTransfer: boolean
   readonly actions: ReadonlySet<RemoteAction>
-  readonly directoryListing: boolean
-  readonly filePreview: boolean
-  readonly fileSearch: boolean
-  readonly fileDownload: boolean
+  /** The merged workspace-file feature switch; writes the four assertions together. */
+  readonly workspaceFiles: boolean
   readonly transfers: readonly Transfer[]
 }
 
@@ -86,10 +85,7 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         canExec: environment.exec !== undefined,
         canTransfer: environment.transfer !== undefined,
         actions: new Set(binding.actions),
-        directoryListing: binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
-        filePreview: binding.filePreview === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
-        fileSearch: binding.fileSearch === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
-        fileDownload: binding.fileDownload === 'stable-path' && binding.directoryListing === 'stable-path' && binding.actions.includes('read'),
+        workspaceFiles: workspaceFilesEnabled(binding),
         transfers: binding.transfers ?? [],
       })
     }).catch((cause: unknown) => {
@@ -106,19 +102,10 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
       await ssh.bindingSave(sessionId, draft.revision, {
         environmentId, rootId, path,
         actions: ACTIONS.filter(action => draft.actions.has(action)),
-        // Browsing is a binding-level deployment assertion. The quick editor
-        // exposes it explicitly and never derives it from read or any other
-        // action silently.
-        ...(draft.directoryListing && draft.actions.has('read') ? { directoryListing: 'stable-path' as const } : {}),
-        // Same assertion class extended to file contents: serialized only
-        // while read AND listing hold — never re-gained silently.
-        ...(draft.filePreview && draft.actions.has('read') && draft.directoryListing ? { filePreview: 'stable-path' as const } : {}),
-        // Search is its own opt-in under the same prerequisites — never
-        // inherited from preview, and serialized under the same conditions.
-        ...(draft.fileSearch && draft.actions.has('read') && draft.directoryListing ? { fileSearch: 'stable-path' as const } : {}),
-        // Download is likewise its own opt-in — never inherited, serialized
-        // under the same read + listing prerequisites.
-        ...(draft.fileDownload && draft.actions.has('read') && draft.directoryListing ? { fileDownload: 'stable-path' as const } : {}),
+        // The merged workspace-file switch is a binding-level deployment
+        // assertion: its four stable-path fields are written together, only
+        // while read holds, and never derived from another action silently.
+        ...(draft.workspaceFiles && draft.actions.has('read') ? workspaceFileAssertions() : {}),
         ...(draft.transfers.length === 0 ? {} : { transfers: draft.transfers }),
       })
       props.onClose()
@@ -165,66 +152,24 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
           const actions = new Set(draft.actions)
           if (selected) actions.delete(action)
           else actions.add(action)
-          setDraft({ ...draft, actions, ...(actions.has('read') ? {} : { directoryListing: false, filePreview: false, fileSearch: false, fileDownload: false }) })
+          setDraft({ ...draft, actions, ...(actions.has('read') ? {} : { workspaceFiles: false }) })
         })
       }
-      const listingSelected = draft.directoryListing
-      if (listingSelected) checked.add('directoryListing')
+      const workspaceFilesSelected = draft.workspaceFiles
+      if (workspaceFilesSelected) checked.add('workspaceFiles')
       items.push({
-        id: 'directoryListing',
+        id: 'workspaceFiles',
         // This is a deployment assertion rather than an ordinary capability.
         // Keep its safety precondition inside the selectable row itself, so a
         // compact-menu activation carries the same warning as the full forms
         // and assistive technology announces it with the item.
         label: <span className="mrfw-menuCapability">
-          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.directoryListing')}</span>
-          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.directoryListingHint')}</span>
+          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.workspaceFiles')}</span>
+          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.workspaceFilesHint')}</span>
         </span>,
         disabled: saving || !draft.actions.has('read'),
       })
-      update.set('directoryListing', () => setDraft({ ...draft, directoryListing: !draft.directoryListing, ...(draft.directoryListing ? { filePreview: false, fileSearch: false, fileDownload: false } : {}) }))
-
-      const previewSelected = draft.filePreview
-      if (previewSelected) checked.add('filePreview')
-      items.push({
-        id: 'filePreview',
-        // Same assertion class as listing, extended to file contents — its
-        // warning rides inside the selectable row for the same reason.
-        label: <span className="mrfw-menuCapability">
-          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.filePreview')}</span>
-          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.filePreviewHint')}</span>
-        </span>,
-        disabled: saving || !draft.actions.has('read') || !draft.directoryListing,
-      })
-      update.set('filePreview', () => setDraft({ ...draft, filePreview: !draft.filePreview }))
-
-      const searchSelected = draft.fileSearch
-      if (searchSelected) checked.add('fileSearch')
-      items.push({
-        id: 'fileSearch',
-        // Same assertion class as preview, extended to bounded traversal and
-        // in-root ignore-file reads — same in-row warning posture.
-        label: <span className="mrfw-menuCapability">
-          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.fileSearch')}</span>
-          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.fileSearchHint')}</span>
-        </span>,
-        disabled: saving || !draft.actions.has('read') || !draft.directoryListing,
-      })
-      update.set('fileSearch', () => setDraft({ ...draft, fileSearch: !draft.fileSearch }))
-
-      const downloadSelected = draft.fileDownload
-      if (downloadSelected) checked.add('fileDownload')
-      items.push({
-        id: 'fileDownload',
-        // Same assertion class extended to whole-file pull transfers —
-        // hard-link source stability included; same in-row warning posture.
-        label: <span className="mrfw-menuCapability">
-          <span className="mrfw-menuCapabilityLabel">{t('ssh.binding.fileDownload')}</span>
-          <span className="mrfw-menuCapabilityHint">{t('ssh.binding.fileDownloadHint')}</span>
-        </span>,
-        disabled: saving || !draft.actions.has('read') || !draft.directoryListing,
-      })
-      update.set('fileDownload', () => setDraft({ ...draft, fileDownload: !draft.fileDownload }))
+      update.set('workspaceFiles', () => setDraft({ ...draft, workspaceFiles: !draft.workspaceFiles }))
 
       const peers = localBindingPeers(roots, t)
       for (const direction of ['import', 'export'] satisfies Direction[]) {
@@ -245,10 +190,7 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         }
       }
       const changed = draft.actions.size !== draft.binding.actions.length || draft.binding.actions.some(action => !draft.actions.has(action))
-        || draft.directoryListing !== (draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
-        || draft.filePreview !== (draft.binding.filePreview === 'stable-path' && draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
-        || draft.fileSearch !== (draft.binding.fileSearch === 'stable-path' && draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
-        || draft.fileDownload !== (draft.binding.fileDownload === 'stable-path' && draft.binding.directoryListing === 'stable-path' && draft.binding.actions.includes('read'))
+        || draft.workspaceFiles !== workspaceFilesEnabled(draft.binding)
         || draft.transfers.length !== (draft.binding.transfers?.length ?? 0)
         || draft.transfers.some(transfer => !draft.binding.transfers?.some(entry => entry.direction === transfer.direction
           && entry.peer.environmentId === transfer.peer.environmentId && entry.peer.rootId === transfer.peer.rootId))

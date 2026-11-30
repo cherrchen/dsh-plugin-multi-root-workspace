@@ -167,20 +167,15 @@ describe('the add-remote wizard', () => {
     const path = await screen.findByLabelText('ssh.binding.path')
     fireEvent.change(path, { target: { value: '/srv/app' } })
     fireEvent.click(screen.getByRole('checkbox', { name: 'remote.capability.write' }))
-    const listing = screen.getByRole('checkbox', { name: 'ssh.binding.directoryListing' })
-    const search = screen.getByRole('checkbox', { name: 'ssh.binding.fileSearch' })
-    const download = screen.getByRole('checkbox', { name: 'ssh.binding.fileDownload' })
-    expect(search).toHaveProperty('disabled', true)
-    expect(download).toHaveProperty('disabled', true)
-    fireEvent.click(listing)
-    fireEvent.click(search)
-    fireEvent.click(download)
-    fireEvent.click(listing)
-    expect(search).toHaveProperty('checked', false)
-    expect(download).toHaveProperty('checked', false)
-    fireEvent.click(listing)
-    fireEvent.click(search)
-    fireEvent.click(download)
+    // The merged workspace-file switch turns the four stable-path assertions
+    // on and off as one feature.
+    const workspaceFiles = screen.getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' })
+    expect(workspaceFiles).toHaveProperty('checked', false)
+    fireEvent.click(workspaceFiles)
+    expect(workspaceFiles).toHaveProperty('checked', true)
+    fireEvent.click(workspaceFiles)
+    expect(workspaceFiles).toHaveProperty('checked', false)
+    fireEvent.click(workspaceFiles)
     const bindingNext = screen.getByRole('button', { name: 'ssh.step.next' })
     expect(bindingNext).toHaveProperty('disabled', false)
     fireEvent.click(bindingNext)
@@ -193,10 +188,10 @@ describe('the add-remote wizard', () => {
       path: '/srv/app',
       actions: ['read', 'write'],
       directoryListing: 'stable-path',
+      filePreview: 'stable-path',
       fileSearch: 'stable-path',
       fileDownload: 'stable-path',
     })
-    expect(ssh.calls.find(call => call.method === 'bindingSave')?.args[2]).not.toHaveProperty('filePreview')
 
     // Step three registers the root the binding answer assigned.
     const register = await screen.findByRole('button', { name: 'wizard.register' })

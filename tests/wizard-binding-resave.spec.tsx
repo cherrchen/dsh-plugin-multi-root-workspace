@@ -63,9 +63,7 @@ describe('AddBindingWizard Back → Next resaves the same binding', () => {
     }))
 
     fireEvent.change(await screen.findByLabelText('ssh.binding.path'), { target: { value: '/srv/app' } })
-    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.directoryListing' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.fileSearch' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.fileDownload' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }))
     fireEvent.click(screen.getByRole('button', { name: 'ssh.step.next' }))
     await screen.findByRole('button', { name: 'wizard.register' })
     expect(saves).toHaveLength(1)
@@ -80,8 +78,9 @@ describe('AddBindingWizard Back → Next resaves the same binding', () => {
     expect(saves[1]!.rootId).toBe('app')
     expect(saves[1]).toMatchObject({ environmentId: 'env-prod', path: '/srv/app' })
     for (const draft of saves) {
-      expect(bindingDraftOf(draft)).toMatchObject({ fileSearch: 'stable-path', fileDownload: 'stable-path' })
-      expect(bindingDraftOf(draft)).not.toHaveProperty('filePreview')
+      expect(bindingDraftOf(draft)).toMatchObject({
+        directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+      })
     }
   })
 })
