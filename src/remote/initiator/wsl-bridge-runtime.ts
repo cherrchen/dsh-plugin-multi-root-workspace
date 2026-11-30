@@ -313,6 +313,17 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       const result = await this.personalRequest('personal.link-status', wire, wslBridgeSchemas.personalLinkStatusResult, operation, 10_000, 'personal.link-capability')
       return result.linked
     },
+    proveLink: async (input, operation) => {
+      if (input.toolEnvironmentId === undefined) throw personalLinkFailure()
+      let wire
+      try {
+        wire = wslBridgeSchemas.personalLinkStatusParams.parse(input)
+      } catch {
+        throw personalLinkFailure()
+      }
+      const result = await this.personalRequest('personal.link-status', wire, wslBridgeSchemas.personalLinkStatusResult, operation, 3_500, 'personal.link-capability')
+      return result.linked ? result.stamp : undefined
+    },
   }
 
   constructor(options: WslOptions) {

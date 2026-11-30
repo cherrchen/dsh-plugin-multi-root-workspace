@@ -27,6 +27,7 @@ export interface WslPersonalManagement {
   editAccessKey?(input: WslPersonalAccessKey, operation: WslPersonalManagementOperation): Promise<void>
   publishLink?(input: WslPersonalLinkPublish, operation: WslPersonalManagementOperation): Promise<WslLinkReceipt>
   linkStatus?(input: WslPersonalLinkStatus, operation: WslPersonalManagementOperation): Promise<boolean>
+  proveLink?(input: WslPersonalLinkStatus & { toolEnvironmentId: string }, operation: WslPersonalManagementOperation): Promise<string | undefined>
 }
 
 export type SshInitiatorRuntime = RemoteToolsManager & SshExecManager & {

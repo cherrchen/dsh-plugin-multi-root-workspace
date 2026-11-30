@@ -194,7 +194,7 @@ async function withManagementOperation<T>(
   }
 }
 
-interface WindowsWslLinkProjection {
+export interface WindowsWslLinkProjection {
   readonly store: string
   readonly digest: string
   readonly configDigest: string
@@ -203,7 +203,7 @@ interface WindowsWslLinkProjection {
 }
 
 /** Project only currently managed key targets for the selected C guest; passwords and user aliases never cross the wire. */
-function readWindowsWslLinkProjection(
+export function readWindowsWslLinkProjection(
   config: PersonalConfig,
   paths: ReturnType<typeof requireWindowsPersonal>,
   initiator: NonNullable<MultiRootRegistry['remoteInitiator']>,
@@ -263,7 +263,7 @@ function readWindowsWslLinkProjection(
   }
 }
 
-function assertWindowsWslLinkProjectionCurrent(
+export function assertWindowsWslLinkProjectionCurrent(
   paths: ReturnType<typeof requireWindowsPersonal>,
   initiator: NonNullable<MultiRootRegistry['remoteInitiator']>,
   captured: WindowsWslLinkProjection,

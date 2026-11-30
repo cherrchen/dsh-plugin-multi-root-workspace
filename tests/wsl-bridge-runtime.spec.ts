@@ -1019,7 +1019,7 @@ describe('WSL Bridge production runtime regressions', () => {
       signal.throwIfAborted()
       seen.push(`status:${environments.map(environment => environment.environmentId).join(',')}`)
       expect(params).toEqual({ store: input.store, digest: input.digest, environmentIds: ['build-01'] })
-      return true
+      return { linked: true }
     }
     const bridge = realBridge(fakeManager(), personal.management)
     const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
@@ -1028,6 +1028,27 @@ describe('WSL Bridge production runtime regressions', () => {
     await expect(runtime.personalManagement!.linkStatus!({ store: input.store, digest: input.digest, environmentIds: ['build-01'] }, personalOperation())).resolves.toBe(true)
     expect(seen).toEqual(['publish:build-01', 'status:build-01'])
     expect(JSON.stringify(input)).not.toContain('/home/alice/.ssh')
+    await runtime.disposeAll()
+  })
+
+  it('passes managed tool Link proof over the scoped status method and refuses nonmember tool ids', async () => {
+    const personal = personalFixture()
+    const stamp = 'e'.repeat(64)
+    const seen: unknown[] = []
+    ;(personal.management as { publishLink?: unknown }).publishLink = async () => { personal.calls.push('publish') }
+    ;(personal.management as { linkStatus?: unknown }).linkStatus = async (environments: readonly { environmentId: string }[], params: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      seen.push([environments.map(environment => environment.environmentId), params])
+      return { linked: true, stamp }
+    }
+    const bridge = realBridge(fakeManager(), personal.management)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const input = { store: 'a'.repeat(64), digest: 'b'.repeat(64), environmentIds: ['build-01'], toolEnvironmentId: 'build-01' }
+    await expect(runtime.personalManagement!.proveLink!(input, personalOperation())).resolves.toBe(stamp)
+    expect(seen).toEqual([[['build-01'], input]])
+    await expect(runtime.personalManagement!.proveLink!({ ...input, toolEnvironmentId: 'other-env' }, personalOperation())).rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    expect(seen).toHaveLength(1)
     await runtime.disposeAll()
   })
 

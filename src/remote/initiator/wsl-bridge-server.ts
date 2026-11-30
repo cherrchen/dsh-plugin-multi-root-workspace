@@ -35,7 +35,7 @@ export interface WslGuestPersonalManagement {
   installHelper?(environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal): Promise<ManagementHelperRecord>
   editAccessKey?(environment: RemoteEnvironment, params: WslPersonalAccessKey, signal: AbortSignal): Promise<void>
   publishLink?(environments: readonly RemoteEnvironment[], params: WslPersonalLinkPublish, signal: AbortSignal): Promise<WslLinkReceipt>
-  linkStatus?(environments: readonly RemoteEnvironment[], params: WslPersonalLinkStatus, signal: AbortSignal): Promise<boolean>
+  linkStatus?(environments: readonly RemoteEnvironment[], params: WslPersonalLinkStatus, signal: AbortSignal): Promise<{ linked: boolean; stamp?: string }>
 }
 
 const fixed = (error: unknown): never => { throw encodeWslBridgeError(error) }
@@ -265,7 +265,7 @@ export class WslBridgeServer {
             return environment
           })
           const linked = await this.runPersonal(signal, scope => management.linkStatus!(environments, params, scope))
-          return personalResult({ linked }, wslBridgeSchemas.personalLinkStatusResult, 'ssh-config-link-failed')
+          return personalResult(linked, wslBridgeSchemas.personalLinkStatusResult, 'ssh-config-link-failed')
         }
         case 'personal.aliases': {
           wslBridgeSchemas.empty.parse(raw)

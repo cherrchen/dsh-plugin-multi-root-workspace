@@ -205,3 +205,39 @@ export function restoreWindowsSshConfig(receipt: WindowsLinkReceipt, home = home
     rethrowFixed(error)
   }
 }
+
+/** Read-only proof that the first effective user ssh_config directive is exactly this store's managed Include. */
+export function proveWindowsManagedUserInclude(credentialRoot: string, home = homedir()): { readonly stamp: string } {
+  const stampState = (state: WindowsFileState): Record<string, string> => ({
+    volumeSerial: String(state.volumeSerial), fileIndex: String(state.fileIndex), lastWrite: String(state.lastWrite),
+    change: String(state.change), size: String(state.size), links: String(state.links),
+  })
+  try {
+    const path = userConfigPath(home)
+    const files = openWindowsPersonalFiles(path)
+    let stable: StableBytes | undefined
+    try {
+      stable = readStableBytes(files, path, INSTALLED_LIMIT)
+    } finally {
+      files.close()
+    }
+    if (stable === undefined) throw linkFailed()
+    try {
+      let text = ''
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(stable.bytes)
+      } catch {
+        throw linkFailed()
+      }
+      if (stable.bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) || text.includes('\0')) throw linkFailed()
+      const first = text.split(/\r?\n/u).map(line => line.trim()).find(line => line !== '' && !line.startsWith('#'))
+      if (first !== windowsManagedIncludeLine(credentialRoot)) throw linkFailed()
+      return { stamp: sha256(Buffer.from(JSON.stringify([sha256(stable.bytes), stampState(stable.state)]))) }
+    } finally {
+      stable.bytes.fill(0)
+    }
+  } catch (error) {
+    if (error instanceof ManifestError && error.code === 'ssh-config-link-failed') throw error
+    throw linkFailed()
+  }
+}

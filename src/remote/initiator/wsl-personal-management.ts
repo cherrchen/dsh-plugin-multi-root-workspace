@@ -20,7 +20,8 @@ import { scanManagementHostKeys } from './management-host-key-scan.ts'
 import type { WslGuestPersonalManagement } from './wsl-bridge-server.ts'
 import { editManagementAccessKey } from './management-access-key.ts'
 import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalIdentity, WslPersonalInstallHelper, WslPersonalLinkPublish } from './wsl-bridge-wire.ts'
-import { publishWslPersonalLink, wslPersonalLinkStatus, type WslLinkTarget } from './wsl-personal-link.ts'
+import { publishWslPersonalLink, readWslPersonalLinkProof, wslPersonalLinkStatus, type WslLinkTarget } from './wsl-personal-link.ts'
+import { requireEffectiveManagedSshConfig } from './managed-link-effective.ts'
 
 const CONFIG_LIMIT = 1024 * 1024
 const KNOWN_HOSTS_LIMIT = 8 * 1024 * 1024
@@ -680,7 +681,33 @@ export function createWslGuestPersonalManagement(input: GuestFiles, options: { r
     publishLink: async (environments, params, signal) => await publishGuestLink(files, environments, params, signal),
     linkStatus: async (environments, params, signal) => {
       signal.throwIfAborted()
-      return wslPersonalLinkStatus(files, params.store, params.digest, environments)
+      if (params.toolEnvironmentId === undefined) return { linked: wslPersonalLinkStatus(files, params.store, params.digest, environments) }
+      const before = readWslPersonalLinkProof(files, params.store, params.digest, environments)
+      const environment = environments.find(entry => entry.environmentId === params.toolEnvironmentId)
+      if (before === undefined || environment === undefined) return { linked: false }
+      const keyPath = posix.join(before.generationPath, `id-${environment.environmentId}`)
+      const knownHostsPath = posix.join(before.generationPath, `kh-${environment.environmentId}`)
+      const base = guestIdentityOptions(files, signal, undefined, knownHostsPath)
+      const options: SshIdentityOptions = {
+        ...base,
+        exec: async (file, args, inputText) => {
+          signal.throwIfAborted()
+          const result = await base.exec(file, args, inputText)
+          if (file === 'ssh' && args[0] === '-G') requireEffectiveManagedSshConfig(result.stdout, keyPath)
+          return result
+        },
+      }
+      let identity
+      try {
+        identity = await verifySshHostIdentity(environment, options)
+      } catch (error) {
+        if (signal.aborted) throw error
+        return { linked: false }
+      }
+      if (identity.globalKnownHostsFiles.length !== 0 || identity.knownHostsFiles.length !== 1 || identity.knownHostsFiles[0] !== knownHostsPath) return { linked: false }
+      signal.throwIfAborted()
+      const after = readWslPersonalLinkProof(files, params.store, params.digest, environments)
+      return after?.stamp === before.stamp ? { linked: true, stamp: before.stamp } : { linked: false }
     },
     ...(options.helperArtifact === undefined ? {} : {
       installHelper: async (environment: RemoteEnvironment, params: WslPersonalInstallHelper, signal: AbortSignal) =>

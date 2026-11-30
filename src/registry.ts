@@ -1884,7 +1884,7 @@ export class MultiRootRegistry extends Service {
       const verified = await Promise.race([this.remotePlane.verifiedAddTarget(key, ref, verification), stopped.promise])
       const result = await this.serialize(key, async () => {
         if (verification.aborted || this.disposed) throw refused()
-        return await this.remotePlane.commitAdd(key, ref, verified.digest, verified.verifiedTarget, this.operationEpoch!)
+        return await this.remotePlane.commitAdd(key, ref, verified.digest, verified.verifiedTarget, this.operationEpoch!, verified.proofs)
       })
       this.notifyRemoteChange()
       return result
@@ -1989,13 +1989,27 @@ export class MultiRootRegistry extends Service {
       deny('tool-capped', `tool "${request.toolName}" is capped to read-only and cannot ${request.purpose === 'transfer' ? 'transfer to a remote root' : `${request.purpose} a remote root`}`)
     }
     trace('narrowed')
+    const follower = this.client
     const args = { purpose: request.purpose, endpoints: [...request.endpoints], manifestDigest: this.remotePlane.manifestDigest! }
-    const admission = this.client
+    let followerProofs: import('./remote/plane.ts').WindowsManagedToolProofs | undefined
+    if (follower !== undefined && process.platform === 'win32') {
+      followerProofs = await this.remotePlane.prepareWindowsManagedToolLinks(args.endpoints.map(({ environmentId }) => environmentId), AbortSignal.timeout(4_000))
+      if (this.disposed || this.client !== follower || this.remotePlane.manifestDigest !== args.manifestDigest) {
+        deny('config-digest-mismatch', 'the follower remote admission state changed before the owner request')
+      }
+    }
+    const admission = follower !== undefined
       ? remoteAdmitSchema.parse(await this.remotePlane.remoteRequest('remote-admit', [key, args])) as import('./remote/contract.ts').RemoteAdmission
       : await this.admitRemoteOperation(key, args)
     if (admission.epoch !== this.remoteEpoch()) deny('stale-epoch', 'the remote admission epoch does not match the live channel')
     try {
       this.remotePlane.validateWindowsAdmissionCurrent()
+      if (follower !== undefined && process.platform === 'win32') {
+        if (this.disposed || this.client !== follower || this.remotePlane.manifestDigest !== args.manifestDigest) {
+          deny('config-digest-mismatch', 'the follower remote admission state changed before the owner request')
+        }
+        this.remotePlane.validateWindowsManagedFollowerAdmission(key, args.purpose, admission, followerProofs)
+      }
     } catch (error) {
       deny((error as { code?: string }).code ?? 'remote-unavailable', error instanceof Error ? error.message : String(error))
     }
@@ -2041,10 +2055,17 @@ export class MultiRootRegistry extends Service {
    * are reclassified — the live check v1 admission runs — and `local`
    * endpoints resolve through {@link admittedLocalRecord}.
    */
-  private async admitRemoteOperation(key: string, args: Parameters<RemoteControlPlane['admit']>[1]): Promise<import('./remote/contract.ts').RemoteAdmission> {
+  private async admitRemoteOperation(key: string, args: Parameters<RemoteControlPlane['admit']>[1], signal?: AbortSignal): Promise<import('./remote/contract.ts').RemoteAdmission> {
+    const proofSignal = process.platform === 'win32'
+      ? AbortSignal.any([AbortSignal.timeout(4_000), ...(signal === undefined ? [] : [signal])])
+      : undefined
+    const proofs = proofSignal === undefined
+      ? undefined
+      : await this.remotePlane.prepareWindowsManagedToolLinks(args.endpoints.map(({ environmentId }) => environmentId), proofSignal)
     return await this.serialize(key, async () => {
       if (args.endpoints.some(endpoint => endpoint.environmentId === 'local')) await this.reclassify(key)
-      return this.remotePlane.admit(key, args, this.operationEpoch!, rootId => this.admittedLocalRecord(key, rootId))
+      if (proofSignal?.aborted) throw new RemoteAdmissionError('authority-timeout', 'remote admission proof expired before consumption')
+      return this.remotePlane.admit(key, args, this.operationEpoch!, rootId => this.admittedLocalRecord(key, rootId), proofs)
     })
   }
 
@@ -2139,7 +2160,7 @@ export class MultiRootRegistry extends Service {
       case 'remote-add': return await this.addRemote(primary, args[1] as RemoteEndpointRef, signal)
       case 'remote-remove': return await this.removeRemote(primary, args[1] as RemoteEndpointRef, signal)
       case 'remote-withhold': await this.withholdRemote(primary, args[1] as RemoteEndpointRef, String(args[2]), signal); return null
-      case 'remote-admit': return await this.admitRemoteOperation(key, args[1] as Parameters<RemoteControlPlane['admit']>[1])
+      case 'remote-admit': return await this.admitRemoteOperation(key, args[1] as Parameters<RemoteControlPlane['admit']>[1], signal)
       default: throw new RemoteAdmissionError('unknown-method', `unsupported remote method ${method}`)
     }
   }

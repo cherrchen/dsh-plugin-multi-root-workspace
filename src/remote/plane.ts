@@ -5,6 +5,7 @@
  * medium, and operation queue but never the v1 records.
  */
 import { createHash, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { openAuthorityStorage } from '../compat/authority-storage.ts'
@@ -54,7 +55,19 @@ export interface RemoteLiveConfig {
   readonly initiator?: WindowsInitiatorIdentity | undefined
 }
 
+export type WindowsManagedToolProofs = ReadonlyMap<string, () => string>
+
 type Medium = ReturnType<typeof storeIdentity>
+
+function remoteAuthorizationFingerprint(key: string, purpose: RemotePurpose, endpoints: readonly AdmittedRemoteEndpoint[], linkStamps: ReadonlyMap<string, string>): string {
+  const identities = endpoints.map(endpoint => {
+    const local = endpoint.localRoot
+    if (local !== null) return [endpoint.environmentId, endpoint.rootId, local.path, local.access, local.incarnation]
+    const stamp = linkStamps.get(endpoint.environmentId)
+    return [endpoint.environmentId, endpoint.rootId, endpoint.incarnation, endpoint.bindingDigest, endpoint.verifiedTarget, ...(stamp === undefined ? [] : [stamp])]
+  })
+  return createHash('sha256').update(JSON.stringify([key, purpose, identities])).digest('hex')
+}
 
 /** Evaluate the row config once at construction; failures map to a remote-only state. */
 export class RemoteControlPlane {
@@ -350,6 +363,7 @@ export class RemoteControlPlane {
               manifest: loaded.manifest,
               logger: { debug: message => this.logger.debug?.(message), warn: message => this.logger.warn(message) },
               initiator,
+              ...(this.config?.credentialRoot === undefined ? {} : { managedKnownHostsFile: join(this.config.credentialRoot, 'known_hosts').replaceAll('\\', '/') }),
               ...(this.windowsSshGate?.() === undefined ? {} : { gate: this.windowsSshGate()! }),
             })
           } else {
@@ -497,21 +511,143 @@ export class RemoteControlPlane {
     }
   }
 
-  /** Until protected Link proof exists, never admit or register a Windows managed-credential environment as a tool target. */
-  private requireWindowsManagedToolLink(environmentId: string): void {
-    if (process.platform !== 'win32' || !this.enabled || this.mode !== 'personal') return
+  private static windowsManagedLinkRefusal(): RemoteAdmissionError {
+    return new RemoteAdmissionError('ssh-config-not-linked', 'Windows managed SSH tools require the protected configuration link')
+  }
+
+  private static windowsManagedConfigMismatch(): RemoteAdmissionError {
+    return new RemoteAdmissionError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+  }
+
+  /**
+   * Prepare bounded managed-Link proofs outside the registry operation queue.
+   * Each closure is single-generation evidence: it re-checks the exact plane,
+   * initiator, runtime, protected selection/config facts, and backend file or
+   * guest proof stamp before surrendering only an opaque stamp.
+   */
+  async prepareWindowsManagedToolLinks(ids: readonly string[], signal: AbortSignal): Promise<WindowsManagedToolProofs | undefined> {
+    if (process.platform !== 'win32' || !this.enabled || this.mode !== 'personal') return undefined
+    const environmentIds = [...new Set(ids.filter(id => id !== 'local'))]
+    const proofs = new Map<string, () => string>()
+    if (environmentIds.length === 0) return proofs
+    const snapshot = this.personalSnapshot
+    const initiator = this.liveInitiator
+    const credentialRoot = this.config?.credentialRoot
+    const runtime = initiator === undefined ? undefined : this.windowsRuntimeFor(initiator)
+    const refuse = (error?: unknown): (() => string) => () => {
+      signal.throwIfAborted()
+      if (error instanceof RemoteAdmissionError && error.code === 'config-digest-mismatch') throw error
+      throw RemoteControlPlane.windowsManagedLinkRefusal()
+    }
+    if (snapshot === undefined || initiator === undefined || credentialRoot === undefined || runtime === undefined) {
+      for (const id of environmentIds) proofs.set(id, refuse())
+      return proofs
+    }
+    const assertPlaneCurrent = (): void => {
+      signal.throwIfAborted()
+      if (this.personalSnapshot !== snapshot || this.liveInitiator !== initiator || this.windowsRuntimeFor(initiator) !== runtime) {
+        throw RemoteControlPlane.windowsManagedConfigMismatch()
+      }
+      this.validateWindowsAdmissionCurrent()
+    }
+    let config
+    try {
+      config = loadWindowsPersonalConfigForSnapshot(snapshot)
+    } catch {
+      for (const id of environmentIds) proofs.set(id, refuse(RemoteControlPlane.windowsManagedConfigMismatch()))
+      return proofs
+    }
+    for (const id of environmentIds) {
+      const record = config.environments.find(entry => entry.environmentId === id)
+      if (record?.credential.kind !== 'managed') continue
+      const environment = snapshot.manifest.environments.find(entry => entry.environmentId === id)
+      if (environment === undefined) {
+        proofs.set(id, refuse(RemoteControlPlane.windowsManagedConfigMismatch()))
+        continue
+      }
+      try {
+        assertPlaneCurrent()
+        if (initiator.kind === 'windows-openssh') {
+          const { proveWindowsOpenSshToolLink } = await import('./initiator/windows-openssh-runtime.ts')
+          const proof = await proveWindowsOpenSshToolLink(config, record, environment, credentialRoot, { signal, assertCurrent: assertPlaneCurrent })
+          proofs.set(id, () => {
+            assertPlaneCurrent()
+            try {
+              proof.assertCurrent()
+            } catch (error) {
+              if (error instanceof RemoteAdmissionError) throw error
+              throw RemoteControlPlane.windowsManagedLinkRefusal()
+            }
+            return proof.stamp
+          })
+        } else {
+          const endpoints = await import('./personal/windows-endpoints.ts')
+          const paths = { personalPath: snapshot.path, credentialRoot }
+          const captured = endpoints.readWindowsWslLinkProjection(config, paths, initiator, false)
+          if (!captured.environmentIds.includes(id)) throw RemoteControlPlane.windowsManagedLinkRefusal()
+          const management = runtime.personalManagement
+          if (management?.proveLink === undefined) throw RemoteControlPlane.windowsManagedLinkRefusal()
+          const stamp = await management.proveLink({
+            store: captured.store,
+            digest: captured.digest,
+            environmentIds: [...captured.environmentIds],
+            toolEnvironmentId: id,
+          }, { signal, assertCurrent: assertPlaneCurrent })
+          if (stamp === undefined) throw RemoteControlPlane.windowsManagedLinkRefusal()
+          proofs.set(id, () => {
+            assertPlaneCurrent()
+            try {
+              endpoints.assertWindowsWslLinkProjectionCurrent(paths, initiator, captured)
+            } catch {
+              throw RemoteControlPlane.windowsManagedConfigMismatch()
+            }
+            return stamp
+          })
+        }
+      } catch (error) {
+        proofs.set(id, refuse(error))
+      }
+    }
+    return proofs
+  }
+
+  /** Validate follower proofs against the owner-admitted fingerprint without probing after the ordered reply. */
+  validateWindowsManagedFollowerAdmission(key: string, purpose: RemotePurpose, admission: RemoteAdmission, proofs: WindowsManagedToolProofs | undefined): void {
+    this.validateWindowsAdmissionCurrent()
+    const stamps = new Map<string, string>()
+    for (const endpoint of admission.endpoints) {
+      if (endpoint.environmentId === 'local') continue
+      const stamp = this.requireWindowsManagedToolLink(endpoint.environmentId, proofs)
+      if (stamp !== undefined) stamps.set(endpoint.environmentId, stamp)
+    }
+    if (stamps.size !== 0 && remoteAuthorizationFingerprint(key, purpose, admission.endpoints, stamps) !== admission.authorizationFingerprint) {
+      throw RemoteControlPlane.windowsManagedConfigMismatch()
+    }
+  }
+
+  /** Require fresh managed-Link evidence for a Windows managed-credential tool target; aliases remain unproven. */
+  private requireWindowsManagedToolLink(environmentId: string, proofs?: WindowsManagedToolProofs): string | undefined {
+    if (process.platform !== 'win32' || !this.enabled || this.mode !== 'personal') return undefined
     const snapshot = this.personalSnapshot
     if (snapshot === undefined) throw new RemoteAdmissionError('remote-unavailable', 'the protected Windows SSH configuration is unavailable')
     let managed: boolean
     try {
       const record = loadWindowsPersonalConfigForSnapshot(snapshot).environments.find(entry => entry.environmentId === environmentId)
-      if (record === undefined) throw new RemoteAdmissionError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+      if (record === undefined) throw RemoteControlPlane.windowsManagedConfigMismatch()
       managed = record.credential.kind === 'managed'
     } catch {
-      throw new RemoteAdmissionError('config-digest-mismatch', 'the protected Windows personal SSH state no longer matches the admitted generation')
+      throw RemoteControlPlane.windowsManagedConfigMismatch()
     }
     this.validateWindowsAdmissionCurrent()
-    if (managed) throw new RemoteAdmissionError('ssh-config-not-linked', 'Windows managed SSH tools require the protected configuration link')
+    if (!managed) return undefined
+    const verified = proofs?.get(environmentId)
+    if (verified === undefined) throw RemoteControlPlane.windowsManagedLinkRefusal()
+    try {
+      return verified()
+    } catch (error) {
+      if (error instanceof RemoteAdmissionError) throw error
+      throw RemoteControlPlane.windowsManagedLinkRefusal()
+    }
   }
 
   /** Revalidate the protected Windows facts at an owner admission/commit boundary. */
@@ -568,13 +704,13 @@ export class RemoteControlPlane {
    * Re-checks the binding against the current manifest: a manifest or record
    * change during the verify window is refused rather than written.
    */
-  async commitAdd(key: string, ref: RemoteEndpointRef, digest: string, verifiedTarget: RemoteGrant['verifiedTarget'], epoch: string): Promise<RemoteSnapshotReply> {
+  async commitAdd(key: string, ref: RemoteEndpointRef, digest: string, verifiedTarget: RemoteGrant['verifiedTarget'], epoch: string, proofs?: WindowsManagedToolProofs): Promise<RemoteSnapshotReply> {
     this.requireOwner()
     const found = findBinding(this.manifest!, key, ref)
     if (found === undefined || bindingDigest(found.environment, found.binding) !== digest) {
       throw new RemoteAdmissionError('binding-changed', 'the deployment binding changed while the endpoint was being verified; retry the add')
     }
-    this.requireWindowsManagedToolLink(ref.environmentId)
+    this.requireWindowsManagedToolLink(ref.environmentId, proofs)
     const grants = this.grantsOf(key)
     const existing = grants.findIndex(grant => grant.environmentId === ref.environmentId && grant.rootId === ref.rootId)
     const record: RemoteGrant = {
@@ -626,6 +762,7 @@ export class RemoteControlPlane {
     request: { purpose: RemotePurpose; endpoints: readonly RemoteEndpointRef[]; manifestDigest: string },
     epoch: string,
     localRecord: (rootId: string) => AdmittedLocalRoot,
+    proofs?: WindowsManagedToolProofs,
   ): RemoteAdmission {
     this.requireReady()
     if (request.manifestDigest !== this.manifestDigest) {
@@ -633,11 +770,10 @@ export class RemoteControlPlane {
     }
     const manifest = this.manifest!
     const grants = this.grantsOf(key)
-    const identities: unknown[] = []
+    const linkStamps = new Map<string, string>()
     const admitted = (ref: RemoteEndpointRef): AdmittedRemoteEndpoint => {
       if (ref.environmentId === 'local') {
         const localRoot = localRecord(ref.rootId)
-        identities.push([ref.environmentId, ref.rootId, localRoot.path, localRoot.access, localRoot.incarnation])
         return { environmentId: 'local', rootId: ref.rootId, displayPath: ref.rootId, verifiedTarget: null, bindingDigest: null, environmentDigest: null, configVersion: null, localRoot }
       }
       const grant = grants.find(candidate => candidate.environmentId === ref.environmentId && candidate.rootId === ref.rootId)
@@ -645,8 +781,8 @@ export class RemoteControlPlane {
       const state = grantState(manifest, key, grant)
       if (state === 'revoked') throw new RemoteAdmissionError('endpoint-revoked', `the remote grant for ${ref.environmentId}:${ref.rootId} was revoked`)
       if (state === 'withheld') throw new RemoteAdmissionError('endpoint-withheld', `the remote grant for ${ref.environmentId}:${ref.rootId} is withheld pending re-registration`)
-      this.requireWindowsManagedToolLink(ref.environmentId)
-      identities.push([ref.environmentId, ref.rootId, grant.grantId ?? grant.addedAt, grant.bindingDigest, grant.verifiedTarget])
+      const linkStamp = this.requireWindowsManagedToolLink(ref.environmentId, proofs)
+      if (linkStamp !== undefined) linkStamps.set(ref.environmentId, linkStamp)
       return {
         environmentId: ref.environmentId, rootId: ref.rootId, displayPath: grant.displayPath,
         verifiedTarget: grant.verifiedTarget, bindingDigest: grant.bindingDigest, configVersion: grant.configVersion,
@@ -691,7 +827,7 @@ export class RemoteControlPlane {
       }
       endpoints = [endpoint]
     }
-    const authorizationFingerprint = createHash('sha256').update(JSON.stringify([key, request.purpose, identities])).digest('hex')
+    const authorizationFingerprint = remoteAuthorizationFingerprint(key, request.purpose, endpoints, linkStamps)
     return { decision: 'admit', epoch, authorizationFingerprint, primary: key, endpoints }
   }
 
@@ -700,11 +836,12 @@ export class RemoteControlPlane {
     key: string,
     ref: RemoteEndpointRef,
     signal: AbortSignal,
-  ): Promise<{ digest: string; verifiedTarget: RemoteGrant['verifiedTarget'] }> {
+  ): Promise<{ digest: string; verifiedTarget: RemoteGrant['verifiedTarget']; proofs?: WindowsManagedToolProofs }> {
     this.requireOwner()
     const found = findBinding(this.manifest!, key, ref)
     if (found === undefined) throw new RemoteAdmissionError('binding-not-authorized', `no deployment binding authorizes ${ref.environmentId}:${ref.rootId} for this primary root`)
-    this.requireWindowsManagedToolLink(ref.environmentId)
+    const beforeProofs = process.platform === 'win32' ? await this.prepareWindowsManagedToolLinks([ref.environmentId], signal) : undefined
+    const beforeStamp = this.requireWindowsManagedToolLink(ref.environmentId, beforeProofs)
     if (this.verifier === undefined) throw new RemoteAdmissionError('endpoint-unverifiable', 'no remote endpoint verifier is configured; remote endpoints cannot be registered')
     const verified = await this.verifier.verify(found.environment, found.binding, signal)
     if (verified.platform !== found.environment.platform) {
@@ -713,7 +850,14 @@ export class RemoteControlPlane {
     if (verified.target === undefined || (verified.target.kind !== 'object' && verified.target.kind !== 'path') || typeof verified.target.value !== 'string' || verified.target.value === '' || verified.target.value.length > 512) {
       throw new RemoteAdmissionError('endpoint-unverifiable', 'the endpoint verifier did not return a usable target identity')
     }
-    return { digest: bindingDigest(found.environment, found.binding), verifiedTarget: verified.target }
+    let proofs: WindowsManagedToolProofs | undefined
+    if (beforeStamp !== undefined) {
+      this.requireWindowsManagedToolLink(ref.environmentId, beforeProofs)
+      proofs = await this.prepareWindowsManagedToolLinks([ref.environmentId], signal)
+      const afterStamp = this.requireWindowsManagedToolLink(ref.environmentId, proofs)
+      if (afterStamp !== beforeStamp) throw RemoteControlPlane.windowsManagedLinkRefusal()
+    }
+    return { digest: bindingDigest(found.environment, found.binding), verifiedTarget: verified.target, ...(proofs === undefined ? {} : { proofs }) }
   }
 
   /**

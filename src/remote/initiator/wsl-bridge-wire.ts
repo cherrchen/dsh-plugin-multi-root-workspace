@@ -117,7 +117,7 @@ const personalAccessKeyParams = z.object({
 }).strict()
 
 const linkEnvironmentIds = z.array(environmentId).max(20).refine(ids => new Set(ids).size === ids.length)
-const personalLinkStatusParams = z.object({ store: digest, digest, environmentIds: linkEnvironmentIds }).strict()
+const personalLinkStatusParams = z.object({ store: digest, digest, environmentIds: linkEnvironmentIds, toolEnvironmentId: environmentId.optional() }).strict().refine(value => value.toolEnvironmentId === undefined || value.environmentIds.includes(value.toolEnvironmentId))
 const personalLinkPublishParams = z.object({
   store: digest,
   digest,
@@ -168,7 +168,7 @@ export const wslBridgeSchemas = {
   personalLinkStatusParams,
   personalLinkPublishParams,
   personalLinkReceipt,
-  personalLinkStatusResult: z.object({ linked: z.boolean() }).strict(),
+  personalLinkStatusResult: z.object({ linked: z.boolean(), stamp: digest.optional() }).strict(),
   personalTestResult: z.object({
     platform: z.enum(['linux', 'darwin', 'unsupported']),
     nodePath: z.string().max(4096).optional(),

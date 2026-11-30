@@ -13,10 +13,14 @@ import { HelperInstallError } from '../personal/helper-error.ts'
 import { openWindowsOpenSshControl } from './windows-openssh-control.ts'
 import { openWindowsPersonalFiles } from '../personal/windows-config-file.ts'
 import { proveWindowsManagedSshFiles } from '../personal/windows-ssh-files.ts'
+import { proveWindowsManagedUserInclude } from '../personal/windows-config-link.ts'
+import { WindowsCredentialStore } from '../personal/windows-credentials.ts'
+import { requireEffectiveManagedSshConfig } from './managed-link-effective.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
 import { SftpClient } from '../sftp.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshFixtureOptions, windowsOpenSshSessionArgs } from './windows-openssh.ts'
 import type { WindowsInitiatorIdentity } from './identity.ts'
+import type { RemoteEnvironment } from '../manifest.ts'
 import { browseManagementDirectories } from './management-directory-listing.ts'
 import { scanManagementHostKeys } from './management-host-key-scan.ts'
 import { helperInstallUnexpectedError, type ManagementHelperRecord } from './management-helper-install.ts'
@@ -165,6 +169,65 @@ function managementEnvironment(environment: PersonalEnvironment, initiator: Wind
 
 async function verifyPersonalIdentity(environment: PersonalEnvironment, initiator: WindowsInitiatorIdentity, testing?: WindowsOpenSshRuntimeOptions['testing']): Promise<void> {
   await verifySshHostIdentity(managementEnvironment(environment, initiator), windowsIdentityOptions(testing))
+}
+
+/**
+ * Prove that ordinary user OpenSSH resolution of one managed alias is still
+ * exactly the protected key/known_hosts pair. This performs no network dial:
+ * only `ssh -G` plus the shared offline keygen identity checks.
+ */
+export async function proveWindowsOpenSshToolLink(
+  config: PersonalConfig,
+  record: PersonalEnvironment,
+  environment: RemoteEnvironment,
+  credentialRoot: string,
+  operation: { readonly signal: AbortSignal; assertCurrent(): void },
+): Promise<{ readonly stamp: string; assertCurrent(): void }> {
+  const read = (): { readonly managed: ReturnType<typeof proveWindowsManagedSshFiles>; readonly stamp: string; readonly keyPath: string } => {
+    const credential = record.credential
+    if (credential.kind !== 'managed') throw new SshEnvironmentError('ssh-config-not-linked', 'Windows managed SSH tools require the protected configuration link')
+    const managed = proveWindowsManagedSshFiles(config, record, credentialRoot)
+    const { stamp: userStamp } = proveWindowsManagedUserInclude(credentialRoot)
+    const metadata = new WindowsCredentialStore(credentialRoot, undefined, undefined, false).list()
+    const original = metadata.find(entry => entry.id === credential.credentialId)
+    const keyId = credential.accessKeyId ?? credential.credentialId
+    const selected = metadata.find(entry => entry.id === keyId)
+    if (original === undefined || selected?.kind !== 'key'
+      || (credential.accessKeyId !== undefined && (selected.purpose !== 'access-key' || selected.environmentId !== record.environmentId))) {
+      throw new SshEnvironmentError('ssh-config-not-linked', 'Windows managed SSH tools require the protected configuration link')
+    }
+    return {
+      managed,
+      keyPath: win32.join(credentialRoot, 'keys', keyId),
+      stamp: JSON.stringify([managed.stamp, userStamp, { id: selected.id, purpose: selected.purpose, environmentId: selected.environmentId }]),
+    }
+  }
+  operation.assertCurrent()
+  const before = read()
+  const base = windowsVerificationExec(undefined)
+  const normalizePath = (value: string): string => win32.normalize(value).toLowerCase()
+  const options = {
+    ...windowsIdentityOptions(undefined, before.managed),
+    exec: (async (file: string, args: readonly string[], input?: WindowsExecInput) => {
+      operation.signal.throwIfAborted()
+      const result = await base(file, args, input)
+      if (file === 'ssh' && args[0] === '-G') requireEffectiveManagedSshConfig(result.stdout, before.keyPath, normalizePath)
+      return result
+    }) as WindowsExec,
+  }
+  const identity = await verifySshHostIdentity(environment, options)
+  const expectedKnownHosts = normalizePath(before.managed.knownHostsFile)
+  if (identity.globalKnownHostsFiles.length !== 0 || identity.knownHostsFiles.length !== 1
+    || normalizePath(mapWindowsKnownHostsFile(identity.knownHostsFiles[0]!)) !== expectedKnownHosts) {
+    throw new SshEnvironmentError('host-identity-unverifiable', 'the managed known_hosts file could not be verified')
+  }
+  const assertCurrent = (): void => {
+    operation.assertCurrent()
+    operation.signal.throwIfAborted()
+    if (read().stamp !== before.stamp) throw new Error('managed SSH link changed')
+  }
+  assertCurrent()
+  return { stamp: before.stamp, assertCurrent }
 }
 
 /** Verify one explicit temporary management config/known_hosts pair through the same shared identity proof. */

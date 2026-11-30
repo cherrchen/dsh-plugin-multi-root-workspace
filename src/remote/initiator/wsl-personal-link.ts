@@ -914,14 +914,14 @@ export async function publishWslPersonalLink(
   throw linkFailed()
 }
 
-export function wslPersonalLinkStatus(
+export function readWslPersonalLinkProof(
   input: { readonly home: string; readonly requireNativeFs?: boolean },
   store: string,
   expectedDigest: string,
   environments: readonly RemoteEnvironment[],
-): boolean {
+): { readonly stamp: string; readonly generationPath: string } | undefined {
   try {
-    if (!hex64.test(store) || !hex64.test(expectedDigest)) return false
+    if (!hex64.test(store) || !hex64.test(expectedDigest)) return undefined
     const base = prepareContext(input, false)
     const uid = base.uid
     const assertBaseDirectories = (): boolean => {
@@ -932,40 +932,40 @@ export function wslPersonalLinkStatus(
       assertSameDirectory(base.root, base.rootStamp, uid)
       return true
     }
-    if (!assertBaseDirectories()) return false
+    if (!assertBaseDirectories()) return undefined
     const stable = readStable(base)
-    if (stable === undefined || stable.store !== store || stable.digest !== expectedDigest) return false
+    if (stable === undefined || stable.store !== store || stable.digest !== expectedDigest) return undefined
     const generationPath = posix.join(base.root, stable.generation)
     const generationStamp = assertPrivateDirectory(generationPath, uid, base.rootStamp.dev)
     const entries = generationEntries(base, stable.generation)
     const expectedNames = stable.records.flatMap(record => [`id-${record.id}`, `kh-${record.id}`]).sort()
-    if (JSON.stringify([...entries.keys()].sort()) !== JSON.stringify(expectedNames)) return false
-    if (environments.length !== stable.records.length || new Set(environments.map(environment => environment.environmentId)).size !== environments.length) return false
+    if (JSON.stringify([...entries.keys()].sort()) !== JSON.stringify(expectedNames)) return undefined
+    if (environments.length !== stable.records.length || new Set(environments.map(environment => environment.environmentId)).size !== environments.length) return undefined
     const bound = new Map(environments.map(environment => [environment.environmentId, environment]))
     const records: WslPersonalLinkProjectionRecord[] = []
     for (const row of stable.records) {
       const environment = bound.get(row.id)
       if (environment === undefined || environment.connection.host !== `dsh-${row.id}` || environment.account !== row.account
         || environment.personalIdentity === undefined || environment.personalIdentity.hostname !== row.hostname
-        || environment.personalIdentity.port !== row.port || !hex64.test(environment.personalIdentity.credentialDigest)) return false
+        || environment.personalIdentity.port !== row.port || !hex64.test(environment.personalIdentity.credentialDigest)) return undefined
       let key: PinnedFile | undefined
       let known: PinnedFile | undefined
       let canonical: Buffer | undefined
       try {
         key = readPinnedFile(posix.join(generationPath, `id-${row.id}`), KEY_LIMIT, uid)
-        if (key.bytes.length === 0 || !sameFileStamp(entries.get(`id-${row.id}`)!.stamp, key.stamp)) return false
+        if (key.bytes.length === 0 || !sameFileStamp(entries.get(`id-${row.id}`)!.stamp, key.stamp)) return undefined
         known = readPinnedFile(posix.join(generationPath, `kh-${row.id}`), KNOWN_HOST_LIMIT + 1, uid)
-        if (!sameFileStamp(entries.get(`kh-${row.id}`)!.stamp, known.stamp)) return false
+        if (!sameFileStamp(entries.get(`kh-${row.id}`)!.stamp, known.stamp)) return undefined
         let text: string
         try {
           text = new TextDecoder('utf-8', { fatal: true }).decode(known.bytes)
         } catch {
-          return false
+          return undefined
         }
-        if (!text.endsWith('\n') || text.slice(0, -1).includes('\n') || text.slice(0, -1).includes('\r')) return false
+        if (!text.endsWith('\n') || text.slice(0, -1).includes('\n') || text.slice(0, -1).includes('\r')) return undefined
         const knownHost = text.slice(0, -1)
         canonical = Buffer.from(`${knownHost}\n`, 'utf8')
-        if (!known.bytes.equals(canonical)) return false
+        if (!known.bytes.equals(canonical)) return undefined
         validateKnownHost(environment, knownHost)
         records.push({
           environmentId: row.id,
@@ -983,25 +983,36 @@ export function wslPersonalLinkStatus(
         canonical?.fill(0)
       }
     }
-    if (wslPersonalLinkProjectionDigest(records) !== expectedDigest) return false
+    if (wslPersonalLinkProjectionDigest(records) !== expectedDigest) return undefined
     const stableNow = readPinnedFile(base.stablePath, LINK_LIMIT, uid)
     try {
-      if (!sameFileStamp(stable.file.stamp, stableNow.stamp) || !stableNow.bytes.equals(stable.file.bytes)) return false
+      if (!sameFileStamp(stable.file.stamp, stableNow.stamp) || !stableNow.bytes.equals(stable.file.bytes)) return undefined
     } finally {
       stableNow.bytes.fill(0)
     }
     assertSameDirectory(generationPath, generationStamp, uid)
-    if (!assertBaseDirectories()) return false
+    if (!assertBaseDirectories()) return undefined
     const user = readPinnedFileIfPresent(base.userPath, LINK_LIMIT, uid)
-    if (user === undefined) return false
+    if (user === undefined) return undefined
     try {
-      return hasLeadingInclude(userText(user), includeLine(base.stablePath))
+      if (!hasLeadingInclude(userText(user), includeLine(base.stablePath))) return undefined
+      const stamp = sha256(JSON.stringify([stable.file.stamp, user.stamp, generationStamp, [...entries.values()].map(({ stamp: fileStamp }) => fileStamp), expectedDigest]))
+      return { stamp, generationPath }
     } finally {
       user.bytes.fill(0)
     }
   } catch {
-    return false
+    return undefined
   }
+}
+
+export function wslPersonalLinkStatus(
+  input: { readonly home: string; readonly requireNativeFs?: boolean },
+  store: string,
+  expectedDigest: string,
+  environments: readonly RemoteEnvironment[],
+): boolean {
+  return readWslPersonalLinkProof(input, store, expectedDigest, environments) !== undefined
 }
 
 export function restoreWslPersonalUserConfig(

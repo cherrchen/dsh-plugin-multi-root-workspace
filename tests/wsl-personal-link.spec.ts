@@ -13,6 +13,7 @@ import {
   publishWslPersonalLink, restoreWslPersonalUserConfig, wslPersonalLinkProjectionDigest,
   wslPersonalLinkStatus, type WslLinkTarget,
 } from '../src/remote/initiator/wsl-personal-link.ts'
+import { requireEffectiveManagedSshConfig } from '../src/remote/initiator/managed-link-effective.ts'
 
 const store = 'a'.repeat(64)
 const otherStore = 'b'.repeat(64)
@@ -106,6 +107,13 @@ async function publish(home: string, targets: readonly WslLinkTarget[], verify =
 }
 
 describe.skipIf(process.platform !== 'linux')('WSL personal Link protected publication', () => {
+  it('rejects effective OpenSSH output with a second identity or unsafe mediator', () => {
+    const base = ['identityfile /managed/key', 'identitiesonly yes', 'identityagent none', 'proxycommand none', 'proxyjump none', 'hostkeyalias none', 'canonicalizehostname false'].join('\n')
+    expect(() => requireEffectiveManagedSshConfig(base, '/managed/key')).not.toThrow()
+    expect(() => requireEffectiveManagedSshConfig(`${base}\nidentityfile /other/key`, '/managed/key')).toThrow('managed identity')
+    expect(() => requireEffectiveManagedSshConfig(base.replace('proxycommand none', 'proxycommand proxy.invalid'), '/managed/key')).toThrow('managed identity')
+  })
+
   it('publishes to an absent user config without a backup and reports exact status', async () => {
     await withHome(async home => {
       const item = target('dev-box')
@@ -381,10 +389,28 @@ describe.skipIf(process.platform !== 'linux')('WSL personal Link protected publi
         const management = createWslGuestPersonalManagement({ home, ssh: realpathSync('/usr/bin/ssh') }, { requireNativeFs: true })
         const signal = new AbortController().signal
         await expect(management.publishLink!([environment], { store, digest, targets: [{ environmentId: environment.environmentId, key: key.toString('base64'), knownHost }] }, signal)).resolves.toMatchObject({ store, digest })
-        await expect(management.linkStatus!([environment], { store, digest, environmentIds: [environment.environmentId] }, signal)).resolves.toBe(true)
+        await expect(management.linkStatus!([environment], { store, digest, environmentIds: [environment.environmentId] }, signal)).resolves.toEqual({ linked: true })
+        const bin = join(home, 'bin')
+        mkdirSync(bin, { mode: 0o700 })
+        writeFileSync(join(bin, 'ssh'), `#!/bin/sh
+exec /usr/bin/ssh -F '${userConfigOf(home)}' "$@"
+`, { mode: 0o700 })
+        writeFileSync(join(bin, 'ssh-keygen'), `#!/bin/sh
+exec /usr/bin/ssh-keygen "$@"
+`, { mode: 0o700 })
+        chmodSync(join(bin, 'ssh'), 0o700)
+        chmodSync(join(bin, 'ssh-keygen'), 0o700)
+        const proofManagement = createWslGuestPersonalManagement({ home, ssh: realpathSync(join(bin, 'ssh')) }, { requireNativeFs: true })
+        const proofInput = { store, digest, environmentIds: [environment.environmentId], toolEnvironmentId: environment.environmentId }
+        const proof = await proofManagement.linkStatus!([environment], proofInput, signal)
+        expect(proof.linked).toBe(true)
+        expect(proof.stamp).toMatch(/^[0-9a-f]{64}$/u)
         const effective = execFileSync('/usr/bin/ssh', ['-G', '-F', userConfigOf(home), environment.connection.host], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
         expect(effective).toContain(`hostname ${hostname}\n`)
         expect(effective).toContain(`port ${port}\n`)
+        const generation = readdirSync(rootOf(home)).find(name => name.startsWith('gen-'))!
+        appendFileSync(join(rootOf(home), generation, `id-${environment.environmentId}`), 'stale-byte')
+        await expect(proofManagement.linkStatus!([environment], proofInput, signal)).resolves.toEqual({ linked: false })
       } finally { key.fill(0) }
     })
   })
