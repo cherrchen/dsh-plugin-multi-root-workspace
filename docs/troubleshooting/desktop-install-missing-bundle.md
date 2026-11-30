@@ -31,7 +31,7 @@ DSH Desktop 的**插件**页安装本插件后，出现下面任意一组：
 
 运行中启用 bundle 时，宿主走的是热重组。从 Loader 的实现看，`EntryGroup.update` 会并行处理所有新行和已存在行：旧 `fs-sandbox` / `sandbox` 行收到 `disabled: true` 后开始 dispose，但 Cordis 的 Fiber 要等所有依赖者卸载后才释放 service；与此同时，新插入的 `multi-root-fs` / `multi-root-sandbox` 已经开始注册 `fs` / `sandbox`。旧 service 还在，Cordis 便以重复注册拒绝。错误里的 `<SandboxedFileSystem>` 和 `<LocalSandboxProvider>` 正是旧行拥有的实现，不是本插件重复插入。
 
-这是宿主热重组的执行顺序问题，不是两个 provider 类的实现缺陷；`v0.1.18` 到 `v0.1.25-beta.4` 的 provider 替换补丁没有变化。
+这是宿主热重组的执行顺序问题，不是两个 provider 类的实现缺陷；`v0.1.18` 到 `v0.1.25` 的 provider 替换补丁没有变化。
 
 ### bundle 登记消失的实际写入者
 
