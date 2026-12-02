@@ -195,7 +195,7 @@ function ProfileLine({ view, t }: { readonly view: SshDependencyView; readonly t
 
 function CopyCommand({ command, primary, label = 'ssh.copyInstallCommand', t }: { readonly command: string; readonly primary: boolean; readonly label?: 'ssh.copyInstallCommand' | 'ssh.copyUpgradeCommand'; readonly t: Translate }): ReactNode {
   const [copy, setCopy] = useState<boolean>()
-  const reset = useRef<number>()
+  const reset = useRef<number | undefined>(undefined)
   useEffect(() => () => { window.clearTimeout(reset.current) }, [])
   const copied = copy === true
   return <div className="mrfw-sshCommandCard" data-state={copy === false ? 'error' : copied ? 'copied' : undefined}>

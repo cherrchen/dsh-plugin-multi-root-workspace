@@ -357,6 +357,12 @@ export function RootSwitcher(props: RootSwitcherProps): ReactNode {
   // Treating an unanswered list as eviction would drop the selection on every
   // remount's first pending moment and on any transient failure.
   useEffect(() => {
+    // A refresh can resolve after the operator already chose another root.
+    // The layout effect above commits that choice to `selectedRef` before
+    // passive effects run, so an effect scheduled from an older render must
+    // not adopt or evict over it: return, and the commit that changed the
+    // selection reschedules this effect with the fresh value.
+    if (selectedRef.current !== selected) return
     if (selected === 'primary' || selected.kind !== 'additional' || view === undefined) return
     const current = view.roots.find(root => root.id === selected.ref.rootId)
     if (current === undefined || current.state !== 'available') { setSelected('primary'); return }
@@ -458,6 +464,10 @@ export function RootSwitcher(props: RootSwitcherProps): ReactNode {
   // is still pending or failed, the stored selection stands but no remote
   // tree may draw (the provider gate above refuses it anyway).
   useEffect(() => {
+    // Same superseded-render guard as the local reconciliation: a RemotesView
+    // that resolves after the operator chose another root must not revive the
+    // old remote record.
+    if (selectedRef.current !== selected) return
     if (selected === 'primary' || selected.kind !== 'remote' || remoteView === undefined || treeSession === undefined) return
     const endpoint = remoteView.endpoints.find(entry =>
       entry.environmentId === selected.ref.environmentId && entry.rootId === selected.ref.rootId)

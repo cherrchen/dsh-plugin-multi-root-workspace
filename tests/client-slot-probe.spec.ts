@@ -34,17 +34,35 @@ interface RendererExports {
   }
 }
 
-/** Load the real ui-renderer client bundle through the browser module protocol. */
+/**
+ * Load the real ui-renderer client bundle through the browser module protocol.
+ *
+ * `0.2.3-alpha.3` ships `ui-slots` as its own `immediately` dynamic plugin,
+ * so the renderer's bundle requires it from the module table instead of
+ * embedding it. The loader here is that table: each registered bundle's
+ * exports are kept under its id, a `/client` request falls back to the bare
+ * id (the Web module table's suffix rule), and anything else resolves through
+ * Node.
+ */
 async function loadRenderer(): Promise<RendererExports> {
   let exported: RendererExports | undefined
+  const modules = new Map<string, unknown>()
+  const request = (id: string): unknown => modules.get(id) ?? modules.get(id.replace(/\/client$/u, '')) ?? requireFromTest(id) as unknown
   const target = globalThis as unknown as {
-    window: { __ModuleLoader__?: { load(module: { factory: (request: (id: string) => unknown) => unknown }): void } }
+    window: {
+      __ModuleLoader__?: {
+        load(module: { id: string; factory: (request: (id: string) => unknown) => unknown }): void
+      }
+    }
   }
   target.window.__ModuleLoader__ = {
     load(module) {
-      exported = module.factory(requireFromTest) as RendererExports
+      const exports = module.factory(request)
+      modules.set(module.id, exports)
+      if (module.id === '@deepseek-ai/dsh-client-ui-renderer') exported = exports as RendererExports
     },
   }
+  await import('@deepseek-ai/dsh-client-ui-slots/client')
   await import('@deepseek-ai/dsh-client-ui-renderer/client')
   if (exported === undefined) throw new Error('ui-renderer client bundle did not register with the module loader')
   return exported

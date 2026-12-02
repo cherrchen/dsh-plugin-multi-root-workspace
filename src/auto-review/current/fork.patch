@@ -1,5 +1,5 @@
---- src/auto-review/current/upstream.ts	2026-11-14 23:30:17
-+++ src/auto-review/current/fork.ts	2026-11-22 21:06:31
+--- src/auto-review/current/upstream.ts	2026-12-02 16:05:11
++++ src/auto-review/current/fork.ts	2026-12-02 16:05:23
 @@ -14,9 +14,14 @@
    }
  }
@@ -9,9 +9,9 @@
 +import { rootContext } from '../../compat/cordis-root.ts'
 +import { partitionInstructions } from '../partition.ts'
 +import type { ReviewContext } from '../../review-context.ts'
- import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
+ import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
  import type {} from '@deepseek-ai/dsh-working-directory'
--import { FiberState, type Context } from '@deepseek-ai/cordis'
+-import { Context, FiberState } from '@deepseek-ai/cordis'
 +import type { Context } from '@deepseek-ai/cordis'
  import type { Agent } from '@deepseek-ai/dsh-agent'
  import type {} from '@deepseek-ai/dsh-agent-instructions'
@@ -44,7 +44,7 @@
  
  /** Return JSON text for one immutable logged value. */
  function json(value: unknown): string {
-@@ -396,6 +403,7 @@
+@@ -400,6 +407,7 @@
   * @param exec - immutable pending execution.
   * @param cwd - the Session's current working directory.
   * @param shown - schemas earlier reviews of this Session showed.
@@ -52,7 +52,7 @@
   * @returns the exact route, environment, and history ending with the pending call.
   */
  function snapshotAutoReview(
-@@ -403,6 +411,7 @@
+@@ -407,6 +415,7 @@
    exec: ToolExecution,
    cwd: string,
    shown: ReadonlyMap<string, HistoricalToolSchema>,
@@ -60,7 +60,7 @@
  ): ReviewSnapshot {
    const { session } = agent
    // The reviewer's risk inputs are the whole action history: earlier native calls
-@@ -569,6 +578,7 @@
+@@ -573,6 +582,7 @@
      provider: header.config.provider,
      model: header.config.model,
      cwd,
@@ -68,7 +68,7 @@
      history,
      pending,
    })
-@@ -582,9 +592,25 @@
+@@ -586,9 +596,25 @@
   * can therefore reuse earlier history, not only the policy.
   */
  function reviewMessages(snapshot: ReviewSnapshot): RequestMessage[] {
@@ -96,7 +96,7 @@
    ].map(text => ({ role: 'user', content: [{ type: 'text', text }] }))
  }
  
-@@ -673,23 +699,30 @@
+@@ -677,23 +703,30 @@
    exec: ToolExecution,
    signal: AbortSignal,
    shown: ShownSchemas,
@@ -133,7 +133,7 @@
  }
  
  /** Materialize the fixed model-facing final Auto denial plus optional UI detail. */
-@@ -730,13 +763,44 @@
+@@ -734,13 +767,44 @@
  
  /** Install the Auto preset and its review gate; preserve Session selection on application shutdown. */
  export function apply(ctx: Context): void {
@@ -178,7 +178,7 @@
    ctx.effect(function* () {
      const stopListener = ctx.on('tools/pre-execute', async (exec, next): Promise<PreToolDecision> => {
        const agent = exec.agent
-@@ -760,18 +824,20 @@
+@@ -764,18 +828,20 @@
            shownBySession.set(agent.session, shown)
          }
          const review = await classifyRisk(ctx, agent, exec, signal, shown).then(
@@ -201,11 +201,11 @@
          if (decision.decision === 'allow' || downstream.kind !== 'allow') return downstream
          return askUser(exec, decision.reason)
        } finally {
-@@ -788,7 +854,7 @@
+@@ -792,7 +858,7 @@
        accepting = false
        try {
          // Root unload begins before child cleanup; only live plugin removal changes Session policy.
--        if (ctx.root.fiber.state === FiberState.ACTIVE) {
+-        if (ctx[Context.root].fiber.state === FiberState.ACTIVE) {
 +        if (rootContext(ctx).fiber.state === 2 /* FiberState.ACTIVE (const enum; the published cordis has no runtime value) */) {
            for (const session of ctx.sessions.list()) {
              if (permissionPresets.current(session) !== AUTO_PRESET) continue

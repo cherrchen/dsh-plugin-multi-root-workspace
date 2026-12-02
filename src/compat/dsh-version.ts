@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url'
  * the upgrade smoke passed on that exact version — a green CI run on an
  * unlisted release is evidence, not authorization (ADR-0009).
  */
-export const SUPPORTED_DSH_RELEASES = ['0.1.5-rc.2', '0.1.6-alpha.1', '0.1.6-alpha.2', '0.1.7-alpha.1', '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-alpha.2', '0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2'] as const
+export const SUPPORTED_DSH_RELEASES = ['0.1.5-rc.2', '0.1.6-alpha.1', '0.1.6-alpha.2', '0.1.7-alpha.1', '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-alpha.2', '0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'] as const
 
 /** One release this plugin claims to support. */
 export type SupportedDshRelease = typeof SUPPORTED_DSH_RELEASES[number]
@@ -173,10 +173,17 @@ const RUNNER_ANCHOR_PACKAGE = '@deepseek-ai/dsh-sandbox-local'
  * implementation the floor already runs is unchanged even though the host moves
  * to cordis 4.2. (`0.2.3-alpha.1` is not in the ordinary allowlist: its
  * published release pins the 4.1 vendor line while its sources need 4.2, so it
- * cannot launch.) The suffix rule in `check-dsh-compat` requires this extension
- * whenever the ordinary allowlist grows above the floor.
+ * cannot launch.)
+ *
+ * `0.2.3-alpha.3` extends it because only `dsh-ssh` and `dsh-fs-ssh` change,
+ * and only by adding the host-side `fs.writeBytes` forwarding pipeline (a
+ * helper method, the request/result schemas and the 8 MiB bound); the sandbox
+ * and subprocess packages keep byte-identical `src` trees, and the plugin's
+ * own remote features never call that byte-write direction. The suffix rule in
+ * `check-dsh-compat` requires this extension whenever the ordinary allowlist
+ * grows above the floor.
  */
-export const SUPPORTED_SSH_RELEASES = ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2'] as const
+export const SUPPORTED_SSH_RELEASES = ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'] as const
 
 /**
  * The optional SSH peers the multi-environment experiment loads. NOT part of

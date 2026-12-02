@@ -112,6 +112,27 @@ describe('per-tool write caps', () => {
     expect(existsSync(additional)).toBe(false)
   })
 
+  it('caps a byte write inside a capped dispatch and allows it outside', async context => {
+    const world = await mountWorld({ bash: 'read-only' })
+    const fs = world.ctx.fs as unknown as {
+      resolve(path: string): Promise<unknown>
+      writeBytes?: (target: unknown, data: Uint8Array, expected?: unknown, signal?: unknown, policy?: SandboxPolicy) => Promise<unknown>
+    }
+    if (typeof fs.writeBytes !== 'function') context.skip('the installed backend has no byte-write API')
+    const data = new Uint8Array(Buffer.from('payload'))
+    const capped = join(fixture.outside, 'bytes-capped.bin')
+    const allowed = join(fixture.outside, 'bytes-allowed.bin')
+    await dispatch(world.ctx, 'bash', async () => {
+      await expect(fs.writeBytes!(await fs.resolve(capped), data, undefined, undefined, world.policy))
+        .rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+    })
+    expect(existsSync(capped)).toBe(false)
+    await dispatch(world.ctx, 'write', async () => {
+      await fs.writeBytes!(await fs.resolve(allowed), data, undefined, undefined, world.policy)
+    })
+    expect(readFileSync(allowed, 'utf8')).toBe('payload')
+  })
+
   it('caps every root policy in all three modes, including Full-access inheritance and fixed read-write', async () => {
     const world = await mountWorld({ bash: 'read-only' })
     for (const access of ['inherit', 'read-only', 'read-write'] as const) {

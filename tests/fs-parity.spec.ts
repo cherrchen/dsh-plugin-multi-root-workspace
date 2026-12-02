@@ -22,6 +22,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { FileSystem, FsTarget } from '@deepseek-ai/dsh-fs'
+import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -575,4 +576,51 @@ describe.skipIf(typeof Reflect.get(SandboxedFileSystem.prototype, 'patchText') !
       }
     },
   )
+})
+// 0.2.3-alpha.3 adds a full-file byte write beside the text write. Bytes carry
+// no diff basis, so only the produced file is compared; the fence is the same
+// one every other mutation uses.
+describe.skipIf(typeof Reflect.get(LocalFileSystem.prototype, 'writeBytes') !== 'function')('byte-write mutation fence', () => {
+  type BytesFs = FileSystem & { writeBytes: (target: FsTarget, data: Uint8Array) => Promise<unknown> }
+  const payload = (): Uint8Array => new Uint8Array(Buffer.from('byte-payload'))
+
+  it.each(['workspace-write', 'read-only', 'danger-full-access'] as const)(
+    'matches the upstream empty-root fence under %s', async mode => {
+      const upstream = await mount(SandboxedFileSystem, createFixtureWorkspace('fs-bytes-up'), mode, [])
+      const ours = await mount(MultiRootFileSystem, createFixtureWorkspace('fs-bytes-ours'), mode, [])
+      for (const operation of ['inside', 'outside'] as const) {
+        const run = async (backend: Backend): Promise<string> => {
+          const path = join(operation === 'inside' ? backend.fixture.workspace : backend.fixture.outside, 'bytes.bin')
+          const result = await outcome(async () => {
+            await (backend.fs as BytesFs).writeBytes(await backend.fs.resolve(path), payload())
+          }, path)
+          return result
+        }
+        expect((await run(ours)).replaceAll(ours.fixture.base, '<fixture>'))
+          .toBe((await run(upstream)).replaceAll(upstream.fixture.base, '<fixture>'))
+      }
+    },
+  )
+
+  it('writes an additional root and keeps a read-only root and an unregistered directory closed', async () => {
+    const fixture = createFixtureWorkspace('fs-bytes-roots')
+    const backend = await mount(MultiRootFileSystem, fixture, 'workspace-write', [])
+    const writable = join(fixture.base, 'bytes-writable')
+    const unregistered = join(fixture.base, 'bytes-unregistered')
+    await mkdir(writable)
+    await mkdir(unregistered)
+    backend.ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [
+      { id: 'rw', path: writable, recordedPath: canonicalPath(writable), access: 'read-write' },
+      { id: 'ro', path: fixture.outside, recordedPath: canonicalPath(fixture.outside), access: 'read-only' },
+    ])
+    const fs = backend.fs as BytesFs
+    const granted = join(writable, 'granted.bin')
+    const written = await fs.writeBytes(await fs.resolve(granted), payload()) as { readonly operation: string }
+    expect(written.operation).toBe('create')
+    expect(await readFile(granted, 'utf8')).toBe('byte-payload')
+    for (const path of [join(fixture.outside, 'denied.bin'), join(unregistered, 'denied.bin')]) {
+      await expect(fs.writeBytes(await fs.resolve(path), payload())).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      expect(existsSync(path)).toBe(false)
+    }
+  })
 })

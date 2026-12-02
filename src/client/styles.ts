@@ -362,9 +362,16 @@ export const STYLES = /* css */ `
    :not(:has(> [data-files-path])) guard keeps the rule off the pre-wrapper
    shape, where the slot anchor is a direct child of the header and the header
    always carries a direct path label; without it the header itself would lose
-   its flex box on older hosts. */
+   its flex box on older hosts.
+
+   0.2.3-alpha.3 adds one list-item root between the slot anchor and every
+   contribution, so the occupant is a grandchild there. The item root carries
+   display: contents too; both spellings are listed so every supported host
+   reaches the same box. */
 [data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > .mrfw-rootSwitcher):not(:has(> [data-files-path])),
-[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > .mrfw-fileLauncher):not(:has(> [data-files-path])) {
+[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > [data-slot-item] > .mrfw-rootSwitcher):not(:has(> [data-files-path])),
+[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > .mrfw-fileLauncher):not(:has(> [data-files-path])),
+[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > [data-slot-item] > .mrfw-fileLauncher):not(:has(> [data-files-path])) {
   display: contents;
 }
 
@@ -606,7 +613,8 @@ aside[data-mrfw-navigator] > [data-files-search-settings] {
 /* ── files-tree fork (verbatim rules, renamed classes) ─────────────────────
    Copied from upstream's FilesBody.module.css (ui-sidebar-files @ 0.2.2-rc.5,
    unchanged since rc.3) and FileTree.module.css (@ 0.2.3-alpha.2, whose only
-   change since rc.5 is the nested-level indent below) with local names mapped
+   change since rc.5 is the nested-level indent below; alpha.3 adds an empty
+   accessory rule this fork does not render) with local names mapped
    to mrfw-ft* so the rules cannot collide with host DOM — and so the fork's own
    body (which must NOT carry data-files-body) stays visible while the rules
    above hide the native one. The header-only rules (root/header/path/tool/

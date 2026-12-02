@@ -87,3 +87,14 @@
 **真实宿主的 cordis**：current 基线横跨 `0.2.2` 行（cordis 4.1，只有 `ctx.root`）与 `0.2.3-alpha.2`（cordis 4.2，只有 `Context.root` 符号，`ctx[Symbol.for('cordis.root')] === ctx`）。两代 cordis 都没有运行时 `FiberState` 导出，既有「字面量 2」改写继续正确。上游 alpha.1 自己的 reviewer 源码用符号拼写，不要照抄该单侧写法。插件用 `src/compat/cordis-root.ts` 结构化探测（先符号、后 `root` 属性、都不存在则失败关闭），`scripts/check-auto-review-fork.mjs` 第 9 项禁止 fork 直接拼任一 API，并要求探测模块保留符号探测、属性回退与失败关闭。
 
 **编译与证据**：`0.2.3-alpha.2` 车道执行实现类型检查（编译 pin 是 alpha.2）；证据是运行时测试与联合冒烟。请求身份分支不变（只有 `0.2.2-alpha.2` 不发送 `sessionId`/`purpose`）。
+## 0.2.3-alpha.3 审查（2026-11-28）
+
+`0.2.3-alpha.3` 的 reviewer `src/index.ts`（blob `4386e42989`，sha256 `f75f9692…`）与 alpha.2 只差三处：PTC 类型导入从 `@deepseek-ai/dsh-tool-executor-ptc/types` 改为 `@deepseek-ai/dsh-tool-registry-ptc/types`（否则 `tool/ptc-dispatch-start` 的会话事件声明消失）、`isDirectParentInstruction` 从 `parentSession !== undefined` 收紧为 `header.origin === 'subagent' && header.parentSession !== undefined`（side 会话的父消息不再获得 direct-parent 授权），以及调用点随之传入 `session.header`；`locales.ts` 仍为 `4e25cd67…`。三处都在 `current/fork.patch` 的替换范围内，输入模型未变。
+
+处理：把 `current/upstream.ts` 重冻到 alpha.3 字节，patch 同步替换上述行，fork 实现采用 alpha.3 的分类语义；联合集合扩到 **13 个精确发布**，编译 pin 前移到 `0.2.3-alpha.3`。差分门禁的 upstream 哈希改为 `f75f9692…`，tail 归一化改为 alpha.3 的 `ctx[Context.root].fiber.state` 拼写；第 9 项的根探测断言不变。较早发布（0.2.2 行与 alpha.2）与冻结副本的差异只出现在这些替换行内，因此不另立代际。
+
+**side 会话**：`0.2.3-alpha.3` 的 `SessionHeader.origin` 增加 `'side'`，side fork 也带 `parentSession`。官方修复只影响 alpha.3 宿主；旧宿主没有 side 会话，`origin === 'subagent'` 对 subagent 子会话仍成立，因此合并后的 fork 在两代宿主上行为一致。
+
+**开发包改名**：`tool-executor-native`/`-ptc` 在 alpha.3 改名为 `tool-registry-native`/`-ptc`。一份 `package.json` 不能同时持有两种拼写，`scripts/lib/auto-review-development.mjs` 增加按基线的 `renamedDevelopmentPackages`（`since: '0.2.3-alpha.3'`），升级车道与 fork 门禁按目标发布选择名字；迁移测试用动态探测加载当前车道实际安装的插件。
+
+**证据边界**：alpha.3 失去「reviewer 源码逐字节相同」这一条件，联合支持的依据是 CI 矩阵车道上 alpha.3 的完整安装树、当前基线官方回归、差分门禁（冻结副本 + patch = fork）与联合冒烟；本机只对本分支的 dev pin 执行这些门禁。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

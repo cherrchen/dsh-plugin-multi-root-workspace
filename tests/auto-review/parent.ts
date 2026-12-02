@@ -40,6 +40,10 @@ export async function externalTestParent(ctx: Context, cwd?: string): Promise<Ag
     session,
     ctx,
     options: {},
+    // `0.2.3-alpha.3` reads the parent's current model choice when resolving a
+    // delegated child's options; older releases have no such member and ignore
+    // the extra field. No model step runs in this fixture, so it reports none.
+    model: { current: () => undefined, select: () => undefined },
     status: 'idle',
     inbox,
     send: (message, target) => { inbox.append(target, message) },

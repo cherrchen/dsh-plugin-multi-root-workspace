@@ -360,11 +360,16 @@ describe('worktree notice: View opens the Dialog', () => {
   it('closes on lost and stops polling', async () => {
     let calls = 0
     const prompt = vi.fn(async () => answer([PROMPT]))
-    const wait = vi.fn(async () => {
+    // Hold the long-poll answer until the Dialog is drawn: a poll that settles
+    // in the same microtask batch as its mount may close it before the DOM ever
+    // shows it, which observes nothing and varies with the renderer's schedule.
+    let release: (() => void) | undefined
+    const wait = vi.fn(() => new Promise<{ status: 'lost'; viewRevision: string }>(resolve => {
       calls += 1
-      return { status: 'lost' as const, viewRevision: 'v2' }
-    })
+      release = () => { resolve({ status: 'lost', viewRevision: 'v2' }) }
+    }))
     await openDialog(fakeClient({ prompt, wait }))
+    release!()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const after = calls
     await new Promise(resolve => setTimeout(resolve, 30))
@@ -374,11 +379,13 @@ describe('worktree notice: View opens the Dialog', () => {
   it('closes the Dialog without retrying when the long poll raises a PanelError', async () => {
     let calls = 0
     const prompt = vi.fn(async () => answer([PROMPT]))
-    const wait = vi.fn(async () => {
+    let release: (() => void) | undefined
+    const wait = vi.fn(() => new Promise((_resolve, reject) => {
       calls += 1
-      throw new PanelError('worktree/inactive', 'gone')
-    })
+      release = () => { reject(new PanelError('worktree/inactive', 'gone')) }
+    }))
     await openDialog(fakeClient({ prompt, wait }))
+    release!()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(calls).toBe(1)
@@ -386,8 +393,12 @@ describe('worktree notice: View opens the Dialog', () => {
 
   it('closes the Dialog on a stale long poll instead of remounting it', async () => {
     const prompt = vi.fn(async () => answer([PROMPT]))
-    const wait = vi.fn(async () => ({ status: 'stale' as const, viewRevision: 'v2', reason: 'empty' }))
+    let release: (() => void) | undefined
+    const wait = vi.fn(() => new Promise<{ status: 'stale'; viewRevision: string; reason: string }>(resolve => {
+      release = () => { resolve({ status: 'stale', viewRevision: 'v2', reason: 'empty' }) }
+    }))
     await openDialog(fakeClient({ prompt, wait }))
+    release!()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const after = wait.mock.calls.length
     await new Promise(resolve => setTimeout(resolve, 30))

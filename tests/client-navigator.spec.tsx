@@ -551,9 +551,11 @@ function expanded(aside: HTMLElement, path: string): boolean | undefined {
 
 /** Click one directory's row to toggle it, waiting for its child rows to land. */
 async function expandDir(aside: HTMLElement, path: string, child: string): Promise<void> {
-  const row = aside.querySelector<HTMLElement>(`[data-files-path="${path}"] .mrfw-ftRow`)
-  expect(row).not.toBeNull()
-  act(() => { row!.click() })
+  const selector = `[data-files-path="${path}"] .mrfw-ftRow`
+  // The row may lag the aside's marker by a commit; the toggle only ever acts
+  // on a drawn row, so wait for it rather than assert on the mount's schedule.
+  await waitFor(() => { expect(aside.querySelector(selector)).not.toBeNull() })
+  act(() => { aside.querySelector<HTMLElement>(selector)!.click() })
   await waitFor(() => { expect(aside.querySelector(`[data-files-path="${child}"]`)).not.toBeNull() })
 }
 

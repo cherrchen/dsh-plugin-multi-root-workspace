@@ -161,7 +161,17 @@ async function world(mode, shared) {
     for (let i = 0; i < 200 && !ctx.tools.get('ops_write_file', agent); i++) await sleep()
     assert(ctx.tools.get('ops_write_file', agent), 'OPS tools must be published')
     let callId = 0
-    const call = (name, args, caller = agent) => ctx.tools.execute({ agent: caller, callId: 'probe-' + ++callId, name, arguments: args, signal: new AbortController().signal })
+    // 0.2.2 moved `ctx.tools.execute` to the batch input and 0.2.3-alpha.3 moved
+    // dispatch into root tool registries; the composed profile owns one either
+    // way, so probe the execute shape instead of comparing releases.
+    const batchDispatch = typeof ctx.tools.setRoot === 'function' || typeof ctx.tools.setExecutor === 'function'
+    const call = async (name, args, caller = agent) => {
+      const id = 'probe-' + ++callId
+      const signal = new AbortController().signal
+      if (!batchDispatch) return ctx.tools.execute({ agent: caller, callId: id, name, arguments: args, signal })
+      const batch = await ctx.tools.execute({ agent: caller, calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args) }], signal })
+      return batch.results[0].result
+    }
     if (windows) {
       // Prove that real Workers work before testing MR's conservative refusal.
       await check(`${mode}/${shared}/no-deny-read`, async () => {

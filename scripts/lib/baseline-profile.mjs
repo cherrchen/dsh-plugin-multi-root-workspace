@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path'
 import { bootProfile } from './profile-boot.mjs'
 import { loadRuntimeModule, REPO_ROOT } from './dsh-runtime.mjs'
+import { listedToolDefinitions } from './tool-listing.mjs'
 import { baselineRuntime, sha256 } from './baseline-identity.mjs'
 import { chatCompletionFrames, messagesFrames } from './scripted-model-frames.mjs'
 import { runForeground } from './shell-exec.mjs'
@@ -108,7 +109,7 @@ try {
   })
   agent = handle.agent
   }
-  evidence.tools = ctx.tools.schemas(agent).filter(tool => tool.name !== 'g0_wait').sort((a, b) => a.name.localeCompare(b.name))
+  evidence.tools = listedToolDefinitions(ctx, agent).filter(tool => tool.name !== 'g0_wait').sort((a, b) => a.name.localeCompare(b.name))
   evidence.services = Object.fromEntries(['fs', 'sandbox', 'shell', 'tools', 'sessions', 'permissionPresets'].map(name => [name, ctx.get(name) !== undefined]))
   if (provider === 'facade') {
     const sameName = join(primary, 'same-name.txt')
