@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /** The split SSH dependency install/upgrade/restart flow and its degradation paths. */
+import { useEffect, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SshDependencyNotice } from '../src/client/ssh-dependencies.tsx'
+import { SshDependencyNotice, useSshDependencyFlow } from '../src/client/ssh-dependencies.tsx'
 import type { SshDependencyView } from '../src/remote/ssh-diagnostics.ts'
 import type { Translate } from '../src/client/WorkspaceFoldersAction.tsx'
 
@@ -58,6 +59,34 @@ afterEach(() => {
   delete (window as LauncherWindow).dshDesktop
   delete (window as LauncherWindow).deepseekDesktop
 })
+
+/** Records that the hook actually opened restart guidance at least once. */
+const openedOnce = { value: false }
+
+/** Dismisses the guidance from the same commit that mounts it, before the opening effect flushes. */
+function DismissOnMount({ close }: { readonly close: () => void }): null {
+  useEffect(() => {
+    openedOnce.value = true
+    close()
+  }, [close])
+  return null
+}
+
+/** The flow hook without the notice chrome, so a dismissal can race the opening effect deterministically. */
+function FlowHarness({ initial }: { readonly initial: SshDependencyView }): ReactNode {
+  const flow = useSshDependencyFlow(initial, {
+    onCheck: () => {},
+    onInstall: async () => ({
+      status: 'restart-required' as const,
+      dependencies: { ...initial, code: 'ssh-deps-restart' as const },
+    }),
+  })
+  return <div>
+    <button onClick={() => void flow.installOrUpgrade()}>install</button>
+    <span data-testid="restart-open">{flow.restartOpen ? 'open' : 'closed'}</span>
+    {flow.restartOpen ? <DismissOnMount close={flow.closeRestart} /> : null}
+  </div>
+}
 
 describe('SshDependencyNotice split flow', () => {
   it('shows install for missing and repair for partial, and prevents concurrent execution', async () => {
@@ -129,6 +158,14 @@ describe('SshDependencyNotice split flow', () => {
     expect(screen.getByText('error.ssh-deps-restart')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'ssh.restartGuidance' }))
     expect(await screen.findByText('ssh.manualRestartSummary')).toBeTruthy()
+  })
+
+  it('keeps restart guidance closed when a dismissal lands before the opening effect flushes', async () => {
+    openedOnce.value = false
+    render(<FlowHarness initial={view('ssh-deps-version')} />)
+    fireEvent.click(screen.getByRole('button', { name: 'install' }))
+    await waitFor(() => expect(openedOnce.value).toBe(true))
+    await waitFor(() => expect(screen.getByTestId('restart-open').textContent).toBe('closed'))
   })
 
   it('shows and invokes an explicit Restart Host button when restart capability exists', async () => {
