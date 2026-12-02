@@ -62,7 +62,16 @@ async function loadRenderer(): Promise<RendererExports> {
       if (module.id === '@deepseek-ai/dsh-client-ui-renderer') exported = exports as RendererExports
     },
   }
-  await import('@deepseek-ai/dsh-client-ui-slots/client')
+  // `0.2.3-alpha.3` publishes the slot core as its own `immediately` client
+  // module under `/client`; older hosts embed it in the renderer bundle and do
+  // not export that subpath. Probe through a variable specifier so the older
+  // lanes reach the renderer instead of failing to resolve the test module.
+  const slotsClient = '@deepseek-ai/dsh-client-ui-slots/client'
+  try {
+    await import(/* @vite-ignore */ slotsClient)
+  } catch {
+    // Older hosts have no separate slot client module to import.
+  }
   await import('@deepseek-ai/dsh-client-ui-renderer/client')
   if (exported === undefined) throw new Error('ui-renderer client bundle did not register with the module loader')
   return exported
