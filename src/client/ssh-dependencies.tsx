@@ -104,10 +104,10 @@ export function useSshDependencyFlow(view: SshDependencyView, options: {
     if (autoPrompt && effectiveView.code === 'ssh-deps-version' && !readDismissed().has(key) && !restartRequested) setUpgradeOpen(true)
   }, [autoPrompt, key, restartRequested, effectiveView.code])
 
-  useEffect(() => {
-    if (restartRequested) setRestartOpen(true)
-  }, [restartRequested])
-
+  // Restart guidance opens from the operation view below, never from a second
+  // `restartRequested` effect: the install update and a user's immediate Later
+  // click can otherwise interleave, and a stale effect would re-open the modal
+  // after it was dismissed.
   useEffect(() => {
     if (autoPrompt && effectiveView.code === 'ssh-deps-restart' && closedRestartKey !== key) setRestartOpen(true)
     if (effectiveView.code === 'ready') {
