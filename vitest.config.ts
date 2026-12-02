@@ -16,6 +16,13 @@ const autoReviewExclude = [
   // development packages provide.
   ...(activeBaseline === undefined ? ['tests/auto-review/ops-context.spec.ts'] : []),
 ]
+// The lane collects and executes only its own Auto Review generation, so the
+// other generation would always report zero and must not count against the
+// threshold. Both stay in the tree for the published artifact.
+const autoReviewCoverageExclude = [
+  ...(activeBaseline === '0.2.1' ? [] : ['src/auto-review/legacy/**']),
+  ...(activeBaseline === '0.2.2' ? [] : ['src/auto-review/current/**']),
+]
 
 export default defineConfig({
   resolve: {
@@ -36,5 +43,37 @@ export default defineConfig({
     include: ['tests/**/*.spec.ts', 'tests/**/*.spec.tsx', 'tests/**/*.e2e.ts'],
     pool: 'forks',
     testTimeout: 30_000,
+    coverage: {
+      provider: 'v8',
+      // CI writes the report into the artifact directory; local runs keep the
+      // conventional git-ignored `coverage/`.
+      reportsDirectory: process.env.DSH_COVERAGE_DIR ?? 'coverage',
+      reporter: ['text-summary', 'json-summary', 'html'],
+      // Keep the report (and its diagnostics) in the artifact even when a test
+      // fails; the run is already non-zero.
+      reportOnFailure: true,
+      include: ['src/**/*.ts', 'src/**/*.tsx'],
+      exclude: [
+        // Type-only surfaces.
+        'src/**/*.d.ts',
+        // Verbatim upstream reviewer sources (vendored, not this plugin's code).
+        'src/auto-review/legacy/upstream.ts',
+        'src/auto-review/current/upstream.ts',
+        ...autoReviewCoverageExclude,
+        // Standalone process entries: they run in their own Node process, so
+        // the Vitest process cannot observe their execution. Their behavior is
+        // covered by the built-artifact e2e/smoke gates. `windows-deny.ts` is
+        // part of the runner process's implementation.
+        'src/windows-runner.ts',
+        'src/windows-deny.ts',
+        'src/remote/broker/main.ts',
+      ],
+      thresholds: {
+        lines: 68,
+        statements: 64,
+        functions: 68,
+        branches: 59,
+      },
+    },
   },
 })

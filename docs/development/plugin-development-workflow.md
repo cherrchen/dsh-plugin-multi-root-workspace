@@ -27,6 +27,7 @@
 | 打包 | tsdown（rolldown） | `tsdown.config.ts`：逐入口 ESM bundle 到 `lib/`，`@deepseek-ai/*` 与 cordis 保持 external |
 | Lint | oxlint | `.oxlintrc.json`（与上游仓库同一选择） |
 | 测试 | vitest | `vitest.config.ts`（`tests/**/*.spec.ts`，`pool: forks`） |
+| 覆盖率 | vitest coverage（V8） | `@vitest/coverage-v8`，配置在 `vitest.config.ts#test.coverage`；报告默认写入 `coverage/` |
 
 源码里的相对导入写 `.ts` 后缀（`./containment.ts`）：tsc 以 `rewriteRelativeImportExtensions` 重写为 `.js`，tsdown 在打包时直接解析。
 
@@ -42,6 +43,8 @@ pnpm build              # tsc 出两面 lib/types/**/*.d.ts + tsdown 出 lib/*.j
 pnpm licenses:check     # 第三方许可清单与 package.json、lib 制品和 vendored 清单一致（需要先 build）
 pnpm licenses:update    # 重新生成 THIRD_PARTY_LICENSE（需要先 build）
 pnpm test               # vitest run：单测 + 校验规则 + 注册表（含并发/替换/恢复/跨进程 lease/reclassify/上限）+ 命令/通道 + 空根差分 parity + 方言 grant 矩阵（含 rw/ro）+ per-tool cap（真实 tools/execute waterfall + 方言实跑）+ provider 冲突 + 提示词快照 + client 制品/面板 + 词典 parity + patch 不变量
+pnpm test:coverage      # 与 pnpm test 同一套用例，另生成 V8 覆盖率报告并按全局下限判定（需要先 build）
+pnpm test:panel-browser # 真实 Chromium 面板块布局回归（独立的 Playwright 配置）
 pnpm bench:roots        # 0–64 根的分类耗时与各方言 argv/profile 字节测量（不进 CI 门禁；输出参考 docs/reference/bench-root-scale-darwin.json）
 pnpm kernel:probe       # 本机是否真能受限执行（Windows 上用真实上游 runner 双向验证 windows-acl）；能跑的方言写入 DSH_PROBE_VERIFIED_DIALECTS，使其断言必须真跑
 pnpm smoke:compose      # 组合门禁（需要先 build）
@@ -62,6 +65,16 @@ pnpm soak:tui-registry --help # 真实 TUI / 独立 Host 长期观测；手工�
 `pnpm verify:all` **故意不含** `compat:check`：升级车道需要在一个还不在 allowlist 上的候选版本上跑完整矩阵，而静态门禁按设计会拒绝那棵树。CI 主车道在安装后先跑 `compat:check`（见 §7）。
 
 **`pnpm test` 必须在 `pnpm build` 之后**：`tests/client-bundle.spec.ts` 断言的是**构建产物** `lib/client.js`（浏览器闭包工厂形态、模块表依赖清单）；`tests/windows-multi-root.spec.ts` 的原生执行用例加载 `lib/sandbox.js`，以便 provider 的 `import.meta.url` 定位同目录的 `lib/windows-runner.js`。从源码加载 provider 会指向不存在的 `src/windows-runner.js`，不能作为发布制品的执行验证。`/lib/` 被 gitignore，`prepare` 只预构建 JS，完整类型产物仍需 `pnpm build`；主 CI 与升级车道都在 Vitest 前构建；各车道的检查分工见 §7。
+
+### 3.1 测试覆盖率
+
+`pnpm test:coverage` 与 `pnpm test` 共用同一个 `vitest.config.ts` 和用例收集范围，额外由 V8 provider 统计 `src/**` 的语句、分支、函数与行覆盖：
+
+- 报告写在 `coverage/`（已被 gitignore），包含 `text-summary`、`json-summary` 和 HTML；CI 用 `DSH_COVERAGE_DIR` 把报告写入该版本的 `ci-results/<version>/coverage`，随组工件上传。
+- 统计对象是 Node/jsdom 套件实际加载的 `src` 模块。`*.d.ts`、逐字节复刻的上游 reviewer 源、非当前开发 pin 的 Auto Review 基线，以及只在独立子进程运行的 Windows runner / broker 入口被排除：这些入口由构建产物 e2e 与冒烟验证，V8 provider 在父进程观察不到它们的执行。
+- 两个 Playwright 套件（`test:panel-browser`、`vitest.remote-tree-browser.config.ts`）是独立的浏览器配置，不并入该数字。
+- 阈值是**全局下限**（不按文件）：当前为 statements 64 / branches 59 / functions 68 / lines 68，按开发 pin 完整套件的实测值留出约 4 个百分点余量。任一指标低于阈值时命令以非零退出。覆盖率数字只对完整套件有意义：带 `-t` / 文件过滤的运行只执行用例子集，会低于阈值，不能作为覆盖率结果。阈值只应随覆盖率提升而上调；确需下调时必须在同一变更中说明原因。
+- CI 只在 `ubuntu-latest` 的开发 pin 车道运行一次 `test:coverage`，其余受支持版本的车道继续运行 `pnpm test`：版本车道的职责是证明支持矩阵，不是重复测量覆盖率。阈值因此以开发 pin 的 Linux 全量套件为准。
 
 ## 4. 冒烟机制
 
@@ -226,7 +239,7 @@ dsh --profile web --dump-config     # 应看到两行 disabled + 十行 insert
 
 - `releases` 通过 [list-dsh-releases.mjs](../../scripts/list-dsh-releases.mjs) 读取精确契约，按 Node 版本分桶，再把每个桶切成最多四个版本一组。当前 27 个版本在每个启用镜像形成八组（Node 22 五组、Node 24.9 两组、Node 24.22.3 一组）。该 job 也在 frozen 开发树校验契约，并各跑一次 lint、docs:check 和 Chromium 面板布局回归。
 - 每组从同一个 Git commit 解包。源码目录与原 checkout 同级，父目录链禁止有 `node_modules`。每个版本独享 manifest、lockfile、依赖树、`lib/`、探针文件、DSH scratch 与日志。依赖下载共享 pnpm 的内容寻址缓存。源码及其中的内核拒绝夹具位于 `/tmp` 和本机 temp grant 之外；DSH scratch 在平台临时区中分配，保留各方言对原生临时目录的语义。开发 pin 走 frozen lockfile，其余复用 `upgrade-dsh.mjs`，仅在该副本内关闭 release-age 等待。
-- `ubuntu-latest` 对每版跑 `compat:check`、双端 typecheck、build、完整 Vitest 和冒烟，保留原生 Landlock；开发 pin 版另跑 `licenses:check`（发布 tarball 只由它构建）。每组并行最多两版，各用最多两个 Vitest worker。其他镜像按版本串行，各用最多四个 worker；每版做精确契约检查、构建和原生套件。Auto Review 联合合同的每个发布都是独立车道：该版本按自身基线做实现类型检查、完整单测与差分门禁（Ubuntu 完整镜像），并在每个启用镜像上执行联合冒烟；其他版本照常显式跳过并退出 0。
+- `ubuntu-latest` 对每版跑 `compat:check`、双端 typecheck、build、完整 Vitest 和冒烟，保留原生 Landlock；开发 pin 版另跑 `licenses:check`（发布 tarball 只由它构建），其 Vitest 步骤改为 `test:coverage`，报告写到该版本的 `ci-results/<version>/coverage` 并随组工件上传。每组并行最多两版，各用最多两个 Vitest worker。其他镜像按版本串行，各用最多四个 worker；每版做精确契约检查、构建和原生套件。Auto Review 联合合同的每个发布都是独立车道：该版本按自身基线做实现类型检查、完整单测与差分门禁（Ubuntu 完整镜像），并在每个启用镜像上执行联合冒烟；其他版本照常显式跳过并退出 0。
 - [Ubuntu 独占套件清单](../../scripts/ci/ubuntu-only.json) 记录从其他镜像迁移的 Vitest 文件。客户端、RPC 和合同、locale 与快照、纯方言 argv、指令与 OPS 活动归属、恢复调度器、打包元数据及工作流等检查集中在 Ubuntu。含平台断言的混合文件整组保留，包括 Registry/IPC/lease 和跨进程接管、实际内核执行、Windows ACL / PowerShell / ConPTY、LSP、worktree Git 和路径边界。所有镜像继续运行真实安装的 `smoke:compose`、`smoke:behavior`、`smoke:journey`、`pack:check` 与 `smoke:packed`。
 - 每个版本先运行强制 Registry 认证探针和内核探针，再启动测试。Linux 22.04 提供 bwrap，macOS 提供 Seatbelt，Windows 探针用真实上游 ACL runner 验证允许写和兄弟目录拒写。探针把实跑方言写到该版本的私有文件，由该版本后续命令读取为 `DSH_PROBE_VERIFIED_DIALECTS`。探针证明可用的方言必须实跑，其他按原有能力判断和 skip 原因处理。`DSH_REQUIRE_KERNEL_RUNNER=1` 仍可在本地强制要求方言。
 - 一个版本失败后继续本组其余版本。摘要按镜像和精确版本列出耗时、结论和探针方言。每组上传 `ci-group-<image>-<group>`，每版目录内含阶段日志、Vitest 用例状态和 `context.skip(note)` 原因，以及 `result.json`。末尾 `gate` 要求两个上游 job 成功，并逐项核对计划中每个镜像 × 精确版本的同 SHA 成功记录；缺失、重复、失败或取消都阻断。发布查证见[发版流程](./release-workflow.md)。

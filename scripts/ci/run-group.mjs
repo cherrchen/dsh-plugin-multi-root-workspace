@@ -127,7 +127,15 @@ async function verify(version) {
       record.dialects = match[1].split(',')
     }
     const workers = full ? '2' : '4'
-    await step('vitest', 'pnpm', ['test', '--maxWorkers=' + workers, '--reporter=default', '--reporter=./scripts/ci/vitest-reporter.mjs'])
+    // Coverage is measured once, on the full image's development-pin lane: it
+    // is the release input tree, and other lanes only prove version support.
+    const coverage = full && version === pin
+    await step('vitest', 'pnpm', [
+      coverage ? 'test:coverage' : 'test',
+      '--maxWorkers=' + workers,
+      '--reporter=default',
+      '--reporter=./scripts/ci/vitest-reporter.mjs',
+    ], 42, coverage ? { ...env, DSH_COVERAGE_DIR: join(output, 'coverage') } : env)
     if (!existsSync(env.DSH_CI_VITEST_REPORT)) throw new Error('Vitest did not write the case report')
     await step('smoke-compose', 'pnpm', ['smoke:compose'])
     await step('smoke-behavior', 'pnpm', ['smoke:behavior'])
