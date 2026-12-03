@@ -83,7 +83,10 @@ export function useSshDependencyFlow(view: SshDependencyView, options: {
   const [operationTarget, setOperationTarget] = useState<{ readonly baseKey: string; readonly view: SshDependencyView }>()
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const [restartOpen, setRestartOpen] = useState(false)
-  const [closedRestartKey, setClosedRestartKey] = useState<string>()
+  // A ref, not state: the open-guidance effect may run from a commit that is
+  // already stale when the operator dismisses the modal, and a state read
+  // there would still see "not dismissed" and re-open it.
+  const closedRestartRef = useRef<string | undefined>(undefined)
   const baseKey = fingerprintOf(view)
   const effectiveView = operationTarget?.baseKey === baseKey ? operationTarget.view : view
   const key = fingerprintOf(effectiveView)
@@ -104,18 +107,18 @@ export function useSshDependencyFlow(view: SshDependencyView, options: {
     if (autoPrompt && effectiveView.code === 'ssh-deps-version' && !readDismissed().has(key) && !restartRequested) setUpgradeOpen(true)
   }, [autoPrompt, key, restartRequested, effectiveView.code])
 
+  // Restart guidance opens from the operation view, never from a second
+  // `restartRequested` effect: the install update and a user's immediate Later
+  // click can otherwise interleave. The dismissal is read through a ref so a
+  // stale pending effect cannot re-open the modal after it was closed.
   useEffect(() => {
-    if (restartRequested) setRestartOpen(true)
-  }, [restartRequested])
-
-  useEffect(() => {
-    if (autoPrompt && effectiveView.code === 'ssh-deps-restart' && closedRestartKey !== key) setRestartOpen(true)
+    if (autoPrompt && effectiveView.code === 'ssh-deps-restart' && closedRestartRef.current !== key) setRestartOpen(true)
     if (effectiveView.code === 'ready') {
       setRestartRequested(false)
       setRestartOpen(false)
       setUpgradeOpen(false)
     }
-  }, [autoPrompt, closedRestartKey, key, effectiveView.code])
+  }, [autoPrompt, key, effectiveView.code])
 
   const dismissUpgrade = useCallback(() => {
     rememberDismissed(key)
@@ -123,7 +126,7 @@ export function useSshDependencyFlow(view: SshDependencyView, options: {
   }, [key])
 
   const closeRestart = useCallback(() => {
-    setClosedRestartKey(key)
+    closedRestartRef.current = key
     setRestartOpen(false)
   }, [key])
 
@@ -195,7 +198,7 @@ function ProfileLine({ view, t }: { readonly view: SshDependencyView; readonly t
 
 function CopyCommand({ command, primary, label = 'ssh.copyInstallCommand', t }: { readonly command: string; readonly primary: boolean; readonly label?: 'ssh.copyInstallCommand' | 'ssh.copyUpgradeCommand'; readonly t: Translate }): ReactNode {
   const [copy, setCopy] = useState<boolean>()
-  const reset = useRef<number>()
+  const reset = useRef<number | undefined>(undefined)
   useEffect(() => () => { window.clearTimeout(reset.current) }, [])
   const copied = copy === true
   return <div className="mrfw-sshCommandCard" data-state={copy === false ? 'error' : copied ? 'copied' : undefined}>

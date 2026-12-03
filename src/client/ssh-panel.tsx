@@ -221,7 +221,7 @@ interface SshSettingsShellProps {
   readonly children: ReactNode
 }
 
-type SettingsModalLayer = (dialog: RefObject<HTMLDivElement>, open: boolean, onClose: () => void) => void
+type SettingsModalLayer = (dialog: RefObject<HTMLDivElement | null>, open: boolean, onClose: () => void) => void
 const hostSettingsModalLayer = maybeComponent<SettingsModalLayer>(['useModalLayer'])
 const useSettingsModalLayer = hostSettingsModalLayer ?? (() => {})
 
@@ -1215,6 +1215,7 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
   // A row-menu Edit entry lands on one binding's form exactly once; a binding
   // that no longer matches falls back to the plain list.
   useEffect(() => {
+
     if (initialEditApplied.current || view === undefined) return
     initialEditApplied.current = true
     const wanted = props.initialEdit

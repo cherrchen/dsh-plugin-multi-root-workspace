@@ -983,7 +983,7 @@ describe('the SSH management dialog', () => {
     expect(remove.textContent).toBe('')
     expect(remove.querySelector('[data-icon="trash"]')).toBeTruthy()
     fireEvent.click(edit)
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     expect(within(dialog).getAllByRole('textbox')).toEqual([path])
     expect(path.value).toBe('/srv/app')
     fireEvent.change(path, { target: { value: '/srv/renamed' } })
@@ -1320,7 +1320,7 @@ describe('the SSH management dialog', () => {
     fireEvent.click(within(menu).getByRole('button', { name: 'panel.remoteEdit' }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     await waitFor(() => expect(path.value).toBe('/srv/app'))
     expect((within(dialog).getByRole('button', { name: 'ssh.binding.environment' }) as HTMLButtonElement).disabled).toBe(true)
     const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
@@ -1349,7 +1349,7 @@ describe('the SSH management dialog', () => {
       onClose() {}, onChanged() {}, t,
     }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     await waitFor(() => expect(path.value).toBe('/srv/app'))
     // The saved bundle back-fills the one switch as checked and enabled.
     const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
@@ -1379,7 +1379,7 @@ describe('the SSH management dialog', () => {
       onClose() {}, onChanged() {}, t,
     }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     await waitFor(() => expect(path.value).toBe('/srv/app'))
     const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
     expect(workspaceFiles.checked).toBe(true)
@@ -1403,7 +1403,7 @@ describe('the SSH management dialog', () => {
       onClose() {}, onChanged() {}, t,
     }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     await waitFor(() => expect(path.value).toBe('/srv/app'))
     // Editing an existing binding locks the environment picker, exactly like
     // the pencil entry.

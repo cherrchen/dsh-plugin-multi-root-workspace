@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadRuntimeModule, REPO_ROOT } from './dsh-runtime.mjs'
+import { listedToolDefinitions } from './tool-listing.mjs'
 export async function autoReviewBattery(ctx, label) {
   const parent=join(REPO_ROOT,'.dsh-smoke');mkdirSync(parent,{recursive:true})
   const root=mkdtempSync(join(parent,'review-packed-'))
@@ -28,10 +29,11 @@ export async function autoReviewBattery(ctx, label) {
       }
     }
     ctx.llm.registerAdapter(['multi-root-review-smoke'],new Scripted())
-    // 0.2.2 moved dispatch out of `dsh-tools` into executors: the composed
-    // profile already owns one, so this only probes which `execute` shape the
-    // installed `ctx.tools` speaks.
-    const batchTools = typeof ctx.tools.setExecutor === 'function'
+    // 0.2.2 moved dispatch out of `dsh-tools` into executors and 0.2.3-alpha.3
+    // moved it again into root tool registries: the composed profile already
+    // owns one, so this only probes which `execute` shape the installed
+    // `ctx.tools` speaks.
+    const batchTools = typeof ctx.tools.setExecutor === 'function' || typeof ctx.tools.setRoot === 'function'
     ctx.tools.register(defineContentToolFixture({name:'review_smoke_write',description:'Write a local fixture file',parameters:{file_path:{type:'string'}},async execute(args,exec){
       await ctx.fs.writeText(await ctx.fs.resolve(args.file_path),'new',undefined,exec.signal,ctx.sandboxPolicy.resolve({session:exec.agent.session}))
       return [{type:'text',text:'written'}]
@@ -42,7 +44,7 @@ export async function autoReviewBattery(ctx, label) {
     let turn=0
     const call=async path=>{
       const id=ToolCallId(`smoke-${++turn}`),name='review_smoke_write',args={file_path:path}
-      session.append('request/header',{header:{config:{provider:'multi-root-review-smoke',model:'scripted'},tools:ctx.tools.schemas()},reason:turn===1?'initial':'change'})
+      session.append('request/header',{header:{config:{provider:'multi-root-review-smoke',model:'scripted'},tools:listedToolDefinitions(ctx)},reason:turn===1?'initial':'change'})
       session.append('step/start',{turn,step:1})
       session.append('assistant/message',{turn,step:1,stream:[],message:createMessage({role:'assistant',source:{kind:'model',provider:'multi-root-review-smoke',model:'scripted'},content:[{type:'tool-call',id,name,arguments:JSON.stringify(args)}]})},{surfaceOp:'append'})
       session.append('tool/call',{turn,step:1,callId:id,name,arguments:JSON.stringify(args)})

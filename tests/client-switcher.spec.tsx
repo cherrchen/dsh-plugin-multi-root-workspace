@@ -250,6 +250,7 @@ describe('the Files-tab root switcher', () => {
 
     await openMenu()
     fireEvent.click(screen.getByRole('button', { name: /panel\.primary/ }))
+    console.log('AFTER_PRIMARY_CLICK kind=', switcherKind(), 'menus=', document.querySelectorAll('[role=menu]').length, 'label=', document.querySelector('.mrfw-rootSwitchLabel')?.textContent)
 
     await waitFor(() => { expect(switcherKind()).toBe('primary') })
     expect(pane.querySelector('.mrfw-ftBody')).toBeNull()

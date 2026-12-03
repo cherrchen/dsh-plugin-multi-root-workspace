@@ -701,6 +701,9 @@ describe('the panel dialog', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe(String(failure))
     expect(document.activeElement).toBe(toggle)
     expect([opacity(toggle), opacity(reveal)]).toEqual(before)
+    // The failure notice is drawn from the settled mutation's error state; wait
+    // for that commit instead of racing the busy flag's own clear.
+    if (failure) await waitFor(() => { expect(screen.queryByRole('status')).not.toBeNull() })
     expect(screen.queryByRole('status') !== null).toBe(failure)
   })
 

@@ -130,3 +130,74 @@ CI 的 alpha.1 lane 另有 typert `ctx[Context.root].reflect` 未定义等 125 �
 ## 证据边界
 
 本文只记录上游源码与发布元数据对照。本机与 CI 的执行证据（含 `0.2.3-alpha.2` 车道的 Auto Review 联合冒烟、三 OS 矩阵与实机目检）只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+## 0.2.3-alpha.3（2026-11-28）
+
+| tag | commit | 发布提交 | npm dist-tag |
+|---|---|---|---|
+| `dsh-v0.2.3-alpha.2` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | `267805d20d` | `alpha`（上一基线） |
+| `dsh-v0.2.3-alpha.3` | `841f76d3c5` | `bb64ccbbf1` | `alpha` |
+
+`alpha.3` 从 `alpha.2` 起合入一周主线开发（6033 个文件）。与插件接缝有关的服务端变更集中在 `dsh-tools`、`dsh-fs`、`session-format`、`api/workspace-files`、`sandbox` 与四个 SSH 包；客户端侧同时发生三件结构性变化：三个 Client 包改为 `immediately` 动态插件、宿主切换到 React 19、Slot 渲染器给 list/Factory/HOC 增加 DOM 根。上游升级指南位于 `docs/upgrade-guide/v0.2.3-alpha.2/`（`tool-registry-roots`、`client-packages-dynamic-plugins`、`react-19-client-runtime`、`list-item-roots`、`factory-content-roots`、`hoc-slot-children-outlet` 等）。
+
+### 服务端接缝逐项分类
+
+| 接缝 / 上游源码 | 变化 | 分类与插件处理 |
+|---|---|---|
+| `@deepseek-ai/dsh-tools`（`src/{index,contracts,registry,step,batch,pipeline}.ts`） | 执行器模型改为根工具注册表：`setExecutor`/`ToolExecutor` 删除，新增 `setRoot(ToolRegistry)`、`include()`、`get()`/`getAll()`；`register(tool)` 不再接受 `{ when }`；`ToolExecution` 的 `toolSet` 改为 `toolStep`，并新增 `definition`；`executeToolBatch(input, pipeline)` 去掉 `maxParallel`；`ToolNotFoundError` 第二参数改为可直接调用的入口名列表；`projectToolSchema` 等名字不变。 | **运行时适配（测试栈与 Auto Review）**：插件产品代码只注册 `tools/execute` 瀑布监听并读 `exec.name`/`exec.agent`/`exec.signal`，事件形状不变，工具上限（toolAccess ALS）与 PTC 内外层判定无需修改；远程工具注册只传一个定义，签名也兼容。测试栈的 `installToolExecutor` 增加结构分支：有 `setRoot` 时从 `dsh-tools/pipeline` 动态取 `NativeToolRegistry` 并 `setRoot`，否则走原 `setExecutor` 分支；`executeTool` 的批式判定同时接受两种选择器；新增 `listToolDefinitions` 统一读 `getAll()`（alpha.3）或 `schemas()`（旧线）并投影为模型 schema。Auto Review 的 PTC 会话事件声明随包改名迁到 `@deepseek-ai/dsh-tool-registry-ptc/types`，否则 `tool/ptc-dispatch-start` 从 `SessionEventMap` 消失、fork 无法编译。 |
+| `dsh-fs` `writeBytes`（`fs`、`fs-local`、`fs-sandbox`、`fs-ssh`） | `FileSystem` 新增 `writeBytes(target, data, expected?, signal?, sandboxPolicy?)` 全文件字节写入；`LocalFileSystem` 实现为同一把锁与版本守卫下的原子写（`writeFileAtomic` 接受 `Uint8Array`），`SandboxedFileSystem` 逐调用过策略围栏，`SshFileSystem` 以 8 MiB 上限走 base64 远程写。 | **运行时适配（安全）**：这是插件 fs 提供者必须接管的第六种变更路径。`MultiRootFileSystem` 继承 `LocalFileSystem`，若不接管 `writeBytes` 会绕过附加根围栏、`toolAccess` 上限与 Registry 准入。适配沿用“后端能力安装”模式：`src/compat/fs-patch.ts` 的 `AdditionalMutation` 增加 `writeBytes`（策略参数位置同为第 5 个），旧宿主没有该方法时安装器自动跳过；回归覆盖空附加根下与上游 `SandboxedFileSystem` 的模式矩阵一致、写只读附加根/未登记目录被 `FS_SANDBOX_DENIED` 拒绝且无落盘、`apply_patch` 之外的工具上限同样约束字节写。 |
+| `dsh-sandbox` `src/escalation.ts` | `approveEscalation` 不再把“目标比当前模式更弱/相同”当参数错误：同模式或更弱模式是无审批 no-op，未知模式与“非更宽”组合才抛 `SANDBOX_ESCALATION_INVALID_ARGUMENT`；文档从“严格更宽”改为“更宽”。 | **无产品代码适配**：插件只包装 `approval.request` 并在 `danger-full-access:` 原因前缀上做一次性放行（ADR-0036），升级判定仍由上游函数完成；现有 escalation 回归通过。 |
+| `dsh-session` / `session-format` | `SessionHeader.origin` 从 `'subagent'` 扩为 `'subagent' | 'side'`；side 会话是带 `parentSession` 的 fork（来源会话可列出自己的 side 会话），不作为侧栏行；subagent 与 side 共用 `parentSession` 字段但语义不同。 | **运行时适配（Auto Review）**：reviewer 的 `isDirectParentInstruction` 改为先要求 `header.origin === 'subagent'`，side 会话的父消息只作 fact。current fork 重冻到 alpha.3 字节并同步该分类；旧宿主没有 side 会话，行为等价。插件 instructions/registry 身份仍只用 `session.header.cwd`，不受影响。 |
+| `api/workspace-files` `list`/`changes` | 目录 target 的 workspace 检查从“规范目标在根内”扩展为“规范目标在根内，或后端未解析拼写按子名从根下降”（新增 `descent.ts` `workspaceDescent`），即工作区内指向区外的目录软链现在可以被列出/观察；`search` 仍只在根内。 | **边界保持**：插件的路由/withheld 检查同时检查请求拼写与规范目标，因此“登记但当前未授权”的根仍被 `workspace-file/outside-workspace` 拒绝（既有 list/watch 规范目标回归继续覆盖）；新增的软链接受是上游的读取语义，不改变插件的授予集合。`src/workspace-files.ts` 的回退注释与迁移文档同步说明。 |
+| `@deepseek-ai/cordis` 4.2.0-alpha.2 / `schemastery` 3.20.0-alpha.2 / loader 1.2.0-alpha.2 | vendor 小幅 bump；`Context.root` 符号探测（ADR-0040 的 `cordis-root`）继续覆盖 4.1/4.2 两代；Node `engines` 与 alpha.2 相同（`^24.22.3 || >=26.13.1`）。 | **无适配**：只更新 dev pin / peer range / release-age 与 lockfile；`cordis` peer 追加 `4.2.0-alpha.2`，`schemastery` peer 追加 `3.20.0-alpha.2`。 |
+| `dsh-ssh` / `dsh-fs-ssh` | `fs.writeBytes` 远程方法：helper 侧校验 8 MiB 上限、解析 policy 后转调 `ctx.fs.writeBytes`，协议新增 `writeBytesResultSchema` 与 `MAX_BYTE_WRITE_BYTES`。两包其余 `src` 未变；`sandbox-ssh`/`subprocess-ssh` 的 `src` 树与 alpha.2 逐字节相同。 | **SSH 地板扩展**：变更纯属新增的字节写管道，插件远端浏览/预览/下载/搜索不调用这个方向；把 `SUPPORTED_SSH_RELEASES` 扩到 `0.2.3-alpha.3` 并保持四个包必须与宿主同版本。SSH 仍仅 macOS/Linux、默认关闭。 |
+| `tool-fs` `applyPatch` 默认值 | `applyPatch` 未设置时跟随 `edit`，出厂 row 不再写 `false`，因此模型默认看到 `apply_patch`（native 为 JSON 工具、PTC 为 binding）。 | **无产品代码适配**：插件早已把 `patchText` 纳入同一 fs 围栏与准入（alpha.2 起）；工具出现与否由上游 row 决定，冒烟/回归按实际工具集断言。 |
+| `dsh-llm` `INVALID_TOOL_ARGUMENTS` | pi-ai 路由的非法完成参数从 `MALFORMED_RESPONSE` 拆出为可重试的 `INVALID_TOOL_ARGUMENTS`，默认重试策略包含它。 | **无影响**：插件不分类 LLM 失败码；Auto Review 的 `GenerateOptions` 形状不变。 |
+| 其余接缝 | `dsh-api-session-controller`（fork 的 `origin: 'side'`、Workspace 附着失败仍发布 child、model catalog 改读 `isModelInCatalog`）、`dsh-llm`、`dsh-agent`/`agent-loop`（`Agent.model` 选择控制器、消费记账折叠）、`dsh-session` 持久化、`dsh-settings`、`dsh-storage-*`、`dsh-skill*`、`dsh-lsp*`、`dsh-subprocess`、`dsh-system-prompt`、`dsh-commands` 的 `src` 树与 alpha.2 相同或只改注释/新增导出；会话格式仍为 4。 | **无影响**。插件 subagent 夹具补 `parent.model`（alpha.3 的委派会读父 Agent 当前模型），其余由测试栈按现状通过。 |
+
+### 客户端结构性变化
+
+1. **三个 Client 包成为 `immediately` 动态插件**（`#9451`/`#9452`）：`ui-slots`、`ui-primitives`、`ui-dockkit` 的包根不再是浏览器模块，而是只导出空 `apply` 的 Host 入口；值导出在 `<package>/client`，由 Web 模块加载器注册。模块表保留两条承诺：Node 类型侧根与 `/client` 指向同一份声明（`declare module '<package>'` 与 `'/client'` 合并），浏览器侧 `require('<package>')` 与 `require('<package>/client')` 返回同一导出。插件因此**不**改运行时的裸 specifier：它要同时跑在 alpha.3 之前没有 `/client` 条目的宿主上；alpha.3 模块表会把 `/client` 归一化到裸 id，所以两种拼写在该宿主都可用。受影响的是在 Node 里加载浏览器代码的测试与脚本：`tests/client-slot-probe.spec.ts` 的模块表预加载 `ui-slots/client` 再加载 renderer，`scripts/gen-detail-preview.mjs` 改读包的 `src/client/icons/artwork.ts`（alpha.3 的 `lib/client.js` 是压缩 bundle，无法再按表解析字形）。open-in-app fork 的六个逐字节文件在上游只改了 import specifier（根→`/client`），fork 保持裸 specifier 并在 FORK.md 记为已审阅差异。
+2. **React 19**（`react-19-client-runtime`）：Web/Desktop 模块表提供 React 19.3，DSH 不再支持 React 18；React 18 bundle 创建的元素在 React 19 下不渲染。插件 devDependencies 升到 `react`/`react-dom` ^19.3.1、`@types/react` ~19.3.2、`@types/react-dom` ~19.3.0，客户端外部化仍是 `react`/`react/jsx-runtime`/`react-dom`/`react-dom/client`，没有内联副本；两处类型修正：`useRef<number>()` 需要显式初值、`RefObject<HTMLDivElement>` 改为 `RefObject<HTMLDivElement | null>`。React 19 的调度还暴露一个**真实竞态**：`RootSwitcher` 的刷新对账 effect 可能带着旧 render 的 `selected` 在选定新根之后运行，把选择改回旧根。修复为“被后续 render 取代的 effect 直接返回”（`selectedRef.current !== selected`），本地/远端两条对账 effect 共用；原有 switcher 用例即为回归。
+3. **Slot DOM 根**：`list` slot 的每个 win 现在包在 `[data-slot-item]` 根里；Factory 输出包在 `[data-slot-factory="<name>"]`（Factory 返回 `null` 也有）；HOC 转发内容包在 `[data-slot-children="<key>"]`。三者都是 `display: contents`，但会改变直接子代/兄弟选择器与 `:empty` 判定。插件样式里唯一依赖“slot anchor 直接子是 occupant”的规则是 Files 头部 `.externalActions` 的 unwrap（把 wrapper 降为 `display: contents`），现同时匹配旧形状与 `> [data-slot-item] >` 形状；`client-styles` 增加 item-root 用例。Files 树 Factory 的调用侧只读回调，Factory 根不影响；预览导航 retarget 仍以 `aside[data-files-navigator]`/`[data-files-body]` 为锚点，不受影响。
+4. **预览覆盖机制迁移**：`FilesBody` 删掉 `data-files-navigator-row` 与整套“covered”规则，预览侧改由 `.content` 行按 `[data-slot-factory='sidebar.files.navigator'] > [data-files-navigator-mode='fill']` 隐藏兄弟；插件自有的远端预览 Viewer 一直用自己的 `.mrfw-previewFolder-fill` 规则，不消费上游这些规则，故无需跟随；其 DOM 上的同名属性仅作视觉对位保留。`ui-sidebar-files` 的 `FilesBody.module.css`/`FileTree.module.css` 其余改动（header handoff 的 `--files-handoff-display`、`light-dark()` 描边、`accessory:empty`）属于插件未镜像的 header/accessory 部分；legacy fork 不按 alpha.3 重拷（会替换旧的 store/face，丢掉旧宿主）。
+
+### Auto Review 联合合同
+
+- alpha.3 的 reviewer `index.ts` 相对 alpha.2 只改三处：PTC 类型导入包名、`isDirectParentInstruction` 的 side 语义（含调用点）、以及 alpha.1 起就有的 import 顺序与 `ctx[Context.root]` 拼写。`locales.ts` 逐字节不变。
+- 处理方式：把 `current/upstream.ts` 重冻到 alpha.3 字节（blob `4386e42989`，sha256 `f75f9692…`），把上述行全部纳入 `current/fork.patch` 的替换范围，fork 实现同步 side 语义；差分门禁的 upstream 哈希与 tail 归一化（`ctx[Context.root]`）同步更新，第 9 项仍禁止直接拼任一 cordis 根 API。联合集合扩到 **13 个精确发布**，current 编译 pin 前移到 `0.2.3-alpha.3`。
+- 开发包按发布改名：`@deepseek-ai/dsh-tool-executor-native`/`-ptc` 在 alpha.3 变为 `dsh-tool-registry-native`/`-ptc`。一份 manifest 不能同时持有两种名字，`scripts/lib/auto-review-development.mjs` 新增按基线的 `renamedDevelopmentPackages`（`since: '0.2.3-alpha.3'`），`upgrade-dsh` 与 fork 门禁都按目标发布选择拼写；Auto Review 迁移测试用动态探测加载当前车道实际安装的插件。
+
+### 其余客户端复刻与文档
+
+- `ui-open-in-app` 六个逐字节文件在 alpha.3 只改 import specifier；fork 保持裸 specifier（旧宿主兼容）并更新 FORK.md 的已审阅差异。
+- `files-tree` FORK.md 记录 alpha.3 的 item/Factory 根、预览覆盖迁移、`externalActions` unwrap 的双拼写与“不从 alpha.3 重拷 legacy 文件”的选择。
+- 本次不改用户可见行为、配置格式或默认值；SSH 仍为实验性、默认关闭，远端文件能力仍按绑定默认关闭。
+
+### 逐树核对（`alpha.2 → alpha.3`，`git rev-parse <tag>:<path>`）
+
+变化：`fs/src`、`fs-local/src`、`fs-sandbox/src`、`sandbox/src`、`session-format/src`、`api/workspace-files/src`、`core/tools/src`、`core/agent/src`、`core/agent-loop/src`、`llm/src`、`api/session-controller/src`、`client/ui-sidebar-files/src/client`、`client/ui-open-in-app/src/client`、`client/ui-slots` 等三个 Client 包的入口与导出面、`ssh/ssh/src`、`ssh/fs-ssh/src`、`experimental/auto-review/src`。
+
+未变：`sandbox-local/src`、`sandbox-policy/src`、`sandbox-windows-acl/src`、`storage-domain/src`、`storage-json/src`、`session/src`、`session-projection/src`、`working-directory/src`、`agent-instructions/src`、`system-prompt/src`、`api/workspace-files` 之外的 `api/*`、`skill/src`、`skill-filesystem/src`、`settings/src`、`lsp/src`、`lsp-stdio/src`、`session-query/src`、`typert/protocol` 之外的 typert 包、`commands/src`、`client/connection/src`，以及 `ssh/sandbox-ssh/src`、`ssh/subprocess-ssh/src`。
+
+### 提升步骤（本分支已执行）
+
+1. `node scripts/upgrade-dsh.mjs 0.2.3-alpha.3` 重指 devDependencies / cordis / schemastery / release-age；`pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0`。
+2. `SUPPORTED_DSH_RELEASES` 末尾加入 `0.2.3-alpha.3`（28 个精确版本），全部 DSH peer 与四个 SSH peer 同步追加，`peerDependencies.cordis` 追加 `4.2.0-alpha.2`、`schemastery` 追加 `3.20.0-alpha.2`；`SUPPORTED_SSH_RELEASES` 追加 alpha.3（保持 allowlist 后缀）。
+3. Auto Review：重冻 current 基线、更新 fork/patch/门禁、联合集合 13 个、编译 pin alpha.3、开发包改名映射。
+4. fs：`writeBytes` 纳入 `AdditionalMutation` 与空附加根差分测试；客户端 Slot 根、React 19、动态 Client 包与预览生成脚本同步。
+5. 文档：本文件、AGENTS.md、八语言 README 支持矩阵、Auto Review FORK/README、客户端 FORK、兼容笔记双语、ADR-0040 修订与路线账本。
+
+### 安静陷阱
+
+- **`writeBytes` 不是“另一个 writeText”**：它是新的变更入口，漏接管就绕过 read-only 附加根、toolAccess 上限与 Registry 准入；旧宿主没有该方法，必须按实例能力安装而非写死 `override`。
+- **Client 包根在 Node 里不再有值**：测试/脚本若静态 import 根并在 Node 执行会拿到空 `apply`；用 `/client`（并 alias 到 `src/client/index.ts`）或像本插件一样只把根当类型来源。运行时的裸 specifier 仍可用，但这是 Web 模块表的兼容承诺，不是 Node 语义。
+- **list item 根会静默废掉直接子代选择器**：样式对 occupant 的 `> [data-slot]` 假设要么改成后代/双拼写，要么在 `[data-slot-item]` 上验证；`empty` 判定同样多一层。
+- **React 19 会放大 effect 竞态**：异步刷新完成时若沿用旧 render 的闭包选择，可能把用户刚选的新根改回去；对账 effect 必须先判断自己是否已被后续 render 取代。测试不要依赖“同一 tick 内画了又关”的时序：对异步表单用 `findBy*`，对长轮询先让 Dialog 画出来再释放结果。
+- **重冻 Auto Review 基线要同时改三处**：`upstream.ts` 字节、`fork.patch`（含新替换行）、门禁哈希与 tail 归一化；只改其中一处，差分门禁会拒绝。
+- **开发包改名按发布分支**：alpha.3 车道装 `tool-registry-*`，0.2.2 车道仍装 `tool-executor-*`；`upgrade-dsh` 删错名字会让旧车道 install 失败或让 Auto Review 测试找不到插件。
+- **SSH 地板扩展的依据是新增管道**：alpha.3 只给 `dsh-ssh`/`dsh-fs-ssh` 加了 `writeBytes` 转发，其余两个包逐字节不变；仍要求四包与宿主同版本，不能按“文件大致相同”放宽。
+- **不要在 alpha.3 上重拷 legacy Files 树**：`files-tree` 的 legacy 基线固定在 `0.2.2-alpha.2`，alpha.3 的组件依赖新的 pane/Factory 契约，重拷会让旧宿主失去树体接管。
+
+### 证据边界
+
+本机证据（macOS arm64、Node 24.18.0、pnpm 11.25.0）记录在路线账本对应条目；完整 vitest 的共享 Registry/follower IPC 用例在本会话沙箱下仍按既有环境类失败（23 例，与改动路径无关），三 OS 矩阵、Windows ACL 与真实安装由 PR CI 判定。本文件只记录上游源码、发布元数据与接缝判定。

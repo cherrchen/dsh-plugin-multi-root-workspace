@@ -48,6 +48,18 @@ export const AUTO_REVIEW_BASELINES = {
       '@deepseek-ai/dsh-working-directory',
       '@deepseek-ai/dsh-util-values',
     ],
+    // The native and PTC registry packages are renamed at 0.2.3-alpha.3. A
+    // lane installs the spelling its release publishes, so one committed
+    // manifest can serve both the older 0.2.2 releases and the development pin.
+    renamedDevelopmentPackages: [
+      {
+        since: '0.2.3-alpha.3',
+        names: {
+          '@deepseek-ai/dsh-tool-executor-native': '@deepseek-ai/dsh-tool-registry-native',
+          '@deepseek-ai/dsh-tool-executor-ptc': '@deepseek-ai/dsh-tool-registry-ptc',
+        },
+      },
+    ],
   },
   '0.2.1': {
     directory: 'legacy',
@@ -77,6 +89,47 @@ export const AUTO_REVIEW_BASELINES = {
 
 /** Every baseline id, in the order the fork gate and CI plan process them. */
 export const AUTO_REVIEW_BASELINE_IDS = Object.keys(AUTO_REVIEW_BASELINES)
+
+/**
+ * Development package names one exact release's lane installs. A baseline
+ * whose packages were renamed mid-range contributes the spelling that release
+ * publishes.
+ * @param version - the exact release the lane pins.
+ * @returns the package names, or an empty list when no baseline serves the release.
+ * @throws when a rename names a release outside its baseline's list.
+ */
+export function developmentPackagesFor(version) {
+  const baseline = AUTO_REVIEW_CONTRACT_DATA.baselineOf(version)
+  if (baseline === undefined) return []
+  const config = AUTO_REVIEW_BASELINES[baseline]
+  const releases = AUTO_REVIEW_CONTRACT_DATA.byBaseline[baseline]
+  const index = releases.indexOf(version)
+  let names = [...config.developmentPackages]
+  for (const rename of config.renamedDevelopmentPackages ?? []) {
+    const at = releases.indexOf(rename.since)
+    if (at < 0) throw new Error(`baseline ${baseline} renames development packages at ${rename.since}, which is not one of its releases`)
+    if (index < at) continue
+    names = names.map(name => rename.names[name] ?? name)
+  }
+  return names
+}
+
+/**
+ * Every development package name any baseline release may install, in its
+ * declared spelling. The upgrade lane deletes the ones the target release does
+ * not use, so a stale rename cannot survive a repoint.
+ * @returns every old and new development package name.
+ */
+export function allDevelopmentPackageNames() {
+  const names = new Set()
+  for (const config of Object.values(AUTO_REVIEW_BASELINES)) {
+    for (const name of config.developmentPackages) names.add(name)
+    for (const rename of config.renamedDevelopmentPackages ?? []) {
+      for (const renamed of Object.values(rename.names)) names.add(renamed)
+    }
+  }
+  return [...names]
+}
 
 function readArray(source, name, file) {
   const match = new RegExp(String.raw`export const ${name} = \[([^\]]*)\]`, 'u').exec(source)

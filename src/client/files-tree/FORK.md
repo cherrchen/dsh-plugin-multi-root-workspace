@@ -56,6 +56,27 @@ which is always the primary root and cannot be re-pointed.
   `0.2.3-alpha.2` changes only package versions, so one sync covers both
   releases.
 
+`0.2.3-alpha.3` changes the Files page around this fork again, without
+moving the legacy baseline it draws: the renderer now wraps every `list`
+contribution in a `[data-slot-item]` root and every component Factory in a
+`[data-slot-factory]` root (both `display: contents`), `FilesBody` drops the
+`data-files-navigator-row` attribute and the covered-row rules move into the
+document preview's row, keyed on `[data-slot-factory='sidebar.files.navigator']
+> [data-files-navigator-mode]`, and `FileTree.module.css` adds an empty
+`accessory` rule (this fork draws no accessory). The portal target stays the
+native `aside[data-files-navigator]` with its `[data-files-body]`, so the
+retarget needs no change; `src/client/styles.ts` gains the item-root spelling
+of the `.externalActions` unwrap so the switcher/launcher are still header flex
+items when the renderer adds that root. The fork's own row keeps its
+`data-files-navigator-row`/`data-files-navigator-mode` attributes for visual
+parity with the host preview, but its coverage rules are the plugin's own
+`.mrfw-previewFolder-fill` selectors, not upstream's. Upstream moved its
+client package imports to `<package>/client`; this fork keeps the bare
+specifiers because it must also run on supported hosts older than
+`0.2.3-alpha.3`, whose module tables have no `/client` entry (the alpha.3
+module table normalizes `/client` to the bare id, so both spellings resolve
+there).
+
 ## Forked files (baseline copy + documented deltas)
 
 | File | Delta vs upstream |
