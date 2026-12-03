@@ -34,8 +34,8 @@ async function selectedPersonalPath(): Promise<string> {
   await saveWindowsInitiatorSelection(personalPath, 0, B)
   return personalPath
 }
-async function mount(personalPath: string): Promise<RemoteHost> {
-  const host = new RemoteHost(join(fixture.base, 'store'), fixture.workspace, { personalPath })
+async function mount(personalPath: string, options?: { backgroundRecovery?: boolean }): Promise<RemoteHost> {
+  const host = new RemoteHost(join(fixture.base, 'store'), fixture.workspace, { personalPath, ...options })
   hosts.push(host)
   await host.ready
   return host
@@ -125,7 +125,7 @@ windowsTest('owner and follower share an authenticated remote-2 hello and admiss
 
 windowsTest('protected publication movement retires remote-2 peers and takeover re-hellos a new epoch', async () => {
   const personalPath = await selectedPersonalPath()
-  const owner = await mount(personalPath), follower = await mount(personalPath)
+  const owner = await mount(personalPath), follower = await mount(personalPath, { backgroundRecovery: false })
   expectDistinctPids(owner, follower)
 
   const initialChildPids = [owner.child.pid, follower.child.pid]
@@ -193,7 +193,8 @@ windowsTest('protected publication movement retires remote-2 peers and takeover 
 
   await owner.kill()
   const successorEpoch = await until(async () => {
-    await follower.request('list').catch(() => undefined)
+    // Elect via a local operation; a separate remote refresh must not be needed.
+    await follower.request('authority-operation').catch(() => undefined)
     const state = await diagnostics(follower)
     return state.authorityState.kind === 'active' ? state.epoch : undefined
   }, 'the follower to take the v1 lease', 30_000)

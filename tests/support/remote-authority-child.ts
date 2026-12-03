@@ -15,13 +15,14 @@ const windowsOpenSshFactoryForTesting = () => {
   }
   return { kind: 'windows-openssh' as const, runtime: runtime as never }
 }
-const { root, primary, manifest, mode, personalPath } = JSON.parse(process.argv[2]!) as { root: string; primary: string; manifest?: string; mode?: string; personalPath?: string }
+const { root, primary, manifest, mode, personalPath, backgroundRecovery } = JSON.parse(process.argv[2]!) as { root: string; primary: string; manifest?: string; mode?: string; personalPath?: string; backgroundRecovery?: boolean }
 const personal = personalPath !== undefined
 const stack = await mountRegistryStack(root, {
   sharedStorageRoot: root,
   remoteEnvironments: personal
     ? { enabled: true, personalPath }
     : manifest === undefined ? undefined : { enabled: true, manifestPath: manifest },
+  backgroundRecovery,
 }, {
   ...(personal ? { windowsOpenSshFactoryForTesting: windowsOpenSshFactoryForTesting as never } : { allowUserOwnedRemoteManifestForTesting: true }),
   beforeGate: async ctx => {
@@ -42,6 +43,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     switch (method) {
       case 'add': return stack.registry.add(primary, { path: String(args[0]) })
       case 'list': return stack.registry.refresh(primary)
+      case 'authority-operation': return stack.registry.withOperation({ mode: 'workspace-write', workspaceRoot: primary, sessionId: session.id }, 'fs-write', () => undefined)
       case 'authority': return stack.registry.authority
       case 'diagnostics': return stack.registry.diagnostics
       case 'remote-status': return stack.registry.remoteStatus

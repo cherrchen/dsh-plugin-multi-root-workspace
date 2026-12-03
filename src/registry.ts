@@ -2895,6 +2895,9 @@ export class MultiRootRegistry extends Service {
         this.enterStorageFailed(`cannot start shared registry: ${String(error)}`, 'retryable')
         return
       }
+    }
+    const openRemoteOwner = async (): Promise<void> => {
+      if (this.medium === undefined) return
       // The remote-2 entry is a SECOND listener on the derived endpoint: an
       // owner that never enables remote simply has no `.r1.sock`, which is
       // exactly what a remote-capable follower reports as
@@ -2905,6 +2908,7 @@ export class MultiRootRegistry extends Service {
       // Remote tools can mount when the owner plane becomes ready.
       this.notifyRemoteChange()
     }
+    if (process.platform !== 'win32') await openRemoteOwner()
     // One synchronous commit: the domain/table/epoch/authority assignments,
     // the cache swap, the per-key publishes over the OLD ∪ NEW key union
     // (a key deleted from disk is published empty), and the authority fact
@@ -2928,6 +2932,9 @@ export class MultiRootRegistry extends Service {
       this.ctx.multiRootScope.setRegistryAuthority(true)
       this.lastOpenFailure = undefined
     })
+    // Windows admission proves the committed v1 epoch. Opening it before
+    // publication leaves a promoted follower waiting for an unrelated refresh.
+    if (process.platform === 'win32' && !this.disposed) await openRemoteOwner()
   }
 
   /** Fail closed: empty scope, no table, contended state. */

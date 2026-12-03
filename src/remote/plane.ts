@@ -438,7 +438,7 @@ export class RemoteControlPlane {
       }
       if (!current() || this.windowsBridge !== bridge || !bridge.runtime.capability.eligible) return
       this.publishWindowsPersonal(loaded, { identity: runtimeInitiator, revision: result.revision },
-        'windows-initiator-runtime-wired', initiator.kind === 'wsl' ? 'the WSL Bridge runtime is wired for the current initiator generation' : 'the Windows OpenSSH runtime is wired for the current initiator generation', changed)
+        'windows-initiator-runtime-wired', RemoteControlPlane.windowsWiredReason(initiator.kind), changed)
     })
     this.windowsRefreshChain = run.then(() => undefined, () => undefined)
     await run
@@ -503,9 +503,13 @@ export class RemoteControlPlane {
     }
   }
 
+  private static windowsWiredReason(kind: WindowsInitiatorIdentity['kind']): string {
+    return kind === 'wsl' ? 'the WSL Bridge runtime is wired for the current initiator generation' : 'the Windows OpenSSH runtime is wired for the current initiator generation'
+  }
+
   private setWindowsReady(): void {
     if (process.platform === 'win32' && this.state.code === 'windows-initiator-runtime-wired') {
-      this.setState('ready', this.state.reason, this.state.code)
+      this.setState('ready', RemoteControlPlane.windowsWiredReason(this.liveInitiator!.kind), this.state.code)
     } else {
       this.setState('ready')
     }
