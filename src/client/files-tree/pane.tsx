@@ -27,12 +27,13 @@ import clsx from 'clsx'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import { maybeComponent, maybeIcon } from '../../compat/client-icons.ts'
 import type { NativeTreeRenderer } from '../../compat/files-tree.ts'
+import { REMOTE_FILES_SEARCH_LIMITS } from '../../remote/files-contract.ts'
 import type { FilesTreeSurface, FilesTreeSearchSeat } from './adapter.tsx'
 import type { FilesTreeProps } from './FilesTree.tsx'
 import { FilesTree } from './FilesTree.tsx'
+import { providerKey, rowActions, type FilesRowActions, type WorkspaceFilesProvider } from './provider.ts'
 import {
   addRule, defaultRules, defaultSearchPreferences, enabledPaths, isDefaultRules, removeRule, setRuleEnabled,
   type ExclusionRule, type RuleInvalidReason, type WorkspaceSearchPreferences,
@@ -42,7 +43,7 @@ import {
   searchRequestKey, type SearchFailureInfo, type SearchPaneState, type SearchPaneStates, type SearchResultView,
 } from './search-state.ts'
 import type { FilesTabState } from './store.ts'
-import { locateFile, relativeUnderRoot } from './locate.ts'
+import { locateFile } from './locate.ts'
 import { TreeView } from './tree-view.tsx'
 
 /**
@@ -315,8 +316,10 @@ function RuleRow({ rule, enabled, onToggle, onRemove, t }: {
  * A rule change is a draft until the panel closes; the ignore-file choice saves
  * at once, as upstream's does.
  */
-function SearchSettings({ rules, respectGitignore, onRules, onRespectGitignore, onClose, t }: {
+function SearchSettings({ rules, remote, describeLimit, respectGitignore, onRules, onRespectGitignore, onClose, t }: {
   readonly rules: readonly ExclusionRule[]
+  readonly remote: boolean
+  readonly describeLimit: (() => string) | undefined
   readonly respectGitignore: boolean
   readonly onRules: (rules: readonly ExclusionRule[]) => void
   readonly onRespectGitignore: (respectGitignore: boolean) => void
@@ -324,9 +327,20 @@ function SearchSettings({ rules, respectGitignore, onRules, onRespectGitignore, 
   readonly t: TranslateNS<'sidebarFiles'>
 }): ReactNode {
   const [text, setText] = useState('')
-  const [invalid, setInvalid] = useState<RuleInvalidReason | undefined>(undefined)
+  const [invalid, setInvalid] = useState<RuleInvalidReason | 'exclusion-limit' | undefined>(undefined)
   const add = useRef<HTMLInputElement | null>(null)
   const keepFocus = (): void => { add.current?.focus() }
+  const changeRules = (next: readonly ExclusionRule[]): boolean => {
+    if (remote && enabledPaths(next).length > REMOTE_FILES_SEARCH_LIMITS.excludedPaths) {
+      setInvalid('exclusion-limit')
+      return false
+    }
+    setInvalid(undefined)
+    onRules(next)
+    return true
+  }
+  const error = invalid === 'exclusion-limit' ? describeLimit?.()
+    : invalid === undefined ? undefined : t(`settings.invalid.${invalid}` as never)
   return (
     <section
       className={CLASS.settings}
@@ -351,7 +365,7 @@ function SearchSettings({ rules, respectGitignore, onRules, onRespectGitignore, 
         {!isDefaultRules(rules) && (
           <Tip label={t('settings.restore')} side="bottom" portal>
             <button type="button" className={CLASS.toolBtn} aria-label={t('settings.restore')} data-files-settings-restore
-              onClick={() => { keepFocus(); onRules(defaultRules()) }}>
+              onClick={() => { keepFocus(); changeRules(defaultRules()) }}>
               {IconRefresh !== undefined && <IconRefresh />}
             </button>
           </Tip>
@@ -387,22 +401,21 @@ function SearchSettings({ rules, respectGitignore, onRules, onRespectGitignore, 
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
             event.preventDefault()
-            const added = addRule(rules, text)
+            const added = addRule(rules, text, remote)
             if (added.kind === 'invalid') { setInvalid(added.reason); return }
-            onRules(added.rules)
-            setText('')
+            if (changeRules(added.rules)) setText('')
           }}
         />
       </div>
-      {invalid !== undefined && <p className={CLASS.settingsError} role="alert">{t(`settings.invalid.${invalid}` as never)}</p>}
+      {error !== undefined && <p className={CLASS.settingsError} role="alert">{error}</p>}
       <ul className={CLASS.rules}>
         {rules.map(rule => (
           <RuleRow
             key={rule.path}
             rule={rule}
             enabled={rule.enabled}
-            onToggle={(enabled) => { onRules(setRuleEnabled(rules, rule.path, enabled)) }}
-            onRemove={() => { keepFocus(); onRules(removeRule(rules, rule.path)) }}
+            onToggle={(enabled) => { changeRules(setRuleEnabled(rules, rule.path, enabled)) }}
+            onRemove={() => { keepFocus(); changeRules(removeRule(rules, rule.path)) }}
             t={t}
           />
         ))}
@@ -468,31 +481,32 @@ function SearchBar({ query, showHidden, inputRef, triggerRef, onQuery, onShowHid
 }
 
 /** The result tree: the same tree drawing, with matches highlighted and its own expansion. */
-function ResultTree({ result, expanded, filesTree, nativeTree, current, onToggle, onOpen }: {
+function ResultTree({ result, expanded, filesTree, rows, joinChild, nativeTree, current, onToggle }: {
   readonly result: Extract<SearchResultView, { kind: 'found' }>
   readonly expanded: readonly string[]
   readonly filesTree: FilesTreeSurface
+  /** The provider-bound row gestures — the same ones the listed tree draws with. */
+  readonly rows: FilesRowActions
+  readonly joinChild: WorkspaceFilesProvider['joinChild']
   readonly nativeTree: NativeTreeRenderer | undefined
   /** The previewed file's row when it is one of the matches: marked, never scrolled. */
   readonly current: string | undefined
   readonly onToggle: (path: string) => void
-  /** Open one result row by its absolute path. */
-  readonly onOpen: (path: string) => void
 }): ReactNode {
   const tree: FilesTabState = { ...result.tree, expanded: [...expanded] }
   return (
     <TreeView
       state={tree}
       t={filesTree.t}
-      sessionId={filesTree.sessionId}
       nativeTree={nativeTree}
-      menu={filesTree.menu}
-      canOpen={filesTree.canOpen}
+      menu={rows.menu}
+      canOpen={rows.canOpen}
+      joinChild={joinChild}
       highlight={result.query}
       unmatched
       current={current === undefined ? undefined : { path: current }}
       onToggle={(_parent, path) => { onToggle(path) }}
-      onOpen={onOpen}
+      onOpen={rows.open}
     />
   )
 }
@@ -501,16 +515,17 @@ function ResultTree({ result, expanded, filesTree, nativeTree, current, onToggle
 export interface FilesPaneProps {
   /** The assembled surface: store, faces, menus, viewer registry, and the search seat. */
   readonly filesTree: FilesTreeSurface
-  /** The `(tab, root)` search record key. */
+  /** The `(owner, providerKey)` search record key. */
   readonly stateKey: string
-  /** The selected root's registry id — what the search endpoint takes. */
-  readonly rootId: string
+  /** The provider the pane browses with — listings, row gestures, and the search port. */
+  readonly provider: WorkspaceFilesProvider
+  /** The tree bucket's key — `treeBucketId(owner, provider.identity)`. */
   readonly tabId: TabId
-  readonly root: string
   readonly signal: AbortSignal
+  /** The preview navigator's replace-tab route; absent on the Files page. */
+  readonly replaceTab?: TabId | undefined
   readonly useStore: FilesTreeProps['useStore']
   readonly actions: FilesTreeProps['actions']
-  readonly onOpenFile: (address: string) => void
   readonly nativeTree?: NativeTreeRenderer | undefined
   readonly reveal?: FilesTreeProps['reveal']
   readonly saved?: FilesTreeProps['saved']
@@ -535,20 +550,31 @@ export interface FilesPaneProps {
  */
 export function FilesPane(props: FilesPaneProps): ReactNode {
   const {
-    filesTree, stateKey, rootId, root, tabId, signal, useStore, actions, onOpenFile, nativeTree, reveal, saved,
+    filesTree, stateKey, provider, tabId, signal, replaceTab, useStore, actions, nativeTree, reveal, saved,
     onScrollOffset, describeFailure, mode = 'page', previewPath,
   } = props
+  const root = provider.treeRoot
+  const rootRef = provider.identity.root
+  // Every SSH root shares /mrfw, so persist preferences by logical identity.
+  const preferenceRoot = rootRef.kind === 'remote' ? rootRef : root
+  // The row gestures, bound to this record's lifetime — the listed tree and
+  // the result tree share them so a stale key maps to no resource on either.
+  const rows = useMemo(() => rowActions(provider, signal, replaceTab), [provider, signal, replaceTab])
+  const pKey = providerKey(provider.identity)
   // Preview mode keeps its differences to the listed rows: the bar is always
   // drawn, the pane never takes the keyboard on mount, and a result row that is
   // the previewed file is marked current. Everything else — the records, the
   // requests, the settings — is the Files-page implementation.
   const preview = mode === 'preview'
-  const search: FilesTreeSearchSeat | undefined = filesTree.search
+  // The search surface needs both halves: the provider's `search` port (the
+  // capability) and the seat's records/preferences (the state). A provider
+  // without the port draws the bare tree exactly like a host without search.
+  const search: FilesTreeSearchSeat | undefined = provider.search === undefined ? undefined : filesTree.search
   // Hook order must not depend on the seat: the composition decides once,
   // but the takeover's first render may still be resolving.
   const useSearchState = search?.useSearchState ?? NO_SEARCH_STATES
   const state: SearchPaneState | undefined = useSearchState(states => states[stateKey])
-  const preferencesSource = search?.preferences.source(root)
+  const preferencesSource = search?.preferences.source(preferenceRoot)
   const subscribePreferences = useCallback(
     (notify: () => void): (() => void) => preferencesSource?.subscribe(notify) ?? (() => {}),
     [preferencesSource],
@@ -558,7 +584,6 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
     () => preferencesSource?.getSnapshot() ?? NO_PREFERENCES,
   )
   const store = search?.store
-  const run = search?.run
   const query = state?.query ?? ''
   const trimmed = query.trim()
   // The preview's bar is constant, so it neither reads nor writes `barOpen`:
@@ -595,35 +620,41 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
   // identity matches is the SAME request, which is what lets a body remount
   // (opening a file hides the body) reuse it instead of resetting the reader's
   // expansion and offset with an identical replacement answer.
+  // The request's root slot carries the provider key: identical queries under
+  // another root — or the same root re-granted — are another request.
   const requestKey = useMemo(() => searchRequestKey({
-    rootId,
+    rootId: pKey,
     query: trimmed,
     excludedPaths,
     includeHidden: preferences.showHidden,
     respectGitignore: preferences.respectGitignore,
     attempt,
-  }), [rootId, trimmed, excludedPaths, preferences.showHidden, preferences.respectGitignore, attempt])
+  }), [pKey, trimmed, excludedPaths, preferences.showHidden, preferences.respectGitignore, attempt])
   const settledKey = state?.settledKey ?? ''
   useEffect(() => {
-    if (store === undefined || run === undefined || trimmed === '') return
+    if (store === undefined || provider.search === undefined || trimmed === '') return
     // Reuse the retained answer for an unchanged request: no request, no
     // `searched` write, so expansion and scrollTop stay where the reader left
     // them. A failed answer counts too — retrying is the button's explicit
     // attempt bump, not an automatic loop every time the effect settles.
     if (settledKey === requestKey) return
     const controller = new AbortController()
+    const lifetime = AbortSignal.any([controller.signal, signal])
     store.searching(stateKey)
-    void run(rootId, {
+    void provider.search!({
       query: trimmed,
       excludedPaths,
       includeHidden: preferences.showHidden,
       respectGitignore: preferences.respectGitignore,
-    }, controller.signal).then((answer) => {
-      if (controller.signal.aborted) return
+    }, lifetime).then((answer) => {
+      if (lifetime.aborted) return
       store.searched(stateKey, {
         kind: 'found',
         query: trimmed,
-        tree: buildSearchTree(answer.root, answer.matches),
+        // Remote tree keys join with '/' only: the provider's own
+        // join keeps a literal backslash in a POSIX name a name
+        // character, never a separator.
+        tree: buildSearchTree(answer.root, answer.matches, provider.joinChild),
         count: answer.matches.length,
         truncated: answer.truncated,
         incomplete: answer.incomplete,
@@ -632,11 +663,11 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
         ignored: preferences.respectGitignore,
       }, requestKey)
     }).catch((error: unknown) => {
-      if (controller.signal.aborted) return
+      if (lifetime.aborted) return
       store.searched(stateKey, { kind: 'failed', query: trimmed, failure: failureOf(error) }, requestKey)
     })
     return () => { controller.abort() }
-  }, [store, run, stateKey, requestKey, settledKey, rootId, trimmed, excludedPaths,
+  }, [store, provider, signal, stateKey, requestKey, settledKey, trimmed, excludedPaths,
     preferences.showHidden, preferences.respectGitignore])
   // The result body's offset: restored when the body mounts or a new result
   // lands, mirrored continuously so a remount returns where the reader was.
@@ -662,25 +693,25 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
     // Upstream's `closeSettings` returns focus to the bar's magnifier, the
     // control that owns the popover — not to the field.
     if (refocus) settingsTrigger.current?.focus()
-    if (draft !== preferences.rules) search?.preferences.update(root, { rules: draft })
+    if (draft !== preferences.rules) search?.preferences.update(preferenceRoot, { rules: draft })
   }
   // The preview marks its own file when the search results contain it. The
   // mark is drawn, not scrolled: the reveal that owns the viewport belongs to
   // the listed tree this result body replaces (ADR-0043 D4).
   const resultCurrent = useMemo(() => {
     if (!preview || previewPath === undefined || result?.kind !== 'found') return undefined
-    const relative = relativeUnderRoot(previewPath, root)
+    const relative = provider.resource(previewPath)?.relativePath
     if (relative === undefined) return undefined
-    return locateFile(result.tree, relative).current
-  }, [preview, previewPath, result, root])
+    return locateFile(result.tree, relative, provider.joinChild).current
+  }, [preview, previewPath, result, provider])
   if (search === undefined) {
     return (
       <FilesTree
-        tabId={tabId} sessionId={filesTree.sessionId} root={root} signal={signal}
+        tabId={tabId} provider={provider} signal={signal} replaceTab={replaceTab}
         useStore={useStore} actions={actions}
         hold={filesTree.face.hold} release={filesTree.face.release} toggle={filesTree.face.toggle}
-        onOpen={onOpenFile} t={filesTree.t} nativeTree={nativeTree}
-        menu={filesTree.menu} canOpen={filesTree.canOpen} useCanOpen={filesTree.useCanOpen}
+        t={filesTree.t} nativeTree={nativeTree}
+        useCanOpen={filesTree.useCanOpen}
         reveal={reveal} saved={saved} onScrollOffset={onScrollOffset}
       />
     )
@@ -695,7 +726,7 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
           inputRef={inputRef}
           triggerRef={triggerRef}
           onQuery={value => { store?.setQuery(stateKey, value) }}
-          onShowHidden={(value) => { search.preferences.update(root, { showHidden: value }) }}
+          onShowHidden={(value) => { search.preferences.update(preferenceRoot, { showHidden: value }) }}
           // The toggle is a close path too: while the panel is open the click
           // must save the draft exactly like Escape or a blur does, otherwise
           // the exclusion edits vanish (the panel's own mousedown guard keeps
@@ -715,11 +746,11 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
       </p>
       {trimmed === '' ? (
         <FilesTree
-          tabId={tabId} sessionId={filesTree.sessionId} root={root} signal={signal}
+          tabId={tabId} provider={provider} signal={signal} replaceTab={replaceTab}
           useStore={useStore} actions={actions}
           hold={filesTree.face.hold} release={filesTree.face.release} toggle={filesTree.face.toggle}
-          onOpen={onOpenFile} t={filesTree.t} nativeTree={nativeTree}
-          menu={filesTree.menu} canOpen={filesTree.canOpen} useCanOpen={filesTree.useCanOpen}
+          t={filesTree.t} nativeTree={nativeTree}
+          useCanOpen={filesTree.useCanOpen}
           showHidden={preferences.showHidden}
           reveal={reveal} saved={saved} onScrollOffset={onScrollOffset}
         />
@@ -742,13 +773,11 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
                 result={result}
                 expanded={state?.expanded ?? result.tree.expanded}
                 filesTree={filesTree}
+                rows={rows}
+                joinChild={provider.joinChild}
                 nativeTree={nativeTree}
                 current={resultCurrent}
                 onToggle={(path) => { store?.toggled(stateKey, path) }}
-                // A result row's key is the absolute path, exactly like a listed
-                // row's: leaving cwd undefined keeps the address absolute, which
-                // is what routes the open to the additional root.
-                onOpen={path => { onOpenFile(fileAddressFor(filesTree.sessionId, undefined, path)) }}
               />
               <SearchNotes result={result} t={filesTree.t} />
             </>
@@ -758,9 +787,11 @@ export function FilesPane(props: FilesPaneProps): ReactNode {
       {barOpen && settings !== undefined && (
         <SearchSettings
           rules={settings}
+          remote={rootRef.kind === 'remote'}
+          describeLimit={search.remoteRuleLimit}
           respectGitignore={preferences.respectGitignore}
           onRules={setSettingsDraft}
-          onRespectGitignore={(value) => { search.preferences.update(root, { respectGitignore: value }) }}
+          onRespectGitignore={(value) => { search.preferences.update(preferenceRoot, { respectGitignore: value }) }}
           onClose={refocus => { closeSettings(settings, refocus) }}
           t={filesTree.t}
         />

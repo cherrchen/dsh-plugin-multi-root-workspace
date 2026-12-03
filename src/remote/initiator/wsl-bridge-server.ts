@@ -4,6 +4,7 @@ import { posix } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import type { SftpEnvironment, SshEnvironment, SshEnvironmentManager } from '../ssh-environment.ts'
+import { SftpConnectionLost } from '../sftp.ts'
 import type { RemoteEnvironment } from '../manifest.ts'
 import type { RemoteDirectoryListing } from '../personal/remote-paths.ts'
 import type { ConnectionTest, ScannedHostKey } from '../personal/operations.ts'
@@ -24,6 +25,12 @@ interface ProcessHandle {
 }
 interface ProcessEntry { readonly handle: ProcessHandle; readonly helper: string; doneSettled: boolean }
 interface SftpEntry { readonly environment: SftpEnvironment; readonly generation: string }
+interface FilesEntry {
+  readonly abort: AbortController
+  opening: Promise<void>
+  environment?: SftpEnvironment & { live(): boolean }
+  closing?: Promise<void>
+}
 
 /** Guest-provided read-only personal management implementation. Secrets may enter only through the bounded private browse params. */
 export interface WslGuestPersonalManagement {
@@ -77,6 +84,7 @@ function helperInstallFailure(error: HelperInstallError): unknown {
 const MAX_HELPERS = 32
 const MAX_PROCESSES = 32
 const MAX_SFTP = 32
+const MAX_FILES_SFTP = 8
 const MAX_TICKETS = 32
 const TICKET_TTL_MS = 30_000
 
@@ -101,6 +109,7 @@ export class WslBridgeServer {
   private readonly helpers = new Map<string, HelperEntry>()
   private readonly processes = new Map<string, ProcessEntry>()
   private readonly sftps = new Map<string, SftpEntry>()
+  private readonly files = new Map<string, FilesEntry>()
   private closed = false
   private closing: Promise<{ closed: true }> | undefined
   private readonly managementLifetime = new AbortController()
@@ -140,6 +149,24 @@ export class WslBridgeServer {
     const entry = this.sftps.get(String(tokenValue))
     if (entry === undefined) throw new Error('unknown SFTP token')
     return entry
+  }
+
+  private filesClient(token: string): SftpEnvironment['client'] {
+    const entry = this.files.get(token)
+    if (entry?.environment === undefined || entry.abort.signal.aborted || !entry.environment.live()) throw new SftpConnectionLost('SFTP connection lost')
+    return entry.environment.client
+  }
+
+  private async disposeFiles(token: string): Promise<void> {
+    const entry = this.files.get(token)
+    if (entry === undefined) return
+    entry.abort.abort()
+    return await (entry.closing ??= (async () => {
+      try {
+        await entry.opening.catch(() => {})
+        await entry.environment?.dispose()
+      } finally { this.files.delete(token) }
+    })())
   }
 
   private pruneTickets(entry: HelperEntry): void {
@@ -396,6 +423,65 @@ export class WslBridgeServer {
           else await entry.handle.terminate()
           return unit
         }
+
+        case 'files.capability': {
+          wslBridgeSchemas.empty.parse(raw)
+          return { version: 1 }
+        }
+        case 'files.open': {
+          const params = wslBridgeSchemas.filesOpenParams.parse(raw)
+          if (this.files.size >= MAX_FILES_SFTP || this.files.has(params.token)) throw new Error('too many active Files SFTP endpoints or duplicate token')
+          const entry: FilesEntry = { abort: new AbortController(), opening: Promise.resolve() }
+          this.files.set(params.token, entry)
+          const scope = AbortSignal.any([entry.abort.signal, signal])
+          entry.opening = (async () => {
+            entry.environment = await manager.openFilesSftp(params.environmentId, scope, params.expectedDigest)
+            scope.throwIfAborted()
+          })()
+          try {
+            await entry.opening
+            return { token: params.token, generation: entry.environment!.generation, version: entry.environment!.version }
+          } catch (error) {
+            await this.disposeFiles(params.token).catch(() => {})
+            throw error
+          }
+        }
+        case 'files.dispose': {
+          const params = wslBridgeSchemas.sftpTokenParams.parse(raw)
+          await this.disposeFiles(params.token)
+          return unit
+        }
+        case 'files.realpath': {
+          const params = wslBridgeSchemas.filesPathParams.parse(raw)
+          return { path: await this.filesClient(params.token).realpath(params.path) }
+        }
+        case 'files.lstat': {
+          const params = wslBridgeSchemas.filesPathParams.parse(raw)
+          return { attrs: await this.filesClient(params.token).lstat(params.path) }
+        }
+        case 'files.list': {
+          const params = wslBridgeSchemas.filesPathParams.parse(raw)
+          return await this.filesClient(params.token).readdirBounded(params.path, signal)
+        }
+        case 'files.openfile': {
+          const params = wslBridgeSchemas.filesPathParams.parse(raw)
+          const handle = await this.filesClient(params.token).openPreview(params.path)
+          return { handle: handle.toString('base64') }
+        }
+        case 'files.fstat': {
+          const params = wslBridgeSchemas.filesHandleParams.parse(raw)
+          return { attrs: await this.filesClient(params.token).fstatPreview(Buffer.from(params.handle, 'base64')) }
+        }
+        case 'files.closefile': {
+          const params = wslBridgeSchemas.filesHandleParams.parse(raw)
+          await this.filesClient(params.token).closePreview(Buffer.from(params.handle, 'base64'))
+          return unit
+        }
+        case 'files.read': {
+          const params = wslBridgeSchemas.filesReadParams.parse(raw)
+          const data = await this.filesClient(params.token).readDownload(Buffer.from(params.handle, 'base64'), params.offset, params.length)
+          return { data: data?.toString('base64') ?? null }
+        }
         case 'sftp.open': {
           if (this.sftps.size >= MAX_SFTP) throw new Error('too many active SFTP endpoints')
           const params = wslBridgeSchemas.sftpOpenParams.parse(raw)
@@ -473,6 +559,7 @@ export class WslBridgeServer {
     const processes = [...this.processes.values()]
     const helpers = [...this.helpers.values()].map(entry => entry.environment)
     const sftps = [...this.sftps.values()].map(entry => entry.environment)
+    const files = [...this.files.keys()]
     const manager = this.manager
     this.processes.clear()
     this.helpers.clear()
@@ -484,6 +571,7 @@ export class WslBridgeServer {
           ...this.managementTasks,
           ...helpers.map(environment => environment.dispose()),
           ...sftps.map(environment => environment.dispose()),
+          ...files.map(token => this.disposeFiles(token)),
           manager?.disposeAll() ?? Promise.resolve(),
         ])
       })()

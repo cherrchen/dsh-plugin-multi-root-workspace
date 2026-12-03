@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHelperEntry, renderLegacyHelperEntry } from '../src/remote/personal/operations.ts'
 import type { PersonalConfig, PersonalEnvironment } from '../src/remote/personal/config.ts'
-import type { DeploymentManifest } from '../src/remote/manifest.ts'
+import { environmentDigest, type DeploymentManifest } from '../src/remote/manifest.ts'
 import { classifyInstallation, SUPPORTED_SSH_RELEASES, type SshCapability } from '../src/compat/dsh-version.ts'
 import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations, installWindowsOpenSshEnvironmentHelper, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { spawnWindowsOpenSsh, windowsOpenSshCommands, windowsOpenSshEnv, windowsOpenSshSessionArgs, windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
@@ -369,6 +369,37 @@ describe.skipIf(process.platform !== 'win32')('createWindowsOpenSshInitiator', (
       expect(argv.at(-2)).toBe('ci')
       expect(argv.at(-1)).toBe(`'${nodePath}' '--disable-sigusr1' '${helperPath}'`)
     } finally {
+      await backend.runtime.disposeAll().catch(() => {})
+    }
+  })
+
+  it('opens a Files SFTP endpoint through fixed System32 OpenSSH without requiring a transfer block', async () => {
+    installRuntimeHandler()
+    const child = sftpBrowseChild()
+    const start = vi.fn(() => child as never)
+    const backend = createWindowsOpenSshInitiator({
+      manifest: manifest(), logger: { debug: () => {}, warn: () => {} }, gate: host.gate, initiator: B,
+      testing: { start },
+    })
+    let files: Awaited<ReturnType<typeof backend.runtime.openFilesSftp>> | undefined
+    try {
+      const environment = manifest().environments[0]!
+      files = await backend.runtime.openFilesSftp('dev-box', new AbortController().signal, environmentDigest(environment))
+      expect(start).toHaveBeenCalledExactlyOnceWith(windowsOpenSshCommands().ssh, expect.any(Array))
+      const argv = start.mock.calls[0]![1] as string[]
+      expect(argv).toContain('-s')
+      expect(argv.slice(-2)).toEqual(['ci', 'sftp'])
+      await expect(files.client.readdirBounded('/srv/app', new AbortController().signal)).resolves.toEqual({
+        entries: [
+          { name: 'child', type: 'directory' },
+          { name: 'file.txt', type: 'file' },
+        ],
+        truncated: false,
+      })
+      backend.runtime.retireInitiator()
+      expect(files.live()).toBe(false)
+    } finally {
+      await files?.dispose().catch(() => {})
       await backend.runtime.disposeAll().catch(() => {})
     }
   })

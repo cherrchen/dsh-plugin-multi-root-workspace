@@ -7,6 +7,7 @@ import type { RemoteAction, RemoteEndpointView } from '../remote/panel-contract.
 import { errorHasDetail, errorKeyOf, PanelError } from './panel-client.ts'
 import { PendingSpinner } from './pending.tsx'
 import type { SshBindingView, SshClient } from './ssh-client.ts'
+import { workspaceFileAssertions, workspaceFilesEnabled } from './ssh-draft.ts'
 import type { Translate } from './WorkspaceFoldersAction.tsx'
 
 export function localBindingPeers(roots: RootsView | undefined, t: Translate): readonly { id: string; label: string }[] {
@@ -28,6 +29,8 @@ interface CapabilityDraft {
   readonly canExec: boolean
   readonly canTransfer: boolean
   readonly actions: ReadonlySet<RemoteAction>
+  /** The merged workspace-file feature switch; writes the four assertions together. */
+  readonly workspaceFiles: boolean
   readonly transfers: readonly Transfer[]
 }
 
@@ -82,6 +85,7 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         canExec: environment.exec !== undefined,
         canTransfer: environment.transfer !== undefined,
         actions: new Set(binding.actions),
+        workspaceFiles: workspaceFilesEnabled(binding),
         transfers: binding.transfers ?? [],
       })
     }).catch((cause: unknown) => {
@@ -98,6 +102,10 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
       await ssh.bindingSave(sessionId, draft.revision, {
         environmentId, rootId, path,
         actions: ACTIONS.filter(action => draft.actions.has(action)),
+        // The merged workspace-file switch is a binding-level deployment
+        // assertion: its four stable-path fields are written together, only
+        // while read holds, and never derived from another action silently.
+        ...(draft.workspaceFiles && draft.actions.has('read') ? workspaceFileAssertions() : {}),
         ...(draft.transfers.length === 0 ? {} : { transfers: draft.transfers }),
       })
       props.onClose()
@@ -144,9 +152,19 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
           const actions = new Set(draft.actions)
           if (selected) actions.delete(action)
           else actions.add(action)
-          setDraft({ ...draft, actions })
+          setDraft({ ...draft, actions, ...(actions.has('read') ? {} : { workspaceFiles: false }) })
         })
       }
+      const workspaceFilesSelected = draft.workspaceFiles
+      if (workspaceFilesSelected) checked.add('workspaceFiles')
+      items.push({
+        id: 'workspaceFiles',
+        // A deployment assertion rather than an ordinary capability; the menu
+        // row carries the merged feature's label only.
+        label: t('ssh.binding.workspaceFiles'),
+        disabled: saving || !draft.actions.has('read'),
+      })
+      update.set('workspaceFiles', () => setDraft({ ...draft, workspaceFiles: !draft.workspaceFiles }))
 
       const peers = localBindingPeers(roots, t)
       for (const direction of ['import', 'export'] satisfies Direction[]) {
@@ -167,6 +185,7 @@ export function RemoteRootMenu(props: RemoteRootMenuProps): ReactNode {
         }
       }
       const changed = draft.actions.size !== draft.binding.actions.length || draft.binding.actions.some(action => !draft.actions.has(action))
+        || draft.workspaceFiles !== workspaceFilesEnabled(draft.binding)
         || draft.transfers.length !== (draft.binding.transfers?.length ?? 0)
         || draft.transfers.some(transfer => !draft.binding.transfers?.some(entry => entry.direction === transfer.direction
           && entry.peer.environmentId === transfer.peer.environmentId && entry.peer.rootId === transfer.peer.rootId))

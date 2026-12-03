@@ -5,7 +5,9 @@ import type { Readable, Writable } from 'node:stream'
 import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import type { z } from 'zod'
 import { deploymentManifestCanonicalJson, environmentDigest, ManifestError, manifestDigest, type DeploymentManifest } from '../manifest.ts'
-import { SftpConnectionLost, SftpStatusError, type SftpClient, type SftpVersion } from '../sftp.ts'
+import { SftpConnectionLost, SftpInvalidContent, SftpStatusError, type SftpClient, type SftpVersion } from '../sftp.ts'
+import { REMOTE_FILE_PREVIEW_LIMITS, REMOTE_FILES_DOWNLOAD_LIMITS } from '../files-contract.ts'
+import type { RemoteFilesManager } from '../files-service.ts'
 import { HelperInstallError } from '../personal/helper-error.ts'
 import { helperInstallUnexpectedError, managementHelperMessage } from './management-helper-install.ts'
 import { validateManagementAccessKey } from './management-access-key.ts'
@@ -63,6 +65,7 @@ export class WslBridgeChannel {
         const numeric = Number(code.slice('sftp-status:'.length))
         throw new SftpStatusError(Number.isInteger(numeric) ? numeric : 255, 'SFTP status failure')
       }
+      if (code === 'sftp-invalid-content') throw new SftpInvalidContent()
       if (code === 'sftp-connection-lost') throw new SftpConnectionLost('SFTP connection lost')
       if (typeof code === 'string') throw Object.assign(new Error('WSL Bridge operation failed'), { code })
       if (callerSignal?.aborted === true) throw error
@@ -108,6 +111,7 @@ interface ReadySlot {
   readonly helperOpenings: Map<string, Promise<HelperRecord>>
   readonly sftps: Map<string, SftpRecord>
   readonly sftpOpenings: Map<string, Promise<SftpRecord>>
+  filesAvailable: boolean
 }
 
 interface WslOptions {
@@ -179,6 +183,38 @@ function bridgeSftpClient(slot: ReadySlot, record: SftpRecord): SftpClient {
     hardlink: async (oldPath, newPath) => { await call('sftp.hardlink', { oldPath, newPath }, wslBridgeSchemas.unitResult) },
     fsync: async handle => { await call('sftp.fsync', { handle: Buffer.from(handle).toString('base64') }, wslBridgeSchemas.unitResult) },
     dispose: () => { retire() },
+  }
+  return surface as SftpClient
+}
+
+type BridgeFilesSurface = Pick<SftpClient, 'realpath' | 'lstat' | 'readdirBounded' | 'openPreview' | 'fstatPreview' | 'readPreview' | 'readDownload' | 'closePreview' | 'dispose'>
+
+function bridgeFilesClient(slot: ReadySlot, token: string, live: () => boolean, dispose: () => Promise<void>, signal: AbortSignal): SftpClient {
+  const call = async <T>(method: string, params: object, schema: z.ZodType<T>, callerSignal = signal): Promise<T> => {
+    if (!live()) throw new SftpConnectionLost('SFTP connection lost')
+    const result = await slot.channel.request(method, { token, ...params }, schema, 30_000, callerSignal)
+    if (!live()) throw new SftpConnectionLost('SFTP connection lost')
+    return result
+  }
+  const read = async (handle: Buffer, offset: number, length: number, maxOffset: number): Promise<Buffer | undefined> => {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > maxOffset
+      || !Number.isSafeInteger(length) || length < 1 || length > REMOTE_FILE_PREVIEW_LIMITS.blockBytes) throw new SftpInvalidContent()
+    const result = await call('files.read', { handle: Buffer.from(handle).toString('base64'), offset, length }, wslBridgeSchemas.filesReadResult)
+    if (result.data === null) return undefined
+    const bytes = Buffer.from(result.data, 'base64')
+    if (bytes.byteLength === 0 || bytes.byteLength > length) throw new SftpInvalidContent()
+    return bytes
+  }
+  const surface: BridgeFilesSurface = {
+    realpath: async path => (await call('files.realpath', { path }, wslBridgeSchemas.filesPathResult)).path,
+    lstat: async path => (await call('files.lstat', { path }, wslBridgeSchemas.sftpLstatResult)).attrs as Awaited<ReturnType<SftpClient['lstat']>>,
+    readdirBounded: async (path, listingSignal) => await call('files.list', { path }, wslBridgeSchemas.filesListingResult, AbortSignal.any([signal, listingSignal])),
+    openPreview: async path => Buffer.from((await call('files.openfile', { path }, wslBridgeSchemas.filesHandleResult)).handle, 'base64'),
+    fstatPreview: async handle => (await call('files.fstat', { handle: Buffer.from(handle).toString('base64') }, wslBridgeSchemas.sftpLstatResult)).attrs as Awaited<ReturnType<SftpClient['fstatPreview']>>,
+    readPreview: async (handle, offset, length) => await read(handle, offset, length, REMOTE_FILE_PREVIEW_LIMITS.bytes),
+    readDownload: async (handle, offset, length) => await read(handle, offset, length, REMOTE_FILES_DOWNLOAD_LIMITS.bytes),
+    closePreview: async handle => { await call('files.closefile', { handle: Buffer.from(handle).toString('base64') }, wslBridgeSchemas.unitResult) },
+    dispose: () => { void dispose().catch(() => {}) },
   }
   return surface as SftpClient
 }
@@ -338,6 +374,11 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     return this.slot?.ready === true && !this.slot.retired && !this.retired ? { eligible: true } : { eligible: false, reason: 'wsl-bridge-unavailable' }
   }
 
+  get filesAvailable(): boolean {
+    const slot = this.slot
+    return slot !== undefined && this.current(slot) && slot.filesAvailable
+  }
+
   private current(slot: ReadySlot): boolean {
     return !this.retired && this.slot === slot && slot.ready && !slot.retired
   }
@@ -423,6 +464,7 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       helperOpenings: new Map(),
       sftps: new Map(),
       sftpOpenings: new Map(),
+      filesAvailable: false,
     }
     try {
       slot.channel = new WslBridgeChannel(runner, () => {
@@ -449,6 +491,10 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       }, wslBridgeAckSchema, 30_000)
       if (this.slot !== slot || slot.retired) return
       if (ack.protocol !== 1 || ack.release !== WSL_BRIDGE_RELEASE || ack.nonce !== nonce || ack.digest !== slot.digest) throw new Error('wsl-bridge-protocol-invalid')
+      if (slot.manifest.bindings.some(binding => binding.directoryListing === 'stable-path')) {
+        slot.filesAvailable = await slot.channel.request('files.capability', {}, wslBridgeSchemas.filesCapabilityResult, 1_000).then(() => true, () => false)
+        if (this.slot !== slot || slot.retired) return
+      }
       slot.ready = true
       this.options.logger.debug('WSL Bridge runtime ACKed')
     } catch {
@@ -759,6 +805,32 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
     await environment.dispose()
   }
 
+  async openFilesSftp(environmentId: string, signal: AbortSignal, expectedDigest: string): Promise<SftpEnvironment & { live(): boolean }> {
+    const slot = this.requireSlot()
+    signal.throwIfAborted()
+    if (!slot.filesAvailable) throw new SshEnvironmentError('capability-unsupported', 'the selected WSL Bridge does not provide Files SFTP')
+    verifyExpectedDigest(slot, environmentId, expectedDigest)
+    const token = randomUUID()
+    let closing: Promise<void> | undefined
+    const live = (): boolean => closing === undefined && !signal.aborted && this.current(slot)
+    const dispose = (): Promise<void> => closing ??= (async () => {
+      signal.removeEventListener('abort', abort)
+      if (!slot.retired) await slot.channel.request('files.dispose', { token }, wslBridgeSchemas.unitResult, 3_000)
+    })()
+    const abort = (): void => { void dispose().catch(() => {}) }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      const opened = await slot.channel.request('files.open', { token, environmentId, expectedDigest }, wslBridgeSchemas.sftpOpenResult, 30_000, signal)
+      if (!live() || opened.token !== token) throw lostError()
+      if (opened.version.version !== 3) throw new SshEnvironmentError('capability-unsupported', 'Files requires SFTP v3')
+      const client = bridgeFilesClient(slot, token, live, dispose, signal)
+      return { environmentId, generation: opened.generation, version: opened.version, client, live, dispose }
+    } catch (error) {
+      await dispose().catch(() => {})
+      throw error
+    }
+  }
+
   async openTransferSftp(environmentId: string, signal: AbortSignal, expectedDigest?: string): Promise<{ client: SftpClient; generation: string; live(): boolean; dispose(): Promise<void> }> {
     const slot = this.requireSlot()
     signal.throwIfAborted()
@@ -800,6 +872,9 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
   }
 }
 
-export function createWslInitiator(options: WslOptions): SshInitiatorBackend {
+export function createWslInitiator(options: WslOptions): SshInitiatorBackend & {
+  readonly kind: 'wsl'
+  readonly runtime: SshInitiatorRuntime & RemoteFilesManager
+} {
   return { kind: 'wsl', runtime: new WslInitiatorRuntime(options) }
 }

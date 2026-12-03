@@ -10,8 +10,16 @@ root through its slot props and cannot be re-pointed.
 - **Revision**: `4b399c39a6` (release `0.2.3-alpha.2`, 2026-11-22). The
   upstream `src/client/` files last moved in `0.2.3-alpha.1`
   (`d98f5d6851`); `0.2.3-alpha.2` changes only package versions, so one sync
-  covers both releases. The dev pin and the
-  `@deepseek-ai/dsh-host-open-in-app` devDependency are `0.2.3-alpha.2`.
+  covers both releases. Through `0.2.3-alpha.3` the six forked files change
+  only their import specifiers: `ui-slots`/`ui-primitives` move from the
+  package root to `<package>/client` because those packages became
+  `immediately` dynamic plugins whose Node root is an empty Host entry. This
+  fork keeps the bare specifiers: it must run on every supported host, and the
+  module tables of hosts older than `0.2.3-alpha.3` have no `/client` entry
+  (the alpha.3 table normalizes `/client` to the bare id, so both spellings
+  resolve there). That specifier difference is a documented delta; the code
+  itself stays byte-identical. The dev pin and the
+  `@deepseek-ai/dsh-host-open-in-app` devDependency are `0.2.3-alpha.3`.
   Between `0.2.1-rc.3` (`1f81c047fc`) and `0.2.2-alpha.2` the upstream
   `src/client/` tree moved gesture feedback off the control and onto a
   `shell.overlay` seat: `OpenTargetButton` takes a `report` prop

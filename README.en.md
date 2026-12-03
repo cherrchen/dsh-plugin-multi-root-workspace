@@ -25,10 +25,10 @@ Not every project is a monorepo. A real development project is usually several i
 - **Skills in additional roots**: discovers `.dsh/skills` and `.agents/skills` inside additional roots and invokes them as `/alias:skill-name`; each root has its own switch, on by default.
 - **Auto Review (experimental, off by default)**: once enabled in the Plugin Manager, automatic review also sees the additional roots' directory structure, access levels, and instruction files, and reviews those roots too.
 - **Worktree suggestions (experimental, off by default)**: when the primary root is a Git worktree, the plugin offers to add other worktrees of the same repository as additional roots; nothing is registered until you confirm, and nothing is added or removed automatically.
-- **SSH remote environments (experimental, off by default)**: Enable personal SSH on the plugin detail page to use `remote_copy` and `remote_bash` on registered remote directories. Connections and workspace bindings are managed separately, and each call goes through Registry admission.
+- **SSH remote environments (experimental, off by default)**: Enable personal SSH on the plugin detail page to use `remote_copy` and `remote_bash` on registered remote directories. Connections and workspace bindings are managed separately, and each call goes through Registry admission. Registered remote directories can also be browsed and previewed read-only in the Files tab (per-binding opt-in, off by default).
 - **Absent when absent**: with no additional root registered, behavior is identical to an uninstalled plugin; misconfiguration reports an error instead of silently degrading.
 
-Current released version: `v0.1.24`.The user-visible changes of each version live in the [CHANGELOG](./CHANGELOG.en.md); progress and release state live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+Current released version: `v0.1.25`. The user-visible changes of each version live in the [CHANGELOG](./CHANGELOG.en.md); progress and release state live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Quick Start
 
@@ -61,11 +61,11 @@ To add an additional root, run this in a session:
 | `0.2.0` | `0.2.0-rc.1`, `0.2.0-rc.2` |
 | `0.2.1` | `0.2.1-alpha.1`, `0.2.1-alpha.2`, `0.2.1-alpha.3`, `0.2.1-alpha.4`, `0.2.1-alpha.5`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5` |
 | `0.2.2` | `0.2.2-alpha.2`, `0.2.2-alpha.3`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` |
-| `0.2.3` | `0.2.3-alpha.2` |
+| `0.2.3` | `0.2.3-alpha.2`, `0.2.3-alpha.3` |
 
 The plugin does not start — as if it were not installed — when the DSH release is not in the table or the `@deepseek-ai/dsh-*` packages disagree on a version.
 
-**Building from source / contributing**: Node.js `^22.19.0 || >=24`, pnpm `11.25.0` (enable via corepack); the dev-pinned DSH is `0.2.3-alpha.2` (Node ≥24.22.3).
+**Building from source / contributing**: Node.js `^22.19.0 || >=24`, pnpm `11.25.0` (enable via corepack); the dev-pinned DSH is `0.2.3-alpha.3` (Node ≥24.22.3).
 
 **Platforms**: macOS (Seatbelt), Linux (bwrap / Landlock), Windows (root-set ACL runner).
 
@@ -97,8 +97,8 @@ This installs pre-built artifacts.
 ```sh
 pnpm pack @dsh-electron/dsh-plugin-multi-root-workspace
 # or download the tgz from the GitHub Release assets, e.g.:
-# https://github.com/cherrchen/dsh-plugin-multi-root-workspace/releases/download/v0.1.24/dsh-electron-dsh-plugin-multi-root-workspace-0.1.24.tgz
-dsh plugin --profile web add ./dsh-electron-dsh-plugin-multi-root-workspace-0.1.24.tgz
+# https://github.com/cherrchen/dsh-plugin-multi-root-workspace/releases/download/v0.1.25/dsh-electron-dsh-plugin-multi-root-workspace-0.1.25.tgz
+dsh plugin --profile web add ./dsh-electron-dsh-plugin-multi-root-workspace-0.1.25.tgz
 ```
 
 Also pre-built, handy for air-gapped or offline delivery.
@@ -118,10 +118,10 @@ allowBuilds:
   '@dsh-electron/dsh-plugin-multi-root-workspace@github:cherrchen/dsh-plugin-multi-root-workspace#<commit>': true
 ```
 
-Pinning a version (e.g. `#v0.1.24`) is recommended so a later push cannot silently change what actually runs:
+Pinning a version (e.g. `#v0.1.25`) is recommended so a later push cannot silently change what actually runs:
 
 ```sh
-dsh plugin --profile web add github:cherrchen/dsh-plugin-multi-root-workspace#v0.1.24
+dsh plugin --profile web add github:cherrchen/dsh-plugin-multi-root-workspace#v0.1.25
 ```
 
 #### Install from a local clone
@@ -215,12 +215,12 @@ DeepSeek Harness Desktop can install a global `dsh` command from its application
 1. Fully quit Desktop, including the tray icon.
 2. Fresh install:
    ```sh
-   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.24
+   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.25
    ```
 3. Already installed but missing the bundle entry: `remove`, then `add` (re-running only `add` does not register it):
    ```sh
    dsh plugin --profile desktop remove @dsh-electron/dsh-plugin-multi-root-workspace
-   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.24
+   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.25
    ```
 4. Open `$DSH_HOME/profiles/desktop/package.json` (normally `~/.dsh/profiles/desktop/package.json` when `DSH_HOME` is unset) and confirm `dsh.profile.bundles` contains the package.
 5. Start Desktop again (cold start).

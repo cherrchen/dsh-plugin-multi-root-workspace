@@ -16,6 +16,7 @@
  *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/client/files-tree/search-rules
  */
+import { REMOTE_FILES_SEARCH_LIMITS } from '../../remote/files-contract.ts'
 
 /** One exclusion rule as the settings list shows and stores it. */
 export interface ExclusionRule {
@@ -58,7 +59,7 @@ const DEFAULT_EXCLUDED_PATHS: readonly string[] = [
 const GLOB = /[*?[\]{}!]/
 
 /**
- * Normalize a typed rule path: trim it, turn `\` into `/`, merge repeated
+ * Normalize a typed rule path: trim it, turn `\` into `/` for local rules, merge repeated
  * `/`, and drop leading `./`, trailing `/`, and whitespace exposed at either
  * edge. Internal whitespace stays unchanged.
  *
@@ -68,14 +69,18 @@ const GLOB = /[*?[\]{}!]/
  * containing a glob character (`* ? [ ] { } !`). Other characters, such as
  * `$` and spaces, are kept literally.
  * @param input - the text the reader typed.
+ * @param remote - use the remote root's POSIX path spelling.
  * @returns the normalized path, unchanged by normalization again, or why it was refused.
  */
-export function normalizeRulePath(input: string): RulePathResult {
-  const slashed = input.trim().replace(/\\/g, '/')
+export function normalizeRulePath(input: string, remote = false): RulePathResult {
+  const trimmed = input.trim()
+  const slashed = remote ? trimmed : trimmed.replace(/\\/g, '/')
   if (slashed === '') return { kind: 'invalid', reason: 'empty' }
   if (slashed.includes('\0')) return { kind: 'invalid', reason: 'nul' }
   const relative = slashed.replace(/\/{2,}/g, '/').replace(/^(?:\s|\.\/)+/, '')
-  if (slashed.startsWith('/') || /^(?:\/|~|[A-Za-z]:)/.test(relative)) return { kind: 'invalid', reason: 'absolute' }
+  if (slashed.startsWith('/') || /^(?:\/|~)/.test(relative) || (!remote && /^[A-Za-z]:/.test(relative))) {
+    return { kind: 'invalid', reason: 'absolute' }
+  }
   // Anchor the suffix scan at the start so long internal whitespace is not scanned repeatedly.
   const path = relative.replace(/^(.*[^\s/])?[\s/]*$/s, '$1')
   if (GLOB.test(path)) return { kind: 'invalid', reason: 'glob' }
@@ -107,13 +112,15 @@ export function defaultSearchPreferences(): WorkspaceSearchPreferences {
  * and moved to the top instead of being listed twice. Paths compare exactly.
  * @param rules - the current list.
  * @param input - the text the reader typed.
+ * @param remote - use the remote root's POSIX path spelling.
  * @returns the new list, or why the text was refused.
  */
 export function addRule(
   rules: readonly ExclusionRule[],
   input: string,
+  remote = false,
 ): { readonly kind: 'ok'; readonly rules: readonly ExclusionRule[] } | { readonly kind: 'invalid'; readonly reason: RuleInvalidReason } {
-  const normalized = normalizeRulePath(input)
+  const normalized = normalizeRulePath(input, remote)
   if (normalized.kind === 'invalid') return normalized
   const { path } = normalized
   return { kind: 'ok', rules: [{ path, enabled: true }, ...rules.filter(rule => rule.path !== path)] }
@@ -173,9 +180,10 @@ export function isDefaultRules(rules: readonly ExclusionRule[]): boolean {
  * refuses, is dropped; a rule whose normalized path repeats an earlier one is
  * dropped too. A stored empty list stays empty.
  * @param value - the parsed stored value.
+ * @param remote - use POSIX rules and disable enabled entries beyond the wire limit.
  * @returns the preferences to use.
  */
-export function readSearchPreferences(value: unknown): WorkspaceSearchPreferences {
+export function readSearchPreferences(value: unknown, remote = false): WorkspaceSearchPreferences {
   const defaults = defaultSearchPreferences()
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return defaults
   const field = (name: string): unknown => Object.hasOwn(value, name) ? Object.getOwnPropertyDescriptor(value, name)?.value : undefined
@@ -183,7 +191,7 @@ export function readSearchPreferences(value: unknown): WorkspaceSearchPreference
   const showHidden = field('showHidden')
   const respectGitignore = field('respectGitignore')
   return {
-    rules: Array.isArray(rules) ? readRules(rules) : defaults.rules,
+    rules: Array.isArray(rules) ? readRules(rules, remote) : defaults.rules,
     showHidden: typeof showHidden === 'boolean' ? showHidden : defaults.showHidden,
     respectGitignore: typeof respectGitignore === 'boolean' ? respectGitignore : defaults.respectGitignore,
   }
@@ -192,17 +200,21 @@ export function readSearchPreferences(value: unknown): WorkspaceSearchPreference
 /**
  * The well-formed rules of a stored list, normalized, in stored order.
  * @param rules - the stored list.
+ * @param remote - whether the rules are for a remote root.
  * @returns the rules to use.
  */
-function readRules(rules: readonly unknown[]): ExclusionRule[] {
+function readRules(rules: readonly unknown[], remote: boolean): ExclusionRule[] {
   const parsed: ExclusionRule[] = []
+  let enabledCount = 0
   for (const rule of rules) {
     if (typeof rule !== 'object' || rule === null || !('path' in rule) || !('enabled' in rule)) continue
     const { path, enabled } = rule
     if (typeof path !== 'string' || typeof enabled !== 'boolean') continue
-    const normalized = normalizeRulePath(path)
+    const normalized = normalizeRulePath(path, remote)
     if (normalized.kind === 'invalid' || parsed.some(kept => kept.path === normalized.path)) continue
-    parsed.push({ path: normalized.path, enabled })
+    const active = enabled && (!remote || enabledCount < REMOTE_FILES_SEARCH_LIMITS.excludedPaths)
+    if (active) enabledCount++
+    parsed.push({ path: normalized.path, enabled: active })
   }
   return parsed
 }

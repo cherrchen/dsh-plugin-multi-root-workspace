@@ -8,6 +8,97 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.25] - 2026-11-30
+
+本版是 `0.1.25` 线的首个稳定版，收束 `0.1.25-beta.1`–`0.1.25-beta.4` 的全部内容，并并入发布前最后一笔客户端改动（PR [#85](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/85)）：Files 页签可以浏览、预览、下载与搜索已授权的 SSH 远端 Workspace Root，四项文件能力都按绑定开启、默认关闭，绑定时用同一个 **工作区文件功能** 开关一次声明四项 `stable-path` 部署断言；SSH 依赖修复拆成安装／升级与重启两阶段，Desktop 启动器协议升到 v2；远端文件行获得与本地附加根对齐的原生风格菜单、服务端绝对路径复制与侧栏／浮窗预览目的地；插件管理器显示插件图标。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端文件能力按绑定默认关闭且各自 fail closed，精确支持合同仍为 27 个精确发布（其中 SSH 浏览矩阵为 `0.2.2-rc.1`–`0.2.3-alpha.2` 共 6 个版本）。各 beta 的逐项预发布说明保留在下方条目。
+
+### Added
+
+- **Files 页签浏览已授权的远端 Workspace Root（按绑定开启，默认关闭）**：登记成功的 SSH 绑定可作为一类根出现在根切换菜单，与主根、本地附加根共享同一棵 fork 树的接管与展开／滚动语义；开启方式是该绑定的 **在文件中列出（稳定的 SFTP 路径）** 选项，只有同时允许 `read` 时可用，并声明一项部署断言（浏览期间不可信进程无法替换该根、其祖先或根下目录）。Helper 绑定在对象校验之外追加一次独立的 SFTP v3 路径校验，绝不复用对象授权；Broker 没有目录流时 fail closed。远端树只读、按需列举：符号链接置换、根重定向与非规范路径在列举前被拒绝，单目录错误以行内错误呈现而不清空整棵树；Host 侧 `remoteFiles.list` 以显式 UI 只读目的在 SSH I/O 前后各做一次有序准入，预算为 4 并发零排队、12 秒含准入、17 个稳定错误码，浏览授权以不产生任何远端 I/O 的元数据租约失效。
+- **只在 Files 页签只读预览已授权的远端文件（独立按绑定开启，默认关闭）**：新增独立断言 `filePreview: 'stable-path'`（不从 `read` 或 `directoryListing` 继承，保存改变绑定摘要并需重新登记）；普通文件行路由到插件自有 Viewer，对齐宿主文档预览的外观与操作，Markdown／代码／纯文本视图、行号、复制、刷新与可拖宽目录导航均在其中。内容经单一严格的 `remoteFiles.read` 一次性完整读取，由 Connection 二进制附件承载，2 MiB 双侧上限整份拒绝；Host 在同一条自有 SFTP v3 通道上做初始、复核与最终三段有序准入，关闭通道并完成最终证明后才返回字节。资源身份是内存中的随机 UUID，不携带会话、环境、根、授权或路径事实，撤权、重登记或浏览器重载后只剩显式过期态；只读边界不提供编辑、回写、watch、轮询或 open-in-app。`sftp-binary-v1` 的签发范围与 SSH 浏览矩阵一致（`src/compat/remote-file-preview.ts` 直读 `SUPPORTED_SSH_RELEASES`，不维护第二份版本表），并已按每个受支持版本补齐真实内容链路验收。
+- **SSH 依赖修复拆分：安装／升级与重启（Host 支持时）**：新增用户显式触发、请求体为空且 strict 的固定端点 `sshDependencyInstall`：调用方不能传包名、版本、argv、Profile 或 cwd；Host 每次从当前 Profile 上下文、当前精确 compat release 与 `SUPPORTED_SSH_RELEASES` 重新推导目标，只写当前 Profile 的四个固定 SSH 包。同一目标的并发调用合并、不同写入串行化；CLI 在 POSIX 上以独立进程组启动，超时先 SIGTERM 整个进程组、两秒后 SIGKILL，并关闭捕获管道，修复 RPC 不再被孤儿包管理器占住。真正写入后不做热激活，结果一律 `restart-required`；Host 升级后四包仍是旧版时打开 **SSH 运行时需要升级** 对话框，「稍后」按 `(profile, hostRelease, 四包状态)` 记忆，Desktop 启动器能力对象升到协议 v2，把 `install` 与 `restart` 拆成独立能力，复制命令仍是降级路径。
+- **远端行的原生风格菜单、路径复制、侧栏／浮窗打开与有界下载／搜索**：远端文件与目录行获得与本地附加根对齐的右键菜单，经专用 `'mrfw-remote-file'` target 只携带结构化远端引用；**复制路径**写入按最新授权视图推导的服务端绝对 POSIX 路径，仅在端点仍 `registered`、`read` 成立且授权代次逐字相等时提供。开启预览后文件行还能在侧栏或浮动面板打开，沿用同一只读预览通道。两个各自独立、默认关闭的部署断言加入有界能力：`fileDownload: 'stable-path'` 经三条拉式 RPC 下载（16 MiB、256 KiB 帧、双侧 sha256、不可逆的原生保存移交）与 `fileSearch: 'stable-path'` 的根内有界文件名／路径搜索（512 命中／512 KiB，`incomplete` 与 `truncated` 分离），两者都要求既有的 `read` + `directoryListing`，既不从预览继承，也互不继承。
+- **插件管理器图标**：插件通过官方 `package.json` `icon` 字段显示 `public/multi-root-mark.svg`，图标随 tarball 发行，`pack:check` 校验包内相对路径与打包后的存在性。
+
+### Changed
+
+- **Files 文件树改为按 Provider 分派**：主根、本地附加根与远端根共享同一端口与同一棵 fork 树，选择记录改为 `RootRef` 判别联合，树键、搜索记录与导航记忆加入会话、tab/pane 与授权代次——重新授权后旧状态不会复活，两个环境共享同一路径拼写也互不串扰。本地 Provider 保持原有 `workspaceFiles` 调用拼写、错误码与退化行为，浏览器端不引入任何 SSH 代码。
+- **四个远端文件开关合并为一个「工作区文件功能」开关**：绑定编辑表单、两个添加向导与远端行 `…` 快捷能力编辑器统一使用一个开关；草稿只有一个布尔，`read` 成立时一次写入四项 `stable-path` 断言。旧绑定若只有部分组合，开关显示为开启，并在下次保存时归一为全部四项，绑定摘要随之改变、需重新登记；Host 清单、绑定摘要与 `withheld` 流转保持不变。合并后开关只保留标签与用户指南中的路径语义说明，原先的合并提示与菜单行内警告已删除。
+- **预览能力的宿主范围与 SSH 浏览矩阵对齐**：预览版本门直接读取 `SUPPORTED_SSH_RELEASES`，因此受支持的 `0.2.2` 线上已开启预览的绑定也能打开远端文件，不必先升级到 `0.2.3`；SSH 浏览地板以下的宿主本来就不能选择远端根，行为不变。
+
+### Fixed
+
+- **从 Files 根切换菜单打开的工作区目录对话框丢失远端添加入口**：对话框改为透传完整 props，页头 `+` 与页脚入口在远端模式下同形。
+- **高延迟链路上 `remote_copy` 的已提交复制留下 staging 残留**：清理路径改为每次调用各自拥有 1 秒有界窗口，不再被共享窗口耗尽；真实 VPS 上 11 个残留失败全部转通过，`remote-copy` 系 61 个用例保持通过。
+- **「在浮动面板打开」在真实宿主上被静默抑制**：浮窗目的地探测改用宿主 `ISidebarRight` 实有的 `float`／`dock` 能力。
+- **远端搜索结果的当前项标记与字面反斜杠路径**：搜索结果携带 `previewPath` 并由 provider 自己的键到资源解码还原，字面反斜杠文件名不再被折成分隔符。
+- **搜索忽略规则预算耗尽后仍可能放行未过滤结果**：预算耗尽时遍历立即终结并置 `incomplete`。
+- **下载进度通知的终态条目清理**：Toast 终态条目按显示状态收敛，映射以在途传输加一条终态为界。
+
+## [0.1.25-beta.4] - 2026-11-29
+
+本版是 `0.1.25` 线的第四个 beta，两条用户可见改动都落在个人 SSH 远端环境上。其一，SSH 依赖的修复拆成**安装／升级**与**重启**两个阶段：新增用户显式触发、请求体为空的固定端点 `sshDependencyInstall`，Host 每次从当前精确版本与 `SUPPORTED_SSH_RELEASES` 重新推导目标，只写当前 Profile 的四个固定 SSH 包，任何写入都统一进入「需要重启」而不做热激活；Host 升级后遗留的旧版依赖现在有明确的「升级 SSH 运行时」引导，「稍后」按 Profile、Host 版本与四包状态记忆，Desktop 启动器协议升到 v2，把 `install` 与 `restart` 拆成彼此独立的能力。其二，Files 页签的 SSH 远端行获得与本地附加根对齐的浏览能力：原生风格行菜单与远端绝对路径复制、开启预览后可「在侧栏打开／在浮动面板打开」，以及两个各自独立的默认关闭部署断言——`fileDownload: 'stable-path'` 的有界下载与 `fileSearch: 'stable-path'` 的根内有界文件名／路径搜索；两者都要求既有的 `read` + `directoryListing`，既不从预览继承，也互不继承。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览、预览、下载与搜索均按绑定默认关闭，精确支持合同仍为 27 个精确发布。
+
+### Added
+
+- **SSH 依赖的一键安装、修复与升级（Host 支持时）**：新增固定端点 `sshDependencyInstall`——请求体为空且 strict，调用方不能传包名、版本、argv、shell 命令、Profile、home 或 cwd；Host 每次从可信 `profileContext`、当前 compat release 与 `SUPPORTED_SSH_RELEASES` 重新推导目标，JavaScript CLI 入口由当前 Host 运行时启动（不依赖 PATH 中的 `node`），先核对 `dsh --version`，再以结构化 argv 执行一次 `dsh plugin --profile <name> add --save-exact <四个固定包>@<Host 精确版本>`。同一目标的并发调用合并、不同写入串行化；版本预检与写入各有五分钟上限；CLI 在 POSIX 上以独立进程组启动，超时先向整个进程组发 SIGTERM 并关闭捕获管道、两秒后升级 SIGKILL，终端中断同样转发进进程组。真正写入后不做热激活，结果一律是 `restart-required`；四包已对齐但当前进程尚未加载时也返回 `restart-required`。结果只含 `ready | restart-required` 与新的依赖视图，包管理器输出在 Host 内有界捕获，原始输出、环境变量与完整日志不进入面板响应。`ssh-deps-missing`、`ssh-deps-partial` 与 `ssh-deps-version` 现在可以一键安装／修复／升级；`ssh-deps-private`、`ssh-deps-resolution`、`ssh-host-unsupported` 与 `ssh-host-platform` 不提供一键按钮。
+- **升级引导与 Desktop 重启接缝（协议 v2）**：Host 升级后若当前 Profile 的四包仍是旧版，会打开 **SSH 运行时需要升级** 对话框，显示当前 Profile、Host 的精确 DSH 版本、四包现状与目标版本；升级只写当前 Profile 的依赖，不修改工作区、SSH 连接、凭据或绑定。「稍后」只关闭本次提示，并按 `(profile, hostRelease, 四包状态)` 记忆，任一状态变化后可以再次提示。Desktop 启动器能力对象升级为协议 v2：`capabilities.install` 与 `capabilities.restart` 独立表达，声明能力时必须提供同名方法，`restart` 是显式重启操作、不得由重新执行安装冒充；没有重启能力时界面只显示「完全退出并重新启动当前 Host」的手动指引与 **我已重启，重新检测**。v1 的「安装并重启」单体协议从未在任何上游 Desktop release 中实现，因此直接替换、不保留兼容分支；Host RPC 与启动器能力都不可用时，复制命令仍是最后的降级路径。
+- **SSH 远端行的原生风格菜单、侧栏／浮窗打开与路径复制**：远端文件与目录行现在有与本地附加根对齐的右键菜单，经专用 `'mrfw-remote-file'` target 注册，target 只携带结构化远端引用（会话、环境、根、授权代次、相对路径、行类型），绝不携带绝对路径或合成树键。**复制路径**写入的是按最新授权视图推导的服务端绝对 POSIX 路径，仅在端点仍 `registered`、`read` 成立且 `browseAuthorization` 与捕获代次逐字相等时提供；目录行只有复制项，符号链接／FIFO 等特殊行保持惰性。开启预览后，文件行还会出现 **在侧栏打开** 与 **在浮动面板打开**，沿用同一只读预览通道与不透明资源，不引入新的授权；浮窗目的地只在宿主提供 `float`/`dock` 控制器时出现。`Add to chat`、`Show in Finder`、默认应用打开与 `Copy image` 刻意不提供。
+- **有界下载远端文件到本地（按绑定开启，默认关闭）**：新增独立断言 `fileDownload: 'stable-path'`，只在同时允许 `read` 与 `directoryListing` 时可用，保存会改变绑定摘要并使其进入待重新登记。下载经三条拉式 RPC `remoteFiles.downloadStart` / `downloadNext` / `downloadCancel`：`downloadStart` 铸造不透明随机传输 ID，`downloadNext` 要求完整身份、严格递增偏移与单在途拉取，每次恰好一个 256 KiB 二进制帧，末帧携带 `done` 与 Host 侧 sha256；单文件上限 16 MiB、至多 2 个在途传输、120 秒总长与 12 秒空闲封顶，传输读取复用预览同款的严格文件管线（realpath、只读打开、类型／尺寸／mtime／祖先复核、严格关闭），只在关闭与最终有序准入之后才提交字节。客户端按偏移与帧长校验、拼入单个有界缓冲并以 `crypto.subtle` 核对 sha256，之后才交给宿主原生保存流程（Desktop「另存为」/ Web 浏览器下载）；Host 不落任何本地目的地，UI 不写入或显示远端绝对路径，文件名只取清洗过 Windows 非法字符的 basename。**移交不可逆**：字节交给浏览器或原生对话框后界面无法召回，Web 应答只承诺「已开始下载」；取消是正常路径、不报错。
+- **远端根内的有界文件名／路径搜索（按绑定开启，默认关闭）**：新增独立断言 `fileSearch: 'stable-path'`，同样要求 `read` + `directoryListing` 且不从预览或下载继承。`remoteFiles.search` 在 owned SFTP 通道上做有界遍历：不含 `/` 的查询按文件**名**小写子串匹配，含 `/` 的按根内相对路径匹配，目录只作为命中文件的祖先出现；预算为全局至多 2 个请求、20 秒、256 个目录、20000 个条目、32 层深度、512 个命中与 512 KiB 编码应答。忽略规则刻意只读根内的 `.rgignore` > `.ignore` > `.gitignore` > `.git/info/exclude`，后两者只在各自的 in-root Git 仓库内生效，不读取远端全局／用户配置与根外祖先，不跟随符号链接、不访问特殊文件。`incomplete`（遍历／忽略预算或部分文件系统结果）与 `truncated`（命中数／编码上限）是两个独立标志，互不混淆且都不中断搜索。Files 页与预览的目录导航器共用搜索结果与偏好（按逻辑根引用与授权代次键控），结果可打开、右键复制路径并把已预览文件标记为当前项；宿主没有搜索席位（`0.2.2-rc.1` 等）时不渲染搜索入口。远端排除规则按 POSIX 拼写保存，每个根最多启用 64 条。
+
+### Changed
+
+- **SSH 依赖修复界面收敛为单一流程控制器**：安装／补全、升级／重新对齐、重启引导与重新检测现在由一个 controller 串行驱动，区分 `ssh-deps-missing` / `ssh-deps-partial` / `ssh-deps-version` 三种可修复状态，阻止重复执行，并提供「稍后」记忆、重启引导与复制命令降级；界面结果分为「初次安装／补全完成」「升级／重新对齐完成」「待重启」与「依赖已就绪」四种。开关、工具启动与普通状态 RPC 仍不运行本地包管理器，`sshDependencyInstall` 是唯一且用户显式触发的窄化例外。
+- **Desktop 启动器接缝从 v1 升到 v2**：原先把安装与重启绑成单体操作的 v1 协议直接替换为独立的 `install` / `restart` 能力；启动器必须诚实表达能力组合、回显请求中的同一 Profile 与 release，客户端也不再用重新执行安装冒充重启。Web、旧版 Desktop 与未暴露能力的桥接继续走复制命令与手动重启指引。
+
+### Fixed
+
+- **SSH 依赖写入超时可能悬挂修复请求**：超时原先只杀直接 CLI 子进程，持有继承管道写端的包管理器后代仍存活，`close` 事件永不触发，修复 RPC 的写入链被永久占住。现在 POSIX 上 CLI 以独立进程组启动，超时对整个进程组先 SIGTERM、两秒后 SIGKILL，Host 侧同时关闭捕获管道并以额外退出等待兜底，终端 SIGINT/SIGTERM 也转发进进程组，孤儿包管理器不会再持有 Profile 写锁。
+- **真实宿主上「在浮动面板打开」被静默抑制**：浮窗目的地探测引用了宿主并不存在的 `unfloat`，导致真实宿主上该项被静默过滤。现改为探测宿主 `ISidebarRight` 实有的 `float`/`dock` 能力，并在全部六个受支持 SSH 版本的 GUI 验收中保持一致。
+- **远端搜索结果的字面反斜杠路径与当前项标记**：预览目录导航器中的搜索结果现在传递 `previewPath` 并由 provider 自己的键→资源解码还原，字面反斜杠文件名不再被折成分隔符，「当前项」标记落在正确的行上。
+- **搜索忽略规则预算耗尽后仍可能放行未过滤结果**：忽略规则的工作预算耗尽时，遍历现在终结并置 `incomplete`，不再继续放出未经规则过滤的结果。
+- **下载进度通知的终态条目清理**：传输 Toast 的终态条目按显示状态收敛清理，映射以在途传输加一条终态为界，不再随每次下载累积。
+
+## [0.1.25-beta.3] - 2026-11-28
+
+本版是 `0.1.25` 线的第三个 beta，只扩大 SSH 远端文件预览的宿主覆盖范围：`sftp-binary-v1` 预览能力原先只在 DSH `0.2.3-alpha.2` 上签发，现在与 SSH 远端浏览共用同一份精确支持矩阵（`0.2.2-rc.1`–`0.2.2-rc.5` 与 `0.2.3-alpha.2` 共 6 个版本），因此在 `0.2.2` 线的受支持宿主上，已开启预览的绑定也能打开远端文件，不必先升级到 `0.2.3`。版本门直接读取 `SUPPORTED_SSH_RELEASES`，不再维护第二份预览版本表；SSH 浏览地板以下的宿主本来就不能选择远端根，行为不变。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览与预览按绑定默认关闭，精确支持合同仍为 27 个精确发布。
+
+### Changed
+
+- **预览能力的宿主范围与 SSH 浏览矩阵对齐**：`remoteFilePreviewTransport()` 改为直接读取 `SUPPORTED_SSH_RELEASES`，拒绝条件只剩「宿主版本不在该列表」；签发范围按每个受支持版本的真实内容链路补证（同一打包产物在六个版本上各 25/25 通过，详见计划的审查补证节），因此 `0.2.2-rc.1`–`0.2.2-rc.5` 上的远端文件行不再保持惰性，`0.2.3-alpha.2` 的行为不变。设置项、绑定摘要、读取协议、2 MiB 上限、只读边界与默认开关都没有变化。
+
+## [0.1.25-beta.2] - 2026-11-27
+
+本版是 `0.1.25` 线的第二个 beta：Files 页签里的 **SSH 远端普通文件行现在可以打开只读预览**——按绑定额外开启、默认关闭，插件自有的 Viewer 对齐宿主文档预览的外观与操作（路径头、Markdown/代码/纯文本视图、源码行号与复制、刷新与可拖宽的目录导航），内容经单一严格的 `remoteFiles.read` 一次性完整读取、由 Connection 二进制附件承载，不落盘、不进入资源流，也不提供编辑、回写、下载、文件监视、搜索或「在应用中打开」。预览只对普通文件开放，超过 2 MiB 整份拒绝而不截断，Markdown 走安全白名单子集，二进制类型只显示元数据；旧版宿主不签发预览能力，文件行保持惰性，设置可以先保存、升级后无需重新勾选。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览与预览都按绑定默认关闭，精确支持合同仍为 27 个精确发布。
+
+### Added
+
+- **在 Files 页签只读预览已授权的 SSH 远端文件（按绑定开启，默认关闭）**：在已开启「在文件中列出」的绑定上，可以再勾选 **预览文件（稳定的 SFTP 路径）**；该选项只在同时允许 `read` 时可用，勾选框旁明确它的前提——一项**部署断言**：预览期间不可信进程无法替换目标文件、其父级路径或引入链接。勾选会改变绑定身份，保存后绑定进入「待重新登记」，完成一次真实连接校验后生效。预览只用于普通文件行：标签页按扩展名显示与宿主相同的彩色图标（宿主没有该插槽时退化为纯标题），顶部是路径头，可在 Markdown/代码/纯文本之间切换；源码视图复用宿主代码组件提供行号、复制、换行与语法高亮（≤128 KiB 且 ≤4096 行），Markdown 以安全白名单子集渲染（≤128 KiB/≤4096 节点，不生成图片、链接或任意标记的活动节点，超限回退源码），致命 UTF-8、二进制与不支持的类型一律只显示元数据或「不支持预览」；2 MiB 上限双侧强制、整份拒绝不截断。右侧目录导航复用同一棵 Files 树，只读、可按宽/中/窄三档拖宽，展开、滚动与定位记忆按会话 + 授权代次 + 窗格键控，刷新会读取修改后的字节。关闭标签页、卸载、撤权或重新登记都会立即丢弃内容并让旧地址只剩显式过期态，浏览器重载后旧地址同样不可复活；资源身份是内存中的随机 UUID，不携带会话、环境、根、授权或路径事实，内容帧绝不经过 `ctx.resources`。客户端预算为至多 8 个活资源、4 份保留的查看器内容与 2 个在途读取，无共享缓存、Blob 或落盘。
+- **宿主读取管线与预览授权**：新增单一严格的 `remoteFiles.read` 操作，请求只带浏览身份与非空相对路径，响应是严格元数据加恰好一个 `bytes` 二进制附件；整个读取在同一条自有 SFTP v3 通道上完成，依次做初始、复核与最终三段 Registry 有序准入，校验根与全部祖先的 canonical 路径、只读打开后的常规文件类型与大小、128 KiB 分块的精确长度与 EOF，并在关闭自有通道之后完成最终证明才返回字节（撤权落在清理窗口也不会带出内容）。权限不足、非常规文件、缺失、过大、读取期间变化与内容非法都是文件级失败，只显示行内错误、不清空树。预览授权是独立的 `filePreview: 'stable-path'` opt-in，不随 `read` 或 `directoryListing` 继承；范围仅限个人托管的 SFTP 路径（直连，或带独立 SFTP 路径授权的 Helper），Broker、team 与 hardened 档位一律 fail closed。只有 DSH `0.2.3-alpha.2` 签发 `sftp-binary-v1` 预览能力；其余受支持的精确版本行为不变，文件行保持惰性。
+
+### Changed
+
+- **远端文件行的预览端口接线**：`WorkspaceFilesProvider` 的可选 `preview` 端口在预览能力可用时把远端普通文件行路由到插件自有 Viewer；本地主根与本地附加根的打开路径、错误码与退化行为完全不变，未接线、能力缺席或宿主版本不支持时行为与 `v0.1.25-beta.1` 相同。
+
+## [0.1.25-beta.1] - 2026-11-26
+
+本版是 `0.1.25` 线的第一个 beta：Files 页签现在可以像浏览本地附加根一样逐层浏览**已授权的 SSH 远端 Workspace Root**——按绑定开启、默认关闭，远端树只读且不做文件监视、搜索、预览或「在应用中打开」，每次列举在 SSH I/O 前后各做一次有序准入；文件树同时重构为按 Provider 分派的三类根实现，本地根的调用拼写、错误码与退化行为保持不变。另修复从 Files 根切换菜单打开的「管理工作区目录」对话框在开启远端模式时丢失远端添加入口，以及高延迟链路上 `remote_copy` 已提交的复制留下 staging 残留。没有配置格式、协议或默认行为层面的不兼容变更；SSH 仍为实验性、默认关闭，远端浏览按绑定默认关闭，精确支持合同仍为 27 个精确发布。
+
+### Added
+
+- **在 Files 页签浏览已授权的远端 Workspace Root（按绑定开启，默认关闭）**：登记成功的绑定可作为一类根出现在根切换菜单中，与主根、本地附加根共享同一棵 fork 树、接管与展开/滚动语义，菜单行形如 `out · Build Box (device) · /srv/root · SSH`。开启方式是该绑定的 **在文件中列出（稳定的 SFTP 路径）** 选项：只有同时允许 `read` 才可用，`+ → 添加远端工作目录`、绑定对话框的「添加绑定」、已有绑定的编辑表单与行尾 `…` 的「修改能力」四个入口一致呈现并说明前提——这是一项**部署断言**（浏览期间不可信进程无法替换该根、其祖先或根下目录），不是运行期证明；勾选或取消会改变绑定身份，保存后进入「待重新登记」，重新登记完成一次真实连接校验后恢复。纯 SFTP 连接与安装了 Helper 的连接都可开启：Helper 绑定在原有的对象校验之外追加一次独立的 SFTP v3 路径校验，浏览授权绝不复用 Helper 的对象（`dev:ino`）授权；Broker 没有目录流时仍 fail closed。远端树只读、按需列举：不支持打开或预览文件、工作区搜索、右键菜单、「在应用中打开」与文件内容读取，也不做文件监视或轮询；目录名（含空格、Unicode 与字面反斜杠）按字节原样展示，符号链接置换、根重定向与非规范路径在列举前被拒绝，单个目录的错误以行内错误呈现而不清空整棵树。
+- **浏览的准入、预算与生命周期**：Host 侧的 `remoteFiles.list` 由存活会话推导权威，以显式 UI 只读目的进入 Registry 有序准入，并在 SSH I/O 之前与返回字节之前各准入一次；并发 4、零排队，超额即 `resource-budget`，单次请求含准入的期限为 12 秒，错误只出固定词表（17 个稳定错误码），列举载荷受条目数与序列化字节双重限界。浏览器侧对同一 Host 的列举维持一个与 Host 上限一致的本地 FIFO 名额，排队期间可取消；授权元数据租约 `remotes.waitForAuthorizationChange` 只核对令牌与登记状态、**不产生任何远端文件 I/O**，租约 15 秒、并发 16、零排队。重新登记、令牌更换、绑定修改或删除、环境或连接断开都会立即失效并回退主根，重新选择后按新授权浏览；页签隐藏或会话切换立即结束远端接管，不保留列举结果、展开或滚动记忆。
+
+### Changed
+
+- **Files 文件树改为按 Provider 分派**：主根、本地附加根与远端根共享同一端口与同一棵 fork 树，选择记录改为 `RootRef` 判别联合，树键、搜索记录与导航记忆加入会话、tab/pane 与授权代次——同一环境重新授权后旧状态不会复活，两个环境共享同一路径拼写也互不串扰。本地 Provider 保持原有 `workspaceFiles` 调用拼写、错误码与退化行为，浏览器端不引入任何 SSH 代码；没有附加根、也没有远端登记时的行为与 `v0.1.24` 相同。
+
+### Fixed
+
+- **从 Files 根切换菜单打开的「管理工作区目录」对话框丢失远端添加入口**：该对话框此前只显式透传部分依赖，开启远端工具时页头菜单里的 `+` 退回「直接添加本地目录」，而页脚入口已按新形态显示「添加本地目录 / 添加远端工作目录」菜单。现在改为透传完整 props，两个入口在远端模式下形态一致。
+- **高延迟链路上 `remote_copy` 会把已提交的复制留成 staging 残留**：清理路径原先共享同一个从首次调用起算的 1 秒窗口，`verify` 内的句柄关闭与 `finish` 的 closeHandle 可能在 publish 的清理运行前把它耗尽；真实 WAN RTT 下 `remove()` 见到 `remaining <= 0` 即按 `transfer-timeout` 收尾，已提交的复制留下 `.dsh-staging-<id>`。现在每次清理调用各自拥有 1 秒有界窗口（清理调用在结构上有限），本地与低延迟行为不变；真实 VPS 上 11 个残留失败全部转通过，`remote-copy` 系 61 个用例保持通过。
+
 ## [0.1.24] - 2026-11-24
 
 本版是 `0.1.24` 线的首个稳定版，收束 `0.1.24-beta.1`–`0.1.24-beta.6` 的全部内容：个人 SSH 远端环境以实验性、默认关闭的形态进入发布包，含连接与 Workspace Root 绑定管理、`remote_copy` 与 `remote_bash` 两个远端工具及它们的参数校验、失败文案与输出预算、SSH 依赖修复引导与 Helper 安装诊断、随包发行的 `install-ssh-deps` 依赖安装命令与 Desktop 一键安装入口；精确支持合同推进到 DSH `0.2.3-alpha.2`（27 个精确发布），Registry/scope 身份改用 Session 原始目录，并同步客户端复刻与 Auto Review 双 cordis 根探测；另含 Workspace Folders 对话框附加根列表滚动修复、DSH Desktop 转发流的 BoringSSL PSK 回退，以及活跃 SSH 连接下卸载插件导致 Host 退出的修复。没有不兼容变更；未开启 SSH 时行为与 `v0.1.23` 相同。`0.2.3-alpha.1` 不受支持：其已发布版本无法启动。各 beta 的逐项预发布说明保留在下方条目。
@@ -468,7 +559,12 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...HEAD
+[0.1.25]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25
+[0.1.25-beta.4]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.3...v0.1.25-beta.4
+[0.1.25-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.2...v0.1.25-beta.3
+[0.1.25-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.1...v0.1.25-beta.2
+[0.1.25-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25-beta.1
 [0.1.24]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24-beta.6...v0.1.24
 [0.1.24-beta.6]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24-beta.5...v0.1.24-beta.6
 [0.1.24-beta.5]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24-beta.4...v0.1.24-beta.5

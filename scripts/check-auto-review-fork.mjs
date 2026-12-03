@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AUTO_REVIEW_BASELINES, AUTO_REVIEW_CONTRACT, AUTO_REVIEW_CONTRACT_DATA } from './lib/auto-review-development.mjs'
+import {
+  AUTO_REVIEW_BASELINES, AUTO_REVIEW_CONTRACT, AUTO_REVIEW_CONTRACT_DATA,
+  allDevelopmentPackageNames, developmentPackagesFor,
+} from './lib/auto-review-development.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const CONTRACT = readFileSync(AUTO_REVIEW_CONTRACT, 'utf8')
@@ -43,7 +46,7 @@ const BASELINES = {
   },
   '0.2.2': {
     directory: 'current',
-    hash: '72968d3c2a78818e6aeb73c799ef45f9ab2ce56b9814636f0619e8ee94890070',
+    hash: 'f75f969228f8f56f9aca6fa354fad1e7f76c5d708d4810323b6824a1e0da4b21',
     localesHash: '4e25cd6742910bbbfcf07ff29844d06c7a5f5ee9f978985cc92a26287b31e4cc',
     protectedFunctions: ['json', 'parseLoggedArguments', 'sameJson', 'isRecord', 'loggedSchema', 'isAborted', 'isBrowserPrompt', 'isProjectInstruction', 'isCheckpoint', 'isDirectParentInstruction', 'creationPrompts', 'textRole', 'filteredUserEntries', 'stepIdentity', 'sameStep', 'scopedCallKey', 'scopePtcStarts', 'toolSchemaEntry', 'nativeAction', 'ptcAction', 'shownSchemaKey', 'topLevelMemberCount', 'parseDecision', 'readDecision', 'denied', 'askUser', 'failed'],
     normalizeSnapshot: source => source
@@ -58,7 +61,7 @@ const BASELINES = {
     // 0.2.3-alpha.1 release cannot launch and is not in the contract.
     normalizeTail: source => source.replace(
       'rootContext(ctx).fiber.state === 2 /* FiberState.ACTIVE (const enum; the published cordis has no runtime value) */',
-      'ctx.root.fiber.state === FiberState.ACTIVE'),
+      'ctx[Context.root].fiber.state === FiberState.ACTIVE'),
     resolvesRootStructurally: true,
     // The multi-root delta rewrites the render function; pin its required behavior.
     renderSnippets: [
@@ -179,7 +182,7 @@ for (const dir of ['src', 'tests']) {
   }
 }
 for (const name of elsewhere) autoOnly.delete(name)
-const owned = new Set(Object.values(AUTO_REVIEW_BASELINES).flatMap(baseline => baseline.developmentPackages))
+const owned = new Set(allDevelopmentPackageNames())
 const devDeps = new Set(Object.keys(manifest.devDependencies ?? {}))
 const peers = new Set(Object.keys(manifest.peerDependencies ?? {}))
 for (const name of autoOnly) {
@@ -189,7 +192,7 @@ for (const name of autoOnly) {
 const pin = manifest.devDependencies?.['@deepseek-ai/dsh']
 const active = CONTRACT_DATA.baselineOf(pin)
 if (active !== undefined) {
-  for (const name of AUTO_REVIEW_BASELINES[active].developmentPackages) {
+  for (const name of developmentPackagesFor(pin)) {
     assert.ok(devDeps.has(name), `${name} is listed for the ${active} baseline but the development pin is that baseline and it is not declared`)
   }
 }

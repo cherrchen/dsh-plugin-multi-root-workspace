@@ -18,6 +18,7 @@ import { CommandExecutionError, CredentialStore, defaultExec, type ExecFile } fr
 import { helperProtocol, HostKeyScans, installAccessKey, installHelper, pinAccessKeyTarget, removeAccessKey, testConnection } from './personal/operations.ts'
 import { link, linkStatus, listSshConfigAliases, recordKnownHost, renderSshConfig } from './personal/ssh-files.ts'
 import { listRemoteDirectories } from './personal/remote-paths.ts'
+import { installOrUpgradeSshDependencies } from './ssh-dependency-operation.ts'
 import { primaryKey } from '../roots.ts'
 import { handleWindowsPersonalEndpoint } from './personal/windows-endpoints.ts'
 
@@ -187,7 +188,7 @@ export async function handlePersonalEndpoint(
 ): Promise<unknown> {
   if (process.platform === 'win32') return handleWindowsPersonalEndpoint(registry, primary, call)
   if (call.endpoint !== 'sshState' && call.endpoint !== 'sshHostKeyScan' && call.endpoint !== 'sshEnvironmentTest'
-    && call.endpoint !== 'sshConfigAliases' && call.endpoint !== 'sshListDirectories') {
+    && call.endpoint !== 'sshConfigAliases' && call.endpoint !== 'sshListDirectories' && call.endpoint !== 'sshDependencyInstall') {
     return await enqueueMutation(async () => await runPersonalEndpoint(ctx, registry, primary, call, deps))
   }
   return await runPersonalEndpoint(ctx, registry, primary, call, deps)
@@ -285,6 +286,8 @@ async function runPersonalEndpoint(
     case 'sshConfigAliases':
       // Local read only; no mutation and no remote connection.
       return { aliases: listSshConfigAliases() }
+    case 'sshDependencyInstall':
+      return await installOrUpgradeSshDependencies(ctx)
     case 'sshListDirectories': {
       if (call.path !== undefined && call.path !== '' && (!call.path.startsWith('/') || call.path.includes('\0'))) {
         throw new RemoteAdmissionError('remote-path-listing-failed', 'the remote path must be an absolute POSIX path')
@@ -531,6 +534,10 @@ async function runPersonalEndpoint(
           }
         }
         if (previous !== undefined && previous.path === binding.path
+          && previous.directoryListing === binding.directoryListing
+          && previous.filePreview === binding.filePreview
+          && previous.fileSearch === binding.fileSearch
+          && previous.fileDownload === binding.fileDownload
           && sameMembers(previous.actions, binding.actions)
           && sameMembers(transferKeys(previous.transfers), transferKeys(binding.transfers))) return config
         const rootId = binding.rootId ?? previous?.rootId ?? newBindingRootId(binding.path, new Set(siblings.map(entry => entry.rootId)))

@@ -11,9 +11,14 @@
  * `FilesTabState` (`store.ts`), so the built tree carries its `scrollTop`
  * field, and the child-path join comes from the fork's `face.ts`.
  *
+ * The optional `joinChild` parameter is this fork's remote extension
+ * (ADR-0054 P6): the pane passes the provider's own tree-key join so a
+ * remote POSIX name's literal backslash is never mistaken for a
+ * separator; the local default `childPath` keeps upstream behavior.
+ *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/client/files-tree/search-tree
  */
-import { childPath } from './face.ts'
+import { childPath, type JoinTreeChild } from './resource-path.ts'
 import type { DirLevel, FilesTabState } from './store.ts'
 
 /** One entry a search matched. */
@@ -36,9 +41,11 @@ export interface SearchMatch {
  * expanded, no level is truncated, and the tree does not refresh itself.
  * @param root - absolute path of the workspace root, as `FilesTabState.root` holds it.
  * @param entries - the search's entries.
+ * @param joinChild - the provider's tree-key join; defaults to the local
+ *   mixed-separator `childPath`.
  * @returns the tree to draw.
  */
-export function buildSearchTree(root: string, entries: readonly SearchMatch[]): FilesTabState {
+export function buildSearchTree(root: string, entries: readonly SearchMatch[], joinChild: JoinTreeChild = childPath): FilesTabState {
   type Names = Map<string, SearchMatch['type']>
   const children = new Map<string, Names>([[root, new Map()]])
   const directory = (path: string): Names => {
@@ -53,7 +60,7 @@ export function buildSearchTree(root: string, entries: readonly SearchMatch[]): 
       const type = index === parts.length - 1 ? entry.type : 'directory'
       const names = directory(parent)
       if (type === 'directory' || !names.has(name)) names.set(name, type)
-      parent = childPath(parent, name)
+      parent = joinChild(parent, name)
       if (type === 'directory') directory(parent)
     }
   }

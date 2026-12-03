@@ -200,6 +200,10 @@ export function editWindowsBinding(
     }
   }
   if (existing !== undefined && existing.path === draft.path
+    && existing.directoryListing === draft.directoryListing
+    && existing.filePreview === draft.filePreview
+    && existing.fileSearch === draft.fileSearch
+    && existing.fileDownload === draft.fileDownload
     && sameMembers(existing.actions, draft.actions) && sameMembers(existingTransfers, transferKeys(draft.transfers))) {
     return { next: current }
   }
@@ -211,6 +215,10 @@ export function editWindowsBinding(
     rootId,
     bindingId: randomUUID(),
     path: draft.path,
+    ...(draft.directoryListing === undefined ? {} : { directoryListing: draft.directoryListing }),
+    ...(draft.filePreview === undefined ? {} : { filePreview: draft.filePreview }),
+    ...(draft.fileSearch === undefined ? {} : { fileSearch: draft.fileSearch }),
+    ...(draft.fileDownload === undefined ? {} : { fileDownload: draft.fileDownload }),
     actions: [...draft.actions],
     ...(draft.transfers === undefined ? {} : { transfers: draft.transfers.map(transfer => ({ ...transfer, peer: { ...transfer.peer } })) }),
   }

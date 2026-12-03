@@ -22,6 +22,7 @@ import { blankBinding, remotePath, togglePeer, type BindingDraft } from '../ssh-
 import type { Translate } from '../WorkspaceFoldersAction.tsx'
 import { WizardPathBrowser } from './add-remote.tsx'
 import { CheckMark, WizardActions, WizardCheckbox, WizardField, WizardPicker, WizardShell } from './kit.tsx'
+import { WorkspaceFilesOption } from './workspace-files-option.tsx'
 
 type BindingStage = 'binding' | 'register'
 
@@ -157,10 +158,14 @@ export function AddBindingWizard(props: {
             <WizardCheckbox key={action} checked={draft[action]}
               disabled={busy || (action === 'exec' && !draft.exec && environment?.exec === undefined)}
               label={t(`remote.capability.${action}`)}
-              onChange={next => setDraft({ ...draft, [action]: next })} />
+              onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { workspaceFiles: false } : {}) })} />
           ))}
         </div>
       </section>
+      {environment === undefined ? null : (
+        <WorkspaceFilesOption value={draft} busy={busy} t={t}
+          onChange={workspaceFiles => setDraft({ ...draft, workspaceFiles })} />
+      )}
       {localPeers.length === 0 ? null : (
         <section className="mrfw-wizSection" aria-label={t('ssh.binding.transfers')}>
           <span className="mrfw-wizFieldLabel">{t('ssh.binding.transfers')}</span>
@@ -209,6 +214,10 @@ export function AddBindingWizard(props: {
         <div className="mrfw-wizSummaryRow">
           <dt>{t('wizard.summaryActions')}</dt>
           <dd>{actions.map(action => t(`remote.capability.${action}`)).join(', ') || t('wizard.summaryNone')}</dd>
+        </div>
+        <div className="mrfw-wizSummaryRow">
+          <dt>{t('ssh.binding.workspaceFiles')}</dt>
+          <dd>{draft.workspaceFiles && draft.read ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
         </div>
         <div className="mrfw-wizSummaryRow">
           <dt>{t('wizard.summaryTransfers')}</dt>

@@ -28,4 +28,4 @@ Issue 原场景包含 Windows 工具链、Ubuntu 编译器和设备运行时；�
 
 ## Windows 发起端开发（2026-11-25）
 
-后续提案见 [ADR-0052](./ADR-0052-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。

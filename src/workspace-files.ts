@@ -40,14 +40,16 @@ export function apply(ctx: Context): void {
         // Check the directory the path selects, even when no grant routes it.
         if (underWithheldRoot(scope, origin, resolved.absolutePath, request.workspaceRoot)) throw await outside(path)
         if (route === undefined || route.workspaceRoot === route.primaryRoot) {
-          // An unrouteable path falls back to upstream, whose containment check
-          // uses the wire (effective) root — the plugin's withheld negative
-          // boundary must still refuse a directory that sits in a registered
-          // but currently withheld root, exactly like the `changes` fallback.
-          // Both the requested spelling and the resolved target are checked:
-          // upstream's own canonical containment admits an alias inside the wire
-          // root that lands in a withheld registration, and the recorded
-          // spelling alone cannot see it.
+          // An unrouteable path falls back to upstream, whose workspace check
+          // uses the wire (effective) root — and, from 0.2.3-alpha.3, also
+          // admits a directory whose backend spelling descends from that root
+          // through a link that resolves outside it. The plugin's withheld
+          // negative boundary must still refuse a directory that sits in a
+          // registered but currently withheld root, exactly like the `changes`
+          // fallback. Both the requested spelling and the resolved target are
+          // checked: upstream's own check admits an alias inside the wire root
+          // that lands in a withheld registration, and the recorded spelling
+          // alone cannot see it.
           if (underWithheldRoot(scope, origin, path, request.workspaceRoot)) throw await outside(path)
           return original.call(this, request, unavailable ? resolved.absolutePath : path, signal)
         }

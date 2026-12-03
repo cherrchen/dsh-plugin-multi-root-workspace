@@ -36,11 +36,39 @@ describe('the 0.2.3 Files-header wrapper rules', () => {
   // go inert. The wrapper cannot be named; the rule reaches it structurally.
   const UNWRAP_ROOT = `[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > .mrfw-rootSwitcher):not(:has(> [data-files-path]))`
   const UNWRAP_LAUNCHER = `[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > .mrfw-fileLauncher):not(:has(> [data-files-path]))`
+  // 0.2.3-alpha.3 adds the renderer's list-item root between the slot anchor
+  // and each contribution.
+  const UNWRAP_ROOT_ITEM = `[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > [data-slot-item] > .mrfw-rootSwitcher):not(:has(> [data-files-path]))`
+  const UNWRAP_LAUNCHER_ITEM = `[data-files-page] :has(> [data-slot='sidebar.right.tab.files.actions'] > [data-slot-item] > .mrfw-fileLauncher):not(:has(> [data-files-path]))`
 
   it('drops the wrapper box for the switcher and the icon-only launcher', () => {
     expect(STYLES).toContain(UNWRAP_ROOT)
     expect(STYLES).toContain(UNWRAP_LAUNCHER)
+    expect(STYLES).toContain(UNWRAP_ROOT_ITEM)
+    expect(STYLES).toContain(UNWRAP_LAUNCHER_ITEM)
     expect(STYLES).toMatch(/\[data-files-page\] :has\(> \[data-slot='sidebar\.right\.tab\.files\.actions'\] > \.mrfw-rootSwitcher\):not\(:has\(> \[data-files-path\]\)\)[\s\S]*?display:\s*contents/)
+  })
+
+  it('reaches the wrapper through the renderer list-item root as well', () => {
+    document.body.innerHTML = `
+      <div data-files-page>
+        <div class="header">
+          <span data-files-path></span>
+          <div class="externalActions">
+            <div data-slot="sidebar.right.tab.files.actions">
+              <div data-slot-item style="display:contents">
+                <span class="mrfw-rootSwitcher" data-root-kind="primary"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`
+    const switcherWrapper = document.querySelector('.externalActions')!
+    expect(switcherWrapper.matches(UNWRAP_ROOT_ITEM)).toBe(true)
+    expect(switcherWrapper.matches(UNWRAP_LAUNCHER_ITEM)).toBe(false)
+    // The item root is inside the slot; the plugin occupant is not a direct
+    // child of the anchor there, which is why the item spelling is required.
+    expect(switcherWrapper.matches(UNWRAP_ROOT)).toBe(false)
   })
 
   it('matches the new wrapper, never a pre-wrapper header', () => {

@@ -7,9 +7,10 @@ import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.t
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import type { WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
 import { serveWslBridge } from '../src/remote/initiator/wsl-bridge-server.ts'
-import { SftpConnectionLost } from '../src/remote/sftp.ts'
+import { SftpConnectionLost, SftpInvalidContent } from '../src/remote/sftp.ts'
 import { HelperInstallError } from '../src/remote/personal/helper-error.ts'
 import { BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS } from '../src/remote/initiator/wsl-bridge-wire.ts'
+import { REMOTE_FILE_PREVIEW_LIMITS } from '../src/remote/files-contract.ts'
 
 const identity: WindowsInitiatorIdentity = { kind: 'wsl', distribution: 'Debian', user: 'alice' }
 const facts: WslRuntimeFacts = {
@@ -19,7 +20,7 @@ const pin = { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) }
 const logger = { debug: () => {}, warn: () => {} }
 const policy = { mode: 'workspace-write' as const, workspaceRoot: '/workspace', sessionId: 'session-1' }
 
-function manifest(withEnvironment = false): DeploymentManifest {
+function manifest(withEnvironment = false, files = false): DeploymentManifest {
   const environments = withEnvironment ? [{
     environmentId: 'build-01', platform: 'linux', account: 'alice', personalIdentity: { hostname: 'host.example', port: 22, credentialDigest: 'c'.repeat(64), initiator: identity },
     hostKey: 'SHA256:' + 'A'.repeat(43), namespace: 'build-01', transport: 'helper', helper: { sha256: 'd'.repeat(64), protocol: 3 },
@@ -29,7 +30,10 @@ function manifest(withEnvironment = false): DeploymentManifest {
   }] : []
   return parseDeploymentManifest(JSON.stringify({
     schemaVersion: 1, configVersion: 'cfg-1', personalInitiator: identity, environments,
-    bindings: withEnvironment ? [{ rootId: 'root', environmentId: 'build-01', path: '/workspace', actions: ['read'], primary: 'C:\\workspace' }] : [],
+    bindings: withEnvironment ? [{
+      rootId: 'root', environmentId: 'build-01', path: '/workspace', actions: ['read'], primary: 'C:\\workspace',
+      ...(files ? { directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path' } : {}),
+    }] : [],
   }), '<test>', { personal: true, windowsPrimary: true }).manifest
 }
 
@@ -108,15 +112,41 @@ function fakeManager(output = '') {
     live: () => true,
     dispose: async () => { calls.push('sftp.dispose') },
   }
+  const filesOperations: string[] = []
+  let filesDisposeCount = 0
+  const filesClient = {
+    realpath: async (path: string) => path,
+    lstat: async () => ({ flags: 5, size: 3, permissions: 0o100644 }),
+    readdirBounded: async () => ({ entries: [{ name: 'entry.txt', type: 'file' as const }], truncated: false }),
+    openPreview: async () => { filesOperations.push('open'); return Buffer.from('files') },
+    fstatPreview: async (handle: Buffer) => {
+      filesOperations.push('fstat')
+      if (!Buffer.from(handle).equals(Buffer.from('files'))) throw new SftpInvalidContent()
+      return { flags: 5, size: 3, permissions: 0o100644 }
+    },
+    readDownload: async (handle: Buffer, offset: number, length: number) => {
+      filesOperations.push(`read:${offset}:${length}`)
+      if (!Buffer.from(handle).equals(Buffer.from('files'))) throw new SftpInvalidContent()
+      const data = Buffer.from('abc').subarray(offset, offset + length)
+      return data.length === 0 ? undefined : data
+    },
+    closePreview: async () => { filesOperations.push('close') },
+  }
+  const filesSftp = {
+    environmentId: 'build-01', generation: 'filesgen', client: filesClient, version: { version: 3, extensions: {} },
+    live: () => true,
+    dispose: async () => { filesDisposeCount += 1; calls.push('files.dispose') },
+  }
   const manager = {
     deployment: manifest(true),
     open: async () => environment,
     openTransferSftp: async () => sftp,
+    openFilesSftp: async () => filesSftp,
     openSftp: async () => { throw new Error('shared server SFTP must not be used') },
     disposeSftp: async () => {},
     disposeAll: async () => { calls.push('manager.dispose') },
   }
-  return { manager, calls, processFixture, data }
+  return { manager, calls, processFixture, data, filesClient, filesSftp, filesOperations, filesDispose: () => filesDisposeCount }
 }
 
 function realBridge(fixture = fakeManager(), management?: unknown) {
@@ -1104,4 +1134,112 @@ describe('WSL Bridge production runtime regressions', () => {
       .rejects.toMatchObject({ code: 'ssh-config-link-failed', message: 'the WSL personal SSH configuration could not be linked' })
     await mismatched.disposeAll()
   })
+
+  it('uses an independent read-only Files token beside a transfer token and disposes it exactly once', async () => {
+    const fixture = fakeManager()
+    const bridge = realBridge(fixture)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime, manifest(true, true))
+    expect(runtime.filesAvailable).toBe(true)
+    const digest = environmentDigest(manifest(true, true).environments[0]!)
+    const transfer = await runtime.openTransferSftp('build-01', new AbortController().signal, digest)
+    const controller = new AbortController()
+    const files = await runtime.openFilesSftp('build-01', controller.signal, digest)
+    expect(transfer.generation).toBe('sgen')
+    expect(files.generation).toBe('filesgen')
+    const serverMaps = bridge.server as unknown as { sftps: Map<string, unknown>; files: Map<string, unknown> }
+    expect([...serverMaps.files.keys()]).toHaveLength(1)
+    expect([...serverMaps.sftps.keys()]).toHaveLength(1)
+    expect([...serverMaps.files.keys()][0]).not.toBe([...serverMaps.sftps.keys()][0])
+
+    await expect(files.client.realpath('/workspace/../etc')).rejects.toThrow()
+    await expect(files.client.readdirBounded('/workspace', new AbortController().signal)).resolves.toEqual({
+      entries: [{ name: 'entry.txt', type: 'file' }],
+      truncated: false,
+    })
+    const handle = await files.client.openPreview('/workspace/entry.txt')
+    await expect(files.client.fstatPreview(handle)).resolves.toEqual({ flags: 5, size: 3, permissions: 0o100644 })
+    await expect(files.client.readPreview(handle, 0, 2)).resolves.toEqual(Buffer.from('ab'))
+    await expect(files.client.readPreview(handle, 2, 1)).resolves.toEqual(Buffer.from('c'))
+    await expect(files.client.readPreview(handle, 3, 1)).resolves.toBeUndefined()
+    await expect(files.client.fstatPreview(Buffer.from('missing'))).rejects.toMatchObject({ name: 'SftpInvalidContent' })
+    await expect(files.client.readPreview(handle, -1, 1)).rejects.toMatchObject({ name: 'SftpInvalidContent' })
+    await expect(files.client.readPreview(handle, 0, REMOTE_FILE_PREVIEW_LIMITS.blockBytes + 1)).rejects.toMatchObject({ name: 'SftpInvalidContent' })
+    await expect(files.client.readDownload(handle, REMOTE_FILE_PREVIEW_LIMITS.bytes + 1, 1)).resolves.toBeUndefined()
+    await files.client.closePreview(handle)
+
+    controller.abort()
+    await files.dispose()
+    expect(files.live()).toBe(false)
+    expect(fixture.filesDispose()).toBe(1)
+    await expect(files.client.realpath('/workspace')).rejects.toBeInstanceOf(SftpConnectionLost)
+    expect(transfer.live()).toBe(true)
+    await transfer.dispose()
+    await runtime.disposeAll()
+  })
+
+  it('bounds active Files endpoints at eight without consuming copy SFTP slots', async () => {
+    const fixture = fakeManager()
+    const bridge = realBridge(fixture)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime, manifest(true, true))
+    const digest = environmentDigest(manifest(true, true).environments[0]!)
+    const endpoints = []
+    for (let index = 0; index < 8; index++) {
+      endpoints.push(await runtime.openFilesSftp('build-01', new AbortController().signal, digest))
+    }
+    await expect(runtime.openFilesSftp('build-01', new AbortController().signal, digest)).rejects.toThrow()
+    const copy = await runtime.openTransferSftp('build-01', new AbortController().signal, digest)
+    expect(copy.live()).toBe(true)
+    await Promise.all(endpoints.map(endpoint => endpoint.dispose()))
+    expect(fixture.filesDispose()).toBe(8)
+    expect(fixture.calls.filter(call => call === 'files.dispose')).toHaveLength(8)
+    await copy.dispose()
+    await runtime.disposeAll()
+  })
+
+  it('keeps an older bridge tool-capable while refusing Files as unsupported', async () => {
+    const fake = rawServer((method, params) => {
+      if (method === 'files.capability') throw new Error('unknown method')
+      if (method === 'close') return { closed: true }
+      return ack(method, params)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: fake.runner }).runtime
+    await bind(runtime, manifest(true, true))
+    expect(runtime.capability.eligible).toBe(true)
+    expect(runtime.filesAvailable).toBe(false)
+    const digest = environmentDigest(manifest(true, true).environments[0]!)
+    await expect(runtime.openFilesSftp('build-01', new AbortController().signal, digest)).rejects.toMatchObject({
+      name: 'SshEnvironmentError', code: 'capability-unsupported',
+    })
+    await runtime.disposeAll()
+    fake.peer.close()
+  })
+
+  it('disposes a late-opening Files endpoint exactly once after Host abort', async () => {
+    const fixture = fakeManager()
+    const opened = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const original = fixture.manager.openFilesSftp
+    fixture.manager.openFilesSftp = async (...args: Parameters<typeof original>) => {
+      opened.resolve()
+      await release.promise
+      return await original(...args)
+    }
+    const bridge = realBridge(fixture)
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime, manifest(true, true))
+    const digest = environmentDigest(manifest(true, true).environments[0]!)
+    const controller = new AbortController()
+    const opening = runtime.openFilesSftp('build-01', controller.signal, digest)
+    await opened.promise
+    controller.abort()
+    release.resolve()
+    await expect(opening).rejects.toThrow()
+    await expect.poll(() => fixture.filesDispose(), { timeout: 2_000, interval: 10 }).toBe(1)
+    expect(fixture.filesOperations).toEqual([])
+    expect(fixture.calls.filter(call => call === 'files.dispose')).toHaveLength(1)
+    await runtime.disposeAll()
+  })
+
 })

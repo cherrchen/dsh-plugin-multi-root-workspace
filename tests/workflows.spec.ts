@@ -95,6 +95,21 @@ describe('CI workflow gates', () => {
     expect(runner).not.toContain('DSH_MULTI_ROOT_COMPAT')
   })
 
+  it('measures coverage only on the full image development-pin lane', () => {
+    const runner = read('scripts/ci/run-group.mjs')
+    expect(runner).toContain('const coverage = full && version === pin')
+    expect(runner).toContain("coverage ? 'test:coverage' : 'test'")
+    expect(runner).toContain("DSH_COVERAGE_DIR: join(output, 'coverage')")
+    const ci = parse(read('.github/workflows/ci.yml'))
+    const steps = ci.jobs.verify.steps as Array<{ uses?: string; with?: Record<string, string> }>
+    // The report travels with the per-version artifact, so it never needs a
+    // second install or test run in the workflow.
+    expect(steps.find(step => step.uses === 'actions/upload-artifact@v4')?.with).toMatchObject({
+      path: '${{ runner.temp }}/ci-results',
+      'if-no-files-found': 'error',
+    })
+  })
+
   it('runs the upgrade lane weekly, not only on demand', () => {
     const upgrade = read('.github/workflows/upgrade.yml')
     expect(upgrade).toContain('schedule:')

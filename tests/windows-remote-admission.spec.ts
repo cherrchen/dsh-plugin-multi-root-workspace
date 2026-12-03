@@ -524,6 +524,10 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     await expect(follower.registry.withRemoteOperation(operation(follower, 'managed-follower'), followerBody)).resolves.toBe('follower-admitted')
     expect(ownerBody).toHaveBeenCalledTimes(1)
     expect(followerBody).toHaveBeenCalledTimes(1)
+    const filesSession = operation(follower, 'managed-files').session
+    const filesBody = vi.fn(() => 'files-admitted')
+    await expect(follower.registry.withRemoteFilesRead(filesSession.id, ref, filesBody)).resolves.toBe('files-admitted')
+    expect(filesBody).toHaveBeenCalledTimes(1)
 
     ownerProof.disable()
     followerProof.disable()
@@ -533,6 +537,9 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     await expect(follower.registry.withRemoteOperation(operation(follower, 'managed-follower-refused'), refusedFollowerBody)).rejects.toMatchObject({ code: 'ssh-config-not-linked' })
     expect(refusedOwnerBody).not.toHaveBeenCalled()
     expect(refusedFollowerBody).not.toHaveBeenCalled()
+    const refusedFilesBody = vi.fn(() => 'must-not-run')
+    await expect(follower.registry.withRemoteFilesRead(filesSession.id, ref, refusedFilesBody)).rejects.toMatchObject({ code: 'ssh-config-not-linked' })
+    expect(refusedFilesBody).not.toHaveBeenCalled()
     expect(verify).toHaveBeenCalledTimes(1)
 
     ownerProof.enable()

@@ -21,11 +21,12 @@ import { PanelError } from '../panel-client.ts'
 import { ErrorToast, PanelErrorToast, SshErrorDetail } from '../error-toast.tsx'
 import { PendingBar, StatusLine } from '../pending.tsx'
 import { CheckMark, ChoiceCard, WizardActions, WizardCheckbox, WizardField, WizardShell } from './kit.tsx'
+import { WorkspaceFilesOption } from './workspace-files-option.tsx'
 import { ConnectForm, EnvironmentSetup, HostKeyPick, nodeCheckOf, type NodeCheck } from './env-parts.tsx'
 import {
-  blankEditor, connectionReady, draftFieldError, editorOf, environmentDraftOf,
+  bindingDraftOf, blankEditor, connectionReady, draftFieldError, editorOf, environmentDraftOf,
   newEnvironmentId, remotePath, togglePeer,
-  CONNECT_FIELDS, type ConnectField, type EditorDraft,
+  CONNECT_FIELDS, type BindingDraft, type ConnectField, type EditorDraft,
 } from '../ssh-draft.ts'
 import type { RemotesClient } from '../remotes-client.ts'
 import type { CredentialPublicView, RemoteDirectoryListing, SshBindingDraft, SshClient, SshScanResult, SshStateView } from '../ssh-client.ts'
@@ -38,17 +39,11 @@ type Pending =
   | 'load' | 'scan' | 'save' | 'helper' | 'accessKey' | 'link' | 'test' | 'credential'
   | 'binding' | 'register' | undefined
 
-interface BindingForm {
-  path: string
-  read: boolean
-  write: boolean
-  exec: boolean
-  imports: ReadonlySet<string>
-  exports: ReadonlySet<string>
-}
+/** The selected environment names the draft's owner; the binding itself is the shared draft shape. */
+type BindingForm = Omit<BindingDraft, 'environmentId' | 'rootId'>
 
 const blankBinding = (): BindingForm => ({
-  path: '', read: true, write: false, exec: false, imports: new Set(), exports: new Set(),
+  path: '', read: true, write: false, exec: false, imports: new Set(), exports: new Set(), workspaceFiles: false,
 })
 
 /** The SFTP directory picker, restyled on the wizard kit. */
@@ -246,7 +241,9 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
     && view?.credentials.find(credential => credential.id === (selected.credential as { credentialId: string }).credentialId)?.kind === 'password'
     && (selected.credential as { accessKeyId?: string }).accessKeyId === undefined
   const needsLink = selected?.credential.kind === 'managed' && !linked
-  const environmentReady = selected !== undefined && selected.helper !== null && !needsLink
+  // Helper is required only for exec. A Helper-less connection is a valid
+  // SFTP endpoint for read/write/copy and for the explicit browse opt-in.
+  const environmentReady = selected !== undefined && !needsLink
   const select = (id: string): void => {
     setSelectedId(id)
     setTestResult(undefined)
@@ -370,15 +367,7 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
 
   const saveBinding = async (): Promise<void> => {
     if (selected === undefined || view === undefined || sessionId === undefined || !remotePath(binding.path.trim())) return
-    const actions = (['read', 'write', 'exec'] as const).filter(action => binding[action])
-    const transfers = [
-      ...[...binding.imports].map(rootId => ({ direction: 'import' as const, peer: { environmentId: 'local', rootId } })),
-      ...[...binding.exports].map(rootId => ({ direction: 'export' as const, peer: { environmentId: 'local', rootId } })),
-    ]
-    const draftBinding: SshBindingDraft = {
-      environmentId: selected.environmentId, path: binding.path.trim(), actions,
-      ...(transfers.length === 0 ? {} : { transfers }),
-    }
+    const draftBinding: SshBindingDraft = bindingDraftOf({ ...binding, environmentId: selected.environmentId })
     const state = await submitState('binding', signal => ssh!.bindingSave(sessionId, view.revision, draftBinding, signal))
     if (state === undefined) return
     const created = state.bindings.find(entry => entry.environmentId === selected.environmentId && entry.path === draftBinding.path)
@@ -574,10 +563,12 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
               <WizardCheckbox key={action} checked={binding[action]}
                 disabled={busy || (action === 'exec' && !binding.exec && selected.exec === undefined)}
                 label={t(`remote.capability.${action}`)}
-                onChange={next => setBinding({ ...binding, [action]: next })} />
+                onChange={next => setBinding({ ...binding, [action]: next, ...(action === 'read' && !next ? { workspaceFiles: false } : {}) })} />
             ))}
           </div>
         </section>
+        <WorkspaceFilesOption value={binding} busy={busy} t={t}
+          onChange={workspaceFiles => setBinding({ ...binding, workspaceFiles })} />
         {localPeers.length === 0 ? null : (
           <section className="mrfw-wizSection" aria-label={t('ssh.binding.transfers')}>
             <span className="mrfw-wizFieldLabel">{t('ssh.binding.transfers')}</span>
@@ -622,6 +613,10 @@ export function RemoteWizard(props: RemoteWizardProps): ReactNode {
         <div className="mrfw-wizSummaryRow">
           <dt>{t('wizard.summaryActions')}</dt>
           <dd>{actions.map(action => t(`remote.capability.${action}`)).join(', ') || t('wizard.summaryNone')}</dd>
+        </div>
+        <div className="mrfw-wizSummaryRow">
+          <dt>{t('ssh.binding.workspaceFiles')}</dt>
+          <dd>{binding.workspaceFiles && binding.read ? t('wizard.summaryEnabled') : t('wizard.summaryNone')}</dd>
         </div>
         <div className="mrfw-wizSummaryRow">
           <dt>{t('wizard.summaryTransfers')}</dt>

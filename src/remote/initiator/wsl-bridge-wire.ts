@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
 import { HELPER_INSTALL_FAILURE_CODES } from './management-helper-install.ts'
 import { isRemoteNodePath, sshFailureDetailsSchema } from '../ssh-diagnostics.ts'
+import { REMOTE_FILE_PREVIEW_LIMITS, REMOTE_FILES_DOWNLOAD_LIMITS, REMOTE_FILES_LIMITS, remoteFilesListing } from '../files-contract.ts'
 
 export const BRIDGE_PROTOCOL = 1
 export const BRIDGE_MAX_FRAME = 2 * 1024 * 1024
@@ -12,7 +13,9 @@ export const BRIDGE_MAX_DATA = 128 * 1024
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/u)
 const token = z.string().uuid()
-const posixPath = z.string().min(1).max(4096).refine(value => value === '/' || (value.startsWith('/') && !value.includes('\0') && !value.split('/').slice(1).some(part => part === '' || part === '.' || part === '..')))
+const normalizedPosixPath = (value: string): boolean => value === '/' || (value.startsWith('/') && !value.includes('\0') && !value.split('/').slice(1).some(part => part === '' || part === '.' || part === '..'))
+const posixPath = z.string().min(1).max(4096).refine(normalizedPosixPath)
+const filesPath = z.string().min(1).max(REMOTE_FILES_LIMITS.absolutePathBytes).refine(value => normalizedPosixPath(value) && Buffer.byteLength(value) <= REMOTE_FILES_LIMITS.absolutePathBytes)
 const environmentId = z.string().regex(/^[a-z0-9][a-z0-9-]{2,62}$/u)
 const generation = z.string().min(1).max(128)
 const hostKeyFingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/u)
@@ -39,6 +42,8 @@ const base64 = (maximum: number) => z.string().max(maximum * 2).refine(value => 
     bytes.fill(0)
   }
 })
+
+const filesHandle = base64(256).refine(value => value.length > 0)
 
 const personalManaged = z.object({
   key: base64(128 * 1024).refine(value => value.length > 0),
@@ -196,6 +201,15 @@ export const wslBridgeSchemas = {
   sftpOpenParams: z.object({ environmentId, expectedDigest: digest.optional() }).strict(),
   sftpOpenResult: z.object({ token, generation, version: z.object({ version: z.number().int(), extensions: z.record(z.string(), z.string()) }).strict() }).strict(),
   sftpTokenParams: z.object({ token }).strict(),
+  filesCapabilityResult: z.object({ version: z.literal(1) }).strict(),
+  filesOpenParams: z.object({ token, environmentId, expectedDigest: digest }).strict(),
+  filesPathParams: z.object({ token, path: filesPath }).strict(),
+  filesPathResult: z.object({ path: filesPath }).strict(),
+  filesListingResult: remoteFilesListing,
+  filesHandleResult: z.object({ handle: filesHandle }).strict(),
+  filesHandleParams: z.object({ token, handle: filesHandle }).strict(),
+  filesReadParams: z.object({ token, handle: filesHandle, offset: z.number().int().min(0).max(REMOTE_FILES_DOWNLOAD_LIMITS.bytes), length: z.number().int().min(1).max(REMOTE_FILE_PREVIEW_LIMITS.blockBytes) }).strict(),
+  filesReadResult: z.object({ data: base64(BRIDGE_MAX_DATA).refine(value => value.length > 0).nullable() }).strict(),
   sftpRealpathParams: z.object({ token, path: posixPath }).strict(),
   sftpRealpathResult: z.object({ path: posixPath }).strict(),
   sftpLstatParams: z.object({ token, path: posixPath }).strict(),
@@ -228,6 +242,7 @@ export function encodeWslBridgeError(error: unknown): Error {
   if (error instanceof Error && error.name === 'SftpStatusError' && typeof (error as { code?: unknown }).code === 'number') {
     return Object.assign(new Error('SFTP status failure'), { code: `sftp-status:${String((error as unknown as { code: number }).code)}` })
   }
+  if (error instanceof Error && error.name === 'SftpInvalidContent') return Object.assign(new Error('invalid-content'), { code: 'sftp-invalid-content' })
   if (error instanceof Error && error.name === 'SftpConnectionLost') {
     return Object.assign(new Error('SFTP connection lost'), { code: 'sftp-connection-lost' })
   }

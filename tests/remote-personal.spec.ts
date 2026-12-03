@@ -4,8 +4,9 @@
  * rendering/linking, relaxed parseSshConfig, and personal-mode RPC refusals.
  * POSIX-only: the file-protection checks require a POSIX uid.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -45,7 +46,11 @@ const CONFIG = (revision = 0): PersonalConfig => ({
 })
 
 const writeConfig = (path: string, config: PersonalConfig): void => {
-  writeFileSync(path, `${JSON.stringify({ ...config, schemaVersion: 1, environments: config.environments.map(environment => ({ ...environment, workspace: '/' })) })}\n`, { mode: 0o600 })
+  // Match the store's atomic replacement: a same-size in-place rewrite can
+  // share the stat identity and leave readSnapshot serving the old fixture.
+  const temp = `${path}.tmp-${randomUUID()}`
+  writeFileSync(temp, `${JSON.stringify({ ...config, schemaVersion: 1, environments: config.environments.map(environment => ({ ...environment, workspace: '/' })) })}\n`, { mode: 0o600 })
+  renameSync(temp, path)
 }
 
 describe.skipIf(process.platform === 'win32')('personal config store', () => {
@@ -198,6 +203,26 @@ describe.skipIf(process.platform === 'win32')('personal config store', () => {
     expect(loadPersonalManifest(path).digest).not.toBe(saved.digest)
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ schemaVersion: 2, revision: 1, environments: [ENV] })
   })
+
+  it('a personal binding roundtrips filePreview and the flag changes the converted digest', async () => {
+    const dir = tmp()
+    const path = join(dir, 'remotes.json')
+    const binding = {
+      primary: '/ws/app', environmentId: 'dev-box', rootId: 'app', path: '/srv/app',
+      actions: ['read' as const], directoryListing: 'stable-path' as const, filePreview: 'stable-path' as const,
+    }
+    await savePersonalConfig(path, { ...CONFIG(), bindings: [binding] }, 0)
+    const loaded = loadPersonalManifest(path)
+    expect(loaded.manifest.bindings[0]!.filePreview).toBe('stable-path')
+    // Toggling the flag is a real identity change: digests differ.
+    const without = toDeploymentManifest({ ...CONFIG(), bindings: [{ ...binding, filePreview: undefined }] }, path)
+    const withFlag = toDeploymentManifest({ ...CONFIG(), bindings: [binding] }, path)
+    expect(without.digest).not.toBe(withFlag.digest)
+    // Old configs without the field load with the flag absent.
+    await savePersonalConfig(path, { ...CONFIG(1), bindings: [{ primary: '/ws/app', environmentId: 'dev-box', rootId: 'app', path: '/srv/app', actions: ['read' as const] }] }, 0)
+    const legacy = loadPersonalManifest(path)
+    expect(legacy.manifest.bindings[0]!.filePreview).toBeUndefined()
+  })
 })
 
 describe.skipIf(process.platform === 'win32')('managed ssh files', () => {
@@ -333,6 +358,12 @@ describe('relaxed ssh -G parsing and fail-closed settings', () => {
     expect(state.ok).toBe(true)
     const scan = parseSshCall('sshHostKeyScan', { sessionId: 's1', hostname: 'h', port: 2222 })
     expect(scan.ok).toBe(true)
+    const repair = parseSshCall('sshDependencyInstall', { sessionId: 's1' })
+    expect(repair.ok).toBe(true)
+    expect(parseSshAnswer('sshDependencyInstall', {
+      status: 'restart-required',
+      dependencies: { code: 'ssh-deps-restart', packages: [] },
+    })).toMatchObject({ ok: true })
   })
 })
 

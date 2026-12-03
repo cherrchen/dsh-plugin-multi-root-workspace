@@ -25,10 +25,10 @@ Nem todo projeto é um monorepo. Um projeto de desenvolvimento costuma ser compo
 - **Skills nas raízes adicionais**: o plugin descobre automaticamente `.dsh/skills` e `.agents/skills` nas raízes adicionais, que podem ser invocadas como `/alias:skill-name`; cada raiz tem seu próprio interruptor, ativado por padrão.
 - **Auto Review (experimental, desativado por padrão)**: depois de ativado manualmente no gerenciador de plugins, a revisão automática também enxerga a estrutura de diretórios, os níveis de acesso e os arquivos de instruções das raízes adicionais, incluindo essas raízes na revisão.
 - **Sugestões de Worktree (experimental, desativado por padrão)**: quando a raiz principal é um Worktree do Git, o plugin sugere adicionar outros Worktrees do mesmo repositório como raízes adicionais; nada é registrado antes da sua confirmação, e nada é adicionado ou removido automaticamente.
-- **Ambientes remotos SSH (experimental, desativado por padrão)** — Ative o SSH pessoal na página do plugin para usar `remote_copy` e `remote_bash` em diretórios remotos registrados. As conexões e os vínculos do workspace são gerenciados separadamente, e o Registry autoriza cada chamada.
+- **Ambientes remotos SSH (experimental, desativado por padrão)** — Ative o SSH pessoal na página do plugin para usar `remote_copy` e `remote_bash` em diretórios remotos registrados. As conexões e os vínculos do workspace são gerenciados separadamente, e o Registry autoriza cada chamada. Os diretórios remotos registrados também podem ser navegados e pré-visualizados em modo somente leitura na aba Files (ativação por vínculo, desativada por padrão).
 - **Sem registro, sem diferença**: sem nenhuma raiz adicional, o comportamento é idêntico ao de um plugin não instalado; uma configuração inválida gera erro, em vez de degradar em silêncio.
 
-Versão publicada atual: `v0.1.24`.As mudanças visíveis ao usuário de cada versão estão no [CHANGELOG](./CHANGELOG.en.md); o progresso e o estado das versões estão no [balanço de progresso do roadmap](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+Versão publicada atual: `v0.1.25`. As mudanças visíveis ao usuário de cada versão estão no [CHANGELOG](./CHANGELOG.en.md); o progresso e o estado das versões estão no [balanço de progresso do roadmap](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Início rápido
 
@@ -61,11 +61,11 @@ Depois de instalar, adicione uma raiz adicional dentro de uma sessão:
 | `0.2.0` | `0.2.0-rc.1`, `0.2.0-rc.2` |
 | `0.2.1` | `0.2.1-alpha.1`, `0.2.1-alpha.2`, `0.2.1-alpha.3`, `0.2.1-alpha.4`, `0.2.1-alpha.5`, `0.2.1-rc.1`, `0.2.1-rc.2`, `0.2.1-rc.3`, `0.2.1-rc.4`, `0.2.1-rc.5` |
 | `0.2.2` | `0.2.2-alpha.2`, `0.2.2-alpha.3`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4`, `0.2.2-rc.5` |
-| `0.2.3` | `0.2.3-alpha.2` |
+| `0.2.3` | `0.2.3-alpha.2`, `0.2.3-alpha.3` |
 
 Quando a versão do DSH não está na tabela, ou os pacotes `@deepseek-ai/dsh-*` estão em versões divergentes, o plugin não inicia — o comportamento é o de um plugin não instalado.
 
-**Compilar a partir do código-fonte / contribuir**: Node.js `^22.19.0 || >=24`, pnpm `11.25.0` (recomenda-se habilitar via corepack); o DSH fixado no desenvolvimento é `0.2.3-alpha.2` (Node ≥24.22.3).
+**Compilar a partir do código-fonte / contribuir**: Node.js `^22.19.0 || >=24`, pnpm `11.25.0` (recomenda-se habilitar via corepack); o DSH fixado no desenvolvimento é `0.2.3-alpha.3` (Node ≥24.22.3).
 
 **Plataformas**: macOS (Seatbelt), Linux (bwrap / Landlock), Windows (root-set ACL runner).
 
@@ -97,8 +97,8 @@ Instala os artefatos pré-compilados.
 ```sh
 pnpm pack @dsh-electron/dsh-plugin-multi-root-workspace
 # ou baixe o tgz dos assets da GitHub Release, por exemplo:
-# https://github.com/cherrchen/dsh-plugin-multi-root-workspace/releases/download/v0.1.24/dsh-electron-dsh-plugin-multi-root-workspace-0.1.24.tgz
-dsh plugin --profile web add ./dsh-electron-dsh-plugin-multi-root-workspace-0.1.24.tgz
+# https://github.com/cherrchen/dsh-plugin-multi-root-workspace/releases/download/v0.1.25/dsh-electron-dsh-plugin-multi-root-workspace-0.1.25.tgz
+dsh plugin --profile web add ./dsh-electron-dsh-plugin-multi-root-workspace-0.1.25.tgz
 ```
 
 Também é um artefato pré-compilado, adequado para entrega em redes internas ou ambientes offline.
@@ -118,10 +118,10 @@ allowBuilds:
   '@dsh-electron/dsh-plugin-multi-root-workspace@github:cherrchen/dsh-plugin-multi-root-workspace#<commit>': true
 ```
 
-Recomenda-se fixar a versão (por exemplo, `#v0.1.24`), para que um push posterior não altere em silêncio o que realmente é executado:
+Recomenda-se fixar a versão (por exemplo, `#v0.1.25`), para que um push posterior não altere em silêncio o que realmente é executado:
 
 ```sh
-dsh plugin --profile web add github:cherrchen/dsh-plugin-multi-root-workspace#v0.1.24
+dsh plugin --profile web add github:cherrchen/dsh-plugin-multi-root-workspace#v0.1.25
 ```
 
 #### Instalar a partir do código-fonte local
@@ -215,12 +215,12 @@ O DeepSeek Harness Desktop permite instalar um comando `dsh` global pelo menu do
 1. Encerre o Desktop por completo, incluindo o ícone da bandeja.
 2. Instalação nova:
    ```sh
-   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.24
+   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.25
    ```
 3. Já instalado, mas sem o registro do bundle: execute `remove` e depois `add` (repetir apenas o `add` não registra o bundle):
    ```sh
    dsh plugin --profile desktop remove @dsh-electron/dsh-plugin-multi-root-workspace
-   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.24
+   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.25
    ```
 4. Abra `$DSH_HOME/profiles/desktop/package.json` (normalmente `~/.dsh/profiles/desktop/package.json` quando `DSH_HOME` não está definido) e confirme que `dsh.profile.bundles` contém o pacote.
 5. Abra o Desktop novamente (inicialização a frio).

@@ -15,6 +15,7 @@ import type { CredentialPublicView, SshBindingView, SshClient, SshManagementClie
 import {
   bindingDraftOf, blankBinding, editorIdentity, editorOf, environmentDraftOf, execHelperReady,
   newEnvironmentId, recordedFingerprint, remotePath, scanReady, scanTargetOf, sshPort, sshToken, togglePeer,
+  workspaceFilesEnabled,
   SSH_ALIAS,
   type BindingDraft,
   type EditorDraft,
@@ -23,6 +24,7 @@ import { AddBindingWizard, type BindingSaveResult } from './wizard/add-binding.t
 import type { RemotesClient } from './remotes-client.ts'
 import { AddConnectionWizard } from './wizard/add-connection.tsx'
 import { WizardPathBrowser } from './wizard/add-remote.tsx'
+import { WorkspaceFilesOption } from './wizard/workspace-files-option.tsx'
 import { ChoiceCard, WizardActions, WizardCheckbox, WizardField, WizardPicker } from './wizard/kit.tsx'
 import type { Key } from './locales.ts'
 import { localBindingPeers } from './remote-root-menu.tsx'
@@ -224,7 +226,7 @@ interface SshSettingsShellProps {
   readonly children: ReactNode
 }
 
-type SettingsModalLayer = (dialog: RefObject<HTMLDivElement>, open: boolean, onClose: () => void) => void
+type SettingsModalLayer = (dialog: RefObject<HTMLDivElement | null>, open: boolean, onClose: () => void) => void
 const hostSettingsModalLayer = maybeComponent<SettingsModalLayer>(['useModalLayer'])
 const useSettingsModalLayer = hostSettingsModalLayer ?? (() => {})
 
@@ -1154,7 +1156,8 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
     if (tab === 'initiator') return renderInitiator()
     if (props.overviewError !== undefined) return <><PanelErrorToast error={props.overviewError} t={t} />
       <p className="mrfw-note">{t('ssh.loadFailed')}</p><Button onClick={props.onChanged}>{t('ssh.recheckDependencies')}</Button></>
-    if (blocked) return <SshDependencyNotice view={props.dependencies!} onCheck={props.onChanged} t={t} />
+    if (blocked) return <SshDependencyNotice view={props.dependencies!} onCheck={props.onChanged} t={t}
+      onInstall={ssh === undefined ? undefined : async () => await ssh.dependencyInstall(sessionId)} />
     if (status === undefined) return <p className="mrfw-note">{t('ssh.add.loading')}</p>
     if (status.state !== 'ready') return renderUnavailable()
     if (custodyMode !== 'personal' || ssh === undefined) return <p className="mrfw-note">{t('ssh.add.noClient')}</p>
@@ -1289,6 +1292,9 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
       read: binding.actions.includes('read'), write: binding.actions.includes('write'), exec: binding.actions.includes('exec'),
       imports: new Set(binding.transfers?.filter(transfer => transfer.direction === 'import').map(transfer => transfer.peer.rootId)),
       exports: new Set(binding.transfers?.filter(transfer => transfer.direction === 'export').map(transfer => transfer.peer.rootId)),
+      // The merged switch reads as on while browsing and its read prerequisite
+      // hold; saving normalizes any older partial combination to the bundle.
+      workspaceFiles: workspaceFilesEnabled(binding),
     })
   }
   const save = async (value: BindingDraft): Promise<BindingSaveResult> =>
@@ -1298,6 +1304,7 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
   // A row-menu Edit entry lands on one binding's form exactly once; a binding
   // that no longer matches falls back to the plain list.
   useEffect(() => {
+
     if (initialEditApplied.current || view === undefined) return
     initialEditApplied.current = true
     const wanted = props.initialEdit
@@ -1395,7 +1402,8 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                 {(['read', 'write', 'exec'] as const).map(action => (
                   <WizardCheckbox key={action} checked={draft[action]}
                     disabled={busy || (action === 'exec' && !draft.exec && environment?.exec === undefined)}
-                    label={t(`remote.capability.${action}`)} onChange={next => setDraft({ ...draft, [action]: next })} />
+                    label={t(`remote.capability.${action}`)}
+                    onChange={next => setDraft({ ...draft, [action]: next, ...(action === 'read' && !next ? { workspaceFiles: false } : {}) })} />
                 ))}
               </div>
             </section>
@@ -1413,6 +1421,14 @@ export function SshWorkspaceBindingsDialog(props: SshWorkspaceBindingsDialogProp
                   </div>
                 ))}
               </section>
+            )}
+            {/* The merged workspace-file feature switch: one control for the
+                four stable-path deployment assertions. It requires read, stays
+                off by default, and changing it changes binding identity, so the
+                existing re-registration flow applies after saving. */}
+            {environment === undefined ? null : (
+              <WorkspaceFilesOption value={draft} busy={busy} t={t}
+                onChange={workspaceFiles => setDraft({ ...draft, workspaceFiles })} />
             )}
             {pending?.kind === 'save' ? <StatusLine state="ongoing">{t('ssh.pending.bindingSave')}</StatusLine> : null}
             <div className="mrfw-sshRowActions">

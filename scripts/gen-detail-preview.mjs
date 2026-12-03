@@ -12,8 +12,12 @@
  * title plus subtitle on the left above one summary card, and one panel card
  * on the right showing the feature's own UI — the Workspace Folders panel.
  * Icons are not redrawn: the outline path data is lifted from the installed
- * `@deepseek-ai/dsh-client-ui-primitives` build (the same glyphs the panel
- * renders) and from `src/client/WorkspaceFoldersAction.tsx`'s inline glyphs.
+ * `@deepseek-ai/dsh-client-ui-primitives` package's icon-artwork source (the
+ * same glyphs the panel renders) and from
+ * `src/client/WorkspaceFoldersAction.tsx`'s inline glyphs. The package root
+ * stopped being a browser module in `0.2.3-alpha.3` (it is the empty Host
+ * entry; the values moved to `./client`, whose bundle is minified), so the
+ * parseable source table is the stable input.
  *
  * One variant is emitted per language DSH ships in the box (`preview.<id>.svg`,
  * English being the bare `preview.svg`). The panel's own copy is wider than
@@ -114,18 +118,18 @@ const num = value => Number(value.toFixed(2))
  * panel's own inline svg), so their path data is copied from source below —
  * if upstream or the panel redraws those glyphs, update the constants.
  * ------------------------------------------------------------------------ */
-const PRIMITIVES_LIB = join(
-  REPO_ROOT, 'node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/index.js',
+const PRIMITIVES_ARTWORK = join(
+  REPO_ROOT, 'node_modules/@deepseek-ai/dsh-client-ui-primitives/src/client/icons/artwork.ts',
 )
 
 function iconEntry(key) {
-  const src = readFileSync(PRIMITIVES_LIB, 'utf8')
-  const start = src.indexOf(`\t"${key}": {`)
-  if (start < 0) throw new Error(`icon ${key} not found in ui-primitives build`)
-  const next = src.indexOf('\n\t"', start + 1)
+  const src = readFileSync(PRIMITIVES_ARTWORK, 'utf8')
+  const start = src.indexOf(`'${key}': {`)
+  if (start < 0) throw new Error(`icon ${key} not found in the ui-primitives icon artwork`)
+  const next = src.indexOf("\n  '", start + 1)
   const block = src.slice(start, next < 0 ? undefined : next)
   const view = Number(block.match(/viewBox="0 0 (\d+) \d+"/)?.[1] ?? 16)
-  const svg = block.match(/svg: \(strokeWidth\) => `([\s\S]*?)`/)?.[1]
+  const svg = block.match(/svg: (?:\(strokeWidth\)|strokeWidth|\(\))\s*=>\s*[`']([\s\S]*?)[`']/)?.[1]
   if (!svg) throw new Error(`icon ${key}: svg template not found`)
   const inner = svg
     .replace(/\$\{strokeWidth\}/g, '1')

@@ -1,9 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { remoteFilePreviewTransport } from '../compat/remote-file-preview.ts'
 import { primaryKey } from '../roots.ts'
 import { REMOTE_CONTEXT_NAME, renderRemoteCapabilities } from './capabilities.ts'
 import { remoteBashTool } from './exec-tool.ts'
 import type { RemoteExecutionBackend } from './exec.ts'
 import { environmentDigest } from './manifest.ts'
+import { RemoteFilesService, type RemoteFilesManager } from './files-service.ts'
 import { lazySshExecBackend, type SshExecManager } from './ssh-exec-backend.ts'
 import { SshEndpointVerifier, type SshEndpointManager } from './ssh-verifier.ts'
 import { remoteCopyTool, type RemoteConnectionManager } from './transfer.ts'
@@ -73,6 +75,31 @@ export function mountRemoteTools(
   // on unload.
   ctx.effect(() => async () => { await Promise.allSettled(pending) })
   ctx.effect(() => registry.setRemoteEndpointVerifier(new SshEndpointVerifier(manager)))
+  // The browse listing service attaches only when the manager can hand out an
+  // owned files channel — a broker or a manager without the port simply never
+  // exposes browseAuthorization and listings fail closed before that anyway.
+  ctx.effect(() => {
+    const opening = manager as Partial<RemoteFilesManager>
+    if (typeof opening.openFilesSftp !== 'function') return () => {}
+    const service = new RemoteFilesService(
+      registry,
+      opening as RemoteFilesManager,
+      ctx.logger,
+      // The live preview gate (ADR-0053): personal custody only, and only on
+      // a release inside the same SSH support matrix that may browse remote
+      // roots — consulted on every supportsPreview and every read admission,
+      // never snapshotted.
+      () => registry.remoteMode === 'personal'
+        && remoteFilePreviewTransport(ctx.get('multiRootCompat')?.release) !== undefined,
+    )
+    const unregister = registry.setRemoteFilesService(service)
+    return () => {
+      unregister()
+      void service.dispose().catch((error: unknown) => {
+        ctx.logger.warn(`multi-root remote: files service cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
+  })
   const copy = remoteCopyTool({ registry, deps: { manager } })
   const bash = remoteBashTool({ registry, backendFor })
   ctx.effect(() => ctx.tools.register({ ...copy, execute: track(copy) } as never))

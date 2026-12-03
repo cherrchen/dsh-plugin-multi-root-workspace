@@ -12,12 +12,12 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import Tools from '@deepseek-ai/dsh-tools'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import { executeTool, installToolExecutor } from '../../support/tool-executor.ts'
+import { executeTool, installToolExecutor, listToolDefinitions } from '../../support/tool-executor.ts'
+import { ptcToolRegistryPlugin } from '../../support/tool-registry.ts'
 import Approval, {setApprovalPolicy} from '@deepseek-ai/dsh-user-approval'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import NodePtcRuntime from '@deepseek-ai/dsh-ptc-runtime-node'
-import * as PtcExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
 import { MultiRootSandboxProvider } from '../../../src/sandbox.ts'
 import * as ProcessFence from '../../../src/process-fence.ts'
 import { requireKernelRunner } from '../../support/kernel-runner.ts'
@@ -70,11 +70,16 @@ async function world(toolAccess: Record<string,'read-only'> = {}, instructionCon
   await ctx.plugin(Instructions, instructionConfig)
   await ctx.plugin(ReviewContextService)
   await ctx.plugin(Tools)
-  // 0.2.2 selects dispatch through a mounted executor; earlier releases select
-  // their mode through `dsh-tools` config. Probe the shape, not the release.
+  // 0.2.2 selects dispatch through a mounted executor, 0.2.3-alpha.3 through a
+  // selected root registry, and earlier releases select their mode through
+  // `dsh-tools` config. Probe the shape, not the release.
+  const rootDispatch = typeof (ctx.tools as { setRoot?: unknown }).setRoot === 'function'
   const executorDispatch = typeof (ctx.tools as { setExecutor?: unknown }).setExecutor === 'function'
-  if(executorDispatch){
-    if(ptc){await ctx.plugin(LocalSubprocess);await ctx.plugin(NodePtcRuntime,{});await ctx.plugin(ProcessFence);await ctx.plugin(PtcExecutor,{})}
+  if(rootDispatch){
+    if(ptc){await ctx.plugin(LocalSubprocess);await ctx.plugin(NodePtcRuntime,{});await ctx.plugin(ProcessFence);await ctx.plugin(await ptcToolRegistryPlugin() as never,{})}
+    else await installToolExecutor(ctx)
+  } else if(executorDispatch){
+    if(ptc){await ctx.plugin(LocalSubprocess);await ctx.plugin(NodePtcRuntime,{});await ctx.plugin(ProcessFence);await ctx.plugin(await ptcToolRegistryPlugin() as never,{})}
     else await installToolExecutor(ctx)
   } else if(ptc){await ctx.plugin(LocalSubprocess);await ctx.plugin(NodePtcRuntime,{});await ctx.plugin(ProcessFence)}
   await ctx.plugin(LlmRuntime)
@@ -97,7 +102,7 @@ async function world(toolAccess: Record<string,'read-only'> = {}, instructionCon
     // A PTC executor exposes the reserved run_code transport only through its
     // own describe(), so the fixture states that schema; every other tool comes
     // from the registry.
-    const definition = ctx.tools.schemas().find(x => x.name === name) ?? (name === 'run_code' ? {
+    const definition = listToolDefinitions(ctx).find(x => x.name === name) ?? (name === 'run_code' ? {
       name: 'run_code',
       description: 'Execute a program whose nested calls go through the reviewed pipeline',
       parameters: { type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' } }, required: ['code'] },

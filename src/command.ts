@@ -41,7 +41,9 @@ import { searchAdditionalRoot } from './files-search.ts'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { effectiveRootAccess } from './contract.ts'
 import { RemoteAdmissionError } from './remote/contract.ts'
-import { ManifestError, type RemoteEnvironment } from './remote/manifest.ts'
+import { REMOTE_FILES_AUTHORIZATION_WAIT, REMOTE_FILES_DOWNLOAD_CANCEL, REMOTE_FILES_DOWNLOAD_NEXT, REMOTE_FILES_DOWNLOAD_START, REMOTE_FILES_FAILURES, REMOTE_FILES_LIST, REMOTE_FILES_READ, REMOTE_FILES_SEARCH, REMOTE_FILE_DOWNLOAD_TRANSPORT, REMOTE_FILE_PREVIEW_TRANSPORT, REMOTE_FILES_SEARCH_TRANSPORT, RemoteFilesError, remoteFilesAuthorizationRequest, remoteFilesDownloadCancelRequest, remoteFilesDownloadCancelResult, remoteFilesDownloadChunk, remoteFilesDownloadNextRequest, remoteFilesDownloadStartRequest, remoteFilesDownloadStartResult, remoteFilesListRequest, remoteFilesListing, remoteFilesReadContent, remoteFilesReadRequest, remoteFilesSearchRequest, remoteFilesSearchResult } from './remote/files-contract.ts'
+import { remoteFilesAuthorization } from './remote/files-authorization.ts'
+import { environmentDigest, ManifestError, type RemoteEnvironment } from './remote/manifest.ts'
 import { CredentialError } from './remote/personal/credentials.ts'
 import { loadPersonalConfig, type PersonalEnvironment } from './remote/personal/config.ts'
 import { RemoteOperationError } from './remote/personal/operations.ts'
@@ -795,8 +797,10 @@ async function remotesViewOf(
     primaryRoot: canonicalRoot(primaryRoot), mode, custodyMode: registry.remoteMode, status,
     ...(registry.remoteEnabled && registry.remoteMode === 'personal' ? { dependencies: inspectSshProfile(ctx).view } : {}),
   }
-  const manifest = registry.remoteManifest
-  if (manifest === undefined || status.state !== 'ready') {
+  // Availability is checked BEFORE the async list, but the manifest itself
+  // is re-read AFTER it: a rebind landing during remoteList would otherwise
+  // mint browse tokens against bindings the live manifest no longer holds.
+  if (registry.remoteManifest === undefined || status.state !== 'ready') {
     return { ...base, endpoints: [] }
   }
   const key = primaryKey(primaryRoot)
@@ -806,6 +810,15 @@ async function remotesViewOf(
     if (error instanceof RemoteAdmissionError) throw error
     throw new RemoteAdmissionError('remote-unavailable', error instanceof Error ? error.message : String(error))
   })
+  // The snapshot and the manifest must describe the same moment: a manifest
+  // rebind landing after remoteList makes any minted token stale, so nothing
+  // in this view is browsable.
+  const manifest = registry.remoteManifest
+  const browsable = manifest !== undefined && snapshot.manifestDigest === registry.remoteManifestDigest
+    ? registry.remoteFilesService : undefined
+  if (manifest === undefined) {
+    return { ...base, endpoints: [] }
+  }
   // Personal environments keep the resolved user@host:port in their own
   // config; the converted manifest only carries the managed alias. Read it
   // after remoteList refreshed the file, and fall back to the manifest's
@@ -826,6 +839,18 @@ async function remotesViewOf(
       const transfers: RemoteTransferView[] = (binding.transfers ?? []).map(transfer => ({
         direction: transfer.direction, environmentId: transfer.peer.environmentId, rootId: transfer.peer.rootId,
       }))
+      const capabilities = remoteCapabilitiesOf(state, binding.actions, transfers, mode, capped)
+      const browseTargetMatches = grant !== undefined && (
+        grant.verifiedTarget.kind === 'path'
+          ? grant.verifiedTarget.value === grant.displayPath && grant.displayPath === binding.path
+          : environment.transport === 'helper'
+      )
+      const browseAuthorization = browsable !== undefined
+        && state === 'registered' && grant !== undefined && capabilities.read
+        && browseTargetMatches
+        && browsable.supports(binding.environmentId, binding)
+        ? remoteFilesAuthorization(snapshot.epoch, grant.grantId ?? grant.addedAt, grant.bindingDigest, environmentDigest(environment))
+        : undefined
       return {
         environmentId: binding.environmentId,
         rootId: binding.rootId,
@@ -836,7 +861,23 @@ async function remotesViewOf(
         state,
         actions: [...new Set(binding.actions)],
         transfers,
-        capabilities: remoteCapabilitiesOf(state, binding.actions, transfers, mode, capped),
+        capabilities,
+        ...(browseAuthorization === undefined ? {} : { browseAuthorization }),
+        // Preview discovery hint only (ADR-0053): the live flag + opt-in are
+        // re-checked inside the read admission — this field just tells the
+        // client a preview-capable row MAY open. An absent/old host omits it.
+        ...(browseAuthorization !== undefined && browsable?.supportsPreview(binding.environmentId, binding) === true
+          ? { preview: REMOTE_FILE_PREVIEW_TRANSPORT } : {}),
+        // Search discovery hint only (ADR-0054): like preview, the flag and
+        // the `fileSearch` opt-in are re-checked inside every search
+        // admission — this field just lets the client show the search seat.
+        ...(browseAuthorization !== undefined && browsable?.supportsSearch(binding.environmentId, binding) === true
+          ? { search: REMOTE_FILES_SEARCH_TRANSPORT } : {}),
+        // Download discovery hint only (ADR-0054 P4): the flag and the
+        // `fileDownload` opt-in are re-checked inside every transfer's
+        // admissions — this field just lets the client draw the menu row.
+        ...(browseAuthorization !== undefined && browsable?.supportsDownload(binding.environmentId, binding) === true
+          ? { download: REMOTE_FILE_DOWNLOAD_TRANSPORT } : {}),
         ...(state === 'unregistered' ? { reason: 'remote-unregistered' }
           : state === 'withheld' ? { reason: 'remote-withheld' }
           : state === 'revoked' ? { reason: 'remote-revoked' } : {}),
@@ -952,6 +993,203 @@ async function dispatchPanelRequest(
       panelSessionId = parsedSsh.value.sessionId
       const primaryRoot = resolvePanelPrimaryRoot(ctx, parsedSsh.value.sessionId)
       return { ok: true, value: await handlePersonalEndpoint(ctx, ctx.multiRootRegistry, primaryRoot, parsedSsh.value) }
+    }
+    // The preview read endpoint is its own strict contract beside the
+    // listing: metadata over JSON plus exactly one `bytes` attachment; the
+    // decoded content is re-validated against the wire shape before it is
+    // framed, and only vocabulary entries reach the browser (ADR-0053 P3).
+    if (endpoint === REMOTE_FILES_READ) {
+      const parsedRead = remoteFilesReadRequest.safeParse(payload)
+      if (!parsedRead.success) return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remoteFiles.read request', details: {} } }
+      panelSessionId = parsedRead.data.sessionId
+      try {
+        const service = ctx.multiRootRegistry.remoteFilesService
+        if (service === undefined) throw new RemoteFilesError('provider-unavailable')
+        const read = remoteFilesReadContent.safeParse(await service.read(parsedRead.data, signal))
+        if (!read.success) throw new RemoteFilesError('invalid-content')
+        const { bytes, ...metadata } = read.data
+        const response = { ok: true as const, value: { ...metadata, bytes: null }, attachments: [{ path: ['bytes'], bytes }] }
+        return response
+      } catch (error: unknown) {
+        const failure = error instanceof RemoteFilesError ? error : new RemoteFilesError('provider-unavailable')
+        return { ok: false, error: { code: failure.code, message: failure.message, details: { retryable: failure.retryable } } }
+      }
+    }
+    // The browse listing endpoint is its own strict contract: it precedes the
+    // remote view endpoints, shares their authenticated channel, and the raw
+    // request is schema-checked before anything is resolved or admitted.
+    if (endpoint === REMOTE_FILES_LIST) {
+      const parsedFiles = remoteFilesListRequest.safeParse(payload)
+      if (!parsedFiles.success) {
+        return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remoteFiles.list request', details: {} } }
+      }
+      panelSessionId = parsedFiles.data.sessionId
+      const service = ctx.multiRootRegistry.remoteFilesService
+      if (service === undefined) {
+        return {
+          ok: false,
+          error: { code: 'provider-unavailable', message: 'the remote listing service is not mounted', details: { retryable: true } },
+        }
+      }
+      try {
+        const listed = remoteFilesListing.safeParse(await service.list(parsedFiles.data, signal))
+        // A listing that fails the wire contract is a coded failure, never
+        // a raw payload handed to the browser.
+        if (!listed.success) {
+          return {
+            ok: false,
+            error: { code: 'invalid-listing', message: REMOTE_FILES_FAILURES['invalid-listing'].message, details: { retryable: REMOTE_FILES_FAILURES['invalid-listing'].retryable } },
+          }
+        }
+        return { ok: true, value: listed.data }
+      } catch (error: unknown) {
+        // Only vocabulary entries reach the browser — never raw error text
+        // or SSH facts; anything else rethrows through the channel.
+        if (error instanceof RemoteFilesError) {
+          return { ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } } }
+        }
+        throw error
+      }
+    }
+    // The workspace search endpoint is its own strict contract beside the
+    // listing and read: the authorization base plus the query/filters, the
+    // answer re-validated against the wire shape before it is framed, and
+    // only vocabulary entries reach the browser (ADR-0054 P5).
+    if (endpoint === REMOTE_FILES_SEARCH) {
+      const parsedSearch = remoteFilesSearchRequest.safeParse(payload)
+      if (!parsedSearch.success) {
+        return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remoteFiles.search request', details: {} } }
+      }
+      panelSessionId = parsedSearch.data.sessionId
+      const service = ctx.multiRootRegistry.remoteFilesService
+      if (service === undefined) {
+        return {
+          ok: false,
+          error: { code: 'provider-unavailable', message: 'the remote listing service is not mounted', details: { retryable: true } },
+        }
+      }
+      try {
+        const searched = remoteFilesSearchResult.safeParse(await service.search(parsedSearch.data, signal))
+        if (!searched.success) {
+          return {
+            ok: false,
+            error: { code: 'invalid-search', message: REMOTE_FILES_FAILURES['invalid-search'].message, details: { retryable: REMOTE_FILES_FAILURES['invalid-search'].retryable } },
+          }
+        }
+        return { ok: true, value: searched.data }
+      } catch (error: unknown) {
+        if (error instanceof RemoteFilesError) {
+          return { ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } } }
+        }
+        throw error
+      }
+    }
+    // The bounded download trio (ADR-0054 P4): `downloadStart` mints the
+    // opaque transfer id and answers with the verified size; `downloadNext`
+    // serves exactly one 256 KiB pull frame (metadata over JSON plus one
+    // `bytes` attachment, including the final empty commit frame); the
+    // idempotent `downloadCancel` tears a transfer down. All three carry
+    // the full minting identity — the transfer id is lookup, never
+    // authority — and only vocabulary entries reach the browser.
+    if (endpoint === REMOTE_FILES_DOWNLOAD_START) {
+      const parsedStart = remoteFilesDownloadStartRequest.safeParse(payload)
+      if (!parsedStart.success) {
+        return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remoteFiles.downloadStart request', details: {} } }
+      }
+      panelSessionId = parsedStart.data.sessionId
+      const service = ctx.multiRootRegistry.remoteFilesService
+      if (service === undefined) {
+        return {
+          ok: false,
+          error: { code: 'provider-unavailable', message: 'the remote listing service is not mounted', details: { retryable: true } },
+        }
+      }
+      try {
+        const started = remoteFilesDownloadStartResult.safeParse(await service.downloadStart(parsedStart.data, signal))
+        if (!started.success) throw new RemoteFilesError('invalid-download')
+        return { ok: true, value: started.data }
+      } catch (error: unknown) {
+        if (error instanceof RemoteFilesError) {
+          return { ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } } }
+        }
+        throw error
+      }
+    }
+    if (endpoint === REMOTE_FILES_DOWNLOAD_NEXT) {
+      const parsedNext = remoteFilesDownloadNextRequest.safeParse(payload)
+      if (!parsedNext.success) {
+        return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remoteFiles.downloadNext request', details: {} } }
+      }
+      panelSessionId = parsedNext.data.sessionId
+      const service = ctx.multiRootRegistry.remoteFilesService
+      if (service === undefined) {
+        return {
+          ok: false,
+          error: { code: 'provider-unavailable', message: 'the remote listing service is not mounted', details: { retryable: true } },
+        }
+      }
+      try {
+        const chunk = remoteFilesDownloadChunk.safeParse(await service.downloadNext(parsedNext.data, signal))
+        if (!chunk.success) throw new RemoteFilesError('invalid-download')
+        const { bytes, ...metadata } = chunk.data
+        const response = { ok: true as const, value: { ...metadata, bytes: null }, attachments: [{ path: ['bytes'], bytes }] }
+        return response
+      } catch (error: unknown) {
+        if (error instanceof RemoteFilesError) {
+          return { ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } } }
+        }
+        throw error
+      }
+    }
+    if (endpoint === REMOTE_FILES_DOWNLOAD_CANCEL) {
+      const parsedCancel = remoteFilesDownloadCancelRequest.safeParse(payload)
+      if (!parsedCancel.success) {
+        return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remoteFiles.downloadCancel request', details: {} } }
+      }
+      panelSessionId = parsedCancel.data.sessionId
+      const service = ctx.multiRootRegistry.remoteFilesService
+      if (service === undefined) {
+        return {
+          ok: false,
+          error: { code: 'provider-unavailable', message: 'the remote listing service is not mounted', details: { retryable: true } },
+        }
+      }
+      try {
+        const cancelled = remoteFilesDownloadCancelResult.safeParse(await service.downloadCancel(parsedCancel.data, signal))
+        if (!cancelled.success) throw new RemoteFilesError('invalid-download')
+        return { ok: true, value: cancelled.data }
+      } catch (error: unknown) {
+        if (error instanceof RemoteFilesError) {
+          return { ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } } }
+        }
+        throw error
+      }
+    }
+    // The authorization lease is its own read-only endpoint beside the
+    // listing: an authenticated metadata wait (never a filesystem watch),
+    // same strict-before-touch discipline and the same fixed vocabulary.
+    if (endpoint === REMOTE_FILES_AUTHORIZATION_WAIT) {
+      const parsedWait = remoteFilesAuthorizationRequest.safeParse(payload)
+      if (!parsedWait.success) {
+        return { ok: false, error: { code: 'panel/bad-request', message: 'invalid remotes.waitForAuthorizationChange request', details: {} } }
+      }
+      panelSessionId = parsedWait.data.sessionId
+      const service = ctx.multiRootRegistry.remoteFilesService
+      if (service === undefined) {
+        return {
+          ok: false,
+          error: { code: 'provider-unavailable', message: 'the remote listing service is not mounted', details: { retryable: true } },
+        }
+      }
+      try {
+        await service.waitForAuthorizationChange(parsedWait.data, signal)
+        return { ok: true, value: { unchanged: true } }
+      } catch (error: unknown) {
+        if (error instanceof RemoteFilesError) {
+          return { ok: false, error: { code: error.code, message: error.message, details: { retryable: error.retryable } } }
+        }
+        throw error
+      }
     }
     if ((REMOTE_ENDPOINTS as readonly string[]).includes(endpoint)) {
       const parsedRemote = parseRemoteRequest(payload)

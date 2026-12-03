@@ -85,6 +85,42 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH local management tran
     expect(loadPersonalConfig(host.personalPath).bindings).toEqual([])
   })
 
+  it('round-trips Files stable-path binding flags as a protected edit, no-op, and removal', async () => {
+    fixture = createFixtureWorkspace('windows-management-files-flags')
+    const host = await personal(config([sshEnvironment()], []))
+    const registry = registryFor(host)
+    const draft = { environmentId: 'dev-box', path: '/srv/app', actions: ['read'] }
+
+    await call(registry, fixture.workspace, { endpoint: 'sshBindingSave', revision: 1, binding: draft })
+    const created = loadPersonalConfig(host.personalPath)
+    const enabledDraft = {
+      ...draft, rootId: 'app',
+      directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+    }
+    const enabled = await call(registry, fixture.workspace, { endpoint: 'sshBindingSave', revision: 2, binding: enabledDraft })
+    expect(enabled).toMatchObject({
+      revision: 3,
+      bindings: [{
+        rootId: 'app', directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+      }],
+    })
+    const afterEnable = loadPersonalConfig(host.personalPath)
+    expect(afterEnable.bindings[0]?.bindingId).not.toBe(created.bindings[0]?.bindingId)
+
+    const repeated = await call(registry, fixture.workspace, { endpoint: 'sshBindingSave', revision: 3, binding: enabledDraft })
+    expect(repeated).toMatchObject({ revision: 3 })
+    expect(loadPersonalConfig(host.personalPath)).toEqual(afterEnable)
+
+    const disabled = await call(registry, fixture.workspace, { endpoint: 'sshBindingSave', revision: 3, binding: { ...draft, rootId: 'app' } })
+    expect(disabled).toMatchObject({ revision: 4 })
+    const afterDisable = loadPersonalConfig(host.personalPath)
+    expect(afterDisable.bindings[0]).toMatchObject({ rootId: 'app', path: '/srv/app', actions: ['read'] })
+    expect(afterDisable.bindings[0]?.directoryListing).toBeUndefined()
+    expect(afterDisable.bindings[0]?.filePreview).toBeUndefined()
+    expect(afterDisable.bindings[0]?.fileSearch).toBeUndefined()
+    expect(afterDisable.bindings[0]?.fileDownload).toBeUndefined()
+  })
+
   it('reuses the same-path root id rather than allocating a different one', async () => {
     fixture = createFixtureWorkspace('windows-management-rootid')
     const host = await personal(config([sshEnvironment()], []))

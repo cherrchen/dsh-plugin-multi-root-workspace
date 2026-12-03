@@ -44,7 +44,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { npmOutput } from './lib/npm-cli.mjs'
 import { cordisPin, ecosystemPin } from './lib/cordis-pin.mjs'
-import { AUTO_REVIEW_BASELINES, AUTO_REVIEW_CONTRACT_DATA } from './lib/auto-review-development.mjs'
+import { allDevelopmentPackageNames, developmentPackagesFor } from './lib/auto-review-development.mjs'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MANIFEST = join(REPO_ROOT, 'package.json')
@@ -169,13 +169,10 @@ function repointManifest(version, cordisVersion, pins) {
   // source baseline. A lane installs only its own baseline's set: several of
   // these packages do not exist in older releases, and one manifest cannot hold
   // two exact versions of the same package.
-  const forkBaseline = AUTO_REVIEW_CONTRACT_DATA.baselineOf(version)
-  const activePackages = forkBaseline === undefined ? [] : AUTO_REVIEW_BASELINES[forkBaseline].developmentPackages
-  for (const baseline of Object.values(AUTO_REVIEW_BASELINES)) {
-    for (const name of baseline.developmentPackages) {
-      if (activePackages.includes(name)) manifest.devDependencies[name] = version
-      else delete manifest.devDependencies[name]
-    }
+  const activePackages = developmentPackagesFor(version)
+  for (const name of allDevelopmentPackageNames()) {
+    if (activePackages.includes(name)) manifest.devDependencies[name] = version
+    else delete manifest.devDependencies[name]
   }
   const sshSource = readFileSync(join(REPO_ROOT, 'src/compat/dsh-version.ts'), 'utf8')
   const sshSupported = contractArray(sshSource, 'SUPPORTED_SSH_RELEASES')

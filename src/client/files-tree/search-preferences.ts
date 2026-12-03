@@ -69,19 +69,26 @@ export interface WorkspaceSearchPreferenceBook {
   /**
    * Observe one root's preferences. The same root, by its {@link workspaceKey},
    * gets the same source.
-   * @param cwd - the Session's working directory.
+   * @param root - the local directory or the logical SSH root.
    * @returns the source.
    */
-  readonly source: (cwd: string) => WorkspaceSearchPreferenceSource
+  readonly source: (root: SearchPreferenceRoot) => WorkspaceSearchPreferenceSource
   /**
    * Change the reader's choice for one root: the fields the patch names
    * replace those of the root's current preferences, read at the call; the
    * entry keeps only the fields that differ from the defaults, and is removed
    * when none does.
-   * @param cwd - the Session's working directory.
+   * @param root - the local directory or the logical SSH root.
    * @param patch - any of the exclusion rules, the hidden-entry choice, and the `.gitignore` choice.
    */
-  readonly update: (cwd: string, patch: Partial<WorkspaceSearchPreferences>) => void
+  readonly update: (root: SearchPreferenceRoot, patch: Partial<WorkspaceSearchPreferences>) => void
+}
+
+type SearchPreferenceRoot = string | { readonly environmentId: string; readonly rootId: string }
+
+/** Keep the existing on-disk key for both local paths and logical SSH roots. */
+function preferenceKey(root: SearchPreferenceRoot): string {
+  return typeof root === 'string' ? workspaceKey(root) : JSON.stringify(['mrfw-ssh-search-v1', root.environmentId, root.rootId])
 }
 
 /**
@@ -155,8 +162,9 @@ export function createSearchPreferenceBook(storage: SearchPreferenceStorage | un
   const notify = (): void => {
     for (const listener of [...listeners]) listener()
   }
-  const source = (cwd: string): WorkspaceSearchPreferenceSource => {
-    const key = workspaceKey(cwd)
+  const source = (root: SearchPreferenceRoot): WorkspaceSearchPreferenceSource => {
+    const key = preferenceKey(root)
+    const remote = typeof root !== 'string'
     const known = sources.get(key)
     if (known !== undefined) return known
     let seen: { readonly text: string | undefined; readonly preferences: WorkspaceSearchPreferences } | undefined
@@ -166,7 +174,7 @@ export function createSearchPreferenceBook(storage: SearchPreferenceStorage | un
         // The entry's own serialization stands in for its identity, so another root's write keeps this snapshot.
         const text = entry === undefined ? undefined : JSON.stringify(entry)
         if (seen === undefined || seen.text !== text) {
-          seen = { text, preferences: entry === undefined ? defaultSearchPreferences() : readSearchPreferences(entry) }
+          seen = { text, preferences: entry === undefined ? defaultSearchPreferences() : readSearchPreferences(entry, remote) }
         }
         return seen.preferences
       },
@@ -180,9 +188,9 @@ export function createSearchPreferenceBook(storage: SearchPreferenceStorage | un
   }
   return {
     source,
-    update(cwd, patch) {
-      const preferences = { ...source(cwd).getSnapshot(), ...patch }
-      const key = workspaceKey(cwd)
+    update(root, patch) {
+      const preferences = { ...source(root).getSnapshot(), ...patch }
+      const key = preferenceKey(root)
       const current = stored()
       const entries: [string, unknown][] = typeof current === 'object' && current !== null && !Array.isArray(current)
         ? Object.entries(current).filter(([name]) => name !== key)

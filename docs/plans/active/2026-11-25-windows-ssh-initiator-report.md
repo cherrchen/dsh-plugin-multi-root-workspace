@@ -4,11 +4,11 @@ English: [2026-11-25-windows-ssh-initiator-report.en.md](./2026-11-25-windows-ss
 
 ## 1. 结论
 
-此分支完成 POSIX 共用接缝与有序准入，补齐控制面的发起端身份投影（配置、刷新、owner hello 与共享摘要）、x64 NTFS 受保护原语上的 Windows 个人配置存储与 `remote_copy` 本地 source/sink 单元级接入，以及 B/C 开发探针；没有交付完整原生 Windows SSH 支持。B 与 C 都未由产品入口启用，两个生产门禁均保持关闭，无 Settings 面。没有 Windows Node、Electron、Rivetdeck、WSL1、WSL2 或 Windows OS 版本的新增支持声明；远端 Windows 仍不支持。继续按[专项计划](./2026-11-25-windows-ssh-initiator.md)恢复，设计仍为 [Proposed ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md)。
+此分支完成 POSIX 共用接缝与有序准入，补齐控制面的发起端身份投影（配置、刷新、owner hello 与共享摘要）、x64 NTFS 受保护原语上的 Windows 个人配置存储与 `remote_copy` 本地 source/sink 单元级接入，以及 B/C 开发探针；没有交付完整原生 Windows SSH 支持。B 与 C 都未由产品入口启用，两个生产门禁均保持关闭，无 Settings 面。没有 Windows Node、Electron、Rivetdeck、WSL1、WSL2 或 Windows OS 版本的新增支持声明；远端 Windows 仍不支持。继续按[专项计划](./2026-11-25-windows-ssh-initiator.md)恢复，设计仍为 [Proposed ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md)。
 
 ## 2. 架构与实际范围
 
-现有 POSIX `SshEnvironmentManager` 挂入共享 runtime 合同，仍复用官方 Provider、连接、Helper 检查与 SFTP。新增 `connectionFactory`、`sftpFactory` 接缝；发起端身份经 `RemoteLiveConfig.initiator` 进入共享控制面，空清单也携带同一摘要，字段分工见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md)；旧 POSIX manifest 不含新字段，不迁移授权。Windows 独立命名的 remote-2 IPC 端点现在只承载 W4 scope 1 的认证 hello；remote grant domain 未打开，Windows 控制面与准入仍未开放。未复制 Registry、远端工具或沙箱，未修改上游包。
+现有 POSIX `SshEnvironmentManager` 挂入共享 runtime 合同，仍复用官方 Provider、连接、Helper 检查与 SFTP。新增 `connectionFactory`、`sftpFactory` 接缝；发起端身份经 `RemoteLiveConfig.initiator` 进入共享控制面，空清单也携带同一摘要，字段分工见 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md)；旧 POSIX manifest 不含新字段，不迁移授权。Windows 独立命名的 remote-2 IPC 端点现在只承载 W4 scope 1 的认证 hello；remote grant domain 未打开，Windows 控制面与准入仍未开放。未复制 Registry、远端工具或沙箱，未修改上游包。
 
 B 已具 Windows OpenSSH Helper 控制与 TLS-PSK 流适配器及生产形状后端/管理链路，并在隔离 Linux fixture 完成真实后端与工具链验证；产品 admission 仍未开放。C 已具显式发行版发现、二进制 stdio 和双发行版运行时预检，尚无生产 Bridge。当前适配器探针只随检出源码使用，不进入 npm 制品。
 
@@ -131,7 +131,7 @@ Test B 实测：保留旧 publication 的真实已连接 direct client 作为后
 
 ### W2 接续核对（基准 `5b12f72`，产品有效发起端解析与 Host 接线）
 
-环境：Windows 11 x64 真机（Git Bash，隔离 pnpm shim）、Node `v24.22.3`、pnpm `11.25.0`；POSIX 对照为 WSL Ubuntu 独立 scratch `/var/tmp/mrw-wsl/src-w2`（Linux Node `v24.22.3`、pnpm `11.25.0`、frozen 依赖经 `node_modules` 符号链接复用）。先写用例后写实现：新增 spec 首轮按设计失败（resolver 缺席、`initiator`/`matchesInitiator`/`remoteInitiator` 未定义），随后实现转绿；评审修订复跑同口径。除注明外 WSL 探针为测试替身；原生证据单列。生效/拒绝矩阵的 canonical 归属为 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md) 的 `W2 产品解析与 Host 接线` 小节，本节只记录证据。
+环境：Windows 11 x64 真机（Git Bash，隔离 pnpm shim）、Node `v24.22.3`、pnpm `11.25.0`；POSIX 对照为 WSL Ubuntu 独立 scratch `/var/tmp/mrw-wsl/src-w2`（Linux Node `v24.22.3`、pnpm `11.25.0`、frozen 依赖经 `node_modules` 符号链接复用）。先写用例后写实现：新增 spec 首轮按设计失败（resolver 缺席、`initiator`/`matchesInitiator`/`remoteInitiator` 未定义），随后实现转绿；评审修订复跑同口径。除注明外 WSL 探针为测试替身；原生证据单列。生效/拒绝矩阵的 canonical 归属为 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md) 的 `W2 产品解析与 Host 接线` 小节，本节只记录证据。
 
 | 项目 | 结果 |
 | --- | --- |
@@ -152,7 +152,7 @@ Test B 实测：保留旧 publication 的真实已连接 direct client 作为后
 RED 事实：新增 4 个 initiator-reference revocation 用例后首轮 `pnpm exec vitest run tests/remote-copy.spec.ts -t 'initiator-reference revocation'` 为 3 失败、1 通过（三个受阻操作按设计超时）；实现后同命令 4 通过、57 按名称过滤跳过，exit 0。后端首轮曾暴露 shutdown 回退（close 期间 POSIX fiber 未按序挂载），已把 lifetime 复查限定于 Windows B 路径并以 `tests/ssh-environment-shutdown.spec.ts tests/windows-openssh-runtime.spec.ts tests/windows-openssh-control.spec.ts` 复跑 3 文件 20 通过、exit 0；此前 W3-B 后端批次 6 文件 67 通过、2 跳过。规定 14 文件本批复跑：12 文件通过、2 文件按平台跳过，231 通过、202 跳过、0 失败，exit 0。
 
 
-第一独立切片已作为本地提交 `b1c9737` 落地。其 exact staged snapshot 中三文件（ADR-0052 一段、`transfer.ts`、`remote-copy.spec.ts`）与 index blob 字节一致；`git diff --cached --check`、`pnpm lint`、`pnpm typecheck`、`pnpm docs:check` 均 exit 0，且 `pnpm exec vitest run tests/remote-copy.spec.ts tests/remote-exec.spec.ts tests/remote-manifest.spec.ts` 为 2 文件通过、1 文件按平台跳过，65 通过、84 跳过、0 失败，exit 0。
+第一独立切片已作为本地提交 `b1c9737` 落地。其 exact staged snapshot 中三文件（ADR-0056 一段、`transfer.ts`、`remote-copy.spec.ts`）与 index blob 字节一致；`git diff --cached --check`、`pnpm lint`、`pnpm typecheck`、`pnpm docs:check` 均 exit 0，且 `pnpm exec vitest run tests/remote-copy.spec.ts tests/remote-exec.spec.ts tests/remote-manifest.spec.ts` 为 2 文件通过、1 文件按平台跳过，65 通过、84 跳过、0 失败，exit 0。
 既有 Ubuntu 用户态 sshd fixture 已恢复并处于运行状态；本轮未重启 WSL、未重建 fixture、未接触 VPS，也未读取 fixture 私钥。实际运行时占位字段由前期 fixture 设置提供（hostKey 为公开指纹而非密钥材料，node 为已记录的 Ubuntu 精确 Node 版本路径）；命令形状为：
 
 ```bash
@@ -232,7 +232,7 @@ setup stdout 为单个 JSON、exit 0。最早的过渡 setup 曾只向原 fixtur
 
 ### W3-C 收尾核对（基准 4306e46）
 
-本节是 W3-C 收尾证据的正本；持久语义以 [ADR-0052 的 W3-C 小节](../../decisions/ADR-0052-windows-ssh-initiator.md#w3-c关闭确认恢复与代次保留)为准。W3-C live 结果复制自已冻结的安全 transcript `$TEMP/wsl-w3c-evidence/live-full-final.txt`（该文件保存安全证据行与最终计数，不是逐字节完整的原始 stdout）；最终门禁计数来自同一证据目录中的对应 gate transcripts。没有为本文重跑测试。fixture sshd 32223/32225 保持运行；命令中的 `$TEMP`、receipt/config 占位符和 support wrapper 只属于显式测试组合，不暴露个人凭据、raw argv 或私有宿主路径。
+本节是 W3-C 收尾证据的正本；持久语义以 [ADR-0056 的 W3-C 小节](../../decisions/ADR-0056-windows-ssh-initiator.md#w3-c关闭确认恢复与代次保留)为准。W3-C live 结果复制自已冻结的安全 transcript `$TEMP/wsl-w3c-evidence/live-full-final.txt`（该文件保存安全证据行与最终计数，不是逐字节完整的原始 stdout）；最终门禁计数来自同一证据目录中的对应 gate transcripts。没有为本文重跑测试。fixture sshd 32223/32225 保持运行；命令中的 `$TEMP`、receipt/config 占位符和 support wrapper 只属于显式测试组合，不暴露个人凭据、raw argv 或私有宿主路径。
 
 最终 live 命令与门禁命令为：
 
@@ -279,7 +279,7 @@ normal/malformed/lost local ACK 与 deferred tool no-redial 的合成证据独�
 
 fixture generation switching 实测四次：`Ubuntu→Debian`、`Debian→Ubuntu`、`Ubuntu→windows-openssh` 的旧进程均为 `flight=lost`（RPC result rejected）；`windows-openssh→Debian` 为 `flight=terminated`（non-successful exit result，不证明远端资源 cleanup）。每次旧 runtime 均 stale/ineligible/non-rebindable，新代次使用新的冻结发起端身份引用；四次标准准入均拒绝 `remote-unavailable`。endpoint 变更来自 fixture 内显式 config edit，不是 automatic migration。alias `fixture` 在 Ubuntu 解析为 `127.0.0.1`、在 Debian 解析为 `localhost`；B 使用 32223，WSL Bridge 使用 32225。
 
-foreign pin 在每个发行版实测：`eligible=false children=1 crossFallback=false`；首次 launch argv 以所选发行版的 `--distribution` 开始，没有尝试启动另一个发行版。正确显式 pin + ACK 可新建 runtime，但不迁移凭据或 known_hosts。相关覆盖见 [tests/wsl-bridge-runtime.live.e2e.ts](../../../tests/wsl-bridge-runtime.live.e2e.ts)，持久代次保留规则见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md#w3-c关闭确认恢复与代次保留)。
+foreign pin 在每个发行版实测：`eligible=false children=1 crossFallback=false`；首次 launch argv 以所选发行版的 `--distribution` 开始，没有尝试启动另一个发行版。正确显式 pin + ACK 可新建 runtime，但不迁移凭据或 known_hosts。相关覆盖见 [tests/wsl-bridge-runtime.live.e2e.ts](../../../tests/wsl-bridge-runtime.live.e2e.ts)，持久代次保留规则见 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md#w3-c关闭确认恢复与代次保留)。
 
 ```text
 W3C-PIN distro=Ubuntu foreign=Debian eligible=false children=1 crossFallback=false
@@ -298,7 +298,7 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 
 ### W4 阶段 A 接续核对（生产准入开放，非发布决定）
 
-- 设计：ADR-0052 新增「W4 生产准入开放修订（阶段 A）」。准入条件为有效 identity + 当前代 runtime + B/C 各自证据 + 两项受保护复读 + 当前 v1/remote-2 epoch；`requirePersonal` 继续拒绝；POSIX 不变。
+- 设计：ADR-0056 新增「W4 生产准入开放修订（阶段 A）」。准入条件为有效 identity + 当前代 runtime + B/C 各自证据 + 两项受保护复读 + 当前 v1/remote-2 epoch；`requirePersonal` 继续拒绝；POSIX 不变。
 - RED→green：新增 `tests/windows-remote-admission.spec.ts` 初次 3/3 失败（B owner/follower 不 ready、B binding 不开始、C owner 不 ready）；实现后 3/3 通过。
 - 定向复跑：`tests/windows-ssh-initiator-host.spec.ts` 12 通过/1 跳过；`tests/windows-remote-multiprocess.e2e.ts` 2/2 通过；`tests/ssh-compat.spec.ts` 7/7；`pnpm lint` 与 `pnpm typecheck` 均 exit 0。
 - 行为证据：B owner/follower 在构造、绑定、复读和 hello 后可 `remoteList`；B 接线期间 sidecar 移动会退役 runtime 且拒绝；C 只有 Bridge ACK 后 ready，loss 后工具准入拒绝且不 redial。跨进程 hello、错误 digest 拒绝、ABA peer 退役与 takeover 新 epoch 仍通过；非 hello `remote-snapshot` 现在按授权域返回，而未登记 endpoint 的 operation 到达 `endpoint-not-registered`。
@@ -306,7 +306,7 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 
 ### W4 阶段 B 接续核对（Settings 与 i18n，非发布决定）
 
-- 设计：ADR-0052 新增「W4 Settings 选择面修订（阶段 B）」。Settings scoped `sshInitiatorSelect` 严格 schema 只接受 unset、`windows-openssh` 或 Host 受信 `wslRuntimePaths` 精确发行版；写入是受保护 `.initiator.json` CAS，随后 `refreshRemotePersonal()` 重新解析。UI 不暴露 runtime path、pin 或凭据，`requirePersonal` 与连接/凭据管理的 win32 拒绝不变。
+- 设计：ADR-0056 新增「W4 Settings 选择面修订（阶段 B）」。Settings scoped `sshInitiatorSelect` 严格 schema 只接受 unset、`windows-openssh` 或 Host 受信 `wslRuntimePaths` 精确发行版；写入是受保护 `.initiator.json` CAS，随后 `refreshRemotePersonal()` 重新解析。UI 不暴露 runtime path、pin 或凭据，`requirePersonal` 与连接/凭据管理的 win32 拒绝不变。
 - 实现：插件详情页全局 SSH Settings 增加发起端分类，项目级 Workspace Folders 对话框不伪装该项目状态。选择、确认、风险、并发冲突、不可信/不可读选择、stored/effective/status 与常见后端拒绝均八语言化；stored choice 不渲染成准入。
 - RED→green/门禁：Windows scoped API 用例最初因 `initiator` 投影缺席失败，实现后通过；locale parity 初次揭露非英语占位与 `windows-openssh-unavailable` 文案缺失，修正后 `tests/locale-parity.spec.ts` + `tests/client-ssh-panel.spec.tsx` 81/81 通过，后续新增中文插值用例单独通过。`tests/command.spec.ts` 全文件 80 通过/3 跳过；`pnpm lint`、`pnpm typecheck`、`pnpm docs:check`、`git diff --check` exit 0。
 - 明确证据：Windows 用例覆盖首次 B 选择、CAS conflict、畸形发行版 wire 拒绝、无受信行发行版 `wsl-distribution-untrusted`、投影不泄漏 `/opt` path 或 pin；POSIX 用例证明 status 无 initiator 投影且 select 拒绝 `remote-personal-unavailable`。UI 用例覆盖确认前不写、取消不写、确认后精确发送 B/WSL 选择、只列受信 Ubuntu、冲突后要求宿主刷新、中文 WSL 名称插值与后端状态文案。
@@ -322,7 +322,7 @@ owner/follower late-ACK 证据在单个 Windows process 内使用两个真实 Ho
 
 ### W4 live 证据链和解
 
-设计前提：ADR-0052 所说的 `wired` 是按当前代次证明的后端投影，其本身不单独授权。owner 必须在当前 v1 lease/epoch 下已经打开 grant table；follower 不打开表，只有当前 v1 代次的 remote-2 hello 被采纳后才 ready。缺少工厂、Bridge 丢失或 protected 复读冲突时保持 deferred，不因磁盘上存在 grant 文件而开放；deferred 状态下的工具调用不得触发重拨。切换前的旧 protected 证据必须拒绝；换代后新 runtime 可以 ready，但旧 grant 已 withheld，且旧 runtime/flight 不得复活。B 的三项工具用例必须穿过 Registry 的真实准入；其余五项继续只证明控制/TLS/SFTP/Helper 失代与拒绝。C 的两项直连＋工具用例走当前 owner；三个故障族共 11 项证明 ready→deferred→显式 refresh 后新代 ready；另外七个直接运行时用例（mismatch、两个 stdout、两个 SIGKILL、两个 pin）继续只验证后端，不冒充 admission；单独的切换与晚 ACK 用例验证边界及当前代恢复。`requirePersonal` 始终拒绝。
+设计前提：ADR-0056 所说的 `wired` 是按当前代次证明的后端投影，其本身不单独授权。owner 必须在当前 v1 lease/epoch 下已经打开 grant table；follower 不打开表，只有当前 v1 代次的 remote-2 hello 被采纳后才 ready。缺少工厂、Bridge 丢失或 protected 复读冲突时保持 deferred，不因磁盘上存在 grant 文件而开放；deferred 状态下的工具调用不得触发重拨。切换前的旧 protected 证据必须拒绝；换代后新 runtime 可以 ready，但旧 grant 已 withheld，且旧 runtime/flight 不得复活。B 的三项工具用例必须穿过 Registry 的真实准入；其余五项继续只证明控制/TLS/SFTP/Helper 失代与拒绝。C 的两项直连＋工具用例走当前 owner；三个故障族共 11 项证明 ready→deferred→显式 refresh 后新代 ready；另外七个直接运行时用例（mismatch、两个 stdout、两个 SIGKILL、两个 pin）继续只验证后端，不冒充 admission；单独的切换与晚 ACK 用例验证边界及当前代恢复。`requirePersonal` 始终拒绝。
 
 实测记录（2026-11-28，Windows 11 x64，Node `v24.22.3`，pnpm `11.25.0`，授权同 VM fixture）：既有 32223 Ubuntu sshd 在核对固定 fixture 路径、唯一 `sshd_config`、端口 `32223`、host key fingerprint `SHA256:z87JkGHtTIbaV5FtHeMLeN0wUnpQMXs2oaJgFbVVKZM` 与 `sshd -t` 后原样启动，未改配置；32225 由 checked-in `tests/support/wsl-bridge-live-setup.mjs` 按既有 receipts 重建。两个 sshd 均留运行；未读取个人凭据或私钥。RED 使用 `git show HEAD:...` 生成的临时原测试文件并在跑后仅删除这两个副本：B exit 1，5 通过/3 失败，三项工具用例实际 `platform-deferred/windows-initiator-runtime-unavailable`，旧断言期待 wired；C exit 1，7 通过/15 失败，其中 14 项是当前实现已 `ready/windows-initiator-runtime-wired` 而旧断言仍期待 deferred wired，晚 ACK 旧组合还暴露裸测试 Context 缺少 Host profile package location 的 B 构造缝。最终 green：B exit 0，8/8，48.36s；C exit 0，22/22，189.07s。
 
@@ -565,7 +565,7 @@ W4 scope 1（基准 `70f6893` 起的工作区变更：Windows remote-2 认证传
 
 ## W5 阶段 1：设计边界
 
-基线 `be68efb`，本地分支与 origin 一致，初始工作区干净。逐端点 POSIX 合同、Windows 实现目标及论证过的差异见 [ADR-0052](../../decisions/ADR-0052-windows-ssh-initiator.md#w5-个人-ssh-管理面阶段-1设计尚未开放)。这里只记录证据，不将设计表升级为验证结论。
+基线 `be68efb`，本地分支与 origin 一致，初始工作区干净。逐端点 POSIX 合同、Windows 实现目标及论证过的差异见 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md#w5-个人-ssh-管理面阶段-1设计尚未开放)。这里只记录证据，不将设计表升级为验证结论。
 
 | W5 验收面 | 当前证据 |
 | --- | --- |

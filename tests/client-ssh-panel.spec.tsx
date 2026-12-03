@@ -1032,12 +1032,44 @@ describe('the SSH management dialog', () => {
     expect(within(dialog).getAllByRole('textbox')).toEqual([within(dialog).getByLabelText('ssh.binding.path')])
     fireEvent.change(within(dialog).getByLabelText('ssh.binding.path'), { target: { value: '/srv/data' } })
     fireEvent.click(imports[1]!)
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.step.next' }))
     expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
       environmentId: 'env-prod',
       path: '/srv/data',
       actions: ['read'],
+      directoryListing: 'stable-path',
+      filePreview: 'stable-path',
+      fileSearch: 'stable-path',
+      fileDownload: 'stable-path',
       transfers: [{ direction: 'import', peer: { environmentId: 'local', rootId: 'payments' } }],
+    }]])
+  })
+
+  it('offers the merged workspace-file switch for a Helper connection in the add-binding wizard and ties it to read', async () => {
+    const ssh = fakeSsh(sshState({ environments: [ENV_HELPER] }))
+    const dialog = await openBindings(ssh)
+    const read = within(dialog).getByRole('checkbox', { name: 'remote.capability.read' }) as HTMLInputElement
+    const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
+    expect(workspaceFiles.disabled).toBe(false)
+    fireEvent.click(workspaceFiles)
+    expect(workspaceFiles.checked).toBe(true)
+    fireEvent.click(read)
+    expect(workspaceFiles.checked).toBe(false)
+    expect(workspaceFiles.disabled).toBe(true)
+    fireEvent.click(read)
+    expect(workspaceFiles.disabled).toBe(false)
+    fireEvent.click(workspaceFiles)
+    fireEvent.change(within(dialog).getByLabelText('ssh.binding.path'), { target: { value: '/srv/helper-app' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.step.next' }))
+    expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
+      environmentId: 'env-helper',
+      path: '/srv/helper-app',
+      actions: ['read'],
+      directoryListing: 'stable-path',
+      filePreview: 'stable-path',
+      fileSearch: 'stable-path',
+      fileDownload: 'stable-path',
     }]])
   })
 
@@ -1078,7 +1110,7 @@ describe('the SSH management dialog', () => {
     expect(remove.textContent).toBe('')
     expect(remove.querySelector('[data-icon="trash"]')).toBeTruthy()
     fireEvent.click(edit)
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     expect(within(dialog).getAllByRole('textbox')).toEqual([path])
     expect(path.value).toBe('/srv/app')
     fireEvent.change(path, { target: { value: '/srv/renamed' } })
@@ -1285,6 +1317,7 @@ describe('the SSH management dialog', () => {
     const binding = {
       environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
       actions: ['read'] as const,
+      directoryListing: 'stable-path' as const,
       transfers: [{ direction: 'export' as const, peer: { environmentId: 'local', rootId: 'payments' } }],
     }
     const endpoint = {
@@ -1313,8 +1346,12 @@ describe('the SSH management dialog', () => {
     fireEvent.click(within(menu).getAllByRole('button', { name: 'panel.primary' })[0]!)
     expect(within(menu).getByText('ssh.binding.editCapabilitiesReregister')).toBeTruthy()
     fireEvent.click(within(menu).getByRole('button', { name: 'ssh.binding.save' }))
+    // The browsing-only fixture saves as the full feature bundle: the merged
+    // switch normalizes older partial combinations.
     expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
-      ...binding, actions: ['read', 'write'], transfers: [...binding.transfers, {
+      ...binding, actions: ['read', 'write'],
+      filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+      transfers: [...binding.transfers, {
         direction: 'import', peer: { environmentId: 'local', rootId: 'primary' },
       }],
     }]])
@@ -1322,6 +1359,67 @@ describe('the SSH management dialog', () => {
     await waitFor(() => expect(listCalls).toBeGreaterThan(1))
     expect(screen.queryByRole('button', { name: 'ssh.binding.save' })).toBeNull()
     expect(screen.queryByRole('dialog', { name: 'ssh.bindings' })).toBeNull()
+  })
+
+  it('enables the merged workspace-file features from the quick capability editor', async () => {
+    const binding = {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
+      actions: ['read', 'write'] as const,
+    }
+    const endpoint = {
+      environmentId: binding.environmentId, rootId: binding.rootId, path: binding.path,
+      displayName: 'Production', platform: 'linux', target: 'ssh://deploy@prod.internal:22',
+      state: 'registered' as const, actions: [...binding.actions], transfers: [],
+      capabilities: { read: true, write: true, exec: false, receive: false, send: false },
+    }
+    const ssh = fakeSsh(sshState({
+      environments: [{ ...ENV_HELPER, environmentId: 'env-prod' }],
+      bindings: [binding],
+    }))
+    renderDialog({ ssh, endpoints: [endpoint] })
+    const row = (await screen.findByText('ssh://deploy@prod.internal:22/srv/app')).closest('.mrfw-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'panel.more' }))
+    fireEvent.click(screen.getByRole('button', { name: 'ssh.binding.editCapabilities' }))
+    const workspaceFiles = await screen.findByRole('button', { name: /ssh\.binding\.workspaceFiles/ })
+    const menu = workspaceFiles.closest('[role="menu"], [data-menu]') as HTMLElement
+    expect((workspaceFiles as HTMLButtonElement).disabled).toBe(false)
+    expect((within(menu).getByRole('button', { name: 'ssh.binding.save' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(workspaceFiles)
+    expect((within(menu).getByRole('button', { name: 'ssh.binding.save' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(within(menu).getByRole('button', { name: 'ssh.binding.save' }))
+    expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
+      actions: ['read', 'write'],
+      directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+    }]])
+  })
+
+  it('clears the merged workspace-file features when read is removed in the quick capability editor', async () => {
+    const binding = {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
+      actions: ['read', 'write'] as const,
+      directoryListing: 'stable-path' as const,
+    }
+    const endpoint = {
+      environmentId: binding.environmentId, rootId: binding.rootId, path: binding.path,
+      displayName: 'Production', platform: 'linux', target: 'ssh://deploy@prod.internal:22',
+      state: 'registered' as const, actions: [...binding.actions], transfers: [],
+      capabilities: { read: true, write: true, exec: false, receive: false, send: false },
+    }
+    const ssh = fakeSsh(sshState({ bindings: [binding] }))
+    renderDialog({ ssh, endpoints: [endpoint] })
+    const row = (await screen.findByText('ssh://deploy@prod.internal:22/srv/app')).closest('.mrfw-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'panel.more' }))
+    fireEvent.click(screen.getByRole('button', { name: 'ssh.binding.editCapabilities' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'remote.capability.read' }))
+    const workspaceFiles = await screen.findByRole('button', { name: /ssh\.binding\.workspaceFiles/ })
+    expect((workspaceFiles as HTMLButtonElement).disabled).toBe(true)
+    const menu = workspaceFiles.closest('[role="menu"], [data-menu]') as HTMLElement
+    fireEvent.click(within(menu).getByRole('button', { name: 'ssh.binding.save' }))
+    expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
+      actions: ['write'],
+    }]])
   })
 
   it('offers Edit above the capability item and lands on that binding’s form', async () => {
@@ -1335,7 +1433,10 @@ describe('the SSH management dialog', () => {
       state: 'registered' as const, actions: [...binding.actions], transfers: [],
       capabilities: { read: true, write: false, exec: false, receive: false, send: true },
     }
-    const ssh = fakeSsh(sshState({ bindings: [binding] }))
+    const ssh = fakeSsh(sshState({
+      environments: [{ ...ENV_HELPER, environmentId: 'env-prod' }],
+      bindings: [binding],
+    }))
     renderDialog({ ssh, endpoints: [endpoint] })
     const row = (await screen.findByText('ssh://deploy@prod.internal:22/srv/app')).closest('.mrfw-row') as HTMLElement
     fireEvent.click(within(row).getByRole('button', { name: 'panel.more' }))
@@ -1346,9 +1447,78 @@ describe('the SSH management dialog', () => {
     fireEvent.click(within(menu).getByRole('button', { name: 'panel.remoteEdit' }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     await waitFor(() => expect(path.value).toBe('/srv/app'))
     expect((within(dialog).getByRole('button', { name: 'ssh.binding.environment' }) as HTMLButtonElement).disabled).toBe(true)
+    const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
+    expect(workspaceFiles.disabled).toBe(false)
+    fireEvent.click(workspaceFiles)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.binding.save' }))
+    expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app', actions: ['read'],
+      directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+    }]])
+  })
+
+  it('preserves the merged workspace-file features through an unrelated edit', async () => {
+    const binding = {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
+      actions: ['read'] as const,
+      directoryListing: 'stable-path' as const,
+      filePreview: 'stable-path' as const,
+      fileSearch: 'stable-path' as const,
+      fileDownload: 'stable-path' as const,
+    }
+    const ssh = fakeSsh(sshState({ bindings: [binding] }))
+    render(createElement(SshWorkspaceBindingsDialog, {
+      ssh, sessionId: 'session-1', remotes: undefined, roots: ROOTS,
+      initialEdit: { environmentId: 'env-prod', rootId: 'web' },
+      onClose() {}, onChanged() {}, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
+    await waitFor(() => expect(path.value).toBe('/srv/app'))
+    // The saved bundle back-fills the one switch as checked and enabled.
+    const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
+    expect(workspaceFiles.checked).toBe(true)
+    expect(workspaceFiles.disabled).toBe(false)
+    // An unrelated field edit keeps all four assertions in the save payload.
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'remote.capability.write' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.binding.save' }))
+    expect(await callsOf(ssh, 'bindingSave')).toEqual([['session-1', 7, {
+      ...binding, actions: ['read', 'write'],
+    }]])
+  })
+
+  it('turns the merged workspace-file features off and on as one bundle', async () => {
+    const binding = {
+      environmentId: 'env-prod', rootId: 'web', path: '/srv/app',
+      actions: ['read'] as const,
+      directoryListing: 'stable-path' as const,
+      filePreview: 'stable-path' as const,
+      fileSearch: 'stable-path' as const,
+      fileDownload: 'stable-path' as const,
+    }
+    const ssh = fakeSsh(sshState({ bindings: [binding] }))
+    render(createElement(SshWorkspaceBindingsDialog, {
+      ssh, sessionId: 'session-1', remotes: undefined, roots: ROOTS,
+      initialEdit: { environmentId: 'env-prod', rootId: 'web' },
+      onClose() {}, onChanged() {}, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
+    await waitFor(() => expect(path.value).toBe('/srv/app'))
+    const workspaceFiles = within(dialog).getByRole('checkbox', { name: 'ssh.binding.workspaceFiles' }) as HTMLInputElement
+    expect(workspaceFiles.checked).toBe(true)
+    // Off clears the bundle; on restores it as a whole.
+    fireEvent.click(workspaceFiles)
+    expect(workspaceFiles.checked).toBe(false)
+    fireEvent.click(workspaceFiles)
+    expect(workspaceFiles.checked).toBe(true)
+    // Removing read clears the switch and disables it.
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'remote.capability.read' }))
+    expect(workspaceFiles.checked).toBe(false)
+    expect(workspaceFiles.disabled).toBe(true)
   })
 
   it('pre-selects the binding form when the dialog gets a matching initialEdit', async () => {
@@ -1360,7 +1530,7 @@ describe('the SSH management dialog', () => {
       onClose() {}, onChanged() {}, t,
     }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.bindings' })
-    const path = within(dialog).getByLabelText<HTMLInputElement>('ssh.binding.path')
+    const path = await within(dialog).findByLabelText<HTMLInputElement>('ssh.binding.path')
     await waitFor(() => expect(path.value).toBe('/srv/app'))
     // Editing an existing binding locks the environment picker, exactly like
     // the pencil entry.

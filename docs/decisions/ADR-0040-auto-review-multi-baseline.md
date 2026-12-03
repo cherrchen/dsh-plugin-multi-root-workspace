@@ -87,3 +87,12 @@ DSH `0.2.3-alpha.2` 加入联合支持集合（current 基线第 8 个发布，�
 `0.2.3-alpha.1` 不进入联合集合。它的 tag 源码虽已迁移到 4.2 根符号，但发布提交没有同步 vendor pin（包仍声明 cordis `~4.1.0` / loader `~1.1.0`），`dsh --version` 直接抛 `EntryValidationError` 导出缺失；源码差异只保留在接口审查中解释接缝来源。
 
 cordis 4.2 的根上下文 API 变化由 `src/compat/cordis-root.ts` 结构化探测：current 基线横跨 `0.2.2` 行（cordis 4.1，只有 `ctx.root`）与 `0.2.3-alpha.2`（cordis 4.2，只有 `Context.root` 符号），`scripts/check-auto-review-fork.mjs` 新增第 9 项断言禁止回退到单一 API。alpha.2 车道执行实现类型检查（编译 pin），证据是运行时测试与联合冒烟。证据见[接口审查](../reference/auto-review-0.2.2-migration.md)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+## 修订六（2026-12-02，DSH 0.2.3-alpha.3）
+
+DSH `0.2.3-alpha.3` 加入联合支持集合（current 基线第 9 个发布，联合集合共 **13 个精确发布**），编译 pin 前移到 `0.2.3-alpha.3`。该发布的 reviewer `index.ts`（blob `4386e42989`，sha256 `f75f9692…`）相对 alpha.2 只变三处：PTC 类型导入改名为 `@deepseek-ai/dsh-tool-registry-ptc/types`；`isDirectParentInstruction` 收紧为只有 `origin === 'subagent'` 的父会话才授予 direct-parent 角色（side 会话的 `parentSession` 不再算）；调用点传入 `session.header`。三处都纳入 `current/fork.patch` 的替换范围，`locales.ts` 逐字节不变，输入模型未变。
+
+这次的审计对象与上一修订相反：alpha.3 是冻结副本，较早发布（0.2.2 行与 alpha.2）是在这些替换行内漂移的来源。因此 `current/upstream.ts` 重冻到 alpha.3 字节，差分门禁的 upstream 哈希与 tail 归一化（`ctx[Context.root]` 拼写）同步更新；第 9 项根探测断言不变。
+
+side 分类修复对旧宿主等价：0.2.2 行没有 `'side'` origin，subagent 子会话仍满足 `origin === 'subagent'`，合并后的 fork 不改变旧宿主行为。
+
+执行器包在 alpha.3 改名为 `@deepseek-ai/dsh-tool-registry-native`/`-ptc`，而 current 基线同时服务 0.2.2 行（发布 `tool-executor-*`）与 alpha.3，一份 manifest 不能同时持有两种拼写：`scripts/lib/auto-review-development.mjs` 因此增加按基线、按 `since` 发布的 `renamedDevelopmentPackages` 映射，升级车道与 fork 门禁按目标发布选择拼写，迁移测试动态加载当前车道实际安装的插件。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#0233-alpha3-审查2026-11-28)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

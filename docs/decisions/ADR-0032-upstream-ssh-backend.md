@@ -45,4 +45,4 @@ rc.1 的 strict `policySchema` 只传 mode、workspaceRoot、可选 additionalWr
 
 ## Windows 发起端开发（2026-11-25）
 
-后续提案见 [ADR-0052](./ADR-0052-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。

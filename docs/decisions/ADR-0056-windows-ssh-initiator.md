@@ -1,4 +1,4 @@
-# ADR-0052：原生 Windows Host 的 SSH 发起端
+# ADR-0056：原生 Windows Host 的 SSH 发起端
 
 **状态：Proposed（2026-11-25）**。本决定不开放 Windows capability；实机及分阶段验收见[开发计划](../plans/active/2026-11-25-windows-ssh-initiator.md)。
 
@@ -174,3 +174,13 @@ W4 的 `requirePersonal` 对旧 POSIX 管理路径的拒绝仍有效；当前逐
 - C 必须扩展已经按发行版/用户/pin 核验的私有 stdio Bridge：严格、限长的逐操作 RPC，不开放任意 shell/文件 API，不把 Windows 路径转发成 drvfs 访问，不替换部署 pin 或原有工具 ACK。`personal.capabilities` 及各专用 capability 是独立于 W4 ACK 的小型逐操作探测，W4 ACK 不调用它。旧 Bridge 可以继续通过 W4 工具门禁，但没有 W5 管理能力。所选 guest 用钉住的 Linux OpenSSH 及同目录可信 keygen/keyscan、Linux native 用户目录；受保护的一次性凭据经专用私有请求通道交付，密码不保留、不回显。Link 前目录浏览/测试/Helper 可用短期私有 `-F`；显式 C Link 只允许在该 guest 的私有 Linux 文件系统发布当前 store 所需的派生配置、known_hosts 及用于普通 OpenSSH 别名的已引用私钥副本（0700 目录、0600 文件、拒绝链接）；当前 step 1 仅通过 scoped publish/status 私有 RPC 实现该投影和状态核验，不开放通用文件、命令或 restore RPC。阶段 3B 只实现一次 pre-Link 目录浏览所需的 key/known_hosts/config 一次性私有文件；它们在正常完成、失败或普通取消后清理，但 guest 异常中止时不证明清理，且当时尚不存在持久 Link 副本。不自动把用户 alias、用户私钥、密码或未引用的 Windows 私钥迁到任意发行版。因普通 guest SSH 在 Host 停止后仍可用，需要这样派生副本；这扩大到已选择 guest 的同 UID／root 信任边界，是 C 相对原生 Windows 的明确差异。产品工具只采纳经当前代次核对的派生投影；切换时不为旧 guest 补同步，不承诺清理离线 guest 的历史文件，也不能把解绑当作对 guest CLI 的撤销。发布前必须验证副本的发布、清理与失败语义并在用户指南说明边界。
 
 阶段顺序：先保护 I/O 和凭据根，再分只读、绑定和凭据/链接族做 RED→green；一个族未实现则仍拒绝，不能落入 POSIX。三项真实门槛须分别验收：B/C 当前后端的 Connection RPC 全旅程；Windows 安全/竞态和 POSIX 回归；保护式备份/恢复的独立远端最小授权编辑。没有密码的独立 VPS 不提供密码路径证据；另用获得授权的隔离测试服务，不能为凑覆盖去改 VPS 配置。证据状态只更新[交付报告](../plans/active/2026-11-25-windows-ssh-initiator-report.md#w5-阶段-1设计边界)。
+
+## Windows 远端 Files（合并 v0.1.25 后）
+
+合并 v0.1.25 的远端 Files 合同后，Windows 发起端的边界如下，仍只是当前实现边界而不是 live/release 验收声明：
+
+- B（Windows OpenSSH）复用 `SshEnvironmentManager.openFilesSftp` 的 owned SFTP 通道；它仍由固定 System32 OpenSSH argv/子进程启动，只提供路径解析、lstat、受限目录列举、只读打开、fstat、受限读取与关闭等只读操作，并要求环境 digest 复核。
+- C（WSL Bridge）在私有 Bridge 上提供可选 Files capability；Host 只在绑定显式声明稳定路径 Files 能力后做小型 capability 探测。可用时，每个 Files 端点使用独立的随机 RPC token 和独立 guest owned SFTP 通道，绝不复用 `remote_copy` 的写能力 token，也不新增任意命令或本地文件系统 RPC。目录、预览与下载沿用 v0.1.25 的同一 byte/entries/concurrency/deadline 预算。
+- 旧 Bridge 仍可继续通过既有 W4 工具能力门禁并运行已支持工具，但不会声称或准入远端 Files；要提供 Files 必须显式部署并信任新的 Bridge 代次。capability 探测失败只关闭 Files，不影响既有 W4 能力。
+- managed 凭据的 Files 准入仍使用同一 Registry Link/当前代次证明路径；本项不改变 owner/follower、注册或受保护配置准入策略。
+- 该能力仍按绑定默认关闭，必须由用户显式保存 stable-path 断言并在当前后端上重新登记后才可使用。

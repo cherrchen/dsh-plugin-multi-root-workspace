@@ -1,7 +1,8 @@
 /* oxlint-disable require-yield -- Upstream malformed-stream fixtures intentionally throw before yielding. */
 import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { readFileSync } from 'node:fs'
+import { listToolDefinitions } from '../../support/tool-executor.ts'
+import { nativeToolRegistryPlugin } from '../../support/tool-registry.ts'
 import { externalTestParent } from '../parent.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -156,7 +157,7 @@ async function harness(
     yield (await ctx.plugin(AgentRegistry)).dispose
     yield (await ctx.plugin(SystemPrompt, {})).dispose
     yield (await ctx.plugin(ToolRuntime)).dispose
-    yield (await ctx.plugin(NativeToolExecutor)).dispose
+    yield (await ctx.plugin(await nativeToolRegistryPlugin() as never)).dispose
     yield ctx.provide('shell', {
       sandboxMode: 'workspace-write',
       resolve() { throw new Error('auto-review tests do not execute shell requests') },
@@ -1425,7 +1426,7 @@ describe('out-of-process delegation boundary', () => {
     const session = agent.session
     ctx.permissionPresets.set(session, AUTO_PRESET)
     setApprovalPolicy(session, 'never')
-    const schema = ctx.tools.schemas(agent).find(item => item.name === 'delegate_remote')
+    const schema = listToolDefinitions(ctx, agent).find(item => item.name === 'delegate_remote')
     if (schema === undefined) throw new Error('remote delegation tool schema is missing')
     appendHeader(session, [schema])
     const args = {
@@ -1800,7 +1801,7 @@ describe('cancellation and integration teardown', () => {
     await invalid.plugin(AgentRegistry)
     await invalid.plugin(SystemPrompt, {})
     await invalid.plugin(ToolRuntime)
-    await invalid.plugin(NativeToolExecutor)
+    await invalid.plugin(await nativeToolRegistryPlugin() as never)
     invalid.provide('shell', {
       sandboxMode: 'workspace-write',
       resolve() { throw new Error('unused') },

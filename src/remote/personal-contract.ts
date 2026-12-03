@@ -33,6 +33,7 @@ export const SSH_ENDPOINTS = [
   'sshBindingSave',
   'sshBindingRemove',
   'sshConfigLink',
+  'sshDependencyInstall',
 ] as const
 
 export type SshEndpoint = (typeof SSH_ENDPOINTS)[number]
@@ -105,9 +106,19 @@ export const sshInitiatorSelectRequestSchema = z.object({
   choice: windowsInitiatorChoiceSchema.nullable(),
 }).strict()
 export type SshInitiatorSelectRequest = z.infer<typeof sshInitiatorSelectRequestSchema>
+/** The dependency-repair request is deliberately empty: package names, versions, argv, cwd, and profile are Host-derived. */
+export const sshDependencyInstallRequestSchema = z.object({}).strict()
+export type SshDependencyInstallRequestPayload = z.infer<typeof sshDependencyInstallRequestSchema>
+
+export const sshDependencyInstallResultSchema = z.object({
+  status: z.enum(['ready', 'restart-required']),
+  dependencies: sshDependencyViewSchema,
+}).strict()
+export type SshDependencyInstallResultPayload = z.infer<typeof sshDependencyInstallResultSchema>
 
 const requestSchemas = {
   sshState: z.object({}).strict(),
+  sshDependencyInstall: sshDependencyInstallRequestSchema,
   // Read-only helpers for setup: local Host aliases and the
   // remote directory picker. Neither answer carries file or secret bytes.
   sshConfigAliases: z.object({}).strict(),
@@ -143,6 +154,20 @@ const requestSchemas = {
       // Omit for creation. An explicit ID identifies an existing binding to edit.
       rootId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).optional(),
       path: z.string().min(1).max(4096),
+      // The operator's stable-SFTP-path browsing opt-in (ADR-0052): present
+      // only where the editor's checkbox set it; host manifest validation
+      // stays authoritative on the read dependency and runtime admission.
+      directoryListing: z.literal('stable-path').optional(),
+      // The stable-path file preview opt-in (ADR-0053): same assertion class
+      // as directoryListing extended to the target file's name/object mapping.
+      filePreview: z.literal('stable-path').optional(),
+      // The stable-path workspace search opt-in (ADR-0054): same assertion
+      // class extended to bounded traversal and in-root ignore-file reads.
+      fileSearch: z.literal('stable-path').optional(),
+      // The stable-path bounded-download opt-in (ADR-0054): same assertion
+      // class extended to whole-file pull transfers incl. hard-link source
+      // stability.
+      fileDownload: z.literal('stable-path').optional(),
       actions: z.array(z.enum(['read', 'write', 'exec'])).min(1),
       transfers: z.array(z.object({
         direction: z.enum(['import', 'export']),
@@ -155,7 +180,7 @@ const requestSchemas = {
 } as const
 
 type SshRequest = {
-  [E in SshEndpoint]: E extends 'sshState' | 'sshConfigAliases' | 'sshConfigLink'
+  [E in SshEndpoint]: E extends 'sshState' | 'sshConfigAliases' | 'sshConfigLink' | 'sshDependencyInstall'
     ? { endpoint: E }
     : { endpoint: E } & z.infer<(typeof requestSchemas)[E]>
 }[SshEndpoint]
@@ -163,7 +188,7 @@ export type SshCall = SshRequest & { sessionId: string }
 const SSH_SETTINGS_ENDPOINTS = [
   'sshState', 'sshConfigAliases', 'sshCredentialGenerate', 'sshCredentialImport', 'sshCredentialPassword',
   'sshCredentialRemove', 'sshHostKeyScan', 'sshEnvironmentSave', 'sshEnvironmentRemove', 'sshEnvironmentTest',
-  'sshHelperInstall', 'sshAccessKeyInstall', 'sshConfigLink',
+  'sshHelperInstall', 'sshAccessKeyInstall', 'sshConfigLink', 'sshDependencyInstall',
 ] as const satisfies readonly SshEndpoint[]
 export type SshSettingsCall = Extract<SshRequest, { endpoint: typeof SSH_SETTINGS_ENDPOINTS[number] }>
 
@@ -258,6 +283,14 @@ export interface SshBindingView {
   readonly environmentId: string
   readonly rootId: string
   readonly path: string
+  /** The stable-SFTP-path browsing opt-in; absent means unsupported and draws no rows. */
+  readonly directoryListing?: 'stable-path' | undefined
+  /** The stable-path file preview opt-in; absent means read-only browsing only. */
+  readonly filePreview?: 'stable-path' | undefined
+  /** The stable-path workspace search opt-in; absent means no Host-side search. */
+  readonly fileSearch?: 'stable-path' | undefined
+  /** The stable-path bounded-download opt-in; absent means no save/download rows. */
+  readonly fileDownload?: 'stable-path' | undefined
   readonly actions: readonly ('read' | 'write' | 'exec')[]
   readonly transfers?: readonly {
     readonly direction: 'import' | 'export'
@@ -305,6 +338,10 @@ const environmentViewSchema = z.object({
 
 const bindingViewSchema = z.object({
   environmentId: z.string(), rootId: z.string(), path: z.string(),
+  directoryListing: z.literal('stable-path').optional(),
+  filePreview: z.literal('stable-path').optional(),
+  fileSearch: z.literal('stable-path').optional(),
+  fileDownload: z.literal('stable-path').optional(),
   actions: z.array(z.enum(['read', 'write', 'exec'])),
   transfers: z.array(z.object({
     direction: z.enum(['import', 'export']),
@@ -365,8 +402,9 @@ const remoteDirectoryListingSchema = z.object({
  * @returns the answer, or the reason it is not one.
  */
 export function parseSshAnswer(endpoint: SshEndpoint, value: unknown): SshParsed<unknown> {
-  const schema = endpoint === 'sshHostKeyScan' ? sshScanResultSchema
-    : endpoint === 'sshEnvironmentTest' ? connectionTestSchema
+  const schema = endpoint === 'sshDependencyInstall' ? sshDependencyInstallResultSchema
+    : endpoint === 'sshHostKeyScan' ? sshScanResultSchema
+      : endpoint === 'sshEnvironmentTest' ? connectionTestSchema
       : endpoint === 'sshConfigAliases' ? sshAliasesViewSchema
         : endpoint === 'sshListDirectories' ? remoteDirectoryListingSchema
           : sshStateSchema
