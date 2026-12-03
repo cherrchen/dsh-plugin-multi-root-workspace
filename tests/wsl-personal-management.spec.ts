@@ -41,7 +41,7 @@ vi.mock('../src/remote/ssh-environment.ts', async importOriginal => {
 
 const defaultWriteSyncImplementation = vi.mocked(writeSync).getMockImplementation()!
 const fingerprint = `SHA256:${'A'.repeat(43)}`
-const sshDirectory = mkdtempSync(join(tmpdir(), 'dsh-wsl-ssh-fixture-'))
+const sshDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-wsl-ssh-fixture-')))
 const sshPath = join(sshDirectory, 'ssh')
 writeFileSync(sshPath, '')
 writeFileSync(join(sshDirectory, 'ssh-keyscan'), '')
@@ -51,7 +51,7 @@ const ssh = realpathSync(sshPath)
 afterAll(() => { rmSync(sshDirectory, { recursive: true, force: true }) })
 
 function fixtureHome(): string {
-  const home = mkdtempSync(join(tmpdir(), 'dsh-wsl-guest-')).replaceAll('\\', '/')
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-wsl-guest-'))).replaceAll('\\', '/')
   mkdirSync(posix.join(home, '.ssh'), { recursive: true })
   return home
 }
@@ -380,7 +380,7 @@ describe('WSL guest personal management', () => {
   })
 
   const installArtifact = () => {
-    const root = mkdtempSync(join(tmpdir(), 'dsh-guest-helper-artifact-')).replaceAll('\\', '/')
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-guest-helper-artifact-'))).replaceAll('\\', '/')
     mkdirSync(posix.join(root, 'lib'), { recursive: true })
     writeFileSync(posix.join(root, 'lib', 'helper.js'), 'HELPER-BYTES')
     return { root, sha256: createHash('sha256').update('HELPER-BYTES').digest('hex') }
