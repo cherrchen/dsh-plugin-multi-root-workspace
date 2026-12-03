@@ -736,3 +736,20 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - 原生 Debian VPS，已归档 `8956c4a`，核对 883/883 文件路径、blob 与可执行位，清单 SHA-256 `591ba4c6ed39b6dfe076e5e2a3a8ec3fa46f40187428e0875e75a514479adadc`。冻结安装（`--network-concurrency=1 --child-concurrency=1`）、构建、`NODE_OPTIONS=--max-old-space-size=2048` 下的单 worker 无文件并行全量均 exit 0：181 文件通过、23 跳过，2,935 PASS／0 FAIL／358 skip，364.58 s。三个 POSIX endpoint/contract/operations 基线文件仍与 `4625cae` 逐字节一致。
 - Windows 定向 6 文件、57 PASS／1 Linux-only skip，覆盖管理锁、ACL 放宽拒绝、同值 ABA、固定错误与秘密不回显。Debian WSL 隔离原生目录使用真实 OpenSSH 离线演练 C Link：受保护发布、`ssh -G`、0600 逐字节备份、漂移时拒绝还原、逐字节恢复及恢复后 `linked=false` 均通过；未更改操作者配置，不是已安装产品的 Connection RPC 旅程。
 - 维护端口恢复后确认既有 32223/32225 的 `AuthorizedKeysFile` 各自隔离，不读取产品安装写入的 `~/.ssh/authorized_keys`；`dshfix` 的系统密码状态为锁定。未重配既有 sshd、设密码或写入任何授权钥。B/C Connection RPC 全旅程和隔离密码 sshd 仍未验收，不能将离线演练算成 16/16 实证。
+
+## W5 阶段 4：v0.1.25 集成与回归收口
+
+本轮在 `02dcce8` 上验收两项缺陷修复；按维护者决定，已有通过通道的逐用例证据足以收口本轮开发，不等待 GitHub runner。这个结论不等于 hosted 全矩阵或 `gate` 通过，也不改变 live 产品验收和发布状态。
+
+| 项目 | 决策与实际证据 |
+| --- | --- |
+| 合并 `main` | `c6960cf` 合并 `29f4579`，`git rev-list --count HEAD..main` 为 `0`。版本保持 `0.1.25`，Windows ADR 重编号为 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md)。Windows OpenSSH 使用独立 Files SFTP，WSL 使用专用只读 RPC 通道；旧 Bridge 保留原有工具能力，Files 仍要求绑定显式启用，托管凭据仍须通过当前代次的 Link 复核。`pnpm install` 及 `pnpm compat:check && pnpm lint && pnpm typecheck && pnpm build && pnpm docs:check` 均通过。 |
+| Windows 接管 | `b4f93b2` 把 Windows owner 开启远端准入放在 v1 lease 对应的新 epoch 发布之后。此前 grant table 打开时所有权检查为假；只靠本地操作触发接管、没有另一次 SSH refresh 时，follower 会停在 `owner-without-remote-protocol`。恢复 `ready` 时也清除旧 follower 的断连原因，避免下一次正常刷新误断开新 epoch 的首个 remote-2 请求。Windows / Node `24.22.3` / pnpm `11.25.0`：确定性回归在修复前为 1 失败、1 通过；修复后 `pnpm vitest run tests/windows-remote-multiprocess.e2e.ts` 连续三轮各 2/2，通过新 epoch hello 和快照断言；`tests/windows-remote-admission.spec.ts` 14/14。 |
+| macOS 临时路径 | `02dcce8` 在 `tests/wsl-personal-management.spec.ts` 中对 fixture home、SSH 命令目录和 Helper 工件根取 `realpathSync`，消除 `/var/...` 与 `/private/var/...` 的词法路径差异，不改生产校验。Windows 本机运行 `pnpm vitest run tests/wsl-personal-management.spec.ts`：14 通过、7 个平台条件跳过；macOS 实跑证据见下。 |
+| 本地全门禁 | 同一 Windows 工具链，DSH `0.2.3-alpha.3`：`pnpm compat:check && pnpm lint && pnpm typecheck && pnpm build && pnpm licenses:check && pnpm docs:check && pnpm test` 退出 0。Vitest 189 个文件通过、28 个跳过；2,986 个用例通过、670 个跳过、0 失败。`pnpm smoke && pnpm pack:check && pnpm smoke:packed` 退出 0：checkout smoke 279 通过、1 跳过；打包验证通过（413 个归档条目）；packed smoke 122 通过、1 跳过。两处 smoke 跳过均为本机 MSIX PowerShell 无法作为 Windows ACL kernel runner。 |
+
+### Hosted 回归证据与剩余范围
+
+- [CI 47150313968，第 1 次尝试](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47150313968/attempts/1) 验证 `02dcce8`：两种 Ubuntu 镜像各 8/8 组通过，Windows 8/8，macOS 3/8（groups 1、5、6）。macOS groups 2、3、4、7、8 被取消，没有 runner 或已执行步骤；`gate` 报 `releases=success verify=abandoned`，未通过。
+- 通过 `gh run download` 下载结果，对成功组 `result.json` 核对 SHA，并在 `vitest-cases.json` 确认目标用例为 `passed` 而非跳过。Windows 28 个 DSH 版本均执行并通过两个多进程用例（56 条记录）；macOS 在 Node `22.19.0` 与 `24.9.0` 下共 11 个 DSH 版本均执行并通过原先失败的四个 WSL 管理用例（44 条记录）：staging 成功、回调拒绝后的清理、指定的 keyscan/keygen、托管连接 probe。
+- 收口时，同一 SHA 的第 2 次尝试中，缺失的五个 macOS 组仍在排队，`gate` 尚无结果。未将这些通道计为通过；本轮未发布版本、未创建 tag，也未新增 live B/C Connection RPC 旅程验收。
