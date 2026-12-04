@@ -753,3 +753,116 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - [CI 47150313968，第 1 次尝试](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47150313968/attempts/1) 验证 `02dcce8`：两种 Ubuntu 镜像各 8/8 组通过，Windows 8/8，macOS 3/8（groups 1、5、6）。macOS groups 2、3、4、7、8 被取消，没有 runner 或已执行步骤；`gate` 报 `releases=success verify=abandoned`，未通过。
 - 通过 `gh run download` 下载结果，对成功组 `result.json` 核对 SHA，并在 `vitest-cases.json` 确认目标用例为 `passed` 而非跳过。Windows 28 个 DSH 版本均执行并通过两个多进程用例（56 条记录）；macOS 在 Node `22.19.0` 与 `24.9.0` 下共 11 个 DSH 版本均执行并通过原先失败的四个 WSL 管理用例（44 条记录）：staging 成功、回调拒绝后的清理、指定的 keyscan/keygen、托管连接 probe。
 - 收口时，同一 SHA 的第 2 次尝试中，缺失的五个 macOS 组仍在排队，`gate` 尚无结果。未将这些通道计为通过；本轮未发布版本、未创建 tag，也未新增 live B/C Connection RPC 旅程验收。
+
+## W5 阶段 4：新 VPS 接续（2026-12-04）
+
+基线 `24bb8f34d1d4856c53429d7659ab458d86cf6e46`，包含 main 的 #87；Windows x64 / Node `24.22.3` / pnpm `11.25.0` / System32 OpenSSH `9.5p2`，DSH dev pin 为 `0.2.3-alpha.3`。本节仅记新目标 `64.118.128.173`，不复用 W4 或此前 W5 的通过格。
+
+| 执行阶段 | 状态与本轮证据 |
+| --- | --- |
+| 0：维护入口 | **BLOCKED**。Windows Node `net.connect` 在 `22/32223/32225/32227` 均完成 TCP 握手（4/4）；只有 22 返回 SSH banner（`OpenSSH_10.0p2 Debian-7+deb13u4`），其余三个在 SSH banner 前 EOF。不据此判定 VPS 监听或云安全组。System32 `ssh -o StrictHostKeyChecking=accept-new -o PreferredAuthentications=none` 在显式禁用认证的探测中退出 255，并在所有者独占 scratch 的 `admin_known_hosts` 登记唯一 ED25519 行。`ssh-keygen -l -E sha256 -f admin_known_hosts` 得 `SHA256:FRTyJq55MC8HtIj2k4zxKRsSJtBuMUYVuksclKHpMdQ`（TOFU，未与 VPS 公钥文件或带外来源交叉核验）。改用 strict、仅 publickey 的 BatchMode 后，原 RSA 对 `root` 与 `dshfix` 的只读 `id -un` 均退出 255、认证被拒（0/2）。未把一次性密码传入工具或日志，尚无安全本机输入；未尝试密码登录，未改 VPS 配置，未验证密码禁用、Docker、基础包或出站。 |
+| 1：B/C 密钥 fixture | **NOT_RUN**。复用 RSA，选原维护文件名 `admin_ed25519` / `.pub` 承载 RSA：setup 只把这些名字用作路径；该选择不改变独立 fixture 生成的 Ed25519 钥。尚未复制维护私钥或构造 fixture，未运行 B/C live。 |
+| 2：POSIX 原生 | **NOT_RUN**。新 VPS 未运行归档校验、冻结安装、构建或全量 Vitest，无新计数或证据 SHA-256。 |
+| 3：独立密码与保护式备份/恢复 | **NOT_RUN**。未构建或启动密码容器，未运行 RED/green 或远端最小授权编辑。 |
+| 4：B/C Connection RPC | **NOT_RUN**。未执行任一后端的 16 端点旅程；seeded 探针仍是历史路径，其 `0.2.3-alpha.2` 硬编码不作为当前 dev pin。 |
+| 5：Windows 安全/竞态与收口 | **NOT_RUN**。未新增本机安全/竞态、完整门禁或 hosted CI 结果；未推送、未打 tag、未发布。 |
+
+接续点：只在确认本机安全输入后，用现有 pin 完成首次认证；比对服务端公钥，并在 reload 前分别验证 root 和 `dshfix` 的严格 BatchMode。fixture 监听器实际启动后，再从 Windows 验证高位端口到达对应服务。旧 VPS 未被访问或修改。
+
+### 阶段 0：复验通过
+
+- 22 端口：用受保护的单次 Askpass 输入成功登录一次，文件消费后即消失；没有重试。服务端 `/etc/ssh/ssh_host_ed25519_key.pub` 指纹与原 ED25519 pin `SHA256:FRTyJq55MC8HtIj2k4zxKRsSJtBuMUYVuksclKHpMdQ` 一致（认证后的服务端文件比对，不是带外核验）。Debian 13 amd64 / Linux `6.12.115+deb13.1-amd64` / OpenSSH `10.0p2 Debian-7+deb13u4`。专用 `dshfix` 为 UID 1000、标准 home 目录、`/bin/bash`，`passwd -S` 为 `L`，不在 docker 组。安装原 RSA 公钥后，`root`、`dshfix` 的 strict BatchMode `id -un` 为 2/2。
+- 首次密码会话在重载确认前结束。随后经已验证的 root 密钥查明：`/etc/ssh/sshd_config` 第 2、3 行在第 16 行 `Include` 之前，先取值的 sshd 不采纳尝试新增的 drop-in；两次尝试均无重载确认。保留逐字节备份 `/etc/ssh/.dsh-w5-bootstrap.MYBq9M/original`（SHA-256 `3cf8b9e3adef64a986f461162ca6e2bb5078d39eeb2314f780f5d74dddbf8d0f`），仅替换两条首先生效的指令，候选 SHA-256 `daecded387bddef7eef9becb65a593837ca7d2a15b576e88fbeb636233ce384b`；未改 cloud-init drop-in。`sshd -t`、两账户 `sshd -T -C`、`systemctl reload ssh.service` 均通过。重载后 strict key `id -un` 仍为 2/2；独立禁用客户端认证的探测退出 255，仅收到 `Permission denied (publickey)`。未重新尝试密码。
+- 维护密钥通道：`apt-get update`、`apt-get install -y docker.io curl xz-utils iproute2`、`systemctl enable --now docker.service`、`docker run --rm hello-world` 均 exit 0；Docker `26.1.5+dfsg1`。`sshd`、`sftp-server`（已预置）、`curl`、`xz`、`ip` 均在位；向 `nodejs.org` 与 `registry.npmjs.org` 的 HTTPS HEAD 均 exit 0。
+- 暂时以 `dshfix` 运行 Python TCP 回显，先在 VPS 对 `32223/32225/32227` 做精确 challenge 回显（loopback 3/3），再从 Windows Node `net.connect` 向公网 IPv4 做同样验证（3/3），VPS 独立记录了三次相应接受。监听器自行 exit 0，`ss -lntH` 确认三个端口不再监听。此项只证明 Windows 到新 VPS 的 TCP 可达，不证明 B/C 或密码 sshd 夹具；阶段 1–5 尚未执行。
+
+### 阶段 1：夹具通过，B/C live 未通过
+
+- 在 `24bb8f34` 的 Windows 原生 Host 工具链上 `pnpm build` exit 0。Ubuntu / Debian WSL2 各通过 `node scripts/initialize-wsl-bridge.mjs <distro> <linux-node> /usr/bin/ssh <npm-cli>`，guest Node `24.22.3` / npm `11.19.1`。Bridge 自身部署合同仍钉 `0.2.3-alpha.2`（不是 Host `0.2.3-alpha.3` dev pin）；两代次 tree SHA-256 均为 `53afa152717e3531e2456c70120a0b32add02497d6d757a4d11acfeef621dff0`。
+- `MSYS_NO_PATHCONV=1 node --experimental-transform-types tests/support/vps-live-setup.mjs 64.118.128.173 dshfix 32223 32225 64.118.128.173. <receipts> <output>` exit 0；沿用 `admin_ed25519` 文件名放所有者独占的 RSA 副本，构造后删除该副本。B、C 同名 alias 的两种地址拼写通过 strict 验证；夹具 ED25519 指纹 `SHA256:4ZhbES5nc7wcDEGOFCGMXarqju+Wdrkg4Hk6b5W07FI`。Windows Host 从 `@deepseek-ai/dsh-ssh@0.2.3-alpha.3` 安装的 Helper 通过真实 stdio RPC、identity、heartbeat、close ACK 探针。两夹具仅允许公钥，仍以 `dshfix` 监听 32223/32225；32227 未监听。`fixture.json` SHA-256 `7f55edf3e50ac98e28bde216cbb3222b70077df40a671dbf4b8219a173b620ea`。
+
+| 首轮 `pnpm exec vitest run <file> --reporter=verbose --reporter=json --outputFile=<scratch-json>` | 结果 | Vitest JSON SHA-256 |
+| --- | --- | --- |
+| `tests/windows-openssh-runtime.live.e2e.ts` | exit 1，4/8 通过、4 失败、0 跳过，63.88 s。3 项在 `openLiveToolHarness` 的旧 Link 拒绝断言中收到 `manifest-untrusted`，1 项在 Helper hash SSH probe 收到 `Connection closed` / exit 255。 | `5f9ccb75a1fdab283696fb12d5e2c104fe5f0c8b3ce9f2a1a36a0c5e1ba416ec` |
+| `tests/wsl-bridge-runtime.live.e2e.ts`，`DSH_TEST_WSL_BRIDGE_TERMINATE=Debian` | exit 1，8/22 通过、14 失败、0 跳过，88.43 s。14 项均在 `openRig` 的旧 Link 拒绝断言中收到 `ssh-config-link-failed`；三个 Debian terminate 用例均未到注入点，不归为历史时序波动。 | `35771b4458e9aac7f1a2c067edf7e8e482188e2ad1be7bd814923e6bbd87ac2f` |
+
+两组 Link 断言仍期望旧的 `remote-personal-unavailable`。当前 B 已进入受保护派生文件检查；C 已进入 scoped Link 投影，凭据库不可用时映射为 `ssh-config-link-failed`。它们不是 Connection RPC 旅程。B 另一个 exit 255 的根因未定：夹具日志只有一笔延迟生效的未认证 penalty，未找到与此失败对应的 drop 记录，不能归因于它。按未知根因停下：不改断言、版本、超时或 sshd 限流，不复跑；阶段 2–5 保持 **NOT_RUN**。
+
+#### 阶段 1：根因与复验通过
+
+- 两个 live rig 的初始拒绝断言落后于 B/C Link 实现。两边现在仍精确断言拒绝码，并在调用前后确认凭据根未创建，不写操作者配置。其余断言、超时、故障注入和用例选择未改。B 复验 **8/8**、exit 0、138.51 s、0 跳过；JSON SHA-256 `fb4c53844c2207f6f667179d685c7d066480470a3a4a7b677455fa266c754e44`。首次 SSH exit 255 未复现；复验追加的 612 行服务端日志无 drop、MaxStartups、penalty 或 fatal 记录，不宣称已定因。
+- C 第一次复验为 10/22、exit 1、147.97 s、0 跳过（JSON SHA-256 `1dae73287cbf017e27fa66a74396eb5965f3e04e010b916849efdd15c4a42f3c`）。12 项均为 `helper-hash-mismatch`。Host `0.2.3-alpha.3` 实际 Helper SHA-256 `b2c35fc5b95db5813319df18e99d7739cf31ebd34ff683097645c3390ee1a206`，Ubuntu/Debian 已部署 `0.2.3-alpha.2` 实际均为 `8cf436d3657343765ea0031bcc6e78edb20580fb9c2595fd7bb08b193021f40e`。两者不能通用。夹具改由当前 Bridge scoped 安装 C Helper，B 切换腿独立用 Host 工件；不改版本 pin 或安全校验。
+- C 第二次复验在 `beforeAll` 的 scoped 安装以 `host-identity-unverifiable` 停止（exit 1、0 项执行、22 项未启动；JSON SHA-256 `8d51485b0959f3bac7ffbb09128c8f89ae8446956f4027f476006c4540cd4881`）。两 guest `ssh -G` 与系统 `ssh-keygen -F` 均 exit 0，wrapper 同目录 `ssh-keygen` 均为 `ENOENT`。夹具生成和当前两私有夹具目录补入真实、同目录的 `ssh-keygen`，不改生产的路径约束；未重铺 VPS 或 guest receipts。
+- C 第三次复验 **22/22**、exit 0、589.46 s、0 跳过；JSON SHA-256 `11fa4b43f4178bce75313517edd9bfed5ede1f3792ab8242e6c12a0dd7004088`。`DSH_TEST_WSL_BRIDGE_TERMINATE=Debian` 的三项都到达注入并恢复（一次 Helper open，两次 SFTP realpath），切换链含 B 也通过。单次完整通过不抹去前两轮失败。`pnpm typecheck`、fixture `node --check` 与 `git diff --check` 通过。仍不是已安装 Host Connection RPC：源码审查发现 C 产品 `sshHelperInstall` 返回 Bridge 哈希，但 Host 在提交前仍与 Host 自身工件哈希比较，现有版本组合的验收缺口单列，未改产品合同。
+
+### 阶段 2：新 VPS 原生 POSIX 全量通过
+
+- Debian 13 x64，严格 BatchMode `dshfix` 维护通道。`git archive --format=tar` 只取提交 `24bb8f34d1d4856c53429d7659ab458d86cf6e46`，不含本机未提交改动。tar SHA-256 `e13937d3e5b1762d703c41123989681ee6e2a9b9a0595cd496315c3a4561cc03`；用 `git ls-tree -rz --full-tree` 的 NUL 清单逐一核对相对路径、blob SHA-1 与可执行位：942/942（937 普通、5 可执行），清单 SHA-256 `9b9944fae95f142779bf14ff4ca18fb35ba8688381e9fb1d0ff8e9b07f5be5f5`。
+- 用户态 Node `24.22.3`、pnpm `11.25.0`、Git `2.47.3`；复核既有 Debian bubblewrap 包 SHA-256 `70aca4fa8daeacb677ec00e8063eb586f08ae3d94b1f11e684370b5524c43431` 后 `dpkg-deb -x` 并 prepend，`bwrap --ro-bind / / /bin/true` exit 0。`umask 022`，未改系统包或 SSH 夹具配置。
+- `pnpm install --frozen-lockfile --network-concurrency=1 --child-concurrency=1`、`pnpm build`、`NODE_OPTIONS=--max-old-space-size=2048 DSH_TEST_FIXTURE_PARENT=/var/tmp pnpm test --maxWorkers=1 --no-file-parallelism --reporter=default --reporter=json --outputFile=<scratch-json>` 均 exit 0。393.46 s：193 个文件通过、24 个全跳过；3,292 PASS、0 FAIL、364 个现有平台或 opt-in 跳过。`native-vitest.json` 在两端 SHA-256 均为 `f11d88d06f68e0ef2292103be7387c47bb7465f5ce6dcb1b9bf39a86435e4cd5`。这是原生 POSIX 回归，不能替代阶段 3–5。
+
+
+### 阶段 3：独立密码 SSH 与最小授权编辑通过
+
+- 新 Debian 13 VPS 单独的 Docker `pwtest` sshd 只映射 `127.0.0.1:32227`；Windows 经 strict 密钥维护通道转发到本机 loopback。主机钥指纹 `SHA256:pP57W9wvU5gVSA6SOk1+6dD8Ktd3Ogckp5nG2O/tAhA`。高熵密码经受保护本机输入和 `docker exec -i` 运行时注入，不进镜像、argv、日志或报告。32223/32225 的公钥夹具未修改。完成后容器、转发和本机原始 secret 已删除，32227 不再监听。
+- `DSH_TEST_PASSWORD_SSHD=1 pnpm exec vitest run tests/windows-password-sshd.live.e2e.ts --reporter=verbose --reporter=json --outputFile=<scratch-json>`：缺 descriptor 的 RED 为 1 FAIL、exit 1，JSON SHA-256 `54f65211444cf1fa891f69f01fab7c9537cd5ca8a7da470637db07828f0e9a36`（证明缺夹具，不是声称产品回归）。提供 `DSH_TEST_PASSWORD_SSHD_FIXTURE` 后 GREEN 为 7 PASS、0 FAIL、0 skip、exit 0、115.32 s，JSON SHA-256 `bf8dd5d71dd741d2cc2a07f53c2dc2cba1b2b1fca5151be45bfb4d8115896228`。更早一次转发空闲关闭、服务端没有任何密码认证，不计入密码证据。
+- 真实 System32 OpenSSH / 一次性 Askpass / 远端编辑器：正确密码精确追加一个 `dsh-<id>`、重复为无操作，错误密码一次失败未发命令，主机钥错配未尝试密码。成功必须通过消费校验；七项的本机 Askpass 暂存均已清除，固定工件哈希不变；审计累计 6 次密码成功、1 次失败，错误投影没有回显秘密。
+- 带外来行的 `authorized_keys` 逐字节核对：确定的发布前失败发出两条真实编辑命令（安装、精确删除），恢复原字节；远端丢 ACK 只编辑一次且返回 reconcile；已持久挂接后观察失败不回滚；不确定提交不当成功、只编辑一次并返回 reconcile。三个提交故障从本机保存接缝注入，SSH、远端编辑器和凭据存储均未 mock；此门槛不是安装态 Connection RPC。
+
+### 阶段 4 前置：C Helper 工件合同修正
+
+- 保留 Bridge `0.2.3-alpha.2` 的版本与收据格式；C 以独立 Bridge 工件 SHA-256 校验收据和启动，B 仍与 Host 工件比较，保留代次、CAS 和工具二次核验。定向 RED 为 1 FAIL（原 `validateManagementHelperRecord`、7 项未选），`pnpm exec vitest run tests/windows-ssh-helper-install.spec.ts tests/wsl-deployment.spec.ts tests/wsl-bridge-runtime.spec.ts` GREEN 3 文件、71 PASS、0 FAIL、exit 0。未据此填 Connection RPC 旅程格。
+
+### 阶段 4：安装态 Connection RPC 阻塞
+
+- B 使用固定 DSH `0.2.3-alpha.3` 的已安装 Web profile、真实 session 和经认证的 HTTP Connection RPC。`DSH_W5_PRODUCT_JOURNEY=1 DSH_W5_PRODUCT_FIXTURE=<descriptor> DSH_W5_PRODUCT_EVIDENCE=<scratch-json> node --experimental-transform-types scripts/probe-windows-connection-rpc.mjs` 最终复现 exit 1。`evidence-windows-openssh-r7.json` SHA-256 `896af948d71b69d25a174edfa22f6c86e2e0e8331cf6859bdcf6081c9670d79f`。未认证请求为 HTTP 401；16 个 SSH 端点中 7 个成功，首次 `sshEnvironmentSave` 失败，其余 8 个未执行。
+- `sshHostKeyScan` 成功（5,935 ms），随后的 `sshEnvironmentSave` 在 24 ms 内返回 `host-key-token-expired`，并非 60 秒到期。同一 Host 的两次 `ctx.multiRootRegistry` 读取引用不相等；共用的 Windows 实现把扫描令牌缓存按该 Cordis 代理引用分桶，下一次请求查不到令牌。B 为 **BLOCKED**，C Ubuntu/Debian **NOT_RUN**；未绕开扫描、放宽代次检查或以 B 代替 C。
+- 经授权只临时收紧 Windows `.ssh` 父目录 DACL，运行后核对恢复，`config` 仍不存在。新 VPS `32227` 单独使用公钥容器及标准 `authorized_keys`；Windows 9.5 `ssh-keyscan` 与容器的 Debian OpenSSH 10 混合 KEX 不兼容，夹具单独限定 Curve25519 后扫描和 bootstrap 钥登录可用，未开启密码。最终夹具指纹 `SHA256:I5LLcJPVGlCdwcPh6G/GW28VTmufl/RLguWvXFv4WaA`，容器已移除，32227 恢复空闲；32223/32225 不变。这不是新装访问钥的登录证据。
+- `pnpm build` 后以当前 Bridge 工件和 `/usr/bin/ssh` 初始化两发行版，`wsl-init-Ubuntu.stdout.log` SHA-256 `d364a3b3ea52b750242011961c415685a0cb92373777b2cf3eabc033a70ea532`，`wsl-init-Debian.stdout.log` SHA-256 `9f1e671e1dfb6182da2ad3e393bab172cd04c2436943bdb3fda9c2299bb00d5d`。这只证明部署，未复跑工件合同修正后的 C 完整 fixture live；阶段 2 的 POSIX 结果仍只针对干净基线。
+- 阶段 3 的 7 项只覆盖密码 SSH 与远端精确编辑/回滚，不补填本机受保护文件备份/恢复的对象、DACL 与单链接验收格。阶段 5 Windows 安全/竞态、全门禁及 CI **NOT_RUN**；未提交、推送、打 tag 或发布。
+
+#### 阶段 4：扫描令牌修复通过，首次登记仍阻塞
+
+- 按确认方案由实际 Registry 实例持有 Windows 扫描令牌，不再用 Cordis 代理作为键，TTL、上限、一次性消费和代次/CAS 复核不变。`pnpm exec vitest run tests/windows-ssh-initiator-host.spec.ts -t 'shares a one-shot host-key scan'` 修复前同 Host 保存失败（1 FAIL、25 项未选，exit 1，6.34 s）；修复后三文件定向为 49 PASS、1 skip、exit 0、10.40 s。真实 Cordis 实例用例覆盖同实例跨请求、异实例拒绝和成功后拒绝重放；其中扫描工具用的是测试接缝。
+- 用相同安装态探针复验 B：**14/16 个 SSH 端点通过，exit 1**。`sshHostKeyScan` 1,674 ms、`sshEnvironmentSave` 489 ms 均成功，后续通过装访问钥、目录浏览、装 Helper 和 Link；首次 `addRemote`（不在 16 个 SSH 端点内）在 247 ms 返回 `endpoint-unverifiable`。解绑、删除、重绑及两项工具往返未执行。`evidence-b-e3eaf98db590.json` SHA-256 `2a77a39d44c45b58dfa02ab2bf121f05ab9fb97086324c72ee6e0b0ae649020b`。
+- 独立安装态诊断复现了有效 Windows 配置变更后，plane 再次为 `ready` 且 B runtime 在位，但 endpoint verifier、Files 服务和两件远端工具均未挂载。`auth-log-b-e3eaf98db590.log` SHA-256 `bb0c38484f865a7f95531c98ecc64bcdd25645f679694c4de08667a99885da3d`：装出的访问钥有六次真实认证，均在登记前的浏览/Helper 安装阶段；没有登记发起新 SSH 的证据。诊断支持 verifier 缺失解释，但失败那次 Host 未直接采集 verifier 内存状态。
+- B 保持 **BLOCKED**，C 两发行版 **NOT_RUN**。本轮 B 容器及 bootstrap 私钥已清理，32227 空闲，操作者 `.ssh/config` 仍不存在且原 ACL 已恢复；32223/32225 不变。未以本地诊断替代任一 live 旅程。
+
+#### 阶段 4：工具重挂载定向回归
+
+- 按 ADR-0056，由工具插件在同一队列卸载捕获的旧工具实例、复读 Registry 当前代次，再挂载 verifier、Files 和工具。Registry 继续负责 Windows runtime 的绑定和退役；未改变 `ready` 定义、Link 复核或登记准入。
+- `pnpm exec vitest run tests/windows-ssh-initiator-host.spec.ts -t 'reconciles the tools and endpoint verifier'` 在修复前复现旧 runtime 已退役但 verifier 未恢复（1 FAIL、26 项未选，exit 1）。修复后运行 `pnpm exec vitest run tests/windows-ssh-initiator-host.spec.ts tests/remote-tools-switch.spec.ts tests/remote-tools.spec.ts`：30 PASS、28 skip、exit 0、14.90 s。Windows 用例使用真实 Cordis/Registry 和可控 runtime 工厂；POSIX 专用用例在本机跳过。`pnpm typecheck`、`pnpm docs:check`、`git diff --check` 均 exit 0。这不改变 B/C 安装态验收状态。
+
+- `pnpm build` 与文档/差异检查通过后，以同一安装态探针和新容器复验 B：仍为 **14/16、exit 1**，首次 `addRemote` 由 247 ms 的 `endpoint-unverifiable` 变为 4,967 ms 的 `panel/internal`。这次没有采集底层异常，不能仅按耗时证明失败阶段或根因。`evidence-b-b72d6973ab9e.json` SHA-256 `3fa97029187dafa207a01a128ab087fd95dd2573de94340d0119a206f84f1a5b`；`auth-log-b-b72d6973ab9e.log` SHA-256 `292390faeacd2ef1b88a5a10decc0f61cdd34d901b4a72e1f8c22da532fac2e3`，3 次 bootstrap 公钥认证、6 次安装访问钥认证。未执行远端工具、解绑、删除或重绑。
+- 此次 B 容器及 bootstrap 私钥已清理，32227 空闲，Host 已退出，Windows `.ssh/config` 验证不存在，原 ACL 已恢复。B 仍 **BLOCKED**，C 两发行版均 **NOT_RUN**；未修改 32223/32225 夹具。
+
+#### 阶段 4：B 安装态通过，C 独立验收未完成
+
+- B 诊断轮首次 `addRemote` 成功（8,088 ms），执行了真实命令和首轮文件往返，再在解绑后停止（15/16、exit 1）。`remotes` 只投影当前绑定，不显示已撤销的 grant；修正探针为检查绑定从配置与面板消失，并保留工具对旧 grant 返回 `endpoint-revoked` 的硬断言。`evidence-b-66a1c30ed1a1.json` SHA-256 `39cb83bc93b9b03b3493e81ca8bfa921a819bd426e1d8f703df6f2fa8bf27b65`；此前 B 的 `panel/internal` 未复现，原因未确认。
+- B 正式复验 **PASS：16/16 SSH 端点、exit 0**，另有 `addRemote` 与 `remotes`；未认证 HTTP 返回 401。真实 `remote_bash` 和 `remote_copy` 在首次登记及显式重新登记后均完成内容回读，分别往返 1,053 和 1,069 字节，本地/远端 SHA-256 一致；解绑后 `endpoint-revoked`、删环境并重绑后 `endpoint-withheld`，两次皆未启动命令。两把不同的安装访问钥均有真实公钥认证记录（容器共 53 条成功公钥认证）。`evidence-b-1cf38eba0378.json` SHA-256 `8eabb5357e410c8b77c26267200b307cc90907f26cc688f733dbb0bf555a9ba8`；`auth-log-b-1cf38eba0378.log` SHA-256 `f9d6f320dbc8aa7cf3aa251a9181c4f6400704441a7a6b4690b411bbbcb452be`。
+- C Ubuntu **BLOCKED：14/16、exit 1**，包括通过独立 Bridge Helper 哈希校验及 Link。首次 `addRemote` 在 6,737 ms 返回 `panel/internal`，未到真实工具、解绑、删除或重绑；不能借用 B 的结果。`evidence-c-ubuntu-bf2471c064cb.json` SHA-256 `b646a74b54c0251cad879ecd4225174c91686c25cf007259b7f6606d36bde693`；`auth-log-c-ubuntu-bf2471c064cb.log` SHA-256 `2819dd000cc851ea4e9741af70fef774fd906f852c8f9a620b097b15b8723b36`，已证实生成的访问钥有 8 次成功认证。C Debian 尚 **NOT_RUN**。
+- 两条正式复验均使用 `DSH_W5_PRODUCT_JOURNEY=1 DSH_W5_PRODUCT_FIXTURE=<该通道描述符> DSH_W5_PRODUCT_EVIDENCE=<新证据文件> node --experimental-transform-types scripts/probe-windows-connection-rpc.mjs`。容器和 bootstrap 私钥分别清理，32227 空闲；B 的探针配置已移除、原 ACL 已恢复；未手工删除 Ubuntu 既存 `.ssh` 内容，32223/32225 未改动。
+
+#### 阶段 4：C Ubuntu 转发诊断
+
+- 使用只记录异常类型、源码位置及就绪布尔值的本机诊断再次运行同一探针。Ubuntu 仍为 **14/16、exit 1**，首次 `addRemote` 在 6,730 ms 返回 `panel/internal`。当时 plane 为 `ready` 且 verifier 在位；调用栈指向 WSL Bridge 的 `process.done`。`evidence-c-ubuntu-9593b1eb474f.json` SHA-256 `4de186d5f0ebd0d2bb1666fc697ebeda89a0fb49f249748bdc4eb1392b444124`；`probe-c-ubuntu-9593b1eb474f.stderr.log` SHA-256 `858f68eec17c1afa13709a675f90d504af32a92ea8ceab071060e7dcda42c177`。
+- 锁定的 `0.2.3-alpha.2` SSH 包用 `ssh -S … -O forward -L …` 为 Helper 的进程 I/O 创建 Unix socket；C 当前 Link 为该别名写入 `ClearAllForwardings yes`。在同一隔离夹具、同一已认证 Ubuntu SSH master 下只改变此选项：`yes` 和 `no` 都 exit 0，但分别未创建、创建了本地 socket。这证实了转发配置冲突；修复后仍需安装态复跑，闭环验证它是否解释上述 `process.done` 失败。`probe-c-ubuntu-efddd218457c.stdout.log` SHA-256 `f9689f2949e2867c77334f96045d4beab402ae070f10586d1197539ff218992d`。对照不执行 RPC、不计入 C 验收。
+- Ubuntu 诊断后复核本次投影与用户 `config` 均不存在，原 `.ssh` 目录仍为 0700、含 4 项；诊断容器和 bootstrap 私钥已清理，32227 空闲。B 独立 PASS 不变；C Ubuntu **BLOCKED**、Debian **NOT_RUN**。
+
+## W5 阶段 4 收口核对与后续工作（2026-12-04）
+
+本节是暂停点的接续账本：汇总维护者核对结论、已选定方向与剩余工作，不新增验收证据。`24bb8f3` 之后的工作区改动随本批首次落地为提交；之前未提交、未推送。
+
+### 维护者核对结论
+
+- **W5 不能收口。** 唯一已复现的产品阻塞在 C 的 Helper I/O；另缺本机保护式备份/恢复与最终候选的回归证据。
+- **B 不重判阻塞。** 独立安装态 16/16 PASS（含真实 `remote_bash`/`remote_copy`、解绑撤销、重绑暂扣、显式重新登记）维持有效。早期一次 SSH exit 255 与一次 `panel/internal` 均未复现、未定因，保留为观察项，不得用于解释 C。
+- **C 阻塞已定性到配置冲突层。** pin 的 `0.2.3-alpha.2` SSH 包以 `ssh -S … -O forward -L …` 为 Helper 进程 I/O 建 Unix socket；C Link 为该别名写 `ClearAllForwardings yes`。隔离对照证实该选项使 forward 返回 exit 0 但不建 socket。它是否解释 `process.done` 失败，只能由修复后的安装态复跑闭环确认。
+- **密码与远端最小编辑门槛已 PASS（7/7）**，含错误密码、错主机钥、不确定结果不重放；但它不证明本机 `.ssh/config` 备份/恢复在文件对象被替换、DACL 放宽或额外硬链接时安全拒绝。
+
+### 后续工作（按序）
+
+1. **C 隔离 Helper 转发（方向已选定，尚未实现）**：保留用户 Link 的禁转发姿态，只在 Bridge 内实现私有 Helper I/O，使其不依赖该别名的转发配置；随后以新代次**分别独立**跑 Ubuntu 与 Debian 的安装态 16 端点及工具往返，不得互借证据。Debian 仍为 NOT_RUN。
+2. **本机保护式备份/恢复**：在最终候选上独立验证 `.ssh/config` 备份/恢复在文件对象替换、DACL 放宽、额外硬链接下的安全拒绝；仓库已有相关用例，但必须在候选上独立核对，不引用旧计数。
+3. **最终候选回归收口**：Windows 跨进程 Host 接管、操作在途时的代次切换、旧 verifier/工具清理不影响新代次、NTFS ACL 对抗矩阵；Debian 原生全量须覆盖最终候选（现有 3,292 PASS / 364 skip 仅干净基线 `24bb8f3`，不含后续修改）；同一候选跑完整本地门禁并同步双语账本；随后推送并以 hosted CI 全绿收口。
+4. **观察项**：B 的一次 SSH exit 255 与一次 `panel/internal` 若在任何通道复现，先采集底层异常再定性，不与 C 的转发冲突合并归因。
