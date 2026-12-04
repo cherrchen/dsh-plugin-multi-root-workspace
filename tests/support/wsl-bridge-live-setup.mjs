@@ -97,6 +97,9 @@ const quote=value=>"'"+value.replace(/'/g,"'\\\\''")+"'";
 const wrapper=path.join(dir,'ssh');
 fs.writeFileSync(wrapper,'#!/bin/sh\\nexec /usr/bin/ssh -F '+quote(configPath)+' "$@"\\n',{mode:0o700});
 fs.chmodSync(wrapper,0o700);
+const keygen=path.join(dir,'ssh-keygen');
+fs.copyFileSync('/usr/bin/ssh-keygen',keygen,fs.constants.COPYFILE_EXCL);
+fs.chmodSync(keygen,0o700);
 process.stdout.write(JSON.stringify({home,user:os.userInfo().username,dir,publicKey,config:configPath,knownHosts:knownHostsPath,wrapper}));
 `
 

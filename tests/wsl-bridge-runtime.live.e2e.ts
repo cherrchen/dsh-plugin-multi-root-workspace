@@ -7,7 +7,7 @@
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -18,6 +18,7 @@ import type { SshCapability } from '../src/compat/dsh-version.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
 import { createWindowsOpenSshInitiator, createWindowsOpenSshPersonalOperations } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
+import { WSL_BRIDGE_HELPER_SHA256, WSL_BRIDGE_RELEASE } from '../src/remote/initiator/wsl-deployment.ts'
 import { probeWslRuntime, type WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
 import { decodeWslList, wslExecutable } from '../src/remote/initiator/wsl.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
@@ -91,7 +92,7 @@ const environment = (distro: Distro, helper: PersonalEnvironment['helper'] = nul
   transfer: { maxBytes: 1024 * 1024, timeoutMs: 30_000 },
 })
 
-async function installFixtureHelper(): Promise<HelperInstallResult & { protocol: number }> {
+async function installWindowsFixtureHelper(): Promise<HelperInstallResult & { protocol: number }> {
   const operations = createWindowsOpenSshPersonalOperations({ gate, testing: { configFile: fixture.windowsConfig } })
   const bridgeEnvironment = environment('Ubuntu')
   const installEnvironment: PersonalEnvironment = {
@@ -108,6 +109,42 @@ async function installFixtureHelper(): Promise<HelperInstallResult & { protocol:
   expect(installed.integrity).toBe(2)
   expect(installed.treeSha256).toMatch(/^[0-9a-f]{64}$/u)
   return installed
+}
+
+async function installBridgeFixtureHelper(): Promise<HelperInstallResult & { protocol: number }> {
+  const distro = 'Ubuntu'
+  const facts = await factsFor(distro)
+  const { exec: _exec, ...uninstalled } = environment(distro)
+  const { manifest } = toDeploymentManifest({
+    schemaVersion: 2, revision: 0, environments: [uninstalled], bindings: [],
+  }, '<wsl-live-install>', facts.identity)
+  const runtime = createWslInitiator({ facts, pin: fixture.records[distro].bridge, logger }).runtime
+  try {
+    await runtime.rebind(manifest)
+    expect(runtime.capability.eligible).toBe(true)
+    const installed = await runtime.personalManagement!.installHelper!({ environmentId: 'fixture-box', nodePath: fixture.targetNode }, {
+      signal: new AbortController().signal,
+      assertCurrent: () => { expect(runtime.capability.eligible).toBe(true) },
+    })
+    expect(installed.protocol).toBe(3)
+    expect(installed.integrity).toBe(2)
+    expect(installed.nodePath).toBe(fixture.targetNode)
+    expect(installed.sha256).toBe(WSL_BRIDGE_HELPER_SHA256)
+    expect(installed.treeSha256).toMatch(/^[0-9a-f]{64}$/u)
+    for (const guest of distros) {
+      const artifact = await runWslNode(guest, fixture.records[guest].node, `
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto');
+const packageRoot = path.join(os.userInfo().homedir, '.dsh-wsl-bridge', process.argv[1], 'node_modules', '@deepseek-ai', 'dsh-ssh');
+const version = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')).version;
+const sha256 = crypto.createHash('sha256').update(fs.readFileSync(path.join(packageRoot, 'lib', 'helper.js'))).digest('hex');
+process.stdout.write(JSON.stringify({ version, sha256 }));
+`, [fixture.records[guest].bridge.id])
+      expect(JSON.parse(artifact)).toEqual({ version: WSL_BRIDGE_RELEASE, sha256: installed.sha256 })
+    }
+    return installed
+  } finally {
+    await runtime.disposeAll()
+  }
 }
 
 function helperMetadata(installed: HelperInstallResult): NonNullable<PersonalEnvironment['helper']> {
@@ -217,8 +254,11 @@ async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle
     const transport = plane as unknown as { server?: unknown; table?: unknown }
     expect(transport.server).toBeDefined()
     expect(transport.table).toBeDefined()
+    // This alias-only rig must reject Link before it can touch the operator's SSH config.
+    expect(existsSync(credentialRoot)).toBe(false)
     await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshConfigLink', sessionId: 'live' }))
-      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      .rejects.toMatchObject({ code: 'ssh-config-link-failed' })
+    expect(existsSync(credentialRoot)).toBe(false)
     const runtime = stack.registry.remoteWslInitiatorRuntime
     expect(runtime).toBeDefined()
     expect(runtime!.capability.eligible).toBe(true)
@@ -761,7 +801,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
   let installed: HelperInstallResult & { protocol: number }
 
   beforeAll(async () => {
-    installed = await installFixtureHelper()
+    installed = await installBridgeFixtureHelper()
   }, 180_000)
 
   it.each(distros)('ACKs the current owner generation and executes direct and admitted tool evidence on %s', async distro => {
@@ -901,6 +941,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
   }, 120_000)
 
   it('retires live generations across Ubuntu, Debian and Windows OpenSSH selection changes', async () => {
+    const windowsInstalled = await installWindowsFixtureHelper()
     interface SwitchGeneration {
       readonly label: string
       readonly runtime: SshInitiatorRuntime
@@ -959,7 +1000,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
         const effectiveIdentity = target === 'windows-openssh'
           ? { kind: 'windows-openssh' as const }
           : (await factsFor(target)).identity
-        const nextConfig = structuredClone(personalConfig(configDistro, rig.local.workspace, installed))
+        const nextConfig = structuredClone(personalConfig(configDistro, rig.local.workspace, target === 'windows-openssh' ? windowsInstalled : installed))
         nextConfig.revision = configRevision + 1
         if (target === 'windows-openssh') {
           nextConfig.environments[0]!.endpoint = { ...nextConfig.environments[0]!.endpoint, hostname: windowsHostname(), port: windowsPort }

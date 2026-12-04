@@ -7,7 +7,7 @@
  * fixture description.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -249,8 +249,11 @@ async function openLiveToolHarness(
     const transport = plane as unknown as { server?: unknown; table?: unknown }
     expect(transport.server).toBeDefined()
     expect(transport.table).toBeDefined()
+    // This alias-only rig must reject Link before it can touch the operator's SSH config.
+    expect(existsSync(credentialRoot)).toBe(false)
     await expect(handlePersonalEndpoint(stack.ctx, stack.registry, local.workspace, { endpoint: 'sshConfigLink', sessionId: 'live' }))
-      .rejects.toMatchObject({ code: 'remote-personal-unavailable' })
+      .rejects.toMatchObject({ code: 'manifest-untrusted' })
+    expect(existsSync(credentialRoot)).toBe(false)
 
     const liveBackend = backend!
     expect(stack.registry.remoteWindowsOpenSshInitiatorRuntime).toBe(liveBackend.runtime)
