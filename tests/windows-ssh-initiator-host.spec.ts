@@ -11,12 +11,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Tools from '@deepseek-ai/dsh-tools'
 import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
-import { listWindowsOpenSshDirectories } from '../src/remote/initiator/windows-openssh-runtime.ts'
+import * as RemoteTools from '../src/remote/tools.ts'
+import { provideReadySshProfile } from './support/ssh-profile.ts'
+import { installToolExecutor, listToolDefinitions } from './support/tool-executor.ts'
+import { listWindowsOpenSshDirectories, scanWindowsOpenSshHostKeys } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { bindSshInitiatorRebind } from '../src/remote/initiator/contract.ts'
 import type { WslRuntimePaths } from '../src/remote/initiator/windows-selection.ts'
 import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
-import { savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
+import { loadPersonalConfig, savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
 import { parseSshAnswer } from '../src/remote/personal-contract.ts'
@@ -34,7 +38,7 @@ vi.mock('../src/remote/initiator/wsl-runtime.ts', async importOriginal => {
 
 vi.mock('../src/remote/initiator/windows-openssh-runtime.ts', async importOriginal => {
   const real = await importOriginal<typeof import('../src/remote/initiator/windows-openssh-runtime.ts')>()
-  return { ...real, listWindowsOpenSshDirectories: vi.fn() }
+  return { ...real, listWindowsOpenSshDirectories: vi.fn(), scanWindowsOpenSshHostKeys: vi.fn() }
 })
 const probe = vi.mocked(probeWslRuntime)
 
@@ -74,6 +78,7 @@ beforeEach(() => {
   stacks = []
   probe.mockReset()
   vi.mocked(listWindowsOpenSshDirectories).mockReset()
+  vi.mocked(scanWindowsOpenSshHostKeys).mockReset()
   probe.mockImplementation(async selection =>
     ({ identity: { kind: 'wsl', distribution: selection.distribution, user: 'wsluser' } }) as never)
 })
@@ -193,6 +198,87 @@ const managedPersonal = async (): Promise<PersonalHost> => {
 }
 
 describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator', () => {
+  it('shares a one-shot host-key scan across Cordis request proxies only on the same Registry instance', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const credential = await new WindowsCredentialStore(host.credentialRoot).savePassword('scan fixture', 'not-used-for-login')
+    const first = await mount(host)
+    const second = await mountRegistryStack(join(fixture.base, 'other-store'), {
+      remoteEnvironments: { enabled: true, personalPath: host.personalPath, credentialRoot: host.credentialRoot },
+    }, { windowsOpenSshFactoryForTesting: fakeB().factory as never })
+    stacks.push(second)
+    deferred(first, 'windows-initiator-runtime-wired')
+    deferred(second, 'windows-initiator-runtime-wired')
+    const hostname = 'scan-target.internal'
+    const fingerprint = ENV.hostKey
+    const line = `${hostname} ssh-ed25519 ${'A'.repeat(64)}`
+    vi.mocked(scanWindowsOpenSshHostKeys).mockResolvedValue([{ type: 'ssh-ed25519', fingerprint, line }])
+    const scanRegistry = first.ctx.multiRootRegistry
+    const scanned = await handlePersonalEndpoint(first.ctx, scanRegistry, undefined, {
+      endpoint: 'sshHostKeyScan', sessionId: 'scan', hostname, port: 22,
+    }) as { token: string }
+    const save = {
+      endpoint: 'sshEnvironmentSave', sessionId: 'save', revision: 1, intent: 'create', fingerprint, hostKeyToken: scanned.token,
+      environment: {
+        environmentId: 'scan-target', platform: 'linux', endpoint: { hostname, port: 22, user: 'builder' },
+        credential: { kind: 'managed', credentialId: credential.id },
+      },
+    } as const
+    await expect(handlePersonalEndpoint(second.ctx, second.ctx.multiRootRegistry, undefined, save))
+      .rejects.toMatchObject({ code: 'host-key-token-expired' })
+    expect(loadPersonalConfig(host.personalPath).revision).toBe(1)
+    const saveRegistry = first.ctx.multiRootRegistry
+    await expect(handlePersonalEndpoint(first.ctx, saveRegistry, undefined, save))
+      .resolves.toMatchObject({ revision: 2, environments: expect.arrayContaining([expect.objectContaining({ environmentId: 'scan-target', hostKey: fingerprint })]) })
+    await expect(handlePersonalEndpoint(first.ctx, first.ctx.multiRootRegistry, undefined, {
+      ...save, revision: 2, environment: { ...save.environment, environmentId: 'scan-replay' },
+    })).rejects.toMatchObject({ code: 'host-key-token-expired' })
+    expect(loadPersonalConfig(host.personalPath).revision).toBe(2)
+  })
+
+  it('reconciles the tools and endpoint verifier after the Windows personal generation moves', async () => {
+    const host = await personal()
+    await saveWindowsInitiatorSelection(host.personalPath, 0, B)
+    const bFactory = (() => fakeB().factory()) as never
+    const owner = await mount(host, undefined, undefined, bFactory)
+    const { ctx, registry } = owner
+    provideReadySshProfile(ctx, fixture.base, ctx.multiRootCompat.report.release!)
+    // Tool visibility needs the real upstream inject chain (systemPrompt ←
+    // sessionProjections, sandboxPolicy ← sessions): bare stubs never satisfy
+    // dsh-tools' own inject, so mirror the shipped hierarchy composition.
+    const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
+    const { default: Sessions } = await import('@deepseek-ai/dsh-session')
+    const { default: Policy } = await import('@deepseek-ai/dsh-sandbox-policy')
+    const { default: SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
+    await ctx.plugin(Projections)
+    await ctx.plugin(Sessions)
+    await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(Tools)
+    await installToolExecutor(ctx)
+    const tools = () => listToolDefinitions(ctx).map(tool => tool.name).filter(name => name === 'remote_bash' || name === 'remote_copy').sort()
+    const verifier = () => (registry as unknown as { remotePlane: { verifier: unknown } }).remotePlane.verifier
+    const row = await ctx.plugin(RemoteTools, { enabled: true })
+    await expect.poll(() => tools()).toEqual(['remote_bash', 'remote_copy'])
+    const previousRuntime = registry.remoteWindowsOpenSshInitiatorRuntime!
+    const previousVerifier = verifier()
+    expect(previousVerifier).toBeDefined()
+    const config = loadPersonalConfig(host.personalPath)
+    await savePersonalConfig(host.personalPath, {
+      ...config, revision: config.revision + 1,
+      environments: [{ ...ENV, hostKey: `SHA256:${'B'.repeat(43)}` }],
+    }, config.revision, undefined, B)
+    await registry.refreshRemotePersonal()
+    expect(registry.remoteWindowsOpenSshInitiatorRuntime).toBeDefined()
+    expect(registry.remoteWindowsOpenSshInitiatorRuntime).not.toBe(previousRuntime)
+    expect(previousRuntime.retireInitiator).toHaveBeenCalled()
+    await expect.poll(() => verifier() !== undefined && verifier() !== previousVerifier).toBe(true)
+    expect(tools()).toEqual(['remote_bash', 'remote_copy'])
+    await row.dispose()
+    expect(verifier()).toBeUndefined()
+    expect(tools()).toEqual([])
+  })
+
   it('resolves the native OpenSSH selection on owner and follower over the shared store', async () => {
     const host = await personal()
     await saveWindowsInitiatorSelection(host.personalPath, 0, B)

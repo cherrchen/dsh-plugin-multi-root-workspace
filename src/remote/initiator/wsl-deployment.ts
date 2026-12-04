@@ -16,6 +16,8 @@ import { isWslDistributionName, windowsInitiatorIdentitySchema } from './identit
 export { WslRuntimeError } from './wsl-runtime.ts'
 
 export const WSL_BRIDGE_RELEASE = '0.2.3-alpha.2'
+// SHA-256 of lib/helper.js in the lockfile-pinned @deepseek-ai/dsh-ssh tarball.
+export const WSL_BRIDGE_HELPER_SHA256 = '8cf436d3657343765ea0031bcc6e78edb20580fb9c2595fd7bb08b193021f40e'
 
 export interface WslBridgePin {
   readonly id: string

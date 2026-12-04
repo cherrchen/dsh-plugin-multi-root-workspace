@@ -12,7 +12,7 @@ import { configValue, volatileField } from '../compat/skills.ts'
 import { captureSshProfile, inspectSshProfile } from '../compat/ssh-profile.ts'
 import { installRemoteSettings, readRemoteSettingsValue, type RemoteSettingsValue } from '../compat/remote-settings.ts'
 import { mountRemoteTools } from './tools-registration.ts'
-import { bindSshInitiatorRebind } from './initiator/contract.ts'
+import { bindSshInitiatorRebind, type SshInitiatorRuntime } from './initiator/contract.ts'
 
 export interface Config {
   readonly enabled?: boolean
@@ -34,7 +34,8 @@ export const inject = ['multiRootCompat', 'multiRootProviders', 'multiRootRegist
 export function apply(ctx: Context, config: Config = {}): void {
   captureSshProfile(ctx)
   const registry = ctx.multiRootRegistry
-  let child: Fiber | undefined
+  const currentWindowsRuntime = (): SshInitiatorRuntime | undefined => registry.remoteWslInitiatorRuntime ?? registry.remoteWindowsOpenSshInitiatorRuntime
+  let child: { readonly fiber: Fiber; readonly initiator: typeof registry.remoteInitiator; readonly runtime: SshInitiatorRuntime | undefined } | undefined
   let closed = false
   let chain: Promise<void> = Promise.resolve()
 
@@ -43,44 +44,33 @@ export function apply(ctx: Context, config: Config = {}): void {
   const configuredMode = mode === undefined && hasLegacyBroker ? 'legacy-broker' : mode
 
   const resolveGate = () => inspectSshProfile(ctx).gate
-  const mount = (scope: Context, gate: NonNullable<ReturnType<typeof resolveGate>>): void => {
+  const mount = (
+    scope: Context, gate: NonNullable<ReturnType<typeof resolveGate>>,
+    initiator: typeof registry.remoteInitiator, windowsRuntime: SshInitiatorRuntime | undefined,
+  ): void => {
+    if (windowsRuntime !== undefined) {
+      // The Registry has already bound this exact slot and owns its retirement.
+      if (!closed && registry.remoteEnabled && registry.remoteStatus.state === 'ready'
+        && registry.remoteInitiator === initiator && currentWindowsRuntime() === windowsRuntime) mountRemoteTools(scope, windowsRuntime)
+      return
+    }
     void scope.effect(async function* () {
+      // POSIX remains exactly the undefined-initiator/non-Windows backend;
+      // a Windows identity is never handed to the POSIX factory.
+      if (initiator !== undefined || process.platform === 'win32') return
       const credentialRoot = registry.remoteCredentialRoot
-      const initiator = registry.remoteInitiator
       const managerOptions = {
         manifest: registry.remoteManifest, logger: scope.logger, custody: 'personal' as const, gate, resolveGate,
         managedKnownHostsFile: credentialRoot === undefined ? undefined : join(credentialRoot, 'known_hosts'),
       }
-      let runtime: import('./initiator/contract.ts').SshInitiatorRuntime
-      let ownsRuntime = true
-      if (initiator?.kind === 'wsl' && process.platform === 'win32') {
-        const selected = registry.remoteWslInitiatorRuntime
-        if (selected === undefined || registry.remoteInitiator !== initiator) return
-        runtime = selected
-        ownsRuntime = false
-      } else if (initiator?.kind === 'windows-openssh' && process.platform === 'win32') {
-        const selected = registry.remoteWindowsOpenSshInitiatorRuntime
-        if (selected === undefined || registry.remoteInitiator !== initiator) return
-        runtime = selected
-        ownsRuntime = false
-      } else {
-        // POSIX remains exactly the undefined-initiator/non-Windows backend;
-        // a Windows identity is never handed to the POSIX factory.
-        if (initiator !== undefined || process.platform === 'win32') return
-        const { createPosixInitiator } = await import('./initiator/posix.ts')
-        if (registry.remoteInitiator !== initiator) return
-        runtime = createPosixInitiator(managerOptions).runtime
-      }
-      yield () => ownsRuntime ? runtime.disposeAll() : Promise.resolve()
+      const { createPosixInitiator } = await import('./initiator/posix.ts')
+      if (closed || registry.remoteInitiator !== initiator) return
+      const runtime = createPosixInitiator(managerOptions).runtime
+      yield () => runtime.disposeAll()
       const rebind = bindSshInitiatorRebind(runtime, registry, initiator)
       const rebindFailed = () => { scope.logger.warn('multi-root remote tools: initiator manifest rebind failed') }
       scope.effect(() => registry.onRemoteChange(() => {
-        try {
-          void rebind()?.catch(rebindFailed)
-        } catch { rebindFailed() }
-        // Retirement is synchronous through rebind; the fiber teardown itself
-        // is queued so a moved reference cannot continue serving tools.
-        if (registry.remoteInitiator !== initiator) chain = chain.then(unmount).catch(rebindFailed)
+        try { void rebind()?.catch(rebindFailed) } catch { rebindFailed() }
       }))
       const initial = rebind()
       if (initial !== undefined) await initial
@@ -88,10 +78,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     })
   }
 
-  const unmount = async (): Promise<void> => {
-    const current = child
+  const unmount = async (current: NonNullable<typeof child> | undefined): Promise<void> => {
+    if (current === undefined || child !== current) return
     child = undefined
-    if (current !== undefined) { await current.dispose(); await current.await() }
+    await current.fiber.dispose()
+    await current.fiber.await()
   }
 
   const sync = async (): Promise<void> => {
@@ -101,17 +92,21 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (enabled) {
       await registry.configureRemote({ enabled: true, mode: 'personal' })
       if (closed) return
-      if (!registry.remoteEnabled) { await unmount(); return }
-      // Personal config changes rebind the existing manager, including while
-      // the plane is temporarily unready. Wait for readiness on the first mount.
-      if (child === undefined && registry.remoteStatus.state === 'ready') {
-        const gate = resolveGate()
-        if (gate !== undefined) child = ctx.plugin(scope => mount(scope, gate)).ctx.fiber
+      if (!registry.remoteEnabled) { await unmount(child); return }
+      if (child !== undefined && (child.initiator !== registry.remoteInitiator || child.runtime !== currentWindowsRuntime())) {
+        // Dispose only the captured child, then reconcile against live facts again.
+        await unmount(child)
       }
+      if (closed || !registry.remoteEnabled || child !== undefined || registry.remoteStatus.state !== 'ready') return
+      const initiator = registry.remoteInitiator
+      const runtime = currentWindowsRuntime()
+      if (process.platform === 'win32' ? runtime === undefined : initiator !== undefined) return
+      const gate = resolveGate()
+      if (gate !== undefined) child = { initiator, runtime, fiber: ctx.plugin(scope => mount(scope, gate, initiator, runtime)).ctx.fiber }
       return
     }
     try {
-      await unmount()
+      await unmount(child)
     } finally {
       await registry.configureRemote({ enabled: false, mode: 'personal' })
     }
@@ -131,7 +126,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     closed = true
     unsubscribe()
     settings.fiber.dispose()
-    return unmount().finally(() => registry.configureRemote({ enabled: false, mode: 'personal' }))
+    return unmount(child).finally(() => registry.configureRemote({ enabled: false, mode: 'personal' }))
   })
   changed()
 }

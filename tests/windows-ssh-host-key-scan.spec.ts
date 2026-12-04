@@ -7,7 +7,7 @@ import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
 import { savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { scanWindowsOpenSshHostKeys } from '../src/remote/initiator/windows-openssh-runtime.ts'
-import { windowsScanTokensFor } from '../src/remote/personal/windows-management-environments.ts'
+import { WindowsScanTokens } from '../src/remote/personal/windows-management-environments.ts'
 
 vi.mock('../src/remote/initiator/windows-openssh-runtime.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/remote/initiator/windows-openssh-runtime.ts')>()
@@ -46,6 +46,7 @@ const wiredRegistry = (host: { personalPath: string; credentialRoot: string }) =
     remotePersonalPath: host.personalPath,
     remoteCredentialRoot: host.credentialRoot,
     remoteInitiator: B,
+    windowsScanTokens: new WindowsScanTokens(),
     remoteStatus: { state: 'ready' },
     remoteWslRuntimeDistributions: [],
     remoteWindowsOpenSshInitiatorRuntime: {},
@@ -141,7 +142,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH host-key scan tokens'
     const host = await personal()
     const registry = wiredRegistry(host)
     const facts = factsFor(host)
-    const tokens = windowsScanTokensFor(registry as never)
+    const tokens = registry.windowsScanTokens
     const token = tokens.remember({ ...facts, hostname: 'build.internal', port: 22, keys: [scannedKey] })
     await expect(async () => tokens.consume(token, facts, { hostname: 'build.internal', port: 22, fingerprint: `SHA256:${'B'.repeat(43)}` }))
       .rejects.toMatchObject({ code: 'host-key-mismatch' })
@@ -155,7 +156,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH host-key scan tokens'
     const host = await personal()
     const registry = wiredRegistry(host)
     const facts = factsFor(host)
-    const tokens = windowsScanTokensFor(registry as never)
+    const tokens = registry.windowsScanTokens
     const token = tokens.remember({ ...facts, hostname: 'build.internal', port: 22, keys: [scannedKey] })
     vi.setSystemTime(new Date('2026-01-01T00:01:01Z'))
     expect(() => tokens.consume(token, facts, { hostname: 'build.internal', port: 22, fingerprint: FP })).toThrow()
@@ -168,7 +169,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH host-key scan tokens'
     const host = await personal()
     const registry = wiredRegistry(host)
     const facts = factsFor(host)
-    const tokens = windowsScanTokensFor(registry as never)
+    const tokens = registry.windowsScanTokens
     const token = tokens.remember({ ...facts, hostname: 'build.internal', port: 22, keys: [scannedKey] })
     expect(() => tokens.consume(token, { ...facts, selectionRevision: 2 }, { hostname: 'build.internal', port: 22, fingerprint: FP }))
       .toThrowError(expect.objectContaining({ code: 'personal-config-conflict' }))

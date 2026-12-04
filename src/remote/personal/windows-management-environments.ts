@@ -1,6 +1,5 @@
 /** Host-side one-shot host-key scan tokens for Windows personal environment save. */
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { MultiRootRegistry } from '../../registry.ts'
 import { RemoteAdmissionError } from '../contract.ts'
 import type { WindowsInitiatorIdentity } from '../initiator/identity.ts'
 import type { ScannedHostKey } from './operations.ts'
@@ -89,17 +88,6 @@ export class WindowsScanTokens {
     for (const [token, entry] of this.entries) if (entry.expiresAt <= now) this.entries.delete(token)
   }
 }
-
-const tokenStores = new WeakMap<MultiRootRegistry, WindowsScanTokens>()
-
-export function windowsScanTokensFor(registry: MultiRootRegistry): WindowsScanTokens {
-  const existing = tokenStores.get(registry)
-  if (existing !== undefined) return existing
-  const created = new WindowsScanTokens()
-  tokenStores.set(registry, created)
-  return created
-}
-
 
 type SaveCall = Omit<Extract<SshCall, { endpoint: 'sshEnvironmentSave' }>, 'sessionId'>
 export type WindowsEnvironmentDraft = SaveCall['environment']

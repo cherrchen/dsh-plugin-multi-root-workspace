@@ -8,7 +8,7 @@ import { RemoteAdmissionError } from '../contract.ts'
 import { checkRemotePath, ManifestError } from '../manifest.ts'
 import { captureWindowsPersonalWrite, commitWindowsPersonalConfig, editWindowsBinding, editWindowsEnvironmentRemoval, mutateWindowsLocalCredentials, readWindowsPersonalConfig, requireWindowsPersonal } from './windows-management-config.ts'
 import { enqueueWindowsManagement, withWindowsManagementLock } from './windows-management-lock.ts'
-import { buildWindowsEnvironmentSave, requireWindowsHelperForExec, sameWindowsRequestIdentity, validateWindowsEnvironmentIntent, windowsEnvironmentDraft, windowsScanTokensFor } from './windows-management-environments.ts'
+import { buildWindowsEnvironmentSave, requireWindowsHelperForExec, sameWindowsRequestIdentity, validateWindowsEnvironmentIntent, windowsEnvironmentDraft } from './windows-management-environments.ts'
 import { installWindowsOpenSshEnvironmentHelper, listWindowsOpenSshDirectories, resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys, testWindowsOpenSshEnvironment } from '../initiator/windows-openssh-runtime.ts'
 import { loadHostSshProtocol } from '../../compat/ssh-packages.ts'
 import { helperConfigCommitError, helperConfigReloadError, helperInstallUnexpectedError, managementHelperPreflight, validateManagementHelperRecord } from '../initiator/management-helper-install.ts'
@@ -29,6 +29,7 @@ import { readWindowsUserSshConfig, recordWindowsKnownHost, renderWindowsSshConfi
 import { openWindowsPersonalFiles } from './windows-config-file.ts'
 import { linkWindowsSshConfig } from './windows-config-link.ts'
 import type { WslPersonalAccessKey, WslPersonalBrowse, WslPersonalInstallHelper, WslPersonalLinkPublish, WslPersonalLinkStatus, WslPersonalTest } from '../initiator/wsl-bridge-wire.ts'
+import { WSL_BRIDGE_HELPER_SHA256 } from '../initiator/wsl-deployment.ts'
 import { wslPersonalLinkProjectionDigest, type WslPersonalLinkProjectionRecord } from '../initiator/wsl-personal-link.ts'
 
 const shifted = () => new ManifestError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
@@ -346,7 +347,9 @@ async function installWindowsEnvironmentHelper(
     throw helperInstallUnexpectedError()
   }
 
-  const verified = validateManagementHelperRecord(installed, artifact)
+  const verified = validateManagementHelperRecord(installed, generation.initiator.kind === 'wsl'
+    ? { sha256: WSL_BRIDGE_HELPER_SHA256 }
+    : artifact)
   try {
     generation.assertCurrent()
     authority.assertCurrent()
@@ -759,7 +762,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
           if (scanned === undefined) throw new RemoteAdmissionError('remote-personal-unavailable', 'the current Windows SSH personal management backend is unavailable')
         }
         generation.assertCurrent()
-        const token = windowsScanTokensFor(registry).remember({
+        const token = registry.windowsScanTokens.remember({
           initiator: facts.initiator,
           selectionRevision: facts.selectionRevision,
           paths: facts.paths,
@@ -895,7 +898,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
           draft.endpoint = resolved.endpoint
         }
         if (call.hostKeyToken !== undefined) {
-          windowsScanTokensFor(registry).peek(call.hostKeyToken, facts, {
+          registry.windowsScanTokens.peek(call.hostKeyToken, facts, {
             hostname: draft.endpoint.hostname,
             port: draft.endpoint.port,
             ...(draft.credential.kind === 'ssh-config' ? { alias: draft.credential.alias, user: draft.endpoint.user } : {}),
@@ -908,7 +911,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
             next: built.next,
             beforePublish: () => {
               generation.assertCurrent()
-              const lines = call.hostKeyToken === undefined ? undefined : windowsScanTokensFor(registry).consume(call.hostKeyToken, facts, {
+              const lines = call.hostKeyToken === undefined ? undefined : registry.windowsScanTokens.consume(call.hostKeyToken, facts, {
                 hostname: draft.endpoint.hostname,
                 port: draft.endpoint.port,
                 ...(draft.credential.kind === 'ssh-config' ? { alias: draft.credential.alias, user: draft.endpoint.user } : {}),

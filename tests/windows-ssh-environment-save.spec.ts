@@ -9,7 +9,7 @@ import { WindowsCredentialStore } from '../src/remote/personal/windows-credentia
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { resolveWindowsSshConfigIdentity, scanWindowsOpenSshHostKeys } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
-import { windowsScanTokensFor } from '../src/remote/personal/windows-management-environments.ts'
+import { WindowsScanTokens } from '../src/remote/personal/windows-management-environments.ts'
 
 vi.mock('../src/remote/initiator/windows-openssh-runtime.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/remote/initiator/windows-openssh-runtime.ts')>()
@@ -49,6 +49,7 @@ const wiredRegistry = (host: { personalPath: string; credentialRoot: string }) =
   remotePersonalPath: host.personalPath,
   remoteCredentialRoot: host.credentialRoot,
   remoteInitiator: B,
+  windowsScanTokens: new WindowsScanTokens(),
   remoteStatus: { state: 'ready' },
   remoteWslRuntimeDistributions: [],
   remoteWindowsOpenSshInitiatorRuntime: {},
@@ -171,7 +172,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH environment save', ()
     const host = { personalPath, credentialRoot }
     const registry = wiredRegistry(host)
     resolveIdentity.mockResolvedValue({ endpoint: { hostname: 'alias.internal', port: 2222, user: 'deploy' }, fingerprint: FP })
-    const token = windowsScanTokensFor(registry as never).remember({
+    const token = registry.windowsScanTokens.remember({
       initiator: B, selectionRevision: 1, paths: host,
       hostname: 'alias.internal', port: 2222, alias: 'prod', user: 'deploy', keys: [{ type: 'known-hosts', fingerprint: FP, line: '' }],
     })
@@ -209,7 +210,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH environment save', ()
       },
     })).rejects.toMatchObject({ code: 'host-key-mismatch' })
 
-    const token = windowsScanTokensFor(registry as never).remember({
+    const token = registry.windowsScanTokens.remember({
       initiator: B, selectionRevision: 1, paths: host,
       hostname: 'new.internal', port: 2222, alias: 'prod', user: 'deploy', keys: [{ type: 'known-hosts', fingerprint: FP, line: '' }],
     })
@@ -293,7 +294,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH environment save', ()
       remoteWindowsOpenSshInitiatorRuntime: undefined,
       remoteWslInitiatorRuntime: { personalManagement: { resolveIdentity: resolveC } },
     }
-    const token = windowsScanTokensFor(registry as never).remember({
+    const token = registry.windowsScanTokens.remember({
       initiator: wslInitiator, selectionRevision: 1, paths: host,
       hostname: 'c.internal', port: 22, alias: 'prod', user: 'deploy', keys: [{ type: 'known-hosts', fingerprint: FP, line: '' }],
     })

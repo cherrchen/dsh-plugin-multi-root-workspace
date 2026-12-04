@@ -164,6 +164,12 @@ W4 的 `requirePersonal` 对旧 POSIX 管理路径的拒绝仍有效；当前逐
 | `sshBindingRemove`：revision、环境、rootId | live primary 下只删匹配项；即便没找到仍走 CAS 推进 revision。旧登记不可再准入；相同目录重建也用新 `bindingId`。不触碰远端文件。 | Windows 受保护绑定文件 CAS 与既有撤销契约；不以 session cwd 或客户端路径代替 primary。机制差异语义对齐。 |
 | `sshConfigLink`：空对象 | 只在尚无置前 Include 时变更：备份旧文件，插入一行，保留其他内容；POSIX 跟随 dotfile symlink，包括悬空链接。不增个人 revision。 | 3D-A 仅 B 落地：Host 在管理锁内重读受保护配置并生成期望派生文本；Link 以稳定复读证明凭据根内派生 `ssh_config` 与该文本逐字节一致（期望长度上限 8 MiB），并在发布用户配置前复核同一派生对象状态和字节。原配置必须有所有者保护、单链接、非 reparse 且可安全写入；UTF-8 BOM、symlink/reparse、多硬链接或失信 ACL 均拒绝。写入同目录私有备份后只在首行加入 Include，重复无操作；不确定写入不自动恢复。C Link 现只允许专用私有 Bridge 请求投影当前 managed key 目标：wire 只含 store/projection digest、base64 私钥副本与 known_hosts，不含密码、任意路径、命令或 restore；显式 re-Link 轮换精确旧代次，旧/离线 guest 副本不视为撤销。论证过的差异（拒绝含糊的写入归属）。 |
 
+补充：B 的 Helper 收据固定核对当前 Host 工件；C 固定核对打包 Bridge 锁定的 Helper SHA-256，而非 Windows Host 工件。Bridge 启动时也核对该常量，Host 在已验证的当前代次内重新确认 Host 能力与配置 CAS 后方可提交。收据不得自报期望哈希；不变更 Bridge 发布 pin、安装收据格式、旧代次退役或工具的二次核验。
+
+补充：Windows 主机钥扫描令牌由实际 Registry 实例在内存中持有，Workspace Panel 与 SSH Settings 的请求可在同一实例中完成扫描和保存；不得按 Cordis 请求代理、共享存储路径或进程全局状态分配令牌。Registry 替换或另一 Host 不继承令牌；现有 60 秒、64 项上限、一次性消费和身份、选择 revision、路径及保存 CAS 检查不变。
+
+补充：Windows 工具插件只挂载 Registry 已绑定的当前 B/C runtime；每次变动在同一串行队列卸载捕获的旧工具实例，复读当前代次后再挂载 verifier、Files 与工具。旧工具卸载不能处置新代次；runtime 的绑定、同步退役与回收仍由 Registry 负责，准入与 Link 复核不变。
+
 #### Windows 文件、代次与跨 Host 顺序
 
 - Windows Host 是个人配置、绑定与凭据的唯一记账方。复用 `loadPersonalConfig`/`savePersonalConfig` 的分文件格式、共同 revision/lease、对所有绑定 primary 的位置校验和 manifest 语义校验。无选择或运行时掉线时，状态、凭据 CRUD 和纯本机解绑／删除／绑定编辑仍可操作；不为这些操作合成 effective identity 或发布准入。命名过的受保护选择若不可读／不可信，写入 fail closed。需要发起端的操作要求本机当前已接线 B/C，不要求已有 Root 或 `ready`，也不接受仅有选择文本/探针结果；不可用就报已存在的后端诊断，禁止回退。管理权限不是工具权限。

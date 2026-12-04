@@ -10,6 +10,7 @@ import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
 import { loadPersonalConfig, savePersonalConfig, type PersonalEnvironment } from '../src/remote/personal/config.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
 import { installWindowsOpenSshEnvironmentHelper } from '../src/remote/initiator/windows-openssh-runtime.ts'
+import { WSL_BRIDGE_HELPER_SHA256 } from '../src/remote/initiator/wsl-deployment.ts'
 
 vi.mock('../src/remote/initiator/windows-openssh-runtime.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/remote/initiator/windows-openssh-runtime.ts')>()
@@ -103,14 +104,26 @@ describe.skipIf(process.platform !== 'win32' || !(SUPPORTED_SSH_RELEASES as read
 
   it('uses the C personal install surface with only the exact environment id, node path, and managed material fields', async () => {
     const host = await fixture({ kind: 'wsl', distribution: 'Debian', user: 'alice' })
-    const installHelper = vi.fn(async () => host.helper)
+    const helper = { ...host.helper, sha256: WSL_BRIDGE_HELPER_SHA256 }
+    const installHelper = vi.fn(async () => helper)
     host.registry.remoteWslInitiatorRuntime = { personalManagement: { installHelper } }
     const answer = await call(host.registry, { nodePath: '/opt/node/bin/node', artifact: 'caller-controlled', command: 'id' })
-    expect(answer).toMatchObject({ revision: 2 })
+    expect(answer).toMatchObject({ revision: 2, environments: [{ environmentId: 'dev-box', helper }] })
     expect(installHelper).toHaveBeenCalledTimes(1)
     expect(installHelper.mock.calls[0]?.[0]).toEqual({ environmentId: 'dev-box', nodePath: '/opt/node/bin/node' })
     expect(JSON.stringify(installHelper.mock.calls[0]?.[0])).not.toContain('caller-controlled')
     expect(installB).not.toHaveBeenCalled()
+  })
+
+  it('rejects a C helper record with any digest other than the Bridge pin', async () => {
+    const host = await fixture({ kind: 'wsl', distribution: 'Debian', user: 'alice' })
+    const installHelper = vi.fn(async () => ({ ...host.helper, sha256: '0'.repeat(64) }))
+    host.registry.remoteWslInitiatorRuntime = { personalManagement: { installHelper } }
+    await expect(call(host.registry)).rejects.toMatchObject({
+      code: 'helper-stage-unexpected', details: { stage: 'remote-install', remoteState: 'may-have-changed', retryable: false },
+    })
+    expect(installHelper).toHaveBeenCalledTimes(1)
+    expect(loadPersonalConfig(host.personalPath)).toMatchObject({ revision: 1, environments: [{ helper: null }] })
   })
 
   it('refuses an ineligible Host gate or an invalid node path before backend proof', async () => {

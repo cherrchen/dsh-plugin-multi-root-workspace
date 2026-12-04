@@ -69,6 +69,7 @@ import { effectiveRootAccess } from './contract.ts'
 import type { LocalDestinationAuthority } from './remote/local-sink.ts'
 import { inspectSshProfile } from './compat/ssh-profile.ts'
 import { RemoteControlPlane, type RemoteConfig } from './remote/plane.ts'
+import { WindowsScanTokens } from './remote/personal/windows-management-environments.ts'
 import type { loadDeploymentManifest } from './remote/manifest.ts'
 import { parseRemoteArguments, REMOTE_MUTATION_BUDGET_MS, remoteAdmitSchema, remoteSnapshotSchema, type RemoteMethod } from './remote/protocol.ts'
 import type { AdmittedLocalRoot, RemoteEndpointRef, RemoteSnapshotReply } from './remote/contract.ts'
@@ -443,6 +444,8 @@ export class MultiRootRegistry extends Service {
   private readonly remoteRevisions = new Map<string, number>()
   /** The remote control plane (G1a): manifest, remote domain, remote-2 channel. */
   private readonly remotePlane: RemoteControlPlane
+  /** Host-local scan tokens survive Cordis request proxies, never a Registry replacement. */
+  readonly windowsScanTokens = new WindowsScanTokens()
   /**
    * Primary roots whose projection must still be synced after a follower
    * reconnect — populated from the tracked cache keys at adoption, removed as

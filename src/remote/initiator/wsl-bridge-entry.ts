@@ -11,7 +11,7 @@ import { SSH_PEER_PACKAGES, type SshCapability } from '../../compat/dsh-version.
 import { sameInitiatorIdentity } from './identity.ts'
 import { serveWslBridge } from './wsl-bridge-server.ts'
 import { createWslGuestPersonalManagement } from './wsl-personal-management.ts'
-import { WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
+import { WSL_BRIDGE_HELPER_SHA256, WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
 
 const fail = (): never => { throw new Error('wsl-bridge-launch-invalid') }
 
@@ -71,6 +71,7 @@ async function main(): Promise<void> {
   const locations = lockedLocations(realpathSync(generationRoot))
   const gate: SshCapability = { status: 'eligible', release: WSL_BRIDGE_RELEASE, locations }
   const artifact = requireHostSshArtifact(gate)
+  if (artifact.sha256 !== WSL_BRIDGE_HELPER_SHA256) fail()
   const server = serveWslBridge(process.stdin, process.stdout, async raw => {
     const params = raw as { manifest: string; digest: string }
     const parsed = parseDeploymentManifest(params.manifest, '<wsl-bridge>', { personal: true, windowsPrimary: true })
