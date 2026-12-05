@@ -101,7 +101,7 @@ function regularExecutable(path: string): boolean {
   return state.isFile() && (process.platform === 'win32' || (state.mode & 0o111) !== 0)
 }
 
-function trustedSsh(ssh: string): string {
+export function trustedSsh(ssh: string): string {
   try {
     if (realpathSync(ssh) !== ssh || !regularExecutable(ssh)) throw new Error('untrusted ssh')
     return ssh
@@ -110,7 +110,7 @@ function trustedSsh(ssh: string): string {
   }
 }
 
-function trustedSibling(ssh: string, name: 'ssh-keygen' | 'ssh-keyscan'): string {
+export function trustedSibling(ssh: string, name: 'ssh-keygen' | 'ssh-keyscan'): string {
   const sibling = posix.join(posix.dirname(trustedSsh(ssh)), name)
   try {
     if (realpathSync(sibling) !== sibling || !regularExecutable(sibling)) throw new Error('untrusted sibling')

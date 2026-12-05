@@ -181,6 +181,14 @@ W4 的 `requirePersonal` 对旧 POSIX 管理路径的拒绝仍有效；当前逐
 
 阶段顺序：先保护 I/O 和凭据根，再分只读、绑定和凭据/链接族做 RED→green；一个族未实现则仍拒绝，不能落入 POSIX。三项真实门槛须分别验收：B/C 当前后端的 Connection RPC 全旅程；Windows 安全/竞态和 POSIX 回归；保护式备份/恢复的独立远端最小授权编辑。没有密码的独立 VPS 不提供密码路径证据；另用获得授权的隔离测试服务，不能为凑覆盖去改 VPS 配置。证据状态只更新[交付报告](../plans/active/2026-11-25-windows-ssh-initiator-report.md#w5-阶段-1设计边界)。
 
+### W5 私有 Helper I/O 修订（2026-12-05）
+
+C 的 Helper 进程 I/O 不再依赖管理别名的 OpenSSH 转发配置。锁定 `0.2.3-alpha.2` SSH 包用 `ssh -S <master> -O forward -L …` 为每个进程流建本地 Unix socket；C Link 对该别名固定 `ClearAllForwardings yes`，导致 control 命令 exit 0 却不建 socket。修复不改变用户可见 Link（禁转发、`BatchMode`、`ControlMaster no`、无 multiplex 一字不动），也不扩大服务端转发许可；改动只在自有 `runtime/wsl-bridge` 的 guest 侧：
+
+- **主 Helper stdio 会话**：一条无 ControlMaster 的直连 `ssh` 子进程，跑上游同一 protocol v3 `hello`/`heartbeat`/`close` 帧；hello 全字段（protocol、kind、hash、executable、workspace、platform）核对，失败固定错误，只有 `close` ACK 才算确认远端 close。
+- **每个 Helper 流**：一条独立 `ssh` 子进程执行固定远端 Node 中继（连接 Helper 的 Unix socket 并半关闭双向桥到 stdio），再对子进程 stdio 做上游同一 TLS-PSK 认证（`dsh-stream` identity、每流 256-bit capability）。不请求任何 OpenSSH 转发，因此 `ClearAllForwardings yes` 与 `AllowTcpForwarding/AllowStreamLocalForwarding` 的收紧都不影响它。流成功唯一判据是 TLS-PSK 握手完成，**不得以命令退出码代替**；每流一次性、最多 32 路，无持久通道。
+- **钉扎与最小授权**：guest `ssh`/`ssh-keygen` 只从受保护绝对路径解析（`trustedSsh`/`trustedSibling`），SFTP 使用同一绝对 `ssh`；目标、账户、主机钥、密钥与 known_hosts 均来自管理 Link 生成的配置；别名、capability（64 hex）与中继路径（规范化、必须位于 `hello.root` 下）在 spawn 前校验；不接受模型提供的 argv、任意 shell 或任意路径。该适配器复用上游 `SshRpcPeer`、schemas 与 Helper protocol；上游若改变流机制，必须重新评审本修订，而不是放宽 Link 或服务端转发。
+
 ## Windows 远端 Files（合并 v0.1.25 后）
 
 合并 v0.1.25 的远端 Files 合同后，Windows 发起端的边界如下，仍只是当前实现边界而不是 live/release 验收声明：

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { win32 } from 'node:path'
+import { sshHelperRelayCommand } from './ssh-helper-relay.ts'
 
 const windowsAbsoluteLocal = (value: string): boolean => /^[A-Za-z]$/u.test(value[0] ?? '') && value[1] === ':'
   && (value[2] === '/' || value[2] === String.fromCharCode(92))
@@ -82,17 +83,8 @@ export function windowsOpenSshHelperArgs(input: {
 
 export const windowsOpenSshFixtureOptions = ['-o', 'IdentityAgent=none', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityFile=none'] as const
 
-const relaySource = [
-  "const { createConnection } = require('node:net')",
-  'const socket = createConnection({ path: process.argv[1], allowHalfOpen: true })',
-  'const fail = () => { socket.destroy(); process.stdin.destroy(); process.exitCode = 1 }',
-  "socket.on('error', fail); process.stdin.on('error', fail); process.stdout.on('error', fail)",
-  "socket.once('end', () => process.stdout.end()); socket.once('close', () => process.stdin.destroy())",
-  'process.stdin.pipe(socket); socket.pipe(process.stdout)',
-].join('; ')
-
 export function windowsOpenSshRelayArgs(input: { readonly alias: string; readonly config?: string | undefined; readonly node: string; readonly root: string; readonly path: string }): string[] {
   const normalized = (path: string): boolean => path.startsWith('/') && !/[\p{Cc}]/u.test(path) && path.split('/').slice(1).every(part => part !== '' && part !== '.' && part !== '..')
   if (!normalized(input.node) || !normalized(input.root) || !normalized(input.path) || !input.path.startsWith(input.root + '/')) throw new Error('Windows SSH Helper returned an invalid stream path')
-  return [...windowsOpenSshSessionArgs(input.alias, input.config), [input.node, '--disable-sigusr1', '-e', relaySource, '--', input.path].map(quote).join(' ')]
+  return [...windowsOpenSshSessionArgs(input.alias, input.config), sshHelperRelayCommand(input)]
 }

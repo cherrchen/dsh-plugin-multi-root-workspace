@@ -1,4 +1,6 @@
 /** Installed Linux WSL Bridge entry. It executes only after the trusted bootstrap validates the generation tree. */
+import { execFile } from 'node:child_process'
+import type { Context } from '@deepseek-ai/cordis'
 import { createRequire } from 'node:module'
 import { userInfo } from 'node:os'
 import { basename, dirname, sep } from 'node:path'
@@ -6,11 +8,13 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { SshEnvironmentError, SshEnvironmentManager } from '../ssh-environment.ts'
 import { parseDeploymentManifest } from '../manifest.ts'
-import { requireHostSshArtifact } from '../../compat/ssh-packages.ts'
+import { loadHostSshProtocol, requireHostSshArtifact } from '../../compat/ssh-packages.ts'
 import { SSH_PEER_PACKAGES, type SshCapability } from '../../compat/dsh-version.ts'
+import { SftpClient } from '../sftp.ts'
 import { sameInitiatorIdentity } from './identity.ts'
 import { serveWslBridge } from './wsl-bridge-server.ts'
-import { createWslGuestPersonalManagement } from './wsl-personal-management.ts'
+import { createWslGuestPersonalManagement, trustedSibling, trustedSsh } from './wsl-personal-management.ts'
+import { openWslSshControl, spawnGuestSsh } from './wsl-ssh-control.ts'
 import { WSL_BRIDGE_HELPER_SHA256, WSL_BRIDGE_RELEASE } from './wsl-deployment.ts'
 
 const fail = (): never => { throw new Error('wsl-bridge-launch-invalid') }
@@ -72,6 +76,20 @@ async function main(): Promise<void> {
   const gate: SshCapability = { status: 'eligible', release: WSL_BRIDGE_RELEASE, locations }
   const artifact = requireHostSshArtifact(gate)
   if (artifact.sha256 !== WSL_BRIDGE_HELPER_SHA256) fail()
+  // Pin the exact guest OpenSSH tools: no PATH lookup may substitute them.
+  const ssh = trustedSsh(trusted.ssh)
+  const keygen = trustedSibling(ssh, 'ssh-keygen')
+  const hostSsh = await loadHostSshProtocol(gate)
+  const exec = async (file: string, args: readonly string[], input?: string): Promise<{ stdout: string; stderr: string }> => {
+    const executable = file === 'ssh' ? ssh : file === 'ssh-keygen' ? keygen : file
+    return await new Promise((resolve, reject) => {
+      const child = execFile(executable, [...args], { encoding: 'utf8', timeout: 10_000 }, (error, stdout, stderr) => {
+        if (error !== null && stdout === '') reject(error)
+        else resolve({ stdout: String(stdout), stderr: String(stderr) })
+      })
+      if (input !== undefined) child.stdin?.end(input)
+    })
+  }
   const server = serveWslBridge(process.stdin, process.stdout, async raw => {
     const params = raw as { manifest: string; digest: string }
     const parsed = parseDeploymentManifest(params.manifest, '<wsl-bridge>', { personal: true, windowsPrimary: true })
@@ -87,6 +105,30 @@ async function main(): Promise<void> {
       gate,
       initiator: initiator!,
       logger: { debug: () => {}, warn: () => {} },
+      exec,
+      sftpFactory: environment => SftpClient.connect(environment.connection.host, { ssh }),
+      // The user-visible Link keeps `ClearAllForwardings yes`, `ControlMaster no`
+      // and no multiplexing. Upstream POSIX Helper streams are created with
+      // `ssh -O forward -L`, which that posture silently disables, so the guest
+      // opens a private direct relay per stream instead. See wsl-ssh-control.ts.
+      connectionFactory: ({ environment, config, lifetime }) => {
+        if (!lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
+        return (ctx: Context) => {
+          if (!lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
+          if (environment.platform !== 'linux' && environment.platform !== 'darwin') throw new SshEnvironmentError('platform-mismatch', 'the WSL Bridge supports only Linux and macOS Helpers')
+          const control = openWslSshControl({
+            ssh,
+            alias: config.host,
+            node: config.launch.node,
+            helper: config.helper,
+            digest: config.helperHash,
+            workspace: config.workspace,
+            platform: environment.platform,
+          }, hostSsh.protocol, hostSsh.schemas, spawnGuestSsh, () => lifetime.lost())
+          ctx.effect(() => () => control.dispose())
+          ctx.provide('ssh', control as never)
+        }
+      },
       verifyHelperArtifact: environment => {
         if (environment.helper === null || environment.helper.sha256 !== artifact.sha256) throw new SshEnvironmentError('helper-hash-mismatch', 'the locked Helper hash does not match the reported entry')
         if (environment.helper.protocol !== 3) throw new SshEnvironmentError('helper-outdated', 'the locked Helper protocol does not match the reported entry')

@@ -866,3 +866,54 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 2. **本机保护式备份/恢复**：在最终候选上独立验证 `.ssh/config` 备份/恢复在文件对象替换、DACL 放宽、额外硬链接下的安全拒绝；仓库已有相关用例，但必须在候选上独立核对，不引用旧计数。
 3. **最终候选回归收口**：Windows 跨进程 Host 接管、操作在途时的代次切换、旧 verifier/工具清理不影响新代次、NTFS ACL 对抗矩阵；Debian 原生全量须覆盖最终候选（现有 3,292 PASS / 364 skip 仅干净基线 `24bb8f3`，不含后续修改）；同一候选跑完整本地门禁并同步双语账本；随后推送并以 hosted CI 全绿收口。
 4. **观察项**：B 的一次 SSH exit 255 与一次 `panel/internal` 若在任何通道复现，先采集底层异常再定性，不与 C 的转发冲突合并归因。
+## W5 阶段 4 收尾：C 私有 Helper I/O 与安装态验收（2026-12-05）
+
+基线 `3b876f4`；Windows 11 x64 / Node `24.22.3` / pnpm `11.25.0`；DSH dev pin `0.2.3-alpha.3`；新 VPS `64.118.128.173`（Debian 13 x64 / OpenSSH 10.0p2）。本节只记录本轮证据，不重判 B 的历史 PASS，也不改写上一节的历史结论。
+
+### 根因与选定方向
+
+- 锁定 `0.2.3-alpha.2` SSH 包为每个 Helper 进程流用 `ssh -S <master> -O forward -L …` 建本地 Unix socket；C Link 投影对该别名固定 `ClearAllForwardings yes`。上一轮隔离对照已证明该选项使 control 命令 exit 0 却不建 socket，本轮安装态 RED 从产品侧复现同一失败面。
+- 维持用户可见 Link 一字不动（`ClearAllForwardings yes`、`BatchMode`、`ControlMaster no`、无 multiplex），只在 Bridge 内实现私有 Helper I/O：Helper 主 stdio 会话改用**一条无 ControlMaster 的直连 `ssh` 子进程**；每个 Helper 流改用**独立 `ssh` 子进程执行固定远端 Node 中继**（`sshHelperRelayCommand`），把 Helper 的 Unix socket 直接桥到该子进程 stdio，再做上游同一 TLS-PSK 认证（`openSshChildStream`）。全程不请求任何 OpenSSH 转发，服务端转发许可不扩大；产品夹具在 `AllowTcpForwarding=no|local` 两种设置下均通过。
+- 关键教训内化：**exit 0 不等于 socket 已建**。本实现不把任何命令退出码当作流建立成功，唯一判据是 TLS-PSK `secureConnect`；失败为固定错误、不影响兄弟流，也不暴露底层文本。
+- 逐操作最小授权：guest `ssh`/`ssh-keygen` 取受保护绝对路径（`trustedSsh`/`trustedSibling`），SFTP 使用同一绝对 `ssh`；目标/账户/主机钥/密钥/known_hosts 全部来自管理 Link 生成配置；别名、capability（64 hex）、relay 路径（规范化、必须位于 `hello.root` 下）在 spawn 前校验；每流一次性 relay，最多 32 路，无持久通道、无任意 shell、无模型提供的 argv。
+- 未修改上游包；`runtime/wsl-bridge` 由 `src/remote/initiator/wsl-bridge-entry.ts` 构建，Bridge 变更后两发行版均重新初始化：Ubuntu `48b320b2747d1b376a7971be772adec8`、Debian `e7e4827e3a9dc89fdecba81f021a4128`，两代次 tree SHA-256 均为 `81310cad27dac124c9c0bd90fb7edc2372f76ebbad40c3d435f1a9f2001b860e`。
+
+### 改动文件
+
+- 新增 `src/remote/initiator/ssh-helper-relay.ts`：固定远端 Node 中继命令、POSIX 路径规范化、单参数 shell 引用。
+- 新增 `src/remote/initiator/ssh-child-stream.ts`：平台无关的「SSH 子进程 stdio 载运单个 Helper 流 + TLS-PSK 认证/失手报告」实现。
+- 新增 `src/remote/initiator/wsl-ssh-control.ts`：guest 私有 Helper 控制面（hello/heartbeat/close、逐流 relay、固定错误、代次失效语义与 B 对齐）。
+- 新增 `tests/wsl-ssh-control.spec.ts`（8 例，合成子进程 + 真实上游 `SshRpcPeer` 帧）。
+- `src/remote/initiator/windows-openssh-stream.ts` 收敛为 `ssh-child-stream.ts` 的 Windows 命名再导出；`windows-openssh.ts` 的 relay argv 改用共享 `sshHelperRelayCommand`（B 行为不变，安装态复跑见下）。
+- `src/remote/initiator/wsl-bridge-entry.ts`：注入固定绝对 `exec`、绝对 `ssh` 的 SFTP 工厂与私有 `connectionFactory`；`wsl-personal-management.ts` 导出 `trustedSsh`/`trustedSibling` 供同一钉扎复用。
+- 未改 Link 投影、未改上游包、未改服务端转发许可、未改测试断言/超时/版本矩阵。
+
+### RED（修复前，旧部署代次）
+
+- 用旧 Ubuntu Bridge 代次 `eaf9bf27780a824438a8312ecc5b17b7`（tree `3b6a16e4…`）运行同一安装态探针：**14/16 个 SSH 端点通过，首次 `addRemote` 返回 `panel/internal`**，`remote_bash`/`remote_copy` 均未执行；容器 `removed-exact`、bootstrap 私钥删除、32227 恢复空闲。
+- 证据（scratch basename `09d5141681c8`）：fixture SHA-256 `c97163b85c6af23458584546018c81496acf56b9703b193908a91cdfe81a4993`，evidence SHA-256 `690e5f3aa415f976a8584a8ea3f963f615a521e7d8acd5c7fe40cd870d57612e`，auth-log SHA-256 `fa88cf3b5cd3f19dfacc52dcb57ba8799f7457e250f482938fdfbab19995caf1`，summary SHA-256 `0657b343717f0f1b1cbb9ea5a2dd30a3ec78fb0f03ee2ed8e4116e49468df68f`。
+- 该次失败点与上一轮 C Ubuntu 相同，证明修复前确实缺少该能力。
+
+### GREEN（新代次，三通道各自独立）
+
+安装态探针均为：真实 `dsh plugin add` 装入隔离 `DSH_HOME`、真实 Host/session/经认证 HTTP Connection RPC、真实 WSL Bridge/SSH/官方 Helper、VPS 上即用即建的 `w5product` 容器；每轮 fresh 容器、host key 扫描、bootstrap 私钥运行后删除。
+
+| 通道 | 结果 | 关键证据（SHA-256） |
+| --- | --- | --- |
+| C Ubuntu | **accepted，18 个 RPC 方法（16 端点 + `addRemote`/`remotes`）**；首次登记与重登记各完成 `remote_bash`/`remote_copy` 字节级往返（1,053 B 与 1,069 B，本地/远端 SHA-256 一致）；解绑后 `endpoint-revoked`、删环境重绑后 `endpoint-withheld`、显式重新登记后工具复读通过。53 条成功公钥认证；容器 removed-exact、bootstrap 私钥删除。 | evidence `496db370d17a8d560428b7ef5920fc43ac18d5aa457f18cad911fcfdc8c1f608`；fixture `d5b774154803b31c3a9063468514f30ce51b7d84bbf5d631f362286e04de5208`；auth-log `839927414516b67c5932b1cdbd7d6d58f05cbf2ad8eec84d80b8bfda89433c3c`；完整容器日志 `ddee204c8ce46b05b02dc7b2fcd5f63fd8b679934cf7beb15bfb39fcbf0c15c2`；summary `4b2a6cc250ca78092e60ebcb8fbfd58fdd51e215521de855a7c6bea6dc0b77a0` |
+| C Debian | **accepted，18 个 RPC 方法**；语义同上并独立取证；53 条成功公钥认证；容器/私钥清理同口径。 | evidence `1b8258b071abb4daa8e2ff492fbd1cf715c7b738a70fab26b2b4c69091f69d56`；fixture `063e7f827ad2b02cda1ad809b9a7b1312cfb7e337cd7bdc19bf695731bd4c3bf`；auth-log `26727b3788ad10bf30406947adb026ba475852326c627756dcd7f5a5f8eec871`；完整容器日志 `18cf32f1b5ed5682c3463d2809517286eb51ade1793e3d0d924a8b196ed8d1b6`；summary `462eb22c68d182db9f32c4e442abf720775f6895988ee1aed718fa8da0ded899` |
+| B（共享中继模块触及 B/C 接缝，必须复跑） | **accepted，18 个 RPC 方法**；工具往返与解绑/删除/重绑语义同 C；ACL 恢复通过；53 条成功公钥认证。 | evidence `3d9791c4898d616a0de4eedf2df6ff80b2a30162f3fc57814c928d1331e4b659`；fixture `faa9deb6f527c785c55a750520b6afadaf385ac39922a3d622f37148954fd99c`；auth-log `b7326be62e1d2bb048955ca8379680e4e01ba58782690979ba89fb95662f7527`；完整容器日志 `f120026fe2d23f234cd0df5140294d62681bfad295bc25248ffc310e1453dbd0`；summary `05d152813328af7edd4efa71ab5935d5ee2ccd47d5789774b49066cc96589a2f` |
+
+- 记录一次未复现失败（不隐藏、不归因）：修复后第一次 Ubuntu 跑（summary basename `8c96f1d8fc5a`，SHA-256 `8ff6949baea0eb4988c148a072e80c3d7c3400ef17c12751bad94762ea4e7547`）在第二次 `sshHelperInstall` 上以 `ssh-connect-timeout` 失败（14.2 s；此前 18 个端点与首次工具往返均已通过，容器/私钥仍 clean 清理）。同一代码紧接复跑即上表 GREEN。该失败时 runner 只采集了认证行、未保留完整容器日志，**底层异常未采集，故不作因果结论**；它不是断言或超时调整，且不改变 green 事实。
+
+### 回归
+
+- `tests/wsl-bridge-runtime.live.e2e.ts`（新 Bridge 代次 + 既有 VPS 32225 夹具；`DSH_TEST_WSL_BRIDGE_TERMINATE=Debian`）：1 文件、**22/22 PASS**、568.90 s、exit 0；JSON SHA-256 `a68e198c4e0b10815120c68d1eb3034392243348859f3e5709a0bee09e8201da`。含双发行版 ACK/工具/SFTP、foreign pin 拒绝、四次切换（含 B）、晚 ACK 复读、三项 Debian scoped terminate 及恢复。live 夹具沿用恢复自上一会话的旧描述符，仅把两发行版 Bridge pin 替换为本轮新代次（fixture SHA-256 `5157d5b017730e3ce35911775b1afe920f7c6a0596051a326473a0a3d7b9a81a`）；32223/32225 夹具未重建，操作者 `.ssh/config` 运行前后均不存在。
+- 定向 spec：`tests/wsl-ssh-control.spec.ts tests/windows-openssh-control.spec.ts tests/windows-ssh-initiator.spec.ts` 46 PASS、exit 0（其中新增 8 例覆盖固定 argv、无 `-L/-R/-M/-S`、relay 命令、拒绝路径/能力、身份错配、子进程突断与 close 不确认）。
+- `pnpm typecheck`、`pnpm lint`、`pnpm docs:check`、`pnpm build` 均 exit 0；新 `lib/wsl-bridge.js` 无相对 import，外部 specifier 仍只有部署树声明的 `@deepseek-ai/cordis`、`dsh-session-projection`、`dsh-sandbox-policy`、`zod`。
+
+### 范围限制
+
+- 三个安装态探针是隔离 `DSH_HOME` 的真实安装与真实 Host/Connection RPC，但不是桌面 GUI 点击、Electron、独立 Linux 主机、macOS 或 ARM64 证据；C 的每次通道证据独立，未互借。
+- C 的「解绑/删除/重绑」由 scoped Connection RPC 驱动并配工具硬断言，不是人工 GUI 操作。
+- 观察项保留：B 早期一次 SSH exit 255 与一次 `panel/internal` 仍未复现、未定因；本轮新增的一次 C `sshHelperInstall` 超时同样保留为观察项，三者均未与 C 的转发冲突并案。
