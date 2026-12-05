@@ -958,3 +958,11 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - 推送 `78acc18` 后以 `gh workflow run ci.yml --ref feat/windows-ssh-initiator` 触发 [run 47485672630](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47485672630)。结论 **failure**：`releases` 成功，Ubuntu 与 macOS 全部组成功；**6 个 Windows verify 组失败**（Node 22.19 的 groups 1–5 与 1 个 Node 24.9 组），每组恰好 1 个断言失败，均为 `tests/windows-ssh-initiator-host.spec.ts > Windows effective SSH initiator > reconciles the tools and endpoint verifier after the Windows personal generation moves`：`expected [] to deeply equal [ 'remote_bash', 'remote_copy' ]`；`gate` 因 `verify=failure` 失败。
 - 归因：远端工具行只在 SSH capability gate 存在时挂载，而 gate 的发布下限是 `SUPPORTED_SSH_RELEASES` 的 `0.2.2-rc.1`；失败组覆盖 0.1.7-*、0.2.0-*、0.2.1-* 等低于下限的受支持 DSH 版本，该用例于 `7c16452` 新增时漏了发布门槛，属测试适用性缺陷而非产品回归；同一断言在 0.2.2-rc.1–0.2.3-alpha.3 的组中通过。
 - 修复：仅给该用例加 `it.skipIf(!supportsSsh)`，`supportsSsh` 以仓库既有的 `readInstalledVersion('@deepseek-ai/dsh')` 与 `SUPPORTED_SSH_RELEASES` 判定（与 `tests/helper-entry-integrity.spec.ts` 同口径）；未改断言、超时或产品行为，SSH 能力存在的每个受支持发行版上该用例仍然执行。修复提交后重新派发 hosted CI，结果在最终收口记录。
+
+### 最终收口（2026-12-05）
+
+- **Hosted CI 闭环**：修复前的 [run 47485672630](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47485672630) 在 6 个 Windows verify 组各失败 1 例（归因与修复见上一节）；修复提交 `cfe9a80` 推送后重派发 [run 47491668283](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47491668283)，结论 **success**：**34/34 jobs 成功（含 `gate`）**，0 个非成功作业，headSha `cfe9a8075afcae72af577f3b336682270326995d`；run 证据 JSON SHA-256 `4c655b688a756a5d5b2fba77d3644bc3fb871701a96da14462e4f9ab6a600850`。
+- **W5 三项真实门槛的证据落点**（只指路、不复制）：① 三通道安装态（B、C Ubuntu、C Debian 各自独立 accepted：18 个 RPC 方法、工具字节级往返、解绑/删除/重绑）与 C live 回归，见「W5 阶段 4 收尾：C 私有 Helper I/O 与安装态验收」；② 密码 sshd 与远端最小编辑 7/7（前文历史节）与本机保护式备份/恢复 14/14，见「本机保护式备份/恢复独立核对」；③ Windows 安全/竞态矩阵 357 PASS、本地全门禁 exit 0、`pnpm test` 2,997 PASS、Debian 原生全量 3,300 PASS，见「最终候选 Windows 安全/竞态、原生全量与本地门禁」。
+- **不作阶段判定**：本节只记录证据完备性与 CI 闭环；W5 各阶段是否 PASS 属维护者评审职权（计划规则：未通过项目不标 PASS）。本账本不改动计划阶段状态，也不以测试环境变量或默认回退打开任何发布能力。
+- **遗留声明**（详见各节，此处只列名目）：macOS、ARM64、Electron B/C、独立 installed OS 进程、GUI 人工 i18n 审查仍 **NOT_RUN**；B 的一次 SSH exit 255、一次 `panel/internal` 与 C 的一次 `sshHelperInstall` 超时均**未复现、未定因、未并案**；保护式备份/恢复有一处按设计记录的非拒绝语义（字节相同的备份对象替换仍可恢复，receipt 以字节而非对象身份见证备份）。
+- **评审交付**：分支 `feat/windows-ssh-initiator` 以 Draft PR 提交维护者评审；PR 编号与链接随创建追加于本节。
