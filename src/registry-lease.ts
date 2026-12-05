@@ -25,7 +25,7 @@ import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
 /** How a held lease is represented on each platform. */
 type HeldLease =
   | { readonly kind: 'posix'; readonly fd: number }
-  | { readonly kind: 'win32'; readonly handle: number }
+  | { readonly kind: 'win32'; readonly release: () => void }
 
 /** Thrown when another live process already holds the registry lease. */
 export class RegistryLeaseContendedError extends Error {
@@ -76,15 +76,15 @@ export class RegistryAuthorityLease {
   static async acquire(leasePath: string): Promise<RegistryAuthorityLease> {
     mkdirSync(dirname(leasePath), { recursive: true, mode: 0o700 })
     if (process.platform === 'win32') {
-      const { acquireLockHandleWin32 } = await import('./registry-lease-win32.ts')
-      let handle: number
+      const { acquireWin32Lease } = await import('./registry-lease-win32.ts')
+      let release: () => void
       try {
-        handle = await acquireLockHandleWin32(leasePath)
+        release = await acquireWin32Lease(leasePath)
       } catch (error: unknown) {
         if (isLockContention(error)) throw new RegistryLeaseContendedError(leasePath)
         throw error
       }
-      return new RegistryAuthorityLease({ kind: 'win32', handle })
+      return new RegistryAuthorityLease({ kind: 'win32', release })
     }
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const fd = openSync(leasePath, 'w')
@@ -125,8 +125,7 @@ export class RegistryAuthorityLease {
     if (this.released) return
     this.released = true
     if (this.held.kind === 'win32') {
-      const { releaseLockHandleWin32 } = await import('./registry-lease-win32.ts')
-      await releaseLockHandleWin32(this.held.handle)
+      this.held.release()
       return
     }
     closeSync(this.held.fd)

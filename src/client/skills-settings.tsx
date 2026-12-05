@@ -233,7 +233,7 @@ function EnabledSshManagementSetting({ client, revision, takeEnableRequest, t }:
       error={error} onClose={close} onCheck={recheck} t={t}
       onInstall={async () => await client.management.dependencyInstall(undefined)} /> : null}
     {dialog === 'management' ? <SshManagementDialog initialTab="connections" fromSettings sessionId={undefined} ssh={client.management}
-      custodyMode={view?.custodyMode} status={view?.status} dependencies={dependencies}
+      custodyMode={view?.custodyMode} status={view?.status} dependencies={dependencies} settings={client} initiator={view?.initiator}
       overviewError={error} onClose={close} onChanged={recheck} t={t} /> : null}
   </>
 }

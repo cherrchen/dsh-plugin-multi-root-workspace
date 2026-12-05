@@ -118,10 +118,10 @@ function inspectPackage(name: string, expected: string | undefined, profile?: Pr
 }
 
 /** Capture package identities when the Host rows are composed, even with SSH disabled. */
-export function captureSshProfile(ctx: Context): void {
+export function captureSshProfile(ctx: Context, startupReport?: CompatReport): void {
   const { profile, resolution } = profileFacts(ctx)
   if (profile === undefined || startup.has(profile)) return
-  const report = ctx.get('multiRootCompat')?.report
+  const report = startupReport ?? ctx.get('multiRootCompat')?.report
   if (report?.verdict !== 'supported' || !SUPPORTED_SSH_RELEASES.some(release => release === report.release)) return
   startup.set(profile, SSH_PEER_PACKAGES.map(name => inspectPackage(name, report.release, profile, resolution)))
 }

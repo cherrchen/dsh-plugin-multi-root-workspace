@@ -1,6 +1,6 @@
 /** The local binary write port: staging, read-back, no-replace publish, refusals. */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LocalBinarySink, LocalTransferError, type LocalDestinationAuthority } from '../src/remote/local-sink.ts'
@@ -118,5 +118,78 @@ describe.skipIf(process.platform === 'win32')('LocalBinarySink', () => {
       expect(sink.cleanup()).toBe('residual')
       expect(readFileSync(staging, 'utf8')).toBe('not-ours')
     } finally { sink.close() }
+  })
+})
+
+// The Windows sink walks the pinned NTFS primitives: junctions and reparse
+// points refuse at the parent, staging is the owner-protected exclusive name,
+// and publication is the stage handle's no-replace rename.
+describe.runIf(process.platform === 'win32')('LocalBinarySink on Windows NTFS', () => {
+  it('stages, verifies and publishes through the native rename', () => {
+    const sink = LocalBinarySink.open(authority(), 'out.bin', 'op-1', 1024)
+    try {
+      sink.write(Buffer.from('hello-'))
+      sink.write(Buffer.from('sink'))
+      sink.finish()
+      expect(sink.verify(sha('hello-sink'))).toBe(true)
+      expect(sink.publish()).toBe('removed')
+      // The published name shares the stage's open handle until close; a
+      // by-path reader must wait for it.
+      sink.close()
+      expect(readFileSync(join(fixture.workspace, 'out.bin'), 'utf8')).toBe('hello-sink')
+      expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
+    } finally { sink.close() }
+  })
+
+  it('refuses a junction parent, a missing parent, and an occupied staging name', () => {
+    mkdirSync(join(fixture.workspace, 'real'))
+    symlinkSync(join(fixture.workspace, 'real'), join(fixture.workspace, 'junction'), 'junction')
+    expect(codeOf(() => LocalBinarySink.open(authority(), 'junction/out.bin', 'op-2', 1024))).toBe('local-root-unavailable')
+    expect(codeOf(() => LocalBinarySink.open(authority(), 'missing/out.bin', 'op-3', 1024))).toBe('local-root-unavailable')
+    writeFileSync(join(fixture.workspace, '.dsh-staging-op-4'), 'someone-else')
+    expect(codeOf(() => LocalBinarySink.open(authority(), 'out.bin', 'op-4', 1024))).toBe('staging-unavailable')
+    expect(readFileSync(join(fixture.workspace, '.dsh-staging-op-4'), 'utf8')).toBe('someone-else')
+  })
+
+  it('refuses device, stream and trailing-punctuation names and every boundary', () => {
+    for (const name of ['NUL', 'con.txt', 'file.txt:zone', 'tail.']) {
+      expect(codeOf(() => LocalBinarySink.open(authority(), name, 'op-5', 1024))).toBe('invalid-relative-path')
+    }
+    expect(codeOf(() => LocalBinarySink.open(authority(), '.dsh-staging-op-6', 'op-6', 1024))).toBe('reserved-name')
+    expect(codeOf(() => LocalBinarySink.open(authority({ deny: [fixture.workspace] }), 'out.bin', 'op-7', 1024))).toBe('protected-path')
+    expect(codeOf(() => LocalBinarySink.open(authority({ deny: [fixture.workspace.toUpperCase()] }), 'out.bin', 'op-8', 1024))).toBe('protected-path')
+    // Even the temporary staging name may never sit inside a protected boundary.
+    const stagePath = join(fixture.workspace, '.dsh-staging-op-9')
+    expect(codeOf(() => LocalBinarySink.open(authority({ deny: [stagePath] }), 'out.bin', 'op-9', 1024))).toBe('protected-path')
+    expect(existsSync(stagePath)).toBe(false)
+  })
+
+  it('refuses a target that appears between open and publish and cleans its own stage', () => {
+    const sink = LocalBinarySink.open(authority(), 'out.bin', 'op-9', 1024)
+    try {
+      sink.write(Buffer.from('payload')); sink.finish()
+      expect(sink.verify(sha('payload'))).toBe(true)
+      writeFileSync(join(fixture.workspace, 'out.bin'), 'original')
+      expect(codeOf(() => sink.publish())).toBe('target-exists')
+      expect(sink.cleanup()).toBe('removed')
+      expect(readFileSync(join(fixture.workspace, 'out.bin'), 'utf8')).toBe('original')
+      expect(existsSync(join(fixture.workspace, '.dsh-staging-op-9'))).toBe(false)
+      expect(readdirSync(fixture.workspace).filter(name => name.startsWith('.dsh-staging-'))).toHaveLength(0)
+    } finally { sink.close() }
+  })
+
+  it('bounds the staged bytes by the transfer budget and reports a mismatch', () => {
+    const sink = LocalBinarySink.open(authority(), 'out.bin', 'op-10', 4)
+    try {
+      expect(() => sink.write(Buffer.from('12345'))).toThrowError(LocalTransferError)
+      expect(sink.cleanup()).toBe('removed')
+      expect(existsSync(join(fixture.workspace, 'out.bin'))).toBe(false)
+    } finally { sink.close() }
+    const stale = LocalBinarySink.open(authority(), 'out.bin', 'op-11', 1024)
+    try {
+      stale.write(Buffer.from('payload')); stale.finish()
+      expect(stale.verify(sha('tampered'))).toBe(false)
+      expect(stale.cleanup()).toBe('removed')
+    } finally { stale.close() }
   })
 })

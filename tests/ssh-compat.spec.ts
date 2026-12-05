@@ -41,8 +41,8 @@ const realGate = classifySshCapability({
 const realTree = it.skipIf(realGate.status !== 'eligible')
 
 describe('classifySshCapability', () => {
-  it('is platform-deferred on win32 and other non-POSIX initiators', () => {
-    expect(gate({ platform: 'win32' })).toMatchObject({ status: 'absent', reason: 'platform-deferred' })
+  it('is eligible on win32 and platform-deferred on other non-POSIX initiators', () => {
+    expect(gate({ platform: 'win32' })).toMatchObject({ status: 'eligible' })
     expect(gate({ platform: 'freebsd' })).toMatchObject({ status: 'absent', reason: 'platform-deferred' })
   })
 

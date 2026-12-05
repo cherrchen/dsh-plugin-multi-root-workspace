@@ -509,7 +509,7 @@ export function classifySshCapability(input: SshCapabilityInput): SshCapability 
   const packages: InspectedPackage[] = SSH_PEER_PACKAGES.map(name => ({
     name, version: input.readVersion(name), required: false,
   }))
-  if (input.platform !== 'linux' && input.platform !== 'darwin') {
+  if (input.platform !== 'linux' && input.platform !== 'darwin' && input.platform !== 'win32') {
     return sshAbsent('platform-deferred', `remote environments are deferred on ${input.platform}`, packages)
   }
   if (input.local.verdict !== 'supported') {

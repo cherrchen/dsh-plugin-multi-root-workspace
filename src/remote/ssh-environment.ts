@@ -17,6 +17,7 @@ import { SftpClient, type SftpVersion } from './sftp.ts'
 import { verifyHelperEntry } from './personal/operations.ts'
 import { clientPskPlan } from '../compat/ssh-stream-ciphers.ts'
 import { environmentDigest, type DeploymentManifest, type RemoteEnvironment } from './manifest.ts'
+import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiator/identity.ts'
 
 export class SshEnvironmentError extends Error {
   constructor(readonly code: string, message: string) {
@@ -65,6 +66,21 @@ export interface SftpEnvironment {
   dispose(): Promise<void>
 }
 
+interface SshHelperConnectionConfig {
+  readonly host: string
+  readonly launch: { readonly kind: 'node-script'; readonly node: string }
+  readonly helper: string
+  readonly helperHash: string
+  readonly workspace: string
+}
+
+export interface SshConnectionLifetime {
+  /** Whether the opening still owns its generation slot. */
+  current(): boolean
+  /** The transport reports this generation lost; invalidate only that slot. */
+  lost(): void
+}
+
 export interface SshEnvironmentManagerOptions {
   readonly manifest: DeploymentManifest | undefined
   readonly logger: { debug(message: string): void; warn(message: string): void }
@@ -81,6 +97,16 @@ export interface SshEnvironmentManagerOptions {
   readonly exec?: (file: string, args: readonly string[], input?: string) => Promise<{ stdout: string; stderr: string }>
   readonly managedKnownHostsFile?: string | undefined
   readonly readFile?: (path: string) => string
+  readonly connectionFactory?: (input: {
+    readonly environment: RemoteEnvironment
+    readonly config: SshHelperConnectionConfig
+    readonly gate: Extract<SshCapability, { status: 'eligible' }>
+    readonly lifetime: SshConnectionLifetime
+  }) => ((ctx: Context) => void) | Promise<(ctx: Context) => void>
+  readonly sftpFactory?: (environment: RemoteEnvironment, onLoss: () => void) => SftpClient
+  readonly initiator?: WindowsInitiatorIdentity
+  readonly verifyHelperArtifact?: (environment: RemoteEnvironment, gate: Extract<SshCapability, { status: 'eligible' }>) => void | Promise<void>
+  readonly mapKnownHostsFile?: (file: string) => string | undefined
 }
 
 const defaultExec = (file: string, args: readonly string[], input?: string) => new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
@@ -95,21 +121,57 @@ const defaultExec = (file: string, args: readonly string[], input?: string) => n
  * Parse `ssh -G` output into the fields the deployer must prove: the login,
  * the resolved hostname, every user known_hosts file, and the safety flags.
  */
-export function parseSshConfig(stdout: string, options: { relaxed?: boolean; managedKnownHostsFile?: string | undefined } = {}): SshHostIdentity {
+export function parseSshConfig(stdout: string, options: {
+  relaxed?: boolean
+  managedKnownHostsFile?: string | undefined
+  /** Strict Windows tokenization. Defaults are recognized only as complete observed raw fields. */
+  windows?: boolean
+} = {}): SshHostIdentity {
   const fields: Record<string, string> = {}
   for (const line of stdout.split('\n')) {
     const match = /^(\S+)\s+(.*)$/.exec(line.trim())
     if (match !== null) fields[match[1]!.toLowerCase()] = match[2]!.trim()
   }
   if (fields.user === undefined || fields.hostname === undefined) {
-    throw new SshEnvironmentError('host-identity-unverifiable', `ssh -G resolved no user/hostname: ${JSON.stringify(stdout.slice(0, 200))}`)
+    throw new SshEnvironmentError('host-identity-unverifiable', `ssh -G resolved no user/hostname`)
   }
-  // ssh -G removes filename quotes. The generated managed directive names
-  // exactly one known path; preserve it only on a complete field match.
-  const userFiles = fields.userknownhostsfile === options.managedKnownHostsFile && options.managedKnownHostsFile !== undefined
-    ? [options.managedKnownHostsFile] : (fields.userknownhostsfile ?? '').split(/\s+/)
-  const files = userFiles.filter(file => file !== '' && file !== '/dev/null' && file.toLowerCase() !== 'none')
-  const globalFiles = (fields.globalknownhostsfile ?? '').split(/\s+/).filter(file => file !== '' && file !== '/dev/null' && file.toLowerCase() !== 'none')
+  const posixFiles = (field: string | undefined): string[] =>
+    (field ?? '').split(/\s+/).filter(file => file !== '' && file !== '/dev/null' && file.toLowerCase() !== 'none')
+  const windowsCompleteField = (field: string): string => windowsCanonical(field)
+  const windowsFiles = (field: string | undefined, defaultSets: readonly (readonly string[])[]): string[] => {
+    if (field === undefined) return []
+    // ssh -G removes filename quotes. The generated managed directive names
+    // exactly one known path; preserve it only on a complete field match.
+    if (options.managedKnownHostsFile !== undefined && field === options.managedKnownHostsFile) return [options.managedKnownHostsFile]
+    // Windows spellings differ only in slash/case presentation. Compare the
+    // complete field with the fixed default sequence; never infer a split
+    // from whitespace inside an unknown value.
+    for (const defaults of defaultSets) {
+      if (windowsCompleteField(field) === windowsCompleteField(defaults.join(' '))) return [...defaults]
+    }
+    // Whitespace is the multi-file separator, but it can also be inside one
+    // Windows path. Without an exact managed/default/raw mapping there is no
+    // safe tokenization to guess.
+    if (/\s/u.test(field)) {
+      throw new SshEnvironmentError('host-identity-unverifiable', 'Windows ssh -G known_hosts files are ambiguous')
+    }
+    return field.toLowerCase() === 'none' ? [] : [field]
+  }
+  const home = process.env.USERPROFILE
+  const userDefaults = options.windows === true && home !== undefined
+    ? [`${home}/.ssh/known_hosts`, `${home}/.ssh/known_hosts2`] as const
+    : undefined
+  const backslash = String.fromCharCode(92)
+  const globalDefaults = [`__PROGRAMDATA__${backslash}ssh/ssh_known_hosts`, `__PROGRAMDATA__${backslash}ssh/ssh_known_hosts2`] as const
+  const programData = process.env.ProgramData ?? ('C:' + backslash + 'ProgramData')
+  const expandedGlobalDefaults = [`${programData}${backslash}ssh/ssh_known_hosts`, `${programData}${backslash}ssh/ssh_known_hosts2`] as const
+  const files = options.windows === true
+    ? windowsFiles(fields.userknownhostsfile, userDefaults === undefined ? [] : [userDefaults])
+    : fields.userknownhostsfile === options.managedKnownHostsFile && options.managedKnownHostsFile !== undefined
+      ? [options.managedKnownHostsFile] : posixFiles(fields.userknownhostsfile)
+  const globalFiles = options.windows === true
+    ? windowsFiles(fields.globalknownhostsfile, [globalDefaults, expandedGlobalDefaults])
+    : posixFiles(fields.globalknownhostsfile)
   const strict = (fields.stricthostkeychecking ?? '').toLowerCase()
   const batchMode = (fields.batchmode ?? '').toLowerCase()
   const forwardAgent = (fields.forwardagent ?? '').toLowerCase()
@@ -133,6 +195,18 @@ export function parseSshConfig(stdout: string, options: { relaxed?: boolean; man
       throw new SshEnvironmentError('host-identity-unverifiable', `updateHostKeys resolves "${fields.updatehostkeys ?? ''}", must be no`)
     }
   }
+  if (options.windows === true) {
+    const enforced = [
+      ['knownhostscommand', 'none'], ['verifyhostkeydns', 'no'], ['permitlocalcommand', 'no'],
+      ['remotecommand', 'none'], ['passwordauthentication', 'no'], ['kbdinteractiveauthentication', 'no'],
+    ] as const
+    for (const [name, expected] of enforced) {
+      const actual = (fields[name] ?? '').toLowerCase()
+      if (actual !== '' && actual !== expected && !(name === 'verifyhostkeydns' && actual === 'false')) {
+        throw new SshEnvironmentError('host-identity-unverifiable', `Windows ssh -G resolved unsafe ${name}`)
+      }
+    }
+  }
   const port = fields.port ?? '22'
   const hostKeyAlias = fields.hostkeyalias
   const lookupHost = hostKeyAlias ?? (port === '22' ? fields.hostname : `[${fields.hostname}]:${port}`)
@@ -146,12 +220,23 @@ export function parseSshConfig(stdout: string, options: { relaxed?: boolean; man
 export async function hostKeyFingerprint(
   hostname: string, files: readonly string[],
   exec: NonNullable<SshEnvironmentManagerOptions['exec']>,
+  options: { strict?: boolean } = {},
 ): Promise<{ keys: number; fingerprint: string | undefined }> {
   const keyLines: string[] = []
   for (const file of files) {
-    const { stdout } = await exec('ssh-keygen', ['-F', hostname, '-f', file]).catch(() => ({ stdout: '', stderr: '' }))
+    const { stdout } = await exec('ssh-keygen', ['-F', hostname, '-f', file]).catch((error: unknown) => {
+      if (options.strict === true) {
+        const failure = error as { exitCode?: number; stderr?: string; stdout?: string; processStderr?: string }
+        const stderr = failure.processStderr ?? failure.stderr
+        if (failure.exitCode !== 1 || stderr !== '' || failure.stdout !== '') throw error
+      }
+      return { stdout: '', stderr: '' }
+    })
     for (const line of stdout.split('\n')) {
       const trimmed = line.trim()
+      if (options.strict === true && trimmed.startsWith('@') && /\s(?:ssh-|sk-|ecdsa|rsa)/u.test(trimmed)) {
+        throw new SshEnvironmentError('host-identity-unverifiable', 'Windows known_hosts must identify a direct host key')
+      }
       if (trimmed !== '' && !trimmed.startsWith('#') && /\s(?:ssh-|sk-|ecdsa|rsa)/u.test(trimmed)) keyLines.push(trimmed)
     }
   }
@@ -159,6 +244,99 @@ export async function hostKeyFingerprint(
   const { stdout } = await exec('ssh-keygen', ['-lf', '-'], keyLines[0])
   const match = /SHA256:[A-Za-z0-9+/]{43}/u.exec(stdout)
   return { keys: 1, fingerprint: match?.[0] }
+}
+
+const windowsCanonical = (file: string): string => file.replaceAll('/', String.fromCharCode(92)).toLowerCase()
+
+/** Options shared by saved-target verification and alias-only identity resolution. */
+export interface SshIdentityOptions {
+  readonly personalCustody: boolean
+  readonly exec: NonNullable<SshEnvironmentManagerOptions['exec']>
+  readonly managedKnownHostsFile?: string | undefined
+  readonly readFile: (file: string) => string
+  readonly mapKnownHostsFile?: (file: string) => string | undefined
+}
+
+export async function resolveSshHostIdentity(
+  host: string,
+  options: SshIdentityOptions,
+  environment?: RemoteEnvironment,
+): Promise<{ identity: SshHostIdentity; fingerprint: string | undefined }> {
+  let stdout: string
+  try {
+    stdout = (await options.exec('ssh', ['-G', host])).stdout
+  } catch (error) {
+    throw new SshEnvironmentError('host-identity-unverifiable', `ssh -G ${host} failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const identity = parseSshConfig(stdout, {
+    relaxed: options.personalCustody,
+    managedKnownHostsFile: options.managedKnownHostsFile,
+    windows: options.mapKnownHostsFile !== undefined,
+  })
+  // A managed `dsh-*` alias that resolves to itself means the Include link
+  // is absent (ADR-0049 §2): refuse with the actionable code.
+  if (environment !== undefined && options.personalCustody && host.startsWith('dsh-') && identity.hostname === host) {
+    throw new SshEnvironmentError('ssh-config-not-linked', `managed alias "${host}" is not linked into ~/.ssh/config`)
+  }
+  if (environment?.personalIdentity !== undefined && (identity.hostname !== environment.personalIdentity.hostname
+    || Number(identity.port) !== environment.personalIdentity.port)) {
+    throw new SshEnvironmentError('host-identity-unverifiable', 'the resolved SSH hostname or port differs from the saved target')
+  }
+  if (environment !== undefined && identity.user !== environment.account) {
+    throw new SshEnvironmentError('account-mismatch', `manifest account "${environment.account}" but ssh resolves user "${identity.user}"`)
+  }
+  const files: string[] = []
+  const seen = new Set<string>()
+  for (const source of [...identity.knownHostsFiles, ...identity.globalKnownHostsFiles]) {
+    const mapped = options.mapKnownHostsFile === undefined ? source : options.mapKnownHostsFile(source)
+    if (mapped === undefined) throw new SshEnvironmentError('host-identity-unverifiable', 'a Windows known_hosts source cannot be mapped locally')
+    if (options.mapKnownHostsFile !== undefined && mapped === source && source.includes('__PROGRAMDATA__')) {
+      throw new SshEnvironmentError('host-identity-unverifiable', 'a Windows known_hosts source cannot be mapped locally')
+    }
+    const key = options.mapKnownHostsFile === undefined ? source : windowsCanonical(mapped)
+    if (options.mapKnownHostsFile !== undefined) {
+      if (seen.has(key)) continue
+      seen.add(key)
+    }
+    try {
+      options.readFile(mapped)
+      files.push(mapped)
+    } catch (error) {
+      if (options.mapKnownHostsFile !== undefined) {
+        const code = (error as NodeJS.ErrnoException).code
+        const home = process.env.USERPROFILE
+        const programData = process.env.ProgramData ?? ('C:' + String.fromCharCode(92) + 'ProgramData')
+        const implicitDefaults = new Set([
+          ...(home === undefined ? [] : [home + '/.ssh/known_hosts', home + '/.ssh/known_hosts2']),
+          programData + String.fromCharCode(92) + 'ssh/ssh_known_hosts',
+          programData + String.fromCharCode(92) + 'ssh/ssh_known_hosts2',
+        ].map(file => windowsCanonical(file)))
+        if ((code !== 'ENOENT' && code !== 'ENOTDIR') || !implicitDefaults.has(windowsCanonical(mapped))) {
+          throw new SshEnvironmentError('host-identity-unverifiable', 'a configured known_hosts source is unreadable')
+        }
+      }
+    }
+  }
+  const { keys, fingerprint } = await hostKeyFingerprint(identity.lookupHost, files, options.exec, { strict: options.mapKnownHostsFile !== undefined })
+  if (keys !== 1) throw new SshEnvironmentError('host-identity-unverifiable', `host "${host}" resolves ${keys} known_hosts keys, exactly one required`)
+  if (environment !== undefined && fingerprint !== environment.hostKey) {
+    throw new SshEnvironmentError('host-key-mismatch', `manifest hostKey "${environment.hostKey}" but known_hosts verifies "${fingerprint ?? 'none'}"`)
+  }
+  return { identity, fingerprint }
+}
+
+/**
+ * Host identity binding shared by the POSIX manager and the Windows runtime:
+ * `ssh -G` resolves the alias the deployer named; the account and host key
+ * must be the ones the manifest declares. POSIX call shape and diagnostics are
+ * unchanged; `mapKnownHostsFile` opts into the Windows path mapping and its
+ * stricter unreadable-source handling.
+ */
+export async function verifySshHostIdentity(
+  environment: RemoteEnvironment,
+  options: SshIdentityOptions,
+): Promise<SshHostIdentity> {
+  return (await resolveSshHostIdentity(environment.connection.host, options, environment)).identity
 }
 
 const UNAVAILABLE_MANIFEST: DeploymentManifest = { schemaVersion: 1, configVersion: 'unavailable', environments: [], bindings: [] }
@@ -179,6 +357,11 @@ export class SshEnvironmentManager {
   private readonly personalCustody: boolean
   private readonly exec: NonNullable<SshEnvironmentManagerOptions['exec']>
   private readonly readFile: (path: string) => string
+  private readonly connectionFactory: SshEnvironmentManagerOptions['connectionFactory']
+  private readonly sftpFactory: SshEnvironmentManagerOptions['sftpFactory']
+  private readonly verifyHelperArtifact: SshEnvironmentManagerOptions['verifyHelperArtifact']
+  private readonly mapKnownHostsFile: SshEnvironmentManagerOptions['mapKnownHostsFile']
+  private readonly initiator: WindowsInitiatorIdentity | undefined
   private readonly openings = new Map<string, Promise<SshEnvironment>>()
   private readonly resolved = new Map<string, SshEnvironment>()
   private readonly sftpOpenings = new Map<string, Promise<SftpEnvironment>>()
@@ -189,6 +372,7 @@ export class SshEnvironmentManager {
   private readonly sftpDisposals = new Map<string, { readonly opening: Promise<SftpEnvironment> | undefined; readonly disposal: Promise<void> }>()
   private readonly cleanups = new Set<Promise<void>>()
   private closed = false
+  private initiatorRetired = false
   private disposal: Promise<void> | undefined
 
   constructor(options: SshEnvironmentManagerOptions) {
@@ -205,11 +389,35 @@ export class SshEnvironmentManager {
     this.personalCustody = options.custody === 'personal'
     this.exec = options.exec ?? defaultExec
     this.readFile = options.readFile ?? (path => readFileSync(path, 'utf8'))
+    this.connectionFactory = options.connectionFactory
+    this.sftpFactory = options.sftpFactory
+    this.verifyHelperArtifact = options.verifyHelperArtifact
+    this.mapKnownHostsFile = options.mapKnownHostsFile
+    this.initiator = options.initiator === undefined ? undefined : Object.freeze({ ...options.initiator })
+    this.retireMismatchedInitiator(options.manifest)
+  }
+
+  private retireMismatchedInitiator(manifest: DeploymentManifest | undefined): boolean {
+    if (manifest === undefined || sameInitiatorIdentity(this.initiator, manifest.personalInitiator)) return false
+    this.retireInitiator()
+    return true
+  }
+
+  /**
+   * Permanently retire this backend: the initiator generation it was built
+   * for is gone, so every connection closes and no new work is admitted —
+   * a later manifest, even an identical one, never revives it.
+   */
+  retireInitiator(): void {
+    if (this.initiatorRetired) return
+    this.initiatorRetired = true
+    this.manifest = UNAVAILABLE_MANIFEST
+    void this.disposeAll().catch(() => {})
   }
 
   /** Rebind personal facts while retaining unchanged connections and Root helpers. */
   rebind(manifest: DeploymentManifest | undefined): void {
-    if (this.closed) return
+    if (this.closed || this.retireMismatchedInitiator(manifest)) return
     const previous = this.manifest
     const next = manifest ?? UNAVAILABLE_MANIFEST
     if (previous === next) return
@@ -233,11 +441,14 @@ export class SshEnvironmentManager {
   get deployment(): DeploymentManifest { return this.manifest }
 
   get capability(): { readonly eligible: boolean; readonly reason?: string } {
+    if (this.initiatorRetired) return { eligible: false, reason: 'initiator-mismatch' }
+    if (this.closed) return { eligible: false, reason: 'remote-unavailable' }
     const gate = this.gate
     return gate.status === 'eligible' ? { eligible: true } : { eligible: false, reason: gate.reason }
   }
 
   private assertOpen(): void {
+    if (this.initiatorRetired) throw new SshEnvironmentError('initiator-mismatch', 'the SSH runtime belongs to another initiator')
     if (this.closed) throw new SshEnvironmentError('remote-unavailable', 'the SSH environment manager is closed')
   }
 
@@ -255,6 +466,7 @@ export class SshEnvironmentManager {
 
   /** The live generation of a deployment connection or personal Root helper. */
   generationOf(environmentId: string, workspace?: string): string {
+    if (this.closed) return 'stale'
     return this.resolved.get(this.helperKey(environmentId, workspace))?.generation ?? 'stale'
   }
 
@@ -263,6 +475,12 @@ export class SshEnvironmentManager {
     const environment = this.manifest.environments.find(entry => entry.environmentId === environmentId)
     if (environment === undefined || environmentDigest(environment) !== expected) {
       throw new SshEnvironmentError('binding-changed', 'the connection changed after admission')
+    }
+  }
+
+  private requireInitiator(environment: RemoteEnvironment): void {
+    if (!sameInitiatorIdentity(this.initiator, environment.personalIdentity?.initiator)) {
+      throw new SshEnvironmentError('initiator-mismatch', 'the SSH environment belongs to another initiator')
     }
   }
 
@@ -275,6 +493,7 @@ export class SshEnvironmentManager {
     if (existing !== undefined) {
       this.requireGate()
       const env = await existing
+      this.assertOpen()
       if (this.openings.get(key) !== existing) throw new SshEnvironmentError('remote-unavailable', 'the Helper generation was superseded')
       try {
         env.assertAlive()
@@ -284,7 +503,13 @@ export class SshEnvironmentManager {
         this.markStale(environmentId, workspace, env.generation)
       }
     }
-    const promise = this.openFresh(environmentId, workspace)
+    const slot: { promise?: Promise<SshEnvironment> } = {}
+    const ownsSlot = () => !this.closed && slot.promise !== undefined && this.openings.get(key) === slot.promise
+    const promise = this.openFresh(environmentId, workspace, {
+      current: ownsSlot,
+      lost: () => { if (ownsSlot() && this.resolved.has(key)) void this.disposeHelper(key).catch(() => {}) },
+    })
+    slot.promise = promise
     this.openings.set(key, promise)
     try {
       const env = await promise
@@ -293,6 +518,12 @@ export class SshEnvironmentManager {
         throw new SshEnvironmentError('remote-unavailable', 'the SSH environment manager is closed')
       }
       if (this.openings.get(key) !== promise) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening was superseded')
+      try {
+        if (this.initiator?.kind === 'windows-openssh') env.assertAlive()
+      } catch {
+        await env.dispose().catch(() => {})
+        throw new SshEnvironmentError('remote-unavailable', 'the Helper connection closed before publication')
+      }
       this.resolved.set(key, env)
       return env
     } catch (error) {
@@ -399,6 +630,7 @@ export class SshEnvironmentManager {
 
   /** The live SFTP generation — a sentinel when none is open. */
   sftpGenerationOf(environmentId: string): string {
+    if (this.closed) return 'stale'
     return this.sftpResolved.get(environmentId)?.generation ?? 'stale'
   }
 
@@ -428,11 +660,18 @@ export class SshEnvironmentManager {
       opening = pending
       this.sftpOpenings.set(environmentId, opening)
     }
-    if (signal === undefined) return await opening
+    const current = opening
+    const resolveCurrent = async (promise: Promise<SftpEnvironment>): Promise<SftpEnvironment> => {
+      const env = await promise
+      this.assertOpen()
+      if (this.sftpOpenings.get(environmentId) !== current) throw new SshEnvironmentError('remote-unavailable', 'the SFTP opening was superseded')
+      return env
+    }
+    if (signal === undefined) return await resolveCurrent(opening)
     const aborted = Promise.withResolvers<never>()
     const abort = () => aborted.reject(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
-    try { return await Promise.race([opening, aborted.promise]) }
+    try { return await resolveCurrent(Promise.race([opening, aborted.promise])) }
     finally { signal.removeEventListener('abort', abort) }
   }
 
@@ -518,7 +757,7 @@ export class SshEnvironmentManager {
         if (this.closed) throw new SshEnvironmentError('remote-unavailable', 'the SSH environment manager is closed')
         openingSignal.throwIfAborted()
       }
-      return { ...env, live: () => sessions.has(session), dispose }
+      return { ...env, live: () => !this.closed && sessions.has(session), dispose }
     } catch (error) {
       disown()
       settled.resolve()
@@ -538,6 +777,7 @@ export class SshEnvironmentManager {
     const environment = this.manifest.environments.find(entry => entry.environmentId === environmentId)
     if (environment === undefined) throw new SshEnvironmentError('unknown-environment', `no manifest environment "${environmentId}"`)
     this.requireGate()
+    this.requireInitiator(environment)
     // The SFTP session is the transfer adapter, not the environment's exec
     // transport: a helper environment that declares `transfer` uses the same
     // alias's SFTP subsystem, and a device may be SFTP-only.
@@ -552,7 +792,7 @@ export class SshEnvironmentManager {
     // Host verification is async: a personal rebind may have landed while it
     // ran, so a browse re-pins the digest before spawning any transport.
     if (purpose === 'files') this.requireEnvironmentDigest(environmentId, expectedDigest)
-    const client = SftpClient.connect(environment.connection.host, { onLoss })
+    const client = this.sftpFactory?.(environment, onLoss) ?? SftpClient.connect(environment.connection.host, { onLoss })
     const cancel = () => client.dispose()
     signal?.addEventListener('abort', cancel, { once: true })
     const timeout = setTimeout(cancel, 15_000)
@@ -582,11 +822,12 @@ export class SshEnvironmentManager {
   }
 
   /** The full ordered admission: gate → transport → isolation → identity → load → mount. */
-  private async openFresh(environmentId: string, bindingPath?: string): Promise<SshEnvironment> {
+  private async openFresh(environmentId: string, bindingPath: string | undefined, lifetime: SshConnectionLifetime): Promise<SshEnvironment> {
     this.assertOpen()
     const environment = this.manifest.environments.find(entry => entry.environmentId === environmentId)
     if (environment === undefined) throw new SshEnvironmentError('unknown-environment', `no manifest environment "${environmentId}"`)
     this.requireGate()
+    this.requireInitiator(environment)
     if (environment.transport !== 'helper') throw new SshEnvironmentError('transport-not-helper', `environment "${environmentId}" uses transport "${environment.transport}"`)
     // A helper installed before full-artifact integrity has no entry point to
     // verify its file set: refuse rather than trust the single-file digest.
@@ -605,6 +846,9 @@ export class SshEnvironmentManager {
     const connection = environment.connection
     let launchEntry = connection.helperPath!
     if (this.personalCustody) {
+      if (this.initiator?.kind === 'windows-openssh' && !lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
+      if (this.verifyHelperArtifact !== undefined) await this.verifyHelperArtifact(environment, this.requireGate())
+      if (this.initiator?.kind === 'windows-openssh' && !lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
       const verified = await verifyHelperEntry(this.exec, connection.host, connection.nodePath!, connection.helperPath!, environment.helper!.treeSha256!)
       const psk = clientPskPlan()
       if (psk.kind === 'fallback' && !verified.current) {
@@ -614,19 +858,25 @@ export class SshEnvironmentManager {
       // the recorded entry so the OpenSSL-to-OpenSSL path is byte-identical.
       if (psk.kind === 'fallback') launchEntry = verified.currentPath
     }
-    const modules = await loadHostSshPackages(this.requireGate()) as Record<string, Record<string, unknown> & { default?: Record<string, unknown> }>
+    const gate = this.requireGate()
+    if (this.initiator?.kind === 'windows-openssh' && !lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
+    const modules = await loadHostSshPackages(gate) as Record<string, Record<string, unknown> & { default?: Record<string, unknown> }>
     const exported = (pkg: string, name: string) => modules[pkg]![name] ?? modules[pkg]!.default?.[name]
+    const config: SshHelperConnectionConfig = {
+      host: connection.host,
+      launch: { kind: 'node-script', node: connection.nodePath! },
+      helper: launchEntry, helperHash: environment.helper!.sha256,
+      workspace,
+    }
+    const custom = this.connectionFactory?.({ environment, config, gate, lifetime })
+    const ssh = custom === undefined ? exported('@deepseek-ai/dsh-ssh', 'SshConnection') : await custom
+    if (this.initiator?.kind === 'windows-openssh' && !lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
     const ctx = new Context()
     const mount = ctx.plugin.bind(ctx) as (plugin: unknown, config?: unknown) => { dispose(): Promise<void> }
     const fibers = [
       mount(SessionProjectionRegistry),
       mount(SandboxPolicyService, { mode: 'read-only', workspaceRoot: workspace }),
-      mount(exported('@deepseek-ai/dsh-ssh', 'SshConnection'), {
-        host: connection.host,
-        launch: { kind: 'node-script', node: connection.nodePath! },
-        helper: launchEntry, helperHash: environment.helper!.sha256,
-        workspace,
-      }),
+      mount(ssh, config),
       mount(exported('@deepseek-ai/dsh-fs-ssh', 'SshFileSystem')),
       mount(exported('@deepseek-ai/dsh-subprocess-ssh', 'SshSubprocessRuntime')),
       mount(exported('@deepseek-ai/dsh-sandbox-ssh', 'SshSandboxProvider')),
@@ -676,33 +926,12 @@ export class SshEnvironmentManager {
    * identity that drifts from the manifest is a refusal, never a hint.
    */
   private async verifyHostIdentity(environment: RemoteEnvironment): Promise<SshHostIdentity> {
-    const { host } = environment.connection
-    let stdout: string
-    try {
-      stdout = (await this.exec('ssh', ['-G', host])).stdout
-    } catch (error) {
-      throw new SshEnvironmentError('host-identity-unverifiable', `ssh -G ${host} failed: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    const identity = parseSshConfig(stdout, { relaxed: this.personalCustody, managedKnownHostsFile: this.managedKnownHostsFile })
-    // A managed `dsh-*` alias that resolves to itself means the Include link
-    // is absent (ADR-0049 §2): refuse with the actionable code.
-    if (this.personalCustody && host.startsWith('dsh-') && identity.hostname === host) {
-      throw new SshEnvironmentError('ssh-config-not-linked', `managed alias "${host}" is not linked into ~/.ssh/config`)
-    }
-    if (environment.personalIdentity !== undefined && (identity.hostname !== environment.personalIdentity.hostname
-      || Number(identity.port) !== environment.personalIdentity.port)) {
-      throw new SshEnvironmentError('host-identity-unverifiable', 'the resolved SSH hostname or port differs from the saved target')
-    }
-    if (identity.user !== environment.account) {
-      throw new SshEnvironmentError('account-mismatch', `manifest account "${environment.account}" but ssh resolves user "${identity.user}"`)
-    }
-    const files = [...identity.knownHostsFiles, ...identity.globalKnownHostsFiles]
-      .filter(file => { try { this.readFile(file); return true } catch { return false } })
-    const { keys, fingerprint } = await hostKeyFingerprint(identity.lookupHost, files, this.exec)
-    if (keys !== 1) throw new SshEnvironmentError('host-identity-unverifiable', `host "${host}" resolves ${keys} known_hosts keys, exactly one required`)
-    if (fingerprint !== environment.hostKey) {
-      throw new SshEnvironmentError('host-key-mismatch', `manifest hostKey "${environment.hostKey}" but known_hosts verifies "${fingerprint ?? 'none'}"`)
-    }
-    return identity
+    return await verifySshHostIdentity(environment, {
+      personalCustody: this.personalCustody,
+      exec: this.exec,
+      managedKnownHostsFile: this.managedKnownHostsFile,
+      readFile: this.readFile,
+      ...(this.mapKnownHostsFile === undefined ? {} : { mapKnownHostsFile: this.mapKnownHostsFile }),
+    })
   }
 }

@@ -182,6 +182,28 @@ describe.skipIf(process.platform === 'win32')('personal config store', () => {
     expect(digest).toMatch(/^[0-9a-f]{64}$/)
   })
 
+  it('toDeploymentManifest binds the effective initiator into personalIdentity when given', () => {
+    const initiator = { kind: 'wsl' as const, distribution: 'Ubuntu 24.04', user: 'dsh' }
+    const { manifest } = toDeploymentManifest(CONFIG(), '/nowhere.json', initiator)
+    expect(manifest.environments[0]!.personalIdentity?.initiator).toEqual(initiator)
+    const { manifest: posix } = toDeploymentManifest(CONFIG(), '/nowhere.json')
+    expect(posix.environments[0]!.personalIdentity?.initiator).toBeUndefined()
+  })
+
+  it('validates and reloads saves using the same effective initiator without persisting it', async () => {
+    const path = join(tmp(), 'remote-personal.json')
+    const initiator = { kind: 'wsl' as const, distribution: 'Ubuntu', user: 'builder' }
+    await expect(savePersonalConfig(path, CONFIG(1), 0, undefined, { ...initiator, user: '' })).rejects.toMatchObject({ code: 'personal-config-invalid' })
+    expect(existsSync(path)).toBe(false)
+    expect(existsSync(path + '.bindings.json')).toBe(false)
+    const saved = await savePersonalConfig(path, CONFIG(1), 0, undefined, initiator)
+    expect(saved.manifest.personalInitiator).toEqual(initiator)
+    expect(saved.manifest.environments[0]?.personalIdentity?.initiator).toEqual(initiator)
+    expect(loadPersonalManifest(path, undefined, initiator).digest).toBe(saved.digest)
+    expect(loadPersonalManifest(path).digest).not.toBe(saved.digest)
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ schemaVersion: 2, revision: 1, environments: [ENV] })
+  })
+
   it('a personal binding roundtrips filePreview and the flag changes the converted digest', async () => {
     const dir = tmp()
     const path = join(dir, 'remotes.json')

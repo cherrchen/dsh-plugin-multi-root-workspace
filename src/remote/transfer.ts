@@ -37,11 +37,15 @@ import type { MultiRootRegistry } from '../registry.ts'
 import { samePath } from '../roots.ts'
 import type { AdmittedLocalRoot, AdmittedRemoteEndpoint, RemoteOperationRequest, RemoteOperationSession } from './contract.ts'
 import {
+  assertWindowsTransferDestination,
   checkTransferRelativePath,
   LocalBinarySink,
   LocalTransferError,
+  sameWindowsLocalFileState,
+  windowsLocalTransferPath,
   type LocalDestinationAuthority,
 } from './local-sink.ts'
+import { openWindowsFileDirectory, type WindowsBoundFile, type WindowsFileDirectory } from '../compat/windows-file-io.ts'
 import {
   isRecord,
   parseRemoteCopyArguments,
@@ -141,7 +145,7 @@ const PENDING_GRACE_MS = 1_000
 /** One total I/O budget, plus a bounded, cancellation-independent cleanup window. */
 class TransferIO {
   private readonly deadline: number
-  constructor(timeoutMs: number, private readonly signal: AbortSignal) { this.deadline = Date.now() + timeoutMs }
+  constructor(timeoutMs: number, private readonly signal: AbortSignal, private readonly current: () => boolean = () => true) { this.deadline = Date.now() + timeoutMs }
 
   async run<T>(action: () => Promise<T>, onInterrupt?: (reason: 'cancelled' | 'transfer-timeout') => void, cleanup = false): Promise<T> {
     // Each cleanup-path call gets its own bounded second. A single window
@@ -153,6 +157,7 @@ class TransferIO {
     const aborted = () => !cleanup && this.signal.aborted
     const failure = () => new RemoteCopyError(aborted() ? 'cancelled' : 'transfer-timeout', 'transfer I/O interrupted')
     if (aborted() || remaining <= 0) throw failure()
+    if (!cleanup && !this.current()) throw new RemoteCopyError('admission-changed', 'the remote initiator reference changed')
     return await new Promise<T>((resolve, reject) => {
       let settled = false
       const finish = (body: () => void) => {
@@ -168,7 +173,11 @@ class TransferIO {
       })
       const timer = setTimeout(interrupt, remaining)
       if (!cleanup) this.signal.addEventListener('abort', interrupt, { once: true })
-      Promise.resolve().then(() => { if (settled) throw failure(); return action() }).then(value => finish(() => resolve(value)), error => finish(() => reject(error)))
+      Promise.resolve().then(() => {
+        if (!cleanup && !this.current()) throw new RemoteCopyError('admission-changed', 'the remote initiator reference changed')
+        if (settled) throw failure()
+        return action()
+      }).then(value => finish(() => resolve(value)), error => finish(() => reject(error)))
     })
   }
 
@@ -363,12 +372,14 @@ function sameAdmission(left: Admitted, right: Admitted): boolean {
     && sameEndpoint(left.destination, right.destination)
 }
 
-async function admit(registry: MultiRootRegistry, request: RemoteCopyRequest, toolName: string): Promise<Admitted> {
+async function admit(registry: MultiRootRegistry, request: RemoteCopyRequest, toolName: string, current: () => boolean): Promise<Admitted> {
   const endpoints: RemoteOperationRequest['endpoints'] = [
     { environmentId: request.from.environmentId, rootId: request.from.rootId },
     { environmentId: request.to.environmentId, rootId: request.to.rootId },
   ]
+  if (!current()) throw new RemoteCopyError('admission-changed', 'the remote initiator reference changed')
   return await registry.withRemoteOperation({ session: request.session, toolName, purpose: 'transfer', endpoints }, operation => {
+    if (!current()) throw new RemoteCopyError('admission-changed', 'the remote initiator reference changed')
     const [source, destination] = operation.endpoints
     if (source === undefined || destination === undefined) {
       throw new RemoteCopyError('invalid-arguments', 'the transfer admission returned fewer than two endpoints')
@@ -456,8 +467,9 @@ async function openSftpEndpoint(ctx: CopyContext, environment: RemoteEnvironment
     root: admission.displayPath,
     ...io.clients(client),
     generation,
-    generationNow: () => owned !== undefined ? (owned.live() ? generation : 'stale')
-      : deps.generationFor?.(environment.environmentId) ?? deps.manager.sftpGenerationOf(environment.environmentId),
+    generationNow: () => !ctx.current() ? 'stale'
+      : owned !== undefined ? (owned.live() ? generation : 'stale')
+        : deps.generationFor?.(environment.environmentId) ?? deps.manager.sftpGenerationOf(environment.environmentId),
   }
 }
 
@@ -466,10 +478,13 @@ async function openSftpEndpoint(ctx: CopyContext, environment: RemoteEnvironment
 /* -------------------------------------------------------------------------- */
 
 interface BoundLocalSource {
-  readonly handle: NativeHandle
+  readonly handle: {
+    read(buffer: Buffer, position: number): number
+    close(): void
+  }
   readonly size: number
-  readonly mtimeMs: number
-  readonly ctimeMs: number
+  /** The source object must still be the observed file with the read state. */
+  isStable(): boolean
 }
 
 /**
@@ -498,7 +513,7 @@ function localRoot(registry: MultiRootRegistry, session: RemoteOperationSession,
 
 /** Walk from a pinned directory handle, refusing symlinks at every component. */
 function openLocalSource(root: string, relativePath: string, maxBytes: number, registered: boolean): BoundLocalSource {
-  if (process.platform === 'win32') throw new RemoteCopyError('local-platform-unsupported', 'local transfer requires POSIX directory handles')
+  if (process.platform === 'win32') return openWindowsLocalSource(root, relativePath, maxBytes)
   let rootReal: string
   try { rootReal = realpathSync(root) } catch {
     throw new RemoteCopyError('local-root-unavailable', 'the granted local root is unavailable')
@@ -528,9 +543,68 @@ function openLocalSource(root: string, relativePath: string, maxBytes: number, r
     }
     if (size > maxBytes) throw new RemoteCopyError('source-too-large', 'the local source exceeds the transfer budget')
     handles.pop()
-    return { handle, size, mtimeMs, ctimeMs }
+    return {
+      handle: {
+        read: (buffer: Buffer, position: number) => handle.read(buffer, position),
+        close: () => handle.close(),
+      },
+      size,
+      isStable: () => {
+        const after = handle.posixFileState!()
+        return after.size === size && after.mtimeMs === mtimeMs && after.ctimeMs === ctimeMs
+      },
+    }
   } finally {
     for (const handle of handles.reverse()) handle.close()
+  }
+}
+
+/**
+ * The Windows local source: the parent opens as a pinned directory, the file
+ * itself must be a single-link non-reparse regular object verified by handle,
+ * and stability is the same live object re-proven at its name and state.
+ */
+function openWindowsLocalSource(root: string, relativePath: string, maxBytes: number): BoundLocalSource {
+  const path = windowsLocalTransferPath(root, relativePath)
+  let directory: WindowsFileDirectory
+  try {
+    directory = openWindowsFileDirectory(path.parent)
+  } catch {
+    throw new RemoteCopyError('local-root-unavailable', 'the local source is unavailable or redirected')
+  }
+  let file: WindowsBoundFile
+  try {
+    file = directory.openRead(path.name)
+  } catch (error) {
+    try { directory.close() } catch { /* release the pin on a refused source */ }
+    throw new RemoteCopyError('source-not-regular', `the local source is unavailable or redirected: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  try {
+    const before = file.state()
+    if (before.size > BigInt(maxBytes)) {
+      throw new RemoteCopyError('source-too-large', 'the local source exceeds the transfer budget')
+    }
+    return {
+      size: Number(before.size),
+      handle: {
+        read: (buffer: Buffer, position: number) => file.read(buffer, position),
+        close() {
+          try { file.close() } catch { /* close must not override the transfer result */ }
+          try { directory.close() } catch { /* best effort */ }
+        },
+      },
+      isStable() {
+        try {
+          file.assertAt(path.name)
+          return sameWindowsLocalFileState(before, file.state())
+        } catch {
+          return false
+        }
+      },
+    }
+  } catch (error) {
+    try { file.close() } finally { directory.close() }
+    throw error
   }
 }
 
@@ -743,6 +817,7 @@ class RemoteStage {
   async cleanup(): Promise<'removed' | 'residual'> {
     if (this.endpoint.generationNow() !== this.endpoint.generation) return 'residual'
     try { await assertRemoteParent(this.endpoint.cleanupClient, this.endpoint.root, this.parent) } catch { return 'residual' }
+    if (this.endpoint.generationNow() !== this.endpoint.generation) return 'residual'
     try { await this.endpoint.cleanupClient.remove(this.path); return 'removed' } catch (error) {
       return error instanceof SftpStatusError && error.code === SSH_FX_NO_SUCH_FILE ? 'removed' : 'residual'
     }
@@ -766,6 +841,7 @@ interface CopyContext {
   readonly prepared: Admitted
   readonly stage: (stage: RemoteCopyStage) => void | Promise<void>
   readonly fail: (code: string, stage: RemoteCopyStage, extra?: Partial<RemoteCopyResult>) => RemoteCopyResult
+  readonly current: () => boolean
   readonly base: { readonly operationId: string; readonly from: string; readonly to: string }
 }
 
@@ -803,8 +879,7 @@ async function copyLocalToRemote(ctx: CopyContext, destinationEnvironment: Remot
     }
     await staging.finish()
     await ctx.stage('staging')
-    const after = source.handle.posixFileState!()
-    if (digest.bytes !== source.size || after.size !== source.size || after.mtimeMs !== source.mtimeMs || after.ctimeMs !== source.ctimeMs) {
+    if (digest.bytes !== source.size || !source.isStable()) {
       stagingStatus = await staging.cleanup()
       return ctx.fail('source-changed', 'staging', { bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
@@ -813,10 +888,14 @@ async function copyLocalToRemote(ctx: CopyContext, destinationEnvironment: Remot
       return ctx.fail('verify-mismatch', 'verify', { bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
     await ctx.stage('verify')
-    const again = await ctx.io.run(() => admit(ctx.registry, ctx.request, ctx.toolName)).catch(() => undefined)
+    const again = await ctx.io.run(() => admit(ctx.registry, ctx.request, ctx.toolName, ctx.current)).catch(() => undefined)
     if (ctx.signal.aborted || again === undefined || !sameAdmission(ctx.prepared, again) || endpoint.generationNow() !== endpoint.generation) {
       stagingStatus = await staging.cleanup()
       return ctx.fail(ctx.signal.aborted ? 'cancelled' : 'admission-changed', 'publish', { status: 'cancelled', bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
+    }
+    if (!ctx.current()) {
+      stagingStatus = await staging.cleanup()
+      return ctx.fail('admission-changed', 'publish', { status: 'cancelled', bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
     let published: 'removed' | 'residual'
     try { published = await staging.publish() } catch (error) {
@@ -857,7 +936,7 @@ async function copyRemoteToLocal(ctx: CopyContext, sourceEnvironment: RemoteEnvi
   catch (error) { return ctx.fail(codeOf(error), 'preflight') }
   const digest = new Digest()
   let source: RemoteSource | undefined
-  let sink: LocalBinarySink | undefined
+  let sink: ReturnType<typeof LocalBinarySink.open> | undefined
   let stagingStatus: RemoteCopyStaging = 'none'
   let committed = false
   try {
@@ -893,18 +972,25 @@ async function copyRemoteToLocal(ctx: CopyContext, sourceEnvironment: RemoteEnvi
       return ctx.fail('verify-mismatch', 'verify', { bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
     await ctx.stage('verify')
-    const again = await ctx.io.run(() => admit(ctx.registry, ctx.request, ctx.toolName)).catch(() => undefined)
+    const again = await ctx.io.run(() => admit(ctx.registry, ctx.request, ctx.toolName, ctx.current)).catch(() => undefined)
     let authorityAgain: LocalDestinationAuthority | undefined
     try {
       authorityAgain = ctx.registry.localTransferDestination(
         ctx.request.session.header.cwd, ctx.request.to.rootId, ctx.prepared.effectiveMode, ctx.toolName,
         again?.destination.localRoot,
       )
+      if (process.platform === 'win32') {
+        assertWindowsTransferDestination(authorityAgain, ctx.request.to.relativePath)
+      }
     } catch { authorityAgain = undefined }
     if (ctx.signal.aborted || again === undefined || authorityAgain === undefined || !sameAdmission(ctx.prepared, again)
       || authorityAgain.root !== authority.root || endpoint.generationNow() !== endpoint.generation) {
       stagingStatus = sink.cleanup()
       return ctx.fail(ctx.signal.aborted ? 'cancelled' : 'admission-changed', 'publish', { status: 'cancelled', bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
+    }
+    if (!ctx.current()) {
+      stagingStatus = sink.cleanup()
+      return ctx.fail('admission-changed', 'publish', { status: 'cancelled', bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
     try { stagingStatus = sink.publish() } catch (error) {
       if (error instanceof LocalTransferError && error.code === 'publish-unverified') {
@@ -991,11 +1077,15 @@ async function copyRemoteToRemote(ctx: CopyContext): Promise<RemoteCopyResult> {
       return ctx.fail('verify-mismatch', 'verify', { bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
     await ctx.stage('verify')
-    const again = await ctx.io.run(() => admit(ctx.registry, ctx.request, ctx.toolName)).catch(() => undefined)
+    const again = await ctx.io.run(() => admit(ctx.registry, ctx.request, ctx.toolName, ctx.current)).catch(() => undefined)
     if (ctx.signal.aborted || again === undefined || !sameAdmission(ctx.prepared, again)
       || from.generationNow() !== from.generation || to.generationNow() !== to.generation) {
       stagingStatus = await stage.cleanup()
       return ctx.fail(ctx.signal.aborted ? 'cancelled' : 'admission-changed', 'publish', { status: 'cancelled', bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
+    }
+    if (!ctx.current()) {
+      stagingStatus = await stage.cleanup()
+      return ctx.fail('admission-changed', 'publish', { status: 'cancelled', bytes: digest.bytes, sha256: digest.sha256, staging: stagingStatus })
     }
     try { stagingStatus = await stage.publish() } catch (error) {
       if (error instanceof SftpConnectionLost) {
@@ -1094,13 +1184,13 @@ async function enrichCopyCandidates(
 }
 
 /** `runRemoteCopy` — the staged, direction-aware copy. */
-export async function runRemoteCopy(
-  registry: MultiRootRegistry, deps: RemoteCopyDeps, request: RemoteCopyRequest, toolName: string, signal: AbortSignal,
+async function runRemoteCopyOnce(
+  registry: MultiRootRegistry, deps: RemoteCopyDeps, request: RemoteCopyRequest, toolName: string, signal: AbortSignal, current: () => boolean,
 ): Promise<RemoteCopyResult> {
   const budgets = deps.manager.deployment.environments
     .filter(env => env.environmentId === request.from.environmentId || env.environmentId === request.to.environmentId)
     .flatMap(env => env.transfer === undefined ? [] : [env.transfer.timeoutMs])
-  const io = new TransferIO(budgets.length === 0 ? 60_000 : Math.min(...budgets), signal)
+  const io = new TransferIO(budgets.length === 0 ? 60_000 : Math.min(...budgets), signal, current)
   const stage = async (name: RemoteCopyStage) => { await io.run(async () => { await deps.onStage?.(name) }) }
   let operationId = 'none'
   const base = () => ({ operationId, from: endpointLabel(request.from), to: endpointLabel(request.to) })
@@ -1112,7 +1202,10 @@ export async function runRemoteCopy(
     fromRelativePath: request.from.relativePath,
     toRelativePath: request.to.relativePath,
   }
-  const fail = (code: string, stageName: RemoteCopyStage, extra: Partial<RemoteCopyResult> = {}): RemoteCopyResult => {
+  const fail = (codeInput: string, stageName: RemoteCopyStage, extraInput: Partial<RemoteCopyResult> = {}): RemoteCopyResult => {
+    const revoked = !current() && extraInput.status !== 'unknown'
+    const code = revoked ? 'admission-changed' : codeInput
+    const extra = revoked ? { ...extraInput, status: 'cancelled' as const } : extraInput
     const status = extra.status === undefined || extra.status === 'committed' ? 'failed' : extra.status
     if (code === 'local-root-unavailable') guidance.localRootIds ??= localRootCandidates(registry, request.session.header.cwd)
     const text = copyFailureGuidance(code, status, guidance)
@@ -1122,6 +1215,7 @@ export async function runRemoteCopy(
       hint: extra.hint ?? text.hint,
     })
   }
+  if (!current()) return fail('admission-changed', 'admission', { status: 'cancelled' })
   if (signal.aborted) return fail('cancelled', 'admission')
   const sourceLocal = request.from.environmentId === 'local'
   const destinationLocal = request.to.environmentId === 'local'
@@ -1132,7 +1226,7 @@ export async function runRemoteCopy(
   if (sourceLocal && destinationLocal) return fail('direction-unsupported', 'admission')
 
   let prepared: Admitted
-  try { prepared = await io.run(() => admit(registry, request, toolName)) }
+  try { prepared = await io.run(() => admit(registry, request, toolName, current)) }
   catch (error) {
     const code = codeOf(error)
     await enrichCopyCandidates(registry, request, toolName, guidance, code)
@@ -1144,7 +1238,7 @@ export async function runRemoteCopy(
   try { await stage('admission') } catch (error) { return fail(codeOf(error), 'admission') }
   if (signal.aborted) return fail('cancelled', 'admission')
   const ctx: CopyContext = {
-    registry, deps, request, toolName, signal, io, prepared, stage, fail, disposeEndpoints: [],
+    registry, deps, request, toolName, signal, io, prepared, stage, fail, current, disposeEndpoints: [],
     base: { operationId, from: endpointLabel(request.from), to: endpointLabel(request.to) },
   }
   try {
@@ -1163,6 +1257,25 @@ export async function runRemoteCopy(
     return await copyRemoteToRemote(ctx)
   } finally {
     await Promise.allSettled(ctx.disposeEndpoints.map(dispose => dispose()))
+  }
+}
+
+/** Bind one copy to the initiator reference admitted at entry; reference drift revokes every later admission and I/O step. */
+export async function runRemoteCopy(
+  registry: MultiRootRegistry, deps: RemoteCopyDeps, request: RemoteCopyRequest, toolName: string, signal: AbortSignal,
+): Promise<RemoteCopyResult> {
+  const bound = registry.remoteInitiator
+  const revoked = new AbortController()
+  const current = () => {
+    if (registry.remoteInitiator !== bound) revoked.abort()
+    return !revoked.signal.aborted
+  }
+  const off = registry.onRemoteChange?.(() => { current() })
+  try {
+    current()
+    return await runRemoteCopyOnce(registry, deps, request, toolName, AbortSignal.any([signal, revoked.signal]), current)
+  } finally {
+    off?.()
   }
 }
 

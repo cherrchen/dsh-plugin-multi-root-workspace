@@ -79,6 +79,7 @@ const hostConfig: UserConfig = {
     'windows-runner': 'src/windows-runner.ts',
     'remote-tools': 'src/remote/tools.ts',
     'install-ssh-deps': 'src/remote/install-ssh-deps.ts',
+    'wsl-deployment': 'src/remote/initiator/wsl-deployment.ts',
   },
   tsconfig: 'tsconfig.host.json',
   outDir: 'lib',
@@ -89,8 +90,16 @@ const hostConfig: UserConfig = {
   dts: false,
   clean: false,
   deps: {
-    neverBundle: (specifier: string) => productionPackages.has(packageName(specifier)),
+    neverBundle: (specifier: string) => specifier !== '@deepseek-ai/dsh-ssh/protocol' && (productionPackages.has(packageName(specifier)) || specifier === '@deepseek-ai/dsh-session-projection'),
+    alwaysBundle: (specifier: string) => specifier === '@deepseek-ai/dsh-ssh/protocol',
   },
+}
+
+const wslBridgeConfig: UserConfig = {
+  ...hostConfig,
+  name: `${PACKAGE_NAME}/wsl-bridge`,
+  entry: { 'wsl-bridge': 'src/remote/initiator/wsl-bridge-entry.ts' },
+  outputOptions: { codeSplitting: false },
 }
 
 const clientConfig: UserConfig = {
@@ -127,7 +136,7 @@ const clientConfig: UserConfig = {
   },
 }
 
-export default defineConfig([hostConfig, clientConfig])
+export default defineConfig([hostConfig, wslBridgeConfig, clientConfig])
 
 function packageName(specifier: string): string {
   if (!specifier.startsWith('@')) return specifier.split('/')[0] ?? specifier

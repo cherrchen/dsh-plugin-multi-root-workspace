@@ -282,6 +282,51 @@ describe.skipIf(process.platform === 'win32')('personal endpoint behaviours (R1/
       { exec })).rejects.toMatchObject({ code: 'host-key-mismatch' })
   })
 
+  it('refuses to commit an ssh-config save when the effective initiator changed mid-flight', async () => {
+    const { registry, personalPath } = world()
+    await savePersonalConfig(personalPath, CONFIG([SSH_CONFIG_ENV]), 0)
+    let initiator: MultiRootRegistry['remoteInitiator'] = { kind: 'windows-openssh' }
+    Object.defineProperty(registry, 'remoteInitiator', { get: () => initiator })
+    const exec: ExecFile = async (file, args) => {
+      if (args[0] === '-G') {
+        initiator = { kind: 'wsl', distribution: 'Ubuntu', user: 'builder' }
+        return { stdout: 'user builder\nhostname build.internal\nport 22\nuserknownhostsfile /u/.ssh/known_hosts\n', stderr: '' }
+      }
+      if (args[0] === '-F') return { stdout: 'build.internal ssh-ed25519 AAAAKEY\n', stderr: '' }
+      return { stdout: `256 ${SSH_CONFIG_ENV.hostKey} (ED25519)\n`, stderr: '' }
+    }
+    await expect(handlePersonalEndpoint(undefined as never, registry, '/w', {
+      endpoint: 'sshEnvironmentSave', sessionId: 's', intent: 'update', revision: 0,
+      fingerprint: SSH_CONFIG_ENV.hostKey,
+      environment: {
+        environmentId: SSH_CONFIG_ENV.environmentId, platform: 'linux',
+        endpoint: SSH_CONFIG_ENV.endpoint, credential: { kind: 'ssh-config', alias: 'devbox' }, displayName: 'changed',
+      },
+    }, { exec })).rejects.toMatchObject({ code: 'personal-config-conflict' })
+    expect(loadPersonalConfig(personalPath)).toMatchObject({ revision: 0, environments: [SSH_CONFIG_ENV] })
+  })
+
+  it('commits an ssh-config save while the effective initiator stays unchanged', async () => {
+    const { registry, personalPath } = world()
+    await savePersonalConfig(personalPath, CONFIG([SSH_CONFIG_ENV]), 0)
+    const initiator: MultiRootRegistry['remoteInitiator'] = { kind: 'windows-openssh' }
+    Object.defineProperty(registry, 'remoteInitiator', { get: () => initiator })
+    const exec: ExecFile = async (file, args) => {
+      if (args[0] === '-G') return { stdout: 'user builder\nhostname build.internal\nport 22\nuserknownhostsfile /u/.ssh/known_hosts\n', stderr: '' }
+      if (args[0] === '-F') return { stdout: 'build.internal ssh-ed25519 AAAAKEY\n', stderr: '' }
+      return { stdout: `256 ${SSH_CONFIG_ENV.hostKey} (ED25519)\n`, stderr: '' }
+    }
+    await handlePersonalEndpoint(undefined as never, registry, '/w', {
+      endpoint: 'sshEnvironmentSave', sessionId: 's', intent: 'update', revision: 0,
+      fingerprint: SSH_CONFIG_ENV.hostKey,
+      environment: {
+        environmentId: SSH_CONFIG_ENV.environmentId, platform: 'linux',
+        endpoint: SSH_CONFIG_ENV.endpoint, credential: { kind: 'ssh-config', alias: 'devbox' }, displayName: 'changed',
+      },
+    }, { exec })
+    expect(loadPersonalConfig(personalPath)).toMatchObject({ revision: 1 })
+  })
+
   it('an alias scan returns the known_hosts fingerprint and the resolved endpoint', async () => {
     const { registry, personalPath } = world()
     writeConfig(personalPath, CONFIG([]))
@@ -426,7 +471,10 @@ describe.skipIf(process.platform === 'win32')('personal endpoint behaviours (R1/
     writeFileSync(join(credentialRoot, 'known_hosts'), `build.internal ssh-ed25519 ${serverKey}\n`, { mode: 0o600 })
     const env = { ...MANAGED, hostKey: 'SHA256:' + fingerprint, credential: { kind: 'managed' as const, credentialId: '' } }
     env.credential = { kind: 'managed', credentialId: JSON.parse(readFileSync(join(credentialRoot, 'credentials.json'), 'utf8'))[0].id }
-    writeConfig(personalPath, { ...saved, environments: [env] })
+    // Match the real store's atomic publication instead of relying on an mtime tick.
+    const nextPath = `${personalPath}.next`
+    writeConfig(nextPath, { ...saved, environments: [env] })
+    renameSync(nextPath, personalPath)
     await expect(handlePersonalEndpoint(undefined as never as Context, registry, '/w',
       { endpoint: 'sshAccessKeyInstall', sessionId: 's', revision: 0, environmentId: 'dev-box' }, { exec }))
       .rejects.toThrowError(/remote refused the key/)
@@ -637,9 +685,11 @@ printf %s HELPER-BYTES > "$lib/helper.js"
     expect(exec).toHaveBeenCalledTimes(3)
   })
 
-  it.each(['saved', 'conflict', 'write failure'] as const)('records remote completion separately from Host outcome %s', async outcome => {
+  it.each(['saved', 'conflict', 'write failure', 'initiator changed'] as const)('records remote completion separately from Host outcome %s', async outcome => {
     const { registry, personalPath } = world()
     writeConfig(personalPath, CONFIG())
+    let initiator: MultiRootRegistry['remoteInitiator'] = { kind: 'windows-openssh' }
+    Object.defineProperty(registry, 'remoteInitiator', { get: () => initiator })
     const ctx = new Context()
     const release = '0.2.2-rc.5'
     ctx.provide('multiRootCompat', { report: { release, verdict: 'supported' } } as never)
@@ -649,6 +699,7 @@ printf %s HELPER-BYTES > "$lib/helper.js"
     const helperHash = hashServerKey('sha256').update('HELPER-BYTES').digest('hex')
     const exec = fakeHelper(helperHash, { 'entry-generation': () => {
       if (outcome === 'conflict') writeConfig(personalPath, { ...CONFIG(), revision: 1 })
+      if (outcome === 'initiator changed') initiator = { kind: 'wsl', distribution: 'Ubuntu', user: 'builder' }
       if (outcome === 'write failure') { rmSync(personalPath); writeFileSync(personalPath, 'secret config bytes') }
       return { written: true }
     } })
@@ -659,11 +710,12 @@ printf %s HELPER-BYTES > "$lib/helper.js"
     } else {
       const failure = await result.catch((error: unknown) => error)
       expect(failure).toMatchObject({
-        code: outcome === 'conflict' ? 'personal-config-conflict' : 'helper-config-commit',
+        code: outcome === 'write failure' ? 'helper-config-commit' : 'personal-config-conflict',
         details: { stage: 'config-commit', remoteState: 'verified', registration: 'unconfirmed', retryable: false },
       })
       expect(JSON.stringify(failure)).not.toContain('secret')
     }
+    if (outcome === 'initiator changed') expect(loadPersonalConfig(personalPath)).toMatchObject({ revision: 0, environments: [MANAGED] })
     expect(exec.mock.calls.filter(([, args]) => args.at(-1)!.includes('mkdirSync'))).toHaveLength(1)
     await ctx.fiber.dispose()
   })
@@ -912,6 +964,77 @@ describe.skipIf(process.platform === 'win32')('the personal plane digest rebind 
     expect(follower.registry.remoteStatus.state).toBe('ready')
     expect(planeOf(owner).manifestDigest).not.toBe(digest1)
     expect(planeOf(follower).manifestDigest).toBe(planeOf(owner).manifestDigest)
+  })
+
+  it('binds the effective initiator into the shared manifest digest', async () => {
+    const personalPath = join(fixture.base, 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'cred')
+    const base: PersonalConfig = { ...CONFIG(), environments: [{ ...MANAGED, helper: null }] }
+    writeConfig(personalPath, base)
+
+    const mount = async (): Promise<RegistryStack> => {
+      const stack = await mountRegistryStack(join(fixture.base, 'store'), {
+        remoteEnvironments: { enabled: false, personalPath, credentialRoot },
+      }, {
+        allowUserOwnedRemoteManifestForTesting: true,
+        beforeGate: async ctx => {
+          await ctx.plugin(Projections)
+          await ctx.plugin(Sessions)
+          await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
+        },
+      })
+      stacks.push(stack)
+      await stack.registry.refresh(fixture.workspace)
+      return stack
+    }
+
+    const openSsh = { kind: 'windows-openssh' as const }
+    const owner = await mount()
+    await owner.registry.configureRemote({ enabled: true, mode: 'personal', initiator: openSsh })
+    expect(owner.registry.remoteStatus.state).toBe('ready')
+
+    const follower = await mount()
+    expect(follower.registry.authority.kind).toBe('follower')
+    await follower.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'windows-openssh' } })
+    expect(follower.registry.remoteStatus.state).toBe('ready')
+    expect(planeOf(follower).manifestDigest).toBe(planeOf(owner).manifestDigest)
+    await expect(follower.registry.remoteList(fixture.workspace)).resolves.toMatchObject({ grants: expect.any(Array) })
+    // The attested manifest carries the initiator at the root and inside
+    // every environment's personal identity.
+    expect(planeOf(owner).manifest?.personalInitiator).toEqual(openSsh)
+    expect(planeOf(owner).manifest?.environments[0]?.personalIdentity?.initiator).toEqual(openSsh)
+
+    const reopen = vi.spyOn(planeOf(owner), 'openOwner')
+    const drop = vi.spyOn(planeOf(follower), 'dropFollower')
+    const connect = vi.spyOn(planeOf(follower), 'connectFollower')
+
+    // A semantically equal initiator is not a rebind: nothing tears down.
+    await owner.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'windows-openssh' } })
+    await follower.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'windows-openssh' } })
+    expect(reopen).not.toHaveBeenCalled()
+    expect(drop).not.toHaveBeenCalled()
+    expect(connect).not.toHaveBeenCalled()
+
+    // The personal bytes never changed; only the owner's effective initiator
+    // did, which re-digests the attested manifest.
+    await owner.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'wsl', distribution: 'Ubuntu', user: 'ci' } })
+    expect(owner.registry.remoteStatus.state).toBe('ready')
+    expect(reopen).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(planeOf(follower).client).toBeUndefined())
+    await expect(follower.registry.remoteList(fixture.workspace)).rejects.toMatchObject({ code: 'remote-unavailable' })
+    expect(follower.registry.remoteStatus.state).toBe('config-digest-mismatch')
+
+    // A follower attesting a different initiator cannot complete the hello
+    // until its identity matches the owner's exactly.
+    await follower.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'wsl', distribution: 'Ubuntu', user: 'other' } })
+    expect(follower.registry.remoteStatus.state).toBe('config-digest-mismatch')
+    await follower.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'wsl', distribution: 'Debian', user: 'ci' } })
+    expect(follower.registry.remoteStatus.state).toBe('config-digest-mismatch')
+    await follower.registry.configureRemote({ enabled: true, mode: 'personal', initiator: { kind: 'wsl', distribution: 'Ubuntu', user: 'ci' } })
+    expect(follower.registry.remoteStatus.state).toBe('ready')
+    expect(planeOf(follower).manifestDigest).toBe(planeOf(owner).manifestDigest)
+    await expect(follower.registry.remoteList(fixture.workspace)).resolves.toMatchObject({ manifestDigest: planeOf(owner).manifestDigest })
+    expect(planeOf(follower).manifest?.environments[0]?.personalIdentity?.initiator).toEqual({ kind: 'wsl', distribution: 'Ubuntu', user: 'ci' })
   })
 })
 

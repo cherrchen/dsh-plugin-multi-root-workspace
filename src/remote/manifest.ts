@@ -7,10 +7,11 @@
  */
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, type Stats } from 'node:fs'
-import { dirname, isAbsolute } from 'node:path'
+import { dirname, isAbsolute, win32 } from 'node:path'
 import { z } from 'zod'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { isCanonicallyUnder, primaryKey } from '../roots.ts'
+import { sameInitiatorIdentity, windowsInitiatorIdentitySchema } from './initiator/identity.ts'
 import { REMOTE_FILES_LIMITS } from './files-contract.ts'
 
 export class ManifestError extends Error {
@@ -55,6 +56,7 @@ const environmentSchema = z.object({
     hostname: z.string().min(1),
     port: z.number().int().min(1).max(65535),
     credentialDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    initiator: windowsInitiatorIdentitySchema.optional(),
   }).strict().optional(),
   platform: z.string().min(1),
   account: z.string().min(1).max(64),
@@ -122,6 +124,8 @@ export const bindingSchema = z.object({
 const manifestSchema = z.object({
   schemaVersion: z.literal(1),
   configVersion: z.string().min(1).max(128),
+  /** Personal initiator attestation, including when there are no environments. */
+  personalInitiator: windowsInitiatorIdentitySchema.optional(),
   environments: z.array(environmentSchema),
   bindings: z.array(bindingSchema),
   /** A broker-global budget applied to every environment-bound request. */
@@ -155,6 +159,10 @@ function canonicalJson(value: unknown): string {
 const sha256hex = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** sha256 of the parsed manifest's canonical JSON. */
+export function deploymentManifestCanonicalJson(manifest: DeploymentManifest): string {
+  return canonicalJson(manifest)
+}
+
 export function manifestDigest(manifest: DeploymentManifest): string {
   return sha256hex(canonicalJson(manifest))
 }
@@ -190,7 +198,7 @@ function pathNested(left: string, right: string): boolean {
  * @param manifestPath - used for messages only; protection lives in {@link loadDeploymentManifest}.
  * @returns the manifest plus the digest both Host sides must agree on.
  */
-export function parseDeploymentManifest(text: string, manifestPath: string, options?: { personal?: boolean }): { manifest: DeploymentManifest; digest: string } {
+export function parseDeploymentManifest(text: string, manifestPath: string, options?: { personal?: boolean; windowsPrimary?: boolean }): { manifest: DeploymentManifest; digest: string } {
   let data: unknown
   try {
     data = JSON.parse(text)
@@ -202,10 +210,16 @@ export function parseDeploymentManifest(text: string, manifestPath: string, opti
     throw new ManifestError('invalid-manifest', `${manifestPath}: ${parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`)
   }
   const manifest = parsed.data
+  if (manifest.personalInitiator !== undefined && options?.personal !== true) {
+    throw new ManifestError('invalid-manifest', 'personalInitiator is reserved for personal SSH connections')
+  }
   const byId = new Map<string, RemoteEnvironment>()
   for (const environment of manifest.environments) {
     if (environment.personalIdentity !== undefined && options?.personal !== true) {
       throw new ManifestError('invalid-manifest', 'personalIdentity is reserved for personal SSH connections')
+    }
+    if (!sameInitiatorIdentity(manifest.personalInitiator, environment.personalIdentity?.initiator)) {
+      throw new ManifestError('invalid-manifest', 'environment initiator does not match the personal manifest')
     }
     if (environment.platform === 'win32' || environment.platform === 'windows') {
       throw new ManifestError('windows-target-unsupported', `environment "${environment.environmentId}": Windows targets are unsupported in this gate`)
@@ -246,17 +260,20 @@ export function parseDeploymentManifest(text: string, manifestPath: string, opti
     if (byId.has(environment.environmentId)) throw new ManifestError('duplicate-environment', `duplicate environmentId "${environment.environmentId}"`)
     byId.set(environment.environmentId, environment)
   }
+  const windowsPrimary = options?.personal === true && options.windowsPrimary === true
+  const absolutePrimary = (primary: string): boolean => windowsPrimary ? win32.isAbsolute(primary) : isAbsolute(primary)
+  const logicalPrimaryKey = (primary: string): string => windowsPrimary ? win32.resolve(primary).toLowerCase() : primaryKey(primary)
   const seen = new Set<string>()
   const byPrimary = new Map<string, RemoteBinding[]>()
   for (const binding of manifest.bindings) {
     if (binding.bindingId !== undefined && options?.personal !== true) {
       throw new ManifestError('invalid-manifest', 'bindingId is reserved for personal Workspace bindings')
     }
-    if (!isAbsolute(binding.primary)) throw new ManifestError('invalid-manifest', `binding primary must be an absolute local path: ${JSON.stringify(binding.primary)}`)
+    if (!absolutePrimary(binding.primary)) throw new ManifestError('invalid-manifest', `binding primary must be an absolute local path: ${JSON.stringify(binding.primary)}`)
     checkRemotePath(binding.path)
     const environment = byId.get(binding.environmentId)
     if (environment === undefined) throw new ManifestError('unknown-environment', `binding "${binding.rootId}" names unknown environment "${binding.environmentId}"`)
-    const key = `${primaryKey(binding.primary)} ${binding.environmentId} ${binding.rootId}`
+    const key = `${logicalPrimaryKey(binding.primary)} ${binding.environmentId} ${binding.rootId}`
     if (seen.has(key)) throw new ManifestError('duplicate-binding', `duplicate binding ${key}`)
     seen.add(key)
     if (new Set(binding.actions).size !== binding.actions.length) {
@@ -276,7 +293,7 @@ export function parseDeploymentManifest(text: string, manifestPath: string, opti
       && Buffer.byteLength(binding.path, 'utf8') > REMOTE_FILES_LIMITS.pathBytes) {
       throw new ManifestError('invalid-manifest', `binding "${binding.rootId}" declares directoryListing but its root path exceeds ${REMOTE_FILES_LIMITS.pathBytes} bytes`)
     }
-    const primary = primaryKey(binding.primary)
+    const primary = logicalPrimaryKey(binding.primary)
     const list = byPrimary.get(primary) ?? []
     list.push(binding)
     byPrimary.set(primary, list)

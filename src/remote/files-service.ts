@@ -93,6 +93,7 @@ export interface RemoteFilesManager {
    * on test doubles, which then count as ungated.
    */
   readonly capability?: { readonly eligible: boolean } | undefined
+  readonly filesAvailable?: boolean
   openFilesSftp(environmentId: string, signal: AbortSignal, expectedDigest: string): Promise<SftpEnvironment & { live(): boolean }>
 }
 
@@ -189,7 +190,7 @@ export class RemoteFilesService {
   /** Whether one binding may be browsed RIGHT NOW — the explicit opt-in and live capability gate. */
   supports(environmentId: string, binding: RemoteBinding): boolean {
     if (!this.live || typeof this.manager.openFilesSftp !== 'function') return false
-    if (this.manager.capability !== undefined && !this.manager.capability.eligible) return false
+    if (this.manager.filesAvailable === false || this.manager.capability?.eligible === false) return false
     return this.registry.remoteManifest?.environments.some(entry => entry.environmentId === environmentId) === true
       && binding.directoryListing === 'stable-path'
   }
@@ -994,7 +995,7 @@ export class RemoteFilesService {
         // (Helper-less channel gone, broker demoted) may not announce a
         // matching token — listings AND authorization waits fail identically.
         // Manager-shaped fixtures without `capability` stay admitted.
-        if (binding.directoryListing !== 'stable-path' || this.manager.capability?.eligible === false) {
+        if (binding.directoryListing !== 'stable-path' || this.manager.capability?.eligible === false || this.manager.filesAvailable === false) {
           throw new RemoteFilesError('capability-unsupported')
         }
         // The preview gate is enforced AT THE OPERATION, not only where the

@@ -5,7 +5,8 @@
  * loss reporting as `SftpConnectionLost` — every pending request rejects on
  * loss and no request is ever retried.
  */
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcessByStdio, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
 import { REMOTE_FILE_PREVIEW_LIMITS, REMOTE_FILES_DOWNLOAD_LIMITS, REMOTE_FILES_LIMITS, validRemoteName, type RemoteEntry, type RemoteFilesListing } from './files-contract.ts'
 
 export class SftpStatusError extends Error {
@@ -154,33 +155,37 @@ export class SftpClient {
   private readonly child
   private readonly onLoss: (error: SftpConnectionLost) => void
 
-  private constructor(ssh: string, alias: string, onLoss: (error: SftpConnectionLost) => void, configFile?: string) {
+  private constructor(child: ChildProcessWithoutNullStreams | ChildProcessByStdio<Writable, Readable, null>, onLoss: (error: SftpConnectionLost) => void, private readonly fixedErrors = false) {
     this.onLoss = onLoss
+    this.child = child
+    this.child.stderr?.resume()
+    this.child.stdout.on('data', (chunk: Buffer) => this.feed(chunk))
+    const lose = (why: string) => this.lost(new SftpConnectionLost(why))
+    this.child.on('error', error => lose(fixedErrors ? 'sftp transport error' : `sftp transport error: ${error.message}`))
+    this.child.on('close', (code, signal) => lose(`sftp transport closed: code ${String(code)} signal ${String(signal)}`))
+    this.child.stdout.on('end', () => lose('sftp transport EOF'))
+    // Writing to a killed ssh's stdin raises EPIPE on the pipe, not on the
+    // child — without this listener the host process dies on 'error' event.
+    this.child.stdin.on('error', error => lose(fixedErrors ? 'sftp transport write failed' : `sftp transport write failed: ${error.message}`))
+  }
+
+  static connect(alias: string, options: { ssh?: string; configFile?: string; onLoss?: (error: SftpConnectionLost) => void } = {}): SftpClient {
     // ControlMaster is explicitly off: a multiplexed session shares fate with
     // the master — another session's close would tear this channel down and
     // break the per-session generation isolation the broker relies on.
-    // `configFile` lets the panel browse a managed environment through the
-    // plugin-generated ssh_config before the user has linked it into
-    // ~/.ssh/config; the enforced options below stay identical either way.
-    this.child = spawn(ssh, [
-      ...(configFile === undefined ? [] : ['-F', configFile]),
+    const child = spawn(options.ssh ?? 'ssh', [
+      ...(options.configFile === undefined ? [] : ['-F', options.configFile]),
       '-o', 'BatchMode=yes',
       '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o', 'UpdateHostKeys=no',
       '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
       '-s', alias, 'sftp',
     ], { stdio: ['pipe', 'pipe', 'ignore'] })
-    this.child.stdout.on('data', (chunk: Buffer) => this.feed(chunk))
-    const lose = (why: string) => this.lost(new SftpConnectionLost(why))
-    this.child.on('error', error => lose(`sftp transport error: ${error.message}`))
-    this.child.on('close', (code, signal) => lose(`sftp transport closed: code ${String(code)} signal ${String(signal)}`))
-    this.child.stdout.on('end', () => lose('sftp transport EOF'))
-    // Writing to a killed ssh's stdin raises EPIPE on the pipe, not on the
-    // child — without this listener the host process dies on 'error' event.
-    this.child.stdin.on('error', error => lose(`sftp transport write failed: ${error.message}`))
+    return new SftpClient(child, options.onLoss ?? (() => {}))
   }
 
-  static connect(alias: string, options: { ssh?: string; configFile?: string; onLoss?: (error: SftpConnectionLost) => void } = {}): SftpClient {
-    return new SftpClient(options.ssh ?? 'ssh', alias, options.onLoss ?? (() => {}), options.configFile)
+  /** Attach the same packet state machine to an already-spawned subsystem child. */
+  static fromChild(child: ChildProcessWithoutNullStreams | ChildProcessByStdio<Writable, Readable, null>, onLoss: (error: SftpConnectionLost) => void = () => {}): SftpClient {
+    return new SftpClient(child, onLoss, true)
   }
 
   get negotiated(): SftpVersion | undefined { return this.version }
@@ -237,7 +242,7 @@ export class SftpClient {
     this.inFlight = 0
     for (const waiter of this.versionWaiters.splice(0)) waiter.reject(error)
     for (const wake of this.queue.splice(0)) wake()
-    try { this.child.kill() } catch { /* already gone */ }
+    try { this.child.stdin.destroy(); this.child.stdout.destroy(); this.child.stderr?.destroy(); this.child.kill() } catch { /* already gone */ }
     this.onLoss(error)
   }
 

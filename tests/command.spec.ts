@@ -21,6 +21,8 @@ import { SshEnvironmentError } from '../src/remote/ssh-environment.ts'
 import { parseFoldersCommand, renderRootsReport, revealAccepted, revealArgv } from '../src/command.ts'
 import { PANEL_CHANNEL, type PanelRequest, type RootsView } from '../src/contract.ts'
 import { SSH_SETTINGS_CHANNEL } from '../src/remote/personal-contract.ts'
+import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { primaryKey } from '../src/roots.ts'
 import type { RootStatus } from '../src/roots.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
@@ -633,6 +635,77 @@ describe('the panel channel', () => {
     expect(spoof.error?.code).toBe('panel/bad-request')
   })
 
+  it.skipIf(process.platform !== 'win32')('manages the Windows SSH initiator only through the scoped settings CAS API', async () => {
+    const personalPath = join(fixture.base, 'private', 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'remote-credentials')
+    await saveWindowsInitiatorSelection(personalPath, 0, null)
+    await mount({ withConnection: true, sessions: false,
+      registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot,
+        wslRuntimePaths: { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) } } } } },
+    })
+    const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
+    const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
+
+    await expect(call('sshState')).resolves.toMatchObject({
+      ok: true,
+      value: { revision: 0, linked: false, bindings: [], environments: [], credentials: [] },
+    })
+
+    const initial = await call('status')
+    expect(initial.ok).toBe(true)
+    expect(initial.value.initiator).toMatchObject({
+      revision: 1,
+      selection: null,
+      effective: null,
+      wslDistributions: ['Ubuntu 24.04'],
+    })
+    // Names are a Settings projection only: trusted runtime paths and pins stay Host-side.
+    expect(JSON.stringify(initial.value.initiator)).not.toContain('/opt/')
+    expect(JSON.stringify(initial.value.initiator)).not.toContain('a'.repeat(32))
+    expect(JSON.stringify(initial.value.initiator)).not.toContain('b'.repeat(64))
+
+    const selected = await call('sshInitiatorSelect', { revision: 1, choice: { kind: 'windows-openssh' } })
+    expect(selected.ok).toBe(true)
+    expect(selected.value).toMatchObject({
+      revision: 2,
+      selection: { kind: 'windows-openssh' },
+      wslDistributions: ['Ubuntu 24.04'],
+    })
+
+    const stale = await call('sshInitiatorSelect', { revision: 1, choice: null })
+    expect(stale.ok).toBe(false)
+    expect(stale.error?.code).toBe('personal-config-conflict')
+
+    const malformed = await call('sshInitiatorSelect', { revision: 2, choice: { kind: 'wsl', distribution: ' Debian' } })
+    expect(malformed.ok).toBe(false)
+    expect(malformed.error?.code).toBe('panel/bad-request')
+
+    const untrusted = await call('sshInitiatorSelect', { revision: 2, choice: { kind: 'wsl', distribution: 'Debian' } })
+    expect(untrusted.ok).toBe(false)
+    expect(untrusted.error?.code).toBe('wsl-distribution-untrusted')
+
+    // A stored choice is not admission; after clearing it, no backend can Link.
+    await expect(call('sshInitiatorSelect', { revision: 2, choice: null }))
+      .resolves.toMatchObject({ ok: true, value: { revision: 3, selection: null } })
+    await expect(call('sshConfigLink')).resolves.toMatchObject({ ok: false, error: { code: 'windows-initiator-unset' } })
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps the Windows initiator settings endpoint closed on POSIX', async () => {
+    const personalPath = join(fixture.base, 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'remote-credentials')
+    await mount({ withConnection: true, sessions: false,
+      registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot } },
+    })
+    const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
+    const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
+    const status = await call('status')
+    expect(status.ok).toBe(true)
+    expect(status.value.initiator).toBeUndefined()
+    const selected = await call('sshInitiatorSelect', { revision: 0, choice: { kind: 'windows-openssh' } })
+    expect(selected.ok).toBe(false)
+    expect(selected.error?.code).toBe('remote-personal-unavailable')
+  })
+
   it.skipIf(process.platform === 'win32')('manages SSH connections from settings without a session and rejects workspace operations', async () => {
     const personalPath = join(fixture.base, 'remote-personal.json')
     const credentialRoot = join(fixture.base, 'remote-credentials')
@@ -732,10 +805,19 @@ describe('the panel channel', () => {
     // A malformed personal config makes sshState throw ManifestError; its
     // stable code must survive the channel so the client can localize it —
     // collapsing to panel/internal is the failure this regression watches.
-    // On Windows the CredentialStore constructor fires first (no getuid), so
-    // the passthrough code differs; what must never appear is panel/internal.
-    const personalPath = join(fixture.base, 'personal.json')
-    writeFileSync(personalPath, '{ not json', { mode: 0o600 })
+    // Windows reads the same malformed bytes through the protected store;
+    // what must never appear is panel/internal or the local fixture path.
+    const personalPath = process.platform === 'win32' ? join(fixture.base, 'private', 'personal.json') : join(fixture.base, 'personal.json')
+    if (process.platform === 'win32') {
+      const files = openWindowsPersonalFiles(personalPath, true)
+      try {
+        files.writeBytes(personalPath, Buffer.from('{ not json'))
+      } finally {
+        files.close()
+      }
+    } else {
+      writeFileSync(personalPath, '{ not json', { mode: 0o600 })
+    }
     const stack = await mount({
       withConnection: true,
       registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot: join(fixture.base, 'cred') } },
@@ -743,7 +825,8 @@ describe('the panel channel', () => {
     expect(stack.registry.remoteMode).toBe('personal')
     const answer = await callPanel('sshState', { sessionId: PANEL_SESSION })
     expect(answer.ok).toBe(false)
-    expect(answer.error?.code).toBe(process.platform === 'win32' ? 'credential-root-unsafe' : 'invalid-manifest')
+    expect(answer.error?.code).toBe('invalid-manifest')
+    if (process.platform === 'win32') expect(JSON.stringify(answer.error)).not.toContain(JSON.stringify(fixture.base).slice(1, -1))
   })
 
   it('relays helper-outdated from remotes.add instead of laundering it', async () => {

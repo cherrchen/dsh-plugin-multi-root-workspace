@@ -103,8 +103,10 @@ export interface ConnectionTest {
   readonly nodeVersion?: string | undefined
 }
 
-export async function testConnection(exec: ExecFile, environment: PersonalEnvironment, credentialRoot: string): Promise<ConnectionTest> {
-  const args = sshArgs(environment, credentialRoot, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'])
+export type SshOperationArgsBuilder = (environment: PersonalEnvironment, credentialRoot: string, extra?: readonly string[]) => string[]
+
+export async function testConnection(exec: ExecFile, environment: PersonalEnvironment, credentialRoot: string, argsBuilder: SshOperationArgsBuilder = sshArgs): Promise<ConnectionTest> {
+  const args = argsBuilder(environment, credentialRoot, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'])
   const result = await exec('ssh', [...args, 'uname -s; command -v node || true; node -v 2>/dev/null || true'], {
     timeoutMs: 30_000, env: { LC_ALL: 'C' },
   }).catch((error: unknown) => { throw helperCommandError(error, 'ssh-connect') })
@@ -274,10 +276,11 @@ export async function installHelper(
   environment: PersonalEnvironment,
   credentialRoot: string,
   options: { sshVersion: string; hostHelperPath: string; nodePath?: string | undefined },
+  argsBuilder: SshOperationArgsBuilder = sshArgs,
 ): Promise<HelperInstallResult> {
   const version = options.sshVersion
   const hostLib = hostLibHashes(dirname(options.hostHelperPath))
-  const args = sshArgs(environment, credentialRoot, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'])
+  const args = argsBuilder(environment, credentialRoot, ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'])
   const run = async (
     stage: SshFailureDetails['stage'], command: string, timeoutMs: number,
     remoteState?: SshFailureDetails['remoteState'], input?: string,

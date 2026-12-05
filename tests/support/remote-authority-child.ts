@@ -1,21 +1,36 @@
 /** NDJSON remote Host: production storage, Registry, remote plane, sessions. */
+import { existsSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { mountRegistryStack } from './registry-stack.ts'
-const { root, primary, manifest, mode } = JSON.parse(process.argv[2]!) as { root: string; primary: string; manifest?: string; mode?: string }
+const windowsOpenSshFactoryForTesting = () => {
+  let eligible = false
+  const runtime = {
+    get capability() { return eligible ? { eligible: true } : { eligible: false, reason: 'test-not-ready' } },
+    rebind: (manifest: unknown) => { eligible = manifest !== undefined },
+    retireInitiator: () => { eligible = false },
+    disposeAll: async () => {},
+  }
+  return { kind: 'windows-openssh' as const, runtime: runtime as never }
+}
+const { root, primary, manifest, mode, personalPath, backgroundRecovery } = JSON.parse(process.argv[2]!) as { root: string; primary: string; manifest?: string; mode?: string; personalPath?: string; backgroundRecovery?: boolean }
+const personal = personalPath !== undefined
 const stack = await mountRegistryStack(root, {
   sharedStorageRoot: root,
-  remoteEnvironments: manifest === undefined ? undefined : { enabled: true, manifestPath: manifest },
+  remoteEnvironments: personal
+    ? { enabled: true, personalPath }
+    : manifest === undefined ? undefined : { enabled: true, manifestPath: manifest },
+  backgroundRecovery,
 }, {
-  allowUserOwnedRemoteManifestForTesting: true,
+  ...(personal ? { windowsOpenSshFactoryForTesting: windowsOpenSshFactoryForTesting as never } : { allowUserOwnedRemoteManifestForTesting: true }),
   beforeGate: async ctx => {
   await ctx.plugin(Projections)
   await ctx.plugin(Sessions)
   await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: primary })
 } })
-stack.registry.setRemoteEndpointVerifier({ verify: async (_e, b) => ({ platform: 'linux' as const, target: { kind: 'path' as const, value: b.path } }) })
+if (!personal) stack.registry.setRemoteEndpointVerifier({ verify: async (_e, b) => ({ platform: 'linux' as const, target: { kind: 'path' as const, value: b.path } }) })
 await stack.registry.refresh(primary)
 const session = stack.ctx.sessions.create(SessionId('remote-e2e'), { meta: { cwd: primary } })
 if (mode !== undefined) session.append('sandbox/mode', { mode })
@@ -28,9 +43,25 @@ createInterface({ input: process.stdin }).on('line', line => {
     switch (method) {
       case 'add': return stack.registry.add(primary, { path: String(args[0]) })
       case 'list': return stack.registry.refresh(primary)
+      case 'authority-operation': return stack.registry.withOperation({ mode: 'workspace-write', workspaceRoot: primary, sessionId: session.id }, 'fs-write', () => undefined)
       case 'authority': return stack.registry.authority
       case 'diagnostics': return stack.registry.diagnostics
       case 'remote-status': return stack.registry.remoteStatus
+      case 'hold-event-loop': {
+        const [entered, release] = args as [string, string]
+        writeFileSync(entered, '', { flag: 'wx' })
+        const deadline = performance.now() + 4_000
+        const wait = new Int32Array(new SharedArrayBuffer(4))
+        while (!existsSync(release)) {
+          if (performance.now() >= deadline) throw new Error('event loop hold timed out')
+          Atomics.wait(wait, 0, 0, 10)
+        }
+        return true
+      }
+      case 'remote-transport': {
+        const plane = (stack.registry as unknown as { remotePlane: { client?: { epoch?: string } } }).remotePlane
+        return { epoch: plane.client?.epoch, digest: stack.registry.remoteManifestDigest }
+      }
       case 'remote-list': return stack.registry.remoteList(primary)
       case 'remote-add': return stack.registry.addRemote(primary, args[0] as never)
       case 'remote-remove': return stack.registry.removeRemote(primary, args[0] as never)

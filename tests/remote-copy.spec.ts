@@ -144,7 +144,17 @@ function stack(opts: StackOptions = {}) {
       }
   let admitCount = 0
   let authorityCount = 0
+  const remoteListeners = new Set<() => void>()
   const registry = {
+    remoteInitiator: undefined as unknown,
+    onRemoteChange(listener: () => void) {
+      remoteListeners.add(listener)
+      return () => { remoteListeners.delete(listener) }
+    },
+    setRemoteInitiator(value: unknown) {
+      this.remoteInitiator = value
+      for (const listener of [...remoteListeners]) listener()
+    },
     async withRemoteOperation(request: { endpoints: { environmentId: string; rootId: string }[] }, body: (o: unknown) => unknown) {
       admitCount++
       if (opts.deny !== undefined) { const e = new Error('denied'); (e as { code?: string }).code = opts.deny; throw e }
@@ -202,6 +212,113 @@ const remoteToRemote = (over: Partial<RemoteCopyRequest> = {}) => request({
 })
 const run = (s: ReturnType<typeof stack>, req: RemoteCopyRequest, deps: RemoteCopyDeps = s.deps) =>
   runRemoteCopy(s.registry, deps, req, 'remote_copy', new AbortController().signal)
+
+
+describe('runRemoteCopy initiator-reference revocation', () => {
+  const seedPair = () => {
+    fixture = createFixtureWorkspace('remote-copy-revocation')
+    const s = stack()
+    s.mem.seed('/export/artifact.bin', 'artifact')
+    return s
+  }
+  const timed = async <T>(promise: Promise<T>): Promise<T | 'timed-out'> =>
+    await Promise.race([promise, new Promise<'timed-out'>(resolve => setTimeout(() => resolve('timed-out'), 150))])
+
+  it('interrupts blocked admission A on reference drift, including same-value ABA, before any SFTP opens', async () => {
+    const s = seedPair()
+    const first = { kind: 'windows-openssh', digest: 'same' }
+    s.registry.setRemoteInitiator(first)
+    let opens = 0
+    s.manager.openSftp = async () => { opens++; return { client: s.mem.asClient(), generation: 'g1' } }
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const original = s.registry.withRemoteOperation.bind(s.registry)
+    s.registry.withRemoteOperation = async (req: never, body: never) => {
+      entered.resolve()
+      await release.promise
+      return await original(req, body)
+    }
+    const pending = run(s, remoteToRemote())
+    await entered.promise
+    s.registry.setRemoteInitiator({ kind: 'windows-openssh', digest: 'same' })
+    s.registry.setRemoteInitiator(first)
+    const outcome = await timed(pending)
+    release.resolve()
+    expect(outcome).not.toBe('timed-out')
+    expect(outcome).toMatchObject({ status: 'cancelled', code: 'admission-changed', stage: 'admission' })
+    expect(opens).toBe(0)
+  })
+
+  it('completes as cancelled while admission B is still blocked and removes only this staging object', async () => {
+    const s = seedPair()
+    const first = { kind: 'windows-openssh', digest: 'same' }
+    s.registry.setRemoteInitiator(first)
+    const enteredB = Promise.withResolvers<void>()
+    const releaseB = Promise.withResolvers<void>()
+    const original = s.registry.withRemoteOperation.bind(s.registry)
+    let calls = 0
+    s.registry.withRemoteOperation = async (req: never, body: never) => {
+      calls++
+      if (calls === 2) {
+        enteredB.resolve()
+        await releaseB.promise
+      }
+      return await original(req, body)
+    }
+    const pending = run(s, remoteToRemote())
+    await enteredB.promise
+    const stagingNames = [...s.memB.files.keys()].filter(name => name.includes('.dsh-staging'))
+    expect(stagingNames).toHaveLength(1)
+    s.registry.setRemoteInitiator({ kind: 'windows-openssh', digest: 'same' })
+    const outcome = await timed(pending)
+    expect(outcome).not.toBe('timed-out')
+    expect(outcome).toMatchObject({ status: 'cancelled', code: 'admission-changed', stage: 'publish' })
+    expect(stagingNames.every(name => s.memB.files.has(name))).toBe(true)
+    expect(s.memB.hardlinkCalls).toBe(0)
+    expect(s.memB.files.has('/import-b/artifact.bin')).toBe(false)
+    releaseB.resolve()
+  })
+
+  it('keeps a publish mutation whose acknowledgement is interrupted by drift unknown and never retries', async () => {
+    const s = seedPair()
+    const first = { kind: 'windows-openssh', digest: 'same' }
+    s.registry.setRemoteInitiator(first)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const realHardlink = s.memB.hardlink.bind(s.memB)
+    let attempts = 0
+    s.memB.hardlink = async (oldP: string, newP: string) => {
+      attempts++
+      entered.resolve()
+      await release.promise
+      await realHardlink(oldP, newP)
+    }
+    const pending = run(s, remoteToRemote())
+    await entered.promise
+    s.registry.setRemoteInitiator({ kind: 'windows-openssh', digest: 'same' })
+    const outcome = await timed(pending)
+    expect(outcome).not.toBe('timed-out')
+    expect(outcome).toMatchObject({ status: 'unknown', code: 'connection-lost', stage: 'publish', staging: 'unknown' })
+    expect((outcome as { reconcileId?: string }).reconcileId).toBeTruthy()
+    expect(attempts).toBe(1)
+    release.resolve()
+  })
+
+  it('does not roll back a committed publication when drift arrives during the cleanup callback', async () => {
+    const s = seedPair()
+    const first = { kind: 'windows-openssh', digest: 'same' }
+    s.registry.setRemoteInitiator(first)
+    const deps: RemoteCopyDeps = {
+      ...s.deps,
+      onStage: stage => {
+        if (stage === 'cleanup') s.registry.setRemoteInitiator({ kind: 'windows-openssh', digest: 'same' })
+      },
+    }
+    const outcome = await run(s, remoteToRemote(), deps)
+    expect(outcome).toMatchObject({ status: 'committed', stage: 'cleanup' })
+    expect(s.memB.files.get('/import-b/artifact.bin')?.data.toString()).toBe('artifact')
+  })
+})
 
 describe.skipIf(process.platform === 'win32')('runRemoteCopy local → remote(sftp)', () => {
   it('commits a staged copy end to end', async () => {
@@ -775,14 +892,44 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(s.mem.hardlinkCalls + s.memB.hardlinkCalls).toBe(0)
   })
 
-  it.runIf(process.platform === 'win32')('refuses a download before reading from SFTP on Windows', async () => {
-    fixture = createFixtureWorkspace('copy-unsupported-sink')
+  it.runIf(process.platform === 'win32')('commits a download through the native Windows sink', async () => {
+    fixture = createFixtureWorkspace('copy-windows-sink')
     const s = stack()
-    s.mem.seed('/import/source.txt', 'bounded')
+    s.mem.seed('/import/source.txt', 'from-the-vps')
+    expect(await run(s, remoteToLocal())).toMatchObject({ status: 'committed', staging: 'removed' })
+    expect(readFileSync(join(fixture.workspace, 'downloaded.bin'), 'utf8')).toBe('from-the-vps')
+    expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
+    // A second download over the same name refuses before the wire is read.
+    s.mem.seed('/import/source.txt', 'changed')
+    const readCalls = s.mem.readCalls
     expect(await run(s, remoteToLocal())).toMatchObject({
-      status: 'failed', code: 'local-platform-unsupported', stage: 'preflight', staging: 'none',
+      status: 'failed', code: 'target-exists', stage: 'preflight', staging: 'none',
     })
-    expect(s.mem.readCalls).toBe(0)
+    expect(readFileSync(join(fixture.workspace, 'downloaded.bin'), 'utf8')).toBe('from-the-vps')
+    expect(s.mem.readCalls).toBe(readCalls)
+  })
+
+  it.runIf(process.platform === 'win32')('commits an upload from the native Windows source', async () => {
+    fixture = createFixtureWorkspace('copy-windows-source')
+    writeFileSync(join(fixture.workspace, 'source.txt'), 'windows-local')
+    const s = stack()
+    expect(await run(s, localToRemote())).toMatchObject({ status: 'committed', staging: 'removed' })
+    expect(s.mem.files.get('/import/dest.txt')?.data.toString()).toBe('windows-local')
+    expect(s.mem.calls).toContain('fsync')
+  })
+
+  it.runIf(process.platform === 'win32')('fails the re-admission when a new protected boundary appears before publish', async () => {
+    fixture = createFixtureWorkspace('copy-windows-revoked')
+    const s = stack({
+      localAuthority: call => ({
+        rootId: 'primary', root: fixture.workspace, access: 'primary',
+        deny: call === 1 ? [] : [fixture.workspace],
+      }),
+    })
+    s.mem.seed('/import/source.txt', 'payload')
+    expect(await run(s, remoteToLocal())).toMatchObject({ status: 'cancelled', code: 'admission-changed', staging: 'removed' })
+    expect(existsSync(join(fixture.workspace, 'downloaded.bin'))).toBe(false)
+    expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
   })
 
   it.skipIf(process.platform === 'win32')('abandons a timed-out opening without closing a shared session returned later', async () => {

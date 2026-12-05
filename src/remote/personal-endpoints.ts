@@ -20,6 +20,7 @@ import { link, linkStatus, listSshConfigAliases, recordKnownHost, renderSshConfi
 import { listRemoteDirectories } from './personal/remote-paths.ts'
 import { installOrUpgradeSshDependencies } from './ssh-dependency-operation.ts'
 import { primaryKey } from '../roots.ts'
+import { handleWindowsPersonalEndpoint } from './personal/windows-endpoints.ts'
 
 const scans = new HostKeyScans(defaultExec)
 const injectedScans = new WeakMap<ExecFile, HostKeyScans>()
@@ -46,9 +47,14 @@ const enqueueMutation = <T>(job: () => Promise<T>): Promise<T> => {
 interface PersonalPaths {
   readonly personalPath: string
   readonly credentialRoot: string
+  readonly initiator: MultiRootRegistry['remoteInitiator']
 }
 
 function requirePersonal(registry: MultiRootRegistry): PersonalPaths {
+  // A direct RPC must not reach POSIX alias/credential management on Windows.
+  if (process.platform === 'win32') {
+    throw new RemoteAdmissionError('remote-personal-unavailable', 'personal SSH management has no Windows backend')
+  }
   if (!registry.remoteEnabled || registry.remoteMode !== 'personal') {
     throw new RemoteAdmissionError('remote-personal-unavailable', 'personal SSH management requires the switch on in personal custody mode')
   }
@@ -57,7 +63,14 @@ function requirePersonal(registry: MultiRootRegistry): PersonalPaths {
   if (personalPath === undefined || credentialRoot === undefined) {
     throw new RemoteAdmissionError('remote-personal-unavailable', 'remoteEnvironments.personalPath / credentialRoot are not configured')
   }
-  return { personalPath, credentialRoot }
+  return { personalPath, credentialRoot, initiator: registry.remoteInitiator }
+}
+
+function requireCurrentInitiator(registry: MultiRootRegistry, paths: PersonalPaths): void {
+  // A real rebind replaces this reference, even when switching away and back.
+  if (registry.remoteInitiator !== paths.initiator) {
+    throw new ManifestError('personal-config-conflict', 'the effective SSH initiator configuration changed; reload and retry')
+  }
 }
 
 async function sshState(registry: MultiRootRegistry, paths: PersonalPaths, primary: string | undefined): Promise<SshStateView> {
@@ -87,7 +100,10 @@ async function mutate(
   }
   const next = await edit(config)
   if (next === config) return await sshState(registry, paths, primary)
-  await savePersonalConfig(paths.personalPath, { ...next, revision: next.revision + 1 }, expectedRevision, beforeCommit)
+  await savePersonalConfig(paths.personalPath, { ...next, revision: next.revision + 1 }, expectedRevision, () => {
+    requireCurrentInitiator(registry, paths)
+    beforeCommit?.()
+  }, paths.initiator)
   if (next.environments !== config.environments) renderSshConfig(loadPersonalConfig(paths.personalPath), paths.credentialRoot)
   await registry.refreshRemotePersonal().catch(() => {})
   return await sshState(registry, paths, primary)
@@ -170,6 +186,7 @@ async function verifyStoredAlias(exec: ExecFile, environment: PersonalEnvironmen
 export async function handlePersonalEndpoint(
   ctx: Context, registry: MultiRootRegistry, primary: string | undefined, call: SshCall | SshSettingsCall, deps: PersonalDeps = {},
 ): Promise<unknown> {
+  if (process.platform === 'win32') return handleWindowsPersonalEndpoint(registry, primary, call)
   if (call.endpoint !== 'sshState' && call.endpoint !== 'sshHostKeyScan' && call.endpoint !== 'sshEnvironmentTest'
     && call.endpoint !== 'sshConfigAliases' && call.endpoint !== 'sshListDirectories' && call.endpoint !== 'sshDependencyInstall') {
     return await enqueueMutation(async () => await runPersonalEndpoint(ctx, registry, primary, call, deps))
@@ -234,8 +251,9 @@ async function installAndRecordHelper(
   try {
     await savePersonalConfig(paths.personalPath, next, call.revision, () => {
       requirePersonal(registry)
+      requireCurrentInitiator(registry, paths)
       if (inspectSshProfile(ctx).gate?.status !== 'eligible') throw new Error('Host SSH dependencies changed during installation')
-    })
+    }, paths.initiator)
   } catch (error) {
     const conflict = error instanceof ManifestError && error.code === 'personal-config-conflict'
     throw new HelperInstallError(conflict ? 'personal-config-conflict' : 'helper-config-commit',

@@ -112,3 +112,7 @@ Helper 安装诊断区分远端写入、完整性校验和 Host CAS 登记。在
 - 成功后不做热激活。只要写入发生，结果一律是 `restart-required`；未写入但磁盘对齐时，只有当前进程已经加载同一状态才报告 `ready`。普通依赖的运行时热激活仍被明确否决。
 - `window.dshDesktop.sshDependencies` / `window.deepseekDesktop.sshDependencies` 接缝升级为协议 v2：`capabilities.install` 与 `capabilities.restart` 独立表达，声明能力时必须提供对应方法；`restart` 是显式重启操作，不得由重新执行安装冒充。v1 合体协议从未在上游 Desktop release 中实现，因此直接替换而不保留兼容分支。没有重启能力时，客户端必须显示手动完全退出/重新启动指引，不能展示假按钮。
 - 客户端提取单一 flow controller 覆盖可修复状态、执行防重、升级提示关闭记忆、重启引导、重新检测与复制命令降级。`ssh-deps-missing` / `ssh-deps-partial` / `ssh-deps-version` 可一键修复；`ssh-deps-private` / `ssh-deps-resolution` / 两个 Host 级状态不提供一键按钮。升级提示按 `(profile, hostRelease, 四包版本状态)` 记忆“稍后”，状态变化后允许再次提示。
+
+## Windows 发起端开发（2026-11-25）
+
+后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。

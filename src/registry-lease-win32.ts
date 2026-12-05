@@ -77,14 +77,18 @@ export function leaseNameWin32(path: string): string {
   return `Local\\dsh-multi-root-registry-${createHash('sha256').update(physical).digest('hex')}`
 }
 
-/** Acquire the semaphore for the physical store directory. */
-export async function acquireLockHandleWin32(path: string): Promise<number> {
+/**
+ * Acquire the semaphore for the physical store directory.
+ * @param path - the lock path whose canonical parent names the semaphore.
+ * @returns a synchronous release closure bound to the exact native function pointers acquired with the handle.
+ */
+export async function acquireWin32Lease(path: string): Promise<() => void> {
   const api = await kernel32()
   const name = leaseNameWin32(path)
   const handle = api.createSemaphoreW(null, 1, 1, name)
   if (handle === 0) throw win32Error('CreateSemaphoreW', api.getLastError(), path, name)
   const wait = api.waitForSingleObject(handle, 0)
-  if (wait === WAIT_OBJECT_0) return handle
+  if (wait === WAIT_OBJECT_0) return () => releaseLockHandleWin32(api, handle)
   api.closeHandle(handle)
   if (wait === WAIT_TIMEOUT) throw win32Error('WaitForSingleObject', ERROR_SHARING_VIOLATION, path, name)
   throw win32Error('WaitForSingleObject', api.getLastError(), path, name)
@@ -93,10 +97,10 @@ export async function acquireLockHandleWin32(path: string): Promise<number> {
 /**
  * Restore the semaphore count and close the handle (the object dies with its
  * last handle, including on process death).
+ * @param api - the native function pointers captured when the handle was acquired.
  * @param handle - the open semaphore handle.
  */
-export async function releaseLockHandleWin32(handle: number): Promise<void> {
-  const api = await kernel32()
+function releaseLockHandleWin32(api: Kernel32, handle: number): void {
   const released = api.releaseSemaphore(handle, 1, null)
   const closed = api.closeHandle(handle)
   if (released === 0 || closed === 0) {

@@ -67,7 +67,9 @@ import { RemoteAdmissionError, type RemoteOperation, type RemoteOperationIdentit
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { effectiveRootAccess } from './contract.ts'
 import type { LocalDestinationAuthority } from './remote/local-sink.ts'
+import { inspectSshProfile } from './compat/ssh-profile.ts'
 import { RemoteControlPlane, type RemoteConfig } from './remote/plane.ts'
+import { WindowsScanTokens } from './remote/personal/windows-management-environments.ts'
 import type { loadDeploymentManifest } from './remote/manifest.ts'
 import { parseRemoteArguments, REMOTE_MUTATION_BUDGET_MS, remoteAdmitSchema, remoteSnapshotSchema, type RemoteMethod } from './remote/protocol.ts'
 import type { AdmittedLocalRoot, RemoteEndpointRef, RemoteSnapshotReply } from './remote/contract.ts'
@@ -442,6 +444,8 @@ export class MultiRootRegistry extends Service {
   private readonly remoteRevisions = new Map<string, number>()
   /** The remote control plane (G1a): manifest, remote domain, remote-2 channel. */
   private readonly remotePlane: RemoteControlPlane
+  /** Host-local scan tokens survive Cordis request proxies, never a Registry replacement. */
+  readonly windowsScanTokens = new WindowsScanTokens()
   /**
    * Primary roots whose projection must still be synced after a follower
    * reconnect — populated from the tracked cache keys at adoption, removed as
@@ -505,7 +509,7 @@ export class MultiRootRegistry extends Service {
    * @param ctx - the host context; `storage` and `multiRootScope` are injected.
    * @param config - the patch row's `sharedStorageRoot`, `leasePath`, and `maxAdditionalRoots`.
    */
-  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest } = {}) {
+  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator; windowsOpenSshFactory?: typeof import('./remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator } = {}) {
     super(ctx, 'multiRootRegistry')
     this.authorityStorageContext = ctx
     this.leasePath = config.leasePath
@@ -514,7 +518,7 @@ export class MultiRootRegistry extends Service {
       ? config.promptsRoot
       : undefined
     this.remoteConfig = config.remoteEnvironments
-    this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest)
+    this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest, internals.wslInitiatorFactory, internals.windowsOpenSshFactory, () => inspectSshProfile(ctx).gate)
     this.recovery = new RecoveryScheduler({
       enabled: config.backgroundRecovery !== false,
       eligible: () => !this.disposed && (this.authorityState.kind === 'contended'
@@ -523,6 +527,7 @@ export class MultiRootRegistry extends Service {
       run: async () => {
         if (this.authorityState.kind === 'follower' && this.pendingSync.size > 0) { await this.syncProjection(); return }
         await this.ensureAuthority({ background: true })
+        if (process.platform === 'win32') await this.refreshRemotePersonal()
         if (this.client) await this.syncProjection()
         this.noteRecoveryTransition()
       },
@@ -579,6 +584,7 @@ export class MultiRootRegistry extends Service {
       return
     }
     await this.ensureAuthority()
+    if (process.platform === 'win32') await this.refreshRemotePersonal()
   }
 
   /**
@@ -1152,6 +1158,7 @@ export class MultiRootRegistry extends Service {
    */
   async refresh(primaryRoot: string): Promise<readonly RootStatus[]> {
     await this.ensureAuthority()
+    if (process.platform === 'win32') await this.refreshRemotePersonal()
     if (this.client) {
       try { return await this.remote('snapshot', [primaryRoot]) }
       catch (error) {
@@ -1696,6 +1703,29 @@ export class MultiRootRegistry extends Service {
     return this.remotePlane.manifestDigest
   }
 
+  get remoteInitiator(): RemoteControlPlane['initiator'] {
+    return this.remotePlane.initiator
+  }
+
+  /** The current ACKed WSL initiator runtime, if the plane owns one. */
+  get remoteWslInitiatorRuntime(): RemoteControlPlane['wslInitiatorRuntime'] {
+    return this.remotePlane.wslInitiatorRuntime
+  }
+
+  /** The current bound Windows OpenSSH initiator runtime, if the plane owns one. */
+  get remoteWindowsOpenSshInitiatorRuntime(): RemoteControlPlane['windowsOpenSshInitiatorRuntime'] {
+    return this.remotePlane.windowsOpenSshInitiatorRuntime
+  }
+
+  get remoteWindowsPersonalManagementDigest(): string | undefined {
+    return this.remotePlane.windowsPersonalManagementDigest
+  }
+
+  /** The live Host SSH capability gate; re-inspected for every protected use rather than pinned by the plane. */
+  get remotePersonalSshCapability(): ReturnType<typeof inspectSshProfile>['gate'] {
+    return inspectSshProfile(this.ctx).gate
+  }
+
   private readonly remoteListeners = new Set<() => void>()
 
   /** Subscribe to remote plane rebinds and grant removals. */
@@ -1723,6 +1753,11 @@ export class MultiRootRegistry extends Service {
     return this.remoteConfig?.credentialRoot
   }
 
+  /** Exact WSL distribution names with a trusted runtime row; paths and pins never leave the Host. */
+  get remoteWslRuntimeDistributions(): readonly string[] {
+    return Object.keys(this.remoteConfig?.wslRuntimePaths ?? {})
+  }
+
   /**
    * Re-evaluate the remote plane against new live facts, serialized with
    * every other authority transition: teardown (remote-2 listener / remote
@@ -1737,6 +1772,9 @@ export class MultiRootRegistry extends Service {
     await this.serializeAuthority(async () => {
       if (this.disposed) return
       const same = this.remotePlane.enabled === next.enabled && this.remotePlane.mode === next.mode
+        // The effective Windows initiator comes from the protected store,
+        // never the request — compare the request only against "none".
+        && (process.platform === 'win32' || this.remotePlane.matchesInitiator(next.initiator))
       if (same && (!next.enabled || next.manifestPath === undefined || next.manifestPath === this.remotePlane.liveManifestPath)) return
       rebound = true
       this.remotePlane.dropFollower()
@@ -1745,13 +1783,18 @@ export class MultiRootRegistry extends Service {
       if (this.authorityState.kind === 'follower') {
         await this.remotePlane.connectFollower(this.medium!, this.authorityState.epoch, () => this.notifyRemoteChange())
       } else if (this.authorityState.kind === 'active') {
-        await this.remotePlane.openOwner(this.authorityStorageContext, this.medium!, this.operationEpoch!,
-          (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal))
+        const epoch = this.operationEpoch!
+        await this.remotePlane.openOwner(this.authorityStorageContext, this.medium!, epoch,
+          (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal),
+          () => !this.disposed && this.authorityState.kind === 'active' && this.operationEpoch === epoch && this.lease !== undefined)
       }
     })
     // Notify only on a real rebind — a no-op read must not re-queue the
     // listener's own sync (it would loop forever).
     if (rebound) this.notifyRemoteChange()
+    // A real rebind starts the async Windows initiator resolution; a
+    // same-settings configure must not, or refresh/notify would feed back.
+    if (rebound && process.platform === 'win32') await this.refreshRemotePersonal()
   }
 
   /**
@@ -1762,6 +1805,19 @@ export class MultiRootRegistry extends Service {
    */
   async refreshRemotePersonal(): Promise<void> {
     if (this.remotePlane.mode !== 'personal' || !this.remotePlane.enabled) return
+    if (process.platform === 'win32') {
+      // The Windows resolution runs its own chain outside serializeAuthority —
+      // a WSL probe must never hold the local v1 queue.
+      if (!this.disposed) await this.remotePlane.refreshWindowsPersonal(() => this.notifyRemoteChange())
+      const v1 = this.client, generation = this.connectionGeneration
+      if (!this.disposed && v1 !== undefined && this.medium !== undefined && this.authorityState.kind === 'follower') {
+        const epoch = this.authorityState.epoch
+        await this.remotePlane.connectFollower(this.medium, epoch, () => this.notifyRemoteChange(),
+          () => !this.disposed && this.client === v1 && this.connectionGeneration === generation
+            && this.authorityState.kind === 'follower' && this.authorityState.epoch === epoch)
+      }
+      return
+    }
     await this.serializeAuthority(async () => {
       if (this.disposed) return
       const result = this.remotePlane.refreshPersonal()
@@ -1855,7 +1911,7 @@ export class MultiRootRegistry extends Service {
       const verified = await Promise.race([this.remotePlane.verifiedAddTarget(key, ref, verification), stopped.promise])
       const result = await this.serialize(key, async () => {
         if (verification.aborted || this.disposed) throw refused()
-        return await this.remotePlane.commitAdd(key, ref, verified.digest, verified.verifiedTarget, this.operationEpoch!)
+        return await this.remotePlane.commitAdd(key, ref, verified.digest, verified.verifiedTarget, this.operationEpoch!, verified.proofs)
       })
       this.notifyRemoteChange()
       return result
@@ -1990,7 +2046,10 @@ export class MultiRootRegistry extends Service {
     }
     if (this.disposed) deny('remote-unavailable', 'the registry is disposed')
     await this.ensureAuthority()
-    try { await this.refreshRemotePersonal() } catch { /* a reload failure lands in status.reason below */ }
+    // A deferred Windows tool request cannot admit anything or restart a lost Bridge.
+    if (process.platform !== 'win32' || this.remotePlane.status.state !== 'platform-deferred') {
+      try { await this.refreshRemotePersonal() } catch { /* a reload failure lands in status.reason below */ }
+    }
     if (this.remotePlane.status.state !== 'ready') {
       deny('remote-unavailable', `the remote control plane is ${this.remotePlane.status.state}${this.remotePlane.status.reason === undefined ? '' : `: ${this.remotePlane.status.reason}`}`)
     }
@@ -2009,11 +2068,30 @@ export class MultiRootRegistry extends Service {
       deny('tool-capped', `tool "${toolName}" is capped to read-only and cannot ${request.purpose === 'transfer' ? 'transfer to a remote root' : `${request.purpose} a remote root`}`)
     }
     trace('narrowed')
+    const follower = this.client
     const args = { purpose: request.purpose, endpoints: [...request.endpoints], manifestDigest: this.remotePlane.manifestDigest! }
-    const admission = this.client
+    let followerProofs: import('./remote/plane.ts').WindowsManagedToolProofs | undefined
+    if (follower !== undefined && process.platform === 'win32') {
+      followerProofs = await this.remotePlane.prepareWindowsManagedToolLinks(args.endpoints.map(({ environmentId }) => environmentId), AbortSignal.timeout(4_000))
+      if (this.disposed || this.client !== follower || this.remotePlane.manifestDigest !== args.manifestDigest) {
+        deny('config-digest-mismatch', 'the follower remote admission state changed before the owner request')
+      }
+    }
+    const admission = follower !== undefined
       ? remoteAdmitSchema.parse(await this.remotePlane.remoteRequest('remote-admit', [key, args])) as import('./remote/contract.ts').RemoteAdmission
       : await this.admitRemoteOperation(key, args)
     if (admission.epoch !== this.remoteEpoch()) deny('stale-epoch', 'the remote admission epoch does not match the live channel')
+    try {
+      this.remotePlane.validateWindowsAdmissionCurrent()
+      if (follower !== undefined && process.platform === 'win32') {
+        if (this.disposed || this.client !== follower || this.remotePlane.manifestDigest !== args.manifestDigest) {
+          deny('config-digest-mismatch', 'the follower remote admission state changed before the owner request')
+        }
+        this.remotePlane.validateWindowsManagedFollowerAdmission(key, args.purpose, admission, followerProofs)
+      }
+    } catch (error) {
+      deny((error as { code?: string }).code ?? 'remote-unavailable', error instanceof Error ? error.message : String(error))
+    }
     trace('admitted', 'decision=admit')
     const identity: RemoteOperationIdentity = Object.freeze({
       operationId, purpose: request.purpose,
@@ -2058,10 +2136,17 @@ export class MultiRootRegistry extends Service {
    * are reclassified — the live check v1 admission runs — and `local`
    * endpoints resolve through {@link admittedLocalRecord}.
    */
-  private async admitRemoteOperation(key: string, args: Parameters<RemoteControlPlane['admit']>[1]): Promise<import('./remote/contract.ts').RemoteAdmission> {
+  private async admitRemoteOperation(key: string, args: Parameters<RemoteControlPlane['admit']>[1], signal?: AbortSignal): Promise<import('./remote/contract.ts').RemoteAdmission> {
+    const proofSignal = process.platform === 'win32'
+      ? AbortSignal.any([AbortSignal.timeout(4_000), ...(signal === undefined ? [] : [signal])])
+      : undefined
+    const proofs = proofSignal === undefined
+      ? undefined
+      : await this.remotePlane.prepareWindowsManagedToolLinks(args.endpoints.map(({ environmentId }) => environmentId), proofSignal)
     return await this.serialize(key, async () => {
       if (args.endpoints.some(endpoint => endpoint.environmentId === 'local')) await this.reclassify(key)
-      return this.remotePlane.admit(key, args, this.operationEpoch!, rootId => this.admittedLocalRecord(key, rootId))
+      if (proofSignal?.aborted) throw new RemoteAdmissionError('authority-timeout', 'remote admission proof expired before consumption')
+      return this.remotePlane.admit(key, args, this.operationEpoch!, rootId => this.admittedLocalRecord(key, rootId), proofs)
     })
   }
 
@@ -2156,7 +2241,7 @@ export class MultiRootRegistry extends Service {
       case 'remote-add': return await this.addRemote(primary, args[1] as RemoteEndpointRef, signal)
       case 'remote-remove': return await this.removeRemote(primary, args[1] as RemoteEndpointRef, signal)
       case 'remote-withhold': await this.withholdRemote(primary, args[1] as RemoteEndpointRef, String(args[2]), signal); return null
-      case 'remote-admit': return await this.admitRemoteOperation(key, args[1] as Parameters<RemoteControlPlane['admit']>[1])
+      case 'remote-admit': return await this.admitRemoteOperation(key, args[1] as Parameters<RemoteControlPlane['admit']>[1], signal)
       default: throw new RemoteAdmissionError('unknown-method', `unsupported remote method ${method}`)
     }
   }
@@ -2813,15 +2898,20 @@ export class MultiRootRegistry extends Service {
         this.enterStorageFailed(`cannot start shared registry: ${String(error)}`, 'retryable')
         return
       }
+    }
+    const openRemoteOwner = async (): Promise<void> => {
+      if (this.medium === undefined) return
       // The remote-2 entry is a SECOND listener on the derived endpoint: an
       // owner that never enables remote simply has no `.r1.sock`, which is
       // exactly what a remote-capable follower reports as
       // `owner-without-remote-protocol`. Remote failures degrade only remote.
       await this.remotePlane.openOwner(this.authorityStorageContext, this.medium, epoch,
-        (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal))
+        (method, args, digest, signal) => this.dispatchRemote(method as RemoteMethod, args, digest, signal),
+        () => !this.disposed && this.authorityState.kind === 'active' && this.operationEpoch === epoch && this.lease !== undefined)
       // Remote tools can mount when the owner plane becomes ready.
       this.notifyRemoteChange()
     }
+    if (process.platform !== 'win32') await openRemoteOwner()
     // One synchronous commit: the domain/table/epoch/authority assignments,
     // the cache swap, the per-key publishes over the OLD ∪ NEW key union
     // (a key deleted from disk is published empty), and the authority fact
@@ -2845,6 +2935,9 @@ export class MultiRootRegistry extends Service {
       this.ctx.multiRootScope.setRegistryAuthority(true)
       this.lastOpenFailure = undefined
     })
+    // Windows admission proves the committed v1 epoch. Opening it before
+    // publication leaves a promoted follower waiting for an unrelated refresh.
+    if (process.platform === 'win32' && !this.disposed) await openRemoteOwner()
   }
 
   /** Fail closed: empty scope, no table, contended state. */
@@ -2901,6 +2994,13 @@ export class MultiRootRegistry extends Service {
    */
   private async releaseAuthority(): Promise<void> {
     this.disposed = true
+    if (process.platform === 'win32') {
+      // Invalidate any queued initiator resolution and retire a published
+      // identity so a bound runtime does not outlive this Host.
+      const published = this.remotePlane.initiator !== undefined
+      this.remotePlane.configure({ enabled: false, mode: 'personal' })
+      if (published) this.notifyRemoteChange()
+    }
     this.connectionGeneration++
     this.recovery.dispose()
     // Aborted BEFORE queueing behind `authorityChain`: the in-flight handshake

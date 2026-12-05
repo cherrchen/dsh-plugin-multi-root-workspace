@@ -129,6 +129,19 @@ describe.skipIf(process.platform === 'win32')('remoteFiles.list admission', () =
     expect(manager.opens).toBe(1)
   })
 
+  it('an old bridge without Files capability is neither advertised nor admitted', async () => {
+    await mount({ seed: { device: { '/srv/root/x.txt': 'x' } } })
+    await registerRemote(world!, 'device', 'out')
+    const token = await authorization()
+    Object.defineProperty(manager, 'filesAvailable', { value: false })
+    const view = await world!.panel('remotes', { sessionId: world!.session.id })
+    const endpoint = (view.value as { endpoints: { rootId: string; browseAuthorization?: string }[] })
+      .endpoints.find(entry => entry.rootId === 'out')
+    expect(endpoint?.browseAuthorization).toBeUndefined()
+    await expect(service!.list(request({ authorization: token }) as never)).rejects.toMatchObject({ code: 'capability-unsupported' })
+    expect(manager.opens).toBe(0)
+  })
+
   it('rejects a stale authorization token before any I/O', async () => {
     await mount()
     await registerRemote(world!, 'device', 'out')

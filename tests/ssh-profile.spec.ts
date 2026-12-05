@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import { captureSshProfile, inspectSshProfile } from '../src/compat/ssh-profile.ts'
-import { SSH_PEER_PACKAGES } from '../src/compat/dsh-version.ts'
+import { classifyInstallation, SSH_PEER_PACKAGES, SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-version.ts'
+import * as Compat from '../src/compat.ts'
 import { installFixtureSsh, provideReadySshProfile, provideSshProfile } from './support/ssh-profile.ts'
 
 const release = '0.2.2-rc.5'
@@ -127,6 +128,25 @@ describe.skipIf(process.platform !== 'darwin' && process.platform !== 'linux')('
       expect(state.gate).toBeUndefined()
     } finally {
       await ctx.fiber.dispose()
+    }
+  })
+})
+
+
+describe.skipIf(!(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))('SSH profile capture ordering', () => {
+  it('captures the startup package identity in the compatibility row before dependent rows resolve SSH', async () => {
+    const release = classifyInstallation().release
+    expect(release).toBeDefined()
+    const home = mkdtempSync(join(tmpdir(), 'mrfw-profile-startup-'))
+    const ctx = new Context()
+    try {
+      const dir = provideSshProfile(ctx, home, 'ssh-startup-order', release)
+      installFixtureSsh(dir, release!)
+      await ctx.plugin(Compat)
+      expect(inspectSshProfile(ctx)).toMatchObject({ view: { code: 'ready' }, gate: { status: 'eligible', release } })
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(home, { recursive: true, force: true })
     }
   })
 })

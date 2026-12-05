@@ -2486,3 +2486,7 @@ CI 现场（run `45035571607`，`9788acb`）：`releases`/`windows` 通过；20 
 **验证（本机 macOS arm64 / Node 24.18.0 / pnpm 11.25.0，开发 pin alpha.3，分支已 rebase 到含 V8 覆盖率门禁的 main `049acd9b`）**：`compat:check`（28 个精确版本、SSH floor 7 个、Auto Review 联合 13 个；allowlist / 全部 DSH peer / 开发 pin / 安装树一致）、`pnpm peers check` 输出 `No peer dependency issues found`、双端 `typecheck` 与 Auto Review 实现类型检查通过、`build` 通过、`docs:check` 0 错误 0 警告、`licenses:check` current、`pack:check` 通过、`auto-review:fork` 通过、`kernel:probe` 报告本进程内无可用内核 runner（Seatbelt `sandbox_apply: Operation not permitted`），内核断言按设计跳过；`lint` 0 错误（2 条既有 `require-yield` 警告，位于未改动的 `src/client/files-tree/face.ts`）。`test:coverage` 的 V8 报告通过全局阈值：statements **82.44%** / branches **75.65%** / functions **84.28%** / lines **87.4%**（阈值 64 / 59 / 68 / 68）；完整 vitest **2994 通过 / 218 跳过 / 23 失败**（191 个文件：165 通过 / 12 失败 / 14 跳过）：23 个失败全部是“Host 自身被沙箱化”的共享 Registry IPC/follower 环境类（16 个 `expected 'contended' to be 'follower'` 等），与本次改动路径无关。冒烟：compose **58/58**、behavior **96 通过 / 8 跳过**、journey **91 通过 / 2 跳过**、packed **95 通过 / 8 跳过**、Auto Review 四组合全部通过、`test:panel-browser` **3/3**；跳过项均为无内核 runner 与共享 IPC。
 
 **边界**：本分支不创建版本号、tag 或 CHANGELOG 条目（用户可见变更随实际发版由发布流程写入）；三 OS 矩阵、Windows ACL 原生与真实安装车道由 Draft PR 的 CI 判定。上游 `engine` 的 Node 下限不由插件 `engines` 写死。
+
+## Windows SSH 发起端开发（2026-11-25）
+
+未发布、Windows 门禁未开放。阶段、实机阻塞与可重复探针见[专项计划](./2026-11-25-windows-ssh-initiator.md)。
