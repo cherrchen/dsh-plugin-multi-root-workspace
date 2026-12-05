@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Tools from '@deepseek-ai/dsh-tools'
+import { readInstalledVersion, SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-version.ts'
 import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
 import * as RemoteTools from '../src/remote/tools.ts'
 import { provideReadySshProfile } from './support/ssh-profile.ts'
@@ -41,6 +42,10 @@ vi.mock('../src/remote/initiator/windows-openssh-runtime.ts', async importOrigin
   return { ...real, listWindowsOpenSshDirectories: vi.fn(), scanWindowsOpenSshHostKeys: vi.fn() }
 })
 const probe = vi.mocked(probeWslRuntime)
+// The remote-tools row mounts only behind the SSH capability gate, and the
+// gate exists exactly from the SSH support floor onwards. Below it the row is
+// absent by design, so this reconciliation case is not applicable there.
+const supportsSsh = SUPPORTED_SSH_RELEASES.some(release => release === readInstalledVersion('@deepseek-ai/dsh'))
 
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrw-wininit-')); dirs.push(dir); return dir }
@@ -236,7 +241,7 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     expect(loadPersonalConfig(host.personalPath).revision).toBe(2)
   })
 
-  it('reconciles the tools and endpoint verifier after the Windows personal generation moves', async () => {
+  it.skipIf(!supportsSsh)('reconciles the tools and endpoint verifier after the Windows personal generation moves', async () => {
     const host = await personal()
     await saveWindowsInitiatorSelection(host.personalPath, 0, B)
     const bFactory = (() => fakeB().factory()) as never
