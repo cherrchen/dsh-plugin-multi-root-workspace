@@ -778,3 +778,23 @@ Each installed probe is a real `dsh plugin add` into an isolated `DSH_HOME`, a r
 - All three installed probes are real isolated-`DSH_HOME` installations with a real Host/Connection RPC, but they are not desktop GUI clicks, Electron, an independent Linux host, macOS or ARM64 evidence; each C lane's evidence stands alone.
 - C's unbind/delete/rebind semantics were driven through the scoped Connection RPC with hard tool assertions, not by manual GUI operations.
 - Observations retained: B's earlier one-off SSH exit 255 and `panel/internal` remain unreproduced and unroot-caused; this round's one-off C `sshHelperInstall` timeout is also kept as an observation. None of the three is merged into the C forwarding-conflict attribution.
+
+### Independent Local Protected Backup/Restore Verification (2026-12-05)
+
+The candidate is the C-fix commit `76925e2` above (no code changed during verification). A one-off scratch tool imported the candidate `src/` protected primitives directly and ran real Link/restore operations on fresh isolated NTFS fixtures under `%TEMP%`; it never touched the operator's `.ssh` and cited no old counts. Command: `node --experimental-transform-types .dsh-smoke/verify-backup-restore.mjs`, exit 0, **14/14 cases passed**; output `backup-restore.out.txt` 4,561 B, SHA-256 `110546150351411c2a8cdafb68a11830abf51004d67f9ebc189f65eb24fe1963` (script SHA-256 `21aaa593d068f5deaa9478ccf1faee0142dd64499a712ab6700ab7c725a7dfa0`; stderr held only the ExperimentalWarning). The existing suite `tests/windows-ssh-config-link.spec.ts` reran on the same candidate at 12/12 PASS, exit 0, JSON SHA-256 `56c92d471c41b6c09c6a9435754369d212d8822b9e6c524c672d70db2e993482`.
+
+| Adversarial fact (real NTFS / System32 icacls) | Result |
+| --- | --- |
+| Normal path: the same-directory backup equals the original byte-for-byte (both SHA-256 `9f6b1fb3…`), and restore makes the config byte-identical to the original while the backup stays | PASS (byte-exact restore) |
+| The installed config is replaced by a new, byte-identical file object after Link | restore refuses with `personal-config-conflict`; bytes unchanged |
+| The installed config DACL is widened with `icacls /grant *S-1-1-0:(R)` | restore refuses with `manifest-untrusted`; bytes unchanged |
+| The installed config gains an extra hard link | restore refuses with `manifest-untrusted`; bytes unchanged |
+| The backup DACL is widened | restore refuses with `manifest-untrusted`; config and backup unchanged |
+| The backup gains an extra hard link | restore refuses with `manifest-untrusted`; config and backup unchanged |
+| The backup bytes are swapped | restore refuses with `personal-config-conflict`; config unchanged |
+| The receipt's `backupDigest` is forged | restore refuses with `personal-config-conflict`; config unchanged |
+| Link with an extra hard link / widened DACL on the user config | Link refuses with `manifest-untrusted`; bytes unchanged and no backup created |
+| A second Link when the leading Include is already present | idempotent no-op; exactly one backup remains |
+
+- One **non-refusal** is observed and recorded honestly: replacing the backup file with a new object that carries **byte-identical content** after Link lets restore succeed and restore exactly the recorded original bytes (same SHA-256). The receipt witnesses the backup by `backupDigest`, not by file identity; different content is refused, identical content is a semantic no-op restore and widens no write authority. It is retained as an observation, not counted as a refusal, and the implementation was not adjusted for it.
+- Scope: isolated NTFS fixtures, real System32 `icacls`, real hard links and the real protected handle primitives; not the operator's config, not the product Connection RPC, not cross-Host concurrency.

@@ -917,3 +917,23 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - 三个安装态探针是隔离 `DSH_HOME` 的真实安装与真实 Host/Connection RPC，但不是桌面 GUI 点击、Electron、独立 Linux 主机、macOS 或 ARM64 证据；C 的每次通道证据独立，未互借。
 - C 的「解绑/删除/重绑」由 scoped Connection RPC 驱动并配工具硬断言，不是人工 GUI 操作。
 - 观察项保留：B 早期一次 SSH exit 255 与一次 `panel/internal` 仍未复现、未定因；本轮新增的一次 C `sshHelperInstall` 超时同样保留为观察项，三者均未与 C 的转发冲突并案。
+
+### 本机保护式备份/恢复独立核对（2026-12-05）
+
+候选代码为本节上方的 C 修复提交 `76925e2`（工作区在核对期间代码未再改动）；核对使用一次性 scratch 工具直接导入候选 `src/` 的受保护原语，在 `%TEMP%` 下新隔离 NTFS fixture 上做真实 Link/restore，不触碰操作者 `.ssh`，不引用旧计数。命令为 `node --experimental-transform-types .dsh-smoke/verify-backup-restore.mjs`，exit 0，**14/14 用例通过**；输出 `backup-restore.out.txt` 4,561 B、SHA-256 `110546150351411c2a8cdafb68a11830abf51004d67f9ebc189f65eb24fe1963`（脚本 SHA-256 `21aaa593d068f5deaa9478ccf1faee0142dd64499a712ab6700ab7c725a7dfa0`，stderr 仅 ExperimentalWarning）。同候选既有套件 `tests/windows-ssh-config-link.spec.ts` 复跑 12/12 PASS、exit 0，JSON SHA-256 `56c92d471c41b6c09c6a9435754369d212d8822b9e6c524c672d70db2e993482`。
+
+| 对抗事实（真实 NTFS/System32 icacls） | 结果 |
+| --- | --- |
+| 正常路径：Link 后同目录备份逐字节等于原文件（两边 SHA-256 均 `9f6b1fb3…`），restore 后 config 逐字节等于原文件且备份保留 | PASS（逐字节恢复） |
+| 已安装 config 在 Link 后被同字节新文件对象替换 | restore 拒绝 `personal-config-conflict`，字节不变 |
+| 已安装 config 被 `icacls /grant *S-1-1-0:(R)` 放宽 | restore 拒绝 `manifest-untrusted`，字节不变 |
+| 已安装 config 增加额外硬链接 | restore 拒绝 `manifest-untrusted`，字节不变 |
+| 备份文件 DACL 被放宽 | restore 拒绝 `manifest-untrusted`，config 与备份均不变 |
+| 备份文件增加额外硬链接 | restore 拒绝 `manifest-untrusted`，config 与备份均不变 |
+| 备份字节被替换 | restore 拒绝 `personal-config-conflict`，config 不变 |
+| 伪造 receipt 的 `backupDigest` | restore 拒绝 `personal-config-conflict`，config 不变 |
+| Link 时用户 config 已有额外硬链接 / DACL 放宽 | Link 拒绝 `manifest-untrusted`，字节不变且不创建备份 |
+| 已含置前 Include 时再次 Link | 幂等 no-op，备份仍恰好 1 个 |
+
+- 观察到一处**非拒绝**并如实记录：Link 之后把备份文件替换为**字节完全相同**的新对象，restore 会成功并恢复出记录的原始字节（SHA-256 相同）。原因：receipt 以 `backupDigest` 见证备份字节，而不是以文件身份见证备份对象；内容不同即被拒绝，内容相同则语义上是无操作的恢复，未扩大任何写入授权。该事实按观察项保留，不记为拒绝，也不据此调整实现。
+- 范围：隔离 NTFS fixture + 真实 System32 `icacls` + 真实硬链接 + 真实受保护句柄原语；不是操作者配置、不是产品 Connection RPC、不是跨 Host 并发。
