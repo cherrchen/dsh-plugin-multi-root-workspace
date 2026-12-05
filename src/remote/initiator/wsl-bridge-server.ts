@@ -23,7 +23,7 @@ interface ProcessHandle {
   waitForExit?(signal?: AbortSignal): Promise<boolean>
   readonly collected: Record<string, { readFrom(offset: number): { text: string; nextOffset: number; lossy?: boolean } }>
 }
-interface ProcessEntry { readonly handle: ProcessHandle; readonly helper: string; doneSettled: boolean }
+interface ProcessEntry { readonly handle: ProcessHandle; readonly helper: string; doneSettled: boolean; settledOrder?: number }
 interface SftpEntry { readonly environment: SftpEnvironment; readonly generation: string }
 interface FilesEntry {
   readonly abort: AbortController
@@ -110,6 +110,7 @@ export class WslBridgeServer {
   private handshakeDone = false
   private readonly helpers = new Map<string, HelperEntry>()
   private readonly processes = new Map<string, ProcessEntry>()
+  private processSequence = 0
   private readonly sftps = new Map<string, SftpEntry>()
   private readonly files = new Map<string, FilesEntry>()
   private closed = false
@@ -154,16 +155,12 @@ export class WslBridgeServer {
     return active
   }
 
-  /** Bound the exited entries the Host has not disposed yet; oldest first. */
+  /** Bound the exited entries the Host has not disposed yet; earliest exit first. */
   private retainCompletedProcesses(): void {
-    let completed = 0
-    for (const entry of this.processes.values()) if (entry.doneSettled) completed += 1
-    if (completed <= MAX_RETAINED_PROCESSES) return
-    for (const [token, entry] of this.processes) {
-      if (!entry.doneSettled) continue
-      this.processes.delete(token)
-      if (--completed <= MAX_RETAINED_PROCESSES) return
-    }
+    const completed = [...this.processes].filter(([, entry]) => entry.doneSettled)
+    if (completed.length <= MAX_RETAINED_PROCESSES) return
+    completed.sort((left, right) => (left[1].settledOrder ?? Number.MAX_SAFE_INTEGER) - (right[1].settledOrder ?? Number.MAX_SAFE_INTEGER))
+    for (const [token] of completed.slice(0, completed.length - MAX_RETAINED_PROCESSES)) this.processes.delete(token)
   }
 
   private sftpEntry(tokenValue: unknown): SftpEntry {
@@ -394,7 +391,8 @@ export class WslBridgeServer {
           const id = randomUUID()
           const processEntry: ProcessEntry = { handle, helper: params.token, doneSettled: false }
           this.processes.set(id, processEntry)
-          void Promise.resolve(handle.done).then(() => { processEntry.doneSettled = true }, () => { processEntry.doneSettled = true })
+          const settle = (): void => { processEntry.doneSettled = true; processEntry.settledOrder = ++this.processSequence }
+          void Promise.resolve(handle.done).then(settle, settle)
           return { process: id }
         }
         case 'process.started': {
