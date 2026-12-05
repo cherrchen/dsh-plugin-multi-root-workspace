@@ -937,3 +937,18 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 
 - 观察到一处**非拒绝**并如实记录：Link 之后把备份文件替换为**字节完全相同**的新对象，restore 会成功并恢复出记录的原始字节（SHA-256 相同）。原因：receipt 以 `backupDigest` 见证备份字节，而不是以文件身份见证备份对象；内容不同即被拒绝，内容相同则语义上是无操作的恢复，未扩大任何写入授权。该事实按观察项保留，不记为拒绝，也不据此调整实现。
 - 范围：隔离 NTFS fixture + 真实 System32 `icacls` + 真实硬链接 + 真实受保护句柄原语；不是操作者配置、不是产品 Connection RPC、不是跨 Host 并发。
+
+### 最终候选 Windows 安全/竞态、原生全量与本地门禁（2026-12-05）
+
+候选 `bcddbe2`（`bcddbe2af346880d6770dd5997d7851b1b8af9fd`；`git archive` tar SHA-256 `b2a22f4cd3e27116ae1f626cf8b715195d4292572b2c5135fe1f03cd35441b72`，NUL 树清单 SHA-256 `ddd55fa0532b50221ee695ecb2c82fffbe7eaf344708cb9ce71ae0c07ef6921b`，955 个受控文件）。
+
+| 面 | 命令与计数 |
+| --- | --- |
+| Windows 安全/竞态定向矩阵 | `pnpm exec vitest run <25 文件>`：**23 文件通过、2 文件按平台跳过；357 PASS、94 skip、0 FAIL、exit 0**（JSON `windows-security-matrix.json`，SHA-256 `cfc779b73d5c6deff8a0cc8dbcae34c7a9b4413cea9445ece749357b6c4529a3`）。关键格：`windows-remote-multiprocess.e2e.ts` 2/2（跨进程 v1/remote-2 owner 接管与在飞 hello）；`windows-remote-admission.spec.ts` 14/14（当前代次 runtime/epoch 复证）；`windows-ssh-initiator-host.spec.ts` 26 PASS/1 skip；`windows-native.e2e.ts` 39 PASS/2 环境 skip（不同盘符附加根、调用者不拥有的根）；`wsl-ssh-control.spec.ts` 8/8。 |
+| 原生 WSL 双发行版探针 | 显式 `DSH_TEST_WSL_INITIATOR_PATHS` 注入后 `tests/windows-ssh-initiator-host.spec.ts` **27/27 PASS**，含真实 `wsl --list` 与双发行版 `--exec` 探针（8.78 s）；JSON SHA-256 `0d4cc74df2ffed995f795083cd55694afa9351890c4130dd76460a62509cf25f`。 |
+| 完整本地门禁 | `compat:check`、`lint`、`typecheck`、`build`、`licenses:check`、`docs:check`、`smoke`、`pack:check`、`smoke:packed` 均 exit 0；`smoke` 内 compose 58 PASS、behavior 123 PASS/1 skip、journey 98 PASS；`pack:check` 412 成员完整；`smoke:packed` 122 PASS/1 skip。两处 skip 均为本机 MSIX PowerShell 无法作为 Windows ACL kernel runner（历史环境 skip，如实保留）。 |
+| 完整 `pnpm test` | **exit 0；190 文件通过、29 文件跳过；2,997 PASS、677 skip、0 FAIL（3,674 项）**，104.72 s；`full-test-green.log` SHA-256 `ad8fdd55a6172aace8c259e539490ad639d2332e7d96ba7161187e9b36ee842e`。 |
+| Debian 原生全量 | 候选归档 955/955 路径、blob SHA-1 与可执行位核对一致（清单 SHA-256 `ddd55fa0…`）；用户态 Node 24.22.3 / pnpm 11.25.0 / Git 2.47.3，bubblewrap 包 SHA-256 复核通过；`pnpm install --frozen-lockfile --network-concurrency=1 --child-concurrency=1`、`pnpm build`、`pnpm test --maxWorkers=1 --no-file-parallelism` 均 exit 0：**194 文件通过/25 skip；3,300 PASS、374 skip、0 FAIL（3,674 项），394.67 s**（`native-vitest.json` SHA-256 `8cf0e6ee06d9b38171d4622d8cc3ad8304d779f14a60fccdc1adddb42c4597fe`，`runner.log` SHA-256 `a852cd647248fa17b080c42850b664a05c15081f621aa5e2a872bbeb51eb582c`）。历史干净基线 `24bb8f3` 的 3,292 PASS/364 skip 只作集合差异参考，不作为同一分母。 |
+
+- 环境事实（如实记录，不改断言）：本机 `bash` 默认解析到 `C:\\Windows\\System32\\bash.exe`（WSL），使依赖 Git Bash 的 `tests/workflows.spec.ts` 把本地 file remote 当作 scp 语法；把 `C:\\Program Files\\Git\\bin` 置于 PATH 前即通过。另一轮把测试 fixture 放在工作区 `.dsh-smoke` 时，本会话的 DSH 文件沙箱导致 `ReplaceFileW EIO (Win32 1175)`（`tool-access` 等 3 例）；把 `DSH_TEST_FIXTURE_PARENT` 指到工作区外且不在临时写授权内的 `C:\\Users\\chenj\\dsh-w5-fixtures` 后，同 5 文件隔离 5/5 通过、随后完整套件 exit 0。首轮未修正环境的 `pnpm test` 记 **FAIL（5 例，均为上述两类环境因素）**，未改动任何断言/超时/跳过规则；完整绿跑是同一代码在修正环境后的顺序复跑。
+- 保留 NOT_RUN：macOS、ARM64、Electron B/C、独立 installed OS 进程、GUI 人工 i18n 审查；`windows-native.e2e.ts` 的两个盘符/所有权用例与本机 MSIX ACL runner skip 不记为通过。
