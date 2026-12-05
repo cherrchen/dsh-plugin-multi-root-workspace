@@ -1,6 +1,6 @@
 # ADR-0056：原生 Windows Host 的 SSH 发起端
 
-**状态：Proposed（2026-11-25）**。本决定不开放 Windows capability；实机及分阶段验收见[开发计划](../plans/active/2026-11-25-windows-ssh-initiator.md)。
+**状态：Proposed（2026-11-25；2026-12-05 修订：实现已随 `v0.1.26-beta.1` 以实验性预发布交付，默认关闭、按后端证据链逐代准入，W4/W5 阶段判定不变）**。本决定所述的共同准入面已实现，但发布能力仍由后端证据链与默认关闭的开关约束；实机及分阶段验收见[开发计划](../plans/active/2026-11-25-windows-ssh-initiator.md)。
 
 ## 背景与决定
 

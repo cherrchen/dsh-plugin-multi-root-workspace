@@ -27,6 +27,8 @@ English: [2026-11-25-windows-ssh-initiator.en.md](./2026-11-25-windows-ssh-initi
 
 各阶段记录基准 HEAD、变更面、验证环境、命令与退出码、独立评审/修复、下一阶段条件。未通过项目不标 PASS；阶段形成独立提交或记录未提交阻塞。发布能力不能由测试环境变量或默认回退打开。
 
+**发布状态（2026-12-05）**：本计划的实现已随 `v0.1.26-beta.1` 以实验性预发布交付（默认关闭、必须在设置中显式选择后端，B/C 各自独立准入且不自动回退）。各阶段判定不变：W4/W5 仍为 BLOCKED，Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN。发布前证据、遗留声明与 NOT_RUN 清单见[交付报告最终收口](./2026-11-25-windows-ssh-initiator-report.md#最终收口2026-12-05)。
+
 ## 测试矩阵与证据
 
 首轮使用 macOS arm64 / Node 24.18.0 / pnpm 11.25.0；接续环境与实测见 W0 阶段报告。仓库开启 GitHub-hosted Windows CI；当前无已注册 self-hosted runner。Hosted runner 不等同于真实 WSL2 双发行版或 Windows Electron 环境，不能以平台模拟替代。

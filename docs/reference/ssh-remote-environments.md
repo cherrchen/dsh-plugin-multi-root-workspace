@@ -6,7 +6,7 @@
 
 当前公开构建只提供个人 SSH。默认组合通过 `multi-root-remote-tools.enabled` 开关启用，默认关闭。启用后，Host 从 `remoteEnvironments.personalPath` 读取连接，从 `remoteEnvironments.credentialRoot` 读取插件托管的凭据；也可引用本机 `~/.ssh/config` 中的别名。个人模式下，本机 DSH Host 持有凭据，同一操作系统账号下的进程可能访问这些凭据。
 
-已发布的 v0.1.25 不包含 Windows SSH 发起端。开发分支中的原生 Windows OpenSSH 与 WSL Bridge 为独立、默认关闭的实验性路径；发起端的准入与验收边界见 [ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)。Windows 目标仍不支持。
+自 `v0.1.26-beta.1` 起，原生 Windows OpenSSH 与 WSL Bridge 发起端随 beta 预发布交付：实验性、默认关闭，必须在设置中显式选择后端，且只有在所选后端自己的准入证据齐全后才生效。发起端的准入与验收边界见 [ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)，发布前证据与遗留项见[交付报告](../plans/active/2026-11-25-windows-ssh-initiator-report.md#最终收口2026-12-05)。远端目标仍只支持 Linux 与 macOS，Windows 目标仍不支持。
 
 ### Host Profile 依赖
 

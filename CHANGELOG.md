@@ -8,6 +8,27 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.26-beta.1] - 2026-12-05
+
+本版是 `0.1.26` 线的第一个 beta，交付两项改动：原生 Windows Host 的 SSH 发起端，以及精确支持 DSH `0.2.3-alpha.3`。Windows 发起端是**实验性、默认关闭**的新准入面：必须在设置中显式选择 Windows OpenSSH 或受信 Host 配置 `remoteEnvironments.wslRuntimePaths` 中按精确名称登记的 WSL2 发行版；两个后端各自独立取证，任一后端证据不足都保持关闭且不会自动改拨另一后端。远端目标仍只支持 Linux 与 macOS，Windows 目标仍不支持。该能力按预发布交付：Electron、macOS/ARM64、独立 installed OS 进程等实机矩阵仍为 NOT_RUN，准入与验收边界见 [ADR-0056](./docs/decisions/ADR-0056-windows-ssh-initiator.md)、[用户指南](./docs/guide/user/ssh-remote-environments.md) 与[交付报告](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md)。DSH 支持合同扩到 28 个精确发布并前移开发 pin。没有配置格式或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，未开启 SSH 时行为与 `v0.1.25` 相同。
+
+### Added
+
+- **原生 Windows Host 的 SSH 发起端（实验性、默认关闭）**：Windows Host 的「SSH 设置」新增**发起端**分类，只能显式选择「未选择（停用）」「Windows OpenSSH（不依赖 WSL）」或受信 Host 配置中已精确登记的一项 WSL2 发行版。选择写入受保护边车（scoped RPC + CAS）后由 Host/Registry 重新解析；界面分别显示已保存选择、当前生效身份与后端状态，切换或停用会退役当前后端代次。B 后端只使用固定的 System32 `ssh.exe`/`ssh-keygen.exe`，以官方 Helper stdio RPC 与逐流 TLS-PSK relay 承载工具，禁用密码登录、agent、转发与复用；C 后端把精确锁定的 Bridge 运行时显式部署到所选发行版，只有 Bridge 确认当前 manifest 后才生效。个人 SSH 的连接与绑定管理、凭据、主机钥扫描、Helper 安装、托管配置 Link、访问钥安装（含一次性 Askpass 密码 bootstrap）与只读远端 Files 浏览在两个后端上分别落地；Windows 本机凭据根、个人配置、绑定与暂存文件使用内核创建即挂所有者 DACL 的受保护 NTFS I/O。启用开关、四个 SSH 包与宿主精确版本仍是共同前提，不因本版改变。
+- **精确支持 DSH `0.2.3-alpha.3`**：支持合同扩到 28 个精确发布，四个 SSH 可选 peer 与开发 pin 同步前移到 `0.2.3-alpha.3`（cordis `4.2.0-alpha.2`、schemastery `3.20.0-alpha.2`）；Auto Review 联合集合扩到 13 个精确发布、current 编译 pin 前移到 alpha.3。新宿主的 `FileSystem.writeBytes`（全文件字节写）纳入同一多根 fs 围栏与 Registry 准入，只读附加根与 `toolAccess` 上限继续生效；`dsh-tools` 的执行器模型改为根工具注册表只影响插件的测试接缝，模型可见的工具面不变。
+
+### Changed
+
+- **客户端适配 DSH `0.2.3-alpha.3`**：React 19 成为唯一运行时（插件客户端始终 external React，不内联副本）；Slot 列表贡献、Factory 与 HOC 子级新增 DOM 根，Files 页头 `externalActions` 的解包同时匹配新旧形状；三个 Client 包改为 `immediately` 动态插件后，运行时保留裸 specifier 以兼容旧宿主。
+
+### Fixed
+
+- **根切换在 React 19 调度下可能回退到旧选择**：Files 页头的刷新对账 effect 可能带着旧 render 的 `selected` 在操作者切回主根后运行，把根选择改回旧根；本地与远端两条 effect 现在先判断本次 render 是否已被取代。
+- **点「稍后」后重启引导可能被过期状态重新打开**：关闭重启对话框时，一个提交时已过期的 pending effect 仍可能重新打开它；改为同步 ref 记录 dismissed 指纹，旧宿主车道同样覆盖。
+- **WSL Bridge 的已完成进程占用并发预算**：保留窗口内的已完成进程仍计入并发上限，短命令密集执行后即使没有运行中的远端进程也会被拒绝；现在只计未退出进程，已退出条目按退出顺序有界保留到 Host 确认退出，确认后立即释放令牌。
+- **发起端切换后旧的 SSH 工具与校验器未退役**：远端工具行现在在同一串行队列上卸载捕获的旧实例、复读当前代次后再重新挂载 verifier、Files 与工具，新代次不会复用旧实例。
+- **B 后端托管配置 Link 的首次有效指令判定**：Link 的安装与状态判定忽略注释与空行；重新 Link 时把全局段中位置靠后的本仓库 Include 移到首行，保留 Host/Match 条件段与原始备份。
+
 ## [0.1.25] - 2026-11-30
 
 本版是 `0.1.25` 线的首个稳定版，收束 `0.1.25-beta.1`–`0.1.25-beta.4` 的全部内容，并并入发布前最后一笔客户端改动（PR [#85](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/85)）：Files 页签可以浏览、预览、下载与搜索已授权的 SSH 远端 Workspace Root，四项文件能力都按绑定开启、默认关闭，绑定时用同一个 **工作区文件功能** 开关一次声明四项 `stable-path` 部署断言；SSH 依赖修复拆成安装／升级与重启两阶段，Desktop 启动器协议升到 v2；远端文件行获得与本地附加根对齐的原生风格菜单、服务端绝对路径复制与侧栏／浮窗预览目的地；插件管理器显示插件图标。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端文件能力按绑定默认关闭且各自 fail closed，精确支持合同仍为 27 个精确发布（其中 SSH 浏览矩阵为 `0.2.2-rc.1`–`0.2.3-alpha.2` 共 6 个版本）。各 beta 的逐项预发布说明保留在下方条目。
@@ -559,7 +580,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...HEAD
+[0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1
 [0.1.25]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25
 [0.1.25-beta.4]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.3...v0.1.25-beta.4
 [0.1.25-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.2...v0.1.25-beta.3

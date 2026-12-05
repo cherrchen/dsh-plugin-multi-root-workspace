@@ -8,6 +8,8 @@ English report: [2026-11-25-windows-ssh-initiator-report.en.md](./2026-11-25-win
 
 **Status:** product identity resolution and Host wiring PASS; production runtime generations and remote-admission acceptance on a real backend remain BLOCKED.
 
+**Release status (2026-12-05):** the implementation shipped as an experimental prerelease with `v0.1.26-beta.1` (off by default, explicit backend selection required, B/C each admitted independently with no automatic fallback). The stage verdicts are unchanged: W4/W5 stay BLOCKED and the Electron, macOS/ARM64 and independent installed-OS-process matrices remain NOT_RUN. Pre-release evidence, residual declarations and the NOT_RUN list live in the delivery report's final closeout.
+
 What landed:
 
 - `src/remote/initiator/windows-selection.ts` (new): `resolveWindowsInitiator` turns the protected sidecar into an effective identity — `unset` (missing sidecar in a trusted parent or explicit `null`), immediate `B` resolution (no probe), or an exact-distribution WSL probe with a mandatory post-probe sidecar re-read that refuses superseded generations (incl. same-value CAS ABA). Fixed codes/reasons only; no fallback distribution, no raw stderr/paths.
