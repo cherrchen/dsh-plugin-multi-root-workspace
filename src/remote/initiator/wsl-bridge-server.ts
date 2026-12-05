@@ -83,6 +83,8 @@ function helperInstallFailure(error: HelperInstallError): unknown {
 
 const MAX_HELPERS = 32
 const MAX_PROCESSES = 32
+/** Exited processes stay addressable for the Host's post-exit confirmation until it disposes them. */
+const MAX_RETAINED_PROCESSES = MAX_PROCESSES * 4
 const MAX_SFTP = 32
 const MAX_FILES_SFTP = 8
 const MAX_TICKETS = 32
@@ -143,6 +145,25 @@ export class WslBridgeServer {
     const entry = this.processes.get(String(tokenValue))
     if (entry === undefined) throw new Error('unknown process token')
     return entry
+  }
+
+  /** Only remote processes that have not exited consume the concurrency budget. */
+  private activeProcesses(): number {
+    let active = 0
+    for (const entry of this.processes.values()) if (!entry.doneSettled) active += 1
+    return active
+  }
+
+  /** Bound the exited entries the Host has not disposed yet; oldest first. */
+  private retainCompletedProcesses(): void {
+    let completed = 0
+    for (const entry of this.processes.values()) if (entry.doneSettled) completed += 1
+    if (completed <= MAX_RETAINED_PROCESSES) return
+    for (const [token, entry] of this.processes) {
+      if (!entry.doneSettled) continue
+      this.processes.delete(token)
+      if (--completed <= MAX_RETAINED_PROCESSES) return
+    }
   }
 
   private sftpEntry(tokenValue: unknown): SftpEntry {
@@ -354,7 +375,8 @@ export class WslBridgeServer {
         case 'helper.spawn': {
           const params = wslBridgeSchemas.helperSpawnParams.parse(raw)
           const entry = this.helper(params.token)
-          if (this.processes.size >= MAX_PROCESSES) throw new Error('too many active processes')
+          this.retainCompletedProcesses()
+          if (this.activeProcesses() >= MAX_PROCESSES) throw Object.assign(new Error('too many active processes'), { code: 'too-many-active-processes' })
           this.pruneTickets(entry)
           const ticket = entry.tickets.get(params.ticket)
           if (ticket === undefined) throw new Error('unknown or consumed spawn ticket')
@@ -363,7 +385,7 @@ export class WslBridgeServer {
           if (entry.workspace === undefined) throw new Error('helper workspace is unavailable')
           const relative = posix.relative(entry.workspace, params.spec.cwd)
           if (relative === '..' || relative.startsWith('../') || posix.isAbsolute(relative)) throw new Error('spawn cwd escapes the helper workspace')
-          if (this.processes.size >= MAX_PROCESSES) throw new Error('too many active processes')
+          if (this.activeProcesses() >= MAX_PROCESSES) throw Object.assign(new Error('too many active processes'), { code: 'too-many-active-processes' })
           const spec = {
             ...params.spec,
             env: params.spec.env === undefined ? undefined : Object.fromEntries(Object.entries(params.spec.env).map(([key, value]) => [key, value ?? undefined])),
@@ -418,9 +440,13 @@ export class WslBridgeServer {
         }
         case 'process.dispose': {
           const params = wslBridgeSchemas.helperTokenParams.parse(raw)
-          const entry = this.processEntry(params.token)
-          if (entry.doneSettled) this.processes.delete(params.token)
-          else await entry.handle.terminate()
+          const entry = this.processes.get(params.token)
+          if (entry === undefined) return unit
+          try {
+            if (!entry.doneSettled) await entry.handle.terminate()
+          } finally {
+            this.processes.delete(params.token)
+          }
           return unit
         }
 

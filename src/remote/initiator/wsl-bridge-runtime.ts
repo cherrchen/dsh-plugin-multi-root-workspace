@@ -686,23 +686,37 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       }
       snapshots[stream] = { text, nextOffset: totalBytes, lossy }
     }
-    const started = launched.then(async token => {
-      await slot.channel.request('process.started', { token }, wslBridgeSchemas.processStartedResult, 30_000)
+    // The token is released as soon as both facts are known: the final output
+    // snapshot was collected and the exit confirmation was answered. A retained
+    // token is not a live remote process, so it must neither consume the
+    // Bridge's process budget nor pin the collected buffers for 30 seconds;
+    // the fallback only covers callers that never ask for a confirmation.
+    let token: string | undefined
+    let settled = false
+    let confirmed = false
+    let released = false
+    let exitConfirmed: boolean | undefined
+    const release = (): void => {
+      if (released || !settled || !confirmed || token === undefined) return
+      released = true
+      void slot.channel.request('process.dispose', { token }, wslBridgeSchemas.unitResult, 3_000).catch(() => {})
+    }
+    const started = launched.then(async opened => {
+      token = opened
+      await slot.channel.request('process.started', { token: opened }, wslBridgeSchemas.processStartedResult, 30_000)
     })
     void started.catch(() => {})
-    const releaseLater = (token: string): void => {
-      const timer = setTimeout(() => {
-        void slot.channel.request('process.dispose', { token }, wslBridgeSchemas.unitResult, 3_000).catch(() => {})
-      }, 30_000)
-      timer.unref()
-    }
-    const done = launched.then(async token => {
+    const done = launched.then(async opened => {
+      token = opened
       try {
-        const outcome = await slot.channel.request('process.done', { token }, wslBridgeSchemas.processDoneResult, 3_600_000 + spec.graceMs + 60_000)
-        await Promise.all([drain(token, 'stdout'), drain(token, 'stderr')])
+        const outcome = await slot.channel.request('process.done', { token: opened }, wslBridgeSchemas.processDoneResult, 3_600_000 + spec.graceMs + 60_000)
+        await Promise.all([drain(opened, 'stdout'), drain(opened, 'stderr')])
         return { exitCode: outcome.exitCode, signal: outcome.signal as NodeJS.Signals | null }
       } finally {
-        releaseLater(token)
+        settled = true
+        const timer = setTimeout(() => { confirmed = true; release() }, 30_000)
+        timer.unref()
+        release()
       }
     })
     void done.catch(() => {})
@@ -717,11 +731,22 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
       done,
       collected: { stdout: collectedFor('stdout'), stderr: collectedFor('stderr') },
       waitForExit: async signal => {
+        if (released) {
+          // The recorded confirmation answers every later call, but a caller
+          // that cancels the call in the same turn still observes false.
+          await Promise.resolve()
+          return signal?.aborted === true ? false : exitConfirmed ?? false
+        }
         try {
-          const token = await launched
-          const result = await slot.channel.request('process.wait', { token, timeoutMs: 60_000 }, wslBridgeSchemas.processWaitResult, 65_000, signal)
+          const opened = await launched
+          const result = await slot.channel.request('process.wait', { token: opened, timeoutMs: 60_000 }, wslBridgeSchemas.processWaitResult, 65_000, signal)
+          exitConfirmed = result.exited
+          confirmed = true
+          release()
           return result.exited
         } catch (error) {
+          confirmed = true
+          release()
           if (signal?.aborted === true) return false
           throw error
         }

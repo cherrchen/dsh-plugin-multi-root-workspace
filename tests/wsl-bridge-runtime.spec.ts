@@ -1,15 +1,17 @@
+import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
-import { environmentDigest, parseDeploymentManifest, type DeploymentManifest } from '../src/remote/manifest.ts'
+import { deploymentManifestCanonicalJson, environmentDigest, manifestDigest, parseDeploymentManifest, type DeploymentManifest } from '../src/remote/manifest.ts'
 import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import type { WslRuntimeFacts } from '../src/remote/initiator/wsl-runtime.ts'
 import { serveWslBridge } from '../src/remote/initiator/wsl-bridge-server.ts'
 import { SftpConnectionLost, SftpInvalidContent } from '../src/remote/sftp.ts'
 import { HelperInstallError } from '../src/remote/personal/helper-error.ts'
-import { BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS } from '../src/remote/initiator/wsl-bridge-wire.ts'
+import { BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS, wslBridgeAckSchema, wslBridgeSchemas } from '../src/remote/initiator/wsl-bridge-wire.ts'
+import { WSL_BRIDGE_RELEASE } from '../src/remote/initiator/wsl-deployment.ts'
 import { REMOTE_FILE_PREVIEW_LIMITS } from '../src/remote/files-contract.ts'
 
 const identity: WindowsInitiatorIdentity = { kind: 'wsl', distribution: 'Debian', user: 'alice' }
@@ -84,13 +86,13 @@ function testProcess(output: string, startedGate?: Promise<void>) {
   return { handle, state }
 }
 
-function fakeManager(output = '') {
+function fakeManager(output = '', makeProcess?: () => ReturnType<typeof testProcess>) {
   const calls: string[] = []
-  const processFixture = testProcess(output)
+  const processFixture = makeProcess?.() ?? testProcess(output)
   const environment = {
     environmentId: 'build-01', generation: 'hgen', hello: { platform: 'linux' }, fs: undefined,
     sandbox: { confine: async (argv: readonly string[]) => ({ argv, enforcement: 'full' }) },
-    subprocess: { spawn: (spec: unknown) => { processFixture.state.spec = spec; return processFixture.handle } },
+    subprocess: { spawn: (spec: unknown) => { processFixture.state.spec = spec; return (makeProcess?.() ?? processFixture).handle } },
     assertAlive: () => {},
     dispose: async () => { calls.push('helper.dispose') },
   }
@@ -374,6 +376,88 @@ describe('WSL Bridge production runtime regressions', () => {
     expect(collected.lossy).toBe(false)
     expect((fixture.processFixture.state.spec as { argv: readonly string[] }).argv).toEqual(['/bin/echo', ''])
     await runtime.disposeAll()
+  })
+
+  it('does not charge completed processes against the active-process limit', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    for (let index = 0; index < 33; index++) {
+      const confined = await env.sandbox.confine(['/bin/echo', String(index)], policy)
+      const handle = env.subprocess.spawn({
+        argv: confined.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
+      }) as { done: Promise<{ exitCode: number | null }>; waitForExit(signal: AbortSignal): Promise<boolean> }
+      expect((await handle.done).exitCode).toBe(0)
+      expect(await handle.waitForExit(AbortSignal.timeout(1000))).toBe(true)
+    }
+    await runtime.disposeAll()
+  })
+
+  it('releases a completed process token once its exit confirmation was answered', async () => {
+    const disposals: unknown[] = []
+    const server = rawServer(async (method, params) => {
+      if (method === 'bridge.manifest') return ack(method, params)
+      if (method === 'helper.open') return { token: '11111111-1111-4111-8111-111111111111', generation: 'helper-generation', hello: { platform: 'linux' } }
+      if (method === 'helper.health') return { ok: true }
+      if (method === 'helper.confine') return { argv: params.argv, enforcement: 'full', ticket: '22222222-2222-4222-8222-222222222222' }
+      if (method === 'helper.spawn') return { process: '33333333-3333-4333-8333-333333333333' }
+      if (method === 'process.started') return { started: true }
+      if (method === 'process.done') return { exitCode: 0, signal: null }
+      if (method === 'process.output') return { text: '', nextCursor: params.cursor, done: true, totalBytes: 0, lossy: false }
+      if (method === 'process.wait') return { exited: true }
+      if (method === 'process.dispose') { disposals.push(params.token); return { ok: true } }
+      if (method === 'helper.dispose') return { ok: true }
+      if (method === 'close') return { closed: true }
+      throw new Error(`unexpected method ${method}`)
+    })
+    const runtime = createWslInitiator({ facts, pin, logger, runner: server.runner }).runtime
+    await bind(runtime)
+    const env = await runtime.open('build-01', '/workspace', environmentDigest(manifest(true).environments[0]!))
+    const confined = await env.sandbox.confine(['/bin/echo', 'x'], policy)
+    const handle = env.subprocess.spawn({
+      argv: confined.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
+    }) as { done: Promise<unknown>; waitForExit(signal?: AbortSignal): Promise<boolean> }
+    await handle.done
+    expect(disposals).toEqual([])
+    expect(await handle.waitForExit(AbortSignal.timeout(1000))).toBe(true)
+    await expect.poll(() => disposals.length, { timeout: 1_000, interval: 10 }).toBe(1)
+    expect(disposals[0]).toBe('33333333-3333-4333-8333-333333333333')
+    expect(await handle.waitForExit(AbortSignal.timeout(1000))).toBe(true)
+    await runtime.disposeAll()
+    server.peer.close()
+  })
+
+  it('still refuses more live processes than the active-process limit', async () => {
+    const fixture = fakeManager('', () => {
+      const process = testProcess('')
+      process.handle.done = new Promise<never>(() => {})
+      return process
+    })
+    const bridge = realBridge(fixture)
+    const peer = new SshRpcPeer(bridge.runner.input, bridge.runner.output, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS)
+    try {
+      const value = manifest(true)
+      await peer.request('bridge.manifest', {
+        protocol: 1, release: WSL_BRIDGE_RELEASE, nonce: randomUUID(), digest: manifestDigest(value), manifest: deploymentManifestCanonicalJson(value),
+      }, wslBridgeAckSchema)
+      const opened = await peer.request('helper.open', {
+        environmentId: 'build-01', workspace: '/workspace', expectedDigest: environmentDigest(value.environments[0]!),
+      }, wslBridgeSchemas.helperOpenResult)
+      const spawnLive = async (index: number) => {
+        const confined = await peer.request('helper.confine', {
+          token: opened.token, argv: ['/bin/echo', String(index)], policy,
+        }, wslBridgeSchemas.helperConfineResult)
+        return await peer.request('helper.spawn', {
+          token: opened.token, ticket: confined.ticket,
+          spec: { argv: confined.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000 },
+        }, wslBridgeSchemas.helperSpawnResult)
+      }
+      for (let index = 0; index < 32; index++) await spawnLive(index)
+      await expect(spawnLive(32)).rejects.toMatchObject({ code: 'too-many-active-processes' })
+    } finally {
+      peer.close()
+    }
   })
 
   it('rejects a stalled output page without re-requesting it', async () => {

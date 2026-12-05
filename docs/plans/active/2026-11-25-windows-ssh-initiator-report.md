@@ -967,3 +967,10 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - **遗留声明**（详见各节，此处只列名目）：macOS、ARM64、Electron B/C、独立 installed OS 进程、GUI 人工 i18n 审查仍 **NOT_RUN**；B 的一次 SSH exit 255、一次 `panel/internal` 与 C 的一次 `sshHelperInstall` 超时均**未复现、未定因、未并案**；保护式备份/恢复有一处按设计记录的非拒绝语义（字节相同的备份对象替换仍可恢复，receipt 以字节而非对象身份见证备份）。
 - **评审交付**：分支 `feat/windows-ssh-initiator` 以 Draft PR 提交维护者评审。
 - **Draft PR**：[#88](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/88)（base `main`，head `feat/windows-ssh-initiator`，创建时 head `7b03b8e`；保持 Draft，未请求 reviewer、未 ready-for-review、未合并；生产 capability 保持 fail-closed）。
+
+### Codex 评审修复：WSL Bridge 已完成进程的槽位释放（2026-12-05）
+
+- **评审发现**（PR #88 的 P2 评论，指向 `src/remote/initiator/wsl-bridge-runtime.ts` 的 30 秒保留逻辑）：`WslBridgeServer` 用 `this.processes.size` 判定 `MAX_PROCESSES`，而 Host 在输出收集与退出确认之后仍把令牌保留 30 秒；32 条短命令在 30 秒内完成后，第 33 条即使在没有任何远端进程运行时也会以 `too many active processes` 被拒绝——并发上限因此变成吞吐上限。
+- **复现与修复**：以真实 `serveWslBridge` 加合成 manager 顺序执行 33 条已完成命令，修复前第 33 条被拒绝，修复后 33/33 接受；同时 32 个仍在运行的进程仍拒绝第 33 个。服务端只把未退出的进程计入并发预算（`activeProcesses()`），已退出条目保留到 `process.dispose` 以供退出确认，并以 `MAX_RETAINED_PROCESSES = MAX_PROCESSES × 4` 有界驱逐；`process.dispose` 对未知令牌幂等。运行时在输出快照收集与退出确认都应答后立即发送 `process.dispose`，30 秒仅作为调用方从不请求确认时的兜底；已释放令牌的后续确认返回已记录结果（同一轮的取消仍返回 false）。容量拒绝使用稳定错误码 `too-many-active-processes`。
+- **回归**：`tests/wsl-bridge-runtime.spec.ts` 新增 3 条用例（已完成进程不占并发预算、确认后释放令牌、在线并发上限仍生效）；该文件 **55/55 通过**；`windows-ssh-initiator-host`、`windows-remote-admission`、`wsl-deployment` 与 `remote-exec`（本平台跳过）合计 **50 通过 / 40 跳过 / 0 失败**；`typecheck`、`lint` 与 `docs:check` exit 0。完整 `pnpm test` 在本机复跑为 2,997 通过 / 677 跳过 / 3 失败；已辨识的失败属本 PR 已记录的本机环境类（工作区 `.dsh-smoke` 夹具触发 `ReplaceFileW EIO 1175`），未改断言、超时与跳过规则；修正环境后的完整绿跑以 hosted CI 为准。
+
