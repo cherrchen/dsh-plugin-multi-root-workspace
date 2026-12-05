@@ -965,4 +965,5 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - **W5 三项真实门槛的证据落点**（只指路、不复制）：① 三通道安装态（B、C Ubuntu、C Debian 各自独立 accepted：18 个 RPC 方法、工具字节级往返、解绑/删除/重绑）与 C live 回归，见「W5 阶段 4 收尾：C 私有 Helper I/O 与安装态验收」；② 密码 sshd 与远端最小编辑 7/7（前文历史节）与本机保护式备份/恢复 14/14，见「本机保护式备份/恢复独立核对」；③ Windows 安全/竞态矩阵 357 PASS、本地全门禁 exit 0、`pnpm test` 2,997 PASS、Debian 原生全量 3,300 PASS，见「最终候选 Windows 安全/竞态、原生全量与本地门禁」。
 - **不作阶段判定**：本节只记录证据完备性与 CI 闭环；W5 各阶段是否 PASS 属维护者评审职权（计划规则：未通过项目不标 PASS）。本账本不改动计划阶段状态，也不以测试环境变量或默认回退打开任何发布能力。
 - **遗留声明**（详见各节，此处只列名目）：macOS、ARM64、Electron B/C、独立 installed OS 进程、GUI 人工 i18n 审查仍 **NOT_RUN**；B 的一次 SSH exit 255、一次 `panel/internal` 与 C 的一次 `sshHelperInstall` 超时均**未复现、未定因、未并案**；保护式备份/恢复有一处按设计记录的非拒绝语义（字节相同的备份对象替换仍可恢复，receipt 以字节而非对象身份见证备份）。
-- **评审交付**：分支 `feat/windows-ssh-initiator` 以 Draft PR 提交维护者评审；PR 编号与链接随创建追加于本节。
+- **评审交付**：分支 `feat/windows-ssh-initiator` 以 Draft PR 提交维护者评审。
+- **Draft PR**：[#88](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/88)（base `main`，head `feat/windows-ssh-initiator`，创建时 head `7b03b8e`；保持 Draft，未请求 reviewer、未 ready-for-review、未合并；生产 capability 保持 fail-closed）。
