@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { PassThrough } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SshRpcPeer } from '@deepseek-ai/dsh-ssh/protocol'
 import { deploymentManifestCanonicalJson, environmentDigest, manifestDigest, parseDeploymentManifest, type DeploymentManifest } from '../src/remote/manifest.ts'
 import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
@@ -346,6 +346,30 @@ describe('WSL Bridge production runtime regressions', () => {
       argv: ['/bin/echo', 'x'], cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000,
     })).toThrow('confinement')
     await runtime.disposeAll()
+  })
+
+  it('uses the retry’s own confinement ticket after an identical command was abandoned', async () => {
+    const bridge = realBridge()
+    const runtime = createWslInitiator({ facts, pin, logger, runner: bridge.runner }).runtime
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      await bind(runtime)
+      const env = await runtime.open('build-01', '/workspace')
+      const cancelled = new AbortController()
+      const argv = ['/bin/echo', 'retry']
+      await env.sandbox.confine(argv, policy, cancelled.signal)
+      cancelled.abort()
+      clock.mockReturnValue(now + 60_000)
+      const retry = await env.sandbox.confine(argv, policy)
+      const spec = { argv: retry.argv, cwd: '/workspace', stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } }, graceMs: 1000 }
+      const handle = env.subprocess.spawn(spec) as { done: Promise<{ exitCode: number }> }
+      expect((await handle.done).exitCode).toBe(0)
+      expect(() => env.subprocess.spawn(spec)).toThrow('confinement')
+    } finally {
+      clock.mockRestore()
+      await runtime.disposeAll()
+    }
   })
 
   it('runs a confined process and preserves large Unicode output coordinates', async () => {

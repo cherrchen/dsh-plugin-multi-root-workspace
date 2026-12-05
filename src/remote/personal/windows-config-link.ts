@@ -63,6 +63,15 @@ function rethrowFixed(error: unknown): never {
   throw untrusted()
 }
 
+/** Move the store's exact global Include while preserving conditional sections and original line endings. */
+function prependManagedInclude(text: string, include: string): Buffer {
+  const lines = text.split(/(?<=\n)/u)
+  const firstBlock = lines.findIndex(line => /^(?:host|match)(?:\s|=)/iu.test(line.trimStart()))
+  const remaining = lines.filter((line, index) =>
+    (firstBlock >= 0 && index >= firstBlock) || line.trim() !== include)
+  return Buffer.from(`${include}\n${remaining.join('')}`, 'utf8')
+}
+
 /**
  * Install the managed Include as the first effective user-config directive.
  * This uses optimistic exact-object checks plus the protected kernel swap in a
@@ -127,7 +136,7 @@ export function linkWindowsSshConfig(credentialRoot: string, expectedConfigText:
           backupDigest = sha256(backupProof.bytes)
         }
 
-        const updated = Buffer.concat([Buffer.from(`${include}\n`, 'utf8'), original ?? Buffer.alloc(0)])
+        const updated = prependManagedInclude(text, include)
         owned.push(updated)
         const currentDerived = readStableBytes(derivedFiles, derived, expectedBytes.length)
         if (currentDerived === undefined) throw conflict()
@@ -230,8 +239,7 @@ export function proveWindowsManagedUserInclude(credentialRoot: string, home = ho
         throw linkFailed()
       }
       if (stable.bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) || text.includes('\0')) throw linkFailed()
-      const first = text.split(/\r?\n/u).map(line => line.trim()).find(line => line !== '' && !line.startsWith('#'))
-      if (first !== windowsManagedIncludeLine(credentialRoot)) throw linkFailed()
+      if (!isLeadingManagedInclude(text, windowsManagedIncludeLine(credentialRoot))) throw linkFailed()
       return { stamp: sha256(Buffer.from(JSON.stringify([sha256(stable.bytes), stampState(stable.state)]))) }
     } finally {
       stable.bytes.fill(0)

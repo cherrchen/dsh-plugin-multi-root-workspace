@@ -68,12 +68,11 @@ export function windowsManagedIncludeLine(credentialRoot: string): string {
   return `Include ${windowsSshConfigPathArgument(path)}`
 }
 
-/** Syntactic leading-Include check: only lines before the first Host/Match can authorize the managed file. */
+/** Link installation, status and admission require the same first effective directive. */
 export function isLeadingManagedInclude(text: string, include: string): boolean {
   for (const raw of text.split('\n')) {
     const line = raw.trim()
-    if (line === include) return true
-    if (/^(host|match)\s/iu.test(line)) break
+    if (line !== '' && !line.startsWith('#')) return line === include
   }
   return false
 }

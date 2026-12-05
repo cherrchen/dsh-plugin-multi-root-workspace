@@ -189,6 +189,12 @@ C 的 Helper 进程 I/O 不再依赖管理别名的 OpenSSH 转发配置。锁�
 - **每个 Helper 流**：一条独立 `ssh` 子进程执行固定远端 Node 中继（连接 Helper 的 Unix socket 并半关闭双向桥到 stdio），再对子进程 stdio 做上游同一 TLS-PSK 认证（`dsh-stream` identity、每流 256-bit capability）。不请求任何 OpenSSH 转发，因此 `ClearAllForwardings yes` 与 `AllowTcpForwarding/AllowStreamLocalForwarding` 的收紧都不影响它。流成功唯一判据是 TLS-PSK 握手完成，**不得以命令退出码代替**；每流一次性、最多 32 路，无持久通道。
 - **钉扎与最小授权**：guest `ssh`/`ssh-keygen` 只从受保护绝对路径解析（`trustedSsh`/`trustedSibling`），SFTP 使用同一绝对 `ssh`；目标、账户、主机钥、密钥与 known_hosts 均来自管理 Link 生成的配置；别名、capability（64 hex）与中继路径（规范化、必须位于 `hello.root` 下）在 spawn 前校验；不接受模型提供的 argv、任意 shell 或任意路径。该适配器复用上游 `SshRpcPeer`、schemas 与 Helper protocol；上游若改变流机制，必须重新评审本修订，而不是放宽 Link 或服务端转发。
 
+### PR #88 复审修订
+
+B 的 Link 安装、状态和工具准入共用首条有效指令判定，忽略注释和空行。重新 Link 时，将全局段中位置靠后的本仓库 Include 移至首行，保留 Host/Match 条件段与原始备份。
+
+C 将每张一次性启动票据绑定到该次 `confine` 返回的参数数组。最终准入将同一数组交给 `spawn` 消费票据；取消的调用释放数组后可由 Host 回收映射，guest 继续按既有时限淘汰未消费票据。同一命令的并发调用和重试各自持有独立票据。
+
 ## Windows 远端 Files（合并 v0.1.25 后）
 
 合并 v0.1.25 的远端 Files 合同后，Windows 发起端的边界如下，仍只是当前实现边界而不是 live/release 验收声明：

@@ -559,7 +559,8 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
   }
 
   private makeHelperEnvironment(slot: ReadySlot, key: string, environmentId: string, opened: { token: string; generation: string; hello: Readonly<Record<string, unknown>> }): HelperRecord {
-    const tickets = new Map<string, string[]>()
+    // The caller carries this exact argv through final admission. Abandoned preparations can be collected.
+    const tickets = new WeakMap<readonly string[], string>()
     const record = {
       key,
       token: opened.token,
@@ -580,8 +581,8 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
         confine: async (argv, policy, signal) => {
           current()
           const result = await slot.channel.request('helper.confine', { token: record.token, argv, policy }, wslBridgeSchemas.helperConfineResult, 30_000, signal)
-          const ticketKey = JSON.stringify(result.argv)
-          tickets.set(ticketKey, [...tickets.get(ticketKey) ?? [], result.ticket])
+          Object.freeze(result.argv)
+          tickets.set(result.argv, result.ticket)
           return { argv: result.argv, enforcement: result.enforcement }
         },
       },
@@ -589,9 +590,11 @@ class WslInitiatorRuntime implements SshInitiatorRuntime {
         spawn: (spec: unknown) => {
           current()
           const parsed = sanitizeSpawnSpec(spec)
-          const ticketKey = JSON.stringify(parsed.argv)
-          const ticket = tickets.get(ticketKey)?.shift()
+          // Schema parsing clones argv. Look up the original preparation object.
+          const { argv } = spec as { argv: readonly string[] }
+          const ticket = tickets.get(argv)
           if (ticket === undefined) throw new Error('spawn was not preceded by a matching confinement')
+          tickets.delete(argv)
           return this.spawnBridgeProcess(slot, record.token, ticket, parsed)
         },
       },

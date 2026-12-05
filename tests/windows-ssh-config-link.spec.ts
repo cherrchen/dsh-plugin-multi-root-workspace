@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
 import { loadPersonalConfig, savePersonalConfig } from '../src/remote/personal/config.ts'
-import { linkWindowsSshConfig, restoreWindowsSshConfig } from '../src/remote/personal/windows-config-link.ts'
+import { linkWindowsSshConfig, proveWindowsManagedUserInclude, restoreWindowsSshConfig } from '../src/remote/personal/windows-config-link.ts'
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
-import { recordWindowsKnownHost, renderWindowsSshConfig, windowsManagedIncludeLine } from '../src/remote/personal/windows-ssh-files.ts'
+import { isLeadingManagedInclude, recordWindowsKnownHost, renderWindowsSshConfig, windowsManagedIncludeLine } from '../src/remote/personal/windows-ssh-files.ts'
 import { WindowsCredentialStore } from '../src/remote/personal/windows-credentials.ts'
 import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.ts'
 
@@ -125,6 +125,12 @@ async function seedCFixture(withKey: boolean): Promise<{
   return { registry, personalPath, credentialRoot, originalKey, publishLink, linkStatus }
 }
 
+it('recognizes the managed Include only as the first effective directive', () => {
+  const include = 'Include "C:/test/ssh_config"'
+  expect(isLeadingManagedInclude(`# comment\r\n\r\n  ${include}\r\n`, include)).toBe(true)
+  expect(isLeadingManagedInclude(`ServerAliveInterval 30\r\n${include}\r\n`, include)).toBe(false)
+})
+
 describe.skipIf(process.platform !== 'win32')('Windows protected SSH config Link', () => {
   it('installs a leading Include with an exact protected same-directory backup and restores it', () => {
     const original = Buffer.from('# fixture comment\r\n\r\nHost existing\r\n  HostName old.internal\r\n', 'utf8')
@@ -152,6 +158,22 @@ describe.skipIf(process.platform !== 'win32')('Windows protected SSH config Link
     expect(readFileSync(backup)).toEqual(original)
     // Restoration is not deletion: the proven backup remains an operator-visible artifact.
     expect(existsSync(backup)).toBe(true)
+  })
+
+  it('moves a misplaced global Include, proves admission, and restores the original bytes', () => {
+    const credentialRoot = seedDerived()
+    const include = windowsManagedIncludeLine(credentialRoot)
+    const preamble = '# local settings\r\nServerAliveInterval 30\r\n'
+    const conditional = `Host=existing\r\n  ${include}\r\n`
+    const original = Buffer.from(`${preamble}${include}\r\n${conditional}`)
+    const { home, config } = seedHome(original)
+    expectSyncCode(() => proveWindowsManagedUserInclude(credentialRoot, home), 'ssh-config-link-failed')
+    const receipt = linkWindowsSshConfig(credentialRoot, managedFixtureText, () => {}, home)
+    expect(readFileSync(config, 'utf8')).toBe(`${include}\n${preamble}${conditional}`)
+    expect(proveWindowsManagedUserInclude(credentialRoot, home).stamp).toMatch(/^[0-9a-f]{64}$/u)
+    expect(linkWindowsSshConfig(credentialRoot, managedFixtureText, () => {}, home)).toBeUndefined()
+    restoreWindowsSshConfig(receipt!, home)
+    expect(readFileSync(config)).toEqual(original)
   })
 
   it('refuses to invent a missing derived managed config', () => {
