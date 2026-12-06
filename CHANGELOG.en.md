@@ -8,6 +8,19 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
+## [0.1.26-beta.3] - 2026-12-06
+
+This is the third beta of the `0.1.26` line and it focuses on the Windows WSL initiator: Settings now enumerates installed distributions, offers a two-level picker, and hosts a guided, protected Bridge deployment instead of requiring a script run plus hand-written profile rows. There are no incompatible changes to configuration formats, protocols or default behavior: SSH stays experimental and off by default, and the exact-support contract (29 exact releases) and the upstream runtime matrix are unchanged.
+
+### Added
+
+- **Enumerate and initialize WSL initiators directly from Settings (experimental, off by default)**: the Windows Host's **SSH settings → initiator** card now enumerates installed user WSL distributions read-only (`wsl --list --quiet`; system distributions such as `docker-desktop`, `rancher-desktop` and `podman-machine` are filtered out) and merges them with the exact trusted `wslRuntimePaths` rows as candidates; the picker becomes two-level (backend type, then distribution), and the save gate for a WSL preference relaxes from "must be a trusted row" to "installed user distribution ∪ trusted rows". After choosing a distribution, a guided form collects the three Linux paths (`node`, `ssh`, `npm`) and asks for explicit confirmation; the Host then deploys the packaged, version-locked Bridge into that distribution through the fixed `wsl.exe --distribution … --exec` bootstrap and, once the receipt passes, writes the Host-minted `{id, treeSha256, node, ssh}` into the protected `personal.json.bridges.json` sidecar next to the personal store before re-resolving. Selection still grants no capability: `ready` comes only from that backend's own evidence chain, trusted rows keep overriding the deployment record per field (a row without `bridge` keeps the deployed pin), pins, tree hashes and runtime paths never enter the Settings projection, and a client-supplied pin or "deployed" fact is never accepted; a failed deployment keeps the previous generation, never falls back to Windows OpenSSH and never switches distribution. Windows Host only.
+
+### Fixed
+
+- **Initializing the WSL Bridge at the documented paths always failed**: `command -v npm` normally names a symlink into the npm package, which the bootstrap's canonical-file proof rejected outright, so deployment always returned `wsl-install-failed` without a readable hint. The guest installer now resolves the npm entry with `realpath` before the existing regular-file, ext4 and non-executable-bit proof, so the `…/bin/npm` path suggested by the guidance works as documented; the eight-locale path hints and the user guide state that symlinks are resolved.
+- **A recorded distribution could not be redeployed**: the initiator card treated the protected deployment record as always healthy and hid both the runtime-path inputs and the only initialization action, so a reinstalled distribution or a damaged or missing Bridge generation could not be repaired from Settings. A recorded distribution now keeps a **redeploy** action that reopens the guided form, and the Host mints and saves a fresh generation.
+
 ## [0.1.26-beta.2] - 2026-12-06
 
 ### Added
@@ -590,7 +603,8 @@ The first release: the three MVP milestones (M1–M3).
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.3...HEAD
+[0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3
 [0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2
 [0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1
 [0.1.25]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25

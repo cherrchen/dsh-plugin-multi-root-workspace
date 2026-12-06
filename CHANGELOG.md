@@ -8,6 +8,19 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.26-beta.3] - 2026-12-06
+
+本版是 `0.1.26` 线的第三个 beta，内容集中在 Windows 的 WSL 发起端：从设置里直接枚举已安装发行版、两级选择，并由 Host 引导部署受保护 Bridge，不再要求先跑脚本再手写 profile。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，精确支持合同（29 个精确发布）与上游运行时矩阵不变。
+
+### Added
+
+- **在设置里直接枚举并初始化 WSL 发起端（实验性、默认关闭）**：Windows Host 的「SSH 设置 → 发起端」现在只读枚举已安装的用户 WSL 发行版（`wsl --list --quiet`，`docker-desktop`／`rancher-desktop`／`podman-machine` 等系统发行版被过滤），并与受信 `wslRuntimePaths` 行合并为候选；选择面拆成「后端类型 → 发行版」两级，WSL 偏好的保存门从「必须在受信行」放宽为「必须在已安装用户发行版 ∪ 受信行」。选定发行版后，引导表单收集 `node`／`ssh`／`npm` 三个 Linux 路径并要求显式确认，由 Host 经固定的 `wsl.exe --distribution … --exec` 把包内锁定版本的 Bridge 部署到该发行版，receipt 通过后把 Host 生成的 `{id, treeSha256, node, ssh}` 写入个人配置旁的受保护 `personal.json.bridges.json` 边车并重新解析。选择本身仍不授予任何能力：`ready` 只由该后端自己的证据链产生，受信行继续按字段覆盖部署记录（未声明 `bridge` 的行保留部署 pin），pin、tree hash 与运行时路径不进入设置投影，客户端提交的 pin 或「已部署」事实一律不接受；部署失败保留旧代次，不自动回退到 Windows OpenSSH，也不自动改拨其它发行版。仅 Windows Host 生效。
+
+### Fixed
+
+- **按文档路径初始化 WSL Bridge 固定失败**：`command -v npm` 通常给出指向 npm 包的符号链接，bootstrap 的规范文件校验会直接拒绝，部署固定返回 `wsl-install-failed` 且没有可读提示。现在 guest 内先对 npm 入口做 `realpath`，再执行既有的普通文件、ext4 与非执行位证明，因此引导文案给出的 `…/bin/npm` 可以直接使用；八语言路径提示与用户指南同步说明符号链接会被解析。
+- **已部署过的发行版无法重新部署**：发起端卡把受保护的部署记录当作始终健康，隐藏了路径输入与唯一的初始化动作，发行版重装或 Bridge 代次损坏、丢失后无法从设置修复。现在已记录的发行版保留「重新部署」入口，重新打开引导表单，由 Host 重新生成并保存新代次。
+
 ## [0.1.26-beta.2] - 2026-12-06
 
 ### Added
@@ -590,7 +603,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.3...HEAD
+[0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3
 [0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2
 [0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1
 [0.1.25]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25
