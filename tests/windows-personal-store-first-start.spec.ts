@@ -97,6 +97,19 @@ const diagnosticOf = (fn: () => unknown): { code: string; diagnostic: string } =
   throw new Error('expected a refusal')
 }
 
+/** Diagnostics an existing ordinary/inherited test directory may produce. An
+ * elevated CI runner creates test directories owned by Administrators, so the
+ * protected-store proof can refuse them as an owner mismatch before it reaches
+ * the DACL-inheritance refusal; both are the same documented fail-closed
+ * outcome, and neither may be adopted or repaired. */
+const UNTRUSTED_DIRECTORY_DIAGNOSTICS = ['store-parent-not-private', 'store-owner-mismatch', 'store-untrusted-ace'] as const
+
+const expectUntrustedDirectoryRefusal = (fn: () => unknown): void => {
+  const detail = diagnosticOf(fn)
+  expect(detail.code).toBe('manifest-untrusted')
+  expect(UNTRUSTED_DIRECTORY_DIAGNOSTICS).toContain(detail.diagnostic)
+}
+
 describe.skipIf(process.platform !== 'win32')('Windows personal store first start', () => {
   it('treats a missing plugin store as empty/unset without creating anything', async () => {
     const fixture = firstStartHome()
@@ -146,7 +159,7 @@ describe.skipIf(process.platform !== 'win32')('Windows personal store first star
   it('refuses a legacy store under the ordinary shared storages with a precise diagnostic', async () => {
     const fixture = firstStartHome()
     writeFileSync(fixture.legacyPath, JSON.stringify({ schemaVersion: 2, revision: 0, environments: [], bindings: [] }) + '\n')
-    expect(diagnosticOf(() => loadPersonalConfig(fixture.legacyPath))).toEqual({ code: 'manifest-untrusted', diagnostic: 'store-parent-not-private' })
+    expectUntrustedDirectoryRefusal(() => loadPersonalConfig(fixture.legacyPath))
     // The legacy file is never adopted or rewritten into the untrusted parent.
     await expect(saveWindowsInitiatorSelection(fixture.legacyPath, 0, INITIATOR)).rejects.toMatchObject({ code: 'manifest-untrusted' })
     expect(readFileSync(fixture.legacyPath, 'utf8')).toContain('schemaVersion')
@@ -157,7 +170,7 @@ describe.skipIf(process.platform !== 'win32')('Windows personal store first star
   it('refuses an existing untrusted plugin directory instead of adopting or repairing it', async () => {
     const fixture = firstStartHome()
     mkdirSync(fixture.pluginDir)
-    expect(diagnosticOf(() => loadPersonalConfig(fixture.personalPath))).toEqual({ code: 'manifest-untrusted', diagnostic: 'store-parent-not-private' })
+    expectUntrustedDirectoryRefusal(() => loadPersonalConfig(fixture.personalPath))
     await expect(saveWindowsInitiatorSelection(fixture.personalPath, 0, INITIATOR)).rejects.toMatchObject({ code: 'manifest-untrusted' })
     expect(readdirSync(fixture.pluginDir)).toEqual([])
   })
@@ -259,7 +272,9 @@ describe.skipIf(process.platform !== 'win32')('Windows personal store first star
     writeFileSync(fixture.legacyPath, JSON.stringify(CONFIG(2)) + '\n')
     const result = await prepareWindowsPersonalStore({ personalPath: fixture.personalPath, legacyPersonalPath: fixture.legacyPath, logger })
     expect(result.state).toBe('refused')
-    expect(result).toMatchObject({ code: 'migration-required', diagnostic: 'store-parent-not-private' })
+    if (result.state !== 'refused') throw new Error('expected a migration refusal')
+    expect(result.code).toBe('migration-required')
+    expect(UNTRUSTED_DIRECTORY_DIAGNOSTICS).toContain(result.diagnostic)
     expect(existsSync(fixture.pluginDir)).toBe(false)
     expect(readFileSync(fixture.legacyPath, 'utf8')).toContain('dev-box')
   })
