@@ -204,3 +204,18 @@ C 将每张一次性启动票据绑定到该次 `confine` 返回的参数数组�
 - 旧 Bridge 仍可继续通过既有 W4 工具能力门禁并运行已支持工具，但不会声称或准入远端 Files；要提供 Files 必须显式部署并信任新的 Bridge 代次。capability 探测失败只关闭 Files，不影响既有 W4 能力。
 - managed 凭据的 Files 准入仍使用同一 Registry Link/当前代次证明路径；本项不改变 owner/follower、注册或受保护配置准入策略。
 - 该能力仍按绑定默认关闭，必须由用户显式保存 stable-path 断言并在当前后端上重新登记后才可使用。
+
+### Windows 个人 SSH 存储首次初始化修订（2026-12-06）
+
+Windows 上共享的 `<sharedStorageRoot>`（`$DSH_HOME/storages`）由上游 `dsh-storage-json` 在首次 Host boot 时以普通继承 ACL 创建；ADR-0056 W2 及之前的默认 `personalPath` 直接放在该目录下，而受保护存储原语要求直接父目录具备 protected、owner-only DACL。结果是普通 Windows 安装的第一次读取（发起端边车、个人配置）和第一次保存都以 `manifest-untrusted` 失败，Settings 与 Remote Control Plane 分别显示「远端配置文件路径或权限不可信」和 `the Windows SSH initiator selection is not inside a protected personal store`。既有 Windows 测试与产品探针都先预建受保护父目录，因此没有覆盖该首次启动形状。
+
+本次修订（Bugfix，不改变 POSIX 合同、不改变版本/发布状态）：
+
+- **布局**：Windows 默认 `personalPath` 改为 `<sharedStorageRoot>/multi_root_workspace.remote/personal.json`，绑定边车、发起端边车与两个锁派生在同一目录。该目录由插件在已存在的共享目录内以“创建即所有者受保护 DACL”的内核原语创建；共享目录本身的 ACL 绝不被插件采用、修复或改写（AC-14）。`credentialRoot` 保持 `<sharedStorageRoot>/multi_root_workspace.ssh` 不变——它本来就是插件私有子目录，移动它会无谓牵动凭据字节、生成的 `ssh_config`、用户 `~/.ssh/config` Include 与 guest 派生状态。
+- **首次初始化语义**：读路径把缺失的存储目录视为空配置/未选择，绝不创建；首次写创建受保护目录。已存在但保护不符的目录或文件继续 fail-closed，给出 path-free 的 `diagnostic`，绝不 adopt、修复、替换或删除。平台默认值在 `cordis.patch.yml` 中以受支持的 `!!js process.platform` 表达式选择（上游 bundle 同样使用该形式）。
+- **迁移**：新增只读的 `remoteEnvironments.legacyPersonalPath` 声明旧 Windows 默认位置。仅当目标恰为同一 DSH Home 派生的新默认路径、且新 `personal.json` 不存在时，Host 才在 Settings 投影/开关刷新中做一次性迁移；旧存储必须通过受保护读取与 schema 校验，同一 `management.lock` 内核租约内先复制绑定、再复制发起端边车、最后写个人配置作为提交点。旧文件不删除、不覆盖已提交的新状态；中断可重跑；不可信/损坏的旧存储返回 `migration-required`，不创建也不删除任何旧文件。显式自定义 `personalPath` 永不迁移、永不被默认初始化覆盖（AC-16）。
+- **诊断**：对外错误码保持兼容；`ManifestError` 增加可选 `diagnostic`，Settings 发起端视图经 `selectionError.diagnostic`、远端状态经 `status.diagnostic` 暴露稳定 token（`store-parent-not-private`、`store-owner-mismatch`、`store-untrusted-ace`、`store-reparse-point`、`store-unsupported-filesystem`、`store-unsupported-platform`、`store-native-unavailable`、`store-native-failed`、`store-directory-init-failed`、`store-file-untrusted`、`store-invalid-path`、`store-read-failed`、`store-write-failed`、`store-busy`、`migration-required`、`migration-failed`）。UI 的 8 语言字典给出原因与恢复建议；Host 日志只记录 code/diagnostic，不记录路径、SID 或密钥。
+- **威胁模型**：不变。个人模式仍不承诺同一 OS 用户下的凭据隔离（ADR-0049）；受保护目录仍是 owner-only protected DACL，所有既有按句柄读取、CAS 与 kernel lease 语义保持。迁移只从受保护旧存储复制到新的受保护存储，不扩大任何授权；不接管共享目录、不新增 Broker/Service/权限代理。
+- **已知限制**：WSL guest 侧个人 Link 的存储标识包含 `personalPath` 哈希，已建立 Link 的用户在默认路径迁移后需要在所选发行版内删除 guest 侧旧 stable 记录并重新 Link（Host 不自动放宽 guest 一致性检查）；`~/.ssh` 的 managed Link 父目录保护合同不在本次变更内，普通 profile 的继承 ACL `.ssh` 仍按既有 fail-closed 行为诊断。
+
+验证证据与逐项 AC 结论归[实施报告](../plans/active/2026-12-06-windows-personal-store-bootstrap-report.md)；用户诊断步骤归[故障排查](../troubleshooting/windows-personal-store-untrusted.md)。

@@ -249,7 +249,9 @@ describe('deployment manifest', () => {
     expect(plane.manifest).toBeUndefined()
     expect(plane.manifestDigest).toBeUndefined()
     await plane.refreshWindowsPersonal(() => {})
-    expect(plane.status).toMatchObject({ state: 'platform-deferred', code: 'manifest-untrusted' })
+    // A missing personal store directory is the explicit "unset" state, not
+    // an untrusted-store refusal: the first write initializes the store.
+    expect(plane.status).toMatchObject({ state: 'platform-deferred', code: 'windows-initiator-unset' })
     expect(plane.manifest).toBeUndefined()
     expect(plane.manifestDigest).toBeUndefined()
     expect(plane.initiator).toBeUndefined()

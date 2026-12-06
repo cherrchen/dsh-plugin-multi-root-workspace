@@ -184,8 +184,9 @@ describe('inserted rows', () => {
       maxAdditionalRoots: 16,
       backgroundRecovery: true,
       remoteEnvironments: {
-        personalPath: "dshHomePath('storages/multi_root_workspace.remote-personal.json')",
+        personalPath: "process.platform === 'win32' ? dshHomePath('storages/multi_root_workspace.remote/personal.json') : dshHomePath('storages/multi_root_workspace.remote-personal.json')",
         credentialRoot: "dshHomePath('storages/multi_root_workspace.ssh')",
+        legacyPersonalPath: "dshHomePath('storages/multi_root_workspace.remote-personal.json')",
       },
     })
     // `enabled` stays absent: the plane is opened by the live switch, not by

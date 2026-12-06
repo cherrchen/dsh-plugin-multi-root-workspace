@@ -16,7 +16,7 @@
 
 import { win32 } from 'node:path'
 import { loadHostKoffiSync, type Koffi } from './koffi.ts'
-import { windowsPrivateFileSecurity } from './windows-private-file-security.ts'
+import { windowsPrivateFileSecurity, windowsSecurityRefusalReason } from './windows-private-file-security.ts'
 import { assertWindowsHandlePath, pinWindowsDirectoryChain, readWindowsPathIdentity, type WindowsPathGuard } from './windows-path-guard.ts'
 import type { NativeApi, NativeFunction, NativePointer } from './windows-native.ts'
 
@@ -58,7 +58,92 @@ const OBJ_ATTRIBUTES = 0x1040
 /** DOS device basenames (with extension or trailing space already split off). */
 const DOS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])$/iu
 
-const invalidPath = (): Error => Object.assign(new Error('Invalid local Windows path'), { code: 'EINVAL' })
+const invalidPath = (): Error => withWindowsFileAccessReason(Object.assign(new Error('Invalid local Windows path'), { code: 'EINVAL' }), 'invalid-path')
+
+/** Stable local refusals. They never carry a path, SID, DACL byte or secret;
+ * callers map them to a fixed user-facing diagnostic. */
+export type WindowsFileAccessReason =
+  | 'unsupported-platform'
+  | 'unsupported-filesystem'
+  | 'invalid-path'
+  | 'path-missing'
+  | 'path-reparse-point'
+  | 'path-not-directory'
+  | 'path-redirected'
+  | 'access-denied'
+  | 'busy'
+  | 'io-failed'
+  | 'native-unavailable'
+  | 'native-security-unavailable'
+  | 'native-security-verification-failed'
+  | 'native-verification-failed'
+  | 'owner-mismatch'
+  | 'dacl-missing'
+  | 'dacl-inherited'
+  | 'acl-inheritance-enabled'
+  | 'dacl-malformed'
+  | 'untrusted-ace'
+  | 'owner-grant-missing'
+  | 'file-reparse-point'
+  | 'file-not-regular'
+  | 'file-multiple-links'
+
+/** Attach a stable reason to an error without changing its message or code. */
+export function withWindowsFileAccessReason<T extends Error>(error: T, reason: WindowsFileAccessReason): T {
+  Object.defineProperty(error, 'windowsFileReason', { value: reason, configurable: true })
+  return error
+}
+
+function ownReason(error: unknown): WindowsFileAccessReason | undefined {
+  const direct = (error as { windowsFileReason?: unknown } | undefined)?.windowsFileReason
+  if (typeof direct === 'string') return direct as WindowsFileAccessReason
+  const security = windowsSecurityRefusalReason(error)
+  if (security !== undefined) return security
+  return undefined
+}
+
+/** Classify a Windows store/open failure into a stable, path-free reason. */
+export function windowsFileAccessReason(error: unknown): WindowsFileAccessReason | undefined {
+  const seen = new Set<unknown>()
+  const visit = (candidate: unknown): WindowsFileAccessReason | undefined => {
+    if (candidate === null || typeof candidate !== 'object' || seen.has(candidate)) return undefined
+    seen.add(candidate)
+    const direct = ownReason(candidate)
+    if (direct !== undefined) return direct
+    const status = (candidate as { win32?: unknown }).win32
+    if (typeof status === 'number') return status === 2 || status === 3 ? 'path-missing' : status === 5 ? 'access-denied' : status === 32 || status === 33 ? 'busy' : 'io-failed'
+    const nested = (candidate as { errors?: unknown }).errors
+    if (Array.isArray(nested)) {
+      for (const child of nested) {
+        const reason = visit(child)
+        if (reason !== undefined) return reason
+      }
+    }
+    const cause = (candidate as { cause?: unknown }).cause
+    if (cause !== undefined) {
+      const reason = visit(cause)
+      if (reason !== undefined) return reason
+    }
+    const message = (candidate as { message?: unknown }).message
+    if (typeof message === 'string') {
+      if (message.includes('reparse point')) return 'path-reparse-point'
+      if (message.includes('not a directory') || message.includes('plain directory')) return 'path-not-directory'
+      if (message.includes('Invalid local Windows path')) return 'invalid-path'
+      if (message.includes('inheritable')) return 'access-denied'
+      if (message.includes('GetFileInformationByHandle') || message.includes('GetHandleInformation') || message.includes('GetFinalPathNameByHandleW')) return 'native-verification-failed'
+      if (message.includes('path exceeds the final-name bound')) return 'path-redirected'
+      if (message.includes('resolves to')) return 'path-redirected'
+      if (message.includes('non-local device') || message.includes('network')) return 'unsupported-filesystem'
+      if (message.includes('not a disk file')) return 'file-not-regular'
+      if (message.includes('links')) return 'file-multiple-links'
+      if (message.includes('requires win32')) return 'unsupported-platform'
+      if (message.includes('(Win32 2)') || message.includes('(Win32 3)')) return 'path-missing'
+      if (message.includes('(Win32 5)')) return 'access-denied'
+    }
+    return undefined
+  }
+  return visit(error)
+}
 
 /** A single lexical file name segment — never a path, stream, or device, and
  * short enough to fit a UNICODE_STRING MaximumLength. */
@@ -190,7 +275,11 @@ function failure(api: NativeApi, operation: string, status = Number(api.getLastE
     : status === 5 ? 'EACCES'
     : status === 39 || status === 112 ? 'ENOSPC'
     : 'EIO'
-  throw Object.assign(new Error(`${operation}: Win32 ${status}`), { code, win32: status })
+  const reason: WindowsFileAccessReason = status === 2 || status === 3 ? 'path-missing'
+    : status === 5 ? 'access-denied'
+    : status === 32 || status === 33 ? 'busy'
+    : 'io-failed'
+  throw withWindowsFileAccessReason(Object.assign(new Error(`${operation}: Win32 ${status}`), { code, win32: status }), reason)
 }
 
 /** Canonical-path, non-reparse real-directory verification shared by the
@@ -198,8 +287,11 @@ function failure(api: NativeApi, operation: string, status = Number(api.getLastE
 function assertPlainDirectory(api: NativeApi, handle: NativePointer, expected: string): void {
   assertWindowsHandlePath(api, handle, expected)
   const identity = readWindowsPathIdentity(api, handle)
-  if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0 || (identity.attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) {
-    throw new Error(`the Windows file directory is not a plain directory: ${expected}`)
+  if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
+    throw withWindowsFileAccessReason(new Error(`the Windows file directory is a reparse point: ${expected}`), 'path-reparse-point')
+  }
+  if ((identity.attributes & FILE_ATTRIBUTE_DIRECTORY) === 0) {
+    throw withWindowsFileAccessReason(new Error(`the Windows file directory is not a plain directory: ${expected}`), 'path-not-directory')
   }
 }
 
@@ -371,21 +463,27 @@ function boundFile(api: NativeApi, handle: NativePointer, parent: NativePointer,
  */
 export function openWindowsFileDirectory(path: string, options: { readonly requirePrivate?: boolean } = {}): WindowsFileDirectory {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
-    throw new Error('Windows NTFS file handles require win32 x64/arm64')
+    throw withWindowsFileAccessReason(new Error('Windows NTFS file handles require win32 x64/arm64'), 'unsupported-platform')
   }
   const requirePrivate = options.requirePrivate === true
-  const { api, koffi, privateSecurity } = bindings()
+  let bound: WindowsFileBindings
+  try {
+    bound = bindings()
+  } catch (error) {
+    throw withWindowsFileAccessReason(error instanceof Error ? error : new Error('Windows file bindings are unavailable'), 'native-unavailable')
+  }
+  const { api, koffi, privateSecurity } = bound
   const directory = normalizeWindowsFilePath(path)
   const drive = win32.parse(directory).root
   if (api.getDriveTypeW!(drive) !== DRIVE_FIXED) {
-    throw invalidPath()
+    throw withWindowsFileAccessReason(invalidPath(), 'unsupported-filesystem')
   }
   const fsName = Buffer.alloc(64)
   if (api.getVolumeInformationW!(drive, null, 0, null, null, null, fsName, 32) === 0) {
     failure(api, 'inspect volume filesystem')
   }
   if (fsName.toString('utf16le').split('\0', 1)[0] !== 'NTFS') {
-    throw new Error(`the Windows file directory requires an NTFS volume: ${drive}`)
+    throw withWindowsFileAccessReason(new Error(`the Windows file directory requires an NTFS volume: ${drive}`), 'unsupported-filesystem')
   }
   let pins: WindowsPathGuard | undefined
   let parent: NativePointer | undefined
@@ -415,17 +513,17 @@ export function openWindowsFileDirectory(path: string, options: { readonly requi
   const proveFile = (handle: NativePointer, candidate: string, verifyPrivate: boolean): ReturnType<typeof readWindowsPathIdentity> => {
     assertWindowsHandlePath(api, handle, candidate)
     if (api.getFileType!(handle) !== FILE_TYPE_DISK) {
-      throw new Error(`the Windows file is not a disk file: ${candidate}`)
+      throw withWindowsFileAccessReason(new Error(`the Windows file is not a disk file: ${candidate}`), 'file-not-regular')
     }
     const identity = readWindowsPathIdentity(api, handle)
     if ((identity.attributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) {
-      throw new Error(`the Windows file is a reparse point: ${candidate}`)
+      throw withWindowsFileAccessReason(new Error(`the Windows file is a reparse point: ${candidate}`), 'file-reparse-point')
     }
     if ((identity.attributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) {
-      throw new Error(`the Windows file is a directory: ${candidate}`)
+      throw withWindowsFileAccessReason(new Error(`the Windows file is a directory: ${candidate}`), 'file-not-regular')
     }
     if (identity.links !== 1) {
-      throw new Error(`the Windows file has ${identity.links} links: ${candidate}`)
+      throw withWindowsFileAccessReason(new Error(`the Windows file has ${identity.links} links: ${candidate}`), 'file-multiple-links')
     }
     if (verifyPrivate) privateSecurity().assertPrivate(handle)
     return identity

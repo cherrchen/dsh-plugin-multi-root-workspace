@@ -6,17 +6,29 @@
  * handle, and writes stage then publish by handle — first creation never
  * replaces, a revisioned replacement is allowed only inside a checked
  * private store. No stat cache, no generic `fs` fallback, no by-path fix-up.
+ *
+ * A missing store directory is an explicit "absent" read state (never a
+ * `manifest-untrusted` refusal): the first write creates the plugin-owned
+ * directory inside an already-existing ancestor with a kernel-protected DACL.
+ * A directory that already exists but fails any protection check is reported
+ * with a stable diagnostic and never adopted, repaired or replaced.
  */
 import { randomUUID } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { isCanonicallyUnder } from '../../roots.ts'
-import { normalizeWindowsFilePath, openWindowsFileDirectory, type WindowsBoundFile, type WindowsFileDirectory, type WindowsFileState } from '../../compat/windows-file-io.ts'
+import {
+  normalizeWindowsFilePath, openWindowsFileDirectory, windowsFileAccessReason,
+  type WindowsBoundFile, type WindowsFileDirectory, type WindowsFileState,
+} from '../../compat/windows-file-io.ts'
+import type { WindowsFileAccessReason } from '../../compat/windows-file-io.ts'
 import { ManifestError } from '../manifest.ts'
+import { windowsPersonalStoreDiagnosticMessage, type WindowsPersonalStoreDiagnostic } from './windows-store-diagnostics.ts'
 
 const LIMIT = 8 * 1024 * 1024
 
+/** The protected handle-bound accessors for one personal store directory. */
 export interface WindowsPersonalFiles {
   /** The normalized private directory the store files live in. */
   readonly parent: string
@@ -36,17 +48,75 @@ export interface WindowsPersonalFiles {
   close(): void
 }
 
-const untrusted = (): ManifestError =>
-  new ManifestError('manifest-untrusted', 'the Windows personal store requires a protected local NTFS directory')
+/* The diagnostic vocabulary itself is owned by windows-store-diagnostics.ts. */
+
+const accessReasonToDiagnostic: Readonly<Record<WindowsFileAccessReason, WindowsPersonalStoreDiagnostic>> = {
+  'unsupported-platform': 'store-unsupported-platform',
+  'unsupported-filesystem': 'store-unsupported-filesystem',
+  'invalid-path': 'store-invalid-path',
+  'path-missing': 'store-read-failed',
+  'path-reparse-point': 'store-reparse-point',
+  'path-not-directory': 'store-parent-not-private',
+  'path-redirected': 'store-reparse-point',
+  'access-denied': 'store-parent-not-private',
+  'busy': 'store-busy',
+  'io-failed': 'store-native-failed',
+  'native-unavailable': 'store-native-unavailable',
+  'native-security-unavailable': 'store-native-unavailable',
+  'native-security-verification-failed': 'store-native-failed',
+  'native-verification-failed': 'store-native-failed',
+  'owner-mismatch': 'store-owner-mismatch',
+  'dacl-missing': 'store-parent-not-private',
+  'dacl-inherited': 'store-parent-not-private',
+  'acl-inheritance-enabled': 'store-parent-not-private',
+  'dacl-malformed': 'store-untrusted-ace',
+  'untrusted-ace': 'store-untrusted-ace',
+  'owner-grant-missing': 'store-untrusted-ace',
+  'file-reparse-point': 'store-reparse-point',
+  'file-not-regular': 'store-file-untrusted',
+  'file-multiple-links': 'store-file-untrusted',
+}
+
+/** Classify any lower-level Windows failure into a store diagnostic. */
+function classifyStoreFailure(error: unknown, fallback: WindowsPersonalStoreDiagnostic): WindowsPersonalStoreDiagnostic {
+  const reason = windowsFileAccessReason(error)
+  return reason === undefined ? fallback : accessReasonToDiagnostic[reason]
+}
+
+function storeError(
+  diagnostic: WindowsPersonalStoreDiagnostic,
+  code: 'manifest-untrusted' | 'manifest-unreadable' = 'manifest-untrusted',
+): ManifestError {
+  return new ManifestError(code, windowsPersonalStoreDiagnosticMessage(diagnostic), { diagnostic })
+}
+
+function storeFailure(error: unknown, fallback: WindowsPersonalStoreDiagnostic): ManifestError {
+  if (error instanceof ManifestError) return error
+  return storeError(classifyStoreFailure(error, fallback))
+}
 
 /** A store path is a file spelling: neither a bare root nor a trailing
  * separator, and always a canonical drive-absolute path. */
 const personalFilePath = (path: string): string => {
-  if (/[\\/]$/u.test(path)) throw untrusted()
+  if (/[\\/]$/u.test(path)) throw storeError('store-invalid-path')
   try {
     return normalizeWindowsFilePath(path)
   } catch {
-    throw untrusted()
+    throw storeError('store-invalid-path')
+  }
+}
+
+/** Whether the store's direct parent directory exists at all. A missing
+ * ancestor is "absent" too (nothing was ever created there); every other
+ * lstat failure is a readable refusal. */
+function storeDirectoryExists(parent: string): boolean {
+  try {
+    lstatSync(parent)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    throw storeFailure(error, 'store-read-failed')
   }
 }
 
@@ -58,55 +128,26 @@ export const sameWindowsPersonalFileState = (before: WindowsFileState, after: Wi
 
 const sameFileState = sameWindowsPersonalFileState
 
-/**
- * Pin and open the private directory containing `path`. With `createParent`
- * a missing store directory — and only a missing one — is created protected
- * inside its immediate parent if that parent already exists; an existing
- * directory that fails any check is reported, never repaired or adopted.
- */
-export function openWindowsPersonalFiles(path: string, createParent = false): WindowsPersonalFiles {
-  const storePath = personalFilePath(path)
-  const parent = win32.dirname(storePath)
-  let directory: WindowsFileDirectory
+function openPinnedStoreDirectory(parent: string): WindowsFileDirectory {
   try {
-    directory = openWindowsFileDirectory(parent, { requirePrivate: true })
-  } catch {
-    if (!createParent) throw untrusted()
-    let missing = false
-    try {
-      lstatSync(parent)
-    } catch (lstatError) {
-      missing = (lstatError as NodeJS.ErrnoException).code === 'ENOENT'
-      if (!missing) throw untrusted()
-    }
-    if (!missing) throw untrusted()
-    // Create the absent private directory inside its immediate ancestor —
-    // no recursion, no grant or repair of anything already on disk.
-    let ancestor: WindowsFileDirectory
-    try {
-      ancestor = openWindowsFileDirectory(win32.dirname(parent))
-    } catch {
-      throw untrusted()
-    }
-    try {
-      ancestor.createPrivateDirectory(win32.basename(parent))
-    } catch (createError) {
-      // A concurrent creator is the only tolerated outcome.
-      if ((createError as NodeJS.ErrnoException).code !== 'EEXIST') throw untrusted()
-    } finally {
-      ancestor.close()
-    }
-    try {
-      directory = openWindowsFileDirectory(parent, { requirePrivate: true })
-    } catch {
-      throw untrusted()
-    }
+    return openWindowsFileDirectory(parent, { requirePrivate: true })
+  } catch (error) {
+    throw storeFailure(error, 'store-parent-not-private')
   }
+}
+
+function openStoreFiles(storePath: string, directory: WindowsFileDirectory): WindowsPersonalFiles {
+  const parent = win32.dirname(storePath)
 
   /** Basename inside the pinned parent — never an escape or an alias. */
   const nameFor = (file: string): string => {
-    const normalized = personalFilePath(file)
-    if (win32.dirname(normalized).toLowerCase() !== parent.toLowerCase()) throw untrusted()
+    let normalized: string
+    try {
+      normalized = personalFilePath(file)
+    } catch {
+      throw storeError('store-invalid-path')
+    }
+    if (win32.dirname(normalized).toLowerCase() !== parent.toLowerCase()) throw storeError('store-invalid-path')
     return win32.basename(normalized)
   }
 
@@ -117,8 +158,8 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'ENOENT') return undefined
       if (error instanceof ManifestError) throw error
-      if (code === 'EBUSY') throw new ManifestError('personal-config-conflict', 'the Windows personal store is busy; retry')
-      throw untrusted()
+      if (code === 'EBUSY') throw new ManifestError('personal-config-conflict', windowsPersonalStoreDiagnosticMessage('store-busy'), { diagnostic: 'store-busy' })
+      throw storeFailure(error, 'store-file-untrusted')
     }
   }
 
@@ -128,7 +169,7 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
     try {
       const before = handle.state()
       if (before.size > BigInt(limit) || before.size > BigInt(LIMIT)) {
-        throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the read limit')
+        throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the read limit', { diagnostic: 'store-read-failed' })
       }
       const buffer = Buffer.alloc(Number(before.size))
       try {
@@ -161,7 +202,7 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
     try {
       return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     } catch {
-      throw new ManifestError('invalid-manifest', 'the Windows personal store is not valid UTF-8')
+      throw new ManifestError('invalid-manifest', 'the Windows personal store is not valid UTF-8', { diagnostic: 'store-read-failed' })
     } finally {
       bytes.fill(0)
     }
@@ -181,7 +222,7 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
 
   const writeBytes = (file: string, bytes: Buffer, allowReplace = true, expected?: WindowsFileState | null): void => {
     if (bytes.length > LIMIT) {
-      throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the write limit')
+      throw new ManifestError('manifest-unreadable', 'the Windows personal store exceeds the write limit', { diagnostic: 'store-write-failed' })
     }
     const name = nameFor(file)
     const conflict = (): ManifestError => new ManifestError('personal-config-conflict', 'the Windows personal store changed during the write; reload and retry')
@@ -204,7 +245,12 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
     if (!allowReplace && existingState !== undefined) {
       throw new ManifestError('personal-config-conflict', 'the protected file already exists')
     }
-    const stage = directory.createStage(`.dsh-personal-${randomUUID()}`)
+    let stage: WindowsBoundFile
+    try {
+      stage = directory.createStage(`.dsh-personal-${randomUUID()}`)
+    } catch (error) {
+      throw storeFailure(error, 'store-directory-init-failed')
+    }
     let published = false
     try {
       stage.write(bytes, 0)
@@ -215,12 +261,12 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
       try {
         for (let offset = 0; offset < back.length;) {
           const count = stage.read(back.subarray(offset), offset)
-          if (count === 0) throw new ManifestError('manifest-unreadable', 'the Windows personal store write could not be verified')
+          if (count === 0) throw new ManifestError('manifest-unreadable', 'the Windows personal store write could not be verified', { diagnostic: 'store-write-failed' })
           offset += count
         }
         const state = stage.state()
         if (state.size !== BigInt(bytes.length) || state.links !== 1 || !back.equals(bytes)) {
-          throw new ManifestError('manifest-unreadable', 'the Windows personal store write could not be verified')
+          throw new ManifestError('manifest-unreadable', 'the Windows personal store write could not be verified', { diagnostic: 'store-write-failed' })
         }
         try {
           assertExpected(currentState())
@@ -233,17 +279,20 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
             // The kernel swap happened but the outcome could not be proven —
             // the staged name may now hold real content, never delete it.
             published = true
-            throw new ManifestError('manifest-unreadable', 'the Windows personal store update outcome is unknown; reload before retrying')
+            throw new ManifestError('manifest-unreadable', 'the Windows personal store update outcome is unknown; reload before retrying', { diagnostic: 'store-write-failed' })
           }
           if (code === 'EEXIST' || code === 'EBUSY') {
             throw new ManifestError('personal-config-conflict', 'the Windows personal store changed during the write; reload and retry')
           }
-          throw new ManifestError('manifest-unreadable', 'cannot write the Windows personal store')
+          throw storeFailure(error, 'store-write-failed')
         }
         published = true
       } finally {
         back.fill(0)
       }
+    } catch (error) {
+      if (error instanceof ManifestError) throw error
+      throw storeFailure(error, 'store-write-failed')
     } finally {
       try {
         if (!published) stage.removeOnClose()
@@ -258,7 +307,7 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
     readOptional: readOptionalFile,
     read(file) {
       const text = readOptionalFile(file)
-      if (text === undefined) throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing')
+      if (text === undefined) throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing', { diagnostic: 'store-read-failed' })
       return text
     },
     readOptionalBytes,
@@ -270,7 +319,7 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
       }
       const opened = openOptional(file)
       if (opened === undefined && required) {
-        throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing')
+        throw new ManifestError('manifest-unreadable', 'the Windows personal store file is missing', { diagnostic: 'store-read-failed' })
       }
       opened?.close()
     },
@@ -282,5 +331,62 @@ export function openWindowsPersonalFiles(path: string, createParent = false): Wi
       directory.removePrivate(nameFor(file), expected)
     },
     close: () => directory.close(),
+  }
+}
+
+/** Open an existing personal store. Never creates anything. */
+function openExistingStore(storePath: string): WindowsPersonalFiles {
+  const parent = win32.dirname(storePath)
+  const directory = openPinnedStoreDirectory(parent)
+  return openStoreFiles(storePath, directory)
+}
+
+/**
+ * Read-only open for callers that treat a missing store directory as an empty
+ * or unset store: returns `undefined` only when the direct parent directory
+ * does not exist. An existing directory that fails protection refuses with a
+ * classified `manifest-untrusted`; a file-level problem is reported by the
+ * accessors on the returned files object.
+ */
+export function openWindowsPersonalFilesIfPresent(path: string): WindowsPersonalFiles | undefined {
+  const storePath = personalFilePath(path)
+  const parent = win32.dirname(storePath)
+  if (!storeDirectoryExists(parent)) return undefined
+  return openExistingStore(storePath)
+}
+
+/**
+ * Open (and, with `createParent`, safely initialize) the plugin-owned store
+ * directory containing `path`. With `createParent` a missing store directory
+ * — and only a missing one — is created protected inside its immediate parent
+ * if that parent already exists; an existing directory that fails any check is
+ * reported, never repaired or adopted.
+ * @throws {ManifestError} `manifest-untrusted`/`manifest-unreadable` with a stable `diagnostic`.
+ */
+export function openWindowsPersonalFiles(path: string, createParent = false): WindowsPersonalFiles {
+  const storePath = personalFilePath(path)
+  const parent = win32.dirname(storePath)
+  if (storeDirectoryExists(parent)) return openExistingStore(storePath)
+  if (!createParent) throw storeError('store-read-failed')
+  // Create the absent private directory inside its immediate ancestor —
+  // no recursion, no grant or repair of anything already on disk.
+  let ancestor: WindowsFileDirectory
+  try {
+    ancestor = openWindowsFileDirectory(win32.dirname(parent))
+  } catch (error) {
+    throw storeFailure(error, 'store-directory-init-failed')
+  }
+  try {
+    ancestor.createPrivateDirectory(win32.basename(parent))
+  } catch (createError) {
+    // A concurrent creator is the only tolerated outcome.
+    if ((createError as NodeJS.ErrnoException).code !== 'EEXIST') throw storeFailure(createError, 'store-directory-init-failed')
+  } finally {
+    ancestor.close()
+  }
+  try {
+    return openExistingStore(storePath)
+  } catch (error) {
+    throw storeFailure(error, 'store-parent-not-private')
   }
 }

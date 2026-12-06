@@ -102,9 +102,18 @@
         backgroundRecovery: true
         # Personal SSH stores. The live remote-tools switch opens the plane;
         # this row leaves it disabled at boot.
+        #
+        # The shared `storages` directory is upstream-owned: DSH creates it with
+        # a normal inherited ACL, and the protected-store contract never adopts
+        # or repairs an existing directory. On Windows the personal config
+        # therefore lives in a plugin-owned protected subdirectory that the
+        # plugin creates on first write; POSIX keeps its historical layout.
         remoteEnvironments:
-          personalPath: !!js dshHomePath('storages/multi_root_workspace.remote-personal.json')
+          personalPath: !!js "process.platform === 'win32' ? dshHomePath('storages/multi_root_workspace.remote/personal.json') : dshHomePath('storages/multi_root_workspace.remote-personal.json')"
           credentialRoot: !!js dshHomePath('storages/multi_root_workspace.ssh')
+          # Windows only: the previous default personal-config path, a one-time
+          # migration source. It is never a fallback when the new store exists.
+          legacyPersonalPath: !!js dshHomePath('storages/multi_root_workspace.remote-personal.json')
     # Upstream `agent-instructions` only discovers instruction files from the
     # session cwd upward, so an additional root's own AGENTS.md is invisible to
     # the model. This row closes that gap for the additional roots only; the

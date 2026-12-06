@@ -8,6 +8,7 @@
  */
 import { ManifestError } from '../manifest.ts'
 import { loadWindowsInitiatorSelection, type WindowsInitiatorSelection } from '../personal/windows-initiator-selection.ts'
+import { windowsPersonalStoreRefusalReason } from '../personal/windows-store-diagnostics.ts'
 import { windowsInitiatorIdentitySchema, type WindowsInitiatorIdentity } from './identity.ts'
 import { probeWslRuntime, WslRuntimeError, type WslRuntimeFacts } from './wsl-runtime.ts'
 import { parseWslBridgePin, type WslBridgePin } from './wsl-deployment.ts'
@@ -22,20 +23,26 @@ export interface WslRuntimePaths {
 export type WindowsInitiatorResolution =
   | { readonly state: 'effective'; readonly revision: number; readonly identity: Readonly<WindowsInitiatorIdentity>; readonly facts?: WslRuntimeFacts; readonly pin?: WslBridgePin }
   | { readonly state: 'unset' }
-  | { readonly state: 'refused'; readonly code: string; readonly reason: string }
+  | { readonly state: 'refused'; readonly code: string; readonly reason: string; readonly diagnostic?: string }
 
 interface WindowsInitiatorDeps {
   load(path: string): WindowsInitiatorSelection
   probe(selection: WslRuntimePaths & { readonly distribution: string }): Promise<Pick<WslRuntimeFacts, 'identity'>>
 }
 
-const refused = (code: string, reason: string): WindowsInitiatorResolution => ({ state: 'refused', code, reason })
+const refused = (code: string, reason: string, diagnostic?: string): WindowsInitiatorResolution =>
+  ({ state: 'refused', code, reason, ...(diagnostic === undefined ? {} : { diagnostic }) })
 
 const loadRefusal = (error: unknown): WindowsInitiatorResolution => {
   if (error instanceof ManifestError) {
-    if (error.code === 'invalid-manifest') return refused('invalid-manifest', 'the Windows SSH initiator selection is malformed')
-    if (error.code === 'manifest-untrusted') return refused('manifest-untrusted', 'the Windows SSH initiator selection is not inside a protected personal store')
-    if (error.code === 'personal-config-conflict') return refused('personal-config-conflict', 'the Windows SSH initiator selection is busy or changed during the read; retry')
+    if (error.code === 'invalid-manifest') return refused('invalid-manifest', 'the Windows SSH initiator selection is malformed', error.diagnostic)
+    if (error.code === 'manifest-untrusted') {
+      const diagnostic = error.diagnostic
+      const reason = windowsPersonalStoreRefusalReason(diagnostic)
+        ?? 'the Windows SSH initiator selection is not inside a protected personal store'
+      return refused('manifest-untrusted', reason, diagnostic)
+    }
+    if (error.code === 'personal-config-conflict') return refused('personal-config-conflict', 'the Windows SSH initiator selection is busy or changed during the read; retry', error.diagnostic)
   }
   return refused('manifest-unreadable', 'the Windows SSH initiator selection could not be read')
 }
@@ -69,7 +76,7 @@ export async function resolveWindowsInitiator(
   deps: WindowsInitiatorDeps = { load: loadWindowsInitiatorSelection, probe: probeWslRuntime },
 ): Promise<WindowsInitiatorResolution> {
   if (typeof path !== 'string' || path.trim() === '') {
-    return refused('manifest-untrusted', 'the Windows SSH initiator requires a protected personal store')
+    return refused('manifest-untrusted', 'the Windows SSH initiator requires a protected personal store', 'store-invalid-path')
   }
   let requested: WindowsInitiatorSelection
   try {

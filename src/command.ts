@@ -59,6 +59,7 @@ import {
 import { parseSshCall, parseSshSettingsCall, SSH_SETTINGS_CHANNEL, type SshSettingsView, SSH_ENDPOINTS, type SshEndpoint, sshInitiatorSelectRequestSchema } from './remote/personal-contract.ts'
 import { handlePersonalEndpoint } from './remote/personal-endpoints.ts'
 import { selectWindowsInitiator, windowsInitiatorView } from './remote/initiator/settings.ts'
+import { prepareWindowsPersonalStore } from './remote/personal/windows-store-migration.ts'
 import { HelperInstallError } from './remote/personal/helper-error.ts'
 import { captureSshProfile, inspectSshProfile } from './compat/ssh-profile.ts'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
@@ -908,7 +909,20 @@ async function dispatchPanelRequest(
       const registry = ctx.multiRootRegistry
       if (endpoint === 'status' && payload !== null && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0) {
         await registry.refreshRemotePersonal()
-        const initiator = windowsInitiatorView(registry)
+        // The Host refresh only migrates while the remote plane is enabled;
+        // the Settings projection must also prepare the store with the switch
+        // off (it reads the initiator sidecar regardless).
+        const preparation = process.platform === 'win32' && registry.remoteMode === 'personal'
+          ? await prepareWindowsPersonalStore({
+            personalPath: registry.remotePersonalPath,
+            legacyPersonalPath: registry.remoteLegacyPersonalPath,
+            logger: ctx.logger,
+          })
+          : { state: 'ready' as const, migrated: false }
+        const projected = windowsInitiatorView(registry)
+        const initiator = projected !== undefined && preparation.state === 'refused' && projected.selectionError === undefined
+          ? { ...projected, selectionError: { code: preparation.code, message: preparation.reason, diagnostic: preparation.diagnostic } }
+          : projected
         const value: SshSettingsView = {
           custodyMode: registry.remoteMode,
           status: registry.remoteStatus,

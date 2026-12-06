@@ -311,7 +311,7 @@ describe.skipIf(process.platform !== 'win32')('Windows managed SSH files', () =>
     expect(readFileSync(hostsPath, 'utf8')).toBe(hosts)
 
     execFileSync(join(windowsSystem32(), 'icacls.exe'), [configPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
-    expect(() => renderWindowsSshConfig(config, credentialRoot)).toThrowError(/protected local NTFS|private file security/)
+    expect(() => renderWindowsSshConfig(config, credentialRoot)).toThrowError(/personal store|protected local NTFS|private file security/)
   })
 
   it('proves the current derived config, known_hosts and key presence without reading key bytes', () => {

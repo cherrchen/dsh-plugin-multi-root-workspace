@@ -106,7 +106,7 @@ export interface RemotesView {
   /** The live credential custody mode (ADR-0049); absent on pre-ADR-0049 hosts. */
   readonly custodyMode?: 'personal' | 'team' | 'hardened' | undefined
   /** The control plane's live state; only `ready` admits remote work. */
-  readonly status: { readonly state: string; readonly reason?: string | undefined; readonly code?: string | undefined }
+  readonly status: { readonly state: string; readonly reason?: string | undefined; readonly code?: string | undefined; readonly diagnostic?: string | undefined }
   readonly dependencies?: SshDependencyView | undefined
   readonly endpoints: readonly RemoteEndpointView[]
 }
@@ -150,7 +150,7 @@ const remotesViewSchema = z.object({
     value => value === 'personal' || value === 'team' || value === 'hardened' ? value : undefined,
     z.enum(['personal', 'team', 'hardened']).optional(),
   ),
-  status: z.object({ state: z.string(), reason: z.string().optional(), code: z.string().optional() }),
+  status: z.object({ state: z.string(), reason: z.string().optional(), code: z.string().optional(), diagnostic: z.string().optional() }),
   endpoints: z.array(endpointViewSchema),
   dependencies: sshDependencyViewSchema.optional(),
   // An unavailable remote plane reports its reason on `status.reason`; a

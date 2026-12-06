@@ -12,7 +12,7 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { isCanonicallyUnder } from '../../roots.ts'
 import { bindingSchema, ManifestError, parseDeploymentManifest, type DeploymentManifest } from '../manifest.ts'
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from '../initiator/identity.ts'
-import { openWindowsPersonalFiles, type WindowsPersonalFiles } from './windows-config-file.ts'
+import { openWindowsPersonalFiles, openWindowsPersonalFilesIfPresent, type WindowsPersonalFiles } from './windows-config-file.ts'
 import { RegistryAuthorityLease, RegistryLeaseContendedError } from '../../registry-lease.ts'
 
 const hostName = z.string().min(1).max(253).regex(/^\S+$/).refine(value => !value.startsWith('-'), 'hostname must not start with "-"')
@@ -256,11 +256,15 @@ const sameIdentity = (left: FileIdentity | null, right: FileIdentity | null): bo
  */
 const snapshotCache = new Map<string, { stats: readonly [FileIdentity | null, FileIdentity | null, FileIdentity | null]; snapshot: PersonalSnapshot }>()
 
+const emptyPersonalConfig = (): PersonalConfig => ({ schemaVersion: 2, revision: 0, environments: [], bindings: [] })
+
 function readSnapshot(path: string): PersonalSnapshot {
   if (process.platform === 'win32') {
     // No Windows stat cache: every full read re-proves the directory ACL and
-    // the file identity on the live handle.
-    const files = openWindowsPersonalFiles(path)
+    // the file identity on the live handle. A missing store directory is the
+    // empty store (never an untrusted-refusal) — the first write creates it.
+    const files = openWindowsPersonalFilesIfPresent(path)
+    if (files === undefined) return { config: emptyPersonalConfig(), identity: '', split: false }
     try {
       return readSnapshotFull(path, files)
     } finally {
@@ -288,7 +292,7 @@ function readSnapshotFull(path: string, files?: WindowsPersonalFiles): PersonalS
     : (file: string, bindings: readonly { primary: string }[]): void => files.check(file, bindings, true)
   const text = files === undefined ? (filePresent(path) ? readProtected(path) : undefined) : files.readOptional(path)
   if (text === undefined) {
-    return { config: { schemaVersion: 2, revision: 0, environments: [], bindings: [] }, identity: '', split: false }
+    return { config: emptyPersonalConfig(), identity: '', split: false }
   }
   const stored = parseFile(path, text, z.union([environmentsSchema, legacyConfigSchema]))
   if (stored.schemaVersion === 1) {
