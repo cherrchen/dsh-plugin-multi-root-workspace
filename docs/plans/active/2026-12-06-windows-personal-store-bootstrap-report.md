@@ -109,11 +109,12 @@ BUILTIN\Administrators:(I)(OI)(CI)(F)
 - **Low（已修）**：Settings 投影在 team/hardened 托管模式也会执行 personal store 迁移；现在只在 personal 模式执行（开关关闭时仍按文档执行迁移）。
 - **Low（已修）**：diagnostic 词表分散且 UI 文案映射把文件完整性/原生校验失败混同为其它原因；现在 `windows-store-diagnostics.ts` 是唯一词表来源，并新增 `untrustedFile`/`nativeFailed` 两条独立 8 语言文案。
 - **Low（部分修）**：迁移模块硬编码默认布局；现集中为 `WINDOWS_DEFAULT_PERSONAL_STORE_SUFFIX` 单一常量并注明必须与 `cordis.patch.yml` 同步。`ManifestError.diagnostic` 仍为跨层 string（remote 不能依赖 personal 词表），由 personal 层写入口保证取值。
+- **后续评审（Codex，P2，已修）**：中断迁移若在复制 bindings sidecar 后、提交 config 前停止，而旧 Host 又更新了 legacy bindings，原实现会把旧目标 sidecar 视为权威并提交新 config，静默丢失绑定变更。现在按 sidecar 修订号核对：目标 sidecar 较旧/同修订但字节不同 → 用已校验的 legacy 快照原子替换；目标 sidecar 修订更高或不可解析 → 拒绝迁移（`migration-failed` + `store-file-untrusted`），不提交 config、不改写目标 sidecar、不删除旧文件。新增两个回归用例覆盖“落后 sidecar 对账”和“更新 sidecar 拒绝”。
 - 评审明确无问题的类别：缺失 vs 不可信语义、创建/竞争、迁移不覆盖/不采用不可信、锁与重试、诊断不泄露、共享 `storages` 不被改写、personalPath 派生身份（仅 WSL guest 标识变化且已记录）、测试真实性与契约/locale 同步。
 
 测试：
 
-- 新增 `tests/windows-personal-store-first-start.spec.ts`（15 用例）：真实 NTFS/ACL/内核租约；覆盖首次读空状态、首次写创建保护目录、管理事务首次写 bootstrap、共享 ACL 不变、普通目录/放宽 ACL/junction 拒绝、受信旧存储迁移/幂等/中断恢复/并发、中断迁移时新 sidecar 优先、不可信旧存储 `migration-required`、自定义路径不迁移、迁移先于 Settings 发起端 CAS。
+- 新增 `tests/windows-personal-store-first-start.spec.ts`（17 用例）：真实 NTFS/ACL/内核租约；覆盖首次读空状态、首次写创建保护目录、管理事务首次写 bootstrap、共享 ACL 不变、普通目录/放宽 ACL/junction 拒绝、受信旧存储迁移/幂等/中断恢复/并发、中断迁移时新 sidecar 优先、旧 bindings sidecar 对账/更新 sidecar 拒绝、不可信旧存储 `migration-required`、自定义路径不迁移、迁移先于 Settings 发起端 CAS。
 - 更新受布局/文案/状态语义影响的既有断言：`tests/patch.spec.ts`、`tests/remote-manifest.spec.ts`、`tests/windows-ssh-personal-config.spec.ts`、`tests/windows-ssh-initiator-selection.spec.ts`、`tests/client-ssh-panel.spec.tsx`、`tests/windows-ssh-credentials.spec.ts`。未放宽任何安全拒绝，仅更新路径/文案/“缺失=未选择”的新合同。
 
 文档：
@@ -185,7 +186,7 @@ node --experimental-transform-types scripts/probe-windows-personal-first-start.m
 | AC-15 | Linux/macOS SSH 发起端无回归 | **PARTIAL** | POSIX 代码路径/默认布局未改；全量 Windows 测试套件（含大量 POSIX 分支用例）通过；独立 Linux/macOS 原生运行 NOT_RUN（本会话无该主机） |
 | AC-16 | 显式自定义 Personal Store 路径 | **PASS** | 自定义路径下 prepare 不迁移、不创建；显式路径读为未选择；不覆盖用户配置 |
 | AC-17 | 不支持/缺失 Windows Native Runtime | **PASS（分类）/ LIMIT** | `store-native-unavailable`/`store-native-failed` 分类与 UI 文案已接；未在本机人为破坏 koffi 做端到端负例（既有 koffi 解析测试通过） |
-| AC-18 | 迁移中断及重复执行 | **PASS** | 中断恢复、幂等、已提交状态不被覆盖；目标端更新的 sidecar 优先于旧副本；旧文件保留 |
+| AC-18 | 迁移中断及重复执行 | **PASS** | 中断恢复、幂等、已提交状态不被覆盖；目标端更新的 initiator sidecar 优先；bindings sidecar 按修订号对账（落后则替换、更新则拒绝），旧文件保留 |
 | AC-19 | 真实 DSH Host 与 UI 首次启用/选择/连接管理 | **PARTIAL** | 真实 Host + 真实认证 HTTP Settings 通道覆盖首次启用/选择/重启；浏览器点击未驱动；连接管理需真实 SSH fixture，托管凭据 Link 还受 `~/.ssh` 既有保护合同限制 → NOT_RUN |
 | AC-20 | 错误诊断与国际化 | **PASS** | 稳定 diagnostic + 8 语言字典（locale parity 通过）+ UI 渲染用例；错误文案固定、无路径/SID/密钥；Host 日志只记 code/diagnostic |
 
@@ -195,8 +196,8 @@ node --experimental-transform-types scripts/probe-windows-personal-first-start.m
 
 | 批次 | 文件 | 用例 |
 | --- | --- | --- |
-| 全量套件（最终定稿） | 220：190 通过 / 29 跳过 / 1 失败 | 3696：**3018 通过 / 677 跳过 / 1 失败**，exit 1 |
-| `tests/windows-personal-store-first-start.spec.ts` | 1 通过 | 15 通过 |
+| 全量套件（最终定稿） | 220：190 通过 / 29 跳过 / 1 失败 | 3698：**3020 通过 / 677 跳过 / 1 失败**，exit 1 |
+| `tests/windows-personal-store-first-start.spec.ts` | 1 通过 | 17 通过 |
 | 新增/受影响定向批次（多轮） | 全部通过 | 187、264、77、102、177 等（见下） |
 
 - 全量套件唯一失败：`tests/workflows.spec.ts > release workflow gating > restores the annotated tag object that checkout points at the commit`，失败形态为临时目录 `EPERM` 清理（首跑）与网络 `Connection closed ... port 22`（隔离复跑）。**同一测试在 pristine baseline worktree（`main@0f32f5d`）隔离复跑同样失败（32 通过 / 1 失败）**，与本变更无关，属本机网络/临时目录环境限制；不计为本修复回归。

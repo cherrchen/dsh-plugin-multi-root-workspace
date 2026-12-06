@@ -112,17 +112,49 @@ function readLegacyArtifacts(legacyPath: string): { config?: Buffer; bindings?: 
   }
 }
 
-/** Copy a sidecar without ever replacing an existing one. A newer sidecar in
- * the target store always wins over the legacy copy (the user may have chosen
- * an initiator while an interrupted migration was pending); the personal
- * config remains the commit point and is handled strictly below. */
-function copySidecarIfAbsent(files: WindowsPersonalFiles, path: string, bytes: Buffer): void {
+/** Copy the initiator preference without replacing an existing one: it is an
+ * independently editable user choice, so a value already recorded in the
+ * target store wins over the legacy copy. */
+function copyInitiatorIfAbsent(files: WindowsPersonalFiles, path: string, bytes: Buffer): void {
   try {
     files.writeBytes(path, bytes, false)
   } catch (error) {
     if (error instanceof ManifestError && error.code === 'personal-config-conflict') return
     throw error
   }
+}
+
+/** The revision of an already-present bindings sidecar, when readable. */
+function sidecarRevision(bytes: Buffer | undefined): number | undefined {
+  if (bytes === undefined) return undefined
+  try {
+    const parsed = JSON.parse(bytes.toString('utf8')) as { revision?: unknown }
+    return typeof parsed.revision === 'number' && Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
+      ? parsed.revision : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Copy the bindings sidecar, reconciling an interrupted earlier attempt with
+ * the validated legacy snapshot. A stale target sidecar (lower or equal
+ * revision) is replaced by the newly validated legacy bytes; a target sidecar
+ * newer than the snapshot cannot be combined safely with the legacy config and
+ * refuses migration instead of silently dropping bindings. */
+function copyBindingsSidecar(files: WindowsPersonalFiles, path: string, bytes: Buffer, legacyRevision: number): void {
+  try {
+    files.writeBytes(path, bytes, false)
+    return
+  } catch (error) {
+    if (!(error instanceof ManifestError && error.code === 'personal-config-conflict')) throw error
+  }
+  const existing = files.readOptionalBytes(path)
+  if (existing !== undefined && existing.equals(bytes)) return
+  const targetRevision = sidecarRevision(existing)
+  if (targetRevision === undefined || targetRevision > legacyRevision) {
+    throw new ManifestError('personal-config-conflict', 'the target bindings sidecar differs from the validated legacy snapshot; remove it and retry', { diagnostic: 'store-file-untrusted' })
+  }
+  files.writeBytes(path, bytes, true)
 }
 
 /** Copy the config artifact without replacing an existing file; an identical
@@ -160,8 +192,10 @@ async function migrateLegacyStore(target: string, legacy: string): Promise<boole
     try {
       if (files.readOptional(target) !== undefined) return false
       // Sidecars first, config last: the config file is the commit point.
-      if (artifacts.bindings !== undefined) copySidecarIfAbsent(files, `${target}.bindings.json`, artifacts.bindings)
-      if (artifacts.initiator !== undefined) copySidecarIfAbsent(files, `${target}.initiator.json`, artifacts.initiator)
+      if (artifacts.bindings !== undefined) {
+        copyBindingsSidecar(files, `${target}.bindings.json`, artifacts.bindings, sidecarRevision(artifacts.bindings) ?? 0)
+      }
+      if (artifacts.initiator !== undefined) copyInitiatorIfAbsent(files, `${target}.initiator.json`, artifacts.initiator)
       if (artifacts.config !== undefined) copyNoReplace(files, target, artifacts.config)
       return artifacts.config !== undefined
     } finally {
@@ -213,7 +247,9 @@ export async function prepareWindowsPersonalStore(options: WindowsPersonalStoreP
         migrated = await migrateLegacyStore(target, legacy)
         break
       } catch (error) {
-        const transient = error instanceof ManifestError && error.code === 'personal-config-conflict'
+        // Only a bare lease contention is transient; a classified conflict
+        // carries a store diagnostic and must not be retried blindly.
+        const transient = error instanceof ManifestError && error.code === 'personal-config-conflict' && error.diagnostic === undefined
         if (!transient || attempt >= 4) throw error
         await sleep(100 * (attempt + 1))
       }
@@ -228,7 +264,7 @@ export async function prepareWindowsPersonalStore(options: WindowsPersonalStoreP
       return refuse('migration-required', MIGRATION_REQUIRED_REASON, 'store-file-untrusted')
     }
     if (error instanceof ManifestError && error.code === 'personal-config-conflict') {
-      return refuse('migration-failed', MIGRATION_FAILED_REASON, 'store-busy')
+      return refuse('migration-failed', MIGRATION_FAILED_REASON, error.diagnostic ?? 'store-busy')
     }
     return refuse('migration-failed', MIGRATION_FAILED_REASON, error instanceof ManifestError && error.diagnostic !== undefined ? error.diagnostic : 'store-write-failed')
   }

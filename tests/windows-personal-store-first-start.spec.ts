@@ -255,6 +255,44 @@ describe.skipIf(process.platform !== 'win32')('Windows personal store first star
     })
   })
 
+  it('reconciles a stale bindings sidecar from an interrupted migration', async () => {
+    const fixture = trustedLegacyHome()
+    await savePersonalConfig(fixture.legacyPath, CONFIG(2), 0)
+    const legacyBindingsBytes = readFileSync(fixture.legacyBindingsPath)
+    const targetBindings = join(fixture.pluginDir, 'personal.json.bindings.json')
+    const files = openWindowsPersonalFiles(fixture.personalPath, true)
+    try {
+      // An earlier attempt copied a bindings sidecar at revision 0, then the
+      // legacy store advanced to revision 2 before this retry.
+      files.write(targetBindings, { schemaVersion: 1, revision: 0, bindings: [] })
+    } finally { files.close() }
+    const resumed = await prepareWindowsPersonalStore({ personalPath: fixture.personalPath, legacyPersonalPath: fixture.legacyPath, logger })
+    expect(resumed).toMatchObject({ state: 'ready', migrated: true })
+    expect(readFileSync(targetBindings)).toEqual(legacyBindingsBytes)
+    expect(loadPersonalConfig(fixture.personalPath)).toMatchObject({ revision: 2, environments: [ENV] })
+  })
+
+  it('refuses to commit the legacy config over a newer target bindings sidecar', async () => {
+    const fixture = trustedLegacyHome()
+    await savePersonalConfig(fixture.legacyPath, CONFIG(2), 0)
+    const legacyBytes = readFileSync(fixture.legacyPath)
+    const targetBindings = join(fixture.pluginDir, 'personal.json.bindings.json')
+    const files = openWindowsPersonalFiles(fixture.personalPath, true)
+    try {
+      files.write(targetBindings, { schemaVersion: 1, revision: 5, bindings: [] })
+    } finally { files.close() }
+    const targetBytes = readFileSync(targetBindings)
+    const result = await prepareWindowsPersonalStore({ personalPath: fixture.personalPath, legacyPersonalPath: fixture.legacyPath, logger })
+    expect(result.state).toBe('refused')
+    if (result.state !== 'refused') throw new Error('expected a migration refusal')
+    expect(result.code).toBe('migration-failed')
+    expect(result.diagnostic).toBe('store-file-untrusted')
+    // Neither the commit point nor the newer target sidecar is overwritten.
+    expect(existsSync(fixture.personalPath)).toBe(false)
+    expect(readFileSync(targetBindings)).toEqual(targetBytes)
+    expect(readFileSync(fixture.legacyPath)).toEqual(legacyBytes)
+  })
+
   it('serializes concurrent initializations without losing or overwriting data', async () => {
     const fixture = trustedLegacyHome()
     await savePersonalConfig(fixture.legacyPath, CONFIG(2), 0)
