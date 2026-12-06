@@ -17,7 +17,8 @@ import type {
 import { RemoteAdmissionError } from './contract.ts'
 import { bindingDigest, environmentDigest, type loadDeploymentManifest, ManifestError, type DeploymentManifest } from './manifest.ts'
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiator/identity.ts'
-import { resolveWindowsInitiator, type WslRuntimePaths } from './initiator/windows-selection.ts'
+import { effectiveWslRuntimeRows, resolveWindowsInitiator, type WslRuntimePaths } from './initiator/windows-selection.ts'
+import { loadWindowsBridgeDeployments, type WslDeploymentRecord } from './personal/windows-bridge-deployment.ts'
 import { loadWindowsInitiatorSelection } from './personal/windows-initiator-selection.ts'
 import { prepareWindowsPersonalStore } from './personal/windows-store-migration.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './initiator/contract.ts'
@@ -309,7 +310,22 @@ export class RemoteControlPlane {
         this.publishWindowsPersonal(undefined, undefined, preparation.code, preparation.reason, changed, preparation.diagnostic)
         return
       }
-      const result = await resolveWindowsInitiator(target, this.config?.wslRuntimePaths, requested => {
+      let deployments: Readonly<Record<string, WslDeploymentRecord>> = {}
+      if (typeof target === 'string' && target.trim() !== '') {
+        try {
+          deployments = loadWindowsBridgeDeployments(target).deployments
+        } catch (error) {
+          this.dropWindowsBridge()
+          this.publishWindowsPersonal(undefined, undefined,
+            error instanceof ManifestError ? error.code : 'manifest-unreadable',
+            'the WSL Bridge deployment record could not be read',
+            changed,
+            error instanceof ManifestError ? error.diagnostic : undefined)
+          return
+        }
+      }
+      const rows = effectiveWslRuntimeRows(this.config?.wslRuntimePaths, deployments)
+      const result = await resolveWindowsInitiator(target, rows, requested => {
         // First-read observation: the requested selection is already a new
         // generation when its revision, backend, or distribution differs —
         // retire the published binding immediately, before the probe runs.

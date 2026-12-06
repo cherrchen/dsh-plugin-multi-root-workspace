@@ -69,6 +69,7 @@ $DSH_HOME/storages/                      # 上游共享目录：ACL 不动
     ├── personal.json                    # personalPath（Windows 默认）
     ├── personal.json.bindings.json      # 绑定（Host 写入）
     ├── personal.json.initiator.json     # 发起端选择边车
+    ├── personal.json.bridges.json       # Host 生成的 WSL Bridge 部署记录（pin + 部署路径）
     ├── personal.json.lock               # 配置 CAS 内核租约（Windows 上为命名信号量）
     └── personal.json.management.lock    # 管理串行化内核租约
 ```
@@ -78,6 +79,7 @@ $DSH_HOME/storages/                      # 上游共享目录：ACL 不动
 - `remoteEnvironments.legacyPersonalPath` 声明旧 Windows 默认位置（`$DSH_HOME/storages/multi_root_workspace.remote-personal.json`）。新默认 `personal.json` 缺失、旧位置存在个人配置或边车时，Host 在 Settings 投影或启用 SSH 后的刷新中尝试一次性迁移。迁移从读取旧快照到提交新配置全程持有旧存储的写入租约，旧文件保留，已提交的新状态优先。旧存储不可信或损坏时返回 `migration-required`。租约持续被占用时返回 `migration-failed` 和 `store-busy`，竞争结束后可以重试。见 [Windows 个人存储迁移决策](../decisions/ADR-0056-windows-ssh-initiator.md)。
 - 诊断分类：`ManifestError.code` 等对外错误码保持兼容；新增 path-free 的 `diagnostic` 稳定 token：`store-invalid-path`、`store-parent-not-private`、`store-owner-mismatch`、`store-untrusted-ace`、`store-reparse-point`、`store-unsupported-filesystem`、`store-unsupported-platform`、`store-native-unavailable`、`store-native-failed`、`store-directory-init-failed`、`store-file-untrusted`、`store-read-failed`、`store-write-failed`、`store-busy`、`migration-required`、`migration-failed`。Settings 发起端视图通过 `selectionError.diagnostic`、远端状态通过 `status.diagnostic` 暴露；Host 日志只记录稳定 code/diagnostic，不记录路径、SID 或密钥。
 - 迁移只移动个人配置、绑定与发起端边车。凭据根、生成的 `ssh_config`、`known_hosts`、用户 `~/.ssh/config` 的 Include 都保持原路径。WSL guest 侧的个人 Link 标识包含 `personalPath` 的哈希，所以历史上已经建立 WSL 个人 Link 的用户迁移后需要按[故障排查](../troubleshooting/windows-personal-store-untrusted.md)在所选发行版内删除 `~/.ssh/.dsh-personal/ssh_config` 后重新 Link；Host 不会自动放宽该 guest 侧一致性检查。
+- WSL Bridge 部署记录（`personal.json.bridges.json`）只由 Host 在 `initializeWslBridge` 返回严格 receipt 后写入，保存 `{id, treeSha256, node, ssh}`；它与选择边车同目录、同保护合同、同命名租约。读取时逐项校验发行版名（必须是非系统用户发行版）、pin 形状与绝对 Linux 路径，任何不符按 `manifest-untrusted` 拒绝且不回退。受信 profile 行 `wslRuntimePaths` 仍然优先：缺省 `bridge` 时保留部署记录的 pin。Settings 只暴露“哪些发行版已部署”，从不返回 pin、treeSha256、部署路径或凭据。
 - `~/.ssh` 的保护合同不在本次变更内：managed 凭据的 `sshConfigLink` 仍要求该目录通过受保护检查；普通 profile 的 `~/.ssh` 带继承 ACL 时按既有 fail-closed 行为诊断，不改写用户主目录 ACL。
 
 ## RPC 端点与拒绝码

@@ -13,11 +13,56 @@ import { windowsInitiatorIdentitySchema, type WindowsInitiatorIdentity } from '.
 import { probeWslRuntime, WslRuntimeError, type WslRuntimeFacts } from './wsl-runtime.ts'
 import { parseWslBridgePin, type WslBridgePin } from './wsl-deployment.ts'
 
-/** Per-distribution Node/OpenSSH overrides from the trusted row; never persisted. */
+/** Per-distribution Node/OpenSSH overrides from the trusted row. */
 export interface WslRuntimePaths {
   readonly node: string
   readonly ssh: string
   readonly bridge?: WslBridgePin
+}
+
+/** The Host-minted deployment facts a protected record carries for one distribution. */
+export interface WslDeploymentFacts {
+  readonly id: string
+  readonly treeSha256: string
+  readonly node: string
+  readonly ssh: string
+}
+
+/**
+ * Merge the trusted profile rows with the Host's protected deployment
+ * records into the effective per-distribution rows resolution consumes.
+ *
+ * A deployment record supplies the default runtime paths and the Bridge pin;
+ * a trusted profile row overrides either field and may add a pin of its own.
+ * A profile row without a `bridge` therefore keeps the Host-deployed pin
+ * instead of silently erasing the deployment. The merge never grants
+ * anything: every row is still re-probed, and a pin still has to ACK the
+ * current manifest before the backend becomes wired.
+ * @param config - `remoteEnvironments.wslRuntimePaths` from the trusted row.
+ * @param deployments - protected deployment records keyed by exact distribution name.
+ * @returns the effective rows keyed by exact distribution name.
+ */
+export function effectiveWslRuntimeRows(
+  config: Readonly<Record<string, WslRuntimePaths>> | undefined,
+  deployments: Readonly<Record<string, WslDeploymentFacts>>,
+): Readonly<Record<string, WslRuntimePaths>> {
+  const rows: Record<string, WslRuntimePaths> = {}
+  for (const [distribution, deployment] of Object.entries(deployments)) {
+    rows[distribution] = {
+      node: deployment.node,
+      ssh: deployment.ssh,
+      bridge: { id: deployment.id, treeSha256: deployment.treeSha256 },
+    }
+  }
+  for (const [distribution, row] of Object.entries(config ?? {})) {
+    const deployed = rows[distribution]
+    rows[distribution] = {
+      node: row.node,
+      ssh: row.ssh,
+      ...(row.bridge !== undefined ? { bridge: row.bridge } : deployed?.bridge !== undefined ? { bridge: deployed.bridge } : {}),
+    }
+  }
+  return rows
 }
 
 export type WindowsInitiatorResolution =

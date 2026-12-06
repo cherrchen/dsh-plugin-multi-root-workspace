@@ -159,3 +159,35 @@ export async function probeWslRuntime(
   }
   return { identity: Object.freeze(identity.data), ...runtime }
 }
+
+/**
+ * Read-only installed-distribution enumeration for the Settings picker.
+ *
+ * This is the same `--list --quiet` read the preflight already performs, but
+ * it never contacts a distribution and never runs `--exec`. System-owned
+ * distributions (`docker-desktop`, `rancher-desktop`, `podman-machine`) are
+ * filtered out: they are not user Linux installations and the probe would
+ * refuse them anyway. A host without WSL, or a failed read, throws the fixed
+ * `wsl-probe-unavailable` code rather than returning a partial list.
+ * @param run - subprocess seam; the default requires a native Windows host.
+ * @returns the installed user distributions in WSL's own order.
+ * @throws {WslRuntimeError} when the host cannot enumerate or the output is malformed.
+ */
+export async function enumerateWslDistributions(run: RunWsl = runWsl): Promise<readonly string[]> {
+  if (run === runWsl && process.platform !== 'win32') {
+    throw new WslRuntimeError('wsl-probe-unavailable', 'the WSL runtime preflight requires a native Windows host')
+  }
+  let wsl: string
+  try {
+    wsl = wslExecutable()
+  } catch {
+    throw new WslRuntimeError('wsl-probe-unavailable', 'the WSL executable is unavailable on this host')
+  }
+  let installed: readonly string[]
+  try {
+    installed = parseWslDistributions(await run(wsl, ['--list', '--quiet']))
+  } catch {
+    throw new WslRuntimeError('wsl-probe-unavailable', 'cannot enumerate the installed WSL distributions')
+  }
+  return Object.freeze(installed.filter(isWslUserDistribution))
+}

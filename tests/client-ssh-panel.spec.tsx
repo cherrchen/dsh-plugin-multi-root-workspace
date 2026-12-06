@@ -199,6 +199,7 @@ function initiatorView(overrides: Partial<SshInitiatorView> = {}): SshInitiatorV
     effective: null,
     status: { state: 'platform-deferred', code: 'windows-initiator-unset' },
     wslDistributions: ['Ubuntu 24.04'],
+    initializedDistributions: [],
     ...overrides,
   }
 }
@@ -229,6 +230,17 @@ function fakeSettings(initial: SshInitiatorView): SshSettingsClient & {
         selection: request.choice,
         effective: request.choice?.kind === 'windows-openssh' ? { kind: 'windows-openssh' } : null,
         status: request.choice?.kind === 'windows-openssh' ? { state: 'ready' } : initial.status,
+      }
+      Object.assign(initial, next)
+      return next
+    },
+    async initializeInitiator(request) {
+      calls.push({ method: 'initializeInitiator', args: [request] })
+      if (failure !== undefined) throw failure
+      const next: SshInitiatorView = {
+        ...initial,
+        initializedDistributions: [...new Set([...initial.initializedDistributions, request.distribution])],
+        status: { state: 'platform-deferred', code: 'windows-initiator-runtime-unavailable' },
       }
       Object.assign(initial, next)
       return next
@@ -587,7 +599,7 @@ describe('the SSH management dialog', () => {
     const dialog = await screen.findByRole('dialog', { name: 'SSH 设置' })
     expect(within(dialog).getByText('尚未选择 Windows SSH 发起端；远端 SSH 保持关闭。')).toBeTruthy()
     const menu = openPicker(dialog, '发起端后端')
-    expect(within(menu).getByRole('button', { name: 'WSL Bridge：Ubuntu 24.04' })).toBeTruthy()
+    expect(within(menu).getByRole('button', { name: 'WSL（Linux 发行版）' })).toBeTruthy()
     expect(within(dialog).getByText(/此设置通过受保护边车 CAS 写入/)).toBeTruthy()
   })
 
@@ -600,11 +612,52 @@ describe('the SSH management dialog', () => {
     const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
     const menu = openPicker(dialog, 'ssh.initiator.select')
     expect(within(menu).getAllByRole('button').map(node => node.textContent))
-      .toEqual(['ssh.initiator.unset', 'ssh.initiator.windowsOpenssh', 'ssh.initiator.wsl'])
-    expect(within(menu).queryByRole('button', { name: /Debian/ })).toBeNull()
-    fireEvent.click(within(menu).getByRole('button', { name: 'ssh.initiator.wsl' }))
+      .toEqual(['ssh.initiator.unset', 'ssh.initiator.windowsOpenssh', 'ssh.initiator.kindWsl'])
+    fireEvent.click(within(menu).getByRole('button', { name: 'ssh.initiator.kindWsl' }))
+    // The second level offers exactly the enumerated distributions.
+    const distributions = openPicker(dialog, 'ssh.initiator.distribution')
+    expect(within(distributions).getAllByRole('button').map(node => node.textContent)).toEqual(['Ubuntu 24.04'])
+    expect(within(distributions).queryByRole('button', { name: /Debian/ })).toBeNull()
+    fireEvent.click(within(distributions).getByRole('button', { name: 'Ubuntu 24.04' }))
     fireEvent.click(await within(dialog).findByRole('button', { name: 'ssh.initiator.confirmSwitch' }))
     await waitFor(() => expect(settings.calls).toEqual([{ method: 'selectInitiator', args: [{ revision: 2, choice: { kind: 'wsl', distribution: 'Ubuntu 24.04' } }] }]))
+  })
+
+  it('deploys the WSL Bridge from the guided flow with the documented defaults', async () => {
+    const settings = fakeSettings(initiatorView())
+    let changed = 0
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings, initiator: initiatorView(), fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() { changed++ }, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.kindWsl')
+    expect(within(dialog).getByText('ssh.initiator.bridgeState')).toBeTruthy()
+    expect(within(dialog).getByLabelText('ssh.initiator.nodePath')).toBeTruthy()
+    expect(within(dialog).getByLabelText('ssh.initiator.sshPath')).toBeTruthy()
+    expect(within(dialog).getByLabelText('ssh.initiator.npmPath')).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.initialize' }))
+    expect(within(dialog).getByText('ssh.initiator.initializeWarning')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.confirmInitialize' }))
+    await waitFor(() => expect(settings.calls).toEqual([{
+      method: 'initializeInitiator',
+      args: [{ distribution: 'Ubuntu 24.04', node: '/usr/bin/node', ssh: '/usr/bin/ssh', npm: '/usr/bin/npm' }],
+    }]))
+    await waitFor(() => expect(changed).toBe(1))
+    expect(await within(dialog).findByText('ssh.initiator.bridgeReadyHint')).toBeTruthy()
+  })
+
+  it('explains an empty distribution list instead of offering a dead picker', async () => {
+    const view = initiatorView({ wslDistributions: [], initializedDistributions: [] })
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings: fakeSettings(view), initiator: view, fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() {}, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.kindWsl')
+    expect(within(dialog).getByText('ssh.initiator.distributionsEmpty')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'ssh.initiator.confirmSwitch' })).toHaveProperty('disabled', true)
   })
 
   it('shows an untrusted selection and reloads after a CAS conflict instead of retrying silently', async () => {
