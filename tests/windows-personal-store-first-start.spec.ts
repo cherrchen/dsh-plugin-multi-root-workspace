@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openWindowsFileDirectory } from '../src/compat/windows-file-io.ts'
+import { RegistryAuthorityLease } from '../src/registry-lease.ts'
 import { windowsSystem32 } from '../src/remote/initiator/windows-openssh.ts'
 import { resolveWindowsInitiator } from '../src/remote/initiator/windows-selection.ts'
 import { selectWindowsInitiator } from '../src/remote/initiator/settings.ts'
@@ -303,6 +304,26 @@ describe.skipIf(process.platform !== 'win32')('Windows personal store first star
     expect(results.filter(result => result.state === 'ready' && result.migrated)).toHaveLength(1)
     expect(loadPersonalConfig(fixture.personalPath)).toMatchObject({ revision: 2, environments: [ENV] })
     expect(loadWindowsInitiatorSelection(fixture.personalPath)).toMatchObject({ revision: 1, selection: INITIATOR })
+  })
+
+  it.each(['management.lock', 'lock'])('waits for the legacy %s before publishing a snapshot', async lock => {
+    const fixture = trustedLegacyHome()
+    await savePersonalConfig(fixture.legacyPath, CONFIG(2), 0)
+    const options = { personalPath: fixture.personalPath, legacyPersonalPath: fixture.legacyPath, logger }
+    const writer = await RegistryAuthorityLease.acquire(`${fixture.legacyPath}.${lock}`)
+    try {
+      await expect(prepareWindowsPersonalStore(options)).resolves.toMatchObject({
+        state: 'refused', code: 'migration-failed', diagnostic: 'store-busy',
+      })
+      expect(existsSync(fixture.pluginDir)).toBe(false)
+    } finally {
+      await writer.release()
+    }
+
+    const updated = { ...ENV, endpoint: { ...ENV.endpoint, port: 2222 } }
+    await savePersonalConfig(fixture.legacyPath, { ...CONFIG(3), environments: [updated] }, 2)
+    await expect(prepareWindowsPersonalStore(options)).resolves.toEqual({ state: 'ready', migrated: true })
+    expect(loadPersonalConfig(fixture.personalPath)).toEqual({ ...CONFIG(3), environments: [updated] })
   })
 
   it('refuses migration when the legacy store cannot be trusted and creates nothing', async () => {

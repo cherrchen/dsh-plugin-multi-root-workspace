@@ -110,7 +110,7 @@ BUILTIN\Administrators:(I)(OI)(CI)(F)
 - **Low（已修）**：diagnostic 词表分散且 UI 文案映射把文件完整性/原生校验失败混同为其它原因；现在 `windows-store-diagnostics.ts` 是唯一词表来源，并新增 `untrustedFile`/`nativeFailed` 两条独立 8 语言文案。
 - **Low（部分修）**：迁移模块硬编码默认布局；现集中为 `WINDOWS_DEFAULT_PERSONAL_STORE_SUFFIX` 单一常量并注明必须与 `cordis.patch.yml` 同步。`ManifestError.diagnostic` 仍为跨层 string（remote 不能依赖 personal 词表），由 personal 层写入口保证取值。
 - **后续评审（Codex，P2，已修）**：中断迁移若在复制 bindings sidecar 后、提交 config 前停止，而旧 Host 又更新了 legacy bindings，原实现会把旧目标 sidecar 视为权威并提交新 config，静默丢失绑定变更。现在按 sidecar 修订号核对：目标 sidecar 较旧/同修订但字节不同 → 用已校验的 legacy 快照原子替换；目标 sidecar 修订更高或不可解析 → 拒绝迁移（`migration-failed` + `store-file-untrusted`），不提交 config、不改写目标 sidecar、不删除旧文件。新增两个回归用例覆盖“落后 sidecar 对账”和“更新 sidecar 拒绝”。
-- 评审明确无问题的类别：缺失 vs 不可信语义、创建/竞争、迁移不覆盖/不采用不可信、锁与重试、诊断不泄露、共享 `storages` 不被改写、personalPath 派生身份（仅 WSL guest 标识变化且已记录）、测试真实性与契约/locale 同步。
+- **第二轮 Codex 评审（P2）**：旧 Host 可以在快照复核后、新配置提交前保存。迁移现按 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md) 持有旧存储的两层写入租约直至提交。新增两个 Windows 回归用例，分别覆盖管理租约和配置 CAS 租约被占用时的拒绝，以及竞争结束后迁移最新配置。
 
 测试：
 

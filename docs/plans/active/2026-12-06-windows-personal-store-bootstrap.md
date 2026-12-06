@@ -85,7 +85,7 @@ $DSH_HOME/
 - 读：initiator sidecar 缺失目录 ⇒ revision 0/unset；personal config 缺失目录 ⇒ 空 config/空 manifest（与 POSIX 缺失文件一致）。
 - 写：沿用既有 `createParent` 路径——仅在直接父目录确实缺失时，在已存在且可打开的祖父母录内以内核保护 DACL 创建子目录（`createPrivateDirectory`），并发 `EEXIST` 容忍后重开证明；不 adopt、不 repair 已存在目录。
 - 已存在但不可信/损坏：保持 fail-closed，返回精确 diagnostic 与固定文案（不含路径/SID/密钥）。
-- 多 Host 并发：目录创建容忍 `EEXIST`；数据写入继续使用既有命名内核租约与 CAS；迁移在同一 management lock 下串行。
+- 多 Host 并发：目录创建容忍 `EEXIST`。数据写入继续使用既有命名内核租约与 CAS，迁移锁顺序见 [ADR-0056](../../decisions/ADR-0056-windows-ssh-initiator.md)。
 - 中断恢复：迁移先写 bindings/sidecar，最后写 personal config 作为提交点；重跑幂等；已存在的新状态不被覆盖。
 
 ### 迁移（仅 win32）
@@ -96,7 +96,7 @@ $DSH_HOME/
 1. `personalPath` 不是新默认位置（或 `legacyPersonalPath` 未配置/相同）→ 不迁移（自定义路径 AC-16）。
 2. 新 store 已有 personal config → 新状态优先，不迁移、不覆盖（AC-18）。
 3. 旧位置无任何文件 → 正常空初始化。
-4. 旧 store 受保护且 schema 合法 → 在 management lock 内把 personal config、bindings sidecar、initiator sidecar 以 no-replace 原子写复制到新 store；旧文件保留不删除；中断可重跑。
+4. 旧 store 受保护且 schema 合法 → 持有两端写入租约，先处理两个边车，再以 no-replace 原子写发布 personal config。保留旧文件，中断后可重跑。
 5. 旧 store 存在但父目录未受保护、文件 ACL 异常、schema 损坏 → 拒绝自动采用；状态 `migration-required`/固定原因；不创建也不删除旧数据；文档给出受控恢复步骤（用户确认后移除/修复旧文件或显式配置 personalPath）。
 6. 迁移写失败 → `migration-failed`，不产生半可信新状态（config 提交点前失败可重试）。
 

@@ -382,6 +382,18 @@ export async function savePersonalConfig(path: string, next: PersonalConfig, exp
   }
 }
 
+/** Exclude writes to either half of the personal config, including Windows migration. */
+export async function acquirePersonalConfigWriteLease(path: string, canonicalDir: string): Promise<RegistryAuthorityLease> {
+  try {
+    return await RegistryAuthorityLease.acquire(join(canonicalDir, `${basename(path)}.lock`))
+  } catch (error) {
+    if (error instanceof RegistryLeaseContendedError) {
+      throw new ManifestError('personal-config-conflict', 'the personal config is being written by another process; reload and retry')
+    }
+    throw error
+  }
+}
+
 async function saveValidatedPersonalConfig(path: string, next: PersonalConfig, expectedRevision: number, beforeCommit: (() => void) | undefined, effectiveInitiator: WindowsInitiatorIdentity | undefined, files: WindowsPersonalFiles | undefined): Promise<PersonalManifest> {
   const dir = dirname(path)
   if (files === undefined) {
@@ -389,16 +401,7 @@ async function saveValidatedPersonalConfig(path: string, next: PersonalConfig, e
     checkPersonalDirectoryProtection(dir)
   }
   const canonicalDir = files?.parent ?? realpathSync(dir)
-  const leasePath = join(canonicalDir, `${basename(path)}.lock`)
-  let lease: RegistryAuthorityLease
-  try {
-    lease = await RegistryAuthorityLease.acquire(leasePath)
-  } catch (error) {
-    if (error instanceof RegistryLeaseContendedError) {
-      throw new ManifestError('personal-config-conflict', 'the personal config is being written by another process; reload and retry')
-    }
-    throw error
-  }
+  const lease = await acquirePersonalConfigWriteLease(path, canonicalDir)
   try {
     const current = files === undefined ? readSnapshot(path) : readSnapshotFull(path, files)
     if (current.config.revision !== expectedRevision) {

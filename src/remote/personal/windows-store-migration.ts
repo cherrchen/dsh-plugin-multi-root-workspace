@@ -6,8 +6,8 @@
  * `$DSH_HOME/storages` directory, whose upstream-created ACL is inherited and
  * therefore refused by the protected-store contract. The current default is a
  * plugin-owned protected subdirectory; this module moves an existing, still
- * trusted legacy store into it exactly once, under the same cross-Host
- * management lease the store writes already use.
+ * trusted legacy store into it exactly once, using the write leases of both
+ * stores.
  *
  * Contract:
  * - A missing new store is not an error; the first write initializes it.
@@ -16,8 +16,8 @@
  * - A legacy store whose protection cannot be proven, or whose bytes fail the
  *   schemas, is never adopted: the preparation refuses with a stable diagnostic
  *   and leaves every legacy file untouched.
- * - The personal config is written last, so an interrupted migration is
- *   retried on the next refresh without overwriting anything already written.
+ * - The personal config is written last. An interrupted migration reconciles
+ *   the bindings sidecar with the legacy snapshot before retrying publication.
  * - Only the personal config, its bindings sidecar and the initiator sidecar
  *   move. The credential root and everything derived from it (managed config,
  *   known_hosts, Link include, WSL customer store identities) keep their paths.
@@ -26,8 +26,8 @@
 import { lstatSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { ManifestError } from '../manifest.ts'
-import { openWindowsPersonalFiles, openWindowsPersonalFilesIfPresent, type WindowsPersonalFiles } from './windows-config-file.ts'
-import { loadPersonalConfig } from './config.ts'
+import { openWindowsPersonalFilesIfPresent, type WindowsPersonalFiles } from './windows-config-file.ts'
+import { acquirePersonalConfigWriteLease, loadPersonalConfig } from './config.ts'
 import { loadWindowsInitiatorSelection } from './windows-initiator-selection.ts'
 import { withWindowsManagementLock } from './windows-management-lock.ts'
 
@@ -95,20 +95,11 @@ function isDefaultStoreTarget(target: string, legacy: string): boolean {
 
 const sleep = async (ms: number): Promise<void> => await new Promise(resolve => setTimeout(resolve, ms))
 
-/** Read and validate the legacy artifacts; returns the bytes to copy. */
-function readLegacyArtifacts(legacyPath: string): { config?: Buffer; bindings?: Buffer; initiator?: Buffer } {
-  const files = openWindowsPersonalFiles(legacyPath)
-  try {
-    const config = files.readOptionalBytes(legacyPath)
-    const bindings = files.readOptionalBytes(`${legacyPath}.bindings.json`)
-    const initiator = files.readOptionalBytes(`${legacyPath}.initiator.json`)
-    return {
-      ...(config === undefined ? {} : { config }),
-      ...(bindings === undefined ? {} : { bindings }),
-      ...(initiator === undefined ? {} : { initiator }),
-    }
-  } finally {
-    files.close()
+function readLegacyArtifacts(files: WindowsPersonalFiles, path: string) {
+  return {
+    config: files.readOptionalBytes(path),
+    bindings: files.readOptionalBytes(`${path}.bindings.json`),
+    initiator: files.readOptionalBytes(`${path}.initiator.json`),
   }
 }
 
@@ -171,26 +162,37 @@ function copyNoReplace(files: WindowsPersonalFiles, path: string, bytes: Buffer)
   }
 }
 
-/** One migration attempt, serialized by the store's cross-Host management lease. */
-async function migrateLegacyStore(target: string, legacy: string): Promise<boolean> {
-  const artifacts = readLegacyArtifacts(legacy)
-  if (artifacts.config === undefined && artifacts.initiator === undefined) return false
-  // Validate the complete legacy snapshot before creating anything new. This
-  // reads the legacy store again; it is a trusted, protected directory.
-  loadPersonalConfig(legacy)
-  if (artifacts.initiator !== undefined) loadWindowsInitiatorSelection(legacy)
-  // The validation read and the copied bytes must describe the same snapshot;
-  // a concurrent legacy change restarts the serialized attempt.
-  const rechecked = readLegacyArtifacts(legacy)
-  if (!sameBytes(artifacts.config, rechecked.config) || !sameBytes(artifacts.bindings, rechecked.bindings)
-    || !sameBytes(artifacts.initiator, rechecked.initiator)) {
-    throw new ManifestError('personal-config-conflict', 'the legacy Windows personal store changed during migration; retry')
-  }
-
-  const committed = await withWindowsManagementLock(target, true, async () => {
-    const files = openWindowsPersonalFiles(target)
+/** Match the management transaction's lock order and also exclude direct config CAS saves. */
+async function withMigrationStoreLocks<T>(path: string, createParent: boolean, use: (files: WindowsPersonalFiles) => Promise<T>): Promise<T> {
+  return await withWindowsManagementLock(path, createParent, async files => {
+    const lease = await acquirePersonalConfigWriteLease(path, files.parent)
     try {
+      return await use(files)
+    } finally {
+      await lease.release()
+    }
+  })
+}
+
+/** Hold the legacy store's write leases from snapshot capture through publication. */
+async function migrateLegacyStore(target: string, legacy: string): Promise<boolean> {
+  return await withMigrationStoreLocks(legacy, false, async source => {
+    const artifacts = readLegacyArtifacts(source, legacy)
+    if (artifacts.config === undefined && artifacts.initiator === undefined) return false
+    // Validate the source before the target lock may initialize its directory.
+    loadPersonalConfig(legacy)
+    if (artifacts.initiator !== undefined) loadWindowsInitiatorSelection(legacy)
+
+    return await withMigrationStoreLocks(target, true, async files => {
       if (files.readOptional(target) !== undefined) return false
+      // Also detect edits made outside the Host write protocol. Check after
+      // acquiring the target leases so there is no await before publication.
+      const rechecked = readLegacyArtifacts(source, legacy)
+      if (!sameBytes(artifacts.config, rechecked.config) || !sameBytes(artifacts.bindings, rechecked.bindings)
+        || !sameBytes(artifacts.initiator, rechecked.initiator)) {
+        throw new ManifestError('personal-config-conflict', 'the legacy Windows personal store changed during migration; retry')
+      }
+
       // Sidecars first, config last: the config file is the commit point.
       if (artifacts.bindings !== undefined) {
         copyBindingsSidecar(files, `${target}.bindings.json`, artifacts.bindings, sidecarRevision(artifacts.bindings) ?? 0)
@@ -198,11 +200,8 @@ async function migrateLegacyStore(target: string, legacy: string): Promise<boole
       if (artifacts.initiator !== undefined) copyInitiatorIfAbsent(files, `${target}.initiator.json`, artifacts.initiator)
       if (artifacts.config !== undefined) copyNoReplace(files, target, artifacts.config)
       return artifacts.config !== undefined
-    } finally {
-      files.close()
-    }
+    })
   })
-  return committed
 }
 
 /**
