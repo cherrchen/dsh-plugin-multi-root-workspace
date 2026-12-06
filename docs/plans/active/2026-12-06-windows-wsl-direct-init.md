@@ -164,3 +164,12 @@ Settings 通道新增 `sshInitiatorInitialize`：
 - C8 端到端（真实 SSH 目标 + 登记 Root + `remote_bash`/`remote_copy` 往返）。
 - D6（部署中终止 Host 的清理/不写记录语义）。
 - C Link 与 managed 凭据的既有未验收边界不因本计划改变。
+
+### 补测结果（2026-12-06 晚，`0f908f1`）
+
+- **npm 符号链接复测 PASS**：确认 Debian 的 `…/bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js` 是符号链接并按 `command -v` 原样填入。部署 #1 成功（revision 1）；同发行版重新部署生成新 id（revision 2，记录指向最新代次）；解析为 `ready`/`windows-initiator-runtime-wired`（`wsl/Debian`，user `leo`）；`/nonexistent/bin/npm` 回到 `wsl-install-failed` 且 revision 仍为 2、未写记录。
+- **D6 PASS**：部署第 3 秒（guest 内 `npm ci` 阶段）强制终止 Host；记录 revision 仍为 3、id 未变；新进程重启后仍 `ready`/wired；guest 最新代次 `6b51086c…` 未被记录引用，成为不自动 GC 的孤儿（符合 ADR-0056）。首次 9 秒切点因缓存命中提前完成、记录已写，已作废并重跑。
+- **C8 仍 NOT_RUN（未计为通过）**：目标已就绪（Debian `openssh-server` 监听 `0.0.0.0:22`；guest 内 `id_ed25519` + `authorized_keys`；`~/.ssh/config` 的 `loopback` 别名；`ssh -o BatchMode=yes loopback true` 通过）。阻塞点是验收设施而非产品路径：`scripts/probe-windows-product-journeys.mjs` 需要 `DSH_HARNESS_REPO` 与 `W4_FIXTURE_JSON`（每发行版生成的密钥与 Bridge receipt，且还要 Windows 32223 的 B 身份；本机无 Windows sshd/管理员权限）；绕过探针直接驱动 Settings 端点时，`sshHelperInstall` 依赖 `inspectSshProfile` 的 profile SSH 包门禁，裸 registry 组合不满足，需真实 boot 一个装了四个 SSH peer 的 profile，等同重写探针。
+- 拉取后复跑静态门禁 `lint`/`typecheck`/`docs:check` 均 exit 0；全量 `3042 passed / 1 failed / 677 skipped`，唯一失败仍为远端 Git 不可达的环境错误。
+
+**待维护者决定**：C8 覆盖的是本计划未改动的 W5 personal 端点（状态/别名/保存/测试/Helper/绑定/工具），W5 已有三通道安装态验收；本计划已用 C4/C6/C7/C9 与 D1–D6 在真机证明部署与 wired 状态。是否以“C8 NOT_RUN + 理由”接受并把 Draft 转 Ready，或继续投入真实 profile 旅程的 fixture，属于维护者评审裁量。
