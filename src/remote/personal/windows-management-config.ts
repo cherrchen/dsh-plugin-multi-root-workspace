@@ -36,7 +36,7 @@ export function readWindowsPersonalConfig(personalPath: string): PersonalConfig 
   try {
     return loadPersonalConfig(personalPath)
   } catch (error) {
-    if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH configuration could not be read')
+    if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH configuration could not be read', error.diagnostic === undefined ? undefined : { diagnostic: error.diagnostic })
     throw new ManifestError('manifest-unreadable', 'the protected Windows SSH configuration could not be read')
   }
 }
@@ -45,7 +45,7 @@ const readSelection = (personalPath: string): ReturnType<typeof loadWindowsIniti
   try {
     return loadWindowsInitiatorSelection(personalPath)
   } catch (error) {
-    if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH initiator selection could not be read')
+    if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH initiator selection could not be read', error.diagnostic === undefined ? undefined : { diagnostic: error.diagnostic })
     throw new ManifestError('manifest-unreadable', 'the protected Windows SSH initiator selection could not be read')
   }
 }
@@ -88,7 +88,10 @@ export async function mutateWindowsLocalCredentials<T>(
   use: (store: WindowsCredentialStore, inUse: (id: string) => boolean) => Promise<T>,
   initialize = true,
 ): Promise<T> {
-  return await withWindowsManagementLock(authority.paths.personalPath, false, async () => {
+  // A management mutation is a write: it owns the same first-write bootstrap as
+  // any other personal-store write (createParent=true; only a missing directory
+  // is created, inside the already-existing shared parent).
+  return await withWindowsManagementLock(authority.paths.personalPath, true, async () => {
     authority.assertCurrent()
     const inUse = (id: string): boolean => readWindowsPersonalConfig(authority.paths.personalPath).environments.some(({ credential }) =>
       credential.kind === 'managed' && (credential.credentialId === id || credential.accessKeyId === id))
@@ -117,7 +120,7 @@ export async function commitWindowsPersonalConfig(
   const { paths } = authority
   let mayHaveChanged = false
   try {
-    await withWindowsManagementLock(paths.personalPath, false, async () => {
+    await withWindowsManagementLock(paths.personalPath, true, async () => {
       authority.assertCurrent()
       const current = readWindowsPersonalConfig(paths.personalPath)
       if (current.revision !== expectedRevision) {
@@ -133,7 +136,7 @@ export async function commitWindowsPersonalConfig(
           beforePublish?.()
         }, authority.initiator)
       } catch (error) {
-        if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH configuration could not be saved; reload and retry')
+        if (error instanceof ManifestError) throw new ManifestError(error.code, 'the protected Windows SSH configuration could not be saved; reload and retry', error.diagnostic === undefined ? undefined : { diagnostic: error.diagnostic })
         if (error instanceof RemoteAdmissionError) throw error
         throw new ManifestError('personal-config-invalid', 'the protected Windows SSH configuration could not be saved; reload and retry')
       }

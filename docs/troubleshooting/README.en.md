@@ -31,6 +31,7 @@ Only issues that are expected to recur and are costly to diagnose are worth reco
 - [Launcher reports profile-core-mixed / profile-core-copy](./profile-core-mixed.md) (Chinese) — why older releases shipped shared upstream packages as `dependencies` and installed a second singleton into the profile, and how to fix it.
 
 - [Socket / CVE dependency alerts](./dependency-security-alerts.md) (Chinese) — direct dependency patches, upstream exact pins, and the limits of Host-level overrides.
+- [Enabling personal SSH on Windows reports an untrusted remote configuration path or permissions](./windows-personal-store-untrusted.md) (Chinese) — the shared `storages` inherited ACL collides with the protected personal-store contract; the plugin-owned store directory, first-start initialization, legacy-store migration, diagnostics, and WSL Link recovery.
 
 ## Naming Convention
 

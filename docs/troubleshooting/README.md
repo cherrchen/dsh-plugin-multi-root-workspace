@@ -31,6 +31,7 @@ English: [README.en.md](./README.en.md)
 - [启动器报 profile-core-mixed / profile-core-copy](./profile-core-mixed.md) — 旧版把共享上游包发成 `dependencies` 导致 profile 里出现第二份单例的根因与修法。
 
 - [Socket / CVE 依赖告警](./dependency-security-alerts.md) — 直接依赖补丁、上游精确 pin 与 Host 根项目 override 的修复边界。
+- [Windows 首次启用个人 SSH 报「远端配置文件路径或权限不可信」](./windows-personal-store-untrusted.md) — 共享 `storages` 的继承 ACL 撞上受保护个人存储合同；插件私有存储目录、首次初始化、旧存储迁移、诊断分类与 WSL Link 恢复。
 
 ## 推荐命名
 

@@ -187,14 +187,41 @@ const managedCredentials = (credentials: readonly CredentialPublicView[], t: Tra
     ...credentials.map(credential => ({ id: credential.id, label: credential.label })),
   ]
 
+/** Localized recovery guidance for one stable personal-store diagnostic. */
+const storeDiagnosticKeys: Readonly<Record<string, Key>> = {
+  'store-parent-not-private': 'ssh.storeDiagnostic.notPrivate',
+  'store-owner-mismatch': 'ssh.storeDiagnostic.ownerMismatch',
+  'store-untrusted-ace': 'ssh.storeDiagnostic.untrustedAce',
+  'store-file-untrusted': 'ssh.storeDiagnostic.untrustedFile',
+  'store-reparse-point': 'ssh.storeDiagnostic.reparsePoint',
+  'store-unsupported-filesystem': 'ssh.storeDiagnostic.unsupportedFilesystem',
+  'store-unsupported-platform': 'ssh.storeDiagnostic.unsupportedPlatform',
+  'store-native-unavailable': 'ssh.storeDiagnostic.nativeUnavailable',
+  'store-native-failed': 'ssh.storeDiagnostic.nativeFailed',
+  'store-directory-init-failed': 'ssh.storeDiagnostic.initFailed',
+  'store-read-failed': 'ssh.storeDiagnostic.readFailed',
+  'store-write-failed': 'ssh.storeDiagnostic.readFailed',
+  'store-busy': 'ssh.storeDiagnostic.readFailed',
+  'store-invalid-path': 'ssh.storeDiagnostic.invalidPath',
+  'migration-required': 'ssh.storeDiagnostic.migrationRequired',
+  'migration-failed': 'ssh.storeDiagnostic.migrationFailed',
+}
+
+function storeDiagnosticText(diagnostic: string | undefined, t: Translate): string | undefined {
+  if (diagnostic === undefined) return undefined
+  const key = storeDiagnosticKeys[diagnostic]
+  return key === undefined ? undefined : t(key)
+}
+
 /** The operator-facing reason for one remote control-plane state. */
 function statusText(status: RemotesView['status'], t: Translate): string {
   if (status.code === 'owner-without-remote-plane') return t('remote.status.ownerWithoutRemotePlane')
+  const detail = storeDiagnosticText(status.diagnostic, t)
   if (status.code !== undefined) {
     const key = errorKeyOf(status.code)
-    if (key !== 'error.fallback') return t(key)
+    if (key !== 'error.fallback') return detail === undefined ? t(key) : `${t(key)} ${detail}`
   }
-  return status.reason ?? status.state
+  return detail ?? status.reason ?? status.state
 }
 
 function SshSettingsNavigation({ value, onChange, tabs, t }: {
@@ -961,7 +988,13 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
           <span>{t('ssh.initiator.effective', { value: initiatorView.effective === null ? t('ssh.initiator.noneEffective') : initiatorLabel(initiatorView.effective.kind === 'wsl' ? { kind: 'wsl', distribution: initiatorView.effective.distribution } : { kind: 'windows-openssh' }, t) })}</span>
           <Tag tone={initiatorView.status.state === 'ready' ? 'neutral' : 'warning'} className="mrfw-sshTag">{statusText(initiatorView.status, t)}</Tag>
         </div>
-        {initiatorView.selectionError === undefined ? null : <p className="mrfw-note" role="alert">{t('ssh.initiator.selectionError', { code: initiatorView.selectionError.code })}</p>}
+        {initiatorView.selectionError === undefined ? null : (() => {
+          const failure = initiatorView.selectionError
+          const key = errorKeyOf(failure.code)
+          const base = key === 'error.fallback' ? t('ssh.initiator.selectionError', { code: failure.code }) : t(key)
+          const detail = storeDiagnosticText(failure.diagnostic, t)
+          return <p className="mrfw-note" role="alert">{detail === undefined ? base : `${base} ${detail}`}</p>
+        })()}
         {dirty ? (
           <div className="mrfw-alert" role="note">
             <p className="mrfw-note">{t('ssh.initiator.switchWarning')}</p>

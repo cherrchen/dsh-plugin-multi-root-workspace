@@ -88,7 +88,7 @@ export const windowsInitiatorChoiceSchema = z.discriminatedUnion('kind', [
 ])
 export type WindowsInitiatorChoiceView = z.infer<typeof windowsInitiatorChoiceSchema>
 
-const sshRemoteStatusSchema = z.object({ state: z.string(), reason: z.string().optional(), code: z.string().optional() }).strict()
+const sshRemoteStatusSchema = z.object({ state: z.string(), reason: z.string().optional(), code: z.string().optional(), diagnostic: z.string().optional() }).strict()
 
 /** The Settings-facing initiator projection: names and status only, never trusted paths or pins. */
 export const sshInitiatorViewSchema = z.object({
@@ -97,7 +97,7 @@ export const sshInitiatorViewSchema = z.object({
   effective: windowsInitiatorIdentitySchema.nullable(),
   status: sshRemoteStatusSchema,
   wslDistributions: z.array(z.string()),
-  selectionError: z.object({ code: z.string(), message: z.string() }).strict().optional(),
+  selectionError: z.object({ code: z.string(), message: z.string(), diagnostic: z.string().optional() }).strict().optional(),
 }).strict()
 export type SshInitiatorView = z.infer<typeof sshInitiatorViewSchema>
 

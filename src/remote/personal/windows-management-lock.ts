@@ -2,7 +2,7 @@
 import { win32 } from 'node:path'
 import { RegistryAuthorityLease, RegistryLeaseContendedError } from '../../registry-lease.ts'
 import { ManifestError } from '../manifest.ts'
-import { openWindowsPersonalFiles } from './windows-config-file.ts'
+import { openWindowsPersonalFiles, type WindowsPersonalFiles } from './windows-config-file.ts'
 
 let mutationChain: Promise<unknown> = Promise.resolve()
 
@@ -18,7 +18,7 @@ export function enqueueWindowsManagement<T>(job: () => Promise<T>): Promise<T> {
  * Opening the file through the pinned directory re-proves that directory even
  * when the file itself is absent; there is no by-path fallback.
  */
-export async function withWindowsManagementLock<T>(personalPath: string, createParent: boolean, use: () => Promise<T>): Promise<T> {
+export async function withWindowsManagementLock<T>(personalPath: string, createParent: boolean, use: (files: WindowsPersonalFiles) => Promise<T>): Promise<T> {
   const files = openWindowsPersonalFiles(personalPath, createParent)
   try {
     const lock = win32.join(files.parent, `${win32.basename(personalPath)}.management.lock`)
@@ -33,7 +33,7 @@ export async function withWindowsManagementLock<T>(personalPath: string, createP
     }
     try {
       files.fileState(personalPath)
-      return await use()
+      return await use(files)
     } finally {
       await lease.release()
     }

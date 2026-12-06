@@ -941,7 +941,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
       const authority = captureWindowsPersonalWrite(registry, paths)
       if (generation.initiator.kind === 'windows-openssh') {
         return await enqueueWindowsManagement(async () => {
-          await withWindowsManagementLock(paths.personalPath, false, async () => {
+          await withWindowsManagementLock(paths.personalPath, true, async () => {
             authority.assertCurrent()
             const config = readWindowsPersonalConfig(paths.personalPath)
             generation.assertCurrent()
@@ -957,7 +957,7 @@ export async function handleWindowsPersonalEndpoint(registry: MultiRootRegistry,
       const management = generation.runtime.personalManagement
       if (management?.publishLink === undefined || management.linkStatus === undefined) throw deferred()
       return await enqueueWindowsManagement(async () => {
-        await withWindowsManagementLock(paths.personalPath, false, async () => {
+        await withWindowsManagementLock(paths.personalPath, true, async () => {
           authority.assertCurrent()
           generation.assertCurrent()
           const config = readWindowsPersonalConfig(paths.personalPath)

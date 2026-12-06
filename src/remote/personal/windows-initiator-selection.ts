@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { RegistryAuthorityLease, RegistryLeaseContendedError } from '../../registry-lease.ts'
 import { ManifestError } from '../manifest.ts'
 import { isWslDistributionName } from '../initiator/identity.ts'
-import { openWindowsPersonalFiles, type WindowsPersonalFiles } from './windows-config-file.ts'
+import { openWindowsPersonalFiles, openWindowsPersonalFilesIfPresent, type WindowsPersonalFiles } from './windows-config-file.ts'
 import { withWindowsManagementLock } from './windows-management-lock.ts'
 
 const choiceSchema = z.discriminatedUnion('kind', [
@@ -30,15 +30,17 @@ function readSelection(files: WindowsPersonalFiles, path: string): WindowsInitia
  * (revision 0, `selection: null`); there is no fallback selection. The file
  * never persists a guest UID or user and never binds an earlier grant — the
  * choice must be re-resolved against a live environment by its consumer.
- * The protected directory is opened fresh on every load: absence of the
- * protected store refuses (`manifest-untrusted`) rather than creating or
- * adopting an insecure parent.
+ * The protected directory is opened fresh on every load: a missing store
+ * directory is the explicit "not selected" state (revision 0), while an
+ * existing but untrusted or damaged store still refuses with a classified
+ * `manifest-untrusted` rather than creating or adopting anything.
  * @param personalPath - path of the personal config file the sidecar sits beside.
  * @returns the stored selection, or the empty revision-0 record.
  * @throws {ManifestError} `invalid-manifest` when the stored bytes fail the schema.
  */
 export function loadWindowsInitiatorSelection(personalPath: string): WindowsInitiatorSelection {
-  const files = openWindowsPersonalFiles(personalPath)
+  const files = openWindowsPersonalFilesIfPresent(personalPath)
+  if (files === undefined) return { schemaVersion: 1, revision: 0, selection: null }
   try { return readSelection(files, selectionPath(personalPath)) } finally { files.close() }
 }
 

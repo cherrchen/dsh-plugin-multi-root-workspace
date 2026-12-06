@@ -14,10 +14,21 @@ import { isCanonicallyUnder, primaryKey } from '../roots.ts'
 import { sameInitiatorIdentity, windowsInitiatorIdentitySchema } from './initiator/identity.ts'
 import { REMOTE_FILES_LIMITS } from './files-contract.ts'
 
+/**
+ * A stable, path-free classification of a manifest/personal-store refusal.
+ * The outward `code` stays backward compatible; this token only selects a
+ * fixed user-facing explanation and a Host log field.
+ */
+export type ManifestDiagnostic = string
+
 export class ManifestError extends Error {
-  constructor(readonly code: string, message: string) {
+  /** Optional fixed diagnostic token (never a path, SID or secret). */
+  readonly diagnostic: ManifestDiagnostic | undefined
+
+  constructor(readonly code: string, message: string, options?: { readonly diagnostic?: ManifestDiagnostic }) {
     super(message)
     this.name = 'ManifestError'
+    this.diagnostic = options?.diagnostic
   }
 }
 

@@ -1753,6 +1753,11 @@ export class MultiRootRegistry extends Service {
     return this.remoteConfig?.credentialRoot
   }
 
+  /** Windows only: the previous default personal-config path (migration source). */
+  get remoteLegacyPersonalPath(): string | undefined {
+    return this.remoteConfig?.legacyPersonalPath
+  }
+
   /** Exact WSL distribution names with a trusted runtime row; paths and pins never leave the Host. */
   get remoteWslRuntimeDistributions(): readonly string[] {
     return Object.keys(this.remoteConfig?.wslRuntimePaths ?? {})

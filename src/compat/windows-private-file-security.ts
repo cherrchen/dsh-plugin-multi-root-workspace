@@ -15,7 +15,29 @@
 import type { Koffi } from './koffi.ts'
 import type { NativeFunction, NativePointer } from './windows-native.ts'
 
-const refusal = (): Error => Object.assign(new Error('Windows private file security could not be verified'), { code: 'EACCES' })
+/** Stable refusal reasons. They never carry a SID, DACL byte or path. */
+export type WindowsSecurityRefusalReason =
+  | 'native-security-unavailable'
+  | 'native-security-verification-failed'
+  | 'owner-mismatch'
+  | 'dacl-missing'
+  | 'dacl-inherited'
+  | 'acl-inheritance-enabled'
+  | 'dacl-malformed'
+  | 'untrusted-ace'
+  | 'owner-grant-missing'
+
+const refusal = (reason: WindowsSecurityRefusalReason = 'native-security-verification-failed'): Error =>
+  Object.assign(new Error('Windows private file security could not be verified'), {
+    code: 'EACCES',
+    windowsSecurityReason: reason,
+  })
+
+/** The stable reason carried by a private-security refusal, when this is one. */
+export function windowsSecurityRefusalReason(error: unknown): WindowsSecurityRefusalReason | undefined {
+  const reason = (error as { windowsSecurityReason?: unknown } | undefined)?.windowsSecurityReason
+  return typeof reason === 'string' ? reason as WindowsSecurityRefusalReason : undefined
+}
 
 export function windowsPrivateFileSecurity(koffi: Koffi) {
   const kernel32 = koffi.load('kernel32.dll')
@@ -35,25 +57,25 @@ export function windowsPrivateFileSecurity(koffi: Koffi) {
 
   /** String form of a kernel SID pointer (LocalFree'd after decode). */
   function sidString(sid: bigint): string {
-    if (sid === 0n) throw refusal()
+    if (sid === 0n) throw refusal('native-security-verification-failed')
     const out = Buffer.alloc(8)
-    if (toStringSid(sid, out) === 0) throw refusal()
+    if (toStringSid(sid, out) === 0) throw refusal('native-security-verification-failed')
     const address = out.readBigUInt64LE()
     try {
       const value = String(koffi.decode(address, 'char16_t', -1))
-      if (!/^S-1-(?:[0-9]+-)*[0-9]+$/u.test(value)) throw refusal()
+      if (!/^S-1-(?:[0-9]+-)*[0-9]+$/u.test(value)) throw refusal('native-security-verification-failed')
       return value
     } finally { localFree(address) }
   }
 
   // TOKEN_QUERY on the current process pseudohandle; TokenUser (class 1).
   const tokenOut = Buffer.alloc(8)
-  if (openToken(-1, 0x0008, tokenOut) === 0) throw refusal()
+  if (openToken(-1, 0x0008, tokenOut) === 0) throw refusal('native-security-verification-failed')
   const token = tokenOut.readBigUInt64LE()
   let owner: string
   try {
     const data = Buffer.alloc(1024)
-    if (tokenInfo(token, 1, data, data.length, Buffer.alloc(4)) === 0) throw refusal()
+    if (tokenInfo(token, 1, data, data.length, Buffer.alloc(4)) === 0) throw refusal('native-security-verification-failed')
     owner = sidString(data.readBigUInt64LE())
   } finally { close(token) }
 
@@ -64,9 +86,9 @@ export function windowsPrivateFileSecurity(koffi: Koffi) {
   /** Build `O:<owner>D:P(A;;FA;;;<owner>)` for one kernel object creation. */
   function withDescriptor<T>(use: (descriptor: bigint) => T): T {
     const out = Buffer.alloc(8)
-    if (createDescriptor(`O:${owner}D:P(A;;FA;;;${owner})`, 1, out, null) === 0) throw refusal()
+    if (createDescriptor(`O:${owner}D:P(A;;FA;;;${owner})`, 1, out, null) === 0) throw refusal('native-security-verification-failed')
     const descriptor = out.readBigUInt64LE()
-    if (descriptor === 0n) throw refusal()
+    if (descriptor === 0n) throw refusal('native-security-verification-failed')
     try { return use(descriptor) } finally { localFree(descriptor) }
   }
 
@@ -74,34 +96,40 @@ export function windowsPrivateFileSecurity(koffi: Koffi) {
   function assertPrivate(handle: NativePointer): void {
     const user = Buffer.alloc(8), dacl = Buffer.alloc(8), out = Buffer.alloc(8)
     // SE_FILE_OBJECT (1), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION (1|4).
-    if (getSecurityInfo(handle, 1, 5, user, null, dacl, null, out) !== 0) throw refusal()
+    if (getSecurityInfo(handle, 1, 5, user, null, dacl, null, out) !== 0) throw refusal('native-security-verification-failed')
     const descriptor = out.readBigUInt64LE()
     try {
-      if (descriptor === 0n || sidString(user.readBigUInt64LE()) !== owner) throw refusal()
+      if (descriptor === 0n) throw refusal('dacl-missing')
+      const actualOwner = sidString(user.readBigUInt64LE())
+      if (actualOwner !== owner) throw refusal('owner-mismatch')
       const acl = dacl.readBigUInt64LE(), control = Buffer.alloc(2)
-      // SE_DACL_PROTECTED (0x1000) | SE_DACL_PRESENT (0x0004) — an inheriting
-      // DACL is not private no matter how empty it looks today.
-      if (acl === 0n || getControl(descriptor, control, Buffer.alloc(4)) === 0 || (control.readUInt16LE() & 0x1004) !== 0x1004) throw refusal()
+      // SE_DACL_PRESENT (0x0004) first, then SE_DACL_PROTECTED (0x1000): an
+      // absent DACL and an inheriting DACL are different refusals.
+      if (acl === 0n || getControl(descriptor, control, Buffer.alloc(4)) === 0) throw refusal('dacl-missing')
+      const controlBits = control.readUInt16LE()
+      if ((controlBits & 0x0004) === 0) throw refusal('dacl-missing')
+      if ((controlBits & 0x1000) === 0) throw refusal('dacl-inherited')
       const aclSize = Buffer.alloc(12) // AclSizeInformation (class 2)
-      if (getAclInfo(acl, aclSize, aclSize.length, 2) === 0) throw refusal()
+      if (getAclInfo(acl, aclSize, aclSize.length, 2) === 0) throw refusal('native-security-verification-failed')
       const count = aclSize.readUInt32LE()
-      if (count === 0 || count > 256) throw refusal()
+      if (count === 0 || count > 256) throw refusal('dacl-malformed')
       let ownerGrant = false
       for (let i = 0; i < count; i++) {
         const aceOut = Buffer.alloc(8)
-        if (getAce(acl, i, aceOut) === 0) throw refusal()
+        if (getAce(acl, i, aceOut) === 0) throw refusal('native-security-verification-failed')
         const ace = aceOut.readBigUInt64LE()
-        if (ace === 0n) throw refusal()
+        if (ace === 0n) throw refusal('dacl-malformed')
         const header = Buffer.from(koffi.decode(ace, 'uint8_t', 8) as number[])
         // AceType ACCESS_ALLOWED (0) only — deny/object/conditional entries
         // fail closed — and no INHERITED_ACE (0x10) ever.
-        if (header[0] !== 0 || (header[1]! & 0x10) !== 0 || header.readUInt16LE(2) < 16) throw refusal()
+        if (header[0] !== 0 || header.readUInt16LE(2) < 16) throw refusal('untrusted-ace')
+        if ((header[1]! & 0x10) !== 0) throw refusal('acl-inheritance-enabled')
         const who = sidString(ace + 8n)
-        if (!allowed.has(who)) throw refusal()
+        if (!allowed.has(who)) throw refusal('untrusted-ace')
         // The owner needs a real, non-INHERIT_ONLY (0x08) grant.
         if (who === owner && (header[1]! & 0x08) === 0 && header.readUInt32LE(4) !== 0) ownerGrant = true
       }
-      if (!ownerGrant) throw refusal()
+      if (!ownerGrant) throw refusal('owner-grant-missing')
     } finally { if (descriptor !== 0n) localFree(descriptor) }
   }
 
