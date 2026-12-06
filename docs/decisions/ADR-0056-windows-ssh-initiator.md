@@ -142,7 +142,7 @@ Windows 发起端选择只通过插件详情页的全局 Settings 入口暴露�
 
 1. **只读枚举**。Settings 打开时 Host 执行 `wsl --list --quiet` 并过滤系统发行版（`docker-desktop`、`rancher-desktop`、`podman-machine`），候选 = 已安装用户发行版 ∪ 受信 `wslRuntimePaths` 键。枚举不启动发行版、不执行 `--exec`；失败返回空列表，不影响受信行。枚举不是信任证明，只决定候选。
 2. **两级选择**。选择面拆为“后端类型 → 发行版”。WSL 偏好的保存门从“必须在受信行”放宽为“已安装用户发行版 ∪ 受信行”；系统发行版与两集合外的名字仍固定拒绝 `wsl-distribution-untrusted`。“选择”仍只是偏好，解析期探针才判定有效性。
-3. **Host 端部署**。新增 Settings scoped `sshInitiatorInitialize`：发行版必须是可选集合成员，`node`/`ssh`/`npm` 必须是绝对 Linux 路径并由 Host 重新校验；Host 经固定 `wsl.exe --distribution … --exec node -e <打包 bootstrap>` 部署包内锁定的运行时，沿用 5 分钟上界与严格 receipt。不接受任意 shell、客户端 argv 或客户端提供的 pin/摘要。
+3. **Host 端部署**。新增 Settings scoped `sshInitiatorInitialize`：发行版必须是可选集合成员，`node`/`ssh`/`npm` 必须是绝对 Linux 路径并由 Host 重新校验；`npm` 允许是符号链接（`command -v npm` 的常见形态），bootstrap 在 guest 内先 `realpath` 再按规范文件校验，`node`/`ssh` 使用探针回报的 realpath；Host 经固定 `wsl.exe --distribution … --exec node -e <打包 bootstrap>` 部署包内锁定的运行时，沿用 5 分钟上界与严格 receipt。不接受任意 shell、客户端 argv 或客户端提供的 pin/摘要。
 4. **客户端运行时路径的窄豁免**。三个路径只决定“以当前用户身份在所选发行版里执行哪个二进制”，不参与准入裁定；Host 仍以探针、ext4 校验、Node 下限与 `ssh -V` 重新证明。它们不携带身份、pin、摘要或 ready，也不改变“准入不接受客户端事实”。
 5. **受保护部署记录**。Host 在 receipt 通过后把 `{id, treeSha256, node, ssh}` 写入个人配置旁的 `personal.json.bridges.json`，沿用所有者 DACL、句柄相对 I/O、reparse point/额外硬链接/ACL 放宽拒绝与命名租约串行。记录只由 Host 生成，客户端不能提交 pin 或“已部署”事实；视图只暴露已部署发行版名。
 6. **解析期合并**。有效行 = 部署记录为底（paths + pin），受信行按字段覆盖；受信行声明 `bridge` 时覆盖 pin，缺省时保留部署 pin。记录不可读或不可信按 `manifest-untrusted` 拒绝且不回退默认候选；探针、pin 校验、Bridge ACK、双复读与证据链要求全部不变。

@@ -143,3 +143,24 @@ Settings 通道新增 `sshInitiatorInitialize`：
 - `tsc -p tsconfig.host.json --noEmit`、`tsc -p tsconfig.client.json --noEmit`、`oxlint`（0 error）、`node scripts/check-docs.mjs`、`node scripts/check-dsh-compat.mjs`、`node scripts/check-pack.mjs`、`tsdown` 均通过。
 
 完整 `vitest run` 在本机有 24 个失败，全部集中在 Registry 内核租约 / 跨进程 IPC 用例；同一批用例在干净的 `main`（stash 后）以相同方式失败，属本机（外置卷 + 沙箱）环境问题，不是本次改动引入。Windows 实机矩阵与 A12 端到端仍为 NOT_RUN，需在 Windows Host 上执行：枚举真实发行版、部署 Bridge、选择后端、添加连接、登记远端根并完成一次 `remote_bash`。
+
+## Windows 实机验收（2026-12-06）
+
+环境：Windows 11 x64、WSL `2.6.3.0`、Node `24.22.3`、pnpm `11.25.0`；Ubuntu（nvm Node）与 Debian（`/opt/node-v24.22.3`）均为 WSL2，另有 `docker-desktop` 被正确过滤。所有命令在干净 isolated `node_modules` 上执行。
+
+- **A 构建与静态**：A1–A7 全部通过。沙箱限制记录：`workspace-write` 下命名管道不可用，Vite `windowsSafeRealPathSync`（`net use`）与 `pack:check` 的 `pnpm pack`、`wsl.exe`（`Wsl/E_ACCESS_DENIED`）被拒；A1/A7、测试与 smoke 需 `danger-full-access`。
+- **B 真机单测**：全量 `192 passed / 1 failed`，唯一失败是 `tests/workflows.spec.ts` 访问远端 Git（`Connection closed`）的环境错误；win32 重点套件全绿（`command.spec.ts` 81/3、`windows-ssh-initiator-host` 27/27、`windows-remote-admission` 14/14、`windows-personal-store-first-start` 19/19、`windows-wsl-init + client + locale` 136/136），`smoke:packed` 122 pass / 1 skip（Store/MSIX `pwsh` 按设计拒绝 ACL runner）。B2 双发行版原生探针 27/27，两发行版各自产出 `wsl{distribution,user}`。
+- **C 真实产品流程**：C1 枚举返回 `["Ubuntu","Debian"]`；C4 真实部署进 Debian 成功，记录为 `{"schemaVersion":1,"revision":1,"deployments":{"Debian":{id,node,ssh,treeSha256}}}`，ACL 仅所有者；C5 视图只含发行版名（pin/hash/路径均不出现）；C6 直接 `ready`/`windows-initiator-runtime-wired`（`wsl/Debian`）；C7 新进程仍 `ready`；C9 guest 内 10 个独立代次目录，旧代次未回收。**C8（加连接 + 登记远端根 + 工具往返）NOT RUN**：该机没有 sshd、`~/.ssh/config` 别名或 22 端口监听。
+- **D 负例**：相对路径/`..` → `wsl-deployment-invalid` 且记录不变；不存在的 node → `wsl-runtime-probe-failed`；系统/未安装发行版 → `wsl-distribution-untrusted`；放宽 ACL → `manifest-untrusted`/`store-untrusted-ace`，撤销后恢复；D6（部署中 kill）因时间预算未执行。
+
+### 实机发现与修复
+
+1. **测试缺陷（已随 `70c53ae7` 修复）**：initiator 用例未注入枚举 seam，在装有 WSL 的机器上把真实发行版混进受信候选；`sshInitiatorInitialize` 与 `sshInitiatorSelect` 一样平铺返回 `SshInitiatorView`，原断言读 `value.initiator` 得到 `undefined`，三条“不泄漏”断言因此是空断言。修复后 `command.spec.ts` 81 pass / 3 skip。
+2. **产品可用性（本提交修复）**：`command -v npm` 通常给出符号链接（Debian 为 `…/bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js`），bootstrap 的规范文件校验直接拒绝，部署固定返回 `wsl-install-failed` 且没有可读提示。现在 bootstrap 在 guest 内先对 `npmCli` 做 `realpath`，再执行既有的规范文件证明（普通文件、ext4、非执行位要求不变），因此引导文案给出的路径可以直接使用；八语言提示与用户指南同步说明符号链接会被解析。
+3. **首次写入前提确认**：store 放进不存在的祖先目录时得到 `store-parent-not-private`，符合“不 adopt、不修复”的设计；先建好父目录后一次通过。
+
+### 仍待补
+
+- C8 端到端（真实 SSH 目标 + 登记 Root + `remote_bash`/`remote_copy` 往返）。
+- D6（部署中终止 Host 的清理/不写记录语义）。
+- C Link 与 managed 凭据的既有未验收边界不因本计划改变。

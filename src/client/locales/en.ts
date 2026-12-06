@@ -341,7 +341,7 @@ export const en = {
   'ssh.initiator.nodePath': 'Node path (inside WSL)',
   'ssh.initiator.sshPath': 'OpenSSH path (inside WSL)',
   'ssh.initiator.npmPath': 'npm CLI path (inside WSL)',
-  'ssh.initiator.pathsHint': 'Absolute Linux paths; the Host re-probes them and refuses anything older than Node.js 24.22.3 or outside the distribution filesystem.',
+  'ssh.initiator.pathsHint': 'Absolute Linux paths; the Host re-probes them and resolves symlinks, so `command -v node ssh npm` output works as-is. Paths older than Node.js 24.22.3 or outside the distribution filesystem are refused.',
   'ssh.initiator.initialize': 'Initialize WSL Bridge',
   'ssh.initiator.initializeWarning': 'This writes the pinned Bridge runtime into the selected distribution and replaces its earlier record. Old generations stay on disk; there is no automatic cleanup or upgrade.',
   'ssh.initiator.confirmInitialize': 'Confirm initialization',

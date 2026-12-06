@@ -341,7 +341,7 @@ export const de = {
   'ssh.initiator.nodePath': 'Node-Pfad (in WSL)',
   'ssh.initiator.sshPath': 'OpenSSH-Pfad (in WSL)',
   'ssh.initiator.npmPath': 'npm-CLI-Pfad (in WSL)',
-  'ssh.initiator.pathsHint': 'Absolute Linux-Pfade; der Host prüft sie erneut und lehnt Versionen unter Node.js 24.22.3 oder Pfade außerhalb des Distributionsdateisystems ab.',
+  'ssh.initiator.pathsHint': 'Absolute Linux-Pfade; der Host prüft sie erneut und löst Symlinks auf, sodass die Ausgabe von `command -v node ssh npm` direkt passt. Versionen unter Node.js 24.22.3 oder Pfade außerhalb des Distributionsdateisystems werden abgelehnt.',
   'ssh.initiator.initialize': 'WSL-Brücke initialisieren',
   'ssh.initiator.initializeWarning': 'Dies schreibt die pin-gebundene Brücken-Runtime in die ausgewählte Distribution und ersetzt deren früheren Eintrag. Alte Generationen bleiben auf der Platte; keine automatische Bereinigung oder Aktualisierung.',
   'ssh.initiator.confirmInitialize': 'Initialisierung bestätigen',
