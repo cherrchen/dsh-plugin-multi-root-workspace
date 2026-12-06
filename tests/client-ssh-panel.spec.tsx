@@ -620,12 +620,24 @@ describe('the SSH management dialog', () => {
       custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() { changed++ }, t,
     }))
     const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
-    expect(within(dialog).getByText('ssh.initiator.selectionError')).toBeTruthy()
+    expect(within(dialog).getByText('error.manifest-untrusted')).toBeTruthy()
     selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.windowsOpenssh')
     fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.confirmSwitch' }))
     await screen.findByText('error.personal-config-conflict')
     await waitFor(() => expect(changed).toBe(1))
     expect(settings.calls).toHaveLength(1)
+  })
+
+  it('explains a classified personal-store refusal with localized recovery guidance', async () => {
+    const view = initiatorView({
+      selectionError: { code: 'manifest-untrusted', message: 'protected fact changed', diagnostic: 'store-parent-not-private' },
+    })
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings: fakeSettings(view), initiator: view, fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() {}, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    expect(within(dialog).getByText(/ssh\.storeDiagnostic\.notPrivate/)).toBeTruthy()
   })
 
   it('shows the no-client note instead of an add entry without an ssh client', async () => {

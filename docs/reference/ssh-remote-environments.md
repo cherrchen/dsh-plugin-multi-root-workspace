@@ -50,14 +50,35 @@ Host 将显式的 `team`、`hardened` 或其他不支持的模式视为停用。
 
 ## 文件布局与权限
 
-- 插件级连接文件由 `remoteEnvironments.personalPath` 指定，默认为 `$DSH_HOME/storages/multi_root_workspace.remote-personal.json`。格式为 `{ schemaVersion: 2, revision, environments[] }`。环境保存目标、主机指纹、凭据引用、Helper 与传输/执行能力上限，远端目录由绑定单独保存。
+- 插件级连接文件由 `remoteEnvironments.personalPath` 指定。POSIX 默认仍为 `$DSH_HOME/storages/multi_root_workspace.remote-personal.json`；Windows 默认自本次修复起为 `$DSH_HOME/storages/multi_root_workspace.remote/personal.json`，其直接父目录是插件创建的私有目录（见下文「Windows 个人存储」）。格式为 `{ schemaVersion: 2, revision, environments[] }`。环境保存目标、主机指纹、凭据引用、Helper 与传输/执行能力上限，远端目录由绑定单独保存。
 - Workspace Root 绑定由 Host 写到 `<personalPath>.bindings.json`，格式为 `{ schemaVersion: 1, revision, bindings[] }`。绑定按本地 `primary`、`environmentId`、`rootId` 唯一标识，包含远端路径、动作与传输对端。一个 Workspace 可在同一环境绑定多个互不重叠的目录。新建或实际修改授权的绑定带 Host 生成的 `bindingId`。路径、动作集合与传输配对集合相同时，保存保留原记录、摘要和配置 revision。解除后重新添加同名绑定需要重新登记。
 - 两个文件都必须是当前 uid 拥有的普通文件，非符号链接，权限至多 0600，父目录不得由 group/other 写，位置须在所有绑定的本地主根之外。连接文件缺失时，整个 personal 配置视为空；v2 连接文件存在时，绑定文件必须可读并通过保护检查。
 - 两个文件共用 `<basename>.lock` 的内核租约与 CAS，当前 revision 取两份文件的最大值。读取 v1 合并文件时剥离环境里的 `workspace`，保留已保存的绑定路径与权限。首次写入先准备绑定文件，再原子替换为 v2 连接文件。在这之后，每个变更只原子替换它所属的文件。
-- 凭据根由 `remoteEnvironments.credentialRoot` 指定，默认 `$DSH_HOME/storages/multi_root_workspace.ssh`。目录必须为当前 uid 所有且权限为 0700，否则返回 `credential-root-unsafe`。内部有 `credentials.json`、`keys/<id>` 与公钥、`secrets/<id>`、生成的 `ssh_config` 与 `known_hosts` 以及 `askpass.sh`。凭据记录的生成、导入、保存密码与删除经 `credentials.json.lock` 内核租约（与清单文件同一机制）串行化并在租约内重读，多个 Host 实例并发变更不丢记录。
+- 凭据根由 `remoteEnvironments.credentialRoot` 指定，两个平台默认都是 `$DSH_HOME/storages/multi_root_workspace.ssh`（Windows 上同样由插件在普通 `storages` 内创建受保护子目录）。目录必须为当前 uid 所有且权限为 0700，否则返回 `credential-root-unsafe`。内部有 `credentials.json`、`keys/<id>` 与公钥、`secrets/<id>`、生成的 `ssh_config` 与 `known_hosts` 以及 `askpass.sh`。凭据记录的生成、导入、保存密码与删除经 `credentials.json.lock` 内核租约（与清单文件同一机制）串行化并在租约内重读，多个 Host 实例并发变更不丢记录。
 - 每次远端 snapshot/list/admit/add/remove 前，`refreshPersonal()` 检查两个文件的保护和内容。两份文件与其所在目录的 stat 身份（dev/ino/size/mtime/mode/uid）全部未变时沿用上一次已校验的读入；任一字段变化、文件缺失或父目录权限被放宽时立即重读并重做全部保护检查。有效配置原位发布，保留 owner 的授权域与现有 `remote-2` 连接。后续请求各自携带并校验当期清单摘要。配置损坏、语义非法或保护失效时，控制面进入 `config-invalid`，清空清单和摘要并拒绝远端准入，修复后可重新加载。
 - personal 环境授权身份包含主机名、端口、账号、平台、主机钥、凭据引用（含已安装访问密钥）、Helper 与执行/传输策略。连接新建或身份变化生成新的身份 ID。显示名只影响展示。尚未包含目标和凭据身份的旧 personal 登记升级后变为 `withheld`，须重新登记一次。
 - personal Helper 在目录核验或获准执行时取该绑定的远端目录作为工作区；连接按环境和目录分别缓存。旧 Helper 绑定首次升级会因其清单内容变化而需要重新登记。
+
+### Windows 个人存储（首次初始化、权限与迁移）
+
+Windows 上共享的 `$DSH_HOME/storages` 由上游 `dsh-storage-json` 首次 Host boot 时以普通继承 ACL 创建，插件不改写该目录的 ACL。个人配置因此放在插件专属私有子目录中：
+
+```text
+$DSH_HOME/storages/                      # 上游共享目录：ACL 不动
+└── multi_root_workspace.remote/         # 插件创建的所有者保护目录
+    ├── personal.json                    # personalPath（Windows 默认）
+    ├── personal.json.bindings.json      # 绑定（Host 写入）
+    ├── personal.json.initiator.json     # 发起端选择边车
+    ├── personal.json.lock               # 配置 CAS 内核租约（Windows 上为命名信号量）
+    └── personal.json.management.lock    # 管理串行化内核租约
+```
+
+- 私有目录只在首次写入时于已存在的父目录内以“创建即所有者 DACL”建立；读路径绝不创建目录。目录缺失时个人配置按空存储、发起端选择按“未选择”处理；已有的目录只要不满足保护合同（所有者、受保护 DACL、无非受信 ACE、无 reparse point、本地固定 NTFS）就拒绝并给出稳定诊断，绝不 adopt、修复或替换。共享 `storages` 的 ACL 不会被插件修改。
+- 显式配置的 `remoteEnvironments.personalPath` 始终按原样使用；默认初始化与迁移只作用于 Windows 内置默认位置，不会探测或覆盖自定义路径。
+- `remoteEnvironments.legacyPersonalPath` 声明旧 Windows 默认位置（`$DSH_HOME/storages/multi_root_workspace.remote-personal.json`）。新默认 `personal.json` 缺失、旧位置存在个人配置或边车时，Host 在 Settings 投影或启用 SSH 后的刷新中尝试一次性迁移。迁移从读取旧快照到提交新配置全程持有旧存储的写入租约，旧文件保留，已提交的新状态优先。旧存储不可信或损坏时返回 `migration-required`。租约持续被占用时返回 `migration-failed` 和 `store-busy`，竞争结束后可以重试。见 [Windows 个人存储迁移决策](../decisions/ADR-0056-windows-ssh-initiator.md)。
+- 诊断分类：`ManifestError.code` 等对外错误码保持兼容；新增 path-free 的 `diagnostic` 稳定 token：`store-invalid-path`、`store-parent-not-private`、`store-owner-mismatch`、`store-untrusted-ace`、`store-reparse-point`、`store-unsupported-filesystem`、`store-unsupported-platform`、`store-native-unavailable`、`store-native-failed`、`store-directory-init-failed`、`store-file-untrusted`、`store-read-failed`、`store-write-failed`、`store-busy`、`migration-required`、`migration-failed`。Settings 发起端视图通过 `selectionError.diagnostic`、远端状态通过 `status.diagnostic` 暴露；Host 日志只记录稳定 code/diagnostic，不记录路径、SID 或密钥。
+- 迁移只移动个人配置、绑定与发起端边车。凭据根、生成的 `ssh_config`、`known_hosts`、用户 `~/.ssh/config` 的 Include 都保持原路径。WSL guest 侧的个人 Link 标识包含 `personalPath` 的哈希，所以历史上已经建立 WSL 个人 Link 的用户迁移后需要按[故障排查](../troubleshooting/windows-personal-store-untrusted.md)在所选发行版内删除 `~/.ssh/.dsh-personal/ssh_config` 后重新 Link；Host 不会自动放宽该 guest 侧一致性检查。
+- `~/.ssh` 的保护合同不在本次变更内：managed 凭据的 `sshConfigLink` 仍要求该目录通过受保护检查；普通 profile 的 `~/.ssh` 带继承 ACL 时按既有 fail-closed 行为诊断，不改写用户主目录 ACL。
 
 ## RPC 端点与拒绝码
 

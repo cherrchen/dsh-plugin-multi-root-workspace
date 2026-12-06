@@ -29,6 +29,7 @@ describe('resolveWindowsInitiator', () => {
         .resolves.toEqual({
           state: 'refused', code: 'manifest-untrusted',
           reason: 'the Windows SSH initiator requires a protected personal store',
+          diagnostic: 'store-invalid-path',
         })
     }
     expect(load).not.toHaveBeenCalled()

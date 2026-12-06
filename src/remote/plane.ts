@@ -19,6 +19,7 @@ import { bindingDigest, environmentDigest, type loadDeploymentManifest, Manifest
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiator/identity.ts'
 import { resolveWindowsInitiator, type WslRuntimePaths } from './initiator/windows-selection.ts'
 import { loadWindowsInitiatorSelection } from './personal/windows-initiator-selection.ts'
+import { prepareWindowsPersonalStore } from './personal/windows-store-migration.ts'
 import type { SshInitiatorBackend, SshInitiatorRuntime } from './initiator/contract.ts'
 import type { SshCapability } from '../compat/dsh-version.ts'
 import { loadPersonalManifest, loadWindowsPersonalConfigForSnapshot, type PersonalManifest } from './personal/config.ts'
@@ -35,6 +36,8 @@ export interface RemoteConfig {
   readonly manifestPath?: string
   /** Personal-mode config file (user-owned); also enables personal mode. */
   readonly personalPath?: string
+  /** Windows only: the previous default personal-config path, a migration source. */
+  readonly legacyPersonalPath?: string
   /** Personal-mode credential root (0700, user-owned). */
   readonly credentialRoot?: string
   /**
@@ -288,6 +291,24 @@ export class RemoteControlPlane {
     const run = this.windowsRefreshChain.then(async () => {
       if (!current()) return
       const target = this.liveManifestPath ?? this.config?.personalPath
+      // Migrate a trusted legacy Windows store exactly once before resolving;
+      // a legacy store that exists but cannot be trusted refuses migration
+      // rather than silently adopting or replacing anything.
+      const configuredPersonalPath = this.config?.personalPath
+      const migrationTarget = configuredPersonalPath !== undefined
+        && (this.liveManifestPath === undefined || this.liveManifestPath === configuredPersonalPath)
+        ? configuredPersonalPath : undefined
+      const preparation = await prepareWindowsPersonalStore({
+        personalPath: migrationTarget,
+        legacyPersonalPath: this.config?.legacyPersonalPath,
+        logger: this.logger,
+      })
+      if (!current()) return
+      if (preparation.state === 'refused') {
+        this.dropWindowsBridge()
+        this.publishWindowsPersonal(undefined, undefined, preparation.code, preparation.reason, changed, preparation.diagnostic)
+        return
+      }
       const result = await resolveWindowsInitiator(target, this.config?.wslRuntimePaths, requested => {
         // First-read observation: the requested selection is already a new
         // generation when its revision, backend, or distribution differs —
@@ -311,7 +332,7 @@ export class RemoteControlPlane {
       }
       if (result.state === 'refused') {
         this.dropWindowsBridge()
-        this.publishWindowsPersonal(undefined, undefined, result.code, result.reason, changed)
+        this.publishWindowsPersonal(undefined, undefined, result.code, result.reason, changed, result.diagnostic)
         return
       }
       // An unchanged selection keeps the published references: the frozen
@@ -326,7 +347,8 @@ export class RemoteControlPlane {
         this.publishWindowsPersonal(undefined, undefined,
           error instanceof ManifestError ? error.code : 'manifest-unreadable',
           'the protected personal SSH config could not be projected',
-          changed)
+          changed,
+          error instanceof ManifestError ? error.diagnostic : undefined)
         return
       }
       if (initiator.kind === 'wsl' && (result.pin === undefined || result.facts === undefined)) {
@@ -460,6 +482,7 @@ export class RemoteControlPlane {
     code: string,
     reason: string,
     changed: () => void,
+    diagnostic?: string,
   ): void {
     const wired = code === 'windows-initiator-runtime-wired'
     const nextState = !wired ? 'platform-deferred'
@@ -467,13 +490,19 @@ export class RemoteControlPlane {
     const moved = loaded?.manifest !== this.manifest || loaded?.digest !== this.manifestDigest
       || binding?.identity !== this.liveInitiator
       || this.state.state !== nextState || this.state.code !== code || this.state.reason !== reason
+      || this.state.diagnostic !== diagnostic
     this.manifest = loaded?.manifest
     this.manifestDigest = loaded?.digest
     this.personalRevision = loaded?.revision ?? 0
     this.personalSnapshot = loaded
     this.liveInitiator = binding?.identity
     this.windowsRevision = binding?.revision
-    this.setState(nextState, reason, code)
+    this.setState(nextState, reason, code, diagnostic)
+    if (moved && (code === 'manifest-untrusted' || code === 'migration-required' || code === 'migration-failed')) {
+      // Structured, path-free diagnosis for operators; only genuine store or
+      // migration refusals are logged (runtime resolution states are not).
+      this.logger.warn(`multi-root remote: windows personal store refused code=${code} diagnostic=${diagnostic ?? 'unspecified'}`)
+    }
     if (moved) {
       this.dropFollower()
       this.server?.disconnectPeers()
@@ -495,11 +524,12 @@ export class RemoteControlPlane {
 
   get status(): RemoteStatus { return this.state }
 
-  private setState(state: RemoteStatus['state'], reason?: string, code?: string): void {
+  private setState(state: RemoteStatus['state'], reason?: string, code?: string, diagnostic?: string): void {
     this.state = {
       state,
       ...(reason === undefined ? {} : { reason }),
       ...(code === undefined ? {} : { code }),
+      ...(diagnostic === undefined ? {} : { diagnostic }),
     }
   }
 

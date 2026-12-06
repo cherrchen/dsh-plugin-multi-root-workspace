@@ -95,6 +95,8 @@ export interface RemoteStatus {
   readonly reason?: string
   /** Stable diagnostic code for a state whose raw reason is not user-facing. */
   readonly code?: string
+  /** Stable, path-free classification of a personal-store/custody failure. */
+  readonly diagnostic?: string
 }
 
 /** The session fields remote admission keys on — header cwd only, never effective cwd. */

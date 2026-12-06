@@ -27,7 +27,7 @@
 ### 2. 个人模式
 
 - **不装 broker**：`SshEnvironmentManager` 在 Host 进程内运行官方 SSH 栈；环境在内存中一律视为 `credentialIsolation: "unattested"`，个人模式接受它，不再承诺“Agent 拿不到密钥”。不安装 `remote-profile-guard`，不拒绝允许 `danger-full-access` 的 profile。
-- **个人配置文件** `<sharedStorageRoot>/multi_root_workspace.remote-personal.json`：属当前 uid、0600、非 symlink、所在目录不可被 group/other 写、不得位于任何绑定的本地 primary 内。内容是环境（主机名、端口、用户、平台、主机钥指纹、凭据引用、Helper、workspace、可选 exec/transfer）与绑定（与部署清单同一绑定 schema）；读入时转换为同一 `DeploymentManifest` 形状，因此准入、记录域与 `remote-2` 协议不分叉。写入走原子替换并带 `revision` 比较，冲突为 `personal-config-conflict`。各 Host 在列表与准入前按 stat 身份检测变更并重载，摘要变化后 follower 重新 hello。
+- **个人配置文件**：POSIX 为 `<sharedStorageRoot>/multi_root_workspace.remote-personal.json`；Windows 为 `<sharedStorageRoot>/multi_root_workspace.remote/personal.json`（插件自有的受保护子目录，见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md) 的首次初始化修订）。属当前用户、0600 等价保护、非 symlink、所在目录不得被非受信主体写、不得位于任何绑定的本地 primary 内。内容是环境（主机名、端口、用户、平台、主机钥指纹、凭据引用、Helper、workspace、可选 exec/transfer）与绑定（与部署清单同一绑定 schema）；读入时转换为同一 `DeploymentManifest` 形状，因此准入、记录域与 `remote-2` 协议不分叉。写入走原子替换并带 `revision` 比较，冲突为 `personal-config-conflict`。各 Host 在列表与准入前按 stat 身份检测变更并重载，摘要变化后 follower 重新 hello。
 - **凭据**：两种来源。
   - `ssh-config`：引用用户 `~/.ssh/config` 中已有的别名。添加时以 `ssh -G` 解析出的用户、主机与端口登记，连接时账户必须仍然一致。
   - `managed`：插件凭据根 `<sharedStorageRoot>/multi_root_workspace.ssh/`（0700）下的密钥或密码。面板可生成 ed25519 密钥、导入私钥（带口令的私钥在导入时经 `SSH_ASKPASS`/`SSH_ASKPASS_REQUIRE=force` 把旧口令交给 `ssh-keygen -p` 解密后保存，口令不进入进程 argv）或保存密码；列表只返回标签、类型、公钥与指纹，**任何端点都不返回私钥或密码**。删除被环境引用的凭据为 `credential-in-use`。凭据记录的读改写经 `credentials.json.lock` 内核租约串行化并在租约内重读，跨 Host 实例不丢记录。

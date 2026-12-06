@@ -79,8 +79,8 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
     // an earlier projection is never reused past a refused re-read.
     const previous = loadPersonalManifest(path, undefined, INITIATOR)
     execFileSync(join(windowsSystem32(), 'icacls.exe'), [path, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
-    expect(() => loadPersonalManifest(path, previous, INITIATOR)).toThrowError(/protected local NTFS|private file security/)
-    await expect(savePersonalConfig(path, updated, 3, undefined, INITIATOR)).rejects.toThrowError(/protected local NTFS|private file security/)
+    expect(() => loadPersonalManifest(path, previous, INITIATOR)).toThrowError(/personal store|protected local NTFS|private file security/)
+    await expect(savePersonalConfig(path, updated, 3, undefined, INITIATOR)).rejects.toThrowError(/personal store|protected local NTFS|private file security/)
   })
 
   it('refuses an unprotected store directory, a junction parent and a bound-primary placement', async () => {
@@ -89,7 +89,7 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
     const ordinary = join(root, 'ordinary')
     mkdirSync(ordinary)
     await expect(savePersonalConfig(join(ordinary, 'remote-personal.json'), CONFIG(1), 0, undefined, INITIATOR))
-      .rejects.toThrowError(/protected local NTFS/)
+      .rejects.toThrowError(/personal store|protected local NTFS/)
     expect(existsSync(join(ordinary, 'remote-personal.json'))).toBe(false)
 
     // A junction where the store directory should be is refused, never followed.
@@ -98,7 +98,7 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
     const linked = join(root, 'linked')
     symlinkSync(real, linked, 'junction')
     await expect(savePersonalConfig(join(linked, 'remote-personal.json'), CONFIG(1), 0, undefined, INITIATOR))
-      .rejects.toThrowError(/protected local NTFS/)
+      .rejects.toThrowError(/personal store|protected local NTFS|reparse point|junction/)
 
     // A trailing separator is a directory spelling, not a file — refused.
     await expect(savePersonalConfig(`${join(ordinary, 'remote-personal.json')}\\`, CONFIG(1), 0, undefined, INITIATOR))
@@ -212,9 +212,9 @@ describe.skipIf(process.platform !== 'win32')('Windows personal config store', (
       expect(() => files.remove(rawPath)).not.toThrow()
 
       const outside = join(root, 'outside.bin')
-      expect(() => files.writeBytes(outside, Buffer.from('x'))).toThrowError(/protected local NTFS/)
-      expect(() => files.fileState(outside)).toThrowError(/protected local NTFS/)
-      expect(() => files.remove(outside)).toThrowError(/protected local NTFS/)
+      expect(() => files.writeBytes(outside, Buffer.from('x'))).toThrowError(/personal store|protected local NTFS/)
+      expect(() => files.fileState(outside)).toThrowError(/personal store|protected local NTFS/)
+      expect(() => files.remove(outside)).toThrowError(/personal store|protected local NTFS/)
     } finally {
       files.close()
     }
@@ -282,7 +282,7 @@ describe.skipIf(process.platform !== 'win32')('Windows initiator selection prefe
     // no earlier preference is served — while the config itself still reads.
     await saveWindowsInitiatorSelection(path, 0, { kind: 'windows-openssh' })
     execFileSync(join(windowsSystem32(), 'icacls.exe'), [selPath, '/grant', '*S-1-1-0:(R)'], { stdio: 'ignore' })
-    expect(() => loadWindowsInitiatorSelection(path)).toThrowError(/protected local NTFS|private file security/)
+    expect(() => loadWindowsInitiatorSelection(path)).toThrowError(/personal store|protected local NTFS|private file security/)
     expect(loadPersonalManifest(path, undefined, INITIATOR).digest).toBeTruthy()
   })
 })
