@@ -36,7 +36,9 @@ export const AUTO_REVIEW_LEGACY_RELEASES = ['0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-r
  * (`ctx.root` to `ctx[Context.root]`, cordis 4.2); `0.2.3-alpha.3` additionally
  * renames the PTC types import and hardens `isDirectParentInstruction` so a
  * side conversation's source session never supplies direct-parent authority.
- * All of those lines are replaced by the reviewed fork patch, and
+ * `0.2.3-alpha.4` publishes reviewer `src` byte-identical to `alpha.3` — its
+ * session-store split lives outside the reviewer tree. All of those lines are
+ * replaced by the reviewed fork patch, and
  * `current/locales.ts` is byte-identical, so this is a host API rename plus a
  * reviewer classification fix rather than an input-model change: the fork
  * resolves the root structurally (`src/compat/cordis-root.ts`) and the
@@ -46,9 +48,9 @@ export const AUTO_REVIEW_LEGACY_RELEASES = ['0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-r
  * source as alpha.2 but its published release cannot launch (vendor pins lag
  * the source), so it is not in this set. The frozen `current/upstream.ts` was
  * re-frozen to the alpha.3 bytes; the releases before it drift only inside the
- * patch-replaced lines recorded in `current/FORK.md`.
+ * patch-replaced lines recorded in `src/auto-review/FORK.md`.
  */
-export const AUTO_REVIEW_CURRENT_RELEASES = ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3'] as const
+export const AUTO_REVIEW_CURRENT_RELEASES = ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4'] as const
 
 /**
  * One frozen upstream reviewer source generation. Each baseline keeps one
@@ -64,7 +66,7 @@ export type AutoReviewBaseline = '0.2.1' | '0.2.2'
 export const AUTO_REVIEW_LEGACY_COMPILE_PIN = '0.2.1-rc.5'
 
 /** The release whose declarations typecheck the `0.2.2` fork implementation. */
-export const AUTO_REVIEW_CURRENT_COMPILE_PIN = '0.2.3-alpha.3'
+export const AUTO_REVIEW_CURRENT_COMPILE_PIN = '0.2.3-alpha.4'
 
 /** Every release the optional integration is jointly verified against, in order. */
 export const AUTO_REVIEW_RELEASES = [...AUTO_REVIEW_LEGACY_RELEASES, ...AUTO_REVIEW_CURRENT_RELEASES] as const

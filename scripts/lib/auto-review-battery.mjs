@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadRuntimeModule, REPO_ROOT } from './dsh-runtime.mjs'
+import { loadSessionFixtures } from './session-fixture.mjs'
 import { listedToolDefinitions } from './tool-listing.mjs'
+const { createTestSession } = await loadSessionFixtures(loadRuntimeModule)
 export async function autoReviewBattery(ctx, label) {
   const parent=join(REPO_ROOT,'.dsh-smoke');mkdirSync(parent,{recursive:true})
   const root=mkdtempSync(join(parent,'review-packed-'))
@@ -38,7 +40,7 @@ export async function autoReviewBattery(ctx, label) {
       await ctx.fs.writeText(await ctx.fs.resolve(args.file_path),'new',undefined,exec.signal,ctx.sandboxPolicy.resolve({session:exec.agent.session}))
       return [{type:'text',text:'written'}]
     }}))
-    const session=ctx.sessions.create(SessionId(`review-${label}`),{meta:{cwd:primary}})
+    const session=createTestSession(ctx,SessionId(`review-${label}`),{meta:{cwd:primary}})
     ctx.permissionPresets.set(session,'auto')
     const agent={id:session.id,session,ctx,options:{}}
     let turn=0

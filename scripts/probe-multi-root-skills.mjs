@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadRuntimeModule, runtimeRequire, REPO_ROOT } from './lib/dsh-runtime.mjs'
+import { loadSessionFixtures } from './lib/session-fixture.mjs'
 import { profileContextOverlays } from './lib/profile-context.mjs'
 import { wrapMethod } from '../src/method-wrapper.ts'
 
@@ -21,6 +22,7 @@ const [{ Context }, skillApi, filesystemApi, toolSkill, agentApi, sessionApi, ll
   '@deepseek-ai/dsh-tool-skill', '@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-session',
   '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-fs-local',
 ].map(loadRuntimeModule))
+const { detachedSession } = await loadSessionFixtures(loadRuntimeModule)
 const home = await realpath(await mkdtemp(join(tmpdir(), 'multi-root-skills-probe-')))
 const results = []
 const contexts = []
@@ -283,7 +285,7 @@ try {
   }
   function makeAgent(cwd) {
     const id = sessionApi.SessionId(randomUUID())
-    const session = sessionApi.Session.create(id, [], { id, cwd, version: sessionApi.SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+    const session = detachedSession(id, [], { id, cwd, version: sessionApi.SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
     const agent = { id, session, effectiveCwd: shared, options: {}, ctx: new Context(), status: 'idle',
       inbox: {}, send() {}, followup() {}, steer() {}, inject() { throw new Error('probe must not inject outside pre-step') },
       cancel() {}, runMaintenance: task => task(new AbortController().signal), whenIdle: async () => {} }

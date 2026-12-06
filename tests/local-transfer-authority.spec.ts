@@ -2,13 +2,13 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import Sessions from '@deepseek-ai/dsh-session'
+
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 beforeEach(() => { fixture = createFixtureWorkspace('local-authority'); stacks = [] })

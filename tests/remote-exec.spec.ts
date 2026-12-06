@@ -3,7 +3,7 @@ import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -27,7 +27,7 @@ import {
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 beforeEach(() => { fixture = createFixtureWorkspace('remote-exec'); stacks = [] })
@@ -113,7 +113,7 @@ async function mount(toolAccess?: Record<string, 'read-only'>) {
 
 let seq = 0
 const sessionOf = (stack: RegistryStack, mode?: string) => {
-  const session = stack.ctx.sessions.create(SessionId(`exec-${++seq}`), { meta: { cwd: fixture.workspace } })
+  const session = createTestSession(stack.ctx, SessionId(`exec-${++seq}`), { meta: { cwd: fixture.workspace } })
   if (mode !== undefined) session.append('sandbox/mode', { mode })
   return session
 }

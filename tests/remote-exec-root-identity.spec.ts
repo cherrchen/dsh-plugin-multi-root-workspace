@@ -9,7 +9,7 @@
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { lazySshExecBackend, type SshExecManager } from '../src/remote/ssh-exec-backend.ts'
@@ -17,7 +17,7 @@ import type { SshEnvironment } from '../src/remote/ssh-environment.ts'
 import { runRemoteCommand } from '../src/remote/exec.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 let seq = 0
@@ -129,7 +129,7 @@ describe.skipIf(process.platform === 'win32')('the pinned dev:ino is re-checked 
     expect(grant.verifiedTarget).toEqual({ kind: 'object', value: '1:100' })
 
     const h = harness('1', '100')
-    const session = stack.ctx.sessions.create(SessionId(`exec-${++seq}`), { meta: { cwd: fixture.workspace } })
+    const session = createTestSession(stack.ctx, SessionId(`exec-${++seq}`), { meta: { cwd: fixture.workspace } })
     const pending = runRemoteCommand(stack.registry, h.backendFor, {
       session, environmentId: 'build-01', rootId: 'app', command: 'echo hi', timeoutMs: 5_000,
     } as never, 'remote_bash', new AbortController().signal)
@@ -153,7 +153,7 @@ describe.skipIf(process.platform === 'win32')('the pinned dev:ino is re-checked 
     // The live probe reports the SAME realpath but a different dev:ino — the
     // directory was recreated at the granted path after registration.
     const h = harness('1', '999')
-    const session = stack.ctx.sessions.create(SessionId(`exec-${++seq}`), { meta: { cwd: fixture.workspace } })
+    const session = createTestSession(stack.ctx, SessionId(`exec-${++seq}`), { meta: { cwd: fixture.workspace } })
     const result = await runRemoteCommand(stack.registry, h.backendFor, {
       session, environmentId: 'build-01', rootId: 'app', command: 'echo hi', timeoutMs: 5_000,
     } as never, 'remote_bash', new AbortController().signal)

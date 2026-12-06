@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -24,6 +24,7 @@ import { executeTool, installToolExecutor } from './tool-executor.ts'
 import { FakeManager, FakeRemote, fakeExecBackend, fakeManifest, FAKE_EXEC } from './fake-remote.ts'
 import type { FixtureWorkspace } from './temp-workspace.ts'
 
+import { SessionStore as Sessions, createTestSession } from './session.ts'
 /** One mounted remote-tools world. */
 export interface RemoteToolsWorld {
   readonly stack: RegistryStack
@@ -180,7 +181,7 @@ export async function mountRemoteTools(fixture: FixtureWorkspace, options: Remot
     } as never)
     await stack.ctx.plugin(CommandModule, {})
   }
-  const session = stack.ctx.sessions.create(SessionId(`g5-${basename(fixture.base)}`), { meta: { cwd: fixture.workspace } })
+  const session = createTestSession(stack.ctx, SessionId(`g5-${basename(fixture.base)}`), { meta: { cwd: fixture.workspace } })
   const agent = { id: session.id, session } as Agent
   let sequence = 0
   return {

@@ -10,6 +10,7 @@ import { cpSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { loadSessionFixtures } from './lib/session-fixture.mjs'
 
 assert.equal(process.platform, 'darwin', 'this live AgentLoop probe validates macOS only')
 const [hostArgument, outputArgument] = process.argv.slice(2)
@@ -27,7 +28,12 @@ const requireHost = createRequire(join(host, 'ops-current', 'package.json'))
 const load = name => import(pathToFileURL(requireHost.resolve(name)).href)
 const { Context } = await load('@deepseek-ai/cordis')
 const { default: Agents } = await load('@deepseek-ai/dsh-agent')
-const { default: Sessions } = await load('@deepseek-ai/dsh-session')
+const { SessionStore: Sessions, hasSplitSessionData } = await loadSessionFixtures(load)
+// 0.2.3-alpha.4 split session data behind ctx.sessionData, which AgentLoop
+// injects; mount the real provider (in-memory without sessionPersistence).
+const SessionDataPersisted = hasSplitSessionData
+  ? (await load('@deepseek-ai/dsh-session-data-persisted')).default
+  : undefined
 const { default: Projections } = await load('@deepseek-ai/dsh-session-projection')
 const { default: Prompt } = await load('@deepseek-ai/dsh-system-prompt')
 const { default: Tools } = await load('@deepseek-ai/dsh-tools')
@@ -118,6 +124,7 @@ try {
   ctx.llm.registerAdapter(['ops-e2e'], new ScriptedAdapter())
   ctx.on('tools/result', (exec, result) => output.results.push({ sessionId: exec.agent?.session.id, name: exec.name, nested: exec.parent !== undefined, result }), { global: true })
   ctx.on('agent/error', ({ error }) => output.errors.push({ message: String(error), stack: error?.stack }))
+  if (SessionDataPersisted !== undefined) await ctx.plugin(SessionDataPersisted)
   await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 3 })
   await ctx.plugin(integration({ preset: 'ops-e2e-native', discovery: false, residentNames: ['inspect_local_file', 'read_files'], required: true }))
   const run = async (id, tool, args, ptc = false) => {

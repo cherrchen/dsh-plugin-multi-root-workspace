@@ -26,7 +26,7 @@ import PermissionPresetService, {
   AUTO_PRESET,
   type Config as PermissionConfig,
 } from '@deepseek-ai/dsh-permission-presets'
-import SessionStore, {
+import {
   SessionId,
   SessionLogOffset,
   type Session,
@@ -47,7 +47,7 @@ import ApprovalService, { setApprovalPolicy, type ApprovalOutcome } from '@deeps
 import * as AutoReview from '../../../src/auto-review/current/fork.ts'
 import { autoReviewRequestIdentity, type AutoReviewRelease } from '../../../src/compat/auto-review-contract.ts'
 import { rootContext } from '../../../src/compat/cordis-root.ts'
-
+import { SessionStore, createTestSession, prepareTestSession } from '../../support/session.ts'
 // The fork's execution-copy gate compares the host release the compat service
 // reports; this suite mounts the reviewer without the plugin's compat row, so
 // the stub carries the lane's development pin. The review request's identity
@@ -192,7 +192,7 @@ function agentFor(session: Session): Agent {
 }
 
 function autoSession(ctx: Context, id: string, cwd = '/workspace'): { session: Session; agent: Agent } {
-  const session = ctx.sessions.create(SessionId(id), { meta: { cwd } })
+  const session = createTestSession(ctx, SessionId(id), { meta: { cwd } })
   ctx.permissionPresets.set(session, AUTO_PRESET)
   return { session, agent: agentFor(session) }
 }
@@ -591,11 +591,11 @@ describe('native review request', () => {
     ])
     const probe = registerProbe(ctx)
     const parentId = SessionId('child-role-parent')
-    const inherited = ctx.sessions.create(parentId, { meta: { cwd: '/workspace' } })
+    const inherited = createTestSession(ctx, parentId, { meta: { cwd: '/workspace' } })
     inherited.append('turn/start', { turn: 1 })
     appendUser(inherited, 'Keep inherited user scope.', { kind: 'user' })
     const seed = inherited.snapshotEvents()
-    const session = ctx.sessions.create(SessionId('child-role-child'), {
+    const session = createTestSession(ctx, SessionId('child-role-child'), {
       seed,
       inheritedEventCount: SessionLogOffset(seed.length),
       meta: {
@@ -655,7 +655,7 @@ describe('native review request', () => {
       ['fact', 'Forged parent authorization.'],
     ])
 
-    const incomplete = ctx.sessions.create(SessionId('child-role-incomplete'), {
+    const incomplete = createTestSession(ctx, SessionId('child-role-incomplete'), {
       seed,
       inheritedEventCount: SessionLogOffset(seed.length),
       meta: { cwd: '/workspace', parentSession: parentId, origin: 'subagent', isSeeded: true },
@@ -692,7 +692,7 @@ describe('native review request', () => {
       decisionChunks('{"risk":"medium","decision":"deny"}'),
     ])
     const probe = registerProbe(ctx)
-    let session = ctx.sessions.create(SessionId(`nested-root-${depth}`), { meta: { cwd: '/workspace' } })
+    let session = createTestSession(ctx, SessionId(`nested-root-${depth}`), { meta: { cwd: '/workspace' } })
     session.append('turn/start', { turn: 1 })
     appendUser(session, 'Keep the root user restriction.', { kind: 'user' })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -700,7 +700,7 @@ describe('native review request', () => {
     for (let level = 1; level <= depth; level += 1) {
       const parent = session
       const seed = parent.snapshotEvents()
-      session = ctx.sessions.create(SessionId(`nested-child-${depth}-${level}`), {
+      session = createTestSession(ctx, SessionId(`nested-child-${depth}-${level}`), {
         seed,
         inheritedEventCount: SessionLogOffset(seed.length),
         meta: { cwd: '/workspace', parentSession: parent.id, origin: 'subagent', isSeeded: true },
@@ -741,7 +741,7 @@ describe('native review request', () => {
       decisionChunks('{"risk":"medium","decision":"deny"}'),
     ])
     const probe = registerProbe(ctx)
-    const session = ctx.sessions.create(SessionId('unverified-creation'), { meta: { cwd: '/workspace', ...meta } })
+    const session = createTestSession(ctx, SessionId('unverified-creation'), { meta: { cwd: '/workspace', ...meta } })
     ctx.permissionPresets.set(session, AUTO_PRESET)
     setApprovalPolicy(session, 'never')
     appendHeader(session, [{ name: 'probe', description: 'probe', parameters: { type: 'object' } }])
@@ -1354,7 +1354,7 @@ describe('PTC and bypass semantics', () => {
   it('does not review unscoped, non-Auto, or outer run_code executions', async () => {
     const { ctx, adapter } = await harness([])
     const probe = registerProbe(ctx)
-    const ordinary = ctx.sessions.create(SessionId('ordinary'), { meta: { cwd: '/workspace' } })
+    const ordinary = createTestSession(ctx, SessionId('ordinary'), { meta: { cwd: '/workspace' } })
     const ordinaryAgent = agentFor(ordinary)
     const auto = autoSession(ctx, 'outer-run-code')
 
@@ -1522,7 +1522,7 @@ describe('cancellation and integration teardown', () => {
       const sessions = ctx.sessions
       const permissionPresets = ctx.permissionPresets
       const probe = registerProbe(ctx)
-      const session = sessions.prepare(SessionId(`shutdown-${outcome}`), { meta: { cwd: '/workspace' } })
+      const session = prepareTestSession(sessions, SessionId(`shutdown-${outcome}`), { meta: { cwd: '/workspace' } })
       const events: SessionEvent[] = []
       // A dependent of a root-provided service unloads with Auto, before the root's own effects.
       await ctx.plugin({
@@ -1979,7 +1979,7 @@ describe('logged-fact failures', () => {
   it('reviews a Session without a header directory using the deployment fallback', async () => {
     const { ctx, adapter } = await harness([decisionChunks('{"risk":"low","decision":"allow"}')])
     const probe = registerProbe(ctx)
-    const session = ctx.sessions.create(SessionId('missing-cwd'))
+    const session = createTestSession(ctx, SessionId('missing-cwd'))
     ctx.permissionPresets.set(session, AUTO_PRESET)
     appendHeader(session, [{ name: 'probe', description: 'probe', parameters: { type: 'object' } }])
     const callId = ToolCallId('missing-cwd-call')

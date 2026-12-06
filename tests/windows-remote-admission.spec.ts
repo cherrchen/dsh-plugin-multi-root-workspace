@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
 import type { WslRuntimePaths } from '../src/remote/initiator/windows-selection.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { loadPersonalConfig, savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
@@ -22,7 +22,7 @@ import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.
 import { createHash } from 'node:crypto'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const openSshExec = vi.hoisted(() => ({
   handler: undefined as undefined | ((file: string, args: readonly string[], input: string | undefined) => { stdout: string; stderr: string; error: Error | null } | undefined),
   calls: [] as { file: string; args: string[]; input: string | undefined }[],
@@ -295,7 +295,6 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     await expect(follower.registry.remoteList(fixture.workspace)).resolves.toMatchObject({ grants: [], manifestDigest: owner.registry.remoteManifestDigest })
   })
 
-
   it('blocks a managed environment before endpoint verification while an ssh-config alias still registers', async () => {
     const host = await personal(true)
     await saveWindowsInitiatorSelection(host.personalPath, 0, B)
@@ -312,7 +311,6 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
       .resolves.toMatchObject({ grants: [{ environmentId: 'dev-box', rootId: 'app', state: 'registered' }] })
     expect(verify).toHaveBeenCalledTimes(1)
   })
-
 
   it('refuses a managed environment at commit and admission even when a pre-gate grant record exists', async () => {
     const host = await personal(true)
@@ -337,7 +335,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
       }],
     })
     await expect(owner.registry.withRemoteOperation({
-      session: owner.ctx.sessions.create(SessionId('managed-admission'), { meta: { cwd: fixture.workspace } }),
+      session: createTestSession(owner.ctx, SessionId('managed-admission'), { meta: { cwd: fixture.workspace } }),
       toolName: 'remote_probe', purpose: 'read', endpoints: [ref],
     }, () => 'admitted')).rejects.toMatchObject({ code: 'ssh-config-not-linked' })
   })
@@ -354,7 +352,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     await owner.registry.addRemote(fixture.workspace, ref)
     let sequence = 0
     const operation = () => ({
-      session: owner.ctx.sessions.create(SessionId(`admission-${++sequence}`), { meta: { cwd: fixture.workspace } }),
+      session: createTestSession(owner.ctx, SessionId(`admission-${++sequence}`), { meta: { cwd: fixture.workspace } }),
       toolName: 'remote_probe', purpose: 'read' as const, endpoints: [ref],
     })
     await expect(owner.registry.withRemoteOperation(operation(), () => 'admitted')).resolves.toBe('admitted')
@@ -515,7 +513,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     await expect(owner.registry.addRemote(fixture.workspace, ref)).resolves.toMatchObject({ grants: [{ environmentId: 'managed-box', state: 'registered' }] })
     expect(ownerProof.proveLink).toHaveBeenCalled()
     const operation = (stack: RegistryStack, name: string) => ({
-      session: stack.ctx.sessions.create(SessionId(name), { meta: { cwd: fixture.workspace } }),
+      session: createTestSession(stack.ctx, SessionId(name), { meta: { cwd: fixture.workspace } }),
       toolName: 'remote_probe', purpose: 'read' as const, endpoints: [ref],
     })
     const ownerBody = vi.fn(() => 'owner-admitted')
@@ -613,7 +611,7 @@ describe.skipIf(process.platform !== 'win32')('Windows SSH production admission 
     expect(openSshExec.calls.filter(call => call.file.toLowerCase().endsWith('\\ssh.exe')).every(call => call.args.includes('-G'))).toBe(true)
     const body = vi.fn(() => 'admitted')
     await expect(owner.registry.withRemoteOperation({
-      session: owner.ctx.sessions.create(SessionId('managed-b-admission'), { meta: { cwd: fixture.workspace } }),
+      session: createTestSession(owner.ctx, SessionId('managed-b-admission'), { meta: { cwd: fixture.workspace } }),
       toolName: 'remote_probe', purpose: 'read', endpoints: [ref],
     }, body)).resolves.toBe('admitted')
     expect(body).toHaveBeenCalledTimes(1)

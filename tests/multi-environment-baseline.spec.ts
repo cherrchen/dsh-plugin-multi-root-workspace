@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -17,7 +17,7 @@ import type { ToolCaller } from '../src/compat/tool-context.ts'
 import { mountCompat } from './support/compat.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const NAME = 'g0_local_probe'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!() })
@@ -38,7 +38,7 @@ async function world(capped = false) {
   ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [{
     id: 'local-extra', path: fixture.outside, recordedPath: canonicalPath(fixture.outside), access: 'inherit',
   }])
-  const session = ctx.sessions.create(SessionId('g0-owner'), { meta: { cwd: fixture.workspace } })
+  const session = createTestSession(ctx, SessionId('g0-owner'), { meta: { cwd: fixture.workspace } })
   // Real event-sourced Session; the carrier is deliberately not a model turn.
   // The existing web/headless journey covers the actual Agent loop.
   const agent = { id: session.id, session } as Agent
@@ -116,7 +116,7 @@ it('honors pre-execute refusal before the around-dispatch hook or body', async (
 
 it('resolves per-Session mode at each call without changing the shared default', async () => {
   const { ctx, fixture, session, run } = await world()
-  const other = ctx.sessions.create(SessionId('g0-other'), { meta: { cwd: fixture.workspace } })
+  const other = createTestSession(ctx, SessionId('g0-other'), { meta: { cwd: fixture.workspace } })
   const path = join(fixture.outside, 'sentinel.txt')
   writeFileSync(path, 'before')
   await register(ctx, async exec => {

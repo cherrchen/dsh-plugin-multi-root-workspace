@@ -32,7 +32,7 @@ import { primaryKey, type RootAccess } from './roots.ts'
 import {
   currentRegistryOperation, operationFrameState, rememberOperationProfile, operationPermitsProfile,
 } from './registry-operation.ts'
-import { aroundTool } from './compat/tool-context.ts'
+import { aroundTool, nativeToolEnvironmentRefusal } from './compat/tool-context.ts'
 import { policyOriginRoot } from './compat/session-directory.ts'
 import { createOpsProtectionState, opsDispatchBarrier, opsSpawnPermitted } from './compat/ops-tools.ts'
 import type { OpsProtectionState } from './compat/ops-tools.ts'
@@ -581,7 +581,7 @@ export class MultiRootScopeService extends Service {
     // once at entry — never from model-supplied arguments.
     aroundTool(ctx, (exec, next) => {
       return this.withToolCap(exec.name, async () => {
-        const denial = opsDispatchBarrier(ctx, this, exec)
+        const denial = nativeToolEnvironmentRefusal(exec) ?? opsDispatchBarrier(ctx, this, exec)
         if (denial !== undefined) throw new Error(denial)
         return await next()
       }, exec.callId)
@@ -589,7 +589,7 @@ export class MultiRootScopeService extends Service {
 
     ctx.inject(['tools', 'sandboxPolicy', 'multiRootCompat', 'multiRootProviders'], (scoped: Context) => {
       if (typeof scoped.tools.guard !== 'function') return
-      scoped.effect(() => scoped.tools.guard(exec => opsDispatchBarrier(ctx, this, exec)))
+      scoped.effect(() => scoped.tools.guard(exec => nativeToolEnvironmentRefusal(exec) ?? opsDispatchBarrier(ctx, this, exec)))
     })
 
     // The approved one-shot `danger-full-access` escalation (ADR-0036) is

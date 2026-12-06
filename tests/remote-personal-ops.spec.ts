@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import Sessions from '@deepseek-ai/dsh-session'
+
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { RemoteControlPlane } from '../src/remote/plane.ts'
@@ -33,7 +33,7 @@ import { readInstalledVersion, SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-
 import { remoteNodeVersionStatus } from '../src/remote/ssh-diagnostics.ts'
 import { SSH_SETTINGS_CHANNEL } from '../src/remote/personal-contract.ts'
 import { parseErrorView } from '../src/contract.ts'
-
+import { SessionStore as Sessions } from './support/session.ts'
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrfw-ops-')); dirs.push(dir); return dir }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })

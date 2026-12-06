@@ -20,7 +20,7 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { LocalSandboxProvider, SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SubprocessSpawnSpec, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
@@ -34,7 +34,7 @@ import { confined } from './support/confine.ts'
 import { sbplSubpath } from './support/sbpl.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { detachedSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
 
@@ -336,7 +336,7 @@ describe('agent and user terminals', () => {
   })
 
   const liveSession = (id: string): Session =>
-    Session.create(SessionId(id), undefined, {
+    detachedSession(SessionId(id), undefined, {
       version: SESSION_FORMAT_VERSION,
       id: SessionId(id),
       createdAt: 0,

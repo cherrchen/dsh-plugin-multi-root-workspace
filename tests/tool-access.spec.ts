@@ -18,6 +18,8 @@ import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import Tools, * as toolsApi from '@deepseek-ai/dsh-tools'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
@@ -26,6 +28,7 @@ import { mountCompat } from './support/compat.ts'
 import { confined } from './support/confine.ts'
 import { allowsWrite, parseConfined, runConfined } from './support/dialect-grants.ts'
 import { requireKernelRunner } from './support/kernel-runner.ts'
+import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
 
@@ -69,13 +72,13 @@ async function mountWorld(toolAccess?: Record<string, 'read-only'>): Promise<Wor
 }
 
 /** Drive the REAL `tools/execute` waterfall the way dsh-tools dispatches a tool. */
-function dispatch(ctx: Context, name: string, body: () => Promise<unknown>): Promise<unknown> {
+function dispatch(ctx: Context, name: string, body: () => Promise<unknown>, exec: Partial<ToolCaller> = {}): Promise<unknown> {
   const waterfall = ctx.waterfall.bind(ctx) as (
     event: string,
     exec: ToolCaller,
     next: () => Promise<unknown>,
   ) => Promise<unknown>
-  return waterfall('tools/execute', { name, callId: `call-${name}` }, body)
+  return waterfall('tools/execute', { name, callId: `call-${name}`, ...exec }, body)
 }
 
 const COMMAND = ['bash', '-c', 'true']
@@ -273,5 +276,52 @@ describe('per-tool write caps', () => {
       return Promise.resolve()
     })
     expect(errors.some(line => line.includes('toolAccess'))).toBe(true)
+  })
+})
+
+describe('native tool environments', () => {
+  const isError = (result: unknown): boolean => (result as { isError?: boolean }).isError === true
+  const resultText = (result: unknown): string => JSON.stringify(result)
+
+  it('refuses an environment target on the dispatch event before the body, and delegates local calls', async () => {
+    const world = await mountWorld()
+    let ran = 0
+    await expect(dispatch(world.ctx, 'read', async () => { ran += 1 }, { environment: { id: 'alternate' } }))
+      .rejects.toThrow('multi-root workspace: DSH tool environments do not use the workspace fence')
+    expect(ran).toBe(0)
+    await dispatch(world.ctx, 'read', async () => { ran += 1 })
+    expect(ran).toBe(1)
+  })
+
+  it.skipIf(!('EnvironmentUnsupportedError' in toolsApi))('refuses through the real tool pipeline when a definition resolves an environment', async () => {
+    const world = await mountWorld()
+    const ctx = world.ctx
+    fibers.push(await ctx.plugin(SystemPrompt, {}), await ctx.plugin(Tools, {}))
+    await installToolExecutor(ctx)
+    let boundRuns = 0
+    let localRuns = 0
+    const probe = (name: string, runs: () => void, environment?: 'bound', resolveEnvironment?: () => unknown) => ({
+      name,
+      description: `spec environment probe ${name}`,
+      parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'object', properties: {} }, render: () => [{ type: 'text', text: 'ok' }] },
+      ...(environment === undefined ? {} : { environment }),
+      ...(resolveEnvironment === undefined ? {} : { resolveEnvironment }),
+      execute: async () => { runs(); return { status: 'ok' } },
+    })
+    ctx.tools.register(probe('env_bound_probe', () => { boundRuns += 1 }, 'bound',
+      () => ({ id: 'alternate', cwd: fixture.workspace })) as never)
+    ctx.tools.register(probe('env_local_probe', () => { localRuns += 1 }) as never)
+    const bound = await executeTool(ctx, {
+      callId: 'env-remote', name: 'env_bound_probe', args: {}, signal: new AbortController().signal,
+    })
+    expect(isError(bound)).toBe(true)
+    expect(boundRuns).toBe(0)
+    expect(resultText(bound)).toContain('tool environments do not use the workspace fence')
+    const local = await executeTool(ctx, {
+      callId: 'env-local', name: 'env_local_probe', args: {}, signal: new AbortController().signal,
+    })
+    expect(isError(local)).toBe(false)
+    expect(localRuns).toBe(1)
   })
 })

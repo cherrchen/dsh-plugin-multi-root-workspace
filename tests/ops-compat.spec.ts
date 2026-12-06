@@ -9,7 +9,7 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -31,7 +31,7 @@ import { installOpsSetting } from './support/ops-settings.ts'
 import { MultiRootOpsCompatibility } from '../src/ops-compatibility.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
 const stacks: Array<{ dispose(): Promise<void>, registryFiber: Awaited<ReturnType<Context['plugin']>> }> = []
@@ -141,7 +141,7 @@ async function mountWorld(options: {
     await options.beforeFence?.(ctx)
     const fenceFiber = options.noFence === true ? undefined : await ctx.plugin(ProcessFence)
     if (options.toolsFirst !== true) await toolsMount()
-    const agent = { id: 'ops-shared-agent', session: ctx.sessions.create(SessionId('ops-shared-session'), { meta: { cwd: fixture.workspace } }) } as unknown as Agent
+    const agent = { id: 'ops-shared-agent', session: createTestSession(ctx, SessionId('ops-shared-session'), { meta: { cwd: fixture.workspace } }) } as unknown as Agent
     return { ctx, provider, captured, fenceFiber: fenceFiber as World['fenceFiber'], scopeFiber: undefined as unknown as World['scopeFiber'], agent, setOpsEnabled }
   }
   const ctx = new Context()
@@ -175,7 +175,7 @@ async function mountWorld(options: {
   if (options.toolsFirst === true) await toolsMount()
   const fenceFiber = options.noFence === true ? undefined : await ctx.plugin(ProcessFence)
   if (options.toolsFirst !== true) await toolsMount()
-  const agent = { id: 'ops-agent', session: ctx.sessions.create(SessionId('ops-session'), { meta: { cwd: fixture.workspace } }) } as unknown as Agent
+  const agent = { id: 'ops-agent', session: createTestSession(ctx, SessionId('ops-session'), { meta: { cwd: fixture.workspace } }) } as unknown as Agent
   return { ctx, provider, captured, fenceFiber: fenceFiber as World['fenceFiber'], scopeFiber, agent, setOpsEnabled }
 }
 
@@ -423,7 +423,7 @@ describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'
     await installToolExecutor(ctx)
     ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [member(fixture.outside, 'read-only')])
     opsTool(ctx, 'ops_write_file', captured)
-    const agent = { id: 'ops-agent', session: ctx.sessions.create(SessionId('mid-flight'), { meta: { cwd: fixture.workspace } }) } as unknown as Agent
+    const agent = { id: 'ops-agent', session: createTestSession(ctx, SessionId('mid-flight'), { meta: { cwd: fixture.workspace } }) } as unknown as Agent
     const result = await executeTool(ctx, { callId: 'mid', name: 'ops_write_file', args: {}, agent, signal: new AbortController().signal })
     expect(isError(result)).toBe(true)
     expect(captured.bodies).toEqual([])

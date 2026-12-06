@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -26,7 +26,7 @@ import { PANEL_CHANNEL } from '../src/contract.ts'
 import * as CommandModule from '../src/command.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const LIVE = process.env.DSH_MULTI_ROOT_BROKER_LIVE
 const liveDescribe = describe.skipIf(LIVE === undefined || process.platform === 'win32')
 const live = LIVE === undefined ? {} as never : JSON.parse(readFileSync(LIVE, 'utf8')) as {
@@ -118,7 +118,7 @@ async function mount(withPanel = false) {
     await stack.ctx.plugin(CommandModule, {})
   }
 
-  const session = stack.ctx.sessions.create(SessionId(`g5-live-${Date.now()}`), { meta: { cwd: live.primary } })
+  const session = createTestSession(stack.ctx, SessionId(`g5-live-${Date.now()}`), { meta: { cwd: live.primary } })
   const agent = { id: session.id, session } as Agent
   let sequence = 0
   const call = async (name: 'remote_copy' | 'remote_bash', args: unknown, options: { agent?: Agent; signal?: AbortSignal } = {}): Promise<ToolResult> => {
@@ -211,7 +211,7 @@ liveDescribe('the real journey over broker custody', () => {
     const world = await mount()
     const { stack } = world
     await stack.registry.addRemote(live.primary, { environmentId: 'vps-app', rootId: 'app' })
-    const reader = stack.ctx.sessions.create(SessionId('g5-live-reader'), { meta: { cwd: live.primary } })
+    const reader = createTestSession(stack.ctx, SessionId('g5-live-reader'), { meta: { cwd: live.primary } })
     reader.append('sandbox/mode', { mode: 'read-only' })
     const agent = { id: reader.id, session: reader } as Agent
     const denied = await world.call('remote_bash', {

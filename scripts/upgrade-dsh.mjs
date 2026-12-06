@@ -63,6 +63,33 @@ function isDshPackage(name) {
 }
 
 /**
+ * The session-store split packages: before `0.2.3-alpha.4` the `Session`
+ * class and the `SessionStore` service lived in `dsh-session` itself; from it
+ * on they live in `dsh-session-store`, with `dsh-session-data` and
+ * `dsh-session-data-persisted` beside them. These are dev-only fixture
+ * packages — the shipped plugin never imports them — so a pin below the split
+ * must drop them rather than resolve versions npm never published.
+ */
+const SESSION_DATA_PACKAGES = [
+  '@deepseek-ai/dsh-session-data',
+  '@deepseek-ai/dsh-session-data-persisted',
+  '@deepseek-ai/dsh-session-store',
+]
+
+/**
+ * The session-store split packages a candidate release publishes, read off
+ * `dsh-base`'s own dependency list — the umbrella every DSH release carries.
+ * `0.2.3-alpha.4` declares `dsh-session-store` there; earlier releases declare
+ * none of the split.
+ * @param version - the exact release being pinned.
+ * @returns the package names to keep, or an empty list below the split.
+ */
+function sessionDataPackagesFor(version) {
+  const dependencies = JSON.parse(npmOutput(['view', `@deepseek-ai/dsh-base@${version}`, 'dependencies', '--json']) || '{}')
+  return dependencies['@deepseek-ai/dsh-session-store'] === undefined ? [] : SESSION_DATA_PACKAGES
+}
+
+/**
  * The newest published pre-release of `@deepseek-ai/dsh`.
  *
  * The npm `versions` array is in publish order, so the last pre-release entry
@@ -159,9 +186,10 @@ function ecosystemPins(version, cordisVersion) {
  * @param version - the release to pin.
  * @param cordisVersion - the exact cordis version {@link cordisRequiredBy} returned.
  * @param pins - the resolved ecosystem pins {@link ecosystemPins} returned.
+ * @param sessionDataPackages - the split packages {@link sessionDataPackagesFor} resolved for this release.
  * @returns the packages that were changed.
  */
-function repointManifest(version, cordisVersion, pins) {
+function repointManifest(version, cordisVersion, pins, sessionDataPackages) {
   const source = readFileSync(MANIFEST, 'utf8')
   const manifest = JSON.parse(source)
   const changed = []
@@ -182,8 +210,25 @@ function repointManifest(version, cordisVersion, pins) {
     if (sshSupported.includes(version)) manifest.devDependencies[name] = version
     else delete manifest.devDependencies[name]
   }
+  // The session-store split packages exist only from their own release: pin
+  // them at the candidate when it publishes them, drop them when it does not.
+  const sessionData = new Set(sessionDataPackages)
+  const sessionDataNames = new Set(SESSION_DATA_PACKAGES)
+  for (const name of SESSION_DATA_PACKAGES) {
+    if (sessionData.has(name)) {
+      if (manifest.devDependencies[name] !== version) {
+        changed.push(`${name}: ${manifest.devDependencies[name] ?? '(absent)'} → ${version}`)
+        manifest.devDependencies[name] = version
+      }
+    } else {
+      if (manifest.devDependencies[name] !== undefined) {
+        changed.push(`${name}: ${manifest.devDependencies[name]} → (removed)`)
+        delete manifest.devDependencies[name]
+      }
+    }
+  }
   for (const name of Object.keys(manifest.devDependencies ?? {})) {
-    if (!isDshPackage(name) || sshNames.has(name)) continue
+    if (!isDshPackage(name) || sshNames.has(name) || sessionDataNames.has(name)) continue
     if (manifest.devDependencies[name] === version) continue
     changed.push(`${name}: ${manifest.devDependencies[name]} → ${version}`)
     manifest.devDependencies[name] = version
@@ -222,9 +267,10 @@ function repointManifest(version, cordisVersion, pins) {
  * @param version - the release to pin.
  * @param cordisVersion - the exact cordis version to write into the cordis allowance.
  * @param pins - the resolved ecosystem pins {@link ecosystemPins} returned.
+ * @param sessionDataPackages - the split packages {@link sessionDataPackagesFor} resolved for this release.
  * @returns the number of rewritten entries.
  */
-function repointWorkspace(version, cordisVersion, pins) {
+function repointWorkspace(version, cordisVersion, pins, sessionDataPackages) {
   const source = readFileSync(WORKSPACE, 'utf8')
   // The SSH packages exist only from their own floor: below it their
   // allowances (and therefore their probe overrides) would name releases
@@ -232,9 +278,12 @@ function repointWorkspace(version, cordisVersion, pins) {
   const sshSource = readFileSync(join(REPO_ROOT, 'src/compat/dsh-version.ts'), 'utf8')
   const sshNames = new Set(contractArray(sshSource, 'SSH_PEER_PACKAGES'))
   const sshSupported = contractArray(sshSource, 'SUPPORTED_SSH_RELEASES').includes(version)
+  const sessionDataNames = new Set(SESSION_DATA_PACKAGES)
+  const sessionData = new Set(sessionDataPackages)
   let count = 0
   let updated = source.replace(/^(\s*- '(@deepseek-ai\/dsh(?:-[\w-]+)?))@[^']+'\n/gmu, (line, prefix, name) => {
     if (sshNames.has(name) && !sshSupported) return ''
+    if (sessionDataNames.has(name) && !sessionData.has(name)) return ''
     count += 1
     return `${prefix}@${version}'\n`
   })
@@ -312,8 +361,9 @@ if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(target)) {
 
 const cordisVersion = cordisRequiredBy(target)
 const pins = ecosystemPins(target, cordisVersion)
-const allowances = repointWorkspace(target, cordisVersion, pins)
-const changed = repointManifest(target, cordisVersion, pins)
+const sessionDataPackages = sessionDataPackagesFor(target)
+const allowances = repointWorkspace(target, cordisVersion, pins, sessionDataPackages)
+const changed = repointManifest(target, cordisVersion, pins, sessionDataPackages)
 console.log(`[upgrade] cordis pin: ${cordisVersion}`)
 console.log(`[upgrade] pinned ${target}`)
 console.log(`[upgrade] devDependencies rewritten: ${changed.length}`)

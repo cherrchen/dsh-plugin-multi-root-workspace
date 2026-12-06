@@ -29,7 +29,7 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { LocalSandboxProvider, SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { MultiRootFileSystem } from '../src/fs.ts'
@@ -45,7 +45,7 @@ import type { RegistryStack } from './support/registry-stack.ts'
 import { sbplSubpath } from './support/sbpl.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { detachedSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
 const stacks: RegistryStack[] = []
@@ -112,7 +112,7 @@ async function mountScope(
   const ctx = new Context()
   const approval = provideApproval(ctx, outcome)
   const sessionId = SessionId(`escalation-override-${fixture.base}`)
-  const session = Session.create(sessionId, [], {
+  const session = detachedSession(sessionId, [], {
     id: sessionId,
     cwd: fixture.workspace,
     version: SESSION_FORMAT_VERSION,
@@ -407,7 +407,7 @@ describe('the fs fence under an approved escalation', () => {
     await mountCompat(ctx)
     fibers.push(await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace }))
     const sessionId = SessionId(`escalation-fs-${fixture.base}`)
-    const session = Session.create(sessionId, [], {
+    const session = detachedSession(sessionId, [], {
       id: sessionId, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false,
     })
     return { ctx, agent: { session } as ToolCaller['agent'] }
@@ -481,7 +481,7 @@ describe('the process fence under an approved escalation', () => {
       },
     })
     const sessionId = SessionId(`escalation-proc-${fixture.base}`)
-    const session = Session.create(sessionId, [], {
+    const session = detachedSession(sessionId, [], {
       id: sessionId, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false,
     })
     fibers.push(await ctx.plugin(ProcessFence))
@@ -533,7 +533,7 @@ describe('the shared Registry under an approved escalation', () => {
   }> {
     const spawned: SubprocessSpawnSpec[] = []
     const sessionId = SessionId('escalation-shared-session')
-    const session = Session.create(sessionId, [], {
+    const session = detachedSession(sessionId, [], {
       id: sessionId,
       cwd: fixture.workspace,
       version: SESSION_FORMAT_VERSION,

@@ -201,3 +201,59 @@ CI 的 alpha.1 lane 另有 typert `ctx[Context.root].reflect` 未定义等 125 �
 ### 证据边界
 
 本机证据（macOS arm64、Node 24.18.0、pnpm 11.25.0）记录在路线账本对应条目；完整 vitest 的共享 Registry/follower IPC 用例在本会话沙箱下仍按既有环境类失败（23 例，与改动路径无关），三 OS 矩阵、Windows ACL 与真实安装由 PR CI 判定。本文件只记录上游源码、发布元数据与接缝判定。
+
+## 0.2.3-alpha.4（2026-12-06）
+
+| tag | commit | 发布提交 | npm dist-tag |
+|---|---|---|---|
+| `dsh-v0.2.3-alpha.3` | `841f76d3c51966375ebed9b25512ebce4ac02079` | `bb64ccbbf1` | `alpha`（上一基线） |
+| `dsh-v0.2.3-alpha.4` | `da0d9842537f4ce472691d53ad9467eaa5a0b0a8` | `086c2aa5f394717b2e3e16d8503266623ffd4cb4` | `alpha` |
+
+`alpha.4` 是 `alpha.3` 之后的约一周主线开发（tag 间 diff 4005 个文件）。上游没有新增 `v0.2.3-alpha.4` 升级指南目录；破坏性变更继续登记在 `docs/upgrade-guide/v0.2.3-alpha.3/` 下：`session-store-package`、`session-data-package`、`session-construction-data`、`session-empty-seed`、`tool-call-parent`、`environment-protocol-1`、`cordis-emit-error-isolation`、`cordis-listener-removal-snapshot`、`desktop-files-remote` 等。本节是插件侧接缝判定的唯一权威记录，路线账本只引用结论。
+
+### 服务端接缝逐项分类
+
+| 接缝 / 上游源码 | 变化 | 分类与插件处理 |
+|---|---|---|
+| `dsh-session` / `dsh-session-store` / `dsh-session-data` / `dsh-session-data-persisted` | Session 存储拆包：`dsh-session` 不再是插件，`Session`/`SessionStore` 降为接口（值导出删除，`Session.create`/`SessionStore.create(id, options)` 等旧构造一并移除）；`dsh-session-store` 提供 `ctx.sessions` 并导出运行时 `Session`/`SessionStore`；`dsh-session-data` 是数据层库（`ArraySessionData` 等），`dsh-session-data-persisted` 是其 provider。AgentLoop 改经 `ctx.sessionData` 创建/打开/fork 会话，无 provider 时 AgentLoop 不加载。 | **仅测试/脚本夹具，运行时零导入**：发布包不 import 这四个包（只作 devDependencies，绝不进 peer）；`scripts/lib/session-fixture.mjs` 按代探测——旧代用 `dsh-session` 的运行时导出，alpha.4 用 `dsh-session-store` + `dsh-session-data` 组合出同一组 `SessionStore`/`detachedSession`/`createTestSession`/`prepareTestSession` 形状，`tests/support/session.ts` 单点再导出，约 35 个测试文件与 6 个脚本迁移。手动组装 AgentLoop 的探针（`verify-ops-activity`）在 alpha.4 上先挂真实 `SessionDataPersisted`（无 `sessionPersistence` 时为内存），不伪造 `sessionData` 服务。`upgrade-dsh.mjs` 用 `dsh-base@<version>` 的 dependencies 探测拆分是否存在（alpha.4 声明 `dsh-session-store`，alpha.3 没有），把三个包作为 dev-only pin/移除。 |
+| `dsh-tools` `contracts.ts` / `pipeline.ts` + 可选实验包 `dsh-tool-environment`、`dsh-environment(-local/-ssh/-ssh-config)`、`dsh-fs-env` | 原生工具环境：`ToolDefinition.environment`（`'bound' \| 'explicit' \| 'independent'`）与 `resolveEnvironment` 把 `ToolEnvironmentTarget {id, cwd?}` 解析后写进受信 `ToolExecution.environment`（`tools/pre-execute` 之前，嵌套调用继承父目标）；`ToolExecutionInput.parent` 由 `ToolExecutionToken` 变为 `ToolCallParent {token, environment}`；带目标而定义不支持时报 `ENVIRONMENT_UNSUPPORTED`。 | **新增运行时边界（fail-closed）**：带目标的原生工具调用整个在 `ctx.fs`/`ctx.sandbox`/子进程围栏之外执行，`remoteSandboxPolicy` 只携带上游 mode 与目标 cwd、不含本插件的只读拒绝；因此 `src/compat/tool-context.ts` 新增 `nativeToolEnvironmentRefusal`，`scope.ts` 的 `aroundTool` 与 `tools.guard` 在本地准入之前拒绝，`review-context.ts` 的 `build` 在收集任何本地约束前抛出同一拒绝——Auto Review 的 pre-execute 先于 guard 时同样不泄漏本地约束。只对 `exec.environment !== undefined` 的原生非本地派发生效；`independent`/本地/无目标调用不受影响。`exec.parent` 的存在性判断不变（插件只查存在）。跨版本 `tools/execute` 事件回归与真实 pipeline 回归（`environment:'bound'` + `resolveEnvironment`）覆盖该边界；reviewer 侧断言非本地目标在 session/registry/fs 任何收集前被拒。 |
+| `dsh-skill-filesystem` | `FileSystemSkillProvider` 构造函数新增可选注入 `ctx.inject(['environments'], …)`；`SkillLookupOptions.environment` 让点名非本地环境的查找经 `ctx.environments`/`dsh-fs-env` 读项目根，其余根仍在宿主。 | **运行时适配（测试夹具）**：插件 `src/skills/reader.ts` 的委托上下文补 `inject: () => () => {}`——注入保持 pending、`environmentFiles` 不设置（测试栈不挂 environments），行为与 alpha.3 一致；插件自身的 skill 查找不传 `environment`，本地行为不变。 |
+| `@deepseek-ai/cordis` 4.2.0-alpha.3 / `schemastery` 3.20.0-alpha.3 | `ctx.emit()` 运行所有监听：同步抛错收集后抛单个 `AggregateError`（`one or more listeners of event "<name>" failed`），监听返回的 rejected promise 经该监听的 logger 记录而不外抛；所有 dispatch 模式跳过“轮到自己时已注销”的监听（waterfall 中已注销监听改为调用 `next()`）；`internal/update` 监听同样包一层 removed 标记。`reflect.ts` 仅重写访问错误的堆栈增强。 | **无直接依赖**：插件只按常规 `ctx.on`/`ctx.emit`/`ctx.waterfall` 使用，不依赖“首个抛错中断”或监听失败的传播形状；`dsh-tools` 的 `tools/change` 文档已声明 AggregateError 契约。cordis 4.1/4.2 两行宿主都由 `src/compat/cordis-root.ts` 的结构探测覆盖。 |
+| `fs-local` / `dsh-util-file-operations`（新包） | `LocalFileSystem` 的文件操作实现抽到共享 `fileOperations` 工厂（`@deepseek-ai/dsh-util-file-operations`），方法体变为 `this.files.*` 委托；`internals` 类型由 `FsIoInternals` 更名 `FileOperationHooks`。 | **方法形状不变**：`resolve`/`stat`/`lstat`/`readText`/`streamText`/`readBytes`/`readByteRange`/`listDir`/`writeText`/`writeBytes`/`editText`/`patchText`/`deleteFile`/`moveFile`/`watch` 签名与每目标锁序不变，`MultiRootFileSystem` 的覆盖点不变；插件不设置 fs `internals`。`fs` 只在 `fs/*-intent`/`fs/observed` 事件文档补 environment 说明，`fs-sandbox` 的 `src` 逐字节不变。 |
+| `sandbox-local` / `dsh-util-bwrap`（新包） | bwrap profile 抽到 `dsh-util-bwrap`（`bwrapProfileArgs`/`bwrapRunnerArgv`/`BWRAP_DENIAL_SIGNATURES`/`BWRAP_RUNNER_FAILURE_RULES` 原样搬迁）；`sandbox-policy` 只改注释措辞（"immutable cwd"→"current workspace root"，`resolve()` 实现未动）。 | **Seatbelt/bwrap 形状不变**：`seatbeltProfileArgs`/`seatbeltExec` 留在原地，bwrap argv 逐参数一致（`['bwrap', ...bwrapProfileArgs(policy)]` ≡ `bwrapRunnerArgv(policy)`）；插件方言断言继续按现有 argv 钉住。 |
+| `client/ui-react`（新包） | React 19 运行时改由专用 `immediately` 行 `dsh-client-ui-react` 提供，模块 id 仍是 `react`/`react-dom`/`react-dom/client`/`react/jsx-runtime`（另加 `react-virtual`）。 | **无适配**：插件客户端 external 的正是这组裸 module id，Web/Desktop 模块表解析结果不变；devDependencies 已是 React 19。 |
+| `api/workspace-files` `desktop-files.ts`（新）+ `client/ui-open-in-app` | 桌面文件动作从 `session` Remote 命名空间迁到 `desktopFiles`（`canOpen`/`open`/`applications`，参数与结果不变）；`nativeOpen` 选项移到 `workspace-files` 行；ui-open-in-app 客户端文件控件随迁移重构（`OpenInAppAction`/`OpenTargetButton` 等 useCallback 化）。 | **Open-in-App 目录路由不变**：插件消费的宿主 `packages/host/open-in-app/src` 逐字节不变，目录分体按钮走的 native slot 与 `compat/open-in-app-routes` 通告不变；`desktopFiles` 是上游的文件控件迁移，不是插件目录 HTTP。ui-open-in-app fork 保持钉在既有修订——alpha.4 对两个逐字节文件的改动是内部 memoization 重构、无契约变化，FORK.md 记录该决定。 |
+| 四个 SSH 包 + `experimental/auto-review` | `src` 树与 alpha.3 逐字节相同（`git rev-parse <tag>:<path>` 核对）。 | **源相同**：`SUPPORTED_SSH_RELEASES` 追加 alpha.4（保持 allowlist 后缀，8 个精确版本）；Auto Review 冻结副本不重冻（reviewer `src` 逐字节相同），仅 `AUTO_REVIEW_CURRENT_COMPILE_PIN` 前进到 alpha.4，联合集合 13 → **14**。 |
+| 其余接缝 | `dsh-environment`/`environment-local`/`environment-ssh`/`environment-ssh-config`、`dsh-fs-env`、`client-ui-environment`、`dsh-tool-environment` 均为 experimental 新包；`agent`/`agent-loop`/`session-*`/`llm`/`settings`/`storage`/`skill` 其余包、`typert`、`commands`、`client/connection` 的插件可见面不变或只是随拆包改名。 | **无影响**：插件不引用这些包；`dsh-session` 的类型面（`Session`/`SessionStore` 接口、`buildSessionHeader`/`checkSessionLog`/`SessionSeedMode`）仍在，夹具的新旧两代都由同一 helper 覆盖。 |
+
+### 插件自有 SSH 与原生 environment 派发的边界
+
+alpha.4 的 `dsh-tool-environment`/`environment-ssh` 是**上游可选实验能力**：环境注册表把工具条目派发到非本地执行环境，`exec.environment` 标记目标，工具后端完全在插件 `ctx.fs`/`ctx.sandbox`/子进程围栏之外。本插件的个人 SSH 是另一套机制——插件自有的 Connection/SSH provider 与 `remote_*` 工具，不经过 `ToolExecution.environment`，不携带环境目标；`remoteSandboxPolicy` 记录的是上游 mode 与目标 cwd，不是本插件的只读拒绝。因此 fail-closed 只挡“宿主挂载了上游环境注册表且工具定义解析出非本地目标”的原生派发：不主张与上游环境能力共存，也不尝试把其路径本地化；两边互不相交，插件自有 SSH 行为不变。
+
+### Auto Review 联合合同
+
+- alpha.4 的 reviewer `src` 与 alpha.3 逐字节相同（session-store 拆分在 reviewer 树之外），`locales.ts` 不变。
+- 处理方式：冻结副本保持 alpha.3 字节不重冻，`AUTO_REVIEW_CURRENT_RELEASES` 追加 alpha.4，`AUTO_REVIEW_CURRENT_COMPILE_PIN` 前进到 `0.2.3-alpha.4`；联合集合 **14** 个精确发布。差分门禁与第 9 项根探测断言不变。
+- `scripts/upgrade-dsh.mjs` 的 Auto Review 开发包按基线映射不变（alpha.4 仍是 `0.2.3-alpha.3` 起的 `tool-registry-*` 拼写）。
+
+### 提升步骤（本分支已执行）
+
+1. `node scripts/upgrade-dsh.mjs 0.2.3-alpha.4` 重指 devDependencies / cordis `4.2.0-alpha.3` / schemastery `3.20.0-alpha.3` 与 release-age；`pnpm install --no-frozen-lockfile`。
+2. `SUPPORTED_DSH_RELEASES` 末尾加入 `0.2.3-alpha.4`（29 个精确版本），全部 DSH peer 与四个 SSH peer 同步追加，cordis/schemastery peer 追加 alpha.3 变体；`SUPPORTED_SSH_RELEASES` 追加 alpha.4（8 个，保持后缀）。
+3. Session 拆包：新增 `scripts/lib/session-fixture.mjs` + `tests/support/session.ts`，约 35 个测试文件与 6 个脚本迁移；三个 session 包仅 devDependencies。
+4. 原生 environment 边界：`nativeToolEnvironmentRefusal` 接入 `aroundTool`/`tools.guard`/`review-context.build`，新增跨版本 dispatch 回归、真实 pipeline 回归与 reviewer 拒绝回归。
+5. `src/skills/reader.ts` 委托上下文补 `inject`；`verify-ops-activity` 在 alpha.4 挂真实 `SessionDataPersisted`。
+6. 文档：本文件、AGENTS.md、八语言 README、CONTRIBUTING 双语、Auto Review FORK/README、SSH 用户指南、开发工作流、兼容笔记双语、路线账本。
+
+### 安静陷阱
+
+- **`dsh-session` 的 `Session`/`SessionStore` 只剩类型**：值导入在 alpha.4 直接 `does not provide an export named`；测试/脚本必须走 `session-fixture` 的代探测，不要按包名静态 import 运行时值。
+- **`ctx.sessionData` 缺 provider 时 AgentLoop 不加载**：手动组装含 AgentLoop 的栈必须先挂 `dsh-session-data-persisted`（无持久化配置时为内存），不能给 `ctx.sessionData` 塞假服务。
+- **`exec.environment` 在 pre-execute 之前就位**：围栏必须在 `tools/execute` 瀑布与 `tools.guard` 两处都判，它不是模型参数、不能靠参数检查拦截；`parent` 变成 `{token, environment}` 对象后，嵌套调用继承目标由 pipeline 处理，插件只需继续检查 `parent` 存在性。
+- **Cordis `emit` 不再首抛**：监听同步抛错会聚合成 `AggregateError` 且后续监听照常运行；依赖“某监听抛错即中断发布”的代码要改读 `error.errors`。已注销监听在活跃 dispatch 中不再运行，waterfall 中被移除的监听透传 `next()`。
+- **bwrap/profile 抽取是搬家不是改形**：`dsh-util-bwrap` 的 argv 与原 `sandbox-local` 逐参数一致，但包名变了——按包名而非行为做兼容判断会误报。
+- **`dsh-base` 才是拆分信号**：`dsh-session-store` 是否存在要看 `dsh-base@<version>` 的 dependencies（alpha.4 声明、alpha.3 没有），不要按 semver 位置或 allowlist 下标硬编码。
+
+### 证据边界
+
+本机证据（macOS arm64、Node 24.22.3、pnpm 11.25.0）记录在路线账本对应条目；三 OS 矩阵、Windows ACL 与真实安装由 PR CI 判定。本文件只记录上游源码、发布元数据与接缝判定。
