@@ -645,6 +645,9 @@ describe('the panel channel', () => {
     await mount({ withConnection: true, sessions: false,
       registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot,
         wslRuntimePaths: { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) } } } } },
+      // Without a seam the stack mounts the bare Registry and the picker would
+      // enumerate this machine's real distributions; pin the installed set.
+      stack: { listWslDistributionsForTesting: async () => [] },
     })
     const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
     const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
@@ -722,11 +725,11 @@ describe('the panel channel', () => {
 
     const deployed = await call('sshInitiatorInitialize', { distribution: 'Ubuntu', node: '/usr/bin/node', ssh: '/usr/bin/ssh', npm: '/usr/bin/npm' })
     expect(deployed.ok).toBe(true)
-    expect(deployed.value.initiator).toMatchObject({ wslDistributions: ['Ubuntu'], initializedDistributions: ['Ubuntu'] })
+    expect(deployed.value).toMatchObject({ wslDistributions: ['Ubuntu'], initializedDistributions: ['Ubuntu'] })
     // The view never exposes the pin, its tree hash, or the runtime paths.
-    expect(JSON.stringify(deployed.value.initiator)).not.toContain('a'.repeat(32))
-    expect(JSON.stringify(deployed.value.initiator)).not.toContain('b'.repeat(64))
-    expect(JSON.stringify(deployed.value.initiator)).not.toContain('/usr/bin/')
+    expect(JSON.stringify(deployed.value)).not.toContain('a'.repeat(32))
+    expect(JSON.stringify(deployed.value)).not.toContain('b'.repeat(64))
+    expect(JSON.stringify(deployed.value)).not.toContain('/usr/bin/')
     expect(loadWindowsBridgeDeployments(personalPath).deployments.Ubuntu)
       .toEqual({ ...pinned, node: '/usr/bin/node', ssh: '/usr/bin/ssh' })
   })
