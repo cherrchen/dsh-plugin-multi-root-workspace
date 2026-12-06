@@ -172,4 +172,4 @@ Settings 通道新增 `sshInitiatorInitialize`：
 - **C8 仍 NOT_RUN（未计为通过）**：目标已就绪（Debian `openssh-server` 监听 `0.0.0.0:22`；guest 内 `id_ed25519` + `authorized_keys`；`~/.ssh/config` 的 `loopback` 别名；`ssh -o BatchMode=yes loopback true` 通过）。阻塞点是验收设施而非产品路径：`scripts/probe-windows-product-journeys.mjs` 需要 `DSH_HARNESS_REPO` 与 `W4_FIXTURE_JSON`（每发行版生成的密钥与 Bridge receipt，且还要 Windows 32223 的 B 身份；本机无 Windows sshd/管理员权限）；绕过探针直接驱动 Settings 端点时，`sshHelperInstall` 依赖 `inspectSshProfile` 的 profile SSH 包门禁，裸 registry 组合不满足，需真实 boot 一个装了四个 SSH peer 的 profile，等同重写探针。
 - 拉取后复跑静态门禁 `lint`/`typecheck`/`docs:check` 均 exit 0；全量 `3042 passed / 1 failed / 677 skipped`，唯一失败仍为远端 Git 不可达的环境错误。
 
-**待维护者决定**：C8 覆盖的是本计划未改动的 W5 personal 端点（状态/别名/保存/测试/Helper/绑定/工具），W5 已有三通道安装态验收；本计划已用 C4/C6/C7/C9 与 D1–D6 在真机证明部署与 wired 状态。是否以“C8 NOT_RUN + 理由”接受并把 Draft 转 Ready，或继续投入真实 profile 旅程的 fixture，属于维护者评审裁量。
+**评审决定（2026-12-06）**：不补 C8。C8 覆盖的是本计划未改动的 W5 personal 端点（状态/别名/保存/测试/Helper/绑定/工具），W5 已有三通道安装态验收；本计划以 C4/C6/C7/C9 与 D1–D6 的真机证据接受。C8 与 C Link / managed 凭据的既有限制保留为发布前矩阵的 NOT_RUN 项。PR 转 Ready for review，但在维护者明确同意前不合并。
