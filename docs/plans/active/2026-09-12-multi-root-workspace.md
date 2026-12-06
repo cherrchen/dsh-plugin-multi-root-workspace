@@ -2500,3 +2500,25 @@ CI 现场（run `45035571607`，`9788acb`）：`releases`/`windows` 通过；20 
 ## Windows SSH 发起端开发（2026-11-25）
 
 已随 `v0.1.26-beta.1` 以实验性预发布交付：能力默认关闭、必须在设置中显式选择后端，B/C 各自独立准入且不自动回退；远端目标仍只支持 Linux/macOS。阶段判定不变：W4/W5 仍为 BLOCKED，Electron、macOS/ARM64 与独立 installed OS 进程等矩阵为 NOT_RUN。阶段、实机阻塞与可重复探针见[专项计划](./2026-11-25-windows-ssh-initiator.md)，发布前证据与遗留项见[交付报告](./2026-11-25-windows-ssh-initiator-report.md#最终收口2026-12-05)。
+
+## DSH 0.2.3-alpha.4 兼容提升（2026-12-06）
+
+上游 tag：`dsh-v0.2.3-alpha.4` → `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`（发布提交 `086c2aa5f394717b2e3e16d8503266623ffd4cb4`，npm `alpha`）。逐接缝源码对照见[接口审查](../../reference/dsh-0.2.3-migration.md#023-alpha42026-12-06)。
+
+**发布边界**：alpha.4 是 alpha.3 之后约一周主线（tag 间 diff 4005 个文件），上游无新增 `v0.2.3-alpha.4` 升级指南目录，破坏性变更继续登记在 `v0.2.3-alpha.3/` 下。核心变化：Session 存储拆包（`dsh-session` → `dsh-session-store`/`dsh-session-data`/`dsh-session-data-persisted`）、可选实验性原生工具环境（`dsh-tool-environment` 体系，`ToolExecution.environment` 在 pre-execute 前携带非本地目标）、Cordis `emit` 聚合/已注销监听跳过、`exec.parent` 变 `{token, environment}`、`fs-local`/`sandbox-local` 实现抽到 `dsh-util-file-operations`/`dsh-util-bwrap`（方法与 argv 形状不变）、React 运行时改由 `ui-react` 行提供（模块 id 不变）、桌面文件动作迁到 `desktopFiles`（宿主 `open-in-app` 路由逐字节不变）。
+
+**安全适配（本轮最重要）**：原生 environment 派发的工具后端完全在插件 `ctx.fs`/`ctx.sandbox`/子进程围栏之外，`remoteSandboxPolicy` 只携带上游 mode 与目标 cwd、不含本插件的只读拒绝。`src/compat/tool-context.ts` 新增 `nativeToolEnvironmentRefusal`，`scope.ts` 的 `aroundTool` 与 `tools.guard` 在本地准入之前拒绝，`review-context.ts` 的 `build` 在收集任何本地约束前抛出同一拒绝——Auto Review pre-execute 先于 guard 时同样不泄漏本地约束。只对 `exec.environment !== undefined` 的原生非本地派发生效；本地/`independent`/无目标调用与插件自有 SSH（不经该字段）不受影响，不主张与上游环境能力共存。跨版本 `tools/execute` 事件回归、真实 pipeline 回归（`environment:'bound'` + `resolveEnvironment`）与 reviewer 拒绝回归覆盖该边界。
+
+**Session 拆包（仅夹具）**：`dsh-session` 的 `Session`/`SessionStore` 降为接口；发布包零运行时导入，三个包只作 devDependencies。`scripts/lib/session-fixture.mjs` 按代探测组合同一组 fixture 形状（`SessionStore`/`detachedSession`/`prepareTestSession`/`createTestSession`/`hasSplitSessionData`），`tests/support/session.ts` 单点再导出，约 35 个测试文件与 6 个脚本迁移；`upgrade-dsh.mjs` 用 `dsh-base@<version>` 的 dependencies 探测拆分（alpha.4 声明 `dsh-session-store`，alpha.3 没有），替代原先的自定义 semver 比较。手动组装 AgentLoop 的 `verify-ops-activity` 在 alpha.4 挂真实 `SessionDataPersisted`（无持久化配置时为内存），不伪造 `sessionData` 服务。
+
+**其余适配**：`FileSystemSkillProvider` 新增可选 `ctx.inject(['environments'])`，`src/skills/reader.ts` 的委托上下文补 `inject`（注入保持 pending，行为同 alpha.3）；Cordis `emit` 聚合同步抛错为 `AggregateError`、rejected promise 只记日志、活跃 dispatch 跳过已注销监听——插件无直接依赖；`exec.parent` 变 `{token, environment}` 对象，存在性检查不变；`ui-open-in-app` fork 保持钉在 alpha.3 同步修订（alpha.4 对两个逐字节文件只是内部 memoization 重构、无契约变化，FORK.md 记录）；`ui-sidebar-files` 上游有改动，files-tree fork 基线按既有策略不重拷。
+
+**Auto Review**：reviewer `src` 与 alpha.3 逐字节相同（拆分在 reviewer 树之外），冻结副本不重冻；`AUTO_REVIEW_CURRENT_RELEASES` 追加 alpha.4，编译 pin 前移到 `0.2.3-alpha.4`，联合集合 13 → **14** 个精确发布。
+
+**SSH**：四个 SSH 包 `src` 树与 alpha.3 逐字节相同，`SUPPORTED_SSH_RELEASES` 追加 alpha.4（**8 个**，保持 allowlist 后缀）；SSH 仍仅 macOS/Linux、实验性、默认关闭，与上游 `environment-ssh` 体系无关。
+
+**工具链**：`upgrade-dsh.mjs` 重指 devDependencies / cordis `4.2.0-alpha.3` / schemastery `3.20.0-alpha.3` 与 release-age；CI Node 分桶不变（0.2.3 线仍是 24.22.3）。支持合同 **29 个精确版本**（Node 22 五组、24.9 两组、24.22.3 一组共八组）。
+
+**验证（本机 macOS arm64 / Node 24.22.3 / pnpm 11.25.0，开发 pin alpha.4）**：`compat:check`（29 个精确版本、SSH floor 8 个、Auto Review 联合 14 个；allowlist / 全部 DSH peer / 开发 pin / 安装树一致）、`lint` 0 错误（2 条既有 `require-yield` 警告，位于未改动文件）、双端 `typecheck` 与 `build` 通过、`docs:check` 0 错误 0 警告、`licenses:check` current、聚焦 vitest 五文件 **152 通过 / 10 跳过**（ops-compat、tool-access、skills-discovery、auto-review/current/context、compat；跳过为代际门控）、`smoke:journey` **98 通过 / 0 失败 / 0 跳过**、`smoke:auto-review` 四车道全部通过。两个代表性旧车道在隔离工作副本验证（tar 排除依赖与构建产物复制工作树，未回指本检出）：`0.2.3-alpha.3`（Node 24.22.3）`compat:check`/`build`/聚焦 vitest 三文件 **118 通过 / 11 跳过**/`smoke:journey` **98 通过**/`smoke:auto-review` 全部通过；`0.2.1-rc.2`（Node 22.19.0）同样全绿（vitest **116 通过 / 13 跳过**，SSH 开发 pin 按预期为 absent）。两条车道的 `upgrade-dsh.mjs` 重指均正确移除三个 session 拆分包（`dsh-base` 依赖探测的阴性分支）。完整 29 版本矩阵、三 OS 与 Windows ACL 原生车道由 PR 的 CI 判定，本节不预支其结论。
+
+**边界**：本分支不创建版本号、tag 或 CHANGELOG 条目；历史引用（v0.1.26-beta.1 等）保持各自 pin 不动。

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -18,7 +18,7 @@ import { createFixtureWorkspace, REPO_ROOT } from './support/temp-workspace.ts'
 import { runConfined, parseConfined } from './support/dialect-grants.ts'
 import { requireKernelRunner } from './support/kernel-runner.ts'
 import { loadRuntimeModule, runtimeRequire } from '../scripts/lib/dsh-runtime.mjs'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 // Older releases have no workingDirectory. Absence is an explicit skip, while
 // an installed service that fails evaluation must fail this file.
 async function optionalRuntime(name: string) {
@@ -57,7 +57,7 @@ async function world(options: { readonly scopeConfig?: ScopeConfig } = {}) {
   cleanup.push(async () => { await stack.dispose(); fixture.dispose() })
   const ctx = stack.ctx
   await ctx.plugin(directoryModule.default)
-  const session = ctx.sessions.create(SessionId('directory-owner'), { meta: { cwd: fixture.workspace } })
+  const session = createTestSession(ctx, SessionId('directory-owner'), { meta: { cwd: fixture.workspace } })
   const notices: unknown[] = []
   const agent = { ctx, session, inject: (message: unknown) => notices.push(message) } as unknown as Agent
   await stack.registry.add(fixture.workspace, { path: fixture.outside })
@@ -67,7 +67,7 @@ async function world(options: { readonly scopeConfig?: ScopeConfig } = {}) {
 it.runIf(directoryModule !== undefined)('keeps origin grants and registry identity while the policy root follows the effective cwd', async context => {
   const { ctx, wd, agent, session, stack, fixture, third } = await world()
   const nested = join(fixture.outside, 'nested'); mkdirSync(nested)
-  const other = ctx.sessions.create(SessionId('independent'), { meta: { cwd: fixture.workspace } })
+  const other = createTestSession(ctx, SessionId('independent'), { meta: { cwd: fixture.workspace } })
   const policy = () => ctx.sandboxPolicy.resolve({ session })
   await wd.set(agent, nested)
   if (policy().workspaceRoot !== canonicalPath(nested)) {
@@ -140,7 +140,7 @@ it.runIf(directoryModule !== undefined)('replays effective cwd and recovers a mi
   const { ctx, wd, agent, fixture, session } = await world()
   const nested = join(fixture.outside, 'nested'); mkdirSync(nested)
   await wd.set(agent, nested)
-  const resumed = ctx.sessions.create(SessionId('resumed'), { meta: { cwd: fixture.workspace }, seed: session.snapshotEvents() })
+  const resumed = createTestSession(ctx, SessionId('resumed'), { meta: { cwd: fixture.workspace }, seed: session.snapshotEvents() })
   expect(wd.get(resumed)).toBe(canonicalPath(nested))
   rmSync(nested, { recursive: true })
   await wd.ensure({ ...agent, session: resumed })

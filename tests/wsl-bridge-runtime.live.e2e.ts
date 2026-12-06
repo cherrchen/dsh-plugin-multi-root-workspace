@@ -11,7 +11,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
@@ -36,7 +36,7 @@ import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import { P_CREAT, P_EXCL, P_READ, P_WRITE } from '../src/remote/sftp.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const RAW = process.env.DSH_TEST_WSL_BRIDGE_FIXTURE
 const liveDescribe = describe.skipIf(RAW === undefined || process.platform !== 'win32')
 type Distro = 'Ubuntu' | 'Debian'
@@ -300,7 +300,7 @@ async function openLiveToolHarness(rig: LiveRig) {
     await rig.stack.registry.addRemote(rig.local.workspace, { environmentId: 'fixture-box', rootId: 'app' })
     const execBackend = lazySshExecBackend(rig.remoteEnvironment, rig.runtime, fixture.workspace)
     expect(execBackend).toBeDefined()
-    const session = rig.stack.ctx.sessions.create(SessionId(`wsl-live-${randomUUID()}`), { meta: { cwd: rig.local.workspace } })
+    const session = createTestSession(rig.stack.ctx, SessionId(`wsl-live-${randomUUID()}`), { meta: { cwd: rig.local.workspace } })
     const signal = new AbortController().signal
     const bash = remoteBashTool({
       registry: rig.stack.registry,
@@ -963,7 +963,7 @@ liveDescribe('WSL Bridge live fixture runtime', () => {
     const runtimes = new Set<SshInitiatorRuntime>([rig.runtime])
     try {
       const ref = { environmentId: 'fixture-box', rootId: 'app' }
-      const session = rig.stack.ctx.sessions.create(SessionId(`wsl-live-switch-${randomUUID()}`), { meta: { cwd: rig.local.workspace } })
+      const session = createTestSession(rig.stack.ctx, SessionId(`wsl-live-switch-${randomUUID()}`), { meta: { cwd: rig.local.workspace } })
       const request = { session, toolName: 'remote_bash', purpose: 'exec' as const, endpoints: [ref] }
       const plane = (registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
       const register = async (runtime: SshInitiatorRuntime): Promise<void> => {

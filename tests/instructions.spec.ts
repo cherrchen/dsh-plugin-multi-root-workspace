@@ -24,7 +24,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import Sessions, { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import * as Instructions from '../src/instructions.ts'
@@ -37,7 +37,7 @@ import { mountProviderGate } from './support/providers.ts'
 import { mountRegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession, detachedSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let repoA: string
 let repoB: string
@@ -108,7 +108,7 @@ async function mountWorld(config: Instructions.Config = {}, roots: readonly stri
   // A real, live Session in the store: `ctx.sandboxPolicy.resolve({ session })`
   // reads the session projection, and the Registry identity is the live
   // Session's header cwd.
-  const session = ctx.sessions.create(SessionId(`sess-instructions-${counter += 1}`), { meta: { cwd: fixture.workspace } })
+  const session = createTestSession(ctx, SessionId(`sess-instructions-${counter += 1}`), { meta: { cwd: fixture.workspace } })
   const agent = { session } as unknown as Agent
   const setRoots = (paths: readonly string[]): void => {
     ctx.multiRootScope.setAdditionalRoots(
@@ -334,7 +334,7 @@ describe('with additional roots', () => {
     writeFileSync(join(nested, 'nested', 'probe.txt'), 'probe')
     writeFileSync(join(nested, 'AGENTS.md'), '# nested rules')
     const world = await mountWorld({}, [repoB])
-    const session = hasOrigin ? world.session : world.ctx.sessions.create(SessionId('resume-without-origin'))
+    const session = hasOrigin ? world.session : createTestSession(world.ctx, SessionId('resume-without-origin'))
     // With an origin, both chains end there. Without one, only the legacy
     // chain matches the deployment default, which is not a recorded cwd.
     const seed = [
@@ -713,7 +713,7 @@ describe('the byte budget', () => {
 
       const firstStep = async (): Promise<string> => {
         const sessionId = SessionId(`sess-priority-${counter += 1}`)
-        const session = Session.create(sessionId, undefined, {
+        const session = detachedSession(sessionId, undefined, {
           version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0,
           isSeeded: false, cwd: fixture.workspace,
         })
@@ -792,7 +792,6 @@ describe('composeInstructionMessage', () => {
   })
 })
 
-
 describe('delivery bookkeeping under pressure', () => {
   it.each(['omitted', 'truncated'] as const)('retries a nested file that was %s without another touch', async (kind) => {
     const nested = join(repoB, 'src')
@@ -867,7 +866,7 @@ describe('delivery bookkeeping under pressure', () => {
     writeFileSync(join(repoA, 'src', 'AGENTS.md'), '# first session nested rules')
     const world = await mountWorld({}, [repoA])
     const sessionId = SessionId('other-session')
-    const other = Session.create(sessionId, undefined, {
+    const other = detachedSession(sessionId, undefined, {
       version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: fixture.workspace,
     })
     const complete = world.touch(join(repoA, 'src', 'file.ts'), { callId: 'same', deferResult: true })

@@ -10,14 +10,14 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import type { AdmittedLocalRoot } from '../src/remote/contract.ts'
 import type { RemoteControlPlane } from '../src/remote/plane.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 const REF = { environmentId: 'build-01', rootId: 'app' }
@@ -84,7 +84,7 @@ describe.skipIf(process.platform === 'win32')('local transfer endpoints are admi
     expect(follower.registry.list(fixture.workspace).map(entry => entry.aliasId)).toContain(ALIAS)
 
     const remoteRequest = vi.spyOn(plane(follower), 'remoteRequest')
-    const session = follower.ctx.sessions.create(SessionId('s1'), { meta: { cwd: fixture.workspace } })
+    const session = createTestSession(follower.ctx, SessionId('s1'), { meta: { cwd: fixture.workspace } })
     const request = {
       session, toolName: 'remote_copy', purpose: 'transfer' as const,
       endpoints: [{ environmentId: 'local', rootId: ALIAS }, REF],

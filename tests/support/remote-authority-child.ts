@@ -1,10 +1,11 @@
 /** NDJSON remote Host: production storage, Registry, remote plane, sessions. */
 import { existsSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { mountRegistryStack } from './registry-stack.ts'
+import { SessionStore as Sessions, createTestSession } from './session.ts'
 const windowsOpenSshFactoryForTesting = () => {
   let eligible = false
   const runtime = {
@@ -32,7 +33,7 @@ const stack = await mountRegistryStack(root, {
 } })
 if (!personal) stack.registry.setRemoteEndpointVerifier({ verify: async (_e, b) => ({ platform: 'linux' as const, target: { kind: 'path' as const, value: b.path } }) })
 await stack.registry.refresh(primary)
-const session = stack.ctx.sessions.create(SessionId('remote-e2e'), { meta: { cwd: primary } })
+const session = createTestSession(stack.ctx, SessionId('remote-e2e'), { meta: { cwd: primary } })
 if (mode !== undefined) session.append('sandbox/mode', { mode })
 process.stdout.write(JSON.stringify({ ready: true, authority: stack.registry.authority.kind, unavailable: stack.registry.unavailable, remote: stack.registry.remoteStatus }) + '\n')
 const send = (id: number, value: unknown, error?: unknown) => process.stdout.write(JSON.stringify({ id, value, ...(error === undefined ? {} : { error: String(error), code: (error as { code?: unknown })?.code }) }) + '\n')

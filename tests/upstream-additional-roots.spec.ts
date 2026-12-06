@@ -19,7 +19,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as sandboxPackage from '@deepseek-ai/dsh-sandbox'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
-import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type Session, SessionId } from '@deepseek-ai/dsh-session'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
@@ -34,7 +34,7 @@ import { parseConfined, runConfined } from './support/dialect-grants.ts'
 import { requireKernelRunner } from './support/kernel-runner.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { detachedSession } from './support/session.ts'
 const DIALECTS = ['seatbelt', 'bwrap', 'landlock'] as const
 type Dialect = (typeof DIALECTS)[number]
 const COMMAND = ['bash', '-c', 'echo hi']
@@ -187,7 +187,7 @@ describe.skipIf(!hasRegisterWritableRoot)('native per-Session writable roots com
   async function sessionWorld(dialect: Dialect): Promise<{ world: World; session: Session }> {
     const world = await mountWorld(dialect)
     const id = SessionId('sess-native-writable-root')
-    const session = Session.create(id, undefined, {
+    const session = detachedSession(id, undefined, {
       version: SESSION_FORMAT_VERSION,
       id,
       createdAt: 0,

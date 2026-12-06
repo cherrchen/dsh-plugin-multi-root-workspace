@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
@@ -17,7 +17,7 @@ import { MultiRootOpsCompatibility } from '../../src/ops-compatibility.ts'
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { installOpsSetting } from '../support/ops-settings.ts'
 import { executeTool, installToolExecutor } from '../support/tool-executor.ts'
-
+import { SessionStore as Sessions, createTestSession } from '../support/session.ts'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { vi.restoreAllMocks(); while (cleanup.length) await cleanup.pop()!() })
 
@@ -52,7 +52,7 @@ async function world(enabled = true) {
   await ctx.plugin(Tools, {})
   // 0.2.2 dispatches through a mounted executor; earlier releases execute natively.
   await installToolExecutor(ctx)
-  const session = ctx.sessions.create(SessionId('ops-review-session'), { meta: { cwd: f.workspace } })
+  const session = createTestSession(ctx, SessionId('ops-review-session'), { meta: { cwd: f.workspace } })
   const agent = { id: session.id, session, ctx, options: {}, inject() {} } as unknown as Agent
   const outside = f.outside
   mkdirSync(join(outside, 'sub'), { recursive: true })
@@ -171,7 +171,7 @@ describe('OPS pending and durable activity in the review context', () => {
     const sub = join(w.outside, 'sub', 'a.txt')
     w.opsTool('ops_read_files', readFilesReceipt([fileReceipt(sub)]), [sub])
     await w.run('ops_read_files', { files: [{ path: sub }] })
-    const resumed = w.ctx.sessions.create(SessionId('ops-review-resumed'), { meta: { cwd: w.f.workspace } })
+    const resumed = createTestSession(w.ctx, SessionId('ops-review-resumed'), { meta: { cwd: w.f.workspace } })
     for (const event of w.session.snapshotEvents()) {
       const { type, data } = event as { type: string; data: unknown }
       if (type === 'tool/call') resumed.append(type as never, data as never)
@@ -274,7 +274,7 @@ describe('OPS compatibility mode off', () => {
       await ctx.plugin(WorkingDirectory)
       await ctx.plugin(Instructions, {})
       await ctx.plugin(ReviewContextService)
-      const session = ctx.sessions.create(SessionId('ops-review-off-session'), { meta: { cwd: f.workspace } })
+      const session = createTestSession(ctx, SessionId('ops-review-off-session'), { meta: { cwd: f.workspace } })
       const agent = { id: session.id, session, ctx, options: {}, inject() {} } as unknown as Agent
       mkdirSync(join(f.outside, 'sub'), { recursive: true })
       writeFileSync(join(f.outside, 'AGENTS.md'), 'ROOT-RULES')

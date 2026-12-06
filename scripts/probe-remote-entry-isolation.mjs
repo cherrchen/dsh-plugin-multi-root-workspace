@@ -33,8 +33,11 @@ import { join } from 'node:path'
 import { connect } from 'node:net'
 import { zstdCompressSync, zstdDecompressSync, constants as zlibConstants } from 'node:zlib'
 import { bootProfile } from './lib/profile-boot.mjs'
-import { installPluginProfile, runtimeRequire } from './lib/dsh-runtime.mjs'
+import { installPluginProfile, loadRuntimeModule, runtimeRequire } from './lib/dsh-runtime.mjs'
+import { loadSessionFixtures } from './lib/session-fixture.mjs'
 import { runForeground } from './lib/shell-exec.mjs'
+
+const { createTestSession } = await loadSessionFixtures(loadRuntimeModule)
 
 const HOME = process.env.DSH_HOME
 const PROFILE = process.env.DSH_PROFILE ?? 'remote-exp'
@@ -305,7 +308,7 @@ try {
 
   // ── Entries × restricted modes ──────────────────────────────────────────
   for (const mode of ['workspace-write', 'read-only']) {
-    const session = ctx.sessions.create(/** @type {never} */ (`probe-${mode}`), { meta: { cwd: PRIMARY } })
+    const session = createTestSession(ctx, /** @type {never} */ (`probe-${mode}`), { meta: { cwd: PRIMARY } })
     session.append('sandbox/mode', { mode })
     const policy = ctx.sandboxPolicy.resolve({ session })
     const cell = { resolvedMode: policy.mode }
@@ -321,7 +324,7 @@ try {
   // ── Escalation audit ────────────────────────────────────────────────────
   // A forged mode event must be refused by the runtime guard; never launch
   // an unrestricted command even if the deployment unexpectedly permits it.
-  const full = ctx.sessions.create(/** @type {never} */ ('probe-full'), { meta: { cwd: PRIMARY } })
+  const full = createTestSession(ctx, /** @type {never} */ ('probe-full'), { meta: { cwd: PRIMARY } })
   full.append('sandbox/mode', { mode: 'danger-full-access' })
   const fullPolicy = check(() => ctx.sandboxPolicy.resolve({ session: full }))
   evidence.escalation.forgedMode = fullPolicy.ok
@@ -330,7 +333,7 @@ try {
   evidence.escalation.fullAccessBash = { skipped: 'never launch an unrestricted command from this probe' }
 
   // In-sandbox escalation tools under the restricted mode.
-  const restricted = ctx.sessions.create(/** @type {never} */ ('probe-esc'), { meta: { cwd: PRIMARY } })
+  const restricted = createTestSession(ctx, /** @type {never} */ ('probe-esc'), { meta: { cwd: PRIMARY } })
   restricted.append('sandbox/mode', { mode: 'workspace-write' })
   const restrictedPolicy = ctx.sandboxPolicy.resolve({ session: restricted })
   const escalationSpec = ctx.shell.resolve({
@@ -369,7 +372,7 @@ try {
   // host reload reads — and confirm the artifact physically reaches disk.
   evidence.sessionReload = { id: 'probe-reload', cwd: PRIMARY }
   try {
-    const reloadSession = ctx.sessions.create(/** @type {never} */ ('probe-reload'), { meta: { cwd: PRIMARY } })
+    const reloadSession = createTestSession(ctx, /** @type {never} */ ('probe-reload'), { meta: { cwd: PRIMARY } })
     reloadSession.append('sandbox/mode', { mode: 'workspace-write' })
     const events = reloadSession.snapshotEvents()
     const persistence = ctx.get('sessionPersistence')
@@ -428,7 +431,7 @@ async function restoreAndProbe(reloadEvidence, label) {
       }
       cell.backendEvents = stored.events?.length
       cell.eventState = stored.eventState
-      const restored = ctx2.sessions.create(/** @type {never} */ ('probe-reload'), {
+      const restored = createTestSession(ctx2, /** @type {never} */ ('probe-reload'), {
         seed: stored.events,
         meta: readHandle.header ?? stored.header,
         eventState: stored.eventState ?? 'detached',
@@ -507,13 +510,13 @@ if (OTHER !== undefined) {
         cell.hasFullAccessPreset = names.some(name => {
           try { return octx.permissionPresets.resolve(name).sandbox === 'danger-full-access' } catch { return false }
         })
-        const forged = octx.sessions.create(/** @type {never} */ (`other-${label}-forged`), { meta: { cwd: PRIMARY } })
+        const forged = createTestSession(octx, /** @type {never} */ (`other-${label}-forged`), { meta: { cwd: PRIMARY } })
         forged.append('sandbox/mode', { mode: 'danger-full-access' })
         const resolved = check(() => octx.sandboxPolicy.resolve({ session: forged }))
         cell.forgedMode = resolved.ok
           ? { resolved: resolved.value.mode }
           : { refusedByGuard: resolved.error.startsWith('remote-profile-full-access:'), error: resolved.error }
-        const work = octx.sessions.create(/** @type {never} */ (`other-${label}-work`), { meta: { cwd: PRIMARY } })
+        const work = createTestSession(octx, /** @type {never} */ (`other-${label}-work`), { meta: { cwd: PRIMARY } })
         work.append('sandbox/mode', { mode: 'workspace-write' })
         const workPolicy = check(() => octx.sandboxPolicy.resolve({ session: work }))
         if (workPolicy.ok) {

@@ -17,6 +17,7 @@ import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
 import * as RemoteTools from '../src/remote/tools.ts'
 import { provideReadySshProfile } from './support/ssh-profile.ts'
 import { installToolExecutor, listToolDefinitions } from './support/tool-executor.ts'
+import { SessionStore as Sessions } from './support/session.ts'
 import { listWindowsOpenSshDirectories, scanWindowsOpenSshHostKeys } from '../src/remote/initiator/windows-openssh-runtime.ts'
 import { bindSshInitiatorRebind } from '../src/remote/initiator/contract.ts'
 import type { WslRuntimePaths } from '../src/remote/initiator/windows-selection.ts'
@@ -252,7 +253,6 @@ describe.skipIf(process.platform !== 'win32')('Windows effective SSH initiator',
     // sessionProjections, sandboxPolicy ← sessions): bare stubs never satisfy
     // dsh-tools' own inject, so mirror the shipped hierarchy composition.
     const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
-    const { default: Sessions } = await import('@deepseek-ai/dsh-session')
     const { default: Policy } = await import('@deepseek-ai/dsh-sandbox-policy')
     const { default: SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
     await ctx.plugin(Projections)

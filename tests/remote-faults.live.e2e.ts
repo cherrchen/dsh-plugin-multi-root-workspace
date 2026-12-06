@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { runRemoteCommand, type RemoteExecutionBackend } from '../src/remote/exec.ts'
@@ -21,7 +21,7 @@ import { sshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const LIVE = process.env.DSH_MULTI_ROOT_SSH_LIVE
 const liveDescribe = describe.skipIf(LIVE === undefined || process.platform === 'win32')
 const live = LIVE === undefined ? {} as never : JSON.parse(readFileSync(LIVE, 'utf8')) as {
@@ -35,7 +35,7 @@ const exec = promisify(execFile)
 
 const base = () => mkdtempSync(join(tmpdir(), 'remote-faults-live-'))
 const sessionOf = (stack: RegistryStack, workspace: string, seq: number) =>
-  stack.ctx.sessions.create(SessionId(`fault-${seq}`), { meta: { cwd: workspace } })
+  createTestSession(stack.ctx, SessionId(`fault-${seq}`), { meta: { cwd: workspace } })
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
 /** SIGKILL every ssh client of this initiator that talks to the build host. */
 const killBuildSsh = () => exec('pkill', ['-9', '-f', `ssh.*${live.buildHost}`]).then(() => undefined, () => undefined)

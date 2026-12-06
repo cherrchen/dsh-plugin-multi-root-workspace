@@ -7,7 +7,7 @@ Personal SSH is experimental and off by default. Once enabled, the Agent can use
 > [!WARNING]
 > **Platform and release prerequisites**:
 > - Targets are **Linux** or **macOS** only; Windows targets remain unsupported. Linux and macOS initiators use the existing personal SSH path. The Windows initiator is a separate, default-off experiment: explicitly select native Windows OpenSSH or a trusted WSL distribution, and the backend must pass its own admission checks. This does not imply general Windows platform support.
-> - Requires a DSH runtime inside the SSH support matrix (currently `0.2.2-rc.1` through `0.2.3-alpha.3`) with the four matching official SSH optional packages installed (`@deepseek-ai/dsh-ssh`, `dsh-fs-ssh`, `dsh-subprocess-ssh`, `dsh-sandbox-ssh`).
+> - Requires a DSH runtime inside the SSH support matrix (currently `0.2.2-rc.1` through `0.2.3-alpha.4`) with the four matching official SSH optional packages installed (`@deepseek-ai/dsh-ssh`, `dsh-fs-ssh`, `dsh-subprocess-ssh`, `dsh-sandbox-ssh`).
 >
 > If a Windows Host reports that SSH is deferred on this platform, this is a support limit, not a credential or Helper installation error. Installing OpenSSH or WSL does not enable SSH in the plugin.
 

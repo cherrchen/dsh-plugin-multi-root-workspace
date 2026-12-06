@@ -14,6 +14,7 @@ import { effectiveDirectory, originDirectory } from './compat/session-directory.
 import { DEFAULT_MAX_BYTES, touchedPathOfToolCall } from './instructions.ts'
 import { pendingInstructionTargets, stableOpsJson } from './compat/instruction-activity.ts'
 import { opsCompatibilityToken } from './compat/ops-settings.ts'
+import { nativeToolEnvironmentRefusal } from './compat/tool-context.ts'
 import { isCanonicallyUnder } from './roots.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -26,6 +27,7 @@ export interface ReviewExecution {
   readonly name: string
   readonly arguments: unknown
   readonly parent?: unknown
+  readonly environment?: unknown
 }
 export interface ReviewContext {
   readonly schemaVersion: 1
@@ -60,6 +62,10 @@ export class MultiRootReviewContext extends Service {
 
   async build(exec: ReviewExecution, signal: AbortSignal): Promise<ReviewContext> {
     signal.throwIfAborted()
+    // A non-local environment target runs outside every fence this context
+    // describes; refuse before gathering local constraints for it.
+    const refusal = nativeToolEnvironmentRefusal(exec)
+    if (refusal !== undefined) throw new Error(refusal)
     const agent = exec.agent
     if (agent === undefined) throw new Error('review-context: missing session')
     const policy = this.ctx.sandboxPolicy.resolve({ session: agent.session })

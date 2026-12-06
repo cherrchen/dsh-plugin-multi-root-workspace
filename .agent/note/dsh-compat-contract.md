@@ -399,3 +399,12 @@ rc.1 相对 alpha.3 的 patch 只改包版本。沿用既有适配器，保留�
 - **安静陷阱 5（重冻基线三件事）**：`upstream.ts` 字节、`fork.patch` 替换行、门禁哈希/tail 归一化必须一起改。
 - **安静陷阱 6（开发包按发布选择拼写）**：alpha.3 车道装 `tool-registry-*`，0.2.2 车道仍装 `tool-executor-*`；`upgrade-dsh` 删错名字会让旧车道 install 失败或让 Auto Review 测试找不到插件。
 - **验证**：本机门禁、typecheck、client 测试、Auto Review 联合门禁与四个 smoke 的结果记在[路线账本](../../docs/plans/active/2026-09-12-multi-root-workspace.md#dsh-023-alpha3-兼容提升2026-12-02)；三 OS 矩阵与 Windows ACL 原生结果由 PR 的 CI 给出。
+
+## 27. DSH 0.2.3-alpha.4 支持
+
+- **状态**：`dsh-v0.2.3-alpha.4` 指向 `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`（发布提交 `086c2aa5f394717b2e3e16d8503266623ffd4cb4`，npm `alpha`）。开发 pin、`SUPPORTED_DSH_RELEASES` 与全部 DSH peer 提升到 `0.2.3-alpha.4`（**29 个精确版本**），cordis/schemastery dev pin 为 `4.2.0-alpha.3`/`3.20.0-alpha.3`，SSH 地板同步追加 alpha.4（**8 个**）。逐接缝判定见[接口审查](../../docs/reference/dsh-0.2.3-migration.md#023-alpha42026-12-06)。
+- **Session 拆包（仅夹具）**：`dsh-session` 的 `Session`/`SessionStore` 降为接口，运行时值移到 `dsh-session-store`，数据层是 `dsh-session-data` + provider `dsh-session-data-persisted`；发布包零运行时导入，三个包只作 devDependencies。`scripts/lib/session-fixture.mjs` 按代探测组合同一组 fixture 形状，`upgrade-dsh.mjs` 用 `dsh-base@<version>` 的 dependencies 判定拆分（alpha.4 声明 `dsh-session-store`）；手动组装 AgentLoop 的探针先挂真实 `SessionDataPersisted`。
+- **原生 environment 边界（fail-closed）**：alpha.4 的可选 `dsh-tool-environment` 让 `ToolExecution.environment` 在 pre-execute 前携带非本地目标，工具后端在插件 `ctx.fs`/`ctx.sandbox`/子进程围栏之外；`nativeToolEnvironmentRefusal` 在 `aroundTool`、`tools.guard` 与 `review-context.build` 三处拒绝，只对 `exec.environment !== undefined` 生效。插件自有 SSH 不经该字段，与上游环境能力互不相交。
+- **其余接缝**：`FileSystemSkillProvider` 新增可选 `ctx.inject(['environments'])`（测试委托上下文补 `inject`）；Cordis `emit` 聚合同步抛错为 `AggregateError`、rejected promise 只记日志、活跃 dispatch 跳过已注销监听——插件无直接依赖；`exec.parent` 变 `{token, environment}` 对象，存在性检查不变；`fs-local` 实现抽到 `dsh-util-file-operations` 但方法形状不变，bwrap 抽到 `dsh-util-bwrap` 但 argv 逐参数一致；React 模块 id 不变（改由 `ui-react` 行提供）；宿主 `host/open-in-app/src` 逐字节不变，`desktopFiles` 迁移的是上游文件控件；四个 SSH 包与 reviewer `src` 与 alpha.3 逐字节相同。
+- **Auto Review**：冻结副本保持 alpha.3 字节不重冻，仅编译 pin 前进到 `0.2.3-alpha.4`，联合集合 13 → **14**。
+- **验证**：本机门禁与两个代表性旧车道结果记在[路线账本](../../docs/plans/active/2026-09-12-multi-root-workspace.md#dsh-023-alpha4-兼容提升2026-12-06)；完整 29 版本矩阵与原生 OS 车道由 PR 的 CI 给出。

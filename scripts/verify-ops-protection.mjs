@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { loadSessionFixtures } from './lib/session-fixture.mjs'
 
 assert(['darwin', 'linux', 'win32'].includes(process.platform), 'this probe requires macOS, Linux or Windows')
 const windows = process.platform === 'win32'
@@ -40,7 +41,7 @@ const mr = file => import(pathToFileURL(path.join(source, 'src', file + '.ts')).
 const { Context } = await pkg('@deepseek-ai/cordis')
 const { default: Tools } = await pkg('@deepseek-ai/dsh-tools')
 const { default: Prompt } = await pkg('@deepseek-ai/dsh-system-prompt')
-const { default: Sessions } = await pkg('@deepseek-ai/dsh-session')
+const { SessionStore: Sessions, createTestSession } = await loadSessionFixtures(pkg)
 const { default: Projections } = await pkg('@deepseek-ai/dsh-session-projection')
 const { default: Policy } = await pkg('@deepseek-ai/dsh-sandbox-policy')
 const { default: Subprocess } = await pkg('@deepseek-ai/dsh-subprocess-local')
@@ -151,7 +152,7 @@ async function world(mode, shared) {
     const agents = []
     ctx.provide('agents', { list: () => agents, get: id => agents.find(agent => agent.id === id) })
     ctx.provide('agentPresets', { composedPreset: () => undefined })
-    const session = ctx.sessions.create('native', { meta: { cwd: primary, agentPreset: 'probe-native' } })
+    const session = createTestSession(ctx, 'native', { meta: { cwd: primary, agentPreset: 'probe-native' } })
     const agent = { id: 'native', session }; agent.ctx = createScope(ctx, agent).ctx; agents.push(agent)
     await ctx.serial('agent/created', { agent })
     if (!windows) await ctx.multiRootRegistry.add(primary, { path: ro, access: 'read-only' })
@@ -304,7 +305,7 @@ async function world(mode, shared) {
     }
     await check(`${mode}/${shared}/PTC`, async () => {
       await ctx.plugin(PtcRuntime, {})
-      const ptcSession = ctx.sessions.create('ptc', { meta: { cwd: primary, agentPreset: 'probe-ptc' } })
+      const ptcSession = createTestSession(ctx, 'ptc', { meta: { cwd: primary, agentPreset: 'probe-ptc' } })
       const ptc = { id: 'ptc', session: ptcSession }; ptc.ctx = createScope(ctx, ptc).ctx; agents.push(ptc)
       ctx.provide('workingDirectory', { ensure: async () => primary })
       ptc.ctx.inject(['tools'], inner => inner.tools.presentAs('ptc'))

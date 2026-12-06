@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
@@ -34,7 +34,7 @@ import { lazySshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack } from './support/registry-stack.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const RAW = process.env.DSH_TEST_WINDOWS_OPENSSH_FIXTURE
 const liveDescribe = describe.skipIf(RAW === undefined || process.platform !== 'win32')
 const fixture = RAW === undefined ? {} as never : JSON.parse(RAW) as {
@@ -267,7 +267,7 @@ async function openLiveToolHarness(
       const remoteEnvironment = manifest.environments.find(entry => entry.environmentId === 'fixture-box')!
       const execBackend = lazySshExecBackend(remoteEnvironment, liveBackend.runtime, fixture.workspace)
       expect(execBackend).toBeDefined()
-      const session = stack.ctx.sessions.create(SessionId(`windows-live-${randomUUID()}`), { meta: { cwd: local.workspace } })
+      const session = createTestSession(stack.ctx, SessionId(`windows-live-${randomUUID()}`), { meta: { cwd: local.workspace } })
       const signal = new AbortController().signal
       const bash = remoteBashTool({
         registry: stack.registry,

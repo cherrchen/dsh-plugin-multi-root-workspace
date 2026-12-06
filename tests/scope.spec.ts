@@ -15,14 +15,14 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
 import { MULTI_ROOT_CONTEXT_NAME, MultiRootScopeService, sanitizeAdditionalRoots } from '../src/scope.ts'
 import type { Config as ScopeConfig } from '../src/scope.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { detachedSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let ctx: Context
 let fiber: Awaited<ReturnType<Context['plugin']>>
@@ -270,7 +270,7 @@ describe('workspace topology context', () => {
       await promptCtx.plugin(MultiRootScopeService),
     ]
     const sessionId = SessionId('sess-topology')
-    session = Session.create(sessionId, undefined, {
+    session = detachedSession(sessionId, undefined, {
       version: SESSION_FORMAT_VERSION,
       id: sessionId,
       createdAt: 0,
@@ -436,7 +436,7 @@ describe('read-only topology text', () => {
       await promptCtx.plugin(MultiRootScopeService),
     ]
     const sessionId = SessionId('sess-topology-ro')
-    session = Session.create(sessionId, undefined, {
+    session = detachedSession(sessionId, undefined, {
       version: SESSION_FORMAT_VERSION,
       id: sessionId,
       createdAt: 0,

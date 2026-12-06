@@ -19,7 +19,13 @@ root through its slot props and cannot be re-pointed.
   (the alpha.3 table normalizes `/client` to the bare id, so both spellings
   resolve there). That specifier difference is a documented delta; the code
   itself stays byte-identical. The dev pin and the
-  `@deepseek-ai/dsh-host-open-in-app` devDependency are `0.2.3-alpha.3`.
+  `@deepseek-ai/dsh-host-open-in-app` devDependency are `0.2.3-alpha.4`.
+  `0.2.3-alpha.4` moves two of the six files (`OpenInAppAction.tsx`,
+  `OpenTargetButton.tsx`) but only by internal memoization refactors — the
+  props, `execute` signature and outcome unions the directory control
+  consumes are unchanged, and the host `open-in-app` routes stay
+  byte-identical — so the fork deliberately keeps the alpha.3-synced
+  revision rather than re-copying.
   Between `0.2.1-rc.3` (`1f81c047fc`) and `0.2.2-alpha.2` the upstream
   `src/client/` tree moved gesture feedback off the control and onto a
   `shell.overlay` seat: `OpenTargetButton` takes a `report` prop

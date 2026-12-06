@@ -98,3 +98,11 @@
 **开发包改名**：`tool-executor-native`/`-ptc` 在 alpha.3 改名为 `tool-registry-native`/`-ptc`。一份 `package.json` 不能同时持有两种拼写，`scripts/lib/auto-review-development.mjs` 增加按基线的 `renamedDevelopmentPackages`（`since: '0.2.3-alpha.3'`），升级车道与 fork 门禁按目标发布选择名字；迁移测试用动态探测加载当前车道实际安装的插件。
 
 **证据边界**：alpha.3 失去「reviewer 源码逐字节相同」这一条件，联合支持的依据是 CI 矩阵车道上 alpha.3 的完整安装树、当前基线官方回归、差分门禁（冻结副本 + patch = fork）与联合冒烟；本机只对本分支的 dev pin 执行这些门禁。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+
+## 0.2.3-alpha.4 审查（2026-12-06）
+
+`0.2.3-alpha.4` 的 reviewer `src` 与 alpha.3 逐字节相同（session-store 拆分落在 reviewer 树之外），`locales.ts` 不变；`git rev-parse dsh-v0.2.3-alpha.4:packages/experimental/auto-review/src` 与 alpha.3 同树。
+
+处理：冻结副本不重冻，`AUTO_REVIEW_CURRENT_RELEASES` 追加 alpha.4，`AUTO_REVIEW_CURRENT_COMPILE_PIN` 前移到 `0.2.3-alpha.4`；联合集合扩到 **14 个精确发布**。差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言不变；编译 pin 前移不改变「逐字节相同」的冻结依据——alpha.4 与 alpha.3 的 reviewer 源码本就相同，pin 只是类型检查车道的选择。
+
+**证据边界**：alpha.4 恢复「reviewer 源码逐字节相同」条件，联合支持的依据与 alpha.3 相同（冻结副本 + patch = fork 的差分门禁、该基线官方回归、联合冒烟与 CI 矩阵车道）；本机只对本分支的 dev pin 执行这些门禁。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

@@ -7,7 +7,7 @@ English: [ssh-remote-environments.en.md](./ssh-remote-environments.en.md)
 > [!WARNING]
 > **平台与版本前提**：
 > - 远端目标主机仅支持 **Linux** 和 **macOS**；Windows 目标仍不支持。Linux/macOS 发起端沿用既有 Personal SSH 路径。Windows 发起端是独立、默认关闭的实验性准入面：必须显式选择 Windows OpenSSH 或受信 WSL 发行版，且每一后端自己的证据齐全后才可生效；这不是 Windows 平台支持声明，也不开放 Windows 目标。
-> - 需要 DSH 运行时在 SSH 支持矩阵内（当前为 `0.2.2-rc.1` ～ `0.2.3-alpha.3`），且宿主安装有对应的四个官方 SSH 可选包（`@deepseek-ai/dsh-ssh`、`dsh-fs-ssh`、`dsh-subprocess-ssh`、`dsh-sandbox-ssh`）。
+> - 需要 DSH 运行时在 SSH 支持矩阵内（当前为 `0.2.2-rc.1` ～ `0.2.3-alpha.4`），且宿主安装有对应的四个官方 SSH 可选包（`@deepseek-ai/dsh-ssh`、`dsh-fs-ssh`、`dsh-subprocess-ssh`、`dsh-sandbox-ssh`）。
 >
 > 在 Windows Host 上，仅安装 OpenSSH 或 WSL 不会解锁 SSH：还必须在设置中显式选择后端，并由 Host/Registry 完成解析、受保护复读与 remote-2 认证。任一证据不足都会保持关闭，不会自动改拨另一后端。
 

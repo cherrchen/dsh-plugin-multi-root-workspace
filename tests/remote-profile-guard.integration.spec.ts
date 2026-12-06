@@ -2,13 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import { installRemoteProfileGuard } from '../src/remote/profile-guard.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stack: RegistryStack | undefined
 let base: string
@@ -41,7 +41,7 @@ describe('the profile guard over real sessions and policy', () => {
   it('denies a session whose persisted record resolves danger-full-access', async () => {
     await mount()
     installRemoteProfileGuard(stack!.ctx)
-    const session = stack!.ctx.sessions.create(SessionId('restricted'), { meta: { cwd: fixture.workspace } })
+    const session = createTestSession(stack!.ctx, SessionId('restricted'), { meta: { cwd: fixture.workspace } })
     await expect(Promise.resolve(stack!.ctx.sandboxPolicy.resolve({ session }) as { mode: string })).resolves.toMatchObject({ mode: 'workspace-write' })
     session.append('sandbox/mode', { mode: 'danger-full-access' })
     expect(() => stack!.ctx.sandboxPolicy.resolve({ session })).toThrowError(/remote-profile-full-access/)
@@ -66,7 +66,7 @@ describe('the profile guard over real sessions and policy', () => {
     const { spawned } = await mount()
     const restore = installRemoteProfileGuard(stack!.ctx)
     expect(() => stack!.ctx.subprocess.spawn({ argv: ['/bin/sh'] })).toThrowError(/remote-profile-unconfined-spawn/)
-    const session = stack!.ctx.sessions.create(SessionId('again'), { meta: { cwd: fixture.workspace } })
+    const session = createTestSession(stack!.ctx, SessionId('again'), { meta: { cwd: fixture.workspace } })
     session.append('sandbox/mode', { mode: 'danger-full-access' })
     expect(() => stack!.ctx.sandboxPolicy.resolve({ session })).toThrowError(/remote-profile-full-access/)
     expect(spawned).toHaveLength(0)

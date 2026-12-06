@@ -6,9 +6,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
-
+import { SessionStore, createTestSession } from '../support/session.ts'
 const parents = new WeakMap<Context, Promise<WeakMap<Agent, Agent>>>()
 
 /** Mount only the registries needed by an external child's parent; no model is driven. */
@@ -31,7 +31,7 @@ function parentStore(ctx: Context): Promise<WeakMap<Agent, Agent>> {
 /** Register a parent with a real Session and an observable, non-driving Inbox. */
 export async function externalTestParent(ctx: Context, cwd?: string): Promise<Agent> {
   await parentStore(ctx)
-  const session = ctx.sessions.create(SessionId(randomUUID()), {
+  const session = createTestSession(ctx, SessionId(randomUUID()), {
     meta: cwd === undefined ? {} : { cwd },
   })
   const inbox = createInboxStub()

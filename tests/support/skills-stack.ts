@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -17,6 +17,7 @@ import MultiRootSkills from '../../src/skills.ts'
 import { SessionSkillCatalog } from '@deepseek-ai/dsh-api-session-controller'
 import { installToolExecutor } from './tool-executor.ts'
 
+import { detachedSession } from './session.ts'
 export async function skillsStack(base: string, shared = false) {
   const stack = await mountRegistryStack(join(base, 'store'), shared ? { sharedStorageRoot: join(base, 'store') } : {}, { beforeGate: async ctx => {
     await ctx.plugin(LocalFs, { cwd: base })
@@ -26,7 +27,9 @@ export async function skillsStack(base: string, shared = false) {
   await ctx.plugin(SystemPrompt); await ctx.plugin(Tools); await ctx.plugin(AgentRegistry); await ctx.plugin(NativeSkills)
   await installToolExecutor(ctx)
   await ctx.plugin(FileSkills, { includeDefaultRoots: true, dshHome: join(base, 'home'), agentsHome: join(base, 'agents'), watch: false })
-  ctx.provide('workingDirectory', { get: (session: Session) => session.header.cwd, ensure: async (agent: Agent) => (agent as Agent & { effectiveCwd?: string }).effectiveCwd ?? agent.session.header.cwd } as never)
+  // 0.2.3-alpha.4 consumers ask `environment(session)` first; undefined keeps
+  // the local `ensure` path every earlier generation took.
+  ctx.provide('workingDirectory', { get: (session: Session) => session.header.cwd, ensure: async (agent: Agent) => (agent as Agent & { effectiveCwd?: string }).effectiveCwd ?? agent.session.header.cwd, environment: () => undefined } as never)
   const headers = new Map<string, Session['header']>()
   ctx.provide('sessionQuery', { observeSession: async (id: string) => {
     const header = headers.get(id)
@@ -42,7 +45,7 @@ export async function skillsStack(base: string, shared = false) {
   const releaseAgents: (() => void)[] = []
   function agent(cwd: string, parent?: Agent) {
     const id = SessionId(randomUUID())
-    const session = Session.create(id, [], { id, cwd, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+    const session = detachedSession(id, [], { id, cwd, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
     const agent = { id, session, ctx, effectiveCwd: join(base, 'shared') } as unknown as Agent & { effectiveCwd: string }
     headers.set(id, session.header); releaseAgents.push(ctx.agents.enter(agent, parent))
     return agent

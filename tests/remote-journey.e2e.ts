@@ -22,7 +22,7 @@ import { parseRemotesView, type RemotesView } from '../src/remote/panel-contract
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRemoteTools, registerLocalPeer, registerRemote, type RemoteToolsWorld } from './support/remote-tools.ts'
 import type { FakeRemote } from './support/fake-remote.ts'
-
+import { createTestSession } from './support/session.ts'
 const SOURCE_A = 'source from the primary repository\n'
 const SOURCE_B = 'source from the additional repository\n'
 const DEVICE_OWN = 'device-only content\n'
@@ -139,7 +139,7 @@ describe.skipIf(process.platform === 'win32')('one session: two local roots → 
   it('refuses a read-only session every remote write, transfer destination, and command', async () => {
     const { build } = await prepare()
     const primary = world!.session.header.cwd!
-    const reader = world!.ctx.sessions.create(SessionId('g5-reader'), { meta: { cwd: primary } })
+    const reader = createTestSession(world!.ctx, SessionId('g5-reader'), { meta: { cwd: primary } })
     reader.append('sandbox/mode', { mode: 'read-only' })
     const agent = { id: reader.id, session: reader } as Agent
 
@@ -221,7 +221,7 @@ describe.skipIf(process.platform === 'win32')('one session: two local roots → 
     world = await mountRemoteTools(fixture, { withPanel: true })
     await registerRemote(world, 'build', 'app')
     const primary = world.session.header.cwd!
-    const reader = world.ctx.sessions.create(SessionId('g5-panel-reader'), { meta: { cwd: primary } })
+    const reader = createTestSession(world.ctx, SessionId('g5-panel-reader'), { meta: { cwd: primary } })
     reader.append('sandbox/mode', { mode: 'read-only' })
     const view = await panelView('remotes', { sessionId: reader.id })
     expect(view.mode).toBe('read-only')

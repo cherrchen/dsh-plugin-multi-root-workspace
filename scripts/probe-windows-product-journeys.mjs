@@ -6,7 +6,8 @@ import { dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { bootProfile } from './lib/profile-boot.mjs'
-import { captureDsh, installPluginProfile } from './lib/dsh-runtime.mjs'
+import { captureDsh, installPluginProfile, loadRuntimeModule } from './lib/dsh-runtime.mjs'
+import { loadSessionFixtures } from './lib/session-fixture.mjs'
 import { SSH_PEER_PACKAGES } from '../src/compat/dsh-version.ts'
 import { loadPersonalConfig, savePersonalConfig } from '../src/remote/personal/config.ts'
 import { treeDigestSource } from '../src/remote/personal/operations.ts'
@@ -21,6 +22,7 @@ if (HARNESS === undefined || HARNESS === '') throw new Error('DSH_HARNESS_REPO m
 const CLI = join(HARNESS, 'apps/cli/lib/bin.js')
 if (!existsSync(CLI)) throw new Error(`the harness CLI is missing: ${CLI}`)
 process.env.DSH_CLI = CLI
+const { createTestSession } = await loadSessionFixtures(loadRuntimeModule)
 
 const fixturePath = process.env.W4_FIXTURE_JSON
 if (fixturePath === undefined || fixturePath === '') throw new Error('W4_FIXTURE_JSON must name the authorized SSH fixture JSON')
@@ -318,8 +320,8 @@ async function executeCall(ctx, session, name, args, callId) {
   return await ctx.tools.execute({ callId, name, arguments: args, agent, signal })
 }
 async function makeSession(ctx) {
-  const { SessionId } = await import('@deepseek-ai/dsh-session')
-  const session = ctx.sessions.create(SessionId(`${runId}-${evidence.length}`), { meta: { cwd: primary } })
+  const { SessionId } = await loadRuntimeModule('@deepseek-ai/dsh-session')
+  const session = createTestSession(ctx, SessionId(`${runId}-${evidence.length}`), { meta: { cwd: primary } })
   if (ctx.permissionPresets?.set) ctx.permissionPresets.set(session, 'workspace-write')
   return session
 }

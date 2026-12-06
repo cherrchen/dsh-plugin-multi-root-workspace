@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { runRemoteCommand, type RemoteExecutionBackend } from '../src/remote/exec.ts'
@@ -23,7 +23,7 @@ import type { BrokerEnvironmentManager } from '../src/remote/broker/client.ts'
 import { sshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const LIVE = process.env.DSH_MULTI_ROOT_BROKER_LIVE
 const liveDescribe = describe.skipIf(LIVE === undefined || process.platform === 'win32')
 const live = LIVE === undefined ? {} as never : JSON.parse(readFileSync(LIVE, 'utf8')) as {
@@ -44,7 +44,7 @@ const manifestOf = () => loadDeploymentManifest(live.manifestPath).manifest
 
 let seq = 0
 const sessionOf = (stack: RegistryStack, mode?: string) => {
-  const session = stack.ctx.sessions.create(SessionId(`live-${++seq}`), { meta: { cwd: live.primary } })
+  const session = createTestSession(stack.ctx, SessionId(`live-${++seq}`), { meta: { cwd: live.primary } })
   if (mode !== undefined) session.append('sandbox/mode', { mode })
   return session
 }

@@ -46,7 +46,14 @@ export async function rootReader(ctx: Context, root: string, signal: AbortSignal
     const value = Reflect.get(target, key)
     return typeof value === 'function' ? value.bind(target) : value
   } })
-  const delegateContext = { get: (name: string) => name === 'fs' ? guarded : undefined, logger: ctx.logger } as unknown as Context
+  // 0.2.3-alpha.4's provider injects `environments` for environment skill
+  // roots; this delegate mounts none, so the injection stays pending exactly
+  // as an absent service would and `environmentFiles` remains unset.
+  const delegateContext = {
+    get: (name: string) => name === 'fs' ? guarded : undefined,
+    logger: ctx.logger,
+    inject: () => () => {},
+  } as unknown as Context
   return new api.FileSystemSkillProvider(delegateContext, { signal, invalidate() {} }, {
     includeDefaultRoots: false, watch: false, providerName: 'multi-root-skills-filesystem',
     customSkillDirs: [resolve(root, '.dsh/skills'), resolve(root, '.agents/skills')],

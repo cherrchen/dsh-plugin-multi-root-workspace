@@ -6,7 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { type UserMessage } from '@deepseek-ai/dsh-system-prompt'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -23,7 +23,7 @@ import { installToolExecutor, executeTool } from './support/tool-executor.ts'
 import { opsCompatibilityRelease } from '../src/compat/ops-settings.ts'
 import { readInstalledVersion } from '../src/compat/dsh-version.ts'
 import { installOpsSetting } from './support/ops-settings.ts'
-
+import { detachedSession } from './support/session.ts'
 let base: string
 let workspace: string
 let root: string
@@ -91,7 +91,7 @@ async function mountWorld(options: { mode?: string; enabled?: boolean } = {}): P
   await installToolExecutor(ctx)
   ctx.multiRootScope.setAdditionalRoots(workspace, [{ id: 'r1', path: root, recordedPath: canonicalPath(root), access: options.mode === 'danger-full-access' ? 'read-only' : 'read-write' }])
   const sessionId = SessionId(`sess-ops-activity-${counter += 1}`)
-  const session = Session.create(sessionId, undefined, {
+  const session = detachedSession(sessionId, undefined, {
     version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: workspace,
   })
   const agent = { session } as unknown as Agent
@@ -220,7 +220,7 @@ describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'
     const world = await mountWorld()
     const sub = join(root, 'sub', 'a.txt')
     const otherId = SessionId(`sess-ops-activity-${counter += 1}`)
-    const other = Session.create(otherId, undefined, {
+    const other = detachedSession(otherId, undefined, {
       version: SESSION_FORMAT_VERSION, id: otherId, createdAt: 0, isSeeded: false, cwd: workspace,
     })
     opsTool(world.ctx, 'ops_read_files', readFilesReceipt([fileReceipt(sub)]), { observe: [sub] })

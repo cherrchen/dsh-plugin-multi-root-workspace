@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { writeFileSync, renameSync, symlinkSync } from 'node:fs'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { WorkspaceFiles } from '@deepseek-ai/dsh-api-workspace-files'
 import { Lsp, LspProviderId } from '@deepseek-ai/dsh-lsp'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -19,7 +19,7 @@ import { skillsStack, writeSkill } from './support/skills-stack.ts'
 import { internalSkillName } from '../src/skills/catalog.ts'
 import { sbplSubpath } from './support/sbpl.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason, type FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { detachedSession } from './support/session.ts'
 const availability = await nativeHostAvailability()
 if (!availability.available) console.info(`shared Registry native tests unavailable: ${availability.reason}`)
 const nativeTest = it.skipIf(!availability.available)
@@ -50,7 +50,7 @@ nativeTest('reauthorizes direct async shell/PTC and PTYs while preserving a sync
   const owner = await mount(), follower = await mount(), ctx = follower.ctx
   await owner.registry.add(fixture.workspace, { path: fixture.outside })
   const id = SessionId('shared-process-session')
-  const session = Session.create(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+  const session = detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
   const specs: unknown[] = []
   const execute = async () => {
     const facts = await ctx.sandbox.confine(['bash', '-c', 'true'], policy())
@@ -202,7 +202,7 @@ it('admits the forge service entries it can reach while leaving generators and u
   await owner.registry.add(fixture.workspace, { path: fixture.outside })
   ctx.provide('subprocess', { spawn: () => ({ pid: 1 }), spawnTerminal: async () => ({ pid: 2 }) } as never)
   const id = SessionId('forge-panel-session')
-  const session = Session.create(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+  const session = detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
   const mintAndSpawn = async () => ctx.subprocess.spawn({ argv: (await ctx.sandbox.confine(['git', 'status'], policy())).argv, cwd: fixture.workspace })
   ctx.provide('forgePanel', {
     branches: async () => ({ admitted: ctx.multiRootScope.hasAdmission(), spawned: (await mintAndSpawn()) !== undefined }),
@@ -226,7 +226,7 @@ it('degrades a wrapped entry to unadmitted when admission cannot be acquired, wi
   await owner.registry.add(fixture.workspace, { path: fixture.outside })
   ctx.provide('subprocess', { spawn: () => ({ pid: 1 }), spawnTerminal: async () => ({ pid: 2 }) } as never)
   const id = SessionId('forge-panel-session')
-  const session = Session.create(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+  const session = detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
   let calls = 0
   ctx.provide('forgePanel', {
     // Plain async methods: a `vi.fn(async …)` reads as `Function`, not

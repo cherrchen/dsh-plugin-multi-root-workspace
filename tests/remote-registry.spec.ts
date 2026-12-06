@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { RemoteControlPlane } from '../src/remote/plane.ts'
@@ -10,7 +10,7 @@ import type { RemoteOperationRequest } from '../src/remote/contract.ts'
 import { REMOTE_DOMAIN_NAME } from '../src/remote/records.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 const REF = { environmentId: 'build-01', rootId: 'app' }
@@ -60,7 +60,7 @@ const verifier = (platform: 'linux' | 'darwin' = 'linux') => ({
 })
 let seq = 0
 const plane = (stack: RegistryStack) => (stack.registry as unknown as { remotePlane: RemoteControlPlane }).remotePlane
-const sessionOf = (stack: RegistryStack, id = 's1') => stack.ctx.sessions.create(SessionId(id), { meta: { cwd: fixture.workspace } })
+const sessionOf = (stack: RegistryStack, id = 's1') => createTestSession(stack.ctx, SessionId(id), { meta: { cwd: fixture.workspace } })
 const op = (stack: RegistryStack, over: Partial<RemoteOperationRequest> = {}): RemoteOperationRequest => ({
   session: sessionOf(stack, `s${++seq}`), toolName: 'remote_probe', purpose: 'read', endpoints: [REF], ...over,
 })

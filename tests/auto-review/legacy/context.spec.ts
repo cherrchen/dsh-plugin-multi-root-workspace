@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import LlmRuntime, { LlmAdapter, ToolCallId, createMessage, createUserMessage, createToolResultMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Presets from '@deepseek-ai/dsh-permission-presets'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
@@ -27,7 +27,7 @@ import { mountRegistryStack } from '../../support/registry-stack.ts'
 import { createFixtureWorkspace, REPO_ROOT } from '../../support/temp-workspace.ts'
 import { installOpsSetting } from '../../support/ops-settings.ts'
 import * as Companion from '../../../src/auto-review/legacy/fork.ts'
-
+import { SessionStore as Sessions, createTestSession } from '../../support/session.ts'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { vi.restoreAllMocks(); while(cleanup.length) await cleanup.pop()!() })
 function chunks(text = '{"risk":"low","decision":"allow"}'): StreamChunk[] {
@@ -71,7 +71,7 @@ async function world(toolAccess: Record<string,'read-only'> = {}, instructionCon
   const adapter = new Adapter(); ctx.llm.registerAdapter(['review'],adapter)
   const auto = await ctx.plugin(Companion)
   expect(ctx.permissionPresets.names).toContain('auto')
-  const session = ctx.sessions.create(SessionId('review-session'),{meta:{cwd:f.workspace}})
+  const session = createTestSession(ctx, SessionId('review-session'),{meta:{cwd:f.workspace}})
   ctx.permissionPresets.set(session,'auto')
   const agent = {id:session.id,session,ctx,options:{},inject() {}} as unknown as Agent
   await stack.registry.add(f.workspace,{path:f.outside,access:'inherit'})
@@ -194,7 +194,7 @@ describe('current host review context and real tool fences', () => {
     const id=ToolCallId('seed-success')
     w.session.append('tool/call',{turn:0,step:0,callId:id,name:'read',arguments:JSON.stringify({file_path:join(w.f.outside,'seed','file')})})
     w.session.append('tool/result',{turn:0,step:0,message:createToolResultMessage({callId:id,isError:false,content:[{type:'text',text:'ok'}]})},{surfaceOp:'append'})
-    const resumed=w.ctx.sessions.create(SessionId('resumed-review'),{meta:{cwd:w.f.workspace},seed:w.session.snapshotEvents()})
+    const resumed=createTestSession(w.ctx, SessionId('resumed-review'),{meta:{cwd:w.f.workspace},seed:w.session.snapshotEvents()})
     const agent={...w.agent,id:resumed.id,session:resumed} as Agent
     const snapshot=await w.ctx.multiRootReviewContext.build({agent,name:'bash',arguments:{}},new AbortController().signal)
     expect(snapshot.constraints.map(item=>item.path)).toContain(instruction)

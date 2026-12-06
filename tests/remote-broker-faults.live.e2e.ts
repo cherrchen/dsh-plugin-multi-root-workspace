@@ -15,7 +15,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { runRemoteCommand, type RemoteExecutionBackend } from '../src/remote/exec.ts'
@@ -25,7 +25,7 @@ import { lazySshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import { loadDeploymentManifest } from '../src/remote/manifest.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-
+import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const LIVE = process.env.DSH_MULTI_ROOT_BROKER_LIVE
 const liveDescribe = describe.skipIf(LIVE === undefined || process.platform === 'win32')
 const live = LIVE === undefined ? {} as never : JSON.parse(readFileSync(LIVE, 'utf8')) as {
@@ -79,7 +79,7 @@ async function mount(seq: number) {
       }
       return backends.get(environmentId)
     },
-    session: () => stack.ctx.sessions.create(SessionId(`broker-fault-${seq}-${Date.now()}`), { meta: { cwd: live.primary } }),
+    session: () => createTestSession(stack.ctx, SessionId(`broker-fault-${seq}-${Date.now()}`), { meta: { cwd: live.primary } }),
   }
 }
 
