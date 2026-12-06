@@ -8,9 +8,19 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
-## [0.1.26-beta.1] - 2026-12-05
+## [0.1.26-beta.2] - 2026-12-06
 
-本版是 `0.1.26` 线的第一个 beta，交付两项改动：原生 Windows Host 的 SSH 发起端，以及精确支持 DSH `0.2.3-alpha.3`。Windows 发起端是**实验性、默认关闭**的新准入面：必须在设置中显式选择 Windows OpenSSH 或受信 Host 配置 `remoteEnvironments.wslRuntimePaths` 中按精确名称登记的 WSL2 发行版；两个后端各自独立取证，任一后端证据不足都保持关闭且不会自动改拨另一后端。远端目标仍只支持 Linux 与 macOS，Windows 目标仍不支持。该能力按预发布交付：Electron、macOS/ARM64、独立 installed OS 进程等实机矩阵仍为 NOT_RUN，准入与验收边界见 [ADR-0056](./docs/decisions/ADR-0056-windows-ssh-initiator.md)、[用户指南](./docs/guide/user/ssh-remote-environments.md) 与[交付报告](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md)。DSH 支持合同扩到 28 个精确发布并前移开发 pin。没有配置格式或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，未开启 SSH 时行为与 `v0.1.25` 相同。
+### Added
+
+- **精确支持 DSH `0.2.3-alpha.4`**：支持合同扩到 29 个精确发布，开发 pin 与全部 DSH peer 前移到 `0.2.3-alpha.4`（cordis `4.2.0-alpha.3`、schemastery `3.20.0-alpha.3`），SSH 地板扩到 alpha.4（8 个），Auto Review 联合集合扩到 14 个、current 编译 pin 前移到 alpha.4。新宿主把 Session 的运行时实现拆到 `dsh-session-store`/`dsh-session-data`，只影响测试夹具的构造，发布包不引入新的运行时依赖；上游新增的可选非本地工具派发（`ToolExecution.environment`）在插件的工具守卫、`aroundTool` 与 Auto Review 上下文构建处 fail-closed 拒绝，其执行后端不会绕过本插件的 fs、sandbox 或子进程围栏；本地调用与插件自有 SSH 不受影响。
+
+### Fixed
+
+- **Windows 首次启动时个人 SSH 存储无法初始化**：Windows 默认 `remoteEnvironments.personalPath` 从共享的 `$DSH_HOME/storages` 移到插件私有目录 `$DSH_HOME/storages/multi_root_workspace.remote/personal.json`。首次读取把缺失的存储目录视为空配置或未选择，首次保存才在已存在的共享目录内安全创建带所有者保护 DACL 的目录，共享 `storages` 的 ACL 不被采用或改写；普通安装无需管理员权限、`icacls`、`chmod` 或手工预建目录即可完成首次初始化、发起端选择、保存与重启恢复。
+- **旧 Windows 个人存储的一次性迁移**：新增 `remoteEnvironments.legacyPersonalPath` 声明旧默认位置；仅当目标是同一 DSH Home 派生的新默认路径且尚无个人配置时，Host 在跨 Host 管理租约下迁移个人配置、绑定与发起端边车，旧文件保留、已提交的新状态优先，中断可重跑；恢复中的迁移按 revision 对账绑定边车，过期的目标边车被替换为校验过的旧快照，比快照更新的目标边车则拒绝迁移并保持旧文件不动。不可信或损坏的旧存储以 `migration-required` 保持 fail-closed，显式自定义 `personalPath` 不参与迁移。
+- **Windows 个人存储失败的诊断不可定位**：新增不含路径的稳定 `diagnostic` 分类（`ManifestError.diagnostic`、`status.diagnostic`、`selectionError.diagnostic`），8 语言界面给出原因与恢复建议，Host 日志只记录 code 与 diagnostic；既有对外错误码保持兼容。
+
+## [0.1.26-beta.1] - 2026-12-05
 
 ### Added
 
@@ -580,7 +590,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...HEAD
+[0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2
 [0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1
 [0.1.25]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25
 [0.1.25-beta.4]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.3...v0.1.25-beta.4

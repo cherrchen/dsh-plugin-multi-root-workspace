@@ -1,6 +1,6 @@
 # Windows Personal Store 首次初始化与兼容性修复：实施与验证报告
 
-> 分支 `fix/windows-personal`，基线 `main@0f32f5d1f75c7e164c661f56aeac6fbae1b0c9ae`（`v0.1.26-beta.1`）。本报告只记录实际执行过的证据；未执行项明确标注 `NOT_RUN` / `BLOCKED`，不以 Mock 或预置夹具冒充真实验收。未提交、未推送、未改版本。
+> 分支 `fix/windows-personal`，基线 `main@0f32f5d1f75c7e164c661f56aeac6fbae1b0c9ae`（`v0.1.26-beta.1`）。本报告只记录实际执行过的证据；未执行项明确标注 `NOT_RUN` / `BLOCKED`，不以 Mock 或预置夹具冒充真实验收。已合入 `main`（PR [#89](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/89)，`f3730088`），随 `v0.1.26-beta.2` 发版。
 
 ## 1. 结论
 

@@ -8,9 +8,19 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
-## [0.1.26-beta.1] - 2026-12-05
+## [0.1.26-beta.2] - 2026-12-06
 
-This is the first beta of the `0.1.26` line. It ships two changes: the native Windows Host SSH initiator and exact support for DSH `0.2.3-alpha.3`. The Windows initiator is a new **experimental, off-by-default** admission surface: you must explicitly select Windows OpenSSH or a WSL2 distribution registered by exact name in the trusted Host configuration `remoteEnvironments.wslRuntimePaths`; each backend is proven independently, stays closed while its own evidence is missing, and never falls back to the other backend. Remote targets remain Linux and macOS only; Windows targets remain unsupported. This ships as a prerelease: the Electron, macOS/ARM64 and independent installed-OS-process matrices are still NOT_RUN, and the admission and acceptance boundaries live in [ADR-0056](./docs/decisions/ADR-0056-windows-ssh-initiator.md), the [user guide](./docs/guide/user/ssh-remote-environments.md) and the [delivery report](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.en.md). The DSH support contract grows to 28 exact releases and the development pin moves forward. There are no incompatible configuration-format or default-behavior changes: SSH stays experimental and off by default, and behavior with SSH disabled is identical to `v0.1.25`.
+### Added
+
+- **Exact support for DSH `0.2.3-alpha.4`**: the support contract grows to 29 exact releases; the development pin and every DSH peer range move to `0.2.3-alpha.4` (cordis `4.2.0-alpha.3`, schemastery `3.20.0-alpha.3`), the SSH floor extends to alpha.4 (8 releases), and the Auto Review joint set grows to 14 with the current compile pin at alpha.4. The new host splits the Session runtime into `dsh-session-store`/`dsh-session-data`, which only changes how test fixtures are composed — the shipped package adds no runtime dependency; upstream's new optional non-local tool dispatch (`ToolExecution.environment`) is refused fail-closed in the plugin's tool guard, `aroundTool` and Auto Review context construction, so its backend cannot bypass the plugin's fs, sandbox or subprocess fence, while local calls and the plugin's own SSH are unaffected.
+
+### Fixed
+
+- **The Windows personal SSH store could not initialize on first start**: the Windows default `remoteEnvironments.personalPath` moves from the shared `$DSH_HOME/storages` to the plugin-owned `$DSH_HOME/storages/multi_root_workspace.remote/personal.json`. A missing store reads as empty/unset and only the first save safely creates the owner-protected directory inside the existing shared directory; the shared `storages` ACL is never adopted or rewritten, so an ordinary install needs no administrator rights, `icacls`, `chmod` or hand-created directory to complete first initialization, initiator selection, saving and restart recovery.
+- **One-time migration of the legacy Windows personal store**: the new `remoteEnvironments.legacyPersonalPath` names the previous default; only when the target is the new default derived from the same DSH Home and no personal config exists yet does the Host migrate the personal config, bindings and initiator sidecar under cross-Host management leases, keeping the old files, preferring committed new state and allowing interrupted runs to resume. A resumed migration reconciles the bindings sidecar by revision: a stale target sidecar is replaced with the validated legacy bytes, while a target sidecar newer than the snapshot refuses migration and leaves the old files untouched. Untrusted or corrupt legacy stores stay fail-closed with `migration-required`, and an explicit custom `personalPath` is never migrated.
+- **Windows personal-store failures were undiagnosable**: path-free stable `diagnostic` tokens (`ManifestError.diagnostic`, `status.diagnostic`, `selectionError.diagnostic`) now accompany the existing outward error codes, eight locales explain the cause and recovery, and Host logs carry only the code and diagnostic.
+
+## [0.1.26-beta.1] - 2026-12-05
 
 ### Added
 
@@ -580,7 +590,8 @@ The first release: the three MVP milestones (M1–M3).
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...HEAD
+[0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2
 [0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1
 [0.1.25]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.24...v0.1.25
 [0.1.25-beta.4]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25-beta.3...v0.1.25-beta.4
