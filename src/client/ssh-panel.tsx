@@ -711,6 +711,7 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
   const [initSsh, setInitSsh] = useState('/usr/bin/ssh')
   const [initNpm, setInitNpm] = useState('/usr/bin/npm')
   const [initConfirm, setInitConfirm] = useState<string | undefined>(undefined)
+  const [reinitOpen, setReinitOpen] = useState<string | undefined>(undefined)
   const [initError, setInitError] = useState<PanelError | undefined>(undefined)
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
@@ -987,6 +988,7 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
       if (!current() || requestId !== stateRequest.current) return
       setInitiatorView(next)
       setInitConfirm(undefined)
+      setReinitOpen(undefined)
       setError(undefined)
       props.onChanged()
     } catch (cause: unknown) {
@@ -1051,7 +1053,16 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
             <div className="mrfw-sshSettingsFacts">
               <span>{t('ssh.initiator.bridgeState', { value: initialized ? t('ssh.initiator.bridgeReady') : t('ssh.initiator.bridgeMissing') })}</span>
             </div>
-            {initialized ? <p className="mrfw-note">{t('ssh.initiator.bridgeReadyHint')}</p> : <>
+            {initialized ? (
+              <>
+                <p className="mrfw-note">{t('ssh.initiator.bridgeReadyHint')}</p>
+                {reinitOpen === distribution ? null : (
+                  <Button variant="outline" size="sm" disabled={busy}
+                    onClick={() => { setInitError(undefined); setReinitOpen(distribution) }}>{t('ssh.initiator.reinitialize')}</Button>
+                )}
+              </>
+            ) : null}
+            {!initialized || reinitOpen === distribution ? <>
               <p className="mrfw-note">{t('ssh.initiator.bridgeHint')}</p>
               <div className="mrfw-sshGrid">
                 <Field label={t('ssh.initiator.nodePath')}>
@@ -1083,10 +1094,15 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
                   </div>
                 </div>
               ) : (
-                <Button variant="outline" size="sm" disabled={busy}
-                  onClick={() => { setInitError(undefined); setInitConfirm(distribution) }}>{t('ssh.initiator.initialize')}</Button>
+                <div className="mrfw-sshRowActions">
+                  <Button variant="outline" size="sm" disabled={busy}
+                    onClick={() => { setInitError(undefined); setInitConfirm(distribution) }}>{t('ssh.initiator.initialize')}</Button>
+                  {reinitOpen === distribution ? (
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => setReinitOpen(undefined)}>{t('ssh.cancel')}</Button>
+                  ) : null}
+                </div>
               )}
-            </>}
+            </> : null}
           </div>
         ) : null}
         {dirty ? (

@@ -648,6 +648,29 @@ describe('the SSH management dialog', () => {
     expect(await within(dialog).findByText('ssh.initiator.bridgeReadyHint')).toBeTruthy()
   })
 
+  it('keeps an explicit redeploy path for an already recorded distribution', async () => {
+    const view = initiatorView({ initializedDistributions: ['Ubuntu 24.04'] })
+    const settings = fakeSettings(view)
+    render(createElement(SshManagementDialog, {
+      initialTab: 'initiator', ssh: undefined, settings, initiator: view, fromSettings: true, sessionId: undefined,
+      custodyMode: 'personal', status: { state: 'platform-deferred' }, onClose() {}, onChanged() {}, t,
+    }))
+    const dialog = await screen.findByRole('dialog', { name: 'ssh.dialog.title' })
+    selectOption(dialog, 'ssh.initiator.select', 'ssh.initiator.kindWsl')
+    // The record means "deployed", so the guided form stays closed …
+    expect(within(dialog).getByText('ssh.initiator.bridgeReadyHint')).toBeTruthy()
+    expect(within(dialog).queryByLabelText('ssh.initiator.nodePath')).toBeNull()
+    // … but a damaged or removed generation must remain repairable.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.reinitialize' }))
+    expect(within(dialog).getByLabelText('ssh.initiator.nodePath')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.initialize' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ssh.initiator.confirmInitialize' }))
+    await waitFor(() => expect(settings.calls).toEqual([{
+      method: 'initializeInitiator',
+      args: [{ distribution: 'Ubuntu 24.04', node: '/usr/bin/node', ssh: '/usr/bin/ssh', npm: '/usr/bin/npm' }],
+    }]))
+  })
+
   it('explains an empty distribution list instead of offering a dead picker', async () => {
     const view = initiatorView({ wslDistributions: [], initializedDistributions: [] })
     render(createElement(SshManagementDialog, {

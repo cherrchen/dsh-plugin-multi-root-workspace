@@ -343,6 +343,7 @@ export const ja = {
   'ssh.initiator.npmPath': 'npm CLI のパス（WSL 内）',
   'ssh.initiator.pathsHint': '絶対 Linux パス。Host が再確認してシンボリックリンクを解決するため、`command -v node ssh npm` の出力をそのまま入力できます。Node.js 24.22.3 未満やディストリビューションのファイルシステム外のパスは拒否します。',
   'ssh.initiator.initialize': 'WSL ブリッジを初期化',
+  'ssh.initiator.reinitialize': 'WSL ブリッジを再配置',
   'ssh.initiator.initializeWarning': 'pin で固定されたブリッジランタイムを選択したディストリビューションに書き込み、その以前の記録を置き換えます。古い世代はディスク上に残り、自動削除や自動更新は行いません。',
   'ssh.initiator.confirmInitialize': '初期化を確認',
   'ssh.initiator.initializing': 'WSL ブリッジを配置しています…',

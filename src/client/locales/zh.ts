@@ -342,6 +342,7 @@ export const zh = {
   'ssh.initiator.npmPath': 'npm CLI 路径（WSL 内）',
   'ssh.initiator.pathsHint': '绝对 Linux 路径；Host 会重新探测并解析符号链接，所以 `command -v node ssh npm` 的输出可以直接填入。低于 Node.js 24.22.3 或不在发行版文件系统内的路径会被拒绝。',
   'ssh.initiator.initialize': '初始化 WSL Bridge',
+  'ssh.initiator.reinitialize': '重新部署 WSL Bridge',
   'ssh.initiator.initializeWarning': '这会把受 pin 锁定的 Bridge 运行时写入所选发行版，并替换该发行版早先的记录。旧代次保留在磁盘上，不自动清理或升级。',
   'ssh.initiator.confirmInitialize': '确认初始化',
   'ssh.initiator.initializing': '正在部署 WSL Bridge…',

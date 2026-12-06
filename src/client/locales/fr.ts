@@ -343,6 +343,7 @@ export const fr = {
   'ssh.initiator.npmPath': 'Chemin du CLI npm (dans WSL)',
   'ssh.initiator.pathsHint': 'Chemins Linux absolus ; l’hôte les sonde à nouveau et résout les liens symboliques, donc la sortie de `command -v node ssh npm` convient telle quelle. Les versions antérieures à Node.js 24.22.3 ou hors du système de fichiers de la distribution sont refusées.',
   'ssh.initiator.initialize': 'Initialiser le pont WSL',
+  'ssh.initiator.reinitialize': 'Redéployer le pont WSL',
   'ssh.initiator.initializeWarning': 'Cela écrit le runtime du pont épinglé dans la distribution choisie et remplace son enregistrement précédent. Les anciennes générations restent sur le disque ; aucun nettoyage ni mise à niveau automatique.',
   'ssh.initiator.confirmInitialize': 'Confirmer l’initialisation',
   'ssh.initiator.initializing': 'Déploiement du pont WSL…',

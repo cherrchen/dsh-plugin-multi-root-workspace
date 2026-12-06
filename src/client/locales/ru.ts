@@ -343,6 +343,7 @@ export const ru = {
   'ssh.initiator.npmPath': 'Путь npm CLI (в WSL)',
   'ssh.initiator.pathsHint': 'Абсолютные пути Linux; Host повторно проверяет их и раскрывает символические ссылки, поэтому вывод `command -v node ssh npm` подходит как есть. Версии ниже Node.js 24.22.3 или пути вне файловой системы дистрибутива отклоняются.',
   'ssh.initiator.initialize': 'Инициализировать мост WSL',
+  'ssh.initiator.reinitialize': 'Повторно развернуть мост WSL',
   'ssh.initiator.initializeWarning': 'Среда моста, закреплённая pin, будет записана в выбранный дистрибутив, а его прежняя запись заменена. Старые поколения остаются на диске; автоматической очистки или обновления нет.',
   'ssh.initiator.confirmInitialize': 'Подтвердить инициализацию',
   'ssh.initiator.initializing': 'Развёртывание моста WSL…',
