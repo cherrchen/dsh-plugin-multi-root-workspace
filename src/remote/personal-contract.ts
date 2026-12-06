@@ -96,7 +96,10 @@ export const sshInitiatorViewSchema = z.object({
   selection: windowsInitiatorChoiceSchema.nullable(),
   effective: windowsInitiatorIdentitySchema.nullable(),
   status: sshRemoteStatusSchema,
+  /** Installed user distributions ∪ exact trusted rows; never paths or pins. */
   wslDistributions: z.array(z.string()),
+  /** Distribution names with a usable Bridge pin: trusted rows with a pin plus Host deployment records. */
+  initializedDistributions: z.array(z.string()),
   selectionError: z.object({ code: z.string(), message: z.string(), diagnostic: z.string().optional() }).strict().optional(),
 }).strict()
 export type SshInitiatorView = z.infer<typeof sshInitiatorViewSchema>
@@ -106,6 +109,15 @@ export const sshInitiatorSelectRequestSchema = z.object({
   choice: windowsInitiatorChoiceSchema.nullable(),
 }).strict()
 export type SshInitiatorSelectRequest = z.infer<typeof sshInitiatorSelectRequestSchema>
+
+/** One explicit Host-side Bridge deployment; the runtime paths are user input, the pin is not. */
+export const sshInitiatorInitializeRequestSchema = z.object({
+  distribution: z.string().refine(isWslDistributionName),
+  node: z.string().min(1).max(4096),
+  ssh: z.string().min(1).max(4096),
+  npm: z.string().min(1).max(4096),
+}).strict()
+export type SshInitiatorInitializeRequest = z.infer<typeof sshInitiatorInitializeRequestSchema>
 /** The dependency-repair request is deliberately empty: package names, versions, argv, cwd, and profile are Host-derived. */
 export const sshDependencyInstallRequestSchema = z.object({}).strict()
 export type SshDependencyInstallRequestPayload = z.infer<typeof sshDependencyInstallRequestSchema>

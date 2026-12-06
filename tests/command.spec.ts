@@ -22,10 +22,11 @@ import { parseFoldersCommand, renderRootsReport, revealAccepted, revealArgv } fr
 import { PANEL_CHANNEL, type PanelRequest, type RootsView } from '../src/contract.ts'
 import { SSH_SETTINGS_CHANNEL } from '../src/remote/personal-contract.ts'
 import { saveWindowsInitiatorSelection } from '../src/remote/personal/windows-initiator-selection.ts'
+import { loadWindowsBridgeDeployments } from '../src/remote/personal/windows-bridge-deployment.ts'
 import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
 import { primaryKey } from '../src/roots.ts'
 import type { RootStatus } from '../src/roots.ts'
-import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
+import { mountRegistryStack, type RegistryStack, type RegistryStackOptions } from './support/registry-stack.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason, type FixtureWorkspace } from './support/temp-workspace.ts'
 
 let fixture: FixtureWorkspace
@@ -59,10 +60,12 @@ async function mount(options: {
   config?: { dshHome?: string }
   /** Overlay onto the registry row's own config (`remoteEnvironments` etc.). */
   registry?: Parameters<typeof mountRegistryStack>[1]
+  /** TEST-ONLY registry seams (enumeration, WSL Bridge installer). */
+  stack?: RegistryStackOptions
   /** A `workspaceFiles` service face; its `search` is the seam the search endpoint calls. */
   workspaceSearch?: (scope: unknown, request: unknown, signal: AbortSignal) => Promise<unknown>
 } = {}): Promise<RegistryStack> {
-  const stack = await mountRegistryStack(storeRoot, options.registry)
+  const stack = await mountRegistryStack(storeRoot, options.registry, options.stack)
   stacks.push(stack)
   const ctx = stack.ctx
   registered.clear()
@@ -642,6 +645,9 @@ describe('the panel channel', () => {
     await mount({ withConnection: true, sessions: false,
       registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot,
         wslRuntimePaths: { 'Ubuntu 24.04': { node: '/opt/node-v24/bin/node', ssh: '/opt/ssh/bin/ssh', bridge: { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) } } } } },
+      // Without a seam the stack mounts the bare Registry and the picker would
+      // enumerate this machine's real distributions; pin the installed set.
+      stack: { listWslDistributionsForTesting: async () => [] },
     })
     const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
     const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
@@ -688,6 +694,44 @@ describe('the panel channel', () => {
     await expect(call('sshInitiatorSelect', { revision: 2, choice: null }))
       .resolves.toMatchObject({ ok: true, value: { revision: 3, selection: null } })
     await expect(call('sshConfigLink')).resolves.toMatchObject({ ok: false, error: { code: 'windows-initiator-unset' } })
+  })
+
+  it.skipIf(process.platform !== 'win32')('enumerates installed WSL distributions and records a Host-minted Bridge deployment', async () => {
+    const personalPath = join(fixture.base, 'private-wsl', 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'remote-credentials-wsl')
+    await saveWindowsInitiatorSelection(personalPath, 0, null)
+    const pinned = { id: 'a'.repeat(32), treeSha256: 'b'.repeat(64) }
+    await mount({ withConnection: true, sessions: false,
+      registry: { remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot } },
+      stack: {
+        listWslDistributionsForTesting: async () => ['Ubuntu'],
+        wslBridgeInitializerForTesting: async () => pinned,
+      },
+    })
+    const handle = handlers.get(SSH_SETTINGS_CHANNEL)!
+    const call = async (endpoint: string, payload: object = {}) => await handle(endpoint, payload, new AbortController().signal) as never as { ok: boolean; value?: any; error?: { code?: string } }
+
+    const initial = await call('status')
+    expect(initial.ok).toBe(true)
+    expect(initial.value.initiator).toMatchObject({ wslDistributions: ['Ubuntu'], initializedDistributions: [] })
+
+    const unknown = await call('sshInitiatorInitialize', { distribution: 'Debian', node: '/usr/bin/node', ssh: '/usr/bin/ssh', npm: '/usr/bin/npm' })
+    expect(unknown.ok).toBe(false)
+    expect(unknown.error?.code).toBe('wsl-distribution-untrusted')
+
+    const relativePath = await call('sshInitiatorInitialize', { distribution: 'Ubuntu', node: 'node', ssh: '/usr/bin/ssh', npm: '/usr/bin/npm' })
+    expect(relativePath.ok).toBe(false)
+    expect(relativePath.error?.code).toBe('wsl-deployment-invalid')
+
+    const deployed = await call('sshInitiatorInitialize', { distribution: 'Ubuntu', node: '/usr/bin/node', ssh: '/usr/bin/ssh', npm: '/usr/bin/npm' })
+    expect(deployed.ok).toBe(true)
+    expect(deployed.value).toMatchObject({ wslDistributions: ['Ubuntu'], initializedDistributions: ['Ubuntu'] })
+    // The view never exposes the pin, its tree hash, or the runtime paths.
+    expect(JSON.stringify(deployed.value)).not.toContain('a'.repeat(32))
+    expect(JSON.stringify(deployed.value)).not.toContain('b'.repeat(64))
+    expect(JSON.stringify(deployed.value)).not.toContain('/usr/bin/')
+    expect(loadWindowsBridgeDeployments(personalPath).deployments.Ubuntu)
+      .toEqual({ ...pinned, node: '/usr/bin/node', ssh: '/usr/bin/ssh' })
   })
 
   it.skipIf(process.platform === 'win32')('keeps the Windows initiator settings endpoint closed on POSIX', async () => {

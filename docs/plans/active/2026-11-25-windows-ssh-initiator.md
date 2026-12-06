@@ -23,11 +23,12 @@ English: [2026-11-25-windows-ssh-initiator.en.md](./2026-11-25-windows-ssh-initi
 | W2 | 产品身份解析与 Host 接线 PASS；生产代次/远端准入验收仍 BLOCKED | W1 合同稳定；Windows 共用信任边界明确 | 配置及本地文件授权/发布、后端身份、切换及多 Host 一致性用例通过；未验收的 capability 保持关闭 |
 | W3-B | BLOCKED（原生命令探针通过；Helper、流转发、SFTP、管理未验收） | W1/W2 可用；W0-B 已验证或明确限定为不可发布的开发验证 | 严格主机验证、官方 Helper RPC、TLS PSK、SFTP、管理和清理通过 Windows Node/Electron 实机与独立版本门禁 |
 | W3-C | BLOCKED（原生枚举、双发行版预检、slice 1 substrate、slice 2 合成 ACK、显式双发行版 fixture live 与收尾生命周期证据通过；生产 admission/remote-2/Settings/Electron/capability 与独立矩阵未验收） | W1/W2 可用；在所选真实发行版上验证 stdio/依赖/退出 | 显式多发行版选择与初始化、manifest ACK、管理与工具、异常清理及代次隔离通过 |
-| W4 | BLOCKED（本机回归与制品验证已运行；缺完整后端及实机验收） | W1/W2 可用；分别确认 B/C 的可验收项 | 现有 SSH Settings/i18n，完整用户旅程，真实矩阵、安装制品、回归、评审及发布决策 |
+| W4 | PASS（2026-12-06 维护者评审；证据见交付报告 W4 阶段 3 与最终收口） | W1/W2 可用；分别确认 B/C 的可验收项 | 现有 SSH Settings/i18n，完整用户旅程，真实矩阵、安装制品、回归、评审及发布决策 |
+| W5 | PASS（2026-12-06 维护者评审；证据见交付报告 W5 阶段 4 收尾与最终收口） | W4 的共同准入面可用 | Windows personal 管理面、三通道安装态验收、保护式备份/恢复与 hosted CI |
 
 各阶段记录基准 HEAD、变更面、验证环境、命令与退出码、独立评审/修复、下一阶段条件。未通过项目不标 PASS；阶段形成独立提交或记录未提交阻塞。发布能力不能由测试环境变量或默认回退打开。
 
-**发布状态（2026-12-05）**：本计划的实现已随 `v0.1.26-beta.1` 以实验性预发布交付（默认关闭、必须在设置中显式选择后端，B/C 各自独立准入且不自动回退）。各阶段判定不变：W4/W5 仍为 BLOCKED，Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN。发布前证据、遗留声明与 NOT_RUN 清单见[交付报告最终收口](./2026-11-25-windows-ssh-initiator-report.md#最终收口2026-12-05)。
+**发布状态（2026-12-05）**：本计划的实现已随 `v0.1.26-beta.1` 以实验性预发布交付（默认关闭、必须在设置中显式选择后端，B/C 各自独立准入且不自动回退）。**最终判定（2026-12-06，维护者评审）：W4 PASS、W5 PASS**；Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN，作为发布矩阵残余保留。发布前证据、遗留声明与 NOT_RUN 清单见[交付报告最终收口](./2026-11-25-windows-ssh-initiator-report.md#最终收口2026-12-05)；历史小节中的“仍 BLOCKED”保留为当时阶段的事实。
 
 ## 测试矩阵与证据
 

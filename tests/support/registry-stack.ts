@@ -64,6 +64,10 @@ export interface RegistryStackOptions {
   wslInitiatorFactoryForTesting?: typeof import('../../src/remote/initiator/wsl-bridge-runtime.ts').createWslInitiator
   /** TEST-ONLY: controlled Windows OpenSSH factory; never part of model/profile configuration. */
   windowsOpenSshFactoryForTesting?: typeof import('../../src/remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator
+  /** TEST-ONLY: installed WSL distributions the Settings picker enumerates; default is none. */
+  listWslDistributionsForTesting?: () => Promise<readonly string[]>
+  /** TEST-ONLY: the packaged WSL Bridge installer; production spawns `wsl.exe`. */
+  wslBridgeInitializerForTesting?: typeof import('../../src/remote/initiator/wsl-deployment.ts').initializeWslBridge
 }
 
 export async function mountRegistryStack(storeRoot: string, registryConfig: RegistryConfig = {}, options: RegistryStackOptions = {}): Promise<RegistryStack> {
@@ -89,9 +93,19 @@ export async function mountRegistryStack(storeRoot: string, registryConfig: Regi
   const loadRemoteManifest = options.allowUserOwnedRemoteManifestForTesting === true
     ? (path: string) => loadDeploymentManifest(path, { allowUserOwnedForTesting: true })
     : options.useDeploymentManifestForTesting === true ? loadDeploymentManifest : undefined
-  const Registry = loadRemoteManifest === undefined && options.wslInitiatorFactoryForTesting === undefined && options.windowsOpenSshFactoryForTesting === undefined ? MultiRootRegistry : class DeploymentFixtureRegistry extends MultiRootRegistry {
+  const Registry = loadRemoteManifest === undefined && options.wslInitiatorFactoryForTesting === undefined
+    && options.windowsOpenSshFactoryForTesting === undefined && options.listWslDistributionsForTesting === undefined
+    && options.wslBridgeInitializerForTesting === undefined
+    ? MultiRootRegistry : class DeploymentFixtureRegistry extends MultiRootRegistry {
     constructor(scope: Context, config: RegistryConfig) {
-      super(scope, config, { loadRemoteManifest, wslInitiatorFactory: options.wslInitiatorFactoryForTesting, windowsOpenSshFactory: options.windowsOpenSshFactoryForTesting })
+      super(scope, config, {
+        loadRemoteManifest,
+        wslInitiatorFactory: options.wslInitiatorFactoryForTesting,
+        windowsOpenSshFactory: options.windowsOpenSshFactoryForTesting,
+        // Tests never enumerate the developer machine's real distributions.
+        listWslDistributions: options.listWslDistributionsForTesting ?? (async () => []),
+        wslBridgeInitializer: options.wslBridgeInitializerForTesting,
+      })
     }
   }
   const registryFiber = await ctx.plugin(

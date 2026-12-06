@@ -56,9 +56,9 @@ import {
   type RemoteTransferView,
   type RemotesView,
 } from './remote/panel-contract.ts'
-import { parseSshCall, parseSshSettingsCall, SSH_SETTINGS_CHANNEL, type SshSettingsView, SSH_ENDPOINTS, type SshEndpoint, sshInitiatorSelectRequestSchema } from './remote/personal-contract.ts'
+import { parseSshCall, parseSshSettingsCall, SSH_SETTINGS_CHANNEL, type SshSettingsView, SSH_ENDPOINTS, type SshEndpoint, sshInitiatorSelectRequestSchema, sshInitiatorInitializeRequestSchema } from './remote/personal-contract.ts'
 import { handlePersonalEndpoint } from './remote/personal-endpoints.ts'
-import { selectWindowsInitiator, windowsInitiatorView } from './remote/initiator/settings.ts'
+import { initializeWindowsWslBridge, selectWindowsInitiator, windowsInitiatorView } from './remote/initiator/settings.ts'
 import { prepareWindowsPersonalStore } from './remote/personal/windows-store-migration.ts'
 import { HelperInstallError } from './remote/personal/helper-error.ts'
 import { captureSshProfile, inspectSshProfile } from './compat/ssh-profile.ts'
@@ -919,7 +919,8 @@ async function dispatchPanelRequest(
             logger: ctx.logger,
           })
           : { state: 'ready' as const, migrated: false }
-        const projected = windowsInitiatorView(registry)
+        const installed = process.platform === 'win32' ? await registry.windowsWslDistributions() : []
+        const projected = windowsInitiatorView(registry, installed)
         const initiator = projected !== undefined && preparation.state === 'refused' && projected.selectionError === undefined
           ? { ...projected, selectionError: { code: preparation.code, message: preparation.reason, diagnostic: preparation.diagnostic } }
           : projected
@@ -940,6 +941,11 @@ async function dispatchPanelRequest(
         const parsed = sshInitiatorSelectRequestSchema.safeParse(payload)
         if (!parsed.success) return { ok: false, error: { code: 'panel/bad-request', message: 'the sshInitiatorSelect request is invalid', details: {} } }
         return { ok: true, value: await selectWindowsInitiator(registry, parsed.data) }
+      }
+      if (endpoint === 'sshInitiatorInitialize') {
+        const parsed = sshInitiatorInitializeRequestSchema.safeParse(payload)
+        if (!parsed.success) return { ok: false, error: { code: 'panel/bad-request', message: 'the sshInitiatorInitialize request is invalid', details: {} } }
+        return { ok: true, value: await initializeWindowsWslBridge(registry, parsed.data) }
       }
       const call = parseSshSettingsCall(endpoint, payload)
       if (!call.ok) return { ok: false, error: { code: 'panel/bad-request', message: call.message, details: {} } }

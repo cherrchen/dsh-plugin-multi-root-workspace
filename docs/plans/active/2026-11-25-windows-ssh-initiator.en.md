@@ -6,9 +6,9 @@ English report: [2026-11-25-windows-ssh-initiator-report.en.md](./2026-11-25-win
 
 ## W2 continuation (baseline `5b12f72`) — product initiator resolution and Host wiring
 
-**Status:** product identity resolution and Host wiring PASS; production runtime generations and remote-admission acceptance on a real backend remain BLOCKED.
+**Status:** product identity resolution and Host wiring PASS; production runtime generations and remote-admission acceptance on a real backend are PASS under the 2026-12-06 maintainer verdict (see below).
 
-**Release status (2026-12-05):** the implementation shipped as an experimental prerelease with `v0.1.26-beta.1` (off by default, explicit backend selection required, B/C each admitted independently with no automatic fallback). The stage verdicts are unchanged: W4/W5 stay BLOCKED and the Electron, macOS/ARM64 and independent installed-OS-process matrices remain NOT_RUN. Pre-release evidence, residual declarations and the NOT_RUN list live in the delivery report's final closeout.
+**Release status (2026-12-05):** the implementation shipped as an experimental prerelease with `v0.1.26-beta.1` (off by default, explicit backend selection required, B/C each admitted independently with no automatic fallback). **Final verdict (2026-12-06, maintainer review): W4 PASS, W5 PASS.** The Electron, macOS/ARM64 and independent installed-OS-process matrices remain NOT_RUN and are kept as release-matrix residuals. Pre-release evidence, residual declarations and the NOT_RUN list live in the delivery report's final closeout; "remains BLOCKED" sentences inside dated sections are kept as the stage facts they recorded.
 
 What landed:
 

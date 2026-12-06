@@ -1,7 +1,7 @@
 import { TextDecoder } from 'node:util'
 import { win32 } from 'node:path'
 import { windowsSystem32 } from './windows-openssh.ts'
-import { isWslDistributionName } from './identity.ts'
+import { isWslDistributionName, isWslUserDistribution } from './identity.ts'
 
 export function wslExecutable(systemRoot?: string): string {
   return win32.join(windowsSystem32(systemRoot), 'wsl.exe')
@@ -25,10 +25,6 @@ export function parseWslDistributions(stdout: Uint8Array): readonly string[] {
   return names
 }
 
-/** System-owned runtime distributions are never selectable user Linux installations. */
-export function isWslUserDistribution(name: string): boolean {
-  return isWslDistributionName(name) && !/^(?:docker-desktop(?:-data)?|rancher-desktop(?:-data)?|podman-machine(?:-.*)?)$/iu.test(name)
-}
 
 /**
  * Parse the selected row of `--list --verbose` by column separation alone.
@@ -55,6 +51,8 @@ export function parseWslDistributionVersion(stdout: Uint8Array, selected: string
   if (version === undefined) throw malformed()
   return version
 }
+
+export { isWslUserDistribution }
 
 export function wslExecArgs(
   distributions: readonly string[], selected: string, command: readonly [string, ...string[]],

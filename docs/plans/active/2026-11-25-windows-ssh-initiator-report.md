@@ -963,7 +963,7 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 
 - **Hosted CI 闭环**：修复前的 [run 47485672630](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47485672630) 在 6 个 Windows verify 组各失败 1 例（归因与修复见上一节）；修复提交 `cfe9a80` 推送后重派发 [run 47491668283](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/47491668283)，结论 **success**：**34/34 jobs 成功（含 `gate`）**，0 个非成功作业，headSha `cfe9a8075afcae72af577f3b336682270326995d`；run 证据 JSON SHA-256 `4c655b688a756a5d5b2fba77d3644bc3fb871701a96da14462e4f9ab6a600850`。
 - **W5 三项真实门槛的证据落点**（只指路、不复制）：① 三通道安装态（B、C Ubuntu、C Debian 各自独立 accepted：18 个 RPC 方法、工具字节级往返、解绑/删除/重绑）与 C live 回归，见「W5 阶段 4 收尾：C 私有 Helper I/O 与安装态验收」；② 密码 sshd 与远端最小编辑 7/7（前文历史节）与本机保护式备份/恢复 14/14，见「本机保护式备份/恢复独立核对」；③ Windows 安全/竞态矩阵 357 PASS、本地全门禁 exit 0、`pnpm test` 2,997 PASS、Debian 原生全量 3,300 PASS，见「最终候选 Windows 安全/竞态、原生全量与本地门禁」。
-- **不作阶段判定**：本节只记录证据完备性与 CI 闭环；W5 各阶段是否 PASS 属维护者评审职权（计划规则：未通过项目不标 PASS）。本账本不改动计划阶段状态，也不以测试环境变量或默认回退打开任何发布能力。
+- **阶段判定**：本节只记录证据完备性与 CI 闭环；W5 各阶段是否 PASS 属维护者评审职权（计划规则：未通过项目不标 PASS）。维护者已于 2026-12-06 判定 **W4 PASS、W5 PASS**（见文末“最终判定”）；本账本不以测试环境变量或默认回退打开任何发布能力，NOT_RUN 矩阵仍保留。
 - **遗留声明**（详见各节，此处只列名目）：macOS、ARM64、Electron B/C、独立 installed OS 进程、GUI 人工 i18n 审查仍 **NOT_RUN**；B 的一次 SSH exit 255、一次 `panel/internal` 与 C 的一次 `sshHelperInstall` 超时均**未复现、未定因、未并案**；保护式备份/恢复有一处按设计记录的非拒绝语义（字节相同的备份对象替换仍可恢复，receipt 以字节而非对象身份见证备份）。
 - **评审交付**：分支 `feat/windows-ssh-initiator` 以 Draft PR 提交维护者评审。
 - **Draft PR**：[#88](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/88)（base `main`，head `feat/windows-ssh-initiator`，创建时 head `7b03b8e`；保持 Draft，未请求 reviewer、未 ready-for-review、未合并；生产 capability 保持 fail-closed）。
@@ -974,4 +974,14 @@ C 的托管浏览仅向当前 guest 发送所引用私钥与精确的主机钥�
 - **复现与修复**：以真实 `serveWslBridge` 加合成 manager 顺序执行 33 条已完成命令，修复前第 33 条被拒绝，修复后 33/33 接受；同时 32 个仍在运行的进程仍拒绝第 33 个。服务端只把未退出的进程计入并发预算（`activeProcesses()`），已退出条目保留到 `process.dispose` 以供退出确认，并以 `MAX_RETAINED_PROCESSES = MAX_PROCESSES × 4` 有界驱逐；`process.dispose` 对未知令牌幂等。运行时在输出快照收集与退出确认都应答后立即发送 `process.dispose`，30 秒仅作为调用方从不请求确认时的兜底；已释放令牌的后续确认返回已记录结果（同一轮的取消仍返回 false）。容量拒绝使用稳定错误码 `too-many-active-processes`。
 - **回归**：`tests/wsl-bridge-runtime.spec.ts` 新增 3 条用例（已完成进程不占并发预算、确认后释放令牌、在线并发上限仍生效）；该文件 **55/55 通过**；`windows-ssh-initiator-host`、`windows-remote-admission`、`wsl-deployment` 与 `remote-exec`（本平台跳过）合计 **50 通过 / 40 跳过 / 0 失败**；`typecheck`、`lint` 与 `docs:check` exit 0。完整 `pnpm test` 在本机复跑为 2,997 通过 / 677 跳过 / 3 失败；已辨识的失败属本 PR 已记录的本机环境类（工作区 `.dsh-smoke` 夹具触发 `ReplaceFileW EIO 1175`），未改断言、超时与跳过规则；修正环境后的完整绿跑以 hosted CI 为准。
 
-\n## 发布（2026-12-05）\n\nPR [#88](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/88) 已由维护者合入 （squash 提交 ），并随  以实验性预发布交付：能力默认关闭、必须在设置中显式选择后端，B/C 各自独立准入且不自动回退，远端目标仍只支持 Linux/macOS。本报告此前的阶段判定、遗留声明与 NOT_RUN 清单不因发版改变：W4/W5 仍为 BLOCKED，Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN。\n
+
+## 发布（2026-12-05）
+
+PR [#88](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/88) 已由维护者合入 （squash 提交 ），并随  以实验性预发布交付：能力默认关闭、必须在设置中显式选择后端，B/C 各自独立准入且不自动回退，远端目标仍只支持 Linux/macOS。本报告此前记录的阶段事实与 NOT_RUN 清单不因发版改变；2026-12-06 维护者评审将 **W4/W5 判定为 PASS**（见文末“最终判定”），Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN。
+
+
+## 最终判定（2026-12-06，维护者评审）
+
+W4 与 W5 判定为 **PASS**。依据是[最终收口](#最终收口2026-12-05)记录的证据完备性与 CI 闭环：三通道安装态验收（B、C Ubuntu、C Debian 各自独立 accepted：18 个 RPC 方法、工具字节级往返、解绑/删除/重绑）与 C live 回归；本机保护式备份/恢复 14/14；Windows 安全/竞态矩阵 357 PASS；`pnpm test` 2,997 PASS；Debian 原生全量 3,300 PASS；hosted CI 34/34 成功。
+
+历史小节中的“仍 BLOCKED”是各自日期的阶段事实，不回溯改写。保留的 NOT_RUN 矩阵为 Electron B/C、macOS、ARM64、独立 installed OS 进程与 GUI 人工 i18n 审查；它们不改变 W4/W5 的阶段判定，仍作为发布矩阵的残余项管理。

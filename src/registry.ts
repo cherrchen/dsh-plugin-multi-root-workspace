@@ -69,6 +69,8 @@ import { effectiveRootAccess } from './contract.ts'
 import type { LocalDestinationAuthority } from './remote/local-sink.ts'
 import { inspectSshProfile } from './compat/ssh-profile.ts'
 import { RemoteControlPlane, type RemoteConfig } from './remote/plane.ts'
+import { loadWindowsBridgeDeployments } from './remote/personal/windows-bridge-deployment.ts'
+import { enumerateWslDistributions } from './remote/initiator/wsl-runtime.ts'
 import { WindowsScanTokens } from './remote/personal/windows-management-environments.ts'
 import type { loadDeploymentManifest } from './remote/manifest.ts'
 import { parseRemoteArguments, REMOTE_MUTATION_BUDGET_MS, remoteAdmitSchema, remoteSnapshotSchema, type RemoteMethod } from './remote/protocol.ts'
@@ -509,7 +511,7 @@ export class MultiRootRegistry extends Service {
    * @param ctx - the host context; `storage` and `multiRootScope` are injected.
    * @param config - the patch row's `sharedStorageRoot`, `leasePath`, and `maxAdditionalRoots`.
    */
-  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator; windowsOpenSshFactory?: typeof import('./remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator } = {}) {
+  constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator; windowsOpenSshFactory?: typeof import('./remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator; listWslDistributions?: () => Promise<readonly string[]>; wslBridgeInitializer?: typeof import('./remote/initiator/wsl-deployment.ts').initializeWslBridge } = {}) {
     super(ctx, 'multiRootRegistry')
     this.authorityStorageContext = ctx
     this.leasePath = config.leasePath
@@ -518,6 +520,8 @@ export class MultiRootRegistry extends Service {
       ? config.promptsRoot
       : undefined
     this.remoteConfig = config.remoteEnvironments
+    this.listWslDistributions = internals.listWslDistributions
+    this.wslBridgeInitializer = internals.wslBridgeInitializer
     this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest, internals.wslInitiatorFactory, internals.windowsOpenSshFactory, () => inspectSshProfile(ctx).gate)
     this.recovery = new RecoveryScheduler({
       enabled: config.backgroundRecovery !== false,
@@ -1688,6 +1692,15 @@ export class MultiRootRegistry extends Service {
    * serves as their live default.
    */
   private readonly remoteConfig: RemoteConfig | undefined
+  /** TEST-ONLY seam: the enumeration the Settings picker reads. */
+  private readonly listWslDistributions: (() => Promise<readonly string[]>) | undefined
+  /** TEST-ONLY seam: the packaged Bridge installer. */
+  private readonly wslBridgeInitializer: typeof import('./remote/initiator/wsl-deployment.ts').initializeWslBridge | undefined
+
+  /** TEST-ONLY: the injected installer, or `undefined` in production. */
+  get deployWslBridge(): typeof import('./remote/initiator/wsl-deployment.ts').initializeWslBridge | undefined {
+    return this.wslBridgeInitializer
+  }
 
   get remoteEnabled(): boolean {
     return this.remotePlane.enabled
@@ -1761,6 +1774,39 @@ export class MultiRootRegistry extends Service {
   /** Exact WSL distribution names with a trusted runtime row; paths and pins never leave the Host. */
   get remoteWslRuntimeDistributions(): readonly string[] {
     return Object.keys(this.remoteConfig?.wslRuntimePaths ?? {})
+  }
+
+  /**
+   * Distribution names with a usable Bridge pin: Host deployment records plus
+   * trusted rows that declare one. An untrusted record is reported through
+   * the plane's resolution state, so the picker only loses its deployed hint.
+   */
+  get remoteWslBridgeDistributions(): readonly string[] {
+    const fromConfig = Object.entries(this.remoteConfig?.wslRuntimePaths ?? {})
+      .filter(([, row]) => row.bridge !== undefined)
+      .map(([distribution]) => distribution)
+    const path = this.remoteConfig?.personalPath
+    if (process.platform !== 'win32' || path === undefined) return fromConfig
+    try {
+      return [...new Set([...Object.keys(loadWindowsBridgeDeployments(path).deployments), ...fromConfig])]
+    } catch {
+      return fromConfig
+    }
+  }
+
+  /**
+   * Read-only installed WSL user distributions for the Settings picker. A
+   * missing WSL or a failed read is the empty list; no distribution is ever
+   * started by this call.
+   * @returns the installed user distributions, or `[]` when unavailable.
+   */
+  async windowsWslDistributions(): Promise<readonly string[]> {
+    if (process.platform !== 'win32') return []
+    try {
+      return this.listWslDistributions === undefined ? await enumerateWslDistributions() : await this.listWslDistributions()
+    } catch {
+      return []
+    }
   }
 
   /**

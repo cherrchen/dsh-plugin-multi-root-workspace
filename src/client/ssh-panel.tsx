@@ -59,7 +59,7 @@ type CredentialMode = 'alias' | 'managed'
  * cover the dialogs' own scan/save/credential flows.
  */
 type ManageOp =
-  | { readonly kind: 'scan' | 'save' | 'credential' | 'initiator' }
+  | { readonly kind: 'scan' | 'save' | 'credential' | 'initiator' | 'initialize' }
   | { readonly kind: 'remove' | 'helper' | 'accessKey' | 'link'; readonly id?: string }
 
 /** Whether the pending op is the row-scoped kind targeting this environment. */
@@ -664,10 +664,12 @@ function initiatorChoiceKey(choice: WindowsInitiatorChoiceView | null): string {
   return choice.kind === 'windows-openssh' ? 'windows-openssh' : `wsl:${choice.distribution}`
 }
 
-function decodeInitiatorChoice(key: string): WindowsInitiatorChoiceView | null {
+function decodeInitiatorChoice(key: string): WindowsInitiatorChoiceView | null | undefined {
   if (key === 'none') return null
   if (key === 'windows-openssh') return { kind: 'windows-openssh' }
-  return { kind: 'wsl', distribution: key.slice(4) }
+  // A kind-only draft (no distribution chosen yet) is not a submittable choice.
+  const distribution = key.slice(4)
+  return distribution === '' ? undefined : { kind: 'wsl', distribution }
 }
 
 function initiatorLabel(choice: WindowsInitiatorChoiceView | null, t: Translate): string {
@@ -705,6 +707,12 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
   const [aliases, setAliases] = useState<readonly string[]>([])
   const [initiatorView, setInitiatorView] = useState<SshInitiatorView | undefined>(props.initiator)
   const [initiatorChoice, setInitiatorChoice] = useState<string | undefined>(undefined)
+  const [initNode, setInitNode] = useState('/usr/bin/node')
+  const [initSsh, setInitSsh] = useState('/usr/bin/ssh')
+  const [initNpm, setInitNpm] = useState('/usr/bin/npm')
+  const [initConfirm, setInitConfirm] = useState<string | undefined>(undefined)
+  const [reinitOpen, setReinitOpen] = useState<string | undefined>(undefined)
+  const [initError, setInitError] = useState<PanelError | undefined>(undefined)
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { setTab(props.initialTab) }, [props.initialTab])
@@ -947,6 +955,7 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
   const applyInitiator = async (): Promise<void> => {
     if (props.settings === undefined || initiatorView === undefined || initiatorChoice === undefined) return
     const choice = decodeInitiatorChoice(initiatorChoice)
+    if (choice === undefined) return
     const requestId = ++stateRequest.current
     setPending({ kind: 'initiator' })
     try {
@@ -967,22 +976,66 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
     }
   }
 
+  const applyInitialize = async (distribution: string): Promise<void> => {
+    if (props.settings === undefined) return
+    const requestId = ++stateRequest.current
+    setPending({ kind: 'initialize' })
+    setInitError(undefined)
+    try {
+      const next = await props.settings.initializeInitiator({
+        distribution, node: initNode.trim(), ssh: initSsh.trim(), npm: initNpm.trim(),
+      })
+      if (!current() || requestId !== stateRequest.current) return
+      setInitiatorView(next)
+      setInitConfirm(undefined)
+      setReinitOpen(undefined)
+      setError(undefined)
+      props.onChanged()
+    } catch (cause: unknown) {
+      const failure = cause instanceof PanelError ? cause : new PanelError('unavailable', String(cause))
+      if (current() && requestId === stateRequest.current) setInitError(failure)
+    } finally {
+      if (current()) setPending(undefined)
+    }
+  }
+
   const renderInitiator = (): ReactNode => {
     if (props.settings === undefined || initiatorView === undefined) return <p className="mrfw-note">{t('ssh.initiator.unavailable')}</p>
     const currentKey = initiatorChoiceKey(initiatorView.selection)
     const draftKey = initiatorChoice ?? currentKey
+    const draftKind = draftKey === 'windows-openssh' ? 'windows-openssh' : draftKey.startsWith('wsl:') ? 'wsl' : 'none'
+    const distribution = draftKind === 'wsl' ? draftKey.slice(4) : ''
+    const distributions = initiatorView.wslDistributions
+    const initialized = distribution !== '' && initiatorView.initializedDistributions.includes(distribution)
     const dirty = draftKey !== currentKey
-    const items = [
-      { id: 'none', label: t('ssh.initiator.unset') },
-      { id: 'windows-openssh', label: t('ssh.initiator.windowsOpenssh') },
-      ...initiatorView.wslDistributions.map(distribution => ({ id: `wsl:${distribution}`, label: t('ssh.initiator.wsl', { distribution }) })),
+    const choosable = draftKind !== 'wsl' || distribution !== ''
+    const kindItems = [
+      { id: 'none' as const, label: t('ssh.initiator.unset') },
+      { id: 'windows-openssh' as const, label: t('ssh.initiator.windowsOpenssh') },
+      { id: 'wsl' as const, label: t('ssh.initiator.kindWsl') },
     ]
+    const chooseKind = (kind: 'none' | 'windows-openssh' | 'wsl'): void => {
+      setInitError(undefined)
+      if (kind === 'none') { setInitiatorChoice('none'); return }
+      if (kind === 'windows-openssh') { setInitiatorChoice('windows-openssh'); return }
+      const keep = distribution !== '' && distributions.includes(distribution) ? distribution : distributions[0] ?? ''
+      setInitiatorChoice(`wsl:${keep}`)
+    }
+    const pendingInit = pending?.kind === 'initialize'
     return <section className="mrfw-sshSettingsInventory">
       <div className="mrfw-sshForm">
         <Field label={t('ssh.initiator.select')} hint={t('ssh.initiator.selectHint')}>
-          <SshPicker label={t('ssh.initiator.select')} value={draftKey} items={items} disabled={busy}
-            onChange={value => setInitiatorChoice(value)} />
+          <SshPicker label={t('ssh.initiator.select')} value={draftKind} items={kindItems} disabled={busy}
+            onChange={chooseKind} />
         </Field>
+        {draftKind === 'wsl' ? (
+          <Field label={t('ssh.initiator.distribution')} hint={distributions.length === 0 ? t('ssh.initiator.distributionsEmpty') : t('ssh.initiator.distributionHint')}>
+            <SshPicker label={t('ssh.initiator.distribution')} value={distribution}
+              items={distributions.map(name => ({ id: name, label: name }))}
+              disabled={busy || distributions.length === 0}
+              onChange={value => { setInitError(undefined); setInitiatorChoice(`wsl:${value}`) }} />
+          </Field>
+        ) : null}
         <div className="mrfw-sshSettingsFacts">
           <span>{t('ssh.initiator.stored', { value: initiatorLabel(initiatorView.selection, t) })}</span>
           <span>{t('ssh.initiator.effective', { value: initiatorView.effective === null ? t('ssh.initiator.noneEffective') : initiatorLabel(initiatorView.effective.kind === 'wsl' ? { kind: 'wsl', distribution: initiatorView.effective.distribution } : { kind: 'windows-openssh' }, t) })}</span>
@@ -995,12 +1048,69 @@ export function SshManagementDialog(props: SshManagementDialogProps): ReactNode 
           const detail = storeDiagnosticText(failure.diagnostic, t)
           return <p className="mrfw-note" role="alert">{detail === undefined ? base : `${base} ${detail}`}</p>
         })()}
+        {draftKind === 'wsl' && distribution !== '' ? (
+          <div className="mrfw-sshArea">
+            <div className="mrfw-sshSettingsFacts">
+              <span>{t('ssh.initiator.bridgeState', { value: initialized ? t('ssh.initiator.bridgeReady') : t('ssh.initiator.bridgeMissing') })}</span>
+            </div>
+            {initialized ? (
+              <>
+                <p className="mrfw-note">{t('ssh.initiator.bridgeReadyHint')}</p>
+                {reinitOpen === distribution ? null : (
+                  <Button variant="outline" size="sm" disabled={busy}
+                    onClick={() => { setInitError(undefined); setReinitOpen(distribution) }}>{t('ssh.initiator.reinitialize')}</Button>
+                )}
+              </>
+            ) : null}
+            {!initialized || reinitOpen === distribution ? <>
+              <p className="mrfw-note">{t('ssh.initiator.bridgeHint')}</p>
+              <div className="mrfw-sshGrid">
+                <Field label={t('ssh.initiator.nodePath')}>
+                  <Input className="mrfw-sshInput" aria-label={t('ssh.initiator.nodePath')} placeholder="/usr/bin/node"
+                    value={initNode} disabled={busy} onChange={event => setInitNode(event.currentTarget.value)} />
+                </Field>
+                <Field label={t('ssh.initiator.sshPath')}>
+                  <Input className="mrfw-sshInput" aria-label={t('ssh.initiator.sshPath')} placeholder="/usr/bin/ssh"
+                    value={initSsh} disabled={busy} onChange={event => setInitSsh(event.currentTarget.value)} />
+                </Field>
+                <Field label={t('ssh.initiator.npmPath')} hint={t('ssh.initiator.pathsHint')}>
+                  <Input className="mrfw-sshInput" aria-label={t('ssh.initiator.npmPath')} placeholder="/usr/bin/npm"
+                    value={initNpm} disabled={busy} onChange={event => setInitNpm(event.currentTarget.value)} />
+                </Field>
+              </div>
+              {initError === undefined ? null : (() => {
+                const key = errorKeyOf(initError.code)
+                const base = key === 'error.fallback' ? t('ssh.initiator.initializeError', { code: initError.code }) : t(key)
+                return <p className="mrfw-note" role="alert">{base}</p>
+              })()}
+              {initConfirm === distribution ? (
+                <div className="mrfw-alert" role="note">
+                  <p className="mrfw-note">{t('ssh.initiator.initializeWarning')}</p>
+                  {pendingInit ? <StatusLine state="ongoing">{t('ssh.initiator.initializing')}</StatusLine> : null}
+                  <div className="mrfw-sshRowActions">
+                    <Button variant="primary" size="sm" disabled={busy} loading={pendingInit}
+                      onClick={() => { void applyInitialize(distribution) }}>{t('ssh.initiator.confirmInitialize')}</Button>
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => setInitConfirm(undefined)}>{t('ssh.cancel')}</Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mrfw-sshRowActions">
+                  <Button variant="outline" size="sm" disabled={busy}
+                    onClick={() => { setInitError(undefined); setInitConfirm(distribution) }}>{t('ssh.initiator.initialize')}</Button>
+                  {reinitOpen === distribution ? (
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => setReinitOpen(undefined)}>{t('ssh.cancel')}</Button>
+                  ) : null}
+                </div>
+              )}
+            </> : null}
+          </div>
+        ) : null}
         {dirty ? (
           <div className="mrfw-alert" role="note">
             <p className="mrfw-note">{t('ssh.initiator.switchWarning')}</p>
             {pending?.kind === 'initiator' ? <StatusLine state="ongoing">{t('ssh.pending.initiator')}</StatusLine> : null}
             <div className="mrfw-sshRowActions">
-              <Button variant="primary" size="sm" disabled={busy} loading={pending?.kind === 'initiator'} onClick={() => { void applyInitiator() }}>{t('ssh.initiator.confirmSwitch')}</Button>
+              <Button variant="primary" size="sm" disabled={busy || !choosable} loading={pending?.kind === 'initiator'} onClick={() => { void applyInitiator() }}>{t('ssh.initiator.confirmSwitch')}</Button>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setInitiatorChoice(undefined)}>{t('ssh.cancel')}</Button>
             </div>
           </div>

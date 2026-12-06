@@ -249,7 +249,11 @@ function scanTree(root, device) {
 function install(payload) {
   const envelope = parseEnvelope()
   const { parent, root, homeDevice } = deploymentRoot(payload)
-  assertCanonicalFile(payload.npmCli, false)
+  // `command -v npm` normally names a symlink into the npm package; resolve it
+  // before the canonical-file proof so the documented onboarding path works.
+  // The resolved target still has to be a regular, canonical ext4 file.
+  const npmCli = fs.realpathSync(payload.npmCli)
+  assertCanonicalFile(npmCli, false)
   prepareFreshGeneration(parent, root, homeDevice)
   writeOwnerFile(path.join(root, 'bridge.js'), envelope.entry)
   writeOwnerFile(path.join(root, 'package.json'), envelope.packageJson)
@@ -258,7 +262,7 @@ function install(payload) {
   writeOwnerFile(path.join(root, 'npm-globalconfig'), '')
   const before = fs.readFileSync(path.join(root, 'package-lock.json'))
   const result = spawnSync(process.execPath, [
-    payload.npmCli,
+    npmCli,
     'ci',
     '--ignore-scripts',
     '--include=optional',
