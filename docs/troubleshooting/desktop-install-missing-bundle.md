@@ -31,7 +31,7 @@ DSH Desktop 的**插件**页安装本插件后，出现下面任意一组：
 
 运行中启用 bundle 时，宿主走的是热重组。从 Loader 的实现看，`EntryGroup.update` 会并行处理所有新行和已存在行：旧 `fs-sandbox` / `sandbox` 行收到 `disabled: true` 后开始 dispose，但 Cordis 的 Fiber 要等所有依赖者卸载后才释放 service；与此同时，新插入的 `multi-root-fs` / `multi-root-sandbox` 已经开始注册 `fs` / `sandbox`。旧 service 还在，Cordis 便以重复注册拒绝。错误里的 `<SandboxedFileSystem>` 和 `<LocalSandboxProvider>` 正是旧行拥有的实现，不是本插件重复插入。
 
-这是宿主热重组的执行顺序问题，不是两个 provider 类的实现缺陷；`v0.1.18` 到 `v0.1.26-beta.3` 的 provider 替换补丁没有变化。
+这是宿主热重组的执行顺序问题，不是两个 provider 类的实现缺陷；`v0.1.18` 到 `v0.1.26` 的 provider 替换补丁没有变化。
 
 ### bundle 登记消失的实际写入者
 
@@ -57,7 +57,7 @@ dsh plugin --profile desktop remove @dsh-electron/dsh-plugin-multi-root-workspac
 dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.26-beta.3
 ```
 
-确认 `dsh.profile.bundles` 出现本包后再打开 Desktop。完整步骤见 [README §安装](../../README.md#安装)的 DSH Desktop 小节。
+确认 `dsh.profile.bundles` 出现本包后再打开 Desktop。完整步骤见 [README `安装](../../README.md#安装)的 DSH Desktop 小节。
 
 隔离验证（临时 `desktop` profile + Desktop 自带 CLI）确认了这个恢复路径：安装中断后重跑 `add` 退出 0，但 `dsh.profile.bundles` 仍为空；执行 `remove` + `add` 后才写入本包。当时的首次安装还因 `koffi` 的构建授权失败；`0.1.21` 起 koffi 由宿主提供，这一步不再出现。
 
@@ -100,6 +100,6 @@ multi-root-command (@dsh-electron/dsh-plugin-multi-root-workspace/command): pend
 
 ## 相关
 
-- [README §安装](../../README.md#安装)（Desktop 恢复步骤与 CLI 参数）
+- [README `安装](../../README.md#安装)（Desktop 恢复步骤与 CLI 参数）
 - [安装停在构建授权](./install-stops-at-build-approval.md)（“重跑 add 不激活”的同一恢复形态）
 - [ADR-0001：provider replacement scope](../decisions/ADR-0001-provider-replacement-scope.md)

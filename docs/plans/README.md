@@ -40,7 +40,7 @@ active：
 
 - [Windows SSH 发起端 W0–W5](./active/2026-11-25-windows-ssh-initiator.md) — 随 `v0.1.26-beta.1` 以实验性预发布交付（默认关闭、显式选择后端）：原生 Windows Node/Electron Host 的两个独立 SSH 发起端（B：系统 OpenSSH、无 WSL；C：用户显式选择的 WSL 发行版及其 SSH 环境），目标仅 Linux/macOS，原生 Host 仍负责 Registry、准入、工具与本地数据 I/O；W4/W5 阶段判定为 PASS（2026-12-06 维护者评审），受限矩阵见计划与[交付报告](./active/2026-11-25-windows-ssh-initiator-report.md)。
 
-- [Windows WSL 直接接入](./active/2026-12-06-windows-wsl-direct-init.md) — 已随 `v0.1.26-beta.3` 发版（实验性、默认关闭）：设置内只读枚举已安装用户 WSL 发行版并与受信 `wslRuntimePaths` 行合并、两级选择（后端类型 → 发行版），Host 经固定 `wsl.exe` bootstrap 引导部署包内锁定的 Bridge 并写入受保护部署记录；C8（加连接 + 登记远端根 + 工具往返）与 C Link／managed 凭据限制保留为未覆盖项，证据见计划。
+- [Windows WSL 直接接入](./active/2026-12-06-windows-wsl-direct-init.md) — 已随 `v0.1.26-beta.3` 发版（实验性、默认关闭）：设置内只读枚举已安装用户 WSL 发行版并与受信 `wslRuntimePaths` 行合并、两级选择（后端类型 → 发行版），Host 经固定 `wsl.exe` bootstrap 引导部署包内锁定的 Bridge 并写入受保护部署记录；C8（加连接 + 登记远端根 + 工具往返）与 C Link／managed 凭据限制保留为未覆盖项，证据见计划。`v0.1.26` 是 0.1.26 线首个稳定版，收束三个 beta 的 Windows SSH 发起端、WSL 直接接入、个人存储修复与 DSH `0.2.3-alpha.4` 支持；SSH 仍为实验性、默认关闭，Windows 目标仍不支持。
 
 
 

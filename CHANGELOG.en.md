@@ -8,6 +8,23 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
+## [0.1.26] - 2026-12-07
+
+This is the first stable release of the `0.1.26` line, graduating the full `v0.1.26-beta.1`–`v0.1.26-beta.3` content. Personal SSH on the Windows Host ships as an experimental, default-off capability: users can select Windows OpenSSH or a WSL2 distribution, enumerate installed distributions in Settings, and run a guided deployment of the version-locked Bridge; personal configuration, bindings, and credentials use protected NTFS I/O. The exact-support contract advances to DSH `0.2.3-alpha.4` (29 exact releases, an eight-release SSH matrix, and a fourteen-release Auto Review joint set). The upstream Session package split affects only test fixtures, and optional non-local tool dispatch is refused fail-closed wherever it would bypass the plugin fences. The Windows store first-start and legacy-store migration fixes are included, as are the WSL npm-symlink and redeployment fixes. There are no incompatible changes to configuration formats, protocols, or default behavior: SSH stays experimental and off by default, and behavior without SSH matches `v0.1.25`. The Windows initiator W4/W5 stage verdicts are PASS, but the Electron, macOS/ARM64, and independent installed OS process matrices remain NOT_RUN, and Windows remote targets remain unsupported; see the [delivery report](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md) and [WSL direct-onboarding plan](./docs/plans/active/2026-12-06-windows-wsl-direct-init.md). The per-beta prerelease notes remain below.
+
+### Added
+
+- **SSH initiators for the native Windows Host (experimental, off by default)**: B (fixed System32 OpenSSH) and C (the selected WSL2 distribution's Bridge) each verify their own evidence and never fall back to each other. Settings enumerates installed user distributions read-only, offers a two-level backend/distribution picker, and lets the Host deploy the packaged, version-locked Bridge through the fixed `wsl.exe` bootstrap, record a protected deployment, and redeploy. Personal connections, Workspace Root bindings, credentials, host keys, Helper, managed config Link, access-key installation, and read-only remote Files are admitted per backend evidence; switching or disabling an initiator retires the old generation.
+
+### Changed
+
+- **Exact DSH `0.2.3-alpha.4` support**: the contract grows to 29 exact releases, the development pin, DSH peers, and SSH floor move forward together, and the Auto Review joint set grows to fourteen. Optional non-local tool dispatch is refused fail-closed in `aroundTool`, `tools.guard`, and Review context construction so it cannot bypass the plugin's fs, sandbox, or subprocess fences.
+
+### Fixed
+
+- **Windows personal SSH store first-start failures**: the default store moves to a plugin-owned protected subdirectory, a missing directory reads as empty, and the first write creates it safely; a trusted legacy default migrates once with revision reconciliation and preserved source files, and failure diagnostics never expose paths.
+- **WSL Bridge onboarding failures**: npm entries are resolved with `realpath` before the canonical-file proof, and recorded distributions keep a redeploy entry so reinstalled or damaged installations can be repaired from Settings.
+
 ## [0.1.26-beta.3] - 2026-12-06
 
 This is the third beta of the `0.1.26` line and it focuses on the Windows WSL initiator: Settings now enumerates installed distributions, offers a two-level picker, and hosts a guided, protected Bridge deployment instead of requiring a script run plus hand-written profile rows. There are no incompatible changes to configuration formats, protocols or default behavior: SSH stays experimental and off by default, and the exact-support contract (29 exact releases) and the upstream runtime matrix are unchanged.
@@ -603,7 +620,8 @@ The first release: the three MVP milestones (M1–M3).
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.3...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26
 [0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3
 [0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2
 [0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1

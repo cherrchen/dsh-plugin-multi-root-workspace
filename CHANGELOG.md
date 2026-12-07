@@ -8,6 +8,23 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.26] - 2026-12-07
+
+本版是 `0.1.26` 线的首个稳定版，收束 `0.1.26-beta.1`–`v0.1.26-beta.3` 的全部内容。Windows Host 个人 SSH 以实验性、默认关闭的形态进入稳定发布：可选择 Windows OpenSSH 或 WSL2 发行版后端，设置内可枚举已安装发行版并引导部署受版本锁定的 Bridge；Windows 个人配置、绑定与凭据使用受保护 NTFS I/O。精确支持合同推进到 DSH `0.2.3-alpha.4`（29 个精确发布，SSH 支持矩阵 8 个，Auto Review 联合集合 14 个），新 Session 运行时拆包只影响测试夹具，非本地工具派发在插件围栏外 fail-closed 拒绝。Windows WSL 直接接入同时修复 npm 符号链接解析与已记录发行版无法重新部署的问题；Windows 个人 SSH 存储首次启动与旧默认位置迁移修复一并保留。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，未开启 SSH 时行为与 `v0.1.25` 相同。Windows 发起端的 W4/W5 阶段判定为 PASS，但 Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN，Windows 远端目标仍不支持；证据与限制见[交付报告](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md)与[WSL 直接接入计划](./docs/plans/active/2026-12-06-windows-wsl-direct-init.md)。各 beta 的逐项预发布说明保留在下方条目。
+
+### Added
+
+- **原生 Windows Host SSH 发起端（实验性、默认关闭）**：B（固定 System32 OpenSSH）与 C（用户所选 WSL2 发行版 Bridge）各自独立取证、互不回退；设置中可只读枚举已安装用户发行版、按「后端类型 → 发行版」两级选择，并由 Host 经固定 `wsl.exe` bootstrap 部署包内锁定 Bridge、写入受保护部署记录与重新部署。个人连接、Workspace Root 绑定、凭据、主机钥、Helper、托管配置 Link、访问钥安装与只读远端 Files 按后端证据链准入；切换或停用会退役旧代次。
+
+### Changed
+
+- **精确支持 DSH `0.2.3-alpha.4`**：支持合同扩至 29 个精确发布，开发 pin、DSH peers 与 SSH 地板同步前移，Auto Review 联合集合扩至 14 个；上游可选非本地工具派发在 `aroundTool`、`tools.guard` 与 Review 上下文构建处 fail-closed 拒绝，不绕过插件的 fs、sandbox 与子进程围栏。
+
+### Fixed
+
+- **Windows 个人 SSH 存储首次启动失败**：默认存储移到插件私有受保护子目录，缺失目录读为空且首次写安全创建；受信旧默认位置可一次性迁移，按 revision 对账并保留旧文件，失败诊断不暴露路径。
+- **WSL Bridge 引导失败**：npm 入口先经 `realpath` 解析再执行规范文件校验；已记录的发行版保留重新部署入口，重装或损坏后可从设置修复。
+
 ## [0.1.26-beta.3] - 2026-12-06
 
 本版是 `0.1.26` 线的第三个 beta，内容集中在 Windows 的 WSL 发起端：从设置里直接枚举已安装发行版、两级选择，并由 Host 引导部署受保护 Bridge，不再要求先跑脚本再手写 profile。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，精确支持合同（29 个精确发布）与上游运行时矩阵不变。
@@ -603,7 +620,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.3...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26
 [0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3
 [0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2
 [0.1.26-beta.1]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26-beta.1
