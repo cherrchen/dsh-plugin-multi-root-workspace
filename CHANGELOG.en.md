@@ -1,8 +1,8 @@
 # Changelog
 
-This file records the user-visible changes of every **released** version.
+[中文](./CHANGELOG.md) ｜ [English](./CHANGELOG.en.md)
 
-中文：[CHANGELOG.md](./CHANGELOG.md)
+This file records the user-visible changes of every **released** version.
 
 - The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).

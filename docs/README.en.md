@@ -1,66 +1,47 @@
-# Project Documentation
+---
+schema: 1
+id: index-docs
+type: index
+status: current
+lang: en
+date: 2026-12-08
+source_sha256: 180fa5f9047cf73f8d718da8889c795776178eb32001bb3cfc9e4bce54fe6b01
+---
 
-This directory holds the project's long-term documentation and engineering knowledge.
+# Project documentation
 
-中文：[README.md](./README.md)
+[中文](./README.md) ｜ [English](./README.en.md)
 
-## Documentation Map
+## Purpose
+
+This directory holds the project's long-lived documentation and engineering knowledge. Product identity and capability tiers live in the [product definition](./requirements/product-definition.md); this page is navigation only and does not restate normative content.
+
+Current behavior and commitments belong in requirements / architecture / contracts. Rationale belongs in decisions. Progress and release state belong in the roadmap and CHANGELOG. Point-in-time evidence belongs in reports / reviews. Historical plans stay as written and are never restated as current facts.
+
+## Document index
 
 | Directory | Purpose |
 | --- | --- |
-| [`requirements/`](./requirements/README.md) | Product, functional, and non-functional requirements |
-| [`architecture/`](./architecture/README.md) | Current architecture, target architecture, and system design |
-| [`decisions/`](./decisions/README.md) | Architecture Decision Records |
-| [`plans/`](./plans/README.md) | Active and completed implementation plans |
-| [`development/`](./development/README.md) | Development workflow and engineering practices |
-| [`guide/`](./guide/README.md) | User guide: the operational detail the top-level README omits |
-| [`reference/`](./reference/README.md) | Stable technical reference |
-| [`troubleshooting/`](./troubleshooting/README.md) | Known issues, diagnostics, and solutions |
+| [`requirements/`](./requirements/README.md) | Product definition, capability requirements, acceptance |
+| [`architecture/`](./architecture/README.md) | Current structure, data flow, and boundaries |
+| [`contracts/`](./contracts/README.md) | Stable behavior invariants (`INV-*`) and verification maps |
+| [`decisions/`](./decisions/README.md) | Architecture Decision Records (historical rationale) |
+| [`roadmap/`](./roadmap/README.md) | Current milestones, future direction, release index |
+| [`plans/`](./plans/README.md) | Active and completed task plans |
+| [`reports/`](./reports/README.md) | Point-in-time verification results and evidence |
+| [`reviews/`](./reviews/) | Code, security, and external review records |
+| [`development/`](./development/README.md) | Development, testing, and release procedures |
+| [`guide/`](./guide/README.md) | User guides and visible limitations |
+| [`reference/`](./reference/README.md) | Protocols, APIs, version facts, stable reference |
+| [`troubleshooting/`](./troubleshooting/README.md) | Symptoms, diagnosis, cause, resolution |
 
-## Current Documents
+Repository-level Coding Agent rules live in [`../AGENTS.md`](../AGENTS.md); non-obvious agent knowledge lives in [`../.agent/note/`](../.agent/note/README.md).
 
-The project currently focuses on the DSH Multi-root Workspace plugin under one hard constraint: **no package in the upstream repository (deepseek-harness) may be modified** — all deliverables are an external plugin/bundle installed via `dsh plugin add` or profile patch composition. The four core documents are:
+## Maintenance
 
-| Document | Location |
-| --- | --- |
-| Requirements | [`requirements/multi-root-workspace.md`](./requirements/multi-root-workspace.md) |
-| Architecture design (target) | [`architecture/multi-root-workspace.md`](./architecture/multi-root-workspace.md) |
-| Development path (plan) | [`plans/active/2026-09-12-multi-root-workspace.md`](./plans/active/2026-09-12-multi-root-workspace.md) |
-| Upstream repository research (reference) | [`reference/multi-root-workspace-research.md`](./reference/multi-root-workspace-research.md) |
-
-## Core Principles
-
-### Single Source of Truth
-
-Do not maintain the same project fact independently in multiple documents.
-
-Prefer linking to the canonical source instead of copying its contents.
-
-### Separate Current Facts from Future Design
-
-The current, actually implemented state of the system must be clearly distinguished from proposals, target designs, and future plans.
-
-### Documentation Evolves with Code
-
-When an implementation change invalidates documented facts, update the documentation in the same change.
-
-### Record Important Decisions
-
-Important architecture and engineering decisions should be progressively recorded in `decisions/`.
-
-### Preserve Development Plans
-
-Large development tasks should later start with a plan in `plans/active/`.
-
-Once a task is completed, move the plan to `plans/completed/` instead of deleting it.
-
-## Language
-
-Chinese is the primary documentation language.
-
-Every README is maintained in two versions:
-
-- `README.md`
-- `README.en.md`
-
-`README.md` is the canonical Chinese version. When updating either version, check whether the other needs to be synchronized; in case of conflict, the Chinese version prevails.
+- Read the [Documentation Skill](../.agent/skills/documentation/SKILL.md) and `.agent/docs-policy/schema.json` first, then start from the matching template.
+- One fact, one owner; other documents link instead of copying.
+- Keep current behavior, future design, and historical evidence separate; never present unverified content as a current commitment.
+- Chinese is canonical; `index` and `guide` documents require an English peer whose `source_sha256` matches the Chinese LF bytes.
+- A legacy document you edit must be migrated to schema v1 and removed from `.agent/docs-policy/legacy.json`; never refresh an old hash.
+- Run `pnpm docs:check` after changes.

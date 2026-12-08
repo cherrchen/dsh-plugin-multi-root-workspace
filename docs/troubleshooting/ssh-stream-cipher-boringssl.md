@@ -1,3 +1,12 @@
+---
+schema: 1
+id: ts-ssh-stream-cipher-boringssl
+type: troubleshooting
+status: current
+lang: zh
+date: 2026-12-08
+---
+
 # 登记远端工作目录报 `NO_CIPHER_MATCH`：Electron/BoringSSL 不支持上游的 GCM-PSK 套件
 
 ## 症状
@@ -8,16 +17,11 @@
 - 同一个连接的「测试连接」成功；SFTP 目录浏览也正常。
 - 用同版本的独立 Node 启动 Host，或把同一 Helper 接到独立 Node 上，登记成功。
 
-## 根本原因
+## 适用范围
 
-上游 `@deepseek-ai/dsh-ssh` 为每条转发流固定使用 `PSK-AES256-GCM-SHA384`，Host 侧 `tls.connect` 与远端 Helper 侧 `tls.createServer` 都必须实现该套件。
+DSH Desktop / Electron 运行时；POSIX 与 Windows 发起端均可能受影响。
 
-- 远端 Helper 跑在普通 Node/OpenSSL 上，支持 GCM-PSK。
-- DSH Desktop 的 Host 是 Electron，TLS 栈是 BoringSSL；BoringSSL 没有 GCM-PSK，但实现了 `ECDHE-PSK-CHACHA20-POLY1305`。`tls.createSecureContext()` 在本地直接失败，远端收不到 ClientHello。
-
-「测试连接」只执行 OpenSSH 命令，不建立转发流，所以能通过；登记会打开 Helper 并为目录探针建立 TLS 转发流，所以必然失败。
-
-## 诊断方法
+## 诊断
 
 1. 在 DSH Desktop 的 Electron 运行时确认套件缺失：
 
@@ -30,7 +34,16 @@
 2. 在同一运行时执行 `tls.createSecureContext({ ciphers: 'PSK-AES256-GCM-SHA384', minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' })`，应复现 `ERR_SSL_NO_CIPHER_MATCH`。
 3. 检查 Helper 目录：`helper-entry-v3.mjs` 存在且与 Host 计算的摘要一致，才包含服务端 fallback 入口；`helper-entry.mjs` 始终保留为可回退的 legacy 入口。
 
-## 已验证的解决方案
+## 原因
+
+上游 `@deepseek-ai/dsh-ssh` 为每条转发流固定使用 `PSK-AES256-GCM-SHA384`，Host 侧 `tls.connect` 与远端 Helper 侧 `tls.createServer` 都必须实现该套件。
+
+- 远端 Helper 跑在普通 Node/OpenSSL 上，支持 GCM-PSK。
+- DSH Desktop 的 Host 是 Electron，TLS 栈是 BoringSSL；BoringSSL 没有 GCM-PSK，但实现了 `ECDHE-PSK-CHACHA20-POLY1305`。`tls.createSecureContext()` 在本地直接失败，远端收不到 ClientHello。
+
+「测试连接」只执行 OpenSSH 命令，不建立转发流，所以能通过；登记会打开 Helper 并为目录探针建立 TLS 转发流，所以必然失败。
+
+## 解决方案
 
 - `src/compat/ssh-stream-ciphers.ts` 在 Host 加载 `@deepseek-ai/dsh-ssh` 前安装一个只针对上游 `authenticateStream` 精确参数形状的 `tls.connect` 包装：BoringSSL 上替换为
   `ECDHE-PSK-CHACHA20-POLY1305`，plain Node 上不安装补丁；调用方自己的 cipher 排除项保持原样。
@@ -41,7 +54,9 @@
 
 决策与备选方案见 [ADR-0051](../decisions/ADR-0051-ssh-stream-psk-boringssl-fallback.md)，当前配置语义见 [SSH 远端环境参考](../reference/ssh-remote-environments.md#helper-安装与密码访问密钥引导)。
 
-## 回归覆盖
+## 验证与回退
+
+### 回归覆盖
 
 - `tests/ssh-stream-ciphers.spec.ts`：客户端三态选择、只改写目标 options、服务端追加 fallback、真实 Unix/TCP TLS 握手协商到 `ECDHE-PSK-CHACHA20-POLY1305`。
 - `tests/helper-entry-integrity.spec.ts`：生成的入口仍能通过文件集校验并完成 hello。

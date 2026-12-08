@@ -1,3 +1,12 @@
+---
+schema: 1
+id: ts-desktop-install-missing-bundle
+type: troubleshooting
+status: current
+lang: zh
+date: 2026-12-08
+---
+
 # DSH Desktop 插件页安装后缺少 dsh.profile.bundles 登记（issue #57）
 
 ## 症状
@@ -17,7 +26,17 @@ DSH Desktop 的**插件**页安装本插件后，出现下面任意一组：
 
 - 手工把包加到 `dsh.profile.bundles` 后，完全退出 Desktop 再冷启动可以正常使用；但在运行中的 Desktop 里关闭再启用本包会回到失败状态。
 
-## 根本原因
+## 适用范围
+
+通过 DSH Desktop 插件页安装或热启用本插件的 profile。
+
+## 诊断
+
+1. 读 `~/.dsh/profiles/desktop/package.json`（设置了 `DSH_HOME` 时读 `$DSH_HOME/profiles/desktop/package.json`），同时检查 `dependencies` 和 `dsh.profile.bundles`。只有前者时，按下面的恢复步骤做 `remove` + `add`。
+2. 看插件页组件列表：本包应显示运行中；`multi-root-fs` / `multi-root-sandbox` 异常且原因包含 `service "fs" has been registered` 时，属于热启用冲突，冷启动后再看。
+3. 区分“刷新”和“写入”：在插件页点刷新前后比较 `package.json` 的 mtime；刷新只重新读取，不会补写 bundle 登记。
+
+## 原因
 
 ### 安装和启用是两步
 
@@ -42,13 +61,7 @@ DSH Desktop 的**插件**页安装本插件后，出现下面任意一组：
 
 对本插件，启动时的 `initProfile` 只在 `package.json` 缺失时创建文件，不会重写已存在的 bundle 列表；`normalizeShippedProfile` 只重写与内置模板完全相同的 bundle tuple，`dropRetiredBundles` 只删除已退役的内置 bundle，两者都不匹配本包。能改本包登记的路径只有：插件页显式关闭/卸载本包、`dsh plugin remove` / `add`、以及 Desktop 原生恢复对话框的“禁用第三方插件并重启”（`sanitizeProfile` 会把 bundle 列表恢复为内置模板）。Windows Desktop 窗口内的复现和实际写入者仍待验证；如果再次出现，建议在 Windows 上对该文件做写入进程审计（例如 ProcMon）并同时保留 Desktop 诊断日志。
 
-## 诊断方法
-
-1. 读 `~/.dsh/profiles/desktop/package.json`（设置了 `DSH_HOME` 时读 `$DSH_HOME/profiles/desktop/package.json`），同时检查 `dependencies` 和 `dsh.profile.bundles`。只有前者时，按下面的恢复步骤做 `remove` + `add`。
-2. 看插件页组件列表：本包应显示运行中；`multi-root-fs` / `multi-root-sandbox` 异常且原因包含 `service "fs" has been registered` 时，属于热启用冲突，冷启动后再看。
-3. 区分“刷新”和“写入”：在插件页点刷新前后比较 `package.json` 的 mtime；刷新只重新读取，不会补写 bundle 登记。
-
-## 已验证的解决方案
+## 解决方案
 
 完全退出 Desktop（含托盘），用 Desktop 安装目录内 `resources/runtime/cli/bin` 随附的 `dsh` 管理 `desktop` profile：
 
@@ -61,7 +74,9 @@ dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0
 
 隔离验证（临时 `desktop` profile + Desktop 自带 CLI）确认了这个恢复路径：安装中断后重跑 `add` 退出 0，但 `dsh.profile.bundles` 仍为空；执行 `remove` + `add` 后才写入本包。当时的首次安装还因 `koffi` 的构建授权失败；`0.1.21` 起 koffi 由宿主提供，这一步不再出现。
 
-## 复现记录
+## 验证与回退
+
+### 复现记录
 
 环境为 DSH Desktop 自带运行时的隔离 Web 入口（同一 Host 代码，不是 Windows Desktop 窗口）。每一步的 profile 状态与运行时结果：
 
@@ -94,11 +109,11 @@ multi-root-process-fence (@dsh-electron/dsh-plugin-multi-root-workspace/process-
 multi-root-command (@dsh-electron/dsh-plugin-multi-root-workspace/command): pending (waiting for service: multiRootRegistry)
 ```
 
-## 上游修复建议
+### 上游修复建议
 
 热重组应在启动新行之前，先处理本次 generation 里“由启用改为禁用”或不再列出的旧行，并等待它们的 Fiber 释放 service；随后再插入并启动新 provider 行。最小回归可以用一个 bundle patch 覆盖：禁用上游 `fs-sandbox` / `sandbox`，插入两个同名 service 的替身，然后在运行中的应用里从 bundle 未选中切到选中，断言旧行完成 dispose 后新行才进入 ACTIVE。
 
-## 相关
+### 相关
 
 - [README `安装](../../README.md#安装)（Desktop 恢复步骤与 CLI 参数）
 - [安装停在构建授权](./install-stops-at-build-approval.md)（“重跑 add 不激活”的同一恢复形态）

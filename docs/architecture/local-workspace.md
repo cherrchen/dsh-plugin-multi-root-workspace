@@ -1,0 +1,87 @@
+---
+schema: 1
+id: arch-local-workspace
+type: architecture
+status: current
+lang: zh
+date: 2026-12-08
+---
+
+# 架构：本地多根工作区
+
+## 职责与边界
+
+本插件在本地工作区中承担四项职责：
+
+1. 把上游的单根 `fs` 与 `sandbox` provider 替换为多根实现，使文件工具、bash、PTY、PTC 等消费者共享同一份可写集合。
+2. 维护附加根注册表，并把“当前哪些目录属于 Workspace”发布为唯一授权源 `ctx.multiRootScope`。
+3. 把附加根拓扑、指令、Skills 与 LSP 路由接入模型和消费者。
+4. 在拒绝启动、外来 provider、失权 Registry 与平台能力不足时安全退化，绝不扩大授权。
+
+边界：插件不修改上游包，不新增工作区读写工具，不虚拟 cwd，不改变 `SandboxMode` 与 approval 语义。上游的 `sandbox-policy`、`tool-fs`、`tool-bash`、`terminal-bash` 等消费者保持不变，只改为从插件 provider 取能力。
+
+## 组件与依赖
+
+`cordis.patch.yml` 先禁用上游 `fs-sandbox` 与 `sandbox`，再插入以下行：
+
+| 行 | 源码 | 职责 |
+| --- | --- | --- |
+| `multi-root-compat` | `src/compat.ts`、`src/compat/dsh-version.ts` | 精确版本 allowlist、混装判定与启动门禁 |
+| `multi-root-fs` | `src/fs.ts` | 进程内多根 fs fence，子类化上游 `LocalFileSystem` |
+| `multi-root-sandbox` | `src/sandbox.ts`、`src/dialects.ts` | 内核方言多根 grant，子类化上游 `LocalSandboxProvider` |
+| `multi-root-providers` | `src/providers.ts` | provider 品牌与冲突门禁 |
+| `multi-root-process-fence` | `src/process-fence.ts`、`src/compat/process-entrypoints.ts` | Full-access 下包装 shell / PTC / PTY 公开入口；按同一 scope 施加只读限制，区分 agent PTY（`DSH_PTY_SESSION_ID`）与用户终端 |
+| `multi-root-scope` | `src/scope.ts` | 唯一授权源、三态访问、工具上限、拓扑快照 |
+| `multi-root-registry` | `src/registry.ts`、`src/registry-lease.ts`、`src/authority/` | 持久化、校验、authority lease、IPC 与准入 |
+| `multi-root-instructions` | `src/instructions.ts`、`src/compat/agent-instructions.ts` | 附加根顶层与子目录指令注入 |
+| `multi-root-lsp` | `src/lsp.ts` | 附加根独立 LSP workspace |
+| `multi-root-workspace-files` | `src/workspace-files.ts`、`src/files-search.ts` | Files 页签附加根浏览、搜索与边界 |
+| `multi-root-worktrees` | `src/worktrees.ts`、`src/worktrees/` | 可选 Worktree 建议与显式清理 |
+| `multi-root-ops-compatibility` | `src/ops-compatibility.ts` | 可选 OPS 保守适配 |
+| `multi-root-command` | `src/command.ts`、`src/contract.ts` | `/workspace-folders` 命令与面板 RPC |
+| `multi-root-client` | `src/client/` | 侧栏动作、对话框、Files 根切换器与 8 语词典 |
+
+依赖方向：registry → scope → providers/consumers；compat 是安全相关行的注入前置；providers 品牌门禁是拓宽授权行的注入前置。`multi-root-process-fence` 是 Full-access 的独立执行围栏：上游 `ctx.sandbox.confine` 在 Full-access 下可能被绕过，shell/PTC/PTY 的公开入口必须由它按当前 scope 包装；用户面板终端不带 `DSH_PTY_SESSION_ID`，按用户行为直通。registry 不直接授予权限，只把状态发布为 scope 快照；所有执行消费者只读 scope。
+
+## 数据流与生命周期
+
+**登记。** 命令或面板到达 registry；registry 在按主根串行的队列内读取存储、重分类、校验候选、写入新记录，然后重新发布 scope。候选 canonical 路径必须等于授予目标；主根身份按原始拼写键控。
+
+**解析。** scope 接收 registry 快照与当前 Session 访问信息，计算 `writableRoots` = 读写成员 ∩ 工具上限，并把只读成员保留在成员投影中。fs fence、内核方言与 Windows ACL 只消费这份结果。
+
+**会话。** 每个 Session 的 scope 读当前登记状态；Registry/scope 身份固定在 Session origin（`session.header.cwd`），有效工作目录（effective cwd）可以移动，但改 cwd 不改变身份或授权。拓扑快照在授权变化时更新；指令行从 `agent/pre-step` 注入，不写系统提示词。
+
+**刷新。** `refresh()` 重新 stat、解析、裁决并发布，不写存储；命令 `list` 与面板刷新共用该路径。目录消失即 `missing` 并撤销授予；恢复后一次刷新即复原。
+
+**多 Host。** 同一存储仅一个进程持有 store-wide 内核 lease 并打开域；follower 通过内核认证 IPC 发送操作，由 owner 排序。owner 退出或崩溃后，等待者经 `refresh()` 重新争锁并产生新 epoch；旧请求不自动重放。
+
+**拆除。** 先排空 mutation，再关闭域，最后释放 lease；scope 失权时停止新的附加授权，保留已有拒绝边界，只允许主根回退。
+
+## 失败与安全边界
+
+- 兼容门禁失败：安全相关行不启动；两个 provider 行保持上游退化，避免 `ctx.fs` / `ctx.sandbox` / `permissionPresets` 被拖死。
+- 外来 provider：品牌门禁使拓宽行缺席、scope 为空；不警告后继续。
+- 根状态异常：`missing` / `redirected` 不授予；结构性 `invalid` 不发布成员投影；成员冲突只保留明确的只读 deny 边界。
+- 受保护路径：`$DSH_HOME`、Registry 介质与 lease 目录不得成为附加根；无法证明保护集合时拒绝新增。
+- Full-access：显式只读根与工具上限仍拒绝；存在拒写边界或失权时追加 `protectedHome`；单次提权只解除该次调用的两个拒绝。
+- 只读根不是读隔离；不承诺消除 path-based sandbox 的 TOCTOU 窗口。
+
+## 兼容性与限制
+
+- 支持矩阵是精确版本 allowlist；每个受支持版本的差异集中在 `src/compat/`，以结构探测适配，不比较版本字符串。
+- 未登记附加根时，provider 行为与上游逐项一致；这是核心兼容承诺。
+- macOS（Seatbelt）与 Linux（bwrap / Landlock）提供内核级多根；Windows 使用 root-set ACL runner，enforcement 为 partial，网络/设备路径不能成为根，已启动进程保留启动时快照。
+- 可选能力（Worktree、Auto Review、OPS、SSH）各自默认关闭，且不改变本地核心的默认行为。
+- 详细历史设计与被否决方案见[历史架构文档](./multi-root-workspace.md)与相关 ADR；该文档不再作为当前行为依据。
+
+## 代码与验证入口
+
+- 入口与 patch：`src/index.ts`、`cordis.patch.yml`、`package.json`。
+- 授权核心：`src/scope.ts`、`src/fs.ts`、`src/sandbox.ts`、`src/dialects.ts`、`src/roots.ts`。
+- 注册表：`src/registry.ts`、`src/registry-operation.ts`、`src/registry-lease.ts`、`src/authority/`。
+- 消费方：`src/instructions.ts`、`src/lsp.ts`、`src/workspace-files.ts`、`src/worktrees.ts`、`src/ops-compatibility.ts`。
+- 测试入口：`tests/fs-parity.spec.ts`、`tests/scope.spec.ts`、`tests/tool-access.spec.ts`、`tests/dialects.spec.ts`、`tests/provider-conflict.spec.ts`、`tests/compat.spec.ts`、`tests/registry.spec.ts`、`tests/registry-lease.spec.ts`、`tests/shared-registry-multiprocess.e2e.ts`、`scripts/smoke-behavior.mjs`（脚本位于 `scripts/`）。
+- 门禁：`pnpm docs:check`、`pnpm typecheck`、`pnpm test`、`pnpm compat:check`、`pnpm kernel:probe`、`pnpm smoke`、`pnpm pack:check`。
+
+
+相关文档：[产品定义](../requirements/product-definition.md)、[本地多根需求](../requirements/local-workspace.md)、[本地授权合同](../contracts/local-authorization.md)、[根注册表合同](../contracts/root-registry.md)、[Registry authority 架构](./registry-authority-service.md)、[历史架构文档](./multi-root-workspace.md)。

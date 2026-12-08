@@ -1,6 +1,6 @@
 # 贡献指南
 
-English: [CONTRIBUTING.en.md](./CONTRIBUTING.en.md)
+[中文](./CONTRIBUTING.md) ｜ [English](./CONTRIBUTING.en.md)
 
 感谢你愿意改进 `@dsh-electron/dsh-plugin-multi-root-workspace`。本仓库是一个 out-of-tree 的 DSH 插件 / bundle，所有功能都通过插件与 profile patch 组合实现，不修改上游仓库。
 

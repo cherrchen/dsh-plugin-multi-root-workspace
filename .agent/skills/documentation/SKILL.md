@@ -36,6 +36,13 @@ Directory `README.md` is navigation only. Never put planned designs in `architec
 2. One topic per file, one H1, and H2s matching `schema.json` order. **Required H2s** cannot be omitted or empty; **optional H2s** may be omitted when unnecessary—never write filler prose like "暂无/N/A".
 3. Cite concrete symbol names, commands, config keys, error codes, and relative source/test links. Keep raw logs/JSON out of narrative docs.
 4. Chinese is canonical. `index` and `guide` require English peers with `source_sha256` matching the canonical Chinese LF bytes. `.agent/note/` is Chinese-only by default. Keep root `README*.md` 8-language contract untouched.
+5. Every Chinese/English paired document carries the same selector line immediately under the H1, in both language files:
+
+```text
+[中文](<zh-path>) ｜ [English](<en-path>)
+```
+
+Use the full-width `｜` with one space on each side; both links are relative to the file. Do not use the old `English: [..]` / `中文: [..]` prefixes. The root `README*.md` files keep their 8-language selector instead. Legacy files keep their historical selector until they are migrated; do not edit them only to change formatting.
 
 ## 3. Refactor & lifecycle invariants
 

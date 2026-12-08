@@ -1,52 +1,33 @@
+---
+schema: 1
+id: index-docs-development
+type: index
+status: current
+lang: en
+date: 2026-12-08
+source_sha256: 741c9b02bc31bccbfbf8ca413829687005683c0515d02a2d7a48ab14c759c0ba
+---
+
 # Development
 
-中文：[README.md](./README.md)
+[中文](./README.md) ｜ [English](./README.en.md)
 
-## What Belongs Here
+[中文](./README.md)
 
-- Environment setup;
-- Development workflow;
-- Testing;
-- Linting;
-- Formatting;
-- Build;
-- Release;
-- Debugging.
+## Purpose
 
-## What Does Not Belong Here
+This directory holds development, testing, build, and release procedures. It answers how to work in this repository and does not repeat requirements, architecture, contracts, or historical decisions.
 
-- Stable technical reference (goes to `../reference/`);
-- Requirements, architecture, or plans.
+## Document index
 
-## Current State
+- [Plugin development workflow (detailed version)](./plugin-development-workflow.md): environment, toolchain, build, test, smoke, runtime support matrix, and upstream upgrade flow; retained as an immutable detailed historical reference and as the baseline for an external old/new consistency audit.
+- [Release workflow](./release-workflow.md): release preparation, version bump, tags, npm publishing, and GitHub Release.
 
-The development environment, toolchain, and verification workflow are defined:
+Current toolchain facts: pnpm `11.25.0`; TypeScript strict plus tsdown per-entry ESM; gates include oxlint, `tsc --noEmit`, vitest, smoke, packaging, third-party licenses, and documentation checks. Commands follow the workflow above and `package.json`.
 
-- [plugin-development-workflow.md](./plugin-development-workflow.md) — build, test, smokes, the runtime support matrix, upstream coupling, and the upgrade procedure.
-- [release-workflow.md](./release-workflow.md) — the release process: pre-release preparation (release-state documents and the CHANGELOG), the version-bump script, tag conventions, npm publish, and GitHub Releases. (Chinese is the canonical version.)
+## Maintenance
 
-## Established Tooling Facts
-
-- Package manager: pnpm (`11.25.0`).
-- Language and build: TypeScript (strict, standalone host face) + tsdown (per-entry ESM bundles).
-- Gates: oxlint, `tsc --noEmit`, vitest (including the `test:coverage` coverage floor), two smoke scripts, packaging and third-party-license checks, and the documentation check.
-
-## Documentation Check
-
-Project documentation must satisfy the structural and consistency rules defined in this repository.
-
-The package scripts are already initialized; run:
-
-```bash
-pnpm docs:check
-```
-
-For the full documentation maintenance rules, see the [`Documentation Skill`](../../.agent/skills/documentation/SKILL.md).
-
-## Naming Convention
-
-Use lowercase kebab-case, for example:
-
-```text
-<topic>.md
-```
+- A process change updates this directory and the `package.json` script descriptions in the same change; never copy command lists into other documents.
+- A release change also updates `CHANGELOG.md` / `CHANGELOG.en.md` and the roadmap release index.
+- Run `pnpm docs:check` after documentation changes; run the code gates through `verify:all` in `package.json`.
+- Chinese is canonical; `index` documents require an English peer whose `source_sha256` matches the Chinese LF bytes.

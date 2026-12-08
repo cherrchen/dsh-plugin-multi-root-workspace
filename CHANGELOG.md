@@ -1,8 +1,8 @@
 # Changelog
 
-本文件记录每个**已发布**版本对使用者可见的变更。
+[中文](./CHANGELOG.md) ｜ [English](./CHANGELOG.en.md)
 
-English: [CHANGELOG.en.md](./CHANGELOG.en.md)
+本文件记录每个**已发布**版本对使用者可见的变更。
 
 - 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。

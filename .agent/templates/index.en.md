@@ -10,6 +10,8 @@ source_sha256: {{64-char-zh-lf-sha256}}
 
 # {{title}}
 
+[中文](./README.md) ｜ [English](./README.en.md)
+
 ## Purpose
 
 <!-- required -->

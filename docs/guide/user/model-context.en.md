@@ -1,20 +1,48 @@
+---
+schema: 1
+id: guide-model-context
+type: guide
+status: current
+lang: en
+date: 2026-12-08
+source_sha256: ea45922ba6bb39a7dc15a2f7a9a1525c12a72c91465345fe85b4df983edd3085
+---
+
 # Model context
 
-中文: [model-context.md](./model-context.md)
+[中文](./model-context.md) ｜ [English](./model-context.en.md)
 
-The plugin adds no tools. It supplies the workspace topology and the additional roots' instruction files so the agent knows which directories it can use.
+[中文](./model-context.md)
 
-## Workspace topology
+## Purpose and prerequisites
 
-The available directories and how they can be used (primary root and additional roots) are injected into the system prompt and refreshed when grants change. The model does not need an extra introspection tool to know which directories it can read or write.
+The plugin adds no tools; it gives the model the workspace topology and additional-root instruction files so the Agent knows which directories are available. This guide assumes additional roots are registered; topology and instructions apply only to authorized members.
 
-## Instruction files
+## Usage
 
-An additional root's own `AGENTS.md` / `CLAUDE.md` also reach the model context:
+The plugin does this automatically; no user action is needed:
 
-- A top-level file is injected before the session's first step.
-- A subdirectory's file is injected after this session has successfully run `read` / `write` / `edit` against that directory; failed operations do not count.
-- Delivery state is kept in process memory, so a resumed session may be told again.
-- The primary root's chain and the user-global file are handled by DSH itself; this plugin does not inject them a second time.
+- Available primary and additional-root directories and their access mode enter the system prompt; the information updates when authorization changes.
+- An additional root's own `AGENTS.md` / `CLAUDE.md` enters the model context: the top-level file before the first step; a subdirectory's file after this session successfully runs `read` / `write` / `edit` and touches that directory. Failed calls do not count.
 
-Instructions are user context, not system authority: they cannot give the agent write access it was not granted.
+## Behavior and limitations
+
+- The model needs no extra introspection tool to know which directories it can read or write.
+- Delivery state is in process memory; after a resume the same instructions may be delivered again.
+- The primary root and user-global instruction chain remain DSH's responsibility; the plugin does not inject them twice, nor `$DSH_HOME` or ancestor directories.
+- Instructions are user context, not system authority; they cannot grant write access the Agent was not given.
+- When a root is removed, disappears, or becomes `redirected`, an explicit revocation is injected; when a delivered file disappears, an explicit withdrawal is injected.
+- All additional roots share one byte budget; over-budget content is truncated or skipped by the budget.
+
+## Troubleshooting
+
+- The model cannot see an additional root: confirm the root is available and the current Session's scope includes it.
+- A subdirectory instruction does not appear: confirm this session had a successful `read` / `write` / `edit` in that directory; failed calls do not trigger discovery.
+- Instructions repeat after a resume: this is a known limitation; delivery state is in-process.
+- Instruction content conflicts with permissions: authorization wins; an instruction file cannot widen access.
+
+## Related documents
+
+- [Agent context contract](../../contracts/agent-context.md): topology, instructions, revocation, and budget invariants.
+- [Local multi-root requirements](../../requirements/local-workspace.md): FR-LOCAL-007/008.
+- [ADR-0010](../../decisions/ADR-0010-additional-root-instruction-scope.md).

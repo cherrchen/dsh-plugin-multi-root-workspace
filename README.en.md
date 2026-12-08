@@ -28,7 +28,7 @@ Not every project is a monorepo. A real development project is usually several i
 - **SSH remote environments (experimental, off by default)**: Enable personal SSH on the plugin detail page to use `remote_copy` and `remote_bash` on registered remote directories. Connections and workspace bindings are managed separately, and each call goes through Registry admission. Registered remote directories can also be browsed and previewed read-only in the Files tab (per-binding opt-in, off by default).
 - **Absent when absent**: with no additional root registered, behavior is identical to an uninstalled plugin; misconfiguration reports an error instead of silently degrading.
 
-The current release is `v0.1.26`. The user-visible changes of each version live in the [CHANGELOG](./CHANGELOG.en.md); progress and release state live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+The current release is `v0.1.26`. The user-visible changes of each version live in the [CHANGELOG](./CHANGELOG.en.md); progress and release state live in the [current roadmap](./docs/roadmap/current.md); per-version evidence stays in the [historical progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Quick Start
 
@@ -293,7 +293,7 @@ Issue #32 currently exposes personal SSH only. Turn on **SSH remote environments
 
 **Personal mode.** Open “Manage SSH remotes” → “Add connection”. Enter the host and credentials, then confirm the host key to save the connection. In step two, detect Node, install the helper, then select “Allow command execution” and click “Finish” to save. Return to Workspace Folders and open “Manage remote Root bindings”. Choose a saved connection, choose a directory and set its permissions, then register it from the More menu in its remote directory row. You can bind several directories through the same connection.
 
-The tools require a compatible SSH runtime, and the Registry authorizes each call against the registered directories for the current workspace. Turning SSH off unloads the tools and closes the remote control plane. See the [SSH remote environments guide](./docs/guide/user/ssh-remote-environments.en.md) for the full workflow.
+The tools require a compatible SSH runtime, and the Registry authorizes each call against the registered directories for the current workspace. Turning SSH off unloads the tools and closes the remote control plane. See the [SSH remote environments guide](./docs/guide/user/ssh-remote-overview.en.md) for the full workflow.
 
 ### UI entries
 
@@ -342,7 +342,7 @@ For fuller feature-by-feature instructions, see the [user guides](./docs/guide/u
 
 Issues and PRs are welcome:
 
-1. Read [`AGENTS.md`](./AGENTS.md) (repository-wide rules) and the [development workflow](./docs/development/plugin-development-workflow.md) (environment, commands, the runtime support matrix, the upgrade procedure) first.
+1. Read [`AGENTS.md`](./AGENTS.md) (repository-wide rules) and the [development workflow](./docs/development/README.en.md) (environment, commands, the runtime support matrix, the upgrade procedure) first.
 2. Branch from `main`; follow conventional commits (`feat` / `fix` / `perf` / `refactor` + scope) — see the existing history.
 3. All of these must pass locally before a PR: `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm docs:check`, `pnpm smoke` (CI runs the same order, build before test).
 4. Behavior changes update the matching document under `docs/` in the same change; keep the eight root README editions in sync (Chinese is canonical); record engineering decisions that involve trade-offs as ADRs.
@@ -388,17 +388,16 @@ These experimental safeguards ship in `v0.1.15`; they do not claim complete OPS 
 
 ## Documentation
 
-Long-term project documentation lives in [`docs/`](./docs/README.md):
+Long-term project documentation lives in [`docs/`](./docs/README.en.md):
 
 - [Changelog](./CHANGELOG.en.md)
 - [User guide](./docs/guide/README.en.md)
-- [Requirements](./docs/requirements/multi-root-workspace.md)
-- [Target architecture](./docs/architecture/multi-root-workspace.md)
-- [Upstream research](./docs/reference/multi-root-workspace-research.md)
-- [Decision records (ADRs)](./docs/decisions/README.md)
-- [Plans](./docs/plans/README.md)
-- [Development workflow](./docs/development/plugin-development-workflow.md)
-- [Troubleshooting](./docs/troubleshooting/README.md)
+- [Product definition and requirements](./docs/requirements/README.en.md)
+- [Architecture](./docs/architecture/README.en.md) and [behavior contracts](./docs/contracts/README.en.md)
+- [Current roadmap](./docs/roadmap/current.md)
+- [Decision records (ADRs)](./docs/decisions/README.en.md) and [plans](./docs/plans/README.en.md)
+- [Development](./docs/development/README.en.md) and [reference](./docs/reference/README.en.md)
+- [Troubleshooting](./docs/troubleshooting/README.en.md)
 
 Repository-wide rules for Coding Agents are defined in [`AGENTS.md`](./AGENTS.md).
 

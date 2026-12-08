@@ -28,7 +28,7 @@ Tous les projets ne sont pas des monorepos. Un projet de développement se compo
 - **Environnements distants SSH (expérimental, désactivé par défaut)** — Activez le mode SSH personnel dans la fiche du plugin pour utiliser `remote_copy` et `remote_bash` sur les répertoires distants enregistrés. Les connexions et les liaisons aux espaces de travail se gèrent séparément, et le Registry autorise chaque appel. Les répertoires distants enregistrés peuvent aussi être parcourus et prévisualisés en lecture seule dans l’onglet Files (activation par liaison, désactivée par défaut).
 - **Sans enregistrement, comme non installé** : sans aucune racine supplémentaire, le comportement est identique à celui d'un plugin non installé ; une configuration erronée signale une erreur au lieu de dégrader silencieusement.
 
-La publication actuelle est `v0.1.26`. Les changements visibles par l'utilisateur de chaque version figurent dans le [CHANGELOG](./CHANGELOG.en.md) ; l'avancement et l'état des publications figurent dans le [grand livre de progression de la feuille de route](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+La publication actuelle est `v0.1.26`. Les changements visibles par l'utilisateur de chaque version figurent dans le [CHANGELOG](./CHANGELOG.en.md) ; l'avancement et l'état des publications figurent dans le [feuille de route actuelle](./docs/roadmap/current.md) ; les preuves par version restent dans le [grand livre historique](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Démarrage rapide
 
@@ -293,7 +293,7 @@ Le ticket nº 32 ouvre pour l’instant le seul mode SSH personnel. Activez **En
 
 **Mode personnel.** Ouvrez « Gérer les environnements distants SSH » → « Ajouter une connexion ». Renseignez l’hôte et les identifiants, puis confirmez la clé de l’hôte pour enregistrer la connexion. À la deuxième étape, détectez Node et installez le helper, puis cochez « Autoriser l’exécution de commandes » et cliquez sur « Terminer » pour enregistrer. Revenez aux dossiers de l’espace de travail et ouvrez « Gérer les liaisons des racines distantes ». Choisissez une connexion, sélectionnez un répertoire et définissez ses autorisations, puis enregistrez-la via le menu « … » de sa ligne dans les répertoires distants. Une même connexion peut servir à plusieurs répertoires.
 
-Les outils exigent un environnement d’exécution SSH compatible. Le Registry autorise chaque appel en fonction des répertoires enregistrés dans l’espace de travail actif. Désactiver SSH décharge les outils et ferme le plan de contrôle distant. Les étapes détaillées figurent dans le [guide des environnements distants SSH](./docs/guide/user/ssh-remote-environments.en.md) (en anglais).
+Les outils exigent un environnement d’exécution SSH compatible. Le Registry autorise chaque appel en fonction des répertoires enregistrés dans l’espace de travail actif. Désactiver SSH décharge les outils et ferme le plan de contrôle distant. Les étapes détaillées figurent dans le [guide des environnements distants SSH](./docs/guide/user/ssh-remote-overview.en.md) (en anglais).
 
 ### Points d'entrée de l'interface
 
@@ -342,7 +342,7 @@ Pour des instructions plus complètes, fonction par fonction, voir le [guide uti
 
 Les Issues et les PR sont bienvenues :
 
-1. Lisez d'abord [`AGENTS.md`](./AGENTS.md) (règles du dépôt) et le [flux de développement](./docs/development/plugin-development-workflow.md) (environnement, commandes, matrice de prise en charge des runtimes, procédure de montée de version).
+1. Lisez d'abord [`AGENTS.md`](./AGENTS.md) (règles du dépôt) et le [flux de développement](./docs/development/README.en.md) (environnement, commandes, matrice de prise en charge des runtimes, procédure de montée de version).
 2. Créez votre branche depuis `main` ; les messages de commit suivent les conventional commits (`feat` / `fix` / `perf` / `refactor` + scope) — voyez l'historique existant.
 3. Tout ce qui suit doit passer en local avant une PR : `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm docs:check`, `pnpm smoke` (la CI suit le même ordre, build avant test).
 4. Un changement de comportement met à jour le document correspondant sous `docs/` dans la même contribution ; les huit éditions du README à la racine restent synchronisées, l'édition chinoise faisant foi ; une décision d'ingénierie impliquant un compromis donne lieu à un nouvel ADR.
@@ -388,17 +388,16 @@ Ces garde-fous expérimentaux conservateurs sont livrés avec `v0.1.15` ; ils ne
 
 ## Documentation
 
-La documentation de long terme du projet se trouve dans [`docs/`](./docs/README.md) :
+La documentation de long terme du projet se trouve dans [`docs/`](./docs/README.en.md) :
 
 - [Journal des modifications (CHANGELOG)](./CHANGELOG.en.md)
 - [Guide utilisateur](./docs/guide/README.en.md)
-- [Exigences](./docs/requirements/multi-root-workspace.md)
-- [Architecture cible](./docs/architecture/multi-root-workspace.md)
-- [Recherche sur l'amont](./docs/reference/multi-root-workspace-research.md)
-- [Décisions d'architecture (ADR)](./docs/decisions/README.md)
-- [Plans](./docs/plans/README.md)
-- [Flux de développement](./docs/development/plugin-development-workflow.md)
-- [Dépannage](./docs/troubleshooting/README.md)
+- [Définition du produit et exigences](./docs/requirements/README.en.md)
+- [Architecture](./docs/architecture/README.en.md) et [contrats de comportement](./docs/contracts/README.en.md)
+- [Feuille de route actuelle](./docs/roadmap/current.md)
+- [Décisions d'architecture (ADR)](./docs/decisions/README.en.md) et [plans](./docs/plans/README.en.md)
+- [Développement](./docs/development/README.en.md) et [référence](./docs/reference/README.en.md)
+- [Dépannage](./docs/troubleshooting/README.en.md)
 
 Les règles de dépôt applicables aux Coding Agents sont définies dans [`AGENTS.md`](./AGENTS.md).
 

@@ -1,3 +1,12 @@
+---
+schema: 1
+id: ts-files-switcher-degraded
+type: troubleshooting
+status: current
+lang: zh
+date: 2026-12-08
+---
+
 # Files 页签根选择器退化：上游 `data-*` 钩子失效
 
 ## 症状
@@ -14,11 +23,11 @@
 
 所有症状共享一个性质：**功能不坏**。选择器菜单依然列出主根与附加根、能打开管理对话框；变的是视觉接管退回了原生布局。
 
-## 根本原因
+## 适用范围
 
-`data-files-root` / `data-files-path` / `data-files-reload` / `data-files-body` 落在上游 `FilesBody` 的 flex 项本体上，`data-open-target="directory"` 落在 `ui-open-in-app` occupant 的锚点上，`data-slot="sidebar.right.tab.files.actions"` 落在渲染器给槽位渲染点包的 `display:contents` 包装上（occupant 项级隐藏经它定位），`data-dockkit-content` 落在 dockkit 的 tabHost 上（复刻树 store bucket 键经它取得）——它们都是上游渲染器的实现细节，**不是 `files.actions` 槽位契约的一部分**。上游改 DOM（换布局、改属性名、给 flex 项包 wrapper）时，插件的 `:has()` 规则和 `closest()` 查找同时失去目标——这正是设计选择的失效路径：静默退化而非破碎头部（[ADR-0015](../decisions/ADR-0015-files-tab-plugin-owned-browsing.md)）。
+Files 页签附加根浏览；宿主结构或第三方接管变化时。
 
-## 诊断方法
+## 诊断
 
 1. 打开 Files 页签，DevTools 检查 pane：四个 `data-files-*` 属性是否仍在对应元素上（`data-files-root` 在 pane、`data-files-path`/`data-files-reload` 在 header 的 flex 项、`data-files-body` 在树区），`data-open-target="directory"` 是否仍在 open-in-app 分离按钮的锚点上，`data-slot="sidebar.right.tab.files.actions"` 包装是否仍包着 actions 区全部 occupant（其内联 `display:contents` 是故意的——不能对它 `display:none`，要隐藏的是包装内的 occupant 项），dockkit tabHost 上是否仍有 `data-dockkit-content`（复刻树的 store bucket 键——缺席只损滚动/展开记忆）。`.header` / `.body` 的 class 是 CSS-module hash，不能锚。注意 `data-files-path` 有双重含义：**每个树行也携带它**（值是该行绝对路径），所以命中表头标签的选择器必须是 `[data-files-path]:not([data-files-entry])`——如果症状是「主根树区整片空白」，先查这条限定符还在不在。
 2. 确认 `.mrfw-rootSwitcher` 确实渲染进了 actions 区（footer 面板存在 ⇒ client bundle 在跑；选择器不在则说明 slot 注册本身出了问题，另查 `files.actions` 槽位是否还声明）。
@@ -28,14 +37,18 @@
 6. **附加根树卡在「正在读取…」不复位（已修，留作诊断参考）**：根因查明——`remote.workspaceFiles` 是 cordis 的嵌套服务，在 context 代理路径上受 inject 守卫（未声明的 fiber 访问会抛 `cannot get property "remote.workspaceFiles" without inject`），而本版 cordis 的 inject 条目全是 required（声明会把整行 gate 在可选服务上）。`lazyFilesRemote` 一度走 `ctx.get('remote').workspaceFiles` 代理路径，抛出的 rejection 无人接住（verbatim `load` 的 `.then` 无 `.catch`），静默钉死 loading。现改为 `ctx.get('remote')` / `ctx.get('remote.workspaceFiles')`——免 inject 的 store 直查；且一切查找失败都折叠成 settled `gateway/internal` 失败行（P11 回归测试锁住）。所以接管态下：出现 `error.unavailable` 失败行 ⇒ 读行的真实错误信息，即 remote 侧实际失败原因；**永远停在 loading** ⇒ `changes` 流开了但一帧未出（传输层问题——此时主根原生树通常也同样不工作），查 DevTools 的 WebSocket 与 host 日志，而非本插件。
 7. **点击附加根文件报 `workspace-file/outside-workspace`**：这是 `src/workspace-files.ts` 的读面边界按设计拒绝——该路径词法上仍落在一个**已登记但未授权**的根下（被移除、消失或 `redirected`；上游 `stat`/`read`/`readBytes`/`readAll`/`readRelated` 与文件级 `changes` 本就不做 workspace 围限，所以边界由本插件补）；或者该操作是 `list`/`changes`/`search`，其解析后的**所选目录或搜索根**落在这样的根下（例如主根被替换/重定向进一个在册根）。处置：在 Workspace Folders 面板重新挂载/修正该根（redirected 需重新授权）；若报错路径从未属于任何附加根、且操作根也不在在册根下，则是 `routeWorkspacePath` 的真 bug，按 routing 层排查。
 
-## 已验证的解决方案
+## 原因
+
+`data-files-root` / `data-files-path` / `data-files-reload` / `data-files-body` 落在上游 `FilesBody` 的 flex 项本体上，`data-open-target="directory"` 落在 `ui-open-in-app` occupant 的锚点上，`data-slot="sidebar.right.tab.files.actions"` 落在渲染器给槽位渲染点包的 `display:contents` 包装上（occupant 项级隐藏经它定位），`data-dockkit-content` 落在 dockkit 的 tabHost 上（复刻树 store bucket 键经它取得）——它们都是上游渲染器的实现细节，**不是 `files.actions` 槽位契约的一部分**。上游改 DOM（换布局、改属性名、给 flex 项包 wrapper）时，插件的 `:has()` 规则和 `closest()` 查找同时失去目标——这正是设计选择的失效路径：静默退化而非破碎头部（[ADR-0015](../decisions/ADR-0015-files-tab-plugin-owned-browsing.md)）。
+
+## 解决方案
 
 1. 对照该上游版本的 `FilesBody` 与 `ui-open-in-app` 源码找出新钩子：属性改名就改选择器，flex 项被包了一层就调整 `:has()` 的组合路径，`closest()` 的目标同理（`src/client/RootSwitcher.tsx` 与 `src/client/styles.ts` 是唯一两处消费点）。
 2. 保持 `:has()` 守卫结构：任何命名上游元素的规则都必须以本插件元素在场为前提，失效路径才会继续是"退化"而非"误伤"。
 3. 复刻控件自身的漂移（上游 `ui-open-in-app` / `ui-sidebar-files` 改了组件结构/路由/注入面）按 `src/client/open-in-app/FORK.md` 与 `src/client/files-tree/FORK.md` 的同步步骤重拷对照——许可差异分别是 css specifier 的 `.ts` 后缀与外壳函数的根源改写。
 4. 若上游彻底移除了可用钩子（例如 flex 项不再携带任何稳定标识），接受退回槽内菜单形态——选择器仍可用，但树区接管不再可行；此时重新评估方案（上游 seam 出现的可能性见 ADR-0015 备选节），不要为了视觉接管去锚 hash class。
 
-## Files 页被第三方整页接管：根切换器完全不出现（Issue #47）
+### Files 页被第三方整页接管：根切换器完全不出现（Issue #47）
 
 ### 症状
 

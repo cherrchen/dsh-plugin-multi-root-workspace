@@ -28,7 +28,7 @@
 - **SSH 远端环境（实验性，默认关闭）**：在插件详情页开启个人 SSH 后，Agent 可对已登记的远端目录调用 `remote_copy` 和 `remote_bash`。连接和工作区目录绑定分别管理，每次调用经过 Registry 准入。已登记的远端目录还可以在 Files 页签中只读浏览并预览文件（按绑定开启，默认关闭）。
 - **不登记等于没装**：没有附加根时，行为和未安装插件完全一致；配置有误会直接报错，不会悄悄降级。
 
-当前发布版本 `v0.1.26`。各版本的用户可见变更见 [CHANGELOG](./CHANGELOG.md)；进度与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)。
+当前发布版本 `v0.1.26`。各版本的用户可见变更见 [CHANGELOG](./CHANGELOG.md)；进度与发布状态见[当前路线图](./docs/roadmap/current.md)，逐版本证据见[历史进度账本](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)。
 
 ## 快速开始
 
@@ -293,7 +293,7 @@ Issue #32 目前仅开放个人 SSH。插件详情设置卡里的 **SSH 远端�
 
 **个人模式**。先打开「管理 SSH 远端」→「添加连接」，填写主机和凭据，确认主机密钥后保存。第二步可检测 Node、安装 Helper，勾选「允许命令执行」后点「完成」保存。回到 Workspace Folders，打开「管理远端 Root 绑定」，选一个已有连接，选择远端目录并设置权限，再从「远端工作目录」中该行的「…」菜单登记。同一个连接可以绑定多个目录。
 
-启用后，模型工具仍须通过 SSH 兼容门禁，并对当前工作区已登记的目录逐次进行 Registry 准入。关闭开关会卸载远端工具并关闭远端控制面。完整步骤见 [SSH 远端环境用户指南](./docs/guide/user/ssh-remote-environments.md)。
+启用后，模型工具仍须通过 SSH 兼容门禁，并对当前工作区已登记的目录逐次进行 Registry 准入。关闭开关会卸载远端工具并关闭远端控制面。完整步骤见 [SSH 远端环境用户指南](./docs/guide/user/ssh-remote-overview.md)。
 
 ### 界面入口
 
@@ -342,7 +342,7 @@ Issue #32 目前仅开放个人 SSH。插件详情设置卡里的 **SSH 远端�
 
 欢迎 Issue 与 PR：
 
-1. 先读 [`AGENTS.md`](./AGENTS.md)（仓库级规则）与[开发工作流](./docs/development/plugin-development-workflow.md)（环境、命令、运行时支持矩阵、升级流程）。
+1. 先读 [`AGENTS.md`](./AGENTS.md)（仓库级规则）与[开发工作流](./docs/development/build-test-release.md)（环境、命令、运行时支持矩阵、升级流程）。
 2. 从 `main` 拉分支；提交信息遵循 conventional commits（`feat` / `fix` / `perf` / `refactor` + scope），参见现有历史。
 3. PR 前本地必须全部通过：`pnpm lint`、`pnpm typecheck`、`pnpm build`、`pnpm test`、`pnpm docs:check`、`pnpm smoke`（CI 按同序执行，先 build 后 test）。
 4. 影响行为的变更需同批更新 `docs/` 下的对应文档；根目录 README 保持 8 种语言同步（以中文版为准）；有取舍的工程决策请新增 ADR。
@@ -392,12 +392,11 @@ P5 的本仓兜底不修改 OPS：合法附加根写入仍可能被误拒，后�
 
 - [版本变更记录（CHANGELOG）](./CHANGELOG.md)
 - [用户指南](./docs/guide/README.md)
-- [需求](./docs/requirements/multi-root-workspace.md)
-- [目标架构](./docs/architecture/multi-root-workspace.md)
-- [上游调研](./docs/reference/multi-root-workspace-research.md)
-- [决策记录（ADR）](./docs/decisions/README.md)
-- [计划](./docs/plans/README.md)
-- [开发工作流](./docs/development/plugin-development-workflow.md)
+- [产品定义](./docs/requirements/product-definition.md)与[需求](./docs/requirements/README.md)
+- [架构](./docs/architecture/README.md)与[行为合同](./docs/contracts/README.md)
+- [当前路线图](./docs/roadmap/current.md)
+- [决策记录（ADR）](./docs/decisions/README.md)与[计划](./docs/plans/README.md)
+- [开发流程](./docs/development/README.md)与[技术参考](./docs/reference/README.md)
 - [常见问题排查](./docs/troubleshooting/README.md)
 
 Coding Agent 的仓库级规则定义于 [`AGENTS.md`](./AGENTS.md)。

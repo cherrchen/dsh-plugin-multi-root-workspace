@@ -1,6 +1,6 @@
 # Contributing
 
-中文：[CONTRIBUTING.md](./CONTRIBUTING.md)
+[中文](./CONTRIBUTING.md) ｜ [English](./CONTRIBUTING.en.md)
 
 Thanks for improving `@dsh-electron/dsh-plugin-multi-root-workspace`. This repository is an out-of-tree DSH plugin and bundle: every feature is composed through plugins and profile patches, without modifying the upstream repository.
 

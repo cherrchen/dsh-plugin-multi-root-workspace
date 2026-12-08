@@ -110,6 +110,18 @@ describe('documentation checker', () => {
     expect(result.stdout).toContain('Missing root README variant: README.pt.md')
   })
 
+  it('does not resolve placeholder links inside templates', () => {
+    const root = fixtureRoot()
+    writeReadmeSet(root)
+    mkdirSync(join(root, '.agent', 'templates'), { recursive: true })
+    writeFileSync(
+      join(root, '.agent', 'templates', 'guide.md'),
+      '# Example\n\n[中文](./{{slug}}.md) ｜ [English](./{{slug}}.en.md)\n',
+    )
+    const result = runChecker(root)
+    expect(result.status, `${result.stdout ?? ''}${result.stderr ?? ''}`).toBe(0)
+  })
+
   it('rejects a root README that does not link every other language', () => {
     const root = fixtureRoot()
     writeReadmeSet(root)

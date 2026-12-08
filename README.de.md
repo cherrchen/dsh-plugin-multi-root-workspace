@@ -28,7 +28,7 @@ Nicht jedes Projekt ist ein Monorepo. Ein Entwicklungsprojekt besteht häufig au
 - **SSH-Remote-Umgebungen (experimentell, standardmäßig deaktiviert)** – Aktiviere persönliches SSH auf der Plugin-Detailseite, um `remote_copy` und `remote_bash` für registrierte Remote-Verzeichnisse zu verwenden. Verbindungen und Arbeitsbereichsbindungen werden getrennt verwaltet. Die Registry prüft jeden Aufruf. Registrierte Remote-Verzeichnisse lassen sich außerdem schreibgeschützt im Files-Tab durchsuchen und in einer Vorschau anzeigen (pro Bindung aktivierbar, standardmäßig deaktiviert).
 - **Ohne Registrierung wie nicht installiert**: Ohne zusätzliche Wurzel verhält sich das Plugin genau wie ein nicht installiertes Plugin; eine fehlerhafte Konfiguration meldet einen Fehler, statt stillschweigend herabzustufen.
 
-Die aktuelle Veröffentlichung ist `v0.1.26`. Die benutzersichtbaren Änderungen der einzelnen Versionen stehen im [CHANGELOG](./CHANGELOG.en.md); Fortschritt und Release-Status in der [Fortschrittsübersicht der Roadmap](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+Die aktuelle Veröffentlichung ist `v0.1.26`. Die benutzersichtbaren Änderungen der einzelnen Versionen stehen im [CHANGELOG](./CHANGELOG.en.md); Fortschritt und Release-Status in der [aktuellen Roadmap](./docs/roadmap/current.md); versionsgenaue Belege bleiben im [historischen Fortschrittsbuch](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Schnellstart
 
@@ -293,7 +293,7 @@ Issue #32 stellt derzeit nur persönliches SSH bereit. Aktiviere **SSH-Remote-Um
 
 **Persönlicher Modus.** Öffne „SSH-Remotes verwalten“ → „Verbindung hinzufügen“. Gib Host und Anmeldedaten ein und bestätige den Hostschlüssel, um die Verbindung zu speichern. Im zweiten Schritt kannst du Node ermitteln, den Helper installieren und anschließend „Befehlsausführung erlauben“ aktivieren. Klicke zum Speichern auf „Fertigstellen“. Öffne anschließend unter Arbeitsbereichsordner „Bindungen für entfernte Wurzeln verwalten“. Wähle eine Verbindung, wähle ein Verzeichnis und lege die Berechtigungen fest und registriere die Wurzel über das Menü „…“ in der Zeile des entfernten Verzeichnisses. Eine Verbindung kann mehrere Verzeichnisse anbinden.
 
-Die Werkzeuge setzen eine kompatible SSH-Laufzeit voraus. Die Registry prüft bei jedem Aufruf die registrierten Verzeichnisse des aktuellen Arbeitsbereichs. Beim Ausschalten werden die Werkzeuge entladen und die Remote-Steuerungsebene geschlossen. Die einzelnen Schritte stehen in der [Anleitung zu SSH-Remote-Umgebungen](./docs/guide/user/ssh-remote-environments.en.md) (Englisch).
+Die Werkzeuge setzen eine kompatible SSH-Laufzeit voraus. Die Registry prüft bei jedem Aufruf die registrierten Verzeichnisse des aktuellen Arbeitsbereichs. Beim Ausschalten werden die Werkzeuge entladen und die Remote-Steuerungsebene geschlossen. Die einzelnen Schritte stehen in der [Anleitung zu SSH-Remote-Umgebungen](./docs/guide/user/ssh-remote-overview.en.md) (Englisch).
 
 ### Einstiegspunkte in der Oberfläche
 
@@ -342,7 +342,7 @@ Eine ausführlichere Beschreibung nach Funktionen steht in der [funktionsbezogen
 
 Issues und PRs sind willkommen:
 
-1. Lesen Sie zuerst [`AGENTS.md`](./AGENTS.md) (repositoryweite Regeln) und den [Entwicklungsworkflow](./docs/development/plugin-development-workflow.md) (Umgebung, Befehle, Laufzeit-Supportmatrix, Upgrade-Ablauf).
+1. Lesen Sie zuerst [`AGENTS.md`](./AGENTS.md) (repositoryweite Regeln) und den [Entwicklungsworkflow](./docs/development/README.en.md) (Umgebung, Befehle, Laufzeit-Supportmatrix, Upgrade-Ablauf).
 2. Zweigen Sie von `main` ab; Commit-Nachrichten folgen Conventional Commits (`feat` / `fix` / `perf` / `refactor` + Scope), siehe die vorhandene Historie.
 3. Vor einem PR müssen lokal alle folgenden Prüfungen bestehen: `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm docs:check`, `pnpm smoke` (die CI führt sie in derselben Reihenfolge aus, erst build, dann test).
 4. Änderungen am Verhalten aktualisieren im selben Änderungssatz die passende Dokumentation unter `docs/`; die acht Sprachfassungen des Root-README werden synchron gehalten (maßgeblich ist die chinesische Fassung); technische Entscheidungen mit Abwägungen werden in einer neuen ADR festgehalten.
@@ -388,17 +388,16 @@ Diese experimentellen konservativen Absicherungen werden mit `v0.1.15` ausgelief
 
 ## Dokumentation
 
-Die langfristige Projektdokumentation liegt unter [`docs/`](./docs/README.md):
+Die langfristige Projektdokumentation liegt unter [`docs/`](./docs/README.en.md):
 
 - [Versionsänderungen (CHANGELOG)](./CHANGELOG.en.md)
 - [Benutzeranleitung](./docs/guide/README.en.md)
-- [Anforderungen](./docs/requirements/multi-root-workspace.md)
-- [Zielarchitektur](./docs/architecture/multi-root-workspace.md)
-- [Upstream-Recherche](./docs/reference/multi-root-workspace-research.md)
-- [Entscheidungsaufzeichnungen (ADR)](./docs/decisions/README.md)
-- [Pläne](./docs/plans/README.md)
-- [Entwicklungsworkflow](./docs/development/plugin-development-workflow.md)
-- [Fehlerbehebung](./docs/troubleshooting/README.md)
+- [Produktdefinition und Anforderungen](./docs/requirements/README.en.md)
+- [Architektur](./docs/architecture/README.en.md) und [Verhaltensverträge](./docs/contracts/README.en.md)
+- [Aktuelle Roadmap](./docs/roadmap/current.md)
+- [Entscheidungsaufzeichnungen (ADR)](./docs/decisions/README.en.md) und [Pläne](./docs/plans/README.en.md)
+- [Entwicklung](./docs/development/README.en.md) und [Referenz](./docs/reference/README.en.md)
+- [Fehlerbehebung](./docs/troubleshooting/README.en.md)
 
 Die repositoryweiten Regeln für Coding Agents stehen in [`AGENTS.md`](./AGENTS.md).
 

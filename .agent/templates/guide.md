@@ -9,6 +9,8 @@ date: {{YYYY-MM-DD}}
 
 # {{title}}
 
+[中文](./{{slug}}.md) ｜ [English](./{{slug}}.en.md)
+
 ## 用途与前提
 
 <!-- required -->

@@ -1,0 +1,62 @@
+---
+schema: 1
+id: roadmap-current
+type: roadmap
+status: current
+lang: zh
+date: 2026-12-08
+as_of: 2026-12-08
+---
+
+# 当前路线图
+
+## 目标与范围
+
+本路线图描述 DSH Multi-root Workspace 在 2026-12-08 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
+
+“当前里程碑”保留已完成里程碑作为上下文，避免读者只看到未完成项；“后续路线”只列尚未开始或尚未形成计划的方向。发布状态与历史证据仍以进度账本和 `CHANGELOG.md` 为准。
+
+## 阶段与编号
+
+| 阶段 | 含义 |
+| --- | --- |
+| M | MVP：组合骨架、附加根、注册表、命令与 UI |
+| H | 硬化：Registry authority、session 派生权威、兼容契约、附加根指令 |
+| B/P | 第二期：根访问级别、工具上限、Files、Skills、LSP 与消费方扩展 |
+| G | 多执行环境：SSH 控制面、传输、远端命令与文件能力 |
+| D | 文档体系重建：v2 owner、合同、路线图与历史材料处置 |
+
+## 当前里程碑
+
+| ID | 阶段 | 状态 | 优先级 | 计划 | 证据或下一步 |
+| --- | --- | --- | --- | --- | --- |
+| RM-0001 | M | completed | P0 | [M3 根注册表与 UI](../plans/completed/2026-09-12-m3-root-registry-command-and-ui.md) | 本地多根 MVP 已发版并完成旅程验收；详见历史计划 |
+| RM-0002 | H | completed | P0 | [DSH 兼容契约](../plans/completed/2026-09-15-dsh-compat-contract.md) | 精确版本 allowlist、provider 行门禁与空根直通成立 |
+| RM-0003 | B/P | completed | P1 | [B4–B8 第二期](../plans/completed/2026-10-11-b4-b8-p2.md) | 三态访问级别、工具上限、Files、Skills 与 LSP 已交付 |
+| RM-0004 | G | active | P1 | [多执行环境实施计划](../plans/active/2026-11-06-multi-environment-gates.md) | 个人 SSH 已实施并随 v0.1.24 线发版；仍为实验性、默认关闭 |
+| RM-0005 | G | planned | P2 | 另行立项 | SSH 远端环境由实验性走向稳定发布；时间、范围与验收门槛未定 |
+| RM-0006 | D | active | P0 | [文档体系重建](../plans/active/2026-12-08-documentation-rebaseline.md) | 产品定义已定稿；合同、索引与路线图按能力域迁移中 |
+
+## 后续路线
+
+| ID | 阶段 | 状态 | 优先级 | 计划 | 证据或下一步 |
+| --- | --- | --- | --- | --- | --- |
+| RM-0007 | B/P | planned | P3 | 另行立项 | `*.dsh-workspace.json` 工作区文件导入/导出；当前 Registry 存储是唯一数据源 |
+| RM-0008 | G | planned | P3 | 另行立项 | 原生透明远端执行（G6）；须逐消费者验证，当前不做 cwd 猜测 |
+| RM-0009 | D | planned | P2 | 另行立项 | 历史进度账本与 legacy 文档的最终归档方式；不重写历史证据 |
+| RM-0010 | B/P | planned | P3 | 另行立项 | Registry observer 语义：区分 grant change / metadata change，并隔离 listener 异常 |
+| RM-0011 | B/P | planned | P3 | 另行立项 | 收紧 TOCTOU 文档表述；与 DSH 本地 path-based sandbox 保持同一 threat model |
+| RM-0012 | B/P | planned | P3 | 另行立项 | SDK API 与上游通用 Filesystem Scope Seam；政策放开后再评估 |
+
+## 依赖与风险
+
+- 精确支持矩阵仍是所有能力的前置条件；不在 allowlist 或核心包混装的宿主上，安全相关行不启动。
+- SSH 稳定化依赖既有关卡、平台矩阵、外部评审与维护者签收；“未来稳定发布”是方向，不是日期或版本承诺。
+- Windows 远端目标不受支持；Windows 发起端仍按实验性能力单独计量。
+- 文档迁移不得把历史计划中的点时间断言升级为当前承诺；未运行的行为不标为已验证。
+
+## 历史与发布索引
+
+- 当前稳定版本：`v0.1.26`。用户可见变更见 [CHANGELOG](../../CHANGELOG.md)。
+- 历史进度、平台证据与逐版本发布状态：[进度总账](../plans/active/2026-09-12-multi-root-workspace.md)。
+- 早期里程碑计划：[M1](../plans/completed/2026-09-12-m1-composition-and-passthrough.md)、[M2](../plans/completed/2026-09-12-m2-additional-roots-and-dialect-grants.md)、[M3](../plans/completed/2026-09-12-m3-root-registry-command-and-ui.md)。

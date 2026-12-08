@@ -28,7 +28,7 @@ No todos los proyectos son monorepos. Un proyecto de desarrollo suele estar form
 - **Entornos remotos SSH (experimental, desactivado por defecto)**: activa SSH personal en la página del complemento para usar `remote_copy` y `remote_bash` en directorios remotos registrados. Las conexiones y los vínculos del espacio de trabajo se gestionan por separado, y el Registry autoriza cada llamada. Los directorios remotos registrados también se pueden explorar y previsualizar en modo de solo lectura en la pestaña Files (opción por vínculo, desactivada por defecto).
 - **No registrar equivale a no tenerlo instalado**: sin raíces adicionales, el comportamiento es exactamente el mismo que con el plugin no instalado; una configuración incorrecta genera un error en lugar de degradarse en silencio.
 
-La publicación actual es `v0.1.26`. Los cambios visibles para el usuario de cada versión están en el [CHANGELOG](./CHANGELOG.en.md); el progreso y el estado de publicación están en el [libro mayor de progreso de la hoja de ruta](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+La publicación actual es `v0.1.26`. Los cambios visibles para el usuario de cada versión están en el [CHANGELOG](./CHANGELOG.en.md); el progreso y el estado de publicación están en el [hoja de ruta actual](./docs/roadmap/current.md); la evidencia por versión queda en el [libro mayor histórico](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Inicio rápido
 
@@ -293,7 +293,7 @@ La incidencia #32 ofrece por ahora solo SSH personal. Activa **Entornos remotos 
 
 **Modo personal.** Abre «Gestionar remotos SSH» → «Añadir conexión». Introduce el host y las credenciales, confirma la clave del host y guarda la conexión. En el segundo paso, detecta Node, instala el helper, marca «Permitir ejecución de comandos» y pulsa «Finalizar» para guardar. Vuelve a Carpetas del espacio de trabajo y abre «Gestionar vínculos de raíces remotas». Elige una conexión guardada, selecciona un directorio y configura sus permisos y regístrala desde el menú «…» de su fila en los directorios remotos. Una misma conexión admite varios directorios.
 
-Las herramientas requieren un entorno de ejecución SSH compatible. El Registry autoriza cada llamada según los directorios registrados en el espacio de trabajo actual. Al desactivar SSH se descargan las herramientas y se cierra el plano de control remoto. Consulta la [guía de entornos remotos SSH](./docs/guide/user/ssh-remote-environments.en.md) (en inglés).
+Las herramientas requieren un entorno de ejecución SSH compatible. El Registry autoriza cada llamada según los directorios registrados en el espacio de trabajo actual. Al desactivar SSH se descargan las herramientas y se cierra el plano de control remoto. Consulta la [guía de entornos remotos SSH](./docs/guide/user/ssh-remote-overview.en.md) (en inglés).
 
 ### Accesos en la interfaz
 
@@ -342,7 +342,7 @@ Para instrucciones de uso más detalladas por función, consulte la [guía de us
 
 Las Issues y los PR son bienvenidos:
 
-1. Lea primero [`AGENTS.md`](./AGENTS.md) (reglas del repositorio) y el [flujo de trabajo de desarrollo](./docs/development/plugin-development-workflow.md) (entorno, comandos, matriz de compatibilidad de versiones en tiempo de ejecución y procedimiento de actualización).
+1. Lea primero [`AGENTS.md`](./AGENTS.md) (reglas del repositorio) y el [flujo de trabajo de desarrollo](./docs/development/README.en.md) (entorno, comandos, matriz de compatibilidad de versiones en tiempo de ejecución y procedimiento de actualización).
 2. Cree la rama a partir de `main`; los mensajes de commit siguen conventional commits (`feat` / `fix` / `perf` / `refactor` + scope); consulte el historial existente.
 3. Antes de un PR, todo esto debe pasar en local: `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`, `pnpm docs:check`, `pnpm smoke` (la CI ejecuta el mismo orden, build antes de test).
 4. Los cambios que afectan al comportamiento actualizan en el mismo lote el documento correspondiente de `docs/`; las ocho ediciones del README de la raíz se mantienen sincronizadas (la versión china es la canónica); las decisiones de ingeniería con contrapartidas se registran como ADR.
@@ -388,17 +388,16 @@ Estas protecciones experimentales conservadoras se publican con la `v0.1.15`; no
 
 ## Documentación
 
-La documentación del proyecto a largo plazo está en [`docs/`](./docs/README.md):
+La documentación del proyecto a largo plazo está en [`docs/`](./docs/README.en.md):
 
 - [Registro de cambios de versiones (CHANGELOG)](./CHANGELOG.en.md)
 - [Guía de usuario](./docs/guide/README.en.md)
-- [Requisitos](./docs/requirements/multi-root-workspace.md)
-- [Arquitectura objetivo](./docs/architecture/multi-root-workspace.md)
-- [Investigación de upstream](./docs/reference/multi-root-workspace-research.md)
-- [Registros de decisiones (ADR)](./docs/decisions/README.md)
-- [Planes](./docs/plans/README.md)
-- [Flujo de trabajo de desarrollo](./docs/development/plugin-development-workflow.md)
-- [Solución de problemas frecuentes](./docs/troubleshooting/README.md)
+- [Definición del producto y requisitos](./docs/requirements/README.en.md)
+- [Arquitectura](./docs/architecture/README.en.md) y [contratos de comportamiento](./docs/contracts/README.en.md)
+- [Hoja de ruta actual](./docs/roadmap/current.md)
+- [Registros de decisiones (ADR)](./docs/decisions/README.en.md) y [planes](./docs/plans/README.en.md)
+- [Desarrollo](./docs/development/README.en.md) y [referencia](./docs/reference/README.en.md)
+- [Solución de problemas frecuentes](./docs/troubleshooting/README.en.md)
 
 Las reglas de repositorio para Coding Agents se definen en [`AGENTS.md`](./AGENTS.md).
 

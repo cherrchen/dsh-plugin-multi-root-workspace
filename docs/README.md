@@ -1,66 +1,46 @@
+---
+schema: 1
+id: index-docs
+type: index
+status: current
+lang: zh
+date: 2026-12-08
+---
+
 # 项目文档
 
-该目录保存项目的长期文档与工程知识。
+[中文](./README.md) ｜ [English](./README.en.md)
 
-English: [README.en.md](./README.en.md)
+## 用途
 
-## 文档地图
+本目录保存项目的长期文档与工程知识。产品身份与能力分层见[产品定义](./requirements/product-definition.md)；本页只做导航，不重复规范正文。
+
+事实、设计与历史分层如下：当前行为与承诺进入 requirements / architecture / contracts；取舍理由进入 decisions；进度与发布状态进入 roadmap 与 CHANGELOG；点时间证据进入 reports / reviews；历史计划保留原样，不重写为当前事实。
+
+## 文档索引
 
 | 目录 | 用途 |
 | --- | --- |
-| [`requirements/`](./requirements/README.md) | 产品、功能和非功能需求 |
-| [`architecture/`](./architecture/README.md) | 当前架构、目标架构和系统设计 |
-| [`decisions/`](./decisions/README.md) | Architecture Decision Records |
-| [`plans/`](./plans/README.md) | 当前与已完成的实施计划 |
-| [`development/`](./development/README.md) | 开发流程与工程实践 |
-| [`guide/`](./guide/README.md) | 用户指南：README 省略的操作细节与语义说明 |
-| [`reference/`](./reference/README.md) | 稳定技术参考 |
-| [`troubleshooting/`](./troubleshooting/README.md) | 已知问题、诊断方法和解决方案 |
+| [`requirements/`](./requirements/README.md) | 产品定义、能力需求与验收标准 |
+| [`architecture/`](./architecture/README.md) | 当前实现结构、数据流与边界 |
+| [`contracts/`](./contracts/README.md) | 稳定行为不变量（`INV-*`）与验证映射 |
+| [`decisions/`](./decisions/README.md) | Architecture Decision Records（历史取舍） |
+| [`roadmap/`](./roadmap/README.md) | 当前里程碑、后续方向与发布索引 |
+| [`plans/`](./plans/README.md) | 进行中与已完成的任务计划 |
+| [`reports/`](./reports/README.md) | 点时间验证结果与证据报告 |
+| [`reviews/`](./reviews/) | 代码、安全与外部评审记录 |
+| [`development/`](./development/README.md) | 开发、测试与发布流程 |
+| [`guide/`](./guide/README.md) | 用户操作指南与可见限制 |
+| [`reference/`](./reference/README.md) | 协议、API、版本事实与稳定参考 |
+| [`troubleshooting/`](./troubleshooting/README.md) | 症状、诊断、原因与解决方案 |
 
-## 当前文档
+Coding Agent 的仓库级规则位于 [`../AGENTS.md`](../AGENTS.md)，非显然的 Agent 知识位于 [`../.agent/note/`](../.agent/note/README.md)。
 
-当前项目围绕 DSH Multi-root Workspace 插件展开，硬约束为**不修改上游仓库（deepseek-harness）任何包**——全部产物是外部插件/bundle，经 `dsh plugin add` 或 profile patch 组合安装。四份核心文档如下：
+## 维护规则
 
-| 文档 | 位置 |
-| --- | --- |
-| 开发需求 | [`requirements/multi-root-workspace.md`](./requirements/multi-root-workspace.md) |
-| 架构设计（Target） | [`architecture/multi-root-workspace.md`](./architecture/multi-root-workspace.md) |
-| 开发路径（Plan） | [`plans/active/2026-09-12-multi-root-workspace.md`](./plans/active/2026-09-12-multi-root-workspace.md) |
-| 上游仓库现状调研（Reference） | [`reference/multi-root-workspace-research.md`](./reference/multi-root-workspace-research.md) |
-
-## 基本原则
-
-### Single Source of Truth
-
-同一个项目事实不要在多个文档中独立维护。
-
-优先通过链接引用唯一真源。
-
-### 当前事实与未来设计分离
-
-当前已经实现的系统状态，必须与 Proposal、Target Design 或未来规划明确区分。
-
-### 文档与代码共同演进
-
-实现变化导致文档事实失效时，应在同一变更中更新文档。
-
-### 保存重要决策
-
-重要架构和工程决策应逐步记录在 `decisions/` 中。
-
-### 保存开发计划
-
-大型开发任务后续应使用 `plans/active/`。
-
-任务完成后迁移至 `plans/completed/`，而不是直接删除。
-
-## 语言
-
-项目以中文文档为主。
-
-所有 README 同时维护：
-
-- `README.md`
-- `README.en.md`
-
-其中 `README.md` 为中文主版本。修改任意一个语言版本时，应检查另一个版本是否需要同步；如发生冲突，以中文版为准。
+- 先读 [Documentation Skill](../.agent/skills/documentation/SKILL.md) 与 `.agent/docs-policy/schema.json`，按模板创建文档。
+- 一个事实只有一个 owner；其他文档只链接，不复制。
+- 当前行为、未来设计、历史证据必须分离；未验证内容不得写成当前承诺。
+- 中文是 canonical；`index` 与 `guide` 需要英文对，`source_sha256` 必须匹配中文 LF 字节。
+- 被编辑的 legacy 文档必须迁移为 schema v1，并从 `.agent/docs-policy/legacy.json` 删除其条目；不得刷新旧哈希。
+- 修改后运行 `pnpm docs:check`。

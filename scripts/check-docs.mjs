@@ -174,6 +174,9 @@ function checkMarkdownLinks() {
   const result = newResult("Markdown local links");
   const linkPattern = /\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
   for (const rel of RELATIVE_MARKDOWN_FILES) {
+    // Templates carry replaceable language-selector links (`{{slug}}`, README
+    // examples) that only resolve after a document is created from them.
+    if (rel.startsWith(".agent/templates/")) continue;
     const abs = path.join(REPO_ROOT, rel);
     const text = stripCodeFences(readFileSync(abs, "utf8"));
     const lines = text.split("\n");

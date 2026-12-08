@@ -10,6 +10,8 @@ source_sha256: {{64-char-zh-lf-sha256}}
 
 # {{title}}
 
+[中文](./{{slug}}.md) ｜ [English](./{{slug}}.en.md)
+
 ## Purpose and prerequisites
 
 <!-- required -->

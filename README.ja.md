@@ -28,7 +28,7 @@
 - **SSH リモート環境（実験的、既定では無効）**：プラグインの詳細画面で個人用 SSH を有効にすると、登録済みのリモートディレクトリに対して `remote_copy` と `remote_bash` を利用できます。接続とワークスペースのバインドは別々に管理され、呼び出しごとに Registry が許可を判定します。登録済みのリモートディレクトリは、Files タブで読み取り専用のブラウズとファイルのプレビューもできます（バインドごとに有効化、既定では無効）。
 - **未登録なら未インストール時と同じ**：追加ルートが 1 つも登録されていなければ、動作はプラグイン未インストール時と完全に同じです。設定に誤りがあればエラーを報告し、黙って機能を落とすことはありません。
 
-現在のリリースは `v0.1.26` です。各バージョンのユーザーに見える変更は [CHANGELOG](./CHANGELOG.en.md)、進捗とリリース状態は[ロードマップ §進捗台帳](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)を参照してください。
+現在のリリースは `v0.1.26` です。各バージョンのユーザーに見える変更は [CHANGELOG](./CHANGELOG.en.md)、進捗とリリース状態は[現在のロードマップ](./docs/roadmap/current.md)（版ごとの証拠は[履歴の進捗台帳](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)）を参照してください。
 
 ## クイックスタート
 
@@ -293,7 +293,7 @@ Issue #32 で現在利用できるのは個人用 SSH のみです。プラグ�
 
 **個人モード**。「SSH リモートを管理」→「接続を追加」を開き、ホストと認証情報を入力し、ホスト鍵を確認して接続を保存します。ステップ 2 で Node を検出し、Helper をインストールしてから、「コマンド実行を許可」を選び、「完了」を押して保存します。Workspace Folders に戻り、「リモートルートのバインドを管理」で接続とディレクトリを選んで権限を設定し、リモート作業ディレクトリの行にある「…」から登録します。同じ接続に複数のディレクトリをバインドできます。
 
-ツールを利用するには互換性のある SSH ランタイムが必要です。Registry は呼び出しごとに、現在のワークスペースに登録されているディレクトリへのアクセスを許可するか判定します。SSH を無効にすると、ツールがアンロードされ、リモート制御プレーンが停止します。詳しい手順は [SSH リモート環境ガイド](./docs/guide/user/ssh-remote-environments.en.md)（英語）を参照してください。
+ツールを利用するには互換性のある SSH ランタイムが必要です。Registry は呼び出しごとに、現在のワークスペースに登録されているディレクトリへのアクセスを許可するか判定します。SSH を無効にすると、ツールがアンロードされ、リモート制御プレーンが停止します。詳しい手順は [SSH リモート環境ガイド](./docs/guide/user/ssh-remote-overview.en.md)（英語）を参照してください。
 
 ### UI の入口
 
@@ -342,7 +342,7 @@ Issue #32 で現在利用できるのは個人用 SSH のみです。プラグ�
 
 Issue と Pull Request を歓迎します。
 
-1. まず [`AGENTS.md`](./AGENTS.md)（リポジトリ全体のルール）と[開発ワークフロー](./docs/development/plugin-development-workflow.md)（環境、コマンド、ランタイムのサポートマトリクス、アップグレード手順）を読んでください。
+1. まず [`AGENTS.md`](./AGENTS.md)（リポジトリ全体のルール）と[開発ワークフロー](./docs/development/README.en.md)（環境、コマンド、ランタイムのサポートマトリクス、アップグレード手順）を読んでください。
 2. `main` からブランチを作成してください。コミットメッセージは conventional commits（`feat` / `fix` / `perf` / `refactor` + scope）に従います。既存の履歴を参照してください。
 3. PR の前に、以下がすべてローカルで成功している必要があります：`pnpm lint`、`pnpm typecheck`、`pnpm build`、`pnpm test`、`pnpm docs:check`、`pnpm smoke`（CI も同じ順序で実行し、build の後に test を行います）。
 4. 動作を変える変更では、同じ変更の中で `docs/` 配下の対応するドキュメントも更新してください。ルート README は 8 言語版を同期させてください（中国語版が正です）。トレードオフを伴うエンジニアリング上の決定は ADR として記録してください。
@@ -388,17 +388,16 @@ P5 の本リポジトリ側セーフガードは OPS を変更しません。正
 
 ## ドキュメント
 
-プロジェクトの長期ドキュメントは [`docs/`](./docs/README.md) にあります。
+プロジェクトの長期ドキュメントは [`docs/`](./docs/README.en.md) にあります。
 
 - [バージョン変更履歴（CHANGELOG）](./CHANGELOG.en.md)
 - [ユーザーガイド](./docs/guide/README.en.md)
-- [要件](./docs/requirements/multi-root-workspace.md)
-- [目標アーキテクチャ](./docs/architecture/multi-root-workspace.md)
-- [上流調査](./docs/reference/multi-root-workspace-research.md)
-- [意思決定記録（ADR）](./docs/decisions/README.md)
-- [計画](./docs/plans/README.md)
-- [開発ワークフロー](./docs/development/plugin-development-workflow.md)
-- [トラブルシューティング](./docs/troubleshooting/README.md)
+- [製品定義と要件](./docs/requirements/README.en.md)
+- [アーキテクチャ](./docs/architecture/README.en.md)と[動作契約](./docs/contracts/README.en.md)
+- [現在のロードマップ](./docs/roadmap/current.md)
+- [意思決定記録（ADR）](./docs/decisions/README.en.md)と[計画](./docs/plans/README.en.md)
+- [開発](./docs/development/README.en.md)と[技術リファレンス](./docs/reference/README.en.md)
+- [トラブルシューティング](./docs/troubleshooting/README.en.md)
 
 Coding Agent 向けのリポジトリ全体のルールは [`AGENTS.md`](./AGENTS.md) に定義されています。
 

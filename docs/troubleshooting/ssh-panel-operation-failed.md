@@ -1,3 +1,12 @@
+---
+schema: 1
+id: ts-ssh-panel-operation-failed
+type: troubleshooting
+status: current
+lang: zh
+date: 2026-12-08
+---
+
 # 面板 SSH 区块只显示“操作失败。”：Schemastery volatile 字段泄漏成 custodyMode 对象
 
 ## 症状
@@ -6,7 +15,17 @@
 - Host 侧本身没有报错，面板通道返回 HTTP 200；同一个通道的 `list` 等其他端点正常。
 - 只有启用 `multi-root-remote-tools` 开关的 Host 会出现，关闭开关时整个远端区块隐藏。
 
-## 根本原因
+## 适用范围
+
+SSH 远端设置与 Workspace Folders 的远端区块。
+
+## 诊断
+
+1. 带浏览器 cookie 向 `/multi-root-workspace/remotes` 发送 Connection RPC 信封，观察 `custodyMode` 是否为字符串。
+2. 若它是对象，检查 `multi-root-remote-tools` 行配置是否经过 Schemastery 校验（生产组合一定经过）。
+3. 在浏览器侧对同一应答调用 `parseRemotesView`；`custodyMode` 不是三个枚举值之一时整个视图失败。
+
+## 原因
 
 `multi-root-remote-tools` 行的配置由 Schemastery 校验。`enabled` / `mode` 是 `volatileField`，校验后的配置里它们是**带 `get()` 的包装对象**，不是布尔值或字符串。`src/remote/tools.ts` 的 `live()` 直接把 `config.mode` 当作回退值传给 `configureRemote`，于是 `RemoteControlPlane.mode` 变成包装对象。
 
@@ -18,13 +37,7 @@
 {"ok":true,"value":{"primaryRoot":"...","mode":"workspace-write","custodyMode":{},"status":{"state":"ready"},"endpoints":[]}}
 ```
 
-## 诊断方法
-
-1. 带浏览器 cookie 向 `/multi-root-workspace/remotes` 发送 Connection RPC 信封，观察 `custodyMode` 是否为字符串。
-2. 若它是对象，检查 `multi-root-remote-tools` 行配置是否经过 Schemastery 校验（生产组合一定经过）。
-3. 在浏览器侧对同一应答调用 `parseRemotesView`；`custodyMode` 不是三个枚举值之一时整个视图失败。
-
-## 已验证的解决方案
+## 解决方案
 
 - `src/compat/remote-settings.ts` 新增 `remoteModeOf()` 与字段级 `unwrapSettings()`：`readRemoteSettingsValue` 和 `initialValue` 都先解开 volatile 包装；`enabled`、`mode`、`team` 不再以包装对象参与判断。
 - `src/remote/tools.ts` 用 `remoteModeOf(config.mode)` 读取行配置回退值，并用解包后的 `enabled` 生成 Settings 初始 seed；`registry.remoteMode` 始终是三个字符串之一。
@@ -33,7 +46,7 @@
 
 修复后同一真实 Host 的应答为 `"custodyMode":"personal"`，`sshState` 返回空配置状态，SSH 管理区正常挂载。
 
-## 同区块的另外两个现象
+### 同区块的另外两个现象
 
 ### 在设置中开启后必须重启才生效
 
@@ -71,9 +84,9 @@
 
 另：`endpoint-unverifiable`、`ssh-config-not-linked`、`host-identity-unverifiable`、`invalid-manifest`、`workspace-invalid` 的 Host message 现在都透传到面板（`errorHasDetail`），同一文案背后的三种原因（校验器缺失 / 只读 confine 不满 / 探针超时）不再被压平。
 
-## Helper 安装诊断
+### Helper 安装诊断
 
-设置页显示本地依赖缺失、部分安装、版本错误、私有副本、解析失败或需要重启。打开「管理 SSH 远端」，核对当前 Profile 和 DSH 版本。按[个人 SSH 指南](../guide/user/ssh-remote-environments.md#安装当前-profile-的-ssh-依赖)退出 Host、安装并重新检测。Web 页面刷新本身不会重启 Host。
+设置页显示本地依赖缺失、部分安装、版本错误、私有副本、解析失败或需要重启。打开「管理 SSH 远端」，核对当前 Profile 和 DSH 版本。按[个人 SSH 概览](../guide/user/ssh-remote-overview.md)的依赖修复段退出 Host、安装并重新检测。Web 页面刷新本身不会重启 Host。
 
 | 阶段 | 常见原因与处理 |
 | --- | --- |

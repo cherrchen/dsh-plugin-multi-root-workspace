@@ -1,43 +1,38 @@
+---
+schema: 1
+id: index-docs-architecture
+type: index
+status: current
+lang: en
+date: 2026-12-08
+source_sha256: 834c73386113bb78a01f345157a7e94f4e5c39e81c37f3181d9e77f5d72b4329
+---
+
 # Architecture
 
-中文：[README.md](./README.md)
+[中文](./README.md) ｜ [English](./README.en.md)
 
-## What Belongs Here
+[中文](./README.md)
 
-- Current Architecture;
-- Target Architecture;
-- Subsystem design;
-- Component boundaries;
-- Data flow;
-- Interfaces.
+## Purpose
 
-## What Does Not Belong Here
+This directory describes the responsibilities, components, data flow, lifecycle, and failure boundaries of the current implementation. Architecture describes what exists now. It does not hold future designs, plans, or historical trade-offs, and an unimplemented proposal must never be written as current structure.
 
-- Requirements (goes to `../requirements/`);
-- Decision records (goes to `../decisions/`);
-- Implementation plans (goes to `../plans/`).
+## Document index
 
-## Important Rule
+- [Local multi-root workspace](./local-workspace.md): provider replacement, scope, registry, consumers, and failure boundaries.
+- [Registry authority service](./registry-authority-service.md): shared storage across hosts, IPC, takeover, and failure handling.
+- [Files browsing providers](./file-browsing-providers.md): local additional-root and SSH remote file trees, preview, search, and download.
+- [SSH remote environments](./remote-environments.md): remote control plane, connections/bindings, tools, Files, and the Windows initiator.
+- [Remote file preview](./remote-file-preview.md): provider-dispatched read-only preview, resource addresses, and the read pipeline.
+- [Historical architecture document (no longer authoritative)](./multi-root-workspace.md): MVP-era design, alternatives, and detailed rationale; retained as immutable legacy historical material and as the baseline for an external old/new consistency audit.
 
-Do not present Proposals or Target Architecture as facts about the currently implemented system.
+The detailed remote control-plane protocol and historical deployment evidence remain in reference documents and ADRs; the current implementation structure follows the architecture documents above and the `src/remote/` sources.
 
-Documents describing future designs must clearly state their status.
+## Maintenance
 
-## Current State
-
-The architecture documents distinguish **implemented Current state** from **future Target / Proposed designs**, with the boundary marked in each document header and section:
-
-- [multi-root-workspace.md](./multi-root-workspace.md) — upstream-unmodified design for Multi-root Workspace: provider replacement + subclassing.
-  - Implemented (M1/M2/M3/M4): composition, scope resolution, both providers, the topology snapshot, the root registry / command / panel (primary root derived from the session cwd, ADR-0008), and the cross-process Authority Lease.
-  - Still Target: the long-term upstream seam (§8) and the appendix (§9).
-- [registry-authority-service.md](./registry-authority-service.md) — Shared Registry authority: ordered admissions, kernel-authenticated IPC, consumer seams, fail-closed recovery and takeover (implemented; platform evidence in the progress ledger).
-- [file-browsing-providers.md](./file-browsing-providers.md) — Files-tab local/SSH-remote browsing providers: component dependencies, the selection/identity/authority/transport layers, the capability matrix, the metadata lease (not file watching) and the bounded security posture (implemented P1–P8; the remote preview extension is the next entry, released in `v0.1.25`; remote row menus, bounded download and in-root search were released in `v0.1.25`).
-- [remote-file-preview.md](./remote-file-preview.md) — Remote file preview: plugin-owned viewer, `filePreview:'stable-path'` authorization, opaque resource identity, bounded SFTP reads over binary RPC, and lease and rendering boundaries (released in `v0.1.25`; issuance widened to the full SSH support matrix in `v0.1.25`).
-
-## Naming Convention
-
-Use lowercase kebab-case, for example:
-
-```text
-<subsystem-or-topic>.md
-```
+- Keep current structure separate from historical or future design; move superseded designs into a historical document or ADR instead of leaving them side by side.
+- Name the source entry for every component; data flow and lifecycle must map to actual code.
+- Give failure and security boundaries their own section covering refusal, degradation, and unprovable cases.
+- Use relative links for source or test references, and every path must exist.
+- Run `pnpm docs:check` after changes.

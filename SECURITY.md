@@ -1,6 +1,6 @@
 # 安全策略
 
-English: [SECURITY.en.md](./SECURITY.en.md)
+[中文](./SECURITY.md) ｜ [English](./SECURITY.en.md)
 
 ## 支持的版本
 

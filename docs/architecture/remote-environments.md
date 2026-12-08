@@ -1,0 +1,74 @@
+---
+schema: 1
+id: arch-remote-environments
+type: architecture
+status: current
+lang: zh
+date: 2026-12-08
+---
+
+# 架构：SSH 远端环境
+
+## 职责与边界
+
+SSH 远端环境把已登记的远端目录接入同一 Session，提供两类能力：
+
+1. 显式工具 `remote_copy` 与 `remote_bash`，在已登记根上做有界复制与受限命令。
+2. Files 页签中的只读浏览、预览、搜索与下载，按绑定分别开启。
+
+边界：远端能力默认关闭；插件不修改上游 SSH 包，只通过可选 peer 与公开服务接入。当前只开放个人 SSH；团队托管与 hardened broker 不发布。Windows 不能作为远端目标；Windows 发起端是独立的实验性后端。原生透明远端执行（G6）不在当前架构内。
+
+## 组件与依赖
+
+| 组件 | 源码 | 职责 |
+| --- | --- | --- |
+| 远端工具行 | `src/remote/tools.ts` | 开关、兼容/品牌/控制面检查、注册 `remote_copy` / `remote_bash`、卸载 |
+| 控制面 | `src/remote/plane.ts`、`src/remote/manifest.ts` | 部署清单、远端域、就绪状态与能力投影 |
+| 连接与环境 | `src/remote/ssh-environment.ts`、`src/remote/personal/` | 个人 SSH 连接、主机身份、Helper 与凭据边界 |
+| 复制 | `src/remote/transfer.ts`、`src/remote/local-sink.ts` | 有界分帧、无覆盖发布、内容核验 |
+| 命令 | `src/remote/exec.ts`、`src/remote/ssh-exec-backend.ts` | 受限远端命令、取消与退出状态 |
+| Files 服务 | `src/remote/files-service.ts`、`src/remote/files-contract.ts`、`src/remote/files-search.ts` | 列举、预览读取、搜索与下载端点 |
+| 客户端 | `src/client/files-tree/`、`src/client/file-preview/`、`src/client/` | 远端行、预览 Viewer、连接与绑定管理 UI |
+| Windows 发起端 | `src/remote/initiator/`、`src/remote/wsl-*` | B（Windows OpenSSH）与 C（WSL2 Bridge）后端及部署记录 |
+| 兼容与加载 | `src/compat/ssh-packages.ts`、`src/compat/dsh-version.ts` | 可选 peer 分类、SSH allowlist 与按需加载 |
+
+依赖方向：tools → plane/manifest → environment/connection；files-service 只依赖控制面授权与 owned SFTP 通道；client 只依赖面板 RPC 契约，不 import SSH 传输代码。
+
+## 数据流与生命周期
+
+**开启。** 用户在设置中显式开启并确认风险；plane 读取部署清单，校验 SSH 兼容门禁、provider 品牌与部署检查，然后挂载工具行。关闭时卸载工具并关闭控制面。
+
+**连接与绑定。** 用户添加个人连接，验证主机密钥，安装/检测 Helper；随后把一个远端目录绑定为当前工作区的远端根。普通 Root 登记会实际连接并验证目录存在性与对象身份，执行前复验 `verifiedTarget`，变化即 `withheld`。只有 Files 的 `stable-path` 能力才是部署断言，不能推广到全部绑定；未登记或已撤销端点拒绝。
+
+**工具调用。** 每次 `remote_copy` / `remote_bash` 在 Registry 排序准入；复制校验源/目的根、相对路径、大小、暂存与无覆盖发布；命令在已打开且通过最终准入的连接上 spawn，输出与超时有界。取消在最终发布/spawn 前复查；结果不明不重放。
+
+**Files。** 浏览、预览、搜索、下载分别由独立绑定断言控制；Host 在 SSH I/O 前后做有序准入，租约只观察授权元数据。详细时序与预算见[Files 浏览架构](./file-browsing-providers.md)与[远端预览架构](./remote-file-preview.md)。
+
+**Windows 发起端。** 选择 unset / Windows OpenSSH / 一个受信 WSL2 发行版；每个后端独立完成证据链后打开远端授权域。切换分两阶段：部署/证明失败且尚未切换时不写新记录，旧代次继续；用户确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退到旧代次。
+
+## 失败与安全边界
+
+- 默认组合不挂工具、不建连接；未挂载时调用为工具不存在。
+- 缺包、错版、平台不符、清单无效、品牌冲突或控制面未就绪时 SSH 缺席；本地 profile 不受影响。
+- 个人凭据由本机 Host 持有；凭据、私钥、socket 票据、原始 SSH 诊断与捕获异常不进入模型上下文、面板投影或日志。业务命令 stdout/stderr 是工具结果，按 64 KiB/路、合计最多 128 KiB 的预览预算返回模型。
+- 复制在缺少无覆盖原语或内容核验时拒绝该方向；只读目的、越界、目标已存在与 local→local 拒绝。
+- Broker 无目录流、Helper 无 fd-bound 列举时浏览失败关闭；不伪造列表。
+- Windows 后端失败不互相回退；部署记录与受信行不接受客户端提交的 pin 或“已部署”事实。
+- 传输层异常折叠为固定错误码，不透传原始 SSH 文本。
+
+## 兼容性与限制
+
+- SSH 支持集合是本地 allowlist 的后缀；四类 SSH 包是可选 peer，缺包/错版只使 SSH 缺席。
+- 个人模式是当前唯一开放档位；团队与 hardened broker 保留设计但不发布。
+- Windows 远端目标不支持；Windows 发起端与 WSL 直接接入是实验性、默认关闭能力。
+- 真实 SSH 路径、Windows/WSL 与部分账户隔离形态依赖 live 证据；未运行的组合不写成完整支持。
+- 原生透明远端执行（G6）未实现；当前只有显式目标，不做 cwd 猜测。
+
+## 代码与验证入口
+
+- 实现：`src/remote/`、`src/client/files-tree/`、`src/client/file-preview/`、`src/compat/ssh-packages.ts`、`src/compat/dsh-version.ts`。
+- 测试：`tests/remote-tools.spec.ts`、`tests/remote-tools-switch.spec.ts`、`tests/ssh-compat.spec.ts`、`tests/remote-protocol.spec.ts`、`tests/remote-exec.spec.ts`、`tests/remote-copy.spec.ts`、`tests/remote-files-service.spec.ts`、`tests/remote-files-search.spec.ts`、`tests/remote-journey.e2e.ts`、`tests/windows-ssh-initiator.spec.ts`、`tests/wsl-deployment.spec.ts`。
+- live 证据：`tests/remote-ssh.live.e2e.ts`、`tests/remote-broker.live.e2e.ts`、`tests/remote-journey.live.e2e.ts`（需要部署与凭据，不在普通 CI 默认运行）。
+- 门禁：`pnpm compat:check`、`pnpm test`、`pnpm pack:check`、`pnpm static-ssh-imports`（由测试入口覆盖）。
+
+相关文档：[产品定义](../requirements/product-definition.md)、[SSH 远端需求](../requirements/remote-environments.md)、[SSH 远端合同](../contracts/remote-environments.md)、[Files 浏览合同](../contracts/files-browsing.md)、[控制面参考（历史）](../reference/multi-environment-control-plane.md)、[ADR-0032](../decisions/ADR-0032-upstream-ssh-backend.md)、[ADR-0049](../decisions/ADR-0049-ssh-custody-modes.md)、[ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)。

@@ -9,6 +9,8 @@ date: {{YYYY-MM-DD}}
 
 # {{title}}
 
+[中文](./README.md) ｜ [English](./README.en.md)
+
 ## 用途
 
 <!-- required -->

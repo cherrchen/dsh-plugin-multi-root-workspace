@@ -1,52 +1,30 @@
+---
+schema: 1
+id: index-docs-development
+type: index
+status: current
+lang: zh
+date: 2026-12-08
+---
+
 # 开发流程（Development）
 
-English: [README.en.md](./README.en.md)
+[中文](./README.md) ｜ [English](./README.en.md)
 
-## 这里存放什么
+## 用途
 
-- 环境搭建（environment setup）；
-- 开发工作流（development workflow）；
-- 测试（testing）；
-- Lint；
-- 格式化（formatting）；
-- 构建（build）；
-- 发布（release）；
-- 调试（debugging）。
+本目录保存开发、测试、构建与发布流程。它回答“如何在本仓库工作”，不重复需求、架构、合同或历史决策。
 
-## 不应该存放什么
+## 文档索引
 
-- 稳定技术参考（放入 `../reference/`）；
-- 需求、架构或计划。
+- [插件开发工作流（详细版）](./plugin-development-workflow.md)：环境、工具链、构建、测试、冒烟、运行时支持矩阵与上游升级流程；保留为详细历史参考。
+- [发版流程](./release-workflow.md)：发版准备、版本号变更、tag、npm 发布与 GitHub Release。
 
-## 当前状态
+当前工具链事实：pnpm `11.25.0`；TypeScript strict + tsdown 逐入口 ESM；门禁包括 oxlint、`tsc --noEmit`、vitest、冒烟、打包、第三方许可与文档检查。详细命令以上述工作流与 `package.json` 为准。
 
-开发环境、工具链与验证流程已确定，见：
+## 维护规则
 
-- [plugin-development-workflow.md](./plugin-development-workflow.md) — 构建、测试、冒烟、运行时支持矩阵、上游耦合与升级流程。
-- [release-workflow.md](./release-workflow.md) — 发版流程：发版前的准备（发布状态文档与 CHANGELOG）、版本号变更脚本、tag 规范、npm 发布与 GitHub Release。
-
-## 已确定的工具链事实
-
-- 包管理器：pnpm（`11.25.0`）。
-- 语言与构建：TypeScript（strict，独立 host face）+ tsdown（逐入口 ESM bundle）。
-- 门禁：oxlint、`tsc --noEmit`、vitest（含 `test:coverage` 覆盖率下限）、两个冒烟脚本、打包与第三方许可检查、文档检查。
-
-## 文档检查
-
-项目文档需要满足仓库定义的结构与一致性规则。
-
-项目 package scripts 已初始化，请执行：
-
-```bash
-pnpm docs:check
-```
-
-完整文档维护规则参见 [`Documentation Skill`](../../.agent/skills/documentation/SKILL.md)。
-
-## 推荐命名
-
-使用小写中划线命名，例如：
-
-```text
-<topic>.md
-```
+- 流程变化必须同批更新本目录与 `package.json` 脚本说明；不要在其他文档复制命令清单。
+- 发布相关变更同时更新 `CHANGELOG.md` / `CHANGELOG.en.md` 与路线图的发布索引。
+- 文档修改后运行 `pnpm docs:check`；代码门禁按 `package.json` 的 `verify:all` 执行。
+- 中文是 canonical；`index` 文档需要英文对，`source_sha256` 必须匹配中文 LF 字节。
