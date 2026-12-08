@@ -1,0 +1,632 @@
+{
+  "version": 1,
+  "scope": {
+    "managed": [
+      "docs/",
+      ".agent/note/"
+    ],
+    "rootReadmeLocales": [
+      "zh",
+      "en",
+      "ja",
+      "es",
+      "fr",
+      "de",
+      "ru",
+      "pt"
+    ],
+    "assetsPath": "^docs/assets/(?:[a-z0-9-]+/)*[a-z0-9-]+\\.(?:png|jpg|jpeg|webp|svg)$",
+    "assetMaxBytes": 2097152,
+    "lineEnding": "LF",
+    "encoding": "UTF-8"
+  },
+  "types": {
+    "index": {
+      "path": "^(?:(?:docs/(?:[a-z0-9-]+/)*|\\.agent/note/)README(?:\\.en)?\\.md)$",
+      "idPrefix": "index-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 12288,
+      "sections": [
+        {
+          "zh": "用途",
+          "en": "Purpose",
+          "required": true
+        },
+        {
+          "zh": "文档索引",
+          "en": "Document index",
+          "required": true
+        },
+        {
+          "zh": "维护规则",
+          "en": "Maintenance",
+          "required": false
+        }
+      ],
+      "pair": true,
+      "baseline": false
+    },
+    "requirement": {
+      "path": "^(?:docs/requirements/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "req-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "目标与范围",
+          "en": "Goal and scope",
+          "required": true
+        },
+        {
+          "zh": "功能需求",
+          "en": "Functional requirements",
+          "required": true
+        },
+        {
+          "zh": "非功能需求",
+          "en": "Non-functional requirements",
+          "required": false
+        },
+        {
+          "zh": "约束与非目标",
+          "en": "Constraints and non-goals",
+          "required": true
+        },
+        {
+          "zh": "验收标准",
+          "en": "Acceptance criteria",
+          "required": true
+        },
+        {
+          "zh": "相关文档",
+          "en": "Related documents",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "architecture": {
+      "path": "^(?:docs/architecture/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "arch-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 32768,
+      "sections": [
+        {
+          "zh": "职责与边界",
+          "en": "Responsibilities and boundaries",
+          "required": true
+        },
+        {
+          "zh": "组件与依赖",
+          "en": "Components and dependencies",
+          "required": true
+        },
+        {
+          "zh": "数据流与生命周期",
+          "en": "Data flow and lifecycle",
+          "required": true
+        },
+        {
+          "zh": "失败与安全边界",
+          "en": "Failure and security boundaries",
+          "required": false
+        },
+        {
+          "zh": "兼容性与限制",
+          "en": "Compatibility and limitations",
+          "required": false
+        },
+        {
+          "zh": "代码与验证入口",
+          "en": "Code and verification",
+          "required": true
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "contract": {
+      "path": "^(?:docs/contracts/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "contract-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "范围",
+          "en": "Scope",
+          "required": true
+        },
+        {
+          "zh": "行为合同",
+          "en": "Behavior contract",
+          "required": true
+        },
+        {
+          "zh": "拒绝与失效",
+          "en": "Denial and invalidation",
+          "required": true
+        },
+        {
+          "zh": "验证映射",
+          "en": "Verification map",
+          "required": true
+        },
+        {
+          "zh": "相关文档",
+          "en": "Related documents",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "adr": {
+      "path": "^(?:docs/decisions/ADR-[0-9]{4}-[a-z0-9]+(?:-[a-z0-9]+)*\\.md)$",
+      "idPrefix": "ADR-",
+      "statuses": [
+        "proposed",
+        "accepted",
+        "rejected",
+        "superseded",
+        "deprecated"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "背景",
+          "en": "Context",
+          "required": true
+        },
+        {
+          "zh": "决策",
+          "en": "Decision",
+          "required": true
+        },
+        {
+          "zh": "备选方案",
+          "en": "Alternatives",
+          "required": true
+        },
+        {
+          "zh": "后果",
+          "en": "Consequences",
+          "required": true
+        },
+        {
+          "zh": "相关文档",
+          "en": "Related documents",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "roadmap": {
+      "path": "^(?:docs/roadmap/(?:current|[0-9]{4}-q[1-4])(?:\\.en)?\\.md)$",
+      "idPrefix": "roadmap-",
+      "statuses": [
+        "current",
+        "historical"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "目标与范围",
+          "en": "Goal and scope",
+          "required": true
+        },
+        {
+          "zh": "阶段与编号",
+          "en": "Phases and identifiers",
+          "required": false
+        },
+        {
+          "zh": "当前里程碑",
+          "en": "Current milestones",
+          "required": true
+        },
+        {
+          "zh": "后续路线",
+          "en": "Future roadmap",
+          "required": false
+        },
+        {
+          "zh": "依赖与风险",
+          "en": "Dependencies and risks",
+          "required": false
+        },
+        {
+          "zh": "历史与发布索引",
+          "en": "History and release index",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "plan": {
+      "path": "^(?:docs/plans/(?:active|completed|archived)/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "plan-",
+      "statuses": [
+        "planned",
+        "active",
+        "blocked",
+        "completed",
+        "cancelled"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "目标与范围",
+          "en": "Goal and scope",
+          "required": true
+        },
+        {
+          "zh": "基线与非目标",
+          "en": "Baseline and non-goals",
+          "required": true
+        },
+        {
+          "zh": "任务与依赖",
+          "en": "Tasks and dependencies",
+          "required": true
+        },
+        {
+          "zh": "验收与验证",
+          "en": "Acceptance and verification",
+          "required": true
+        },
+        {
+          "zh": "风险与回滚",
+          "en": "Risks and rollback",
+          "required": false
+        },
+        {
+          "zh": "文档影响",
+          "en": "Documentation impact",
+          "required": false
+        },
+        {
+          "zh": "收尾",
+          "en": "Closeout",
+          "required": true
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "report": {
+      "path": "^(?:docs/reports/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "report-",
+      "statuses": [
+        "recorded"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "范围与结论",
+          "en": "Scope and result",
+          "required": true
+        },
+        {
+          "zh": "验证环境",
+          "en": "Verification environment",
+          "required": true
+        },
+        {
+          "zh": "结果与证据",
+          "en": "Results and evidence",
+          "required": true
+        },
+        {
+          "zh": "限制与未验证项",
+          "en": "Limitations and unverified items",
+          "required": true
+        },
+        {
+          "zh": "后续事项",
+          "en": "Follow-up",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": true
+    },
+    "review": {
+      "path": "^(?:docs/reviews/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "review-",
+      "statuses": [
+        "recorded"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "范围与结论",
+          "en": "Scope and result",
+          "required": true
+        },
+        {
+          "zh": "发现",
+          "en": "Findings",
+          "required": true
+        },
+        {
+          "zh": "证据与复现",
+          "en": "Evidence and reproduction",
+          "required": true
+        },
+        {
+          "zh": "限制",
+          "en": "Limitations",
+          "required": false
+        },
+        {
+          "zh": "处置与复核",
+          "en": "Disposition and recheck",
+          "required": true
+        }
+      ],
+      "pair": false,
+      "baseline": true
+    },
+    "development": {
+      "path": "^(?:docs/development/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "dev-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "用途与前提",
+          "en": "Purpose and prerequisites",
+          "required": true
+        },
+        {
+          "zh": "操作流程",
+          "en": "Procedure",
+          "required": true
+        },
+        {
+          "zh": "检查与预期结果",
+          "en": "Checks and expected results",
+          "required": true
+        },
+        {
+          "zh": "失败处理",
+          "en": "Failure handling",
+          "required": false
+        },
+        {
+          "zh": "相关文档",
+          "en": "Related documents",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "guide": {
+      "path": "^(?:docs/guide/(?:user/)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "guide-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 32768,
+      "sections": [
+        {
+          "zh": "用途与前提",
+          "en": "Purpose and prerequisites",
+          "required": true
+        },
+        {
+          "zh": "使用方法",
+          "en": "Usage",
+          "required": true
+        },
+        {
+          "zh": "行为与限制",
+          "en": "Behavior and limitations",
+          "required": true
+        },
+        {
+          "zh": "故障排查",
+          "en": "Troubleshooting",
+          "required": false
+        },
+        {
+          "zh": "相关文档",
+          "en": "Related documents",
+          "required": false
+        }
+      ],
+      "pair": true,
+      "baseline": false
+    },
+    "reference": {
+      "path": "^(?:docs/reference/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "ref-",
+      "statuses": [
+        "current",
+        "historical"
+      ],
+      "maxBytes": 32768,
+      "sections": [
+        {
+          "zh": "范围与适用版本",
+          "en": "Scope and applicable versions",
+          "required": true
+        },
+        {
+          "zh": "技术参考",
+          "en": "Technical reference",
+          "required": true
+        },
+        {
+          "zh": "来源与验证",
+          "en": "Sources and verification",
+          "required": true
+        },
+        {
+          "zh": "限制",
+          "en": "Limitations",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "troubleshooting": {
+      "path": "^(?:docs/troubleshooting/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "ts-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 16384,
+      "sections": [
+        {
+          "zh": "症状",
+          "en": "Symptoms",
+          "required": true
+        },
+        {
+          "zh": "适用范围",
+          "en": "Applicability",
+          "required": true
+        },
+        {
+          "zh": "诊断",
+          "en": "Diagnosis",
+          "required": true
+        },
+        {
+          "zh": "原因",
+          "en": "Cause",
+          "required": true
+        },
+        {
+          "zh": "解决方案",
+          "en": "Resolution",
+          "required": true
+        },
+        {
+          "zh": "验证与回退",
+          "en": "Verification and rollback",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    },
+    "note": {
+      "path": "^(?:\\.agent/note/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
+      "idPrefix": "note-",
+      "statuses": [
+        "current"
+      ],
+      "maxBytes": 16384,
+      "sections": [
+        {
+          "zh": "适用场景",
+          "en": "Applicability",
+          "required": true
+        },
+        {
+          "zh": "非显然事实",
+          "en": "Non-obvious facts",
+          "required": true
+        },
+        {
+          "zh": "验证与来源",
+          "en": "Verification and sources",
+          "required": true
+        },
+        {
+          "zh": "相关文档",
+          "en": "Related documents",
+          "required": false
+        }
+      ],
+      "pair": false,
+      "baseline": false
+    }
+  },
+  "relations": {
+    "planDirectoryByStatus": {
+      "planned": "active",
+      "active": "active",
+      "blocked": "active",
+      "completed": "completed",
+      "cancelled": "archived"
+    },
+    "roadmapStatusByStem": {
+      "current": "current",
+      "YYYY-qN": "historical"
+    },
+    "milestoneIdPattern": "^RM-[0-9]{4}$",
+    "milestoneStatuses": [
+      "candidate",
+      "planned",
+      "active",
+      "blocked",
+      "completed",
+      "cancelled"
+    ],
+    "milestonePriorities": [
+      "P0",
+      "P1",
+      "P2",
+      "P3"
+    ],
+    "milestoneTableColumns": {
+      "zh": [
+        "ID",
+        "阶段",
+        "状态",
+        "优先级",
+        "计划",
+        "证据或下一步"
+      ],
+      "en": [
+        "ID",
+        "Phase",
+        "Status",
+        "Priority",
+        "Plan",
+        "Evidence or next step"
+      ]
+    },
+    "contractInvariantIdPattern": "^INV-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]{3,}$",
+    "contractVerificationColumns": {
+      "zh": [
+        "ID",
+        "行为断言",
+        "实现入口",
+        "测试入口",
+        "证据状态"
+      ],
+      "en": [
+        "ID",
+        "Behavior assertion",
+        "Implementation",
+        "Test entry",
+        "Evidence status"
+      ]
+    },
+    "evidenceStatuses": [
+      "verified",
+      "partial",
+      "unverified",
+      "not-applicable"
+    ]
+  }
+}

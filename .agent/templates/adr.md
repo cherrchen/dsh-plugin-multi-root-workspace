@@ -1,19 +1,35 @@
-# ADR-XXXX: <Title>
+---
+schema: 1
+id: ADR-{{NNNN}}
+type: adr
+status: proposed
+lang: zh
+date: {{YYYY-MM-DD}}
+---
 
-## Status
+# {{title}}
 
-Proposed
+## 背景
 
-## Date
+<!-- required -->
+{{content}}
 
-YYYY-MM-DD
+## 决策
 
-## Context
+<!-- required -->
+{{content}}
 
-## Decision
+## 备选方案
 
-## Alternatives Considered
+<!-- required -->
+{{content}}
 
-## Consequences
+## 后果
 
-## Related Documents
+<!-- required -->
+{{content}}
+
+## 相关文档
+
+<!-- optional: omit this H2 if not applicable -->
+{{content}}

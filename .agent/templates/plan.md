@@ -1,27 +1,46 @@
-# <Plan Title>
+---
+schema: 1
+id: plan-{{YYYY-MM-DD}}-{{slug}}
+type: plan
+status: planned
+lang: zh
+date: {{YYYY-MM-DD}}
+acceptance: pending
+---
 
-## Goal
+# {{title}}
 
-## Background
+## 目标与范围
 
-## Current State
+<!-- required -->
+{{content}}
 
-## Scope
+## 基线与非目标
 
-## Non-goals
+<!-- required -->
+{{content}}
 
-## Design
+## 任务与依赖
 
-## Implementation
+<!-- required -->
+{{content}}
 
-### Phase 1
+## 验收与验证
 
-### Phase 2
+<!-- required -->
+{{content}}
 
-## Validation
+## 风险与回滚
 
-## Risks
+<!-- optional: omit this H2 if not applicable -->
+{{content}}
 
-## Documentation Impact
+## 文档影响
 
-## Completion Criteria
+<!-- optional: omit this H2 if not applicable -->
+{{content}}
+
+## 收尾
+
+<!-- required -->
+{{content}}

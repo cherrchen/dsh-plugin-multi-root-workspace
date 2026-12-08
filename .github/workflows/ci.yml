@@ -34,6 +34,17 @@ jobs:
       - run: pnpm compat:check
       - run: pnpm lint
       - run: pnpm docs:check
+      - run: pnpm docs:format:test
+      - if: github.event_name == 'pull_request'
+        name: Enforce deletion-only legacy ratchet against PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git cat-file -e "$BASE_SHA:.agent/docs-policy/legacy.json" 2>/dev/null; then
+            git show "$BASE_SHA:.agent/docs-policy/legacy.json" > /tmp/base-legacy.json
+            node scripts/check-docs-format.mjs --base-legacy /tmp/base-legacy.json
+          fi
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:panel-browser
 
