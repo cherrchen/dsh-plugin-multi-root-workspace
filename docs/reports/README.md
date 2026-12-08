@@ -17,6 +17,10 @@ date: 2026-12-08
 
 ## 文档索引
 
+- [2026-12-08 AGENTS.md 精简与 ADR Schema 治理：统一整改报告](./2026-12-08-agents-adr-governance-consolidation.md)：AGENTS 预算与门禁、55 份 ADR 迁移、Decision Register、语义审计与验证结果。
+- [2026-12-08 Rebaseline 收尾与 Legacy 清理：阶段验收报告](./2026-12-08-rebaseline-closure-acceptance.md)：AS-IS 基线、归档/计划关闭/Note 迁移、验证结果与 Target Architecture 准入条件。
+- [2026-12-08 计划关闭批次：Windows 发起端、个人存储、WSL 与远端 Files](./2026-12-08-plan-closure-batch.md)：四组已发版计划的完成状态、证据与遗留限制。
+- [2026-12-08 Legacy 文档处置盘点（阶段 4.5）](./2026-12-08-legacy-disposition-inventory.md)：175 条 legacy 的分类、替代 owner、残余知识、入站引用与建议处置；已执行；当前 Ratchet 108 条，删除与归档记录见「执行结果」。
 - [2026-12-08 验证基线重建：测试盘点、覆盖率与证据矩阵](./2026-12-08-verification-baseline.md)：全仓测试盘点、合同验证映射、覆盖率基线、平台/兼容/制品证据、依赖图门禁与剩余风险；维护者复核 P3 修正后验收（2026-12-08）；覆盖率门禁、Node 26 lane 与 Agent 输出已落地。
 - [2026-12-08 技术参考基线重建：交付记录与验收结果](./2026-12-08-technical-reference-rebaseline.md)：TCR-001–013 交付；外部审计与复核轮整改完成；维护者已复核验收（2026-12-08），闭包报告。
 - [2026-12-08 领域与合同重建：交付记录与验收结果](./2026-12-08-domain-contract-rebaseline.md)：DCR-001–008 交付、G-DCR-01–05 自检、限制与维护者验收结果。

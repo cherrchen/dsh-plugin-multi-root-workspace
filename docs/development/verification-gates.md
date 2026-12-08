@@ -26,9 +26,13 @@ pnpm test:coverage        # V8 覆盖率 + 全局与分组阈值
 pnpm imports:check        # 源码依赖图：解析、运行时环、静态 SSH、optional peer 隔离
 pnpm test:agent           # Agent 输出：退出码、计数、耗时、失败块、跳过原因、完整日志
 pnpm test:agent -- --coverage   # 同上，并生成覆盖率
+pnpm test:panel-browser   # 真实 Chromium 面板布局
+pnpm test:remote-tree-browser   # 真实 Chromium 远端文件树
 pnpm compat:check         # 29 本地 / 8 SSH / 14 Auto Review 与安装树一致
 DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 ```
+
+职责边界：`pnpm verify:all` 是单机完整行为链，不含覆盖率阈值、两个浏览器套件、`compat:check` 或逐版本矩阵；`pnpm test:coverage` 只测量完整套件上的覆盖率；CI `gate` 才是合并/发布的完整验收。三者不能互相替代，发布判断以同一提交的 CI `gate` 成功记录为准。
 
 覆盖率阈值（`vitest.config.ts#test.coverage.thresholds`）：
 
@@ -46,7 +50,9 @@ DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 CI：
 
 - 29 个精确版本 × 3 个 POSIX 镜像（ubuntu-latest、ubuntu-22.04、macos-latest）是主矩阵；Windows 由 `DSH_WINDOWS_CI=1` 追加。
+- `releases` job 在安装 Playwright Chromium 后依次运行 `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser`；两者都是真实浏览器证据，不进入 Node 覆盖率。
 - `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行开发 pin 的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；它不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
+- `kernel:probe`、三个 smoke、`pack:check` 与 `smoke:packed` 是每个 OS 的强制门禁；Windows 通过 pwsh 原生运行它们，不以 POSIX 结果替代。
 - 最终 `gate` 要求 `releases`、`verify` 与 `node26` 三者都成功；任一失败即阻断 release。
 
 ## 检查与预期结果
@@ -54,6 +60,7 @@ CI：
 - `pnpm test:coverage` 退出 0，并打印全局与分组的覆盖率摘要；低于任一阈值时退出 1，错误行点名具体 glob。
 - `pnpm imports:check` 输出源文件数、可达模块数与已知运行时环；出现新的运行时环、未解析相对导入、Host barrel 静态 optional peer（含子路径）、runner 非 Node builtin 静态导入（`isBuiltin`，裸名与 `node:` 均识别）或浏览器 Node builtin 静态导入时退出 1。
 - `pnpm test:agent` 退出码与 Vitest 一致；成功时只打印退出码、files/tests、duration、跳过原因与日志路径，失败时额外打印 `Failed Tests` 块（最多 160 行），完整输出在 `.test-logs/`。
+- `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 各退出 0；前者覆盖面板对话框布局与滚动，后者覆盖远端根菜单、远端树绘制、展开 RPC 与 withheld 行禁用态。
 - `compat:check` 打印 29/8/14 与 pin；不一致时退出 1。
 - `pack:check` 在打包产物上复查静态 SSH/optional peer 隔离与 chunk 完整性。
 
@@ -70,4 +77,4 @@ CI：
 - [验证基线报告](../reports/2026-12-08-verification-baseline.md)：测试盘点、覆盖率基线、平台缺口与剩余风险。
 - [实现依赖](../reference/implementation-dependencies.md)：模块图、已知运行时环与禁止导入。
 - [兼容矩阵](../reference/compatibility-matrix.md)：29/8/14 与 CI 车道。
-- [插件开发工作流](./plugin-development-workflow.md)：完整命令与工具链历史参考；其 §3.1 的旧覆盖率阈值不再有效。
+- [历史归档索引](../reference/historical-archive.md)：旧开发工作流的固定提交入口；其旧覆盖率阈值不再有效。

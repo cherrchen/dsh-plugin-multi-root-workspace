@@ -23,7 +23,7 @@ date: 2026-12-08
 - [Files 浏览提供方](./file-browsing-providers.md)：本地附加根与 SSH 远端的文件树、预览、搜索与下载。
 - [SSH 远端环境](./remote-environments.md)：远端控制面、连接/绑定、工具、Files 与 Windows 发起端。
 - [远端文件预览](./remote-file-preview.md)：按 provider 分派的只读预览、资源地址与读取管线。
-- [历史架构文档（历史/审计基线，不再作为当前依据）](./multi-root-workspace.md)：MVP 时期的设计、备选方案与详细论证；保留为不可改写的 legacy 历史材料与外部一致性审计基线。
+- [历史归档索引](../reference/historical-archive.md)：MVP 时期旧架构、旧需求与旧开发文档的固定提交入口；不再作为当前依据。
 
 远端环境的详细控制面协议与历史部署证据仍由参考文档与 ADR 承载；当前实现结构以上述架构文档与 `src/remote/` 源码为准。
 

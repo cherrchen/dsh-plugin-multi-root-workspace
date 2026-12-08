@@ -87,7 +87,7 @@ date: 2026-12-08
 - [产品定义](./product-definition.md)：产品身份、能力分层与非目标。
 - [本地授权合同](../contracts/local-authorization.md)：执行侧不变量与验证映射。
 - [根注册表合同](../contracts/root-registry.md)：持久化、校验与多 Host。
-- [本地核心架构](../architecture/local-workspace.md)：provider 替换、scope 与消费方；旧 [历史架构](../architecture/multi-root-workspace.md) 保留为审计基线。
+- [本地核心架构](../architecture/local-workspace.md)：provider 替换、scope 与消费方；旧架构归档见[历史归档索引](../reference/historical-archive.md)。
 - [Files 浏览架构](../architecture/file-browsing-providers.md)：本地与远端文件浏览。
 - [用户指南](../guide/README.md)：命令、访问级别、Skills、Worktree 与界面入口。
 - [ADR-0013](../decisions/ADR-0013-per-root-and-per-tool-access.md)、[ADR-0017](../decisions/ADR-0017-three-state-root-access-and-sandbox-modes.md)：根访问与跨模式语义。

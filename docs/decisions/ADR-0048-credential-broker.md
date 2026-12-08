@@ -1,8 +1,19 @@
+---
+schema: 1
+id: ADR-0048
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-07
+---
+
 # ADR-0048：以独立 OS 账户托管 SSH 连接的本机凭据代理
 
-**状态** Proposed · 2026-11-07。本文只规定凭据隔离的实现合同与验收条件；远端实验仍默认关闭，是否对模型开放由部署方的隔离证据决定，不由本文自动授权。
+**状态说明**：2026-12-08 追溯接受（原 Proposed 2026-11-07）。Broker 实现与 live 证据已存在；公开构建仍只提供个人托管，团队/hardened/broker 档位保持停用，不随包发布。
 
-## 背景（Fact）
+本文只规定凭据隔离的实现合同与验收条件；远端实验仍默认关闭，是否对模型开放由部署方的隔离证据决定，不由本文自动授权。
+
+## 背景
 
 ADR-0032 已确认：rc.1 的 `SshConnection` 构造时立即启动 OpenSSH，凭据、ControlMaster socket、`ssh` 可执行文件与 Helper 暂存都由发起进程的 OS 身份持有。同 UID 的本地 Agent 命令即使读不到私钥，也可以复用已认证的 socket 发起新命令、替换 `ssh`/配置或直接读取密钥文件。仅把连接放进另一个 Node 进程、或使用随机临时目录，都不构成隔离证据。
 
@@ -44,30 +55,15 @@ G4 的实跑把一个 chroot SFTP 账户、一个 helper 账户和宿主的 `ssh
 - 托管进程退出或 socket 消失后不自动重启、不重建连接；重新启用必须重新走 `attestBroker`。
 - 审计只记录 `{time, connection, method, environmentId, outcome, bytes}`，不记录命令内容、路径、输出、密钥或摘要。日志写专用账户可写的 0600 文件。
 
-## 部署前提（可检查项）
-
-1. 专用账户与客户端组存在；Host 用户仅属于客户端组，不是专用账户组成员。
-2. 凭据根 0700、属主专用账户；Host 用户对其 `R_OK` 为 `EACCES`。
-3. socket 目录 0750，socket 0660；私钥与 ControlMaster 不在 socket 目录内。
-4. 清单、broker 入口、Node 与依赖不可被 Host 用户写入。Host 与 broker 读取同一份清单。
-5. 部署的 DSH 沙箱对 Agent 命令拒绝凭据根与 socket 路径；探针输出保存在受保护配置中。
-6. 不允许 `danger-full-access` 会话与远端凭据同时启用。
-
-## 验收
-
-- **单元**：协议编解码与限额、未知方法/字段、peer UID 不符、沙箱/NoNewPrivs 对端、同 UID 启动拒绝、`hello` 不含敏感字段、断开后不重连、SFTP 语义代理的字节/句柄往返、`confine`/`spawn` 代次与事件顺序。
-- **集成**：用受控的同 UID 测试模式跑通完整复制与一条命令，证明 Host 侧准入与结果归属不变；生产模式必须拒绝同 UID。
-- **部署**：在具备两个真实账户的机器上由 Host 账户完成一次 SFTP 复制与一条 `remote_bash`，同时以 Agent 沙箱模式证明读凭据根与连 socket 都失败；保留 `attestBroker` 的完整输出。缺少这一项时部署保持 `unattested`，工具不挂载。
-
-## 协议修订（2026-11-09）
+### 协议修订（2026-11-09）
 
 首轮 Linux 实机使用协议 1，只比较环境 ID。未发布分支改用协议 2 绑定整份清单，避免凭据代理和 Host 在配置更新时各持一份不同的同名环境。协议 1 与 2 不互通，部署要一起更新两端。具体开关和停用顺序见[控制面参考](../reference/multi-environment-control-plane.md#部署启用清单)。
 
-## 协议修订（2026-11-10，协议 3）
+### 协议修订（2026-11-10，协议 3）
 
 未发布分支改用协议 3，与协议 2 不互通，两端必须一起更新：`hello` 增加必填 `sshCapability`（broker 账户自己的 SSH 能力判定，Host 不代替）；`confine` 的 policy 只收 `read-only`/`workspace-write`（schema 层拒绝 `danger-full-access`），且仅 `full` 实施级返回一次性 `confinementToken`——单连接、绑定环境/精确 argv/代次/workspaceRoot、TTL 30 秒、上限 256 条，`spawn` 消费票据后才启动；每条 `sftp` 请求必须携带会话代次，服务端拒绝过期代次，不复用旧会话的句柄。
 
-## 收窄与运行时约束（2026-11-10，外部评审修正）
+### 收窄与运行时约束（2026-11-10，外部评审修正）
 
 保留原方案的历史动机，追加以下收窄；本 ADR 仍为 Proposed，不代表模型开放已经签收：
 
@@ -77,8 +73,26 @@ G4 的实跑把一个 chroot SFTP 账户、一个 helper 账户和宿主的 `ssh
 - **临时文件**：ControlMaster/Helper 暂存归 broker 账户 `mkdtemp` 私有目录，Linux unit 以 `PrivateTmp=yes` 隔离；unit 未在容器内真实执行，真实部署证据仍缺。
 - **证据状态**：容器内协议 2 样例与伪造 hello 记录为**历史性反例**，不构成现行守卫的绿色证据；配额/审计轮转/吊销与 Linux/systemd/GUI 证据已于 2026-11-11 外部评审复核通过（[评审报告](../reviews/2026-11-11-model-entry-evidence-review.md)），模型入口仍默认关闭，开启需维护者签收（详见控制面参考"模型开放的前置阻断项"）。
 
-## 备选与未决
+
+## 备选方案
 
 - 以继承管道代替 socket（Host 启动托管进程）：没有文件系统接口可供同 UID Agent 枚举，但需要每次启动都经特权 launcher，且仍无法阻止同 UID Agent 启动自己的实例。首期选择长驻 socket，把“Agent 不能到达 socket”作为部署证据。
 - 若上游未来提供可注入 transport 的 `SshConnection`，可用原始字节隧道替换语义代理；本 ADR 的认证与边界不变。
 - 备忘录：即使凭据隔离通过，Registry 的 session 模式与 tool cap 仍是 Host 侧策略；托管进程不代替它们。
+
+## 后果
+
+### 部署前提（可检查项）
+
+1. 专用账户与客户端组存在；Host 用户仅属于客户端组，不是专用账户组成员。
+2. 凭据根 0700、属主专用账户；Host 用户对其 `R_OK` 为 `EACCES`。
+3. socket 目录 0750，socket 0660；私钥与 ControlMaster 不在 socket 目录内。
+4. 清单、broker 入口、Node 与依赖不可被 Host 用户写入。Host 与 broker 读取同一份清单。
+5. 部署的 DSH 沙箱对 Agent 命令拒绝凭据根与 socket 路径；探针输出保存在受保护配置中。
+6. 不允许 `danger-full-access` 会话与远端凭据同时启用。
+
+### 验收
+
+- **单元**：协议编解码与限额、未知方法/字段、peer UID 不符、沙箱/NoNewPrivs 对端、同 UID 启动拒绝、`hello` 不含敏感字段、断开后不重连、SFTP 语义代理的字节/句柄往返、`confine`/`spawn` 代次与事件顺序。
+- **集成**：用受控的同 UID 测试模式跑通完整复制与一条命令，证明 Host 侧准入与结果归属不变；生产模式必须拒绝同 UID。
+- **部署**：在具备两个真实账户的机器上由 Host 账户完成一次 SFTP 复制与一条 `remote_bash`，同时以 Agent 沙箱模式证明读凭据根与连 socket 都失败；保留 `attestBroker` 的完整输出。缺少这一项时部署保持 `unattested`，工具不挂载。

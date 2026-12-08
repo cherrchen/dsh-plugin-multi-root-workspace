@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: b40892ee29529fa4f31c668bac16cf475c3e2c724ddb0fee962656a2c9646b92
+source_sha256: ce00fa0a7c94cbadd3bd2eb7e90e93940fa176276f6e5bfac2d3107697a3d525
 ---
 
 # User guides (by feature)
@@ -29,7 +29,7 @@ User-facing how-to guides: each page covers one feature — what it solves, how 
 - [Model context](./model-context.en.md)
 - [Personal SSH remote environments: connections, bindings, tools (experimental)](./ssh-remote-overview.en.md)
 - [Personal SSH remote environments: Files capabilities (experimental)](./ssh-remote-files.en.md)
-- [Historical detailed SSH guide (audit baseline)](./ssh-remote-environments.en.md)
+- [Historical archive index](../../reference/historical-archive.md): archived items such as the old detailed SSH guide.
 
 ## Maintenance
 

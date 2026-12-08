@@ -52,7 +52,8 @@
       "path": "^(?:docs/requirements/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
       "idPrefix": "req-",
       "statuses": [
-        "current"
+        "current",
+        "tombstone"
       ],
       "maxBytes": 24576,
       "sections": [
@@ -94,7 +95,8 @@
       "path": "^(?:docs/architecture/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
       "idPrefix": "arch-",
       "statuses": [
-        "current"
+        "current",
+        "tombstone"
       ],
       "maxBytes": 32768,
       "sections": [
@@ -382,7 +384,8 @@
       "path": "^(?:docs/development/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
       "idPrefix": "dev-",
       "statuses": [
-        "current"
+        "current",
+        "tombstone"
       ],
       "maxBytes": 24576,
       "sections": [
@@ -419,7 +422,8 @@
       "path": "^(?:docs/guide/(?:user/)?[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
       "idPrefix": "guide-",
       "statuses": [
-        "current"
+        "current",
+        "tombstone"
       ],
       "maxBytes": 32768,
       "sections": [
@@ -489,7 +493,8 @@
       "path": "^(?:docs/troubleshooting/[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.en)?\\.md)$",
       "idPrefix": "ts-",
       "statuses": [
-        "current"
+        "current",
+        "tombstone"
       ],
       "maxBytes": 16384,
       "sections": [

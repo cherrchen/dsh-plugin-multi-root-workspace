@@ -2,7 +2,7 @@
  * Unit tests for the dialect adaptation module.
  *
  * These use HAND-WRITTEN profile arguments, copied from the shapes the pinned
- * provider actually produced (see `docs/reference/multi-root-workspace-research.md`
+ * provider actually produced (see `docs/decisions/ADR-0003-dialect-grant-widening.md`
  * §10), so the module is pinned against the upstream spelling without deriving
  * its own expectations from the code under test. The provider-level integration
  * (real `super.confine` output) lives in `tests/sandbox-multi-root.spec.ts`, and

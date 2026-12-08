@@ -20,7 +20,7 @@
  *    the shape is not one this module knows.
  *
  * The per-dialect profile shapes this recognizes (verified against dsh
- * `0.1.5-rc.2`, recorded in `docs/reference/multi-root-workspace-research.md`
+ * `0.1.5-rc.2`, recorded in `docs/decisions/ADR-0003-dialect-grant-widening.md`
  * §10) are:
  *
  * ```text

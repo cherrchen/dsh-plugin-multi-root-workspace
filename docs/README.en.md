@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 180fa5f9047cf73f8d718da8889c795776178eb32001bb3cfc9e4bce54fe6b01
+source_sha256: f09f48a9b2fd1132158ed355e1a96d070bd3d3e79d8183ab871599192e17c94d
 ---
 
 # Project documentation
@@ -44,4 +44,5 @@ Repository-level Coding Agent rules live in [`../AGENTS.md`](../AGENTS.md); non-
 - Keep current behavior, future design, and historical evidence separate; never present unverified content as a current commitment.
 - Chinese is canonical; `index` and `guide` documents require an English peer whose `source_sha256` matches the Chinese LF bytes.
 - A legacy document you edit must be migrated to schema v1 and removed from `.agent/docs-policy/legacy.json`; never refresh an old hash.
+- `AGENTS.md` keeps only global constraints, safety red lines, task routing, and mandatory process; its budget lives in `.agent/docs-policy/agents.json` and is enforced by `pnpm docs:check` / `pnpm agents:check`. Do not evade it by merging long lines, hiding content, or adding nested `AGENTS.md`.
 - Run `pnpm docs:check` after changes.

@@ -16,7 +16,7 @@ Thanks for improving `@dsh-electron/dsh-plugin-multi-root-workspace`. This repos
 
 ## Before you start
 
-1. Read the [README](./README.en.md), [`AGENTS.md`](./AGENTS.md), the [development workflow](./docs/development/plugin-development-workflow.md), and the [architecture documents](./docs/architecture/README.en.md).
+1. Read the [README](./README.en.md), [`AGENTS.md`](./AGENTS.md), the [build/test workflow](./docs/development/build-test-release.md), and the [architecture documents](./docs/architecture/README.en.md).
 2. Search existing issues and pull requests to avoid duplicates.
 3. **Do not open a public issue for a security vulnerability.** Report it privately as described in [SECURITY.en.md](./SECURITY.en.md).
 4. For a large behavior change, public-interface change, authorization-model change, or support-matrix change, open an issue with the goal, impact, and verification plan before implementing.
@@ -49,7 +49,7 @@ pnpm smoke
 
 `pnpm verify:all` covers the wider local gate (including `kernel:probe`, `pack:check`, `smoke:packed`, and the joint Auto Review checks), but it deliberately **does not include** `compat:check` or `docs:check`; run those separately.
 
-`smoke` needs a usable kernel dialect. When the host cannot run it (for example, a nested sandbox), the scripts explicitly skip the affected cases and print the reason. Do not treat a skip as a pass. The complete command set, platform differences, and known environment limits are in the [development workflow](./docs/development/plugin-development-workflow.md).
+`smoke` needs a usable kernel dialect. When the host cannot run it (for example, a nested sandbox), the scripts explicitly skip the affected cases and print the reason. Do not treat a skip as a pass. The complete command set, platform differences, and known environment limits are in the [build/test workflow](./docs/development/build-test-release.md) and [verification gates](./docs/development/verification-gates.md).
 
 ## Branches, commits, and pull requests
 

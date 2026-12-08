@@ -72,7 +72,7 @@ date: 2026-12-08
 - 未登记附加根时，provider 行为与上游逐项一致；这是核心兼容承诺。
 - macOS（Seatbelt）与 Linux（bwrap / Landlock）提供内核级多根；Windows 使用 root-set ACL runner，enforcement 为 partial，网络/设备路径不能成为根，已启动进程保留启动时快照。
 - 可选能力（Worktree、Auto Review、OPS、SSH）各自默认关闭，且不改变本地核心的默认行为。
-- 详细历史设计与被否决方案见[历史架构文档](./multi-root-workspace.md)与相关 ADR；该文档不再作为当前行为依据。
+- 详细历史设计与被否决方案见[历史归档索引](../reference/historical-archive.md)与相关 ADR；归档正文不再作为当前行为依据。
 
 ## 代码与验证入口
 
@@ -84,4 +84,4 @@ date: 2026-12-08
 - 门禁：`pnpm docs:check`、`pnpm typecheck`、`pnpm test`、`pnpm compat:check`、`pnpm kernel:probe`、`pnpm smoke`、`pnpm pack:check`。
 
 
-相关文档：[产品定义](../requirements/product-definition.md)、[本地多根需求](../requirements/local-workspace.md)、[本地授权合同](../contracts/local-authorization.md)、[根注册表合同](../contracts/root-registry.md)、[Registry authority 架构](./registry-authority-service.md)、[历史架构文档](./multi-root-workspace.md)。
+相关文档：[产品定义](../requirements/product-definition.md)、[本地多根需求](../requirements/local-workspace.md)、[本地授权合同](../contracts/local-authorization.md)、[根注册表合同](../contracts/root-registry.md)、[Registry authority 架构](./registry-authority-service.md)、[历史归档索引](../reference/historical-archive.md)。

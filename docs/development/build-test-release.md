@@ -11,7 +11,7 @@ date: 2026-12-08
 
 ## 用途与前提
 
-本流程用于在本仓库开发、验证与发布插件。前提：Node 与 pnpm 按 `package.json` 的 `engines` / `packageManager` 安装；首次或改依赖后执行 `pnpm install`。详细历史命令、逐版本 CI 矩阵与平台记事仍保留在[详细工作流（历史版）](./plugin-development-workflow.md)；本文件是当前命令与门禁的简洁 owner。
+本流程用于在本仓库开发、验证与发布插件。前提：Node 与 pnpm 按 `package.json` 的 `engines` / `packageManager` 安装；首次或改依赖后执行 `pnpm install`。逐版本 CI 矩阵与平台记事的历史入口见[历史归档索引](../reference/historical-archive.md)；本文件是当前命令与门禁的简洁 owner。
 
 ## 操作流程
 
@@ -31,8 +31,9 @@ pnpm lint
 pnpm typecheck
 pnpm build              # 类型产物 + host/client bundle
 pnpm test               # 必须在 build 之后
-pnpm test:coverage
+pnpm test:coverage      # 完整套件 + 覆盖率阈值
 pnpm test:panel-browser # 真实 Chromium 面板布局
+pnpm test:remote-tree-browser # 真实 Chromium 远端文件树
 pnpm kernel:probe       # 本机受限执行能力
 pnpm smoke:compose
 pnpm smoke:behavior
@@ -46,11 +47,45 @@ pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→
 
 `verify:all` 故意不含 `compat:check`：升级车道需要在 allowlist 外的候选版本上跑完整矩阵，静态门禁会拒绝该树。CI 主车道在安装后先跑 `compat:check`。它包含 `auto-review:fork`（重放两代 Auto Review 基线差异并钉住上游哈希）与 `smoke:auto-review`（当前车道的 source/link、web/headless 顺序、默认零挂载、真实请求与重启）。
 
+### 门禁职责
+
+三个入口回答不同问题，不能互相替代：
+
+| 入口 | 负责 | 不负责 |
+| --- | --- | --- |
+| `pnpm verify:all` | 单机完整行为链：文档、lint、导入图、类型、构建、许可、内核探测、全量测试、三个 smoke、打包、安装后 behavior、Auto Review fork 与四车道 | 覆盖率阈值、两个真实 Chromium 套件、`compat:check`、CI 的逐版本矩阵 |
+| `pnpm test:coverage` | 完整套件上的全局与安全关键分组覆盖率阈值（数值唯一 owner：[验证门禁](./verification-gates.md)） | 行为 smoke、打包/安装、浏览器、跨版本矩阵 |
+| CI `gate` | 合并/发布前的完整验收：静态检查、29 个精确版本 × 3 个 POSIX 镜像、条件 Windows、Node 26 lane、两个浏览器套件与逐版本产物 | 本机环境或未设置 `DSH_WINDOWS_CI` 时不会覆盖 Windows |
+
+因此“本机 `verify:all` 通过”不等于“CI 完整验收通过”，也不等于“覆盖率门禁通过”。发布判断以 CI `gate` 对同一提交的完整成功记录为准；本机结果只是证据之一。
+
 ### 构建与测试顺序
 
 `pnpm test` 必须在 `pnpm build` 之后：`tests/client-bundle.spec.ts` 断言构建产物 `lib/client.js`；`tests/windows-multi-root.spec.ts` 的原生用例加载 `lib/sandbox.js`，以便定位同目录的 `lib/windows-runner.js`。从 `src/` 加载 provider 不能作为发布制品的执行验证。`lib/` 被 gitignore；`prepare` 只预构建 JS，完整类型产物仍需 `pnpm build`。
 
-覆盖率是全局下限（statements 64 / branches 59 / functions 68 / lines 68），只对完整套件有意义；过滤运行低于阈值不算失败证据。阈值应随覆盖率提升而上调，下调必须在同一变更说明原因。
+覆盖率阈值、分组 glob 与下调规则只由[验证门禁](./verification-gates.md)拥有；本文件不复制数值。覆盖率只对完整套件有意义，过滤运行低于阈值不算失败证据。
+
+### 上游升级流程
+
+提升一个候选 DSH 版本是人工行为；绿灯是证据，不是授权。命令序列与回退边界如下：
+
+```sh
+# 1. 确认三个文件没有未提交改动：最后一步会整体回退它们
+git status --porcelain package.json pnpm-workspace.yaml pnpm-lock.yaml
+
+# 2. 重指开发树（devDependencies、release-age 条目与生态 pin）
+node scripts/upgrade-dsh.mjs <candidate-version>
+pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0
+
+# 3. 候选按设计还不在 allowlist 上，用 warn 模式跑完整验证
+DSH_MULTI_ROOT_COMPAT=warn pnpm verify:all
+
+# 4. 回退开发树与 node_modules
+git checkout -- package.json pnpm-workspace.yaml pnpm-lock.yaml
+pnpm install --frozen-lockfile
+```
+
+全绿后，人工把版本加入 `SUPPORTED_DSH_RELEASES`、同步 `peerDependencies` 与开发 pin，再运行 `pnpm compat:check`。`upgrade.yml` 按周或手动对候选运行 warn 模式 smoke，只记录提升指引，不自动扩大契约；`scripts/upgrade-dsh.mjs` 从 `package.json` 枚举直接 DSH 依赖，可用 `--print-installed` 查看实际解析版本。`DSH_MULTI_ROOT_COMPAT=warn` 只放宽 `unsupported`，`incomplete` 与 `mixed` 始终失败，不是功能开关或长期运行模式。
 
 ### 冒烟
 
@@ -60,6 +95,18 @@ pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→
 - 三个冒烟都要求先 `pnpm build`；受限 bash 在无法嵌套内核沙箱的宿主上显式 skip 并打印原因。
 - `smoke:packed` 把 tarball 装进隔离 `$DSH_HOME`，从安装副本跑 behavior battery；`DSH_SMOKE_KEEP=1` 保留现场。
 
+冒烟环境变量:
+
+| 变量 | 作用 |
+| --- | --- |
+| `DSH_CLI` | 指定要驱动的 `dsh` 入口；默认用 `devDependencies` 里 pin 的那份，矩阵回归用它切到独立安装 |
+| `DSH_SMOKE_HOME` | 冒烟临时根目录，默认 `tmpdir()/dsh-multi-root-smoke` |
+| `DSH_SMOKE_KEEP=1` | 保留临时 `$DSH_HOME` 与夹具；`docs:check` 忽略 `.dsh-smoke/` |
+| `DSH_SMOKE_PLUGIN_SOURCE` | `smoke:behavior` 的 `dsh plugin add` 来源(目录或 tarball);`smoke:packed` 内部指向打出的 `.tgz` |
+| `DSH_SMOKE_DEFER_HOME_CLEANUP=1` | 内部清理交接:子进程保留临时 home,由父进程删除;普通运行不设置 |
+
+冒烟永远不写操作者真实的 `$DSH_HOME`:脚本在组合 profile 前把进程内 `DSH_HOME` 指向临时目录,并在启动时断言目标不是真实家目录。清理交接只延迟删除,不改变隔离目标。矩阵回归的 `DSH_CLI` 必须指向独立安装快照;基线探针拒绝用同一 checkout 的安装树冒充另一个 pin(`G0_RUNTIME_MISMATCH`)。
+
 ### 打包与许可
 
 `pack:check` 校验 tarball 成员、exports 目标、patch 引用模块与传递 chunk；`licenses:check` 要求 `THIRD_PARTY_LICENSE` 与 `package.json`、`lib/` 制品和 vendored 清单一致（需要先 build）。发布 tarball 只由开发 pin 构建。
@@ -67,7 +114,8 @@ pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→
 ## 检查与预期结果
 
 - `pnpm compat:check` 通过：allowlist、`peerDependencies`、开发 pin 与已安装树四者一致。
-- `pnpm verify:all` 通过：所有代码门禁、冒烟、打包与文档检查绿色。
+- `pnpm verify:all` 通过：文档、代码门禁、冒烟、打包与安装后 behavior 绿色；它不含覆盖率、浏览器与逐版本 CI 矩阵。
+- `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 在真实 Chromium 中通过；两者都要求先安装 Playwright Chromium。
 - `pnpm kernel:probe`：能用真实 runner 的方言写入 `DSH_PROBE_VERIFIED_DIALECTS`，后续断言必须实跑；不能执行的方言按能力 skip 并给原因。
 - CI `gate` 要求计划中每个镜像 × 精确版本的同 SHA 成功记录；缺失、重复、失败或取消都阻断。
 - 发布前 `CHANGELOG` 与版本号已更新，`docs/roadmap/current.md` 的发布状态已同步。
@@ -85,11 +133,11 @@ pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→
 | pnpm store 不一致或 `ERR_PNPM_IGNORED_BUILDS` | 按报错修 store / `allowBuilds`；CI 不受本地 store 影响 |
 | 内核断言 skip | 本地正常；CI 由 `kernel:probe` 导出必需方言，skip 变失败 |
 
-升级流程与候选版本验证见[详细工作流 §6](./plugin-development-workflow.md)；提升版本是人工行为，绿灯是证据不是授权。
+升级流程与候选版本验证见上文[上游升级流程](#上游升级流程)；提升版本是人工行为，绿灯是证据不是授权。
 
 ## 相关文档
 
-- [详细开发工作流（历史版）](./plugin-development-workflow.md)：逐版本 CI 矩阵、Windows/Linux 原生细节、Auto Review 与 TUI soak。
+- [历史归档索引](../reference/historical-archive.md)：旧开发工作流的固定提交入口；当前命令与门禁以本文件与[验证门禁](./verification-gates.md)为准。
 - [发版流程](./release-workflow.md)：版本号、tag、npm 与 GitHub Release。
 - [产品定义](../requirements/product-definition.md)：支持矩阵与平台承诺。
 - [本地核心架构](../architecture/local-workspace.md)：provider 行与组合结构。

@@ -64,6 +64,41 @@ date: "2026-12-07"
   assert.equal(res.errors.length, 0);
 });
 
+test('tombstone status is accepted for an archived current-type document', () => {
+  const dir = makeRepo({
+    'docs/architecture/root-guard-tombstone.md': `---
+schema: 1
+id: arch-root-guard-tombstone
+type: architecture
+status: tombstone
+lang: zh
+date: 2026-12-08
+---
+
+# 历史根目录守卫架构
+
+## 职责与边界
+
+已归档的重定向页。
+
+## 组件与依赖
+
+旧正文由固定提交追溯。
+
+## 数据流与生命周期
+
+不再承载当前实现。
+
+## 代码与验证入口
+
+见历史归档索引。
+`,
+  });
+  const res = runCheck(dir);
+  assert.equal(res.code, 0);
+  assert.equal(res.errors.length, 0);
+});
+
 test('missing required H2 or out-of-order optional H2 fails DOC014', () => {
   const dir = makeRepo({
     'docs/architecture/bad-order.md': `---

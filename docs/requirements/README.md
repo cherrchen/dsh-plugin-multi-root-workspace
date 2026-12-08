@@ -20,7 +20,7 @@ date: 2026-12-08
 - [产品定义](./product-definition.md)：产品身份、目标用户、能力分层、非目标与产品级验收。
 - [本地多根工作区](./local-workspace.md)：本地核心的用户旅程、功能/非功能需求与验收。
 - [SSH 远端环境（可选、实验性）](./remote-environments.md)：个人 SSH、远端工具、Files 能力、Windows 发起端与验收。
-- [详细开发需求（历史/审计基线）](./multi-root-workspace.md)：MVP 与第二期的逐条需求、范围与已知限制；保留为不可改写的 legacy 历史材料与外部一致性审计基线。当前行为以产品定义、本地多根需求与合同为准。
+- [历史归档索引](../reference/historical-archive.md)：旧需求、旧架构与旧开发文档的固定提交入口；当前行为以产品定义、本地多根需求与合同为准。
 
 ## 维护规则
 

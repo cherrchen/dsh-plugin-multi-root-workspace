@@ -1,8 +1,17 @@
+---
+schema: 1
+id: ADR-0031
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-06
+---
+
 # ADR-0031：单一文件系统入口与环境内分派
 
-**状态** Accepted · 2026-11-06。已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
+已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
 
-## 现有调用链（Fact）
+## 背景
 
 | 入口 | 当前执行位置 |
 | --- | --- |
@@ -13,7 +22,7 @@
 
 [组合 patch](../../cordis.patch.yml) 只替换 fs-sandbox 和 sandbox 两个上游 provider 行。本地 FS 和 sandbox 免 compat 硬注入以保住 profile；[品牌门禁](../../src/providers.ts)决定其他扩权行能否启动。rc.1 的 tool-fs 由配置决定是否注册 apply_patch；base 的 `applyPatch: false`，实际应按 profile 核对。[上游 base patch](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/bundle/base/cordis.patch.yml)
 
-## 路由合同
+## 决策
 
 先保留当前 `MultiRootFileSystem` 的本地实现，用仅有 local backend 的测试组合验证委托能保留上游行为。远端显式工具可先调用各自 backend；切换生产 `ctx.fs` 的条件是所有公开方法及全部已启用消费者通过差分测试。届时由一个带原品牌的门面持有本地和远端 backend，保持同一个服务键。新增远端行须注入 compat、品牌及 Registry。门面与主 barrel 禁止静态加载可选 SSH peers。[ADR-0001](./ADR-0001-provider-replacement-scope.md) / [ADR-0002](./ADR-0002-upstream-coupling-policy.md) / [ADR-0009](./ADR-0009-dsh-compat-contract.md) / [ADR-0014](./ADR-0014-root-limit-and-provider-conflict.md)
 
@@ -34,10 +43,14 @@
 
 按实际 DSH pin 探测公开方法。老版本保持方法缺席，新方法未经审计不得对远端分派。Files、下载、watch、LSP、instructions、skills、PTY/PTC 均按独立能力投影；首期不给远端根注册这些消费者。若以后支持远端指令，沿用 user context、字节预算与撤回。入口先声明[平台和权限合同](./ADR-0030-environment-and-root-identity.md)；后端门槛通过后，面板才展示可用根和操作。SSH 根只展示当前有效模式，本地根继续提供原有权限编辑。
 
-## 备选、验收与回滚
+## 备选方案
 
 - **首个 POC** 保留 LocalFileSystem 子类的本地快速路径，最小委托易回退；继承所得的未覆盖方法可能落到本机，因此不能直接给这个实例传远端 target。
 - **长期候选** 组合式 `extends FileSystem` 门面能显式枚举方法，代价是复现各 pin 的同步返回、观察事件和错误契约。只有当独立 backend 和 local-only parity 实测优于继续显式工具时才切换。
 - 拒绝在同一个 Context 再挂 SshFileSystem 竞争服务，也拒绝按当前连接或裸路径选择 backend。本地方言继续按 [ADR-0003](./ADR-0003-dialect-grant-widening.md) 生成，不接收远端根。
 
 **切换门槛。** 哪些原生 consumer 会在调用 resolve 前把 URI 转成本机绝对路径，或把 processPath 转给本机进程？逐 pin 走真实 tool-fs 和 Files 入口；两个环境同名文件交叉喂入 target/version，测试 apply_patch 增删改移两端、目录竞态和旧 pin。不能证明归属的入口仅支持本地。回滚移除实验 backend/可选行，恢复原实现；空根与纯本地用例须保持相同工具清单、提示内容、sandbox argv 和拒绝结果。
+
+## 后果
+
+本 ADR 未单列后果；影响与边界见“决策”与“备选方案”。

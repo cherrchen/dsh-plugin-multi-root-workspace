@@ -1,14 +1,15 @@
+---
+schema: 1
+id: ADR-0046
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-17
+---
+
 # ADR-0046: Files 页头 RootSwitcher 的窄宽让位优先级
 
-## Status
-
-Accepted（2026-11-17；实施见 [计划](../plans/completed/2026-11-17-files-rootswitch-narrow-width.md)）
-
-## Date
-
-2026-11-17
-
-## Context
+## 背景
 
 Files 页的 `RootSwitcher` 伪装成上游 header 的 path label，占据 `sidebar.right.tab.files.actions`
 槽，并靠 flex `order: -1` 与 `flex: 1 1 auto` 接管 header 里的路径位置
@@ -29,7 +30,7 @@ anchor 包装 span（`.root`，`display: inline-flex`），它没有 `min-width:
 各重叠 28px、与 open-in-app 重叠 14.59px；浮动面板最小宽 220 时 open-in-app 被整枚
 覆盖（43px）；附加根接管态下插件自绘的三个控件被推出页外。
 
-## Decision
+## 决策
 
 一条收缩优先级规则，按"固定控件 → 路径 → 根名 → 触发器图标"的顺序让位：
 
@@ -47,7 +48,7 @@ anchor 包装 span 上（逐 tag 核对），所以规则无版本分支、无�
 `:has()` 依赖，不新增上游 DOM 钩子。
 
 
-## 修订（2026-11-17）：窄宽下的三档根名显示
+### 修订（2026-11-17）：窄宽下的三档根名显示
 
 同一显示面追加的规则：触发器不再只靠 CSS 右省略，而是按实测宽度把根名切成三档：
 
@@ -83,7 +84,7 @@ switcher 自身不会触发重拟合，已拟合的一头一尾会被 CSS 再裁
 `min-width: 0`）。stub 刻意保持与真实原语同形的嵌套，因此上游若停止转发 `className`
 该断言仍会先红。
 
-## Alternatives Considered
+## 备选方案
 
 - **只给按钮加 `min-width: 0`（现状即如此）**：无效。收缩发生在锚点包装这一层，
   内层 `min-width` 不会让外层 item 低于 min-content。
@@ -97,7 +98,7 @@ switcher 自身不会触发重拟合，已拟合的一头一尾会被 CSS 再裁
   CSS 收缩优先级已能消除重叠，不值得。
 - **让 header 换行 `flex-wrap`**：header 是固定 38px 行，换行会破坏上游几何。
 
-## Consequences
+## 后果
 
 - 宽形态几何不变：零 basis + grow 在有富余时产生的路径宽度与原来一致（Phase 2 用
   520/400/380 三个宽度对照）。
@@ -108,7 +109,7 @@ switcher 自身不会触发重拟合，已拟合的一头一尾会被 CSS 再裁
 - 三档显示只改触发器的视觉文本与 PathLabel 的可见性，不改变菜单、接管条件、搜索或
   路径语义；量测不可用时退化为全名 + CSS 省略号，与修订前的观感一致。
 
-## Related Documents
+## 相关文档
 
 - [计划：Files 页头 RootSwitcher 的窄宽布局](../plans/completed/2026-11-17-files-rootswitch-narrow-width.md)
 - [ADR-0015: Files 页插件自有浏览](./ADR-0015-files-tab-plugin-owned-browsing.md)

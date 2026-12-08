@@ -1,14 +1,16 @@
+---
+schema: 1
+id: ADR-0001
+type: adr
+status: accepted
+lang: zh
+date: 2026-09-12
+amended_by: ["ADR-0017"]
+---
+
 # ADR-0001: 只替换 `fs-sandbox` 与 `sandbox` 两个 provider 行
 
-## Status
-
-Accepted
-
-## Date
-
-2026-09-12
-
-## Context
+## 背景
 
 不改上游仓库的约束下，多根 workspace-write 只能在 provider 层实现：允许根的判定全部发生在上游 provider 内部（fs fence 的 containment 检查、bash / PTY 的内核 runner 方言 profile），而 `fs/*` 事件与 `tools/pre-execute` 都无法改写策略或参数。
 
@@ -23,7 +25,7 @@ Accepted
 
 即：bash 与 PTY 的**全部** confinement 都委托给 `ctx.sandbox`，执行器本身不参与根集合计算，也不持有任何根状态。
 
-## Decision
+## 决策
 
 替换范围收窄为两行：
 
@@ -35,7 +37,13 @@ Accepted
 
 fs 侧仍必须替换：`LocalFileSystem` 自身不做 containment，`SandboxedFileSystem.checkedTarget` 是 TS-private 且单根，无法以类型安全方式复用或扩展。
 
-## Alternatives Considered
+### 修订：B9 增加消费侧公开方法接缝（2026-10-13，Amendment）
+
+Status 保持 **Accepted**；「只替换 `fs-sandbox` 与 `sandbox` 两行」不变。本 ADR 的关键实测「bash 与 PTY 的全部 confinement 都委托 `ctx.sandbox`」在 B9 范围收窄：`workspace-write` / `read-only` 模式下依然成立，但**全部 11 个支持版本在 `danger-full-access` 下不调用 `confine()`**——`SandboxBashExecutor.execute` / `SandboxPwshExecutor.execute`（`0.1.5/0.1.6` 含 `start`）、`dsh-terminal-bash` 私有 `spawnArgv` 与 `dsh-ptc-runtime-node` 都自带 Full-access 旁路。
+
+因此 B9 仍不替换 `bash-sandbox` / `pwsh-sandbox` / `terminal-bash` / `ptc-runtime` 行（`executeArgv` protected、`processFacts` 私有、组内 `terminals` 被 isolate，子类化与行替换都不可行），改为按 ADR-0011 先例用公开方法包装接缝：`ctx.shell.execute`（+ 旧版 `start`）、`ctx.ptcRuntime.execute`、`ctx.subprocess.spawn`（ALS 注入 deny 上下文）与 `ctx.subprocess.spawnTerminal`（env `DSH_PTY_SESSION_ID` 判别 agent PTY，用户面板终端任何模式直通——`ctx.terminals` 在 web profile 上被 `isolate`，registry 不是可达接缝）。详见 [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md)。
+
+## 备选方案
 
 | 方案 | 否决理由 |
 | --- | --- |
@@ -44,20 +52,14 @@ fs 侧仍必须替换：`LocalFileSystem` 自身不做 containment，`SandboxedF
 | `extends LocalBashExecutor` 自管 confinement | 需要自行重建 mode / escalation / facts 语义，且最终仍要调用 `ctx.sandbox.confine`，属于纯重复 |
 | 保留 `bash-sandbox` 但同时新增一个 bash 层来做“根集合校验” | bash 不掌握根集合，新增层只能重复 scope 解析，违反“单一权限世界”的单一解析点 |
 
-## Consequences
+## 后果
 
 - 正面：替换面从三行降到两行，升级脆弱性直接下降；bash 与 PTY 的根集合与 fs fence **由构造相同**（都来自同一份 scope），不再依赖额外的 parity 实现；`terminal-bash` 的 PTY 路径自动获得多根能力，无需专属代码。
 - 代价：bash 侧不新增拒绝层，因此“bash 能写而 fs 不能写”这类不对称只能通过 fs fence 与方言 grant 的正确性来保证——由差分 parity 与 argv 等价测试钉住。
 - 代价：`policy.workspaceRoot`（= session cwd = 主根）仍决定 bash 的默认 workdir 与 PTY 的默认 cwd，这正是需求“不改 Session cwd 语义”的期望行为，但也意味着“以附加根为默认工作目录”不在第一阶段范围内。
 - 影响文档：架构设计稿的 patch 示例、provider 小节与总览图需同步；需求文档中“多根 bash 执行器”的机制表述需改写。
 
-## 修订：B9 增加消费侧公开方法接缝（2026-10-13，Amendment）
-
-Status 保持 **Accepted**；「只替换 `fs-sandbox` 与 `sandbox` 两行」不变。本 ADR 的关键实测「bash 与 PTY 的全部 confinement 都委托 `ctx.sandbox`」在 B9 范围收窄：`workspace-write` / `read-only` 模式下依然成立，但**全部 11 个支持版本在 `danger-full-access` 下不调用 `confine()`**——`SandboxBashExecutor.execute` / `SandboxPwshExecutor.execute`（`0.1.5/0.1.6` 含 `start`）、`dsh-terminal-bash` 私有 `spawnArgv` 与 `dsh-ptc-runtime-node` 都自带 Full-access 旁路。
-
-因此 B9 仍不替换 `bash-sandbox` / `pwsh-sandbox` / `terminal-bash` / `ptc-runtime` 行（`executeArgv` protected、`processFacts` 私有、组内 `terminals` 被 isolate，子类化与行替换都不可行），改为按 ADR-0011 先例用公开方法包装接缝：`ctx.shell.execute`（+ 旧版 `start`）、`ctx.ptcRuntime.execute`、`ctx.subprocess.spawn`（ALS 注入 deny 上下文）与 `ctx.subprocess.spawnTerminal`（env `DSH_PTY_SESSION_ID` 判别 agent PTY，用户面板终端任何模式直通——`ctx.terminals` 在 web profile 上被 `isolate`，registry 不是可达接缝）。详见 [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md)。
-
-## Related Documents
+## 相关文档
 
 - [ADR-0017：附加根三态权限与跨 SandboxMode 执行一致性](./ADR-0017-three-state-root-access-and-sandbox-modes.md)
 - [架构设计：Multi-root Workspace](../architecture/multi-root-workspace.md)

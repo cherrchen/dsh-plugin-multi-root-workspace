@@ -44,7 +44,7 @@ date: 2026-12-08
 - **只读根 ≠ 读隔离。** 只读根仍可读、仍可路由，只是不进入 `writableRoots`；经批准的一次性 Full-access 提权可在该次调用解除只读根与工具上限拒绝，但不解除 `protectedHome`。
 - **工具上限只收窄写入。** 工具名取自 `tools/execute` dispatch 上下文，绝不读取模型参数；嵌套只收窄；非法配置使所有附加根写入被拒。
 - **TOCTOU 仍是路径型边界。** 登记只在当前 canonical 路径仍等于 `recordedPath` 时授予；Windows 在 ACL 初始化前后复检根。没有消除同 UID 的检查/使用竞态。
-- **Windows 网络/设备路径**在 profile 拓宽与 ambient deny 中被词法拒绝；这不是通用网络沙箱。
+- **Windows 能力按 root set 授予。** 每个根集合使用自己的 capability SID；绝不把主根 SID 作为所有附加根的通用授权。网络/设备路径在 profile 拓宽与 ambient deny 中被词法拒绝；这不是通用网络沙箱。
 - **平台临时区不对称**：Seatbelt 包含平台临时区；bwrap/Landlock 只授予字面 `/tmp`，不一定包含 `tmpdir()`。parity 断言限定为“附加根集合与模式”。
 
 ### Full-access 与失权

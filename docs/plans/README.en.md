@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 5c08f6d86feeee443145b4fc2673666f5f9947a8e1941819c01f349dd57febc7
+source_sha256: dabc91377430eb5940708a9fef5e8bd0e81482bdf6f792fa305bb5a133c41cf6
 ---
 
 # Plans
@@ -22,9 +22,15 @@ This directory holds task-level implementation plans and historical evidence: go
 
 active:
 
+- [Documentation rebaseline external audit: scope and execution plan](./active/2026-12-08-documentation-rebaseline-external-audit.md)
+- [AGENTS.md rebaseline and ADR schema governance](./active/2026-12-08-agents-adr-governance-consolidation.md)
+- [Rebaseline closure and legacy cleanup (Stage 4.5)](./active/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)
+
+Historical ledgers (closed; retained under `active/` as provenance; completion is recorded by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md)):
+
 - [Windows SSH initiator stage delivery report](./active/2026-11-25-windows-ssh-initiator-report.md)
 - [Windows Host SSH initiator: OpenSSH and WSL](./active/2026-11-25-windows-ssh-initiator.md)
 - [SSH remote Files browsing parity](./active/2026-11-28-remote-file-browsing-parity.md)

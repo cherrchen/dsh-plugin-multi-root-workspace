@@ -66,7 +66,7 @@ closure_report: report-2026-12-08-verification-baseline
 | VR-011 | 架构验证：依赖图、循环、禁止导入、可选依赖隔离 | AUTO | VR-001 | applied | §VR-011；[实现依赖](../../reference/implementation-dependencies.md) |
 | VR-012 | 测试基础设施：Fixture、Reporter、隔离、并行、资源释放、flaky、Agent 输出 | AUTO | VR-002 | applied | §VR-012 |
 | VR-013 | 技术债特征测试：`single` JSON backend、POSIX 凭据、manifest 大小、Panel 响应校验、非法配置、Worktree sidecar revision | AUTO | VR-003 | applied | §VR-013 |
-| VR-014 | 阶段验收报告、剩余风险与下一阶段移交 | ALIGN | VR-001–013 | open | 阶段报告 |
+| VR-014 | 阶段验收报告、剩余风险与下一阶段移交 | ALIGN | VR-001–013 | closed | 阶段报告 |
 
 工作顺序：先完成盘点、合同映射、覆盖率与安全缺口，再按风险补齐测试；覆盖率门禁、重大基础设施变更与生产缺陷修复停在 ALIGN。AUTO 结论直接写入最小 owner。
 
@@ -168,7 +168,7 @@ Node 24.22.3 全量运行（V8，`src/**`，排除 vendored upstream、独立进
 
 ## 验收与验证
 
-阶段门禁（建议，待维护者确认）：
+阶段门禁（维护者已确认并验收）：
 
 | Gate | 通过条件 |
 | --- | --- |
@@ -203,4 +203,8 @@ Node 24.22.3 全量运行（V8，`src/**`，排除 vendored upstream、独立进
 
 ## 收尾
 
-当前状态：维护者于 2026-12-08 复核 P3 修正后通过并验收；VR-001–014 已关闭。最终证据：Node 24.22.3 全量 3,314 passed / 423 skipped / 0 failed；覆盖率门禁通过（global 72.02/66.74/75.07/76.15，五个分组均达标）；Node 26.13.1 全量 3,314 passed / 423 skipped / 0 failed，三个 smoke 58/137/98；`imports:check`、`pack:check`、`compat:check`、双端 typecheck、lint（0 错误）、docs check 与面板浏览 3/3 通过。未修改生产代码、产品语义、安全策略、兼容范围或默认行为；验收后按维护者指示提交并推送到 `develop`；未打 tag 或发布。
+当前状态：维护者于 2026-12-08 复核 P3 修正后通过并验收；VR-001–014 已关闭。
+
+阶段 4.5 补记（2026-12-08）：本阶段记录的 remote-tree 浏览器配置缺口已由 `test:remote-tree-browser` 与 CI `releases` job 承接，覆盖率阈值唯一 owner 明确为[验证门禁](../../development/verification-gates.md)，`verify:all` / `test:coverage` / CI 完整验收的职责差异已写入该门禁与[构建测试流程](../../development/build-test-release.md)。本阶段的历史 `NOT_RUN` 与计数保留为点时间证据，不因补记改写。
+
+最终证据：Node 24.22.3 全量 3,314 passed / 423 skipped / 0 failed；覆盖率门禁通过（global 72.02/66.74/75.07/76.15，五个分组均达标）；Node 26.13.1 全量 3,314 passed / 423 skipped / 0 failed，三个 smoke 58/137/98；`imports:check`、`pack:check`、`compat:check`、双端 typecheck、lint（0 错误）、docs check 与面板浏览 3/3 通过。未修改生产代码、产品语义、安全策略、兼容范围或默认行为；验收后按维护者指示提交并推送到 `develop`；未打 tag 或发布。

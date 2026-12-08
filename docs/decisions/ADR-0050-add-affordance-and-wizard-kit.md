@@ -1,8 +1,17 @@
+---
+schema: 1
+id: ADR-0050
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-29
+---
+
 # ADR-0050：工作区面板「添加」收口为单一按钮，并以向导设计套件承载远端登记
 
-**状态** Accepted · 2026-11-29。本文记录工作区面板底栏的控件收口、新增目录的信任确认，以及为后续迁移预留的向导设计套件（`src/client/wizard/`）。
+本文记录工作区面板底栏的控件收口、新增目录的信任确认，以及为后续迁移预留的向导设计套件（`src/client/wizard/`）。
 
-## 背景（Fact）
+## 背景
 
 - 旧底栏在同一行混放四类控件：`+` 选择器按钮、手动绝对路径输入框、内联权限选择器、「添加」「重试」按钮。其中手动输入与选择器重复，内联权限选择器在新用户面前既不必要也难理解。
 - 远端工作区落地后，「添加」有了第二个去向（远端目录登记），旧底栏没有它的位置；SSH 功能由 `multi-root-remote-tools` 设置表单的 `enabled` 控制，面板的形态必须跟随该开关即时切换。
@@ -31,7 +40,12 @@
 
 `installSkillsSettingsCard` 的 `WorktreeSettingsSignal` 增加 `remoteEnabled()`：只读 watched remote 表单的 `value.enabled === true`，缺失/未就绪一律为 false（与 `enabled()` 的「未知即开」语义相反——加号形态是能力展示，宁可回落到直连形态）。`subscribeRemote` 复用为 `useSyncExternalStore` 的订阅源，开关拨动即切换形态。
 
-## 影响
+
+## 备选方案
+
+本 ADR 未单列备选方案；拒绝理由与边界见“决策”与“后果”。
+
+## 后果
 
 - 本地新增多一步显式确认；远端登记不再要求先开管理弹窗。
 - 无 channel/契约变化；`WorkspaceFoldersAction` 的 props 新增 `remoteEnabled`（可选，缺席时按 OFF 形态渲染）。

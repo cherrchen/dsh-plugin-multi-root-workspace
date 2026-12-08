@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 747cee5ef91f289109b3064c86a83b2f54bcc7edfa334aa8cadf38261e2afab6
+source_sha256: 326d7387c6511cce9b3c55a12c618d660d74e7126c0ad561143dd1b493d230a5
 ---
 
 # Reports
@@ -18,6 +18,10 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-08 AGENTS.md rebaseline and ADR schema governance: unified remediation report](./2026-12-08-agents-adr-governance-consolidation.md): AGENTS budget and gate, 55-ADR migration, Decision Register, semantic audit, and verification results.
+- [2026-12-08 rebaseline closure and legacy cleanup: stage acceptance report](./2026-12-08-rebaseline-closure-acceptance.md): AS-IS baseline, archiving/plan closure/note migration, verification results, and Target Architecture entry conditions.
+- [2026-12-08 plan closure batch: Windows initiator, personal store, WSL, and remote Files](./2026-12-08-plan-closure-batch.md): completion status, evidence, and remaining limitations for four released plan groups.
+- [2026-12-08 legacy disposition inventory (Stage 4.5)](./2026-12-08-legacy-disposition-inventory.md): classification, replacement owners, residual knowledge, inbound references, and recommended disposition for 175 legacy entries; deletion and archiving await maintainer authorization.
 - [2026-12-08 verification rebaseline: test inventory, coverage, and evidence matrix](./2026-12-08-verification-baseline.md): repository-wide test inventory, contract verification map, coverage baseline, platform/compatibility/artifact evidence, import-graph gate, and remaining risks; accepted by the maintainer after the P3 recheck (2026-12-08); coverage gates, the Node 26 lane, and Agent output are in place.
 - [2026-12-08 technical reference rebaseline: delivery record and acceptance result](./2026-12-08-technical-reference-rebaseline.md): TCR-001–013 delivery; the external audit and recheck findings are remediated; maintainer recheck accepted on 2026-12-08; closure report.
 - [2026-12-08 domain and contract rebaseline: delivery record and acceptance result](./2026-12-08-domain-contract-rebaseline.md): DCR-001–08 delivery, G-DCR-01–05 self-check, limitations, and the maintainer acceptance result.

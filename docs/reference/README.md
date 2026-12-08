@@ -33,12 +33,10 @@ date: 2026-12-08
 **点时间审查与运行参考：**
 
 - [DSH 0.2.1 迁移审查](./dsh-0.2.1-migration.md)、[0.2.2](./dsh-0.2.2-migration.md)、[0.2.3](./dsh-0.2.3-migration.md)：各上游 tag 的接口与安全契约审查；当前支持范围以[兼容矩阵](./compatibility-matrix.md)为准。
-- [SSH 远端环境参考](./ssh-remote-environments.md)：个人 SSH 的配置、存储、遗留 profile 与诊断细节；当前技术事实以上述 owner 与[SSH 合同](../contracts/remote-environments.md)为准。
-- [多执行环境控制面](./multi-environment-control-plane.md)：部署清单、远端记录域、IPC 与拒绝码；团队/hardened/broker 部分是历史设计。
 - [多执行环境基线](./multi-environment-baseline.md)：G0 取证入口、工具接缝与 SSH 兼容检查落点。
-- [附加根 Skills 接缝](./multi-root-skills-seams.md)：Session、原生 ID、Effective CWD 与 Settings 接缝。
-- [Auto Review 兼容性](./auto-review-compatibility.md)、[Auto Review 0.2.2 迁移](./auto-review-0.2.2-migration.md)：审查上下文的版本接缝。
-- [上游 Workspace 调研](./multi-root-workspace-research.md)：官方仓库 Workspace / Sandbox / 插件体系的历史快照。
+- [Auto Review 0.2.2 迁移](./auto-review-0.2.2-migration.md)：审查上下文的版本接缝。
+- [历史归档索引](./historical-archive.md)：阶段 4.5 归档的旧 SSH 参考、控制面、Skills 接缝、Auto Review 兼容性、上游调研与旧需求/架构/开发/指南；含固定提交检索方式与保留的历史总账。
+- ADR 历史附录：超限 ADR 的详细证据、实现与修订历史，当前决策仍以 ADR 正文为准。[ADR-0009](./adr-0009-history.md)、[ADR-0017](./adr-0017-amendments.md)、[ADR-0023](./adr-0023-details.md)、[ADR-0029](./adr-0029-details.md)（[实现](./adr-0029-implementation.md)、[评审](./adr-0029-review.md)）、[ADR-0039](./adr-0039-lifecycle.md)（[安全](./adr-0039-security.md)、[UI](./adr-0039-ui.md)、[证据](./adr-0039-evidence.md)、[历史](./adr-0039-history.md)）、[ADR-0043](./adr-0043-investigation.md)、[ADR-0044](./adr-0044-geometry.md)、[ADR-0056](./adr-0056-upstream.md)（[实现](./adr-0056-implementation.md)）。
 
 其余 `.json` / `.txt` / `.patch` 文件是历史证据与探针产物，保持原样；不作为当前行为合同。
 

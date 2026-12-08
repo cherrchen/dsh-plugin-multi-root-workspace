@@ -1,14 +1,16 @@
+---
+schema: 1
+id: ADR-0041
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-14
+amended_by: ["ADR-0043"]
+---
+
 # ADR-0041: 附加根工作区搜索：插件通道端点与结构门控
 
-## Status
-
-Accepted
-
-## Date
-
-2026-11-14
-
-## Context
+## 背景
 
 DSH 0.2.2-rc.2 给右侧 Files 页签加了工作区搜索：搜索栏、结果树（含命中高亮）、排除规则与 ignore 开关、
 隐藏项开关与"只有隐藏项"提示。原生搜索的根永远是 Session cwd（Host 从 Session header 解析），
@@ -25,7 +27,7 @@ DSH 0.2.2-rc.2 给右侧 Files 页签加了工作区搜索：搜索栏、结果�
 - 授权只有一个家：附加根是否可用、是否仍被授予，必须由 Host 的 Registry/scope 判定，客户端只能"请求搜哪个根"；
 - 搜索的资源预算、错误码、忽略规则语义应与原生搜索完全一致。
 
-## Investigation
+### Investigation
 
 - 上游 `workspaceFiles.search` 在 Host 侧是普通方法 `search(scope, request, signal)`，`scope` 是由 Typert lookup 解析
   出来的普通对象 `{ sessionId, workspaceRoot }`；root 从 `scope.workspaceRoot` 解析后交给 `searchWorkspace(...)`
@@ -38,7 +40,7 @@ DSH 0.2.2-rc.2 给右侧 Files 页签加了工作区搜索：搜索栏、结果�
 - `multiRootScope.scopeOf()` 在共享权威 Host 中**只在准入帧内**回答（无帧时返回空），因此"是否仍被授予"
   的判定必须在 `withRegistryRead` 的帧内进行；准入本身必须在主根下取，否则会以附加根为 key 错序。
 
-## Decision
+## 决策
 
 ### D1 传输：插件通道上的一个端点
 
@@ -103,7 +105,15 @@ DSH 0.2.2-rc.2 给右侧 Files 页签加了工作区搜索：搜索栏、结果�
 - 文档预览的 Folder 导航器只获得行右键，不获得搜索：其搜索态由上游 face 驱动，接管树不参与该 face；
   单独加入口会形成与原生不一致的第二入口。
 
-## Alternatives Considered
+### 修订：预览导航树由 ADR-0043 补齐搜索（2026-11-16，Amendment）
+
+Status 保持 **Accepted**；本 ADR 的端点、授权、记录模型与结构门控不变，只修订 D4 里的**一条**已知边界。
+
+- **D4 的“文档预览的 Folder 导航器不获得搜索”已由 [ADR-0043](./ADR-0043-additional-root-preview-navigator-search.md) 取代**：预览导航树复用同一个 `search` 端点与同一个 `FilesPane`（新增 `preview` 模式），搜索栏常显、结果树/当前行/设置/隐藏项/失败重试与原生预览对齐，结果行以 `replaceTab` 打开。D4 的原文按“已接受决策不重写”的惯例保留，历史计划、CHANGELOG 与修订前的文档中“预览导航器无搜索”的记载仍然合法。
+- **不扩大本 ADR 的授权面**：预览不带来新的 wire 字段、新的端点或新的授权对象；`rootId` 仍由 Host 从刷新后的 Registry 解析，授权仍是单次主根准入加帧内复核。
+- **D4 的另一条边界保留**：原生 Files 快捷键（Cmd+P）仍聚焦被接管隐藏的原生搜索框；预览导航树里的插件搜索框同样不响应这个快捷键，接管期不注册第二个入口（ADR-0043 D5）。
+
+## 备选方案
 
 - **给上游 search request 加根字段**：改动上游 wire 契约，旧 Host 不识别、未来 Host 可能收紧校验；排除。
 - **插件自建 Typert Remote 命名空间**：契约生成是 workspace 形状的，外置插件没有受支持的挂载方式（ADR-0005）；排除。
@@ -112,7 +122,7 @@ DSH 0.2.2-rc.2 给右侧 Files 页签加了工作区搜索：搜索栏、结果�
 - **重指原生导航器**：根写死在 `useSessions` 的 cwd，不可重指（ADR-0015）；排除。
 - **让客户端把根拼成相对 cwd 的 `..` 路径交给原生搜索**：树键、地址与打开路由都会指向主根，且依赖未定义行为；排除。
 
-## Consequences
+## 后果
 
 - 附加根获得与主根一致的搜索语义（同一实现、同一预算、同一错误码），Host 侧无需复制 rg 逻辑。
 - 面板契约多一个端点：客户端用 schema 解析响应，形状不符 → `panel/bad-response`；未知失败码回退
@@ -125,15 +135,7 @@ DSH 0.2.2-rc.2 给右侧 Files 页签加了工作区搜索：搜索栏、结果�
 - 已知本地环境限制：权威 IPC 不可用的沙箱里，17 个 authority/lease/follower 测试在基线提交上也失败（与本文无关，
   CI 拥有该信号）；见完成计划 §7。
 
-## 修订：预览导航树由 ADR-0043 补齐搜索（2026-11-16，Amendment）
-
-Status 保持 **Accepted**；本 ADR 的端点、授权、记录模型与结构门控不变，只修订 D4 里的**一条**已知边界。
-
-- **D4 的“文档预览的 Folder 导航器不获得搜索”已由 [ADR-0043](./ADR-0043-additional-root-preview-navigator-search.md) 取代**：预览导航树复用同一个 `search` 端点与同一个 `FilesPane`（新增 `preview` 模式），搜索栏常显、结果树/当前行/设置/隐藏项/失败重试与原生预览对齐，结果行以 `replaceTab` 打开。D4 的原文按“已接受决策不重写”的惯例保留，历史计划、CHANGELOG 与修订前的文档中“预览导航器无搜索”的记载仍然合法。
-- **不扩大本 ADR 的授权面**：预览不带来新的 wire 字段、新的端点或新的授权对象；`rootId` 仍由 Host 从刷新后的 Registry 解析，授权仍是单次主根准入加帧内复核。
-- **D4 的另一条边界保留**：原生 Files 快捷键（Cmd+P）仍聚焦被接管隐藏的原生搜索框；预览导航树里的插件搜索框同样不响应这个快捷键，接管期不注册第二个入口（ADR-0043 D5）。
-
-## Related Documents
+## 相关文档
 
 - [ADR-0005](./ADR-0005-out-of-tree-client-transport.md)（插件自有 Connection RPC 通道）
 - [ADR-0008](./ADR-0008-panel-session-derived-authority.md)（会话派生权威）

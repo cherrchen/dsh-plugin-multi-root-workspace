@@ -5,7 +5,7 @@ type: guide
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 505dc75dea9ed98d51759f74debf8970a90d129c021c4e175cd62f143a747633
+source_sha256: 13a9205a3286ef03c82256a4cd6fa085d6b39c222499b4aad1b7587bf8c237f6
 ---
 
 # Installation, support matrix, and composition
@@ -95,6 +95,5 @@ Limitations:
 - [User guide index](./README.md): task-oriented instructions.
 - [Product definition](../requirements/product-definition.md): capability tiers and platform scope.
 - [Local core architecture](../architecture/local-workspace.md): composition rows and provider replacement.
-- [Build, test, and release gates](../development/build-test-release.md): building, testing, and release gates from source.
-- [Detailed development workflow (historical/audit baseline)](../development/plugin-development-workflow.md): per-version matrix and platform detail.
+- [Build, test, and release gates](../development/build-test-release.md): building, testing, release gates, and the upgrade flow.
 - [Release workflow](../development/release-workflow.md): versions, tags, and publishing.

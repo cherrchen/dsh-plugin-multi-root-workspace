@@ -1,8 +1,15 @@
+---
+schema: 1
+id: ADR-0055
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-30
+---
+
 # ADR-0055：SSH 绑定把四项 stable-path 断言合并为一个「工作区文件功能」开关
 
-## 状态
-
-Proposed，2026-11-30。实施于 `feat/ssh-file-select`；接受与否由维护者决定。同日修订：删除开关下方的合并提示文案与快捷能力菜单的行内警告，开关只保留标签。
+实施于 `feat/ssh-file-select`。**2026-12-08 追溯接受（原 Proposed 2026-11-30）**。同日修订：删除开关下方的合并提示文案与快捷能力菜单的行内警告，开关只保留标签。
 
 ## 背景
 
@@ -18,7 +25,7 @@ Proposed，2026-11-30。实施于 `feat/ssh-file-select`；接受与否由维护
 4. **Host 合同不变**：清单校验、摘要计算、`withheld` 流转、端点视图提示与全部预算保持原样；不新增 wire 字段，也不删除四项断言。
 5. **远端路径语义**。四项文件功能按配置的 SFTP 路径访问。远端应用在两次操作之间用同路径的真实目录替换原目录时，只要后续操作通过路径和授权校验，就可能访问替换后的目录。这是预期行为。`stable-path` 断言要求每次操作期间相关路径保持稳定。Helper 为 `remote_bash` 和 `remote_copy` 提供的对象身份校验沿用各自的合同。见 [ADR-0052](ADR-0052-provider-file-browsing.md#6-各后端的诚实边界)。
 
-## 备选方案（已拒绝）
+## 备选方案
 
 - **保留四个独立开关**：与需求相反；四项共享同一个部署前提，逐个声明不增加信息。
 - **三态开关**（部分开启显示 indeterminate）：可见状态更精确，但需要新的控件语义与文案，而旧的部分组合只在重新保存时出现一次；用户要求的也是一个开关。
@@ -31,7 +38,7 @@ Proposed，2026-11-30。实施于 `feat/ssh-file-select`；接受与否由维护
 - 四项仍各自 fail closed：未开启的绑定在 Host 清单校验处没有任何断言。
 - 测试按合并语义覆盖：草稿序列化、编辑表单、两个向导、快捷能力菜单与旧绑定的归一化回填。
 
-## 链接
+## 相关文档
 
 - [ADR-0052](ADR-0052-provider-file-browsing.md)、[ADR-0053](ADR-0053-provider-remote-file-preview.md)、[ADR-0054](ADR-0054-remote-file-browsing-parity.md)
 - [用户指南](../guide/user/ssh-remote-environments.md#在-files-标签页浏览远端目录可选)

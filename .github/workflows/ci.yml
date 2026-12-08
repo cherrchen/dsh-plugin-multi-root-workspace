@@ -35,6 +35,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm docs:check
       - run: pnpm docs:format:test
+      - run: pnpm agents:test
       - if: github.event_name == 'pull_request'
         name: Enforce deletion-only legacy ratchet against PR base
         env:
@@ -47,6 +48,7 @@ jobs:
           fi
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:panel-browser
+      - run: pnpm test:remote-tree-browser
 
   verify:
     name: verify (${{ matrix.os }}, group ${{ matrix.group }}, Node ${{ matrix.node }})

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 463cc5b9be5f169c9709865b1e5f123d97aa56dfbcdd1c797898dd6452c24535
+source_sha256: c345528f4539294494143ffcc89300f1c35b20756664a0dd31d3c311d212ab49
 ---
 
 # Troubleshooting
@@ -28,8 +28,9 @@ This directory holds reproduced, recurring failure knowledge: symptoms, applicab
 - [DSH Desktop installs without a bundle registration](./desktop-install-missing-bundle.md): duplicate registration and remove/add recovery.
 - [Files tab root switcher degrades](./files-switcher-degraded.md): three-state inspection when `data-files-*` hooks fail.
 - [Launcher reports profile-core-mixed / profile-core-copy](./profile-core-mixed.md): duplicate singleton copies of shared upstream packages.
-- [Socket / CVE dependency alerts](./dependency-security-alerts.md): dependency patches, upstream pins, and override boundaries.
+- [Historical archive index](../reference/historical-archive.md): archived items such as the old dependency alerts; current security policy follows `SECURITY.md` and the dependency audit.
 - [Windows first personal SSH enable reports an untrusted store](./windows-personal-store-untrusted.md): protected store directory, initialization, and migration.
+- [Windows deny broker: packaged-app child token mismatch](./windows-deny-broker-packaged-child.md): Store `pwsh.exe` aliases, fail-closed diagnostics, and local verification.
 
 ## Maintenance
 

@@ -1,18 +1,20 @@
+---
+schema: 1
+id: ADR-0013
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-11
+amended_by: ["ADR-0017","ADR-0036"]
+---
+
 # ADR-0013: Per-Root 访问级别与 Per-Tool 写权限封顶
 
-## Status
-
-Accepted
-
-## Date
-
-2026-10-11
-
-## Context
+## 背景
 
 附加根自 M2 起与主根同权：任何被授予的根对 fs 写、受限进程与 Windows ACL 都是可写的。第二期评审（需求 §4 P2）要求两类收窄：根自己的访问级别（read-write / read-only），以及按工具收窄的写权限（某工具永远不得写任何附加根）。两个约束都必须落在真实执行面上（fs fence、内核方言、Windows runner），不能只写在提示词或 UI 里。持久化必须同时满足两个方向：旧记录在新代码下语义不变，新记录被旧代码读到时绝不升级为更高权限。
 
-## Decision
+## 决策
 
 ### 决策表
 
@@ -50,22 +52,7 @@ Windows runner 的 capability SID 只对「主根 + 可写附加根」这一个�
 
 `toolCaps()` 返回排序后的被封顶工具名，供拓扑文案（ADR-0013 与 B8 的提示词修订一起落地）列出。非法配置不对应有限的工具名单，由 `toolAccessInvalid` 单独表达：workspace-write 拓扑只陈述成员可读、全部附加根写被拒及配置原因，不再把 read-write 登记说成当前可写；零成员、read-only 与 danger-full-access 模式仍遵循各自原有文案。
 
-## Alternatives Considered
-
-- 持久化加 `access: 'read-only'` 枚举字段：旧代码剥离后按 `recordedPath` 重建 ⇒ 降级升级为可写，拒绝。
-- domain version 升 2：后端严格相等校验会使新旧互斥打开，拒绝。
-- 在工具层逐个包 tool 实现做封顶：每工具一份复制，且新工具默认不受控；选 dispatch 边界单点。
-- 用全局 flag 而非 ALS：并发 dispatch 互相污染，拒绝。
-- `toolAccess` 允许任意值（如 `read-write`）：封顶只应收窄，允许 `read-write` 值会让配置语义含混，故只收 `'read-only'`，其余按非法配置 fail closed。
-
-## Consequences
-
-- 每个可用根的授权事实收敛为 `ScopeRoot.access` + 调用侧 cap；`resolve()` 是唯一执行缝，`writableRoots` 是唯一写授权投影，成员资格投影（`additionalRoots` / `roots`）永远不受影响。
-- 已在运行的进程保留启动快照（ADR-0012 同一约定）；caps 只约束之后的 fs 调用与新进程。
-- `danger-full-access` 与 `read-only` 模式逐字节保持上游语义。
-- 已知限制：由未封顶工具启动的长寿命进程（常驻 dev server）在 cap 生效前拿到的快照不回收；回收方式仍是结束旧进程再启动。dispatch 之外的操作在配置非空时一律按封顶处理，这是刻意的偏严。
-
-## 修订：B9 三态权限取代两档 access（2026-10-13，Amendment）
+### 修订：B9 三态权限取代两档 access（2026-10-13，Amendment）
 
 Status 保持 **Accepted**；`toolAccess` 封顶机制、`recordedPath`/`readOnlyRecordedPath` 的降级安全原则与 ALS dispatch 上下文不变，权限模型与编码按 [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md) 更新。
 
@@ -74,7 +61,22 @@ Status 保持 **Accepted**；`toolAccess` 封顶机制、`recordedPath`/`readOnl
 - **`setAccess` 升级门槛重做**：三档非全序，`inherit ↔ read-write` 不构成单向升降；仅「离开 `read-only`」维持 `available` 门槛。
 - **Windows root-set SID**：`workspace-write` 下集合语义不变；`read-only` 会话的固定读写根并入 `--write-sid` root 集；Full-access 下的局部只读需要新机制，见 ADR-0017 后端表。
 
-## Related Documents
+## 备选方案
+
+- 持久化加 `access: 'read-only'` 枚举字段：旧代码剥离后按 `recordedPath` 重建 ⇒ 降级升级为可写，拒绝。
+- domain version 升 2：后端严格相等校验会使新旧互斥打开，拒绝。
+- 在工具层逐个包 tool 实现做封顶：每工具一份复制，且新工具默认不受控；选 dispatch 边界单点。
+- 用全局 flag 而非 ALS：并发 dispatch 互相污染，拒绝。
+- `toolAccess` 允许任意值（如 `read-write`）：封顶只应收窄，允许 `read-write` 值会让配置语义含混，故只收 `'read-only'`，其余按非法配置 fail closed。
+
+## 后果
+
+- 每个可用根的授权事实收敛为 `ScopeRoot.access` + 调用侧 cap；`resolve()` 是唯一执行缝，`writableRoots` 是唯一写授权投影，成员资格投影（`additionalRoots` / `roots`）永远不受影响。
+- 已在运行的进程保留启动快照（ADR-0012 同一约定）；caps 只约束之后的 fs 调用与新进程。
+- `danger-full-access` 与 `read-only` 模式逐字节保持上游语义。
+- 已知限制：由未封顶工具启动的长寿命进程（常驻 dev server）在 cap 生效前拿到的快照不回收；回收方式仍是结束旧进程再启动。dispatch 之外的操作在配置非空时一律按封顶处理，这是刻意的偏严。
+
+## 相关文档
 
 - [B9 开发计划](../plans/completed/2026-10-13-b9-root-access-and-sandbox-modes.md)
 - [ADR-0017：附加根三态权限与跨 SandboxMode 执行一致性](./ADR-0017-three-state-root-access-and-sandbox-modes.md)

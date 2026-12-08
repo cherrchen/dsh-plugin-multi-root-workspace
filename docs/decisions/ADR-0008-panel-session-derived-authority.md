@@ -1,14 +1,16 @@
+---
+schema: 1
+id: ADR-0008
+type: adr
+status: accepted
+lang: zh
+date: 2026-09-15
+amends: ["ADR-0005"]
+---
+
 # ADR-0008: Panel RPC 的主根由 host session 推导
 
-## Status
-
-Accepted
-
-## Date
-
-2026-09-15
-
-## Context
+## 背景
 
 [ADR-0005](./ADR-0005-out-of-tree-client-transport.md) 第 4 条把浏览器当成操作者自己的可信客户端：`PanelRequest` 允许客户端直接写 `primaryRoot`，host 校验它是已存在的目录后就按这个路径改注册表；没有路径时再回退 `session.header.cwd`，再回退 `sandboxPolicy.resolve()`（部署默认 workspace）。
 
@@ -22,7 +24,7 @@ Accepted
 
 `/workspace-folders` 不在这条威胁模型里：它走 `invocation.agent.session`，那是 host 自己的命令上下文。
 
-## Decision
+## 决策
 
 1. **请求体删除 `primaryRoot`。** `PanelRequest` 变成：
 
@@ -56,23 +58,7 @@ Accepted
 
 本决策取代 ADR-0005 第 4 条；ADR-0005 其余条款（通道、落点、picker、失败码、client 制品形状）不变。
 
-## Alternatives Considered
-
-| 方案 | 否决理由 |
-| --- | --- |
-| 保留 `primaryRoot`，校验它等于 session cwd | 伪造仍可表达；解析器仍有客户端路径分支；schema 无法把"已不可能"变成类型错误 |
-| `list` 宽松、mutation 严格 | 双重语义；`list` 会 `refresh()` 并播种 scope，宽松读取同样打到错误主键 |
-| 把 `sessions` 写进 command 行的 `inject` | headless 没有面板但仍要挂命令；session 对通道是必需、对命令行不是（命令已有 `invocation.agent.session`） |
-| 无 session 时继续回退部署默认 workspace | 面板操作没有理由改那份登记表 |
-
-## Consequences
-
-- 旧面板若发送 `primaryRoot` 会立刻 `panel/bad-request`；这是有意的破坏性契约变更，发生在插件尚未发布的窗口内。
-- 没有活动会话时面板不可用（正确）。Retry 在会话出现后重新走同一条 resolver。
-- 通道单测必须把 `sessions` 做成兄弟插件（与真实组合相同），不能靠根 context `provide` 绕过 lookup，也不能再靠 `primaryRoot` 绕过会话分支。
-- `smoke:journey` 的认证 `list` 已经只带 `{ sessionId: 'journey-web' }`，与 UI 一致。
-
-## 修订：失败码按持久化存在性细分（2026-11-07，Amendment）
+### 修订：失败码按持久化存在性细分（2026-11-07，Amendment）
 
 Decision 第 3 条的"一律 `session-not-found`"细分出 `session-not-live`。authority 合同不变——仍然只有本进程 live session 能通过 resolver；变更的只是同一条拒绝路径上的失败码选择。
 
@@ -88,7 +74,23 @@ Decision 第 3 条的"一律 `session-not-found`"细分出 `session-not-live`。
 
 **有意不做**：不在客户端做"任意目录快照变化都刷新"（每次 activity/title 更新都会触发一轮 `registry.refresh()`）；不用 `api-session/error` 的 message 匹配 writer-held（结构化 code 在上游传递链中已丢，匹配脆弱）。"存在但非 live"的会话若要让面板直接可用，需要把 authority 从 live session 扩到 observed header——那是一次 authority 合同变更，不属于本修订。
 
-## Related Documents
+## 备选方案
+
+| 方案 | 否决理由 |
+| --- | --- |
+| 保留 `primaryRoot`，校验它等于 session cwd | 伪造仍可表达；解析器仍有客户端路径分支；schema 无法把"已不可能"变成类型错误 |
+| `list` 宽松、mutation 严格 | 双重语义；`list` 会 `refresh()` 并播种 scope，宽松读取同样打到错误主键 |
+| 把 `sessions` 写进 command 行的 `inject` | headless 没有面板但仍要挂命令；session 对通道是必需、对命令行不是（命令已有 `invocation.agent.session`） |
+| 无 session 时继续回退部署默认 workspace | 面板操作没有理由改那份登记表 |
+
+## 后果
+
+- 旧面板若发送 `primaryRoot` 会立刻 `panel/bad-request`；这是有意的破坏性契约变更，发生在插件尚未发布的窗口内。
+- 没有活动会话时面板不可用（正确）。Retry 在会话出现后重新走同一条 resolver。
+- 通道单测必须把 `sessions` 做成兄弟插件（与真实组合相同），不能靠根 context `provide` 绕过 lookup，也不能再靠 `primaryRoot` 绕过会话分支。
+- `smoke:journey` 的认证 `list` 已经只带 `{ sessionId: 'journey-web' }`，与 UI 一致。
+
+## 相关文档
 
 - [ADR-0005 出树 client 半部的通道与落点](./ADR-0005-out-of-tree-client-transport.md)（被本决策修订第 4 条）
 - [架构文档 §7](../architecture/multi-root-workspace.md)

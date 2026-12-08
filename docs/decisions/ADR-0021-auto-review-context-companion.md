@@ -1,20 +1,22 @@
+---
+schema: 1
+id: ADR-0021
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-18
+amended_by: ["ADR-0022","ADR-0040"]
+---
+
 # ADR-0021: 可选 Auto Review fork 与当前多根上下文
 
-## Status
+状态说明：Accepted；交付结构已由 [ADR-0022](./ADR-0022-auto-review-loader-entry.md) 取代：独立 companion、bundle 排序与 configure 退役。本文其余上下文及安全语义继续适用，下文保留原始决策历史。
 
-Accepted
-
-交付结构已由 [ADR-0022](./ADR-0022-auto-review-loader-entry.md) 取代：独立 companion、bundle 排序与 configure 退役。本文其余上下文及安全语义继续适用，下文保留原始决策历史。
-
-## Date
-
-2026-10-18
-
-## Context
+## 背景
 
 DSH `0.2.1-rc.2` 的 Auto Review 没有专用上下文贡献接口；它不继承主 Agent 的 system prompt，多根增量消息只被归为 fact。通用 `llm/stream` 缺少可靠的 review purpose 身份。源码事实与排除路线见[接缝调研](../reference/auto-review-compatibility.md)。
 
-## Decision
+## 决策
 
 ### 可选装配与唯一 owner
 
@@ -50,18 +52,18 @@ reviewer allow 和人工批准都不提供 fs/kernel 围栏豁免。官方 nativ
 
 正式 context contribution API 满足计划中的来源、预算、失败与生命周期合同后，迁移为 collector 并删除 fork，保留同一联合测试。绿色 upgrade lane 不授权扩大支持声明。
 
-## Alternatives Considered
+## 备选方案
 
 - 等正式接口：长期路线，当前不能交付。
 - 匹配 REVIEW_POLICY 文本或全局拦截 LLM 重发：缺身份，重入与顺序不稳定。
 - 第二 reviewer、伪装 human/direct-parent/agent-instructions：费用重复或越过来源边界。
 - 混合 native 帧按文本切片：不可靠，可能删除其他约束，拒绝。
 
-## Consequences
+## 后果
 
 承担安全敏感 fork 的人工同步成本，新增装配顺序和混合 native 帧的显式失败边界。固定 allow 只证明请求输入与执行围栏独立，不能证明模型语义判断质量。TOCTOU、已启动进程的 kernel snapshot、Linux/Windows 原生验证边界沿用既有决策；平台执行和发布状态仅记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md#auto-review-多根上下文适配2026-10-18)。
 
-## Related Documents
+## 相关文档
 
 - [适配计划](../plans/completed/2026-10-18-auto-review-context-adaptation.md)
 - [companion 操作与 fork 维护](../../src/auto-review/README.md)

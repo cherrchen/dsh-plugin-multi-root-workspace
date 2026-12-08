@@ -1,18 +1,20 @@
+---
+schema: 1
+id: ADR-0011
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-02
+amended_by: ["ADR-0015","ADR-0016"]
+---
+
 # ADR-0011: LSP、Windows ACL 与文件树共享多根 scope
 
-## Status
-
-Accepted
-
-## Date
-
-2026-10-02
-
-## Context
+## 背景
 
 MVP 已统一 fs fence 与 POSIX runner 的授权，但 LSP 查询仍以主根初始化服务器，Windows runner 只有单 workspace SID，客户端目录列表也被主根包含性限制。继续遵守不修改上游、不读取私有字段、不建立第二份根数据源的约束。
 
-## Decision
+## 决策
 
 ### 公共方法接缝
 
@@ -50,23 +52,11 @@ restricted-token 的读取、网络、Everyone/hard-link 等边界及各版本�
 
 LSP 测试启动真实 stdio 协议进程并确认 root/cwd/URI、源码和进程池隔离；文件服务与面板用真实 fs 和 registry 验证跨主根、撤销、redirect、symlink escape、I/O 中删除、配置上限与卸载恢复；客户端验证 lazy tree、预览、过期响应和可选 Files actions 入口。Windows 平台测试必须真实启动 restricted token 子进程，覆盖 Node、PowerShell 与 ConPTY 传输，检查两根可写、第三目录与撤销后的根不可写、read-only 拒绝写入以及终端退出码保留；非 Windows 显式跳过，不将结构测试计为 Windows 内核实跑证据。各版本和平台的执行状态只记在路线账本。
 
-## Alternatives Considered
-
-- 替换 `tool-lsp` / 自建 LSP provider：会复制工具协议、进程池与取消机制，只为改变已公开的 workspaceRoot 参数不划算。
-- 扩大 fs.contains 的全局含义：会影响所有消费者的安全检查，尤其不能令不同 session 的 roots 混成全局授权。
-- 把附加目录 ACL 赋给 primary workspace SID：移除根后仍有能力，拒绝。
-- 深导入上游 token 实现以添加每个 root 的 SID：发布包没有这些稳定入口，违反 ADR-0002。
-- 替换上游 FilesBody 或生成 Remote clients：依赖上游打包内部结构，跨版本维护成本高；选择公开 actions slot 与既有 Connection 通道。
-
-## Consequences
-
-三个消费方始终以 canonical 主根索引同一个 scope。公共方法和 Windows argv 形状仍是精确支持合同的一部分；上游变动必须经测试确认。Windows standing ACL 数量随使用过的根集合增长；旧版目录变化不支持附加根自动监听，新增树明确使用手动刷新。
-
-## 修订：加固与 Windows 全量验证（2026-10-11，Amendment）
+### 修订：加固与 Windows 全量验证（2026-10-11，Amendment）
 
 Status 保持 **Accepted**；本节按 Windows CI 原生执行的实测结果补充安全边界与限制，不改变原有设计取舍。
 
-### 确认的缺陷与处置
+#### 确认的缺陷与处置
 
 1. **Windows 网络/设备根按 `unsupported-path` 词法拒绝**。UNC（`\\server\share`）、`\\?\` 与 `\\.\` 设备路径、以及映射网络盘（`realpathSync.native` 会解析成 UNC）此前会被当成普通目录接受。restricted token 的 capability SID / Low integrity label 无法证明能约束 SMB 访问，而对 UNC 路径 `stat` 本身就会触发 SMB 认证。规则：注册表校验在任何 fs 触碰**之前**做词法判定（`isWindowsNetworkOrDevicePath`，`/^\\\\/`）；canonical 化之后再判一次（捕捉映射盘）；存量记录由 `classifyStoredRoots` 判 `invalid`；profile 扩展抛 `DialectUnrecognizedError`（→ `SandboxUnavailableError`）、runner exit 127——永远是 fail closed，绝不无约束执行。
 2. **Windows runner 在授权后、spawn 前重新验证根**：每个传入根必须仍存在、是目录、且 canonical 身份与传入时一致；`--temp` 必须是已存在的目录。任何一项不满足即以上游兼容的 `windows-acl-run:` 签名退出 127，不启动无约束子进程（confine 与 spawn 之间根被移除的场景由原生用例钉住）。
@@ -75,7 +65,7 @@ Status 保持 **Accepted**；本节按 Windows CI 原生执行的实测结果补
 5. **文件树 RPC 支持 AbortSignal**：`files` / `readFile` 在组件卸载、路径或会话变化时中止在飞调用；Connection RPC 本就支持 signal，host 端早已转发，修的是客户端不传。
 6. **独立 runner 的模块图只许 `node:` 内置**（全批第 7 项确认缺陷，CI run `38131613042` 由 `smoke:packed` 暴露）：`lib/windows-runner.js` 是独立 Node 进程，宿主的进程内插件包解析不适用——它此前静态 import `@deepseek-ai/dsh-sandbox`，从插件安装目录解析不到，`main()` 之前就死于 `ERR_MODULE_NOT_FOUND`（`0.1.5-rc.2` / `0.1.6-*` 仍写 module-fallback 目录所以幸免，`0.1.7-alpha.1+` 的受限 pwsh 全部失败）。处置：共享契约移入零裸 specifier 的 `src/windows-runner-contract.ts`；上游 ACL 包改为从 `--upstream-runner`（widen 时把上游 runner 自身路径传给它）按包自引用 `createRequire(...).resolve` 后动态 import，解析失败即 `windows-acl-run:` + exit 127 fail closed。`pack:check` 断言打包 runner 全图无裸 specifier，另有把 runner 拷进无 `node_modules` 目录直接运行的可移植用例；checkout 内测试原本看不到该缺陷（checkout 的 `node_modules` 带着 peers）。
 
-### 实测确认的（上游）边界，保留并记录
+#### 实测确认的（上游）边界，保留并记录
 
 - **Git Bash/MSYS 在 restricted token 下无法启动**：0.2.x 报 `NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0…): 0xC0000022`，`0.1.5-rc.2` 报 `CreateFileMapping …, Win32 error 5`（exit 256）；上游 runner 与插件 runner 表现一致，Windows 受限 shell 就是 pwsh。
 - **Ctrl+C 语义在两个 runner 下不同且都是既成事实**：上游 runner 调 `SetConsoleCtrlHandler(NULL, TRUE)`，ignore 标志被 confined 子进程继承（上游 confine 的子进程收不到 Ctrl+C）；插件 runner 用 Node SIGINT handler（不被继承），Ctrl+C 能到达子进程，runner 镜像其退出码。这不是缺陷，是两条实现路径的如实差异。
@@ -83,11 +73,11 @@ Status 保持 **Accepted**；本节按 Windows CI 原生执行的实测结果补
 - **不变的既有语义**：`Local\` 命名信号量按登录会话隔离，网络共享上的 `$DSH_HOME` 不受 lease 保护（同上游 SessionWriteLease）；standing workspace ACE 随根集合增长且不在活跃子进程下撤销；已启动进程保留启动时快照。
 - **Windows enforcement 仍是上游 `partial`**。
 
-### 验证义务（本修订新增）
+#### 验证义务（本修订新增）
 
 Windows 内核证据不得再靠结构测试替代：`kernel:probe` 用真实上游 runner 验证 `windows-acl`（允许写 + 兄弟目录被拒，缺一不可）并导出方言；三冒烟在 Windows 以 pwsh 原生运行；`pack:check` 与 `smoke:packed` 证明 tarball 成员完整且安装副本可启动。CI 增加 `gate` job，矩阵被 skip/cancel 不得显示为成功。
 
-## 修订：懒加载树迁往 Files 页签（2026-10-12，Amendment）
+### 修订：懒加载树迁往 Files 页签（2026-10-12，Amendment）
 
 Status 保持 **Accepted**；`files` / `readFile` 端点、隔离与重验语义不变，改变的是浏览器里这棵树的位置。
 
@@ -95,7 +85,7 @@ Status 保持 **Accepted**；`files` / `readFile` 端点、隔离与重验语义
 - 「`files.actions` 时加入打开该对话框的动作」一句仍成立，但入口形态变为选择器菜单的「管理工作区目录…」末项。
 - 决策理由（原生树不可重指、`data-*` 钩子降级模型、被拒方案）见 [ADR-0015](./ADR-0015-files-tab-plugin-owned-browsing.md)。
 
-## 修订：面板 `files` / `readFile` 端点下线（2026-10-12，Amendment）
+### 修订：面板 `files` / `readFile` 端点下线（2026-10-12，Amendment）
 
 Status 保持 **Accepted**；`workspaceFiles` 的 host 侧按根路由不变——它是 P11 复刻树的数据源。
 
@@ -105,18 +95,30 @@ Status 保持 **Accepted**；`workspaceFiles` 的 host 侧按根路由不变—�
 - 关联读取的检查必须与上游实际读取指向同一文件：旧 `readRelated` 与新 `readBytes({ baseFile })` 均先定位 canonical base，再把尾路径中的 `\` 归一为 `/`，依 base 的路径形态使用 POSIX / Windows 规则解析。此语义集中在 `src/compat/workspace-files.ts`；未授权根检查不能直接用运行平台的 `node:path.resolve` 解释原始尾路径，否则 POSIX 上的反斜杠 traversal 会漏检。`readBytes` 路由改变 `workspaceRoot` 时同步把 `baseFile` 改为已解析的绝对路径，保留 range 与其余选项且不修改调用方对象，防止相对 base 被新根重新解释。无附加 scope 与存量登记时保留原参数透传。
 - 复刻的同步义务、store/inject 声明与 DOM 纪律见 [ADR-0015](./ADR-0015-files-tab-plugin-owned-browsing.md) 修订节与 `src/client/files-tree/FORK.md`。
 
-## 修订：B9 接缝扩展与 Windows 单 SID 模型边界（2026-10-13，Amendment）
+### 修订：B9 接缝扩展与 Windows 单 SID 模型边界（2026-10-13，Amendment）
 
 Status 保持 **Accepted**；LSP 路由、workspace-files 隔离与 Windows runner 既有语义不变。两点随 B9 更新：
 
 - **公开方法包装接缝的消费面扩大**：`method-wrapper.ts` 同一机制在 B9 下新增包装 `ctx.shell.execute`（`0.1.5/0.1.6` 含 `start`）、`ctx.ptcRuntime.execute`、`ctx.subprocess.spawn`（ALS deny 上下文）与 `ctx.subprocess.spawnTerminal`（env `DSH_PTY_SESSION_ID` 判别 agent PTY——每个支持版本的 `dsh-terminal-bash` backend 都盖；面板用户终端无此标记，任何模式直通，详见 ADR-0017）。Windows 上 `terminal-pwsh` 与 `persistent-pwsh` 走同一 `dsh-terminal-bash` backend，由 `spawnTerminal` 包装统一覆盖。
 - **Windows 单 root-set SID 模型的表达边界**：当前 `workspaceScopeSid([primary, ...writable])` 只有 allow 维度，表达不了「Full-access 全局 + 个别附加根拒写」。B9 合同下该组合需要新机制（deny ACE / 受限 token 变体）；`read-only` 会话的固定读写根并入既有 `--write-sid` root 集即可表达。落地困难过大时按用户决定延后，文档与验收如实标注该组合未实现。见 [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md)。
 
-## 修订：Windows ambient deny runner（2026-10-13，Amendment）
+### 修订：Windows ambient deny runner（2026-10-13，Amendment）
 
 B9 原先延后的 Windows Full-access + 局部只读现按用户要求重新纳入。现有 read-only / workspace-write allow-token 路径不变；新的 ambient token-attribute 路径、standing ACE 和 partial enforcement 边界见 [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md)。上文「单 root-set SID 只有 allow 维度」仍描述原 runner，并不限制插件自己的独立原生机制。验收状态只见路线账本。
 
-## Related Documents
+## 备选方案
+
+- 替换 `tool-lsp` / 自建 LSP provider：会复制工具协议、进程池与取消机制，只为改变已公开的 workspaceRoot 参数不划算。
+- 扩大 fs.contains 的全局含义：会影响所有消费者的安全检查，尤其不能令不同 session 的 roots 混成全局授权。
+- 把附加目录 ACL 赋给 primary workspace SID：移除根后仍有能力，拒绝。
+- 深导入上游 token 实现以添加每个 root 的 SID：发布包没有这些稳定入口，违反 ADR-0002。
+- 替换上游 FilesBody 或生成 Remote clients：依赖上游打包内部结构，跨版本维护成本高；选择公开 actions slot 与既有 Connection 通道。
+
+## 后果
+
+三个消费方始终以 canonical 主根索引同一个 scope。公共方法和 Windows argv 形状仍是精确支持合同的一部分；上游变动必须经测试确认。Windows standing ACL 数量随使用过的根集合增长；旧版目录变化不支持附加根自动监听，新增树明确使用手动刷新。
+
+## 相关文档
 
 - [ADR-0017：附加根三态权限与跨 SandboxMode 执行一致性](./ADR-0017-three-state-root-access-and-sandbox-modes.md)
 - [架构](../architecture/multi-root-workspace.md)

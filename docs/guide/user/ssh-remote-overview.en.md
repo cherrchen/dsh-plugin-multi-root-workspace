@@ -5,7 +5,7 @@ type: guide
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 31b75ee54402ba7800acddee3488f8c929272e50ae584606c849558c69deadad
+source_sha256: 98849e2ae5538ea4a9bb08d18142df2e95383551d063ac3f1e5eab20861239da
 ---
 
 # Personal SSH remote environments: connections, bindings, and tools
@@ -38,6 +38,16 @@ Prerequisites:
 2. If the chosen distribution has no Bridge, follow the three-step guide: enter absolute paths for `node` / `ssh` / `npm`; the Host deploys the version-locked Bridge from the package, and you still confirm the switch.
 3. Switching is two-stage: if deployment/proof fails before the switch is confirmed, no new record is written and the old generation continues; once the switch is confirmed the old generation retires immediately and active connections may drop, and a new generation whose proof fails stays unavailable without falling back. B (Windows OpenSSH) and C (WSL Bridge) never borrow each other's evidence.
 4. "Saved selection" is not "admitted"; rely on the current effective identity and backend status shown by the UI. Do not hand-edit the sidecar or copy another user's runtime directory.
+
+| Capability | B: Windows OpenSSH | C: WSL Bridge |
+| --- | --- | --- |
+| Managed credential Link | Validates the protected derived configuration; the user `config` must be an ordinary NTFS file with a safe ACL, no reparse point, no extra hard links, and no UTF-8 BOM | Only a Bridge that currently supports Link publishes the required managed material into the selected distribution's private Linux filesystem; other distributions are not synchronized |
+| Access key/password bootstrap | Native OpenSSH plus a one-shot protected Askpass; the password is 1–4096 bytes of valid UTF-8 and contains no NUL, CR, or LF | Requires a Bridge with the access-key capability; a Bridge without it is unavailable |
+| Old Bridge | Not applicable | Can keep running already supported tools, but has no management UI or Files; explicitly deploy a new Bridge, with no automatic upgrade |
+| Files | Reuses the owned SFTP channel | Requires the new Bridge's Files capability; each endpoint gets an independent token and SFTP channel |
+| Guest temporary files | Not applicable | Managed browsing uses a one-shot private guest file; it is cleaned up on normal completion, but cleanup is not guaranteed after an abnormal abort |
+
+Link backs up the user config first, then writes one `Include` at the first line; if the result is uncertain it keeps the backup and does not restore automatically. POSIX follows dotfile symlinks (including dangling links) and modifies the link target; Windows does not follow reparse points. Managed `ssh_config`, `known_hosts`, and `askpass.sh` live in the protected credential root.
 
 ### Installing, upgrading, and restarting dependencies
 
@@ -94,7 +104,7 @@ The model reaches registered remote directories only through `remote_copy` and `
 
 - Every call passes two ordered Registry admissions (preparation, then execution/publication recheck); a `read-only` session refuses remote writes, command execution, and copying to the remote.
 - Remote directories must be registered first; publication uses temporary staging + verification + atomic hard link (no overwrite).
-- Only personal custody is open; team and hardened broker tiers are not published and cannot be used as a fallback. Old team/broker configuration stays disabled; remove `mode` / `manifestPath` / `team` / `broker` fields before reconfiguring as personal. See the [SSH reference](../../reference/ssh-remote-environments.md) for the full fields.
+- Only personal custody is open; team and hardened broker tiers are not published and cannot be used as a fallback. Old team/broker configuration stays disabled; remove `mode` / `manifestPath` / `team` / `broker` fields before reconfiguring as personal. See the [configuration reference](../../reference/configuration.md) and [persistence and migrations](../../reference/persistence-and-migrations.md) for the full fields.
 - Windows personal-store first initialization and legacy migration are described above; an untrusted store is never auto-repaired.
 - Windows targets are unsupported; the Windows initiator and WSL onboarding are experimental.
 - Turning off **SSH remote environments** unmounts the remote tools and shuts the control plane; started operations finish under admission and cleanup rules.
@@ -118,5 +128,5 @@ The model reaches registered remote directories only through `remote_copy` and `
 - [SSH remote contract](../../contracts/remote-environments.md): execution invariants and verification map.
 - [SSH remote requirements](../../requirements/remote-environments.md): user journeys and acceptance.
 - [SSH remote architecture](../../architecture/remote-environments.md): control plane, connections, and tools.
-- [SSH reference](../../reference/ssh-remote-environments.md): full configuration, RPC, and error codes.
-- [Historical detailed guide (audit baseline)](./ssh-remote-environments.md): field-by-field legacy instructions.
+- [Configuration reference](../../reference/configuration.md) and [protocols and interfaces](../../reference/protocols-and-interfaces.md): current configuration, RPC, and error codes.
+- [Historical archive index](../../reference/historical-archive.md): fixed-commit entry points for the old SSH reference and old detailed guide.

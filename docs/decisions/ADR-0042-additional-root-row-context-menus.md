@@ -1,14 +1,15 @@
+---
+schema: 1
+id: ADR-0042
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-14
+---
+
 # ADR-0042: 附加根 Files 行右键菜单与 viewer 置灰
 
-## Status
-
-Accepted
-
-## Date
-
-2026-11-14
-
-## Context
+## 背景
 
 DSH 0.2.2-alpha.3 把 Files 页签拆成"页头 + 受控的 `sidebar.files.tree` Factory"，同时引入
 `@deepseek-ai/dsh-client-ui-context-menu`：行级右键由 Factory 的输入 `rowTriggerProps` 展开，
@@ -18,7 +19,7 @@ DSH 0.2.2-alpha.3 把 Files 页签拆成"页头 + 受控的 `sidebar.files.tree`
 `root/entries/directories/expanded/current/currentRef/onToggle/onOpen`：**`rowTriggerProps` 与 `canOpen` 从未转发**，
 于是同一棵树在主根能右键、能按"有无 viewer"置灰，在附加根不能。旧版逐字节行渲染路径同样没有菜单。
 
-## Decision
+## 决策
 
 ### D1 采集：根级 composed prop，而不是上游包依赖
 
@@ -61,7 +62,7 @@ Factory 的 `canOpen` 由公开的 `ctx.sidebarRightTabs` 计算：`candidates(a
 服务缺席（旧宿主）不传输入，全部文件可打开——与旧原生一致。地址同样用
 `fileAddressFor(sessionId, undefined, path)`。
 
-## Alternatives Considered
+## 备选方案
 
 - **加 `@deepseek-ai/dsh-client-ui-context-menu` devDependency**：被 upgrade 矩阵改写后 20 个 lane 安装失败；
   且类型只需最小结构声明；排除。
@@ -71,7 +72,7 @@ Factory 的 `canOpen` 由公开的 `ctx.sidebarRightTabs` 计算：`candidates(a
 - **只支持 Factory 路径、不管旧行**：旧行只在没有菜单服务的宿主上绘制，看似无关；但两条渲染路径必须同语义，
   否则将来 DOM 回退会静默丢菜单；统一 spread 成本极低；采纳。
 
-## Consequences
+## 后果
 
 - 附加根行获得与主根完全相同的一组菜单项（在侧栏/浮窗打开、在文件管理器显示、默认应用打开、复制路径、
   下载/另存/复制图片），且都作用于附加根的真实路径；预览侧 Folder 导航器的接管树同样生效。
@@ -81,7 +82,7 @@ Factory 的 `canOpen` 由公开的 `ctx.sidebarRightTabs` 计算：`candidates(a
   预览 retarget 的 target；见 `tests/client-files.spec.tsx`/`tests/client-switcher.spec.tsx`/
   `tests/client-navigator.spec.tsx`。
 
-## Related Documents
+## 相关文档
 
 - [ADR-0016](./ADR-0016-files-tab-native-tree-fork.md)（树体 fork 与宿主 Factory 适配）
 - [ADR-0009](./ADR-0009-dsh-compat-contract.md)（结构探测与兼容契约）

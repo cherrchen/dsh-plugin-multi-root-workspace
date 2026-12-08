@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 67271dca34823680f00bd36ff74ed645b7514540a69fd33ef0e02927201819e8
+source_sha256: 7d3196004083eea9701675bb823f28e25fe8db962786f092dd7f5c4e1d6c87fc
 ---
 
 # Development
@@ -18,9 +18,10 @@ This directory holds development, testing, build, and release procedures. It ans
 
 ## Document index
 
-- [Plugin development workflow (detailed version)](./plugin-development-workflow.md): environment, toolchain, build, test, smoke, runtime support matrix, and upstream upgrade flow; retained as a historical reference; its §3.1 coverage thresholds (statements 64 / branches 59 / functions 68 / lines 68) are superseded by [Verification gates](./verification-gates.md).
-- [Verification gates](./verification-gates.md): coverage thresholds, import-graph checks, Agent test output, and the Node 26 CI lane.
+- [Build, test, and release gates](./build-test-release.md): current commands, build/test order, gate responsibilities, and failure handling.
+- [Verification gates](./verification-gates.md): coverage thresholds, import-graph checks, Agent test output, browser suites, and CI lanes.
 - [Release workflow](./release-workflow.md): release preparation, version bump, tags, npm publishing, and GitHub Release.
+- [Historical archive index](../reference/historical-archive.md): fixed-commit entry point for the old development workflow; current commands, gates, and upgrade flow follow the documents above.
 
 Current toolchain facts: pnpm `11.25.0`; TypeScript strict plus tsdown per-entry ESM; gates include oxlint, `imports:check` (source import graph and optional-peer isolation), `tsc --noEmit`, vitest, smoke, packaging, third-party licenses, and documentation checks. Commands follow the workflow above and `package.json`.
 

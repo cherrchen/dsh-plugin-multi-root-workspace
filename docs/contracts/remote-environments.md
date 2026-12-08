@@ -83,8 +83,8 @@ date: 2026-12-08
 - [产品定义](../requirements/product-definition.md)：能力分层与未来稳定化方向。
 - [SSH 远端需求](../requirements/remote-environments.md)：用户旅程与功能需求。
 - [Files 浏览合同](./files-browsing.md)：远端浏览/预览/搜索/下载。
-- [控制面参考（历史）](../reference/multi-environment-control-plane.md)：清单、IPC 与拒绝码。
-- [SSH 参考（历史）](../reference/ssh-remote-environments.md)：配置与遗留 profile。
+- [历史归档索引](../reference/historical-archive.md)：旧控制面与旧 SSH 参考的固定提交入口。
+- [SSH 架构](../architecture/remote-environments.md)与[协议参考](../reference/protocols-and-interfaces.md)：当前控制面与协议事实。
 - [ADR-0030](../decisions/ADR-0030-environment-and-root-identity.md) 至 [ADR-0034](../decisions/ADR-0034-binary-transfer.md)：环境身份、路由、后端、命令与传输。
 - [ADR-0048](../decisions/ADR-0048-credential-broker.md)、[ADR-0049](../decisions/ADR-0049-ssh-custody-modes.md)：凭据托管档位。
 - [ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)：Windows 发起端。

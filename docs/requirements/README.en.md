@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 9ce99305143e9df9e84d5e5041908c6f6653738ae52155c444ed2c01bf34734b
+source_sha256: 17bcfa2fd147ae18117a0aeb80d6484bd5026f5b42bed2e51afcc4e7be886a45
 ---
 
 # Requirements
@@ -21,7 +21,7 @@ This directory holds the product definition, capability requirements, non-functi
 - [Product definition](./product-definition.md): product identity, target users, capability tiers, non-goals, and product-level acceptance.
 - [Local multi-root workspace](./local-workspace.md): user journeys, functional and non-functional requirements, and acceptance for the local core.
 - [SSH remote environments (optional, experimental)](./remote-environments.md): personal SSH, remote tools, Files capabilities, the Windows initiator, and acceptance.
-- [Detailed development requirements (historical)](./multi-root-workspace.md): itemized MVP and phase-two requirements, scope, and known limitations; retained as immutable legacy historical material and as the baseline for an external old/new consistency audit. Current behavior follows the product definition, local requirements, and contracts.
+- [Historical archive index](../reference/historical-archive.md): fixed-commit entry points for the old requirements, architecture, and development documents; current behavior follows the product definition, local requirements, and contracts.
 
 ## Maintenance
 

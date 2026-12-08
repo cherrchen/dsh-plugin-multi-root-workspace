@@ -1,14 +1,18 @@
+---
+schema: 1
+id: ADR-0035
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-07
+amends: ["ADR-0024","ADR-0025"]
+---
+
 # ADR-0035: 准入外受限 spawn——铸造台账与外部服务准入
 
-## Status
+本 ADR 修补 [ADR-0024](./ADR-0024-registry-operation-admission.md) / [ADR-0025](./ADR-0025-shared-registry-authority.md) 引入的准入闭环对第三方消费者的误伤。实验性 forge bundle（`@deepseek-ai/dsh-experimental-forge-bundle`）的面板 Git 检查与 worktree 服务在该修复前被进程围栏硬性拒绝。
 
-Accepted：修补 [ADR-0024](./ADR-0024-registry-operation-admission.md) / [ADR-0025](./ADR-0025-shared-registry-authority.md) 引入的准入闭环对第三方消费者的误伤。实验性 forge bundle（`@deepseek-ai/dsh-experimental-forge-bundle`）的面板 Git 检查与 worktree 服务在该修复前被进程围栏硬性拒绝。
-
-## Date
-
-2026-11-07
-
-## Context
+## 背景
 
 `v0.1.12`（commit `abdb5c6`）落地逐操作准入后，`ctx.subprocess.spawn` 对带受限 profile 的 argv 要求「本进程存活准入帧内铸造」的证明。准入证明是 AsyncLocalStorage 里的进程内状态，只能由本插件包装过的接缝（工具派发、shell/PTC 执行入口、agent PTY、fs 写、OPS）签发——这是一个枚举出来的**封闭消费者集合**。
 
@@ -16,7 +20,7 @@ forge bundle 走的是上游完全合法的 `ctx.sandbox.confine(...) → ctx.su
 
 同时，`resolve()` 在无存活准入时本来就返回 `authority: 'unavailable'` 的收窄 scope，即无归属的 `confine` 铸出的**已经是主根钳制 profile**——拒绝 spawn 并不带来额外安全收益，只是把降级变成失败。
 
-## Decision
+## 决策
 
 1. **铸造台账承认本进程刚铸出的、无帧的 profile。** scope 维护单调递增的 `publicationVersion`，在根表发布内容变化或权威可用性翻转时递增并清空台账。每条 mint 在其**同步入口处**（`confine`/`clampedExecution`/`restrictedExecution` 的 `resolve()` 同一时刻）捕获 `captureMint(form)` 戳记 `{version, capped, form}`——异步 probe 完成后才落账的 mint 必须带着「铸造时」而非「写入时」的发布代次，否则一个跨发布的 in-flight mint 会以新版本重新入账、绕开版本闸。`rememberProfile` 按 `operationFrameState` 三态分流：`active` 照旧记帧（绑帧死亡）；`expired` **直接丢弃**——过期准入绝不留存后代 profile，携带真实附加根授权的 mint 与其操作同生死，不会「晋升」成台账项；`absent`（真正无帧）才把 `{argv, capped, version}` 记入进程内有界台账（上限 256 条，溢出丢最旧），且**仅当 `form` 为主根形态**（`clamped`/`read-only`）：`ambient` mint 无帧即死。`permitsProfile` = 帧内匹配 **或** 台账中 argv 前缀匹配 + `capped` 一致 + `version` 等于当前发布。
 
@@ -26,14 +30,14 @@ forge bundle 走的是上游完全合法的 `ctx.sandbox.confine(...) → ctx.su
 
 4. **台账只收主根形态的 mint，由 mint 形态标记机械执行。** `captureMint(form)` 在铸造入口同步标记 mint 将产出的 profile 形态：`unavailable` scope 下的 `workspace-write` 铸 `clamped`（主根钳制）、`read-only` 铸 `read-only`（上游只读骨架，永不可写）；其余一切——`restrictedExecution` 的 ambient-minus-denies、`confine` 在 `danger-full-access` 下的无帧产物、以及任何 scope 未能证明为 `unavailable` 的 mint——标 `ambient`，只能绑存活帧，无帧即被 `rememberProfile` 丢弃。**「进入台账的 mint 只有主根形态」是被断言保证的**，而非依赖调用方纪律：公开的 `restrictedExecution` 不接受 scope、可携调用方自选 deny 列表，其无帧 mint 不会落账。放行台账项等价于「此刻重新 confine 同一条命令」。台账项随任何真实发布失效（重复发布同一内容不算发布），伪造 argv、他进程 argv、被超越发布的 argv、过期帧遗留的 argv、ambient argv 依旧拒绝；`danger-full-access` 无 profile，不受影响。
 
-## Alternatives Considered
+## 备选方案
 
 - **只包装消费者（纯方案 A）**：可达入口能拿准入，但面板 `inspectOnce` 构造期分离发起、`follow`/`changeRequestStates` 异步生成器在消费者上下文内执行、面板组内隔离挂载的 `forge-worktree` 实例插件上下文不可注入——枚举式包装覆盖不了，仍需台账兜底。
 - **spawn 现场补准入**：`spawn` 是同步函数，`withOperation` 是异步的，无法在等待中保持返回形状。
 - **放宽 `resolve()` 让无归属调用也拿到附加根**：等于把「re-resolving 不是 re-authorizing」的不变量 1 打破，未知调用边界一律收窄的现状是刻意的。
 - **台账不过版本闸（永久有效或仅 consume-once）**：前者让一份 mint 可以穿越撤权长期存活；后者对「mint 后多次 spawn」的合法上游用法（forge 不这样做，但 API 不禁止）不兼容，而「发布稳定期内可启动」语义已经够用且更易证明。
 
-## Consequences
+## 后果
 
 - 无归属 `confine→spawn` 恢复为记载中的降级：**以主根钳制 profile 正常启动**，forge 面板 Git 检查、`worktrees` 直用、以及任何同样组合的第三方插件不再被硬拒。
 - 被包装的 forge 入口获得比其他外部路径更强的语义（有序快照 + 存活期帧内 profile，可携带真实附加根授权）；台账路径永远是主根形态（`clamped`/`read-only`，均不可写附加根）。
@@ -45,7 +49,7 @@ forge bundle 走的是上游完全合法的 `ctx.sandbox.confine(...) → ctx.su
 
 确定性回归在 `tests/shared-consumers.spec.ts` 与 `tests/ops-compat.spec.ts`：台账放行/发布失效/伪造 argv 拒绝、铸造时戳记（跨发布 in-flight mint 被拒）、过期帧 mint 不落账（带真实授权的 profile 随操作死亡）、ambient mint 无帧不落账（`restrictedExecution` 复现）、`refresh()` 同内容重发布不清台账、成员重定向下无授权 mint 不可失效且 argv 明文断言、forge 形服务入口准入与生成器/未列名入口的旁路、包装入口准入获取失败回退（body 不重放、body 错误照常传播）、OPS 保护窗口对台账 mint 的拒绝与解除后的放行。台账核心用例无门禁：它们只需 owner 栈与一次成型 mint——`mount()` 的单元素 `chain: ['seatbelt']` 不执行 `sandbox-exec`、fake subprocess 也不启动真实进程——因此在沙箱化宿主与 Linux/Windows CI 上都可实跑；follower/IPC 用例保留 `nativeHostAvailability()` 门禁。
 
-## Related Documents
+## 相关文档
 
 - [ADR-0024：Registry 操作准入与撤权顺序](./ADR-0024-registry-operation-admission.md)
 - [ADR-0025：共享 Registry 权威服务](./ADR-0025-shared-registry-authority.md)

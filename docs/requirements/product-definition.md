@@ -106,10 +106,9 @@ DSH 默认把一个工作区视为一个 canonical 目录，沙箱的读写范�
 
 - [项目 README](../../README.md)：用户视角的产品简介、安装与使用入口。
 - [版本变更记录](../../CHANGELOG.md)：每个发布版本的用户可见变更。
-- [详细开发需求](./multi-root-workspace.md)：逐条需求、范围与已知限制的历史承载文档。
+- [历史归档索引](../reference/historical-archive.md)：旧需求、旧架构与旧开发文档的固定提交入口。
 - [本地核心架构](../architecture/local-workspace.md)：provider 替换、scope 与消费方结构。
 - [领域模型](../reference/domain-model.md)：Workspace、根、授权、Worktree 与环境的领域语义。
-- [历史架构（审计基线）](../architecture/multi-root-workspace.md)：MVP 时代的详细设计，不再作为当前行为依据。
 - [Files 浏览提供方架构](../architecture/file-browsing-providers.md)：本地与 SSH 远端文件浏览。
 - [多 Host Registry 权威服务](../architecture/registry-authority-service.md)：共享存储与准入。
 - [决策记录索引](../decisions/README.md)：产品边界背后的架构决策。

@@ -224,5 +224,5 @@ Still required (deployer):
 
 Installation is not certification: the model-facing profile stays BLOCKED
 until the remaining control-plane gates land (see
-docs/reference/multi-environment-control-plane.md).
+docs/reference/historical-archive.md).
 EOF

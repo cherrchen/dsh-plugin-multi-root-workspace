@@ -75,5 +75,5 @@ date: 2026-12-08
 - [本地多根需求](../requirements/local-workspace.md)：FR-LOCAL-014。
 - [Agent 上下文合同](./agent-context.md)：指令投递与隔离。
 - [Auto Review 指南](../guide/user/auto-review.md)：用户操作与可见限制。
-- [Auto Review 兼容性参考](../reference/auto-review-compatibility.md)。
+- [Auto Review 0.2.2 迁移](../reference/auto-review-0.2.2-migration.md)与[历史归档索引](../reference/historical-archive.md)。
 - [ADR-0021](../decisions/ADR-0021-auto-review-context-companion.md)、[ADR-0022](../decisions/ADR-0022-auto-review-loader-entry.md)、[ADR-0040](../decisions/ADR-0040-auto-review-multi-baseline.md)。

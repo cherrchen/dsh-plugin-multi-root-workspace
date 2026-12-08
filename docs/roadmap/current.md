@@ -39,6 +39,7 @@ as_of: 2026-12-08
 | RM-0013 | D | completed | P0 | [领域模型与行为合同重建](../plans/completed/2026-12-08-domain-contract-rebaseline.md) | 维护者已验收（2026-12-08）；闭包报告 [report-2026-12-08-domain-contract-rebaseline](../reports/2026-12-08-domain-contract-rebaseline.md) |
 | RM-0014 | D | completed | P0 | [技术参考基线重建](../plans/completed/2026-12-08-technical-reference-rebaseline.md) | 维护者已复核验收（2026-12-08）；外部审计 1 High/11 Medium/8 Low 与复核轮 R-L-01–R-L-03 已整改；闭包报告 [report-2026-12-08-technical-reference-rebaseline](../reports/2026-12-08-technical-reference-rebaseline.md) |
 | RM-0015 | D | completed | P0 | [验证基线重建](../plans/completed/2026-12-08-verification-rebaseline.md) | 维护者复核 P3 修正后验收（2026-12-08）；闭包报告 [report-2026-12-08-verification-baseline](../reports/2026-12-08-verification-baseline.md) |
+| RM-0009 | D | active | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/active/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 阶段 4.5：验证遗留、remote-tree 入口、175 条 legacy 盘点、旧正文固定提交归档、4 组计划关闭、Agent Note 迁移与 AGENTS/ADR 治理收口已完成；外部审计范围已定义；剩余审计与维护者验收；证据 [legacy 盘点](../reports/2026-12-08-legacy-disposition-inventory.md)、[计划关闭](../reports/2026-12-08-plan-closure-batch.md)、[归档索引](../reference/historical-archive.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[治理报告](../reports/2026-12-08-agents-adr-governance-consolidation.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线
 
@@ -46,7 +47,6 @@ as_of: 2026-12-08
 | --- | --- | --- | --- | --- | --- |
 | RM-0007 | B/P | planned | P3 | 另行立项 | `*.dsh-workspace.json` 工作区文件导入/导出；当前 Registry 存储是唯一数据源 |
 | RM-0008 | G | planned | P3 | 另行立项 | 原生透明远端执行（G6）；须逐消费者验证，当前不做 cwd 猜测 |
-| RM-0009 | D | planned | P2 | 另行立项 | 历史进度账本与 legacy 文档的最终归档方式；不重写历史证据 |
 | RM-0010 | B/P | planned | P3 | 另行立项 | Registry observer 语义：区分 grant change / metadata change，并隔离 listener 异常 |
 | RM-0011 | B/P | planned | P3 | 另行立项 | 收紧 TOCTOU 文档表述；与 DSH 本地 path-based sandbox 保持同一 threat model |
 | RM-0012 | B/P | planned | P3 | 另行立项 | SDK API 与上游通用 Filesystem Scope Seam；政策放开后再评估 |

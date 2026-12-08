@@ -13,7 +13,7 @@ date: 2026-12-08
 
 本文记录插件 `0.1.26`（基线 `develop@22c16446`）拥有的持久化介质、文件格式、版本字段、写入者与迁移行为。适用 DSH 发布为精确 allowlist `0.1.5-rc.2` 至 `0.2.3-alpha.4`；远端存储只在 `SUPPORTED_SSH_RELEASES` 上有意义。
 
-本文只记录格式与迁移事实，不定义授权语义。根注册表的持久化顺序归[根注册表合同](../contracts/root-registry.md)，Registry IPC 与准入归[协议参考](./protocols-and-interfaces.md)，SSH 运行配置归[SSH 远端环境参考](./ssh-remote-environments.md)。
+本文只记录格式与迁移事实，不定义授权语义。根注册表的持久化顺序归[根注册表合同](../contracts/root-registry.md)，Registry IPC 与准入归[协议参考](./protocols-and-interfaces.md)，SSH 运行配置归[配置参考](./configuration.md)与[SSH 架构](../architecture/remote-environments.md)。
 
 ## 技术参考
 

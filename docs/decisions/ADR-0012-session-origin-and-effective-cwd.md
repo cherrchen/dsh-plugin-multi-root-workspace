@@ -1,18 +1,20 @@
+---
+schema: 1
+id: ADR-0012
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-10
+amended_by: ["ADR-0017"]
+---
+
 # ADR-0012: Session 原始项目与当前执行目录分离
 
-## Status
-
-Accepted
-
-## Date
-
-2026-10-10
-
-## Context
+## 背景
 
 DSH `0.2.1-alpha.2` 新增 `workingDirectory` 和实验性 Worktree 服务。原生文件工具、bash、PTY 和 LSP 开始使用可变执行目录，而 `sandboxPolicy.workspaceRoot`、Workspace Files scope 和 Session header 仍以原始项目为边界。动态 cwd 解决相对路径解析，不能替代多根授权。上游差异与源码定位见[接口审查](../reference/dsh-0.2.1-migration.md)。本决策扩展 ADR-0001、ADR-0008、ADR-0010 和 ADR-0011 的 cwd 假设，不更换授权模型。
 
-## Decision
+## 决策
 
 ### 身份、解析与授权
 
@@ -55,15 +57,15 @@ DSH `0.2.1-alpha.2` 新增 `workingDirectory` 和实验性 Worktree 服务。原
 
 已启动进程/PTY 保留自己的 cwd 与内核授权快照。Registry 撤销影响后续 fs 调用和 confine，不承诺回收已运行进程的能力；要回收旧快照，应结束旧进程再启动。新服务没有同步修改旧 shell 的 `cd`。
 
-## 修订：B9 下 authorizedRootSet 的 read-only 行（2026-10-13，Amendment）
+### 修订：B9 下 authorizedRootSet 的 read-only 行（2026-10-13，Amendment）
 
 Status 保持 **Accepted**；Session origin、effective cwd、LSP 身份、指令 touch 与进程快照语义不变。决策表中 `authorizedRootSet` 行的「read-only 不增加写授权」按 B9 合同收窄为：`read-only` 会话不再增加**继承**授权的写权限，但显式 `read-write` 登记根在该模式下仍获得写授权（见 [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md) 九格矩阵）。已启动进程保留启动快照、Registry 撤销只影响后续调用的约定不变。
 
-## 修订：面板工作目录标签（2026-10-24，Amendment）
+### 修订：面板工作目录标签（2026-10-24，Amendment）
 
 `RootsView.effectiveCwd` 仍仅用于显示。面板不再单列当前执行目录，而在匹配根的别名旁显示「当前Agent工作目录」标签：先匹配目录本身，再匹配最近的列表祖先；无匹配时不显示标签。主根显示名称改为「主要工作目录」。此展示不改变 Session 身份、Registry 主键或授权集合。
 
-## 修订：上游把 policy root 改为有效工作目录（2026-11-22）
+### 修订：上游把 policy root 改为有效工作目录（2026-11-22）
 
 Status 保持 **Accepted**；Session 原始项目、有效 cwd、授权集合与面板显示语义不变，但上游在 DSH `0.2.3-alpha.1` 打破了本文「Session 原始项目 = `session.header.cwd` → `sandboxPolicy.resolve().workspaceRoot`」的等价关系：`dsh-sandbox-policy` 现在把 `resolve({session}).workspaceRoot` 设为 `workingDirectory.get(session) ?? header.cwd`（有效工作目录），`dsh-api-workspace-files` 的 live Session scope 也随之使用该有效根。
 
@@ -80,7 +82,7 @@ Status 保持 **Accepted**；Session 原始项目、有效 cwd、授权集合与
 
 安全理由（按有效拼写查表的后果，而不是可用性问题）：Host 移动 Session 目录后，按有效拼写查 scope 表得到空集，`deniedRoots` 与 `toolAccess` 上限随之丢失；若新目录落在已登记的 `read-only` 附加根内，`workspace-write` 会话可能获得该根写权限。`workspace-root/change` 事件（stateVersion 3）与旧 `working-directory/change` 都在 resume 重放中接受。回归测试见 `tests/working-directory.e2e.ts`；上游差异见[0.2.3 接口审查](../reference/dsh-0.2.3-migration.md)。
 
-## 修订二：不可用 authority 的 clamp、冷会话 origin 与恢复边界（2026-11-22）
+### 修订二：不可用 authority 的 clamp、冷会话 origin 与恢复边界（2026-11-22）
 
 外部复核指出三个同源缺口，修复都围绕「有效目录不是身份」：
 
@@ -90,26 +92,26 @@ Status 保持 **Accepted**；Session 原始项目、有效 cwd、授权集合与
 
 同时修正 Windows ACL widen 调用：第 4 个交叉校验参数必须是上游 profile 的 workspace（有效 policy root），Registry 授权仍从原始主根取得。回归见 `tests/sandbox-multi-root.spec.ts`（Windows）、`tests/authority-boundaries.spec.ts`、`tests/workspace-routing.spec.ts` 与 `tests/instructions.spec.ts`。
 
-## 修订三：准入快照与 Files 降级边界（2026-11-24）
+### 修订三：准入快照与 Files 降级边界（2026-11-24）
 
 Registry 在等待准入前捕获 Session 原始根。登记查询、操作 scope 和不可用时的进程 clamp 共用这份身份。操作回调按当次记录的 Session ID 匹配快照，会话在等待期间释放时仍使用原始根。
 
 有效目录作为 wire root 的宿主必须从 live Session 或持久化头取得 Files 原始项目。持久化查询失败时拒绝本次请求，后续请求可以重试。旧宿主继续使用其原始根 wire 语义。共享 Registry 不可用时，原生列表按实际选中目录检查原始根边界，原生搜索按实际搜索根做同样的检查。已知的 withheld 边界继续生效。
 
-## Alternatives Considered
+## 备选方案
 
 - 用 effective cwd 替换 policy root / Registry key：会隐式授权并错配持久化，拒绝。
 - 自建 cwd 状态或替换 bash / PTY / Worktree 服务：重复上游持久化与生命周期，拒绝。
 - 全局按 cwd 反查 Session：Session 共用目录时串扰，拒绝。
 - 改写上游指令 prose 或把文件内容抬升到 systemPrompt：既不可靠，也破坏上下文层级，拒绝。
 
-## Consequences
+## 后果
 
 原 provider 架构、lease、精确门禁、方言观测克隆和未知方言 fail-closed 保留。新增适配均集中在 `src/compat/`；carrier barrel 不静态加载可选新服务。
 
 安全检查仍是路径身份与上游文件操作/内核 runner 的组合，不能把多次 realpath 声称为跨任意敌对 rename 的原子事务。TOCTOU 边界与已启动进程快照是继承的限制，不能以扩大授权或 full-access fallback 规避。完整执行证据和未覆盖平台只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
 
-## Related Documents
+## 相关文档
 
 - [架构](../architecture/multi-root-workspace.md)
 - [ADR-0007：Registry authority lease](./ADR-0007-registry-authority-lease.md)

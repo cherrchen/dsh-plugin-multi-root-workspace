@@ -1,14 +1,16 @@
+---
+schema: 1
+id: ADR-0004
+type: adr
+status: accepted
+lang: zh
+date: 2026-09-12
+amended_by: ["ADR-0014","ADR-0027","ADR-0028"]
+---
+
 # ADR-0004: Root 注册表的持久化形态与校验语义
 
-## Status
-
-Accepted（2026-09-13 依据第二轮审查补充第 16–19 条决策）
-
-## Date
-
-2026-09-12
-
-## Context
+## 背景
 
 M3 要把"哪些目录是附加根"从测试注入变成用户可管理的持久数据。实施前实测确定了四条约束：
 
@@ -19,7 +21,7 @@ M3 要把"哪些目录是附加根"从测试注入变成用户可管理的持久
 
 同时有一个产品判断悬而未决：嵌套的附加根（候选在主根或某个附加根之下、或候选包含某个附加根）是接受还是拒绝。路线图把它留给 M3 拍板。
 
-## Decision
+## 决策
 
 1. **存储键 = canonical 主根（字符串）**，不用 `WorkspaceId`，也不新增"工作区实体"概念。domain 名为 `multi_root_workspace`，version 1，`single` layout，单表 `roots`，当前记录形态 `{ roots: [{ id, path, recordedPath?, alias?, addedAt }] }`；`recordedPath` 仅为兼容旧记录而可缺省，新登记必填。键选 canonical 主根是因为它正是 `policy.workspaceRoot` 的 canonical 形式，provider、命令、面板三处解析出的键因此必然一致。
 2. **`layout` 固定 `single`**：一个主根的登记表是一个整体（顺序即显示顺序），没有大记录或稀疏记录；同时 `single` 是"路径可以当键"的前提。**触发条件**：若将来必须切 `per-record`（例如记录数量或体积失控），键方案必须同时改为 id 或哈希，不能沿用路径——这条写在这里以免后人踩坑。
@@ -59,7 +61,7 @@ M3 要把"哪些目录是附加根"从测试注入变成用户可管理的持久
 
 本节修订第 10、11 条的裁决描述。原实现有两处缺陷：其一，`redirected` 判出即返回、且记录间重叠只累计「先出现且 available」的记录——missing/redirected 等 withheld 记录完全不参与冲突判定，其 recorded 边界能被后续登记覆盖而不会让相交双方互相标记；其二，被判 `invalid` 的记录不发布任何投影，于是把父根 `move` 到子根之前就能让一条明确的只读边界从 `deniedRoots` 消失。现改为：主根重叠（双向）以 recorded boundary 判定且先于 redirect 解析——recorded grant 落在主根内的记录判 `invalid`，不再因当前解析到别处而降级为可复活的 `redirected`；记录间包含改为第二遍对**全部结构有效记录**的 recorded boundary 做两两比较，任一重叠双方均判 `invalid`（内部原因 `membership-conflict`），成员资格 withheld 但其 recorded boundary 仍作为负授权发布。`move` 因此是纯粹的外观操作，撤销不了一条只读边界。结构损坏（缺/多 grant、相对 recordedPath、重复 id）的记录照旧不参与冲突判定、不发布任何投影。安全动机与完整设计见 [ADR-0017 §负授权保留与顺序无关冲突](./ADR-0017-three-state-root-access-and-sandbox-modes.md#负授权保留与顺序无关冲突2026-10-16分支安全审查-phase-a)。
 
-## Alternatives Considered
+## 备选方案
 
 | 方案 | 否决理由 |
 | --- | --- |
@@ -77,7 +79,7 @@ M3 要把"哪些目录是附加根"从测试注入变成用户可管理的持久
 | 只读刷新也写回存储 | "看一眼列表"变成一次写入，且会把重新分类的结果当成新的用户意图持久化 |
 | 重复 id 时"第一条生效、其余忽略" | 删除、别名与排序都可能命中错记录；现在由 entry ref 精确指向，不可区分时拒绝 |
 
-## Consequences
+## 后果
 
 - 注册表成为 M2 provider 的唯一数据源，`MultiRootScopeService.setAdditionalRoots()` 仍是 scope 的公开写口；新登记必须带 `recordedPath`，旧记录可缺省但不授予。
 - 用户可见的四种状态（`available` / `missing` / `redirected` / `invalid`）成为面板与命令的共同词汇，也被 `renderRootsReport` 直接渲染。
@@ -85,7 +87,7 @@ M3 要把"哪些目录是附加根"从测试注入变成用户可管理的持久
 - `zod` 因此成为插件的运行时依赖（与 `dsh-storage-domain` 同源），同一份 `zod` 也被内联进浏览器制品用于**面板通道两端**的运行时校验；宿主侧不再新增其他依赖。
 - 已知限制（明确记录，不在本期解决）：裁决与内核调用之间仍存在 TOCTOU 窗口，真正的原子性需要内核侧 fd 语义；主根自身被解析到别处属于上游 `policy.workspaceRoot` 的行为，不在本插件的重新授权范围内。
 
-## Related Documents
+## 相关文档
 
 - [M3 开发计划](../plans/completed/2026-09-12-m3-root-registry-command-and-ui.md)
 - [ADR-0007 跨进程 Registry Authority Lease](./ADR-0007-registry-authority-lease.md)

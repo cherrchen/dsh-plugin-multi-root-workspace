@@ -72,7 +72,7 @@ SSH 远端设置与 Workspace Folders 的远端区块。
 
 ### 旧 SSH 配置升级后保持停用
 
-当前构建只开放个人 SSH。旧版团队和硬化配置的识别与迁移方式见 [SSH 远端环境参考](../reference/ssh-remote-environments.md#停用的旧配置)。
+当前构建只开放个人 SSH。旧版团队和硬化配置的识别与迁移方式见 [历史归档索引](../reference/historical-archive.md)。
 
 ### 登记瞬间报「无法验证该远端端点的身份。」（`endpoint-unverifiable`）
 

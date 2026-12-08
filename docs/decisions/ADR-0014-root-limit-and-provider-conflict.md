@@ -1,14 +1,17 @@
+---
+schema: 1
+id: ADR-0014
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-11
+amended_by: ["ADR-0027"]
+amends: ["ADR-0004"]
+---
+
 # ADR-0014: 附加根数量上限与 Provider 冲突检测
 
-## Status
-
-Accepted
-
-## Date
-
-2026-10-11
-
-## Context
+## 背景
 
 第二期评审（需求 §4 P2）补充了两条失效面：
 
@@ -17,7 +20,7 @@ Accepted
 
 对 cordis 的实测结论（`@deepseek-ai/cordis` `reflect.provide`）：同一 service key 被第二次 `provide` 时**同步抛错**——先提供者胜出，后挂载方的 fiber 响亮地死掉；`[Service.init]` 抛错经 `ctx.logger.error` 记录并传播到 `ctx.plugin()` 的 await；`reflect.notify` 在 unprovide/reprovide 时刷新依赖该服务的 fiber——注入门禁会在迟到替换时**重跑检查**。patch 中 disable/insert 的顺序不改变这条规则：赢家是"先挂载的 provider"，与 patch 文件顺序无关。
 
-## Decision
+## 决策
 
 ### B6：按主根的存储记录上限
 
@@ -40,7 +43,7 @@ Accepted
 
 > **2026-11-05 修订**：上述“symlink 换向后重加原路径 revive 同一条记录”已被 [ADR-0027](./ADR-0027-revive-target-and-protected-paths.md) 取代——仍不新建第二条记录，但当前目标与原 grant 不一致时以 `revive-target-changed` 拒绝，不再把旧 access 改写到新目标；面板的“重新登记”入口只保留给 `missing` 行。
 
-## Alternatives Considered
+## 备选方案
 
 - 上限按"可用根"计数：随目录生灭抖动，操作者无法预期；改按存储记录计数。
 - 超限时删除最旧记录：静默改变授权集，拒绝——只拒新增。
@@ -48,13 +51,13 @@ Accepted
 - 冲突检测用 instanceof 或 cordis 私有 entry 字段：跨重复安装失真，且私有面不属上游承诺，选符号品牌。
 - 冲突时只 warn 继续：外来 provider 可能已带自己的授权语义，继续跑等于接受未知宽化，选 fail closed。
 
-## Consequences
+## 后果
 
 - 授权集只增不减的路径只剩 operator 显式操作；容量成本有上界且可配置。
 - 任何外来 `ctx.fs` / `ctx.sandbox` 下组合响亮失败而非静默宽授权；代价是合法的第三方 provider 组合也被拒绝——这是刻意的偏严，放行需要本插件显式适配。
 - `toolAccess` / `maxAdditionalRoots` 这类行配置成为宿主可调参数，其校验失败一律 fail closed 且不抛错。
 
-## Related Documents
+## 相关文档
 
 - [B4–B8 开发计划](../plans/completed/2026-10-11-b4-b8-p2.md)
 - [ADR-0004 注册表持久化与校验](./ADR-0004-root-registry-persistence-and-validation.md)

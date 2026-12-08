@@ -1,22 +1,25 @@
+---
+schema: 1
+id: ADR-0022
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-20
+amends: ["ADR-0021"]
+amended_by: ["ADR-0040"]
+---
+
 # ADR-0022: 主包内可选 Auto Review loader entry
 
-## Status
-
-Accepted
-
-取代 [ADR-0021](./ADR-0021-auto-review-context-companion.md) 的独立包、bundle 排序与 configure 交付决策；其上下文、权限投影、来源身份、freshness、审查协议与卸载语义继续适用。
+状态说明：Accepted。取代 [ADR-0021](./ADR-0021-auto-review-context-companion.md) 的独立包、bundle 排序与 configure 交付决策；其上下文、权限投影、来源身份、freshness、审查协议与卸载语义继续适用。
 
 联合支持集合已由 [ADR-0040](./ADR-0040-auto-review-multi-baseline.md) 从单一精确发布扩为两个源码基线；本文件“只有 `0.2.1-rc.2` 可启用”的结论仅描述当时的交付。
 
-## Date
-
-2026-10-20
-
-## Context
+## 背景
 
 companion patch 只能禁用前面已经插入的官方行，必须靠 configure 将 companion 排到 bundles 末尾。用户需要单一主包、默认关闭、通过现有插件管理器中的行开关启用，且不承担该排序契约。首次需求评审与最小复现见[评审记录](../plans/completed/2026-10-20-auto-review-in-package-review.md)。
 
-## Decision
+## 决策
 
 ### 交付和默认行为
 
@@ -44,6 +47,10 @@ fork 移入 `src/auto-review/`，主包导出 `./auto-review` → `lib/auto-revi
 
 原始上游源码、MIT、显式 fork.patch 与安全函数差分校验保留；迁移没有改变 reviewer policy、授权来源或执行围栏。旧 profile 需先移除 companion bundle/依赖，再启用内置行；不在 apply 中自动改用户 manifest。用户操作见 [Auto Review README](../../src/auto-review/README.md)。
 
-## Consequences
+## 备选方案
+
+本 ADR 未单列备选方案；拒绝理由与边界见“决策”与“后果”。
+
+## 后果
 
 无需第二个包或 companion 排序，但仍承担 loader 生命周期接缝的测试和维护成本。`internal/plugin` 的执行前时点、异步 drain、Include 的重组等待语义，以及恢复原配置都必须由真实 loader 与真实 profile 回归钉住。平台执行、未覆盖项和发布状态仅维护于[路线账本](../plans/active/2026-09-12-multi-root-workspace.md#auto-review-内置入口迁移2026-10-20)。

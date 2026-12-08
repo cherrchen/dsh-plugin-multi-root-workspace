@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 834c73386113bb78a01f345157a7e94f4e5c39e81c37f3181d9e77f5d72b4329
+source_sha256: f36d46a04a6fb74d1b873d3df0dd7af6b53aa372d7c8b41a0d494f2e55bc8f1a
 ---
 
 # Architecture
@@ -23,7 +23,7 @@ This directory describes the responsibilities, components, data flow, lifecycle,
 - [Files browsing providers](./file-browsing-providers.md): local additional-root and SSH remote file trees, preview, search, and download.
 - [SSH remote environments](./remote-environments.md): remote control plane, connections/bindings, tools, Files, and the Windows initiator.
 - [Remote file preview](./remote-file-preview.md): provider-dispatched read-only preview, resource addresses, and the read pipeline.
-- [Historical architecture document (no longer authoritative)](./multi-root-workspace.md): MVP-era design, alternatives, and detailed rationale; retained as immutable legacy historical material and as the baseline for an external old/new consistency audit.
+- [Historical archive index](../reference/historical-archive.md): fixed-commit entry points for the MVP-era architecture, requirements, and development documents; no longer authoritative.
 
 The detailed remote control-plane protocol and historical deployment evidence remain in reference documents and ADRs; the current implementation structure follows the architecture documents above and the `src/remote/` sources.
 

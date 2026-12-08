@@ -1,16 +1,18 @@
+---
+schema: 1
+id: ADR-0040
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-14
+amends: ["ADR-0021","ADR-0022"]
+---
+
 # ADR-0040: Auto Review 多基线支持合同
-
-## Status
-
-Accepted
 
 修订 [ADR-0021](./ADR-0021-auto-review-context-companion.md) 与 [ADR-0022](./ADR-0022-auto-review-loader-entry.md) 中“联合支持集合必须恰好是一个精确发布”的结论；两者的上下文、权限投影、来源身份、freshness、审查协议与生命周期决策继续有效。
 
-## Date
-
-2026-11-14
-
-## Context
+## 背景
 
 可选 Auto Review 集成把官方 `packages/experimental/auto-review/src/index.ts` 完整 fork 进主包，只允许固定的差异集；支持声明因此一直钉在单一精确发布 `0.2.1-rc.2`。普通支持合同已经覆盖 24 个精确版本，联合合同落后 8 个发布。
 
@@ -18,7 +20,7 @@ Accepted
 
 一次性把 fork 重做一遍无法同时保留两条线的官方语义：0.2.1 车道的 cordis 没有基线 B 需要的运行时符号，0.2.2-alpha.2 的 `purpose` 仍是闭集，`dsh-tool-executor-ptc/types` 在 0.2.1 车道不存在，而发布产物只有一个 tarball。
 
-## Decision
+## 决策
 
 ### 基线分组与精确发布
 
@@ -51,43 +53,23 @@ Accepted
 
 官方回归副本、上下文测试与差分门禁按基线成对维护；`vitest.config.ts` 只收集当前开发 pin 对应基线的目录，`loader.spec.ts` 与 `overlap.spec.ts` 是基线无关的常驻回归。`scripts/lib/auto-review-development.mjs` 按基线维护开发包清单，`upgrade-dsh.mjs` 只为目标发布的基线安装清单。CI 在每个联合发布车道执行差分门禁、完整单测与联合冒烟；非联合车道继续显式跳过并退出 0。
 
-## Alternatives Considered
-
-- **只保留一份实现并用运行时探测切换语义**：0.2.1 与 0.2.2 的 reviewer 输入模型不同，一份实现必须同时包含两套协议与渲染路径，差分门禁与官方回归都将失去明确基线；拒绝。
-- **把基线 B 重写成可在 0.2.1 编译**：需要删掉上游的 `FiberState`、PTC 类型与 purpose 声明，远离官方源码，差分规则退化为“大致一致”；拒绝。
-- **每个发布一份实现**：9 份安全敏感副本，维护成本与漂移面不可接受；源码代际只允许 2 份。
-- **放宽 `AUTO_REVIEW_RELEASES` 为 semver 范围**：违反 ADR-0009 的精确发布原则；拒绝。
-- **在 0.2.2 车道继续只跑旧协议**：会让 reviewer 输入与官方语义分叉，并与上游新前缀缓存设计冲突；拒绝。
-
-## Consequences
-
-- 维护面从一份 fork 变成两份，但每份仍在冻结的源码代际内，且差分门禁按基线独立运行；上游再改 reviewer 输入模型时只需重做对应基线。
-- 发布产物同时包含两份实现的 chunk；每个车道只执行匹配的一份，默认关闭行仍不加载任何 reviewer 或 provider 代码。
-- 编译验证按基线的编译 pin 执行，其余联合发布车道提供运行时证据；支持声明的证据组合必须在路线账本逐项记录。
-- 普通插件合同、默认 Auto 行为、fs/进程/kernel 围栏与 provider 门禁例外均不因本决策改变。
-
-## Related Documents
-
-- [多基线适配计划](../plans/completed/2026-11-14-auto-review-multi-baseline.md)
-- [多基线接口审查](../reference/auto-review-0.2.2-migration.md)
-- [ADR-0009](./ADR-0009-dsh-compat-contract.md)、[ADR-0021](./ADR-0021-auto-review-context-companion.md)、[ADR-0022](./ADR-0022-auto-review-loader-entry.md)
-
-## 修订（2026-11-18）
+### 修订（2026-11-18）
 
 DSH `0.2.2-rc.4` 加入联合支持集合（current 基线第 6 个发布，联合集合共 10 个精确发布）：该发布的 `packages/experimental/auto-review/src` 树与 `0.2.2-rc.3` 逐字节相同（tree hash `2c4de92078…`），因此把 current 基线的编译 pin 从 `0.2.2-rc.3` 前移到 `0.2.2-rc.4`，让 rc.4 开发树继续执行实现类型检查；两份实现、允许差异、差分门禁与请求身份分支均不变。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#版本拓扑与基线分组)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
 
-## 修订（2026-11-18，0.2.2-rc.5）
+### 修订（2026-11-18，0.2.2-rc.5）
 
 DSH `0.2.2-rc.5` 加入联合支持集合（current 基线第 7 个发布，联合集合共 11 个精确发布）：该发布的 `packages/experimental/auto-review/src` 树与 `0.2.2-rc.4` 逐字节相同（tree hash `2c4de92078…`），因此把 current 基线的编译 pin 从 `0.2.2-rc.4` 前移到 `0.2.2-rc.5`，让 rc.5 开发树继续执行实现类型检查；两份实现、允许差异、差分门禁与请求身份分支均不变。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#版本拓扑与基线分组)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
 
-## 修订五（2026-11-22，DSH 0.2.3-alpha.2）
+### 修订五（2026-11-22，DSH 0.2.3-alpha.2）
 
 DSH `0.2.3-alpha.2` 加入联合支持集合（current 基线第 8 个发布，联合集合共 **12 个精确发布**）。该发布与 `0.2.3-alpha.1` 的 reviewer `src` 树逐字节相同（`9178184679…`，`index.ts` sha256 `179e8f50…`），与 `0.2.2-rc.5` 的差异只有 import 顺序与 `ctx.root` → `ctx[Context.root]` 两行，且两行都在已审阅 `fork.patch` 的替换范围内；输入模型未变，因此不新增第三个源码代际，只把 alpha.2 加入 current 基线并把编译 pin 前移到 `0.2.3-alpha.2`。冻结副本保持 rc.5 字节（8 个发布中 7 个逐字节命中），审计差异即上述两行。
 
 `0.2.3-alpha.1` 不进入联合集合。它的 tag 源码虽已迁移到 4.2 根符号，但发布提交没有同步 vendor pin（包仍声明 cordis `~4.1.0` / loader `~1.1.0`），`dsh --version` 直接抛 `EntryValidationError` 导出缺失；源码差异只保留在接口审查中解释接缝来源。
 
 cordis 4.2 的根上下文 API 变化由 `src/compat/cordis-root.ts` 结构化探测：current 基线横跨 `0.2.2` 行（cordis 4.1，只有 `ctx.root`）与 `0.2.3-alpha.2`（cordis 4.2，只有 `Context.root` 符号），`scripts/check-auto-review-fork.mjs` 新增第 9 项断言禁止回退到单一 API。alpha.2 车道执行实现类型检查（编译 pin），证据是运行时测试与联合冒烟。证据见[接口审查](../reference/auto-review-0.2.2-migration.md)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
-## 修订六（2026-12-02，DSH 0.2.3-alpha.3）
+
+### 修订六（2026-12-02，DSH 0.2.3-alpha.3）
 
 DSH `0.2.3-alpha.3` 加入联合支持集合（current 基线第 9 个发布，联合集合共 **13 个精确发布**），编译 pin 前移到 `0.2.3-alpha.3`。该发布的 reviewer `index.ts`（blob `4386e42989`，sha256 `f75f9692…`）相对 alpha.2 只变三处：PTC 类型导入改名为 `@deepseek-ai/dsh-tool-registry-ptc/types`；`isDirectParentInstruction` 收紧为只有 `origin === 'subagent'` 的父会话才授予 direct-parent 角色（side 会话的 `parentSession` 不再算）；调用点传入 `session.header`。三处都纳入 `current/fork.patch` 的替换范围，`locales.ts` 逐字节不变，输入模型未变。
 
@@ -96,3 +78,24 @@ DSH `0.2.3-alpha.3` 加入联合支持集合（current 基线第 9 个发布，�
 side 分类修复对旧宿主等价：0.2.2 行没有 `'side'` origin，subagent 子会话仍满足 `origin === 'subagent'`，合并后的 fork 不改变旧宿主行为。
 
 执行器包在 alpha.3 改名为 `@deepseek-ai/dsh-tool-registry-native`/`-ptc`，而 current 基线同时服务 0.2.2 行（发布 `tool-executor-*`）与 alpha.3，一份 manifest 不能同时持有两种拼写：`scripts/lib/auto-review-development.mjs` 因此增加按基线、按 `since` 发布的 `renamedDevelopmentPackages` 映射，升级车道与 fork 门禁按目标发布选择拼写，迁移测试动态加载当前车道实际安装的插件。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#0233-alpha3-审查2026-11-28)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+
+## 备选方案
+
+- **只保留一份实现并用运行时探测切换语义**：0.2.1 与 0.2.2 的 reviewer 输入模型不同，一份实现必须同时包含两套协议与渲染路径，差分门禁与官方回归都将失去明确基线；拒绝。
+- **把基线 B 重写成可在 0.2.1 编译**：需要删掉上游的 `FiberState`、PTC 类型与 purpose 声明，远离官方源码，差分规则退化为“大致一致”；拒绝。
+- **每个发布一份实现**：9 份安全敏感副本，维护成本与漂移面不可接受；源码代际只允许 2 份。
+- **放宽 `AUTO_REVIEW_RELEASES` 为 semver 范围**：违反 ADR-0009 的精确发布原则；拒绝。
+- **在 0.2.2 车道继续只跑旧协议**：会让 reviewer 输入与官方语义分叉，并与上游新前缀缓存设计冲突；拒绝。
+
+## 后果
+
+- 维护面从一份 fork 变成两份，但每份仍在冻结的源码代际内，且差分门禁按基线独立运行；上游再改 reviewer 输入模型时只需重做对应基线。
+- 发布产物同时包含两份实现的 chunk；每个车道只执行匹配的一份，默认关闭行仍不加载任何 reviewer 或 provider 代码。
+- 编译验证按基线的编译 pin 执行，其余联合发布车道提供运行时证据；支持声明的证据组合必须在路线账本逐项记录。
+- 普通插件合同、默认 Auto 行为、fs/进程/kernel 围栏与 provider 门禁例外均不因本决策改变。
+
+## 相关文档
+
+- [多基线适配计划](../plans/completed/2026-11-14-auto-review-multi-baseline.md)
+- [多基线接口审查](../reference/auto-review-0.2.2-migration.md)
+- [ADR-0009](./ADR-0009-dsh-compat-contract.md)、[ADR-0021](./ADR-0021-auto-review-context-companion.md)、[ADR-0022](./ADR-0022-auto-review-loader-entry.md)

@@ -84,5 +84,5 @@ date: 2026-12-08
 - [SSH 远端合同](../contracts/remote-environments.md)：执行侧不变量与验证映射。
 - [Files 浏览合同](../contracts/files-browsing.md)：远端浏览/预览/搜索/下载。
 - [SSH 概览](../guide/user/ssh-remote-overview.md)与[Files 能力](../guide/user/ssh-remote-files.md)：用户配置步骤。
-- [控制面参考（历史）](../reference/multi-environment-control-plane.md)：清单格式、IPC 与拒绝码。
+- [历史归档索引](../reference/historical-archive.md)：旧控制面参考的固定提交入口；当前协议见[协议与接口](../reference/protocols-and-interfaces.md)。
 - [ADR-0032](../decisions/ADR-0032-upstream-ssh-backend.md)、[ADR-0049](../decisions/ADR-0049-ssh-custody-modes.md)、[ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)。

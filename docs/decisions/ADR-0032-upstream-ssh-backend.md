@@ -1,8 +1,17 @@
+---
+schema: 1
+id: ADR-0032
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-06
+---
+
 # ADR-0032：将 DSH 官方 SSH 组合用作每个 POSIX 环境的后端
 
-**状态** Accepted · 2026-11-06。已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
+已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
 
-## 核对结果（Fact）
+## 背景
 
 本地上游 checkout 为 `dsh-v0.2.2-rc.1`（`66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`），与本插件的开发 pin 相同。本地 `master` 为 `fcc0ad46`，两者的 `packages/ssh` 无差异。以下结论限定于这个 tag。
 
@@ -13,7 +22,7 @@
 | Helper 部署 | 有远端 Node 时可部署匹配的打包脚本，指定绝对 Node/Helper 路径和预置 SHA-256；独立可执行载体为 private workspace 包，发布物是分平台归档。Linux x64/arm64 的构建目标是 glibc 2.28，macOS x64/arm64 的部署目标是 14。本次查询 rc.1 GitHub Release 的 assets 为空。不能要求用户从该页下载一个目前不存在的二进制；POC 可选 script 或从同一 tag 原生构建再验证归档。ARMv7/musl 不在预构建目标内。[载体与验证](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/ssh/ssh-helper-runtime/README.zh.md) / [Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1) |
 | 默认组合与实测 | rc.1 的 base 挂载本地 subprocess、sandbox、fs-sandbox；本插件替换其中后两行。上游 live e2e 显式建独立 Context，并要求可丢弃的远端 workspace。上述导入探针未启动 SSH、未验证远端内核或 mixed-root Web/Electron profile。[默认组合](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/bundle/base/cordis.patch.yml) / [live fixture](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/ssh/ssh/tests/live.e2e.ts) |
 
-## 复用边界
+## 决策
 
 | 公共类 | 插件向它委托什么 | 插件仍需解决什么 |
 | --- | --- | --- |
@@ -28,7 +37,7 @@
 
 可选包仅从宿主树按需加载（经宿主锚定解析，仿 `loadHostKoffi()`），遵循 [ADR-0009](./ADR-0009-dsh-compat-contract.md) 的精确 peers 和单例检查；结构适配在 `src/compat/`。缺包、mixed、协议或身份不匹配即撤下远端能力。**宿主支持地板为 `SUPPORTED_SSH_RELEASES`**（现 `['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']`，随主线 pin 前移，须保持为 `SUPPORTED_DSH_RELEASES` 后缀）：宿主不在集合内时能力静默缺席——compat 行不失败、不报 mixed、不影响本地行为。因上游安装期兼容检查对清单中每一个 `dsh-*` peer（含 optional）都要求宿主版本满足其 range，SSH peers 的 manifest range 与全量 allowlist 一致，收窄只发生在运行时地板与按 pin 探测。使用包的公开类和方法；`SshConnection.request()` 虽然可见，内部 RPC 方法名、帧和流票据仍是私有协议。
 
-## 无法直接复用的边界
+### 无法直接复用的边界
 
 rc.1 的 strict `policySchema` 只传 mode、workspaceRoot、可选 additionalWritableRoots 和 sessionId；没有 deniedRoots。Helper 在远端重新解析 workspaceRoot，读调用接收 target 而无根限制策略，`sandbox` RPC 拒绝 danger-full-access。因此按[入口权限表](./ADR-0030-environment-and-root-identity.md)单独构造远端策略。根内读取及无 Helper 传输另见 [Transfer ADR](./ADR-0034-binary-transfer.md)。[wire schema](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/ssh/ssh/src/schemas.ts) / [Helper 实现](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/ssh/ssh/src/helper.ts)
 
@@ -36,13 +45,17 @@ rc.1 的 strict `policySchema` 只传 mode、workspaceRoot、可选 additionalWr
 
 **实测（2026-11-06）。** 在 macOS arm64 上经 stdio 启动 npm rc.1 的官方 Helper，对同一连接的同一文件依次发送 workspace-write、read-only、workspace-write。两次可写请求落盘；中间一次返回 `FS_SANDBOX_DENIED`，文件内容保持第一次写入值。单独发送 danger-full-access confine 请求被拒绝。这个探针验证了 Helper 对逐调用策略的处理；Session 取值、工具上限、真实 SSH 连接和远端进程内核限制仍须联测。
 
-## 备选、退出与待证
+### Windows 发起端开发（2026-11-25）
+
+后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+
+## 备选方案
 
 - 完整官方 SSH profile 可作为单远端对照组，用于验证 Helper 和内核效果。rc.1 的官方连接类只接受 Linux/macOS 发起端。
 - Windows 发起端按[平台决议](./ADR-0030-environment-and-root-identity.md)无限期延后。系统自带 ssh.exe、第三方客户端或 WSL 可用，均不满足上游 DSH 原生支持条件。
 - 若独立 Context 在公共 API 上不能可靠隔离，退回单独 POSIX 后端进程实验（受认证 IPC、短请求、绑定环境）；若连此路径也需要复制私有 ABI，停止集成。上游 RFC 优先申请可实例化 backend、受根约束的文件句柄/二进制发布及可报告策略表达能力，附失败用例，不修改上游源码。
 - **验收与回滚**：比较同一条远端命令在官方独立组合和内部 backend 的 cwd、输出、退出与拒写行为；再验证错密钥、错摘要、双 Context 串用、断线清理、禁用 SSH 后本地照常启动。失败时卸载可选行，关闭对应 capability，不改公共兼容矩阵。
 
-## Windows 发起端开发（2026-11-25）
+## 后果
 
-后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+本 ADR 未单列后果；影响与边界见“决策”与“备选方案”。

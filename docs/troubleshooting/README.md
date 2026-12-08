@@ -27,8 +27,9 @@ date: 2026-12-08
 - [DSH Desktop 安装后缺少 bundle 登记](./desktop-install-missing-bundle.md)：重复注册与 remove/add 恢复。
 - [Files 页签根选择器退化](./files-switcher-degraded.md)：`data-files-*` 钩子失效的三态目检。
 - [启动器报 profile-core-mixed / profile-core-copy](./profile-core-mixed.md)：共享上游包双份单例。
-- [Socket / CVE 依赖告警](./dependency-security-alerts.md)：依赖补丁、上游 pin 与 override 边界。
+- [历史归档索引](../reference/historical-archive.md)：旧依赖告警等归档条目；当前安全策略以 `SECURITY.md` 与依赖审计为准。
 - [Windows 首次启用个人 SSH 报存储不可信](./windows-personal-store-untrusted.md)：受保护存储目录、初始化与迁移。
+- [Windows deny broker：打包应用子进程令牌不一致](./windows-deny-broker-packaged-child.md)：Store 版 `pwsh.exe` 别名、fail-closed 诊断与本地验证。
 
 ## 维护规则
 

@@ -93,7 +93,7 @@ tag 形如 `v0.1.1`，必须等于 `v` + `package.json` 的 `version`；`release
 ## 相关文档
 
 - [构建、测试与发版门禁](./build-test-release.md)：命令、冒烟、覆盖率与 CI。
-- [详细开发工作流（历史/审计基线）](./plugin-development-workflow.md)：逐版本矩阵与平台细节。
+- [历史归档索引](../reference/historical-archive.md)：旧开发工作流的固定提交入口。
 - [当前路线图](../roadmap/current.md)：发布状态与里程碑。
 - [CHANGELOG](../../CHANGELOG.md) / [CHANGELOG.en.md](../../CHANGELOG.en.md)：版本内容。
 - [产品定义](../requirements/product-definition.md)：支持矩阵与能力分层。

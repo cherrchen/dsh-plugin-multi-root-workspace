@@ -26,7 +26,7 @@
  *
  * A host that cannot nest a kernel sandbox refuses confined `bash`; the
  * bash-dependent assertions then report an explicit skip with the reason instead
- * of passing silently (see docs/development/plugin-development-workflow.md).
+ * of passing silently (see docs/development/build-test-release.md).
  *
  * @module scripts/smoke-journey
  */

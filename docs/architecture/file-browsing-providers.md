@@ -72,7 +72,7 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 
 ## 兼容性与限制
 
-- 本地附加根浏览要求宿主暴露对应的 Files 结构；`data-*` 钩子失效时静默退化，不伪造原生控件。
+- 本地附加根浏览要求宿主暴露对应的 Files 结构；`data-*` 钩子失效时静默退化，不伪造原生控件。旧迁移审查引用的已归档架构 §7 不再作为当前依据；`data-files-page` 与接管判定以本文和 Files 合同为准。
 - 远端浏览要求宿主在 SSH 支持矩阵内并签发 `directoryListing`；更早宿主或缺失席位时远端行不可选。
 - 预览/搜索/下载分别要求对应端点提示（`sftp-binary-v1` / `sftp-search-v1` / `sftp-download-v1`）与客户端能力；缺一即不渲染入口。
 - 第三方插件以 `priority:"extension"` 接管整个 Files 页时，根切换器与附加根浏览不可用，并弹一次官方 info 级瞬时提示；接管解除后可再次提示，根管理仍可从侧栏与 `/workspace-folders` 完成。

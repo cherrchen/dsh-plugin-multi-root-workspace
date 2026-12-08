@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: b471626af06cde50c99aec3f2878c4fec506c3d632a4ec5def4bbe06ae32d52a
+source_sha256: 0129158a502be5e2684bd5ec6c12469c3ac6bc54c19bb607a4fbd4739071d5de
 ---
 
 # Reference
@@ -34,12 +34,10 @@ Current technical facts are owned by the schema v1 documents below. Legacy-forma
 **Point-in-time reviews and operational references:**
 
 - [DSH 0.2.1 migration review](./dsh-0.2.1-migration.md), [0.2.2](./dsh-0.2.2-migration.md), [0.2.3](./dsh-0.2.3-migration.md): interface and security reviews for each upstream tag; the current support range is owned by the [compatibility matrix](./compatibility-matrix.md).
-- [SSH remote environment reference](./ssh-remote-environments.md): personal SSH configuration, storage, legacy profiles, and diagnostics; current technical facts are owned by the documents above and the [SSH contract](../contracts/remote-environments.md).
-- [Multi-environment control plane](./multi-environment-control-plane.md): deployment manifests, remote record domains, IPC, and rejection codes; the team/hardened/broker parts are historical designs.
 - [Multi-environment baseline](./multi-environment-baseline.md): G0 evidence entry points, tool seams, and SSH compatibility check points.
-- [Additional-root Skills seams](./multi-root-skills-seams.md): Session, native ID, Effective CWD, and Settings seams.
-- [Auto Review compatibility](./auto-review-compatibility.md), [Auto Review 0.2.2 migration](./auto-review-0.2.2-migration.md): version seams for the review context.
-- [Upstream Workspace research](./multi-root-workspace-research.md): a historical snapshot of the official Workspace / Sandbox / plugin system.
+- [Auto Review 0.2.2 migration](./auto-review-0.2.2-migration.md): version seams for the review context.
+- [Historical archive index](./historical-archive.md): old SSH reference, control plane, Skills seams, Auto Review compatibility, upstream research, and old requirements/architecture/development/guides archived in Stage 4.5; includes fixed-commit retrieval and retained historical ledgers.
+- ADR history appendices: detailed evidence, implementation, and revision history for oversized ADRs; the ADR body remains the decision source. [ADR-0009](./adr-0009-history.md), [ADR-0017](./adr-0017-amendments.md), [ADR-0023](./adr-0023-details.md), [ADR-0029](./adr-0029-details.md) ([implementation](./adr-0029-implementation.md), [review](./adr-0029-review.md)), [ADR-0039](./adr-0039-lifecycle.md) ([security](./adr-0039-security.md), [UI](./adr-0039-ui.md), [evidence](./adr-0039-evidence.md), [history](./adr-0039-history.md)), [ADR-0043](./adr-0043-investigation.md), [ADR-0044](./adr-0044-geometry.md), [ADR-0056](./adr-0056-upstream.md) ([implementation](./adr-0056-implementation.md)).
 
 The remaining `.json` / `.txt` / `.patch` files are historical evidence and probe artifacts, preserved as written; they are not current behavior contracts.
 

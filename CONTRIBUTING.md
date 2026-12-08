@@ -16,7 +16,7 @@
 
 ## 开始之前
 
-1. 阅读 [README](./README.md)、[`AGENTS.md`](./AGENTS.md)、[开发工作流](./docs/development/plugin-development-workflow.md) 和 [架构文档](./docs/architecture/README.md)。
+1. 阅读 [README](./README.md)、[`AGENTS.md`](./AGENTS.md)、[构建测试流程](./docs/development/build-test-release.md) 和 [架构文档](./docs/architecture/README.md)。
 2. 搜索现有 Issue 和 PR，避免重复。
 3. **安全漏洞不要开公开 Issue**，按 [SECURITY.md](./SECURITY.md) 私下报告。
 4. 较大的行为变更、公开接口变更、授权模型变更或支持矩阵变更，先开 Issue 说明目标、影响面和验证计划，再开始实现。
@@ -49,7 +49,7 @@ pnpm smoke
 
 `pnpm verify:all` 覆盖更完整的本地门禁（含 `kernel:probe`、`pack:check`、`smoke:packed` 与 Auto Review 联合检查），但它**不包含** `compat:check` 和 `docs:check`，所以仍需单独运行。
 
-`smoke` 需要可用的内核方言。在嵌套沙箱中无法运行时，脚本会显式 skip 并打印原因；不要把 skip 当成通过。完整命令、平台差异与已知环境限制见[开发工作流](./docs/development/plugin-development-workflow.md)。
+`smoke` 需要可用的内核方言。在嵌套沙箱中无法运行时，脚本会显式 skip 并打印原因；不要把 skip 当成通过。完整命令、平台差异与已知环境限制见[构建测试流程](./docs/development/build-test-release.md)与[验证门禁](./docs/development/verification-gates.md)。
 
 ## 分支、提交与 PR
 

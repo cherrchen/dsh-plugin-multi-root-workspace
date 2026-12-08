@@ -38,7 +38,7 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 
 **开启。** 用户在设置中显式开启并确认风险；plane 读取部署清单，校验 SSH 兼容门禁、provider 品牌与部署检查，然后挂载工具行。关闭时卸载工具并关闭控制面。
 
-**连接与绑定。** 用户添加个人连接，验证主机密钥，安装/检测 Helper；随后把一个远端目录绑定为当前工作区的远端根。普通 Root 登记会实际连接并验证目录存在性与对象身份，执行前复验 `verifiedTarget`，变化即 `withheld`。只有 Files 的 `stable-path` 能力才是部署断言，不能推广到全部绑定；未登记或已撤销端点拒绝。
+**连接与绑定。** 用户添加个人连接，验证主机密钥，安装/检测 Helper；随后把一个远端目录绑定为当前工作区的远端根。普通 Root 登记会实际连接并验证目录存在性与对象身份，执行前复验 `verifiedTarget`，变化即 `withheld`。只有 Files 的 `stable-path` 能力才是部署断言，不能推广到全部绑定；未登记或已撤销端点拒绝。Helper 安装分阶段记录：远端已安装/已校验与 Host 已登记分别记录；`config-commit` 失败表示远端成功但本地登记失败，不改变已保存连接；不确定结果不重发写操作。
 
 **工具调用。** 每次 `remote_copy` / `remote_bash` 在 Registry 排序准入；复制校验源/目的根、相对路径、大小、暂存与无覆盖发布；命令在已打开且通过最终准入的连接上 spawn，输出与超时有界。取消在最终发布/spawn 前复查；结果不明不重放。
 
@@ -46,12 +46,15 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 
 **Windows 发起端。** 选择 unset / Windows OpenSSH / 一个受信 WSL2 发行版；每个后端独立完成证据链后打开远端授权域。切换分两阶段：部署/证明失败且尚未切换时不写新记录，旧代次继续；用户确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退到旧代次。
 
+**关闭、撤权与清理。** 停用先停止接纳新的 SSH 操作，取消并收束在途传输、连接和 Helper，再按依赖逆序拆除 fiber（sandbox → subprocess → fs → ssh → policy → projections）。`disposeAll()` 幂等，后续与并发重复调用共享同一完成；`open`、`openSftp` 与 `openTransferSftp` 在进入和异步完成后都检查关闭状态，关闭开始后才完成的连接立即释放并拒绝返回。传输先中止并等待收束，随后 Helper 与 SFTP 会话逐项独立清理；单个 Helper、SFTP 会话或 fiber 失败只记录带资源标识的警告，其余资源继续释放。personal 子树等到控制面就绪再挂载；配置保存更新现有管理器；环境授权身份变化只废弃该环境的 SFTP 与 Helper 代次；已无绑定引用的目录 Helper 在撤权复核后回收；其他环境与仍有效目录继续使用已有连接。设置写入走 Host `settings`，行必须通过 `settings.describe()` 读取实时值。
+
 ## 失败与安全边界
 
 - 默认组合不挂工具、不建连接；未挂载时调用为工具不存在。
 - 缺包、错版、平台不符、清单无效、品牌冲突或控制面未就绪时 SSH 缺席；本地 profile 不受影响。
 - 个人凭据由本机 Host 持有；凭据、私钥、socket 票据、原始 SSH 诊断与捕获异常不进入模型上下文、面板投影或日志。业务命令 stdout/stderr 是工具结果，按 64 KiB/路、合计最多 128 KiB 的预览预算返回模型。
 - 复制在缺少无覆盖原语或内容核验时拒绝该方向；只读目的、越界、目标已存在与 local→local 拒绝。
+- 在途远端命令从 spawn 句柄观察 cancel/timeout/授权变化并包含启动确认；owner 通知各 Host 重新准入，1s 复检，单次复检 5.5s 截止；终止原因固定为 `revoked` / `cancelled` / `timeout`，无法确认返回 `unknown` + reconcileId，不重放；启动确认前断连返回 `unknown` 且不发 terminate。
 - Broker 无目录流、Helper 无 fd-bound 列举时浏览失败关闭；不伪造列表。
 - Windows 后端失败不互相回退；部署记录与受信行不接受客户端提交的 pin 或“已部署”事实。
 - 传输层异常折叠为固定错误码，不透传原始 SSH 文本。
@@ -71,4 +74,4 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 - live 证据：`tests/remote-ssh.live.e2e.ts`、`tests/remote-broker.live.e2e.ts`、`tests/remote-journey.live.e2e.ts`（需要部署与凭据，不在普通 CI 默认运行）。
 - 门禁：`pnpm compat:check`、`pnpm test`、`pnpm pack:check`、`pnpm static-ssh-imports`（由测试入口覆盖）。
 
-相关文档：[产品定义](../requirements/product-definition.md)、[SSH 远端需求](../requirements/remote-environments.md)、[SSH 远端合同](../contracts/remote-environments.md)、[Files 浏览合同](../contracts/files-browsing.md)、[控制面参考（历史）](../reference/multi-environment-control-plane.md)、[ADR-0032](../decisions/ADR-0032-upstream-ssh-backend.md)、[ADR-0049](../decisions/ADR-0049-ssh-custody-modes.md)、[ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)。
+相关文档：[产品定义](../requirements/product-definition.md)、[SSH 远端需求](../requirements/remote-environments.md)、[SSH 远端合同](../contracts/remote-environments.md)、[Files 浏览合同](../contracts/files-browsing.md)、[历史归档索引](../reference/historical-archive.md)、[ADR-0032](../decisions/ADR-0032-upstream-ssh-backend.md)、[ADR-0049](../decisions/ADR-0049-ssh-custody-modes.md)、[ADR-0056](../decisions/ADR-0056-windows-ssh-initiator.md)。

@@ -1,14 +1,18 @@
+---
+schema: 1
+id: ADR-0026
+type: adr
+status: accepted
+lang: zh
+date: 2026-10-31
+amends: ["ADR-0025"]
+---
+
 # ADR-0026: Registry 权威后台恢复与故障诊断
 
-## Status
+状态说明：Accepted（合同定案；实现已完成并经 macOS 本机与三平台 CI 验证；真实 dsh-tui soak 暂缓）。本 ADR 在 ADR-0025 合同内增加"降级后自动恢复"的调度与通知保证，不改变 lease、准入、撤权、epoch 或 unknown-state 语义；F4 专项计划 rev.4 经技术评审通过后立项，rev.5 吸收实施前源码审核门的发现（第 8 条）。执行证据按批次记入[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
 
-Accepted（合同定案；实现已完成并经 macOS 本机与三平台 CI 验证；真实 dsh-tui soak 暂缓）。本 ADR 在 ADR-0025 合同内增加"降级后自动恢复"的调度与通知保证，不改变 lease、准入、撤权、epoch 或 unknown-state 语义；F4 专项计划 rev.4 经技术评审通过后立项，rev.5 吸收实施前源码审核门的发现（第 8 条）。执行证据按批次记入[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
-
-## Date
-
-2026-10-31
-
-## Context
+## 背景
 
 ADR-0025 的共享权威服务把恢复做成按需路径：contended、follower 断线、可重试的 `storage-failed` 都汇入 `ensureAuthority()`，但只有用户操作或 `refresh()` 才驱动它——owner 退出后 follower 在下一个操作之前保持降级，满足"保守拒绝"却不满足"无需用户操作即恢复"。F4 技术评审（[专项计划](../plans/completed/2026-10-31-f4-background-recovery.md) rev.1–rev.4）对当前实现做了实机核对，确认恢复引擎本身可复用，但五处缺口会在后台重试下变成真实缺陷：
 
@@ -20,7 +24,7 @@ ADR-0025 的共享权威服务把恢复做成按需路径：contended、follower
 
 Issue #24 的教训是本批的边界条件：后台恢复绝不能再造一个通知反馈循环。
 
-## Decision
+## 决策
 
 1. **唯一恢复入口与结构化重试资格。** 后台重试仍只走 `ensureAuthority()`（`authorityChain` 串行、幂等、`disposed` 检查不变）。降级入口携带结构化分类：`retryable`（acquire 非争用失败、domain open 失败、server listen 失败、follower 连接失败、contended）、`config`（leasePath 缺失/非绝对、介质与锁配置错配，须改配置后重载）、`quarantine`（unknown-state，隔离至重启不变）。不得解析错误文本判资格。
 2. **调度不变量。** 每实例最多一个待执行 timer、一个在飞尝试；下一轮从本轮完成后计时；重复降级通知不重置退避、不叠加排队，并发恢复请求合并；退避约 1s ×2 封顶约 30s ±20% jitter，timer `unref`；可恢复故障持续低频重试不设次数上限；默认开启、patch 行布尔开关可关。`dispose` 使恢复代次失效：清 timer、取消在途握手、拒绝晚到连接（沿用 `connectionGeneration`/`adopted`）。
@@ -32,7 +36,7 @@ Issue #24 的教训是本批的边界条件：后台恢复绝不能再造一个�
 8. **介质绑定校验不得被重试绕过（2026-10-31 实施前审核修订）。** shared 模式的介质/锁绑定校验全部通过后才记录介质；校验失败属于 `config` 类，`ensureAuthority()` 在按需与后台两条路径上都早退。审核在当前源码复现：首次校验失败后第二次调用跳过校验、以错误锁名接管同一介质，得到两个 active owner——后台恢复会把它变成自动触发，因此作为 F4 的阻塞前置项先行修复。同次审核还确定：`openDomain()` 的 active 状态、table 与 epoch 只在提交段赋值（暂存期同步读不得惰性写 cache/scope）；scope 批处理按深度嵌套、仅最外层在 `finally` 中冲刷；follower 逐 key 同步也在同一批处理接缝内应用。细则见专项计划 rev.5。
 9. **诊断面。** 只读 getter 暴露 `{ authorityState, epoch, connectionFailure, recoveryClass, recovery.phase, attempts, nextRetryAt }`；phase 必须区分 waiting / attempting / disabled / requires-restart——quarantine 不得显示为"自动重试中"。状态转换记一条去重日志。
 
-## Alternatives Considered
+## 备选方案
 
 - **心跳期主动故障检测（owner SIGSTOP 而空闲）**：本期排除。无心跳时空闲健康连接不会因对端暂停而关闭，`ensureAuthority` 见健康 client 直接返回；主动检测要新增心跳面，列 F4b 另行决定，不得混入本批验收。
 - **unknown-state 重开对账**：本期保持隔离至重启。single 布局下几乎不可达；重开机制可行但扩合同，列 F4b 另立 ADR。
@@ -41,13 +45,13 @@ Issue #24 的教训是本批的边界条件：后台恢复绝不能再造一个�
 - **独立 daemon（F1）或 daemon 级恢复**：架构分离收益不抵部署复杂度，维持本进程恢复；评审已确认可复用既有入口。
 - **只缓冲 Registry/IPC 通知**：不足以满足提交一致性——scope `subscribe()` 订阅者同样被 `setAdditionalRoots` 同步通知，必须纳入批处理。
 
-## Consequences
+## 后果
 
 降级中的 Host 在可重试故障下自动恢复，不再依赖用户操作；恢复是 best-effort——任何授权仍以当次 admission 为准，文档与诊断面不得写成保证。`multiRootScope` 增加通知批处理接缝，`setAdditionalRoots()` 仍是唯一根写口；`AuthorityClient.connect` 增加内部取消参数；`ensureAuthority` 接受调用来源参数以分流后台 tick 的单次连接尝试（on-demand 保留三次有界循环）。Windows 下 owner 死亡后的残留 semaphore 语义由周期 acquire 天然覆盖（waiter 无需第二次用户操作）。
 
 owner 挂起时单次 tick 仍占 `authorityChain` 约 5 秒（单次连接超时），用户操作可能短暂排队；这是接受的上限。心跳与 unknown-state 重开留作 F4b 候选。Phase 1 前置修复（真值签名、暂存与提交、去重、握手取消、资格分类）独立可合入且各带"先红后绿"回归；调度器、投影同步、诊断面与多进程/平台验收随后。未通过验收前不得宣称能力已实现。
 
-## Related Documents
+## 相关文档
 
 - [F4 专项计划](../plans/completed/2026-10-31-f4-background-recovery.md)：评审记录、设计与验证表
 - [共享服务架构与协议](../architecture/registry-authority-service.md)

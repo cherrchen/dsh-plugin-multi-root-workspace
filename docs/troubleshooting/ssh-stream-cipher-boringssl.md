@@ -52,7 +52,7 @@ DSH Desktop / Electron 运行时；POSIX 与 Windows 发起端均可能受影响
 - 记录里的 `integrity` 仍是 2，`helperPath` 仍指向 `helper-entry.mjs`，所以重装不会改变 `bindingDigest`，已登记 Root 不会变成 `withheld`，也不需要重新登记。
 - 旧 Helper 没有 v3 入口时，Desktop 会报 `helper-outdated`：在对应连接卡片上重新点「安装 Helper」即可；Node Host 不受影响。
 
-决策与备选方案见 [ADR-0051](../decisions/ADR-0051-ssh-stream-psk-boringssl-fallback.md)，当前配置语义见 [SSH 远端环境参考](../reference/ssh-remote-environments.md#helper-安装与密码访问密钥引导)。
+决策与备选方案见 [ADR-0051](../decisions/ADR-0051-ssh-stream-psk-boringssl-fallback.md)，当前配置语义见 [SSH 概览](../guide/user/ssh-remote-overview.md) 与 [协议参考](../reference/protocols-and-interfaces.md)。
 
 ## 验证与回退
 

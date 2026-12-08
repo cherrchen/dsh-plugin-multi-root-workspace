@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "path": "AGENTS.md",
+  "maxBytes": 16384,
+  "maxEffectiveLines": 180,
+  "maxLineBytes": 800,
+  "tokenEstimate": {
+    "method": "cjk+ceil(non-cjk/4)",
+    "warnAbove": 4000
+  },
+  "effectiveLineDefinition": "non-empty lines after trimming; fenced code and prose both count",
+  "forbidNestedAgents": true,
+  "forbidHtmlComments": true,
+  "rationale": "The always-loaded entry point must stay small enough to leave context for the task. 16 KiB is about 4k estimated tokens and leaves ~35% headroom over the 2026-12-08 rebaseline (10,671 bytes / 71 lines). The 180-line and 800-byte-per-line limits prevent long-line merging; nested AGENTS.md is rejected to prevent moving forced content elsewhere. The token estimate is advisory, not a hard gate."
+}

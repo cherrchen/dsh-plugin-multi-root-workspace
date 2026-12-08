@@ -21,9 +21,15 @@ date: 2026-12-08
 
 active：
 
+- [文档重写外部审计：范围与执行计划](./active/2026-12-08-documentation-rebaseline-external-audit.md)
+- [AGENTS.md 精简与 ADR Schema 治理收口](./active/2026-12-08-agents-adr-governance-consolidation.md)
+- [Rebaseline 收尾与 Legacy 清理（阶段 4.5）](./active/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
 - [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 多执行环境实施与验证](./active/2026-11-06-multi-environment-gates.md)
+
+历史总账（已关闭，保留在 `active/` 作为 provenance；完成状态见[计划关闭报告](../reports/2026-12-08-plan-closure-batch.md)）：
+
 - [Windows SSH 发起端阶段交付报告](./active/2026-11-25-windows-ssh-initiator-report.md)
 - [Windows Host SSH 发起端：OpenSSH 与 WSL](./active/2026-11-25-windows-ssh-initiator.md)
 - [SSH 远端 Files 浏览功能对齐](./active/2026-11-28-remote-file-browsing-parity.md)

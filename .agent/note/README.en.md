@@ -1,61 +1,36 @@
+---
+schema: 1
+id: index-agent-note
+type: index
+status: current
+lang: en
+date: 2026-12-08
+source_sha256: 56d98d71bad7488a7dd8af7000aedb8b7adfcf1d0298036dc32af67f2bdc70ff
+---
+
 # Agent Notes
 
-中文：[README.md](./README.md)
+[中文](./README.md) ｜ [English](./README.en.md)
 
-This directory is where Coding Agents progressively deposit durable project knowledge.
+## Purpose
 
-## What Belongs Here
+This directory holds project knowledge a future Coding Agent is likely to rediscover at high cost. It contains only durable, non-obvious facts: no chat logs, scratchpads, temporary TODOs, or task diaries.
 
-- Repository observations;
-- Recurring implementation patterns;
-- Compatibility notes;
-- Upstream integration notes;
-- Migration context;
-- Important facts that Agents tend to rediscover repeatedly;
-- Long-lived code archaeology results.
+## Document index
 
-The core test:
+Current knowledge:
 
-> Only knowledge that future Agents are likely to need again, and that is costly to rediscover, belongs here.
+- [DSH compatibility operating rules](./dsh-compat-operating-rules.md): the single support-matrix source, gated rows and tests, `confine` shape preservation, structural probes, the upgrade lane, and journey-smoke traps.
 
-## Current State
+Historical measurements and point-in-time material (preserved as written; not current rules):
 
-- [dsh-compat-contract.en.md](./dsh-compat-contract.en.md) — the DSH compatibility contract: the allowlist's single source of truth, how the `multiRootCompat` gate affects tests, `confine`'s shape-preserving sync/async adapter, the rules for `src/compat/`, how to use the upgrade lane, and two quiet traps already stepped in.
-- [windows-deny-broker-packaged-child.en.md](./windows-deny-broker-packaged-child.en.md) — the B9 Windows deny broker's MSIX-alias trap: Store `pwsh.exe` launched through an execution alias gets a package-identity token, and `NtCompareTokens` fails closed; includes the minimal reproduction matrix and candidate fixes.
-- [remote-binding-capability-checklist.en.md](./remote-binding-capability-checklist.en.md) — the checklist for adding an SSH remote binding capability: how to classify actions, pairings, and deployment assertions; the full change map from strict wire schemas through manifest/digest/verifier/runtime admission and every editing surface; plus the `directoryListing` case study and recurring omissions.
+- [DSH compatibility contract (historical measurements)](./dsh-compat-contract.md): per-release observations from 0.1.5 → 0.2.3 and the quiet traps.
+- [SSH remote binding capability checklist](./remote-binding-capability-checklist.md): the end-to-end checklist for adding a binding capability and the commonly missed spots.
+- [Windows deny broker packaged child](./windows-deny-broker-packaged-child.md): the historical MSIX alias token-mismatch diagnosis; the current entry is `docs/troubleshooting/windows-deny-broker-packaged-child.md`.
 
-## What Does Not Belong Here
+## Maintenance
 
-- Chat log backups;
-- Scratchpads;
-- Chain of Thought;
-- Temporary TODOs;
-- Per-task journals.
-
-## Bilingual Requirement
-
-Every formal document in this directory must be maintained bilingually:
-
-```text
-<name>.md       canonical Chinese version
-<name>.en.md    English companion
-```
-
-For example, a future document might be:
-
-```text
-upstream-integration.md
-upstream-integration.en.md
-```
-
-When updating either version, check whether the other needs to be synchronized; in case of conflict, the Chinese version prevails.
-
-Do not create empty `.en.md` files automatically; create both files only when a document is established as formal knowledge.
-
-## Naming Convention
-
-Use lowercase kebab-case, for example:
-
-```text
-<topic>.md
-```
+- New notes use `.agent/templates/note.md`; one topic per file, Chinese is canonical, and a formal note needs an English peer with a matching `source_sha256`.
+- Keep current rules separate from historical measurements: preserve historical measurements as written and never refresh old hashes; write current rules as schema v1 notes.
+- When knowledge duplicates a `docs/` owner, keep one home and link the owner for current protocols, configuration, or behavior.
+- Run `pnpm docs:check` after changes.

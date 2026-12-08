@@ -1,14 +1,18 @@
+---
+schema: 1
+id: ADR-0006
+type: adr
+status: accepted
+lang: zh
+date: 2026-09-12
+amended_by: ["ADR-0044"]
+amends: ["ADR-0005"]
+---
+
 # ADR-0006: 客户端 UI 复刻宿主原生样式（宿主 token，插件零硬编码颜色）
 
-## Status
+## 背景
 
-Accepted（2026-09-13 修订：放开 ui-primitives 展示型组件的直接 import，见决策 6；2026-11-16 修订：side-footer 触发器的图标与两代几何配方由 [ADR-0044](./ADR-0044-sidebar-footer-row-alignment-and-coexistence.md) 修订，本文决策 3 的侧栏触发器几何与决策 6 的 `IconFolderClose16` 条款不再作为现状依据；同日另一修订：确认层 `Modal` 与瞬时 `Toast` 可直接 import，见决策 7）
-
-## Date
-
-2026-09-12（修订 2026-09-13；2026-11-16）
-
-## Context
 
 M3 交付的面板 UI（侧栏 footer 触发器 + 工作区目录对话框）最初用内联样式实现，颜色是硬编码值（`rgba(127,127,127,…)` 灰阶、`crimson`、`darkorange`、`canvas` 系统色）。对照宿主原生界面（侧栏"设置"行、原生 Modal/设置对话框）可见明显偏差：边框卡片感 vs 原生的无底框行、无 hover 反馈、无遮罩模糊、直角矩形 vs 原生大圆角，且完全不适配宿主的明暗主题。
 
@@ -18,7 +22,7 @@ M3 交付的面板 UI（侧栏 footer 触发器 + 工作区目录对话框）最
 2. **上游官方规则**（`deepseek-harness/docs/web-styling.md`）：特性组件只消费 `--dsw-alias-*` 语义 token；不复制静态调色板值、不写字面色；插件 CSS 中不得出现主题选择器（`body[data-ds-dark-theme]` 覆盖是被禁止的——alias token 自己会切换）。
 3. **内联样式表达不了原生观感**：hover 底色、`:focus` 聚焦描边、`backdrop-filter` 遮罩模糊都依赖伪类与属性，内联 style 对象做不到。
 
-## Decision
+## 决策
 
 1. **样式机制 = 插件自注入一张样式表**：`src/client/styles.ts` 导出 CSS 文本，client 入口在 `ctx.effect` 中幂等注入 `<style id="multi-root-workspace-styles">`，插件卸载时随 effect 移除。组件只挂 `mrfw-` 前缀类名，不再写内联样式。仍不引入 CSS 管线与组件库依赖——一张纯文本样式表保持了出树包零构建侧依赖的形态。
 2. **颜色零硬编码**：样式表中每个颜色都是 `var(--dsw-alias-*)` / `var(--ds-*)`，**不带静态色 fallback**（与上游特性组件一致；若某组合未加载 ui-theme，宿主自己的组件同样退化，插件不单独兜底）。
@@ -34,7 +38,7 @@ M3 交付的面板 UI（侧栏 footer 触发器 + 工作区目录对话框）最
 
 7. **（2026-11-16 修订，由 [ADR-0045](./ADR-0045-worktree-cleanup-panel-ui.md) 触发）确认层 Dialog 与瞬时 Toast 直接 import ui-primitives**：覆盖在面板上的确认层使用 `Modal`、info 级瞬时提示使用 `Toast`，均从 `@deepseek-ai/dsh-client-ui-primitives` import。这是对既有事实的追认：面板的只读→读写升级确认层自 2026-10-12 的 P8 起已使用 primitives `Modal`，Worktree 建议覆盖层使用 `Modal`/`Button`（ADR-0039 第二十一/二十二次修订），Files 页接管提示使用 `Toast`（ADR-0015 修订）。决策 6 的边界据此修订为：**已由实机目检覆盖的 `Modal`/`Toast` 可继续直接使用（jsdom 使用桩，journey smoke 不做 UI 渲染）；新引入的其他结构组件仍需逐案核实宿主上下文**。`Modal` 负责遮罩、焦点陷阱与 Escape，`Toast` 负责瞬时呈现与 `holdMs` 到期后的 `onDone`；插件不改写它们的内部样式，只通过 `className`、文案与回调使用；面板的胶囊动作按钮仍用本 ADR 决策 3 的自绘 `Action`，本次不扩大 `Button` 的使用面。Worktree 建议覆盖层既有的 primitives `Button` import 属于 ADR-0039 已实施的例外，本修订只追认事实，不把它推广为面板通用控件。
 
-## Alternatives Considered
+## 备选方案
 
 | 方案 | 否决理由 |
 | --- | --- |
@@ -44,14 +48,14 @@ M3 交付的面板 UI（侧栏 footer 触发器 + 工作区目录对话框）最
 | 深引 `ui-primitives` 的 Button/Modal 组件 | 组件库身份不是出树包可假设的运行时服务；结构组件的上下文依赖（portal 容器、主题 provider）无法逐值核实。2026-09-13 起收窄为"仅结构组件"——展示型组件（图标、Menu）已由决策 6 放开。2026-11-16：`Modal`/`Toast` 的既有使用由决策 7 正式追认，新结构组件仍逐案核实 |
 | 自绘下拉菜单与逐个复制图标 SVG path | 与宿主的字形/交互随时间漂移，且 Menu 的定位、pointer grace、键盘导航属可观察行为，复刻成本高于直接 import 一个已 seed 的平台词 |
 
-## Consequences
+## 后果
 
 - 面板观感由宿主 token 决定：明暗主题、以及未来宿主调色板调整都自动跟随，本仓库不再维护任何颜色常量。
 - 样式表是类名与 token 名之间的**本地耦合面**：若上游重命名 alias token，面板颜色会退化为浏览器默认——这与上游特性组件同命运，属可接受风险；升级 smoke 时应目检面板两个主题下的渲染。
 - `<style>` 注入点在 `document.head`，不触碰 `document.body`（cordis 插件开发规范的禁区是 body 内联样式）。
 - `wide` 转发依赖 slot 框架把 owner props 传给注册组件这一公开行为；若某运行时不传，触发器保持 wide 形态，功能不受影响。
 
-## Related Documents
+## 相关文档
 
 - [ADR-0005 出树 client 半部的通道与落点](./ADR-0005-out-of-tree-client-transport.md)（样式机制的先前决策，已被本 ADR 修订）
 - [架构文档 §7](../architecture/multi-root-workspace.md)

@@ -86,7 +86,7 @@ date: 2026-12-08
 
 - [产品定义](../requirements/product-definition.md)：产品边界与稳定承诺。
 - [根注册表合同](./root-registry.md)：持久化、校验、生命周期与多 Host 准入细节。
-- [本地核心架构](../architecture/local-workspace.md)：provider 替换、scope 与消费方结构；旧 [历史架构](../architecture/multi-root-workspace.md) 为审计基线。
+- [本地核心架构](../architecture/local-workspace.md)：provider 替换、scope 与消费方结构；旧架构归档见[历史归档索引](../reference/historical-archive.md)。
 - [Registry authority 架构](../architecture/registry-authority-service.md)：共享存储、IPC 与接管。
 - [ADR-0013](../decisions/ADR-0013-per-root-and-per-tool-access.md)：三态访问与工具上限。
 - [ADR-0017](../decisions/ADR-0017-three-state-root-access-and-sandbox-modes.md)：跨 SandboxMode 的根访问语义。

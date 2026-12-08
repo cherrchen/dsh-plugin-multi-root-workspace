@@ -1,14 +1,16 @@
+---
+schema: 1
+id: ADR-0005
+type: adr
+status: accepted
+lang: zh
+date: 2026-09-12
+amended_by: ["ADR-0006","ADR-0008"]
+---
+
 # ADR-0005: 出树 client 半部的通道与落点
 
-## Status
-
-Accepted
-
-## Date
-
-2026-09-12
-
-## Context
+## 背景
 
 M3 要给插件加浏览器半部（Workspace Folders 面板），它必须和 host 半部交换数据。架构文档 §7 原先设想用 Typert 远程命名空间 `multiRootWorkspace`，并接入 `sidebar.workspaces.directoryFlow` 两个 picker 洞。实施前实测否掉了这两条：
 
@@ -18,7 +20,7 @@ M3 要给插件加浏览器半部（Workspace Folders 面板），它必须和 h
 4. **两个上游运行时的 slot 面不同**：pin 的 `0.1.5-rc.2` 有 `sidebar.panellist`（list）与 keyed `main` 面板；当时已安装的桌面运行时 `0.1.2-rc.1` 只有 `sidebar.brand.*` / `sidebar.workspaces` / `sidebar.settings` / `sidebar.footer.action`。`sidebar.workspaces` 是 `single` 且已被 WorkspaceBrowser 占用，不能"加一项"。（**注**：`0.1.2-rc.1` 后来不在支持矩阵内，见 [ADR-0009](./ADR-0009-dsh-compat-contract.md)；本条作为当时的取证记录保留，结论不变——面板落在两个受支持版本共有的 `sidebar.footer.action` 上。）
 5. **公开且两版都有的通道确实存在**：Connection RPC——host 侧 `ctx.connection.rpc.handle(channel, handler)`，client 侧 `connection.rpc.call(channel, endpoint, payload)`。已发布的外部插件 `@dsh-electron/dsh-plugin-git@0.2.0` 用的就是它；`0.1.5-rc.2` 与 `0.1.2-rc.1` 都提供该 API。
 
-## Decision
+## 决策
 
 1. **通道 = Connection RPC 通道**，channel 固定 `/multi-root-workspace`，端点为 `list` / `add` / `remove` / `alias` / `move` / `reveal`。host 侧只在组合里同时存在 `connection` 与 `webServer` 时挂载（软注入），且服务必须从**根上下文**读取——cordis 的属性访问从插件 fiber 只能看到该 fiber 自己注入的服务，`rpc.handle` 内部解析 `webServer` 需要共享服务 store（详见 [故障排查：面板 HTTP 405](../troubleshooting/panel-channel-http-405.md)）；client 侧通过 `ctx.get('connection')` 取用。**不使用 Typert 远程命名空间**：它的契约生成与 client 装配都要求上游参与，出树形态下会退化成本地手写 wire 描述符，违反 ADR-0002 的"只依赖公开面"。
 2. **面板落点 = `sidebar.footer.action`（list/root）+ 自绘对话框**。理由是两个运行时的交集只有一个 additive 的侧栏座位；面板是纯 React 组件，不引组件库、不新增 CSS 管线，因此不需要与宿主共享任何运行时身份。`sidebar.panellist` + `main` 的"全屏面板"升级留待只支持 0.1.5 时再做。（样式机制后续由 [ADR-0006](./ADR-0006-client-ui-host-tokens.md) 修订：内联样式改为注入样式表、消费宿主 `--dsw-*` token。）
@@ -27,7 +29,7 @@ M3 要给插件加浏览器半部（Workspace Folders 面板），它必须和 h
 5. **失败按 code 本地化**：通道返回 `{ ok: true, value } | { ok: false, error: { code, message, details } }`，code 取自根词汇表（`not-absolute`/`missing`/`duplicate`/`nested`/…）；面板按 code 查自己的双语词典，host 的 message 只作兜底。
 6. **client 制品的形状照抄上游模块加载器协议**：CJS 闭包工厂（`window.__ModuleLoader__.load({ id, factory: (require) => … })`）、`exports.apply` / `exports.inject`、外部依赖只允许两个运行时都 seed 的平台词（react / react-dom / cordis / client-store / ui-slots / ui-primitives），其余全部内联。build 由本仓库自己的 tsdown 双配置完成（上游的 `clientBundle` preset 未发布且以 monorepo 布局为前提）。
 
-## Alternatives Considered
+## 备选方案
 
 | 方案 | 否决理由 |
 | --- | --- |
@@ -39,7 +41,7 @@ M3 要给插件加浏览器半部（Workspace Folders 面板），它必须和 h
 | 面板通过自建 HTTP 路由 + `fetch` 取数 | 需要依赖 shell 的 `__DSH_TRANSPORT__` 内部全局与路由信任细节，属于非公开缝；Connection 通道已经把这一切做完了 |
 | 让 host 半部直接调 `directoryPicker` 的 `pick` 给面板用 | `pick` 是 host 显示器上的 OS 选择器，远程浏览器场景会弹在错误的那台机器上；browse capability 才是远端形态，而那是客户端对话框 |
 
-## Consequences
+## 后果
 
 - 面板与 host 之间是一份**本地契约**（`src/contract.ts`），双方各自编译、客户端内联。上游若将来提供出树的 remote 贡献注册表，迁移路径是"把 `command.ts` 里的 `rpc.handle` 换成 `TypertRemoteService` + 生成的 `/remote`，客户端换成 `ctx.remote.$mount`"，面板组件与端点语义不变。
 - 面板只在组合里有 `connection`（web profile）时出现；headless 上该行仍然挂载，但只注册命令。
@@ -47,7 +49,7 @@ M3 要给插件加浏览器半部（Workspace Folders 面板），它必须和 h
 - Connection 通道的授权就是浏览器的 loopback/Host/Origin 信任栅栏（无令牌）；这与上游所有 client 插件一致，插件不额外引入鉴权。
 - client 半部因此必须自带双语词典与自己的词典 parity 测试（上游的 i18n 门禁只扫它自己的目录）。
 
-## Related Documents
+## 相关文档
 
 - [M3 开发计划](../plans/completed/2026-09-12-m3-root-registry-command-and-ui.md)
 - [架构文档 §7](../architecture/multi-root-workspace.md)

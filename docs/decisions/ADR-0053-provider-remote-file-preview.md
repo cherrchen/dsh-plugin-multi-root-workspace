@@ -1,8 +1,16 @@
+---
+schema: 1
+id: ADR-0053
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-27
+amended_by: ["ADR-0054"]
+---
+
 # ADR-0053：按 Provider 分派的远端文件预览
 
-## 状态
-
-Proposed，2026-11-27。实现与验收见[配套计划](../plans/completed/2026-11-27-provider-remote-file-preview.md)，接受与否由维护者决定；实施已随 PR [#81](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/81)（`4ea9312`）合入 `main`，并随 `v0.1.25-beta.2` 发版；签发范围随后由 PR [#82](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/82)（`48f3205`）扩至完整 `SUPPORTED_SSH_RELEASES`，随 `v0.1.25-beta.3` 发版；冻结合同见 [remote-file-preview](../architecture/remote-file-preview.md)。承接 [ADR-0052](ADR-0052-provider-file-browsing.md)（远端浏览身份/权威/传输分层，不改写）。范围扩展（Proposed，2026-11-28）：行菜单、侧栏／浮窗目的地、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 承接，已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main` 并随 `v0.1.25-beta.4` 发版；仅取代本 ADR 的「无搜索／无下载」范围排除句，预览读取与授权合同不改写。
+实现与验收见[配套计划](../plans/completed/2026-11-27-provider-remote-file-preview.md)。**2026-12-08 追溯接受（原 Proposed 2026-11-27）**；实施已随 PR [#81](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/81)（`4ea9312`）合入 `main`，并随 `v0.1.25-beta.2` 发版；签发范围随后由 PR [#82](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/82)（`48f3205`）扩至完整 `SUPPORTED_SSH_RELEASES`，随 `v0.1.25-beta.3` 发版；冻结合同见 [remote-file-preview](../architecture/remote-file-preview.md)。承接 [ADR-0052](ADR-0052-provider-file-browsing.md)（远端浏览身份/权威/传输分层，不改写）。范围扩展（ADR-0054，2026-12-08 追溯接受）：行菜单、侧栏／浮窗目的地、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 承接，已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main` 并随 `v0.1.25-beta.4` 发版；仅取代本 ADR 的「无搜索／无下载」范围排除句，预览读取与授权合同不改写。
 
 ## 背景
 
@@ -22,7 +30,7 @@ ADR-0052 交付了 SSH 远端根的只读目录浏览，并在 `WorkspaceFilesPr
 6. **预算与渲染**：共享引用计数租约；≤8 资源记录 / ≤4 Viewer 内容 / ≤2 在途读；Markdown ≤128 KiB/4096 节点安全 AST；无图片/主动内容/HTML/SVG 渲染（源码回退）；无编辑/watch/搜索/diff/下载/同步。
 7. **界面边界**：Viewer 的外观与基础操作对齐宿主文档预览，但只作为插件独立实现的视觉适配；不得 fork/挂载上游 Viewer 的内部组件树或状态机，不实现 Host handoff/`open-in-app`。可复用宿主公开 primitives（如 `PathLabel`、`Menu`、`CodeBlock`），缺席时降级而不改变读取与授权合同。
 
-## 备选方案（已拒绝）
+## 备选方案
 
 - **临时文件 + 本地 Viewer**：远端字节落盘再交给本地路径 Viewer——引入落盘/清理/生命周期与本地路径身份泄漏，违背"无落盘、无本地 API"边界。
 - **覆盖/复用原生 Viewer fork**：fork 上游 Viewer 组件——把上游内部 API 当稳定面维护，违反"无上游修改/原生 Viewer fork"。
@@ -30,7 +38,7 @@ ADR-0052 交付了 SSH 远端根的只读目录浏览，并在 `WorkspaceFilesPr
 - **SSH 直接旁路 broker/预算**：预览直开 SFTP 绕过 Registry 准入与 channel 预算——破坏逐次有序准入与 owned-channel 封顶。
 - **默认 Base64 JSON 载荷**：内容以 base64 放进 JSON——放大约 33% 线体积并绕过 Connection 既有 binary attachment 校验/还原路径。
 
-## 安全与运行时后果
+## 后果
 
 - 全链路只读：无编辑、无回写、无 watch、无轮询；取消/关闭经 tab signal 中止自有通道。
 - 个人托管支持路径外（其他 transport/custody）一律 fail closed；未知 `preview` 提示值只丢预览。
@@ -38,7 +46,7 @@ ADR-0052 交付了 SSH 远端根的只读目录浏览，并在 `WorkspaceFilesPr
 - 资源地址不透明：无持久化身份查找、凭据、权威摘要或内容；泄露一个地址不等于泄露目标。
 - 预算全部有界（2 MiB 内容、128 KiB 块、65 次 READ、2 并发、20 s 截止、8 记录、4 视图、16 租约）；文件级失败不逐出树；Host 永不回传原始异常/路径/授权材料。
 
-## 链接
+## 相关文档
 
 - 冻结合同：[remote-file-preview](../architecture/remote-file-preview.md)
 - 前置：[ADR-0052](ADR-0052-provider-file-browsing.md)、[file-browsing-providers](../architecture/file-browsing-providers.md)

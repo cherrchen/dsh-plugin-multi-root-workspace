@@ -92,6 +92,5 @@ allowBuilds:
 - [用户指南索引](./README.md)：按功能拆分的操作说明。
 - [产品定义](../requirements/product-definition.md)：能力分层与平台范围。
 - [本地核心架构](../architecture/local-workspace.md)：组合行与 provider 替换。
-- [构建、测试与发版门禁](../development/build-test-release.md)：从源码构建、测试与发版门禁。
-- [详细开发工作流（历史/审计基线）](../development/plugin-development-workflow.md)：逐版本矩阵与平台细节。
+- [构建、测试与发版门禁](../development/build-test-release.md)：从源码构建、测试、发版与升级流程。
 - [发版流程](../development/release-workflow.md)：版本、tag 与发布。

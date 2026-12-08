@@ -1,8 +1,16 @@
+---
+schema: 1
+id: ADR-0054
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-28
+amends: ["ADR-0052","ADR-0053"]
+---
+
 # ADR-0054：SSH 远端 Files 浏览功能对齐
 
-## 状态
-
-Proposed，2026-11-28。P2–P6 已实现，并在现有 SSH 支持矩阵通过真实 DSH Web + OpenSSH 验收；Desktop 原生对话框尚未实测。实施已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main`，并随 `v0.1.25-beta.4` 发版（P8 判定 PASS WITH LIMITATIONS）。证据与验收范围见[配套计划](../plans/active/2026-11-28-remote-file-browsing-parity.md)，接受与否由维护者决定。本 ADR 不创建 tag、不改版本号、不改兼容与 peer 矩阵。承接 [ADR-0052](ADR-0052-provider-file-browsing.md) 与 [ADR-0053](ADR-0053-provider-remote-file-preview.md)：仅扩展两者「无行菜单／无搜索／无下载」的范围声明，保留原有列举、预览与授权合同。
+P2–P6 已实现，并在现有 SSH 支持矩阵通过真实 DSH Web + OpenSSH 验收；Desktop 原生对话框尚未实测。实施已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main`，并随 `v0.1.25-beta.4` 发版（P8 判定 PASS WITH LIMITATIONS）。证据与验收范围见[配套计划](../plans/active/2026-11-28-remote-file-browsing-parity.md)。**2026-12-08 追溯接受（原 Proposed 2026-11-28）**。本 ADR 不创建 tag、不改版本号、不改兼容与 peer 矩阵。承接 [ADR-0052](ADR-0052-provider-file-browsing.md) 与 [ADR-0053](ADR-0053-provider-remote-file-preview.md)：仅扩展两者「无行菜单／无搜索／无下载」的范围声明，保留原有列举、预览与授权合同。
 
 ## 背景
 
@@ -22,21 +30,21 @@ ADR-0052 交付了 SSH 根的只读列举，ADR-0053 交付了普通文件行的
    `.gitignore` 和 `.git/info/exclude` 随 Git 仓库边界重置，嵌套仓库继续继承外层的 `.ignore` 和 `.rgignore`。忽略规则的显式放行可以使默认隐藏的条目参与搜索。远端排除路径按 POSIX 拼写保存，每个根最多启用 64 条，与 RPC 合同一致。
 6. **生命周期**：捕获的 target 值对象即 owner 身份（WeakMap 键），宿主注册表原样回传；owner 中止只关闭 `active` 快照仍指向该 value 的弹出；解析信号中止只摘除本次 owner 监听；动作运行守卫使用 owner/登记/当前 Session——绝不用宿主在运行动作前已中止的解析信号。被取代的 resolver 不提供动作。
 
-## 备选方案（已拒绝）
+## 备选方案
 
 - **复用本地 `file`/`directory` 目标**：本地贡献会把远端行当本地文件解析——`workspaceFiles.stat` 与 `resolveWorkspacePath` 会拿远端路径查本地盘，可能命中同名的主根文件；专用目标把远端行完整隔离在自己的贡献里。
 - **target 内嵌绝对远端路径**：省一次 `RemotesView` 复核——但捕获时的路径在授权换代后即成陈旧事实，剪贴板会写出当前授权已不覆盖的拼写；复制必须按最新服务端视图推导。
 - **复用 `remote_copy` 下载**：模型面向的复制通道的端点声明与预算为模型流量设计，且把字节交给 Host 侧目的地；下载 UI 需要的是浏览器/原生保存落点，语义不同。
 - **远端 rg/exec 搜索**：最快最准——但引入远端命令执行面，直接越出「无远端命令、复用 owned SFTP」的边界。
 
-## 安全与运行时后果
+## 后果
 
 - 菜单行不会暴露超出列举授权的内容：复制只写路径拼写、打开走既有不透明记录；`browseAuthorization` 代次不匹配即整个贡献拒答。
 - 行可点性不升格可打开性：`menuOnlyRows` 只让无预览根的携带菜单的行保持可达，主点击仍经 `preview.canOpen` 收口；本地路径行为逐字不变。
 - 特殊文件（FIFO 等）保持惰性 `other` 行——无打开、无菜单；已知宿主自身对被监视根里的 FIFO 在 `fs.watch` 启动期阻塞（P0 夹具证据），远端行不做任何触碰。
 - 授权/预算边界逐条落入 Host 合同：`fileDownload` 与 `fileSearch` 均为独立默认关闭断言；未声明即 fail closed；全部预算有界；结果只在最终有序准入后发布。
 
-## 链接
+## 相关文档
 
 - 配套计划：[2026-11-28-remote-file-browsing-parity](../plans/active/2026-11-28-remote-file-browsing-parity.md)
 - 前置：[ADR-0052](ADR-0052-provider-file-browsing.md)、[ADR-0053](ADR-0053-provider-remote-file-preview.md)、[ADR-0041](ADR-0041-additional-root-workspace-search.md)、[ADR-0042](ADR-0042-additional-root-row-context-menus.md)、[ADR-0043](ADR-0043-additional-root-preview-navigator-search.md)

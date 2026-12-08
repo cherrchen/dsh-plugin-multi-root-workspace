@@ -1,8 +1,17 @@
+---
+schema: 1
+id: ADR-0033
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-06
+---
+
 # ADR-0033：显式选择远端构建环境及可承诺的隔离范围
 
-**状态** Accepted · 2026-11-06。已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
+已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
 
-## 背景（Fact）
+## 背景
 
 Issue 原场景包含 Windows 工具链、Ubuntu 编译器和设备运行时；本期由 Linux/macOS 上的 DSH 负责 Session 和执行准入，构建命令在已验证的 Linux/macOS 目标上运行。Windows 发起端的范围见[平台决议](./ADR-0030-environment-and-root-identity.md)。上游 SSH 组合让 fs、sandbox 和 subprocess 全部指向一个远端；本地 process fence 依赖本机服务与方言。Remote Helper 提供预留、流连接、至多启动一次、退出等待及 lease 清理。某次管理请求超时和构建执行超时是两种不同事件。[上游 SSH 子系统](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/docs/subsystems/ssh.zh.md)
 
@@ -20,12 +29,16 @@ Issue 原场景包含 Windows 工具链、Ubuntu 编译器和设备运行时；�
 
 **凭据逃逸是部署前提。** 即使 `remote_bash` 自身受限，只要本地原生 bash / PTC 或远端构建进程能读取部署私钥、使用 SSH agent/ControlMaster socket、改写 SSH config 或 Helper，就能绕开它。用于正式受限声明的部署必须隔离该账户/代理、socket、配置、可执行文件与网络入口，禁用凭据转发，并用真实子进程尝试直接登录或复用连接。对用户自行持有且对本地 Full-access 可用的其他身份，产品不能声称控制所有 SSH 访问。无法隔离本插件使用的身份时，拒绝注册这项能力。
 
-## 备选与待证
+### Windows 发起端开发（2026-11-25）
+
+后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+
+## 备选方案
 
 - 可让每个 profile 全程在同一远端运行；适用于对照试验，代价是切换 Session。可向上游提议显式、可持久化的 per-operation ExecutionContext，覆盖 session restore、子 Agent、PTY/PTC、LSP、后台任务的路由、取消和审计；公共接缝成熟前保留显式工具。
 - 排除根据 cwd、命令中的 cd/路径或上一次调用来推断主机，尤其两个并发 Agent 可以在不同环境有完全相同的 cwd。排除用 ssh2/CLI 的裸 exec 声称根内执行。
 - **安全证明与回滚**：在构建机让 shell 用绝对路径、重定向、子进程写只读/根外哨兵，检查文件实际内容；模拟 prepare 后撤权、启动后断线、输出背压和后代延迟退出。工具关闭时先撤销新启动，再处置既有 handle，向用户保留已确认/未知的最终结果。证明不足时保留已验收的复制能力，构建由操作员独立完成。
 
-## Windows 发起端开发（2026-11-25）
+## 后果
 
-后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+本 ADR 未单列后果；影响与边界见“决策”与“备选方案”。

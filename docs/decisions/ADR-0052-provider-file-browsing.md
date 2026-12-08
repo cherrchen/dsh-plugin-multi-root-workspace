@@ -1,8 +1,16 @@
+---
+schema: 1
+id: ADR-0052
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-24
+amended_by: ["ADR-0054"]
+---
+
 # ADR-0052：按 Provider 分派的文件树浏览
 
-## 状态
-
-Proposed，2026-11-24。实施计划见[配套计划](../plans/completed/2026-11-24-provider-remote-file-tree.md)；接受与否由维护者在 P1 合同评审时决定。实施已随 PR [#80](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/80)（`03762a2`）合入 `main`，并随 `v0.1.25-beta.1` 发版。范围扩展（Proposed，2026-11-28）：行菜单、侧栏／浮窗打开、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 承接，已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main` 并随 `v0.1.25-beta.4` 发版；仅取代本 ADR 的「无行菜单／无搜索／无下载」范围排除句，读取与授权合同不改写。
+实施计划见[配套计划](../plans/completed/2026-11-24-provider-remote-file-tree.md)。**2026-12-08 追溯接受（原 Proposed 2026-11-24）**；实施已随 PR [#80](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/80)（`03762a2`）合入 `main`，并随 `v0.1.25-beta.1` 发版。范围扩展（ADR-0054，2026-12-08 追溯接受）：行菜单、侧栏／浮窗打开、路径复制、另存为与根内搜索由 [ADR-0054](ADR-0054-remote-file-browsing-parity.md) 承接，已随 PR [#84](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/84)（`1c72019`）合入 `main` 并随 `v0.1.25-beta.4` 发版；仅取代本 ADR 的「无行菜单／无搜索／无下载」范围排除句，读取与授权合同不改写。
 
 ## 背景
 
@@ -71,7 +79,7 @@ Host 计划新增严格独立的 `remoteFiles.list` 端点（不复用 `workspac
 - **借 `tools/execute` 派发做浏览授权。** 浏览不是模型工具调用，假工具名既污染 `toolAccess` 语义也无对应 `exec.name`；选择显式 UI 只读准入入口。
 - **为远端做伪 watch（轮询/一次性 ready）。** 伪流会让 DirectoryNode 的「watch-ready 才消费」语义失真，且掩盖「无流」真相；选择显式初始读。
 
-## 影响
+## 后果
 
 - 树、搜索、导航键控从「路径」改为「RootRef + 授权代次」：本地三键（session、tab/pane、根）保持等价语义，远端获得互不串扰的状态空间。
 - Provider 端口是本地 fork 与远端实现之间唯一的接缝：本地 API 拼写不变保证旧宿主与主根零变化，远端能力差异（无 watch、无 search）在端口上以「缺省即无流/无面」表达。
@@ -79,7 +87,7 @@ Host 计划新增严格独立的 `remoteFiles.list` 端点（不复用 `workspac
 - 明确不承诺的安全边界：SFTP 校验—OPENDIR 竞争窗口由显式部署断言条件准入；Helper 原生 fd-bound 列举仍 fail closed（浏览改走独立的 SFTP path 准入，不复用 Helper 列举）；Broker 无目录流仍 fail closed。
 - 计划文档的 P0–P7 管线按此决策排布；P3 结束时要拿出 SFTP 隔离条件定稿与 Helper 后端证据或否决结论。
 
-## 实施记录
+### 实施记录
 
 - **P1（合同落地）**：`src/client/files-tree/provider.ts` 按本文 §1–§3 落地身份与端口类型 + `rowActions` 分派适配；`providers/resolver.ts` 为唯一组合槽，`providers/local.ts` 为本地实现（唯一 `fileAddressFor` 调用点）。
 - **P2（本地迁移 + 门禁）**：fork 树/RootSwitcher/搜索态/导航记忆全部迁移到 provider + `providerKey`/`treeBucketId` 键控；指定七份 jsdom 规格 148 用例全过、`pnpm typecheck`/`compat:check`/`docs:check`/`git diff --check` 全零。证据明细见实施计划 §6。
@@ -92,7 +100,7 @@ Host 计划新增严格独立的 `remoteFiles.list` 端点（不复用 `workspac
 - **2026-11-24 修订（Helper transport 浏览准入）**：按本文 §6 的修订落地——manifest 不再把 `directoryListing` 限制在 helper-less transport；Helper 绑定的登记在 object probe 后追加 owned SFTP v3 路径 probe；`openFilesSftp` 取消 transport 预先拒绝但保留 SFTP v3、宿主身份、digest 与 owned-channel 闸；`browseAuthorization` 对 object grant 仅在环境为 Helper transport、binding digest 含显式 opt-in 且 `capabilities.read` 成立时签发。四条绑定 UX（`+ 添加远端工作目录`、绑定对话框的添加向导、编辑表单、行尾 `…` 的快捷能力菜单）都暴露同一个默认关闭选项；快捷菜单把安全前提直接放进可选项行内，而不是把它降级成无说明的普通开关。manifest 同时强制该声明必须伴随 `read`。实机证据：`remote-ssh.live.e2e.ts` 20/20（含 opted-in Helper root 浏览）与 `live-remote-gui` 10/10（Helper 行 `browseAuthorization: present:64` 且可选；真实浏览器同时验证快捷能力菜单中的稳定路径行与安全提示）。
 - **PR #80 复审返工（取消、并发与键控清理）**：SFTP path probe 的取消/30 秒期限覆盖整个 `realpath`/`lstat` 生命周期；owned 探测通道以一次 memoized dispose 打断静默请求，共享登记通道绝不因一次探测被牺牲。浏览器 `RemoteFilesClient.list` 增加与 Host 上限相同的可取消 FIFO 名额，避免一棵树正常刷新自行触发 Host 零排队拒绝；授权租约不受该名额约束。删除目录后的子树清理改用 provider 的 `joinChild` 拼键；provider 失效只遗忘该 provider 的搜索记录；列举释放名额/服务卸载前排空已进入 dirty-loop 的通知重准入；成功返回前再按租约结束顺序做一次新的有序准入，已排空的旧重查绝不替代最终证明。客户端把取消在途 RPC 后短暂残留的 Host 名额视为可重试 `resource-budget`，在 12 秒预算内退避重试且保持取消语义。真实 VPS GUI 夹具改为每轮 `mktemp -d /root/dsh-live-browse.XXXXXXXX`，并只清理本轮创建成功的目录。
 
-## 相关
+## 相关文档
 
 - [配套实施计划](../plans/completed/2026-11-24-provider-remote-file-tree.md)
 - [外部评审：SSH 分支增量审查（2026-11-21）](../reviews/2026-11-21-ssh-branch-review.md)

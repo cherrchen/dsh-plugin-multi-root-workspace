@@ -1,8 +1,15 @@
+---
+schema: 1
+id: ADR-0051
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-23
+---
+
 # ADR-0051：SSH 转发流的 BoringSSL PSK 套件回退
 
-## 状态
-
-Accepted，2026-11-23。实施随 `0.1.24` 线的下一个 beta 发布。
+实施随 `0.1.24` 线的下一个 beta 发布。
 
 ## 背景
 
@@ -45,7 +52,7 @@ DSH Desktop 的 Host 运行在 Electron 44 / BoringSSL 上。BoringSSL 实现了
 - **把 `integrity` 升到 3 并覆盖 `helper-entry.mjs`。** 会改变 `bindingDigest`、让既有授权进入 `withheld`，同时让 beta.2 Host 与回退路径无法读取配置/校验入口。
 - **只在上游修复。** 上游不提供版本化能力开关；本 ADR 的回退在标准 Node 上保持原路径，可与未来上游修复共存。
 
-## 影响
+## 后果
 
 - DSH Desktop 可以登记并执行远端 Root；plain Node Host 的 TLS 与入口字节行为不变。
 - 桌面端已安装的旧 Helper 需要重装一次（`helper-outdated`）；重装不要求重新登记 Root。
@@ -55,7 +62,7 @@ DSH Desktop 的 Host 运行在 Electron 44 / BoringSSL 上。BoringSSL 实现了
 - 若未来 Electron 的 BoringSSL 实现 GCM-PSK，`clientPskPlan()` 自动回到 `native`，无需再改代码。
 - 回归门禁：`tests/ssh-stream-ciphers.spec.ts` 覆盖三态选择、精确参数形状、固定模板摘要和真实 fallback 握手；`tests/helper-entry-integrity.spec.ts` 覆盖双入口校验；`tests/command.spec.ts` 覆盖 `helper-outdated` 的面板透传；`tests/remote-personal-ops.spec.ts` 覆盖重装后 `bindingDigest` 不变。
 
-## 相关
+## 相关文档
 
 - [SSH 远端环境参考](../reference/ssh-remote-environments.md)
 - [故障排查：登记时 NO_CIPHER_MATCH](../troubleshooting/ssh-stream-cipher-boringssl.md)

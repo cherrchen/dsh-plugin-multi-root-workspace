@@ -1,14 +1,17 @@
+---
+schema: 1
+id: ADR-0038
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-08
+---
+
 # ADR-0038: 工作区右键菜单复用 Workspace Folders 对话框
 
-## Status
+决策定案；实施状态与证据见[计划](../plans/completed/2026-11-08-workspace-menu-folders-dialog.md)。
 
-Accepted（决策定案；实施状态与证据见[计划](../plans/completed/2026-11-08-workspace-menu-folders-dialog.md)）。
-
-## Date
-
-2026-11-08
-
-## Context
+## 背景
 
 上游工作区行（`sidebar.workspaces` 的 `WorkspaceBrowser`）把每一行的 `...` 手势发布为 `workspace` context-menu target（`{ workspaceId, path, displayTitle }`，定义在 `packages/client/ui-workspace/src/client/contract/slots.ts`）。现有贡献按 `order` 排列：`workspace.rename` = 100、`open-in-app.workspace` = 200、`workspace.delete` = 300。插件需要一个位于重命名与 "在 Finder 中显示" 之间的入口，打开本插件已有的"工作区目录"管理对话框。
 
@@ -30,7 +33,7 @@ Accepted（决策定案；实施状态与证据见[计划](../plans/completed/20
 
 图标方面，dev pin（DSH `0.2.2-rc.1`）的 `@deepseek-ai/dsh-client-ui-primitives` 导出 `IconWorkspaceTreeOutlineRegular`；像素名时代（`0.1.5` / `0.1.6`）使用 `IconWorkspaceTreeOutline16`。现有的 `IconAccessInherit` 已经按这两个名字探测。
 
-## Decision
+## 决策
 
 1. **菜单项身份与位置。** 新贡献 `id: 'multi-root-workspace.manage-folders'`、`target: 'workspace'`、`order: 150`；动作 id 为 `manage`，label 复用 `switcher.manage`（"管理工作区目录…"），图标 key 为 `multi-root-workspace.manage-folders`。菜单同时出现在右键菜单，这是 `workspace` target 的固有行为，接受。
 
@@ -57,7 +60,16 @@ Accepted（决策定案；实施状态与证据见[计划](../plans/completed/20
 
 8. **不新增包依赖。** `@deepseek-ai/dsh-client-ui-context-menu` 在 `0.2.2-alpha.3` 之前不存在，而 CI 的升级矩阵会把每个 `@deepseek-ai/dsh*` devDependency 重指到目标版本——若把它列为 devDependency，所有旧版本 lane 会在 `pnpm install` 阶段因 `ERR_PNPM_NO_MATCHING_VERSION` 失败。因此本模块只用**本地结构化接口**声明 `ContextMenus.register` 与 `contextMenu.icon` slot 的极小切片；运行期仍由 `ctx.inject` 软等待服务，不写进 `dsh.client.inject`（该字段是必须到达的工厂边）。
 
-## Alternatives Considered
+### 修订（2026-11-08）
+
+真实环境目检发现"repo-a 中点击 repo-b 的 `...` → 管理工作区目录"既不导航也不弹窗。定位到两层缺陷：
+
+1. **主因：`openWorkspace` 被解构后裸调用，`this` 丢失。** `UiWorkspaceService.openWorkspace` 是普通方法（`return this.openWorkspaceSession(...)`），解构得到的函数引用以裸形式调用会同步抛 `TypeError`；首版的 `try/catch` 把它当成"导航失败"静默吞掉，于是既没有创建/复用 blank，也没有对话框，连上游的创建失败 notice 都不会出现。修复为保留服务对象、以 `uiWorkspace.openWorkspace(...)` 方法形式调用。回归用一个依赖 `this` 的 stub 钉住。
+2. **次因：导航后只读 catalog 判断 current。** 修好绑定后，`openWorkspace` 已在 `replaceMain` 中同步 `retain()` 目标 blank，但该 session 的 catalog 行可能后到，`currentSessionIdOf()` 仍返回旧 session。修复为 retention probe 优先（`sessions.retainInfo(target).retainedBy.mainView > 0`），catalog 只在探针缺席时回退；保留探针明确为 `false` 时，catalog 即使仍指向 target 也不打开。回归覆盖：catalog 滞后但 retention 已保留 target；retention 已释放、catalog 仍指向 target；catalog 未列出但 retention 已保留的成员。
+
+修复后在隔离 Web 宿主（1280×800，headless Chrome 驱动）实测：当前 repo-a → 点击 repo-b 的 `...` → 管理工作区目录… → 当前会话切换为 repo-b，对话框可见且主根显示 repo-b 的 canonical 路径。
+
+## 备选方案
 
 - **为菜单新建一个对话框实例。** 最直接，但会产生第三份列表状态与第三套 `list`/mutation 流程；同一时刻可能出现两个管理对话框，状态互不感知。否决。
 - **把对话框提升为全局 host，footer、RootSwitcher、菜单三方共用。** 长期更干净，但要重写 `RootSwitcher` 的本地生命周期与关闭刷新语义，违反本次"RootSwitcher 零改动"的硬约束，也超出一次菜单入口的范围。推迟到单独重构。
@@ -67,26 +79,7 @@ Accepted（决策定案；实施状态与证据见[计划](../plans/completed/20
 - **只检查 `panel`，`uiWorkspace` 缺失时用当前路径猜测主根。** 面板主根必须由 host 按 session 推导（ADR-0008）；客户端猜 cwd 会破坏授权边界。置灰是唯一正确的降级。否决。
 - **当前 session orphaned 时置灰。** orphaned 只表示它不属于当前列表中的任何工作区，不代表目标工作区无效；按"不属于目标"导航是正确行为。否决。
 
-## 版本边界（2026-11-08 核对）
-
-| 上游能力 | 首次出现的受支持版本 | 证据 |
-| --- | --- | --- |
-| `@deepseek-ai/dsh-client-ui-context-menu` / `ContextMenus` 服务 | `0.2.2-alpha.3` | commit `411f157983`；`git tag --contains` 仅 `dsh-v0.2.2-alpha.3`、`dsh-v0.2.2-rc.1` |
-| `contextMenu.icon` keyed slot | `0.2.2-alpha.3` | commit `9dce789696`；同上 |
-| `workspace` context-menu target | `0.2.2-alpha.3` | `packages/client/ui-workspace/src/client/contract/slots.ts` 在该 tag 才出现 `workspace:` 声明 |
-
-在此之前的受支持版本（`0.1.5-rc.2` … `0.2.2-alpha.2`，共 20 个）没有 `contextMenus`，也没有 `contextMenu.icon` 或 `workspace` target；`ctx.inject(['contextMenus', 'slots'], ...)` 永远不触发，菜单贡献与图标注册都不存在，行为等同"本分支没有做这次 UI 修改"。
-
-## 修订（2026-11-08）
-
-真实环境目检发现"repo-a 中点击 repo-b 的 `...` → 管理工作区目录"既不导航也不弹窗。定位到两层缺陷：
-
-1. **主因：`openWorkspace` 被解构后裸调用，`this` 丢失。** `UiWorkspaceService.openWorkspace` 是普通方法（`return this.openWorkspaceSession(...)`），解构得到的函数引用以裸形式调用会同步抛 `TypeError`；首版的 `try/catch` 把它当成"导航失败"静默吞掉，于是既没有创建/复用 blank，也没有对话框，连上游的创建失败 notice 都不会出现。修复为保留服务对象、以 `uiWorkspace.openWorkspace(...)` 方法形式调用。回归用一个依赖 `this` 的 stub 钉住。
-2. **次因：导航后只读 catalog 判断 current。** 修好绑定后，`openWorkspace` 已在 `replaceMain` 中同步 `retain()` 目标 blank，但该 session 的 catalog 行可能后到，`currentSessionIdOf()` 仍返回旧 session。修复为 retention probe 优先（`sessions.retainInfo(target).retainedBy.mainView > 0`），catalog 只在探针缺席时回退；保留探针明确为 `false` 时，catalog 即使仍指向 target 也不打开。回归覆盖：catalog 滞后但 retention 已保留 target；retention 已释放、catalog 仍指向 target；catalog 未列出但 retention 已保留的成员。
-
-修复后在隔离 Web 宿主（1280×800，headless Chrome 驱动）实测：当前 repo-a → 点击 repo-b 的 `...` → 管理工作区目录… → 当前会话切换为 repo-b，对话框可见且主根显示 repo-b 的 canonical 路径。
-
-## Consequences
+## 后果
 
 - footer 未挂载（该组合没有 `sidebar.footer.action`）时，菜单项会置灰——这是"菜单只复用 footer 对话框"的直接代价，也是 `dialog.available` 的用途。
 - 插件仍有两个 dialog owner（footer、RootSwitcher）；二者理论上可同时存在，但都是 modal，实际互斥。本阶段明确不统一。
@@ -97,7 +90,17 @@ Accepted（决策定案；实施状态与证据见[计划](../plans/completed/20
 - 本分支不新增任何包依赖：context-menu 的类型面是本地结构化接口，发布包与开发树都不引入该包，`compat:check` 与旧版本的升级矩阵都不受影响。
 - 没有改变任何授权：对话框仍按 session 向 host 请求，目标 session 必须先在客户端成为 current。
 
-## Related Documents
+### 版本边界（2026-11-08 核对）
+
+| 上游能力 | 首次出现的受支持版本 | 证据 |
+| --- | --- | --- |
+| `@deepseek-ai/dsh-client-ui-context-menu` / `ContextMenus` 服务 | `0.2.2-alpha.3` | commit `411f157983`；`git tag --contains` 仅 `dsh-v0.2.2-alpha.3`、`dsh-v0.2.2-rc.1` |
+| `contextMenu.icon` keyed slot | `0.2.2-alpha.3` | commit `9dce789696`；同上 |
+| `workspace` context-menu target | `0.2.2-alpha.3` | `packages/client/ui-workspace/src/client/contract/slots.ts` 在该 tag 才出现 `workspace:` 声明 |
+
+在此之前的受支持版本（`0.1.5-rc.2` … `0.2.2-alpha.2`，共 20 个）没有 `contextMenus`，也没有 `contextMenu.icon` 或 `workspace` target；`ctx.inject(['contextMenus', 'slots'], ...)` 永远不触发，菜单贡献与图标注册都不存在，行为等同"本分支没有做这次 UI 修改"。
+
+## 相关文档
 
 - [ADR-0008：面板主根由 host session 推导](./ADR-0008-panel-session-derived-authority.md)
 - [ADR-0005：出树 client 半部与 Connection RPC 通道](./ADR-0005-out-of-tree-client-transport.md)

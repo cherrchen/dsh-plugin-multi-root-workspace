@@ -117,6 +117,15 @@ Node 24.22.3，V8，`src/**`；排除 vendored upstream、另一 Auto Review 代
 - 正常结束由 `afterEach` 清理 Fixture；被中断/强杀的运行会留下 `.dsh-smoke` 目录（本轮发现 14 个历史残留）。
 - 本轮没有足够证据排除 flaky；曾有一次全量运行因当时新增的 helper fixture 复制逻辑 `cpSync` EEXIST 失败，已定位为确定性的测试基础设施缺陷并修复，随后重跑 0 failed。该失败不是产品 flake，也不能用“两次均通过”概括。两条 `require-yield` lint warning 为既有代码。
 
+### 阶段 4.5 复核补记（2026-12-08）
+
+本报告记录的是 Verification Rebaseline 当天的执行结果；以下为后续有限收尾，不改写历史计数：
+
+- remote-tree 浏览器配置已接入可执行入口 `pnpm test:remote-tree-browser`，并在 CI `releases` job 中与 `pnpm test:panel-browser` 一起运行；本机实跑 1 文件 / 2 用例通过。
+- 覆盖率阈值的唯一 owner 明确为[验证门禁](../development/verification-gates.md)，[构建测试流程](../development/build-test-release.md)不再复制数值。
+- `pnpm verify:all`、`pnpm test:coverage` 与 CI `gate` 的职责差异已写入上述两份文档；本机 `verify:all` 不等于 CI 完整验收。
+- 本报告“限制与未验证项”中关于 remote-tree 配置未接入的表述保留为当天的点时间事实。
+
 ### 审计整改（2026-12-08）
 
 | 发现 | 处置与证据 |
@@ -161,6 +170,6 @@ Node 24.22.3，V8，`src/**`；排除 vendored upstream、另一 Auto Review 代
 1. **生产缺陷处置（ALIGN）**：两个运行时环、manifest 字节上限、`single` 后端 backup-and-skip 的修复授权与优先级；本阶段不修改生产代码。
 2. **CI 平台**：Node 26 lane 已加入；Windows 仍按 `DSH_WINDOWS_CI=1` 条件启用，若需无条件覆盖应单独评估成本。
 3. **Fixture 清理**：为被中断运行留下的 `.dsh-smoke` 目录增加按年龄清理或在 teardown 中清理。
-4. **阶段验收**：维护者复核本报告、计划与合同映射后，更新路线图并将计划移入 `completed/`。
+4. **阶段验收（已完成）**：维护者已复核本报告、计划与合同映射；路线图已更新，计划已移入 `completed/`，`acceptance: accepted`。
 
-本报告不构成平台矩阵的运行时通过、生产缺陷修复授权或覆盖率门禁批准。
+本报告不构成平台矩阵的运行时通过或生产缺陷修复授权；覆盖率门禁已按维护者 2026-12-08 的决定落地，数值与分组见[验证门禁](../development/verification-gates.md)。

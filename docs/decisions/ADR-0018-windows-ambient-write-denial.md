@@ -1,22 +1,21 @@
+---
+schema: 1
+id: ADR-0018
+type: adr
+status: rejected
+lang: zh
+date: 2026-10-13
+---
+
 # ADR-0018：Windows Full-access 的局部写拒绝（B9）
 
-## Status
+状态说明：Rejected（原生回归证伪，2026-10-13；后续方案见 [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md)）。
 
-Rejected（原生回归证伪，2026-10-13；后续方案见 [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md)）
-
-## Date
-
-2026-10-13
-
-## Context
+## 背景
 
 用户要求把 B9 原先延后的 Windows Full-access + 局部只读重新纳入开发。既有上游 `AclSandbox` 的 capability SID 只表达 allowlist，不能用 workspace-write 近似该组合，否则主根和未登记区域会失去 Full-access 文件写权限。独立 runner 仍不能深导入任何上游实现。
 
-## 原生回归结论与替代
-
-本文保留 B9 Windows 首轮方案的历史。真实回归证明：restricting SID 可以经 CreateRestrictedToken 被取交集删除；仅设置 token DACL 不足以传递到派生对象；禁止 token duplicate 又使 PowerShell 的 .NET 初始化失败；保留 duplicate、限制副本激活也未守住实际 impersonation 写入边界。因此本文的 token-DACL 防派生方案**不能作为当前执行保证**，已由 ADR-0019 的 mandatory local token attribute + conditional deny ACE 替代。下文 Decision 是被替代的方案，不是当前实现。
-
-## Decision（被替代）
+## 决策
 
 ### 入口与令牌
 
@@ -45,11 +44,7 @@ Windows 仍按上游报告 **partial**，不是通用的 Windows 安全隔离边
 
 原 read-only / workspace-write runner 继续沿用现有 root-set write capability 与 Low label。workspace-write 下只读根与 temp grant 重叠仍按 ADR-0017 拒绝；本修订不将该失败处理伪装成实现完成。Landlock 的 ambient 局部拒写仍显式拒绝。
 
-## Validation
-
-Windows CI 原生验证九格混合根矩阵、主根和 ambient 写允许、只读根读允许 / 写拒绝、Node / pwsh / Node 后代、overwrite / delete / rename / ACL reset、protected DACL、弱化 token 激活拒绝、ConPTY 和 fd 7。行为及 packed 冒烟经真实 pwsh bypass 路径执行允许与拒绝；全部精确支持版本跑现有 OS 矩阵。POSIX 的结构或跳过结果不能作为 Windows 执行证据；执行状态只记路线账本。
-
-## Alternatives Considered
+## 备选方案
 
 - 改全局模式为 workspace-write：破坏主根与 ambient 文件写权限，拒绝。
 - 给宿主 user SID 添加 deny：同样约束宿主和其他会话，拒绝。
@@ -57,7 +52,17 @@ Windows CI 原生验证九格混合根矩阵、主根和 ambient 写允许、只
 - 只有根继承 deny：protected DACL / 显式 allow、owner WRITE_DAC 与父目录删除都有旁路，拒绝。
 - 深导入上游 `token.ts` / `acl.ts`：违背 out-of-tree 和稳定公开接缝约定，拒绝。
 
-## Related Documents
+## 后果
+
+### 验证
+
+Windows CI 原生验证九格混合根矩阵、主根和 ambient 写允许、只读根读允许 / 写拒绝、Node / pwsh / Node 后代、overwrite / delete / rename / ACL reset、protected DACL、弱化 token 激活拒绝、ConPTY 和 fd 7。行为及 packed 冒烟经真实 pwsh bypass 路径执行允许与拒绝；全部精确支持版本跑现有 OS 矩阵。POSIX 的结构或跳过结果不能作为 Windows 执行证据；执行状态只记路线账本。
+
+### 原生回归结论与替代
+
+本文保留 B9 Windows 首轮方案的历史。真实回归证明：restricting SID 可以经 CreateRestrictedToken 被取交集删除；仅设置 token DACL 不足以传递到派生对象；禁止 token duplicate 又使 PowerShell 的 .NET 初始化失败；保留 duplicate、限制副本激活也未守住实际 impersonation 写入边界。因此本文的 token-DACL 防派生方案**不能作为当前执行保证**，已由 ADR-0019 的 mandatory local token attribute + conditional deny ACE 替代。上文“决策”是被替代的方案，不是当前实现。
+
+## 相关文档
 
 - [ADR-0017：B9 三态权限](./ADR-0017-three-state-root-access-and-sandbox-modes.md)
 - [ADR-0011：Windows 消费方与 partial 边界](./ADR-0011-multi-root-workspace-consumers.md)

@@ -95,7 +95,8 @@ describe('CI workflow gates', () => {
     const commands = steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(commands).toEqual([
       'node scripts/ci/plan.mjs', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
-      'pnpm docs:check', 'pnpm docs:format:test', 'pnpm exec playwright install --with-deps chromium', 'pnpm test:panel-browser',
+      'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm exec playwright install --with-deps chromium',
+      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser',
     ])
     const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
     expect(ratchet.if).toBe("github.event_name == 'pull_request'")

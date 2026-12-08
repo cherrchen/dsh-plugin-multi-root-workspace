@@ -5,6 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-11-16
+amends: ["ADR-0039"]
 ---
 
 # ADR-0045: Workspace Folders 面板的 Worktree 清理 UI 与失效行收敛

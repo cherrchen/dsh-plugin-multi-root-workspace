@@ -36,6 +36,16 @@ date: 2026-12-08
 3. 切换分两阶段：部署/证明失败且尚未确认切换时不写新记录，旧代次继续；确认切换后旧代次立即退役，活动连接可能断开，新代次若证明失败保持不可用，不回退到旧代次。B（Windows OpenSSH）与 C（WSL Bridge）互不借用证据。
 4. “已保存选择”不等于“已准入”；以界面显示的当前生效身份与后端状态为准。不要手工编辑边车或复制他人运行时目录。
 
+| 能力 | B：Windows OpenSSH | C：WSL Bridge |
+| --- | --- | --- |
+| 托管 Link | 校验受保护派生配置；用户 `config` 必须是 ACL 安全、无重解析点、无额外硬链接、无 UTF-8 BOM 的普通 NTFS 文件 | 仅当前支持 Link 的 Bridge 把所需托管材料发布到选定发行版的私有 Linux 文件系统，不同步其他发行版 |
+| 访问密钥/密码 bootstrap | 原生 OpenSSH + 一次性受保护 Askpass；密码为 1–4096 字节有效 UTF-8，不含 NUL/CR/LF | 需 Bridge 提供 access-key capability；不支持该能力的 Bridge 不可用 |
+| 旧 Bridge | 不适用 | 可继续运行已支持工具，但没有管理面/Files；须显式部署新 Bridge，不自动升级 |
+| Files | 复用 owned SFTP | 需新 Bridge 的 Files 能力；每端点独立 token/SFTP |
+| guest 临时文件 | 不适用 | 托管浏览使用一次性私有 guest 文件；正常结束清理，异常中止不保证清理 |
+
+Link 先备份用户配置，再在首行写入一条 `Include`；结果不确定时保留备份，不自动恢复。POSIX 跟随 dotfile symlink（含悬空链接）并修改链接目标；Windows 不跟随重解析点。托管 `ssh_config`、`known_hosts` 与 `askpass.sh` 位于受保护凭据根。
+
 ### 安装、升级并重启依赖
 
 确认开启后，若当前 Profile 的 SSH 四包未就绪，界面会打开依赖修复对话框：
@@ -91,7 +101,7 @@ Windows 的个人配置默认位于 `$DSH_HOME/storages/multi_root_workspace.rem
 
 - 每次调用前经过 Registry 两段准入（操作前准备 + 执行/发布前复核）；`read-only` 会话自动拒绝远端写入、命令执行与向远端复制。
 - 远端目录必须先登记；文件发布采用临时暂存 + 校验 + 原子硬链接（不覆盖已有文件）。
-- 当前只开放个人托管；团队与 hardened broker 档位不发布，也不能作为个人模式的回退。旧 team/broker 配置保持停用，需移除 `mode` / `manifestPath` / `team` / `broker` 等字段后才按个人模式重新配置；完整字段见[SSH 技术参考](../../reference/ssh-remote-environments.md)。
+- 当前只开放个人托管；团队与 hardened broker 档位不发布，也不能作为个人模式的回退。旧 team/broker 配置保持停用，需移除 `mode` / `manifestPath` / `team` / `broker` 等字段后才按个人模式重新配置；完整字段见[配置参考](../../reference/configuration.md)与[持久化与迁移](../../reference/persistence-and-migrations.md)。
 - Windows 个人存储的首次初始化与 legacy 迁移见上文；不可信存储不自动修复。
 - Windows 目标不支持；Windows 发起端与 WSL 接入是实验性能力。
 - 关闭 **SSH 远端环境** 会卸载远端工具并关闭控制面；已启动的操作按准入与清理规则收尾。
@@ -115,5 +125,5 @@ Windows 的个人配置默认位于 `$DSH_HOME/storages/multi_root_workspace.rem
 - [SSH 远端合同](../../contracts/remote-environments.md)：执行侧不变量与验证映射。
 - [SSH 远端需求](../../requirements/remote-environments.md)：用户旅程与验收。
 - [SSH 远端架构](../../architecture/remote-environments.md)：控制面、连接与工具。
-- [SSH 技术参考](../../reference/ssh-remote-environments.md)：完整配置、RPC 与错误码。
-- [历史详细指南（审计基线）](./ssh-remote-environments.md)：逐字段说明与旧版流程。
+- [配置参考](../../reference/configuration.md)与[协议与接口](../../reference/protocols-and-interfaces.md)：当前配置、RPC 与错误码。
+- [历史归档索引](../../reference/historical-archive.md)：旧 SSH 参考与旧详细指南的固定提交入口。

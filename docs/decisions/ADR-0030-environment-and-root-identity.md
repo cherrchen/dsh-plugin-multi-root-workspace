@@ -1,8 +1,17 @@
+---
+schema: 1
+id: ADR-0030
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-06
+---
+
 # ADR-0030：一个 Session 内的本地根与远端根
 
-**状态** Accepted · 2026-11-06。已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
+已接受架构合同，实验默认关闭；各项能力须通过对应验收才可开放。
 
-## 背景（Fact）
+## 背景
 
 [Issue #32](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/issues/32) 的原始场景有三台机器。Agent 从 Windows 上的多个 CLion 项目取源码，在 Ubuntu 虚拟机或公司 Linux 服务器构建，再把二进制发到嵌入式 Linux 并运行测试、取回日志。挂载目录能让文件可见，但构建命令仍由发起命令的机器执行。维护者在 Issue 中将此列为将来可以考虑的实验功能，未承诺完整远程开发环境。
 
@@ -23,7 +32,7 @@
 
 部署清单按本地主根列明可附加的环境、根和操作。面板仅能选择清单内对该主根预授权的绑定；跨项目复制一个有效 rootId 也须拒绝。owner 与实际持有连接的 Host 必须核对同一份部署绑定版本或摘要，再对该连接验证实际端点身份。两个别名若指向同一执行命名空间，按部署方验证的同一身份检查冲突；不能证明彼此隔离时拒绝有重叠授权的配置。恢复连接或接管后按新代次重新准入。
 
-## SSH 入口合同（维护者已决定范围，待实现）
+### SSH 入口合同（维护者已决定范围，待实现）
 
 **平台。** 本期 SSH 实验的发起端为 Linux 或 macOS 上的 DSH，目标端限 Linux 或 macOS。对已知 Windows 目标，在配置入口即拒绝；目标身份或系统未验证时只允许身份核验，不登记根、不发布能力。官方 Helper 以握手的 platform 复核，纯 SFTP 端点须有与主机密钥绑定的可信部署清单，不能凭 POSIX 风格路径推断系统。
 
@@ -43,24 +52,28 @@
 
 无法取得可信 Session、Registry 准入或有效模式时拒绝远端操作；不会以工作区读写补缺。模式切换对下一次准入生效。已经启动的进程仍持启动时的限制，回收语义见[执行 ADR](./ADR-0033-remote-command-and-sandbox.md)。技术依据与实测边界见[官方 SSH 后端](./ADR-0032-upstream-ssh-backend.md)。
 
-## 备选与后果
+### Windows 发起端开发（2026-11-25）
+
+后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。
+
+## 备选方案
 
 - 可在不同 profile 各开本地、远端 Session，全部使用上游坐标。这适合单机开发，但构建与投送之间需另行交接，也不能让一个 Agent 直接引用两端。
 - 可把 SSHFS 挂载点作为本地目录处理，只提供挂载方的文件语义。它无法选择构建所在机器；放宽 Windows 网络盘、UNC、设备路径校验会破坏既有边界，排除作为正式接入路径。[ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) / [ADR-0020](./ADR-0020-windows-normal-deny-groups.md)
 - 分域增加了跨版本 IPC 和授权排序的工作量，换来可逆迁移。撤权后新准入必拒；已准入短操作可以结束，长任务按执行 ADR 回收。关闭实验先停止新准入，失效连接代次并处置在飞任务，再卸载远端行，历史本地库可直接由旧版使用。
 
-## 实施验收
+## 后果
+
+本 ADR 未单列后果；影响与边界见“决策”与“备选方案”。
+
+### 实施验收
 
 两台主机同路径、旧主根换名后变 symlink、新旧 owner 接管、IPC 失联、撤权与双端准入竞态必须用真实存储验证。任一情况下旧 grant 被重解释或一项远端失败导致本地 profile 起不来，就停止迁移。实施次序与测试入口见[验证计划](../plans/active/2026-11-06-multi-environment-gates.md)。
 
-## 分项评审入口
+### 分项评审入口
 
 建议先看[官方 SSH 能复用到哪一层](./ADR-0032-upstream-ssh-backend.md)，再分别评审[构建命令](./ADR-0033-remote-command-and-sandbox.md)和[源码与产物复制](./ADR-0034-binary-transfer.md)。[原生文件工具路由](./ADR-0031-filesystem-routing.md)是后续接入单一文件服务的条件，显式复制工具的实验可先进行。
 
-## 实施状态（2026-11-10 注记）
+### 实施状态（2026-11-10 注记）
 
 本 ADR 的 Accepted 决策为长期架构合同；当前已实现面与未实现面的逐项状态以[控制面参考](../reference/multi-environment-control-plane.md)与[路线图总账](../plans/active/2026-09-12-multi-root-workspace.md#外部评审整改与开放阻断2026-11-10)为准——包括协议 3 票据、目的收窄、运行时守卫与保持关闭的模型入口前置项；本文件不改写其历史 Accepted 理由。
-
-## Windows 发起端开发（2026-11-25）
-
-后续提案见 [ADR-0056](./ADR-0056-windows-ssh-initiator.md)。当前 Windows 发起端尚未开放，现有准入与沙箱合同不变。

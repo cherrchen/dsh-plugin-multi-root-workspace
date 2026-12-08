@@ -19,7 +19,7 @@ date: 2026-12-08
 2. **实时 Settings**：只对标记 `.volatile()` 的字段生效。现代 Settings 通过写 profile patch 更新 live fiber，不是独立数据库；profile 值覆盖 bundle 默认值，更高层 home/overlay 可以遮蔽并使其不可写。
 3. **持久化域数据**：Registry 根记录、Worktree sidecar、SSH 个人配置/绑定/发起端选择、凭据。它们不是 Loader 配置，通常也不是 Settings 命名空间；格式见[持久化与迁移](./persistence-and-migrations.md)。
 
-SSH 的详细文件布局、保护方式与迁移不在本文复制，见[SSH 远端环境参考](./ssh-remote-environments.md)。
+SSH 的详细文件布局、保护方式与迁移见[持久化与迁移](./persistence-and-migrations.md)。
 
 ## 技术参考
 
@@ -103,10 +103,11 @@ profile patch 覆盖某行的 `config` 会整体替换该对象，不是逐键�
 | SSH 连接 CRUD | `personalPath` JSON schema v2 | ID slug 3–63；hostname ≤253；port `1..65535`，默认 22；user ≤64；目标 Linux/macOS；严格拒绝未知键；保存需要确认的 host-key token/fingerprint |
 | SSH 凭据 CRUD | `credentialRoot/credentials.json` 与 `keys/`、`secrets/` | 标签 ≤128；私钥 ≤32768；passphrase ≤1024；密码 ≤4096；响应只暴露元数据/公钥/指纹；被引用凭据不能删除（`credential-in-use`） |
 | SSH host-key 扫描 | 服务端短期 token | hostname 或 alias + port；token 60s 过期并绑定目标/指纹 |
+| 托管 SSH 配置 Link | 用户 `~/.ssh/config` 首行 `Include` 与受保护备份 | 先备份再插入，幂等；结果不确定时保留备份，不自动恢复；POSIX 跟随 dotfile symlink，Windows 只接受 ACL 安全、无重解析点、无额外硬链接、无 UTF-8 BOM 的普通 NTFS 文件 |
 | SSH 绑定动作/能力 | `<personalPath>.bindings.json` | 绑定属于 live Session 的主根；严格 schema 与 Registry 准入；Settings 通道故意拒绝绑定/浏览端点 |
 | 逐根 Skills 选择 | Registry 根记录 | `skillsEnabled` 独立于全局开关；只读根默认 `false` |
 
-文件格式与迁移细节归[持久化与迁移](./persistence-and-migrations.md)与[SSH 远端环境参考](./ssh-remote-environments.md)。
+文件格式与迁移细节归[持久化与迁移](./persistence-and-migrations.md)。
 
 ### 隐藏、实验与高级字段
 

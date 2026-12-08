@@ -26,7 +26,7 @@ date: 2026-12-08
 - [模型上下文](./model-context.md)
 - [个人 SSH 远端环境：连接、绑定与工具（实验性）](./ssh-remote-overview.md)
 - [个人 SSH 远端环境：Files 能力（实验性）](./ssh-remote-files.md)
-- [历史详细 SSH 指南（审计基线）](./ssh-remote-environments.md)
+- [历史归档索引](../../reference/historical-archive.md)：旧 SSH 详细指南等归档条目。
 
 ## 维护规则
 

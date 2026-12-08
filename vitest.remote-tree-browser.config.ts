@@ -12,6 +12,17 @@ export default defineConfig({
     },
   },
   oxc: { jsx: { runtime: 'automatic' } },
+  // Keep Vite from reloading the test mid-run when it first discovers these
+  // client dependencies; the reload warning is otherwise flaky in CI.
+  optimizeDeps: {
+    include: [
+      '@deepseek-ai/dsh-client-store',
+      '@deepseek-ai/dsh-host-open-in-app/shared',
+      '@deepseek-ai/dsh-typert-protocol',
+      '@deepseek-ai/dsh-util-workspace-path',
+      'clsx',
+    ],
+  },
   test: {
     include: ['tests/client-remote-tree.browser.tsx'],
     browser: {
