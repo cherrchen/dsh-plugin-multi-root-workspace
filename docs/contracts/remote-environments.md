@@ -15,6 +15,8 @@ date: 2026-12-08
 
 不覆盖：Files 树、预览、搜索、下载的具体 UI 与预算（见[Files 浏览合同](./files-browsing.md)）、根注册表本地语义（见[根注册表合同](./root-registry.md)）、部署安装器的操作步骤。
 
+覆盖需求：PRD-012；FR-REMOTE-001–013；NFR-REMOTE-001–007；NFR-002、NFR-004–008。
+
 ## 行为合同
 
 **INV-REMOTE-001 默认关闭。** 默认组合不启用 `remoteEnvironments`，不挂载 `remote-tools` 行，不建立任何远端连接；开启需要显式设置与风险确认。关闭后卸载远端工具并关闭控制面。
@@ -37,6 +39,10 @@ date: 2026-12-08
 
 **INV-REMOTE-010 失败分类与信息最小化。** 缺包、错版、能力不足、未登记、已撤销、连接失败、超时、取消与结果未知必须可区分；传输层异常折叠为固定错误码，不透传原始 SSH 文本、凭据或文件内容。
 
+**INV-REMOTE-011 管理主机密钥扫描。** 管理界面扫描可返回 1–16 个候选主机密钥；每个候选只含类型与指纹，不暴露原始 known_hosts 行；扫描拒绝 option injection 与非目标主机。扫描结果不是授权，保存前仍需用户确认。
+
+**INV-REMOTE-012 主机密钥保存与连接绑定。** known_hosts 解析、保存与连接绑定要求恰好一个可解析密钥；保存的主机密钥与实际解析不一致时以 `host-key-mismatch` 在建连前拒绝。连接、密钥与 known_hosts 的管理只通过受保护的 Settings 通道；客户端不提交 hostKey 行、私钥或凭据。
+
 ## 拒绝与失效
 
 | 情形 | 结果 |
@@ -51,6 +57,7 @@ date: 2026-12-08
 | Windows 后端部署/证明失败，尚未确认切换 | 不写新记录，旧代次继续；不换后端、不静默降级 |
 | Windows 后端已确认切换后证明失败 | 旧代次立即退役，新代次保持不可用，不回退 |
 | 凭据、私钥、socket 票据或原始 SSH 诊断即将进入投影/日志 | 拒绝该投影/日志路径；不输出敏感内容 |
+| 保存的主机密钥与实际解析不一致 | `host-key-mismatch`，在建连前拒绝 |
 
 ## 验证映射
 
@@ -66,6 +73,8 @@ date: 2026-12-08
 | INV-REMOTE-008 | 远端 Files 端点受 Files 合同约束 | [src/remote/files-service.ts](../../src/remote/files-service.ts)、[src/remote/files-contract.ts](../../src/remote/files-contract.ts) | [tests/remote-files-service.spec.ts](../../tests/remote-files-service.spec.ts) | verified |
 | INV-REMOTE-009 | Windows B/C 独立证明、不互相回退 | [src/remote/initiator/](../../src/remote/initiator/)、[src/remote/profile-guard.ts](../../src/remote/profile-guard.ts) | [tests/windows-ssh-initiator.spec.ts](../../tests/windows-ssh-initiator.spec.ts)、[tests/wsl-deployment.spec.ts](../../tests/wsl-deployment.spec.ts) | partial |
 | INV-REMOTE-010 | 失败分类可区分且不透传敏感文本 | [src/remote/protocol.ts](../../src/remote/protocol.ts)、[src/remote/result-guidance.ts](../../src/remote/result-guidance.ts) | [tests/remote-protocol.spec.ts](../../tests/remote-protocol.spec.ts)、[tests/remote-reason-sanitize.spec.ts](../../tests/remote-reason-sanitize.spec.ts) | verified |
+| INV-REMOTE-011 | 扫描返回 1–16 个候选；只含类型/指纹；拒绝注入与非目标 | [src/remote/initiator/management-host-key-scan.ts](../../src/remote/initiator/management-host-key-scan.ts)、[src/remote/initiator/wsl-bridge-wire.ts](../../src/remote/initiator/wsl-bridge-wire.ts)、[src/remote/initiator/windows-openssh-runtime.ts](../../src/remote/initiator/windows-openssh-runtime.ts) | [tests/windows-openssh-runtime.spec.ts](../../tests/windows-openssh-runtime.spec.ts) | partial |
+| INV-REMOTE-012 | known_hosts 解析/保存/连接要求唯一密钥；不一致拒绝；管理走受保护通道 | [src/remote/ssh-environment.ts](../../src/remote/ssh-environment.ts)、[src/remote/personal-endpoints.ts](../../src/remote/personal-endpoints.ts)、[src/remote/personal-contract.ts](../../src/remote/personal-contract.ts) | [tests/ssh-environment.spec.ts](../../tests/ssh-environment.spec.ts)、[tests/remote-personal-ops.spec.ts](../../tests/remote-personal-ops.spec.ts)、[tests/windows-ssh-environment-save.spec.ts](../../tests/windows-ssh-environment-save.spec.ts) | verified |
 
 证据状态说明：`partial` 表示覆盖依赖真实 SSH、真实 SFTP 发布、受限远端命令、或 Windows/WSL 实机环境；其余行存在直接断言入口。本表不把历史 live 证据升级为所有平台、账户隔离形态与版本的永久承诺。
 

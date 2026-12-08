@@ -28,8 +28,8 @@ date: 2026-12-08
 
 - 卡片右上角的关闭按钮只关闭本次提示，重启后会重新出现；在确认框中选择「永久不再提示」才会长期忽略。
 - 提示关闭后，可以从「工作区目录」对话框的「重试」旁打开「Worktree 建议」再次查看。
-- 主 checkout 行会额外说明它的范围：主 checkout 源码树、共享 config/hooks/refs/objects 与所有 worktree 的 admin 数据，可能影响同仓库的其他 checkout。
-- 确认时会在串行队列中再次校验；等待期间任何变化都会让该项失效，其余项继续处理。
+- 主 checkout 行会额外说明它的范围：主 checkout 源码树、共享 config/hooks/refs/objects 与所有 worktree 的 admin 数据，可能影响同仓库的其他 checkout。若主 checkout 使用 `--separate-git-dir`，候选路径可能只是 store 的父目录而非真正 checkout，确认框会披露该歧义，请核对所见路径。
+- 确认时会在串行队列中再次校验；等待期间绑定的目录身份、Git 元数据指针或绑定 admin HEAD 变化会使该项失效，其余项继续处理。仅主 checkout 的 common HEAD 分支切换不会使在飞确认失效（common HEAD 仅用于展示）；linked primary 或候选 worktree 的绑定 admin HEAD 变化仍会使该项失效。
 - `danger-full-access` 会话不显示该提示；`read-only` 会话只会出现普通 worktree 候选，主 checkout 不会出现。
 - 关闭设置后停止发现、提示与专用清理；已经登记的根仍按普通根管理。
 - worktree 被删除或移动后，对话框会显示徽标，但不会自动清理。专用清理只针对 B 类受跟踪 worktree 根；手动根与 A 类主 checkout 根走普通 Remove。只有登记路径被确认缺失、且登记身份未变时，才提供清理入口；清理需要在覆盖对话框的确认框中确认。清理前，同一路径出现的新目录可能继承旧授权，确认框会披露这个风险。
@@ -37,8 +37,8 @@ date: 2026-12-08
 ## 故障排查
 
 - 没有出现建议：主根不是 Git worktree 根、设置未开启，或当前是 `danger-full-access` 会话。
-- 某个 worktree 不在候选：它可能属于不同 common、是 submodule、bare 派生、`--separate-git-dir` 主 checkout 或其他 inactive 布局。
-- 确认后没有登记：等待期间目录或分支变化使该项失效；重新打开建议再确认。
+- 某个 worktree 不在候选：它可能属于不同 common、是 submodule、bare 派生、`--separate-git-dir` 主 checkout 本身，或其他 inactive 布局。由 `--separate-git-dir` 主 checkout 派生的 linked worktree 仍可出现 B 候选。
+- 确认后没有登记：等待期间绑定的目录身份、Git 元数据指针或绑定 admin HEAD 变化使该项失效；仅主 checkout 的 common HEAD 分支切换不会使在飞确认失效，linked primary 或候选 worktree 的绑定 admin HEAD 变化仍会。重新打开建议再确认。
 - 清理入口不出现：只有确认缺失且身份匹配的根才可清理；普通 Remove 仍可用。
 
 ## 相关文档

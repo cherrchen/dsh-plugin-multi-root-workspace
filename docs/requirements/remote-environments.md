@@ -17,7 +17,7 @@ date: 2026-12-08
 
 - 用户在插件设置中显式开启 SSH 远端环境，阅读并确认风险。
 - 用户添加个人 SSH 连接，验证主机身份，安装或检测 Helper，并选择是否允许命令执行。
-- 用户把一个远端目录绑定并登记为当前工作区的远端根，为它设置权限。
+- 用户把一个远端目录绑定并登记为当前工作区的远端根，选择允许动作、传输方向与 Files 能力断言；远端根没有逐根 access 三态。
 - Agent 通过 `remote_copy` / `remote_bash` 在已登记根上执行有界操作，每次调用经过 Registry 准入。
 - 用户在 Files 页签中只读浏览远端根，并按绑定开启预览、搜索与下载。
 - Windows 用户可选择 Windows OpenSSH 或一个受信 WSL2 发行版作为发起端（实验性、默认关闭）。
@@ -26,33 +26,33 @@ date: 2026-12-08
 
 ## 功能需求
 
-| ID | 需求 | 验收要点 |
-| --- | --- | --- |
-| FR-REMOTE-001 | 总开关：SSH 远端环境默认关闭；开启需显式操作与风险确认；关闭后卸载远端工具并关闭控制面。 | 默认组合不注册远端工具；关闭后调用报错 |
-| FR-REMOTE-002 | 连接管理：用户可添加、编辑、移除个人 SSH 连接，验证主机密钥，管理密钥与已知主机。 | 主机身份不符在建连前拒绝 |
-| FR-REMOTE-003 | Helper 与依赖：检测 Node、安装/修复 Helper；依赖修复写当前 Profile 并要求重启，不热激活。 | 失败给出可诊断原因，不悄悄换后端 |
-| FR-REMOTE-004 | 绑定与根：远端目录只能通过既有连接与绑定登记为远端根；普通 Root 登记实际连接并验证目录/对象身份，执行前复验 `verifiedTarget`，变化即 `withheld`。只有 Files 的 `stable-path` 能力是部署断言。 | 未登记/已撤销端点拒绝；路径不能越出根；目标变化即撤销 |
-| FR-REMOTE-005 | 工具：仅在开关开启、SSH 兼容门禁通过、控制面就绪且 provider 品牌/部署检查通过后挂载 `remote_copy` / `remote_bash`；默认 patch 不含该行。 | 默认与 packed profile 不出现远端工具 |
-| FR-REMOTE-006 | 准入：每个远端操作在 Registry 排序准入；撤权后新操作拒绝，在飞操作可完成；请求结果不明不自动重放。 | 撤权/失联/超时行为可区分 |
-| FR-REMOTE-007 | 复制：`remote_copy` 只接受已登记的源/目的根与相对文件名，有大小、并发、超时与暂存预算；无覆盖发布与内容核验。 | 只读目的、越界、已存在目标拒绝 |
-| FR-REMOTE-008 | 命令：`remote_bash` 在受限远端环境中执行，输出与超时有界；取消在最终 spawn 准入前复查。 | 未打开连接/未通过准入不得 spawn |
-| FR-REMOTE-009 | Files 浏览：远端根可在 Files 页签只读浏览；`directoryListing: 'stable-path'` 与 `read` 同时成立才可选。 | 无断言时行不可选；错误码按合同二分 |
-| FR-REMOTE-010 | 预览：独立的 `filePreview: 'stable-path'` 断言；单文件完整读取、2 MiB 封顶、不透明资源、只读。 | 超限整次拒绝；撤销后显式过期 |
-| FR-REMOTE-011 | 搜索与下载：独立的 `fileSearch` / `fileDownload` 断言；有界搜索与拉式下载，标志可区分。 | 未开启时不可用；sha256 不符不交付 |
-| FR-REMOTE-012 | Windows 发起端：B（Windows OpenSSH）与 C（WSL2 Bridge）各自独立证明，不互相借用证据或回退。切换分两阶段：部署/证明失败且尚未切换时不写新记录；确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退。 | 两阶段行为可区分；不静默换后端 |
-| FR-REMOTE-013 | 平台与诊断：SSH 兼容门禁独立于本地兼容结论；缺包、错版、能力不足与结果未知分别报告。 | 缺 SSH 不影响本地 profile |
+| ID | 需求 | 验收要点 | 合同 / 证据 |
+| --- | --- | --- | --- |
+| FR-REMOTE-001 | 总开关：SSH 远端环境默认关闭；开启需显式操作与风险确认；关闭后卸载远端工具并关闭控制面。 | 默认组合不注册远端工具；关闭后调用报错 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-001/004 |
+| FR-REMOTE-002 | 连接管理：用户可添加、编辑、移除个人 SSH 连接，验证主机密钥，管理密钥与已知主机。 | 主机身份不符在建连前拒绝 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-011/012 |
+| FR-REMOTE-003 | Helper 与依赖：检测 Node、安装/修复 Helper；依赖修复写当前 Profile 并要求重启，不热激活。 | 失败给出可诊断原因，不悄悄换后端 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-002/010；[ssh-dependency-operation](../../src/remote/ssh-dependency-operation.ts)、[tests/ssh-dependency-operation.spec.ts](../../tests/ssh-dependency-operation.spec.ts) |
+| FR-REMOTE-004 | 绑定与根：远端目录只能通过既有连接与绑定登记为远端根；普通 Root 登记实际连接并验证目录/对象身份，执行前复验 `verifiedTarget`，变化即 `withheld`。只有 Files 的 `stable-path` 能力是部署断言。 | 未登记/已撤销端点拒绝；路径不能越出根；目标变化即撤销 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-004/005/009；[Files 浏览](../contracts/files-browsing.md) INV-FILES-003 |
+| FR-REMOTE-005 | 工具：仅在开关开启、SSH 兼容门禁通过、控制面就绪且 provider 品牌/部署检查通过后挂载 `remote_copy` / `remote_bash`；默认 patch 不含该行。 | 默认与 packed profile 不出现远端工具 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-004 |
+| FR-REMOTE-006 | 准入：每个远端操作在 Registry 排序准入；撤权后新操作拒绝，在飞操作可完成；请求结果不明不自动重放。 | 撤权/失联/超时行为可区分 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-005 |
+| FR-REMOTE-007 | 复制：`remote_copy` 只接受已登记的源/目的根与相对文件名，有大小、并发、超时与暂存预算；无覆盖发布与内容核验。 | 只读目的、越界、已存在目标拒绝 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-006 |
+| FR-REMOTE-008 | 命令：`remote_bash` 在受限远端环境中执行，输出与超时有界；取消在最终 spawn 准入前复查。 | 未打开连接/未通过准入不得 spawn | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-007 |
+| FR-REMOTE-009 | Files 浏览：远端根可在 Files 页签只读浏览；`directoryListing: 'stable-path'` 与 `read` 同时成立才可选。 | 无断言时行不可选；错误码按合同二分 | [Files 浏览](../contracts/files-browsing.md) INV-FILES-003–005；[SSH 远端](../contracts/remote-environments.md) INV-REMOTE-008 |
+| FR-REMOTE-010 | 预览：独立的 `filePreview: 'stable-path'` 断言；单文件完整读取、2 MiB 封顶、不透明资源、只读。 | 超限整次拒绝；撤销后显式过期 | [Files 浏览](../contracts/files-browsing.md) INV-FILES-008 |
+| FR-REMOTE-011 | 搜索与下载：独立的 `fileSearch` / `fileDownload` 断言；有界搜索与拉式下载，标志可区分。 | 未开启时不可用；sha256 不符不交付 | [Files 浏览](../contracts/files-browsing.md) INV-FILES-006/007 |
+| FR-REMOTE-012 | Windows 发起端：B（Windows OpenSSH）与 C（WSL2 Bridge）各自独立证明，不互相借用证据或回退。切换分两阶段：部署/证明失败且尚未切换时不写新记录；确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退。 | 两阶段行为可区分；不静默换后端 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-009 |
+| FR-REMOTE-013 | 平台与诊断：SSH 兼容门禁独立于本地兼容结论；缺包、错版、能力不足与结果未知分别报告。 | 缺 SSH 不影响本地 profile | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-003/010 |
 
 ## 非功能需求
 
-| ID | 需求 |
-| --- | --- |
-| NFR-REMOTE-001 | 凭据边界：个人模式下凭据由本机 Host 持有；凭据、私钥、socket 票据、原始 SSH 诊断与捕获异常不进入模型上下文、面板投影或日志。业务命令 stdout/stderr 按预览预算返回模型。 |
-| NFR-REMOTE-002 | 失败关闭：团队/hardened 档位未开放时不得降级为个人模式；Broker 无目录流时浏览失败关闭；未知端点、未知域与旧协议显式拒绝。 |
-| NFR-REMOTE-003 | 有界资源：列举、预览、搜索、下载、复制与命令输出均有明确上限；超限拒绝或截断必须可区分。 |
-| NFR-REMOTE-004 | 兼容：SSH 支持集合是本地 allowlist 的后缀；四类 SSH 包是可选 peer，缺包/错版只使 SSH 缺席。 |
-| NFR-REMOTE-005 | 平台诚实：Windows 远端目标不支持；Windows 发起端与 WSL 接入是实验性能力；真实 SSH 路径的覆盖以 live 证据为准。 |
-| NFR-REMOTE-006 | 最小暴露：默认组合不挂远端工具、不启动控制面、不连接任何远端。 |
-| NFR-REMOTE-007 | 可诊断：错误码固定且可区分，不透传原始 SSH 文本、凭据或文件内容。 |
+| ID | 需求 | 合同 / 证据 |
+| --- | --- | --- |
+| NFR-REMOTE-001 | 凭据边界：个人模式下凭据由本机 Host 持有；凭据、私钥、socket 票据、原始 SSH 诊断与捕获异常不进入模型上下文、面板投影或日志。业务命令 stdout/stderr 按预览预算返回模型。 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-002 |
+| NFR-REMOTE-002 | 失败关闭：团队/hardened 档位未开放时不得降级为个人模式；Broker 无目录流时浏览失败关闭；未知端点、未知域与旧协议显式拒绝。 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-001/003/004/009/010 |
+| NFR-REMOTE-003 | 有界资源：列举、预览、搜索、下载、复制与命令输出均有明确上限；超限拒绝或截断必须可区分。 | [Files 浏览](../contracts/files-browsing.md) INV-FILES-006–008；[SSH 远端](../contracts/remote-environments.md) INV-REMOTE-006/007 |
+| NFR-REMOTE-004 | 兼容：SSH 支持集合是本地 allowlist 的后缀；四类 SSH 包是可选 peer，缺包/错版只使 SSH 缺席。 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-003 |
+| NFR-REMOTE-005 | 平台诚实：Windows 远端目标不支持；Windows 发起端与 WSL 接入是实验性能力；真实 SSH 路径的覆盖以 live 证据为准。 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-009/010 |
+| NFR-REMOTE-006 | 最小暴露：默认组合不挂远端工具、不启动控制面、不连接任何远端。 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-001/004 |
+| NFR-REMOTE-007 | 可诊断：错误码固定且可区分，不透传原始 SSH 文本、凭据或文件内容。 | [SSH 远端](../contracts/remote-environments.md) INV-REMOTE-010 |
 
 ## 约束与非目标
 

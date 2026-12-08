@@ -15,6 +15,8 @@ date: 2026-12-08
 
 不覆盖：远端连接管理与凭据（见远端合同）、根授权本身（见[本地授权合同](./local-authorization.md)）、宿主原生 Files 树的内部实现。
 
+覆盖需求：PRD-005、PRD-012；FR-LOCAL-009；FR-REMOTE-004、FR-REMOTE-009–011；NFR-005；NFR-REMOTE-003。
+
 ## 行为合同
 
 **INV-FILES-001 节点身份。** 树节点身份是 `RootRef`（`primary` / `additional` / `remote`）加根相对路径，再按 Session、页签/面板与授权代次键控；显示路径、远端拼写与 `user@host:port/path` 只是元数据，不得作为身份、授权依据或回写本地路径。

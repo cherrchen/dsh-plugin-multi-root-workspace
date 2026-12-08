@@ -273,7 +273,7 @@ result: fail
 - 专用清理只针对 B 类受跟踪 worktree 根；手动根与 A 根走普通 Remove。新文只写缺失且身份匹配。补资格范围。
 
 #### AUD-048 中｜迁移记录计数矛盾且计划含不存在路径
-- 新：`reports/2026-12-08-documentation-rebaseline.md`；`plans/active/2026-12-08-documentation-rebaseline.md`。
+- 新：`reports/2026-12-08-documentation-rebaseline.md`；`plans/completed/2026-12-08-documentation-rebaseline.md`。
 - 报告称 75 checked/177 skipped，计划尾部称 42/204；当前盘点为 75 份非 legacy Markdown、177 个 legacy 路径。计划 RB-002 还列出不存在的 `architecture/files-browsing.md`、`contracts/compatibility.md`。统一最终计数，改实际 owner 或标为放弃候选。
 
 ## 证据与复现

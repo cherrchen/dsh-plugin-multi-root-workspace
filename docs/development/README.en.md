@@ -12,8 +12,6 @@ source_sha256: 741c9b02bc31bccbfbf8ca413829687005683c0515d02a2d7a48ab14c759c0ba
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory holds development, testing, build, and release procedures. It answers how to work in this repository and does not repeat requirements, architecture, contracts, or historical decisions.

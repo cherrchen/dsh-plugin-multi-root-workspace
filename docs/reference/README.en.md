@@ -5,14 +5,12 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 4aa6152d52600a0f2e7bdbf942ea09b4d38c215fcb827919bf465fb458c2586d
+source_sha256: 8d6f1fb0717f61be9595877d75089afc44f2141726392c067af6c6f5f7081e8c
 ---
 
 # Reference
 
 [中文](./README.md) ｜ [English](./README.en.md)
-
-[中文](./README.md)
 
 ## Purpose
 
@@ -20,6 +18,7 @@ This directory holds stable technical facts: protocols, APIs, schemas, upstream 
 
 ## Document index
 
+- [Domain model](./domain-model.md): Workspace identity, Session origin, local root registration/grant/membership/deny boundaries, Registry authority, and the local/remote root boundary.
 - [DSH 0.2.1 migration review](./dsh-0.2.1-migration.md): interfaces, security invariants, and Worktree constraints of the upstream tags.
 - [DSH 0.2.2 migration review](./dsh-0.2.2-migration.md): interfaces and security contracts from `0.2.1-rc.4` through `0.2.2`.
 - [DSH 0.2.3 migration review](./dsh-0.2.3-migration.md): the `0.2.3` line's interfaces, client re-sync, and tool registry changes.

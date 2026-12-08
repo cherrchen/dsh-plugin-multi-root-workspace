@@ -5,14 +5,12 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 9fca85010b9b73cc421182834491b96ce0aad6ea32422c78360dd63b75655748
+source_sha256: 30a92f6cb51402e03d4bde8a15da8e19a5cdbdbb3f5486481849850d6cfad800
 ---
 
 # Plans
 
 [中文](./README.md) ｜ [English](./README.en.md)
-
-[中文](./README.md)
 
 ## Purpose
 
@@ -33,10 +31,11 @@ active:
 - [Windows Personal Store bootstrap and compatibility report](./active/2026-12-06-windows-personal-store-bootstrap-report.md)
 - [Windows Personal Store bootstrap and compatibility](./active/2026-12-06-windows-personal-store-bootstrap.md)
 - [Windows WSL direct onboarding](./active/2026-12-06-windows-wsl-direct-init.md)
-- [Documentation rebaseline (project-rebaseline)](./active/2026-12-08-documentation-rebaseline.md)
 
 completed:
 
+- [Documentation rebaseline (project-rebaseline)](./completed/2026-12-08-documentation-rebaseline.md)
+- [Domain and contract rebaseline (project-rebaseline)](./completed/2026-12-08-domain-contract-rebaseline.md)
 - [M1: bundle composition and empty-root passthrough](./completed/2026-09-12-m1-composition-and-passthrough.md)
 - [M2: additional-root data source and multi-root provider](./completed/2026-09-12-m2-additional-roots-and-dialect-grants.md)
 - [M3: root registry, command, and Workspace Folders UI](./completed/2026-09-12-m3-root-registry-command-and-ui.md)

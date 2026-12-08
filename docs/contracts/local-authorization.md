@@ -15,6 +15,8 @@ date: 2026-12-08
 
 不覆盖：SSH 远端环境的授权与传输（见远端合同）、Auto Review 与 OPS 的适配细节、UI 呈现与文案、安装与发布流程。
 
+覆盖需求：PRD-001、PRD-003、PRD-008；FR-LOCAL-003–006、FR-LOCAL-012、FR-LOCAL-016；NFR-LOCAL-001–004、NFR-LOCAL-008；NFR-001–008。
+
 ## 行为合同
 
 **INV-LOCAL-001 根身份与授予目标。** 一条根登记携带其被授予时的 canonical 目录，且恰好一个 grant 字段有效：`recordedPath` = `inherit`、`readOnlyRecordedPath` = `read-only`、`readWriteRecordedPath` = `read-write`。每次解析都重新校验当前 canonical 路径；一旦不再等于登记值，该根为 `redirected`，撤销授予，绝不把权限交给新目标。主根身份取 Session 原始目录（`session.header.cwd`）的原始拼写，不对主根重新 realpath；canonical 只用于几何与执行判断。存量 grant 与当前 canonical 主根重叠时按 `primary-overlap` 处理：成员 withheld，但可信的只读 deny 保留，主根被改名或换成链接不能丢掉该拒写边界。
@@ -41,6 +43,8 @@ date: 2026-12-08
 
 **INV-LOCAL-010 受保护路径与数量上限。** 新增与 revive 的候选 canonical 路径不得等于、位于或包含 `$DSH_HOME`、Registry 介质目录或 lease 目录；保护集合无法证明时拒绝。每个主根的存储记录数受 `maxAdditionalRoots` 约束；超限只拒绝新增，既有记录继续分类与授予。
 
+**INV-LOCAL-011 Workspace 身份与成员归属。** 附加根成员集合属于（存储介质, 主根词法拼写）这一身份，不是单个 Session 私有：`primaryKey(session.header.cwd)` 相同的 Session 在 authority 可用时看到同一记录集，共用存储的多个 Host 也按该键共享。不同拼写是不同 Workspace：指向同一 canonical 目录的符号链接拼写与实际路径各自维护记录，不合并、不双向回退。主根改名或换成链接不会把记录迁移到新拼写；新拼写是一个没有登记记录的 Workspace。canonical 路径只用于几何、执行与 `primary-overlap` 判定，不用于合并 Workspace 身份。
+
 ## 拒绝与失效
 
 | 情形 | 结果 |
@@ -55,6 +59,8 @@ date: 2026-12-08
 | 外来 provider 占用 fs/sandbox | 插件行不启动、scope 为空；不警告后继续 |
 | 宿主版本或安装树不匹配 | 安全相关行不启动，行为等同未装插件；provider 行保持上游退化 |
 | Registry authority 不可用 | 只允许主根回退；不授予附加根，不使用共享 temp，不把未知外部读当作已授权 |
+| 同一主根拼写被多个 Session 或 Host 使用 | 共享同一记录集（authority 可用时）；不按 Session 复制成员 |
+| 主根改名或换链后以新拼写进入 | 原拼写保留原记录集；新拼写不继承记录，需另行登记；不自动迁移 |
 
 拒绝必须响亮且可归因；不得以静默授予、静默忽略或更宽权限作为降级。
 
@@ -72,6 +78,7 @@ date: 2026-12-08
 | INV-LOCAL-008 | 不支持或混装安装退化为未装插件，且不破坏 provider 服务 | [src/compat.ts](../../src/compat.ts)、[src/compat/dsh-version.ts](../../src/compat/dsh-version.ts) | [tests/compat.spec.ts](../../tests/compat.spec.ts)、[tests/optional-peers.spec.ts](../../tests/optional-peers.spec.ts) | verified |
 | INV-LOCAL-009 | 单 owner 写介质；follower 经准入访问；失权安全退化 | [src/registry.ts](../../src/registry.ts)、[src/registry-lease.ts](../../src/registry-lease.ts)、[src/registry-operation.ts](../../src/registry-operation.ts) | [tests/registry-lease.spec.ts](../../tests/registry-lease.spec.ts)、[tests/shared-registry-multiprocess.e2e.ts](../../tests/shared-registry-multiprocess.e2e.ts) | partial |
 | INV-LOCAL-010 | 受保护路径拒绝新增；超限只拒新增 | [src/roots.ts](../../src/roots.ts)、[src/registry.ts](../../src/registry.ts) | [tests/roots.spec.ts](../../tests/roots.spec.ts)、[tests/registry.spec.ts](../../tests/registry.spec.ts) | verified |
+| INV-LOCAL-011 | 同拼写跨 Session/Host 共享记录；不同拼写分离；改名或换链不迁移 | [src/roots.ts](../../src/roots.ts)、[src/registry.ts](../../src/registry.ts)、[src/scope.ts](../../src/scope.ts) | [tests/scope.spec.ts](../../tests/scope.spec.ts)、[tests/registry.spec.ts](../../tests/registry.spec.ts)、[tests/shared-registry.spec.ts](../../tests/shared-registry.spec.ts) | verified |
 
 证据状态说明：`verified` 表示存在针对该不变量的直接断言入口；`partial` 表示覆盖依赖平台、运行环境或仅覆盖部分路径。INV-LOCAL-004 的 Windows/真实内核矩阵、INV-LOCAL-006 的平台行为矩阵、INV-LOCAL-009 的跨进程 e2e 均属此类。本表记录测试入口，不把一次历史通过升级为所有平台与版本的永久证据。
 

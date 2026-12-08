@@ -12,8 +12,6 @@ source_sha256: 834c73386113bb78a01f345157a7e94f4e5c39e81c37f3181d9e77f5d72b4329
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory describes the responsibilities, components, data flow, lifecycle, and failure boundaries of the current implementation. Architecture describes what exists now. It does not hold future designs, plans, or historical trade-offs, and an unimplemented proposal must never be written as current structure.

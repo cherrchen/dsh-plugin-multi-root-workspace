@@ -12,8 +12,6 @@ source_sha256: d79ff799c526ce5fce9bf47804c3c0b87b7de1389cf0923658d0a7f6099f003b
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory is for people using the plugin. It fills in the "why" and the precise semantics that the README omits. Task-by-task instructions live under [`user/`](./user/README.md); installation, the support matrix, and composition changes are in the [installation guide](./installation.md).

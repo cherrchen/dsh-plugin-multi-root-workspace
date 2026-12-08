@@ -12,8 +12,6 @@ source_sha256: 22f4c77894c5d6d4a7313eaf0ecc5fefa9181824cee7cf292ce03249b9bbefab
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory holds the historical record of architecture and engineering decisions: context, decision, alternatives, and consequences. An ADR explains why a choice was made; it does not describe the full current implementation. Current behavior follows requirements, architecture, and contracts. Accepted ADR bodies are historical records and are not rewritten as code evolves; later changes use `amends` / `supersedes`.

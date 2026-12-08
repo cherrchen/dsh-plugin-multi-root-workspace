@@ -54,7 +54,6 @@
     "docs/decisions/ADR-0042-additional-root-row-context-menus.md": "93d4c4dd75810f08994601e7c073cf03ff2ef3838e11a97983509a8fffcbd32e",
     "docs/decisions/ADR-0043-additional-root-preview-navigator-search.md": "d10a1fa3215f2f11ff836e70fdf3cec78ea48df99bc14716a7c34217991b7e10",
     "docs/decisions/ADR-0044-sidebar-footer-row-alignment-and-coexistence.md": "e696d40c97a0f1fbb02f57dd5dd3d0d6544debb12cf2f46bfb52dfe143f83a3f",
-    "docs/decisions/ADR-0045-worktree-cleanup-panel-ui.md": "025a86b0f8e5ec7821971e13db4ce3add88ebf353eef647ef2a7928e0e840dbf",
     "docs/decisions/ADR-0046-files-header-rootswitch-shrink-priority.md": "ff58479301f99ccce0f1fdab8edf3ea2add905d98c8a3e57ca29f2de2fb2b5d0",
     "docs/decisions/ADR-0048-credential-broker.md": "e304d6901fbfefe0fcd1fcd6ee2202e785e32d30dde9de08288b7f8eb543fe1d",
     "docs/decisions/ADR-0049-ssh-custody-modes.md": "0cda6ed5c21ec6415a3abb251e19c6ea9a9d360065443b90c4e8360196a42710",

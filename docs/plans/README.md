@@ -30,10 +30,11 @@ active：
 - [Windows Personal Store 首次初始化与兼容性修复报告](./active/2026-12-06-windows-personal-store-bootstrap-report.md)
 - [Windows Personal Store 首次初始化与兼容性修复](./active/2026-12-06-windows-personal-store-bootstrap.md)
 - [Windows WSL 直接接入](./active/2026-12-06-windows-wsl-direct-init.md)
-- [文档体系重建（project-rebaseline）](./active/2026-12-08-documentation-rebaseline.md)
 
 completed：
 
+- [文档体系重建（project-rebaseline）](./completed/2026-12-08-documentation-rebaseline.md)
+- [领域模型与行为合同重建（project-rebaseline）](./completed/2026-12-08-domain-contract-rebaseline.md)
 - [M1：Bundle 组合与空根直通](./completed/2026-09-12-m1-composition-and-passthrough.md)
 - [M2：附加根数据源与多根 provider](./completed/2026-09-12-m2-additional-roots-and-dialect-grants.md)
 - [M3：Root 注册表、命令与 Workspace Folders UI](./completed/2026-09-12-m3-root-registry-command-and-ui.md)

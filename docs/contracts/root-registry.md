@@ -13,15 +13,17 @@ date: 2026-12-08
 
 本合同法规定附加根登记的持久化、校验、状态分类、生命周期与多 Host 访问。授权的执行侧语义由[本地授权合同](./local-authorization.md)拥有；本文件只规定“登记如何被读写与判定”。
 
+覆盖需求：PRD-002、PRD-008；FR-LOCAL-001–002、FR-LOCAL-012、FR-LOCAL-016；NFR-LOCAL-005、NFR-LOCAL-007；NFR-005–006。
+
 ## 行为合同
 
 **INV-REG-001 单一写路径。** 同一主根的每次 mutation 在按主根串行的队列内完成完整的“读取 → 重分类 → 校验 → 持久化”序列；storage domain 只保证单次写入串行，不能替代队列。不得在队列之外读取快照再写回。
 
 **INV-REG-002 刷新不改写。** `refresh()` 重新 stat、重新解析、重新裁决、发布 scope，但不写存储。命令的 `list` 与面板的刷新都走同一条路径；仅凭列表刷新就必须能发现目录消失并撤销授予。
 
-**INV-REG-003 身份键与迁移。** 存储域按主根的原始拼写键控（上游 primary spelling），不对主根重新 realpath；canonical 路径只用于几何判断与授予目标校验。主根被改名并换成链接后，原记录集与拒写边界仍按原键生效。
+**INV-REG-003 身份键与迁移。** 存储域按主根的原始拼写键控（上游 primary spelling），不对主根重新 realpath；canonical 路径只用于几何判断与授予目标校验。主根被改名并换成链接后，原记录集与拒写边界仍按原键生效。该键同时是 Workspace 成员归属身份（见[本地授权合同](./local-authorization.md) INV-LOCAL-011）：同拼写跨 Session/Host 共享，不同拼写各自维护。
 
-v0.1.14 及更早版本写入的 canonical-key 记录，在首次串行访问时复制到原始拼写 key；旧 key 清空后保留一条空记录，阻止旧根在后续读取中复活。迁移只发生一次，且不改变授予目标或 access。
+v0.1.14 及更早版本写入的 canonical-key 记录，在首次串行访问时复制到原始拼写 key；旧 canonical key 保留不动；原始拼写 key 在记录清空后保留一条空记录，阻止再次回读 legacy 记录。迁移只发生一次，且不改变授予目标或 access。这是历史存储的一次性升级行为，不是当前身份规则；迁移完成后不得继续按 canonical key 双读。
 
 **INV-REG-004 访问级别编码。** 恰好一个 grant 字段有效：`recordedPath` = `inherit`、`readOnlyRecordedPath` = `read-only`、`readWriteRecordedPath` = `read-write`。域版本保持兼容；旧版本读到只读/固定读写记录必须判 `invalid`，不得升级为可写。降级到只读永远允许；扩权要求该根此刻 `available`，且不重新记录路径。
 

@@ -5,14 +5,12 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: b35cb7c7483a08755d6d0a57dcb4c5b2bb85e4db2429070ff12d443f42d52352
+source_sha256: abfbb43435300bdf159963cadebb9aba392a7f3ed46d76615452bd4a0f1096f9
 ---
 
 # Reports
 
 [中文](./README.md) ｜ [English](./README.en.md)
-
-[中文](./README.md)
 
 ## Purpose
 
@@ -20,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-08 domain and contract rebaseline: delivery record and pre-acceptance state](./2026-12-08-domain-contract-rebaseline.md): DCR-001–008 delivery, G-DCR-01–05 self-check, limitations, and pre-acceptance state.
 - [2026-12-08 documentation rebaseline: batches and audit map](./2026-12-08-documentation-rebaseline.md): completed v2 work, old-to-new mapping, verification results, and open items.
 - [2026-12-08 documentation semantic-audit fixes](./2026-12-08-documentation-semantic-audit-fixes.md): where each of the 48 AUD findings was revised, plus limitations.
 

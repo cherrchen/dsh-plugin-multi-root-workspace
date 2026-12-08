@@ -15,6 +15,8 @@ date: 2026-12-08
 
 不覆盖：权限与执行（见[本地授权合同](./local-authorization.md)）、Files 页签浏览（见 Files 合同）、Auto Review 与 OPS 的适配细节。
 
+覆盖需求：PRD-004、PRD-006、PRD-007；FR-LOCAL-007–008、FR-LOCAL-010–011；NFR-LOCAL-005、NFR-LOCAL-007。
+
 ## 行为合同
 
 **INV-CTX-001 拓扑快照与有效授权陈述。** 附加根拓扑经 `systemPrompt.context` 进入模型；快照只列可用成员，按 `writable` / `read-only` 分组，并必须按当前会话模式、`toolAccess` 封顶与平台陈述有效权限：声明 Session origin 不变、cd/worktree 切换不改变授权、授权变化只约束后续操作与新进程；点名被封顶的工具不能写附加根；Windows 陈述 ACL partial enforcement 与读不受其 confine；Full-access 陈述显式只读根仍拒写、存在拒写边界时的 protected home，以及一次性提权只作用于该次调用。快照随请求落 log，模型可见与已记录一致。

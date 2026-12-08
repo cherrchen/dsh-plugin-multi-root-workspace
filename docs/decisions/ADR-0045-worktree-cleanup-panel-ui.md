@@ -1,14 +1,15 @@
+---
+schema: 1
+id: ADR-0045
+type: adr
+status: accepted
+lang: zh
+date: 2026-11-16
+---
+
 # ADR-0045: Workspace Folders 面板的 Worktree 清理 UI 与失效行收敛
 
-## Status
-
-Proposed（2026-11-16；外部技术评审 2026-11-16 通过、无阻断项，转 Accepted 由维护者决定）
-
-## Date
-
-2026-11-16
-
-## Context
+## 背景
 
 ### 1. 背景与现状
 
@@ -35,7 +36,7 @@ ADR-0039 交付了 B 根（worktree 附加根）的删除生命周期：Registry
 - **ADR-0039 的冲突条款**：§6.2 明确「没有 overlay 清理对话框」，并在 Alternatives Considered 中以「用户要求面板内处理；且非当前 workspace 的清理弹窗无法正确定位」否决过「清理弹窗/overlay」；此外 §3.2/§6.2 的 deletion 徽标/副行与 §6.5 的路径复用提示位置也需要随本轮 UI 调整。本 ADR 取代这些**呈现层**结论，理由见 Decision §2 与 §5；§6.5 的披露义务本身保留，只把载体从行内移到删除确认层。
 - **编号核查**（2026-11-16，`53ae34d`）：主线 `docs/decisions/` 现有 ADR-0001–0029、0035–0042；其他分支（如 `feat/ssh-workspace`）另有 SSH 系列的预留/历史编号（0030–0034 及该分支上的 0040/0041 等，见 `docs/decisions/README.md` 的编号口径），ADR 编号以当前分支/主线为准。扫描全部本地与远程 refs 后，**0043 未被任何 ref 占用**，故本 ADR 起草时使用 0043。（2026-11-16 rebase：main 已合入占用 0043 的预览导航搜索 ADR 与占用 0044 的 sidebar footer 对齐 ADR，本 ADR 改为 **0045**，决策内容不变。）
 
-## Decision
+## 决策
 
 ### 1. 批量清理入口移到「附属工作目录」标题行右侧
 
@@ -93,7 +94,7 @@ ADR-0039 交付了 B 根（worktree 附加根）的删除生命周期：Registry
 - 不新增运行时依赖；样式继续只用 `--dsw-*` token；文案中英双语同时补齐（`Record<Key, string>` 强制）。
 - ADR-0039 的授权、分类与生命周期结论继续有效，本 ADR 只取代其以下**呈现层**结论：§3.2 的 deletion 状态/徽标映射所对应的徽标呈现（仅对 `cleanupEligible` 行）、§6.2 的徽标/副行呈现要求、§6.2 的确认形态（内联、「没有 overlay 清理对话框」）、§6.5 的路径复用提示呈现位置（从列表常驻改为删除确认层）、以及 Alternatives 中「清理弹窗/overlay」的否决。
 
-## Alternatives Considered
+## 备选方案
 
 - **保留内联确认，只把确认块移到 section 标题附近。** 仍会在 body 顶部/列表上方引入 reflow，且与权限升级的 Modal 模式不一致；删除确认也没有独立焦点语义。否决。
 - **保留 footer 批量按钮，缩短文案或让 footer 换行。** 缩短文案不解决后续控件增长；让 footer 换行改变整行控件高度与主操作位置，且不解决「清理入口与附属目录语义脱节」。否决。
@@ -105,7 +106,7 @@ ADR-0039 交付了 B 根（worktree 附加根）的删除生命周期：Registry
 - **删除 `...` 菜单中重复的「清理」项，让红色按钮成为唯一入口。** 菜单契约与既有测试保持不变、行为零损失；重复入口不构成安全问题。保留菜单项，避免无必要的交互变更。
 - **把路径复用风险留在行内、确认层只写数量。** 行结构与普通行仍不一致，且双份披露冗余；用户已明确选择「行内移除、移入确认 Dialog」。否决。
 
-## Consequences
+## 后果
 
 - **正面**：常规状态 footer 恢复单行、不再裁切（达上限的窄宽度由既有换行规则兜底）；清理入口语义就近；删除确认与其他危险确认统一为宿主 Dialog；失效行与普通行结构一致、动作可预期；空发现有一次明确反馈。
 - **代价/残余**：
@@ -116,7 +117,7 @@ ADR-0039 交付了 B 根（worktree 附加根）的删除生命周期：Registry
 - **文档影响**：新增本 ADR 与实施计划；ADR-0006 增加 2026-11-16 修订、ADR-0039 增加指向本 ADR 的取代说明；实现时同步 README 双语、`docs/guide/README.md`、`docs/architecture/multi-root-workspace.md` 的 Client 半部与控制行描述；发版时更新 CHANGELOG 与路线账本。`docs/decisions/README.md`/`README.en.md`、`docs/plans/README.md`/`README.en.md` 索引随本 ADR/计划更新。
 - **测试影响**：`tests/client-worktree.spec.tsx` 现有「内联确认」断言改为 Dialog 断言，并新增行动作、Modal 层级、错误保持、Toast 等用例；`tests/client-styles.spec.ts` 增加 section 标题行动作与响应式规则。宿主、契约与 Registry 测试不需要改动。
 
-## Related Documents
+## 相关文档
 
 - [ADR-0039: Worktree 感知的附加根建议、Git 元数据授权与删除生命周期](./ADR-0039-worktree-aware-root-suggestions.md) — §6.1–§6.5 的清理资格与披露义务、§20.1 的空结果静默、第二十一次修订的手动入口。
 - [ADR-0006: 客户端 UI 复刻宿主原生样式](./ADR-0006-client-ui-host-tokens.md) — `--dsw-*` token 与 primitives 边界；2026-11-16 修订（决策 7）正式追认确认层 `Modal`/`Toast` 的直接 import。

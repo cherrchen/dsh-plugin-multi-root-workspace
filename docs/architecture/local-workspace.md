@@ -49,7 +49,7 @@ date: 2026-12-08
 
 **解析。** scope 接收 registry 快照与当前 Session 访问信息，计算 `writableRoots` = 读写成员 ∩ 工具上限，并把只读成员保留在成员投影中。fs fence、内核方言与 Windows ACL 只消费这份结果。
 
-**会话。** 每个 Session 的 scope 读当前登记状态；Registry/scope 身份固定在 Session origin（`session.header.cwd`），有效工作目录（effective cwd）可以移动，但改 cwd 不改变身份或授权。拓扑快照在授权变化时更新；指令行从 `agent/pre-step` 注入，不写系统提示词。
+**会话。** 每个 Session 的 scope 读当前登记状态；Registry/scope 身份固定在 Session origin（`session.header.cwd`），有效工作目录（effective cwd）可以移动，但改 cwd 不改变身份或授权。Workspace 身份是（存储介质, 主根词法拼写）：同一拼写的 Session 与共用存储的 Host 共享记录，不同拼写（含符号链接与实际路径）各自维护，改名或换链不迁移记录。拓扑快照在授权变化时更新；指令行从 `agent/pre-step` 注入，不写系统提示词。
 
 **刷新。** `refresh()` 重新 stat、解析、裁决并发布，不写存储；命令 `list` 与面板刷新共用该路径。目录消失即 `missing` 并撤销授予；恢复后一次刷新即复原。
 

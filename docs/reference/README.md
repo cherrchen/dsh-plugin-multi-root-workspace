@@ -17,6 +17,7 @@ date: 2026-12-08
 
 ## 文档索引
 
+- [领域模型](./domain-model.md)：Workspace 身份、Session origin、本地根登记/授予/成员/拒绝边界、Registry authority 与本地/远端根的领域边界。
 - [DSH 0.2.1 迁移审查](./dsh-0.2.1-migration.md)：上游 tag 的接口、安全不变量与 Worktree 约束。
 - [DSH 0.2.2 迁移审查](./dsh-0.2.2-migration.md)：`0.2.1-rc.4` 至 `0.2.2` 的接口与安全契约。
 - [DSH 0.2.3 迁移审查](./dsh-0.2.3-migration.md)：`0.2.3` 行的接口、客户端复刻与工具注册表变化。

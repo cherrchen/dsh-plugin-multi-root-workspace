@@ -12,8 +12,6 @@ source_sha256: cbc56d9d5f1b2850bc2cd5630caf9823dbf8f93f66754ed16dad99d7408c62ba
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory holds cross-phase direction, milestone state, and the release index. The roadmap answers where the project is and what comes next. It does not repeat execution detail from individual plans or copy historical evidence from completed work.

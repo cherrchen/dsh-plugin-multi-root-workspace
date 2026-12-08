@@ -35,7 +35,8 @@ as_of: 2026-12-08
 | RM-0003 | B/P | completed | P1 | [B4–B8 第二期](../plans/completed/2026-10-11-b4-b8-p2.md) | 三态访问级别、工具上限、Files、Skills 与 LSP 已交付 |
 | RM-0004 | G | active | P1 | [多执行环境实施计划](../plans/active/2026-11-06-multi-environment-gates.md) | 个人 SSH 已实施并随 v0.1.24 线发版；仍为实验性、默认关闭 |
 | RM-0005 | G | planned | P2 | 另行立项 | SSH 远端环境由实验性走向稳定发布；时间、范围与验收门槛未定 |
-| RM-0006 | D | active | P0 | [文档体系重建](../plans/active/2026-12-08-documentation-rebaseline.md) | 产品定义已定稿；合同、索引与路线图按能力域迁移中 |
+| RM-0006 | D | completed | P0 | [文档体系重建](../plans/completed/2026-12-08-documentation-rebaseline.md) | 维护者已验收（2026-12-08）；闭包报告 [report-2026-12-08-documentation-rebaseline](../reports/2026-12-08-documentation-rebaseline.md) |
+| RM-0013 | D | completed | P0 | [领域模型与行为合同重建](../plans/completed/2026-12-08-domain-contract-rebaseline.md) | 维护者已验收（2026-12-08）；闭包报告 [report-2026-12-08-domain-contract-rebaseline](../reports/2026-12-08-domain-contract-rebaseline.md) |
 
 ## 后续路线
 

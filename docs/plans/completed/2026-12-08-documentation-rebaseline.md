@@ -2,10 +2,11 @@
 schema: 1
 id: plan-2026-12-08-documentation-rebaseline
 type: plan
-status: active
+status: completed
 lang: zh
 date: 2026-12-08
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-08-documentation-rebaseline
 ---
 
 # 文档体系重建（project-rebaseline）
@@ -57,7 +58,7 @@ acceptance: pending
 | RB-005 | 索引与目录 README 的 v2 化 | AUTO | RB-002 | closed | 本计划 §RB-005 |
 | RB-006 | 路线图记录 SSH 远端环境的未来稳定化方向（不含日期承诺） | AUTO | RB-001 | closed | [当前路线图](../../roadmap/current.md) |
 | RB-007 | 文档真源切换：AGENTS.md 与根 README 的入口/进度声明何时更新 | ALIGN | RB-002 | closed | 本计划 §RB-007；AGENTS.md、README*.md |
-| RB-008 | 旧需求/旧架构的最终处置与外部一致性审计 | ALIGN | RB-002 | decided | 本计划 §RB-008 |
+| RB-008 | 旧需求/旧架构的最终处置与外部一致性审计 | ALIGN | RB-002 | applied | 本计划 §RB-008 |
 
 工作顺序：
 
@@ -156,7 +157,9 @@ acceptance: pending
 2. 批次 2（2026-12-08）：Files 浏览合同、SSH 远端需求/合同/架构、Agent 上下文架构；开发/技术参考/故障排查索引。
 3. 批次 3（2026-12-08）：决策/计划索引、开发/参考/故障排查索引、用户指南索引与安装指南拆分、AGENTS.md 与八语言 README 真源切换。
 4. 批次 4（2026-12-08）：Files 浏览、远端预览、Registry authority 三份当前架构迁移为 schema v1。
-5. 批次 5（2026-12-08，进行中）：新增 `docs/development/build-test-release.md`；迁移 `guide/user` 的 workspace-command、access-levels、additional-root-skills、ui-entries、worktree-suggestions、auto-review、model-context 及索引；拆分 SSH 指南为 `ssh-remote-overview` 与 `ssh-remote-files`（旧 `ssh-remote-environments` 保留为审计基线）；迁移 `unsupported-dsh-release` 故障条目；新增 `docs/reports/2026-12-08-documentation-rebaseline.md` 审计映射报告。
+5. 批次 5（2026-12-08，已完成）：新增 `docs/development/build-test-release.md`；迁移 `guide/user` 的 workspace-command、access-levels、additional-root-skills、ui-entries、worktree-suggestions、auto-review、model-context 及索引；拆分 SSH 指南为 `ssh-remote-overview` 与 `ssh-remote-files`（旧 `ssh-remote-environments` 保留为审计基线）；迁移 `unsupported-dsh-release` 故障条目；新增 `docs/reports/2026-12-08-documentation-rebaseline.md` 审计映射报告。
+
+批次完成后进行内部语义审计，记录 `docs/reviews/2026-12-08-documentation-semantic-audit.md`（48 项差异）与整改 `docs/reports/2026-12-08-documentation-semantic-audit-fixes.md`；旧需求、旧架构、旧开发工作流、旧 SSH 指南与历史依赖审计按 RB-008 保留为 legacy 审计基线。
 
 只迁移被本轮实际编辑或确认需要的文档；未触碰的历史文件保留原哈希与 legacy 条目。
 
@@ -174,7 +177,7 @@ acceptance: pending
 
 ### RB-008 — 旧文档处置与外部一致性审计
 
-类别：ALIGN。状态：decided（2026-12-08，维护者决定）。
+类别：ALIGN。状态：applied（2026-12-08，维护者决定；旧文档保持 legacy，索引与 `legacy.json` 未刷新哈希）。
 
 维护者决定：旧需求 `docs/requirements/multi-root-workspace.md` 与旧架构 `docs/architecture/multi-root-workspace.md` **保留为 legacy 历史材料**；维护者将安排外部审计，对比新旧文档是否一致。
 
@@ -239,9 +242,9 @@ acceptance: pending
 
 ## 收尾
 
-当前状态：批次 1–5 已完成，RB-001 至 RB-008 均已落实；`pnpm docs:check` 通过（78 份 v2 checked，176 份 legacy skipped）。旧需求/旧架构/旧开发工作流/旧 SSH 指南/历史依赖审计/版本参考按 RB-008 保留为审计基线。
+当前状态：批次 1–5 已完成，RB-001 至 RB-008 均已落实；内部语义审计（48 项）与整改记录见 `docs/reviews/2026-12-08-documentation-semantic-audit.md` 与 `docs/reports/2026-12-08-documentation-semantic-audit-fixes.md`；`pnpm docs:check` 通过（78 份 v2 checked，176 份 legacy skipped）。旧需求/旧架构/旧开发工作流/旧 SSH 指南/历史依赖审计/版本参考按 RB-008 保留为审计基线。
 
-下一步：维护者安排外部审计，对比新旧文档一致性；审计差异进入后续修订。最终基线与提交仍需维护者批准。
+验收结果：维护者已验收（2026-12-08）；本计划移入 `completed/`，`closure_report` 为 `report-2026-12-08-documentation-rebaseline`。外部审计可作为后续复核；领域模型与行为合同重建见 `docs/plans/completed/2026-12-08-domain-contract-rebaseline.md`。
 
 ### 验证记录（2026-12-08）
 
@@ -252,4 +255,4 @@ acceptance: pending
 - `pnpm docs:check` 最终：78 份 v2 checked，176 份 legacy skipped。
 - 仍为 legacy 的文档：旧需求/旧架构（审计基线，RB-008 决定保留）、`plugin-development-workflow.md`（详细历史/审计基线）、`ssh-remote-environments.md`（拆分后的审计基线）、`dependency-security-alerts.md`（历史依赖审计）、`docs/reference/*` 的版本审查与大体积证据、历史 ADR/计划/评审。它们已被新 owner 索引链接，按决定保留、不删除。
 
-完成时：把本计划移入 `docs/plans/completed/`，将 `acceptance` 置为维护者确认的结果，并按治理要求提供 `closure_report`；在此之前不冻结基线。
+完成时：维护者已验收（2026-12-08）；本计划移入 `docs/plans/completed/`，`acceptance: accepted`，`closure_report` 为 `report-2026-12-08-documentation-rebaseline`。最终基线按维护者确认冻结。

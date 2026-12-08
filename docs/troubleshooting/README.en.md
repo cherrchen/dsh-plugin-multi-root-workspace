@@ -12,8 +12,6 @@ source_sha256: 463cc5b9be5f169c9709865b1e5f123d97aa56dfbcdd1c797898dd6452c24535
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory holds reproduced, recurring failure knowledge: symptoms, applicability, diagnosis, cause, and resolution. One-off errors are not recorded here.

@@ -12,8 +12,6 @@ source_sha256: 9ce99305143e9df9e84d5e5041908c6f6653738ae52155c444ed2c01bf34734b
 
 [中文](./README.md) ｜ [English](./README.en.md)
 
-[中文](./README.md)
-
 ## Purpose
 
 This directory holds the product definition, capability requirements, non-functional requirements, and acceptance criteria. Requirements answer what users need and what the product promises; they do not describe implementation structure, test mappings, or historical trade-offs.
