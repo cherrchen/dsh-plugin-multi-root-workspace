@@ -71,7 +71,7 @@ result: pass-with-limitations
 
 ### AS-IS 基线入口
 
-- 代码与工作树：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb` 加阶段 4.5 收口改动；AS-IS 收口提交为 `ASIS_COMMIT_PENDING`。
+- 代码与工作树：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb` 加阶段 4.5 收口改动；AS-IS 收口提交为 `2bca40ecc37eb48478d568f5e5027207caa7256f`。
 - 产品定义：[product-definition.md](../requirements/product-definition.md)。
 - 领域模型：[domain-model.md](../reference/domain-model.md)。
 - 合同：[contracts/README.md](../contracts/README.md)。

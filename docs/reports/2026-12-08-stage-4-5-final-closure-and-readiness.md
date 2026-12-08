@@ -15,7 +15,7 @@ result: pass-with-limitations
 
 本报告是 Stage 4.5「最终收尾与 AS-IS 冻结」的验收记录，覆盖外部审计 F-01–F-15 的有限复核、六份追溯接受 ADR 的范围核实、旧计划生命周期收口、AGENTS Policy Ratchet 补强、最终候选门禁与 Target Architecture Design 输入。
 
-结论：本机文档、AGENTS、覆盖率、架构依赖、浏览器与完整工程门禁全部通过；三份 Stage 4.5 active 计划已按维护者 2026-12-08 验收关闭；AS-IS 基线提交为 `ASIS_COMMIT_PENDING`。远端 CI 对 `develop@e06d73b6` 仍为 **NOT_RUN**，Linux/Windows/WSL 原生矩阵、Electron/GUI、live SSH 与 Desktop 原生另存为仍未运行；本报告不把这些缺口写成通过。16 条 `partial` 合同不变量、已知技术债与 Worktree 候选作为 Target Architecture Design 输入保留，不在本阶段解决。
+结论：本机文档、AGENTS、覆盖率、架构依赖、浏览器与完整工程门禁全部通过；三份 Stage 4.5 active 计划已按维护者 2026-12-08 验收关闭；AS-IS 基线提交为 `2bca40ecc37eb48478d568f5e5027207caa7256f`。远端 CI 对 `develop@e06d73b6` 仍为 **NOT_RUN**，Linux/Windows/WSL 原生矩阵、Electron/GUI、live SSH 与 Desktop 原生另存为仍未运行；本报告不把这些缺口写成通过。16 条 `partial` 合同不变量、已知技术债与 Worktree 候选作为 Target Architecture Design 输入保留，不在本阶段解决。
 
 ## 验证环境
 
@@ -93,7 +93,7 @@ ADR-0029 的接受范围限默认关闭、显式启用的实验性兜底与 Phas
 ### AS-IS 基线
 
 - 代码基线：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb`。
-- AS-IS 收口提交：`ASIS_COMMIT_PENDING`。
+- AS-IS 收口提交：`2bca40ecc37eb48478d568f5e5027207caa7256f`。
 - 产品定义：[product-definition.md](../requirements/product-definition.md)。
 - 领域模型：[domain-model.md](../reference/domain-model.md)。
 - 行为合同：[contracts/README.md](../contracts/README.md)（8 份，77 条 `INV-*`，61 verified / 16 partial）。

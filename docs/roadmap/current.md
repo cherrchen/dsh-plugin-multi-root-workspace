@@ -39,7 +39,7 @@ as_of: 2026-12-08
 | RM-0013 | D | completed | P0 | [领域模型与行为合同重建](../plans/completed/2026-12-08-domain-contract-rebaseline.md) | 维护者已验收（2026-12-08）；闭包报告 [report-2026-12-08-domain-contract-rebaseline](../reports/2026-12-08-domain-contract-rebaseline.md) |
 | RM-0014 | D | completed | P0 | [技术参考基线重建](../plans/completed/2026-12-08-technical-reference-rebaseline.md) | 维护者已复核验收（2026-12-08）；外部审计 1 High/11 Medium/8 Low 与复核轮 R-L-01–R-L-03 已整改；闭包报告 [report-2026-12-08-technical-reference-rebaseline](../reports/2026-12-08-technical-reference-rebaseline.md) |
 | RM-0015 | D | completed | P0 | [验证基线重建](../plans/completed/2026-12-08-verification-rebaseline.md) | 维护者复核 P3 修正后验收（2026-12-08）；闭包报告 [report-2026-12-08-verification-baseline](../reports/2026-12-08-verification-baseline.md) |
-| RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `ASIS_COMMIT_PENDING`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
+| RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线
 
@@ -61,6 +61,6 @@ as_of: 2026-12-08
 ## 历史与发布索引
 
 - 当前稳定版本：`v0.1.26`。用户可见变更见 [CHANGELOG](../../CHANGELOG.md)。
-- AS-IS 基线：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb` 加阶段 4.5 收口提交 `ASIS_COMMIT_PENDING`；入口与剩余缺口见 [Stage 4.5 最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)。
+- AS-IS 基线：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb` 加阶段 4.5 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；入口与剩余缺口见 [Stage 4.5 最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)。
 - 历史进度、平台证据与逐版本发布状态：[进度总账](../plans/active/2026-09-12-multi-root-workspace.md)。
 - 早期里程碑计划：[M1](../plans/completed/2026-09-12-m1-composition-and-passthrough.md)、[M2](../plans/completed/2026-09-12-m2-additional-roots-and-dialect-grants.md)、[M3](../plans/completed/2026-09-12-m3-root-registry-command-and-ui.md)。
