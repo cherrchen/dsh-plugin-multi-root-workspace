@@ -9,13 +9,13 @@ baseline: 94b5d3fb834465cf390c79c9e3bd05cc5f8d3541
 result: pass-with-limitations
 ---
 
-# 领域与合同重建：交付记录与验收前状态
+# 领域与合同重建：交付记录与验收结果
 
 ## 范围与结论
 
 本报告记录 2026-12-08 Domain & Contract Rebaseline 的交付、验证与限制。结论：DCR-001–008 已全部落实，领域模型、8 份行为合同与 PRD/FR/NFR 双向追踪已建立；AC 由需求侧验收表链接合同验证/证据；G-DCR-01–05 自检通过（部分带限制），G-DCR-06 已由维护者验收（2026-12-08）。本报告仍记录平台与 live 证据的限制。
 
-外部审计（2026-12-08）结论为**需修订后再验收**：0 项 Critical/High、15 项 Medium、6 项 Low；整改记录见[审计结论与处置](../reviews/2026-12-08-domain-contract-rebaseline-audit.md)。R-01–R-04 已修复；维护者已于 2026-12-08 验收当前整改。
+外部审计（2026-12-08）的原始结论为**需修订后再验收**：0 项 Critical/High、15 项 Medium、6 项 Low；整改记录见[审计结论与处置](../reviews/2026-12-08-domain-contract-rebaseline-audit.md)。M-01–M-15（含 M-14）、L-01–L-06 与复核轮 R-01–R-04 均已修复；外部审计已完成，维护者已于 2026-12-08 验收整改，验收提交为 `develop@22c16446`。本报告此后只记录该阶段的最终状态与移交事项，不再把验收写成待办。
 
 ## 验证环境
 
@@ -76,15 +76,18 @@ result: pass-with-limitations
 
 ## 后续事项
 
-1. 维护者复核本报告、[外部审计结论](../reviews/2026-12-08-domain-contract-rebaseline-audit.md)与计划；满足 G-DCR-06 后再把计划移入 `docs/plans/completed/`，并以本报告作为 `closure_report`。
-2. 在维护者接受前，不启动 Target Architecture Design，也不把领域模型当作已批准的最终架构。
-3. 需要平台/live 证据的行进入后续 Verification Rebaseline；不得以文档 Lint 代替运行时验收。
-4. 上一阶段外部审计如发现差异，按新 owner 修订，不编辑旧文档。
-5. 任何未来语义变更（Workspace 身份 B/C、统一根模型、Registry 新存储等）须另行对齐并走决策记录。
+已完成：本计划已移入 `docs/plans/completed/`，`acceptance: accepted`，本报告为 `closure_report`；G-DCR-06 已由维护者于 2026-12-08 验收；外部审计的整改与 R-01–R-04 复核已完成。领域模型与 8 份合同是当前 owner，但领域模型不是已批准的目标架构。
 
-### 外部审计范围（2026-12-08，维护者安排）
+移交后续阶段：
 
-**审计对象。** 基线 `develop@94b5d3fb834465cf390c79c9e3bd05cc5f8d3541` 的工作树变更；目标是本阶段的文档交付，不包含生产代码变更。审计建议在维护者提交/打 tag 后转为不可变快照；在此之前以 `git diff` 加未跟踪文档为准。
+1. 需要平台/live 证据的合同行进入 Verification Rebaseline；不得以文档 Lint 代替运行时验收。
+2. 任何未来语义变更（Workspace 身份 B/C、统一根模型、Registry 新存储等）须另行对齐并走决策记录。
+3. 目标架构、Monorepo package 边界与实施重构不在本报告范围；须由后续阶段单独授权。
+4. 上一阶段旧文档保持 legacy，不改写、不刷新哈希；如发现差异，按新 owner 修订。
+
+### 外部审计范围（2026-12-08，已完成）
+
+**审计对象。** 基线 `develop@94b5d3fb834465cf390c79c9e3bd05cc5f8d3541` 的工作树变更；目标是本阶段的文档交付，不包含生产代码变更。审计在提交前以 `git diff` 加未跟踪文档为对象；验收提交 `develop@22c16446` 是审计后整改的不可变快照。审计本身已于 2026-12-08 完成，结论与逐项处置见[审计记录](../reviews/2026-12-08-domain-contract-rebaseline-audit.md)。
 
 **范围内。**
 

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 30a92f6cb51402e03d4bde8a15da8e19a5cdbdbb3f5486481849850d6cfad800
+source_sha256: 3b282545d0f35140212737537c8be90b73b332bd2abf882264b59de64585331d
 ---
 
 # Plans
@@ -34,6 +34,7 @@ active:
 
 completed:
 
+- [Technical reference rebaseline (project-rebaseline)](./completed/2026-12-08-technical-reference-rebaseline.md)
 - [Documentation rebaseline (project-rebaseline)](./completed/2026-12-08-documentation-rebaseline.md)
 - [Domain and contract rebaseline (project-rebaseline)](./completed/2026-12-08-domain-contract-rebaseline.md)
 - [M1: bundle composition and empty-root passthrough](./completed/2026-09-12-m1-composition-and-passthrough.md)

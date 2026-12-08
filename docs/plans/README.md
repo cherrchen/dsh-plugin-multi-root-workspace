@@ -33,6 +33,7 @@ active：
 
 completed：
 
+- [技术参考基线重建（project-rebaseline）](./completed/2026-12-08-technical-reference-rebaseline.md)
 - [文档体系重建（project-rebaseline）](./completed/2026-12-08-documentation-rebaseline.md)
 - [领域模型与行为合同重建（project-rebaseline）](./completed/2026-12-08-domain-contract-rebaseline.md)
 - [M1：Bundle 组合与空根直通](./completed/2026-09-12-m1-composition-and-passthrough.md)
