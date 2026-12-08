@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: dabc91377430eb5940708a9fef5e8bd0e81482bdf6f792fa305bb5a133c41cf6
+source_sha256: 311d42d8455355b41db8517b8f5adbd3e4d3193dca7b2a7c5f34b64dd1a53e73
 ---
 
 # Plans
@@ -16,15 +16,12 @@ source_sha256: dabc91377430eb5940708a9fef5e8bd0e81482bdf6f792fa305bb5a133c41cf6
 
 This directory holds task-level implementation plans and historical evidence: goal, baseline, dependencies, acceptance, risks, and closeout. A plan describes how one task is executed and how far it got; it does not own current product commitments or stable behavior contracts. Current direction and milestones live in the [roadmap](../roadmap/current.md).
 
-`active/` holds plans not yet closed out; `completed/` holds finished plans. Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here.
+`active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here.
 
 ## Document index
 
 active:
 
-- [Documentation rebaseline external audit: scope and execution plan](./active/2026-12-08-documentation-rebaseline-external-audit.md)
-- [AGENTS.md rebaseline and ADR schema governance](./active/2026-12-08-agents-adr-governance-consolidation.md)
-- [Rebaseline closure and legacy cleanup (Stage 4.5)](./active/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)
@@ -38,8 +35,13 @@ Historical ledgers (closed; retained under `active/` as provenance; completion i
 - [Windows Personal Store bootstrap and compatibility](./active/2026-12-06-windows-personal-store-bootstrap.md)
 - [Windows WSL direct onboarding](./active/2026-12-06-windows-wsl-direct-init.md)
 
+A body's top status may predate the closure record; current lifecycle is owned only by this page and the closure report, while the body stays as written for provenance.
+
 completed:
 
+- [Rebaseline closure and legacy cleanup (Stage 4.5)](./completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
+- [AGENTS.md rebaseline and ADR schema governance](./completed/2026-12-08-agents-adr-governance-consolidation.md)
+- [Documentation rebaseline external audit: scope and execution plan](./completed/2026-12-08-documentation-rebaseline-external-audit.md)
 - [Verification rebaseline (project-rebaseline)](./completed/2026-12-08-verification-rebaseline.md)
 - [Technical reference rebaseline (project-rebaseline)](./completed/2026-12-08-technical-reference-rebaseline.md)
 - [Documentation rebaseline (project-rebaseline)](./completed/2026-12-08-documentation-rebaseline.md)

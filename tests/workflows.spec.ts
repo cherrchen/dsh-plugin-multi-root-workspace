@@ -91,7 +91,7 @@ describe('CI workflow gates', () => {
 
   it('checks exact installations before building and runs shared static and browser checks once', () => {
     const ci = parse(read('.github/workflows/ci.yml'))
-    const steps = ci.jobs.releases.steps.filter((step: { name?: string }) => step.name !== 'Enforce deletion-only legacy ratchet against PR base')
+    const steps = ci.jobs.releases.steps.filter((step: { name?: string }) => !step.name?.includes('ratchet'))
     const commands = steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(commands).toEqual([
       'node scripts/ci/plan.mjs', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
@@ -101,6 +101,9 @@ describe('CI workflow gates', () => {
     const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
     expect(ratchet.if).toBe("github.event_name == 'pull_request'")
     expect(ratchet.run).toContain('node scripts/check-docs-format.mjs --base-legacy')
+    const policyRatchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce AGENTS policy ratchet against PR base')
+    expect(policyRatchet.if).toBe("github.event_name == 'pull_request'")
+    expect(policyRatchet.run).toContain('node scripts/check-agents.mjs --base-baseline')
     const runner = read('scripts/ci/run-group.mjs')
     expect(runner).toContain("version === pin ? '--frozen-lockfile' : '--no-frozen-lockfile'")
     expect(runner).toContain("['scripts/upgrade-dsh.mjs', version]")

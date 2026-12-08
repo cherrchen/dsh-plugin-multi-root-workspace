@@ -58,11 +58,13 @@ Use the full-width `｜` with one space on each side; both links are relative to
 3. If modifying `AGENTS.md`, the budget policy, or the length checker, run `pnpm agents:test`.
 4. Report: changed files, validation command outputs, unresolved conflicts, and remaining legacy count.
 
-### AGENTS.md budget
+### AGENTS.md budget and policy ratchet
 
-`AGENTS.md` is the only always-loaded repository file. Its budget is machine-readable in `.agent/docs-policy/agents.json` and enforced by `pnpm agents:check` (also part of `docs:check`): UTF-8 bytes, effective non-empty lines, longest line, HTML comments, and nested `AGENTS.md` files are hard checks; the token estimate is advisory.
+`AGENTS.md` is the only always-loaded repository file. Its budget is machine-readable in `.agent/docs-policy/agents.json` and enforced by `pnpm agents:check` (also part of `docs:check`): UTF-8 bytes, effective non-empty lines, longest line, HTML comments, symlinks, and nested `AGENTS.md` files are hard checks; the token estimate is advisory.
 
-Keep `AGENTS.md` to global constraints, safety red lines, task routing, and mandatory process. Move task tutorials, product semantics, architecture, technical facts, procedures, and history to their owners. Do not evade the budget by merging long lines, hiding content in comments, or moving forced content into another always-loaded file. Raising the budget, adding exemptions, or weakening the check requires explicit maintainer approval.
+`.agent/docs-policy/agents-baseline.json` is the policy floor. The checker rejects any policy weaker than the baseline, including a larger limit, a changed path or scan root, a new `scan.exclude` entry, or a disabled anti-evasion check. A deliberate relaxation needs a baseline `authorizations` entry with `field`, `value`, `approvedBy`, `date`, and `reason`; CI's PR-only step compares the baseline with the PR base. Do not self-authorize.
+
+Keep `AGENTS.md` to global constraints, safety red lines, task routing, and mandatory process. Move task tutorials, product semantics, architecture, technical facts, procedures, and history to their owners. Do not evade the budget by merging long lines, hiding content in comments, or moving forced content into another always-loaded file.
 
 ### CHANGELOG pair
 

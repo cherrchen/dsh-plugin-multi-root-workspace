@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 326d7387c6511cce9b3c55a12c618d660d74e7126c0ad561143dd1b493d230a5
+source_sha256: e59c3385f5d1bd144aece019f96d917da0bae231e12a6b1bb916a10cbabc56ab
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-08 Stage 4.5 final closure and Target Architecture Design readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md): audit recheck, ADR acceptance scope, plan closure, AGENTS policy ratchet, final gates, AS-IS baseline, and debt/platform/Worktree inputs.
 - [2026-12-08 AGENTS.md rebaseline and ADR schema governance: unified remediation report](./2026-12-08-agents-adr-governance-consolidation.md): AGENTS budget and gate, 55-ADR migration, Decision Register, semantic audit, and verification results.
 - [2026-12-08 rebaseline closure and legacy cleanup: stage acceptance report](./2026-12-08-rebaseline-closure-acceptance.md): AS-IS baseline, archiving/plan closure/note migration, verification results, and Target Architecture entry conditions.
 - [2026-12-08 plan closure batch: Windows initiator, personal store, WSL, and remote Files](./2026-12-08-plan-closure-batch.md): completion status, evidence, and remaining limitations for four released plan groups.

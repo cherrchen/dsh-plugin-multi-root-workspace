@@ -2,10 +2,11 @@
 schema: 1
 id: plan-2026-12-08-rebaseline-closure-and-legacy-cleanup
 type: plan
-status: active
+status: completed
 lang: zh
 date: 2026-12-08
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-08-stage-4-5-final-closure-and-readiness
 ---
 
 # Rebaseline 收尾与 Legacy 清理（阶段 4.5）
@@ -231,4 +232,4 @@ acceptance: pending
 
 ## 收尾
 
-当前状态：RC-001–RC-016 已按维护者 2026-12-08 的决定落实；阶段验收报告已写入 `docs/reports/2026-12-08-rebaseline-closure-acceptance.md`。11 份 Superseded 旧正文已改为墓碑重定向并由固定 commit 追溯，4 组计划已关闭，Agent Note 已迁移；Legacy 条目 175 → 108，未刷新任何旧哈希。本计划保持 `acceptance: pending`，等待维护者复核阶段报告后关闭；未 commit/push/tag/release，未启动 Target Architecture Design。
+当前状态：维护者已验收（2026-12-08），本计划关闭为 `completed`。RC-001–RC-016 已落实；阶段验收报告、AGENTS Policy Ratchet、审计复核与最终门禁见[Stage 4.5 最终收尾与 Readiness](../../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)。11 份 Superseded 旧正文已改为墓碑重定向并由固定 commit 追溯，4 组计划已关闭，Agent Note 已迁移；Legacy 条目 175 → 108，未刷新任何旧哈希。未 push/tag/release，未启动 Target Architecture Design。

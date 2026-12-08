@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "established": "2026-12-08",
+  "path": "AGENTS.md",
+  "maxBytes": 16384,
+  "maxEffectiveLines": 180,
+  "maxLineBytes": 800,
+  "tokenEstimate": {
+    "method": "cjk+ceil(non-cjk/4)",
+    "warnAbove": 4000
+  },
+  "effectiveLineDefinition": "non-empty lines after trimming; fenced code and prose both count",
+  "forbidNestedAgents": true,
+  "forbidHtmlComments": true,
+  "scan": {
+    "root": ".",
+    "exclude": [
+      ".git",
+      "node_modules",
+      "lib",
+      "coverage",
+      ".dsh-smoke",
+      ".test-logs",
+      ".pnpm-store"
+    ],
+    "rejectSymlinks": true
+  },
+  "authorizations": [],
+  "rationale": "Policy floor for the always-loaded AGENTS.md gate. The checker rejects any policy weaker than this baseline. A deliberate relaxation, including a new scan.exclude entry, requires a maintainer authorization record here with field, value, approvedBy, date, and reason; CI compares this file with the PR base."
+}

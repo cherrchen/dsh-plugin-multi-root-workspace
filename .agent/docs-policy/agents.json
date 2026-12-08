@@ -11,5 +11,18 @@
   "effectiveLineDefinition": "non-empty lines after trimming; fenced code and prose both count",
   "forbidNestedAgents": true,
   "forbidHtmlComments": true,
-  "rationale": "The always-loaded entry point must stay small enough to leave context for the task. 16 KiB is about 4k estimated tokens and leaves ~35% headroom over the 2026-12-08 rebaseline (10,671 bytes / 71 lines). The 180-line and 800-byte-per-line limits prevent long-line merging; nested AGENTS.md is rejected to prevent moving forced content elsewhere. The token estimate is advisory, not a hard gate."
+  "scan": {
+    "root": ".",
+    "exclude": [
+      ".git",
+      "node_modules",
+      "lib",
+      "coverage",
+      ".dsh-smoke",
+      ".test-logs",
+      ".pnpm-store"
+    ],
+    "rejectSymlinks": true
+  },
+  "rationale": "The always-loaded entry point must stay small enough to leave context for the task. 16 KiB is about 4k estimated tokens and leaves ~35% headroom over the 2026-12-08 rebaseline (10,772 bytes / 71 lines). The 180-line and 800-byte-per-line limits prevent long-line merging; nested AGENTS.md and symlinks are rejected to prevent moving forced content elsewhere. scan.exclude is a hard-coded ratchet surface: new exclusions need an explicit baseline authorization. The token estimate is advisory, not a hard gate."
 }

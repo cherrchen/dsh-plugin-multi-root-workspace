@@ -119,6 +119,8 @@ date: 2026-12-08
 | [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) | superseded | superseded_by 0020 | Windows token 安全属性与条件 deny ACL（未兑现拒写） |
 | [ADR-0020](./ADR-0020-windows-normal-deny-groups.md) | accepted | supersedes 0019 | Windows 普通 deny-only 组与局部拒写 |
 
+**追溯接受范围（2026-12-08）。** ADR-0048、ADR-0052–ADR-0056 原为 Proposed，按实现与发布证据追溯接受，不改写决策正文；范围以各 ADR 状态说明为准：ADR-0048 的 broker 已实现且有 live 证据，但公开构建只提供个人托管，团队/hardened/broker 档位保持停用且不随包发布；ADR-0052–ADR-0055 随 `v0.1.25` 线发版，ADR-0054 的 Desktop 原生另存为未实测；ADR-0056 随 `v0.1.26` 发版，但仍为实验性、默认关闭，平台矩阵 `NOT_RUN`。ADR-0029 的接受范围限默认关闭、显式启用的实验性兜底与 Phase A live；其正文早期“保持未接受”语句是 Proposed 期历史，不改变 2026-11-05 的限定接受。
+
 ## 维护规则
 
 - 新决策使用 `.agent/templates/adr.md`，遵循 schema v1；已接受 ADR 不改正文，用 `amends` / `superseded_by` 建立关系。

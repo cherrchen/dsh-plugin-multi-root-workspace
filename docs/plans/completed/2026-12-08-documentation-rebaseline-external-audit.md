@@ -2,10 +2,11 @@
 schema: 1
 id: plan-2026-12-08-documentation-rebaseline-external-audit
 type: plan
-status: active
+status: completed
 lang: zh
 date: 2026-12-08
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-08-stage-4-5-final-closure-and-readiness
 ---
 
 # 文档重写外部审计:范围与执行计划
@@ -123,4 +124,4 @@ acceptance: pending
 
 ## 收尾
 
-当前状态：第一轮外部审计已完成（1 High / 7 Medium / 7 Low），发现已按[整改记录](../../reports/2026-12-08-documentation-rebaseline-audit-remediation.md)处置；等待外部复核与维护者验收。最终 AS-IS commit 在维护者授权提交后写入路线图与阶段验收报告。未 commit/push/tag/release。
+当前状态：维护者已验收（2026-12-08），本计划关闭为 `completed`。第一轮外部审计（1 High / 7 Medium / 7 Low）与 F-01–F-15 有限复核已完成；F-11 为已接受 Low 例外。发现处置见[整改记录](../../reports/2026-12-08-documentation-rebaseline-audit-remediation.md)，最终门禁与 AS-IS 基线见[Stage 4.5 最终收尾与 Readiness](../../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)。未 push/tag/release。

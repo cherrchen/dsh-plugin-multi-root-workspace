@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: f09f48a9b2fd1132158ed355e1a96d070bd3d3e79d8183ab871599192e17c94d
+source_sha256: 57887848f587145a3508a0507044ce2e2aea0f65ea81cdbbb9dfe4d768c801e5
 ---
 
 # Project documentation
@@ -44,5 +44,5 @@ Repository-level Coding Agent rules live in [`../AGENTS.md`](../AGENTS.md); non-
 - Keep current behavior, future design, and historical evidence separate; never present unverified content as a current commitment.
 - Chinese is canonical; `index` and `guide` documents require an English peer whose `source_sha256` matches the Chinese LF bytes.
 - A legacy document you edit must be migrated to schema v1 and removed from `.agent/docs-policy/legacy.json`; never refresh an old hash.
-- `AGENTS.md` keeps only global constraints, safety red lines, task routing, and mandatory process; its budget lives in `.agent/docs-policy/agents.json` and is enforced by `pnpm docs:check` / `pnpm agents:check`. Do not evade it by merging long lines, hiding content, or adding nested `AGENTS.md`.
+- `AGENTS.md` keeps only global constraints, safety red lines, task routing, and mandatory process; its budget and scan surface live in `.agent/docs-policy/agents.json`, with the policy floor in `.agent/docs-policy/agents-baseline.json`, enforced by `pnpm docs:check` / `pnpm agents:check`; CI also compares the baseline with the PR base. Do not evade it by merging long lines, hiding content, adding nested `AGENTS.md`, or adding scan exclusions; relaxation needs maintainer authorization recorded in the baseline.
 - Run `pnpm docs:check` after changes.

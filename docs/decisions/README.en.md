@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: f868fb4c371075fa8c72e7bff2230b266a9a856a398eb9e746f60bbed26715a1
+source_sha256: 7b8dd832444b5ab023301f65fcd986925fe6d4e001b2cc5d816f83ab71cc95d8
 ---
 
 # Architecture Decision Records
@@ -119,6 +119,8 @@ This page is also the domain-organized Decision Register. It is navigation and r
 | [ADR-0018](./ADR-0018-windows-ambient-write-denial.md) | rejected | none | Windows Full-access partial write denial (disproved by native regression) |
 | [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) | superseded | superseded_by 0020 | Windows token security attributes and conditional deny ACLs (write denial not achieved) |
 | [ADR-0020](./ADR-0020-windows-normal-deny-groups.md) | accepted | supersedes 0019 | Windows normal deny-only groups and partial write denial |
+
+**Retrospective acceptance scope (2026-12-08).** ADR-0048 and ADR-0052–ADR-0056 were Proposed and are retrospectively accepted on implementation and release evidence without rewriting their decision bodies. Scope follows each ADR status note: the ADR-0048 broker is implemented with live evidence, but the public build only offers personal custody; team/hardened/broker tiers remain disabled and are not shipped. ADR-0052–ADR-0055 shipped on the `v0.1.25` line; ADR-0054's native Desktop save dialog remains untested. ADR-0056 shipped on `v0.1.26` but remains experimental and default-off, with the platform matrix `NOT_RUN`. ADR-0029's acceptance is limited to the default-off, explicitly enabled experimental fallback and Phase A live; its earlier "remains unaccepted" sentence is Proposed-era history and does not change the limited acceptance of 2026-11-05.
 
 ## Maintenance
 

@@ -15,15 +15,12 @@ date: 2026-12-08
 
 本目录保存任务级实施计划与历史证据：目标、基线、任务依赖、验收、风险与收尾。计划回答“这次任务怎么做、做到什么程度”，不承担当前产品承诺或稳定行为合同；当前方向与里程碑见[路线图](../roadmap/current.md)。
 
-`active/` 是尚未收尾的计划，`completed/` 是已完成计划。历史计划的正文保持原样，不因代码演进重写；仍有效的结论迁入需求、架构或合同后，计划只保留执行与证据。
+`active/` 是尚未收尾的计划，`completed/` 是已完成计划。四组已关闭的 legacy 计划正文因 schema 与入站链接约束保留在 `active/` 作为历史总账，不属于可执行任务；完成状态以[计划关闭报告](../reports/2026-12-08-plan-closure-batch.md)为准。历史计划的正文保持原样，不因代码演进重写；仍有效的结论迁入需求、架构或合同后，计划只保留执行与证据。
 
 ## 文档索引
 
 active：
 
-- [文档重写外部审计：范围与执行计划](./active/2026-12-08-documentation-rebaseline-external-audit.md)
-- [AGENTS.md 精简与 ADR Schema 治理收口](./active/2026-12-08-agents-adr-governance-consolidation.md)
-- [Rebaseline 收尾与 Legacy 清理（阶段 4.5）](./active/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
 - [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 多执行环境实施与验证](./active/2026-11-06-multi-environment-gates.md)
@@ -37,8 +34,13 @@ active：
 - [Windows Personal Store 首次初始化与兼容性修复](./active/2026-12-06-windows-personal-store-bootstrap.md)
 - [Windows WSL 直接接入](./active/2026-12-06-windows-wsl-direct-init.md)
 
+这些正文的顶部状态可能早于关闭记录；当前生命周期只以本页与关闭报告为准，正文保留原样作为 provenance。
+
 completed：
 
+- [Rebaseline 收尾与 Legacy 清理（阶段 4.5）](./completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
+- [AGENTS.md 精简与 ADR Schema 治理收口](./completed/2026-12-08-agents-adr-governance-consolidation.md)
+- [文档重写外部审计：范围与执行计划](./completed/2026-12-08-documentation-rebaseline-external-audit.md)
 - [验证基线重建（project-rebaseline）](./completed/2026-12-08-verification-rebaseline.md)
 - [技术参考基线重建（project-rebaseline）](./completed/2026-12-08-technical-reference-rebaseline.md)
 - [文档体系重建（project-rebaseline）](./completed/2026-12-08-documentation-rebaseline.md)

@@ -43,5 +43,5 @@ Coding Agent 的仓库级规则位于 [`../AGENTS.md`](../AGENTS.md)，非显然
 - 当前行为、未来设计、历史证据必须分离；未验证内容不得写成当前承诺。
 - 中文是 canonical；`index` 与 `guide` 需要英文对，`source_sha256` 必须匹配中文 LF 字节。
 - 被编辑的 legacy 文档必须迁移为 schema v1，并从 `.agent/docs-policy/legacy.json` 删除其条目；不得刷新旧哈希。
-- `AGENTS.md` 只保留全局约束、安全红线、任务路由与必要流程；长度预算在 `.agent/docs-policy/agents.json`，由 `pnpm docs:check` / `pnpm agents:check` 强制执行，不得通过合并长行、隐藏内容或嵌套 `AGENTS.md` 规避。
+- `AGENTS.md` 只保留全局约束、安全红线、任务路由与必要流程；长度预算与扫描面在 `.agent/docs-policy/agents.json`，最小策略基线在 `.agent/docs-policy/agents-baseline.json`，由 `pnpm docs:check` / `pnpm agents:check` 强制执行，CI 还会对 PR base 复核基线；不得通过合并长行、隐藏内容、嵌套 `AGENTS.md` 或新增扫描排除项规避，放宽策略须维护者授权并记录在基线。
 - 修改后运行 `pnpm docs:check`。

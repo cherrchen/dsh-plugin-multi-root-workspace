@@ -6,7 +6,7 @@ status: recorded
 lang: zh
 date: 2026-12-08
 baseline: 66522116a167c97daaf2802f944b4d2fb84397db
-result: pass-with-limitations
+result: pass
 ---
 
 # 文档重写外部审计：真源、Legacy、AGENTS 与 ADR 治理
@@ -176,4 +176,28 @@ pnpm docs:check
 2. **语义整改：** F-04–F-06、F-09 补齐当前 owner；F-07/F-08 将最终决策约束收回 ADR 核心。
 3. **一致性整改：** F-10–F-15 修正状态、引用、关系与计数。
 4. **复核门槛：** 修复后重新冻结快照，复跑 `pnpm docs:check`、`pnpm agents:test`、`pnpm docs:format:test`、`pnpm compat:check`，并逐条执行本报告复现命令。
-5. **最终结论：** High 全部修复且 Medium 有修复或维护者明确例外后，方可改为“通过”；Low 的例外须留痕。当前不满足该条件。
+5. **最终结论：** High 已澄清或修复，Medium 全部修复，Low 中 F-11 为维护者接受的例外并留痕；结论改为**通过**。本结论来自有限复核，不替代外部审计者对完整范围的再次签收。
+
+### 2026-12-08 有限复核
+
+复核对象是 `develop@e06d73b6` 加 Stage 4.5 收口工作树。逐条执行本报告“证据与复现”，并补跑修复后的文档与 AGENTS 门禁；本轮仍不重跑平台矩阵、live SSH、Electron/GUI 或完整覆盖。
+
+| ID | 复核结果 | 证据 |
+| --- | --- | --- |
+| F-01 | 不成立：条目与 SHA 持续存在 | `legacy.json` 返回 `82d609…8851`，文件 SHA-256 一致；条目数 108 |
+| F-02 | 通过 | `scripts/check-agents.mjs` 拒绝扫描根与嵌套符号链接；负路径测试通过 |
+| F-03 | 通过 | 统一按 CRLF/LF/CR 分行并去除开头 BOM；CR-only 与 BOM 测试通过 |
+| F-04 | 通过 | `build-test-release.md` 恢复 `DSH_CLI`、`DSH_SMOKE_HOME`、`DSH_SMOKE_PLUGIN_SOURCE`、`DSH_SMOKE_DEFER_HOME_CLEANUP` 与真实 `$DSH_HOME` 隔离保证 |
+| F-05 | 通过 | `remote-environments.md` 承接停止新准入、逆序释放、5.5 秒复查与 `unknown` 对账 |
+| F-06 | 通过 | 中英 SSH 指南承接 B/C 能力矩阵、Link 备份、guest 临时文件与旧 Bridge 限制 |
+| F-07 | 通过 | ADR-0017 核心写明 authority-unavailable 的最终 primary-only 规则，旧回退标为已被取代 |
+| F-08 | 通过 | ADR-0056 核心承接单代证据链、B/C 不互借、切换/失联撤销与 `unknown` 不回放 |
+| F-09 | 通过 | 配置参考补齐托管 `ssh_config` Link 与平台前提；SSH 架构补齐 Helper `config-commit` 失败语义 |
+| F-10 | 通过 | 盘点报告标为执行前 175 条快照，执行结果与当前 108 条并列；计划关闭报告不再称归档方式未定 |
+| F-11 | 接受例外（Low） | 45 KB legacy `dsh-0.2.2-migration.md` 未改；判定由当前 Files 架构承接，例外在整改报告留痕 |
+| F-12 | 通过 | 六份墓碑为 `status: tombstone`；schema 与格式测试覆盖 |
+| F-13 | 通过 | ADR-0009 附录与 ADR-0044 引用改为精确章节/锚点 |
+| F-14 | 通过 | ADR-0054 `amends ADR-0052/0053`，两份 ADR 与中英 Register 双向一致 |
+| F-15 | 通过 | 报告计数已按当前 `docs:check` 结果统一；复核时为 194 checked / 108 legacy skipped |
+
+复核运行：`pnpm docs:check` 通过（0 errors / 0 warnings）；`pnpm agents:test` 24/24；`pnpm docs:format:test` 9/9；`pnpm compat:check` 通过（29/8/14）。完整工程门禁与平台矩阵结果见阶段验收报告，不把本复核写成全平台运行证据。

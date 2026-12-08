@@ -17,7 +17,7 @@ result: pass-with-limitations
 
 结论：`AGENTS.md` 从 68,400 bytes / 127 非空行 / 约 17,046 tokens 降至 10,671 bytes / 71 非空行 / 约 2,667 tokens；预算 16,384 bytes / 180 非空行 / 单行 800 bytes 已机器化并由 `docs:check` 与 CI 强制执行。55 份 ADR 全部符合 schema v1，8 份超限 ADR 的核心决策留在 ADR、详细证据拆入 15 份历史参考附录；54 条 ADR Legacy 条目清零。Decision Register 覆盖 55 份 ADR、9 个领域；关系双向，无有向 `amends`/`supersedes` 循环。
 
-本阶段未改变产品语义、安全策略、生产行为或兼容范围；未 commit/push/tag/release。
+本阶段未改变产品语义、安全策略、生产行为或兼容范围；维护者已授权提交，未 push/tag/release。
 
 ## 验证环境
 
@@ -32,16 +32,27 @@ result: pass-with-limitations
 
 | 指标 | 精简前 | 精简后 | 变化 |
 | --- | ---: | ---: | ---: |
-| UTF-8 bytes | 68,400 | 10,671 | -84.4% |
+| UTF-8 bytes | 68,400 | 10,772 | -84.3% |
 | 非空行 | 127 | 71 | -44.1% |
-| 最长行 bytes | 9,580 | 391 | -95.9% |
-| 估算 tokens | 17,046 | 2,667 | -84.4% |
+| 最长行 bytes | 9,580 | 405 | -95.8% |
+| 估算 tokens | 17,046 | 2,692 | -84.2% |
 
 预算（`.agent/docs-policy/agents.json`）：16,384 bytes、180 非空行、单行 800 bytes；HTML 注释与嵌套 `AGENTS.md` 禁止；token 估算 4,000 仅警告。选择理由：约为精简后规模的 1.5 倍，留出全局规则余量但不鼓励填满；字节与行数双硬门禁同时覆盖长行与多行膨胀。
 
-`scripts/check-agents.mjs` 读取策略并硬检查 bytes、有效行、最长行、HTML 注释与嵌套 AGENTS；token 超限只警告。`pnpm agents:check` 已接入 `pnpm docs:check`；`pnpm agents:test` 覆盖正常、临界、超限、长行、注释、嵌套与 token 警告。CI `releases` job 增加 `pnpm agents:test`，`tests/workflows.spec.ts` 钉住命令序列。
+`scripts/check-agents.mjs` 读取策略并硬检查 bytes、有效行、最长行、HTML 注释、符号链接与嵌套 AGENTS；token 超限只警告。`pnpm agents:check` 已接入 `pnpm docs:check`；`pnpm agents:test` 覆盖正常、临界、超限、长行、注释、嵌套、符号链接、CR-only、BOM 与 token 警告。CI `releases` job 增加 `pnpm agents:test`，`tests/workflows.spec.ts` 钉住命令序列。
 
-AGENTS 保留：目的与项目一句话、Start Here、不可协商约束、15 条安全红线（带 owner 链接）、任务路由表、文档与验证、历史与发布状态、提交约束。迁移映射见[治理计划](../plans/active/2026-12-08-agents-adr-governance-consolidation.md#gc-003--agents-精简与迁移applied)。
+### 策略棘轮补强（2026-12-08 收口）
+
+新增 `.agent/docs-policy/agents-baseline.json` 作为策略下限，并补充 `.agent/docs-policy/agents.json` 的 `scan` 面：
+
+- 预算、`AGENTS.md` 路径、扫描根、`scan.exclude`、符号链接/嵌套/HTML 注释防护与 token 警告阈值都以基线为下限；当前策略只能更严。
+- 任何放宽都必须有基线 `authorizations` 记录（`field`、`value`、`approvedBy`、`date`、`reason`），否则 `pnpm agents:check` 失败。
+- CI 的 PR-only 步骤把当前基线与 PR base 比较，防止在同一次改动中静默放宽基线。
+- `tests/check-agents.test.mjs` 新增 17 条负路径/授权用例（24/24 通过），覆盖预算增长、扫描排除、扫描根、防护开关、缺失/非法基线与 PR base 比较。
+
+基线不改变 2026-12-08 的预算值；AGENTS 因补充棘轮说明增至 10,772 bytes / 71 行，仍远低于 16,384 bytes / 180 行。
+
+AGENTS 保留：目的与项目一句话、Start Here、不可协商约束、15 条安全红线（带 owner 链接）、任务路由表、文档与验证、历史与发布状态、提交约束。迁移映射见[治理计划](../plans/completed/2026-12-08-agents-adr-governance-consolidation.md#gc-003--agents-精简与迁移applied)。
 
 ### ADR Schema 迁移
 
@@ -84,8 +95,8 @@ ADR-0048 与 ADR-0052–ADR-0056 在实现/发版后仍标为 `proposed`。本�
 
 | 命令 | 结果 |
 | --- | --- |
-| `pnpm docs:check` | 通过：0 errors / 0 warnings；194 checked / 108 legacy skipped；AGENTS 10,671/16,384 bytes、71/180 lines |
-| `pnpm agents:test` | 7/7 通过 |
+| `pnpm docs:check` | 通过：0 errors / 0 warnings；194 checked / 108 legacy skipped；AGENTS 10,772/16,384 bytes、71/180 lines |
+| `pnpm agents:test` | 24/24 通过（含策略棘轮负路径与授权用例） |
 | `pnpm lint` | 0 错误；2 条既有 `require-yield` warning |
 | `pnpm typecheck` | 通过 |
 | `pnpm test` | 3,314 passed / 423 skipped / 0 failed |
@@ -101,7 +112,7 @@ ADR-0048 与 ADR-0052–ADR-0056 在实现/发版后仍标为 `proposed`。本�
 - 未运行 Linux/Windows/WSL 原生矩阵、live SSH、Electron/GUI 或独立 OS 进程矩阵；历史绿测不自动代表当前 HEAD。
 - `develop@66522116` 没有远端 CI 记录；本机通过不等于 CI `gate` 通过。
 - 旧需求/旧架构与当前 owner 的外部一致性审计仍未完成；本轮只做 AGENTS/ADR 治理收口。
-- ADR-0029 原文 `后果` 仍保留“本 ADR 保持未接受”的历史表述，与其最终 `accepted` 状态并存；最终接受范围以 ADR 前置说明与合同为准，未改写历史正文。
+- ADR-0029 原文 `后果` 仍保留“本 ADR 保持未接受”的 Proposed 期历史表述，与其最终 `accepted` 状态并存；最终接受范围以 ADR 前置说明、合同与 [Decision Register](../decisions/README.md) 的追溯接受范围说明为准，未改写 ADR 正文。
 - ADR-0039 的详细生命周期/安全/UI/证据已拆入 5 份附录；ADR 核心保留决策、边界与链接，但完整论证需读附录。
 - ADR-0043（24,447）、ADR-0044（24,191）接近 24,576 上限；后续新增内容必须先迁移到附录或改写。
 - 16 条合同不变量仍为 `partial`；两个运行时环、manifest 无字节上限、`single` backend 的 `backup-and-skip` 差异与面板弱校验仍是已知技术债。
@@ -109,7 +120,7 @@ ADR-0048 与 ADR-0052–ADR-0056 在实现/发版后仍标为 `proposed`。本�
 
 ## 后续事项
 
-1. 维护者复核并接受本报告、[治理计划](../plans/active/2026-12-08-agents-adr-governance-consolidation.md)与[Stage 4.5 验收报告](./2026-12-08-rebaseline-closure-acceptance.md)。
-2. 接受后按授权提交；最终 AS-IS commit 写入路线图与阶段报告。
+1. 维护者已接受本报告、[治理计划](../plans/completed/2026-12-08-agents-adr-governance-consolidation.md)与[Stage 4.5 验收报告](./2026-12-08-rebaseline-closure-acceptance.md)（2026-12-08）；治理计划已关闭为 `completed`。
+2. 按维护者授权提交；AS-IS 收口 commit、最终门禁与剩余输入见[Stage 4.5 最终收尾与 Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)。
 3. 目标架构讨论不得把 16 条 `partial`、平台 `NOT_RUN` 或历史绿测当作当前运行时通过。
 4. 后续 ADR 新增内容必须优先迁移、去重或替换已有内容；不得提高 AGENTS 预算、增加豁免或弱化检查，除非维护者明确批准。

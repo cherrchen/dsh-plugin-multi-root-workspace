@@ -2,10 +2,11 @@
 schema: 1
 id: plan-2026-12-08-agents-adr-governance-consolidation
 type: plan
-status: active
+status: completed
 lang: zh
 date: 2026-12-08
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-08-stage-4-5-final-closure-and-readiness
 ---
 
 # AGENTS.md 精简与 ADR Schema 治理收口（阶段 4.5）
@@ -119,11 +120,11 @@ acceptance: pending
 
 schema 的 ADR 上限是 24,576 bytes，不提高。超限 ADR 的核心决策留在 ADR，详细证据/实现/历史拆到 `docs/reference/adr-XXXX-*.md`（schema v1 `reference`，`status: historical`），每份附录 ≤32,768 bytes。ADR 保留摘要与链接；决策含义、拒绝理由与关键约束不迁出 ADR。
 
-### GC-008 — Decision Register（pending）
+### GC-008 — Decision Register（applied）
 
 `docs/decisions/README.md` 增加按领域组织的 Decision Register：授权与根、兼容与适配、Agent 上下文、Files 与 UI、SSH 与远端、Auto Review、OPS、Worktree、平台与安全。每行给出 ADR、状态、关系与一句话决策；不复制 ADR 正文。
 
-### GC-009 — 语义审计与 Legacy 清理（pending）
+### GC-009 — 语义审计与 Legacy 清理（applied）
 
 逐份对比迁移前后：标题、日期、状态、决策、备选、后果、关键约束、修订历史是否等价；关系是否双向且无**有向** `amends` / `supersedes` 循环（修订链允许，例如 A 修订 B、C 再修订 A）；超限拆分是否保留核心。审计通过后从 `legacy.json` 删除全部 ADR 条目；不得刷新旧哈希。
 
@@ -163,4 +164,4 @@ schema 的 ADR 上限是 24,576 bytes，不提高。超限 ADR 的核心决策�
 
 ## 收尾
 
-当前状态：GC-001–GC-011 已落实；55 份 ADR 全部为 schema v1，8 份超限 ADR 拆入 15 份历史附录，54 条 ADR Legacy 条目清零；AGENTS 预算与门禁已接入 `docs:check` 与 CI。GC-012 等待维护者复核统一整改报告后验收。未 commit/push/tag/release。
+当前状态：维护者已验收（2026-12-08），本计划关闭为 `completed`。GC-001–GC-012 已落实；55 份 ADR 全部为 schema v1，8 份超限 ADR 拆入 15 份历史附录，54 条 ADR Legacy 条目清零；AGENTS 预算、扫描面与 Policy Ratchet 已接入 `docs:check` 与 CI。最终证据见[Stage 4.5 最终收尾与 Readiness](../../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)。未 push/tag/release。

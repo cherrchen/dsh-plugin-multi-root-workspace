@@ -70,7 +70,7 @@ Read the linked owner before changing authority, roots, sandbox, files, SSH, Wor
 
 - Follow `.agent/skills/documentation/SKILL.md` and `.agent/docs-policy/schema.json`.
 - Run `pnpm docs:check` after documentation changes. It includes the schema/format checker and the AGENTS.md length gate.
-- AGENTS.md budget is defined in `.agent/docs-policy/agents.json` and enforced by `pnpm agents:check`: hard limits on UTF-8 bytes and non-empty lines, a long-line limit, and a token estimate for reporting. Do not raise the budget, add exemptions, or weaken the check without explicit maintainer approval.
+- AGENTS.md budget and scan surface are defined in `.agent/docs-policy/agents.json` and floored by `.agent/docs-policy/agents-baseline.json`; `pnpm agents:check` rejects weaker limits, new scan exclusions, or disabled symlink/nested/comment checks, and CI compares the baseline with the PR base. Do not relax the policy or add exemptions without explicit maintainer authorization recorded in the baseline.
 - This is the only always-loaded repository file. Do not create nested `AGENTS.md` or move forced content into another auto-loaded file.
 - Engineering checks: `pnpm lint`, `pnpm typecheck`, `pnpm test` / `pnpm test:coverage`, `pnpm smoke`, `pnpm pack:check`, `pnpm compat:check`. `pnpm verify:all` covers the local chain but not coverage, browser suites, `compat:check`, or the CI matrix.
 - Release acceptance is the CI `gate` for the same commit; a local pass is evidence, not full acceptance.

@@ -40,13 +40,14 @@ result: pass-with-limitations
 | 计划关闭 | [四组计划关闭报告](./2026-12-08-plan-closure-batch.md)；路线图与计划索引标记完成；共享 Registry 与多环境关卡保持 active |
 | Agent Note | 新 [DSH 兼容性操作规则](../../.agent/note/dsh-compat-operating-rules.md)；Windows broker 迁入 [故障排查](../troubleshooting/windows-deny-broker-packaged-child.md)；note 索引迁移为 schema v1；AGENTS.md 阅读路径更新 |
 | 当前知识 | requirements / architecture / contracts / reference / development / guide / troubleshooting 不再把旧正文当作当前 owner；当前事实指向 v1 owner 或归档索引 |
-| 治理收口 | [AGENTS.md 精简与 ADR Schema 统一整改报告](./2026-12-08-agents-adr-governance-consolidation.md)：AGENTS 10,671 bytes / 71 非空行；55 份 ADR schema v1（6 份已实现 ADR 追溯接受）；54 条 ADR Legacy 条目清零 |
+| 治理收口 | [AGENTS.md 精简与 ADR Schema 统一整改报告](./2026-12-08-agents-adr-governance-consolidation.md)：AGENTS 10,772 bytes / 71 非空行；AGENTS Policy Ratchet 已落地；55 份 ADR schema v1（6 份已实现 ADR 追溯接受）；54 条 ADR Legacy 条目清零 |
 
 ### 验证结果
 
 | 命令 | 结果 |
 | --- | --- |
-| `pnpm docs:check` | 通过：0 errors / 0 warnings；194 份 v2 checked / 108 legacy skipped；AGENTS 预算通过 |
+| `pnpm docs:check` | 通过：0 errors / 0 warnings；194 份 v2 checked / 108 legacy skipped；AGENTS 预算与 Policy Ratchet 通过 |
+| `pnpm agents:test` / `pnpm docs:format:test` | 24/24、9/9 通过 |
 | `pnpm lint` | 0 错误；2 条既有 `require-yield` warning（未改动文件） |
 | `pnpm imports:check` | 通过；两个已知运行时环不变 |
 | `pnpm typecheck` / `pnpm build` | 通过 |
@@ -70,14 +71,18 @@ result: pass-with-limitations
 
 ### AS-IS 基线入口
 
-- 代码与工作树：`develop@66522116` 加本阶段未提交改动；最终冻结 commit 在维护者授权提交后记录。
+- 代码与工作树：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb` 加阶段 4.5 收口改动；AS-IS 收口提交为 `ASIS_COMMIT_PENDING`。
 - 产品定义：[product-definition.md](../requirements/product-definition.md)。
 - 领域模型：[domain-model.md](../reference/domain-model.md)。
 - 合同：[contracts/README.md](../contracts/README.md)。
 - 技术参考：[reference/README.md](../reference/README.md)。
 - 兼容矩阵：[compatibility-matrix.md](../reference/compatibility-matrix.md)。
-- 验证证据：[verification-baseline.md](./2026-12-08-verification-baseline.md) 与本报告。
+- 验证证据：[verification-baseline.md](./2026-12-08-verification-baseline.md)、本报告与[Stage 4.5 最终收尾与 Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)。
 - Legacy 处置：[legacy-disposition-inventory.md](./2026-12-08-legacy-disposition-inventory.md) 与[归档索引](../reference/historical-archive.md)。
+
+### 2026-12-08 收口补记
+
+维护者已验收 Stage 4.5 并授权提交；三份 Stage 4.5 计划关闭为 `completed`，RM-0009 更新为 `completed`。最终门禁在同一候选上全部通过：`verify:all`、覆盖率、两个 Chromium 套件与 `compat:check`。AGENTS Policy Ratchet 与审计 F-01–F-15 有限复核见[Stage 4.5 最终收尾与 Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)。平台矩阵、live SSH、Electron/GUI 与远端 CI 仍为 `NOT_RUN`。
 
 ## 限制与未验证项
 
@@ -87,14 +92,14 @@ result: pass-with-limitations
 - 归档正文的更深诊断细节只能通过固定 commit 读取；墓碑重定向页不承载规范正文。
 - 16 条 `partial` 合同不变量、两个运行时环、manifest 无字节上限、`single` backend 的 `backup-and-skip` 差异、面板响应弱校验与 TUI soak 暂缓仍是已知技术债。
 - ADR 迁移的语义审计、ADR-0029 历史状态表述、ADR-0039 附录拆分与 ADR-0043/0044 接近上限等细节见[治理报告](./2026-12-08-agents-adr-governance-consolidation.md)。
-- 本阶段未 commit、push、tag 或 release；未启动 Target Architecture Design。
+- 维护者已授权提交本阶段收尾；未授权 push、tag 或 release，未启动 Target Architecture Design。
 
 ## 后续事项
 
 ### Target Architecture Design 准入条件
 
-1. 维护者复核并接受本报告、[阶段计划](../plans/active/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)、[Legacy 盘点](./2026-12-08-legacy-disposition-inventory.md)与[计划关闭报告](./2026-12-08-plan-closure-batch.md)。
-2. 本阶段改动按维护者指示提交；AS-IS 基线的最终 commit 写入计划与路线图。
+1. 维护者已接受本报告、[阶段计划](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)、[Legacy 盘点](./2026-12-08-legacy-disposition-inventory.md)与[计划关闭报告](./2026-12-08-plan-closure-batch.md)（2026-12-08）。
+2. 本阶段改动按维护者授权提交；AS-IS 收口 commit 写入[最终收尾与 Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)与路线图。
 3. 目标架构讨论不得把 16 条 `partial`、平台 `NOT_RUN` 或历史绿测当作当前运行时通过。
 4. 目标架构不得静默改变授权、安全边界、默认关闭状态或精确支持矩阵；涉及这些内容的提案走 ADR 与维护者对齐。
 5. 未解决的旧/新一致性审计、Agent Note 历史测量、平台矩阵与 CI 覆盖作为输入，不作为已完成的承诺。

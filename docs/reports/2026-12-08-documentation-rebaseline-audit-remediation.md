@@ -15,7 +15,7 @@ result: pass-with-limitations
 
 本报告记录 [2026-12-08 外部审计](../reviews/2026-12-08-documentation-rebaseline-external-audit.md) 1 High / 7 Medium / 7 Low 的处置。整改只涉及文档、检查器、Schema、测试与索引，不改变生产行为、产品语义、安全策略或兼容范围。
 
-结论：F-02–F-10、F-12–F-15 已修复并验证；复审新增的 F-06-R（英文指南未同步）已补齐并复核；F-01 复核为**审计误报**——`docs/reviews/dsh-ops-compatibility-audit.md` 的原条目与 SHA 始终在 `.agent/docs-policy/legacy.json` 中，diff 中的删除/新增只是 JSON 序列化位置变化；F-11 是**有记录的例外**——目标文件 `docs/reference/dsh-0.2.2-migration.md` 是 45 KB legacy 参考，编辑会触发 deletion-only Ratchet 且无法在 24 KB 上限内完成迁移，因此未改该历史文件，改由当前 Files 架构承接判定。等待外部复核后更新审计结论。
+结论：F-02–F-10、F-12–F-15 已修复并验证；复审新增的 F-06-R（英文指南未同步）已补齐并复核；F-01 复核为**审计误报**——`docs/reviews/dsh-ops-compatibility-audit.md` 的原条目与 SHA 始终在 `.agent/docs-policy/legacy.json` 中，diff 中的删除/新增只是 JSON 序列化位置变化；F-11 是**有记录的例外**——目标文件 `docs/reference/dsh-0.2.2-migration.md` 是 45 KB legacy 参考，编辑会触发 deletion-only Ratchet 且无法在 24 KB 上限内完成迁移，因此未改该历史文件，改由当前 Files 架构承接判定。2026-12-08 有限复核确认上述处置，[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)结论更新为**通过**；F-11 仍为已接受例外。
 
 ## 验证环境
 
@@ -72,8 +72,8 @@ ADR-0017 的核心决策新增「权威不可用时的最终降级」：两种�
 
 | 命令 | 结果 |
 | --- | --- |
-| `pnpm docs:check` | 通过：0 errors / 0 warnings；194 checked / 108 legacy skipped；AGENTS 10,671 bytes、71 行、最长 391 bytes |
-| `pnpm agents:test` | 10/10 通过（新增符号链接、CR-only、BOM） |
+| `pnpm docs:check` | 通过：0 errors / 0 warnings；194 checked / 108 legacy skipped；AGENTS 10,772 bytes、71 行、最长 405 bytes |
+| `pnpm agents:test` | 24/24 通过（含策略棘轮、符号链接、CR-only、BOM 与 PR base 负路径） |
 | `pnpm docs:format:test` | 9/9 通过（新增 tombstone 状态） |
 | `pnpm compat:check` | 通过；29 / 8 / 14，pin `0.2.3-alpha.4` |
 | `git diff --check` | 通过 |

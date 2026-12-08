@@ -17,6 +17,7 @@ date: 2026-12-08
 
 ## 文档索引
 
+- [2026-12-08 Stage 4.5 最终收尾与 Target Architecture Design Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)：审计复核、ADR 接受范围、计划关闭、AGENTS Policy Ratchet、最终门禁、AS-IS 基线与技术债/平台/Worktree 输入。
 - [2026-12-08 AGENTS.md 精简与 ADR Schema 治理：统一整改报告](./2026-12-08-agents-adr-governance-consolidation.md)：AGENTS 预算与门禁、55 份 ADR 迁移、Decision Register、语义审计与验证结果。
 - [2026-12-08 Rebaseline 收尾与 Legacy 清理：阶段验收报告](./2026-12-08-rebaseline-closure-acceptance.md)：AS-IS 基线、归档/计划关闭/Note 迁移、验证结果与 Target Architecture 准入条件。
 - [2026-12-08 计划关闭批次：Windows 发起端、个人存储、WSL 与远端 Files](./2026-12-08-plan-closure-batch.md)：四组已发版计划的完成状态、证据与遗留限制。
