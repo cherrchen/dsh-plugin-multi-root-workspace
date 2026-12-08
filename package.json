@@ -107,6 +107,7 @@
     "LICENSE",
     "THIRD_PARTY_LICENSE",
     "scripts/install-ssh-deps.mjs",
+    "scripts/register-profile-bundle.mjs",
     "scripts/initialize-wsl-bridge.mjs",
     "runtime/wsl-bridge/**",
     "runtime/windows-askpass/askpass.exe",

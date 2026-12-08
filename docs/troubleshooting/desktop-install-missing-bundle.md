@@ -44,7 +44,7 @@ DSH Desktop 的**插件**页安装本插件后，出现下面任意一组：
 
 ## 诊断方法
 
-1. 读 `~/.dsh/profiles/desktop/package.json`（设置了 `DSH_HOME` 时读 `$DSH_HOME/profiles/desktop/package.json`），同时检查 `dependencies` 和 `dsh.profile.bundles`。只有前者时，按下面的恢复步骤做 `remove` + `add`。
+1. 读 `~/.dsh/profiles/desktop/package.json`（设置了 `DSH_HOME` 时读 `$DSH_HOME/profiles/desktop/package.json`），同时检查 `dependencies` 和 `dsh.profile.bundles`。只有前者时，按下面的恢复步骤做 `remove` + `add`，或用离线登记脚本直接补写登记。
 2. 看插件页组件列表：本包应显示运行中；`multi-root-fs` / `multi-root-sandbox` 异常且原因包含 `service "fs" has been registered` 时，属于热启用冲突，冷启动后再看。
 3. 区分“刷新”和“写入”：在插件页点刷新前后比较 `package.json` 的 mtime；刷新只重新读取，不会补写 bundle 登记。
 
@@ -60,6 +60,29 @@ dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0
 确认 `dsh.profile.bundles` 出现本包后再打开 Desktop。完整步骤见 [README `安装](../../README.md#安装)的 DSH Desktop 小节。
 
 隔离验证（临时 `desktop` profile + Desktop 自带 CLI）确认了这个恢复路径：安装中断后重跑 `add` 退出 0，但 `dsh.profile.bundles` 仍为空；执行 `remove` + `add` 后才写入本包。当时的首次安装还因 `koffi` 的构建授权失败；`0.1.21` 起 koffi 由宿主提供，这一步不再出现。
+
+### 离线登记脚本（免手改 JSON）
+
+随包提供 `scripts/register-profile-bundle.mjs`：**不启动 Host**，把本包幂等地追加到目标 profile 的 `dsh.profile.bundles` 末尾。它做原子写（临时文件 + rename，保留文件权限），依赖不在 `dependencies` 里、清单没有 `dsh.profile.bundles` 数组、或 JSON 损坏时直接失败退出，不猜测、不重写无关字段。默认目标是 `$DSH_HOME/profiles/desktop`。
+
+在已安装本包的 profile 里，脚本位于 `node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/scripts/`；源码 checkout 里则是 `scripts/`：
+
+```sh
+# 先看计划，不落盘
+node scripts/register-profile-bundle.mjs --dry-run
+
+# 登记（追加到 bundles 末尾）并在输出里打印最终列表
+node scripts/register-profile-bundle.mjs
+
+# 其他 profile / 非默认 DSH_HOME
+node scripts/register-profile-bundle.mjs --profile web
+node scripts/register-profile-bundle.mjs --home /path/to/dsh-home
+
+# 反登记
+node scripts/register-profile-bundle.mjs --remove
+```
+
+脚本**只写 profile 清单**，不会、也不能让运行中的 Host 热启用成功——热启用失败的原因见上文「热启用会撞上仍在运行的旧 provider」。执行前后都要保证 Desktop 完全退出，下一次启动才会按最终行表组合。需要 `dsh` 完成 vendored 依赖安装时，仍以 `dsh plugin --profile <name> add …` 为准；脚本只补登记这一步。
 
 ## 复现记录
 
