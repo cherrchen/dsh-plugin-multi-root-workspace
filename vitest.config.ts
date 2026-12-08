@@ -69,10 +69,48 @@ export default defineConfig({
         'src/remote/broker/main.ts',
       ],
       thresholds: {
-        lines: 68,
-        statements: 64,
-        functions: 68,
-        branches: 59,
+        // Global floors sit ~2 points below the 2026-12-08 baseline
+        // (72.02 statements / 66.74 branches / 75.07 functions / 76.15 lines)
+        // so a real regression fails without pinning the suite to a number it
+        // cannot hold across platforms. Platform-only modules are excluded
+        // from the group floors below because the coverage lane runs on Linux.
+        lines: 74,
+        statements: 70,
+        functions: 73,
+        branches: 64,
+        // Security-critical groups, aggregated over the matched files. The
+        // platform-only Windows/ACL/lease modules are deliberately outside
+        // these globs; they are exercised by the Windows CI lane.
+        'src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts': {
+          lines: 90,
+          statements: 88,
+          functions: 90,
+          branches: 78,
+        },
+        'src/{instructions,skills,lsp,review-context}.ts': {
+          lines: 90,
+          statements: 86,
+          functions: 90,
+          branches: 75,
+        },
+        'src/{workspace-files,files-search,contract,command}.ts': {
+          lines: 88,
+          statements: 86,
+          functions: 93,
+          branches: 78,
+        },
+        'src/remote/{files-service,files-contract,transfer,exec,tools,manifest,protocol,plane,records}.ts': {
+          lines: 75,
+          statements: 73,
+          functions: 72,
+          branches: 60,
+        },
+        'src/client/**/*.{ts,tsx}': {
+          lines: 85,
+          statements: 82,
+          functions: 78,
+          branches: 72,
+        },
       },
     },
   },

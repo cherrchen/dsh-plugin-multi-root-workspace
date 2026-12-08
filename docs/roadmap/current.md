@@ -38,6 +38,7 @@ as_of: 2026-12-08
 | RM-0006 | D | completed | P0 | [文档体系重建](../plans/completed/2026-12-08-documentation-rebaseline.md) | 维护者已验收（2026-12-08）；闭包报告 [report-2026-12-08-documentation-rebaseline](../reports/2026-12-08-documentation-rebaseline.md) |
 | RM-0013 | D | completed | P0 | [领域模型与行为合同重建](../plans/completed/2026-12-08-domain-contract-rebaseline.md) | 维护者已验收（2026-12-08）；闭包报告 [report-2026-12-08-domain-contract-rebaseline](../reports/2026-12-08-domain-contract-rebaseline.md) |
 | RM-0014 | D | completed | P0 | [技术参考基线重建](../plans/completed/2026-12-08-technical-reference-rebaseline.md) | 维护者已复核验收（2026-12-08）；外部审计 1 High/11 Medium/8 Low 与复核轮 R-L-01–R-L-03 已整改；闭包报告 [report-2026-12-08-technical-reference-rebaseline](../reports/2026-12-08-technical-reference-rebaseline.md) |
+| RM-0015 | D | completed | P0 | [验证基线重建](../plans/completed/2026-12-08-verification-rebaseline.md) | 维护者复核 P3 修正后验收（2026-12-08）；闭包报告 [report-2026-12-08-verification-baseline](../reports/2026-12-08-verification-baseline.md) |
 
 ## 后续路线
 

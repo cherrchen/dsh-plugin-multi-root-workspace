@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 741c9b02bc31bccbfbf8ca413829687005683c0515d02a2d7a48ab14c759c0ba
+source_sha256: 67271dca34823680f00bd36ff74ed645b7514540a69fd33ef0e02927201819e8
 ---
 
 # Development
@@ -18,10 +18,11 @@ This directory holds development, testing, build, and release procedures. It ans
 
 ## Document index
 
-- [Plugin development workflow (detailed version)](./plugin-development-workflow.md): environment, toolchain, build, test, smoke, runtime support matrix, and upstream upgrade flow; retained as an immutable detailed historical reference and as the baseline for an external old/new consistency audit.
+- [Plugin development workflow (detailed version)](./plugin-development-workflow.md): environment, toolchain, build, test, smoke, runtime support matrix, and upstream upgrade flow; retained as a historical reference; its §3.1 coverage thresholds (statements 64 / branches 59 / functions 68 / lines 68) are superseded by [Verification gates](./verification-gates.md).
+- [Verification gates](./verification-gates.md): coverage thresholds, import-graph checks, Agent test output, and the Node 26 CI lane.
 - [Release workflow](./release-workflow.md): release preparation, version bump, tags, npm publishing, and GitHub Release.
 
-Current toolchain facts: pnpm `11.25.0`; TypeScript strict plus tsdown per-entry ESM; gates include oxlint, `tsc --noEmit`, vitest, smoke, packaging, third-party licenses, and documentation checks. Commands follow the workflow above and `package.json`.
+Current toolchain facts: pnpm `11.25.0`; TypeScript strict plus tsdown per-entry ESM; gates include oxlint, `imports:check` (source import graph and optional-peer isolation), `tsc --noEmit`, vitest, smoke, packaging, third-party licenses, and documentation checks. Commands follow the workflow above and `package.json`.
 
 ## Maintenance
 

@@ -72,7 +72,7 @@ date: 2026-12-08
 | INV-CTX-009 | 附加根 LSP 使用该仓库的 workspace root | [src/lsp.ts](../../src/lsp.ts) | [tests/lsp-workspaces.e2e.ts](../../tests/lsp-workspaces.e2e.ts) | partial |
 | INV-CTX-010 | Resume 后投递状态可能重复，但不改变授权 | [src/instructions.ts](../../src/instructions.ts) | [tests/instructions.spec.ts](../../tests/instructions.spec.ts) | verified |
 
-证据状态说明：INV-CTX-009 的 `partial` 表示覆盖依赖外部语言服务器环境；其余行存在直接断言入口。本表不把历史通过升级为所有版本与平台的永久证据。
+证据状态说明：INV-CTX-009 的 `partial` 表示路由测试使用真实的 `dsh-lsp`/`dsh-lsp-stdio` 提供方与一个最小 LSP 协议子进程，但该子进程是测试夹具，不是生产语言服务器；其余行存在直接断言入口。本表不把历史通过升级为所有版本与平台的永久证据。
 
 ## 相关文档
 

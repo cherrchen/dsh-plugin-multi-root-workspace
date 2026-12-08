@@ -1,4 +1,5 @@
 /** Real Windows semaphore lifetime, including a paused contender's open handle. */
+import { NODE_TS_ARGS } from './support/node-ts.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { join } from 'node:path'
@@ -20,7 +21,7 @@ it.runIf(process.platform === 'win32')('recovers after the crashed holder and th
   const owner = new SharedHost(root, fixture.workspace); hosts.push(owner); await owner.ready
   const follower = new SharedHost(root, fixture.workspace); hosts.push(follower); await follower.ready
   await owner.request('add', [fixture.outside]); await follower.request('list')
-  waiter = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./support/windows-semaphore-waiter.ts', import.meta.url)), join(root, 'multi_root_workspace.lock')], { stdio: ['pipe', 'pipe', 'pipe'] })
+  waiter = spawn(process.execPath, [...NODE_TS_ARGS, fileURLToPath(new URL('./support/windows-semaphore-waiter.ts', import.meta.url)), join(root, 'multi_root_workspace.lock')], { stdio: ['pipe', 'pipe', 'pipe'] })
   let output = '', stderr = ''
   const ready = Promise.withResolvers<void>()
   waiter.stdout!.on('data', data => { output += data; if (output.includes('waiter-holds-handle')) ready.resolve() })

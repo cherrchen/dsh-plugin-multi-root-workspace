@@ -5,6 +5,7 @@
  * contract: a bounded number of background attempts, zero scope churn, and
  * near-zero CPU/heap growth — the idle drain must not spin.
  */
+import { NODE_TS_ARGS } from './support/node-ts.ts'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
@@ -25,7 +26,7 @@ nativeTest('an idle contended host stays silent and cheap across the backoff lad
   const root = join(fixture.base, 'store')
   mkdirSync(root)
   lease = await RegistryAuthorityLease.acquire(join(root, 'multi_root_workspace.lock'))
-  const child = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./support/registry-idle-child.ts', import.meta.url)), root, '30'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, [...NODE_TS_ARGS, fileURLToPath(new URL('./support/registry-idle-child.ts', import.meta.url)), root, '30'], { stdio: ['ignore', 'pipe', 'pipe'] })
   let stdout = '', stderr = ''
   child.stdout.on('data', chunk => { stdout += chunk })
   child.stderr.on('data', chunk => { stderr += chunk })

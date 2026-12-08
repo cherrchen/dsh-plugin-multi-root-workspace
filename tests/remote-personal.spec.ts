@@ -4,6 +4,7 @@
  * rendering/linking, relaxed parseSshConfig, and personal-mode RPC refusals.
  * POSIX-only: the file-protection checks require a POSIX uid.
  */
+import { NODE_TS_ARGS } from './support/node-ts.ts'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -122,7 +123,7 @@ describe.skipIf(process.platform === 'win32')('personal config store', () => {
     const path = join(dir, 'remote-personal.json')
     const lock = join(realpathSync(dir), 'remote-personal.json.lock')
     const childSource = fileURLToPath(new URL('./support/personal-lease-child.ts', import.meta.url))
-    const child = spawn(process.execPath, ['--experimental-transform-types', childSource, lock], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [...NODE_TS_ARGS, childSource, lock], { stdio: ['pipe', 'pipe', 'pipe'] })
     try {
       await new Promise<void>((resolve, reject) => {
         child.once('error', reject)
@@ -368,6 +369,29 @@ describe('relaxed ssh -G parsing and fail-closed settings', () => {
 })
 
 describe.skipIf(process.platform === 'win32')('credential store', () => {
+  it('creates a 0700 root and refuses a group-accessible, symlinked, or non-directory root', () => {
+    const base = tmp()
+    const root = join(base, 'cred')
+    new CredentialStore(root)
+    for (const path of [root, join(root, 'keys'), join(root, 'secrets')]) {
+      expect(statSync(path).mode & 0o077).toBe(0)
+    }
+
+    const loose = join(base, 'loose')
+    mkdirSync(loose)
+    chmodSync(loose, 0o755)
+    expect(() => new CredentialStore(loose)).toThrow(CredentialError)
+    chmodSync(loose, 0o700)
+
+    const linked = join(base, 'linked')
+    symlinkSync(loose, linked)
+    expect(() => new CredentialStore(linked)).toThrow(CredentialError)
+
+    const file = join(base, 'not-a-directory')
+    writeFileSync(file, 'x')
+    expect(() => new CredentialStore(file)).toThrow(CredentialError)
+  })
+
   it('password credentials list metadata only — never the secret', async () => {
     const root = join(tmp(), 'cred')
     const store = new CredentialStore(root)

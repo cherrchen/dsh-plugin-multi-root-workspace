@@ -104,8 +104,41 @@ jobs:
           retention-days: 7
 
   # Release checks this job on the same commit's main push run.
+  # One development-pin lane for the other upstream engine alternative
+  # (`>=26.13.1`). It does not repeat the 29-release matrix; its purpose is to
+  # prove the current tree still loads, builds, tests and smokes on Node 26.
+  node26:
+    name: verify (Node 26.13.1, development pin)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+      FORCE_COLOR: '0'
+      TERM: dumb
+      # Node 26 exposes an experimental global WebStorage that shadows jsdom's
+      # window.localStorage; the React specs need the DOM implementation.
+      NODE_OPTIONS: --no-experimental-webstorage
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm compat:check
+      - run: pnpm imports:check
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm smoke
+
   gate:
-    needs: [releases, verify]
+    needs: [releases, verify, node26]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -122,4 +155,5 @@ jobs:
           CI_MATRIX: ${{ needs.releases.outputs.matrix }}
           PLAN_RESULT: ${{ needs.releases.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
+          NODE26_RESULT: ${{ needs.node26.result }}
         run: node scripts/ci/gate.mjs ci-results

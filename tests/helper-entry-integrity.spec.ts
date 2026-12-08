@@ -1,8 +1,7 @@
 /**
  * Real launch proof for the helper integrity entry — no mocks. The spec
  * materializes a real `node_modules` (the resolved `@deepseek-ai/dsh-ssh`
- * package plus its pnpm runtime dependencies, dereferenced to regular
- * files), renders `helper-entry.mjs` through the production
+ * package plus its pnpm runtime dependency links), renders `helper-entry.mjs` through the production
  * `renderHelperEntry`, then speaks the upstream stdio handshake framing
  * (4-byte BE length + JSON frame, `lib/protocol.js`):
  *
@@ -24,6 +23,7 @@ import { helperEntryCurrentPath, renderHelperEntry, renderLegacyHelperEntry, tre
 const hostRelease = readInstalledVersion('@deepseek-ai/dsh')
 const supportsSsh = SUPPORTED_SSH_RELEASES.some(release => release === hostRelease)
 const sshPlatform = process.platform === 'linux' || process.platform === 'darwin'
+
 
 // The same digest function the remote probe and the entry embed.
 const treeDigest = new Function(
@@ -48,7 +48,13 @@ describe.skipIf(!sshPlatform || !supportsSsh)('helper-entry.mjs real launch', ()
     mkdirSync(workspace)
     // Real files, no symlinks left dangling: cpSync dereferences the pnpm
     // virtual-store links so every package lands as regular files.
-    cpSync(vendorModules, join(root, 'node_modules'), { recursive: true, dereference: true })
+    cpSync(vendorModules, join(root, 'node_modules'), { recursive: true, dereference: false })
+    // Keep the dependency links intact so the helper resolves the real pnpm
+    // closure, but replace dsh-ssh itself with a real copy: the drift case
+    // appends a byte to one of its chunks and must never touch the store.
+    const sshCopy = join(root, 'node_modules', '@deepseek-ai', 'dsh-ssh')
+    rmSync(sshCopy, { recursive: true, force: true })
+    cpSync(packageDir, sshCopy, { recursive: true, dereference: true })
     // npm's realistic non-regular dirent: a .bin symlink, pinned by target.
     mkdirSync(join(root, 'node_modules', '.bin'))
     symlinkSync(join('..', '@deepseek-ai', 'dsh-ssh', 'lib', 'helper.js'), join(root, 'node_modules', '.bin', 'dsh-ssh'))

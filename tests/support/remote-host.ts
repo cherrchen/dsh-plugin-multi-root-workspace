@@ -1,4 +1,5 @@
 /** SharedHost twin for the remote e2e: extra manifest/mode child args. */
+import { NODE_TS_ARGS } from './node-ts.ts'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
@@ -11,7 +12,7 @@ export class RemoteHost {
   private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
   readonly ready: Promise<import('../src/remote/contract.ts').RemoteStatus>
   constructor(root: string, primary: string, options: { manifest?: string; mode?: string; personalPath?: string; backgroundRecovery?: boolean } = {}) {
-    this.child = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./remote-authority-child.ts', import.meta.url)), JSON.stringify({ root, primary, ...options })], { stdio: 'pipe' })
+    this.child = spawn(process.execPath, [...NODE_TS_ARGS, fileURLToPath(new URL('./remote-authority-child.ts', import.meta.url)), JSON.stringify({ root, primary, ...options })], { stdio: 'pipe' })
     this.child.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-8192) })
     const ready = Promise.withResolvers<import('../src/remote/contract.ts').RemoteStatus>(); this.ready = ready.promise
     createInterface({ input: this.child.stdout }).on('line', line => {

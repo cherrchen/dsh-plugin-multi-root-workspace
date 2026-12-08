@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { staticSshImports } from '../scripts/lib/static-ssh-imports.mjs'
+import { staticOptionalPeerImports, staticSshImports } from '../scripts/lib/static-ssh-imports.mjs'
 
 it('rejects static SSH imports and re-exports including public subpaths', () => {
   expect(staticSshImports(`
@@ -21,4 +21,14 @@ it('permits deferred loading without treating strings or comments as imports', (
     const load = () => import('@deepseek-ai/dsh-ssh');
     const resolve = () => require.resolve('@deepseek-ai/dsh-sandbox-ssh');
   `)).toEqual([])
+})
+
+it('rejects static optional-peer imports from the manifest set', () => {
+  const peers = new Set(['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools'])
+  expect(staticOptionalPeerImports(`
+    import { createUserMessage } from '@deepseek-ai/dsh-llm';
+    const lazy = () => import('@deepseek-ai/dsh-skill-filesystem');
+    export * from '@deepseek-ai/dsh-tools/pipeline';
+    export { local } from './local.js';
+  `, peers)).toEqual(['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools/pipeline'])
 })

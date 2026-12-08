@@ -159,3 +159,6 @@ vite.config.ts.timestamp-*
 .zcode/
 
 # Independent optional companion build output.
+
+# Agent test runner logs
+.test-logs/

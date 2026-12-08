@@ -4,6 +4,7 @@
  * — including process death — lets a successor take over.
  */
 
+import { NODE_TS_ARGS } from './support/node-ts.ts'
 import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
@@ -94,7 +95,7 @@ describe('RegistryAuthorityLease', () => {
     const children: ChildProcess[] = []
     try {
       const ready = await Promise.all([0, 1, 2].map(async () => {
-        const child = spawn(process.execPath, ['--experimental-transform-types', childSource,
+        const child = spawn(process.execPath, [...NODE_TS_ARGS, childSource,
           JSON.stringify({ storeRoot, primary })], { stdio: ['pipe', 'pipe', 'pipe'] })
         children.push(child)
         const stderr: Buffer[] = []

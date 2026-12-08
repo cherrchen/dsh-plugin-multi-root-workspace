@@ -5,6 +5,7 @@
  * and exits nonzero on the late 'error'; the fixed child installs the plugin
  * guard before the authentication listener is removed and exits normally.
  */
+import { NODE_TS_ARGS } from './support/node-ts.ts'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -43,7 +44,7 @@ function run(source: string): Promise<{ code: number | null; stdout: string; std
   const path = join(dir, 'child.mjs')
   writeFileSync(path, source)
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--experimental-transform-types', path], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [...NODE_TS_ARGS, path], { stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')

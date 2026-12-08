@@ -22,9 +22,9 @@ export function verifyResults(plan, sha, records) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [dir] = process.argv.slice(2)
-  const { CI_MATRIX, GITHUB_SHA, PLAN_RESULT, VERIFY_RESULT } = process.env
-  if (PLAN_RESULT !== 'success' || VERIFY_RESULT !== 'success') {
-    throw new Error(`CI jobs must succeed: releases=${PLAN_RESULT} verify=${VERIFY_RESULT}`)
+  const { CI_MATRIX, GITHUB_SHA, PLAN_RESULT, VERIFY_RESULT, NODE26_RESULT } = process.env
+  if (PLAN_RESULT !== 'success' || VERIFY_RESULT !== 'success' || NODE26_RESULT !== 'success') {
+    throw new Error(`CI jobs must succeed: releases=${PLAN_RESULT} verify=${VERIFY_RESULT} node26=${NODE26_RESULT}`)
   }
   const records = readdirSync(dir).flatMap(artifact =>
     readdirSync(join(dir, artifact)).map(version => ({

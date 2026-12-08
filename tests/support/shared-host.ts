@@ -1,4 +1,5 @@
 /** Independent production Registry/fs Host driven over bounded NDJSON. */
+import { NODE_TS_ARGS } from './node-ts.ts'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
@@ -12,7 +13,7 @@ export class SharedHost {
   private readonly events = new Map<number, () => void>()
   readonly ready: Promise<void>
   constructor(root: string, primary: string) {
-    this.child = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./shared-authority-child.ts', import.meta.url)), JSON.stringify({ root, primary })], { stdio: 'pipe' })
+    this.child = spawn(process.execPath, [...NODE_TS_ARGS, fileURLToPath(new URL('./shared-authority-child.ts', import.meta.url)), JSON.stringify({ root, primary })], { stdio: 'pipe' })
     this.child.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-8192) })
     const ready = Promise.withResolvers<void>(); this.ready = ready.promise
     createInterface({ input: this.child.stdout }).on('line', line => {

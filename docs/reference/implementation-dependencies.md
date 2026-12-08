@@ -119,24 +119,29 @@ flowchart TD
 
 ### 实际循环与禁止图
 
-**运行时循环：无。** 没有源文件导入 `./index.ts` 或父级 `index.ts`；barrel 无运行时环。
+**运行时循环：两个已知源码级环，门禁防止新增。** 先前“运行时循环：无”的人工结论不成立；`scripts/check-import-graph.mjs`（测试入口 `tests/import-graph.spec.ts`）按静态 value import 构图，测得：
 
-**实际类型级 SCC：**
+- `src/client/ssh-panel.tsx → src/client/wizard/add-binding.tsx → src/client/wizard/add-connection.tsx → src/client/wizard/add-remote.tsx → src/client/ssh-panel.tsx`：组件之间相互引用 `CredentialsPanel` / `WizardPathBrowser`；浏览器面板单测与端到端通过，未观察到初始化失败，但这是真实 ESM 环。
+- `src/remote/initiator/windows-openssh-runtime.ts ↔ src/remote/personal/windows-credentials.ts`：运行时与 Windows 凭据存储相互 value import；只在 Windows 发起端路径加载。
 
-- `src/client/files-tree/adapter.tsx` 以 `import type` 导入 `../file-preview/install.tsx` 的 `RemotePreviewIntegration`。
-- `src/client/file-preview/install.tsx` 运行时导入 `../files-tree/adapter.tsx` 的 `createFilesTreeSurface`，类型导入 `createFilesTreeSeats`。
-- 运行时方向是 `file-preview/install → files-tree/adapter → file-preview/open-port`；反向的 install 边被擦除。统计所有 TypeScript import 的图会报环，ESM 运行时图不会。
+两个环是引入门禁时的特征化基线，不是批准。门禁对 `KNOWN_RUNTIME_CYCLES` 之外的任何新环失败；移除一个环时必须同时更新该列表。它们属于维护性风险，不是已观察到的功能缺陷；修复需要单独的重构授权。
 
-**其他 type-only 反向边：**
+**实际类型级 SCC（3 个）：**
 
-- `src/registry-operation.ts` 以 type 导入 `scope.ts` 的 `FilesystemScope`；`scope.ts` 运行时导入 operation helpers。
-- `src/remote/plane.ts` 以 type 导入 authority 的 `storeIdentity`；Registry 运行时导入 plane。
-- `src/remote/endpoint-candidates.ts`、`exec.ts`、`personal-endpoints.ts` 与 Windows personal 模块以 type 导入 `MultiRootRegistry`。
-- `src/auto-review/partition.ts` 以 type 导入 `ReviewContext`。
+- `src/client/files-tree/adapter.tsx` 以 `import type` 导入 `../file-preview/install.tsx` 的 `RemotePreviewIntegration`；`install.tsx` 运行时导入 `adapter.tsx` 的 `createFilesTreeSurface`，反向的 install 边被擦除。运行时方向是 `file-preview/install → files-tree/adapter → file-preview/open-port`。
+- `src/compat/ops-tools.ts ↔ src/scope.ts`：仅类型导入，运行时由 `scope.ts` 单向依赖 operation/ops helpers。
+- `src/registry.ts ↔ src/remote/plane.ts ↔ src/remote/tools-registration.ts ↔ remote initiator 模块`：Registry 以 type 导入 remote 的视图/工厂类型，remote 运行时依赖 Registry 服务。
+
+这些 SCC 的边在编译后擦除；`scripts/check-import-graph.mjs` 把它们与运行时环分开报告。
+
+**依赖图门禁：**
+
+- `node scripts/check-import-graph.mjs`（`tests/import-graph.spec.ts`）：相对导入必须解析；只允许上列已知运行时环；Host barrel 静态图不得出现 optional peer（按包名或其 `/` 子路径匹配）；独立 Windows runner 静态图只许 Node builtin，浏览器入口禁止任何 Node builtin（两者均以 `node:module.isBuiltin()` 判定，裸名与 `node:` 等价）。
+- `pnpm pack:check` 在打包产物上复查静态 SSH 与 optional peer 隔离，并跟随每个 `lib/*.js` 的 chunk 图。
 
 **禁止进入 packed 静态图的包（按构建面）：**
 
-- Host 面的 `@deepseek-ai/dsh-ssh`、`dsh-fs-ssh`、`dsh-sandbox-ssh`、`dsh-subprocess-ssh`：所有 packed host `lib/*.js` 都禁止静态 import/re-export；只能延迟、宿主锚定加载。
+- Host 面的 `@deepseek-ai/dsh-ssh`、`dsh-fs-ssh`、`dsh-sandbox-ssh`、`dsh-subprocess-ssh`：所有 packed host `lib/*.js` 都禁止静态 import/re-export；只能延迟、宿主锚定加载。唯一例外是单独的 WSL Bridge 构建面（`src/remote/initiator/wsl-bridge-*`，`tsdown.config.ts` 的 `alwaysBundle` 把 `@deepseek-ai/dsh-ssh/protocol` 内联进 `wsl-bridge.js`），它不进入 host barrel 图。
 - 最小组合的 host barrel / instructions / Skills 行不得静态拉入 `@deepseek-ai/dsh-llm`、`dsh-skill-filesystem`、`dsh-agent-instructions`。这是最小组合可加载性的约束，不是对所有产物的禁令：Auto Review 的 `auto-review-current.js` / `auto-review-legacy.js` 有静态 `dsh-llm` value import，但只在对应 opt-in Loader 行启用时加载。
 - Windows native 依赖与独立 runner import：`lib/windows-runner.js` 静态图只许 `node:`。
 - 浏览器 bundle 只允许 seeded words：`react`、`react/jsx-runtime`、`react-dom`、`@deepseek-ai/cordis`、`@deepseek-ai/dsh-client-store`、`@deepseek-ai/dsh-client-ui-primitives`。

@@ -1,4 +1,5 @@
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
+import { NODE_TS_ARGS } from './support/node-ts.ts'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { setImmediate } from 'node:timers/promises'
@@ -50,7 +51,7 @@ nativeTest.runIf(process.platform === 'darwin')('refuses a sandboxed child even 
   const server = await AuthorityServer.listen(identity.endpoint, identity.id, 'deny-test', 16, async () => { mutations++; return [] })
   cleanups.push(() => server.close())
   const child = spawn('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)(deny file-write* (subpath "/registry-peer-denial-probe"))',
-    process.execPath, '--experimental-transform-types', fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)),
+    process.execPath, ...NODE_TS_ARGS, fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)),
     identity.endpoint, identity.id, root, root + '/unauthorized-root'], { stdio: ['ignore', 'pipe', 'pipe'] })
   const chunks: Buffer[] = [], errors: Buffer[] = []
   child.stdout.on('data', chunk => chunks.push(chunk)); child.stderr.on('data', chunk => errors.push(chunk))
@@ -67,7 +68,7 @@ nativeTest.runIf(process.platform === 'linux')('refuses a same-user NoNewPrivs c
   let calls = 0
   const server = await AuthorityServer.listen(identity.endpoint, identity.id, 'nnp', 16, async () => { calls++; return [] })
   cleanups.push(() => server.close())
-  const child = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra', 'no-new-privs'])
+  const child = spawn(process.execPath, [...NODE_TS_ARGS, fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra', 'no-new-privs'])
   cleanups.push(() => { child.kill() })
   let output = '', stderr = ''
   child.stdout.on('data', data => { output += data }); child.stderr.on('data', data => { stderr += data })
@@ -119,7 +120,7 @@ nativeTest.runIf(process.platform === 'win32')('refuses a real Windows ACL runne
   const provider = ctx.sandbox as InstanceType<typeof LocalSandboxProvider>
   provider.internals = { chain: ['windows-acl'], windowsAclRunnerArgs: [process.execPath, fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner'))] }
   try {
-    const argv = [process.execPath, '--experimental-transform-types', fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
+    const argv = [process.execPath, ...NODE_TS_ARGS, fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
     const confined = await provider.confine(argv, { mode: 'workspace-write', workspaceRoot: root })
     const child = spawn(confined.argv[0]!, confined.argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
     cleanups.push(() => { child.kill() })
@@ -145,7 +146,7 @@ nativeTest.runIf(process.platform === 'linux')('refuses a real bubblewrap child 
   const provider = ctx.sandbox as InstanceType<typeof LocalSandboxProvider>
   provider.internals = { chain: ['bwrap'] }
   try {
-    const argv = [process.execPath, '--experimental-transform-types', fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
+    const argv = [process.execPath, ...NODE_TS_ARGS, fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
     const facts = await provider.confine(argv, { mode: 'workspace-write', workspaceRoot: root })
     const child = spawn(facts.argv[0]!, facts.argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
     cleanups.push(() => { child.kill() })
@@ -179,7 +180,7 @@ nativeTest.runIf(process.platform === 'win32')('refuses a Windows ambient-deny c
   provider.internals = { chain: ['windows-acl'], windowsAclRunnerArgs: [process.execPath, fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner'))] }
   try {
     const prefix = await provider.restrictedExecution({ mode: 'danger-full-access', workspaceRoot: root }, [canonicalPath(denied)])
-    const argv = [...prefix.argv, process.execPath, '--experimental-transform-types', fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
+    const argv = [...prefix.argv, process.execPath, ...NODE_TS_ARGS, fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
     const child = spawn(argv[0]!, argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
     cleanups.push(() => { child.kill() })
     let output = '', stderr = ''

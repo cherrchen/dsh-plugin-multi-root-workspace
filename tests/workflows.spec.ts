@@ -48,6 +48,17 @@ describe('CI workflow gates', () => {
       .toBe('${{ matrix.node }}')
     expect(ci.jobs.releases.steps.find((step: { id?: string }) => step.id === 'contract').env.DSH_WINDOWS_CI)
       .toBe('${{ vars.DSH_WINDOWS_CI }}')
+    const node26 = ci.jobs.node26
+    expect(node26['runs-on']).toBe('ubuntu-latest')
+    expect(node26['timeout-minutes']).toBe(60)
+    expect(node26.env.NODE_OPTIONS).toBe('--no-experimental-webstorage')
+    expect(node26.steps.find((step: { uses?: string }) => step.uses === 'actions/setup-node@v4').with['node-version'])
+      .toBe('26.13.1')
+    const node26Commands = node26.steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
+    expect(node26Commands).toEqual([
+      'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm imports:check', 'pnpm typecheck',
+      'pnpm build', 'pnpm test', 'pnpm smoke',
+    ])
     const upgrade = read('.github/workflows/upgrade.yml')
     expect(upgrade).toContain('node-version: 24.22.3')
     expect(upgrade.indexOf('run: pnpm kernel:probe')).toBeLessThan(upgrade.indexOf('run: pnpm test'))
@@ -80,11 +91,15 @@ describe('CI workflow gates', () => {
 
   it('checks exact installations before building and runs shared static and browser checks once', () => {
     const ci = parse(read('.github/workflows/ci.yml'))
-    const commands = ci.jobs.releases.steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
+    const steps = ci.jobs.releases.steps.filter((step: { name?: string }) => step.name !== 'Enforce deletion-only legacy ratchet against PR base')
+    const commands = steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(commands).toEqual([
       'node scripts/ci/plan.mjs', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
-      'pnpm docs:check', 'pnpm exec playwright install --with-deps chromium', 'pnpm test:panel-browser',
+      'pnpm docs:check', 'pnpm docs:format:test', 'pnpm exec playwright install --with-deps chromium', 'pnpm test:panel-browser',
     ])
+    const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
+    expect(ratchet.if).toBe("github.event_name == 'pull_request'")
+    expect(ratchet.run).toContain('node scripts/check-docs-format.mjs --base-legacy')
     const runner = read('scripts/ci/run-group.mjs')
     expect(runner).toContain("version === pin ? '--frozen-lockfile' : '--no-frozen-lockfile'")
     expect(runner).toContain("['scripts/upgrade-dsh.mjs', version]")
@@ -162,12 +177,13 @@ describe('CI workflow gates', () => {
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
     const gate = parse(read('.github/workflows/ci.yml')).jobs.gate
-    expect(gate.needs).toEqual(['releases', 'verify'])
+    expect(gate.needs).toEqual(['releases', 'verify', 'node26'])
     expect(gate.if).toBe('always()')
     expect(gate.steps.at(-1).env).toEqual({
       CI_MATRIX: '${{ needs.releases.outputs.matrix }}',
       PLAN_RESULT: '${{ needs.releases.result }}',
       VERIFY_RESULT: '${{ needs.verify.result }}',
+      NODE26_RESULT: '${{ needs.node26.result }}',
     })
     const plan = planMatrix(true)
     const sha = 'a'.repeat(40)

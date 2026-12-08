@@ -343,7 +343,6 @@ for (const [rel, bytes] of files) {
   const h2 = headings.filter((h) => h.level === 2);
   const allowedOrder = spec.sections.map((s) => s[lang]);
   const requiredSet = new Set(spec.sections.filter((s) => s.required).map((s) => s[lang]));
-  const actualNames = h2.map((h) => h.text);
 
   let cursor = -1;
   let orderValid = true;

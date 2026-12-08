@@ -21,13 +21,14 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { isBuiltin } from 'node:module'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { parse } from 'yaml'
-import { importSpecifiers, staticSshImports } from './lib/static-ssh-imports.mjs'
+import { importSpecifiers, staticOptionalPeerImports, staticSshImports } from './lib/static-ssh-imports.mjs'
 
 /** Repository root (this file lives in `scripts/`). */
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -187,6 +188,9 @@ function main() {
       process.exit(1)
     }
     const pkg = JSON.parse(manifestEntry.toString('utf8'))
+    const optionalPeers = new Set(Object.entries(pkg.peerDependenciesMeta ?? {})
+      .filter(([, meta]) => meta?.optional === true)
+      .map(([name]) => name))
 
     // Plugin-manager artwork: DSH reads this relative path from the manifest
     // and embeds the file as a data URL. An absolute path, an escaped path or
@@ -238,6 +242,15 @@ function main() {
       for (const specifier of staticSshImports(source)) {
         assert(false, `${name} statically imports ${specifier}: SSH peers must be host-anchored and loaded on demand`)
       }
+      // The two Auto Review BUNDLE ENTRIES are opt-in, separate artifacts whose
+      // frozen fork statically imports its reviewer peers. A shared chunk must
+      // not inherit the exemption: only these exact entries may do it.
+      const autoReviewBundle = name === 'package/lib/auto-review-current.js' || name === 'package/lib/auto-review-legacy.js'
+      if (!autoReviewBundle) {
+        for (const specifier of staticOptionalPeerImports(source, optionalPeers)) {
+          assert(false, `${name} statically imports optional peer ${specifier}: it must be loaded on demand`)
+        }
+      }
       for (const specifier of importSpecifiers(source)) {
         if (!specifier.startsWith('.')) continue
         const resolved = resolveMember(name, specifier, members)
@@ -265,7 +278,7 @@ function main() {
             assert(resolved !== undefined, `${name} imports ${specifier}, which is not in the tarball`)
             if (resolved !== undefined && resolved.endsWith('.js')) runnerQueue.push(resolved)
           } else {
-            assert(specifier.startsWith('node:'), `${name} imports ${specifier}: the standalone Windows runner may import node builtins only`)
+            assert(isBuiltin(specifier), `${name} imports ${specifier}: the standalone Windows runner may import node builtins only`)
           }
         }
       }

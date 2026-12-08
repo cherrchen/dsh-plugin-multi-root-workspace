@@ -201,7 +201,7 @@ CI 版本轴直接来自 allowlist：
 
 ## 限制
 
-- 插件 `engines.node` 是 `^22.19.0 || >=24.0.0`，比 `0.2.3` 行上游 `^24.22.3 || >=26.13.1` 宽；CI 在 `0.2.3` 行使用 24.22.3。不要把包 `engines` 当作已在所有 Node 版本验证的承诺。
+- 插件 `engines.node` 是 `^22.19.0 || >=24.0.0`，比 `0.2.3` 行上游 `^24.22.3 || >=26.13.1` 宽；CI 在 `0.2.3` 行使用 24.22.3，并额外以 Node `26.13.1` 开发 pin lane 运行 compat/imports/typecheck/build/test/smoke。不要把包 `engines` 当作已在所有 Node 版本验证的承诺。
 - 若干“最低版本”是注释或历史审查结论，不是可执行门禁：Skills、Worktree Settings、`tools.guard`、session persistence 与部分客户端原语属于此类。
 - `writeBytes` 等 mutation 测试在安装后端缺少方法时 skip；它们证明可用时的围栏，不独立证明引入版本。
 - Windows CI 是仓库变量控制的，不是无条件覆盖。

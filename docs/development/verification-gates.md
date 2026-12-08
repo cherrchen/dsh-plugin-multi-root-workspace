@@ -1,0 +1,73 @@
+---
+schema: 1
+id: dev-verification-gates
+type: development
+status: current
+lang: zh
+date: 2026-12-08
+---
+
+# 验证门禁：覆盖率、依赖图与 Agent 输出
+
+## 用途与前提
+
+本文拥有验证门禁的可执行约定：覆盖率阈值、依赖图检查、Agent 测试输出与 CI 的 Node 平台车道。测试清单与逐项证据属于[验证基线报告](../reports/2026-12-08-verification-baseline.md)；具体测试断言归各合同与测试文件。
+
+前提：
+
+- Node `24.22.3`（`0.2.3` 行）或 CI 的 `26.13.1` 兼容车道；pnpm `11.25.0`。
+- `pnpm install --frozen-lockfile` 完成；覆盖率与冒烟需要先 `pnpm build`。
+- 覆盖率只在完整 Ubuntu 开发 pin 车道执行；其他版本/平台 lane 不重复测量。
+
+## 操作流程
+
+```sh
+pnpm test:coverage        # V8 覆盖率 + 全局与分组阈值
+pnpm imports:check        # 源码依赖图：解析、运行时环、静态 SSH、optional peer 隔离
+pnpm test:agent           # Agent 输出：退出码、计数、耗时、失败块、跳过原因、完整日志
+pnpm test:agent -- --coverage   # 同上，并生成覆盖率
+pnpm compat:check         # 29 本地 / 8 SSH / 14 Auto Review 与安装树一致
+DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
+```
+
+覆盖率阈值（`vitest.config.ts#test.coverage.thresholds`）：
+
+| 范围 | Lines | Statements | Functions | Branches |
+| --- | ---: | ---: | ---: | ---: |
+| 全局 | 74 | 70 | 73 | 64 |
+| core-auth（roots/scope/fs/sandbox/dialects/providers/registry/operation/lease/process-fence） | 90 | 88 | 90 | 78 |
+| context（instructions/skills/lsp/review-context） | 90 | 86 | 90 | 75 |
+| workspace-files（workspace-files/files-search/contract/command） | 88 | 86 | 93 | 78 |
+| remote-core（files-service/files-contract/transfer/exec/tools/manifest/protocol/plane/records） | 75 | 73 | 72 | 60 |
+| client（Node 可观测部分） | 85 | 82 | 78 | 72 |
+
+阈值是 2026-12-08 基线向下约 1–2 个百分点的下限，不是目标值。平台专有文件（Windows personal/initiator/ACL、`registry-lease-win32`、`wsl-bridge-entry`）与独立进程入口不进入分组阈值；它们由条件 Windows CI、浏览器配置或冒烟覆盖，不能被 Linux 覆盖率 lane 伪造为已测。
+
+CI：
+
+- 29 个精确版本 × 3 个 POSIX 镜像（ubuntu-latest、ubuntu-22.04、macos-latest）是主矩阵；Windows 由 `DSH_WINDOWS_CI=1` 追加。
+- `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行开发 pin 的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；它不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
+- 最终 `gate` 要求 `releases`、`verify` 与 `node26` 三者都成功；任一失败即阻断 release。
+
+## 检查与预期结果
+
+- `pnpm test:coverage` 退出 0，并打印全局与分组的覆盖率摘要；低于任一阈值时退出 1，错误行点名具体 glob。
+- `pnpm imports:check` 输出源文件数、可达模块数与已知运行时环；出现新的运行时环、未解析相对导入、Host barrel 静态 optional peer（含子路径）、runner 非 Node builtin 静态导入（`isBuiltin`，裸名与 `node:` 均识别）或浏览器 Node builtin 静态导入时退出 1。
+- `pnpm test:agent` 退出码与 Vitest 一致；成功时只打印退出码、files/tests、duration、跳过原因与日志路径，失败时额外打印 `Failed Tests` 块（最多 160 行），完整输出在 `.test-logs/`。
+- `compat:check` 打印 29/8/14 与 pin；不一致时退出 1。
+- `pack:check` 在打包产物上复查静态 SSH/optional peer 隔离与 chunk 完整性。
+
+## 失败处理
+
+- 覆盖率下降：先补测试或确认是否为平台专有路径；不得为了数字降低阈值、排除文件或扩大 mock。确需排除时，在本文件与 `vitest.config.ts` 同时写明理由和替代证据。
+- 新运行时环：默认视为回归；确属必要的环必须更新 `scripts/check-import-graph.mjs` 的 `KNOWN_RUNTIME_CYCLES` 并在[实现依赖](../reference/implementation-dependencies.md)记录，不得静默通过。
+- optional peer 进入静态图：视为最小组合可加载性回归；改为动态 `import()` 或把该代码移到独立构建面。
+- Node 26 lane 失败：先确认是上游 `engines`/API 变化还是插件代码；不得通过放宽 `engines` 或跳过测试解决。
+- 被中断的测试留下的 `.dsh-smoke` 目录可安全删除；`.test-logs/` 已被忽略，可作为失败证据保留。
+
+## 相关文档
+
+- [验证基线报告](../reports/2026-12-08-verification-baseline.md)：测试盘点、覆盖率基线、平台缺口与剩余风险。
+- [实现依赖](../reference/implementation-dependencies.md)：模块图、已知运行时环与禁止导入。
+- [兼容矩阵](../reference/compatibility-matrix.md)：29/8/14 与 CI 车道。
+- [插件开发工作流](./plugin-development-workflow.md)：完整命令与工具链历史参考；其 §3.1 的旧覆盖率阈值不再有效。

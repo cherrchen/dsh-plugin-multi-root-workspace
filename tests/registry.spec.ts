@@ -858,6 +858,35 @@ describe('store that this build cannot read', () => {
     expect(second.scope.snapshot({ mode: 'workspace-write', workspaceRoot: primary }).additionalRoots).toEqual([outer])
   })
 
+  it('cannot back up and skip a schema-invalid record on the single-layout store', async () => {
+    // Characterization of current upstream behavior, not a desired contract:
+    // `multiRootDomainSpec` declares `invalidRecords: 'backup-and-skip'`, but
+    // the JSON backend's `single` unit exposes no `backupRecord`, so the
+    // storage-domain falls back to its loud path and the whole domain is
+    // unavailable instead of dropping one record. See
+    // docs/reference/persistence-and-migrations.md (technical debt) and the
+    // Verification Rebaseline report. If the backend gains `backupRecord`, this
+    // test must be replaced: the record should move aside and the sibling
+    // record should survive.
+    const first = await mount()
+    const extra = makeRoot('extra')
+    await first.registry.add(primary, { path: extra })
+    await disposeAll()
+
+    const document = JSON.parse(readFileSync(storeFile, 'utf8')) as {
+      tables: { roots: Record<string, { roots: { id: unknown }[] }> }
+    }
+    document.tables.roots[primaryKey(primary)]!.roots[0]!.id = 42
+    writeFileSync(storeFile, JSON.stringify(document))
+    const broken = readFileSync(storeFile, 'utf8')
+
+    const second = await mount()
+    expect(second.registry.unavailable).toContain('multi_root_workspace')
+    expect(second.registry.list(primary)).toEqual([])
+    // No document was moved aside, and the broken record is still on disk.
+    expect(readFileSync(storeFile, 'utf8')).toBe(broken)
+  })
+
   it('degrades to an empty root set instead of failing activation when the store is corrupt', async () => {
     const first = await mount()
     const extra = makeRoot('extra')

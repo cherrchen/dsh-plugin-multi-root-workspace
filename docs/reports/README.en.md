@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: f804ab62f00e7b465d9afdcbd9897099668e76a1e4c757e63aee3c02631be150
+source_sha256: 747cee5ef91f289109b3064c86a83b2f54bcc7edfa334aa8cadf38261e2afab6
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-08 verification rebaseline: test inventory, coverage, and evidence matrix](./2026-12-08-verification-baseline.md): repository-wide test inventory, contract verification map, coverage baseline, platform/compatibility/artifact evidence, import-graph gate, and remaining risks; accepted by the maintainer after the P3 recheck (2026-12-08); coverage gates, the Node 26 lane, and Agent output are in place.
 - [2026-12-08 technical reference rebaseline: delivery record and acceptance result](./2026-12-08-technical-reference-rebaseline.md): TCR-001–013 delivery; the external audit and recheck findings are remediated; maintainer recheck accepted on 2026-12-08; closure report.
 - [2026-12-08 domain and contract rebaseline: delivery record and acceptance result](./2026-12-08-domain-contract-rebaseline.md): DCR-001–08 delivery, G-DCR-01–05 self-check, limitations, and the maintainer acceptance result.
 - [2026-12-08 documentation rebaseline: batches and audit map](./2026-12-08-documentation-rebaseline.md): completed v2 work, old-to-new mapping, verification results, and open items.

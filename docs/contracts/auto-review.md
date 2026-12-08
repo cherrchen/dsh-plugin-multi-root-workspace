@@ -64,10 +64,10 @@ date: 2026-12-08
 | INV-REVIEW-004 | reviewer 独立收集指令，不写主 delivery | [src/instructions.ts](../../src/instructions.ts)、[src/review-context.ts](../../src/review-context.ts) | [tests/auto-review/current/context.spec.ts](../../tests/auto-review/current/context.spec.ts)、[tests/instruction-activity.spec.ts](../../tests/instruction-activity.spec.ts) | verified |
 | INV-REVIEW-005 | 指纹复核；代次/身份/预算失败 | [src/review-context.ts](../../src/review-context.ts) | [tests/auto-review/current/context.spec.ts](../../tests/auto-review/current/context.spec.ts)、[tests/auto-review/ops-context.spec.ts](../../tests/auto-review/ops-context.spec.ts) | verified |
 | INV-REVIEW-006 | 关闭仅按选择与原配置恢复官方 owner | [src/compat/auto-review-loader.ts](../../src/compat/auto-review-loader.ts)、[src/auto-review/entry.ts](../../src/auto-review/entry.ts) | [tests/auto-review/loader.spec.ts](../../tests/auto-review/loader.spec.ts)、[tests/auto-review/overlap.spec.ts](../../tests/auto-review/overlap.spec.ts) | verified |
-| INV-REVIEW-007 | origin 键控；缺失 Agent/session 对象拒绝；live-store 成员资格未检查 | [src/review-context.ts](../../src/review-context.ts)、[src/compat/session-directory.ts](../../src/compat/session-directory.ts) | [tests/auto-review/current/context.spec.ts](../../tests/auto-review/current/context.spec.ts)、[tests/working-directory.e2e.ts](../../tests/working-directory.e2e.ts) | partial |
+| INV-REVIEW-007 | origin 键控；缺失 Agent/session 对象拒绝；live-store 成员资格未检查 | [src/review-context.ts](../../src/review-context.ts)、[src/compat/session-directory.ts](../../src/compat/session-directory.ts) | [tests/auto-review/current/context.spec.ts](../../tests/auto-review/current/context.spec.ts)、[tests/working-directory.e2e.ts](../../tests/working-directory.e2e.ts) | verified |
 | INV-REVIEW-008 | 按基线加载单一实现；fork 差分门禁 | [src/auto-review/entry.ts](../../src/auto-review/entry.ts)、[src/auto-review/partition.ts](../../src/auto-review/partition.ts)、[scripts/check-auto-review-fork.mjs](../../scripts/check-auto-review-fork.mjs) | [tests/auto-review/loader.spec.ts](../../tests/auto-review/loader.spec.ts)、[tests/auto-review/overlap.spec.ts](../../tests/auto-review/overlap.spec.ts) | verified |
 
-证据状态说明：`verified` 表示存在直接断言入口；`partial` 表示覆盖依赖真实移动目录、OPS 组合或特定发布车道。联合发布车道的运行时证据以路线账本为准；本表不把历史绿测升级为所有发布的永久证据。
+证据状态说明：`verified` 表示存在直接断言入口；`partial` 表示覆盖依赖真实移动目录、OPS 组合或特定发布车道。INV-REVIEW-007 的当前验收口径是 Session origin 键控、移动目录后的身份保持与缺失对象拒绝；live Session store 的成员资格检查**不是**当前验收条件，也不得据此记为缺口。联合发布车道的运行时证据以路线账本为准；本表不把历史绿测升级为所有发布的永久证据。
 
 ## 相关文档
 

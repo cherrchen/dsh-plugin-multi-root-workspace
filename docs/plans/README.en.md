@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 3b282545d0f35140212737537c8be90b73b332bd2abf882264b59de64585331d
+source_sha256: 5c08f6d86feeee443145b4fc2673666f5f9947a8e1941819c01f349dd57febc7
 ---
 
 # Plans
@@ -34,6 +34,7 @@ active:
 
 completed:
 
+- [Verification rebaseline (project-rebaseline)](./completed/2026-12-08-verification-rebaseline.md)
 - [Technical reference rebaseline (project-rebaseline)](./completed/2026-12-08-technical-reference-rebaseline.md)
 - [Documentation rebaseline (project-rebaseline)](./completed/2026-12-08-documentation-rebaseline.md)
 - [Domain and contract rebaseline (project-rebaseline)](./completed/2026-12-08-domain-contract-rebaseline.md)
