@@ -1,10 +1,13 @@
 import { resolve } from 'node:path'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
+import { resolveResourcePolicy } from './scripts/lib/resource-policy.mjs'
 
 // GUI evidence for the remote file tree — real Chromium over the same stub
 // alias as vitest.panel-browser.config.ts. Run: pnpm vitest run --config
 // vitest.remote-tree-browser.config.ts
+const policy = resolveResourcePolicy()
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -24,6 +27,7 @@ export default defineConfig({
     ],
   },
   test: {
+    maxWorkers: policy.browserConcurrency,
     include: ['tests/client-remote-tree.browser.tsx'],
     browser: {
       enabled: true,

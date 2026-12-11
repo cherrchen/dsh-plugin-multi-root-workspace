@@ -234,7 +234,7 @@ flowchart TD
 
 ## 来源与验证
 
-- 构建：`tsdown.config.ts`、`tsconfig.json`、`tsconfig.host.json`、`tsconfig.client.json`、`package.json`、`scripts/clean-lib.mjs`、`scripts/check-pack.mjs`、`scripts/lib/static-ssh-imports.mjs`。
+- 构建：`tsdown.config.ts`、`tsconfig.json`、`tsconfig.host.json`、`tsconfig.client.json`、`package.json`、`scripts/build.mjs`、`scripts/build-declarations.mjs`、`scripts/build-bundle.mjs`、`scripts/assemble-declarations.mjs`、`scripts/verify-declarations.mjs`、`scripts/clean-lib.mjs`、`scripts/check-pack.mjs`、`scripts/check-packed-types.mjs`、`scripts/lib/static-ssh-imports.mjs`。
 - 运行时行图：`cordis.patch.yml`、`tests/patch.spec.ts`。
 - 安全路径：`src/scope.ts`、`src/registry-operation.ts`、`src/registry.ts`、`src/fs.ts`、`src/sandbox.ts`、`src/dialects.ts`、`src/process-fence.ts`、`src/authority/**`、`src/remote/files-service.ts`、`src/windows-runner.ts`、`src/auto-review/**`。
 - 测试入口：`tests/optional-peers.spec.ts`、`tests/client-bundle.spec.ts`、`tests/static-ssh-imports.spec.ts`、`tests/registry-operation.spec.ts`、`tests/shared-registry.spec.ts`、`tests/fs-parity.spec.ts`、`tests/sandbox-multi-root.spec.ts`、`tests/process-fence.spec.ts`、`tests/remote-files-service.spec.ts`、`tests/windows-native.e2e.ts`、`tests/auto-review/**`。

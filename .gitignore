@@ -162,3 +162,6 @@ vite.config.ts.timestamp-*
 
 # Agent test runner logs
 .test-logs/
+
+# Engineering resource-governance state (build manifests, artifact store, measurements).
+/.engineering/

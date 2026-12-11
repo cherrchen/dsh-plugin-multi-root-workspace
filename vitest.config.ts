@@ -3,6 +3,9 @@ import { resolve } from 'node:path'
 import { configDefaults, defineConfig } from 'vitest/config'
 import ubuntuOnly from './scripts/ci/ubuntu-only.json' with { type: 'json' }
 import { AUTO_REVIEW_BASELINES, AUTO_REVIEW_CONTRACT_DATA } from './scripts/lib/auto-review-development.mjs'
+import { COVERAGE_THRESHOLDS } from './scripts/lib/coverage-thresholds.mjs'
+import { resolveResourcePolicy, workersForGroup } from './scripts/lib/resource-policy.mjs'
+import { resolveTestGroup } from './scripts/lib/test-groups.mjs'
 
 const pin = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).devDependencies['@deepseek-ai/dsh']
 // Only the baseline this development pin belongs to is collected. Both
@@ -24,6 +27,10 @@ const autoReviewCoverageExclude = [
   ...(activeBaseline === '0.2.2' ? [] : ['src/auto-review/current/**']),
 ]
 
+const policy = resolveResourcePolicy()
+const activeGroup = resolveTestGroup(process.env.DSH_TEST_GROUP)
+const rawCoverage = process.env.DSH_COVERAGE_RAW === '1'
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -38,21 +45,24 @@ export default defineConfig({
       ...configDefaults.exclude,
       'node_modules/**',
       ...autoReviewExclude,
+      ...(activeGroup?.exclude ?? []),
       ...(process.env.DSH_CI_NATIVE_TESTS === '1' ? ubuntuOnly : []),
     ],
-    include: ['tests/**/*.spec.ts', 'tests/**/*.spec.tsx', 'tests/**/*.e2e.ts'],
+    include: activeGroup?.include ?? ['tests/**/*.spec.ts', 'tests/**/*.spec.tsx', 'tests/**/*.e2e.ts'],
     pool: 'forks',
     testTimeout: 30_000,
+    maxWorkers: activeGroup === undefined ? policy.testMaxWorkers : workersForGroup(policy, activeGroup),
     coverage: {
       provider: 'v8',
       // CI writes the report into the artifact directory; local runs keep the
       // conventional git-ignored `coverage/`.
       reportsDirectory: process.env.DSH_COVERAGE_DIR ?? 'coverage',
-      reporter: ['text-summary', 'json-summary', 'html'],
+      reporter: rawCoverage ? ['json'] : ['text-summary', 'json-summary', 'html'],
       // Keep the report (and its diagnostics) in the artifact even when a test
       // fails; the run is already non-zero.
       reportOnFailure: true,
       include: ['src/**/*.ts', 'src/**/*.tsx'],
+      all: true,
       exclude: [
         // Type-only surfaces.
         'src/**/*.d.ts',
@@ -68,50 +78,7 @@ export default defineConfig({
         'src/windows-deny.ts',
         'src/remote/broker/main.ts',
       ],
-      thresholds: {
-        // Global floors sit ~2 points below the 2026-12-08 baseline
-        // (72.02 statements / 66.74 branches / 75.07 functions / 76.15 lines)
-        // so a real regression fails without pinning the suite to a number it
-        // cannot hold across platforms. Platform-only modules are excluded
-        // from the group floors below because the coverage lane runs on Linux.
-        lines: 74,
-        statements: 70,
-        functions: 73,
-        branches: 64,
-        // Security-critical groups, aggregated over the matched files. The
-        // platform-only Windows/ACL/lease modules are deliberately outside
-        // these globs; they are exercised by the Windows CI lane.
-        'src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts': {
-          lines: 90,
-          statements: 88,
-          functions: 90,
-          branches: 78,
-        },
-        'src/{instructions,skills,lsp,review-context}.ts': {
-          lines: 90,
-          statements: 86,
-          functions: 90,
-          branches: 75,
-        },
-        'src/{workspace-files,files-search,contract,command}.ts': {
-          lines: 88,
-          statements: 86,
-          functions: 93,
-          branches: 78,
-        },
-        'src/remote/{files-service,files-contract,transfer,exec,tools,manifest,protocol,plane,records}.ts': {
-          lines: 75,
-          statements: 73,
-          functions: 72,
-          branches: 60,
-        },
-        'src/client/**/*.{ts,tsx}': {
-          lines: 85,
-          statements: 82,
-          functions: 78,
-          branches: 72,
-        },
-      },
+      thresholds: rawCoverage ? {} : COVERAGE_THRESHOLDS,
     },
   },
 })

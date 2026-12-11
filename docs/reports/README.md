@@ -17,6 +17,7 @@ date: 2026-12-08
 
 ## 文档索引
 
+- [2026-12-11 工程资源治理：实施、资源对比与验收](./2026-12-11-engineering-resource-governance.md)：统一并发策略、构建/声明阶段、测试分组、覆盖率合并、制品复用、整改前后资源对比与完整验收结果。
 - [2026-12-08 Stage 4.5 最终收尾与 Target Architecture Design Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)：审计复核、ADR 接受范围、计划关闭、AGENTS Policy Ratchet、最终门禁、AS-IS 基线与技术债/平台/Worktree 输入。
 - [2026-12-08 AGENTS.md 精简与 ADR Schema 治理：统一整改报告](./2026-12-08-agents-adr-governance-consolidation.md)：AGENTS 预算与门禁、55 份 ADR 迁移、Decision Register、语义审计与验证结果。
 - [2026-12-08 Rebaseline 收尾与 Legacy 清理：阶段验收报告](./2026-12-08-rebaseline-closure-acceptance.md)：AS-IS 基线、归档/计划关闭/Note 迁移、验证结果与 Target Architecture 准入条件。

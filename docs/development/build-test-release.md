@@ -29,11 +29,15 @@ pnpm install
 pnpm compat:check       # allowlist / peers / dev pin / 安装树一致
 pnpm lint
 pnpm typecheck
-pnpm build              # 类型产物 + host/client bundle
-pnpm test               # 必须在 build 之后
-pnpm test:coverage      # 完整套件 + 覆盖率阈值
-pnpm test:panel-browser # 真实 Chromium 面板布局
-pnpm test:remote-tree-browser # 真实 Chromium 远端文件树
+pnpm build              # 声明 + host/client bundle（独立的串行阶段进程）
+pnpm build:fresh        # 忽略制品复用，清理 lib 与 TS 缓存后重建
+pnpm test               # 四个 Node 分组，默认 2 workers、重分组串行
+pnpm test:coverage      # 分组原始覆盖率 → 合并 → 一次全局门禁
+pnpm test:browser       # 两个真实 Chromium 套件，串行
+pnpm test:panel-browser # 单个 Chromium 面板布局套件
+pnpm test:remote-tree-browser # 单个 Chromium 远端文件树套件
+pnpm clean              # 删除 lib、TS 缓存、coverage、.engineering 与测试日志
+pnpm measure:resources -- --scenario build-cold # 资源测量（也可 build-incremental/pack/test/coverage/verify）
 pnpm kernel:probe       # 本机受限执行能力
 pnpm smoke:compose
 pnpm smoke:behavior
@@ -42,10 +46,13 @@ pnpm smoke              # compose + behavior + journey
 pnpm pack:check
 pnpm smoke:packed
 pnpm docs:check
-pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→smoke→pack→packed→auto-review:fork→smoke:auto-review
+pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→smoke→pack→packed→auto-review:fork→smoke:auto-review（统一入口，构建与打包各一次）
+pnpm verify:all -- --fresh # 同一入口的独立干净构建路径
 ```
 
 `verify:all` 故意不含 `compat:check`：升级车道需要在 allowlist 外的候选版本上跑完整矩阵，静态门禁会拒绝该树。CI 主车道在安装后先跑 `compat:check`。它包含 `auto-review:fork`（重放两代 Auto Review 基线差异并钉住上游哈希）与 `smoke:auto-review`（当前车道的 source/link、web/headless 顺序、默认零挂载、真实请求与重启）。
+
+`verify:all` 由 `scripts/verify-all.mjs` 驱动，每个阶段是独立进程；同一次运行只构建一次、打包一次，`pack:check`、`smoke:packed` 与 Auto Review packed lane 复用 `.engineering/artifacts/<key>/artifact.tgz`。资源策略、测试分组、覆盖率合并与制品摘要的唯一事实见[工程资源治理](../reference/engineering-resource-governance.md)。
 
 ### 门禁职责
 
@@ -53,15 +60,15 @@ pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→
 
 | 入口 | 负责 | 不负责 |
 | --- | --- | --- |
-| `pnpm verify:all` | 单机完整行为链：文档、lint、导入图、类型、构建、许可、内核探测、全量测试、三个 smoke、打包、安装后 behavior、Auto Review fork 与四车道 | 覆盖率阈值、两个真实 Chromium 套件、`compat:check`、CI 的逐版本矩阵 |
-| `pnpm test:coverage` | 完整套件上的全局与安全关键分组覆盖率阈值（数值唯一 owner：[验证门禁](./verification-gates.md)） | 行为 smoke、打包/安装、浏览器、跨版本矩阵 |
+| `pnpm verify:all` | 单机完整行为链：文档、lint、导入图、类型、构建、许可、内核探测、四个 Node 测试分组、三个 smoke、单次打包、安装后 behavior、Auto Review fork 与四车道 | 覆盖率阈值、两个真实 Chromium 套件、`compat:check`、CI 的逐版本矩阵 |
+| `pnpm test:coverage` | 四个 Node 分组各自采集、合并后的全局与安全关键分组覆盖率阈值（数值唯一 owner：[验证门禁](./verification-gates.md)） | 行为 smoke、打包/安装、浏览器、跨版本矩阵 |
 | CI `gate` | 合并/发布前的完整验收：静态检查、29 个精确版本 × 3 个 POSIX 镜像、条件 Windows、Node 26 lane、两个浏览器套件与逐版本产物 | 本机环境或未设置 `DSH_WINDOWS_CI` 时不会覆盖 Windows |
 
 因此“本机 `verify:all` 通过”不等于“CI 完整验收通过”，也不等于“覆盖率门禁通过”。发布判断以 CI `gate` 对同一提交的完整成功记录为准；本机结果只是证据之一。
 
 ### 构建与测试顺序
 
-`pnpm test` 必须在 `pnpm build` 之后：`tests/client-bundle.spec.ts` 断言构建产物 `lib/client.js`；`tests/windows-multi-root.spec.ts` 的原生用例加载 `lib/sandbox.js`，以便定位同目录的 `lib/windows-runner.js`。从 `src/` 加载 provider 不能作为发布制品的执行验证。`lib/` 被 gitignore；`prepare` 只预构建 JS，完整类型产物仍需 `pnpm build`。
+`pnpm test` 必须在 `pnpm build` 之后：`tests/client-bundle.spec.ts` 断言构建产物 `lib/client.js`；`tests/windows-multi-root.spec.ts` 的原生用例加载 `lib/sandbox.js`，以便定位同目录的 `lib/windows-runner.js`。从 `src/` 加载 provider 不能作为发布制品的执行验证。`lib/` 被 gitignore；`prepare` 走同一 `scripts/build.mjs` 入口（首次安装时完整构建，已有匹配制品时复用），随后的 `pnpm build` 不会重复构建。`pnpm build` 的声明、打包与声明校验各自在独立进程中完成，阶段退出后才启动下一个。
 
 覆盖率阈值、分组 glob 与下调规则只由[验证门禁](./verification-gates.md)拥有；本文件不复制数值。覆盖率只对完整套件有意义，过滤运行低于阈值不算失败证据。
 
@@ -141,4 +148,5 @@ pnpm install --frozen-lockfile
 - [发版流程](./release-workflow.md)：版本号、tag、npm 与 GitHub Release。
 - [产品定义](../requirements/product-definition.md)：支持矩阵与平台承诺。
 - [本地核心架构](../architecture/local-workspace.md)：provider 行与组合结构。
+- [工程资源治理](../reference/engineering-resource-governance.md)：并发策略、测试分组、覆盖率合并、制品复用与测量口径。
 - [SSH 远端架构](../architecture/remote-environments.md)：远端测试与 live 证据边界。

@@ -27,7 +27,9 @@
       "@deepseek-ai/dsh-api-remotes/client": [
         "./src/client/files-tree/client-remote.d.ts"
       ]
-    }
+    },
+    "incremental": true,
+    "tsBuildInfoFile": "node_modules/.cache/types/client.tsbuildinfo"
   },
   "include": [
     "src/client/**/*.ts",

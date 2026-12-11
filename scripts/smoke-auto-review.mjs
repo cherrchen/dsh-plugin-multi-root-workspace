@@ -4,12 +4,14 @@ import { join } from 'node:path'
 // HMR treats the linked checkout as reloadable. Keep its app-boot copy in
 // the launcher's static graph so the root Include survives profile reloads.
 import '@deepseek-ai/dsh-app-boot'
-import { packTarball, readTarGz } from './check-pack.mjs'
+import { ensureTarball } from './lib/artifact-store.mjs'
+import { resolveResourcePolicy } from './lib/resource-policy.mjs'
+import { readTarGz } from './lib/tar.mjs'
 import { autoReviewBattery } from './lib/auto-review-battery.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from './lib/auto-review-development.mjs'
 import { bootProfile, composeProfile } from './lib/profile-boot.mjs'
 import { profileContextOverlays } from './lib/profile-context.mjs'
-import { removeBehaviorHome, removeScratchTree } from './lib/smoke-cleanup.mjs'
+import { removeBehaviorHome } from './lib/smoke-cleanup.mjs'
 import { loadAppBoot, loadRuntimeModule, resolveScratchHome, installPluginProfile, ensureProfileCopyImport, runtimeRequire } from './lib/dsh-runtime.mjs'
 const installedRelease = JSON.parse(readFileSync(runtimeRequire().resolve('@deepseek-ai/dsh/package.json'),'utf8')).version
 const installedBaseline = AUTO_REVIEW_CONTRACT_DATA.baselineOf(installedRelease)
@@ -22,7 +24,7 @@ const app = await loadAppBoot()
 const home = resolveScratchHome(`auto-review-${process.pid}`)
 mkdirSync(home, { recursive: true })
 const packed = process.env.DSH_AUTO_REVIEW_PACKED === '1'
-const pack = packed ? packTarball() : undefined
+const pack = packed ? await ensureTarball({ policy: resolveResourcePolicy() }) : undefined
 if (pack) {
   const members = readTarGz(pack.tarball)
   for (const file of ['package/lib/auto-review.js','package/lib/auto-review-legacy.js','package/lib/auto-review-current.js','package/lib/types/auto-review/entry.d.ts','package/src/auto-review/LICENSE','package/src/auto-review/FORK.md']) assert.ok(members.has(file), `missing ${file}`)
@@ -114,5 +116,4 @@ try {
   }
 } finally {
   await removeBehaviorHome(home,process.env.DSH_SMOKE_DEFER_HOME_CLEANUP === '1')
-  if(pack)await removeScratchTree(pack.dir)
 }

@@ -18,7 +18,8 @@ date: 2026-12-08
 ## 文档索引
 
 - [构建、测试与发版门禁](./build-test-release.md)：当前常用命令、构建与测试顺序、门禁职责与失败处理。
-- [验证门禁](./verification-gates.md)：覆盖率阈值、依赖图检查、Agent 测试输出、浏览器套件与 CI 车道。
+- [验证门禁](./verification-gates.md)：覆盖率阈值、分组采集与合并、依赖图检查、Agent 测试输出、浏览器套件与 CI 车道。
+- [工程资源治理](../reference/engineering-resource-governance.md)：统一并发策略、构建阶段、测试分组、覆盖率合并、制品复用与资源测量入口。
 - [发版流程](./release-workflow.md)：发版准备、版本号变更、tag、npm 发布与 GitHub Release。
 - [历史归档索引](../reference/historical-archive.md)：旧开发工作流的固定提交入口；当前命令、门禁与升级流程以上述文档为准。
 

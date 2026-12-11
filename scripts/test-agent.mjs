@@ -1,10 +1,10 @@
 /**
  * Agent-facing test runner.
  *
- * `pnpm test` stays the plain Vitest invocation. This wrapper keeps that suite
- * intact but answers the questions an Agent needs without a wall of passing
- * dots: the exit code, pass/fail/skip counts, duration, the failure block, and
- * the skip reasons. The complete output is always written to a log file, so a
+ * `pnpm test` runs the resource-controlled group runner. This wrapper keeps
+ * the whole Vitest collection in one process for focused Agent runs and answers
+ * the questions an Agent needs without a wall of passing dots: the exit code,
+ * pass/fail/skip counts, duration, the failure block, and the skip reasons. The complete output is always written to a log file, so a
  * compressed console never destroys evidence.
  *
  * Usage: `pnpm test:agent [-- extra vitest args]`, e.g. `pnpm test:agent -- --coverage`.

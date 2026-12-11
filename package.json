@@ -129,9 +129,9 @@
   "scripts": {
     "baseline:multi-environment": "node scripts/probe-multi-environment-baseline.mjs",
     "bench:roots": "node --experimental-transform-types scripts/bench-root-scale.mjs",
-    "build": "pnpm run build:types && pnpm run bundle",
-    "build:types": "tsc -p tsconfig.host.json && tsc -p tsconfig.client.json && node scripts/build-auto-review.mjs",
-    "bundle": "node scripts/clean-lib.mjs && tsdown",
+    "build": "node scripts/build.mjs",
+    "build:types": "node scripts/build-declarations.mjs",
+    "bundle": "node scripts/build-bundle.mjs",
     "compat:check": "node scripts/check-dsh-compat.mjs",
     "docs:check": "node scripts/check-docs.mjs && node scripts/check-docs-format.mjs && node scripts/check-agents.mjs",
     "docs:format:check": "node scripts/check-docs-format.mjs",
@@ -149,21 +149,25 @@
     "smoke:compose": "node scripts/smoke-compose.mjs",
     "smoke:journey": "node scripts/smoke-journey.mjs",
     "smoke:packed": "node scripts/smoke-packed.mjs",
-    "test": "vitest run",
+    "test": "node scripts/run-tests.mjs",
     "test:agent": "node scripts/test-agent.mjs",
-    "test:coverage": "vitest run --coverage",
-    "test:panel-browser": "vitest run --config vitest.panel-browser.config.ts",
-    "test:remote-tree-browser": "vitest run --config vitest.remote-tree-browser.config.ts",
+    "test:coverage": "node scripts/run-tests.mjs --coverage",
+    "test:panel-browser": "node scripts/run-tests.mjs --groups panel-browser",
+    "test:remote-tree-browser": "node scripts/run-tests.mjs --groups remote-tree-browser",
     "test:watch": "vitest",
-    "typecheck": "tsc -p tsconfig.host.json --noEmit && tsc -p tsconfig.client.json --noEmit && node scripts/build-auto-review.mjs",
-    "verify:all": "pnpm docs:check && pnpm lint && pnpm imports:check && pnpm typecheck && pnpm build && pnpm licenses:check && pnpm kernel:probe && pnpm test && pnpm smoke && pnpm pack:check && pnpm smoke:packed && pnpm auto-review:fork && pnpm smoke:auto-review",
-    "prepare": "pnpm run bundle",
+    "typecheck": "node scripts/typecheck.mjs",
+    "verify:all": "node scripts/verify-all.mjs",
+    "prepare": "node scripts/build.mjs",
     "auto-review:fork": "node scripts/check-auto-review-fork.mjs",
     "smoke:auto-review": "node scripts/verify-auto-review.mjs",
     "registry:probe": "node scripts/check-registry-authority.mjs",
     "soak:tui-registry": "node scripts/observe-tui-registry.mjs",
     "preview:gen": "node scripts/gen-detail-preview.mjs",
-    "imports:check": "node scripts/check-import-graph.mjs"
+    "imports:check": "node scripts/check-import-graph.mjs",
+    "build:fresh": "node scripts/build.mjs --fresh",
+    "test:browser": "node scripts/run-tests.mjs --groups browser",
+    "clean": "node scripts/clean.mjs",
+    "measure:resources": "node scripts/measure-resources.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
@@ -391,7 +395,10 @@
     "@deepseek-ai/dsh-sandbox-ssh": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-data-persisted": "0.2.3-alpha.4",
-    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4"
+    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
+    "istanbul-lib-coverage": "3.2.2",
+    "istanbul-lib-report": "3.0.1",
+    "istanbul-reports": "3.2.0"
   },
   "dsh": {
     "bundle": {

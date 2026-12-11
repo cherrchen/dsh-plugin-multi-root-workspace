@@ -22,7 +22,10 @@ date: 2026-12-08
 ## 操作流程
 
 ```sh
-pnpm test:coverage        # V8 覆盖率 + 全局与分组阈值
+pnpm test                 # 四个 Node 分组，默认 2 workers，重分组串行
+pnpm test:coverage        # 分组原始 V8 覆盖率 → 合并 → 全局与分组阈值
+pnpm test:browser         # 两个真实 Chromium 套件（不进入 Node 覆盖率）
+pnpm measure:resources -- --scenario coverage   # 重复资源测量
 pnpm imports:check        # 源码依赖图：解析、运行时环、静态 SSH、optional peer 隔离
 pnpm test:agent           # Agent 输出：退出码、计数、耗时、失败块、跳过原因、完整日志
 pnpm test:agent -- --coverage   # 同上，并生成覆盖率
@@ -34,7 +37,7 @@ DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 
 职责边界：`pnpm verify:all` 是单机完整行为链，不含覆盖率阈值、两个浏览器套件、`compat:check` 或逐版本矩阵；`pnpm test:coverage` 只测量完整套件上的覆盖率；CI `gate` 才是合并/发布的完整验收。三者不能互相替代，发布判断以同一提交的 CI `gate` 成功记录为准。
 
-覆盖率阈值（`vitest.config.ts#test.coverage.thresholds`）：
+覆盖率阈值（唯一 owner：`scripts/lib/coverage-thresholds.mjs`；直接单进程 Vitest 与合并门禁读取同一对象）：
 
 | 范围 | Lines | Statements | Functions | Branches |
 | --- | ---: | ---: | ---: | ---: |
@@ -47,17 +50,19 @@ DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 
 阈值是 2026-12-08 基线向下约 1–2 个百分点的下限，不是目标值。平台专有文件（Windows personal/initiator/ACL、`registry-lease-win32`、`wsl-bridge-entry`）与独立进程入口不进入分组阈值；它们由条件 Windows CI、浏览器配置或冒烟覆盖，不能被 Linux 覆盖率 lane 伪造为已测。
 
+`pnpm test:coverage` 不使用单进程全量运行：`scripts/run-tests.mjs` 让 `unit`、`integration`、`e2e`、`runtime` 各自在独立 Vitest 进程中写 `coverage/.raw/<group>/coverage-final.json`，`scripts/merge-coverage.mjs` 按文件累加命中次数后生成最终报告并执行一次门禁。合并前不评估任何分组阈值；任一必需分组失败或原始文件缺失时整条命令失败。`DSH_COVERAGE_MERGE=0` 只保留用于调试的单进程模式，不是验收路径。`DSH_TEST_MAX_WORKERS` 默认 `2`，`DSH_HEAVY_CONCURRENCY` 默认 `1`；提高并发不改变阈值。
+
 CI：
 
 - 29 个精确版本 × 3 个 POSIX 镜像（ubuntu-latest、ubuntu-22.04、macos-latest）是主矩阵；Windows 由 `DSH_WINDOWS_CI=1` 追加。
 - `releases` job 在安装 Playwright Chromium 后依次运行 `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser`；两者都是真实浏览器证据，不进入 Node 覆盖率。
-- `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行开发 pin 的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；它不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
+- `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行开发 pin 的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；`pnpm test` 使用同一分组运行器，不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
 - `kernel:probe`、三个 smoke、`pack:check` 与 `smoke:packed` 是每个 OS 的强制门禁；Windows 通过 pwsh 原生运行它们，不以 POSIX 结果替代。
 - 最终 `gate` 要求 `releases`、`verify` 与 `node26` 三者都成功；任一失败即阻断 release。
 
 ## 检查与预期结果
 
-- `pnpm test:coverage` 退出 0，并打印全局与分组的覆盖率摘要；低于任一阈值时退出 1，错误行点名具体 glob。
+- `pnpm test:coverage` 的四个分组全部通过后合并并退出 0，打印合并后的全局与分组的覆盖率摘要；低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。
 - `pnpm imports:check` 输出源文件数、可达模块数与已知运行时环；出现新的运行时环、未解析相对导入、Host barrel 静态 optional peer（含子路径）、runner 非 Node builtin 静态导入（`isBuiltin`，裸名与 `node:` 均识别）或浏览器 Node builtin 静态导入时退出 1。
 - `pnpm test:agent` 退出码与 Vitest 一致；成功时只打印退出码、files/tests、duration、跳过原因与日志路径，失败时额外打印 `Failed Tests` 块（最多 160 行），完整输出在 `.test-logs/`。
 - `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 各退出 0；前者覆盖面板对话框布局与滚动，后者覆盖远端根菜单、远端树绘制、展开 RPC 与 withheld 行禁用态。
@@ -66,7 +71,8 @@ CI：
 
 ## 失败处理
 
-- 覆盖率下降：先补测试或确认是否为平台专有路径；不得为了数字降低阈值、排除文件或扩大 mock。确需排除时，在本文件与 `vitest.config.ts` 同时写明理由和替代证据。
+- 覆盖率下降：先补测试或确认是否为平台专有路径；不得为了数字降低阈值、排除文件或扩大 mock。确需排除时，在本文件与 `scripts/lib/coverage-thresholds.mjs`/`vitest.config.ts` 同时写明理由和替代证据。
+- 分组集合变化：必须保持 `scripts/lib/test-groups.mjs` 对默认 include 的完全、互斥划分；新增 `.integration.spec.ts` 或 `.live.e2e.ts` 后缀会被现有分组自动吸收。
 - 新运行时环：默认视为回归；确属必要的环必须更新 `scripts/check-import-graph.mjs` 的 `KNOWN_RUNTIME_CYCLES` 并在[实现依赖](../reference/implementation-dependencies.md)记录，不得静默通过。
 - optional peer 进入静态图：视为最小组合可加载性回归；改为动态 `import()` 或把该代码移到独立构建面。
 - Node 26 lane 失败：先确认是上游 `engines`/API 变化还是插件代码；不得通过放宽 `engines` 或跳过测试解决。

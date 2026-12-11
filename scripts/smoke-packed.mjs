@@ -2,8 +2,9 @@
  * smoke:packed — does the SHIPPED tarball behave like the checkout?
  *
  * `smoke:behavior` proves the repository's working tree; this smoke proves the
- * artifact a user actually installs. It packs the repository, then runs the
- * ENTIRE behavior battery in a child process with two switches:
+ * artifact a user actually installs. It consumes the artifact store's tarball
+ * for the current source digest (packing only when no verified artifact exists),
+ * then runs the ENTIRE behavior battery in a child process with two switches:
  *
  * - `DSH_SMOKE_PLUGIN_SOURCE` — `dsh plugin add` installs the tarball, so the
  *   composition exercises the packed files (including `lib/windows-runner.js`,
@@ -20,23 +21,19 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { packTarball } from './check-pack.mjs'
+import { ensureTarball } from './lib/artifact-store.mjs'
 import { removeScratchTree } from './lib/smoke-cleanup.mjs'
+import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 
-const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const keep = process.env.DSH_SMOKE_KEEP === '1'
 
-if (!existsSync(join(REPO_ROOT, 'lib', 'index.js'))) {
-  console.error('[smoke:packed] lib/ is missing — run `pnpm build` before the smoke')
-  process.exit(1)
-}
-
-const { dir: packDir, tarball } = packTarball()
-console.log(`[smoke:packed] packed artifact: ${tarball}`)
+const artifact = await ensureTarball({ policy: resolveResourcePolicy() })
+console.log(`[smoke:packed] artifact ${artifact.key.slice(0, 12)} (${artifact.reused ? 'reused' : 'packed'}) sha256=${artifact.sha256.slice(0, 16)}`)
+console.log(`[smoke:packed] packed artifact: ${artifact.tarball}`)
 
 // The scratch home MUST live outside the repository: the battery asserts the
 // installed plugin resolves to a path outside this checkout.
@@ -47,7 +44,7 @@ const child = spawn(process.execPath, [join(REPO_ROOT, 'scripts', 'smoke-behavio
   stdio: 'inherit',
   env: {
     ...process.env,
-    DSH_SMOKE_PLUGIN_SOURCE: tarball,
+    DSH_SMOKE_PLUGIN_SOURCE: artifact.tarball,
     DSH_SMOKE_HOME: smokeHome,
     // This child loads the installed koffi.node. Windows cannot delete it
     // until the child exits; this parent owns ALL home cleanup after close.
@@ -69,7 +66,8 @@ try {
       await removeScratchTree(smokeHome)
     }
   } finally {
-    await removeScratchTree(packDir)
+    // The artifact store is the shared Build Once / Pack Once state; the
+    // tarball intentionally stays for the rest of this verification flow.
   }
 }
 

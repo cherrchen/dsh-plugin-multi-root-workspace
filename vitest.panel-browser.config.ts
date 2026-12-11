@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
+import { resolveResourcePolicy } from './scripts/lib/resource-policy.mjs'
 import type { BrowserCommand } from 'vitest/node'
 
 const wheelOverRootList: BrowserCommand<[pixels: number]> = async (context, pixels) => {
@@ -17,6 +18,8 @@ const wheelOverRootList: BrowserCommand<[pixels: number]> = async (context, pixe
   await context.page.mouse.wheel(0, pixels)
 }
 
+const policy = resolveResourcePolicy()
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -25,6 +28,7 @@ export default defineConfig({
   },
   oxc: { jsx: { runtime: 'automatic' } },
   test: {
+    maxWorkers: policy.browserConcurrency,
     include: ['tests/client-panel.browser.tsx'],
     browser: {
       enabled: true,

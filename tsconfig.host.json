@@ -20,7 +20,9 @@
     "emitDeclarationOnly": true,
     "sourceMap": true,
     "rootDir": "src",
-    "outDir": "lib/types"
+    "outDir": "lib/types",
+    "incremental": true,
+    "tsBuildInfoFile": "node_modules/.cache/types/host.tsbuildinfo"
   },
   "include": [
     "src/**/*.ts"

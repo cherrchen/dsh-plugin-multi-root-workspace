@@ -140,12 +140,14 @@ async function verify(version) {
     // Coverage is measured once, on the full image's development-pin lane: it
     // is the release input tree, and other lanes only prove version support.
     const coverage = full && version === pin
+    // The resource policy owns worker counts; this lane only raises the unit
+    // cap. Heavy groups stay serial and coverage is merged before its gate.
+    const testEnv = { ...env, DSH_TEST_MAX_WORKERS: workers, DSH_HEAVY_CONCURRENCY: '1' }
     await step('vitest', 'pnpm', [
       coverage ? 'test:coverage' : 'test',
-      '--maxWorkers=' + workers,
       '--reporter=default',
       '--reporter=./scripts/ci/vitest-reporter.mjs',
-    ], 42, coverage ? { ...env, DSH_COVERAGE_DIR: join(output, 'coverage') } : env)
+    ], 42, coverage ? { ...testEnv, DSH_COVERAGE_DIR: join(output, 'coverage') } : testEnv)
     if (!existsSync(env.DSH_CI_VITEST_REPORT)) throw new Error('Vitest did not write the case report')
     await step('smoke-compose', 'pnpm', ['smoke:compose'])
     await step('smoke-behavior', 'pnpm', ['smoke:behavior'])
