@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { analyzeImportGraph, cycles, IMPORT_GRAPH_CACHE_FILE, KNOWN_RUNTIME_CYCLES, OPTIONAL_PEERS, parseImports } from '../scripts/check-import-graph.mjs'
-import { validImportGraphCache } from '../scripts/lib/import-graph-cache.mjs'
+import { readImportGraphCache, validImportGraphCache } from '../scripts/lib/import-graph-cache.mjs'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'import-graph-'))
@@ -217,6 +217,32 @@ describe('source import graph', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+  it('reads cache state with an exact-sized bounded buffer', async () => {
+    const { root, cacheFile, analyze } = fixture()
+    try {
+      writeFileSync(join(root, 'src', 'index.ts'), "import './a.ts'\n")
+      writeFileSync(join(root, 'src', 'a.ts'), 'export {}\n')
+      await analyze()
+      const bytes = readFileSync(cacheFile)
+      expect(readImportGraphCache(cacheFile, bytes.length)).toMatchObject({ version: 1 })
+      expect(readImportGraphCache(cacheFile, bytes.length - 1)).toBeUndefined()
+      const allocate = vi.spyOn(Buffer, 'alloc')
+      try {
+        expect(readImportGraphCache(cacheFile, 1024 ** 3)).toBeDefined()
+        expect(allocate.mock.calls[0][0]).toBe(bytes.length)
+        expect(allocate.mock.calls.every(([size]) => size <= bytes.length)).toBe(true)
+      } finally {
+        allocate.mockRestore()
+      }
+      writeFileSync(cacheFile, `${JSON.stringify({ padding: 'x'.repeat(4096) })}\n`)
+      expect(readImportGraphCache(cacheFile, 1024)).toBeUndefined()
+      expect((await analyze()).unresolved).toEqual([])
+      expect(readImportGraphCache(cacheFile, bytes.length * 4)).toBeDefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps cache state isolated from the repository cache used by imports:check', async () => {
     const { root, cacheFile } = fixture()
     try {

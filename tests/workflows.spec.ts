@@ -97,7 +97,7 @@ describe('CI workflow gates', () => {
     expect(commands).toEqual([
       'node scripts/ci/plan.mjs', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
       'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm exec playwright install --with-deps chromium',
-      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser', 'pnpm resources:check', 'pnpm resources:gate',
+      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser', 'pnpm resources:check', 'pnpm resources:gate -- --static',
     ])
     const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
     expect(ratchet.if).toBe("github.event_name == 'pull_request'")
@@ -105,6 +105,9 @@ describe('CI workflow gates', () => {
     const policyRatchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce AGENTS policy ratchet against PR base')
     expect(policyRatchet.if).toBe("github.event_name == 'pull_request'")
     expect(policyRatchet.run).toContain('node scripts/check-agents.mjs --base-baseline')
+    const resourceRatchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce resource ratchet against PR base')
+    expect(resourceRatchet.if).toBe("github.event_name == 'pull_request'")
+    expect(resourceRatchet.run).toContain('node scripts/check-resource-baseline.mjs --static --base "$BASE_SHA"')
     const runner = read('scripts/ci/run-group.mjs')
     expect(runner).toContain("version === pin ? '--frozen-lockfile' : '--no-frozen-lockfile'")
     expect(runner).toContain("['scripts/upgrade-dsh.mjs', version]")

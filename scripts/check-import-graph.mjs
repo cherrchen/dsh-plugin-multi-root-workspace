@@ -298,8 +298,10 @@ async function graphIdentity(root, maxBytes) {
 export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = true, cacheFile = IMPORT_GRAPH_CACHE_FILE } = {}) {
   const policy = resolveResourcePolicy()
   const identity = await graphIdentity(root, policy.maxFileReadBytes)
+  // The parse cache is one file, so it is bounded by the single-file read
+  // budget. `artifactCacheBytes` remains the separate on-disk artifact capacity.
   const cached = cache && policy.artifactReuse && existsSync(cacheFile)
-    ? readImportGraphCache(cacheFile, policy.artifactCacheBytes)
+    ? readImportGraphCache(cacheFile, policy.maxFileReadBytes)
     : undefined
   const reusable = cached?.identity === identity ? new Map(cached.records.map(record => [record[0], record])) : new Map()
   const files = sourceFiles(root)
@@ -409,7 +411,7 @@ export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = tr
 
   if (cache) {
     const fullHit = parsedFiles === 0
-    writeImportGraphCache(cacheFile, { version: 1, identity, records, hitCount: fullHit ? (cached?.hitCount ?? 0) + 1 : 0 }, policy.artifactCacheBytes)
+    writeImportGraphCache(cacheFile, { version: 1, identity, records, hitCount: fullHit ? (cached?.hitCount ?? 0) + 1 : 0 }, policy.maxFileReadBytes)
   }
 
   return {

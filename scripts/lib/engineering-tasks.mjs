@@ -24,6 +24,28 @@ const DIRECT = new Map([
   ['scripts/ci/gate.mjs', ['scripts/ci/gate.mjs']],
 ])
 
+/**
+ * Resolve a CLI resource scenario to its canonical measurement scenario.
+ *
+ * A scenario may be a task id (`docs:check`), a friendly alias (`docs`) or a
+ * measurement key (`docs`). Budgets are keyed by the canonical measurement
+ * value, never by the executable task id, so measurement and gate agree.
+ *
+ * @param registry - parsed task registry.
+ * @param input - requested scenario.
+ * @returns `{task, scenario}`; `task` is undefined when nothing matches.
+ */
+export function resolveMeasurementScenario(registry, input) {
+  const direct = registry.tasks.find(task => task.id === input)
+  const candidates = registry.tasks.filter(task => task.measurement === input)
+  const executable = candidates.find(task => task.command !== undefined)
+    ?? candidates.find(task => task.script !== undefined || task.entry !== undefined)
+    ?? candidates[0]
+  const task = direct ?? executable
+  if (task === undefined) return { task: undefined, scenario: input }
+  return { task, scenario: task.measurement ?? input }
+}
+
 export function resolveTaskCommand(task, root, extraArgs = []) {
   if (!task) throw new Error('[measure] task is not registered')
   if (task.id === 'package-manager-startup') return { command: 'pnpm', args: ['--version'] }

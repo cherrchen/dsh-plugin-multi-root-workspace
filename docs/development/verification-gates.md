@@ -56,6 +56,7 @@ CI：
 
 - 29 个精确版本 × 3 个 POSIX 镜像（ubuntu-latest、ubuntu-22.04、macos-latest）是主矩阵；Windows 由 `DSH_WINDOWS_CI=1` 追加。
 - `releases` job 在安装 Playwright Chromium 后依次运行 `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser`；两者都是真实浏览器证据，不进入 Node 覆盖率。
+- `releases` job 还运行 `pnpm resources:check`、静态 `pnpm resources:gate -- --static`，并在 PR 上用 PR Base 做独立资源 Ratchet 比较。该步骤只证明静态资源治理；动态资源证据门禁要等维护者接受预算后由 Development Pin 车道接入，不能用 CI 绿灯替代资源验收。
 - `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行开发 pin 的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；`pnpm test` 使用同一分组运行器，不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
 - `kernel:probe`、三个 smoke、`pack:check` 与 `smoke:packed` 是每个 OS 的强制门禁；Windows 通过 pwsh 原生运行它们，不以 POSIX 结果替代。
 - 最终 `gate` 要求 `releases`、`verify` 与 `node26` 三者都成功；任一失败即阻断 release。

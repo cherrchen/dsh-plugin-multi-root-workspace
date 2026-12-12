@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { validateBaseline, validateRatchet } from './lib/resource-evidence.mjs'
 
 const ROOT = process.env.DSH_RESOURCE_REGISTRY_ROOT ?? dirname(dirname(fileURLToPath(import.meta.url)))
 const registry = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/task-registry.json'), 'utf8'))
@@ -11,7 +12,7 @@ const errors = []
 const warnings = []
 const check = (condition, message) => { if (!condition) errors.push(message) }
 
-export function validateRegistry({ registry: candidate = registry, manifest, policy, verifySource, ciRunner, agent, format, baseline }) {
+export function validateRegistry({ registry: candidate = registry, manifest, policy, verifySource, ciRunner, agent, format, baseline, ratchet, scenarios = [] }) {
   const issues = []
   const ids = new Set()
   const levels = new Set(['lightweight', 'standard', 'heavy', 'exclusive', 'interactive', 'manual', 'side-effectful'])
@@ -37,7 +38,9 @@ export function validateRegistry({ registry: candidate = registry, manifest, pol
   if (/from 'node:child_process'/u.test(agent)) issues.push('Agent test bypasses shared Process Supervisor')
   if (/files\.set\(rel,\s*fs\.readFileSync/u.test(format)) issues.push('Docs inventory still retains every file Buffer')
   if (!baseline.baselines.some(item => item.id === 'historical-c258c026')) issues.push('historical resource baseline was removed')
-  if (Object.keys(baseline.acceptedBudgets).length > 0 && baseline.acceptanceAuthority === undefined) issues.push('accepted budgets require a recorded maintainer authority')
+  issues.push(...validateBaseline(baseline, { scenarios }))
+  if (ratchet === undefined) issues.push('resource ratchet is missing')
+  else issues.push(...validateRatchet(ratchet, { baseline, scenarios, now: Date.now() }))
   return issues
 }
 
@@ -112,16 +115,18 @@ check(!/files\.set\(rel,\s*fs\.readFileSync/u.test(format), 'Docs inventory stil
 const coverage = readFileSync(join(ROOT, 'scripts/merge-coverage.mjs'), 'utf8')
 check(!/istanbul-lib-report/u.test(coverage) || /report-only|DSH_COVERAGE_REPORT_ONLY/u.test(coverage), 'coverage report rendering is not a separate stage')
 const baseline = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-baseline.json'), 'utf8'))
+const ratchet = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-ratchet.json'), 'utf8'))
+const scenarios = [...new Set(registry.tasks.map(task => task.measurement).filter(name => typeof name === 'string' && !['manual', 'self', 'interactive', 'benchmark', 'resources'].includes(name)))]
 const sourceIssues = validateRegistry({
   registry, manifest, policy: JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-policy.json'), 'utf8')),
   verifySource, ciRunner: readFileSync(join(ROOT, 'scripts/ci/run-group.mjs'), 'utf8'),
   agent: readFileSync(join(ROOT, 'scripts/test-agent.mjs'), 'utf8'), format,
-  baseline,
+  baseline, ratchet, scenarios,
 })
 errors.push(...sourceIssues)
 check(baseline.baselines.some(item => item.id === 'historical-c258c026'), 'historical resource baseline was removed')
 check(baseline.baselines.some(item => item.id === 'previous-7bf5331'), 'previous resource baseline was removed')
-check(Object.keys(baseline.acceptedBudgets).length === 0 || baseline.acceptanceAuthority !== undefined, 'accepted budgets require a recorded maintainer authority')
+check(ratchet.version === 2, 'resource ratchet version must be 2')
 
 let sha = ''
 try { sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim() } catch { /* source archive */ }

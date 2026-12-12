@@ -60,7 +60,15 @@ jobs:
       - run: pnpm test:panel-browser
       - run: pnpm test:remote-tree-browser
       - run: pnpm resources:check
-      - run: pnpm resources:gate
+      - name: Static resource governance gate (no dynamic evidence)
+        run: pnpm resources:gate -- --static
+      - if: github.event_name == 'pull_request'
+        name: Enforce resource ratchet against PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node scripts/check-resource-baseline.mjs --static --base "$BASE_SHA"
 
   verify:
     name: verify (${{ matrix.os }}, group ${{ matrix.group }}, Node ${{ matrix.node }})

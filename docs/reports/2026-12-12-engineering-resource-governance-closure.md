@@ -17,6 +17,8 @@ result: pass-with-limitations
 
 结论：任务登记、统一策略、有界文档/导入图/覆盖率/制品处理、Agent 证据、类型检查复用、进程监督、辅助入口与 CI 资源预算已形成可执行框架。功能与负向验证在可用 macOS 环境执行；Windows/Linux 平台矩阵未在本机运行，候选资源预算未获维护者接受，因此结论为 `pass-with-limitations`，不代表 CI `gate` 或跨平台验收完成。
 
+2026-12-12 有限补丁更正（基线 `decf8a869f55908fd92c132040f090ac32a77f4a`）：本报告随后续整改更正了任务计数（80）、Imports 最终 Cold/Warm 数据、Agent Test 计数、合并覆盖率 Branches 数值与 Windows Job Object 表述。补丁不接受任何 Candidate Budget，不修改已有预算或阈值，也不改变当时的 `pass-with-limitations` 结论。
+
 ## 验证环境
 
 - 主机：macOS arm64，Darwin 24.6.0，8 vCPU，8 GiB 内存。
@@ -36,7 +38,7 @@ result: pass-with-limitations
 
 | 工作包 | 实际整改 | 保留/依据 |
 | --- | --- | --- |
-| A/B Registry/Policy | 78 条任务登记；schema、覆盖检查、统一预算、profile、嵌套 CI 乘数 | 单包结构，不引入通用 Monorepo 调度器 |
+| A/B Registry/Policy | 80 条任务登记；schema、覆盖检查、统一预算、profile、嵌套 CI 乘数 | 单包结构，不引入通用 Monorepo 调度器 |
 | C Docs | 流式资产哈希、逐文件校验、紧凑索引、有界遍历、`.engineering` 结构扫描边界 | 不缩小 `docs/`、`.agent/note/` 范围，不放宽 schema/ratchet |
 | D Imports | 单文件 TS 解析、关闭 parent nodes、紧凑 edge、内容摘要缓存 | 完整图每次重算 cycles/reachability/forbidden；不用正则替代 TS |
 | E Typecheck | 完整解析程序身份计算；无法证明 compiler-host 等价时保守禁用 noEmit 复用 | host/client 声明 emit 与 Packed Consumer 保持独立 |
@@ -54,13 +56,13 @@ result: pass-with-limitations
 | 场景 | 上一轮 Peak Tree RSS | 本轮 Peak Tree RSS | 说明 |
 | --- | ---: | ---: | --- |
 | Docs | 未独立测量 | 125.8 MiB | 三个 checker 全部通过，200 checked / 108 legacy |
-| Imports 冷/首次缓存 | 未独立测量 | 421.9 MiB | 最终 lazy parser；300 文件全部解析 |
+| Imports 冷/首次缓存 | 未独立测量 | 422.0 MiB | 最终 lazy parser；300 文件全部解析 |
 | Imports warm | 未独立测量 | 385.5 MiB | 300/300 cache hit，0 parsed；ESM debug 证明未加载 TypeScript |
 | Package Manager Startup | 未独立测量 | 237.1 MiB | `pnpm --version`，区分 pnpm 自身开销 |
 | Docs Agents | 未独立测量 | 0.9 MiB | 轻量任务保留实现 |
 | Lint | 未独立测量 | 2.3 MiB | 两个既有 `require-yield` warning，无 error |
 | Typecheck | 未独立测量 | 416.0 MiB | noEmit 证据复用保守禁用，每次真实检查 |
-| Agent Test（全量） | 未独立测量 | 1102.9 MiB | 3360 passed / 423 skipped；149.7s；residual 0 |
+| Agent Test（全量） | 未独立测量 | 1102.9 MiB | 3364 passed / 423 skipped；142.8s；residual 0 |
 | Coverage Merge | 未独立测量 | 230.3 MiB | 294 files，全局阈值通过 |
 | Packed Types | 未独立测量 | 423.3 MiB | 288 declarations / 20 exports；流式 tar |
 | Smoke | 未独立测量 | 873.1 MiB | compose 58、behavior 137、journey 98 全通过 |
@@ -70,21 +72,22 @@ result: pass-with-limitations
 
 ### 最终收尾归因
 
-- Imports 523.0/602.8 MiB 来自旧缓存身份：parser 或 gate 源码变化未进入 identity，warm 仍重新加载 TypeScript 并解析 300 文件。最终 identity v2 包含 parser loader 与 gate 源码摘要、TypeScript 版本、规则、配置及路径环境；全命中只读紧凑 edge，ESM debug 确认未翻译 TypeScript CJS 模块。
+- Imports 523.0/602.8 MiB 来自旧缓存身份：parser 或 gate 源码变化未进入 identity，warm 仍重新加载 TypeScript 并解析 300 文件。最终 identity v2 包含 parser loader 与 gate 源码摘要、TypeScript 版本、规则、配置及路径环境；全命中只读紧凑 edge，ESM debug 确认未翻译 TypeScript CJS 模块。最终冷/首次缓存为 422.0 MiB，warm 为 385.5 MiB（300/300 cache hit，0 parsed）；旧样本保留为失败证据，不改写历史。
 - Verify 933.6 → 1157.1 MiB 不是受控 A/B：不同提交、制品和后台状态；旧样本峰值时间为空。最终修复后同机复测 1070.7 MiB，峰值发生在 87.8 秒的 test 阶段，而非 Auto Review；单次采样波动仍存在。
 - 治理开销整改：verify 阶段已直接执行 Node/local bin；共享唯一 `process-tracking-hook.cjs`，移除第二个动态 hook；Supervisor 所有权采样由 100 ms 调整为 500 ms；最终回收先立即检查再等待；移除按历史 PID 直接回收的误杀风险；AbortSignal listener 与 finish 幂等性修复。
+- 有限补丁复测（同一 macOS arm64 主机）：`verify` 315.1s，Peak Tree RSS 999.7 MiB，builds=1、packs=1、testGroups=4、residual=0；`docs` 123.2 MiB。两者在测量时均由 Resource Evidence Gate 验证身份、退出码与生命周期；后续文档编辑会按设计使旧快照过期，报告保留点时间数据，不作为当前提交的动态验收证据。数值仍只对 candidate 上限作诊断，不构成 Accepted Budget。
 - pnpm startup 228.6 MiB / 0.5s；轻量 dispatcher 0.9 MiB / 0.1s。Measurement Wrapper 只保留一层 tree sampler，嵌套 stage measurement 已移除。
 
 ### 功能、规模与负向验证
 
 - Docs：格式测试 12/12，结构测试 9/9；100 文档关系、150 层遍历、跨 chunk 大资产、symlink 与诊断行位置回归通过。
 - Imports：`tests/import-graph.spec.ts`、`static-ssh-imports.spec.ts`、`optional-peers.spec.ts` 共 19 测试通过；真实 `imports:check` 300 文件无违规。
-- Coverage：17 个资源/合并测试通过；294 文件合并结果 Lines `76.17%`、Statements `72.04%`、Functions `75.09%`、Branches `66.75%`，保持上一轮阈值结果。
+- Coverage：17 个资源/合并测试通过；294 文件合并门禁结果 Lines `76.17%`、Statements `72.04%`、Functions `75.09%`、Branches `66.75%`，保持上一轮阈值结果。Vitest 汇总行显示 Lines `76.16%`、Statements `72.03%` 是分组原始汇总的舍入，不是合并门禁结论。
 - Typecheck：4 个等价/失效测试通过；`pnpm typecheck` 与 `pnpm build:types` 通过，294 个声明装配。
 - Process：正常父退出、非零退出、spawn failure、timeout、cancel 和 POSIX 后代回收测试通过；初次“normal exit”超时是测试夹具父进程未退出，已修正为真实父退出 + 存活后代。
 - Registry/Baseline：未知依赖、未登记 package/CI 入口、硬编码 lane、候选 ceiling 超限、历史/默认 ratchet 均有失败断言。
 - CI：workflow/plan/gate 测试通过；计划与证据 fixture 保持完整矩阵，未执行真实版本 lane。
-- 最终治理回归：7 个测试文件、89 测试通过；覆盖 Registry 负向、Baseline Ratchet、证据完整性、Import 缓存失效与进程生命周期。
+- 最终治理回归：`tests/engineering/`、`tests/import-graph.spec.ts`、`tests/workflows.spec.ts` 与两个 Node 门禁测试共 7 个文件、118 测试通过；覆盖 Registry 负向、Accepted/Candidate Ratchet 与 PR Base 同步篡改、资源证据缺失/失效/身份错配/多样本、Import 冷热缓存/失效/超限读取与进程生命周期。
 - 平台：macOS arm64 实测 Supervisor、采样与回收；Linux/Windows 未运行，Windows Job Object 不宣称平台通过。
 
 ### 平台验证
@@ -93,19 +96,19 @@ result: pass-with-limitations
 | --- | --- | --- |
 | macOS arm64 | 已执行/通过（有限范围） | Docs、Imports、Typecheck、构建声明、覆盖率合并、浏览器、Smoke、Pack、Packed、Auto Review 与完整 verify |
 | Linux | 未验证 | 未运行本机 Linux 或 CI 镜像矩阵 |
-| Windows | 未验证 | 未运行真实 Windows；`taskkill` 检查仅为静态/单测，不宣称树回收通过 |
+| Windows | 未验证 | 未运行真实 Windows；Job Object/`taskkill` 仅有实现与静态/单测证据，不宣称进程树回收通过 |
 
 ### Governance Closure Readiness 与 Commit Readiness
 
 - Governance Closure Readiness：**READY WITH LIMITATIONS**。工作包 A–N 已有实现、登记、合同与回归入口；历史/上一轮记录保留，candidate 与 accepted 分离。Windows/Linux 真实平台与 CI 矩阵仍待执行。
-- Commit Readiness：**AUTHORIZED FOR COMMIT AND PUSH TO develop**。最终 `verify:all` 13 阶段通过，资源 Gate 通过（residual 0）；历史失败样本保留在 candidate measurements，不删除或改写。
-- 候选预算、relative threshold 与 Windows Job Object 实现均需维护者审查；未将 candidate 标记为 accepted。
+- Commit Readiness：**AUTHORIZED FOR COMMIT AND PUSH TO develop**。最终 `verify:all` 13 阶段通过，静态资源治理门禁与资源证据合同通过；历史失败样本保留在 candidate measurements，不删除或改写。
+- 候选预算与 relative threshold 仍需维护者接受；Windows Job Object 实现存在，但未在真实 Windows 主机验证。未将 candidate 标记为 accepted。
 ## 限制与未验证项
 
 - Windows 真实进程树回收、Windows 资源采样和 Linux/macOS CI 完整版本矩阵未运行。
-- `acceptedBudgets` 为空；本轮 candidate ceiling 与 relative threshold 需维护者审查，不得自动转绿或覆盖历史。
-- 单次 RSS 采样存在波动；Imports warm 峰值高于首次样本，不能从两个单点声称资源下降。
-- 最终 `pnpm test:coverage` 四个分组全部通过；294 文件合并结果 Lines `76.17%`、Statements `72.04%`、Functions `75.09%`、Branches `66.76%`，全部高于既有阈值。
+- Accepted Budget 为空（唯一 owner 为 `resource-ratchet.json`）；本轮 candidate ceiling 与 relative threshold 需维护者审查，不得自动转绿或覆盖历史。
+- 单次 RSS 采样存在波动；旧缓存身份样本曾出现 warm 高于 cold，最终 identity v2 样本为 cold 422.0 MiB、warm 385.5 MiB，但两个单点仍不能单独证明稳定下降。
+- 最终 `pnpm test:coverage` 四个分组全部通过；294 文件合并门禁结果 Lines `76.17%`、Statements `72.04%`、Functions `75.09%`、Branches `66.75%`，全部高于既有阈值。
 - 本轮未触发 install、release、live SSH、TUI soak 或交互式 watch；这些任务以登记、profile 和显式边界治理。
 - 最终 `verify:all` 13 阶段通过；两个真实 Chromium 套件通过。测量曾把已退出但尚未回收的 zombie 计为残留，采样器已显式读取 `stat` 并排除 zombie；修正口径后窄测通过。
 

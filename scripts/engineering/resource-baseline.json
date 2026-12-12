@@ -206,12 +206,12 @@
       "toleranceBytes": 67108864
     }
   },
-  "acceptedBudgets": {},
   "invariants": {
     "maxResidualProcesses": 0,
     "maxBuildsPerVerify": 1,
     "maxPacksPerVerify": 1,
     "requiredEvidenceComplete": true,
-    "requireExplicitBudgetAcceptance": true
+    "requireExplicitBudgetAcceptance": true,
+    "maxEvidenceAgeHours": 168
   }
 }

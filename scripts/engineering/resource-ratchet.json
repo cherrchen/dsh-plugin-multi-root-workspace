@@ -1,7 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "historicalBaselinesSha256": "7995b49e6e213f578dea4c3afec7f66c6a0861d41d9607ed93f243d1bd349ee9",
   "defaultResourcePolicySha256": "9d0e7604cdc41b3e9a505493853a8b6df38bf65b36e37d3239469355fbd4606f",
   "acceptedBudgets": {},
-  "notes": "Candidate budgets require maintainer approval before entering acceptedBudgets. Historical records are deletion-only."
+  "exceptions": [],
+  "notes": "Accepted budgets live here with an authority record (accept, tighten, loosen). Candidate budgets in resource-baseline.json are diagnostic and may only tighten against the PR base. Historical records are deletion-only; the default policy anchor is immutable. CI compares both files with the PR base so updating baseline and ratchet together cannot erase a floor."
 }

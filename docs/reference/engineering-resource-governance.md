@@ -48,6 +48,7 @@ pnpm resources:check       # package/verify/CI 覆盖、重复 ID、依赖、脚
 - Build 仍是 declarations → bundle → declaration verification 三个独立进程；模块化 DTS 不做 bundling。
 - `typecheck-evidence.mjs` 计算 project、compiler、config、source 与解析程序依赖身份；因无法证明跨进程 compiler-host 完全等价，最终保守禁用 noEmit 证据复用，每次执行真实类型检查。声明 emit 与 noEmit 不等价，保持独立；Packed Consumer Typecheck 始终验证真实 tarball。
 - Import Graph 仅在缓存缺失时加载 TypeScript 单文件解析，及时释放 AST，将 static/dynamic/type/typeof-import 转为紧凑 edge。identity v2 含内容、parser loader 与 gate 源码摘要、TypeScript 版本、规则、config 与路径环境；新增、删除、重命名、规则或可选依赖变化失效。全命中不加载 Compiler，cycles、reachability 与 forbidden gate 每次仍在完整图上重算。
+- Import Graph 缓存读取按 `open → fstat → size validation → exact-sized bounded read → schema validation` 执行：单文件上限取 `maxFileReadBytes`，与磁盘 `artifactCacheBytes` 容量分离；读取期间截断、增长或超限均回退为 miss 并重新解析，损坏缓存不使门禁失败。
 - Docs 使用 inventory → per-file validation → compact index → cross-document validation；大资产流式 SHA-256，索引不保留正文。`.engineering` 是生成目录，不属于结构文档扫描面；格式检查仍只扫描 `docs/` 与 `.agent/note/`，Legacy/AGENTS ratchet 与 symlink 规则不变。
 
 ### Test、Coverage 与证据
@@ -72,22 +73,34 @@ CI workflow 显式设置 `DSH_CI_VERSION_LANE_CONCURRENCY=1` 与 `DSH_PACKAGE_MA
 
 `verify:all` 已注册任务直接执行 Node script/local bin，减少嵌套 pnpm；公共 pnpm 入口、Frozen Lockfile、Minimum Release Age、Native Build Approval 和发布生命周期不变。`pnpm pack` 仍禁用 lifecycle，防止验证内重复构建。
 
-### 测量与基线门禁
+### 测量、预算与门禁
 
-`measure-resources.mjs` 由 Registry 驱动，支持全部验收场景及辅助任务。报告包含 Peak Tree/Individual RSS、Heap/External/ArrayBuffer（不可得为 `null`）、Wall/CPU、子进程数、扫描/调用次数、cache hit/miss、制品与临时大小、残留进程及完整身份。POSIX 250 ms、Windows 500 ms 采样；共享页可能重复计数，短峰值可能漏采。
+`measure-resources.mjs` 由 Registry 驱动，支持全部验收场景及辅助任务。场景解析为 Registry 的 canonical `measurement` 值（例如 `docs`、`verify`、`build-incremental`），任务 ID 单独记录；预算键与报告场景因此始终一致。报告版本为 2，包含 Peak Tree/Individual RSS、Heap/External/ArrayBuffer（不可得为 `null`）、Wall/CPU、子进程数、扫描/调用次数、cache hit/miss、制品与临时大小、残留进程、Build/Pack 次数、完整工具链与源码快照身份。POSIX 250 ms、Windows 500 ms 采样；共享页可能重复计数，短峰值可能漏采。
 
-`resource-baseline.json` 区分 historical `c258c026`、previous-recorded `7bf5331` 与 current candidate；上一轮是 recorded，不擅自标为 maintainer accepted。`resource-ratchet.json` 对历史记录与默认策略做 deletion-only 哈希保护；`check-resource-baseline.mjs` 检查身份、候选 ceiling/relative threshold 和生命周期不变量。`acceptedBudgets` 为空；候选值不能伪装为正式既有门禁，放宽必须有维护者授权。
+源码身份由 `source-identity.mjs` 计算：Commit、Git tree、tracked diff 摘要与未跟踪文件内容摘要共同组成 `sourceDigest`；测量前后摘要不一致时 `stable=false`，该证据不得通过。依赖身份取 `pnpm-lock.yaml` SHA-256，编译器身份取安装树 TypeScript 版本；平台、架构与 Node 版本同样参与校验。证据默认在 `maxEvidenceAgeHours` 后过期。
+
+`--repeat` 报告保留逐次样本，统计口径固定为 **所有样本的最大值（max）**；`statistics` 同时记录 min/max/median/mean 与退出码，门禁重新计算并拒绝被篡改的统计。单次报告与重复报告走同一套 schema、场景、身份、策略和预算校验。
+
+`resource-baseline.json` 只拥有历史、上一轮记录、candidate 预算与生命周期不变量；`acceptedBudgets` 不在这里。historical/previous 与默认策略锚点受 deletion-only ratchet 保护。`resource-ratchet.json` 版本 2 拥有 Accepted Budget、一次性例外和内联授权记录：accept 要求 `from=null`，tighten/loosen 要求 `from` 等于当前上限，exception 要求到期日与 exception 授权。Candidate Budget 相对 PR Base 只能收紧或新增；放宽、删除或历史记录改写会被独立 Ratchet 比较拒绝。CI 同时比较 `resource-baseline.json` 与 `resource-ratchet.json`，因此同步修改两个文件不能绕过治理。
+
+`check-resource-baseline.mjs` 有两种模式：
+
+- `--static`（或不带 `--measurement`）：静态治理门禁。校验 Registry/预算/锚点/授权/PR Base Ratchet 与不变量；输出明确说明“未评估测量证据”，不得据此声称动态资源验收通过。
+- `--scenario <name> --measurement <file>`：资源证据门禁。额外校验报告版本、场景与任务、证据年龄、Commit/tree/sourceDigest、lockfile/compiler/Node、平台/架构、Resource Policy、退出码、峰值与采样口径、残留进程、Build/Pack 次数、适用证据完整性、重复统计，以及 accepted/candidate 绝对与相对上限。
+
+已接受预算存在时按正式上限判定；只有 candidate 时判定仍是诊断性质。授权未过期的 exception 可以把超限转为带授权信息的 warning；缺失预算、缺失证据、身份不符、执行失败或未授权例外一律失败。
 
 ## 来源与验证
 
-- Registry/策略/门禁：`scripts/engineering/`、`scripts/check-engineering-registry.mjs`、`scripts/check-resource-baseline.mjs`。
-- 处理与生命周期：`scripts/check-docs*.mjs`、`scripts/check-import-graph.mjs`、`scripts/lib/coverage-records.mjs`、`scripts/lib/tar.mjs`、`scripts/lib/spawn-child.mjs`、`scripts/lib/process-supervisor.mjs`。
+- Registry/策略/门禁：`scripts/engineering/`、`scripts/check-engineering-registry.mjs`、`scripts/check-resource-baseline.mjs`、`scripts/lib/resource-evidence.mjs`、`scripts/lib/source-identity.mjs`。
+- 处理与生命周期：`scripts/check-docs*.mjs`、`scripts/check-import-graph.mjs`、`scripts/lib/import-graph-cache.mjs`、`scripts/lib/coverage-records.mjs`、`scripts/lib/tar.mjs`、`scripts/lib/spawn-child.mjs`、`scripts/lib/process-supervisor.mjs`。
 - 测试：`tests/engineering/resource-governance.spec.ts`、`process-lifecycle.spec.ts`、`typecheck-evidence.spec.ts`、`test-agent.spec.ts`、`import-graph.spec.ts`、`check-docs-format.test.mjs`。
 - 本轮点时间结果：`docs/reports/2026-12-12-engineering-resource-governance-closure.md`。
 
 ## 限制
 
 - Windows 进程树回收、Linux 完整矩阵和 macOS 以外平台未在本机实跑；不得把静态检查或单平台结果写为跨平台通过。
-- 候选资源预算来自有限实测，仍需维护者接受；不能自动替换历史记录。
+- 候选资源预算来自有限实测，仍需维护者接受；不能自动替换历史记录。Accepted Budget 为空，因此 CI 只执行静态资源治理检查；动态证据门禁已可执行，但正式预算判定要等维护者授权记录。
+- Windows/Linux 资源证据与 Job Object 回收未在对应主机实跑；实现存在不等于平台验收通过。
 - 内部 Heap 指标来自 Node 退出钩子，长生命周期子进程可中途退出；缺失为 `null`。
 - 浏览器、live SSH、TUI soak、发布和安装具有外部或交互边界，默认验收不隐式执行。

@@ -2,30 +2,68 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Engineering Resource Baseline",
   "type": "object",
-  "required": ["version", "scope", "baselines", "candidateBudgets", "acceptedBudgets", "invariants"],
+  "required": ["version", "scope", "baselines", "candidateBudgets", "invariants"],
   "properties": {
     "version": { "const": 1 },
     "scope": { "type": "string" },
     "baselines": {
       "type": "array",
+      "minItems": 1,
       "items": {
         "type": "object",
         "required": ["id", "kind", "commit", "acceptance", "measurements"],
         "properties": {
-          "id": { "type": "string" },
+          "id": { "type": "string", "minLength": 1 },
           "kind": { "enum": ["historical", "previous-recorded", "candidate"] },
           "commit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
-          "acceptance": { "type": "string" },
-          "record": { "type": "string" },
-          "measurements": { "type": "object", "additionalProperties": { "type": "object", "required": ["peakTreeRssBytes"], "properties": { "peakTreeRssBytes": { "type": "integer", "minimum": 0 }, "status": { "type": "string" }, "exitCode": { "type": "integer" } }, "additionalProperties": false } }
+          "acceptance": { "type": "string", "minLength": 1 },
+          "record": { "type": "string", "minLength": 1 },
+          "measurements": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "object",
+              "required": ["peakTreeRssBytes"],
+              "properties": {
+                "peakTreeRssBytes": { "type": "integer", "minimum": 0 },
+                "peakAtMs": { "type": "integer", "minimum": 0 },
+                "status": { "type": "string", "minLength": 1 },
+                "exitCode": { "type": "integer" },
+                "residualProcesses": { "type": "integer", "minimum": 0 }
+              },
+              "additionalProperties": false
+            }
+          }
         },
         "additionalProperties": false
       }
     },
-    "candidateBudgets": { "type": "object", "additionalProperties": { "type": "object", "required": ["peakTreeRssBytes", "relativeThreshold", "toleranceBytes"], "properties": { "peakTreeRssBytes": { "type": "integer", "minimum": 1 }, "relativeThreshold": { "type": "number", "minimum": 1 }, "toleranceBytes": { "type": "integer", "minimum": 0 } }, "additionalProperties": false } } },
-    "acceptedBudgets": { "type": "object" },
-    "acceptanceAuthority": { "type": "object", "required": ["approvedBy", "date", "reason"] },
-    "invariants": { "type": "object" }
+    "candidateBudgets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["peakTreeRssBytes", "relativeThreshold", "toleranceBytes"],
+        "properties": {
+          "peakTreeRssBytes": { "type": "integer", "minimum": 1 },
+          "relativeThreshold": { "type": "number", "minimum": 1 },
+          "toleranceBytes": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "invariants": {
+      "type": "object",
+      "required": ["maxResidualProcesses", "maxBuildsPerVerify", "maxPacksPerVerify", "requiredEvidenceComplete", "requireExplicitBudgetAcceptance", "maxEvidenceAgeHours"],
+      "properties": {
+        "maxResidualProcesses": { "type": "integer", "minimum": 0 },
+        "maxBuildsPerVerify": { "type": "integer", "minimum": 0 },
+        "maxPacksPerVerify": { "type": "integer", "minimum": 0 },
+        "requiredEvidenceComplete": { "const": true },
+        "requireExplicitBudgetAcceptance": { "const": true },
+        "maxEvidenceAgeHours": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": true
+    }
   },
   "additionalProperties": false
 }
