@@ -23,7 +23,8 @@ active：
 
 - [Stage 5D：架构决策收口与合同增量（Living Plan）](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
 - [Stage 5D 合同增量登记表](./active/2026-12-12-stage-5d-contract-delta-register.md)
-- [Stage 5D 合同增量说明](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
+- [Stage 5D 合同增量说明（执行面）](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
+- [Stage 5D 合同增量说明（系统面）](./active/2026-12-12-stage-5d-contract-delta-specifications-system.md)
 - [Stage 5D 开放决定登记表](./active/2026-12-12-stage-5d-open-decision-register.md)
 - [Stage 5D 验证义务登记表](./active/2026-12-12-stage-5d-verification-obligation-register.md)
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)

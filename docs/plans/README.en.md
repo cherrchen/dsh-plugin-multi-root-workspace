@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-12
-source_sha256: 74e624c6e6aacb40765e9df17dd6747f0f4bcbb4d06ffa57aa2e058cb3cfb3b6
+source_sha256: a00770616d2c4e2b68192a52793df8187eb46efb632179f088e981c82a26b495
 ---
 
 # Plans
@@ -24,7 +24,8 @@ active:
 
 - [Stage 5D: architecture decision closure and contract delta (living plan)](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
 - [Stage 5D contract delta register](./active/2026-12-12-stage-5d-contract-delta-register.md)
-- [Stage 5D contract delta specifications](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
+- [Stage 5D contract delta specifications (execution)](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
+- [Stage 5D contract delta specifications (system)](./active/2026-12-12-stage-5d-contract-delta-specifications-system.md)
 - [Stage 5D open decision register](./active/2026-12-12-stage-5d-open-decision-register.md)
 - [Stage 5D verification obligation register](./active/2026-12-12-stage-5d-verification-obligation-register.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)

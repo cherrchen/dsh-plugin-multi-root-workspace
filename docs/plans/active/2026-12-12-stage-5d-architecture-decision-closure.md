@@ -17,10 +17,11 @@ acceptance: pending
 范围：
 
 - DC-01 证据与决定盘点（本文件 §任务与依赖 1）。
-- DC-02 架构决定收口：ADR-0057–0075（19 accepted；ALIGN 后无 proposed，见决策地图）。
-- DC-03 合同增量：77 条 INV 处置 + 21 项增量（[登记表](./2026-12-12-stage-5d-contract-delta-register.md)、[说明](./2026-12-12-stage-5d-contract-delta-specifications.md)）。
+- DC-02 架构决定收口：ADR-0057–0075（19 accepted，见决策地图）。
+- DC-03 合同增量：77 条 INV 处置 + 21 项增量（[登记表](./2026-12-12-stage-5d-contract-delta-register.md)、[执行面说明](./2026-12-12-stage-5d-contract-delta-specifications.md)、[系统面说明](./2026-12-12-stage-5d-contract-delta-specifications-system.md)）。
 - DC-04 安全合同与开放决定：[开放决定登记表](./2026-12-12-stage-5d-open-decision-register.md) 的 10 项 OD、3 个 Decision Packet。
-- DC-05 后续验证：[验证义务登记表](./2026-12-12-stage-5d-verification-obligation-register.md) 的 25 条义务。
+- DC-05 后续验证：[验证义务登记表](./2026-12-12-stage-5d-verification-obligation-register.md) 的 25 条义务；架构阻塞项含 Stage 5E 设计关闭条件、5F 验收设计义务与 6 实现条件（AR-05）。
+- DC-06 Final Closure Patch（AR-01–07）：状态一致性、ADR 语义继承、INV 复核、VOR-19、阶段条件、SG 证据分类与 5F 全量展开；结果见收口报告。
 - 收口：`docs/reports/2026-12-12-stage-5d-closure.md` 与 Stage 5E Readiness。
 
 ## 基线与非目标
@@ -80,12 +81,7 @@ acceptance: pending
 | 机器可读能力注册表、六门禁与证据认证 | ALIGN OD-10（2026-12-12） | ADR-0075、CD-A07 |
 | 固定 rc.5；其他版本独立认证；不继承旧兼容矩阵 | §3.E | ADR-0064、CD-AM-03 |
 
-**已取得可行性证据但尚未批准的建议**（只进 ADR proposed 与 OD，不作为合同）：
-
-| 建议 | 证据 | 状态 |
-| --- | --- | --- |
-| 生产制品零实验 hook、覆盖率豁免退出 | E1/E2 环境变量屏障 | CD-A08 / OD-08 |
-| Native 不支持合同的封闭拒绝清单 | E1 两项 `native-contract-unsupported` | OD-06 |
+**原「可行性证据但未批准」的建议**：生产制品隔离（OD-08）与 Native 能力 allowlist（OD-06）均已在 2026-12-12 ALIGN 中决定，分别落在 ADR-0073 与 ADR-0072；本清单不再保留未决项。
 
 **已知限制、反例与未验证事项**（全部进入 VOR）：
 
@@ -104,7 +100,7 @@ acceptance: pending
 
 **仍需维护者决定的问题**：无。OD-01 至 OD-10 已全部由维护者决定（2026-12-12），落在 ADR-0066–0075。
 
-**PoC 结果与产品合同的边界（重要）**：E6 的 `R`/`A`/`N` 是证据状态，不是目标处置；PoC PASS 不自动成为产品合同，实验实现限制不自动成为产品限制。77 条 INV 的处置见登记表，默认 `RETAIN`。
+**PoC 结果与产品合同的边界（重要）**：E6 的 `R` / `A` / `N` 是证据状态，不是目标处置；PoC PASS 不自动成为产品合同，实验实现限制不自动成为产品限制。77 条 INV 的 TO-BE 语义见登记表：`RETAIN` 64 / `AMEND` 12 / `REPLACE` 1；AS-IS 原文修改 0。
 
 ### 2. DC-02 决策地图
 
@@ -134,7 +130,7 @@ acceptance: pending
 
 ### 3. DC-03 合同增量
 
-见[登记表](./2026-12-12-stage-5d-contract-delta-register.md)（77 INV 逐条处置、21 项增量索引、PRD/NFR/AC 覆盖）与[说明](./2026-12-12-stage-5d-contract-delta-specifications.md)（每项的允许/拒绝/失效/证据/义务）。统计：`RETAIN` 67、`AMEND` 9、`REPLACE` 1；无 `RETIRE`。
+见[登记表](./2026-12-12-stage-5d-contract-delta-register.md)（77 INV 逐条处置、21 项增量索引、PRD/NFR/AC 覆盖）与执行面/系统面说明（每项的允许/拒绝/失效/证据/义务）。统计：`RETAIN` 64、`AMEND` 12、`REPLACE` 1；无 `RETIRE`。
 
 ### 4. DC-04 安全合同与开放决定
 
@@ -151,7 +147,7 @@ acceptance: pending
 | Gate | 要求 | 本阶段判定 |
 | --- | --- | --- |
 | D-G01 | AS-IS、PoC、Lab 证据身份明确且可追溯 | 通过：基线/commit/证据代码 E1–E8 固定 |
-| D-G02 | 已批准决定全部形成 ADR，历史关系完整，无未授权决策 | 通过：ADR-0057–0075 共 19 份 accepted；ALIGN 后无 proposed |
+| D-G02 | 已批准决定全部形成 ADR，历史关系完整，无未授权决策 | 通过：ADR-0057–0075 共 19 份 accepted，无 proposed |
 | D-G03 | 77 条 INV 全部有处置，PRD/FR/NFR/AC 不遗漏 | 通过：77 条 INV 逐条 + 12 PRD + 8 NFR + 7 AC + 16 FR-LOCAL + 8 NFR-LOCAL + 13 FR-REMOTE + 7 NFR-REMOTE |
 | D-G04 | 新增/变化合同有行为、拒绝、失效与验收语义 | 通过：21 项增量均有允许/拒绝/失效与义务 |
 | D-G05 | 影响架构成立的开放问题完成 ALIGN | 通过：OD-01–10 全部决定（ADR-0066–0075），Packet A/B/C 完成 |
@@ -163,15 +159,15 @@ acceptance: pending
 
 ## 风险与回滚
 
-- **未授权语义**：`proposed` ADR 与 `open` 增量若被当成合同，会造成未批准的产品承诺。缓解：状态、OD、批准列三处一致标注；Stage 5E 启动前关闭 Packet A/B。
+- **实现漂移**：实现若偏离 ADR 的拒绝/失效语义，会形成「文档已批准、代码更宽」的缺口。缓解：5E 设计关闭条件、5F 验收入口与 6 真实路径按 VOR 执行。
 - **基线漂移**：PoC 分支或 Lab 若被改写，证据身份失效。缓解：只读引用 + commit/哈希；不改写、不合并。
 - **缩窄风险**：以 PoC 缺口为由缩减安全合同。缓解：默认 `RETAIN` + 架构阻塞义务。
 - **回滚**：删除本阶段新增文档与 ADR 关系元数据即可回到 AS-IS；不得回滚任何合同或代码（本阶段未改）。
 
 ## 文档影响
 
-新增：本计划、合同增量登记表/说明、开放决定登记表、验证义务登记表、ADR-0057–0069、收口报告；更新：`docs/decisions/README.md`（Register）、`docs/plans/README.md`、`docs/reports/README.md`、`docs/roadmap/current.md`（RM-0016）及前三者的英文对与 `source_sha256`。不修改合同、需求、架构、参考与历史证据。
+新增：本计划、合同增量登记表、执行面/系统面增量说明、开放决定登记表、验证义务登记表、ADR-0057–0075、收口报告；更新：`docs/decisions/README.md`（Register）、`docs/plans/README.md`、`docs/reports/README.md`、`docs/roadmap/current.md`（RM-0016）及其英文对与 `source_sha256`。不修改合同、需求、架构、参考与历史证据。
 
 ## 收尾
 
-自主工作已完成，ALIGN 待维护者决定。等待验收；未获授权不 commit/push/tag/release，不进入 Stage 5E/5F/6。
+自主工作与 Final Closure Patch（AR-01–07）已完成。等待维护者验收；未获授权不 commit/push/tag/release，不进入 Stage 5E/5F/6。

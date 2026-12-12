@@ -36,9 +36,8 @@ result: pass-with-limitations
 | --- | --- | --- |
 | Stage 5D Living Plan / Decision Map | [主计划](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) | DC-01–05、19 决策地图、D-G01–08 自检 |
 | 正式 ADR | `docs/decisions/ADR-0057`–`ADR-0075` | 19 accepted（含 ALIGN 新增 0070–0075） |
-| 待批 ADR | 无 | 0066–0069 已转 accepted |
 | Contract Delta Register | [登记表](../plans/active/2026-12-12-stage-5d-contract-delta-register.md) | 77 INV + 21 增量 + PRD/NFR/AC 覆盖 |
-| Contract Delta Specifications | [增量说明](../plans/active/2026-12-12-stage-5d-contract-delta-specifications.md) | 21 项语义画像 |
+| Contract Delta Specifications | [执行面](../plans/active/2026-12-12-stage-5d-contract-delta-specifications.md) / [系统面](../plans/active/2026-12-12-stage-5d-contract-delta-specifications-system.md) | 9 + 12 项语义画像 |
 | Open Decision Register | [开放决定登记表](../plans/active/2026-12-12-stage-5d-open-decision-register.md) | 10 OD / 3 Packet |
 | Verification Obligation Register | [验证义务登记表](../plans/active/2026-12-12-stage-5d-verification-obligation-register.md) | 25 条（11 架构 / 10 发布 / 3 平台 / 1 常规） |
 
@@ -60,25 +59,24 @@ PoC 与 Lab 正文件未复制进本仓库，避免第二份证据源；引用�
 | --- | --- | --- |
 | D-G01 AS-IS/PoC/Lab 证据身份明确可追溯 | 通过 | 基线 commit、PoC commit、E1–E8 证据代码、Lab 报告路径与哈希 |
 | D-G02 已批准决定形成 ADR，关系完整，无未授权决策 | 通过 | ADR-0057–0075 共 19 份 accepted；`amends`/`amended_by` 双向互惠 |
-| D-G03 77 INV 全部有处置，需求不遗漏 | 通过 | 77 条逐条：RETAIN 67 / AMEND 9 / REPLACE 1；PRD-001–012、NFR-001–008、AC-001–007 与 44 条 FR/NFR-LOCAL/REMOTE 全覆盖（需求文本全部保留） |
+| D-G03 77 INV 全部有处置，需求不遗漏 | 通过 | 77 条逐条：TO-BE `RETAIN` 64 / `AMEND` 12 / `REPLACE` 1，AS-IS 原文修改 0；PRD-001–012、NFR-001–008、AC-001–007 与 44 条 FR/NFR-LOCAL/REMOTE 全覆盖 |
 | D-G04 新增/变化合同有行为、拒绝、失效、验收语义 | 通过 | 21 项增量均有允许/拒绝/失效/证据/义务；无未决增量 |
 | D-G05 影响架构成立的开放问题完成 ALIGN | 通过 | OD-01–10 全部决定（ADR-0066–0075），Packet A/B/C 完成 |
 | D-G06 PoC 遗留项全部有义务，无安全关键项被删除 | 通过 | 25 条义务覆盖平台、TUI、事务、组合、Native、路由、物理身份、跨 Profile、兼容与工程安全 |
 | D-G07 AS-IS/历史 ADR/PoC/生产代码边界正确 | 通过 | 未改合同/需求/架构/参考/历史正文；仅新增文档与 ADR 关系元数据 |
-| D-G08 docs lint、ADR 关系、索引与治理门禁 | 通过 | `pnpm docs:check` 0 error / 0 warning；225 份受管文档（108 legacy skipped），含链接与 ADR 关系互惠 |
+| D-G08 docs lint、ADR 关系、索引与治理门禁 | 通过 | `pnpm docs:check` 0 error / 0 warning；227 份受管文档（108 legacy skipped），含链接与 ADR 关系互惠 |
 
 ### Stage 5E Readiness 与输入索引
 
-结论：**READY WITH CONDITIONS**。目标架构的已批准部分已有正式 ADR 与合同增量；Stage 5E 可以在 Packet A 决定的约束下启动规格工作，但不得把 `proposed` ADR 或 `open` 增量当作既定合同。
+结论：**READY WITH CONDITIONS**。目标架构的已批准部分已有正式 ADR 与合同增量；Stage 5E 按 ADR 与 VOR 的阶段条件启动规格工作，条件见 [Final Closure Patch](./2026-12-12-stage-5d-final-closure-patch.md)。
 
 | 输入 | 内容 | 状态 |
 | --- | --- | --- |
 | [决策地图](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) | 领域 → ADR → 增量 → 义务的映射 | 可直接使用 |
-| ADR-0057–0065 | 9 项已批准目标架构决定 | accepted |
-| ADR-0066–0069 | 异构 Host、Workspace ID、撤权时序、物理身份 | proposed（先决定） |
-| [合同增量登记表](../plans/active/2026-12-12-stage-5d-contract-delta-register.md) | 77 INV 处置（67 RETAIN / 9 AMEND / 1 REPLACE）、21 项增量、PRD/NFR/AC 覆盖 | 可直接使用 |
-| [合同增量说明](../plans/active/2026-12-12-stage-5d-contract-delta-specifications.md) | 每项的允许/拒绝/失效/证据/义务 | 16 项 approved、5 项 open |
-| [开放决定登记表](../plans/active/2026-12-12-stage-5d-open-decision-register.md) | 10 项 OD、3 个 Packet 与推荐 | 待 ALIGN |
+| ADR-0057–0075 | 19 项已批准目标架构决定 | accepted |
+| [合同增量登记表](../plans/active/2026-12-12-stage-5d-contract-delta-register.md) | 77 INV 处置（64 RETAIN / 12 AMEND / 1 REPLACE）、21 项增量、PRD/NFR/AC 覆盖 | 可直接使用 |
+| [执行面说明](../plans/active/2026-12-12-stage-5d-contract-delta-specifications.md) / [系统面说明](../plans/active/2026-12-12-stage-5d-contract-delta-specifications-system.md) | 每项的允许/拒绝/失效/证据/义务 | 21 项 approved |
+| [开放决定登记表](../plans/active/2026-12-12-stage-5d-open-decision-register.md) | 10 项 OD 的决定与 ALIGN 记录 | 全部决定 |
 | [验证义务登记表](../plans/active/2026-12-12-stage-5d-verification-obligation-register.md) | 25 条义务与阻塞级别 | 待执行 |
 | AS-IS 基线 | 8 份合同、77 条 INV、PRD/NFR/AC | 只读引用 |
 | 证据身份 | PoC `a484866`（E1–E3/E6）、Lab R4 `round4-final-closure`（E4）、R2/R3 收口（E7） | 只读引用 |
@@ -90,10 +88,9 @@ PoC 与 Lab 正文件未复制进本仓库，避免第二份证据源；引用�
 | 分类 | 数量 | 说明 |
 | --- | ---: | --- |
 | accepted ADR | 19 | 0057–0075（含 ALIGN 新增 0070–0075） |
-| proposed ADR | 0 | 0066–0069 已转 accepted |
-| 合同增量 | 21 | 8 AMEND、1 REPLACE、12 ADD（全部 approved） |
+| 合同增量 | 21 | 8 AMEND、1 REPLACE、12 ADD；全部 approved |
 | 开放决定 | 10 | 3 个 Decision Packet，全部已决定 |
-| 验证义务 | 25 | 架构阻塞 11 |
+| 验证义务 | 25 | 架构阻塞 11，均含 5E/5F/6 阶段条件 |
 | `RETIRE` | 0 | 无经批准的合同取消 |
 
 ### ALIGN 结果（2026-12-12）

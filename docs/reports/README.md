@@ -17,7 +17,8 @@ date: 2026-12-12
 
 ## 文档索引
 
-- [2026-12-12 Stage 5D 架构决策收口](./2026-12-12-stage-5d-closure.md)：77 条 INV 处置、21 项合同增量、9 accepted + 4 proposed ADR、10 项开放决定、25 条验证义务与 D-G01–08 判定。
+- [2026-12-12 Stage 5D Final Closure Patch（AR-01–07）](./2026-12-12-stage-5d-final-closure-patch.md)：状态一致性、21 项 Delta 的 ADR 语义继承、77 INV 复核（64/12/1）、VOR-19、架构阻塞阶段条件、SG 证据分类、5F 全量展开，D-G01–08 与收尾/5E Readiness。
+- [2026-12-12 Stage 5D 架构决策收口](./2026-12-12-stage-5d-closure.md)：77 条 INV 处置、21 项合同增量、19 accepted ADR、10 项开放决定、25 条验证义务与 D-G01–08 判定。
 - [2026-12-12 工程资源治理综合整改与收尾](./2026-12-12-engineering-resource-governance-closure.md)：全部工作包、整改前后测量、负向与平台证据、候选基线及收尾就绪度。
 - [2026-12-11 工程资源治理：实施、资源对比与验收](./2026-12-11-engineering-resource-governance.md)：统一并发策略、构建/声明阶段、测试分组、覆盖率合并、制品复用、整改前后资源对比与完整验收结果。
 - [2026-12-08 Stage 4.5 最终收尾与 Target Architecture Design Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)：审计复核、ADR 接受范围、计划关闭、AGENTS Policy Ratchet、最终门禁、AS-IS 基线与技术债/平台/Worktree 输入。
