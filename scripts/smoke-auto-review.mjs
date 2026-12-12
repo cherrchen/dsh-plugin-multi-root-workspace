@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import '@deepseek-ai/dsh-app-boot'
 import { ensureTarball } from './lib/artifact-store.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
-import { readTarGz } from './lib/tar.mjs'
+import { openTarGz } from './lib/tar.mjs'
 import { autoReviewBattery } from './lib/auto-review-battery.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from './lib/auto-review-development.mjs'
 import { bootProfile, composeProfile } from './lib/profile-boot.mjs'
@@ -26,7 +26,7 @@ mkdirSync(home, { recursive: true })
 const packed = process.env.DSH_AUTO_REVIEW_PACKED === '1'
 const pack = packed ? await ensureTarball({ policy: resolveResourcePolicy() }) : undefined
 if (pack) {
-  const members = readTarGz(pack.tarball)
+  const members = await openTarGz(pack.tarball)
   for (const file of ['package/lib/auto-review.js','package/lib/auto-review-legacy.js','package/lib/auto-review-current.js','package/lib/types/auto-review/entry.d.ts','package/src/auto-review/LICENSE','package/src/auto-review/FORK.md']) assert.ok(members.has(file), `missing ${file}`)
   assert.ok(!members.has('package/configure.mjs'))
 }

@@ -27,7 +27,7 @@
  *
  * @module scripts/probe-remote-entry-isolation
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { accessSync, constants } from 'node:fs'
 import { join } from 'node:path'
 import { connect } from 'node:net'
@@ -36,6 +36,7 @@ import { bootProfile } from './lib/profile-boot.mjs'
 import { installPluginProfile, loadRuntimeModule, runtimeRequire } from './lib/dsh-runtime.mjs'
 import { loadSessionFixtures } from './lib/session-fixture.mjs'
 import { runForeground } from './lib/shell-exec.mjs'
+import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 
 const { createTestSession } = await loadSessionFixtures(loadRuntimeModule)
 
@@ -203,6 +204,8 @@ function findSessionArtifact(home, id) {
 }
 
 function readSessionLog(path) {
+  const limit = resolveResourcePolicy().maxFileReadBytes
+  if (statSync(path).size > limit) throw new Error(`session log exceeds ${limit} bytes`)
   const raw = readFileSync(path)
   const compressed = path.endsWith('.zstd')
   const text = compressed ? zstdDecompressSync(raw).toString('utf8') : raw.toString('utf8')

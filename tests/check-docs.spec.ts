@@ -159,3 +159,32 @@ describe('documentation checker', () => {
     expect(result.stdout).toContain('Missing counterpart: README.en.md')
   })
 })
+
+describe('documentation checker boundaries', () => {
+  it('ignores generated trees while preserving local-link line locations', () => {
+    const root = fixtureRoot()
+    writeReadmeSet(root)
+    mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true })
+    writeFileSync(join(root, 'node_modules', 'pkg', 'README.md'), '')
+    mkdirSync(join(root, 'docs'))
+    writeFileSync(join(root, 'docs', 'guide.md'), '# Guide\n\n[missing](missing.md)\n')
+    const result = runChecker(root)
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('docs/guide.md:3')
+    expect(result.stdout).not.toContain('node_modules/pkg/README.md')
+  })
+
+  it('handles a deep untracked markdown tree without recursive traversal overflow', () => {
+    const root = fixtureRoot()
+    writeReadmeSet(root)
+    let dir = root
+    for (let i = 0; i < 150; i++) {
+      dir = join(dir, `d${i}`)
+      mkdirSync(dir)
+    }
+    writeFileSync(join(dir, 'README.md'), '# Nested\n')
+    const result = runChecker(root)
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('Missing counterpart: README.en.md')
+  })
+})

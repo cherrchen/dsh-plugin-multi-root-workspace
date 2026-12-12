@@ -35,6 +35,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { FileSystem } from '@deepseek-ai/dsh-fs'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
+import { captureCommand } from './lib/dsh-runtime.mjs'
 import { nativeHostAvailability } from '@dsh-electron/dsh-plugin-multi-root-workspace/registry'
 import MultiRootFileSystem from '@dsh-electron/dsh-plugin-multi-root-workspace/fs'
 import MultiRootSandboxProvider from '@dsh-electron/dsh-plugin-multi-root-workspace/sandbox'
@@ -701,27 +702,16 @@ async function hardlinkDenyNegative() {
   const sentinel = join(primaryRoot, 'hardlink-child-ran.txt')
   const tempDir = join(fixtureRoot, 'temp')
   mkdirSync(tempDir, { recursive: true })
-  const { spawn } = await import('node:child_process')
-  const result = await new Promise((settle, reject) => {
-    const child = spawn(process.execPath, [
-      runner,
-      '--workspace', primaryRoot,
-      '--temp', tempDir,
-      '--mode', 'danger-full-access',
-      '--deny-root', canonical(home),
-      '--protected-home', canonical(home),
-      '--upstream-runner', upstream,
-      '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(sentinel)},'ran')`,
-    ], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', chunk => { stdout += chunk })
-    child.stderr.on('data', chunk => { stderr += chunk })
-    child.on('error', reject)
-    child.on('close', code => settle({ stdout, stderr, code: code ?? 1 }))
-  })
+  const result = await captureCommand(process.execPath, [
+    runner,
+    '--workspace', primaryRoot,
+    '--temp', tempDir,
+    '--mode', 'danger-full-access',
+    '--deny-root', canonical(home),
+    '--protected-home', canonical(home),
+    '--upstream-runner', upstream,
+    '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(sentinel)},'ran')`,
+  ])
   check.ok(result.code !== 0,
     'a hardlinked $DSH_HOME refuses the ambient deny launch (nonzero exit)', `exit ${result.code}\n${result.stderr}`)
   check.contains(result.stderr, 'windows-acl-run:',

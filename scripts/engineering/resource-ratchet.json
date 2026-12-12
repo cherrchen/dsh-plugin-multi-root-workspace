@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "historicalBaselinesSha256": "7995b49e6e213f578dea4c3afec7f66c6a0861d41d9607ed93f243d1bd349ee9",
+  "defaultResourcePolicySha256": "9d0e7604cdc41b3e9a505493853a8b6df38bf65b36e37d3239469355fbd4606f",
+  "acceptedBudgets": {},
+  "notes": "Candidate budgets require maintainer approval before entering acceptedBudgets. Historical records are deletion-only."
+}

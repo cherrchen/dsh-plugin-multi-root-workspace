@@ -18,12 +18,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { inspectArtifact } from './lib/artifact-store.mjs'
+import { inspectArtifactSnapshot } from './lib/artifact-store.mjs'
 import {
   ENGINEERING_ROOT, engineeringRunId, readEngineeringEvents, summarizeEngineeringEvents,
 } from './lib/engineering-ledger.mjs'
 import { policySummary, resolveResourcePolicy } from './lib/resource-policy.mjs'
-import { runPnpmScript } from './lib/spawn-child.mjs'
+import { runCommand } from './lib/spawn-child.mjs'
+import { resolveTaskCommand } from './lib/engineering-tasks.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2).filter(arg => arg !== '--')
@@ -37,7 +38,7 @@ const policy = resolveResourcePolicy()
 process.env.DSH_ENGINEERING_RUN = engineeringRunId()
 console.log(`[verify:all] run=${process.env.DSH_ENGINEERING_RUN} policy ${policySummary(policy)}${fresh ? ' fresh' : ''}`)
 
-const STAGES = [
+const ALL_STAGES = [
   { name: 'docs', script: 'docs:check' },
   { name: 'lint', script: 'lint' },
   { name: 'imports', script: 'imports:check' },
@@ -52,7 +53,9 @@ const STAGES = [
   { name: 'auto-review-fork', script: 'auto-review:fork' },
   { name: 'auto-review-smoke', script: 'smoke:auto-review' },
 ]
+const STAGES = ALL_STAGES
 
+const registry = JSON.parse(readFileSync(join(REPO_ROOT, 'scripts/engineering/task-registry.json'), 'utf8'))
 const started = Date.now()
 const results = []
 try {
@@ -60,7 +63,9 @@ try {
     const stageStarted = Date.now()
     console.log(`[verify:all] ${stage.name} (${stage.script})`)
     const extra = stage.script === 'build' && fresh ? ['--fresh'] : []
-    const result = await runPnpmScript(stage.script, extra, { cwd: REPO_ROOT })
+    const task = registry.tasks.find(item => item.command === stage.script)
+    const resolved = resolveTaskCommand(task, REPO_ROOT)
+    const result = await runCommand(resolved.command, [...resolved.args, ...extra], { cwd: REPO_ROOT })
     const seconds = Math.round((Date.now() - stageStarted) / 1000)
     results.push({ ...stage, status: result.code === 0 ? 'pass' : 'fail', seconds })
     if (result.code !== 0) throw new Error(`stage ${stage.name} exited ${result.code} after ${seconds}s`)
@@ -72,8 +77,8 @@ try {
 
 const events = readEngineeringEvents()
 const counts = summarizeEngineeringEvents(events)
-const artifact = inspectArtifact(policy)
-const packFile = join(ENGINEERING_ROOT, 'artifacts', artifact.key, 'pack.json')
+const artifact = await inspectArtifactSnapshot({ policy })
+const packFile = join(ENGINEERING_ROOT, 'artifacts', artifact.key.slice(0, 16), 'pack.json')
 const pack = existsSync(packFile) ? JSON.parse(readFileSync(packFile, 'utf8')) : undefined
 
 console.log('[verify:all] stage summary')

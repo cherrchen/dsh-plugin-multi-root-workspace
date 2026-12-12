@@ -1,10 +1,13 @@
-import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
-import { nodeForRelease } from './plan.mjs'
+import { nodeForRelease, versionLanePolicy } from './plan.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
+import { policyEnvironment, policySummary, resolveResourcePolicy } from '../lib/resource-policy.mjs'
+import { runCommand, runLocalBin } from '../lib/spawn-child.mjs'
+import { aggregateTestReports, atomicWriteJson, readTestReport, testEvidence } from '../lib/test-evidence.mjs'
 
 const minute = 60_000
 const { CI_GROUP, GITHUB_SHA: sha, GITHUB_WORKSPACE, GITHUB_STEP_SUMMARY, RUNNER_TEMP } = process.env
@@ -17,6 +20,7 @@ if (process.versions.node !== node || versions.length < 1 || versions.length > 4
 const windows = process.platform === 'win32'
 const tempRoot = windows ? realpathSync.native(tmpdir()) : tmpdir()
 const full = os === 'ubuntu-latest'
+const policy = resolveResourcePolicy()
 const resultRoot = join(RUNNER_TEMP, 'ci-results')
 const workspace = realpathSync.native(GITHUB_WORKSPACE)
 const parent = dirname(workspace)
@@ -35,64 +39,37 @@ const pin = JSON.parse(readFileSync(join(workspace, 'package.json'), 'utf8')).de
 const scratch = mkdtempSync(join(parent, 'mr-'))
 const archive = join(scratch, 'source.tar')
 
-function run(command, args, { cwd, env, log, prefix, timeout }) {
-  // pnpm/action-setup supplies pnpm.cmd on Windows. All arguments passed to
-  // cmd are fixed command names/options. Paths and versions travel via cwd/env.
-  const viaCmd = windows && command === 'pnpm'
-  const file = viaCmd ? process.env.ComSpec : command
-  const argv = viaCmd ? ['/d', '/c', command, ...args] : args
-  return new Promise((resolve, reject) => {
-    const child = spawn(file, argv, { cwd, env, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] })
-    for (const stream of [child.stdout, child.stderr]) {
-      createInterface({ input: stream }).on('line', line => {
-        appendFileSync(log, line + '\n')
-        console.log(`[${prefix}] ${line}`)
-      })
-    }
-    let expired = false
-    const timer = setTimeout(() => {
-      expired = true
-      if (!child.pid) return
-      try {
-        if (windows) execFileSync(join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { timeout: 10_000 })
-        else process.kill(-child.pid, 'SIGKILL')
-      } catch (error) {
-        // The process may have exited while the timeout callback was queued.
-        child.kill('SIGKILL')
-        console.error(`[${prefix}] Terminating ${command}: ${error.message}`)
-      }
-    }, timeout)
-    child.once('error', reject)
-    child.once('close', (code, signal) => {
-      clearTimeout(timer)
-      if (!expired && code === 0) resolve()
-      else reject(new Error(`${command} ${args.join(' ')} ${expired ? 'timed out' : `exited ${code ?? signal}`}`))
-    })
-  })
-}
-
 async function verify(version) {
   // Every joint Auto Review release runs the source-only fork gate on the full
   // image and the composed smoke on every image. The lane's development packages
   // were materialized by upgrade-dsh for its own baseline.
   const jointRelease = AUTO_REVIEW_CONTRACT_DATA.releases.includes(version)
-  const output = join(resultRoot, version)
+  const output = join(resultRoot, os, `group-${group}`, version)
   mkdirSync(output, { recursive: true })
   const cwd = join(scratch, version)
   const temp = mkdtempSync(join(tempRoot, 'mr-'))
   const prefix = `${os}/${version}`
   const started = Date.now()
-  const record = { os, group, version, sha, node, status: 'failure', dialects: [] }
+  const record = { os, group, node, version, sha, platform: process.platform, status: 'failure', dialects: [] }
+  const evidence = testEvidence({
+    root: join(output, 'evidence'),
+    group: String(group), scope: 'group', runId: `${sha}-${os}-group-${group}`, version,
+  })
   let stage = 'source'
   try {
     mkdirSync(cwd)
     const env = {
       ...process.env,
+      ...policyEnvironment(policy),
       DSH_HOME: join(temp, 'dsh'),
       DSH_SMOKE_HOME: join(temp, 'smoke'),
       DSH_TEST_FIXTURE_PARENT: join(cwd, '.dsh-smoke'),
       DSH_CI_NATIVE_TESTS: full ? '0' : '1',
       DSH_CI_VITEST_REPORT: join(output, 'vitest-cases.json'),
+      DSH_TEST_EVIDENCE_ID: JSON.stringify({
+        runId: evidence.runId, group: evidence.group, scope: evidence.scope,
+        platform: evidence.platform, version: evidence.version,
+      }),
     }
     delete env.DSH_PROBE_VERIFIED_DIALECTS
     delete env.GITHUB_ENV
@@ -105,12 +82,27 @@ async function verify(version) {
       env.TMP = tempRoot
       env.TEMP = tempRoot
     }
-    const step = (name, command, args, limit = 42, stepEnv = env) => {
+    const step = async (name, command, args, limit = 42, stepEnv = env) => {
       stage = name
       console.log(`[${prefix}] ${stage}`)
       const timeout = Math.min(started + 42 * minute - Date.now(), limit * minute)
       if (timeout <= 0) throw new Error('Version exceeded its 42-minute limit')
-      return run(command, args, { cwd, env: stepEnv, log: join(output, name + '.log'), prefix, timeout })
+      const log = join(output, name + '.log')
+      const options = {
+        cwd, env: stepEnv, timeoutMs: timeout, stdio: ['ignore', 'pipe', 'pipe'],
+        onSpawn: child => {
+          for (const stream of [child.stdout, child.stderr]) {
+            createInterface({ input: stream }).on('line', line => {
+              appendFileSync(log, line + '\n')
+              console.log(`[${prefix}] ${line}`)
+            })
+          }
+        },
+      }
+      const result = command === 'pnpm'
+        ? await runLocalBin(command, args, options)
+        : await runCommand(command, args, options)
+      if (result.code !== 0) throw new Error(`${command} exited ${result.code}`)
     }
     await step('source', 'tar', ['-xf', archive])
     if (version !== pin) {
@@ -136,19 +128,27 @@ async function verify(version) {
       env.DSH_PROBE_VERIFIED_DIALECTS = match[1]
       record.dialects = match[1].split(',')
     }
-    const workers = full ? '2' : '4'
     // Coverage is measured once, on the full image's development-pin lane: it
     // is the release input tree, and other lanes only prove version support.
     const coverage = full && version === pin
-    // The resource policy owns worker counts; this lane only raises the unit
-    // cap. Heavy groups stay serial and coverage is merged before its gate.
-    const testEnv = { ...env, DSH_TEST_MAX_WORKERS: workers, DSH_HEAVY_CONCURRENCY: '1' }
+    // Version lanes multiply inside the test runner as well as across CI
+    // groups. Divide the unit cap so the process tree stays within policy.
+    const testEnv = { ...env, DSH_TEST_MAX_WORKERS: String(versionLanePolicy(policy, versions.length).testMaxWorkers) }
     await step('vitest', 'pnpm', [
       coverage ? 'test:coverage' : 'test',
       '--reporter=default',
       '--reporter=./scripts/ci/vitest-reporter.mjs',
     ], 42, coverage ? { ...testEnv, DSH_COVERAGE_DIR: join(output, 'coverage') } : testEnv)
     if (!existsSync(env.DSH_CI_VITEST_REPORT)) throw new Error('Vitest did not write the case report')
+    const report = readTestReport(env.DSH_CI_VITEST_REPORT, policy)
+    const expectedIdentity = {
+      runId: evidence.runId, group: evidence.group, scope: evidence.scope,
+      platform: evidence.platform, version: evidence.version,
+    }
+    if (JSON.stringify(report.identity) !== JSON.stringify(expectedIdentity)) throw new Error('Vitest report identity mismatch')
+    aggregateTestReports([report])
+    if (report.complete !== true) throw new Error('Vitest report is incomplete')
+    if (report.cases.some(item => item.state === 'failed' || item.state === 'pending')) throw new Error('Vitest reported failed or pending cases')
     await step('smoke-compose', 'pnpm', ['smoke:compose'])
     await step('smoke-behavior', 'pnpm', ['smoke:behavior'])
     await step('smoke-journey', 'pnpm', ['smoke:journey'])
@@ -170,14 +170,15 @@ async function verify(version) {
     }
   }
   record.seconds = Math.round((Date.now() - started) / 1000)
-  writeFileSync(join(output, 'result.json'), JSON.stringify(record, null, 2) + '\n')
+  atomicWriteJson(join(output, 'result.json'), record)
   return record
 }
 
 try {
+  console.log(`[ci] ${policySummary(policy)}`)
   execFileSync('git', ['archive', '--format=tar', '-o', archive, sha], { cwd: workspace, stdio: 'inherit' })
   const results = []
-  const concurrent = full ? 2 : 1
+  const concurrent = Math.min(versions.length, policy.versionLaneConcurrency)
   for (let start = 0; start < versions.length; start += concurrent) {
     const batch = await Promise.allSettled(versions.slice(start, start + concurrent).map(verify))
     for (const result of batch) {

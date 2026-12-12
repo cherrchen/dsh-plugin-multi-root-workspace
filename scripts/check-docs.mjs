@@ -23,6 +23,9 @@ const IGNORED_DIRECTORIES = new Set([
   // Smoke fixtures (kept only when DSH_SMOKE_KEEP=1) are scratch trees: they
   // contain seeded repositories whose README files are not project documents.
   ".dsh-smoke",
+  // Measurement ledgers and cached artifacts are engineering outputs, not
+  // repository documentation. The AGENTS policy scan surface is unchanged.
+  ".engineering",
 ]);
 
 // Directories managed by the bilingual documentation rules.
@@ -52,12 +55,16 @@ const SCRATCHPAD_NOTE_NAME =
 const WRONG_ENGLISH_SUFFIX = /(_en|\.eng|\.english|-en)\.md$/i;
 
 function findMarkdownFiles(dir = REPO_ROOT, result = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (IGNORED_DIRECTORIES.has(entry.name)) continue;
-      findMarkdownFiles(path.join(dir, entry.name), result);
-    } else if (entry.isFile() && entry.name.endsWith(".md")) {
-      result.push(path.join(dir, entry.name));
+  const pending = [dir];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (IGNORED_DIRECTORIES.has(entry.name)) continue;
+        pending.push(path.join(current, entry.name));
+      } else if (entry.isFile() && entry.name.endsWith(".md")) {
+        result.push(path.join(current, entry.name));
+      }
     }
   }
   return result;
@@ -65,6 +72,9 @@ function findMarkdownFiles(dir = REPO_ROOT, result = []) {
 
 const ALL_MARKDOWN_FILES = findMarkdownFiles();
 const RELATIVE_MARKDOWN_FILES = ALL_MARKDOWN_FILES.map((p) => path.relative(REPO_ROOT, p));
+function readDocument(rel) {
+  return readFileSync(path.join(REPO_ROOT, rel), "utf8");
+}
 
 function stripCodeFences(text) {
   return text.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "");
@@ -142,7 +152,7 @@ function checkReadmeNavigation() {
     const base = path.basename(rel);
     const isRoot = path.dirname(rel) === ".";
     if (isRoot && ROOT_README_FILES.includes(base)) {
-      const text = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      const text = readDocument(rel);
       for (const counterpart of ROOT_README_FILES) {
         if (counterpart === base) continue;
         if (!text.includes(counterpart)) {
@@ -178,7 +188,7 @@ function checkMarkdownLinks() {
     // examples) that only resolve after a document is created from them.
     if (rel.startsWith(".agent/templates/")) continue;
     const abs = path.join(REPO_ROOT, rel);
-    const text = stripCodeFences(readFileSync(abs, "utf8"));
+    const text = stripCodeFences(readDocument(rel));
     const lines = text.split("\n");
     for (const [index, line] of lines.entries()) {
       for (const match of line.matchAll(linkPattern)) {
@@ -215,7 +225,7 @@ function checkAbsolutePaths() {
   ];
   for (const rel of RELATIVE_MARKDOWN_FILES) {
     if (ABSOLUTE_PATH_ALLOWLIST.some((allowed) => rel.includes(allowed))) continue;
-    const text = stripCodeFences(readFileSync(path.join(REPO_ROOT, rel), "utf8"));
+    const text = stripCodeFences(readDocument(rel));
     const lines = text.split("\n");
     for (const [index, line] of lines.entries()) {
       for (const [pattern, label] of patterns) {
@@ -335,12 +345,12 @@ function checkRootReadmeStructure() {
   const canonical = ROOT_README_FILES[0];
   const canonicalPath = path.join(REPO_ROOT, canonical);
   if (!existsSync(canonicalPath)) return result;
-  const reference = readmeStructure(readFileSync(canonicalPath, "utf8"));
+  const reference = readmeStructure(readDocument(canonical));
   for (const name of ROOT_README_FILES) {
     if (name === canonical) continue;
     const candidatePath = path.join(REPO_ROOT, name);
     if (!existsSync(candidatePath)) continue;
-    const candidate = readmeStructure(readFileSync(candidatePath, "utf8"));
+    const candidate = readmeStructure(readDocument(name));
     if (candidate.headings !== reference.headings) {
       result.issues.push(
         issue(

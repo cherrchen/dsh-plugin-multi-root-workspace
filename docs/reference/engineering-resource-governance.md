@@ -4,83 +4,90 @@ id: ref-engineering-resource-governance
 type: reference
 status: current
 lang: zh
-date: 2026-12-11
+date: 2026-12-12
 ---
 
 # 工程资源治理参考
 
 ## 范围与适用版本
 
-本参考拥有构建、测试、覆盖率、打包与完整验证的资源策略事实：默认并发、进程隔离、增量与制品复用、覆盖率合并入口，以及可重复的资源测量口径。适用于本机开发、`pnpm verify:all` 与 CI；不改变产品功能、公共类型、安全合同、兼容范围或验收阈值。
+本参考拥有工程任务清单、资源策略、执行边界、证据与制品生命周期、测量及基线门禁。适用于本机、Agent 与 CI；不改变产品功能、公共接口、安全模型、兼容范围或验收阈值。当前仓库仍是单包 workspace，后续 Monorepo 直接继承本框架。
 
-当前仓库是单包 workspace；构建阶段仍按依赖拓扑串行执行，后续拆分为多包时直接复用同一策略与执行入口。命令 owner 是[构建、测试与发版门禁](../development/build-test-release.md)，覆盖率阈值 owner 是[验证门禁](../development/verification-gates.md)。
+行为不变量见[工程资源治理合同](../contracts/engineering-resource-governance.md)，操作步骤见[资源测量指南](../development/resource-measurement.md)，功能阈值见[验证门禁](../development/verification-gates.md)。
 
 ## 技术参考
 
-### 统一资源策略
+### Engineering Task Registry 与覆盖检查
 
-`scripts/lib/resource-policy.mjs` 解析环境变量并冻结策略。默认值面向低内存主机；本地、`verify:all` 与 CI 使用同一解析器。
+`scripts/engineering/task-registry.json` 是工程入口清单；schema 见 `task-registry.schema.json`。每条记录拥有 ID、入口、分类、资源等级、依赖、输入输出、副作用、测量场景、默认验收标志和平台范围。等级为 lightweight、standard、heavy、exclusive、interactive、manual、side-effectful；辅助 profile 为 smoke、probe、tui、benchmark、live。
 
-| 变量 | 作用 | 默认 |
-| --- | --- | ---: |
-| `DSH_WORKSPACE_CONCURRENCY` | 轻量构建/测试分组并发 | `1` |
-| `DSH_TEST_MAX_WORKERS` | 单元测试 Vitest workers | `2` |
-| `DSH_HEAVY_CONCURRENCY` | Integration/E2E/Runtime/Browser 分组并发 | `1` |
-| `DSH_BROWSER_CONCURRENCY` | 浏览器 Vitest workers | `1` |
-| `DSH_COVERAGE_MERGE` | 分组原始覆盖率合并与统一门禁 | `1` |
-| `DSH_ARTIFACT_REUSE` | 构建与打包制品复用 | `1` |
-| `DSH_PROCESS_CLEANUP` | 阶段退出后回收遗留子进程 | `1` |
+```sh
+pnpm resources:inventory   # 展开后的机器可读清单
+pnpm resources:check       # package/verify/CI 覆盖、重复 ID、依赖、脚本存在性与策略旁路
+```
 
-非正整数或非 `1/0/true/false` 的布尔值会被拒绝，不会静默回退。`DSH_ARTIFACT_REUSE=0`、`pnpm build --fresh` 与 `pnpm verify:all --fresh` 是独立干净构建路径；提高并发不会改变测试集合、覆盖率分母或门禁。
+检查覆盖全部 package scripts、`verify:all` 子任务和 workflow 的 pnpm 调用；新增、删除或改入口必须同步登记。内部 helper 也登记为显式调用边界，不进入默认验收。未注册脚本产生诊断警告；新 package/CI 入口未登记是硬失败。交互、发布、安装、live 与 side-effectful 任务只允许显式执行。
 
-### 构建与声明流水线
+### Unified Resource Policy
 
-`pnpm build` 调用 `scripts/build.mjs`。命中制品记录时直接复用；否则串行启动三个独立进程：
+`scripts/lib/resource-policy.mjs` 是运行时解析 owner；`scripts/engineering/resource-policy.json` 是 profile 目录。默认 workspace/heavy/browser/package-manager/version-lane 均为 `1`，unit workers 为 `2`。CI 可显式选择 profile，但不得在脚本中另写 worker 或 lane 常量。
 
-1. `scripts/build-declarations.mjs`：按 `tsconfig.host.json`、`tsconfig.client.json` 生成 `.d.ts`，运行 Auto Review 声明装配与 `scripts/assemble-declarations.mjs`。
-2. `scripts/build-bundle.mjs`：清理旧 JS chunk 后由 `tsdown` 打包；不强制更换 bundler。
-3. `scripts/verify-declarations.mjs`：检查 `lib/types` 的导出目标、相对引用与仓库源码路径泄漏。
+| 预算 | 默认 | 含义 |
+| --- | ---: | --- |
+| maxLogBytes | 64 MiB | 单日志流磁盘预算；内存仅保有界尾部 |
+| maxFileReadBytes | 8 MiB | 超过阈值使用流式读取/增量解析 |
+| artifactCacheBytes | 1 GiB | Artifact Store 容量；活动制品受保护 |
+| temporaryBytes | 2 GiB | 临时目录目标上限 |
+| timeoutMs | 15 min | 统一子进程默认超时；任务可显式缩短 |
+| cleanupGraceMs | 1000 ms | SIGTERM 到强制回收宽限 |
 
-声明保持模块化结构，不做单文件 DTS bundling。两个项目各自使用 `node_modules/.cache/types/*.tsbuildinfo` 增量状态；`pnpm typecheck` 使用独立缓存文件执行 `--noEmit`，不会污染构建的增量状态。缺失输出的项目会被显式冷启动，避免 tsc 因残留 `tsBuildInfoFile` 而跳过 emit。装配阶段把声明中的相对 `.ts`/`.tsx` specifier 改写为 `.js`，使 NodeNext 消费者解析到同名 `.d.ts`。
+策略同时约束嵌套乘数：CI effective lanes × workers 不得超过 unit cap；`run-tests` 保持 light/heavy 分组调度。非法非正整数或布尔值直接拒绝。禁止无限等待、扩大 Node heap、放宽诊断或降低标准规避预算。
 
-`scripts/check-packed-types.mjs` 从真实 tarball 解包到 `.engineering/packed-types/` 下的临时消费者，逐个子路径导入全部公共 export 并运行 `tsc --noEmit`；同时检查打包声明不含 `src/` 路径、相对引用都有对应成员。
+### 计算与证据复用
 
-### 测试分组与覆盖率合并
+- Build 仍是 declarations → bundle → declaration verification 三个独立进程；模块化 DTS 不做 bundling。
+- `typecheck-evidence.mjs` 计算 project、compiler、config、source 与解析程序依赖身份；因无法证明跨进程 compiler-host 完全等价，最终保守禁用 noEmit 证据复用，每次执行真实类型检查。声明 emit 与 noEmit 不等价，保持独立；Packed Consumer Typecheck 始终验证真实 tarball。
+- Import Graph 仅在缓存缺失时加载 TypeScript 单文件解析，及时释放 AST，将 static/dynamic/type/typeof-import 转为紧凑 edge。identity v2 含内容、parser loader 与 gate 源码摘要、TypeScript 版本、规则、config 与路径环境；新增、删除、重命名、规则或可选依赖变化失效。全命中不加载 Compiler，cycles、reachability 与 forbidden gate 每次仍在完整图上重算。
+- Docs 使用 inventory → per-file validation → compact index → cross-document validation；大资产流式 SHA-256，索引不保留正文。`.engineering` 是生成目录，不属于结构文档扫描面；格式检查仍只扫描 `docs/` 与 `.agent/note/`，Legacy/AGENTS ratchet 与 symlink 规则不变。
 
-`scripts/lib/test-groups.mjs` 定义对默认 Vitest include 完全、互斥的划分：
+### Test、Coverage 与证据
 
-| 分组 | 文件 | 资源 |
-| --- | --- | --- |
-| `unit` | `*.spec.ts(x)`，排除 `*.integration.spec.ts` | `DSH_TEST_MAX_WORKERS` |
-| `integration` | `*.integration.spec.ts` | 串行分组，1 worker |
-| `e2e` | `*.e2e.ts`，排除 `*.live.e2e.ts` | 串行分组，1 worker |
-| `runtime` | `*.live.e2e.ts` | 串行分组，1 worker |
-| `panel-browser` | `vitest.panel-browser.config.ts` | `DSH_BROWSER_CONCURRENCY` |
-| `remote-tree-browser` | `vitest.remote-tree-browser.config.ts` | `DSH_BROWSER_CONCURRENCY` |
+`test:agent` 与 `run-tests` 共享 `runCommand`、worker/heavy/browser 策略和 Reporter。`scripts/lib/test-evidence.mjs` 生成 Run/Group/Platform/Version 身份并原子写入结构化报告；完整日志流式落盘并处理 backpressure，内存仅有界尾部、计数和诊断。每个分组路径独立，CI owner 汇总保持原身份；缺失、未执行、失败或身份不匹配不得通过。Agent-friendly 摘要不输出全部日志。
 
-`pnpm test` 运行四个 Node 分组；`pnpm test:browser` 串行运行两个浏览器分组；`pnpm test:panel-browser` / `pnpm test:remote-tree-browser` 保留为单分组入口。分组参数、单文件或 `-t` 过滤仍然直接交给一个 Vitest 进程，日常开发不需要完整流水线。
+Coverage 原始数据是 Istanbul JSON，不是原始 V8 执行数据。处理顺序为 Group Collection → Per-file Merge → Global Gate → Report Generation。`coverage-records.mjs` 流式读取，按源文件累加 statement/branch/function 命中，保留全局分母与阈值。`--no-report` 跳过渲染；`--report-only` 只生成报告；正式 `test:coverage` 仍生成 HTML/JSON/summary/LCOV。合并不使用历史残留补齐缺失分组，不平均分组百分比。
 
-`pnpm test:coverage` 让每个 Node 分组独立采集 Istanbul JSON 原始覆盖率到 `coverage/.raw/<group>/coverage-final.json`；`scripts/merge-coverage.mjs` 按文件累加命中次数后生成最终 `coverage-final.json`、`coverage-summary.json`、HTML 与文本摘要，并用 `scripts/lib/coverage-thresholds.mjs` 的同一组阈值执行一次全局门禁。任一必需分组失败或原始文件缺失时，合并脚本不给出通过结论。
+### Process、Artifact 与缓存生命周期
 
-### 制品复用与资源测量
+`spawn-child.mjs` 是统一 Supervisor 入口；`process-supervisor.mjs` 拥有进程树。POSIX 使用独立 process group，正常/失败/取消/超时/SIGINT/SIGTERM 均检查回收；Windows 在子进程启动前创建 Job Object，以 suspended 启动并先分配 job 再 resume，关闭 job 时 kill-on-close，并检查实际残留。未在 Windows 实跑前只能标为未验证。`runMeasured` 只回收其观察到的后代，不能代替 Supervisor。
 
-`.engineering/build.json` 记录输入摘要、平台/架构/Node 线、`lib/` 摘要与构建阶段；`.engineering/artifacts/<key>/` 保存 tarball 与打包摘要。输入摘要覆盖 `src/`、构建脚本、tsconfig、tsdown/Vitest 配置、`package.json`、`pnpm-lock.yaml`、打包资源与 README/许可证。复用必须同时匹配输入摘要、平台、架构、Node 线、`lib/` 摘要与 tarball SHA-256；不匹配即重建/重打。
+Artifact Store 流式 SHA-256 并复用当前验证流程的 input snapshot；同 key 的 build/pack 共享 in-flight future。复用校验输入摘要、平台/架构/Node、`lib/` 摘要和 tarball SHA-256，不依赖 mtime。容量清理按 LRU 并保护活动 key；写 manifest 使用临时文件原子替换。
 
-`prepare` 也调用同一构建入口：全新安装时构建一次，随后 `pnpm build` 与完整验证复用该制品。`pnpm pack:check`、`pnpm smoke:packed` 与 Auto Review packed lane 共用该 tarball；`pnpm pack` 使用 `--config.ignore-scripts=true`，避免 lifecycle 在打包时再次构建。`pnpm clean` 删除 `lib/`、TypeScript 缓存、`coverage/`、`.engineering/` 与 `.test-logs/`。
+Tar Reader 以轻量 member index + 按需 `read` / `extractTo` 替代全量 gzip Buffer Map。保留 ustar/GNU longname/pax 兼容，拒绝路径逃逸、符号链接、重复成员、截断、单成员与总解压超限。Packed Types 验证后清理临时 consumer；只有显式 `DSH_ENGINEERING_KEEP=1` 保留。
 
-`scripts/measure-resources.mjs` 在一次场景中采样整棵进程树：记录峰值进程树 RSS、峰值单进程 RSS、墙钟时间、构建/打包调用次数、测试执行次数、覆盖率结果、`lib/` 与 tarball 大小；冷构建与增量构建是独立场景。
+Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`，不生成第二份 preload；所有权采样默认 500 ms，最终回收先立即检查。不得按历史 PID 直接终止进程，必须使用当前所有权快照。嵌套 measurement 不重复安装 sampler。
+
+### CI 与 Package Manager
+
+CI workflow 显式设置 `DSH_CI_VERSION_LANE_CONCURRENCY=1` 与 `DSH_PACKAGE_MANAGER_CONCURRENCY=1`；`run-group` 从策略计算 lane 数与 worker 乘数，所有版本、平台和测试保持原矩阵。证据位于 `ci-results/<os>/group-<group>/<version>/`，gate 只读取计划目录并拒绝缺失、重复、旧 SHA 与身份不匹配。
+
+`verify:all` 已注册任务直接执行 Node script/local bin，减少嵌套 pnpm；公共 pnpm 入口、Frozen Lockfile、Minimum Release Age、Native Build Approval 和发布生命周期不变。`pnpm pack` 仍禁用 lifecycle，防止验证内重复构建。
+
+### 测量与基线门禁
+
+`measure-resources.mjs` 由 Registry 驱动，支持全部验收场景及辅助任务。报告包含 Peak Tree/Individual RSS、Heap/External/ArrayBuffer（不可得为 `null`）、Wall/CPU、子进程数、扫描/调用次数、cache hit/miss、制品与临时大小、残留进程及完整身份。POSIX 250 ms、Windows 500 ms 采样；共享页可能重复计数，短峰值可能漏采。
+
+`resource-baseline.json` 区分 historical `c258c026`、previous-recorded `7bf5331` 与 current candidate；上一轮是 recorded，不擅自标为 maintainer accepted。`resource-ratchet.json` 对历史记录与默认策略做 deletion-only 哈希保护；`check-resource-baseline.mjs` 检查身份、候选 ceiling/relative threshold 和生命周期不变量。`acceptedBudgets` 为空；候选值不能伪装为正式既有门禁，放宽必须有维护者授权。
 
 ## 来源与验证
 
-- 策略与分组单元测试：`tests/engineering/engineering-resource-policy.spec.ts`。
-- 构建/声明入口：`scripts/build.mjs`、`scripts/build-declarations.mjs`、`scripts/build-bundle.mjs`、`scripts/typecheck.mjs`、`scripts/verify-declarations.mjs`。
-- 测试/覆盖率入口：`scripts/run-tests.mjs`、`scripts/merge-coverage.mjs`、`vitest.config.ts`。
-- 制品与测量入口：`scripts/lib/artifact-store.mjs`、`scripts/lib/process-metrics.mjs`、`scripts/check-pack.mjs`、`scripts/check-packed-types.mjs`、`scripts/measure-resources.mjs`、`scripts/verify-all.mjs`。
-- 验证记录：`docs/reports/2026-12-11-engineering-resource-governance.md`。
+- Registry/策略/门禁：`scripts/engineering/`、`scripts/check-engineering-registry.mjs`、`scripts/check-resource-baseline.mjs`。
+- 处理与生命周期：`scripts/check-docs*.mjs`、`scripts/check-import-graph.mjs`、`scripts/lib/coverage-records.mjs`、`scripts/lib/tar.mjs`、`scripts/lib/spawn-child.mjs`、`scripts/lib/process-supervisor.mjs`。
+- 测试：`tests/engineering/resource-governance.spec.ts`、`process-lifecycle.spec.ts`、`typecheck-evidence.spec.ts`、`test-agent.spec.ts`、`import-graph.spec.ts`、`check-docs-format.test.mjs`。
+- 本轮点时间结果：`docs/reports/2026-12-12-engineering-resource-governance-closure.md`。
 
 ## 限制
 
-- 进程树 RSS 是采样值：POSIX 每 250 ms、Windows 每 500 ms 一次，峰值可能低至一个采样间隔；报告不得把单进程 RSS 当作流水线峰值。
-- Windows 采样依赖 PowerShell `Get-CimInstance`；进程组回收使用 `taskkill /t /f`，与 POSIX 的进程组语义不完全等价。
-- 覆盖率合并只适用于 Node 分组；浏览器分组不进入 Node 覆盖率，保持原有证据语义。
-- 制品复用仅在同一平台/架构/Node 线与同一输入摘要内成立；跨主机共享 `.engineering/` 不是受支持的用法。
+- Windows 进程树回收、Linux 完整矩阵和 macOS 以外平台未在本机实跑；不得把静态检查或单平台结果写为跨平台通过。
+- 候选资源预算来自有限实测，仍需维护者接受；不能自动替换历史记录。
+- 内部 Heap 指标来自 Node 退出钩子，长生命周期子进程可中途退出；缺失为 `null`。
+- 浏览器、live SSH、TUI soak、发布和安装具有外部或交互边界，默认验收不隐式执行。

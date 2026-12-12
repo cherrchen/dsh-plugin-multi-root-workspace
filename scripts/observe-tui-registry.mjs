@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync, appendFileSync, readdirSync, readFileSync, ex
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { terminateGroup } from './lib/spawn-child.mjs'
 const { values } = parseArgs({ options: {
   runtime: { type: 'string' }, home: { type: 'string' }, fixture: { type: 'string' },
   output: { type: 'string' }, 'deadline-minutes': { type: 'string', default: '45' }, help: { type: 'boolean' },
@@ -43,12 +44,19 @@ const log = value => {
 }
 writeFileSync(join(base, 'configuration.json'), JSON.stringify({ runtime, home, fixture, platform: process.platform, arch: process.arch, node: process.version, execPath: process.execPath, deadlineMinutes: deadline, sampleSeconds: 5, forcedGC: false, externalRssAbortBytes: 2 * 1024 ** 3, sustainedCpuAbortPercent: 60 }, null, 2))
 const server = createServer(async (req, res) => {
-  const chunks = []; for await (const chunk of req) chunks.push(chunk)
+  let bytes = 0
+  const chunks = []
+  for await (const chunk of req) {
+    bytes += chunk.length
+    if (bytes > 8 * 1024 * 1024) { res.writeHead(413); res.end(); req.destroy(); return }
+    chunks.push(chunk)
+  }
   if (req.method === 'GET') {
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify({ object: 'list', data: [{ id: 'deepseek-v4-flash', object: 'model' }, { id: 'deepseek-chat', object: 'model' }] })); return
   }
-  const body = JSON.parse(Buffer.concat(chunks).toString() || '{}')
+  let body
+  try { body = JSON.parse(Buffer.concat(chunks).toString() || '{}') } catch { res.writeHead(400); res.end(); return }
   const text = JSON.stringify(body)
   const toolResults = (body.messages ?? []).flatMap(message => Array.isArray(message.content) ? message.content.filter(block => block.type === 'tool_result') : [])
   const marker = [...text.matchAll(/MRW_WRITE:([a-z0-9-]+)/g)].at(-1)?.[1]
@@ -84,7 +92,7 @@ log({ kind: 'endpoint', port: server.address().port })
 function start(label) {
   if (!/^[a-zA-Z][a-zA-Z0-9-]{0,30}$/.test(label) || hosts.has(label)) throw new Error('use a new short Host label')
   const entry = join(home, 'profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js')
-  const child = spawn('python3', [join(helpers, 'bridge.py'), process.execPath, entry], { cwd: join(fixture, 'primary'), env: {
+  const child = spawn('python3', [join(helpers, 'bridge.py'), process.execPath, entry], { cwd: join(fixture, 'primary'), detached: process.platform !== 'win32', env: {
     ...process.env, DSH_HOME: home, DSH_MULTI_ROOT_COMPAT: 'enforce', DSH_PERMISSION_MODE: 'workspace-write', DSH_TUI_WORKSPACE_TARGET: join(fixture, 'primary'), DSH_TUI_BACKEND: 'dsh', DSH_TUI_NO_LAUNCHPAD: '1', DSH_TUI_LANG: 'en',
     NODE_OPTIONS: `--import=${join(helpers, 'preload.mjs')}`, MRW_VALIDATION_USER_HOME: join(base, 'user'),
     MRW_TELEMETRY_DIR: telemetry, MRW_HOST_LABEL: label, TERM: 'xterm-256color', COLORTERM: 'truecolor',
@@ -92,6 +100,9 @@ function start(label) {
     PATH: join(runtime, 'node_modules/.bin') + ':' + process.env.PATH,
   }, stdio: ['pipe', 'pipe', 'pipe'] })
   hosts.set(label, child)
+  const hostDeadline = setTimeout(() => { log({ kind: 'host-deadline', label }); void shutdown() }, deadline * 60_000)
+  hostDeadline.unref()
+  child.once('close', () => clearTimeout(hostDeadline))
   startedAt.set(label, Date.now())
   let bytes = 0
   createInterface({ input: child.stdout }).on('line', line => {
@@ -155,6 +166,13 @@ async function shutdown() {
   if (closing) return
   closing = true
   clearInterval(watchdog); clearTimeout(hardStop)
-  for (const child of hosts.values()) if (child.exitCode === null) child.stdin.end(JSON.stringify({ signalGroup: 'SIGTERM' }) + '\n')
-  setTimeout(() => { for (const child of hosts.values()) child.kill('SIGKILL'); server.close(); process.exit() }, 3000)
+  const forceExit = setTimeout(() => { server.closeAllConnections(); process.exit(1) }, 5000)
+  forceExit.unref()
+  await Promise.allSettled([...hosts.values()].map(async child => {
+    if (child.exitCode !== null || child.pid === undefined) return
+    child.stdin.end(JSON.stringify({ signalGroup: 'SIGTERM' }) + '\n')
+    await terminateGroup(child.pid, 1000)
+  }))
+  await new Promise(resolve => server.close(resolve))
+  clearTimeout(forceExit)
 }

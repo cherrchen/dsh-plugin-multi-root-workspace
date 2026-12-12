@@ -59,6 +59,8 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:panel-browser
       - run: pnpm test:remote-tree-browser
+      - run: pnpm resources:check
+      - run: pnpm resources:gate
 
   verify:
     name: verify (${{ matrix.os }}, group ${{ matrix.group }}, Node ${{ matrix.node }})
@@ -73,6 +75,8 @@ jobs:
       FORCE_COLOR: '0'
       TERM: dumb
       CI_GROUP: ${{ toJSON(matrix) }}
+      DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+      DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,6 +134,8 @@ jobs:
       # Node 26 exposes an experimental global WebStorage that shadows jsdom's
       # window.localStorage; the React specs need the DOM implementation.
       NODE_OPTIONS: --no-experimental-webstorage
+      DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+      DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,6 +168,7 @@ jobs:
         with:
           pattern: ci-group-*
           path: ci-results
+          merge-multiple: false
       - name: Require exact success for every planned image and version
         env:
           CI_MATRIX: ${{ needs.releases.outputs.matrix }}

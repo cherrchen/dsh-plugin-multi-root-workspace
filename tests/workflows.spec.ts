@@ -1,14 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { parse } from 'yaml'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { SUPPORTED_DSH_RELEASES } from '../src/compat/dsh-version.ts'
 import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
 import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
-import { planMatrix, nodeForRelease } from '../scripts/ci/plan.mjs'
-import { artifactName, verifyResults } from '../scripts/ci/gate.mjs'
+import { planMatrix, nodeForRelease, versionLanePolicy } from '../scripts/ci/plan.mjs'
+import { artifactName, platformForImage, verifyResults } from '../scripts/ci/gate.mjs'
+import { atomicWriteJson } from '../scripts/lib/test-evidence.mjs'
 import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
 
 const read = (path: string): string => readFileSync(path, 'utf8')
@@ -96,7 +97,7 @@ describe('CI workflow gates', () => {
     expect(commands).toEqual([
       'node scripts/ci/plan.mjs', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
       'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm exec playwright install --with-deps chromium',
-      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser',
+      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser', 'pnpm resources:check', 'pnpm resources:gate',
     ])
     const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
     expect(ratchet.if).toBe("github.event_name == 'pull_request'")
@@ -112,6 +113,16 @@ describe('CI workflow gates', () => {
     expect(runner).toContain("if (jointRelease) await step('smoke-auto-review'")
     expect(runner).toContain("const jointRelease = AUTO_REVIEW_CONTRACT_DATA.releases.includes(version)")
     expect(runner).not.toContain('DSH_MULTI_ROOT_COMPAT')
+  })
+
+  it('caps test workers by the authorized lane count, including nested multiplication', () => {
+    expect(versionLanePolicy({ versionLaneConcurrency: 1, testMaxWorkers: 2 }, 4))
+      .toEqual({ lanes: 1, testMaxWorkers: 2 })
+    expect(versionLanePolicy({ versionLaneConcurrency: 4, testMaxWorkers: 8 }, 4))
+      .toEqual({ lanes: 4, testMaxWorkers: 2 })
+    expect(versionLanePolicy({ versionLaneConcurrency: 9, testMaxWorkers: 1 }, 4))
+      .toEqual({ lanes: 4, testMaxWorkers: 1 })
+    expect(read('scripts/ci/run-group.mjs')).toContain('versionLanePolicy(policy, versions.length).testMaxWorkers')
   })
 
   it('measures coverage only on the full image development-pin lane', () => {
@@ -175,7 +186,14 @@ describe('CI workflow gates', () => {
     expect(steps[uninstall]!.if).toBe("always() && runner.os == 'Windows'")
     expect(steps[upload]!.if).toBe('always()')
     const runner = read('scripts/ci/run-group.mjs')
-    expect(runner).toContain('const concurrent = full ? 2 : 1')
+    expect(runner).toContain('resolveResourcePolicy()')
+    expect(runner).toContain('policyEnvironment(policy)')
+    expect(runner).toContain('Math.min(versions.length, policy.versionLaneConcurrency)')
+    expect(runner).toContain('versionLanePolicy(policy, versions.length).testMaxWorkers')
+    expect(runner).not.toMatch(/const workers =|DSH_TEST_MAX_WORKERS: workers|DSH_HEAVY_CONCURRENCY: '1'/u)
+    expect(runner).toContain('runCommand(command, args, options)')
+    expect(runner).toContain('runLocalBin(command, args, options)')
+    expect(runner).not.toContain('function run(command')
     expect(runner).toContain("['smoke:packed'], 15")
   })
 
@@ -193,16 +211,77 @@ describe('CI workflow gates', () => {
     const sha = 'a'.repeat(40)
     const records = plan.flatMap(entry => entry.versions.map(version => ({
       artifact: artifactName(entry),
-      record: { ...entry, version, sha, status: 'success' },
+      record: { ...entry, version, sha, platform: platformForImage(entry.os), status: 'success' },
     })))
-    expect(verifyResults(plan, sha, records)).toBe(SUPPORTED_DSH_RELEASES.length * 4)
+    const reports = plan.flatMap(entry => entry.versions.map(version => ({
+      artifact: artifactName(entry), version,
+      report: {
+        schemaVersion: 1, complete: true,
+        identity: {
+          runId: `${sha}-${entry.os}-group-${entry.group}`, group: String(entry.group),
+          scope: 'group', platform: platformForImage(entry.os), version,
+        },
+        cases: [{ file: 'tests/example.spec.ts', name: 'works', state: 'passed' }],
+      },
+    })))
+    expect(verifyResults(plan, sha, records, reports)).toBe(SUPPORTED_DSH_RELEASES.length * 4)
     const [first, ...rest] = records
-    expect(() => verifyResults(plan, sha, rest)).toThrow('Missing result')
-    expect(() => verifyResults(plan, sha, [...records, first])).toThrow('duplicate result')
+    expect(() => verifyResults(plan, sha, rest, reports.slice(1))).toThrow('Missing result')
+    expect(() => verifyResults(plan, sha, [...records, first], reports)).toThrow('duplicate result')
     expect(() => verifyResults(plan, sha, records.map(result => ({
       ...result, record: { ...result.record, status: 'cancelled' },
-    })))).toThrow('Unsuccessful or mismatched result')
-    expect(() => verifyResults(plan, 'b'.repeat(40), records)).toThrow('Unsuccessful or mismatched result')
+    })), reports)).toThrow('Unsuccessful or mismatched result')
+    expect(() => verifyResults(plan, 'b'.repeat(40), records, reports)).toThrow('Unsuccessful or mismatched result')
+    expect(() => verifyResults(plan, sha, records)).toThrow('Missing report')
+    expect(() => verifyResults(plan, sha, records, [...reports, reports[0]!])).toThrow('duplicate report')
+    expect(() => verifyResults(plan, sha, records, reports.map((result, index) => index === 0 ? {
+      ...result, report: { ...result.report, identity: { ...result.report.identity, version: '9.9.9' } },
+    } : result))).toThrow('Mismatched report identity')
+    expect(() => verifyResults(plan, sha, records, reports.map((result, index) => index === 0 ? {
+      ...result, report: { ...result.report, complete: false },
+    } : result))).toThrow('Invalid report')
+    expect(() => verifyResults(plan, sha, records, reports.map((result, index) => index === 0 ? {
+      ...result, report: { ...result.report, cases: [{ file: 'tests/example.spec.ts', name: 'fails', state: 'failed' }] },
+    } : result))).toThrow('Failed or pending test case')
+   })
+
+  it('reads nested CI artifacts and writes the final per-version aggregate', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ci-gate-'))
+    try {
+      const plan = [{ os: 'ubuntu-latest', group: 1, node: '24.22.3', versions: ['1.0.0'] }]
+      const sha = 'a'.repeat(40)
+      const artifact = artifactName(plan[0]!)
+      const lane = join(root, artifact, 'group-1', '1.0.0')
+      mkdirSync(lane, { recursive: true })
+      const identity = {
+        runId: `${sha}-ubuntu-latest-group-1`, group: '1', scope: 'group', platform: 'linux', version: '1.0.0',
+      }
+      atomicWriteJson(join(lane, 'result.json'), {
+        os: 'ubuntu-latest', group: 1, node: '24.22.3', version: '1.0.0', sha, platform: 'linux', status: 'success',
+      })
+      atomicWriteJson(join(lane, 'vitest-cases.json'), {
+        schemaVersion: 1, identity, complete: true,
+        cases: [{ file: 'tests/example.spec.ts', name: 'works', state: 'passed' }],
+      })
+      const env = {
+        ...process.env, CI_MATRIX: JSON.stringify({ include: plan }), GITHUB_SHA: sha,
+        PLAN_RESULT: 'success', VERIFY_RESULT: 'success', NODE26_RESULT: 'success',
+      }
+      execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })
+      expect(JSON.parse(read(join(root, '1.0.0', 'vitest-cases.json')))).toMatchObject({
+        schemaVersion: 1, complete: true, sha, version: '1.0.0', identities: [identity],
+        cases: [{ file: 'tests/example.spec.ts', name: 'works', state: 'passed', os: 'ubuntu-latest', group: 1 }],
+      })
+      const duplicate = join(root, artifact, 'group-1', '1.0.0', 'copy')
+      mkdirSync(duplicate, { recursive: true })
+      atomicWriteJson(join(duplicate, 'result.json'), { version: '1.0.0', status: 'success' })
+      expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow()
+      rmSync(duplicate, { recursive: true, force: true })
+      mkdirSync(join(root, `ci-group-${plan[0]!.os}-99`))
+      expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow('Unexpected CI artifacts')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('drops stale push branches and keeps main', () => {

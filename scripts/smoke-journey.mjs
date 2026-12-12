@@ -31,17 +31,17 @@
  * @module scripts/smoke-journey
  */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createChecker } from './lib/check.mjs'
 import {
   assertIsolatedHome,
+  captureDsh,
   loadRuntimeModule,
   installPluginProfile,
   REPO_ROOT,
-  resolveDshCliPath,
   resolveScratchHome,
 } from './lib/dsh-runtime.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
@@ -615,22 +615,7 @@ async function runWebLeg() {
  * @returns the process outcome and its stdout.
  */
 async function runHeadlessLeg(model, prompt = 'work across both repositories') {
-  const child = spawn(process.execPath, [resolveDshCliPath(), '--profile', 'headless', prompt], {
-    cwd: primaryRepo,
-    env: legEnvironment(model),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let stdout = ''
-  let stderr = ''
-  child.stdout.setEncoding('utf8')
-  child.stderr.setEncoding('utf8')
-  child.stdout.on('data', chunk => { stdout += chunk })
-  child.stderr.on('data', chunk => { stderr += chunk })
-  const code = await new Promise((resolve, reject) => {
-    child.on('error', reject)
-    child.on('close', value => { resolve(value ?? 1) })
-  })
-  return { code, stdout, stderr }
+  return await captureDsh(['--profile', 'headless', prompt], legEnvironment(model), { cwd: primaryRepo })
 }
 
 try {

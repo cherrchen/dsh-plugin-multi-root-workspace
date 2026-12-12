@@ -1,23 +1,9 @@
 /**
  * pack:check — is the tarball `pnpm pack` produces actually installable?
  *
- * The release publishes exactly this archive, and every smoke asserts the
- * CHECKOUT works; a build that drops a shared chunk, a `cordis.patch.yml` row
- * whose module was never emitted, or an `exports` entry pointing at a missing
- * `types` file all ship broken while every test stays green. This check reads
- * the artifact produced by the artifact store (packing once per input digest),
- * reads the tarball PORTABLY (a gzip+tar reader in `scripts/lib/tar.mjs` — no
- * GNU `tar` dependency, so the same check runs on Windows CI), and asserts:
- *
- * - the metadata and entry files the bundle contract names are present;
- * - the declared plugin-manager icon is a relative in-package path that ships;
- * - every `default`/`types` file `package.json` `exports` advertises exists;
- * - every module a `cordis.patch.yml` row resolves inside THIS package exists;
- * - every relative `import`/`from` specifier in every packed `lib/*.js`
- *   resolves to a packed file (a missing shared chunk fails loudly);
- * - the packed declarations resolve for a real consumer
- *   (`scripts/check-packed-types.mjs`);
- * - the complete member list is printed for the log.
+ * Reads the artifact store's tarball with the portable streaming reader and
+ * asserts metadata, required members, exports, patch rows, every packed
+ * JavaScript import graph and the packed declarations for a real consumer.
  *
  * @module scripts/check-pack
  */
@@ -27,44 +13,30 @@ import { posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { verifyPackedTypes } from './check-packed-types.mjs'
-import { ensureTarball } from './lib/artifact-store.mjs'
-import { fileSha256, packTarball } from './lib/pack.mjs'
+import { ensureTarball, retainArtifact } from './lib/artifact-store.mjs'
+import { streamingFileSha256 } from './lib/file-processing.mjs'
+import { packTarball } from './lib/pack.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 import { importSpecifiers, staticOptionalPeerImports, staticSshImports } from './lib/static-ssh-imports.mjs'
-import { readTarGz } from './lib/tar.mjs'
+import { openTarGz } from './lib/tar.mjs'
 
 const PACKAGE_NAME = '@dsh-electron/dsh-plugin-multi-root-workspace'
 
-/** Existing consumers import these helpers from this module. */
-export { packTarball, readTarGz }
+/** Existing consumers import this helper from this module. */
+export { packTarball }
 
 /** Members every bundle must ship — the contract a smoke asserts indirectly. */
 const REQUIRED = [
-  'package/package.json',
-  'package/cordis.patch.yml',
-  'package/README.md',
-  'package/README.en.md',
-  'package/CHANGELOG.md',
-  'package/CHANGELOG.en.md',
-  'package/LICENSE',
-  'package/THIRD_PARTY_LICENSE',
-  'package/public/multi-root-mark.svg',
-  'package/lib/index.js',
-  'package/lib/client.js',
-  'package/lib/windows-runner.js',
-  'package/lib/install-ssh-deps.js',
-  'package/lib/wsl-deployment.js',
-  'package/lib/wsl-bridge.js',
-  'package/scripts/install-ssh-deps.mjs',
-  'package/scripts/initialize-wsl-bridge.mjs',
-  'package/runtime/wsl-bridge/bootstrap.cjs',
-  'package/runtime/wsl-bridge/package.json',
-  'package/runtime/wsl-bridge/package-lock.json',
-  'package/runtime/windows-askpass/Askpass.cs',
-  'package/runtime/windows-askpass/askpass.exe',
-  'package/scripts/windows-broker/install.ps1',
-  'package/scripts/windows-broker/service.cs',
-  'package/scripts/windows-broker/rights.cs',
+  'package/package.json', 'package/cordis.patch.yml', 'package/README.md',
+  'package/README.en.md', 'package/CHANGELOG.md', 'package/CHANGELOG.en.md',
+  'package/LICENSE', 'package/THIRD_PARTY_LICENSE', 'package/public/multi-root-mark.svg',
+  'package/lib/index.js', 'package/lib/client.js', 'package/lib/windows-runner.js',
+  'package/lib/install-ssh-deps.js', 'package/lib/wsl-deployment.js', 'package/lib/wsl-bridge.js',
+  'package/scripts/install-ssh-deps.mjs', 'package/scripts/initialize-wsl-bridge.mjs',
+  'package/runtime/wsl-bridge/bootstrap.cjs', 'package/runtime/wsl-bridge/package.json',
+  'package/runtime/wsl-bridge/package-lock.json', 'package/runtime/windows-askpass/Askpass.cs',
+  'package/runtime/windows-askpass/askpass.exe', 'package/scripts/windows-broker/install.ps1',
+  'package/scripts/windows-broker/service.cs', 'package/scripts/windows-broker/rights.cs',
 ]
 
 /** Every `default`/`types` target `exports` advertises, recursively. */
@@ -82,11 +54,7 @@ function exportTargets(exportsField) {
   return targets
 }
 
-/**
- * Resolve a patch row's `name` to the file it loads inside THIS package —
- * the bare name reads `exports['.']`, a subpath reads `exports['./sub']`.
- * Other packages' rows are not this tarball's business.
- */
+/** Resolve this package's patch rows to the member they load. */
 function moduleTarget(name, pkg) {
   if (name !== PACKAGE_NAME && !name.startsWith(`${PACKAGE_NAME}/`)) return undefined
   const subpath = name === PACKAGE_NAME ? '.' : `.${name.slice(PACKAGE_NAME.length)}`
@@ -95,7 +63,6 @@ function moduleTarget(name, pkg) {
   return file === undefined ? undefined : `package/${file.replace(/^\.\//, '')}`
 }
 
-/** `a.js`, `a.json`, or `a/index.js`-style resolution inside the member set. */
 function resolveMember(from, specifier, members) {
   const base = posix.join(posix.dirname(from), specifier)
   for (const candidate of [base, `${base}.js`, `${base}.json`, `${base}/index.js`]) {
@@ -110,11 +77,11 @@ function resolveMember(from, specifier, members) {
  * @returns the number of checked members.
  * @throws when any contract fails.
  */
-export function verifyTarball(tarball) {
+export async function verifyTarball(tarball) {
   const failures = []
   const assert = (ok, message) => { if (!ok) failures.push(message) }
 
-  const members = readTarGz(tarball)
+  const members = await openTarGz(tarball, { maxArchiveBytes: 512 * 1024 * 1024 })
   const names = [...members.keys()].sort()
   console.log(`[pack:check] ${tarball}`)
   console.log(`[pack:check] ${names.length} members:`)
@@ -126,16 +93,14 @@ export function verifyTarball(tarball) {
       && !name.startsWith('package/lib/types/remote/broker/'), `SSH broker artifact must stay out of the personal-only bundle: ${name}`)
   }
 
-  const manifestEntry = members.get('package/package.json')
+  const manifestEntry = members.has('package/package.json')
+    ? await members.read('package/package.json', { maxBytes: 1024 * 1024 }) : undefined
   if (manifestEntry === undefined) throw new Error('[pack:check] no package/package.json — cannot continue')
   const pkg = JSON.parse(manifestEntry.toString('utf8'))
   const optionalPeers = new Set(Object.entries(pkg.peerDependenciesMeta ?? {})
     .filter(([, meta]) => meta?.optional === true)
     .map(([name]) => name))
 
-  // Plugin-manager artwork: DSH reads this relative path from the manifest
-  // and embeds the file as a data URL. An absolute path, an escaped path or
-  // a dropped file silently falls back to the default plugin glyph.
   assert(typeof pkg.icon === 'string' && pkg.icon.startsWith('./') && !pkg.icon.split('/').includes('..'),
     `package.json icon ${String(pkg.icon)} must be a relative in-package path`)
   assert(typeof pkg.icon === 'string' && members.has(`package/${pkg.icon.slice(2)}`),
@@ -144,8 +109,6 @@ export function verifyTarball(tarball) {
   for (const target of exportTargets(pkg.exports)) {
     if (!target.startsWith('./')) continue
     if (target.includes('*')) {
-      // Subpath patterns (`./locale/*.json`) name a family: at least one
-      // packed member must match, and `*` may span `/`.
       const pattern = new RegExp(`^package/${target.slice(2).split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+')}$`)
       assert(names.some(name => pattern.test(name)), `exports target ${target} matches no packed member`)
       continue
@@ -153,7 +116,8 @@ export function verifyTarball(tarball) {
     assert(members.has(`package/${target.slice(2)}`), `exports target ${target} is not in the tarball`)
   }
 
-  const patchEntry = members.get('package/cordis.patch.yml')
+  const patchEntry = members.has('package/cordis.patch.yml')
+    ? await members.read('package/cordis.patch.yml', { maxBytes: 4 * 1024 * 1024 }) : undefined
   if (patchEntry !== undefined) {
     const patch = parse(patchEntry.toString('utf8'))
     const rows = [...(patch.insert ?? []), ...(patch.append ?? []), ...(patch.prepend ?? [])]
@@ -170,22 +134,16 @@ export function verifyTarball(tarball) {
     }
   }
 
-  // Follow the import graph from EVERY packed lib/*.js entry: a chunk the
-  // bundler emitted but `files` dropped must fail here, not at the user's
-  // first `dsh plugin add`.
-  const queue = names.filter(name => /^package\/lib\/[^/]+\.js$/.test(name))
+  const queue = names.filter(name => /^package\/lib\/[^/]+\.js$/u.test(name))
   const visited = new Set()
   while (queue.length > 0) {
     const name = queue.pop()
     if (visited.has(name)) continue
     visited.add(name)
-    const source = members.get(name).toString('utf8')
+    const source = (await members.read(name, { maxBytes: 32 * 1024 * 1024 })).toString('utf8')
     for (const specifier of staticSshImports(source)) {
       assert(false, `${name} statically imports ${specifier}: SSH peers must be host-anchored and loaded on demand`)
     }
-    // The two Auto Review BUNDLE ENTRIES are opt-in, separate artifacts whose
-    // frozen fork statically imports its reviewer peers. A shared chunk must
-    // not inherit the exemption: only these exact entries may do it.
     const autoReviewBundle = name === 'package/lib/auto-review-current.js' || name === 'package/lib/auto-review-legacy.js'
     if (!autoReviewBundle) {
       for (const specifier of staticOptionalPeerImports(source, optionalPeers)) {
@@ -200,12 +158,6 @@ export function verifyTarball(tarball) {
     }
   }
 
-  // lib/windows-runner.js executes as a SEPARATE Node process: the host's
-  // in-process plugin package resolution does not apply, so its whole static
-  // module graph may import `node:` builtins only. It reaches the upstream
-  // ACL package dynamically through `--upstream-runner`, never through a
-  // static bare specifier (CI run 38131613042: ERR_MODULE_NOT_FOUND from the
-  // installed tarball before main() could fail closed).
   {
     const runnerQueue = ['package/lib/windows-runner.js']
     const runnerVisited = new Set()
@@ -213,7 +165,7 @@ export function verifyTarball(tarball) {
       const name = runnerQueue.pop()
       if (runnerVisited.has(name) || !members.has(name)) continue
       runnerVisited.add(name)
-      for (const specifier of importSpecifiers(members.get(name).toString('utf8'))) {
+      for (const specifier of importSpecifiers((await members.read(name, { maxBytes: 32 * 1024 * 1024 })).toString('utf8'))) {
         if (specifier.startsWith('.')) {
           const resolved = resolveMember(name, specifier, members)
           assert(resolved !== undefined, `${name} imports ${specifier}, which is not in the tarball`)
@@ -236,10 +188,15 @@ export function verifyTarball(tarball) {
 async function main() {
   const policy = resolveResourcePolicy()
   const artifact = await ensureTarball({ policy })
-  console.log(`[pack:check] artifact ${artifact.key.slice(0, 12)} (${artifact.reused ? 'reused' : 'packed'}) sha256=${artifact.sha256.slice(0, 16)} size=${artifact.bytes}`)
-  if (await fileSha256(artifact.tarball) !== artifact.sha256) throw new Error('[pack:check] the artifact changed after packing')
-  verifyTarball(artifact.tarball)
-  await verifyPackedTypes(artifact.tarball)
+  const release = retainArtifact(artifact.key)
+  try {
+    console.log(`[pack:check] artifact ${artifact.key.slice(0, 12)} (${artifact.reused ? 'reused' : 'packed'}) sha256=${artifact.sha256.slice(0, 16)} size=${artifact.bytes}`)
+    if (await streamingFileSha256(artifact.tarball, artifact.bytes) !== artifact.sha256) throw new Error('[pack:check] the artifact changed after packing')
+    await verifyTarball(artifact.tarball)
+    await verifyPackedTypes(artifact.tarball)
+  } finally {
+    release()
+  }
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

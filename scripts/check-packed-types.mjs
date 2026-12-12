@@ -1,21 +1,17 @@
 /**
  * Packed-artifact type verification.
  *
- * A checkout can typecheck while the published tarball cannot: `files` may drop
- * a declaration, an `exports.types` target may point outside the archive, or a
- * relative declaration import may name a member that was never packed. This
- * check extracts the real tarball into a throwaway consumer package, imports
- * every public export by name, and runs `tsc --noEmit` from the repository (so
- * upstream types resolve from the checkout's `node_modules`, exactly like a
- * consumer with the peer packages installed).
+ * Extracts the real tarball into a throwaway consumer package, imports every
+ * public export by name, and runs `tsc --noEmit` from the repository so upstream
+ * types resolve from the checkout's installed peers.
  *
  * @module scripts/check-packed-types
  */
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, posix } from 'node:path'
+import { join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readTarGz } from './lib/tar.mjs'
+import { openTarGz } from './lib/tar.mjs'
 import { runCommand } from './lib/spawn-child.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -49,8 +45,9 @@ function exportSubpaths(pkg) {
  * @returns nothing; throws with all failures.
  */
 export async function verifyPackedTypes(tarball) {
-  const members = readTarGz(tarball)
-  const manifest = members.get('package/package.json')
+  const members = await openTarGz(tarball, { maxArchiveBytes: 512 * 1024 * 1024 })
+  const manifest = members.has('package/package.json')
+    ? await members.read('package/package.json', { maxBytes: 1024 * 1024 }) : undefined
   if (manifest === undefined) throw new Error('[pack:types] the tarball has no package/package.json')
   const pkg = JSON.parse(manifest.toString('utf8'))
   const failures = []
@@ -59,7 +56,7 @@ export async function verifyPackedTypes(tarball) {
   const declarations = [...members.keys()].filter(name => /^package\/lib\/types\/.*\.d\.ts$/u.test(name))
   if (declarations.length === 0) fail('the tarball ships no lib/types/**/*.d.ts')
   for (const name of declarations) {
-    const source = members.get(name).toString('utf8')
+    const source = (await members.read(name, { maxBytes: 16 * 1024 * 1024 })).toString('utf8')
     for (const specifier of specifiers(source)) {
       if (/(^|\/)src\//u.test(specifier) || specifier.endsWith('.ts')) {
         fail(`${name} references repository source path ${JSON.stringify(specifier)}`)
@@ -84,15 +81,7 @@ export async function verifyPackedTypes(tarball) {
   const packageRoot = join(root, 'node_modules', ...PACKAGE_NAME.split('/'))
   try {
     mkdirSync(packageRoot, { recursive: true })
-    for (const [name, body] of members) {
-      if (!name.startsWith('package/') || name.endsWith('/')) continue
-      const target = join(root, name.replace(/^package\//u, ''))
-      mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(target, body)
-    }
-    // The consumer lives next to its private node_modules, so NodeNext
-    // resolution finds the extracted package first and the checkout's installed
-    // peers (DSH, React) further up the directory tree.
+    await members.extractTo(root, { maxBytes: 512 * 1024 * 1024 })
     const probe = exports.filter(({ subpath }) => subpath !== './package.json')
       .map(({ subpath }, index) => {
         const specifier = subpath === '.' ? PACKAGE_NAME : `${PACKAGE_NAME}/${subpath.slice(2)}`

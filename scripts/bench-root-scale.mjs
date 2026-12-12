@@ -51,21 +51,14 @@ function profiles(workspace) {
 const base = mkdtempSync(join(tmpdir(), 'dsh-mr-bench-'))
 const workspace = join(base, 'ws')
 mkdirSync(workspace)
-const pools = new Map()
-
 try {
+  const rows = []
   for (const size of SIZES) {
     const roots = Array.from({ length: size }, (_unused, index) => {
-      const dir = join(base, `r${index}`)
+      const dir = join(base, 'roots', String(size), `r${index}`)
       mkdirSync(dir, { recursive: true })
       return { id: `root-${index}`, path: dir, recordedPath: dir, access: 'read-write', addedAt: '2026-01-01T00:00:00.000Z' }
     })
-    pools.set(size, roots)
-  }
-
-  const rows = []
-  for (const size of SIZES) {
-    const roots = pools.get(size)
     const paths = roots.map(root => root.path)
     const classifyMs = timeOf(() => { classifyStoredRoots(workspace, roots) }, CLASSIFY_RUNS)
 
@@ -88,6 +81,7 @@ try {
       : null
 
     rows.push({ roots: size, classifyMs: Number(classifyMs.toFixed(4)), argv, windows })
+    if (size !== SIZES.at(-1)) rmSync(join(base, 'roots', String(size)), { recursive: true, force: true })
   }
 
   const output = {

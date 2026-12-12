@@ -16,8 +16,23 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isMap, isScalar, parseDocument } from 'yaml'
+import { resolveResourcePolicy } from './resource-policy.mjs'
+import { runCommand } from './spawn-child.mjs'
 
 const require = createRequire(import.meta.url)
+const resourceCatalog = require('../../scripts/engineering/resource-policy.json')
+
+/** Resolve one governed runtime profile without duplicating its catalog defaults. */
+export function runtimeTimeout(resourceProfile = process.env.DSH_RESOURCE_PROFILE ?? 'smoke', env = process.env) {
+  const override = process.env.DSH_SMOKE_TIMEOUT_MS
+  if (override !== undefined && override !== '') {
+    const timeoutMs = Number(override)
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[dsh-runtime] invalid DSH_SMOKE_TIMEOUT_MS: ${override}`)
+    return timeoutMs
+  }
+  const configured = resourceCatalog.profiles?.[resourceProfile]?.timeoutMs
+  return configured ?? resolveResourcePolicy(env).timeoutMs
+}
 
 /** Repository root (this file lives in `scripts/lib/`). */
 export const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
@@ -116,40 +131,58 @@ export function assertIsolatedHome(home) {
  * @returns the exit code.
  */
 export async function runDsh(args, env = {}) {
-  const { spawn } = await import('node:child_process')
-  const child = spawn(process.execPath, [resolveDshCliPath(), ...args], {
-    stdio: 'inherit',
-    env: { ...process.env, ...env },
-  })
-  return await new Promise((settle, fail) => {
-    child.on('error', fail)
-    child.on('close', code => settle(code ?? 1))
-  })
+  return (await dshCommand(args, env)).code
 }
 
 /**
- * Capture the `dsh` CLI's stdout for one invocation.
- * @param args - CLI arguments.
- * @param env - extra environment for the child.
- * @returns the captured stdout and exit code.
+ * Capture a bounded command's stdout and stderr under the shared supervisor.
+ * Overflow is a failure, not silently truncated success.
+ * @param command - executable.
+ * @param args - argv.
+ * @param options - runCommand options.
+ * @returns captured output and exit code.
  */
-export async function captureDsh(args, env = {}) {
-  const { spawn } = await import('node:child_process')
-  const child = spawn(process.execPath, [resolveDshCliPath(), ...args], {
+export async function captureCommand(command, args, options = {}) {
+  const policy = resolveResourcePolicy(options.env)
+  const limit = policy.maxLogBytes
+  let stdout = '', stderr = '', bytes = 0, overflow = false
+  const result = await runCommand(command, args, {
+    ...options,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...env },
+    onSpawn(child) {
+      for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
+        stream.setEncoding('utf8')
+        stream.on('data', chunk => {
+          bytes += Buffer.byteLength(chunk)
+          if (bytes > limit) {
+            overflow = true
+            child.kill('SIGTERM')
+            return
+          }
+          if (key === 'stdout') stdout += chunk
+          else stderr += chunk
+        })
+      }
+      options.onSpawn?.(child)
+    },
   })
-  let stdout = ''
-  let stderr = ''
-  child.stdout.setEncoding('utf8')
-  child.stderr.setEncoding('utf8')
-  child.stdout.on('data', chunk => { stdout += chunk })
-  child.stderr.on('data', chunk => { stderr += chunk })
-  const code = await new Promise((settle, fail) => {
-    child.on('error', fail)
-    child.on('close', value => settle(value ?? 1))
-  })
-  return { stdout, stderr, code }
+  if (overflow) throw new Error(`[dsh-runtime] ${command} output exceeded ${limit} bytes`)
+  return { stdout, stderr, code: result.code }
+}
+
+/** Run one `dsh` CLI invocation with supervised teardown and a bounded timeout. */
+async function dshCommand(args, env, options = {}) {
+  const timeoutMs = Number(process.env.DSH_SMOKE_TIMEOUT_MS ?? resolveResourcePolicy(env).timeoutMs)
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[dsh-runtime] invalid DSH_SMOKE_TIMEOUT_MS: ${timeoutMs}`)
+  if (options.capture === true) {
+    return captureCommand(process.execPath, [resolveDshCliPath(), ...args], { ...options, env: { ...process.env, ...env }, timeoutMs })
+  }
+  return runCommand(process.execPath, [resolveDshCliPath(), ...args], { ...options, env: { ...process.env, ...env }, timeoutMs })
+}
+
+/** Capture the `dsh` CLI's bounded stdout and stderr for one invocation. */
+export async function captureDsh(args, env = {}, options = {}) {
+  return await dshCommand(args, env, { ...options, capture: true })
 }
 
 /** Directory the plugin is loaded from (the bundle package root). */

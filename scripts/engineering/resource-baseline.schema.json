@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Engineering Resource Baseline",
+  "type": "object",
+  "required": ["version", "scope", "baselines", "candidateBudgets", "acceptedBudgets", "invariants"],
+  "properties": {
+    "version": { "const": 1 },
+    "scope": { "type": "string" },
+    "baselines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "commit", "acceptance", "measurements"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "enum": ["historical", "previous-recorded", "candidate"] },
+          "commit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+          "acceptance": { "type": "string" },
+          "record": { "type": "string" },
+          "measurements": { "type": "object", "additionalProperties": { "type": "object", "required": ["peakTreeRssBytes"], "properties": { "peakTreeRssBytes": { "type": "integer", "minimum": 0 }, "status": { "type": "string" }, "exitCode": { "type": "integer" } }, "additionalProperties": false } }
+        },
+        "additionalProperties": false
+      }
+    },
+    "candidateBudgets": { "type": "object", "additionalProperties": { "type": "object", "required": ["peakTreeRssBytes", "relativeThreshold", "toleranceBytes"], "properties": { "peakTreeRssBytes": { "type": "integer", "minimum": 1 }, "relativeThreshold": { "type": "number", "minimum": 1 }, "toleranceBytes": { "type": "integer", "minimum": 0 } }, "additionalProperties": false } } },
+    "acceptedBudgets": { "type": "object" },
+    "acceptanceAuthority": { "type": "object", "required": ["approvedBy", "date", "reason"] },
+    "invariants": { "type": "object" }
+  },
+  "additionalProperties": false
+}

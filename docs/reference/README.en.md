@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: d09a9c84db31050097a359913455c62990e8ab077246687fb641ba65ff0750ff
+source_sha256: bb163b94411b70bea7a9f27022ac094be26e9d59a84ba4d28a4471748c7c3710
 ---
 
 # Reference
@@ -30,6 +30,7 @@ Current technical facts are owned by the schema v1 documents below. Legacy-forma
 - [Protocols and interfaces](./protocols-and-interfaces.md): Registry IPC, panel RPC, Workspace Files, Remote Files, SSH Helper, SFTP, remote-2, and the manifest.
 - [Configuration](./configuration.md): loader keys, defaults, live Settings, precedence, hidden/experimental fields, and failure behavior.
 - [Implementation dependencies](./implementation-dependencies.md): build faces, module dependency graph, actual cycles, forbidden graphs, security-critical paths, and technical debt.
+- [Engineering resource governance](./engineering-resource-governance.md): task registry, shared resource policy, process and evidence lifecycle, artifact reuse, measurement, and baseline gates.
 
 **Point-in-time reviews and operational references:**
 

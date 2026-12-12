@@ -13,9 +13,19 @@
  * @module scripts/lib/spawn-child
  */
 
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resolveResourcePolicy } from './resource-policy.mjs'
+import { ownedDescendants, superviseTermination } from './process-supervisor.mjs'
+import { runWindowsJob } from './windows-job.mjs'
+import { nodeOptionsWith } from './node-options.mjs'
 
 const IS_WINDOWS = process.platform === 'win32'
+const TRACKING_HOOK = fileURLToPath(new URL('./process-tracking-hook.cjs', import.meta.url))
 
 /**
  * Whether leftovers are reaped.
@@ -25,40 +35,16 @@ export function cleanupEnabled() {
   return process.env.DSH_PROCESS_CLEANUP !== '0' && process.env.DSH_PROCESS_CLEANUP !== 'false'
 }
 
-function groupAlive(pid) {
-  try {
-    process.kill(-pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
 
 /**
  * Terminate a spawned child's process group.
  * @param pid - the child's pid (its process-group id on POSIX).
  * @param graceMs - time between SIGTERM and SIGKILL.
  */
-export async function terminateGroup(pid, graceMs = 250) {
-  if (IS_WINDOWS) {
-    await new Promise(resolve => {
-      execFile('taskkill.exe', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }, () => resolve())
-    })
-    return
-  }
-  if (!groupAlive(pid)) return
-  try {
-    process.kill(-pid, 'SIGTERM')
-  } catch {
-    return
-  }
-  await new Promise(resolve => setTimeout(resolve, graceMs))
-  if (!groupAlive(pid)) return
-  try {
-    process.kill(-pid, 'SIGKILL')
-  } catch {
-    // Exited between the check and the signal.
-  }
+export async function terminateGroup(pid, graceMs = resolveResourcePolicy().cleanupGraceMs, descendants = []) {
+  const result = await superviseTermination(pid, { graceMs, descendants })
+  if (!result.ok) throw new Error(`[process] cleanup failed for pid ${pid}: ${result.survivors.join(', ') || result.reason}`)
+  return result
 }
 
 /**
@@ -75,14 +61,26 @@ export async function runCommand(command, args, options = {}) {
     cwd = process.cwd(),
     env = process.env,
     stdio = 'inherit',
-    timeoutMs,
+    timeoutMs = resolveResourcePolicy().timeoutMs,
     cleanup = cleanupEnabled(),
     shell = IS_WINDOWS && /\.cmd$/iu.test(command),
     onSpawn,
+    signal,
   } = options
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[process] invalid timeout ${timeoutMs}`)
+  if (IS_WINDOWS && shell) {
+    const result = await runWindowsJob(command, args, { cwd, env, stdio, timeoutMs, onSpawn, signal })
+    if (result.interrupted !== undefined) throw new Error(`${command} interrupted by ${result.interrupted}`)
+    return result
+  }
+  const inheritedTracking = env.DSH_PROCESS_TRACKING_FILE
+  const trackingDirectory = cleanup && !IS_WINDOWS && inheritedTracking === undefined ? mkdtempSync(join(tmpdir(), 'dsh-process-')) : undefined
+  const trackingFile = trackingDirectory === undefined ? undefined : join(trackingDirectory, 'children')
+  const effectiveTracking = inheritedTracking ?? trackingFile
+  const trackingHook = effectiveTracking === undefined ? undefined : TRACKING_HOOK
   const child = spawn(command, args, {
     cwd,
-    env,
+    env: effectiveTracking === undefined ? env : { ...env, DSH_PROCESS_TRACKING_FILE: effectiveTracking, NODE_OPTIONS: nodeOptionsWith(env, trackingHook) },
     stdio,
     detached: !IS_WINDOWS,
     windowsHide: true,
@@ -90,23 +88,90 @@ export async function runCommand(command, args, options = {}) {
   })
   onSpawn?.(child)
   let timer
-  let timedOut = false
+  let interrupted
+  const observed = new Map()
+  let sampling
+  let tracking
+  let samplingError
+  let cleanupPromise
+  const cleanupObserved = () => {
+    cleanupPromise ??= terminateGroup(child.pid, undefined, [...observed.values()])
+    return cleanupPromise
+  }
+  const recordDescendants = () => {
+    if (!cleanup || child.pid === undefined) return Promise.resolve()
+    const recordTracked = () => {
+      if (trackingFile === undefined) return
+      try {
+        for (const line of readFileSync(trackingFile, 'utf8').split('\n')) {
+          const pid = Number(line)
+          if (Number.isInteger(pid) && pid > 0 && !observed.has(pid)) observed.set(pid, { pid })
+        }
+      } catch (error) { if (error?.code !== 'ENOENT') samplingError = error }
+    }
+    recordTracked()
+    if (sampling === undefined) {
+      sampling = ownedDescendants(child.pid).then(rows => {
+        for (const row of rows) observed.set(row.pid, row)
+        recordTracked()
+      }).catch(error => { samplingError = error }).finally(() => { sampling = undefined })
+    }
+    return sampling
+  }
+  const forward = value => {
+    interrupted = value instanceof Event ? (value.target?.reason?.name === 'AbortError' ? 'cancelled' : 'SIGTERM') : value
+    if (child.pid !== undefined) {
+      void cleanupObserved().catch(() => {})
+      void recordDescendants()
+    }
+  }
+  const onSigint = () => forward('SIGINT')
+  const onSigterm = () => forward('SIGTERM')
+  process.once('SIGINT', onSigint)
+  process.once('SIGTERM', onSigterm)
+  const sampleTimer = cleanup ? setInterval(() => { void recordDescendants() }, 500) : undefined
+  let finishing
+  const finish = () => {
+    finishing ??= (async () => {
+    clearTimeout(timer)
+    if (sampleTimer !== undefined) clearInterval(sampleTimer)
+    await tracking
+    signal?.removeEventListener('abort', forward)
+    process.removeListener('SIGINT', onSigint)
+    process.removeListener('SIGTERM', onSigterm)
+    if (cleanup && child.pid !== undefined) {
+      await recordDescendants()
+      await cleanupObserved()
+      await recordDescendants()
+      cleanupPromise = undefined
+      await cleanupObserved()
+    }
+    if (trackingDirectory !== undefined) rmSync(trackingDirectory, { recursive: true, force: true })
+    if (samplingError !== undefined) throw samplingError
+    })()
+    return finishing
+  }
   try {
+    if (signal?.aborted) forward(signal.reason?.name === 'AbortError' ? 'cancelled' : 'SIGTERM')
+    tracking = recordDescendants()
     const result = await new Promise((resolve, reject) => {
       child.once('error', reject)
-      child.once('close', (code, signal) => resolve({ code, signal }))
-      if (timeoutMs !== undefined) {
-        timer = setTimeout(() => {
-          timedOut = true
-          void terminateGroup(child.pid ?? 0)
-        }, timeoutMs)
-      }
+      child.once('close', (code, exitSignal) => resolve({ code, signal: exitSignal }))
+      child.once('exit', () => {
+        // The root is exiting now: start cleanup from the ownership snapshot
+        // before reparenting hides its descendants from later process tables.
+        if (cleanup && child.pid !== undefined) void recordDescendants().then(() => cleanupObserved()).catch(() => {})
+      })
+      timer = setTimeout(() => forward('timeout'), timeoutMs)
+      signal?.addEventListener('abort', forward, { once: true })
     })
-    if (timedOut) throw new Error(`${command} ${args.join(' ')} timed out after ${timeoutMs} ms`)
-    return { code: result.code ?? (result.signal === null ? 0 : 1), signal: result.signal }
+    if (interrupted === 'timeout') throw new Error(`${command} ${args.join(' ')} timed out after ${timeoutMs} ms`)
+    if (interrupted !== undefined) throw new Error(`${command} ${args.join(' ')} interrupted by ${interrupted}`)
+    const outcome = { code: result.code ?? (result.signal === null ? 0 : 1), signal: result.signal }
+    await finish()
+    return outcome
   } finally {
-    clearTimeout(timer)
-    if (cleanup && child.pid !== undefined) await terminateGroup(child.pid)
+    await finish()
   }
 }
 
@@ -135,6 +200,7 @@ export function runPnpmScript(script, extraArgs = [], options = {}) {
  * @returns the child result.
  */
 export function runLocalBin(name, args, options = {}) {
-  const binary = IS_WINDOWS ? `${name}.cmd` : name
+  if (name === 'pnpm') return runCommand(name, args, { shell: IS_WINDOWS, ...options })
+  const binary = resolve(options.cwd ?? process.cwd(), 'node_modules', '.bin', IS_WINDOWS ? `${name}.cmd` : name)
   return runCommand(binary, args, { shell: IS_WINDOWS, ...options })
 }

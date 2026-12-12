@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 4b547471cf55565541146300e8b8426c6e689a6f2520d26530833bc5a7e75170
+source_sha256: 31d7438de4f484e09af45f06887ea8eb53cfa61ac78e021bcd9c63141c74b94c
 ---
 
 # Contracts
@@ -26,6 +26,7 @@ This directory holds stable behavior contracts and their executable verification
 - [Worktree contract](./worktree.md): read-only discovery, candidate ownership, explicit registration, prompt lifecycle, main-checkout authorization, and dedicated cleanup.
 - [Auto Review contract](./auto-review.md): default-off activation, the exact joint contract, read-only context, reviewer instruction isolation, and fallback.
 - [OPS compatibility contract](./ops-compatibility.md): default-off activation, version scope, conservative refusals, execution-protection lifecycle, and deferred scope.
+- [Engineering resource governance contract](./engineering-resource-governance.md): task registration, shared budgets, bounded processing, owned process cleanup, evidence identity, and baseline acceptance.
 
 The stable client-interaction invariants are owned by the root registry contract (panel authority and endpoint shapes) and the Files browsing contract (takeover and invalidation); the remaining UI entry, width, and localization details belong to architecture, ADRs, and user guides. Session/Workspace identity is owned by the local authorization contract and the domain model, and compatibility by INV-LOCAL-008 / INV-REMOTE-003 plus the reference documents.
 

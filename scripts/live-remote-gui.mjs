@@ -25,9 +25,9 @@
  *
  * @module scripts/live-remote-gui
  */
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, chmodSync, cpSync, createReadStream, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { createChecker } from './lib/check.mjs'
@@ -39,7 +39,7 @@ import {
   liveRemoteFixturePopulateScript,
   validLiveRemoteFixtureBase,
 } from './lib/live-remote-fixture.mjs'
-import { assertIsolatedHome, captureDsh, installPluginProfile, loadRuntimeModule, REPO_ROOT, runtimeRequire } from './lib/dsh-runtime.mjs'
+import { assertIsolatedHome, captureCommand, captureDsh, installPluginProfile, loadRuntimeModule, REPO_ROOT, runtimeRequire } from './lib/dsh-runtime.mjs'
 import { chatCompletionFrames, messagesFrames } from './lib/scripted-model-frames.mjs'
 
 if (process.env.DSH_LIVE_GUI !== '1') {
@@ -180,6 +180,11 @@ function sshAli(script) {
   // The scratch ssh_config reuses the copied managed keypair + known_hosts.
   return execFileSync('/usr/bin/ssh', ['-F', SSH_CONFIG, 'dsh-ali', script], { encoding: 'utf8', timeout: 60_000 })
 }
+const hashFile = async path => {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
+}
 const shot = async (name) => {
   const file = join(EVIDENCE_DIR, name)
   await page.screenshot({ path: file, fullPage: false })
@@ -201,10 +206,10 @@ const dumpDom = async (name) => {
 try {
   // --- build + pack + install -------------------------------------------
   note('building the plugin tree (pnpm build)')
-  const built = spawnSync('pnpm', ['build'], { cwd: REPO_ROOT, encoding: 'utf8' })
-  if (built.status !== 0) throw new Error(`pnpm build failed (${built.error?.message ?? `exit ${built.status}`}):\n${built.stdout}\n${built.stderr}`)
+  const built = await captureCommand('pnpm', ['build'], { cwd: REPO_ROOT, resourceProfile: 'live' })
+  if (built.code !== 0) throw new Error(`pnpm build failed (exit ${built.code}):\n${built.stderr}`)
   const { tarball } = packTarball(PACK_DIR)
-  evidence.tarball = { name: tarball.split('/').pop(), sha256: createHash('sha256').update(readFileSync(tarball)).digest('hex') }
+  evidence.tarball = { name: tarball.split('/').pop(), sha256: await hashFile(tarball) }
   note(`packed ${evidence.tarball.name} (${evidence.tarball.sha256.slice(0, 12)}…)`)
 
   seedCredentialRoot()

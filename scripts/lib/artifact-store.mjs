@@ -1,30 +1,26 @@
 /**
  * Build-once / pack-once artifact store.
  *
- * A full verification flow builds and packs exactly once. The build state lives
- * in `.engineering/build.json`; each packed artifact lives in
- * `.engineering/artifacts/<key>/artifact.tgz` with a manifest. Reuse is only
- * allowed when all of these still match:
+ * Reuse is allowed only after the complete input digest, platform, architecture,
+ * Node version and recorded `lib/` digest match, and (for packing) after the
+ * tarball's SHA-256 and byte count have been verified. Concurrent consumers
+ * share one in-flight build/pack and retain a verified input snapshot, so a
+ * second consumer in the same flow does not hash all inputs again. Each new
+ * top-level operation starts with a fresh input snapshot unless it can join an
+ * in-flight snapshot.
  *
- * - the source/config input digest (everything that changes the artifact);
- * - platform, architecture and Node major/minor;
- * - the recorded `lib/` digest (a manually edited or partially built `lib/`
- *   never satisfies a stale manifest);
- * - the tarball's SHA-256 (pack reuse).
- *
- * `DSH_ARTIFACT_REUSE=0` or `--fresh` is the independent clean-build path: it
- * removes `lib/` and the TypeScript cache before building, and every pack
- * invocation packs again.
+ * Artifacts are retained by recency within `artifactCacheBytes`; an artifact
+ * with active consumers is never evicted. Explicit clean still removes all
+ * derived state.
  *
  * @module scripts/lib/artifact-store
  */
 
 import { createHash } from 'node:crypto'
-import {
-  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
-} from 'node:fs'
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { policyEnvironment, resolveResourcePolicy } from './resource-policy.mjs'
 import { ENGINEERING_ROOT, recordEngineeringEvent } from './engineering-ledger.mjs'
 import { fileSha256, packTarball } from './pack.mjs'
 import { runCommand } from './spawn-child.mjs'
@@ -35,27 +31,13 @@ const BUILD_STATE = join(ENGINEERING_ROOT, 'build.json')
 const ARTIFACT_ROOT = join(ENGINEERING_ROOT, 'artifacts')
 const TMP_ROOT = join(ENGINEERING_ROOT, 'tmp')
 
-/** Files outside the source trees that affect the build or the packed archive. */
 const INPUT_FILES = [
-  'package.json',
-  'pnpm-workspace.yaml',
-  'pnpm-lock.yaml',
-  'tsconfig.json',
-  'tsconfig.host.json',
-  'tsconfig.client.json',
-  'tsconfig.auto-review-current.json',
-  'tsconfig.auto-review-legacy.json',
-  'tsdown.config.ts',
-  'vitest.config.ts',
-  'vitest.panel-browser.config.ts',
-  'vitest.remote-tree-browser.config.ts',
-  'cordis.patch.yml',
-  'README.md',
-  'README.en.md',
-  'CHANGELOG.md',
-  'CHANGELOG.en.md',
-  'LICENSE',
-  'THIRD_PARTY_LICENSE',
+  'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'tsconfig.json',
+  'tsconfig.host.json', 'tsconfig.client.json', 'tsconfig.auto-review-current.json',
+  'tsconfig.auto-review-legacy.json', 'tsdown.config.ts', 'vitest.config.ts',
+  'vitest.panel-browser.config.ts', 'vitest.remote-tree-browser.config.ts',
+  'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md', 'CHANGELOG.en.md',
+  'LICENSE', 'THIRD_PARTY_LICENSE',
 ]
 const INPUT_DIRECTORIES = ['src', 'scripts', 'public', 'locale', 'detail', 'runtime']
 
@@ -80,22 +62,7 @@ function relativePosix(root, file) {
   return relative(root, file).split(sep).join('/')
 }
 
-function hashFileList(hash, root, files) {
-  for (const file of files.map(file => relativePosix(root, file)).sort()) {
-    hash.update(file)
-    hash.update('\0')
-    hash.update(readFileSync(join(root, file)))
-    hash.update('\0')
-  }
-  return hash.digest('hex')
-}
-
-/**
- * Digest of every input that can change the built or packed artifact.
- * @param repoRoot - checkout root.
- * @returns lowercase hex digest.
- */
-export function computeInputDigest(repoRoot = REPO_ROOT) {
+function inputFiles(repoRoot) {
   const files = []
   for (const file of INPUT_FILES) {
     if (existsSync(join(repoRoot, file))) files.push(join(repoRoot, file))
@@ -103,28 +70,43 @@ export function computeInputDigest(repoRoot = REPO_ROOT) {
   for (const directory of INPUT_DIRECTORIES) {
     for (const file of walk(repoRoot, join(repoRoot, directory))) {
       const rel = relativePosix(repoRoot, file)
-      if (rel.startsWith('scripts/ssh-broker/')) continue
-      files.push(file)
+      if (!rel.startsWith('scripts/ssh-broker/')) files.push(file)
     }
   }
-  return hashFileList(createHash('sha256'), repoRoot, files)
+  return files
 }
 
-/**
- * Digest of a built directory; file names and bytes both matter.
- * @param directory - e.g. `lib/`.
- * @returns lowercase hex digest.
- */
-export function computeDirectoryDigest(directory) {
+async function hashStream(hash, file) {
+  const input = createReadStream(file)
+  try {
+    for await (const chunk of input) hash.update(chunk)
+  } finally {
+    input.destroy()
+  }
+}
+
+async function hashFileListStreaming(hash, root, files) {
+  for (const file of files.map(file => relativePosix(root, file)).sort()) {
+    hash.update(file)
+    hash.update('\0')
+    await hashStream(hash, join(root, file))
+    hash.update('\0')
+  }
+  return hash.digest('hex')
+}
+
+/** Digest every input file without retaining file bodies. */
+export async function computeInputDigest(repoRoot = REPO_ROOT) {
+  return hashFileListStreaming(createHash('sha256'), repoRoot, inputFiles(repoRoot))
+}
+
+/** Digest a built directory; names and bytes both matter. */
+export async function computeDirectoryDigest(directory) {
   if (!existsSync(directory)) return ''
-  return hashFileList(createHash('sha256'), directory, walk(directory))
+  return hashFileListStreaming(createHash('sha256'), directory, walk(directory))
 }
 
-/**
- * Stable key for one input/platform/Node combination.
- * @param inputDigest - `computeInputDigest()`.
- * @returns lowercase hex key.
- */
+/** Stable key for one input/platform/Node combination. */
 export function artifactKey(inputDigest, {
   platform = process.platform,
   arch = process.arch,
@@ -146,9 +128,13 @@ function readJson(file) {
 
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true })
-  const temporary = `${file}.${process.pid}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`)
-  renameSync(temporary, file)
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  try {
+    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`)
+    renameSync(temporary, file)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
 }
 
 /** Read the current build manifest, if any. */
@@ -156,50 +142,185 @@ export function readBuildState() {
   return readJson(BUILD_STATE)
 }
 
-/**
- * Metadata of the reusable artifact, without building.
- * @param policy - resolved resource policy.
- * @returns `{ key, inputDigest, reusable, manifest }`.
- */
-export function inspectArtifact(policy) {
-  const inputDigest = computeInputDigest()
-  const key = artifactKey(inputDigest)
-  const manifest = readBuildState()
-  const libDigest = computeDirectoryDigest(join(REPO_ROOT, 'lib'))
-  const reusable = policy.artifactReuse && manifest?.key === key
-    && manifest?.inputDigest === inputDigest && libDigest !== '' && manifest?.libDigest === libDigest
-  return { key, inputDigest, libDigest, reusable, manifest }
+const inputPromises = new Map()
+const buildPromises = new Map()
+const packPromises = new Map()
+const activeArtifacts = new Map()
+
+async function verifiedInputDigest() {
+  const existing = inputPromises.get(REPO_ROOT)
+  if (existing !== undefined) {
+    const pending = existing.promise
+    return pending.then(digest => {
+      if (inputPromises.get(REPO_ROOT)?.promise === pending) existing.completed = true
+      return digest
+    })
+  }
+  const snapshot = { completed: false, promise: undefined }
+  snapshot.promise = computeInputDigest(REPO_ROOT)
+  inputPromises.set(REPO_ROOT, snapshot)
+  void snapshot.promise.catch(() => {
+    if (inputPromises.get(REPO_ROOT) === snapshot) inputPromises.delete(REPO_ROOT)
+  })
+  return snapshot.promise.then(digest => {
+    snapshot.completed = true
+    return digest
+  })
 }
 
-function stageEnvironment(policy) {
+async function freshInputDigest() {
+  if (inputPromises.get(REPO_ROOT)?.completed) inputPromises.delete(REPO_ROOT)
+  return verifiedInputDigest()
+}
+
+function platformArchNode() {
   return {
-    ...process.env,
-    DSH_ARTIFACT_REUSE: policy.artifactReuse ? '1' : '0',
-    DSH_PROCESS_CLEANUP: policy.processCleanup ? '1' : '0',
+    platform: process.platform,
+    arch: process.arch,
+    node: process.versions.node.split('.').slice(0, 2).join('.'),
   }
 }
 
-/**
- * Build once (or reuse the recorded build).
- *
- * Stages are separate Node processes, launched one after another: declarations,
- * JavaScript bundle, declaration-artifact verification. No stage shares the
- * previous stage's heap, so peak memory is the largest stage, not their sum.
- *
- * @param options - `{ fresh, policy }`.
- * @returns `{ key, inputDigest, libDigest, manifest, reused, seconds }`.
- */
-export async function ensureBuild({ fresh = false, policy }) {
+function sameManifestRuntime(manifest, key, inputDigest, libDigest) {
+  const identity = platformArchNode()
+  return manifest?.key === key && manifest?.inputDigest === inputDigest
+    && manifest?.platform === identity.platform && manifest?.arch === identity.arch
+    && manifest?.node?.split('.')[0] === identity.node.split('.')[0]
+    && manifest?.node?.split('.')[1] === identity.node.split('.')[1]
+    && libDigest !== '' && manifest?.libDigest === libDigest
+}
+
+function stageEnvironment(policy) {
+  return { ...process.env, ...policyEnvironment(policy) }
+}
+
+function artifactId(key) {
+  return key.slice(0, 16)
+}
+
+function artifactDirectory(key) {
+  // pnpm encodes the absolute source path into its store index filename. A
+  // 64-character key here exceeds NAME_MAX on common filesystems; the full
+  // key remains in pack.json and is checked before reuse.
+  return join(ARTIFACT_ROOT, artifactId(key))
+}
+
+function artifactBytes(directory) {
+  let total = 0
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    total += entry.isDirectory() ? artifactBytes(path) : statSync(path).size
+  }
+  return total
+}
+
+function enforceArtifactBudget(policy, protectedKey) {
+  const budget = policy.artifactCacheBytes
+  if (!Number.isSafeInteger(budget) || budget < 1) throw new Error('[artifact-store] artifactCacheBytes must be a positive integer')
+  if (!existsSync(ARTIFACT_ROOT)) return
+  let total = 0
+  const rows = []
+  for (const entry of readdirSync(ARTIFACT_ROOT, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const directory = join(ARTIFACT_ROOT, entry.name)
+    const stat = statSync(directory)
+    const row = { key: entry.name, directory, bytes: artifactBytes(directory), mtime: stat.mtimeMs }
+    rows.push(row)
+    total += row.bytes
+  }
+  rows.sort((a, b) => b.mtime - a.mtime)
+  for (const row of rows) {
+    if (total <= budget) break
+    if (row.key === artifactId(protectedKey) || activeArtifacts.has(row.key) || existsSync(lockPath('active', row.key))) continue
+    rmSync(row.directory, { recursive: true, force: true })
+    total -= row.bytes
+  }
+}
+
+function lockPath(kind, key) {
+  return join(TMP_ROOT, `${kind}-${key}.lock`)
+}
+
+async function acquireLock(kind, key) {
+  mkdirSync(TMP_ROOT, { recursive: true })
+  const file = lockPath(kind, key)
+  while (true) {
+    let descriptor
+    let owner
+    let descriptorClosed = false
+    try {
+      descriptor = openSync(file, 'wx')
+      owner = `${process.pid}\n`
+      writeFileSync(descriptor, owner)
+      closeSync(descriptor)
+      descriptorClosed = true
+      return () => {
+        try {
+          if (readFileSync(file, 'utf8') === owner) rmSync(file, { force: true })
+        } catch { /* another process may have recovered it */ }
+      }
+    } catch (error) {
+      if (descriptor !== undefined && !descriptorClosed) {
+        try { closeSync(descriptor) } catch { /* already closed */ }
+        try { rmSync(file, { force: true }) } catch { /* best effort cleanup of an incomplete lock */ }
+      }
+      if (error?.code !== 'EEXIST') throw error
+      try {
+        owner = readFileSync(file, 'utf8')
+      } catch (missing) {
+        if (missing?.code === 'ENOENT') continue
+        throw missing
+      }
+      if (!lockOwnerAlive(owner)) throw new Error(`[artifact-store] cache lock owner is not running or could not be verified: ${file}`)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+}
+
+function lockOwnerAlive(owner) {
+  const pid = Number(owner.trim())
+  if (!Number.isSafeInteger(pid) || pid < 1) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (error?.code === 'EPERM') return true
+    if (error?.code === 'ESRCH') return false
+    throw error
+  }
+}
+
+/** Retain a tarball against disk-budget eviction until the returned release runs. */
+export function retainArtifact(key) {
+  const lock = lockPath('active', artifactId(key))
+  mkdirSync(TMP_ROOT, { recursive: true })
+  mkdirSync(lock)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    rmSync(lock, { recursive: true, force: true })
+  }
+}
+
+export async function inspectArtifactSnapshot({ policy = resolveResourcePolicy(), inputDigest } = {}) {
+  const digest = inputDigest ?? await freshInputDigest()
+  const key = artifactKey(digest, platformArchNode())
+  const manifest = readBuildState()
+  const libDigest = await computeDirectoryDigest(join(REPO_ROOT, 'lib'))
+  const reusable = policy.artifactReuse && sameManifestRuntime(manifest, key, digest, libDigest)
+  return { key, inputDigest: digest, libDigest, reusable, manifest }
+}
+
+async function ensureBuildWithSnapshot({ fresh = false, policy, inputDigest }) {
   if (policy === undefined) throw new Error('[artifact-store] a resolved resource policy is required')
   const started = Date.now()
-  const inputDigest = computeInputDigest()
-  const key = artifactKey(inputDigest)
+  const key = artifactKey(inputDigest, platformArchNode())
   const existing = readBuildState()
   const libDirectory = join(REPO_ROOT, 'lib')
-  const existingLibDigest = computeDirectoryDigest(libDirectory)
+  const existingLibDigest = await computeDirectoryDigest(libDirectory)
 
-  if (!fresh && policy.artifactReuse && existing?.key === key && existing?.inputDigest === inputDigest
-    && existingLibDigest !== '' && existing?.libDigest === existingLibDigest) {
+  if (!fresh && policy.artifactReuse && sameManifestRuntime(existing, key, inputDigest, existingLibDigest)) {
     const seconds = Math.round((Date.now() - started) / 1000)
     recordEngineeringEvent('build', { result: 'reused', key, libDigest: existingLibDigest, seconds })
     return { key, inputDigest, libDigest: existingLibDigest, manifest: existing, reused: true, seconds }
@@ -223,7 +344,7 @@ export async function ensureBuild({ fresh = false, policy }) {
     if (result.code !== 0) throw new Error(`[artifact-store] build stage ${stage.name} exited ${result.code}`)
   }
 
-  const libDigest = computeDirectoryDigest(libDirectory)
+  const libDigest = await computeDirectoryDigest(libDirectory)
   if (libDigest === '') throw new Error('[artifact-store] the build produced no lib/ artifacts')
   const seconds = Math.round((Date.now() - started) / 1000)
   const manifest = {
@@ -242,52 +363,103 @@ export async function ensureBuild({ fresh = false, policy }) {
   return { key, inputDigest, libDigest, manifest, reused: false, seconds }
 }
 
-function artifactDirectory(key) {
-  return join(ARTIFACT_ROOT, key)
+export async function ensureBuild({ fresh = false, policy = resolveResourcePolicy() } = {}) {
+  return ensureBuildSnapshot({ fresh, policy, inputDigest: await freshInputDigest() })
 }
 
-/**
- * Pack once (or reuse the verified tarball for the same build key).
- *
- * A `fresh` build still packs once per verification flow: the first consumer
- * packs and the second reuses that tarball. `DSH_ARTIFACT_REUSE=0` is the
- * explicit "pack every time" mode. is intentionally not exposed: within one verification flow
- * a clean build still packs once, and the second consumer reuses that tarball.
- * Setting `DSH_ARTIFACT_REUSE=0` is the explicit "pack every time" mode.
- *
- * @param options - `{ policy }`.
- * @returns `{ key, tarball, sha256, bytes, reused, build }`.
- */
-export async function ensureTarball({ policy }) {
-  const build = await ensureBuild({ policy })
+async function ensureBuildSnapshot({ fresh = false, policy, inputDigest }) {
+  const cacheKey = fresh ? `${inputDigest}:fresh` : inputDigest
+  const existing = buildPromises.get(cacheKey)
+  if (existing !== undefined) return existing
+  const pending = (async () => {
+    const release = await acquireLock(fresh ? 'build-fresh' : 'build', cacheKey)
+    try {
+      return await ensureBuildWithSnapshot({ fresh, policy, inputDigest })
+    } finally {
+      release()
+    }
+  })()
+  buildPromises.set(cacheKey, pending)
+  try {
+    return await pending
+  } finally {
+    buildPromises.delete(cacheKey)
+  }
+}
+
+async function verifyTarballFile(tarball, existing) {
+  const stat = statSync(tarball)
+  const [sha256, actualBytes] = await Promise.all([fileSha256(tarball), stat.size])
+  if (sha256 !== existing.sha256 || actualBytes !== existing.bytes) return undefined
+  return { sha256, bytes: actualBytes }
+}
+
+async function ensureTarballWithSnapshot({ policy, build }) {
+  const releaseArtifact = retainArtifact(build.key)
+  try {
+    return await packArtifactSnapshot({ policy, build })
+  } finally {
+    releaseArtifact()
+  }
+}
+
+async function packArtifactSnapshot({ policy, build }) {
   const directory = artifactDirectory(build.key)
   const manifestFile = join(directory, 'pack.json')
   const tarball = join(directory, 'artifact.tgz')
   const existing = readJson(manifestFile)
+  if (existing !== undefined && (existing.key !== build.key || existing.buildKey !== build.key
+    || existing.inputDigest !== build.inputDigest || existing.libDigest !== build.libDigest
+    || existing.platform !== build.manifest.platform || existing.arch !== build.manifest.arch
+    || existing.node !== build.manifest.node || existing.tarball !== basename(tarball))) {
+    throw new Error(`[artifact-store] artifact manifest identity mismatch at ${manifestFile}`)
+  }
+  const retain = () => activeArtifacts.set(artifactId(build.key), (activeArtifacts.get(artifactId(build.key)) ?? 0) + 1)
+  const release = () => {
+    const count = activeArtifacts.get(artifactId(build.key)) ?? 0
+    if (count <= 1) activeArtifacts.delete(artifactId(build.key))
+    else activeArtifacts.set(artifactId(build.key), count - 1)
+  }
 
   if (policy.artifactReuse && existing?.sha256 !== undefined && existsSync(tarball)
     && existing.buildKey === build.key && existsSync(join(REPO_ROOT, 'lib', 'index.js'))) {
-    const digest = await fileSha256(tarball)
-    if (digest === existing.sha256) {
-      recordEngineeringEvent('pack', { result: 'reused', key: build.key, sha256: digest, bytes: existing.bytes })
-      return { key: build.key, tarball, sha256: digest, bytes: existing.bytes, reused: true, build }
+    const verified = await verifyTarballFile(tarball, existing)
+    if (verified !== undefined) {
+      const now = new Date()
+      try { utimesSync(tarball, now, now) } catch { /* metadata refresh is best effort */ }
+      recordEngineeringEvent('pack', { result: 'reused', key: build.key, sha256: verified.sha256, bytes: verified.bytes })
+      retain()
+      try {
+        return { key: build.key, tarball, sha256: verified.sha256, bytes: verified.bytes, reused: true, build }
+      } finally {
+        release()
+      }
     }
   }
 
   const started = Date.now()
-  const scratch = join(TMP_ROOT, `pack-${process.pid}-${Date.now()}`)
+  const scratch = join(TMP_ROOT, `pack-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
   mkdirSync(scratch, { recursive: true })
   try {
     const packed = packTarball(scratch)
+    const sha256 = await fileSha256(packed.tarball)
+    const bytes = statSync(packed.tarball).size
     mkdirSync(directory, { recursive: true })
-    renameSync(packed.tarball, tarball)
-    const sha256 = await fileSha256(tarball)
-    const bytes = statSync(tarball).size
+    const replacement = join(directory, `artifact.${process.pid}.tmp`)
+    renameSync(packed.tarball, replacement)
+    try {
+      renameSync(replacement, tarball)
+    } finally {
+      rmSync(replacement, { force: true })
+    }
     const manifest = {
       key: build.key,
       buildKey: build.key,
       inputDigest: build.inputDigest,
       libDigest: build.libDigest,
+      platform: build.manifest.platform,
+      arch: build.manifest.arch,
+      node: build.manifest.node,
       tarball: basename(tarball),
       sha256,
       bytes,
@@ -302,12 +474,35 @@ export async function ensureTarball({ policy }) {
   }
 }
 
-/**
- * Remove build state, artifacts, temporary files and the TypeScript cache.
- * Independent of the policy: this is the explicit clean path.
- */
+export async function ensureTarball({ policy = resolveResourcePolicy() } = {}) {
+  const inputDigest = await freshInputDigest()
+  const build = await ensureBuildSnapshot({ policy, inputDigest })
+  enforceArtifactBudget(policy, build.key)
+  const existing = packPromises.get(build.key)
+  if (existing !== undefined) return existing
+  const pending = (async () => {
+    const release = await acquireLock('pack', build.key)
+    try {
+      return await ensureTarballWithSnapshot({ policy, build })
+    } finally {
+      release()
+    }
+  })()
+  packPromises.set(build.key, pending)
+  try {
+    return await pending
+  } finally {
+    packPromises.delete(build.key)
+  }
+}
+
+/** Remove build state, artifacts, temporary files and the TypeScript cache. */
 export function cleanEngineeringState() {
   rmSync(join(REPO_ROOT, 'lib'), { recursive: true, force: true })
   rmSync(join(REPO_ROOT, 'node_modules', '.cache', 'types'), { recursive: true, force: true })
   rmSync(ENGINEERING_ROOT, { recursive: true, force: true })
+  inputPromises.clear()
+  buildPromises.clear()
+  packPromises.clear()
+  activeArtifacts.clear()
 }

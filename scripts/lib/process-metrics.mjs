@@ -18,22 +18,30 @@
 
 import { execFile, spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
+import { once } from 'node:events'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { superviseTermination } from './process-supervisor.mjs'
+import { resolveResourcePolicy } from './resource-policy.mjs'
+import { nodeOptionsWith } from './node-options.mjs'
 
 const IS_WINDOWS = process.platform === 'win32'
 const POSIX_SAMPLE_MS = 250
 const WINDOWS_SAMPLE_MS = 500
 
 /**
- * Parse POSIX `ps -axo pid=,ppid=,rss=` output.
+ * Parse POSIX `ps -axo pid=,ppid=,stat=,rss=` output.
  * @param text - raw stdout.
  * @returns rows of `{ pid, ppid, rssBytes }`; RSS is converted from KiB.
  */
 export function parsePosixProcessTable(text) {
   const rows = []
   for (const line of text.split(/\r?\n/u)) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/u.exec(line)
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s*$/u.exec(line)
     if (match === null) continue
-    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), rssBytes: Number(match[3]) * 1024 })
+    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), state: match[3], rssBytes: Number(match[4]) * 1024 })
   }
   return rows
 }
@@ -97,7 +105,7 @@ export function summarizeProcessTable(rows, rootPid) {
 
 function readPosixTable() {
   return new Promise((resolve, reject) => {
-    execFile('ps', ['-axo', 'pid=,ppid=,rss='], { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+    execFile('ps', ['-axo', 'pid=,ppid=,stat=,rss='], { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
       if (error) reject(error)
       else resolve(parsePosixProcessTable(stdout))
     })
@@ -124,12 +132,13 @@ export function readProcessTable() {
   return IS_WINDOWS ? readWindowsTable() : readPosixTable()
 }
 
-function isAlive(pid) {
+function isAlive(pid, state) {
+  if (state?.startsWith('Z')) return false
   try {
     process.kill(pid, 0)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    return error?.code === 'EPERM'
   }
 }
 
@@ -165,12 +174,23 @@ export async function runMeasured(command, args, options = {}) {
     stdio = 'inherit',
     intervalMs = IS_WINDOWS ? WINDOWS_SAMPLE_MS : POSIX_SAMPLE_MS,
     cleanup = true,
+    graceMs = resolveResourcePolicy().cleanupGraceMs,
     shell = IS_WINDOWS && /\.cmd$/iu.test(command),
   } = options
+  if (env.DSH_RESOURCE_MEASUREMENT_ACTIVE === '1') {
+    const child = spawn(command, args, { cwd, env, stdio, detached: !IS_WINDOWS, windowsHide: true, shell })
+    const [code, signal] = await once(child, 'close')
+    return { exitCode: code ?? 1, signal, wallMs: 0, peakTreeRssBytes: null, peakProcessRssBytes: null, samples: 0, cleanedProcesses: [], observedProcesses: 0, residualProcesses: 0, sampleIntervalMs: intervalMs, nested: true, internalMetrics: { available: false, reason: 'outer measurement owns sampling' } }
+  }
   const started = performance.now()
+  const metricsRoot = mkdtempSync(join(tmpdir(), 'dsh-resource-'))
+  const hook = fileURLToPath(new URL('./resource-metrics-hook.cjs', import.meta.url))
+  const nodeOptions = [env.NODE_OPTIONS, `--require=${hook}`].filter(Boolean).join(' ')
+  const trackingFile = join(metricsRoot, 'children')
+  const trackingHook = fileURLToPath(new URL('./process-tracking-hook.cjs', import.meta.url))
   const child = spawn(command, args, {
     cwd,
-    env,
+    env: { ...env, DSH_RESOURCE_MEASUREMENT_ACTIVE: '1', NODE_OPTIONS: nodeOptionsWith({ NODE_OPTIONS: nodeOptions }, trackingHook), DSH_RESOURCE_METRICS_DIR: metricsRoot, DSH_PROCESS_TRACKING_FILE: trackingFile },
     stdio,
     detached: !IS_WINDOWS,
     windowsHide: true,
@@ -179,8 +199,18 @@ export async function runMeasured(command, args, options = {}) {
   if (child.pid === undefined) throw new Error(`[process-metrics] failed to spawn ${command}`)
 
   const observed = new Map()
+  const descendants = new Map()
+  const recordTracked = () => {
+    try {
+      for (const line of readFileSync(trackingFile, 'utf8').split('\n')) {
+        const pid = Number(line)
+        if (Number.isInteger(pid) && pid > 0) observed.set(pid, (observed.get(pid) ?? 0) + 1)
+      }
+    } catch (error) { if (error?.code !== 'ENOENT') throw error }
+  }
   let peakTreeRssBytes = 0
   let peakProcessRssBytes = 0
+  let peakAtMs = 0
   let samples = 0
   let busy = false
 
@@ -189,14 +219,17 @@ export async function runMeasured(command, args, options = {}) {
     busy = true
     try {
       const rows = await readProcessTable()
+      recordTracked()
       const summary = summarizeProcessTable(rows, child.pid)
       if (summary.pids.length === 0) return
       samples += 1
+      if (summary.treeRssBytes > peakTreeRssBytes) peakAtMs = Math.round(performance.now() - started)
       peakTreeRssBytes = Math.max(peakTreeRssBytes, summary.treeRssBytes)
       peakProcessRssBytes = Math.max(peakProcessRssBytes, summary.processRssBytes)
       for (const pid of summary.pids) {
         if (pid !== child.pid) observed.set(pid, (observed.get(pid) ?? 0) + 1)
       }
+      if (cleanup) for (const row of rows) if (summary.pids.has(row.pid)) descendants.set(row.pid, row)
     } catch {
       // A transient ps/PowerShell failure must not fail the measured command.
     } finally {
@@ -214,23 +247,34 @@ export async function runMeasured(command, args, options = {}) {
   await sample()
 
   const cleanedProcesses = []
-  if (cleanup) {
-    // Only processes observed as descendants are candidates. A pid can have
-    // been reused by an unrelated process between samples; the window is a
-    // few hundred milliseconds, so cleanup stays conservative: SIGTERM, then a
-    // single SIGKILL after a short grace period.
-    const survivors = [...observed.keys()].filter(pid => isAlive(pid))
-    for (const pid of survivors) killProcess(pid, 'SIGTERM')
-    if (survivors.length > 0) {
-      await new Promise(resolve => setTimeout(resolve, 250))
-      for (const pid of survivors) {
-        if (!isAlive(pid)) continue
-        killProcess(pid, 'SIGKILL')
-        cleanedProcesses.push(pid)
-      }
+  let residualProcesses = 0
+  if (cleanup && child.pid !== undefined) {
+    recordTracked()
+    const termination = await superviseTermination(child.pid, { graceMs, descendants: [...descendants.values()] })
+    const residualCandidates = [...observed.keys()].filter(pid => isAlive(pid))
+    const residualDeadline = Date.now() + graceMs
+    while (residualCandidates.length > 0 && Date.now() < residualDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+      for (const pid of residualCandidates) if (!isAlive(pid)) cleanedProcesses.push(pid)
+      residualCandidates.splice(0, residualCandidates.length, ...residualCandidates.filter(pid => isAlive(pid)))
     }
+    for (const pid of residualCandidates) killProcess(pid, 'SIGKILL')
+    // Residuals are measured after termination, not inferred from signals sent.
+    try {
+      const rows = await readProcessTable()
+      const candidates = new Set([child.pid, ...observed.keys(), ...termination.survivors])
+      for (const row of rows) if (descendants.has(row.ppid)) candidates.add(row.pid)
+      residualProcesses = rows.filter(row => candidates.has(row.pid) && isAlive(row.pid, row.state)).length
+    } catch {
+      // An unavailable process table cannot justify a zero-residual claim.
+      residualProcesses = observed.size + 1
+    }
+    if (!termination.ok && residualProcesses === 0) residualProcesses = termination.survivors.length || 1
   }
 
+  const internal = readdirSync(metricsRoot).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(metricsRoot, name), 'utf8')))
+  rmSync(metricsRoot, { recursive: true, force: true })
+  const peak = field => internal.length === 0 ? null : Math.max(...internal.map(item => item[field]))
   return {
     command: [command, ...args].join(' '),
     exitCode: result.code ?? (result.signal === null ? 0 : 1),
@@ -238,9 +282,20 @@ export async function runMeasured(command, args, options = {}) {
     wallMs: Math.round(performance.now() - started),
     peakTreeRssBytes,
     peakProcessRssBytes,
+    peakAtMs,
     samples,
     cleanedProcesses,
     observedProcesses: observed.size + 1,
+    internalMetrics: {
+      processes: internal.length,
+      heapUsedBytes: peak('heapUsedBytes'),
+      heapTotalBytes: peak('heapTotalBytes'),
+      externalBytes: peak('externalBytes'),
+      arrayBufferBytes: peak('arrayBufferBytes'),
+      cpuMs: internal.reduce((sum, item) => sum + (item.cpuMs ?? 0), 0),
+    },
+    residualProcesses,
+    sampleIntervalMs: intervalMs,
   }
 }
 

@@ -25,12 +25,12 @@
  * @module scripts/check-kernel-runner
  */
 
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { captureCommand } from './lib/dsh-runtime.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -107,9 +107,9 @@ async function probeFor(dialect) {
         return { program: launcherPath(), argv: ['--ro', '/', '--rw', '/tmp', '--', 'bash', '-c', 'true'] }
       }
       for (const candidate of LANDLOCK_CANDIDATES) {
-        const found = spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' })
-        const path = found.stdout?.trim() ?? ''
-        if (found.status === 0 && path !== '') {
+        const found = await captureCommand('sh', ['-c', `command -v ${candidate}`], { resourceProfile: 'probe', timeoutMs: 10_000 })
+        const path = found.stdout.trim()
+        if (found.code === 0 && path !== '') {
           return { program: path, argv: ['--ro', '/', '--rw', '/tmp', '--', 'bash', '-c', 'true'] }
         }
       }
@@ -132,7 +132,7 @@ async function probeFor(dialect) {
  * the workspace AND be denied in a sibling directory: a confinement that
  * cannot deny is not a sandbox.
  */
-function probeWindowsAcl() {
+async function probeWindowsAcl() {
   const runner = require.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner')
   const base = mkdtempSync(join(probeParent(), 'kernel-probe-'))
   const workspace = join(base, 'ws')
@@ -141,23 +141,25 @@ function probeWindowsAcl() {
     for (const dir of [workspace, sibling]) mkdirSync(dir)
     const script = target =>
       `require('fs').writeFileSync(${JSON.stringify(join(target, 'probe.txt')).replace(/\\/g, '/')}, 'x')`
-    const run = (target) => spawnSync(process.execPath, [
+    const run = target => captureCommand(process.execPath, [
       runner, '--workspace', workspace, '--temp', tmpdir(), '--mode', 'workspace-write',
       '--', process.execPath, '-e', script(target),
-    ], { encoding: 'utf8', timeout: 60_000 })
-    const inside = run(workspace)
-    if (inside.error !== undefined) return { dialect: 'windows-acl', kind: 'unavailable', detail: String(inside.error.message) }
-    const insideText = `${inside.stderr ?? ''}${inside.stdout ?? ''}`.trim().replace(/\s+/g, ' ')
-    if (inside.status !== 0 || !existsSync(join(workspace, 'probe.txt'))) {
-      return { dialect: 'windows-acl', kind: 'runner-failed', detail: insideText === '' ? `allowed-write exit ${String(inside.status)}` : insideText }
+    ], { timeoutMs: 60_000 })
+    let inside
+    try { inside = await run(workspace) } catch (error) {
+      return { dialect: 'windows-acl', kind: 'unavailable', detail: String(error.message) }
     }
-    const outside = run(sibling)
-    const denied = outside.status !== 0 && !existsSync(join(sibling, 'probe.txt'))
+    const insideText = `${inside.stderr ?? ''}${inside.stdout ?? ''}`.trim().replace(/\s+/g, ' ')
+    if (inside.code !== 0 || !existsSync(join(workspace, 'probe.txt'))) {
+      return { dialect: 'windows-acl', kind: 'runner-failed', detail: insideText === '' ? `allowed-write exit ${String(inside.code)}` : insideText }
+    }
+    const outside = await run(sibling)
+    const denied = outside.code !== 0 && !existsSync(join(sibling, 'probe.txt'))
     if (!denied) {
       return {
         dialect: 'windows-acl',
         kind: 'runner-failed',
-        detail: `the sibling write was NOT denied (exit ${String(outside.status)}); the runner cannot prove confinement`,
+        detail: `the sibling write was NOT denied (exit ${String(outside.code)}); the runner cannot prove confinement`,
       }
     }
     return { dialect: 'windows-acl', kind: 'ok', detail: 'a confined command wrote the workspace and was denied a sibling' }
@@ -171,13 +173,13 @@ async function run(dialect) {
   if (dialect === 'windows-acl') return probeWindowsAcl()
   const probe = await probeFor(dialect)
   if (probe.program === undefined) return { dialect, kind: 'unavailable', detail: probe.missing }
-  const result = spawnSync(probe.program, probe.argv, { encoding: 'utf8', timeout: 20_000 })
-  if (result.error !== undefined) {
-    return { dialect, kind: 'unavailable', detail: String(result.error.message) }
+  let result
+  try { result = await captureCommand(probe.program, probe.argv, { resourceProfile: 'probe', timeoutMs: 20_000 }) } catch (error) {
+    return { dialect, kind: 'unavailable', detail: String(error.message) }
   }
-  if (result.status === 0) return { dialect, kind: 'ok', detail: 'a confined command executed' }
+  if (result.code === 0) return { dialect, kind: 'ok', detail: 'a confined command executed' }
   const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().replace(/\s+/g, ' ')
-  return { dialect, kind: 'runner-failed', detail: detail === '' ? `exit ${String(result.status)}` : detail }
+  return { dialect, kind: 'runner-failed', detail: detail === '' ? `exit ${String(result.code)}` : detail }
 }
 
 const results = []

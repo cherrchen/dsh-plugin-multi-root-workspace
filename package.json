@@ -144,7 +144,7 @@
     "lint": "oxlint",
     "release": "node scripts/bump-version.mjs",
     "pack:check": "node scripts/check-pack.mjs",
-    "smoke": "pnpm smoke:compose && pnpm smoke:behavior && pnpm smoke:journey",
+    "smoke": "node scripts/run-smoke.mjs",
     "smoke:behavior": "node scripts/smoke-behavior.mjs",
     "smoke:compose": "node scripts/smoke-compose.mjs",
     "smoke:journey": "node scripts/smoke-journey.mjs",
@@ -167,7 +167,11 @@
     "build:fresh": "node scripts/build.mjs --fresh",
     "test:browser": "node scripts/run-tests.mjs --groups browser",
     "clean": "node scripts/clean.mjs",
-    "measure:resources": "node scripts/measure-resources.mjs"
+    "measure:resources": "node scripts/measure-resources.mjs",
+    "resources:inventory": "node scripts/check-engineering-registry.mjs --inventory",
+    "resources:check": "node scripts/check-engineering-registry.mjs",
+    "resources:measure": "node scripts/measure-resources.mjs",
+    "resources:gate": "node scripts/check-resource-baseline.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

@@ -23,7 +23,7 @@ date: 2026-12-08
 
 ```sh
 pnpm test                 # 四个 Node 分组，默认 2 workers，重分组串行
-pnpm test:coverage        # 分组原始 V8 覆盖率 → 合并 → 全局与分组阈值
+pnpm test:coverage        # 分组 Istanbul JSON → 有界合并 → 全局门禁 → 报告
 pnpm test:browser         # 两个真实 Chromium 套件（不进入 Node 覆盖率）
 pnpm measure:resources -- --scenario coverage   # 重复资源测量
 pnpm imports:check        # 源码依赖图：解析、运行时环、静态 SSH、optional peer 隔离
@@ -50,7 +50,7 @@ DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 
 阈值是 2026-12-08 基线向下约 1–2 个百分点的下限，不是目标值。平台专有文件（Windows personal/initiator/ACL、`registry-lease-win32`、`wsl-bridge-entry`）与独立进程入口不进入分组阈值；它们由条件 Windows CI、浏览器配置或冒烟覆盖，不能被 Linux 覆盖率 lane 伪造为已测。
 
-`pnpm test:coverage` 不使用单进程全量运行：`scripts/run-tests.mjs` 让 `unit`、`integration`、`e2e`、`runtime` 各自在独立 Vitest 进程中写 `coverage/.raw/<group>/coverage-final.json`，`scripts/merge-coverage.mjs` 按文件累加命中次数后生成最终报告并执行一次门禁。合并前不评估任何分组阈值；任一必需分组失败或原始文件缺失时整条命令失败。`DSH_COVERAGE_MERGE=0` 只保留用于调试的单进程模式，不是验收路径。`DSH_TEST_MAX_WORKERS` 默认 `2`，`DSH_HEAVY_CONCURRENCY` 默认 `1`；提高并发不改变阈值。
+`pnpm test:coverage` 不使用单进程全量运行：`scripts/run-tests.mjs` 让 `unit`、`integration`、`e2e`、`runtime` 各自在独立 Vitest 进程中写 Istanbul `coverage-final.json`（不是原始 V8 执行数据）。`scripts/merge-coverage.mjs` 流式按源文件累加命中次数，执行一次全局门禁，再生成报告；合并前不评估任何分组阈值，任一必需分组失败或原始文件缺失时整条命令失败。`--no-report` 与 `--report-only` 分离渲染阶段，正式验收仍保留 HTML/JSON/summary/LCOV。`DSH_COVERAGE_MERGE=0` 只保留用于调试的单进程模式，不是验收路径。`DSH_TEST_MAX_WORKERS` 默认 `2`，`DSH_HEAVY_CONCURRENCY` 默认 `1`；提高并发不改变阈值。
 
 CI：
 

@@ -4,9 +4,9 @@
  * Uses throwaway keys and an isolated ssh_config; never contacts the user's SSH servers.
  */
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttp } from 'node:http'
 import { createServer as createTcp, Socket } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
@@ -14,7 +14,8 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { packTarball } from './check-pack.mjs'
-import { captureDsh, installPluginProfile, loadRuntimeModule, REPO_ROOT, runtimeRequire } from './lib/dsh-runtime.mjs'
+import { captureCommand, captureDsh, installPluginProfile, loadRuntimeModule, REPO_ROOT, runtimeRequire } from './lib/dsh-runtime.mjs'
+import { terminateGroup } from './lib/spawn-child.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
 import { chatCompletionFrames } from './lib/scripted-model-frames.mjs'
 import { SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-version.ts'
@@ -41,7 +42,12 @@ const workspace = join(run, 'preview-workspace')
 const remote = join(run, 'remote-files')
 const session = 'mrfw-preview-live'
 const endpoint = { sessionId: session, environmentId: 'preview-ssh', rootId: 'remote-root' }
-const execute = (path, args) => execFileSync(path, args, { encoding: 'utf8', timeout: 10_000 }).trim()
+const execute = async (path, args) => (await captureCommand(path, args, { resourceProfile: 'live', timeoutMs: 10_000 })).stdout.trim()
+const hashFile = async path => {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
+}
 const listen = server => new Promise((resolve, reject) => {
   server.once('error', reject)
   server.listen(0, '127.0.0.1', () => resolve(server.address().port))
@@ -94,7 +100,7 @@ try {
 
   const hostKey = join(run, 'keys', 'host')
   const userKey = join(run, 'keys', 'user')
-  for (const key of [hostKey, userKey]) execute('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
+  for (const key of [hostKey, userKey]) await execute('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
   const account = userInfo().username
   const reserved = createTcp()
   const port = await listen(reserved)
@@ -106,7 +112,9 @@ try {
     'UsePAM no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PubkeyAuthentication yes',
     `AuthorizedKeysFile ${userKey}.pub`, 'StrictModes no', 'Subsystem sftp internal-sftp', '',
   ].join('\n'))
-  sshd = spawn(sshdPath, ['-D', '-e', '-f', join(run, 'sshd_config')], { stdio: ['ignore', 'ignore', 'pipe'] })
+  sshd = spawn(sshdPath, ['-D', '-e', '-f', join(run, 'sshd_config')], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+  const sshdDeadline = setTimeout(() => { sshd?.kill('SIGTERM') }, 30 * 60_000)
+  sshdDeadline.unref()
   let daemonLog = ''
   sshd.stderr.on('data', chunk => { daemonLog = (daemonLog + chunk.toString()).slice(-4096) })
   const until = Date.now() + 10_000
@@ -129,7 +137,7 @@ try {
   ].join('\n'), { mode: 0o700 })
   process.env.MRFW_PREVIEW_SSH_CONFIG = config
   process.env.PATH = `${join(run, 'bin')}:${process.env.PATH}`
-  const fingerprint = execute('ssh-keygen', ['-l', '-E', 'sha256', '-f', `${hostKey}.pub`]).split(/\s+/u)[1]
+  const fingerprint = (await execute('ssh-keygen', ['-l', '-E', 'sha256', '-f', `${hostKey}.pub`])).split(/\s+/u)[1]
   const store = join(home, 'storages', 'multi_root_workspace.remote-personal.json')
   const environment = {
     identityId: randomUUID(), displayName: 'Loopback SFTP',
@@ -157,7 +165,7 @@ try {
   ] }), { mode: 0o600 })
 
   const { tarball } = packTarball(join(run, 'pack'))
-  evidence.tarSha256 = createHash('sha256').update(readFileSync(tarball)).digest('hex')
+  evidence.tarSha256 = await hashFile(tarball)
   assert.equal(await installPluginProfile('web', home, tarball), 0)
   const sshPeerNames = ['dsh-ssh', 'dsh-fs-ssh', 'dsh-subprocess-ssh', 'dsh-sandbox-ssh']
   const peers = await captureDsh([
@@ -170,8 +178,11 @@ try {
   ].join('\n'))
 
   model = createHttp((req, res) => {
+    let bodyBytes = 0
+    req.on('data', chunk => { bodyBytes += chunk.length })
     req.resume()
     req.on('end', () => {
+      if (bodyBytes > 8 * 1024 * 1024) { res.writeHead(413); res.end(); return }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       for (const frame of chatCompletionFrames(undefined, 'preview-test', 'preview-test-response')) res.write(frame)
       res.end()
@@ -505,8 +516,8 @@ try {
     check('the native handoff suggests the sanitized Unicode basename', download.suggestedFilename() === bigName)
     const savedFile = join(artifacts, `downloaded-${bigName}`)
     await download.saveAs(savedFile)
+    const actualSha = await hashFile(savedFile)
     const savedBytes = readFileSync(savedFile)
-    const actualSha = createHash('sha256').update(savedBytes).digest('hex')
     check('downloaded bytes verify against the fixture sha256',
       actualSha === createHash('sha256').update(bigBytes).digest('hex'),
       { bytes: savedBytes.length, sha256: actualSha })
@@ -637,6 +648,8 @@ try {
   await context?.fiber.dispose()
   model?.close()
   sshd?.kill()
+  clearTimeout(sshdDeadline)
+  if (sshd?.pid !== undefined) await terminateGroup(sshd.pid).catch(() => {})
   process.chdir(REPO_ROOT)
   rmSync(run, { recursive: true, force: true })
 }

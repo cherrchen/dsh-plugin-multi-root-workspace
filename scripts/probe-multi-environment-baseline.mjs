@@ -3,7 +3,6 @@
  * reads deployment configuration, or changes the compatibility contract.
  * Run after `pnpm build`. Raw reports live under ignored .dsh-smoke/.
  */
-import { spawn } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,9 +11,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parse, stringify } from 'yaml'
-import { captureDsh, ensureProfileCopyImport, installPluginProfile, REPO_ROOT, resolveScratchHome, runtimeRequire, loadRuntimeModule } from './lib/dsh-runtime.mjs'
+import { captureDsh, ensureProfileCopyImport, installPluginProfile, REPO_ROOT, resolveScratchHome, runtimeRequire, loadRuntimeModule, runtimeTimeout } from './lib/dsh-runtime.mjs'
 import { baselineRuntime, baselineSource, sha256 as digest } from './lib/baseline-identity.mjs'
 import { baselineProfilePatch } from './lib/baseline-profile-patch.mjs'
+import { runCommand } from './lib/spawn-child.mjs'
 
 const { values } = parseArgs({ options: { upstream: { type: 'string' }, 'local-facade': { type: 'boolean' }, help: { type: 'boolean' } } })
 if (values.help) {
@@ -26,6 +26,11 @@ const rootStates = g1 ? ['empty', 'local'] : ['none']
 const label = (kind, profile, applyPatch, roots) => `${kind}-${profile}-patch-${applyPatch}${roots === 'none' ? '' : `-roots-${roots}`}`
 mkdirSync(join(REPO_ROOT, '.dsh-smoke'), { recursive: true })
 const output = mkdtempSync(join(REPO_ROOT, '.dsh-smoke', `multi-environment-${g1 ? 'g1' : 'g0'}-`))
+const controller = new AbortController()
+let interrupted = false
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => { interrupted = true; controller.abort(new Error(`interrupted by ${signal}`)) })
+}
 const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
 let runtime
 const sshPackages = ['@deepseek-ai/dsh-ssh', '@deepseek-ai/dsh-fs-ssh', '@deepseek-ai/dsh-subprocess-ssh', '@deepseek-ai/dsh-sandbox-ssh']
@@ -56,8 +61,9 @@ async function check(label, args) {
   const fd = openSync(file, 'w')
   console.log(`[${report.gate}] ${label}`)
   try {
-    const child = spawn(process.execPath, args, { cwd: REPO_ROOT, stdio: ['ignore', fd, fd] })
-    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', code => resolve(code ?? 1)) })
+    const { code } = await runCommand(process.execPath, args, {
+      cwd: REPO_ROOT, stdio: ['ignore', fd, fd], timeoutMs: runtimeTimeout('probe'), signal: controller.signal,
+    })
     report.checks.push({ label, command: ['node', ...args], code, log: `${label}.log` })
     save()
     if (code !== 0) throw new Error(`${label} failed; see ${file}`)
@@ -150,7 +156,7 @@ try {
   }
   report.status = 'local-baseline-recorded'
 } catch (error) {
-  report.status = 'failed'
+  report.status = interrupted ? 'interrupted' : 'failed'
   report.failure = error.message
   process.exitCode = 1
 } finally {

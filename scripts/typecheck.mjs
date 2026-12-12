@@ -13,6 +13,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCommand } from './lib/spawn-child.mjs'
+import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const TSC = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc')
@@ -27,12 +28,13 @@ for (const [project, cache] of projects) {
   console.log(`[typecheck] ${project}`)
   const result = await runCommand(process.execPath, [
     TSC, '-p', project, '--noEmit', '--pretty', 'false', '--tsBuildInfoFile', join(CACHE, cache),
-  ], { cwd: REPO_ROOT })
+  ], { cwd: REPO_ROOT, timeoutMs: resolveResourcePolicy().timeoutMs })
   if (result.code !== 0) process.exit(result.code)
 }
 
 const autoReview = await runCommand(process.execPath, [join(REPO_ROOT, 'scripts', 'build-auto-review.mjs')], {
   cwd: REPO_ROOT,
   env: { ...process.env, DSH_TYPECHECK_ONLY: '1' },
+  timeoutMs: resolveResourcePolicy().timeoutMs,
 })
 process.exit(autoReview.code)

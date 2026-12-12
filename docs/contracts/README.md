@@ -25,6 +25,7 @@ date: 2026-12-08
 - [Worktree 合同](./worktree.md)：只读发现、候选归属、显式登记、提示生命周期、主 checkout 授权与专用清理。
 - [Auto Review 合同](./auto-review.md)：默认关闭、精确联合合同、只读上下文、reviewer 指令隔离与回退。
 - [OPS 兼容合同](./ops-compatibility.md)：默认关闭、版本范围、保守拒绝、执行保护生命周期与延期范围。
+- [工程资源治理合同](./engineering-resource-governance.md)：任务登记、统一预算、有界处理、进程回收所有权、证据身份与基线接受边界。
 
 客户端交互的稳定不变量已分别由根注册表（面板权威与端点形状）与 Files 浏览（接管与失效）拥有；其余 UI 入口、宽度与本地化细节由架构、ADR 与用户指南承载。Session/Workspace 身份由本地授权合同与领域模型承载，Compatibility 由 INV-LOCAL-008 / INV-REMOTE-003 与参考文档承载。
 

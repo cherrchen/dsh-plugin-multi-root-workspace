@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: bbbfab80f23ad2eda17d47f56424d09ce8b7f0dfa419c9a3ae2154351bab6118
+source_sha256: ef2dda8d4ecdbbfe92d7532a4e84c7863a56db3a51468b20b4b2d79bba29a24e
 ---
 
 # Development
@@ -20,7 +20,8 @@ This directory holds development, testing, build, and release procedures. It ans
 
 - [Build, test, and release gates](./build-test-release.md): current commands, build/test order, gate responsibilities, and failure handling.
 - [Verification gates](./verification-gates.md): coverage thresholds, grouped collection and merge, import-graph checks, Agent test output, browser suites, and CI lanes.
-- [Engineering resource governance](../reference/engineering-resource-governance.md): the shared concurrency policy, build stages, test groups, coverage merge, artifact reuse, and resource measurement entry.
+- [Engineering resource governance](../reference/engineering-resource-governance.md): the task registry, shared resource policy, process/evidence lifecycle, artifact reuse, and baseline gates.
+- [Resource measurement guide](./resource-measurement.md): task scenarios, resource identity, sampling limits, candidate baselines, and regression gates.
 - [Release workflow](./release-workflow.md): release preparation, version bump, tags, npm publishing, and GitHub Release.
 - [Historical archive index](../reference/historical-archive.md): fixed-commit entry point for the old development workflow; current commands, gates, and upgrade flow follow the documents above.
 

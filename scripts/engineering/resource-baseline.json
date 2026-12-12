@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "scope": "engineering resource governance",
+  "baselines": [
+    {
+      "id": "historical-c258c026",
+      "kind": "historical",
+      "commit": "c258c02630b493e187a11e8984d2c4b475925c74",
+      "acceptance": "historical",
+      "record": "docs/reports/2026-12-11-engineering-resource-governance.md",
+      "measurements": {
+        "build-cold": {
+          "peakTreeRssBytes": 1060683776
+        },
+        "build-incremental": {
+          "peakTreeRssBytes": 957329408
+        },
+        "test": {
+          "peakTreeRssBytes": 1680044032
+        }
+      }
+    },
+    {
+      "id": "previous-7bf5331",
+      "kind": "previous-recorded",
+      "commit": "7bf533147ef04382df6e5853789f511c439eb038",
+      "acceptance": "recorded-not-maintainer-accepted",
+      "record": "docs/reports/2026-12-11-engineering-resource-governance.md",
+      "measurements": {
+        "build-cold": {
+          "peakTreeRssBytes": 656023552
+        },
+        "build-incremental": {
+          "peakTreeRssBytes": 238788608
+        },
+        "test": {
+          "peakTreeRssBytes": 949407360
+        },
+        "coverage": {
+          "peakTreeRssBytes": 886888960
+        },
+        "verify": {
+          "peakTreeRssBytes": 978984960
+        }
+      }
+    },
+    {
+      "id": "current-candidate-7bf5331",
+      "kind": "candidate",
+      "commit": "7bf533147ef04382df6e5853789f511c439eb038",
+      "acceptance": "pending-maintainer-review",
+      "measurements": {
+        "docs": {
+          "peakTreeRssBytes": 131866624
+        },
+        "docs-agents": {
+          "peakTreeRssBytes": 950272
+        },
+        "imports": {
+          "peakTreeRssBytes": 631768268
+        },
+        "lint": {
+          "peakTreeRssBytes": 2359296
+        },
+        "coverage-merge": {
+          "peakTreeRssBytes": 241434624
+        },
+        "packed-types": {
+          "peakTreeRssBytes": 443984281
+        },
+        "typecheck": {
+          "peakTreeRssBytes": 436207616
+        },
+        "test-agent": {
+          "peakTreeRssBytes": 224597964
+        },
+        "package-manager-startup": {
+          "peakTreeRssBytes": 248551219
+        },
+        "verify": {
+          "peakTreeRssBytes": 1289609228,
+          "status": "failed-at-smoke-journey",
+          "exitCode": 1
+        },
+        "verify-final-attempt": {
+          "peakTreeRssBytes": 1361399808,
+          "status": "failed-at-packed-install",
+          "exitCode": 1
+        },
+        "verify-closure": {
+          "peakTreeRssBytes": 1257390080,
+          "status": "passed-with-residual-classification-limitation",
+          "exitCode": 0
+        },
+        "verify-final-validated": {
+          "peakTreeRssBytes": 1213317120,
+          "status": "passed",
+          "exitCode": 0,
+          "residualProcesses": 0
+        },
+        "smoke": {
+          "peakTreeRssBytes": 915517440
+        },
+        "imports-cold-final": {
+          "peakTreeRssBytes": 442499072,
+          "status": "cache-miss",
+          "exitCode": 0
+        },
+        "imports-warm-final": {
+          "peakTreeRssBytes": 404226048,
+          "status": "cache-hit",
+          "exitCode": 0
+        },
+        "test-agent-full": {
+          "peakTreeRssBytes": 1156497408,
+          "status": "passed",
+          "exitCode": 0,
+          "residualProcesses": 0
+        },
+        "package-manager-startup-final": {
+          "peakTreeRssBytes": 239784038,
+          "status": "passed",
+          "exitCode": 0
+        },
+        "verify-final-closure": {
+          "peakTreeRssBytes": 935182336,
+          "peakAtMs": 93586,
+          "status": "passed",
+          "exitCode": 0,
+          "residualProcesses": 0
+        },
+        "verify-post-review-fixes": {
+          "peakTreeRssBytes": 1122729984,
+          "peakAtMs": 87838,
+          "status": "passed",
+          "exitCode": 0,
+          "residualProcesses": 0
+        }
+      }
+    }
+  ],
+  "candidateBudgets": {
+    "build-cold": {
+      "peakTreeRssBytes": 805306368,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 67108864
+    },
+    "build-incremental": {
+      "peakTreeRssBytes": 314572800,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 33554432
+    },
+    "test": {
+      "peakTreeRssBytes": 1073741824,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 67108864
+    },
+    "coverage": {
+      "peakTreeRssBytes": 1073741824,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 67108864
+    },
+    "verify": {
+      "peakTreeRssBytes": 1392509376,
+      "relativeThreshold": 1.3,
+      "toleranceBytes": 134217728
+    },
+    "smoke": {
+      "peakTreeRssBytes": 1073741824,
+      "relativeThreshold": 1.25,
+      "toleranceBytes": 67108864
+    },
+    "packed-types": {
+      "peakTreeRssBytes": 536870912,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 67108864
+    },
+    "coverage-merge": {
+      "peakTreeRssBytes": 335544320,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 33554432
+    },
+    "test-agent": {
+      "peakTreeRssBytes": 1288490189,
+      "relativeThreshold": 1.25,
+      "toleranceBytes": 134217728
+    },
+    "package-manager-startup": {
+      "peakTreeRssBytes": 268435456,
+      "relativeThreshold": 1.25,
+      "toleranceBytes": 33554432
+    },
+    "docs": {
+      "peakTreeRssBytes": 268435456,
+      "relativeThreshold": 1.3,
+      "toleranceBytes": 33554432
+    },
+    "imports": {
+      "peakTreeRssBytes": 536870912,
+      "relativeThreshold": 1.3,
+      "toleranceBytes": 67108864
+    },
+    "typecheck": {
+      "peakTreeRssBytes": 805306368,
+      "relativeThreshold": 1.2,
+      "toleranceBytes": 67108864
+    }
+  },
+  "acceptedBudgets": {},
+  "invariants": {
+    "maxResidualProcesses": 0,
+    "maxBuildsPerVerify": 1,
+    "maxPacksPerVerify": 1,
+    "requiredEvidenceComplete": true,
+    "requireExplicitBudgetAcceptance": true
+  }
+}

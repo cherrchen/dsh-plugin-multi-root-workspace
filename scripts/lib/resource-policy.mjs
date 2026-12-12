@@ -17,6 +17,8 @@
  * | `DSH_COVERAGE_MERGE` | merge per-group V8 coverage | `1` (on) |
  * | `DSH_ARTIFACT_REUSE` | reuse build/pack artifacts | `1` (on) |
  * | `DSH_PROCESS_CLEANUP` | kill leftover child processes | `1` (on) |
+ * | `DSH_PACKAGE_MANAGER_CONCURRENCY` | nested package-manager jobs | `1` |
+ * | `DSH_CI_VERSION_LANE_CONCURRENCY` | CI version lanes | `1` |
  *
  * `DSH_ARTIFACT_REUSE=0` (or `pnpm build --fresh` /
  * `pnpm verify:all --fresh`) is the independent clean-build path. A value that
@@ -36,6 +38,15 @@ export const RESOURCE_DEFAULTS = Object.freeze({
   coverageMerge: true,
   artifactReuse: true,
   processCleanup: true,
+  packageManagerConcurrency: 1,
+  versionLaneConcurrency: 1,
+  maxLogBytes: 64 * 1024 * 1024,
+  maxFileReadBytes: 8 * 1024 * 1024,
+  artifactCacheBytes: 1024 * 1024 * 1024,
+  temporaryBytes: 2048 * 1024 * 1024,
+  timeoutMs: 15 * 60 * 1000,
+  cleanupGraceMs: 1000,
+  resourceMeasurement: true,
 })
 
 const INTEGER_VARIABLES = Object.freeze({
@@ -43,6 +54,8 @@ const INTEGER_VARIABLES = Object.freeze({
   DSH_TEST_MAX_WORKERS: 'testMaxWorkers',
   DSH_HEAVY_CONCURRENCY: 'heavyConcurrency',
   DSH_BROWSER_CONCURRENCY: 'browserConcurrency',
+  DSH_PACKAGE_MANAGER_CONCURRENCY: 'packageManagerConcurrency',
+  DSH_CI_VERSION_LANE_CONCURRENCY: 'versionLaneConcurrency',
 })
 
 const BOOLEAN_VARIABLES = Object.freeze({
@@ -106,6 +119,13 @@ export function policySummary(policy) {
     `coverageMerge=${policy.coverageMerge ? 'on' : 'off'}`,
     `artifactReuse=${policy.artifactReuse ? 'on' : 'off'}`,
     `processCleanup=${policy.processCleanup ? 'on' : 'off'}`,
+    `packageManagers=${policy.packageManagerConcurrency}`,
+    `versionLanes=${policy.versionLaneConcurrency}`,
+    `maxLog=${policy.maxLogBytes}`,
+    `fileRead=${policy.maxFileReadBytes}`,
+    `artifactCache=${policy.artifactCacheBytes}`,
+    `temporary=${policy.temporaryBytes}`,
+    `timeout=${policy.timeoutMs}`,
   ].join(' ')
 }
 

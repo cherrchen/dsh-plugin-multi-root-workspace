@@ -22,7 +22,7 @@ function makeRepo(files) {
 
 function runCheck(dir, extra = []) {
   try {
-    const out = execFileSync(process.execPath, [checker, '--root', dir, '--json', ...extra], { encoding: 'utf8' });
+    const out = execFileSync(process.execPath, [checker, '--root', dir, '--json', ...extra], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
     return { code: 0, ...JSON.parse(out) };
   } catch (e) {
     return { code: e.status, ...JSON.parse(e.stdout) };
@@ -393,4 +393,36 @@ test('legacy ratchet is deletion-only and rejects edits', () => {
   const resEdited = runCheck(dir);
   assert.equal(resEdited.code, 1);
   assert.ok(resEdited.errors.some((e) => e.rule === 'DOC002'));
+});
+
+test('inventory hashes a multi-chunk asset without retaining it in validation', () => {
+  const dir = makeRepo({});
+  fs.mkdirSync(path.join(dir, 'docs/assets'), { recursive: true });
+  const asset = Buffer.alloc(2 * 1024 * 1024, 0x61);
+  fs.writeFileSync(path.join(dir, 'docs/assets/large.png'), asset);
+  const inventory = JSON.parse(execFileSync(process.execPath, [checker, '--root', dir, '--inventory'], { encoding: 'utf8' }));
+  assert.equal(inventory.entries['docs/assets/large.png'], sha(asset));
+  const res = runCheck(dir);
+  assert.equal(res.code, 0);
+  assert.equal(res.checked, 0);
+});
+
+test('symlink failures are reported before document validation', () => {
+  const dir = makeRepo({ 'docs/README.md': '# Docs\n' });
+  fs.symlinkSync(path.join(dir, 'docs/README.md'), path.join(dir, 'docs/link.md'));
+  const res = runCheck(dir);
+  assert.equal(res.code, 1);
+  assert.ok(res.errors.some((e) => e.rule === 'DOC001' && e.file === 'docs/link.md'));
+});
+
+test('cross-document diagnostics keep locations across many documents', () => {
+  const files = {};
+  for (let i = 0; i < 40; i++) {
+    files[`docs/architecture/doc-${i}.md`] = '---\nschema: 1\nid: inv-architecture\n---\n# Missing fields\n';
+  }
+  const dir = makeRepo(files);
+  const res = runCheck(dir);
+  assert.equal(res.code, 1);
+  assert.equal(res.errors.filter((e) => e.rule === 'DOC015').length, 39);
+  assert.ok(res.errors.some((e) => e.file === 'docs/architecture/doc-39.md'));
 });

@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+/** Registry coverage and policy-bypass gate. */
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
+
+const ROOT = process.env.DSH_RESOURCE_REGISTRY_ROOT ?? dirname(dirname(fileURLToPath(import.meta.url)))
+const registry = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/task-registry.json'), 'utf8'))
+const errors = []
+const warnings = []
+const check = (condition, message) => { if (!condition) errors.push(message) }
+
+export function validateRegistry({ registry: candidate = registry, manifest, policy, verifySource, ciRunner, agent, format, baseline }) {
+  const issues = []
+  const ids = new Set()
+  const levels = new Set(['lightweight', 'standard', 'heavy', 'exclusive', 'interactive', 'manual', 'side-effectful'])
+  for (const task of candidate.tasks) {
+    if (ids.has(task.id)) issues.push(`duplicate task id: ${task.id}`)
+    ids.add(task.id)
+    if (!/^[a-z0-9][a-z0-9:.-]*$/u.test(task.id)) issues.push(`${task.id}: invalid task id`)
+    if (!(task.command || task.script || task.entry)) issues.push(`${task.id}: missing entry`)
+    if (!levels.has(task.level)) issues.push(`${task.id}: invalid resource level`)
+    if (!Array.isArray(task.dependsOn) || !Array.isArray(task.outputs) || !Array.isArray(task.sideEffects) || !Array.isArray(task.platforms) || task.platforms.length === 0) issues.push(`${task.id}: incomplete governance declaration`)
+    for (const dependency of task.dependsOn ?? []) if (dependency !== 'install' && !candidate.tasks.some(other => other.id === dependency)) issues.push(`${task.id}: unknown dependency ${dependency}`)
+  }
+  for (const name of Object.keys(manifest.scripts)) {
+    const count = candidate.tasks.filter(task => task.command === name).length
+    if (count !== 1) issues.push(`package script ${name} must have exactly one registry declaration (found ${count})`)
+  }
+  for (const match of verifySource.matchAll(/script:\s*'([^']+)'/gu)) {
+    if (!candidate.tasks.some(task => task.command === match[1])) issues.push(`verify:all subtask ${match[1]} is not governed`)
+  }
+  if (!(policy.defaults.workspaceConcurrency === 1 && policy.defaults.heavyConcurrency === 1 && policy.defaults.browserConcurrency === 1)) issues.push('default exclusive/heavy/browser concurrency was raised')
+  if (/const\s+concurrent\s*=\s*full\s*\?\s*2\s*:\s*1/u.test(ciRunner)) issues.push('CI version-lane concurrency bypasses resource policy')
+  if (/DSH_TEST_MAX_WORKERS:\s*workers/u.test(ciRunner)) issues.push('CI worker count bypasses resource policy')
+  if (/from 'node:child_process'/u.test(agent)) issues.push('Agent test bypasses shared Process Supervisor')
+  if (/files\.set\(rel,\s*fs\.readFileSync/u.test(format)) issues.push('Docs inventory still retains every file Buffer')
+  if (!baseline.baselines.some(item => item.id === 'historical-c258c026')) issues.push('historical resource baseline was removed')
+  if (Object.keys(baseline.acceptedBudgets).length > 0 && baseline.acceptanceAuthority === undefined) issues.push('accepted budgets require a recorded maintainer authority')
+  return issues
+}
+
+const ids = new Set()
+for (const task of registry.tasks) {
+  check(!ids.has(task.id), `duplicate task id: ${task.id}`)
+  ids.add(task.id)
+  check(Boolean(task.command || task.script || task.entry), `${task.id}: missing entry`)
+  check(task.dependsOn.every(id => id === 'install' || registry.tasks.some(other => other.id === id)), `${task.id}: unknown dependency`)
+  check(task.outputs.length + task.sideEffects.length > 0 || task.class === 'cleanup', `${task.id}: outputs and side effects are not declared`)
+}
+for (const task of registry.tasks) {
+  const scriptPath = task.script?.split(' ')[0] ?? task.entry?.match(/scripts\/[\w./-]+\.mjs/u)?.[0]
+  if (scriptPath && !existsSync(scriptPath.startsWith('scripts/') ? join(ROOT, scriptPath) : join(ROOT, 'scripts', scriptPath))) errors.push(`${task.id}: missing script ${scriptPath}`)
+  if (task.measurement === 'manual' && task.level !== 'manual' && task.level !== 'interactive' && task.level !== 'side-effectful') {
+    warnings.push(`${task.id}: manual measurement needs an applicability record`)
+  }
+}
+
+const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+for (const name of Object.keys(manifest.scripts)) {
+  const matches = registry.tasks.filter(task => task.command === name)
+  check(matches.length === 1, `package script ${name} must have exactly one registry declaration (found ${matches.length})`)
+}
+const verifySource = readFileSync(join(ROOT, 'scripts/verify-all.mjs'), 'utf8')
+for (const match of verifySource.matchAll(/script:\s*'([^']+)'/gu)) {
+  check(manifest.scripts[match[1]] !== undefined, `verify:all references missing package script ${match[1]}`)
+  check(registry.tasks.some(task => task.command === match[1]), `verify:all subtask ${match[1]} is not governed`)
+}
+
+function filesUnder(directory, result = []) {
+  if (!existsSync(directory)) return result
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const full = join(directory, entry.name)
+    if (entry.isDirectory()) filesUnder(full, result)
+    else if (entry.isFile()) result.push(full)
+  }
+  return result
+}
+const knownScripts = new Set(registry.tasks.map(task => task.script && join(ROOT, 'scripts', task.script)))
+for (const file of filesUnder(join(ROOT, 'scripts'))) {
+  if (!file.endsWith('.mjs') || file.includes(`${join('scripts', 'lib')}`) || file.includes(`${join('scripts', 'ci')}`)) continue
+  if (!knownScripts.has(file) && !registry.tasks.some(task => task.entry?.includes(relative(ROOT, file)))) {
+    warnings.push(`unregistered engineering script: ${relative(ROOT, file)}`)
+  }
+}
+
+for (const workflow of filesUnder(join(ROOT, '.github/workflows')).filter(file => /\.ya?ml$/u.test(file))) {
+  const source = readFileSync(workflow, 'utf8')
+  for (const match of source.matchAll(/pnpm\s+([a-z][a-z0-9:-]*)/gu)) {
+    if (match[1] === 'exec' || match[1] === 'install' || match[1] === 'dlx') continue
+    if (['exec', 'install', 'dlx'].includes(match[1])) continue
+    if (['run', 'pack', 'publish', 'vitest'].includes(match[1])) {
+      check(registry.tasks.some(task => task.class === 'package-manager' || task.class === 'release' || task.class === 'test'), `${relative(ROOT, workflow)}: built-in pnpm ${match[1]} needs an explicit execution boundary`)
+      continue
+    }
+    check(manifest.scripts[match[1]] !== undefined, `${relative(ROOT, workflow)}: unknown pnpm task ${match[1]}`)
+    check(registry.tasks.some(task => task.command === match[1]), `${relative(ROOT, workflow)}: ungoverned pnpm task ${match[1]}`)
+  }
+  if (/max-parallel:/u.test(source)) warnings.push(`${relative(ROOT, workflow)}: max-parallel must use the shared CI resource profile`)
+}
+
+const policy = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-policy.json'), 'utf8'))
+check(policy.defaults.workspaceConcurrency === 1 && policy.defaults.heavyConcurrency === 1 && policy.defaults.browserConcurrency === 1, 'default exclusive/heavy/browser concurrency was raised')
+const ciRunner = readFileSync(join(ROOT, 'scripts/ci/run-group.mjs'), 'utf8')
+check(!/const\s+concurrent\s*=\s*full\s*\?\s*2\s*:\s*1/u.test(ciRunner), 'CI version-lane concurrency bypasses resource policy')
+check(!/DSH_TEST_MAX_WORKERS:\s*workers/u.test(ciRunner), 'CI worker count bypasses resource policy')
+const agent = readFileSync(join(ROOT, 'scripts/test-agent.mjs'), 'utf8')
+check(!/from 'node:child_process'/u.test(agent), 'Agent test bypasses shared Process Supervisor')
+const format = readFileSync(join(ROOT, 'scripts/check-docs-format.mjs'), 'utf8')
+check(!/files\.set\(rel,\s*fs\.readFileSync/u.test(format), 'Docs inventory still retains every file Buffer')
+const coverage = readFileSync(join(ROOT, 'scripts/merge-coverage.mjs'), 'utf8')
+check(!/istanbul-lib-report/u.test(coverage) || /report-only|DSH_COVERAGE_REPORT_ONLY/u.test(coverage), 'coverage report rendering is not a separate stage')
+const baseline = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-baseline.json'), 'utf8'))
+const sourceIssues = validateRegistry({
+  registry, manifest, policy: JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-policy.json'), 'utf8')),
+  verifySource, ciRunner: readFileSync(join(ROOT, 'scripts/ci/run-group.mjs'), 'utf8'),
+  agent: readFileSync(join(ROOT, 'scripts/test-agent.mjs'), 'utf8'), format,
+  baseline,
+})
+errors.push(...sourceIssues)
+check(baseline.baselines.some(item => item.id === 'historical-c258c026'), 'historical resource baseline was removed')
+check(baseline.baselines.some(item => item.id === 'previous-7bf5331'), 'previous resource baseline was removed')
+check(Object.keys(baseline.acceptedBudgets).length === 0 || baseline.acceptanceAuthority !== undefined, 'accepted budgets require a recorded maintainer authority')
+
+let sha = ''
+try { sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim() } catch { /* source archive */ }
+const inventory = {
+  version: 1,
+  commit: sha,
+  policyProfile: registry.policyProfile,
+  tasks: registry.tasks.map(task => ({ id: task.id, class: task.class, level: task.level, command: task.command ?? null, script: task.script ?? null, dependsOn: task.dependsOn, measurement: task.measurement, defaultAcceptance: task.defaultAcceptance, platforms: task.platforms, outputs: task.outputs, sideEffects: task.sideEffects })),
+}
+if (process.argv.includes('--json')) console.log(JSON.stringify({ ...inventory, errors, warnings }, null, 2))
+else {
+  if (process.argv.includes('--inventory')) console.log(JSON.stringify(inventory, null, 2))
+  else {
+    for (const task of inventory.tasks) console.log(`${task.id}\t${task.level}\t${task.measurement}\t${task.defaultAcceptance ? 'acceptance' : 'explicit'}`)
+    for (const warning of warnings) console.warn(`[resources] warning ${warning}`)
+    for (const error of errors) console.error(`[resources] error ${error}`)
+    console.log(`[resources] ${inventory.tasks.length} tasks, ${errors.length} error(s), ${warnings.length} warning(s)`)
+  }
+}
+process.exitCode = errors.length > 0 ? 1 : 0

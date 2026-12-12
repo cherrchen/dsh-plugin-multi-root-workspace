@@ -1,51 +1,43 @@
 /**
  * Agent-facing test runner.
  *
- * `pnpm test` runs the resource-controlled group runner. This wrapper keeps
- * the whole Vitest collection in one process for focused Agent runs and answers
- * the questions an Agent needs without a wall of passing dots: the exit code,
- * pass/fail/skip counts, duration, the failure block, and the skip reasons. The complete output is always written to a log file, so a
- * compressed console never destroys evidence.
+ * Runs focused Vitest work under the shared resource policy, streams the full
+ * output to disk with backpressure, and prints only structured evidence:
+ * exit status, file/test counts, bounded failures and skip reasons.
  *
- * Usage: `pnpm test:agent [-- extra vitest args]`, e.g. `pnpm test:agent -- --coverage`.
+ * Usage: `pnpm test:agent [-- extra vitest args]`.
  *
  * @module scripts/test-agent
  */
 
-import { spawn } from 'node:child_process'
-import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { createWriteStream, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { policyEnvironment, resolveResourcePolicy } from './lib/resource-policy.mjs'
+import { runCommand } from './lib/spawn-child.mjs'
+import { atomicWriteJson, readTestReport, reporterIdentity, testEvidence } from './lib/test-evidence.mjs'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const REPORTER = './scripts/ci/vitest-reporter.mjs'
+const MAX_CONSOLE_CHARS = 16 * 1024
+const MAX_FAILURE_CHARS = 24 * 1024
 
-const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'gu')
-const strip = text => text.replace(ANSI, '')
-
-/**
- * Extract the fields a reader needs from Vitest's final output.
- * @param output - complete Vitest output (ANSI is stripped here).
- * @returns counts, duration and the failure block, if any.
- */
-export function summarize(output) {
-  const text = strip(output).replace(/\r\n?/gu, '\n')
-  const pick = label => new RegExp(`^\\s*${label}\\s+(.+)$`, 'mu').exec(text)?.[1]?.trim()
-  const failureStart = text.indexOf('Failed Tests')
-  const failureEnd = text.indexOf('Test Files', failureStart < 0 ? 0 : failureStart)
-  const failure = failureStart < 0 ? undefined : text.slice(failureStart, failureEnd < 0 ? undefined : failureEnd).trim()
+/** Build a small reader summary from structured evidence, never console text. */
+export function summarize(report) {
+  const states = skipBreakdown(report.cases).states
+  const count = state => states[state] ?? 0
+  const failed = report.cases.filter(item => item.state === 'failed')
   return {
-    files: pick('Test Files'),
-    tests: pick('Tests'),
-    duration: pick('Duration'),
-    ...(failure === undefined ? {} : { failure }),
+    files: String(new Set(report.cases.map(item => item.file)).size),
+    tests: [failed.length > 0 && `${failed.length} failed`, `${count('passed')} passed`,
+      `${count('skipped')} skipped`].filter(Boolean).join(' | '),
+    duration: undefined,
+    ...(failed.length > 0 && { failure: failed.map(item => `${item.file} > ${item.name}\n${item.failure ?? ''}`).join('\n\n') }),
   }
 }
 
-/**
- * Summarize skipped cases from the case reporter's JSON.
- * @param cases - parsed `{ state, note? }` entries.
- * @returns counts by state and the most common skip notes.
- */
+/** Counts by state and the most common skip notes. */
 export function skipBreakdown(cases) {
   const states = {}
   const reasons = {}
@@ -62,70 +54,99 @@ export function skipBreakdown(cases) {
   return { states, topReasons }
 }
 
-/**
- * Normalize wrapper argv into Vitest argv. `pnpm test:agent -- <args>` may
- * leave the separator in place, so drop one leading `--`; everything else is
- * forwarded unchanged.
- * @param argv - arguments after the script path.
- * @returns Vitest arguments.
- */
+/** Drop one leading separator and forward the remaining arguments. */
 export function vitestArgs(argv) {
   const forwarded = argv[0] === '--' ? argv.slice(1) : argv
-  return ['run', '--reporter=dot', '--reporter=./scripts/ci/vitest-reporter.mjs', ...forwarded]
+  return ['run', '--reporter=dot', `--reporter=${REPORTER}`, ...forwarded]
+}
+
+export function boundedConsole(text, limit = MAX_CONSOLE_CHARS) {
+  const value = String(text)
+  return value.length <= limit ? value : value.slice(0, limit) + '\n[console tail truncated; full log retained]'
+}
+
+/** Full-fidelity disk log; pause the producer until the flush completes. */
+export async function streamLog(log, chunk) {
+  if (!log.write(chunk)) await once(log, 'drain')
 }
 
 async function main() {
-  const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
-  const logDir = process.env.DSH_TEST_LOG_DIR ?? join(REPO_ROOT, '.test-logs')
-  mkdirSync(logDir, { recursive: true })
-  const logPath = join(logDir, `test-${stamp}.log`)
-  const casesPath = join(logDir, `test-${stamp}.cases.json`)
+  const policy = resolveResourcePolicy()
+  const owner = process.env.DSH_TEST_EVIDENCE_ID === undefined ? undefined : reporterIdentity()
+  const owned = owner === undefined ? testEvidence() : testEvidence({
+    group: owner.group, scope: owner.scope, runId: owner.runId, version: owner.version,
+  })
+  const reportPath = owner === undefined ? owned.reportPath : process.env.DSH_CI_VITEST_REPORT
+  if (reportPath === undefined) throw new Error('DSH_TEST_EVIDENCE_ID requires DSH_CI_VITEST_REPORT')
+  const { runId, group, scope, platform, version, logPath, directory } = owned
+  mkdirSync(directory, { recursive: true })
   const vitest = join(REPO_ROOT, 'node_modules', 'vitest', 'vitest.mjs')
   const args = vitestArgs(process.argv.slice(2))
+  const identity = { runId, group, scope, platform, version }
+  const env = {
+    ...process.env, ...policyEnvironment(policy), FORCE_COLOR: '0', NO_COLOR: '1',
+    DSH_TEST_EVIDENCE_ID: JSON.stringify(identity), DSH_CI_VITEST_REPORT: reportPath,
+  }
 
-  writeFileSync(logPath, '')
-  console.log(`[test] running vitest; full log: ${logPath}`)
-  const log = createWriteStream(logPath, { flags: 'a' })
-  const child = spawn(process.execPath, [vitest, ...args], {
-    cwd: REPO_ROOT,
-    env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', DSH_CI_VITEST_REPORT: casesPath },
-    stdio: ['inherit', 'pipe', 'pipe'],
-  })
+  console.log(`[test] policy testWorkers=${policy.testMaxWorkers}; full log: ${logPath}`)
+  const log = createWriteStream(logPath, { flags: 'w' })
+  const writes = [streamLog(log, '')]
   let output = ''
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.setEncoding('utf8')
-    stream.on('data', chunk => { output += chunk; log.write(chunk) })
-  }
-  let code
+  const result = await runCommand(process.execPath, [vitest, ...args], {
+    cwd: REPO_ROOT,
+    env,
+    timeoutMs: policy.timeoutMs,
+    cleanup: policy.processCleanup,
+    stdio: ['inherit', 'pipe', 'pipe'],
+    onSpawn: child => {
+      for (const stream of [child.stdout, child.stderr]) {
+        stream.setEncoding('utf8')
+        stream.on('data', chunk => {
+          output = (output + chunk).slice(-MAX_CONSOLE_CHARS)
+          writes.push(streamLog(log, chunk))
+        })
+      }
+    },
+  })
+  await Promise.all(writes)
+  await new Promise(settle => log.end(settle))
+
+  let report
+  let evidenceError
   try {
-    code = await new Promise((settle, fail) => {
-      child.once('error', fail)
-      child.once('close', value => settle(value ?? 1))
-    })
-  } finally {
-    await new Promise(settle => log.end(settle))
+    report = readTestReport(reportPath, policy)
+    if (JSON.stringify(report.identity) !== JSON.stringify(identity)) throw new Error('evidence identity mismatch')
+    if (report.complete !== true) throw new Error('incomplete reporter evidence')
+  } catch (error) {
+    evidenceError = error
   }
+  const summary = report === undefined ? undefined : summarize(report)
+  const breakdown = report === undefined ? undefined : skipBreakdown(report.cases)
+  const subtaskFailure = report?.cases.some(item => item.state === 'failed' || item.state === 'pending') === true
 
-  const summary = summarize(output)
-  const cases = (() => {
-    try { return JSON.parse(readFileSync(casesPath, 'utf8')) } catch { return undefined }
-  })()
-  const breakdown = cases === undefined ? undefined : skipBreakdown(cases)
-
-  console.log(`[test] exit ${code}`)
-  if (summary.files !== undefined) console.log(`[test] files: ${summary.files}`)
-  if (summary.tests !== undefined) console.log(`[test] tests: ${summary.tests}`)
-  if (summary.duration !== undefined) console.log(`[test] duration: ${summary.duration}`)
-  if (breakdown !== undefined && breakdown.topReasons.length > 0) {
+  console.log(`[test] exit ${result.code}`)
+  if (summary !== undefined) {
+    console.log(`[test] files: ${summary.files}`)
+    console.log(`[test] tests: ${summary.tests}`)
+  }
+  if (breakdown?.topReasons.length > 0) {
     console.log('[test] top skip reasons:')
     for (const reason of breakdown.topReasons) console.log(`  ${reason}`)
   }
-  if (code !== 0 && summary.failure !== undefined) {
+  if (summary?.failure !== undefined) {
     console.log('\n[test] failing block (full log has the complete trace):\n')
-    console.log(summary.failure.split('\n').slice(0, 160).join('\n'))
+    console.log(boundedConsole(summary.failure, MAX_FAILURE_CHARS))
   }
+  if (evidenceError !== undefined) {
+    console.error(`[test] evidence unavailable: ${evidenceError.message}`)
+    console.error(boundedConsole(output))
+    atomicWriteJson(reportPath, {
+      schemaVersion: 1, identity, complete: false, cases: [], error: evidenceError.message,
+    })
+  }
+  console.log(`[test] report: ${reportPath}`)
   console.log(`[test] full log: ${logPath}`)
-  process.exitCode = code
+  process.exitCode = result.code !== 0 || evidenceError !== undefined || subtaskFailure ? 1 : 0
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

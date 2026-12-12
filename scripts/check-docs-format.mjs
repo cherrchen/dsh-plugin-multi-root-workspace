@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const home = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,14 +22,19 @@ const schemaPath = fs.existsSync(path.join(root, '.agent/docs-policy/schema.json
   : path.join(home, '.agent/docs-policy/schema.json');
 const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
 
-const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const sha256Re = /^[a-f0-9]{64}$/;
 const sha1Re = /^[a-f0-9]{40}$/;
 const errors = [];
 const err = (rule, file, message, line = 1) => errors.push({ rule, file, line, message });
 
-const files = new Map();
-function scan(dir) {
+const files = new Set();
+const hashes = new Map();
+const hashFile = async (rel) => {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(path.join(root, rel))) digest.update(chunk);
+  return digest.digest('hex');
+};
+async function scan(dir) {
   const full = path.join(root, dir);
   if (!fs.existsSync(full)) return;
   if (fs.lstatSync(full).isSymbolicLink()) {
@@ -41,18 +47,19 @@ function scan(dir) {
       err('DOC001', rel, 'Symlinks are not managed documents');
       continue;
     }
-    if (entry.isDirectory()) scan(rel);
+    if (entry.isDirectory()) await scan(rel);
     else if (entry.isFile() && entry.name !== '.gitkeep') {
-      files.set(rel, fs.readFileSync(path.join(root, rel)));
+      files.add(rel);
+      hashes.set(rel, await hashFile(rel));
     }
   }
 }
 
-scan('docs');
-scan('.agent/note');
+await scan('docs');
+await scan('.agent/note');
 
 if (args.includes('--inventory')) {
-  const entries = Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)).map(([p, b]) => [p, hash(b)]));
+  const entries = Object.fromEntries([...hashes].sort(([a], [b]) => a.localeCompare(b)));
   console.log(JSON.stringify({ version: 1, entries }, null, 2));
   if (errors.length) {
     console.error(JSON.stringify(errors));
@@ -229,16 +236,18 @@ const contractInvariants = new Map();
 let skippedLegacy = 0;
 const assetsRe = new RegExp(schema.scope.assetsPath);
 
-for (const [rel, bytes] of files) {
+for (const rel of files) {
+  const digest = hashes.get(rel);
   if (Object.hasOwn(legacy, rel)) {
-    if (hash(bytes) === legacy[rel]) {
+    if (digest === legacy[rel]) {
       skippedLegacy++;
       continue;
     }
     err('DOC002', rel, 'Legacy content changed: remove its manifest entry and migrate to schema v1');
   }
+  const stat = fs.statSync(path.join(root, rel));
   if (assetsRe.test(rel)) {
-    if (bytes.length > schema.scope.assetMaxBytes) err('DOC003', rel, `Asset exceeds ${schema.scope.assetMaxBytes} bytes`);
+    if (stat.size > schema.scope.assetMaxBytes) err('DOC003', rel, `Asset exceeds ${schema.scope.assetMaxBytes} bytes`);
     continue;
   }
 
@@ -249,9 +258,9 @@ for (const [rel, bytes] of files) {
   }
 
   const spec = schema.types[type];
-  const content = bytes.toString('utf8');
+  const content = fs.readFileSync(path.join(root, rel), 'utf8');
   if (content.includes('\uFFFD')) err('DOC011', rel, 'Invalid UTF-8 or replacement character');
-  if (bytes.length > spec.maxBytes) err('DOC003', rel, `Size ${bytes.length} exceeds ${spec.maxBytes} bytes; split by subject`);
+  if (stat.size > spec.maxBytes) err('DOC003', rel, `Size ${stat.size} exceeds ${spec.maxBytes} bytes; split by subject`);
 
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const meta = parseMetadata(lines, rel);
@@ -372,7 +381,12 @@ for (const [rel, bytes] of files) {
     }
   }
 
-  const r = { rel, type, m, spec, bytes, lines, headings, h2, lang };
+  const tables = new Map();
+  for (let i = 0; i < h2.length; i++) {
+    const nextLine = h2[i + 1]?.line ?? lines.length + 1;
+    tables.set(h2[i].line, extractTablesInSection(lines, h2[i].line + 1, nextLine - 1));
+  }
+  const r = { rel, type, m, spec, digest, headings, h2, tables, lang };
   records.set(rel, r);
   if (m.id) {
     const prior = ids.get(`${m.id}:${lang}`);
@@ -383,7 +397,7 @@ for (const [rel, bytes] of files) {
 
 // Cross-document & specialized checks
 for (const r of records.values()) {
-  const { rel, m, spec, type, headings, h2, lines, lang } = r;
+  const { rel, m, spec, type, headings, h2, lang } = r;
 
   // Plan closure_report existence
   if (type === 'plan' && m.status === 'completed' && m.closure_report) {
@@ -399,7 +413,7 @@ for (const r of records.values()) {
     if (!other) {
       err('DOC030', rel, `Missing schema-valid counterpart: ${peer}`);
     } else if (m.lang === 'en') {
-      if (m.source_sha256 !== hash(other.bytes)) {
+      if (m.source_sha256 !== other.digest) {
         err('DOC031', rel, 'Translation source_sha256 differs from canonical Chinese bytes');
       }
       for (const k of ['id', 'type', 'status', 'date', 'baseline', 'result']) {
@@ -456,9 +470,8 @@ for (const r of records.values()) {
     ]);
     for (let i = 0; i < h2.length; i++) {
       if (!targetTitles.has(h2[i].text)) continue;
-      const secEnd = (h2[i + 1]?.line ?? lines.length + 1) - 1;
-      const tables = extractTablesInSection(lines, h2[i].line + 1, secEnd);
-      for (const tbl of tables) {
+      const sectionTables = r.tables.get(h2[i].line);
+      for (const tbl of sectionTables) {
         if (JSON.stringify(tbl.headers) !== JSON.stringify(expectedCols)) {
           err('DOC023', rel, `Roadmap table columns must be: ${expectedCols.join(' | ')}`, tbl.headerLine);
           continue;
@@ -510,12 +523,11 @@ for (const r of records.values()) {
     const invRe = new RegExp(schema.relations.contractInvariantIdPattern);
     const mapIdx = h2.findIndex((h) => h.text === mapTitle);
     if (mapIdx >= 0) {
-      const secEnd = (h2[mapIdx + 1]?.line ?? lines.length + 1) - 1;
-      const tables = extractTablesInSection(lines, h2[mapIdx].line + 1, secEnd);
-      if (tables.length === 0) {
+      const mapTables = r.tables.get(h2[mapIdx].line);
+      if (mapTables.length === 0) {
         err('DOC024', rel, 'Contract verification map must contain a Markdown table', h2[mapIdx].line);
       }
-      for (const tbl of tables) {
+      for (const tbl of mapTables) {
         if (JSON.stringify(tbl.headers) !== JSON.stringify(expectedCols)) {
           err('DOC024', rel, `Contract table columns must be: ${expectedCols.join(' | ')}`, tbl.headerLine);
           continue;
@@ -559,4 +571,4 @@ if (args.includes('--json')) {
 } else {
   console.log(`Passed: ${records.size} checked document(s) (${skippedLegacy} legacy skipped).`);
 }
-process.exit(errors.length ? 1 : 0);
+process.exitCode = errors.length ? 1 : 0;

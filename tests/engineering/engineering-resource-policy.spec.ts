@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import coverage from 'istanbul-lib-coverage'
 import { describe, expect, it } from 'vitest'
-import { artifactKey, computeDirectoryDigest } from '../../scripts/lib/artifact-store.mjs'
+import { artifactKey, computeDirectoryDigest, ensureBuild } from '../../scripts/lib/artifact-store.mjs'
 import { evaluateThresholds } from '../../scripts/merge-coverage.mjs'
 import { expandBraces, globToRegExp } from '../../scripts/lib/coverage-glob.mjs'
 import {
@@ -14,6 +14,8 @@ import {
   policyEnvironment, RESOURCE_DEFAULTS, resolveResourcePolicy, workersForGroup,
 } from '../../scripts/lib/resource-policy.mjs'
 import { classifyTestFile, TEST_GROUPS } from '../../scripts/lib/test-groups.mjs'
+import { runtimeTimeout } from '../../scripts/lib/dsh-runtime.mjs'
+import { aggregateTestReports, atomicWriteJson, readTestReport, testEvidence } from '../../scripts/lib/test-evidence.mjs'
 
 function walk(directory: string, files: string[] = []): string[] {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -24,10 +26,68 @@ function walk(directory: string, files: string[] = []): string[] {
   return files
 }
 
+describe('test evidence', () => {
+  const report = (group: string, overrides: Record<string, unknown> = {}) => ({
+    schemaVersion: 1,
+    identity: { runId: 'run-1', group, scope: 'group', platform: process.platform, version: '1.0.0' },
+    complete: true,
+    cases: [{ file: 'tests/a.spec.ts', name: 'works', state: 'passed' }],
+    ...overrides,
+  })
+
+  it('separates runs, groups, platforms and versions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-test-evidence-'))
+    try {
+      const unit = testEvidence({ root, group: 'unit', scope: 'group', runId: 'run-1', version: '1.0.0' })
+      const integration = testEvidence({ root, group: 'integration', scope: 'group', runId: 'run-1', version: '1.0.0' })
+      const next = testEvidence({ root, group: 'unit', scope: 'group', runId: 'run-2', version: '1.0.0' })
+      expect(new Set([unit.reportPath, integration.reportPath, next.reportPath]).size).toBe(3)
+      expect(unit.reportPath).toContain(join('run-1', 'unit', process.platform, '1.0.0'))
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('rejects missing groups, incomplete reports and mismatched identity', () => {
+    expect(() => aggregateTestReports([report('unit')], ['unit', 'integration'])).toThrow('missing required groups')
+    expect(() => aggregateTestReports([report('unit', { complete: false })], ['unit'])).toThrow('incomplete report')
+    const mismatch = report('integration')
+    mismatch.identity.runId = 'run-2'
+    expect(() => aggregateTestReports([report('unit'), mismatch], ['unit', 'integration'])).toThrow('identity mismatch')
+    expect(() => aggregateTestReports([report('unit'), report('unit')], ['unit'])).toThrow('duplicate group')
+  })
+
+  it('bounds reads and retains failed case evidence', () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-test-report-'))
+    try {
+      const path = join(root, 'report.json')
+      atomicWriteJson(path, report('unit', { cases: [{ file: 'tests/a.spec.ts', name: 'fails', state: 'failed', failure: 'boom' }] }))
+      expect(readTestReport(path).cases[0]!.failure).toBe('boom')
+      expect(() => readTestReport(path, { maxFileReadBytes: 1 })).toThrow('report exceeds')
+      atomicWriteJson(path, { cases: [] })
+      expect(() => readTestReport(path)).toThrow('invalid report')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
 describe('resource policy', () => {
+  it('uses governed profile timeouts and validates explicit overrides', () => {
+    const previous = process.env.DSH_SMOKE_TIMEOUT_MS
+    try {
+      delete process.env.DSH_SMOKE_TIMEOUT_MS
+      expect(runtimeTimeout('probe')).toBe(300_000)
+      expect(runtimeTimeout('tui')).toBe(3_600_000)
+      process.env.DSH_SMOKE_TIMEOUT_MS = '25'
+      expect(runtimeTimeout('live')).toBe(25)
+      process.env.DSH_SMOKE_TIMEOUT_MS = '0'
+      expect(() => runtimeTimeout('smoke')).toThrow('invalid DSH_SMOKE_TIMEOUT_MS')
+    } finally {
+      if (previous === undefined) delete process.env.DSH_SMOKE_TIMEOUT_MS
+      else process.env.DSH_SMOKE_TIMEOUT_MS = previous
+    }
+  })
+
   it('defaults to the low-memory profile', () => {
     expect(resolveResourcePolicy({})).toEqual(RESOURCE_DEFAULTS)
-    expect(RESOURCE_DEFAULTS).toEqual({
+    expect(RESOURCE_DEFAULTS).toMatchObject({
       workspaceConcurrency: 1,
       testMaxWorkers: 2,
       heavyConcurrency: 1,
@@ -48,7 +108,7 @@ describe('resource policy', () => {
       DSH_ARTIFACT_REUSE: 'false',
       DSH_PROCESS_CLEANUP: '0',
     })
-    expect(policy).toEqual({
+    expect(policy).toMatchObject({
       workspaceConcurrency: 3,
       testMaxWorkers: 4,
       heavyConcurrency: 2,
@@ -172,9 +232,9 @@ describe('coverage globs', () => {
 
 describe('process metrics', () => {
   it('parses POSIX and Windows tables into bytes', () => {
-    expect(parsePosixProcessTable('  10   1  1024\n  11  10  2048\n')).toEqual([
-      { pid: 10, ppid: 1, rssBytes: 1_048_576 },
-      { pid: 11, ppid: 10, rssBytes: 2_097_152 },
+    expect(parsePosixProcessTable('  10   1  S  1024\n  11  10  Z  2048\n')).toEqual([
+      { pid: 10, ppid: 1, state: 'S', rssBytes: 1_048_576 },
+      { pid: 11, ppid: 10, state: 'Z', rssBytes: 2_097_152 },
     ])
     expect(parseWindowsProcessTable('10 1 1048576\n11 10 2097152\n')).toEqual([
       { pid: 10, ppid: 1, rssBytes: 1_048_576 },
@@ -196,7 +256,16 @@ describe('process metrics', () => {
 })
 
 describe('artifact identity', () => {
-  it('separates platforms and content changes', () => {
+  it('reuses a verified build with the same identity and lib digest', async () => {
+    const policy = resolveResourcePolicy({})
+    const first = await ensureBuild({ policy })
+    const second = await ensureBuild({ policy })
+    expect(second.reused).toBe(true)
+    expect(second.key).toBe(first.key)
+    expect(second.libDigest).toBe(first.libDigest)
+  })
+
+  it('separates platforms and content changes', async () => {
     const digest = 'a'.repeat(64)
     expect(artifactKey(digest, { platform: 'linux', arch: 'x64', node: '24.22' }))
       .not.toBe(artifactKey(digest, { platform: 'darwin', arch: 'x64', node: '24.22' }))
@@ -208,9 +277,9 @@ describe('artifact identity', () => {
       mkdirSync(two)
       writeFileSync(join(one, 'a.js'), 'one')
       writeFileSync(join(two, 'a.js'), 'two')
-      expect(computeDirectoryDigest(one)).not.toBe(computeDirectoryDigest(two))
+      expect(await computeDirectoryDigest(one)).not.toBe(await computeDirectoryDigest(two))
       writeFileSync(join(two, 'a.js'), 'one')
-      expect(computeDirectoryDigest(one)).toBe(computeDirectoryDigest(two))
+      expect(await computeDirectoryDigest(one)).toBe(await computeDirectoryDigest(two))
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

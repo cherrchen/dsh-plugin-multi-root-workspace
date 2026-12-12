@@ -3,6 +3,11 @@ import { appendFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
 
+export function versionLanePolicy(policy, versionCount) {
+  const lanes = Math.min(versionCount, policy.versionLaneConcurrency)
+  return { lanes, testMaxWorkers: Math.max(1, Math.floor(policy.testMaxWorkers / lanes)) }
+}
+
 /**
  * The Node version one exact DSH release requires.
  *

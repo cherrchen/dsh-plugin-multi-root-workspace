@@ -14,6 +14,9 @@
  * - the standalone Windows runner's static graph imports `node:` builtins only;
  * - the browser entry never statically imports a Node builtin.
  *
+ * Parsing is cached by source content, TypeScript/parser identity and path
+ * rules. Cache hits retain only import records; every invocation reconstructs
+ * the full graph and reruns all cycle, reachability and forbidden gates.
  * Type-only imports and `typeof import()` queries are erased at runtime and do
  * not count as runtime edges; dynamic `import()` edges are reported separately
  * because they are deferred by design.
@@ -21,11 +24,15 @@
  * @module scripts/check-import-graph
  */
 
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import { loadTypeScriptParser } from './lib/typescript-parser.mjs'
+import { ENGINEERING_ROOT } from './lib/engineering-ledger.mjs'
+import { readImportGraphCache, writeImportGraphCache } from './lib/import-graph-cache.mjs'
+import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
@@ -55,6 +62,9 @@ export const KNOWN_RUNTIME_CYCLES = [
   ['src/remote/initiator/windows-openssh-runtime.ts', 'src/remote/personal/windows-credentials.ts'],
 ]
 
+/** Persistent parse cache, bounded by the shared cache resource limit. */
+export const IMPORT_GRAPH_CACHE_FILE = join(ENGINEERING_ROOT, 'import-graph.json')
+
 /** A relative import that resolves to no source file. */
 export class UnresolvedImport extends Error {}
 
@@ -64,9 +74,12 @@ export class UnresolvedImport extends Error {}
  * @param fileName - path used for script-kind detection and diagnostics.
  * @returns `{ staticEdges, dynamicEdges }`; each edge is `{ specifier, typeOnly }`.
  */
-export function parseImports(source, fileName) {
+export async function parseImports(source, fileName) {
+  const ts = await loadTypeScriptParser()
+  // The AST is released after this one-file pass. Parent pointers are not
+  // needed by the visitor and would retain every ancestor until collection.
   const scriptKind = fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKind)
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, false, scriptKind)
   const staticEdges = []
   const dynamicEdges = []
 
@@ -91,6 +104,18 @@ export function parseImports(source, fileName) {
           && statement.exportClause.elements.length > 0
           && statement.exportClause.elements.every(element => element.isTypeOnly))
       push(statement.moduleSpecifier.text, typeOnly)
+      continue
+    }
+    if (ts.isImportEqualsDeclaration(statement) && ts.isExternalModuleReference(statement.moduleReference)
+      && statement.moduleReference.expression !== undefined
+      && ts.isStringLiteralLike(statement.moduleReference.expression)) {
+      push(statement.moduleReference.expression.text, statement.isTypeOnly)
+      continue
+    }
+    if (ts.isModuleDeclaration(statement) && statement.body !== undefined
+      && ts.isModuleBlock(statement.body)) {
+      const name = statement.name.text
+      if (name.startsWith('.')) staticEdges.push({ specifier: name, typeOnly: statement.isTypeOnly === true })
     }
   }
 
@@ -101,10 +126,24 @@ export function parseImports(source, fileName) {
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
       && node.arguments[0] !== undefined && ts.isStringLiteralLike(node.arguments[0])) {
       dynamicEdges.push({ specifier: node.arguments[0].text, typeOnly: false })
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && node.expression.text === 'require'
+      && node.arguments[0] !== undefined && ts.isStringLiteralLike(node.arguments[0])) {
+      staticEdges.push({ specifier: node.arguments[0].text, typeOnly: false })
     }
     ts.forEachChild(node, visit)
   }
   ts.forEachChild(file, visit)
+  // Keep declaration order while removing duplicate imports of one specifier.
+  const unique = edges => {
+    const seen = new Map()
+    for (const edge of edges) {
+      const previous = seen.get(edge.specifier)
+      if (previous === undefined || (!previous.typeOnly && edge.typeOnly)) seen.set(edge.specifier, edge)
+    }
+    return [...seen.values()]
+  }
+  staticEdges.splice(0, staticEdges.length, ...unique(staticEdges))
   return { staticEdges, dynamicEdges }
 }
 
@@ -181,15 +220,88 @@ export function sourceFiles(root = REPO_ROOT) {
     }
   }
   walk(join(root, 'src'))
-  return files
+  return files.sort()
+}
+
+/** Digest a bounded, already-read input without another copy. */
+function contentHash(bytes) {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+/**
+ * Read a source or identity input within the resource policy's file limit.
+ * Oversized inputs fail the gate instead of being silently skipped.
+ */
+function readBounded(file, maxBytes) {
+  const descriptor = openSync(file, 'r')
+  try {
+    if (readSync(descriptor, Buffer.alloc(1), 0, 1, maxBytes) === 1) {
+      throw new Error(`import graph input exceeds ${maxBytes} bytes: ${file}`)
+    }
+    const bytes = Buffer.alloc(maxBytes)
+    const read = readSync(descriptor, bytes, 0, maxBytes, 0)
+    return bytes.subarray(0, read)
+  } finally {
+    closeSync(descriptor)
+  }
+}
+
+/** Validated optional peer names from the manifest and path environment. */
+function optionalPeerNames() {
+  const environmentPeers = (process.env.DSH_IMPORT_GRAPH_OPTIONAL_PEERS ?? '').split(',')
+    .map(name => name.trim()).filter(Boolean)
+  for (const name of environmentPeers) {
+    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(name)) {
+      throw new Error(`DSH_IMPORT_GRAPH_OPTIONAL_PEERS contains an invalid package name: ${JSON.stringify(name)}`)
+    }
+  }
+  return [...new Set([...OPTIONAL_PEERS, ...environmentPeers])].sort()
+}
+
+/** Identity of parser inputs and the rules evaluated against parsed records. */
+async function graphIdentity(root, maxBytes) {
+  const configFiles = ['package.json', 'tsconfig.json', 'tsconfig.host.json', 'tsconfig.client.json', 'tsdown.config.ts']
+  const optionalPeers = optionalPeerNames()
+  const environment = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => key === 'NODE_PATH' || key === 'NODE_OPTIONS'
+      || key.startsWith('DSH_IMPORT_GRAPH_') || key.startsWith('DSH_OPTIONAL_PEER_'))
+    .sort(([a], [b]) => a.localeCompare(b)))
+  return contentHash(JSON.stringify({
+    version: 2,
+    parser: contentHash(readFileSync(new URL('./lib/typescript-parser.mjs', import.meta.url))),
+    gate: contentHash(readFileSync(fileURLToPath(import.meta.url))),
+    typescript: JSON.parse(readFileSync(new URL('../node_modules/typescript/package.json', import.meta.url), 'utf8')).version,
+    rules: {
+      ssh: SSH_PACKAGES.source,
+      sshAllowed: SSH_STATIC_ALLOWED.source,
+      knownCycles: KNOWN_RUNTIME_CYCLES,
+      optionalPeers,
+    },
+    // Stable numeric SyntaxKind/ScriptTarget values for the current cache
+    // schema. Parser code changes must increment this version explicitly.
+    scriptTarget: 99,
+    tsxKind: 4,
+    tsKind: 3,
+    environment,
+    manifest: JSON.stringify(manifest),
+    configs: Object.fromEntries(configFiles.map(file => [file,
+      existsSync(join(root, file)) ? contentHash(readBounded(join(root, file), maxBytes)) : null,
+    ])),
+  }))
 }
 
 /**
  * Analyze the graph rooted at `src/`.
- * @param options - repository root and entry files.
+ * @param options - repository root, entry files and optional parse-cache switch.
  * @returns nodes, runtime/type edges, cycles, unresolved imports and violations.
  */
-export function analyzeImportGraph({ root = REPO_ROOT, entries } = {}) {
+export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = true, cacheFile = IMPORT_GRAPH_CACHE_FILE } = {}) {
+  const policy = resolveResourcePolicy()
+  const identity = await graphIdentity(root, policy.maxFileReadBytes)
+  const cached = cache && policy.artifactReuse && existsSync(cacheFile)
+    ? readImportGraphCache(cacheFile, policy.artifactCacheBytes)
+    : undefined
+  const reusable = cached?.identity === identity ? new Map(cached.records.map(record => [record[0], record])) : new Map()
   const files = sourceFiles(root)
   const toRelative = path => relative(root, path).split(sep).join('/')
   const nodes = new Set(files)
@@ -198,25 +310,40 @@ export function analyzeImportGraph({ root = REPO_ROOT, entries } = {}) {
   const dynamic = new Map(files.map(file => [file, []]))
   const external = new Map(files.map(file => [file, []]))
   const unresolved = []
+  const records = []
+  let parsedFiles = 0
+  let reusedFiles = 0
 
   for (const file of files) {
-    const { staticEdges, dynamicEdges } = parseImports(readFileSync(file, 'utf8'), file)
-    for (const edge of staticEdges) {
-      if (edge.specifier.startsWith('.')) {
-        const target = resolveRelative(edge.specifier, file)
+    const path = toRelative(file)
+    const bytes = readBounded(file, policy.maxFileReadBytes)
+    const hash = contentHash(bytes)
+    let parsed = reusable.get(path)
+    if (parsed?.[1] !== hash) parsed = undefined
+    if (parsed === undefined) {
+      parsedFiles += 1
+      const result = await parseImports(bytes.toString('utf8'), file)
+      parsed = [path, hash, result.staticEdges.map(edge => [edge.specifier, edge.typeOnly]), result.dynamicEdges.map(edge => edge.specifier)]
+    } else {
+      reusedFiles += 1
+    }
+    records.push(parsed)
+    for (const [specifier, typeOnly] of parsed[2]) {
+      if (specifier.startsWith('.')) {
+        const target = resolveRelative(specifier, file)
         if (target === undefined) {
-          unresolved.push({ file: toRelative(file), specifier: edge.specifier })
+          unresolved.push({ file: path, specifier })
           continue
         }
-        ;(edge.typeOnly ? typed : runtime).get(file).push(target)
+        ;(typeOnly ? typed : runtime).get(file).push(target)
       } else {
-        external.get(file).push({ specifier: edge.specifier, typeOnly: edge.typeOnly })
+        external.get(file).push({ specifier, typeOnly })
       }
     }
-    for (const edge of dynamicEdges) {
-      if (!edge.specifier.startsWith('.')) continue
-      const target = resolveRelative(edge.specifier, file)
-      if (target === undefined) unresolved.push({ file: toRelative(file), specifier: edge.specifier, kind: 'dynamic' })
+    for (const specifier of parsed[3]) {
+      if (!specifier.startsWith('.')) continue
+      const target = resolveRelative(specifier, file)
+      if (target === undefined) unresolved.push({ file: path, specifier, kind: 'dynamic' })
       else dynamic.get(file).push(target)
     }
   }
@@ -251,7 +378,8 @@ export function analyzeImportGraph({ root = REPO_ROOT, entries } = {}) {
   }
 
   const hostReachable = reachable('src/index.ts')
-  const optionalPeer = specifier => [...OPTIONAL_PEERS].some(name => specifier === name || specifier.startsWith(`${name}/`))
+  const optionalPeer = specifier => optionalPeerNames()
+    .some(name => specifier === name || specifier.startsWith(`${name}/`))
   for (const file of hostReachable) {
     for (const edge of external.get(file)) {
       if (edge.typeOnly) continue
@@ -279,8 +407,14 @@ export function analyzeImportGraph({ root = REPO_ROOT, entries } = {}) {
     }
   }
 
+  if (cache) {
+    const fullHit = parsedFiles === 0
+    writeImportGraphCache(cacheFile, { version: 1, identity, records, hitCount: fullHit ? (cached?.hitCount ?? 0) + 1 : 0 }, policy.artifactCacheBytes)
+  }
+
   return {
     files: files.length,
+    cache: { hit: parsedFiles === 0, parsedFiles, reusedFiles, hitCount: cached?.hitCount ?? 0 },
     runtimeCycles,
     knownRuntimeCycles,
     newRuntimeCycles,
@@ -313,13 +447,14 @@ export function report(analysis) {
     return false
   }
   console.log(`[imports] ${analysis.files} source files; ${analysis.hostReachable} host-barrel, ${analysis.clientReachable} browser, ${analysis.runnerReachable} runner modules reachable`)
+  console.log(`[imports] cache ${analysis.cache.hit ? 'hit' : 'miss'}: ${analysis.cache.reusedFiles} reused, ${analysis.cache.parsedFiles} parsed`)
   if (analysis.typeCycles.length > 0) console.log(`[imports] ${analysis.typeCycles.length} type-only component(s), no unchecked runtime cycle`)
   console.log('[imports] no new runtime cycle, unresolved import, static SSH import, or optional-peer leak')
   return true
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const analysis = analyzeImportGraph()
+  const analysis = await analyzeImportGraph()
   if (process.argv.includes('--json')) console.log(JSON.stringify(analysis, null, 2))
   else if (!report(analysis)) process.exitCode = 1
 }

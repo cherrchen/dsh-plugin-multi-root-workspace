@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "taskId": "*",
+  "policyProfile": "local",
+  "defaults": {
+    "workspaceConcurrency": 1,
+    "testMaxWorkers": 2,
+    "heavyConcurrency": 1,
+    "browserConcurrency": 1,
+    "packageManagerConcurrency": 1,
+    "versionLaneConcurrency": 1,
+    "maxLogBytes": 67108864,
+    "maxFileReadBytes": 8388608,
+    "artifactCacheBytes": 1073741824,
+    "temporaryBytes": 2147483648,
+    "timeoutMs": 900000,
+    "cleanupGraceMs": 1000,
+    "resourceMeasurement": true,
+    "coverageMerge": true,
+    "artifactReuse": true,
+    "processCleanup": true
+  },
+  "profiles": {
+    "local": { "versionLaneConcurrency": 1 },
+    "agent": { "versionLaneConcurrency": 1 },
+    "ci": { "versionLaneConcurrency": 1 },
+    "full": { "versionLaneConcurrency": 1 },
+    "smoke": { "workspaceConcurrency": 1, "timeoutMs": 900000 },
+    "probe": { "workspaceConcurrency": 1, "timeoutMs": 300000 },
+    "tui": { "workspaceConcurrency": 1, "timeoutMs": 3600000, "interactive": true },
+    "benchmark": { "workspaceConcurrency": 1, "timeoutMs": 900000 },
+    "live": { "workspaceConcurrency": 1, "timeoutMs": 1800000, "explicitOptIn": true }
+  },
+  "rules": [
+    {"pattern":"*", "workers":"testMaxWorkers", "heavy":true},
+    {"pattern":"smoke*", "level":"exclusive", "workers":1},
+    {"pattern":"test*browser*", "level":"exclusive", "workers":1},
+    {"pattern":"test:watch", "interactive":true},
+    {"pattern":"*:update", "sideEffectful":true},
+    {"pattern":"release*", "sideEffectful":true},
+    {"pattern":"clean", "sideEffectful":true}
+  ]
+}

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 72e20c3770e6d807e9cb4bab141d3483221f343fa7ba2d47cb33dfbde370f177
+source_sha256: 1334230c920034eac595dab2f816decabbc043feb821919d4118734708f467cc
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-12 Engineering resource governance closure](./2026-12-12-engineering-resource-governance-closure.md): comprehensive remediation, before/after measurements, negative and platform evidence, candidate baselines, and readiness.
 - [2026-12-11 Engineering resource governance: implementation, resource comparison, and acceptance](./2026-12-11-engineering-resource-governance.md): the shared concurrency policy, build/declaration stages, test groups, coverage merge, artifact reuse, before/after resources, and full acceptance results.
 - [2026-12-08 Stage 4.5 final closure and Target Architecture Design readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md): audit recheck, ADR acceptance scope, plan closure, AGENTS policy ratchet, final gates, AS-IS baseline, and debt/platform/Worktree inputs.
 - [2026-12-08 AGENTS.md rebaseline and ADR schema governance: unified remediation report](./2026-12-08-agents-adr-governance-consolidation.md): AGENTS budget and gate, 55-ADR migration, Decision Register, semantic audit, and verification results.
