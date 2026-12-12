@@ -6,6 +6,7 @@ status: accepted
 lang: zh
 date: 2026-11-05
 amends: ["ADR-0004","ADR-0007","ADR-0027"]
+amended_by: ["ADR-0060"]
 ---
 
 # ADR-0028: 主根身份以上游拼写为准，Registry 只保留共享模式

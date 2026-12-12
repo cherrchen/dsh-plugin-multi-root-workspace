@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-09-12
-amended_by: ["ADR-0014","ADR-0027","ADR-0028"]
+amended_by: ["ADR-0014","ADR-0027","ADR-0028","ADR-0060","ADR-0061"]
 ---
 
 # ADR-0004: Root 注册表的持久化形态与校验语义

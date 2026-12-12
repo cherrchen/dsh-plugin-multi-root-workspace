@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-09-12
-amended_by: ["ADR-0009"]
+amended_by: ["ADR-0009","ADR-0064"]
 ---
 
 # ADR-0002: 上游耦合策略（入口导入、精确 pin、升级 smoke）

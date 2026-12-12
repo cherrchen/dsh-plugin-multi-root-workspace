@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-10-30
 amends: ["ADR-0007","ADR-0024"]
-amended_by: ["ADR-0026","ADR-0035"]
+amended_by: ["ADR-0026","ADR-0035","ADR-0061","ADR-0066"]
 ---
 
 # ADR-0025: 多 Host 共享 Registry 权威服务

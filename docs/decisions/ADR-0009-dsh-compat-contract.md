@@ -6,6 +6,7 @@ status: accepted
 lang: zh
 date: 2026-09-15
 amends: ["ADR-0002"]
+amended_by: ["ADR-0064"]
 ---
 
 # ADR-0009: DSH 兼容性从文档约定变成代码契约（显式 allowlist + 启动门禁 + 适配层）

@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-09-12
-amended_by: ["ADR-0006","ADR-0008"]
+amended_by: ["ADR-0006","ADR-0008","ADR-0063"]
 ---
 
 # ADR-0005: 出树 client 半部的通道与落点

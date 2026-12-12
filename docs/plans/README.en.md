@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-08
-source_sha256: 311d42d8455355b41db8517b8f5adbd3e4d3193dca7b2a7c5f34b64dd1a53e73
+date: 2026-12-12
+source_sha256: 74e624c6e6aacb40765e9df17dd6747f0f4bcbb4d06ffa57aa2e058cb3cfb3b6
 ---
 
 # Plans
@@ -22,6 +22,11 @@ This directory holds task-level implementation plans and historical evidence: go
 
 active:
 
+- [Stage 5D: architecture decision closure and contract delta (living plan)](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
+- [Stage 5D contract delta register](./active/2026-12-12-stage-5d-contract-delta-register.md)
+- [Stage 5D contract delta specifications](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
+- [Stage 5D open decision register](./active/2026-12-12-stage-5d-open-decision-register.md)
+- [Stage 5D verification obligation register](./active/2026-12-12-stage-5d-verification-obligation-register.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)

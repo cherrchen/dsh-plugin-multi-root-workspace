@@ -4,7 +4,7 @@ id: index-docs-decisions
 type: index
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-12
 ---
 
 # 决策记录（Architecture Decision Records）
@@ -23,20 +23,20 @@ date: 2026-12-08
 
 | ADR | 状态 | 关系 | 决策 |
 | --- | --- | --- | --- |
-| [ADR-0001](./ADR-0001-provider-replacement-scope.md) | accepted | amended_by 0017 | 只替换 `fs-sandbox` 与 `sandbox` 两个 provider 行，bash/PTY 经 `ctx.sandbox` 取根 |
-| [ADR-0002](./ADR-0002-upstream-coupling-policy.md) | accepted | amended_by 0009 | 只允许包入口导入、精确 pin 与升级 smoke；拒绝深导入与范围承诺 |
-| [ADR-0004](./ADR-0004-root-registry-persistence-and-validation.md) | accepted | amended_by 0014,0027,0028 | Root 注册表的持久化形态、校验语义与 mutation 前重新分类 |
-| [ADR-0007](./ADR-0007-registry-authority-lease.md) | accepted | amended_by 0025,0028 | 跨进程 Registry Authority Lease：唯一存储管理者、内核 lease、拆除顺序 |
+| [ADR-0001](./ADR-0001-provider-replacement-scope.md) | accepted | amended_by 0017,0058 | 只替换 `fs-sandbox` 与 `sandbox` 两个 provider 行，bash/PTY 经 `ctx.sandbox` 取根 |
+| [ADR-0002](./ADR-0002-upstream-coupling-policy.md) | accepted | amended_by 0009,0064 | 只允许包入口导入、精确 pin 与升级 smoke；拒绝深导入与范围承诺 |
+| [ADR-0004](./ADR-0004-root-registry-persistence-and-validation.md) | accepted | amended_by 0014,0027,0028,0060,0061 | Root 注册表的持久化形态、校验语义与 mutation 前重新分类 |
+| [ADR-0007](./ADR-0007-registry-authority-lease.md) | accepted | amended_by 0025,0028,0061 | 跨进程 Registry Authority Lease：唯一存储管理者、内核 lease、拆除顺序 |
 | [ADR-0008](./ADR-0008-panel-session-derived-authority.md) | accepted | amends 0005 | Panel RPC 的主根由 live host session 推导，不接受客户端指名 |
 | [ADR-0012](./ADR-0012-session-origin-and-effective-cwd.md) | accepted | amended_by 0017 | Session 原始项目与当前执行目录分离 |
-| [ADR-0013](./ADR-0013-per-root-and-per-tool-access.md) | accepted | amended_by 0017,0036 | Per-Root 访问级别与 Per-Tool 写权限封顶 |
-| [ADR-0014](./ADR-0014-root-limit-and-provider-conflict.md) | accepted | amends 0004; amended_by 0027 | 附加根数量上限、provider 品牌门禁与冲突 fail-closed |
-| [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md) | accepted | amends 0001,0003,0012,0013; amended_by 0027,0036 | 三态根权限与跨 SandboxMode 执行一致性 |
-| [ADR-0024](./ADR-0024-registry-operation-admission.md) | accepted | amended_by 0025,0035 | Registry 操作准入与撤权顺序 |
-| [ADR-0025](./ADR-0025-shared-registry-authority.md) | accepted | amends 0007,0024; amended_by 0026,0035 | 多 Host 共享 Registry 权威服务 |
+| [ADR-0013](./ADR-0013-per-root-and-per-tool-access.md) | accepted | amended_by 0017,0036,0059 | Per-Root 访问级别与 Per-Tool 写权限封顶 |
+| [ADR-0014](./ADR-0014-root-limit-and-provider-conflict.md) | accepted | amends 0004; amended_by 0027,0058,0065 | 附加根数量上限、provider 品牌门禁与冲突 fail-closed |
+| [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md) | accepted | amends 0001,0003,0012,0013; amended_by 0027,0036,0059 | 三态根权限与跨 SandboxMode 执行一致性 |
+| [ADR-0024](./ADR-0024-registry-operation-admission.md) | accepted | amended_by 0025,0035,0061,0062 | Registry 操作准入与撤权顺序 |
+| [ADR-0025](./ADR-0025-shared-registry-authority.md) | accepted | amends 0007,0024; amended_by 0026,0035,0061 | 多 Host 共享 Registry 权威服务 |
 | [ADR-0026](./ADR-0026-registry-background-recovery.md) | accepted | amends 0025 | Registry 权威后台恢复与故障诊断 |
 | [ADR-0027](./ADR-0027-revive-target-and-protected-paths.md) | accepted | amends 0004,0014,0017; amended_by 0028 | revive 不改变授权目标；受保护目录登记边界 |
-| [ADR-0028](./ADR-0028-upstream-primary-identity-and-shared-only-registry.md) | accepted | amends 0004,0007,0027 | 主根身份以上游拼写为准；Registry 只保留共享模式 |
+| [ADR-0028](./ADR-0028-upstream-primary-identity-and-shared-only-registry.md) | accepted | amends 0004,0007,0027; amended_by 0060 | 主根身份以上游拼写为准；Registry 只保留共享模式 |
 | [ADR-0035](./ADR-0035-unadmitted-confined-spawn.md) | accepted | amends 0024,0025 | 准入外受限 spawn 的铸造台账与外部服务准入 |
 | [ADR-0036](./ADR-0036-approved-escalation-override.md) | accepted | amends 0013,0017 | 已批准的一次性 Full-access 提权覆盖只读根与 per-tool 封顶 |
 
@@ -45,7 +45,7 @@ date: 2026-12-08
 | ADR | 状态 | 关系 | 决策 |
 | --- | --- | --- | --- |
 | [ADR-0003](./ADR-0003-dialect-grant-widening.md) | accepted | amended_by 0017 | 方言 grant 用观测克隆、结构识别、识别失败即抛错 |
-| [ADR-0009](./ADR-0009-dsh-compat-contract.md) | accepted | amends 0002 | DSH 兼容性从文档约定变成代码契约：精确 allowlist、启动门禁、`src/compat/` 适配层 |
+| [ADR-0009](./ADR-0009-dsh-compat-contract.md) | accepted | amends 0002; amended_by 0064 | DSH 兼容性从文档约定变成代码契约：精确 allowlist、启动门禁、`src/compat/` 适配层 |
 
 ### Agent 上下文
 
@@ -59,7 +59,7 @@ date: 2026-12-08
 
 | ADR | 状态 | 关系 | 决策 |
 | --- | --- | --- | --- |
-| [ADR-0005](./ADR-0005-out-of-tree-client-transport.md) | accepted | amended_by 0006,0008 | 出树 client 半部的通道与落点：Connection RPC + `sidebar.footer.action` |
+| [ADR-0005](./ADR-0005-out-of-tree-client-transport.md) | accepted | amended_by 0006,0008,0063 | 出树 client 半部的通道与落点：Connection RPC + `sidebar.footer.action` |
 | [ADR-0006](./ADR-0006-client-ui-host-tokens.md) | accepted | amends 0005; amended_by 0044 | 客户端 UI 复刻宿主原生样式，使用宿主 token，零硬编码颜色 |
 | [ADR-0015](./ADR-0015-files-tab-plugin-owned-browsing.md) | accepted | amends 0011; amended_by 0016 | Files 页签根选择器与插件自有 portal 渲染 |
 | [ADR-0016](./ADR-0016-files-tab-native-tree-fork.md) | accepted | amends 0011,0015 | 附加根树逐字节复刻上游 Files 树 |
@@ -119,7 +119,11 @@ date: 2026-12-08
 | [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) | superseded | superseded_by 0020 | Windows token 安全属性与条件 deny ACL（未兑现拒写） |
 | [ADR-0020](./ADR-0020-windows-normal-deny-groups.md) | accepted | supersedes 0019 | Windows 普通 deny-only 组与局部拒写 |
 
-**追溯接受范围（2026-12-08）。** ADR-0048、ADR-0052–ADR-0056 原为 Proposed，按实现与发布证据追溯接受，不改写决策正文；范围以各 ADR 状态说明为准：ADR-0048 的 broker 已实现且有 live 证据，但公开构建只提供个人托管，团队/hardened/broker 档位保持停用且不随包发布；ADR-0052–ADR-0055 随 `v0.1.25` 线发版，ADR-0054 的 Desktop 原生另存为未实测；ADR-0056 随 `v0.1.26` 发版，但仍为实验性、默认关闭，平台矩阵 `NOT_RUN`。ADR-0029 的接受范围限默认关闭、显式启用的实验性兜底与 Phase A live；其正文早期“保持未接受”语句是 Proposed 期历史，不改变 2026-11-05 的限定接受。
+### 阶段 5D 目标架构（2026-12-12）
+
+ADR-0057–0075（19 accepted）的领域映射、状态与历史关系由 [Stage 5D 决策地图](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) 拥有；本页不重复。
+
+**追溯接受范围（2026-12-08）。** ADR-0048、ADR-0052–0056 按实现与发布证据追溯接受，不改正文。范围以各 ADR 状态说明为准：ADR-0048 公开构建只提供个人托管，团队/hardened/broker 档位停用且不随包发布；ADR-0052–0055 随 `v0.1.25` 发版，ADR-0054 的 Desktop 原生另存为未实测；ADR-0056 随 `v0.1.26` 发版，仍实验性、默认关闭，平台矩阵 `NOT_RUN`。ADR-0029 的接受限默认关闭、显式启用的实验性兜底与 Phase A live；正文早期“保持未接受”是 Proposed 期历史，不改变 2026-11-05 的限定接受。
 
 ## 维护规则
 

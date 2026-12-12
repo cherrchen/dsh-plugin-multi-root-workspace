@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-11-05
 amends: ["ADR-0004","ADR-0014","ADR-0017"]
-amended_by: ["ADR-0028"]
+amended_by: ["ADR-0028","ADR-0069"]
 ---
 
 # ADR-0027: revive 不改变授权目标与受保护目录登记边界

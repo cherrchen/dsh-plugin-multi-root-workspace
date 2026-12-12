@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-10-29
-amended_by: ["ADR-0025","ADR-0035"]
+amended_by: ["ADR-0025","ADR-0035","ADR-0061","ADR-0062","ADR-0068"]
 ---
 
 # ADR-0024: Registry 操作准入与撤权顺序

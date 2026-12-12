@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-09-15
-amended_by: ["ADR-0025","ADR-0028"]
+amended_by: ["ADR-0025","ADR-0028","ADR-0061"]
 ---
 
 # ADR-0007: 跨进程 Registry Authority Lease

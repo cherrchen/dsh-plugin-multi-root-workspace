@@ -4,8 +4,8 @@ id: index-docs-decisions
 type: index
 status: current
 lang: en
-date: 2026-12-08
-source_sha256: 7b8dd832444b5ab023301f65fcd986925fe6d4e001b2cc5d816f83ab71cc95d8
+date: 2026-12-12
+source_sha256: bc9c8128d0e6ea1256fb9f53f2159988eadb68e63743186cf2d063bcbde3f1ff
 ---
 
 # Architecture Decision Records
@@ -24,20 +24,20 @@ This page is also the domain-organized Decision Register. It is navigation and r
 
 | ADR | Status | Relations | Decision |
 | --- | --- | --- | --- |
-| [ADR-0001](./ADR-0001-provider-replacement-scope.md) | accepted | amended_by 0017 | Replace only the `fs-sandbox` and `sandbox` provider rows; bash/PTY take roots through `ctx.sandbox` |
-| [ADR-0002](./ADR-0002-upstream-coupling-policy.md) | accepted | amended_by 0009 | Package-entry imports only, exact pins, upgrade smoke; no deep imports or range promises |
-| [ADR-0004](./ADR-0004-root-registry-persistence-and-validation.md) | accepted | amended_by 0014,0027,0028 | Root registry persistence, validation semantics, and reclassification before mutation |
-| [ADR-0007](./ADR-0007-registry-authority-lease.md) | accepted | amended_by 0025,0028 | Cross-process Registry Authority Lease: one storage owner, kernel lease, teardown order |
+| [ADR-0001](./ADR-0001-provider-replacement-scope.md) | accepted | amended_by 0017,0058 | Replace only the `fs-sandbox` and `sandbox` provider rows; bash/PTY take roots through `ctx.sandbox` |
+| [ADR-0002](./ADR-0002-upstream-coupling-policy.md) | accepted | amended_by 0009,0064 | Package-entry imports only, exact pins, upgrade smoke; no deep imports or range promises |
+| [ADR-0004](./ADR-0004-root-registry-persistence-and-validation.md) | accepted | amended_by 0014,0027,0028,0060,0061 | Root registry persistence, validation semantics, and reclassification before mutation |
+| [ADR-0007](./ADR-0007-registry-authority-lease.md) | accepted | amended_by 0025,0028,0061 | Cross-process Registry Authority Lease: one storage owner, kernel lease, teardown order |
 | [ADR-0008](./ADR-0008-panel-session-derived-authority.md) | accepted | amends 0005 | Panel RPC derives the primary root from a live host session, never a client-named root |
 | [ADR-0012](./ADR-0012-session-origin-and-effective-cwd.md) | accepted | amended_by 0017 | Session origin separated from the effective working directory |
-| [ADR-0013](./ADR-0013-per-root-and-per-tool-access.md) | accepted | amended_by 0017,0036 | Per-root access levels and per-tool write caps |
-| [ADR-0014](./ADR-0014-root-limit-and-provider-conflict.md) | accepted | amends 0004; amended_by 0027 | Additional-root limit, provider brand gate, and fail-closed conflict detection |
-| [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md) | accepted | amends 0001,0003,0012,0013; amended_by 0027,0036 | Three-state root access and cross-SandboxMode execution consistency |
-| [ADR-0024](./ADR-0024-registry-operation-admission.md) | accepted | amended_by 0025,0035 | Registry operation admission and revocation ordering |
-| [ADR-0025](./ADR-0025-shared-registry-authority.md) | accepted | amends 0007,0024; amended_by 0026,0035 | Shared Registry authority across hosts |
+| [ADR-0013](./ADR-0013-per-root-and-per-tool-access.md) | accepted | amended_by 0017,0036,0059 | Per-root access levels and per-tool write caps |
+| [ADR-0014](./ADR-0014-root-limit-and-provider-conflict.md) | accepted | amends 0004; amended_by 0027,0058,0065 | Additional-root limit, provider brand gate, and fail-closed conflict detection |
+| [ADR-0017](./ADR-0017-three-state-root-access-and-sandbox-modes.md) | accepted | amends 0001,0003,0012,0013; amended_by 0027,0036,0059 | Three-state root access and cross-SandboxMode execution consistency |
+| [ADR-0024](./ADR-0024-registry-operation-admission.md) | accepted | amended_by 0025,0035,0061,0062 | Registry operation admission and revocation ordering |
+| [ADR-0025](./ADR-0025-shared-registry-authority.md) | accepted | amends 0007,0024; amended_by 0026,0035,0061 | Shared Registry authority across hosts |
 | [ADR-0026](./ADR-0026-registry-background-recovery.md) | accepted | amends 0025 | Registry authority background recovery and diagnostics |
 | [ADR-0027](./ADR-0027-revive-target-and-protected-paths.md) | accepted | amends 0004,0014,0017; amended_by 0028 | Revive never changes the grant target; protected-directory registration boundary |
-| [ADR-0028](./ADR-0028-upstream-primary-identity-and-shared-only-registry.md) | accepted | amends 0004,0007,0027 | Primary identity follows the upstream spelling; shared-only Registry |
+| [ADR-0028](./ADR-0028-upstream-primary-identity-and-shared-only-registry.md) | accepted | amends 0004,0007,0027; amended_by 0060 | Primary identity follows the upstream spelling; shared-only Registry |
 | [ADR-0035](./ADR-0035-unadmitted-confined-spawn.md) | accepted | amends 0024,0025 | Unadmitted confined spawn: mint ledger and external-service admission |
 | [ADR-0036](./ADR-0036-approved-escalation-override.md) | accepted | amends 0013,0017 | Approved one-shot Full-access escalation overrides read-only roots and per-tool caps |
 
@@ -46,7 +46,7 @@ This page is also the domain-organized Decision Register. It is navigation and r
 | ADR | Status | Relations | Decision |
 | --- | --- | --- | --- |
 | [ADR-0003](./ADR-0003-dialect-grant-widening.md) | accepted | amended_by 0017 | Dialect grants use observed cloning, structural recognition, and fail-loud on mismatch |
-| [ADR-0009](./ADR-0009-dsh-compat-contract.md) | accepted | amends 0002 | DSH compatibility becomes a code contract: exact allowlist, startup gate, `src/compat/` adapters |
+| [ADR-0009](./ADR-0009-dsh-compat-contract.md) | accepted | amends 0002; amended_by 0064 | DSH compatibility becomes a code contract: exact allowlist, startup gate, `src/compat/` adapters |
 
 ### Agent context
 
@@ -60,7 +60,7 @@ This page is also the domain-organized Decision Register. It is navigation and r
 
 | ADR | Status | Relations | Decision |
 | --- | --- | --- | --- |
-| [ADR-0005](./ADR-0005-out-of-tree-client-transport.md) | accepted | amended_by 0006,0008 | Out-of-tree client transport: Connection RPC + `sidebar.footer.action` |
+| [ADR-0005](./ADR-0005-out-of-tree-client-transport.md) | accepted | amended_by 0006,0008,0063 | Out-of-tree client transport: Connection RPC + `sidebar.footer.action` |
 | [ADR-0006](./ADR-0006-client-ui-host-tokens.md) | accepted | amends 0005; amended_by 0044 | Client UI mirrors host native styling with host tokens and zero literal colors |
 | [ADR-0015](./ADR-0015-files-tab-plugin-owned-browsing.md) | accepted | amends 0011; amended_by 0016 | Files-tab root selector and plugin-owned portal rendering |
 | [ADR-0016](./ADR-0016-files-tab-native-tree-fork.md) | accepted | amends 0011,0015 | Additional-root tree is a byte-for-byte fork of the upstream Files tree |
@@ -120,7 +120,11 @@ This page is also the domain-organized Decision Register. It is navigation and r
 | [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) | superseded | superseded_by 0020 | Windows token security attributes and conditional deny ACLs (write denial not achieved) |
 | [ADR-0020](./ADR-0020-windows-normal-deny-groups.md) | accepted | supersedes 0019 | Windows normal deny-only groups and partial write denial |
 
-**Retrospective acceptance scope (2026-12-08).** ADR-0048 and ADR-0052–ADR-0056 were Proposed and are retrospectively accepted on implementation and release evidence without rewriting their decision bodies. Scope follows each ADR status note: the ADR-0048 broker is implemented with live evidence, but the public build only offers personal custody; team/hardened/broker tiers remain disabled and are not shipped. ADR-0052–ADR-0055 shipped on the `v0.1.25` line; ADR-0054's native Desktop save dialog remains untested. ADR-0056 shipped on `v0.1.26` but remains experimental and default-off, with the platform matrix `NOT_RUN`. ADR-0029's acceptance is limited to the default-off, explicitly enabled experimental fallback and Phase A live; its earlier "remains unaccepted" sentence is Proposed-era history and does not change the limited acceptance of 2026-11-05.
+### Stage 5D target architecture (2026-12-12)
+
+ADR-0057–0075 (19 accepted) are mapped by domain in the [Stage 5D decision map](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md); this page does not duplicate them.
+
+**Retrospective acceptance scope (2026-12-08).** ADR-0048 and ADR-0052–ADR-0056 were Proposed and are retrospectively accepted on implementation and release evidence; bodies are unchanged. Scope follows each ADR status note: ADR-0048's broker has live evidence, but the public build only offers personal custody; team/hardened/broker tiers stay disabled and unshipped. ADR-0052–ADR-0055 shipped on the `v0.1.25` line; ADR-0054's native Desktop save dialog is untested. ADR-0056 shipped on `v0.1.26` but stays experimental, default-off, matrix `NOT_RUN`. ADR-0029's acceptance is limited to the default-off experimental fallback and Phase A live; its earlier "remains unaccepted" sentence is Proposed-era history.
 
 ## Maintenance
 

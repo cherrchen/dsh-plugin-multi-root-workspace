@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-10-11
-amended_by: ["ADR-0027"]
+amended_by: ["ADR-0027","ADR-0058","ADR-0065"]
 amends: ["ADR-0004"]
 ---
 

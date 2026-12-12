@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-09-12
-amended_by: ["ADR-0017"]
+amended_by: ["ADR-0017","ADR-0058"]
 ---
 
 # ADR-0001: 只替换 `fs-sandbox` 与 `sandbox` 两个 provider 行

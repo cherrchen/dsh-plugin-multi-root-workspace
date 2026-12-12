@@ -5,7 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-10-11
-amended_by: ["ADR-0017","ADR-0036"]
+amended_by: ["ADR-0017","ADR-0036","ADR-0059"]
 ---
 
 # ADR-0013: Per-Root 访问级别与 Per-Tool 写权限封顶

@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-08
-source_sha256: 1334230c920034eac595dab2f816decabbc043feb821919d4118734708f467cc
+date: 2026-12-12
+source_sha256: 05804f06b3dc30a07100eede9ed250b4a0f3acdb6596d9629b71e20ab475d9db
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-12 Stage 5D architecture decision closure](./2026-12-12-stage-5d-closure.md): 77 INV dispositions, 21 contract deltas, 9 accepted + 4 proposed ADRs, 10 open decisions, 25 verification obligations, and D-G01–08 verdicts.
 - [2026-12-12 Engineering resource governance closure](./2026-12-12-engineering-resource-governance-closure.md): comprehensive remediation, before/after measurements, negative and platform evidence, candidate baselines, and readiness.
 - [2026-12-11 Engineering resource governance: implementation, resource comparison, and acceptance](./2026-12-11-engineering-resource-governance.md): the shared concurrency policy, build/declaration stages, test groups, coverage merge, artifact reuse, before/after resources, and full acceptance results.
 - [2026-12-08 Stage 4.5 final closure and Target Architecture Design readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md): audit recheck, ADR acceptance scope, plan closure, AGENTS policy ratchet, final gates, AS-IS baseline, and debt/platform/Worktree inputs.

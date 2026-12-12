@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-10-13
 amends: ["ADR-0001","ADR-0003","ADR-0012","ADR-0013"]
-amended_by: ["ADR-0027","ADR-0036"]
+amended_by: ["ADR-0027","ADR-0036","ADR-0059"]
 ---
 
 # ADR-0017: 附加根三态权限与跨 SandboxMode 执行一致性（B9）
