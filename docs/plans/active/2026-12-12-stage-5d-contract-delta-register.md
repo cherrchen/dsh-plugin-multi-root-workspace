@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-12-stage-5d-acceptance
 ---
 
 # Stage 5D 合同增量登记表（Contract Delta Register）
@@ -24,6 +25,19 @@ AS-IS 基线（只读，本阶段不改写）：`docs/contracts/` 的 8 份合�
 - 证据代码（下同）：**E1** `feat/refactor-poc@a484866:docs/reports/2026-12-12-stage-5c2-final-closure.md`；**E2** 同分支 `…/2026-12-12-stage-5c2-safety-gate-revalidation.md`；**E3** 同分支 `…/2026-12-11-stage-5c2-production-integration.md`；**E4** `../dsh-multi-root-workspace-lab/reports/round4-final-closure.md`；**E5** 各合同「验证映射」；**E6** 同分支 `evidence/stage5c2/results/inv-dispositions.tsv`；**E7** Lab `reports/round2-closure.md`、`round3-closure.md`、`R3-closeout.md`；**E8** `docs/decisions/`。
 - **证据状态与处置不是一回事。** E6 的 `R` / `A` / `N` 是「PoC 是否重新取证」（re-evidenced / as-is suite / not mounted），不是目标处置。77 条中 58 条在 PoC 中未挂载，仍按默认 `RETAIN` 处理，并进入验证义务。
 - 非目标：不修改任何 AS-IS 合同、ADR 正文或历史证据；不在本阶段写目标合同正文；不因 PoC 缺口缩窄安全合同。
+
+### 规范性所有权
+
+| 文档 | 角色 | 规范性 |
+| --- | --- | --- |
+| `docs/requirements/` | 产品需求与 AC | 是（产品层） |
+| `docs/contracts/` | AS-IS `INV-*` 与验证映射 | 是（当前行为） |
+| `docs/decisions/ADR-*` | 决定、理由与边界 | 是（决定层，不写实现细节） |
+| Stage 5E 目标合同（`TGT-*`） | TO-BE 规范正文 | 是（目标行为） |
+| 本登记表 / 增量说明 / OD / VOR | 追踪、索引与义务 | 否 |
+| `docs/reports/` | 时点证据与结论 | 否 |
+
+`TGT-*` 在 Stage 5E 实例化前没有规范正文；任何 Stage 5D 文档都不得被当作目标合同正文引用。AS-IS 合同正文在本阶段未被修改。
 
 ## 任务与依赖
 
@@ -266,4 +280,4 @@ FR-REMOTE 与 NFR-REMOTE 区间内每条文本与语义均为 `RETAIN`：SSH 远
 
 ## 收尾
 
-等待维护者验收。未获授权不 commit/push/tag/release；不进入 Stage 5E/5F/6。本表已按 AR-03 复核 AS-IS 原文与 TO-BE 语义，并同步实际统计。
+已验收归档（PASS WITH LIMITATIONS，`a83a7cd9`）；验收记录见[验收报告](../../reports/2026-12-12-stage-5d-acceptance.md)。未获授权不 commit/push/tag/release；不自动进入 Stage 5E。本表已按 AR-03 复核 AS-IS 原文与 TO-BE 语义，并同步实际统计。

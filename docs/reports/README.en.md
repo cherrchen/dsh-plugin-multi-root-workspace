@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-12
-source_sha256: 0f967af1f1899a1570c14bf27af58638ab99f1d2895767c97107c94f896bd897
+source_sha256: 60c0ebcf6ba07420116980beab6c38a73d5daa00a188c7fdac56339be5fc3910
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-12 Stage 5D acceptance and archival report (PASS WITH LIMITATIONS)](./2026-12-12-stage-5d-acceptance.md): acceptance verdict, SG-03/SG-02 evidence corrections, contract fixes, archival decision, and Stage 5E entry baseline.
 - [2026-12-12 Stage 5D final closure patch (AR-01–07)](./2026-12-12-stage-5d-final-closure-patch.md): state consistency, ADR semantic inheritance for 21 deltas, 77 INV re-audit (64/12/1), VOR-19, architecture-blocking stage conditions, SG evidence classification, full 5F expansion, D-G01–08, closure and 5E readiness.
 - [2026-12-12 Stage 5D architecture decision closure](./2026-12-12-stage-5d-closure.md): 77 INV dispositions, 21 contract deltas, 19 accepted ADRs, 10 decided ODs, 25 verification obligations, and D-G01–08 verdicts.
 - [2026-12-12 Engineering resource governance closure](./2026-12-12-engineering-resource-governance-closure.md): comprehensive remediation, before/after measurements, negative and platform evidence, candidate baselines, and readiness.

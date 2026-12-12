@@ -6,7 +6,7 @@ status: recorded
 lang: zh
 date: 2026-12-12
 baseline: 24f4db17b0a6eb5ce6f330078802529f2a31c52a
-result: pass
+result: pass-with-limitations
 ---
 
 # Stage 5D Final Closure Patch 报告（AR-01–07）
@@ -15,7 +15,7 @@ result: pass
 
 本报告记录基于 `develop@24f4db17` 的有限文档语义收口，不重新选型、不改变已批准决定、不实施生产代码。范围是 AR-01–07：状态一致性、21 项 Contract Delta 对 ADR 的语义继承、77 条 INV 与需求/AC 处置复核、VOR-19 修正、架构阻塞义务的阶段条件、SG-01/02/03 证据分类、VOR-16/17 的 5F 全量展开。
 
-结论：**AR-01–07 全部关闭；D-G01–D-G08 全部通过；Stage 5D Closure Readiness 为 READY（待维护者验收）；Stage 5E Readiness 为 READY WITH CONDITIONS**（条件为 11 条架构阻塞项的 5E 设计关闭条件）。未修改 AS-IS 合同、历史证据与 accepted ADR 的规范性决定；未发现需要新 ALIGN 的实质冲突。
+结论：**AR-01–07 全部关闭；D-G01–D-G08 全部通过；维护者验收判定 PASS WITH LIMITATIONS（accepted at `a83a7cd9`）**。未修改 AS-IS 合同、历史证据与 accepted ADR 的规范性决定；未发现需要新 ALIGN 的实质冲突。
 
 ## 验证环境
 
@@ -70,8 +70,15 @@ result: pass
 | SG-02 屏障 | 单 Host Native 的 fs 级过期授权不可用 | bash/PTY、异构 Host |
 | SG-02 Enhanced 异常 | Enhanced 真实 `write`/`bash`/`terminal_open`+`send` fail-closed | Native、其他平台 |
 | SG-02 混合/部分初始化 | 单 Host 混合 Provider 的判定层拒绝 | 真实工具、异构 Host、恢复旅程 |
+| SG-02 双 Host | 同模式 owner/follower takeover；Web/TUI 分离 profile | 同一 Profile 并发 Native Host、Native+Enhanced 并存 |
 | SG-02 跨 Workspace | 不同 primary 的 lane 级隔离 | 同 primary 下 Workspace 级隔离 |
-| SG-03 | 单 Host 组合状态不得虚报 Ready（判定层） | 真实工具 dispatch、异构 Host |
+| SG-03 | 单 Host mixed/partial 判定层拒绝 PASS；status 仍报 `ready`（虚报） | 状态诚实、真实工具 dispatch、marker 扫描、自动安全恢复、异构 Host |
+
+结论：
+
+- SG-02/03 的 mixed/partial 拒绝是**判定层**，不是真实工具拒绝；VOR-03 仍为架构阻塞。
+- SG-03 的冻结 summary 显示 mixed/partial 均 `status=ready`/`live owner`；ADR-0070 的失效语义未实现，VOR-22 仍为架构阻塞。
+- 「双 Host」证据是同模式 takeover 与 Web/TUI 分离 profile，不是同一 Profile 并发 Native Host；SG-02 不能证明双 Native Host 共存或 Workspace 级隔离。
 
 ### 跨文档一致性检查
 
@@ -96,14 +103,16 @@ result: pass
 
 ### Stage 5D Closure Readiness
 
-**READY（待维护者验收）**。AR-01–07 关闭；无未处理的架构成形 ALIGN；无安全关键项被删除或降级。
+**CLOSED（PASS WITH LIMITATIONS，accepted at `a83a7cd9`）**。AR-01–07 关闭；验收记录见[Stage 5D 验收报告](./2026-12-12-stage-5d-acceptance.md)。
+
+… [12 lines omitted]
 
 ### Stage 5E Readiness
 
 **READY WITH CONDITIONS**：
 
 1. 11 条架构阻塞项必须在 Stage 5E 收口前满足各自的「设计关闭条件」（VOR Register）。
-2. 5F 必须按 AR-07 展开 64 条 `RETAIN` INV 的验收入口；不得以代表性切片替代。
+2. 5F 必须按 AR-07 展开 64 条 `RETAIN` INV 与 15 条 AC（AC-LOCAL-001–008、AC-REMOTE-001–007）的验收入口；不得以代表性切片替代。
 3. VOR-25 的注册表 Schema 与六门禁、VOR-19 的制品隔离门禁须在 5E/5F 定稿。
 
 ### 完整输入索引
@@ -118,10 +127,12 @@ result: pass
 | VOR | [验证义务登记表](../plans/active/2026-12-12-stage-5d-verification-obligation-register.md) | 25 条 |
 | AS-IS | `docs/contracts/`、`docs/requirements/` | 只读 |
 | 证据 | PoC `a484866`（E1–E3/E6）、Lab R4（E4）、R2/R3（E7） | 只读 |
+| 验收记录 | [Stage 5D 验收报告](./2026-12-12-stage-5d-acceptance.md) | PASS WITH LIMITATIONS |
 
 ## 限制与未验证项
 
 - 本 patch 未重跑 PoC、未运行任何平台验证；AR-06 只做证据分类复核。
+- SG-03 只证明判定层拒绝；mixed/partial 的 `status=ready` 是冻结证据中的虚报，状态失效、真实工具、marker 扫描与自动恢复均未证。
 - TUI npm↔source 映射仍 `SOURCE_MAPPING_UNVERIFIED`；Windows/Linux/Desktop 仍 `NOT_RUN`。
 - 5E 设计关闭条件与 5F 验收入口尚未产出；本报告只固定义务。
 - `pnpm docs:check` 只验证结构、链接与关系；语义由人工复核。

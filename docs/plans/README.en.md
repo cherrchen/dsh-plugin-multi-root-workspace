@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-12
-source_sha256: a00770616d2c4e2b68192a52793df8187eb46efb632179f088e981c82a26b495
+source_sha256: 866ca8d2390f48189eb5b29e8968b075a8e6dd4808e77f2372dca2d67e319400
 ---
 
 # Plans
@@ -16,21 +16,24 @@ source_sha256: a00770616d2c4e2b68192a52793df8187eb46efb632179f088e981c82a26b495
 
 This directory holds task-level implementation plans and historical evidence: goal, baseline, dependencies, acceptance, risks, and closeout. A plan describes how one task is executed and how far it got; it does not own current product commitments or stable behavior contracts. Current direction and milestones live in the [roadmap](../roadmap/current.md).
 
-`active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here.
+`active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here. Stage 5D is accepted; its files remain under `active/` because accepted ADR bodies link them directly. Their `status` stays `active` to satisfy the directory gate, while `acceptance`/`closure_report` record acceptance; they are listed under "Accepted".
 
 ## Document index
 
 active:
 
-- [Stage 5D: architecture decision closure and contract delta (living plan)](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
+- [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
+- [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
+- [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)
+
+Accepted (retained under `active/` as 5E input and provenance; completion is recorded by the [Stage 5D acceptance report](../reports/2026-12-12-stage-5d-acceptance.md)):
+
+- [Stage 5D: architecture decision closure and contract delta](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
 - [Stage 5D contract delta register](./active/2026-12-12-stage-5d-contract-delta-register.md)
 - [Stage 5D contract delta specifications (execution)](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
 - [Stage 5D contract delta specifications (system)](./active/2026-12-12-stage-5d-contract-delta-specifications-system.md)
 - [Stage 5D open decision register](./active/2026-12-12-stage-5d-open-decision-register.md)
 - [Stage 5D verification obligation register](./active/2026-12-12-stage-5d-verification-obligation-register.md)
-- [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
-- [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
-- [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)
 
 Historical ledgers (closed; retained under `active/` as provenance; completion is recorded by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md)):
 

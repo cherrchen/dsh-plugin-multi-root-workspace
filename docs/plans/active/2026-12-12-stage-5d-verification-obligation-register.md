@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-12-stage-5d-acceptance
 ---
 
 # Stage 5D 验证义务登记表（Verification Obligation Register）
@@ -29,8 +30,8 @@ acceptance: pending
 | ID | 义务 | 对应合同 | 当前证据 | 通过条件 | 责任阶段 | 阻塞级别 |
 | --- | --- | --- | --- | --- | --- | --- |
 | VOR-01 | 撤权/断连/接管后的 bash、PTY 与在途调用负路径 | TGT-LOCAL-AUTH | partial（E1/E2 仅 fs 级撤权与屏障期拒绝；PTY 只有正路径） | 撤权 COMMIT 后的新调用拒绝；已准入未开始者执行边界重验拒绝；已运行 bash 保留快照；PTY 后续输入重验失败即拒绝；无 marker 副作用 | 5E 规格 + 6 执行 | 架构阻塞 |
-| VOR-02 | 同 Profile 异构 Enforcement Host | TGT-LIFECYCLE | unverified（E1 同模式双 Host；E2 为单 Host 混合 Provider，非异构 Host） | 异构并发下共享授权合同生效、按 Host 能力准入、不做全局交集、双向 Owner/Follower、跨 Host 撤权与限制传播阻断 | 6 | 架构阻塞 |
-| VOR-03 | 不完整 Provider 组合的真实工具拒绝、状态与恢复 | TGT-LIFECYCLE | partial（E2 判定层 + 状态；单 Host；未走真实工具 dispatch） | mixed/partial/missing 下真实 `write`/`edit`/`bash`/PTY 均返回组合错误且无写入；恢复后正常 | 6 | 架构阻塞 |
+| VOR-02 | 同 Profile 异构 Enforcement Host | TGT-LIFECYCLE | unverified（E1 为同模式 owner/follower takeover；E2 为单 Host 混合 Provider，非异构 Host；无同一 Profile 并发） | 异构并发下共享授权合同生效、按 Host 能力准入、不做全局交集、双向 Owner/Follower、跨 Host 撤权与限制传播阻断 | 6 | 架构阻塞 |
+| VOR-03 | 不完整 Provider 组合的真实工具拒绝、状态与恢复 | TGT-LIFECYCLE | partial（E2 判定层拒绝；mixed/partial 的 status 均报 ready，未如实失效；未走真实工具） | mixed/partial/missing 下真实 `write`/`edit`/`bash`/PTY 均返回组合错误且无写入；恢复后正常 | 6 | 架构阻塞 |
 | VOR-04 | Workspace 级授权隔离（同 Profile、同物理 Root、不同 WorkspaceKey） | TGT-IDENTITY | unverified（只有跨 primary 隔离） | 两侧 Membership/Grant 互不影响：一侧撤销、降权或 `redirected` 不改变另一侧；不得以 primary 隔离替代 | 5E 规格 + 6 执行 | 架构阻塞 |
 | VOR-05 | 完整逐根逐工具权限矩阵与 mutation 工具 | TGT-LOCAL-AUTH | partial（`write`/`edit`/`bash`/PTY；`apply_patch`/`move`/`delete` 未挂载） | 三态 × 两模式 × 全部 mutation 工具 × 支持平台的允许/拒绝矩阵 | 6 | 发布阻塞 |
 | VOR-06 | Linux 原生安全适配 | TGT-CAPABILITY | partial（container-limited：flock、SQLite、SO_PEERCRED、0600） | 原生 Linux 上 Lease、IPC、创建期权限、沙箱方言、PTY 与 SQLite 全部正负路径 | 6 | 平台阻塞 |
@@ -49,7 +50,7 @@ acceptance: pending
 | VOR-19 | 生产制品隔离与覆盖率非回退 | TGT-ENG | unverified（无制品扫描证据） | 正式发布前临时覆盖率豁免必须为 0（到期日/owner 只用于 ALIGN 期治理，不能作为发布条件）；两制品均过内容清单、依赖可达、Exports、实验入口扫描（非固定黑名单）与 packed 负向行为验证；生产诊断不改语义；测试与生产构建可追溯 | 5E 规格 + 5F 门禁 + 6 执行 | 发布阻塞 |
 | VOR-20 | 卸载清理、`uninstalled` marker 与重装确认复跑 | TGT-LIFECYCLE | partial（历史证据，最终候选未重跑） | 最终候选上卸载清理、重装确认、无残留授权 | 6 | 常规 |
 | VOR-21 | strict peer 人工路径与 Windows peer 认证 | TGT-AUTHORITY | partial（OS helper 自动化；人工 Terminal 未签收） | 真实 Terminal 正路径；Windows 受限/非受限 peer 正负路径 | 6 | 平台阻塞 |
-| VOR-22 | 组合健康与 Ready 状态面 | TGT-LIFECYCLE | partial（E2 判定层与状态字段；三 Host 状态面未验） | 五类正交状态按 Host 可达；Pending Restart 与当前 Ready 并存；`Invalid Composition` 不虚报；真实工具级拒绝与恢复旅程 | 6 | 架构阻塞 |
+| VOR-22 | 组合健康与 Ready 状态面 | TGT-LIFECYCLE | partial（E2 判定层与状态字段；mixed/partial 虚报 ready；三 Host 状态面未验） | 五类正交状态按 Host 可达；Pending Restart 与当前 Ready 并存；`Invalid Composition` 不虚报；真实工具级拒绝与恢复旅程 | 6 | 架构阻塞 |
 | VOR-23 | Native 能力矩阵与拒绝呈现 | TGT-LOCAL-AUTH | partial（两项负路径） | 各能力状态有真实工具正负路径；拒绝结构化（合同/缺失能力/建议）；范围最小；`requiredMode` 仅在实际可解时出现 | 6 | 架构阻塞 |
 | VOR-24 | 迁移默认模式、通知与模式切换 | TGT-LIFECYCLE | partial（迁移 + 切换；默认模式已定） | 迁移后默认 Native 且不阻塞启动；已有 Desired 保留；通知非阻塞、不兼容状态持续可查询；切换与回滚旅程 | 6 | 发布阻塞 |
 | VOR-25 | 能力注册表与证据认证门禁 | TGT-CAPABILITY | unverified（矩阵尚不存在） | 机器可读注册表绑定版本/架构/制品/证据；六门禁通过；证据校验结论与范围而非文件存在；平台安全行为有真实目标平台证据；变更走影响分析 | 5E 规格 + 6 执行 | 发布阻塞 |
@@ -93,13 +94,16 @@ acceptance: pending
 | SG-02 确定性屏障 | 单 Host Native；接管前 follower 的 fs 写拒绝 | bash/PTY、异构 Host | fs 级过期授权不可用 |
 | SG-02 Enhanced 异常 | Enhanced 真实 `write`/`bash`/`terminal_open`+`send` 报错 | Native、其他平台 | Enhanced 异常 fail-closed |
 | SG-02 混合模式 | 单 Host 内混合 fs/sandbox；判定层 `provider-brand-mismatch` | 异构 Host、真实工具 | 单 Host 混合 Provider 判定拒绝 |
+| SG-02 双 Host | 同模式 owner/follower takeover；Web/TUI 为分离 profile 的 Host | 同一 Profile 并发 Native Host、Native+Enhanced 并存 | 同模式接管；不是异构 Host 共存 |
 | SG-02 部分初始化 | 单 Host；判定层 | 真实工具、恢复 | 不产生可授权运行态（判定层） |
 | SG-02 跨 Workspace | 不同 primary 的 lane 级写入互拒 | 同 primary 下 Workspace 级隔离 | primary 隔离 |
-| SG-03 Composition | 单 Host mixed/partial 判定层 + 状态诚实；恢复 lane 级 | 真实工具 dispatch、异构 Host | 组合状态不得虚报 Ready |
+| SG-03 Composition | 单 Host mixed/partial 判定层 `provider-brand-mismatch` 拒绝 PASS；status 在 mixed/partial 下仍报 `ready`/`live owner`（虚报） | 状态失效语义、真实工具 dispatch、marker 扫描、自动安全恢复、异构 Host | 仅判定层拒绝；不证明状态诚实或安全恢复 |
 
 结论修正：
 
 - SG-02/03 的 mixed/partial 拒绝是**判定层**，不是真实工具拒绝；VOR-03 仍为架构阻塞。
+- SG-03 的 status 在 mixed/partial 下均为 `ready`（`live owner`），组合健康门禁尚未进入状态面；VOR-03/VOR-22 仍为架构阻塞，ADR-0070 的失效语义未实现。
+- E1 的「双 Host」是同模式 owner/follower 与 Web/TUI 分离 profile，不是同一 Profile 并发 Native Host；SG-02 不能证明双 Native Host 共存。
 - 「单 Host 混合 Provider」不等于「异构 Host 并发」；VOR-02 仍 `unverified`。
 - Enhanced 策略异常的真实工具负路径不能推广到 Native；Native 撤权只到 fs 级，bash/PTY 负路径缺失（VOR-01）。
 - 跨 primary 隔离不等于 Workspace 级隔离（VOR-04）。
@@ -108,6 +112,8 @@ acceptance: pending
 ### 5F RETAIN 全量展开（AR-07）
 
 VOR-16/17 是顶层义务，覆盖全部 `RETAIN` 合同。Stage 5F 必须把 64 条 `RETAIN` INV（CTX 10、FILES 11、REMOTE 12、WORKTREE 9、REVIEW 8、OPS 8，以及 LOCAL/REG 保留项）逐条展开为可追踪验收入口：以「合同 + INV」为键，关联实现入口、测试入口、证据状态与平台范围；不得以代表性切片、单条正负路径或同类推断替代。5F 门禁须校验展开表覆盖率，缺项即失败。
+
+全部 15 条 AC（AC-LOCAL-001–008、AC-REMOTE-001–007）必须进入同一展开表：每条 AC 关联合同、INV、实现入口、测试入口、证据状态与平台范围；缺项即失败。AC 不是 INV 的替代，二者分别覆盖产品验收与稳定行为。
 
 ## 验收与验证
 
@@ -128,4 +134,4 @@ VOR-16/17 是顶层义务，覆盖全部 `RETAIN` 合同。Stage 5F 必须把 64
 
 ## 收尾
 
-等待维护者验收。未获授权不 commit/push/tag/release；不进入 Stage 5E/5F/6。
+已验收归档（PASS WITH LIMITATIONS，`a83a7cd9`）；验收记录见[验收报告](../../reports/2026-12-12-stage-5d-acceptance.md)。未获授权不 commit/push/tag/release；不自动进入 Stage 5E。

@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-12-stage-5d-acceptance
 ---
 
 # Stage 5D 合同增量说明（执行面：授权与组合）
@@ -40,7 +41,7 @@ acceptance: pending
 - 原 INV / 需求：INV-LOCAL-003/004/006；NFR-001、NFR-002、NFR-003。
 - 变化：明确两种模式的执行点。Native 不拥有进程内 fence：空根直通由上游保证，附加根写入经原生 writable-root 注册与上游沙箱；Enhanced 拥有品牌 fs fence 与方言拼装。「fence 只从同一 scope 取授权」保留为共同原则。
 - 前置：模式与组合健康判定先于授权；`writableRoots` 已按 CD-AM-01 派生。
-- 允许：Native 下 grant/revoke 通过原生接缝即时反映到 fs 与受限进程；Enhanced 下按方言拼装。
+- 允许：grant/revoke 在 Store COMMIT 生效；Native 通过原生 writable-root 注册/撤销与上游沙箱反映，Enhanced 按方言拼装。已准入操作保留准入快照，进行中进程不自动终止；后续操作按新授权重新准入。
 - 拒绝 / 失效：Native 按正向能力矩阵放行；`UNVERIFIED`/`UNSUPPORTED` 默认拒绝，返回结构化原因（合同、缺失能力、建议），仅当 Enhanced 支持时才带 `requiredMode`；范围优先操作/Root/Tool，必要时才到 Session/Host；不得近似或与 `FS_SANDBOX_DENIED` 混淆。
 - ADR / 批准：ADR-0058、ADR-0059、ADR-0072；approved（Stage 5D §3.B/C + OD-06）。
 - 证据：E1（native-contract-unsupported 负路径、PTY 正路径）、E2（Enhanced 异常真实工具 fail-closed；混合 Provider 判定层）；partial。
@@ -131,11 +132,11 @@ acceptance: pending
 - 原 INV / 需求：INV-LOCAL-007；NFR-002；AC-004。
 - 变化：原文「任一外来 provider 占用 fs/sandbox → 拓宽行缺席、scope 为空」由「组合完整/匹配/可信 → Ready」替代；Ready 由五类正交事实派生、不是凭证；混合/缺失/未知/身份不匹配 → `Invalid Composition`，停止拓宽并保留拒绝边界。
 - 前置：组合已装配；artifact/generation 已记录。
-- 允许：全原生或全品牌且同代际、Authority 可用、必需能力齐备时声明 Ready；具体操作仍须授权准入。
-- 拒绝 / 失效：mixed/partial/missing/bad schema/artifact mismatch → `provider-brand-mismatch` / `capability-missing` / `core-schema-unsupported`，`allowed=false`，不写 marker/grant；状态不得伪装双品牌或把 pending 显示为 active；恢复须走显式冷启动或回到合法 Native 组合，不提供运行期热修复。
+- 允许：全原生或全品牌且同代际、Authority 可用、必需能力齐备时声明 Ready；Ready 非授权凭证，具体操作仍须实时准入。
+- 拒绝 / 失效：mixed/partial/missing/bad schema/artifact mismatch → `provider-brand-mismatch` / `capability-missing` / `core-schema-unsupported`，`allowed=false`，不写 marker/grant；状态不得伪装双品牌或把 pending 显示为 active；mixed/partial 不得报告 `status=ready`，Invalid Composition 必须显式失效；恢复须走显式冷启动或回到合法 Native 组合，不提供运行期热修复。
 - ADR / 批准：ADR-0065、ADR-0070；approved（OD-07，2026-12-12）。
-- 证据：E2（SG-03 判定层 mixed/partial 负路径与状态诚实，非真实工具）、E1（品牌 Provider 激活）；partial。
-- 未验证：真实工具调用级拒绝（当前为判定层）、恢复后的完整旅程、三 Host 状态面。
+- 证据：E2（SG-03：判定层 `provider-brand-mismatch` 拒绝 PASS；但 mixed/partial 的 `status=ready`/`live owner` 虚报，未如实失效；真实工具、marker 扫描、自动安全恢复未证）、E1（品牌 Provider 激活）；partial。
+- 未验证：状态失效语义、真实工具调用级拒绝、marker 扫描、自动安全恢复、三 Host 状态面。
 - 义务：VOR-03、VOR-22。
 
 ## 验收与验证
@@ -144,4 +145,4 @@ acceptance: pending
 
 ## 收尾
 
-等待维护者验收。未获授权不 commit/push/tag/release；不进入 Stage 5E/5F/6。本文件已按 AR-02 复核 9 项对正式 ADR 的语义继承。
+已验收归档（PASS WITH LIMITATIONS，`a83a7cd9`）；验收记录见[验收报告](../../reports/2026-12-12-stage-5d-acceptance.md)。未获授权不 commit/push/tag/release；不自动进入 Stage 5E。本文件已按 AR-02 复核 9 项对正式 ADR 的语义继承。

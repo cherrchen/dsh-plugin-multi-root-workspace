@@ -15,21 +15,24 @@ date: 2026-12-12
 
 本目录保存任务级实施计划与历史证据：目标、基线、任务依赖、验收、风险与收尾。计划回答“这次任务怎么做、做到什么程度”，不承担当前产品承诺或稳定行为合同；当前方向与里程碑见[路线图](../roadmap/current.md)。
 
-`active/` 是尚未收尾的计划，`completed/` 是已完成计划。四组已关闭的 legacy 计划正文因 schema 与入站链接约束保留在 `active/` 作为历史总账，不属于可执行任务；完成状态以[计划关闭报告](../reports/2026-12-08-plan-closure-batch.md)为准。历史计划的正文保持原样，不因代码演进重写；仍有效的结论迁入需求、架构或合同后，计划只保留执行与证据。
+`active/` 是尚未收尾的计划，`completed/` 是已完成计划。四组已关闭的 legacy 计划正文因 schema 与入站链接约束保留在 `active/` 作为历史总账，不属于可执行任务；完成状态以[计划关闭报告](../reports/2026-12-08-plan-closure-batch.md)为准。历史计划的正文保持原样，不因代码演进重写；仍有效的结论迁入需求、架构或合同后，计划只保留执行与证据。Stage 5D 已验收，因 accepted ADR 正文直接链接而保留在 `active/`（`status` 保持 `active` 以符合目录门禁；验收由 `acceptance`/`closure_report` 记录），见「已验收」段。
 
 ## 文档索引
 
 active：
 
-- [Stage 5D：架构决策收口与合同增量（Living Plan）](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
+- [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
+- [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
+- [Issue #32 多执行环境实施与验证](./active/2026-11-06-multi-environment-gates.md)
+
+已验收（保留在 `active/` 作为 5E 输入与 provenance；完成状态以[Stage 5D 验收报告](../reports/2026-12-12-stage-5d-acceptance.md)为准）：
+
+- [Stage 5D：架构决策收口与合同增量](./active/2026-12-12-stage-5d-architecture-decision-closure.md)
 - [Stage 5D 合同增量登记表](./active/2026-12-12-stage-5d-contract-delta-register.md)
 - [Stage 5D 合同增量说明（执行面）](./active/2026-12-12-stage-5d-contract-delta-specifications.md)
 - [Stage 5D 合同增量说明（系统面）](./active/2026-12-12-stage-5d-contract-delta-specifications-system.md)
 - [Stage 5D 开放决定登记表](./active/2026-12-12-stage-5d-open-decision-register.md)
 - [Stage 5D 验证义务登记表](./active/2026-12-12-stage-5d-verification-obligation-register.md)
-- [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
-- [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
-- [Issue #32 多执行环境实施与验证](./active/2026-11-06-multi-environment-gates.md)
 
 历史总账（已关闭，保留在 `active/` 作为 provenance；完成状态见[计划关闭报告](../reports/2026-12-08-plan-closure-batch.md)）：
 

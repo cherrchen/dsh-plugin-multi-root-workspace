@@ -17,6 +17,7 @@ date: 2026-12-12
 
 ## 文档索引
 
+- [2026-12-12 Stage 5D 验收与归档报告（PASS WITH LIMITATIONS）](./2026-12-12-stage-5d-acceptance.md)：验收判定、SG-03/SG-02 证据纠正、合同修正、归档决定与 Stage 5E Entry Baseline。
 - [2026-12-12 Stage 5D Final Closure Patch（AR-01–07）](./2026-12-12-stage-5d-final-closure-patch.md)：状态一致性、21 项 Delta 的 ADR 语义继承、77 INV 复核（64/12/1）、VOR-19、架构阻塞阶段条件、SG 证据分类、5F 全量展开，D-G01–08 与收尾/5E Readiness。
 - [2026-12-12 Stage 5D 架构决策收口](./2026-12-12-stage-5d-closure.md)：77 条 INV 处置、21 项合同增量、19 accepted ADR、10 项开放决定、25 条验证义务与 D-G01–08 判定。
 - [2026-12-12 工程资源治理综合整改与收尾](./2026-12-12-engineering-resource-governance-closure.md)：全部工作包、整改前后测量、负向与平台证据、候选基线及收尾就绪度。

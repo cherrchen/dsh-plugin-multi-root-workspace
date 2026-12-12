@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-12-stage-5d-acceptance
 ---
 
 # Stage 5D：架构决策收口与合同增量（Living Plan）
@@ -170,4 +171,4 @@ acceptance: pending
 
 ## 收尾
 
-自主工作与 Final Closure Patch（AR-01–07）已完成。等待维护者验收；未获授权不 commit/push/tag/release，不进入 Stage 5E/5F/6。
+Stage 5D 已验收归档：维护者于 2026-12-12 接受 `a83a7cd9`，判定 **PASS WITH LIMITATIONS**。因 accepted ADR 正文与历史报告直接链接本文件，计划保留在 `active/` 以避免改写已接受 ADR；完成状态以[验收报告](../../reports/2026-12-12-stage-5d-acceptance.md)为准。未获授权不 commit/push/tag/release；不自动进入 Stage 5E。

@@ -15,7 +15,7 @@ result: pass-with-limitations
 
 本报告记录 Stage 5D「架构决策收口与合同增量」的执行结果：19 份 ADR（accepted）、21 项合同增量、77 条 INV 逐条处置、10 项 ALIGN 决定与 25 条验证义务。ALIGN（2026-12-12）新增 ADR-0070–0075，原 proposed 的 ADR-0066–0069 转 accepted。本阶段不实施生产重构，不合并 PoC，不进入 Stage 5E/6。
 
-结论：**DC-01 至 DC-05 全部完成。** OD-01 至 OD-10 全部由维护者决定，D-G01–D-G08 全部通过。Stage 5E Readiness 为 **READY**：已批准决定均有 ADR 与合同增量；实现与验证按 VOR 执行。
+结论：**DC-01 至 DC-05 全部完成。** OD-01 至 OD-10 全部由维护者决定，D-G01–D-G08 全部通过。维护者已接受 `a83a7cd9`，判定 **PASS WITH LIMITATIONS**；Stage 5E Readiness 为 **READY WITH CONDITIONS**，实现与验证按 VOR 执行。
 
 ## 验证环境
 
@@ -68,7 +68,7 @@ PoC 与 Lab 正文件未复制进本仓库，避免第二份证据源；引用�
 
 ### Stage 5E Readiness 与输入索引
 
-结论：**READY WITH CONDITIONS**。目标架构的已批准部分已有正式 ADR 与合同增量；Stage 5E 按 ADR 与 VOR 的阶段条件启动规格工作，条件见 [Final Closure Patch](./2026-12-12-stage-5d-final-closure-patch.md)。
+结论：**Stage 5D CLOSED（PASS WITH LIMITATIONS）**；Stage 5E 为 **READY WITH CONDITIONS**，按 ADR 与 VOR 的阶段条件启动规格工作。验收记录见[Stage 5D 验收报告](./2026-12-12-stage-5d-acceptance.md)。
 
 | 输入 | 内容 | 状态 |
 | --- | --- | --- |
@@ -112,6 +112,8 @@ PoC 与 Lab 正文件未复制进本仓库，避免第二份证据源；引用�
 
 - **ALIGN 已完成**：OD-01–10 于 2026-12-12 决定；规范语义见 ADR-0066–0075 与开放决定登记表，本报告只记要点。
 - **平台**：本阶段未运行任何平台验证；Linux/Windows/Desktop 仍为 `NOT_RUN` 或 container-limited，来自既有证据，不是本阶段结论。
+- **SG-03 状态**：冻结证据中 mixed/partial 判定层拒绝 PASS，但 `status` 仍报 `ready`；状态失效、真实工具、marker 扫描与自动安全恢复未证（VOR-03/22）。
+- **双 Host 证据**：E1/E2 的「双 Host」为同模式 takeover 与 Web/TUI 分离 profile；同一 Profile 并发 Native Host 与 Workspace 级隔离未证（VOR-02/04）。
 - **TUI 来源**：npm tarball ↔ source pin 映射仍 UNPROVEN；不得据此宣称发布就绪。
 - **语义复核**：`pnpm docs:check` 只验证结构、链接与关系；增量语义与 ADR 论证需人工复核。
 - **引用的外部证据**：PoC 与 Lab 不在本仓库；若其分支或目录被改写，本报告的追溯性依赖 commit/哈希而非文件复制。
@@ -119,7 +121,7 @@ PoC 与 Lab 正文件未复制进本仓库，避免第二份证据源；引用�
 
 ## 后续事项
 
-1. Stage 5E：按 ADR-0057–0075 与 21 项增量产出目标合同与实现规格。
+1. Stage 5D 已归档；Stage 5E 按 ADR-0057–0075 与 21 项增量产出目标合同与实现规格，入口见[验收报告](./2026-12-12-stage-5d-acceptance.md)。
 2. 5E/5F：预置 VOR-01/04/18/19 的规格条款与 VOR-25 的注册表 Schema 与六门禁；跟踪 11 条架构阻塞义务。
 3. CI `gate` 对同一提交给出最终验收；本机 `docs:check` 通过不替代 CI。
 4. 未获授权不 commit/push/tag/release、不发布 npm、不合并 `feat/refactor-poc`、不进入 Stage 5E/5F/6。

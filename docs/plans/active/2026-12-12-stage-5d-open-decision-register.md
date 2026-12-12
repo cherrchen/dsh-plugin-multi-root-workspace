@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-12-stage-5d-acceptance
 ---
 
 # Stage 5D 开放决定登记表（Open Decision Register）
@@ -39,7 +40,7 @@ acceptance: pending
 
 - 问题：一个 Profile 同时被 Native 与 Enhanced Host 打开时，谁可以判定授权？较弱 Host 是否成为绕过入口？
 - 现有合同：INV-LOCAL-009（失权收紧）、INV-REG-007（单 owner）；未定义异构 Host 的能力交集。
-- 证据与缺口：E1 覆盖同模式 takeover 与双 Host；E2 覆盖混合 Provider；**异构 Host 并发未测**。
+- 证据与缺口：E1 覆盖同模式 owner/follower takeover 与 Web/TUI 分离 profile；E2 覆盖单 Host 混合 Provider；**同一 Profile 并发 Native/Enhanced Host 未测**。
 - 选项与后果：**(A1) Host Capability 交集**（推荐）：较弱 Host 只收紧；需可信能力声明与 generation 绑定，UI 需按 Host 展示受限原因。**(A2) 独占 Enforcement Host 锁**：最安全但破坏 Web/TUI/Desktop 切换。**(A3) 禁止异构并发**：更强，直接破坏正常使用。**(A4) 较弱 Host 尽力执行**：静默放宽，违反 NFR-002。
 - **ALIGN（2026-12-12）：采纳修正后的 B1（共享授权合同 + 按 Host 能力准入）。** 同一 Profile 的 Native/Enhanced Host 可并发，共享唯一 Registry、Authority 与 Stored Grant；不做活跃 Host 全局能力交集，不因 Native Host 加入降低 Enhanced 执行能力。Host 能力必须由可信运行时验证并绑定 Host Identity、Effective Mode、Provider Composition 与 generation，不接受客户端/模型自声明。每次调用同时满足共享授权合同、Membership、实时 Authority 准入与本 Host 能力；不足即拒绝。Owner/Follower 与 Mode 正交。共享负授权对所有相关 Host 生效；新增限制必须先阻断能力不足 Host，否则拒绝变更。Desired 为 Profile 意图，Effective/Capability 为 Host 事实，分别展示。真实异构并发、双向 Owner/Follower、跨 Host 撤权、能力失效、限制传播与模式切换纳入强制验收。
 - 受影响：INV-LOCAL-007/009；ADR-0066（accepted）、CD-A10；NFR-002；VOR-02（强制）。
@@ -57,7 +58,7 @@ acceptance: pending
 
 - 问题：哪些条件共同构成 Ready？状态面对用户暴露哪些值？
 - 现有合同：INV-LOCAL-007（旧单键品牌门禁）；NFR-002（失败关闭）。
-- 证据与缺口：E2 证明 mixed/partial 负路径与状态诚实；**真实工具级拒绝**与恢复旅程未测。
+- 证据与缺口：E2 证明 mixed/partial 判定层负路径，但 `status` 仍报 `ready`（未诚实）；**真实工具级拒绝、marker 扫描与自动安全恢复**未测。
 - 选项与后果：**(A1) Provider 对 + 同 generation + authority 可用 + 所需 Capability Set**（推荐）：可判定、可测；需要能力矩阵支撑。**(A2) 仅 Provider 对**：会放过 authority 不可用与能力缺失。**(A3) 按能力逐项 liveness**：最精确但状态面复杂、实现成本高。
 - **ALIGN（2026-12-12）：采纳修正后的 D1（Composition Health Gate + Orthogonal Runtime State）。** 不用单一枚举表达全部运行事实：Desired Mode、Effective Mode、Activation State、Runtime Health、Verified Capability Set 分别维护；Desired 为 Profile 意图，其余为 Host 事实，Pending Restart 可与当前 Ready 并存。Native/Enhanced 各自的 Ready 条件含完整匹配组合、兼容制品、实时 Authority 与必需能力；混合/缺失/未知/身份不匹配 → `Invalid Composition`，停止拓宽并保留拒绝边界；Authority 不可用即降级。能力分 Mandatory/Optional/Operation-specific，可选缺失不影响核心健康，但每个操作仍须实时能力与授权准入。Ready 是运行健康事实，不是凭证，状态变化即失效。不在启动时做真实写入自检；状态枚举与转换表留待 Stage 5E。
 - 受影响：INV-LOCAL-007；ADR-0065、ADR-0070（accepted）、CD-RP-01/A01/A07；NFR-002、NFR-006；VOR-03、VOR-22、VOR-25。
@@ -148,4 +149,4 @@ ALIGN 记录：2026-12-12，OD-01 至 OD-10 全部由维护者决定，并落在
 
 ## 收尾
 
-等待维护者验收。未获授权不 commit/push/tag/release；不进入 Stage 5E/5F/6。
+已验收归档（PASS WITH LIMITATIONS，`a83a7cd9`）；验收记录见[验收报告](../../reports/2026-12-12-stage-5d-acceptance.md)。未获授权不 commit/push/tag/release；不自动进入 Stage 5E。

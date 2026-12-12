@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-12-stage-5d-acceptance
 ---
 
 # Stage 5D 合同增量说明（系统面：生命周期、身份、发行与工程）
@@ -28,8 +29,8 @@ acceptance: pending
 - 原需求：PRD-003/008；NFR-002、NFR-006；Stage 5D §3.B。
 - 变化：新增五类正交状态（Desired/Effective/Activation/Health/Capability）；Native 默认、Enhanced 冷启动、禁止运行期热替换、保留其他插件 HMR。
 - 前置：制品自包含；activation intent 可持久化；Host 有重启引导入口。
-- 允许：切换 Desired 只产生 pending + 重启提示；Enhanced 冷启动按 exactly-once 消费 intent；失败可回到 Native。
-- 拒绝 / 失效：stale generation、artifact hash 不匹配、坏 schema、用户取消 → 安全拒绝且无半激活；状态不得把 pending 显示为 active。
+- 允许：切换 Desired 只产生 pending + 重启提示；Enhanced 冷启动按 exactly-once 消费 intent；失败不自动改写 Desired，可显式切回 Native 并冷启动。
+- 拒绝 / 失效：stale generation、artifact hash 不匹配、坏 schema、用户取消 → 安全拒绝且无半激活；状态不得把 pending 显示为 active；Native 恢复前提不满足（残留 activation intent、Native 组合不健康、artifact/generation 不匹配）时保持失效状态，不静默回退。
 - ADR / 批准：ADR-0058、ADR-0059、ADR-0065、ADR-0070、ADR-0071；approved。Pending Restart 可与当前 Ready 并存；迁移默认 Native，已有显式选择不被覆盖。
 - 证据：E1（lifecycle/HMR/recovery）、E4（SP-26 12/12）；partial（Desktop 未跑）。
 - 未验证：Desktop 重启引导；跨 Host 模式一致性；Native 下拒绝清单的 UI 呈现。
@@ -148,7 +149,7 @@ acceptance: pending
 - 允许：异构并发；Native Owner 服务 Enhanced Follower；较弱 Host 仅拒绝自身调用。
 - 拒绝 / 失效：尽力执行、第二份 grant、客户端/模型自声明能力、未阻断即生效的新限制一律拒绝。
 - ADR / 批准：ADR-0066；approved（OD-02，2026-12-12）。
-- 证据：E1（同模式 takeover/双 Host）、E2（单 Host 混合 provider 判定层）；partial（异构 Host 未测）。
+- 证据：E1（同模式 owner/follower takeover；Web/TUI 为分离 profile 的 Host）、E2（单 Host 混合 provider 判定层）；partial（同一 Profile 并发异构 Host 未测）。
 - 未验证：异构并发真实 Host、双向 Owner/Follower、跨 Host 撤权、能力失效与限制传播。
 - 义务：VOR-02（强制）。
 
@@ -184,4 +185,4 @@ acceptance: pending
 
 ## 收尾
 
-等待维护者验收。未获授权不 commit/push/tag/release；不进入 Stage 5E/5F/6。本文件已按 AR-02 复核 12 项对正式 ADR 的语义继承。
+已验收归档（PASS WITH LIMITATIONS，`a83a7cd9`）；验收记录见[验收报告](../../reports/2026-12-12-stage-5d-acceptance.md)。未获授权不 commit/push/tag/release；不自动进入 Stage 5E。本文件已按 AR-02 复核 12 项对正式 ADR 的语义继承。
