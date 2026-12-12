@@ -1,0 +1,93 @@
+{
+  "launcher": "<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_modules/.bin/dsh-tui",
+  "cwd": "<tmp>/s5c2-tui-7Ooixo/roots/primary",
+  "exit": {
+    "exitCode": 0,
+    "signal": 0
+  },
+  "cols": 150,
+  "rows": 40,
+  "envKeys": [
+    "DSH_HOME",
+    "DSH_TELEMETRY_DISABLED",
+    "DSH_TELEMETRY_MODE",
+    "DSH_TUI_LANG",
+    "HOME",
+    "LANG",
+    "NODE_ENV",
+    "PATH",
+    "SP26_CORE_DIR",
+    "SP26_LOG_DIR",
+    "STAGE5C2_LOG_DIR",
+    "TERM"
+  ],
+  "debug": false,
+  "ok": true,
+  "assertions": [
+    {
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-7Ooixo/.dsh-tui/inject/servers.json"
+    },
+    {
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "name": "section_reached",
+      "ok": true,
+      "detail": "reached"
+    },
+    {
+      "name": "desired_persisted_enhanced",
+      "ok": true,
+      "detail": "Desired mode[^|]{0,200}Enhanced"
+    },
+    {
+      "name": "effective_native_after_restart",
+      "ok": true,
+      "detail": "Effective mode[^|]{0,200}native"
+    },
+    {
+      "name": "pending_visible_after_restart",
+      "ok": true,
+      "detail": "Restart required"
+    },
+    {
+      "name": "core_desired_enhanced",
+      "ok": true,
+      "detail": "\"desiredMode\":\"enhanced\""
+    },
+    {
+      "name": "core_effective_native",
+      "ok": true,
+      "detail": "\"effectiveMode\":\"native\""
+    },
+    {
+      "name": "core_pending_true",
+      "ok": true,
+      "detail": "\"pendingRestart\":true"
+    },
+    {
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    }
+  ],
+  "steps": [
+    "settings-after-restart",
+    "desired_persisted_enhanced-screen",
+    "effective_native_after_restart-screen",
+    "pending_visible_after_restart-screen",
+    "command-status",
+    "core_desired_enhanced-screen",
+    "core_effective_native-screen",
+    "core_pending_true-screen",
+    "final"
+  ]
+}

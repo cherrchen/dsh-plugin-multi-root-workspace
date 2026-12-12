@@ -1,0 +1,78 @@
+INV	status	evidence
+INV-CTX-001	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-002	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-003	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-004	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-005	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-006	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-007	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-008	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-009	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-CTX-010	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-001	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-002	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-003	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-004	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-005	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-006	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-007	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-008	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-009	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-010	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-FILES-011	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-LOCAL-001	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-LOCAL-002	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-LOCAL-003	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-LOCAL-004	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-LOCAL-005	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-LOCAL-006	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-LOCAL-007	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-LOCAL-008	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-LOCAL-009	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-LOCAL-010	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-LOCAL-011	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-OPS-001	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-002	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-003	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-004	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-005	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-006	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-007	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-OPS-008	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REG-001	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-REG-002	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-REG-003	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-REG-004	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-REG-005	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-REG-006	A	AS-IS root package full suite passed; not re-evidenced on the new artifact
+INV-REG-007	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-REG-008	R	evidence/stage5c2/results/final-native/lane.jsonl; final-enhanced/lane.jsonl; fork-final.json
+INV-REMOTE-001	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-002	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-003	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-004	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-005	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-006	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-007	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-008	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-009	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-010	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-011	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REMOTE-012	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-001	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-002	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-003	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-004	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-005	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-006	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-007	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-REVIEW-008	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-001	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-002	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-003	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-004	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-005	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-006	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-007	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-008	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped
+INV-WORKTREE-009	N	not mounted in the Stage 5C.2 Native/Enhanced artifact; AS-IS implementation retained but not re-scoped

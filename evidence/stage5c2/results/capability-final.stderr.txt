@@ -1,0 +1,3 @@
+PASS plan_digest_cannot_be_omitted {"code":"capability-invalid"}
+PASS wrong_plan_digest_refused {"code":"capability-scope-mismatch","revision":0}
+PASS one_shot_not_burned_before_commit {"revision":0}

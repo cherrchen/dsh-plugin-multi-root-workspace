@@ -1,0 +1,150 @@
+{
+  "env": {
+    "STAGE5C2_LOG_DIR": "<repo>/evidence/stage5c2/results/tui/logs",
+    "DSH_MULTI_ROOT_TEST_ALLOW_RESTRICTED": "1"
+  },
+  "args": [
+    "<tmp>/s5c2-tui-7Ooixo/roots/primary"
+  ],
+  "actions": [
+    {
+      "type": "sleep",
+      "ms": 6000
+    },
+    {
+      "type": "key",
+      "name": "esc"
+    },
+    {
+      "type": "sleep",
+      "ms": 1200
+    },
+    {
+      "type": "key",
+      "name": "esc"
+    },
+    {
+      "type": "sleep",
+      "ms": 1200
+    },
+    {
+      "type": "expect",
+      "name": "prompt_ready",
+      "regex": "Say something|❯"
+    },
+    {
+      "type": "exec",
+      "name": "follower_before",
+      "command": "<home>/.nvm/versions/node/v24.22.3/bin/node",
+      "args": [
+        "<repo>/evidence/stage5c2/harness/follower-probe.mjs",
+        "{{dshHome}}",
+        "dsh-tui",
+        "<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_modules/dsh-plugin-multi-root-workspace"
+      ],
+      "env": {
+        "DSH_MULTI_ROOT_TEST_ALLOW_RESTRICTED": "1"
+      },
+      "expect": "\"attached\":true.*\"followerMutationWithoutCapability\":\"capability-required\""
+    },
+    {
+      "type": "send",
+      "data": "/multi-root grant <tmp>/s5c2-tui-7Ooixo/roots/extra inherit"
+    },
+    {
+      "type": "sleep",
+      "ms": 1500
+    },
+    {
+      "type": "send",
+      "data": "\r"
+    },
+    {
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "type": "expect",
+      "name": "grant_success",
+      "regex": "granted|revision"
+    },
+    {
+      "type": "exec",
+      "name": "follower_after_grant",
+      "command": "<home>/.nvm/versions/node/v24.22.3/bin/node",
+      "args": [
+        "<repo>/evidence/stage5c2/harness/follower-probe.mjs",
+        "{{dshHome}}",
+        "dsh-tui",
+        "<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_modules/dsh-plugin-multi-root-workspace"
+      ],
+      "env": {
+        "DSH_MULTI_ROOT_TEST_ALLOW_RESTRICTED": "1"
+      },
+      "expect": "\"grants\":\\[\"mr-"
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "send",
+      "data": "/multi-root status"
+    },
+    {
+      "type": "sleep",
+      "ms": 1500
+    },
+    {
+      "type": "send",
+      "data": "\r"
+    },
+    {
+      "type": "sleep",
+      "ms": 2000
+    },
+    {
+      "type": "expect",
+      "name": "tui_status_stores_inherit",
+      "regex": "\"access\":\"inherit\""
+    },
+    {
+      "type": "send",
+      "data": "/multi-root revoke <tmp>/s5c2-tui-7Ooixo/roots/extra"
+    },
+    {
+      "type": "sleep",
+      "ms": 1500
+    },
+    {
+      "type": "send",
+      "data": "\r"
+    },
+    {
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "type": "expect",
+      "name": "revoke_success",
+      "regex": "revoked|revision"
+    },
+    {
+      "type": "exec",
+      "name": "follower_after_revoke",
+      "command": "<home>/.nvm/versions/node/v24.22.3/bin/node",
+      "args": [
+        "<repo>/evidence/stage5c2/harness/follower-probe.mjs",
+        "{{dshHome}}",
+        "dsh-tui",
+        "<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_modules/dsh-plugin-multi-root-workspace"
+      ],
+      "env": {
+        "DSH_MULTI_ROOT_TEST_ALLOW_RESTRICTED": "1"
+      },
+      "expect": "\"grants\":\\[\\]"
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

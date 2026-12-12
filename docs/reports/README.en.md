@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 1334230c920034eac595dab2f816decabbc043feb821919d4118734708f467cc
+source_sha256: ac62222862754c350e88eeb43b780aa14ea80f5a8ad1d96b25a428bf8a64ca4e
 ---
 
 # Reports
@@ -18,8 +18,11 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [2026-12-12 Stage 5C.2 Final Closure](./2026-12-12-stage-5c2-final-closure.md): three-state grants, HMR, transaction/migration recovery, Native authority-loss withdrawal, PTY, TUI and dual-distribution equivalence; the Web+TUI chain is BLOCKED and platform items remain unverified.
+- [2026-12-12 Stage 5C.2 Safety Gate Revalidation](./2026-12-12-stage-5c2-safety-gate-revalidation.md): pre-COMMIT rollback, stale-generation refusal, takeover barrier, Enhanced policy-exception fail-closed, provider-composition brand gate, and separated Web/TUI verification.
 - [2026-12-12 Engineering resource governance closure](./2026-12-12-engineering-resource-governance-closure.md): comprehensive remediation, before/after measurements, negative and platform evidence, candidate baselines, and readiness.
 - [2026-12-11 Engineering resource governance: implementation, resource comparison, and acceptance](./2026-12-11-engineering-resource-governance.md): the shared concurrency policy, build/declaration stages, test groups, coverage merge, artifact reuse, before/after resources, and full acceptance results.
+- [2026-12-11 Stage 5C.2 production integration PoC verification report](./2026-12-11-stage-5c2-production-integration.md): self-contained Core, single artifact/dual modes, dual distribution, real Host/tools/TUI, identity/fork/migration, limitations, and Stage 5D readiness.
 - [2026-12-08 Stage 4.5 final closure and Target Architecture Design readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md): audit recheck, ADR acceptance scope, plan closure, AGENTS policy ratchet, final gates, AS-IS baseline, and debt/platform/Worktree inputs.
 - [2026-12-08 AGENTS.md rebaseline and ADR schema governance: unified remediation report](./2026-12-08-agents-adr-governance-consolidation.md): AGENTS budget and gate, 55-ADR migration, Decision Register, semantic audit, and verification results.
 - [2026-12-08 rebaseline closure and legacy cleanup: stage acceptance report](./2026-12-08-rebaseline-closure-acceptance.md): AS-IS baseline, archiving/plan closure/note migration, verification results, and Target Architecture entry conditions.

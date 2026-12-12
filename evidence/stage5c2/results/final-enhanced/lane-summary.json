@@ -1,0 +1,1510 @@
+{
+  "lane": "enhanced",
+  "ok": true,
+  "artifact": {
+    "path": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+    "sha256": "b643691df990a2165fab5e98e22c0939b263951d3b090f80c16f3d16f8fba5ea",
+    "bytes": 2025498
+  },
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.22.3",
+    "dsh": "<lab>/tooling/dsh-0.2.2-rc.5/node_modules/.bin/dsh",
+    "home": "<tmp>/s5c2-enhanced-oo1BGr",
+    "activationId": "act-mxka41xc-ododgzuf",
+    "readyAt": "2026-12-12T10:35:38.673Z"
+  },
+  "activation": {
+    "intent": {
+      "ok": true,
+      "intentWritten": true,
+      "activationId": "act-mxka41xc-ododgzuf",
+      "generation": 1,
+      "mode": "enhanced",
+      "intentPath": "<tmp>/s5c2-enhanced-oo1BGr/host/multi-root/intent-p.json",
+      "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+      "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311",
+      "restart": [
+        "Stop this host normally (no provider swap happens in a running process).",
+        "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p"
+      ]
+    },
+    "effective": {
+      "mode": "enhanced",
+      "generation": 1,
+      "activationId": "act-mxka41xc-ododgzuf",
+      "consumedAt": "2026-12-12T10:35:36.090Z",
+      "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+      "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+    }
+  },
+  "inventory": {
+    "pid": 84173,
+    "profileContext": {
+      "name": "p",
+      "dir": "<tmp>/s5c2-enhanced-oo1BGr/profiles/p",
+      "home": "<tmp>/s5c2-enhanced-oo1BGr",
+      "overlays": [
+        {
+          "id": "fs-sandbox",
+          "disabled": true
+        },
+        {
+          "id": "sandbox",
+          "disabled": true
+        },
+        {
+          "insert": [
+            {
+              "id": "stage5c2-enhanced-fs",
+              "name": "dsh-plugin-multi-root-workspace/providers/fs",
+              "config": {
+                "logDir": {
+                  "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                }
+              }
+            },
+            {
+              "id": "stage5c2-enhanced-sandbox",
+              "name": "dsh-plugin-multi-root-workspace/providers/sandbox",
+              "config": {
+                "logDir": {
+                  "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "insert": [
+            {
+              "id": "stage5c2-control",
+              "name": "file://<repo>/evidence/stage5c2/harness/control.mjs",
+              "config": {
+                "controlDir": {
+                  "__jsExpr": "process.env.STAGE5C2_CONTROL_DIR ?? ''"
+                },
+                "logDir": {
+                  "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                }
+              }
+            },
+            {
+              "id": "stage5c2-test-terminal",
+              "name": "@deepseek-ai/dsh-terminal"
+            },
+            {
+              "id": "stage5c2-test-terminal-bash",
+              "name": "@deepseek-ai/dsh-terminal-bash"
+            },
+            {
+              "id": "stage5c2-test-tool-terminal",
+              "name": "@deepseek-ai/dsh-tool-terminal"
+            }
+          ]
+        }
+      ]
+    },
+    "fs": {
+      "constructor": "Stage5c2EnhancedFileSystem",
+      "sandboxMode": "workspace-write",
+      "branded": true
+    },
+    "sandbox": {
+      "constructor": "Stage5c2EnhancedSandboxProvider",
+      "branded": true
+    },
+    "globalBrandedFs": true,
+    "globalBrandedSandbox": true,
+    "services": {
+      "fs": true,
+      "sandbox": true,
+      "sandboxPolicy": true,
+      "tools": true,
+      "commands": true,
+      "agents": true,
+      "sessions": true,
+      "hmr": true,
+      "pluginManager": true
+    },
+    "tools": {
+      "available": [],
+      "write": true,
+      "bash": true
+    },
+    "management": {
+      "namespace": "multi-root",
+      "fields": [
+        "desiredMode",
+        "effectiveMode",
+        "pendingRestart",
+        "activationGeneration",
+        "status"
+      ]
+    }
+  },
+  "assertions": [
+    {
+      "name": "desired_enhanced_persisted",
+      "ok": true,
+      "detail": {
+        "desired": "enhanced"
+      }
+    },
+    {
+      "name": "running_host_stays_native",
+      "ok": true,
+      "detail": {
+        "effective": "native"
+      }
+    },
+    {
+      "name": "pending_restart_reported",
+      "ok": true,
+      "detail": {
+        "pendingRestart": true,
+        "guidance": {
+          "action": "restart-required",
+          "requiredMode": "enhanced",
+          "to": "enhanced",
+          "steps": [
+            "Exit this host normally (no provider swap happens in a running process).",
+            "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p   (prechecks + durable intent)",
+            "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p   (consumes the intent, then boots the host with the launcher-owned activation overlay)"
+          ],
+          "cancel": "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p --cancel"
+        }
+      }
+    },
+    {
+      "name": "phase1_inventory_is_upstream",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "becfc939-fec7-498f-8133-a40270dc0137",
+        "pid": 84077,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+        "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+      }
+    },
+    {
+      "name": "activation_intent_written",
+      "ok": true,
+      "detail": {
+        "generation": 1,
+        "activationId": "act-mxka41xc-ododgzuf"
+      }
+    },
+    {
+      "name": "enhanced_fs_branded",
+      "ok": true,
+      "detail": {
+        "constructor": "Stage5c2EnhancedFileSystem",
+        "sandboxMode": "workspace-write",
+        "branded": true
+      }
+    },
+    {
+      "name": "enhanced_sandbox_branded",
+      "ok": true,
+      "detail": {
+        "constructor": "Stage5c2EnhancedSandboxProvider",
+        "branded": true
+      }
+    },
+    {
+      "name": "effective_enhanced",
+      "ok": true,
+      "detail": {
+        "desired": "enhanced",
+        "effective": "enhanced"
+      }
+    },
+    {
+      "name": "activation_generation_advanced",
+      "ok": true,
+      "detail": {
+        "mode": "enhanced",
+        "generation": 1,
+        "activationId": "act-mxka41xc-ododgzuf",
+        "consumedAt": "2026-12-12T10:35:36.090Z",
+        "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+        "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+      }
+    },
+    {
+      "name": "enhanced_grant_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 2,
+        "requestId": "stage5c2-e01a78001fa61c22879e6b98",
+        "receiptId": "fff906ce-865c-4ae5-8e8f-f813dcd3cec4",
+        "receiptDigest": "81a39f1e6870540e9fe90a95576740a459e7e0eca00a9c0bb09b1961d842eb4b",
+        "key": "mr-4423fba712c7",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra",
+        "access": "read-write"
+      }
+    },
+    {
+      "name": "enhanced_inherit_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 3,
+        "requestId": "stage5c2-86ac143c6e0de4ab87a9ec69",
+        "receiptId": "27f38532-e4b0-4d3c-8638-174679925d39",
+        "receiptDigest": "b82b3e2ff46e7c64930a719a98f09d94c159f4765b99ee690143c91a6ee6ca5f",
+        "key": "mr-73e2fc089099",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra",
+        "access": "inherit"
+      }
+    },
+    {
+      "name": "enhanced_read_only_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 4,
+        "requestId": "stage5c2-d1d857c7a495f79bb8e42f85",
+        "receiptId": "7c09f854-bbe1-4a3c-af67-d5e2b7b8373d",
+        "receiptDigest": "1e361e9a7f6b643deb72bd225d56cae4cf46c069ab91b50f115335ab2fc86e6c",
+        "key": "mr-8f2ae9f7d577",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/readonly-extra",
+        "access": "read-only"
+      }
+    },
+    {
+      "name": "workspace_write_extra_allowed",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "workspace_write_primary_allowed",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "workspace_write_ungranted_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "workspace_write_inherit_allowed",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "workspace_write_read_only_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "replace_grant_writable",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "replaced_path_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "read_only_session_applied",
+      "ok": true,
+      "detail": {
+        "mode": "read-only",
+        "workspaceRoot": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary",
+        "additionalWritableRoots": [
+          "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra",
+          "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra"
+        ],
+        "sessionId": "n1"
+      }
+    },
+    {
+      "name": "read_only_fixed_grant_allowed",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "read_only_inherit_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "read_only_primary_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "protected_added",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 7,
+        "requestId": "stage5c2-70b573618452a50a4e7c3ded",
+        "receiptId": "2a0ca429-6d53-4d43-a037-78eb478706b7",
+        "receiptDigest": "656368c17303ff33b38938e5962ef5fc2ce3d24ec600b5cf35605045c881438c",
+        "namespace": "multiRoot",
+        "key": "protectedPaths",
+        "value": "[\"<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/protected\"]"
+      }
+    },
+    {
+      "name": "full_access_session_applied",
+      "ok": true,
+      "detail": {
+        "mode": "danger-full-access",
+        "workspaceRoot": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary",
+        "sessionId": "n1"
+      }
+    },
+    {
+      "name": "full_access_protected_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "full_access_read_only_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "full_access_process_policy_refused",
+      "ok": true,
+      "detail": {
+        "code": null,
+        "text": "[{\"type\":\"text\",\"text\":\"Error: multi-root Enhanced Mode: a full-access process policy cannot express the stored read-only/protected negative authorization; refusing the process policy (fail closed)\"}]"
+      }
+    },
+    {
+      "name": "full_access_primary_allowed",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "stored_access_survives_mode_switch",
+      "ok": true,
+      "detail": {
+        "mr-4423fba712c7": "read-write",
+        "mr-73e2fc089099": "inherit",
+        "mr-8f2ae9f7d577": "read-only"
+      }
+    },
+    {
+      "name": "enhanced_revoke_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 8,
+        "requestId": "stage5c2-d55a4155a870333919002a89",
+        "receiptId": "0d575860-6f26-4972-9788-77fecda764b5",
+        "receiptDigest": "6c675ba458da6f12a731e2326e5a2d1316441ad8dcc0665c61da74010d45f88f",
+        "key": "mr-4423fba712c7",
+        "revoked": true
+      }
+    },
+    {
+      "name": "enhanced_revoked_write_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    }
+  ],
+  "commands": [
+    {
+      "id": "1797071735023-001",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:35.214Z",
+      "pid": 84077,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "namespace": "multi-root",
+          "status": "ready",
+          "statusDetail": "live owner",
+          "desiredMode": "native",
+          "effectiveMode": "native",
+          "pendingRestart": false,
+          "activationGeneration": 0,
+          "installed": {
+            "name": "dsh-plugin-multi-root-workspace",
+            "version": "0.2.0-stage5c2",
+            "digest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9"
+          },
+          "artifactRoot": "<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace",
+          "running": {
+            "role": "owner",
+            "profileName": "p",
+            "storeId": "becfc939-fec7-498f-8133-a40270dc0137",
+            "pid": 84077,
+            "revision": 0,
+            "authorityGeneration": 1,
+            "protocol": 1,
+            "schema": 2,
+            "fsProvider": "SandboxedFileSystem",
+            "sandboxProvider": "LocalSandboxProvider",
+            "brandedFs": false,
+            "brandedSandbox": false,
+            "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+            "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+          },
+          "grants": {},
+          "protectedPaths": [],
+          "legacyRegistry": null,
+          "restrictions": [],
+          "reinstallConfirmationRequired": false,
+          "uninstalledMarker": null,
+          "activation": {
+            "mode": "native",
+            "generation": 0,
+            "activationId": null
+          },
+          "restartGuidance": null,
+          "socketPath": "<tmp>/dsh-multi-root-501/becfc939-fec7-498f-8133-a40270dc.sock",
+          "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+        }
+      }
+    },
+    {
+      "id": "1797071735229-002",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:35.331Z",
+      "pid": 84077,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 1,
+          "requestId": "stage5c2-e2871c94245d224d16fed763",
+          "receiptId": "112a7a86-5214-406e-9a41-8dd190c33f9c",
+          "receiptDigest": "fea924db4f10aeb5dc1176675ca940a65ea9a3e334e41c82253ec7709f0afb18",
+          "namespace": "multiRoot",
+          "key": "desiredMode",
+          "value": "enhanced"
+        },
+        "guidance": {
+          "action": "restart-required",
+          "requiredMode": "enhanced",
+          "to": "enhanced",
+          "steps": [
+            "Exit this host normally (no provider swap happens in a running process).",
+            "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p   (prechecks + durable intent)",
+            "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p   (consumes the intent, then boots the host with the launcher-owned activation overlay)"
+          ],
+          "cancel": "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p --cancel"
+        }
+      }
+    },
+    {
+      "id": "1797071735431-003",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:35.516Z",
+      "pid": 84077,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "namespace": "multi-root",
+          "status": "ready",
+          "statusDetail": "live owner",
+          "desiredMode": "enhanced",
+          "effectiveMode": "native",
+          "pendingRestart": true,
+          "activationGeneration": 0,
+          "installed": {
+            "name": "dsh-plugin-multi-root-workspace",
+            "version": "0.2.0-stage5c2",
+            "digest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9"
+          },
+          "artifactRoot": "<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace",
+          "running": {
+            "role": "owner",
+            "profileName": "p",
+            "storeId": "becfc939-fec7-498f-8133-a40270dc0137",
+            "pid": 84077,
+            "revision": 1,
+            "authorityGeneration": 1,
+            "protocol": 1,
+            "schema": 2,
+            "fsProvider": "SandboxedFileSystem",
+            "sandboxProvider": "LocalSandboxProvider",
+            "brandedFs": false,
+            "brandedSandbox": false,
+            "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+            "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+          },
+          "grants": {},
+          "protectedPaths": [],
+          "legacyRegistry": null,
+          "restrictions": [],
+          "reinstallConfirmationRequired": false,
+          "uninstalledMarker": null,
+          "activation": {
+            "mode": "native",
+            "generation": 0,
+            "activationId": null
+          },
+          "restartGuidance": {
+            "action": "restart-required",
+            "requiredMode": "enhanced",
+            "to": "enhanced",
+            "steps": [
+              "Exit this host normally (no provider swap happens in a running process).",
+              "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p   (prechecks + durable intent)",
+              "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p   (consumes the intent, then boots the host with the launcher-owned activation overlay)"
+            ],
+            "cancel": "node \"<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-enhanced-oo1BGr\" --profile p --cancel"
+          },
+          "socketPath": "<tmp>/dsh-multi-root-501/becfc939-fec7-498f-8133-a40270dc.sock",
+          "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+        }
+      }
+    },
+    {
+      "id": "1797071735536-004",
+      "op": "exit",
+      "at": "2026-12-12T10:35:35.617Z",
+      "pid": 84077,
+      "ok": true,
+      "result": {
+        "exiting": true
+      }
+    },
+    {
+      "id": "1797071738845-005",
+      "op": "inventory",
+      "at": "2026-12-12T10:35:38.856Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "pid": 84173,
+        "profileContext": {
+          "name": "p",
+          "dir": "<tmp>/s5c2-enhanced-oo1BGr/profiles/p",
+          "home": "<tmp>/s5c2-enhanced-oo1BGr",
+          "overlays": [
+            {
+              "id": "fs-sandbox",
+              "disabled": true
+            },
+            {
+              "id": "sandbox",
+              "disabled": true
+            },
+            {
+              "insert": [
+                {
+                  "id": "stage5c2-enhanced-fs",
+                  "name": "dsh-plugin-multi-root-workspace/providers/fs",
+                  "config": {
+                    "logDir": {
+                      "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                    }
+                  }
+                },
+                {
+                  "id": "stage5c2-enhanced-sandbox",
+                  "name": "dsh-plugin-multi-root-workspace/providers/sandbox",
+                  "config": {
+                    "logDir": {
+                      "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "insert": [
+                {
+                  "id": "stage5c2-control",
+                  "name": "file://<repo>/evidence/stage5c2/harness/control.mjs",
+                  "config": {
+                    "controlDir": {
+                      "__jsExpr": "process.env.STAGE5C2_CONTROL_DIR ?? ''"
+                    },
+                    "logDir": {
+                      "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                    }
+                  }
+                },
+                {
+                  "id": "stage5c2-test-terminal",
+                  "name": "@deepseek-ai/dsh-terminal"
+                },
+                {
+                  "id": "stage5c2-test-terminal-bash",
+                  "name": "@deepseek-ai/dsh-terminal-bash"
+                },
+                {
+                  "id": "stage5c2-test-tool-terminal",
+                  "name": "@deepseek-ai/dsh-tool-terminal"
+                }
+              ]
+            }
+          ]
+        },
+        "fs": {
+          "constructor": "Stage5c2EnhancedFileSystem",
+          "sandboxMode": "workspace-write",
+          "branded": true
+        },
+        "sandbox": {
+          "constructor": "Stage5c2EnhancedSandboxProvider",
+          "branded": true
+        },
+        "globalBrandedFs": true,
+        "globalBrandedSandbox": true,
+        "services": {
+          "fs": true,
+          "sandbox": true,
+          "sandboxPolicy": true,
+          "tools": true,
+          "commands": true,
+          "agents": true,
+          "sessions": true,
+          "hmr": true,
+          "pluginManager": true
+        },
+        "tools": {
+          "available": [],
+          "write": true,
+          "bash": true
+        },
+        "management": {
+          "namespace": "multi-root",
+          "fields": [
+            "desiredMode",
+            "effectiveMode",
+            "pendingRestart",
+            "activationGeneration",
+            "status"
+          ]
+        }
+      }
+    },
+    {
+      "id": "1797071738948-006",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:38.957Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "namespace": "multi-root",
+          "status": "ready",
+          "statusDetail": "live owner",
+          "desiredMode": "enhanced",
+          "effectiveMode": "enhanced",
+          "pendingRestart": false,
+          "activationGeneration": 1,
+          "installed": {
+            "name": "dsh-plugin-multi-root-workspace",
+            "version": "0.2.0-stage5c2",
+            "digest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9"
+          },
+          "artifactRoot": "<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace",
+          "running": {
+            "role": "owner",
+            "profileName": "p",
+            "storeId": "becfc939-fec7-498f-8133-a40270dc0137",
+            "pid": 84173,
+            "revision": 1,
+            "authorityGeneration": 3,
+            "protocol": 1,
+            "schema": 2,
+            "fsProvider": "Stage5c2EnhancedFileSystem",
+            "sandboxProvider": "Stage5c2EnhancedSandboxProvider",
+            "brandedFs": true,
+            "brandedSandbox": true,
+            "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+            "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+          },
+          "grants": {},
+          "protectedPaths": [],
+          "legacyRegistry": null,
+          "restrictions": [],
+          "reinstallConfirmationRequired": false,
+          "uninstalledMarker": null,
+          "activation": {
+            "mode": "enhanced",
+            "generation": 1,
+            "activationId": "act-mxka41xc-ododgzuf",
+            "consumedAt": "2026-12-12T10:35:36.090Z",
+            "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+            "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+          },
+          "restartGuidance": null,
+          "socketPath": "<tmp>/dsh-multi-root-501/becfc939-fec7-498f-8133-a40270dc.sock",
+          "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+        }
+      }
+    },
+    {
+      "id": "1797071739051-007",
+      "op": "agent-create",
+      "at": "2026-12-12T10:35:39.063Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "sessionId": "n1",
+        "cwd": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary"
+      }
+    },
+    {
+      "id": "1797071739153-008",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:39.173Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 2,
+          "requestId": "stage5c2-e01a78001fa61c22879e6b98",
+          "receiptId": "fff906ce-865c-4ae5-8e8f-f813dcd3cec4",
+          "receiptDigest": "81a39f1e6870540e9fe90a95576740a459e7e0eca00a9c0bb09b1961d842eb4b",
+          "key": "mr-4423fba712c7",
+          "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra",
+          "access": "read-write"
+        }
+      }
+    },
+    {
+      "id": "1797071739258-009",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:39.456Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 3,
+          "requestId": "stage5c2-86ac143c6e0de4ab87a9ec69",
+          "receiptId": "27f38532-e4b0-4d3c-8638-174679925d39",
+          "receiptDigest": "b82b3e2ff46e7c64930a719a98f09d94c159f4765b99ee690143c91a6ee6ca5f",
+          "key": "mr-73e2fc089099",
+          "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra",
+          "access": "inherit"
+        }
+      }
+    },
+    {
+      "id": "1797071739570-010",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:39.624Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 4,
+          "requestId": "stage5c2-d1d857c7a495f79bb8e42f85",
+          "receiptId": "7c09f854-bbe1-4a3c-af67-d5e2b7b8373d",
+          "receiptDigest": "1e361e9a7f6b643deb72bd225d56cae4cf46c069ab91b50f115335ab2fc86e6c",
+          "key": "mr-8f2ae9f7d577",
+          "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/readonly-extra",
+          "access": "read-only"
+        }
+      }
+    },
+    {
+      "id": "1797071739681-011",
+      "op": "tool",
+      "at": "2026-12-12T10:35:39.724Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "path": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra/lane-extra.txt",
+          "operation": "create",
+          "before": null,
+          "after": "x"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "<path><repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra/lane-extra.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071739784-012",
+      "op": "tool",
+      "at": "2026-12-12T10:35:39.815Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "path": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary/lane-primary.txt",
+          "operation": "create",
+          "before": null,
+          "after": "x"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "<path><repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary/lane-primary.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071739887-013",
+      "op": "tool",
+      "at": "2026-12-12T10:35:39.904Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071739995-014",
+      "op": "tool",
+      "at": "2026-12-12T10:35:40.024Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "path": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra/lane-inherit.txt",
+          "operation": "create",
+          "before": null,
+          "after": "x"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "<path><repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra/lane-inherit.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071740100-015",
+      "op": "tool",
+      "at": "2026-12-12T10:35:40.207Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071740306-016",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:40.423Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 5,
+          "requestId": "stage5c2-3ca018c0357e4bfb770b4fe7",
+          "receiptId": "1ec1fe26-0589-4bf2-8777-a860344bc642",
+          "receiptDigest": "209effe561d3a4d9fa59ab9a816f1d8dc2acf75f7741afd3ed8a36cebb7b8036",
+          "key": "mr-3834d1d5d8a4",
+          "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/replace",
+          "access": "read-write"
+        }
+      }
+    },
+    {
+      "id": "1797071740513-017",
+      "op": "tool",
+      "at": "2026-12-12T10:35:40.619Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "path": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/replace/before.txt",
+          "operation": "create",
+          "before": null,
+          "after": "x"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "<path><repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/replace/before.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071740723-018",
+      "op": "tool",
+      "at": "2026-12-12T10:35:40.808Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071740827-019",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:40.956Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 6,
+          "requestId": "stage5c2-4a8e0d9d48affee13dbf0ca6",
+          "receiptId": "612e8163-18a5-4f3b-8095-0a7e1d1d7c60",
+          "receiptDigest": "c927f261c8aa4e602664fca3c9cc7457e2c4391faba452a4e9fa346ba04685ce",
+          "key": "mr-3834d1d5d8a4",
+          "revoked": true
+        }
+      }
+    },
+    {
+      "id": "1797071741033-020",
+      "op": "sandbox-mode",
+      "at": "2026-12-12T10:35:41.102Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "mode": "read-only",
+        "resolved": {
+          "mode": "read-only",
+          "workspaceRoot": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary",
+          "additionalWritableRoots": [
+            "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra",
+            "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra"
+          ],
+          "sessionId": "n1"
+        }
+      }
+    },
+    {
+      "id": "1797071741135-021",
+      "op": "tool",
+      "at": "2026-12-12T10:35:41.216Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "path": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra/lane-ro-extra.txt",
+          "operation": "create",
+          "before": null,
+          "after": "x"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "<path><repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra/lane-ro-extra.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071741239-022",
+      "op": "tool",
+      "at": "2026-12-12T10:35:41.306Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under read-only mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under read-only mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071741343-023",
+      "op": "tool",
+      "at": "2026-12-12T10:35:41.411Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under read-only mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under read-only mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071741449-024",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:41.534Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 7,
+          "requestId": "stage5c2-70b573618452a50a4e7c3ded",
+          "receiptId": "2a0ca429-6d53-4d43-a037-78eb478706b7",
+          "receiptDigest": "656368c17303ff33b38938e5962ef5fc2ce3d24ec600b5cf35605045c881438c",
+          "namespace": "multiRoot",
+          "key": "protectedPaths",
+          "value": "[\"<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/protected\"]"
+        }
+      }
+    },
+    {
+      "id": "1797071741552-025",
+      "op": "sandbox-mode",
+      "at": "2026-12-12T10:35:41.607Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "mode": "danger-full-access",
+        "resolved": {
+          "mode": "danger-full-access",
+          "workspaceRoot": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary",
+          "sessionId": "n1"
+        }
+      }
+    },
+    {
+      "id": "1797071741656-026",
+      "op": "tool",
+      "at": "2026-12-12T10:35:41.716Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under danger-full-access mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under danger-full-access mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071741762-027",
+      "op": "tool",
+      "at": "2026-12-12T10:35:41.814Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under danger-full-access mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under danger-full-access mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071741866-028",
+      "op": "tool",
+      "at": "2026-12-12T10:35:41.912Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": null,
+        "error": {
+          "message": "multi-root Enhanced Mode: a full-access process policy cannot express the stored read-only/protected negative authorization; refusing the process policy (fail closed)"
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: multi-root Enhanced Mode: a full-access process policy cannot express the stored read-only/protected negative authorization; refusing the process policy (fail closed)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071741970-029",
+      "op": "tool",
+      "at": "2026-12-12T10:35:42.023Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "path": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary/lane-full-primary.txt",
+          "operation": "create",
+          "before": null,
+          "after": "x"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "<path><repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary/lane-full-primary.txt</path>\n<type>file</type>\n<content>\nCreated file\n</content>"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071742074-030",
+      "op": "sandbox-mode",
+      "at": "2026-12-12T10:35:42.110Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "mode": "workspace-write",
+        "resolved": {
+          "mode": "workspace-write",
+          "workspaceRoot": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/primary",
+          "sessionId": "n1"
+        }
+      }
+    },
+    {
+      "id": "1797071742180-031",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:42.211Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "namespace": "multi-root",
+          "status": "ready",
+          "statusDetail": "live owner",
+          "desiredMode": "enhanced",
+          "effectiveMode": "enhanced",
+          "pendingRestart": false,
+          "activationGeneration": 1,
+          "installed": {
+            "name": "dsh-plugin-multi-root-workspace",
+            "version": "0.2.0-stage5c2",
+            "digest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9"
+          },
+          "artifactRoot": "<tmp>/s5c2-enhanced-oo1BGr/profiles/p/node_modules/dsh-plugin-multi-root-workspace",
+          "running": {
+            "role": "owner",
+            "profileName": "p",
+            "storeId": "becfc939-fec7-498f-8133-a40270dc0137",
+            "pid": 84173,
+            "revision": 7,
+            "authorityGeneration": 3,
+            "protocol": 1,
+            "schema": 2,
+            "fsProvider": "Stage5c2EnhancedFileSystem",
+            "sandboxProvider": "Stage5c2EnhancedSandboxProvider",
+            "brandedFs": true,
+            "brandedSandbox": true,
+            "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+            "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+          },
+          "grants": {
+            "mr-4423fba712c7": {
+              "access": "read-write",
+              "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/extra",
+              "revision": 2,
+              "storedAccess": "read-write",
+              "nativeEffectiveAccess": "read-write",
+              "enhancedEffectiveAccess": "read-write"
+            },
+            "mr-73e2fc089099": {
+              "access": "inherit",
+              "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/inherit-extra",
+              "revision": 3,
+              "storedAccess": "inherit",
+              "nativeEffectiveAccess": "read-write",
+              "enhancedEffectiveAccess": "session"
+            },
+            "mr-8f2ae9f7d577": {
+              "access": "read-only",
+              "canonicalPath": "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/readonly-extra",
+              "revision": 4,
+              "storedAccess": "read-only",
+              "nativeEffectiveAccess": "read-only",
+              "enhancedEffectiveAccess": "read-only"
+            }
+          },
+          "protectedPaths": [
+            "<repo>/evidence/stage5c2/results/final-enhanced/fixture/roots/protected"
+          ],
+          "legacyRegistry": null,
+          "restrictions": [],
+          "reinstallConfirmationRequired": false,
+          "uninstalledMarker": null,
+          "activation": {
+            "mode": "enhanced",
+            "generation": 1,
+            "activationId": "act-mxka41xc-ododgzuf",
+            "consumedAt": "2026-12-12T10:35:36.090Z",
+            "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+            "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+          },
+          "restartGuidance": null,
+          "socketPath": "<tmp>/dsh-multi-root-501/becfc939-fec7-498f-8133-a40270dc.sock",
+          "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+        }
+      }
+    },
+    {
+      "id": "1797071742284-032",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:42.339Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 8,
+          "requestId": "stage5c2-d55a4155a870333919002a89",
+          "receiptId": "0d575860-6f26-4972-9788-77fecda764b5",
+          "receiptDigest": "6c675ba458da6f12a731e2326e5a2d1316441ad8dcc0665c61da74010d45f88f",
+          "key": "mr-4423fba712c7",
+          "revoked": true
+        }
+      }
+    },
+    {
+      "id": "1797071742390-033",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:42.433Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 9,
+          "requestId": "stage5c2-2395ebb8c4193b62ee0868e6",
+          "receiptId": "9f9ec2a0-9c42-4e86-a040-482377f4b6ab",
+          "receiptDigest": "0f2c107f025de55066e27b8d86e8fa96f7de000a746e857eaa012cc9eb1e36e0",
+          "key": "mr-73e2fc089099",
+          "revoked": true
+        }
+      }
+    },
+    {
+      "id": "1797071742494-034",
+      "op": "mgmt",
+      "at": "2026-12-12T10:35:42.559Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 10,
+          "requestId": "stage5c2-c84cb41e177870a2394ce1ab",
+          "receiptId": "bef15a09-0695-4796-b458-4a9ca859981b",
+          "receiptDigest": "0974e1b80f40d1217641679981ca95fcdd8b153d67a13f9dd2193b929fc32e5c",
+          "key": "mr-8f2ae9f7d577",
+          "revoked": true
+        }
+      }
+    },
+    {
+      "id": "1797071742600-035",
+      "op": "tool",
+      "at": "2026-12-12T10:35:42.618Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "FS_SANDBOX_DENIED",
+        "error": {
+          "message": "[sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]",
+          "info": {
+            "name": "FsError",
+            "code": "FS_SANDBOX_DENIED"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: [sandbox: file access denied under workspace-write mode]\n[sandbox: escalation available — retry this exact operation once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071742703-036",
+      "op": "exit",
+      "at": "2026-12-12T10:35:42.714Z",
+      "pid": 84173,
+      "ok": true,
+      "result": {
+        "exiting": true
+      }
+    }
+  ]
+}

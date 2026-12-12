@@ -21,7 +21,7 @@ result: pass-with-limitations
 
 - 仓库基线：`develop@22c16446e2e035ce163dd754d851f39d20faa505`；开始时工作树干净。
 - 本地环境：Darwin arm64，Node `v24.18.0`，pnpm `11.25.0`。该 Node 低于 `0.2.3` 行上游 `engines`，本轮只作为文档检查与源码核对环境，不声明运行时或平台覆盖。
-- 上游只读 checkout：`/Volumes/西数2T/Chen/deepseek-harness/deepseek-harness`；HEAD `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`（`dsh-v0.2.3-alpha.2`）。`dsh-v0.2.3-alpha.3` = `841f76d3c51966375ebed9b25512ebce4ac02079`；`dsh-v0.2.3-alpha.4` = `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`；三个 tag 均可在本机 checkout 解析。
+- 上游只读 checkout：`<upstream-checkout>`；HEAD `4b399c39a6d1479cd84ca591b4d7c88e24d38a96`（`dsh-v0.2.3-alpha.2`）。`dsh-v0.2.3-alpha.3` = `841f76d3c51966375ebed9b25512ebce4ac02079`；`dsh-v0.2.3-alpha.4` = `da0d9842537f4ce472691d53ad9467eaa5a0b0a8`；三个 tag 均可在本机 checkout 解析。
 - 文档门禁：`pnpm docs:check`、`pnpm docs:format:test`、`git diff --check`。
 - 代码证据：只读源码、测试入口、构建配置与历史证据；未运行全量 `pnpm test`、平台矩阵、kernel probe、live SSH、Windows/WSL 实机、浏览器端到端或打包/安装验收。
 

@@ -165,3 +165,7 @@ vite.config.ts.timestamp-*
 
 # Engineering resource-governance state (build manifests, artifact store, measurements).
 /.engineering/
+
+# Stage 5C.2 raw host fixture/control scratch (summaries and transcripts stay tracked).
+/evidence/stage5c2/results/**/fixture/
+/evidence/stage5c2/results/**/logs/

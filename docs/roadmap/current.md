@@ -4,8 +4,8 @@ id: roadmap-current
 type: roadmap
 status: current
 lang: zh
-date: 2026-12-08
-as_of: 2026-12-08
+date: 2026-12-12
+as_of: 2026-12-12
 ---
 
 # 当前路线图
@@ -40,6 +40,7 @@ as_of: 2026-12-08
 | RM-0014 | D | completed | P0 | [技术参考基线重建](../plans/completed/2026-12-08-technical-reference-rebaseline.md) | 维护者已复核验收（2026-12-08）；外部审计 1 High/11 Medium/8 Low 与复核轮 R-L-01–R-L-03 已整改；闭包报告 [report-2026-12-08-technical-reference-rebaseline](../reports/2026-12-08-technical-reference-rebaseline.md) |
 | RM-0015 | D | completed | P0 | [验证基线重建](../plans/completed/2026-12-08-verification-rebaseline.md) | 维护者复核 P3 修正后验收（2026-12-08）；闭包报告 [report-2026-12-08-verification-baseline](../reports/2026-12-08-verification-baseline.md) |
 | RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
+| RM-0016 | D | active | P0 | [Stage 5C.2 Final Closure](../plans/active/2026-12-12-stage-5c2-final-closure.md) | 主体实验 [报告](../reports/2026-12-11-stage-5c2-production-integration.md) 已获维护者接受（PASS WITH LIMITATIONS）；`develop@38b4aba5` 上完成三态授权/HMR/事务恢复/PTY/双发行等价；最终 [Final Closure 报告](../reports/2026-12-12-stage-5c2-final-closure.md)；Web+TUI 链路 BLOCKED；无条件 Stage 5D **NOT READY**，限定 macOS POSIX + 指定 TUI **READY WITH CONDITIONS**；等待维护者验收 |
 
 ## 后续路线
 

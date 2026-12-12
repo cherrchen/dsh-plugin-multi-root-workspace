@@ -1,0 +1,199 @@
+{
+  "lane": "owner-takeover",
+  "ok": true,
+  "artifact": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+  "home": "<tmp>/s5c2-takeover-QcFBUP",
+  "assertions": [
+    {
+      "name": "first_host_is_owner",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "6d7659bd-a738-40c0-930a-8fdb7d7ac271",
+        "pid": 84406,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+        "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+      }
+    },
+    {
+      "name": "second_host_is_follower",
+      "ok": true,
+      "detail": {
+        "role": "follower",
+        "profileName": "p",
+        "storeId": "6d7659bd-a738-40c0-930a-8fdb7d7ac271",
+        "pid": 84418,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+        "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+      }
+    },
+    {
+      "name": "follower_same_store",
+      "ok": true,
+      "detail": {
+        "owner": "6d7659bd-a738-40c0-930a-8fdb7d7ac271",
+        "follower": "6d7659bd-a738-40c0-930a-8fdb7d7ac271"
+      }
+    },
+    {
+      "name": "follower_without_grant_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "owner_grant_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 1,
+        "requestId": "stage5c2-30fbb286f40571c741ee39c8",
+        "receiptId": "3db8649b-ab4f-4f99-90da-40099f0933c9",
+        "receiptDigest": "e58d01b6b5c6e8d88c93c18ccbfea8ab03fbf7dbc7ddcf65c2f63e6e140a893b",
+        "key": "mr-2bc06bf7a5cd",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/takeover/fixture/roots/extra",
+        "access": "inherit"
+      }
+    },
+    {
+      "name": "follower_inherit_native_writable",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "owner_revoke_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 2,
+        "requestId": "stage5c2-3b53df058db5cd8aa9028d08",
+        "receiptId": "8c1f1783-01b8-453c-aa9b-a705227c53db",
+        "receiptDigest": "029f426ddd5d4ce83e21387c7b243d3ca4db7d2d5bfec65bfe30528bb39efb79",
+        "key": "mr-2bc06bf7a5cd",
+        "revoked": true
+      }
+    },
+    {
+      "name": "follower_revoke_propagates_before_stale_write",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "owner_grant_again_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 3,
+        "requestId": "stage5c2-be666842f463ad691ae112fd",
+        "receiptId": "eb8dee0c-d656-4ff8-91f4-dacf0435fc9e",
+        "receiptDigest": "d64ee4e0420243faa2479e6c7b0b6cb1001bc16779bfa9ca93e5c4795134bac5",
+        "key": "mr-2bc06bf7a5cd",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/takeover/fixture/roots/extra",
+        "access": "read-write"
+      }
+    },
+    {
+      "name": "follower_regrant_writable",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "follower_denies_stale_permission_before_takeover",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "code": null,
+        "note": "disconnected or already promoted; gap write is not attributable to a stale follower"
+      }
+    },
+    {
+      "name": "follower_promoted_to_owner",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "6d7659bd-a738-40c0-930a-8fdb7d7ac271",
+        "pid": 84418,
+        "revision": 3,
+        "authorityGeneration": 2,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9",
+        "coreSha256": "61dfb353fb78efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"
+      }
+    },
+    {
+      "name": "promotion_keeps_store",
+      "ok": true,
+      "detail": {
+        "before": "6d7659bd-a738-40c0-930a-8fdb7d7ac271",
+        "after": "6d7659bd-a738-40c0-930a-8fdb7d7ac271"
+      }
+    },
+    {
+      "name": "promotion_advances_generation",
+      "ok": true,
+      "detail": {
+        "before": 1,
+        "after": 2
+      }
+    },
+    {
+      "name": "promoted_owner_can_grant",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 4,
+        "requestId": "stage5c2-88166b6b2e8a57f0dbba06f8",
+        "receiptId": "88525ba5-36d3-42d6-901e-758db0e3d2ce",
+        "receiptDigest": "b693d0373d6b57714530e947e99e23c5436b3707948a318522453379afba0d7c",
+        "key": "mr-2bc06bf7a5cd",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/takeover/fixture/roots/extra",
+        "access": "read-write"
+      }
+    },
+    {
+      "name": "promoted_owner_can_write",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "promoted_owner_can_revoke",
+      "ok": true,
+      "detail": {
+        "revoked": true,
+        "code": "FS_SANDBOX_DENIED"
+      }
+    }
+  ]
+}

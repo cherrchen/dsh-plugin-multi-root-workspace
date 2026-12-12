@@ -1,0 +1,7 @@
+# Minimal evidence control channel (no terminal packages): SG-03 composition.
+- insert:
+    - id: stage5c2-control
+      name: ./control.mjs
+      config:
+        controlDir: !!js "process.env.STAGE5C2_CONTROL_DIR ?? ''"
+        logDir: !!js "process.env.STAGE5C2_LOG_DIR ?? ''"

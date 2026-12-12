@@ -1,0 +1,21 @@
+{
+  "id": "1797071812105-003",
+  "op": "mgmt",
+  "at": "2026-12-12T10:36:52.179Z",
+  "pid": 84615,
+  "ok": true,
+  "result": {
+    "ok": true,
+    "code": null,
+    "result": {
+      "ok": true,
+      "revision": 1,
+      "requestId": "stage5c2-692a47c0dc06cb6785bf60b0",
+      "receiptId": "4262a806-4847-496b-a3d1-303b24c62f68",
+      "receiptDigest": "221ceb1d9df9bafef219672e423d6818c5d7ca6dedacba1aee669c7d207d56c2",
+      "key": "mr-b13c2be5ab3f",
+      "canonicalPath": "<tmp>/s5c2-recovery-TMj88P/root-extra",
+      "access": "inherit"
+    }
+  }
+}

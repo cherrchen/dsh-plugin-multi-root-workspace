@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "results": [
+    {
+      "name": "creation_time_0600_files_0700_dirs",
+      "ok": true,
+      "detail": {
+        "authority.db": "600",
+        "authority.db-wal": "600",
+        "authority.db-shm": "600",
+        "lease.lock": "600",
+        "identityDb": "600",
+        "authorityDir": "700"
+      }
+    },
+    {
+      "name": "one_shot_consumed_exactly_once",
+      "ok": true,
+      "detail": {
+        "fulfilled": 1,
+        "rejected": [
+          "capability-used"
+        ],
+        "revision": 1
+      }
+    },
+    {
+      "name": "disposed_handle_refused",
+      "ok": true,
+      "detail": {
+        "code": "authority-stopping"
+      }
+    }
+  ]
+}

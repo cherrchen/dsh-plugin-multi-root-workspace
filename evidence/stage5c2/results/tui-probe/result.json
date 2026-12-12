@@ -1,0 +1,74 @@
+{
+  "launcher": "<tmp>/s5c2-tui-probe-U9xsOY/profiles/dsh-tui/node_modules/.bin/dsh-tui",
+  "cwd": "<tmp>/s5c2-tui-probe-U9xsOY/roots/primary",
+  "exit": {
+    "exitCode": 0,
+    "signal": 0
+  },
+  "cols": 150,
+  "rows": 40,
+  "envKeys": [
+    "DSH_HOME",
+    "DSH_TELEMETRY_DISABLED",
+    "DSH_TELEMETRY_MODE",
+    "DSH_TUI_LANG",
+    "HOME",
+    "LANG",
+    "NODE_ENV",
+    "PATH",
+    "SP26_CORE_DIR",
+    "SP26_LOG_DIR",
+    "STAGE5C2_LOG_DIR",
+    "TERM"
+  ],
+  "debug": false,
+  "ok": true,
+  "assertions": [
+    {
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-probe-U9xsOY/.dsh-tui/inject/servers.json"
+    },
+    {
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "name": "prompt_painted",
+      "ok": true,
+      "detail": "Say something|❯"
+    },
+    {
+      "name": "section_reached",
+      "ok": true,
+      "detail": "reached"
+    },
+    {
+      "name": "desired_visible",
+      "ok": true,
+      "detail": "Desired mode"
+    },
+    {
+      "name": "effective_visible",
+      "ok": true,
+      "detail": "Effective mode"
+    },
+    {
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    }
+  ],
+  "steps": [
+    "prompt_painted-screen",
+    "desired_visible-screen",
+    "effective_visible-screen",
+    "settings-open",
+    "final"
+  ]
+}

@@ -85,6 +85,7 @@ async function load() {
     private closed = false
     private attested: boolean
     private readonly timer: ReturnType<typeof setInterval>
+    readonly peer = Object.freeze({ platform: 'win32' as const })
     constructor(private readonly handle: number, server: boolean) {
       super(); this.attested = !server
       this.on('error', () => {})

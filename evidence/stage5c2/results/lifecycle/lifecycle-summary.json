@@ -1,0 +1,322 @@
+{
+  "lane": "lifecycle",
+  "ok": true,
+  "artifacts": {
+    "scoped": "<repo>/dist/stage5c2/dsh-electron-dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+    "unscoped": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+    "staged": "<repo>/dist/stage5c2/build/scoped",
+    "upgrade": "/var/folders/31/m13kcsfx08lg3ld8kc5gh8cm0000gn/T/s5c2-variant-joTNfZ/packed/dsh-electron-dsh-plugin-multi-root-workspace-0.2.1-stage5c2.tgz",
+    "bad": "/var/folders/31/m13kcsfx08lg3ld8kc5gh8cm0000gn/T/s5c2-variant-9JwwHb/packed/dsh-electron-dsh-plugin-multi-root-workspace-0.2.2-bad.tgz"
+  },
+  "assertions": [
+    {
+      "name": "scoped_install",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "dump_config_ok",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "default_patch_inserts_management",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "default_patch_keeps_native_fs",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "default_patch_keeps_native_sandbox",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "packed_artifact_is_self_contained",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "native_host_ready",
+      "ok": true,
+      "detail": {
+        "status": "ready"
+      }
+    },
+    {
+      "name": "native_grant_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 1,
+        "requestId": "stage5c2-4fe334eded6bb31e8e68add6",
+        "receiptId": "56ee3f3d-2912-4ab3-a9a3-a481eec701fe",
+        "receiptDigest": "e7fc22db25b90bf0761d1a17999bb2b3e38338de298928b885a791bcd0a23370",
+        "key": "mr-dd093fe906f2",
+        "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+        "access": "read-write"
+      }
+    },
+    {
+      "name": "upgrade_install",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "upgrade_version_visible",
+      "ok": true,
+      "detail": {
+        "installed": {
+          "name": "@dsh-electron/dsh-plugin-multi-root-workspace",
+          "version": "0.2.1-stage5c2",
+          "digest": "c73fb934827620e12f0c76cca1a0ed2d3b10546f969182ea191b4ad8f8c9cebf"
+        }
+      }
+    },
+    {
+      "name": "upgrade_preserves_store",
+      "ok": true,
+      "detail": {
+        "before": "03d197c4-9340-435f-977e-ba479daff806",
+        "after": "03d197c4-9340-435f-977e-ba479daff806"
+      }
+    },
+    {
+      "name": "upgrade_preserves_grant",
+      "ok": true,
+      "detail": {
+        "grants": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        }
+      }
+    },
+    {
+      "name": "roundtrip_desired_enhanced",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 2,
+        "requestId": "stage5c2-93947e3a82a57ede6921171a",
+        "receiptId": "3a2015c1-c159-4d18-8934-ba3e5c831dfa",
+        "receiptDigest": "5cf584fd9329c498ed8b96779bd50f2abdf871af2378a915ac325cde2ca63647",
+        "namespace": "multiRoot",
+        "key": "desiredMode",
+        "value": "enhanced"
+      }
+    },
+    {
+      "name": "roundtrip_activation",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "stdout": "g process).\",\"node \\\"<tmp>/s5c2-lifecycle-sHfbtv/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\\\" --home \\\"<tmp>/s5c2-lifecycle-sHfbtv\\\" --profile p\"]}"
+      }
+    },
+    {
+      "name": "roundtrip_effective_enhanced",
+      "ok": true,
+      "detail": {
+        "effective": "enhanced"
+      }
+    },
+    {
+      "name": "roundtrip_enhanced_preserves_grants",
+      "ok": true,
+      "detail": {
+        "before": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        },
+        "after": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        }
+      }
+    },
+    {
+      "name": "roundtrip_desired_native",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 3,
+        "requestId": "stage5c2-10602ff8fb926b786c9bc959",
+        "receiptId": "40948ad5-8238-4c87-94e0-6c8ff2e1e66f",
+        "receiptDigest": "05a1c11773a7c4781e7c2e728b84dbea76883051acc254b6500cdaaf759dd5c3",
+        "namespace": "multiRoot",
+        "key": "desiredMode",
+        "value": "native"
+      }
+    },
+    {
+      "name": "roundtrip_effective_native",
+      "ok": true,
+      "detail": {
+        "effective": "native"
+      }
+    },
+    {
+      "name": "roundtrip_native_preserves_grants",
+      "ok": true,
+      "detail": {
+        "before": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        },
+        "after": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        }
+      }
+    },
+    {
+      "name": "rollback_install",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "rollback_version_visible",
+      "ok": true,
+      "detail": {
+        "installed": {
+          "name": "@dsh-electron/dsh-plugin-multi-root-workspace",
+          "version": "0.2.0-stage5c2",
+          "digest": "d74eaa07d8305cbefd50382a89c774cfe06be76f2f57cd0d52cb6016165d8e77"
+        }
+      }
+    },
+    {
+      "name": "rollback_preserves_store",
+      "ok": true,
+      "detail": {
+        "before": "03d197c4-9340-435f-977e-ba479daff806",
+        "after": "03d197c4-9340-435f-977e-ba479daff806"
+      }
+    },
+    {
+      "name": "rollback_preserves_grant",
+      "ok": true,
+      "detail": {
+        "before": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        },
+        "after": {
+          "mr-dd093fe906f2": {
+            "access": "read-write",
+            "canonicalPath": "<tmp>/s5c2-lifecycle-sHfbtv/root-extra",
+            "revision": 1,
+            "storedAccess": "read-write",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "read-write"
+          }
+        }
+      }
+    },
+    {
+      "name": "remove_completed",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "reinstall_requires_confirmation",
+      "ok": true,
+      "detail": {
+        "reinstallPending": true
+      }
+    },
+    {
+      "name": "confirm_clears_marker",
+      "ok": true,
+      "detail": {
+        "confirmed": false
+      }
+    },
+    {
+      "name": "bad_artifact_installs",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "bad_schema_goes_inert",
+      "ok": true,
+      "detail": {
+        "code": "core-schema-unsupported"
+      }
+    },
+    {
+      "name": "bad_schema_keeps_native",
+      "ok": true,
+      "detail": {
+        "fs": {
+          "constructor": "SandboxedFileSystem",
+          "sandboxMode": "workspace-write",
+          "branded": false
+        },
+        "sandbox": {
+          "constructor": "LocalSandboxProvider",
+          "branded": false
+        }
+      }
+    },
+    {
+      "name": "dual_name_conflict_refused",
+      "ok": true,
+      "detail": {
+        "code": "legacy-package-conflict",
+        "result": null
+      }
+    }
+  ]
+}

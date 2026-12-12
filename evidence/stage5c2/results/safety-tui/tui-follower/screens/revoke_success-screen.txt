@@ -1,0 +1,40 @@
+
+                                            ██  ██ ██     ██     ██  ██ ██     ██     ██     ██ ██
+                                            ██  ██ ██▀▀▀  ██▀▀▀  ██▄▄▀▀  ▀▀▀▀▄ ██▀▀▀  ██▀▀▀  ███                                                      
+                        ▄▀▄       ▄         ██  ██ ██     ██     ██         ██ ██     ██     ██ ██ 
+                        ▀▀▀▀▄  ▄▄▀▀▀        ██▄▄▀▀ ██▄▄▄▄ ██▄▄▄▄ ██     ██▄▄▄▀ ██▄▄▄▄ ██▄▄▄▄ ██  ██     
+        ▄▄▄▄▄▄▄▄▄       ▀▀▀▀▀▀▀▀▀▀▀▀                                                                                                               
+      ▄▀▀▀▀▀▀▀▀▀▀▀▀▄▄     ▀▀▀▀▀▀▀▀▀         ██  ██   ▄▀▀▄   ██▀▀▄▄  ██  ██  ██▀▀▀▀  ██▀▀▀▀  ██▀▀▀▀
+    ▄▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▄  ▄▀▀▀▀▀            ██  ██  ██  ██  ██  ██  ███ ██  ██      ██      ██     
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀            ██▀▀██  ██▀▀██  ██▄▄▀▀  ██ ███  ██▀▀▀    ▀▀▀▀▄   ▀▀▀▀▄
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀             ██  ██  ██  ██  ██ ██   ██  ██  ██          ██      ██
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀              ██  ██  ██  ██  ██  ██  ██  ██  ██▄▄▄▄  ██▄▄▄▀  ██▄▄▄▀
+     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀               deepseek-flash · Max effort                           
+       ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▄              <tmp>/s5c2-tui-sFKmud/roots/primary
+          ▀▀▀▀▀▀▀▀▀▀▀  ▀▀▀▀▀▀▀              Tip: macOS ⌘ needs iTerm2, kitty, WezTerm, ghostty, or tmux · /tips more tips
+                                                                                                    
+          Explore the uncharted!                                                                                                  
+                                                                                                                         
+                 
+  ! /multi-root                                                                                        
+    multi-root: granted <tmp>/s5c2-tui-sFKmud/roots/extra (inherit) revision=2
+                                                                                                      
+  ! /multi-root                                                                                        
+    {"namespace":"multi-root","status":"ready","statusDetail":"live owner","desiredMode":"enhanced","effectiveMode":"native","pendingRestart":true,"ac
+    tivationGeneration":0,"installed":{"name":"dsh-plugin-multi-root-workspace","version":"0.2.0-stage5c2","digest":"70184a3492a3c1d11c55f539445049eba
+    ecfcd2c1386bbd92675a84532412875"},"artifactRoot":"<tmp>/s5c2-tui-sFKmud/profiles/dsh-tui/node_m
+    odules/dsh-plugin-multi-root-workspace","running":{"role":"owner","profileName":"dsh-tui","storeId":"7b8e3c1c-d153-45cb-9ead-5beed524b770","pid":8
+    3040,"revision":2,"authorityGeneration":5,"protocol":1,"schema":2,"fsProvider":"SandboxedFileSystem","sandboxProvider":"LocalSandboxProvider","bra
+    ndedFs":false,"brandedSandbox":false,"artifactDigest":"70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875","coreSha256":"36bbfc2fb57
+    7b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"},"grants":{"mr-063a985c53b0":{"access":"inherit","canonicalPath":"/pr … 1656 chars folded  
+    (click or ctrl+o to expand)                                                                                                                       
+                                                                                                                                                      
+  ! /multi-root                                                                                                                                      
+    multi-root: revoked <tmp>/s5c2-tui-sFKmud/roots/extra revision=3
+                                                                                                                                                   
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  ⌸ ❯                                                                                                                                              ⛶
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+   deepseek-flash · max · primary                                                                                                                     
+                                                                                                                                                    
+

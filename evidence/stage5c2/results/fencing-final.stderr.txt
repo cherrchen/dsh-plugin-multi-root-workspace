@@ -1,0 +1,3 @@
+PASS creation_time_0600_files_0700_dirs {"authority.db":"600","authority.db-wal":"600","authority.db-shm":"600","lease.lock":"600","identityDb":"600","authorityDir":"700"}
+PASS one_shot_consumed_exactly_once {"fulfilled":1,"rejected":["capability-used"],"revision":1}
+PASS disposed_handle_refused {"code":"authority-stopping"}

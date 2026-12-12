@@ -1,0 +1,52 @@
+{
+  "lane": "equivalence",
+  "ok": true,
+  "scoped": "<repo>/dist/stage5c2/build/scoped",
+  "unscoped": "<repo>/dist/stage5c2/build/unscoped",
+  "files": 406,
+  "assertions": [
+    {
+      "name": "same_lib_and_bin_file_set",
+      "ok": true,
+      "detail": {
+        "missing": []
+      }
+    },
+    {
+      "name": "same_lib_and_bin_bytes",
+      "ok": true,
+      "detail": {
+        "mismatch": []
+      }
+    },
+    {
+      "name": "normalized_default_patch_equal",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "normalized_activation_overlay_equal",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "normalized_core_manifest_equal",
+      "ok": true,
+      "detail": {
+        "coreVersion": [
+          "5c2-1",
+          "5c2-1"
+        ],
+        "mismatch": []
+      }
+    },
+    {
+      "name": "package_identity_differs_only",
+      "ok": true,
+      "detail": {
+        "scoped": "@dsh-electron/dsh-plugin-multi-root-workspace",
+        "unscoped": "dsh-plugin-multi-root-workspace"
+      }
+    }
+  ]
+}

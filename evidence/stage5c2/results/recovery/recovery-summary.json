@@ -1,0 +1,89 @@
+{
+  "lane": "recovery",
+  "ok": true,
+  "artifact": "/var/folders/31/m13kcsfx08lg3ld8kc5gh8cm0000gn/T/s5c2-bad-overlay-5pJC9w/packed/dsh-electron-dsh-plugin-multi-root-workspace-0.2.4-bad-overlay.tgz",
+  "home": "<tmp>/s5c2-recovery-TMj88P",
+  "assertions": [
+    {
+      "name": "bad_overlay_artifact_installs",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "bad_overlay_native_boots",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "bad_overlay_activation_intent",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "bad_overlay_is_reported",
+      "ok": true,
+      "detail": {
+        "reported": true,
+        "outcome": {
+          "timeout": true
+        }
+      }
+    },
+    {
+      "name": "bad_overlay_keeps_branded_providers",
+      "ok": true,
+      "detail": {
+        "fs": {
+          "constructor": "Stage5c2EnhancedFileSystem",
+          "sandboxMode": "workspace-write",
+          "branded": true
+        },
+        "sandbox": {
+          "constructor": "Stage5c2EnhancedSandboxProvider",
+          "branded": true
+        }
+      }
+    },
+    {
+      "name": "native_recovers_after_bad_overlay",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "recovery_keeps_store_and_grant",
+      "ok": true,
+      "detail": {
+        "store": "017af720-521b-492d-aa48-336aa60a0dba",
+        "grants": {
+          "mr-b13c2be5ab3f": {
+            "access": "inherit",
+            "canonicalPath": "<tmp>/s5c2-recovery-TMj88P/root-extra",
+            "revision": 1,
+            "storedAccess": "inherit",
+            "nativeEffectiveAccess": "read-write",
+            "enhancedEffectiveAccess": "session"
+          }
+        }
+      }
+    },
+    {
+      "name": "recovery_is_native",
+      "ok": true,
+      "detail": {
+        "fs": {
+          "constructor": "SandboxedFileSystem",
+          "sandboxMode": "workspace-write",
+          "branded": false
+        },
+        "sandbox": {
+          "constructor": "LocalSandboxProvider",
+          "branded": false
+        }
+      }
+    }
+  ]
+}

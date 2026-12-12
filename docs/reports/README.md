@@ -17,8 +17,11 @@ date: 2026-12-08
 
 ## 文档索引
 
+- [2026-12-12 Stage 5C.2 Final Closure](./2026-12-12-stage-5c2-final-closure.md)：三态授权、HMR、事务/迁移恢复、Native 失权撤权、PTY、TUI 与双发行等价性；Web+TUI 链路 BLOCKED 与平台保留项。
+- [2026-12-12 Stage 5C.2 Safety Gate Revalidation](./2026-12-12-stage-5c2-safety-gate-revalidation.md)：COMMIT 前回滚、旧代际拒绝、接管屏障、Enhanced 策略异常 fail-closed、Provider 组合品牌门禁、Web/TUI 分离。
 - [2026-12-12 工程资源治理综合整改与收尾](./2026-12-12-engineering-resource-governance-closure.md)：全部工作包、整改前后测量、负向与平台证据、候选基线及收尾就绪度。
 - [2026-12-11 工程资源治理：实施、资源对比与验收](./2026-12-11-engineering-resource-governance.md)：统一并发策略、构建/声明阶段、测试分组、覆盖率合并、制品复用、整改前后资源对比与完整验收结果。
+- [2026-12-11 Stage 5C.2 生产集成 PoC 验证报告](./2026-12-11-stage-5c2-production-integration.md)：自包含 Core、Single Artifact/Dual Modes、双发行、真实 Host/工具/TUI、Identity/Fork/Migration、限制与 Stage 5D Readiness。
 - [2026-12-08 Stage 4.5 最终收尾与 Target Architecture Design Readiness](./2026-12-08-stage-4-5-final-closure-and-readiness.md)：审计复核、ADR 接受范围、计划关闭、AGENTS Policy Ratchet、最终门禁、AS-IS 基线与技术债/平台/Worktree 输入。
 - [2026-12-08 AGENTS.md 精简与 ADR Schema 治理：统一整改报告](./2026-12-08-agents-adr-governance-consolidation.md)：AGENTS 预算与门禁、55 份 ADR 迁移、Decision Register、语义审计与验证结果。
 - [2026-12-08 Rebaseline 收尾与 Legacy 清理：阶段验收报告](./2026-12-08-rebaseline-closure-acceptance.md)：AS-IS 基线、归档/计划关闭/Note 迁移、验证结果与 Target Architecture 准入条件。

@@ -1,0 +1,502 @@
+{
+  "lane": "pty-probe",
+  "ok": true,
+  "artifact": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+  "home": "<tmp>/s5c2-pty-kW3neX",
+  "inventory": {
+    "tools": {
+      "available": [],
+      "write": true,
+      "bash": true
+    }
+  },
+  "assertions": [
+    {
+      "name": "terminal_open_real_pty",
+      "ok": true,
+      "detail": {
+        "sessionId": "pty-1",
+        "name": "pty",
+        "type": "shell",
+        "pid": 84472,
+        "status": {
+          "kind": "running"
+        },
+        "motd": "dsh> "
+      }
+    },
+    {
+      "name": "terminal_send_granted_root_writes",
+      "ok": true,
+      "detail": {
+        "extraWritten": true
+      }
+    },
+    {
+      "name": "terminal_send_ungranted_root_denied",
+      "ok": true,
+      "detail": {
+        "outsideWritten": false,
+        "viewport": "printf no > \"<repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt\"\nbash: <repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt: Operation not permitted\ndsh> "
+      }
+    },
+    {
+      "name": "terminal_read_reflects_output",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "terminal_close_disposes",
+      "ok": true,
+      "detail": {
+        "sessionId": "pty-1",
+        "outcome": "closed"
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "name": "terminal_open_shell",
+      "args": {
+        "type": "shell",
+        "name": "pty"
+      },
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "sessionId": "pty-1",
+          "name": "pty",
+          "type": "shell",
+          "pid": 84472,
+          "status": {
+            "kind": "running"
+          },
+          "motd": "dsh> "
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "started terminal session pty-1 (pty) [type: shell]\ndsh> "
+          }
+        ]
+      }
+    },
+    {
+      "name": "terminal_open_bash",
+      "args": {
+        "type": "bash"
+      },
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "NO_BACKEND",
+        "error": {
+          "message": "no PTY backend registered for \"bash\"",
+          "info": {
+            "name": "TerminalError",
+            "code": "NO_BACKEND"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: no PTY backend registered for \"bash\""
+          }
+        ]
+      }
+    },
+    {
+      "name": "terminal_send_extra",
+      "args": {
+        "sessionId": "pty-1",
+        "text": "printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\""
+      },
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "kind": "foreground",
+          "viewport": "printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> ",
+          "waitReason": "stdin_read",
+          "sessionStatus": {
+            "kind": "running"
+          },
+          "truncated": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> \n[wait: stdin_read]\n[session: running]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "terminal_read",
+      "args": {
+        "sessionId": "pty-1"
+      },
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "text": "dsh> printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> ",
+          "totalLines": 2,
+          "lineBegin": 0,
+          "lineEnd": 2,
+          "truncated": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "dsh> printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> \n[lines: 0-2 of 2]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "terminal_send_outside",
+      "args": {
+        "sessionId": "pty-1",
+        "text": "printf no > \"<repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt\""
+      },
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "kind": "foreground",
+          "viewport": "printf no > \"<repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt\"\nbash: <repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt: Operation not permitted\ndsh> ",
+          "waitReason": "stdin_read",
+          "sessionStatus": {
+            "kind": "running"
+          },
+          "truncated": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "printf no > \"<repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt\"\nbash: <repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt: Operation not permitted\ndsh> \n[wait: stdin_read]\n[session: running]"
+          }
+        ]
+      }
+    },
+    {
+      "name": "terminal_close",
+      "args": {
+        "sessionId": "pty-1"
+      },
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "sessionId": "pty-1",
+          "outcome": "closed"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "closed terminal session pty-1"
+          }
+        ]
+      }
+    }
+  ],
+  "records": [
+    {
+      "id": "1797071793644-001",
+      "op": "inventory",
+      "at": "2026-12-12T10:36:33.664Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "pid": 84463,
+        "profileContext": {
+          "name": "p",
+          "dir": "<tmp>/s5c2-pty-kW3neX/profiles/p",
+          "home": "<tmp>/s5c2-pty-kW3neX",
+          "overlays": [
+            {
+              "insert": [
+                {
+                  "id": "stage5c2-control",
+                  "name": "file://<repo>/evidence/stage5c2/harness/control.mjs",
+                  "config": {
+                    "controlDir": {
+                      "__jsExpr": "process.env.STAGE5C2_CONTROL_DIR ?? ''"
+                    },
+                    "logDir": {
+                      "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                    }
+                  }
+                },
+                {
+                  "id": "stage5c2-test-terminal",
+                  "name": "@deepseek-ai/dsh-terminal"
+                },
+                {
+                  "id": "stage5c2-test-terminal-bash",
+                  "name": "@deepseek-ai/dsh-terminal-bash"
+                },
+                {
+                  "id": "stage5c2-test-tool-terminal",
+                  "name": "@deepseek-ai/dsh-tool-terminal"
+                }
+              ]
+            }
+          ]
+        },
+        "fs": {
+          "constructor": "SandboxedFileSystem",
+          "sandboxMode": "workspace-write",
+          "branded": false
+        },
+        "sandbox": {
+          "constructor": "LocalSandboxProvider",
+          "branded": false
+        },
+        "globalBrandedFs": false,
+        "globalBrandedSandbox": false,
+        "services": {
+          "fs": true,
+          "sandbox": true,
+          "sandboxPolicy": true,
+          "tools": true,
+          "commands": true,
+          "agents": true,
+          "sessions": true,
+          "hmr": true,
+          "pluginManager": true
+        },
+        "tools": {
+          "available": [],
+          "write": true,
+          "bash": true
+        },
+        "management": {
+          "namespace": "multi-root",
+          "fields": [
+            "desiredMode",
+            "effectiveMode",
+            "pendingRestart",
+            "activationGeneration",
+            "status"
+          ]
+        }
+      }
+    },
+    {
+      "id": "1797071793746-002",
+      "op": "agent-create",
+      "at": "2026-12-12T10:36:33.773Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "sessionId": "n1",
+        "cwd": "<repo>/evidence/stage5c2/results/pty/fixture/roots/primary"
+      }
+    },
+    {
+      "id": "1797071793848-003",
+      "op": "mgmt",
+      "at": "2026-12-12T10:36:33.885Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 1,
+          "requestId": "stage5c2-bfca2d8d452caa6558cd25cf",
+          "receiptId": "05af2da1-5a8d-4315-9e88-17838a5235bd",
+          "receiptDigest": "80f2dbf94e513744a32dc9a12e44711ab3a096febd2fdf2a78287f7ce26cbcc6",
+          "key": "mr-fc2b6abcaf9b",
+          "canonicalPath": "<repo>/evidence/stage5c2/results/pty/fixture/roots/extra",
+          "access": "read-write"
+        }
+      }
+    },
+    {
+      "id": "1797071793951-004",
+      "op": "tool",
+      "at": "2026-12-12T10:36:34.130Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "sessionId": "pty-1",
+          "name": "pty",
+          "type": "shell",
+          "pid": 84472,
+          "status": {
+            "kind": "running"
+          },
+          "motd": "dsh> "
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "started terminal session pty-1 (pty) [type: shell]\ndsh> "
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071794156-005",
+      "op": "tool",
+      "at": "2026-12-12T10:36:34.169Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": false,
+        "isError": true,
+        "code": "NO_BACKEND",
+        "error": {
+          "message": "no PTY backend registered for \"bash\"",
+          "info": {
+            "name": "TerminalError",
+            "code": "NO_BACKEND"
+          }
+        },
+        "value": null,
+        "content": [
+          {
+            "type": "text",
+            "text": "Error: no PTY backend registered for \"bash\""
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071794257-006",
+      "op": "tool",
+      "at": "2026-12-12T10:36:34.374Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "kind": "foreground",
+          "viewport": "printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> ",
+          "waitReason": "stdin_read",
+          "sessionStatus": {
+            "kind": "running"
+          },
+          "truncated": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> \n[wait: stdin_read]\n[session: running]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071794464-007",
+      "op": "tool",
+      "at": "2026-12-12T10:36:34.483Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "text": "dsh> printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> ",
+          "totalLines": 2,
+          "lineBegin": 0,
+          "lineEnd": 2,
+          "truncated": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "dsh> printf pty > \"<repo>/evidence/stage5c2/results/pty/fixture/roots/extra/pty.txt\"\ndsh> \n[lines: 0-2 of 2]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071794568-008",
+      "op": "tool",
+      "at": "2026-12-12T10:36:34.690Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "kind": "foreground",
+          "viewport": "printf no > \"<repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt\"\nbash: <repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt: Operation not permitted\ndsh> ",
+          "waitReason": "stdin_read",
+          "sessionStatus": {
+            "kind": "running"
+          },
+          "truncated": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "printf no > \"<repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt\"\nbash: <repo>/evidence/stage5c2/results/pty/fixture/outside/pty-deny.txt: Operation not permitted\ndsh> \n[wait: stdin_read]\n[session: running]"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071794773-009",
+      "op": "tool",
+      "at": "2026-12-12T10:36:37.921Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "ok": true,
+        "isError": false,
+        "code": null,
+        "error": null,
+        "value": {
+          "sessionId": "pty-1",
+          "outcome": "closed"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "closed terminal session pty-1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "1797071798009-010",
+      "op": "exit",
+      "at": "2026-12-12T10:36:38.024Z",
+      "pid": 84463,
+      "ok": true,
+      "result": {
+        "exiting": true
+      }
+    }
+  ]
+}

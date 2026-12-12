@@ -1,0 +1,93 @@
+{
+  "lane": "workspace-isolation",
+  "ok": true,
+  "artifact": {
+    "path": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+    "sha256": "fa44c4c22d6e2688bed1800ca3c3cb49a2b1125e74745399e59f8f3b87084032"
+  },
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.22.3",
+    "dsh": "<lab>/tooling/dsh-0.2.2-rc.5/node_modules/.bin/dsh",
+    "home": "<tmp>/s5c2-workspace-qD5GKj"
+  },
+  "assertions": [
+    {
+      "name": "workspace_a_reads_own_primary",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "workspace_a_cannot_write_foreign_primary",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "workspace_b_reads_own_primary",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "workspace_b_cannot_write_foreign_primary",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "foreign_primary_read_only_grant_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 1,
+        "requestId": "stage5c2-da61d0772070ee6ba63d3292",
+        "receiptId": "42764727-587c-4b94-a3fd-726c57085bee",
+        "receiptDigest": "1be93de047285d1450e75981f9df355e73991553e8b50f77738b4de36a254704",
+        "key": "mr-6e4edd3d9096",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/safety-workspace/fixture/roots/b",
+        "access": "read-only"
+      }
+    },
+    {
+      "name": "read_only_grant_still_denies_write",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "workspace_a_primary_still_allowed",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "read_only_grant_revoked",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 2,
+        "requestId": "stage5c2-8716ccc4a0602c66a59f772c",
+        "receiptId": "0bb17d3e-145b-4b28-87e2-036bbe0efab7",
+        "receiptDigest": "00eb6043a68b84475e967deda229722fa05d26dd9731a71a0070df5912caaf3a",
+        "key": "mr-6e4edd3d9096",
+        "revoked": true
+      }
+    },
+    {
+      "name": "workspace_b_primary_still_allowed_after_revoke",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    }
+  ]
+}

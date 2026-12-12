@@ -1,0 +1,90 @@
+{
+  "launcher": "<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_modules/.bin/dsh-tui",
+  "cwd": "<tmp>/s5c2-tui-7Ooixo/roots/primary",
+  "exit": {
+    "exitCode": 0,
+    "signal": 0
+  },
+  "cols": 150,
+  "rows": 40,
+  "envKeys": [
+    "DSH_HOME",
+    "DSH_MULTI_ROOT_TEST_ALLOW_RESTRICTED",
+    "DSH_TELEMETRY_DISABLED",
+    "DSH_TELEMETRY_MODE",
+    "DSH_TUI_LANG",
+    "HOME",
+    "LANG",
+    "NODE_ENV",
+    "PATH",
+    "SP26_CORE_DIR",
+    "SP26_LOG_DIR",
+    "STAGE5C2_LOG_DIR",
+    "TERM"
+  ],
+  "debug": false,
+  "ok": true,
+  "assertions": [
+    {
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-7Ooixo/.dsh-tui/inject/servers.json"
+    },
+    {
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "name": "prompt_ready",
+      "ok": true,
+      "detail": "Say something|❯"
+    },
+    {
+      "name": "follower_before",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":1,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}"
+    },
+    {
+      "name": "grant_success",
+      "ok": true,
+      "detail": "granted|revision"
+    },
+    {
+      "name": "follower_after_grant",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":2,\"grants\":[\"mr-76337f7c57f6\"],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}"
+    },
+    {
+      "name": "tui_status_stores_inherit",
+      "ok": true,
+      "detail": "\"access\":\"inherit\""
+    },
+    {
+      "name": "revoke_success",
+      "ok": true,
+      "detail": "revoked|revision"
+    },
+    {
+      "name": "follower_after_revoke",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":3,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}"
+    },
+    {
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    }
+  ],
+  "steps": [
+    "prompt_ready-screen",
+    "grant_success-screen",
+    "tui_status_stores_inherit-screen",
+    "revoke_success-screen",
+    "final"
+  ]
+}

@@ -1,0 +1,6 @@
+- insert:
+    - id: stage5c2-control-composition
+      name: ./control-composition.mjs
+      config:
+        controlDir: !!js "process.env.STAGE5C2_CONTROL_DIR ?? ''"
+        logDir: !!js "process.env.STAGE5C2_LOG_DIR ?? ''"

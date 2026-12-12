@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: 311d42d8455355b41db8517b8f5adbd3e4d3193dca7b2a7c5f34b64dd1a53e73
+source_sha256: 1c0d7bedce31e221aa1e830d79e3fc8d0aada7770cf66c1bd902f0b06c9604c7
 ---
 
 # Plans
@@ -22,6 +22,9 @@ This directory holds task-level implementation plans and historical evidence: go
 
 active:
 
+- [Stage 5C.2 Final Closure](./active/2026-12-12-stage-5c2-final-closure.md)
+- [Stage 5C.2 Safety Gate Revalidation](./active/2026-12-12-stage-5c2-safety-gate-revalidation.md)
+- [Stage 5C.2 production integration PoC](./active/2026-12-11-stage-5c2-production-integration.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)

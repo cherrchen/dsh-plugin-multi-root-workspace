@@ -1,0 +1,81 @@
+{
+  "env": {
+    "STAGE5C2_LOG_DIR": "<repo>/evidence/stage5c2/results/tui/logs"
+  },
+  "args": [
+    "<tmp>/s5c2-tui-7Ooixo/roots/primary"
+  ],
+  "actions": [
+    {
+      "type": "sleep",
+      "ms": 3000
+    },
+    {
+      "type": "send",
+      "data": "/settings"
+    },
+    {
+      "type": "sleep",
+      "ms": 1200
+    },
+    {
+      "type": "send",
+      "data": "\r"
+    },
+    {
+      "type": "sleep",
+      "ms": 3500
+    },
+    {
+      "type": "tabUntil",
+      "name": "section_reached",
+      "regex": "Desired mode",
+      "maxTabs": 4,
+      "settleMs": 900
+    },
+    {
+      "type": "downUntil",
+      "name": "desired_focus",
+      "regex": "Desired mode",
+      "maxDowns": 6,
+      "settleMs": 300
+    },
+    {
+      "type": "cycleSelect",
+      "name": "edit_desired_enhanced",
+      "arrow": "right",
+      "regex": "Enhanced",
+      "settleMs": 2000
+    },
+    {
+      "type": "snapshot",
+      "name": "after-edit"
+    },
+    {
+      "type": "expect",
+      "name": "desired_enhanced_visible",
+      "regex": "Desired mode[^|]{0,200}Enhanced"
+    },
+    {
+      "type": "expect",
+      "name": "effective_native_visible",
+      "regex": "Effective mode[^|]{0,200}native"
+    },
+    {
+      "type": "expect",
+      "name": "pending_true_visible",
+      "regex": "Restart required"
+    },
+    {
+      "type": "key",
+      "name": "esc"
+    },
+    {
+      "type": "sleep",
+      "ms": 900
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

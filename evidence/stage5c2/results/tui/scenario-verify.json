@@ -1,0 +1,105 @@
+{
+  "env": {
+    "STAGE5C2_LOG_DIR": "<repo>/evidence/stage5c2/results/tui/logs"
+  },
+  "args": [
+    "<tmp>/s5c2-tui-7Ooixo/roots/primary"
+  ],
+  "actions": [
+    {
+      "type": "sleep",
+      "ms": 3000
+    },
+    {
+      "type": "send",
+      "data": "/settings"
+    },
+    {
+      "type": "sleep",
+      "ms": 1200
+    },
+    {
+      "type": "send",
+      "data": "\r"
+    },
+    {
+      "type": "sleep",
+      "ms": 3500
+    },
+    {
+      "type": "tabUntil",
+      "name": "section_reached",
+      "regex": "Desired mode",
+      "maxTabs": 4,
+      "settleMs": 900
+    },
+    {
+      "type": "snapshot",
+      "name": "settings-after-restart"
+    },
+    {
+      "type": "expect",
+      "name": "desired_persisted_enhanced",
+      "regex": "Desired mode[^|]{0,200}Enhanced"
+    },
+    {
+      "type": "expect",
+      "name": "effective_native_after_restart",
+      "regex": "Effective mode[^|]{0,200}native"
+    },
+    {
+      "type": "expect",
+      "name": "pending_visible_after_restart",
+      "regex": "Restart required"
+    },
+    {
+      "type": "key",
+      "name": "esc"
+    },
+    {
+      "type": "sleep",
+      "ms": 900
+    },
+    {
+      "type": "clear"
+    },
+    {
+      "type": "send",
+      "data": "/multi-root status"
+    },
+    {
+      "type": "sleep",
+      "ms": 1500
+    },
+    {
+      "type": "send",
+      "data": "\r"
+    },
+    {
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "type": "snapshot",
+      "name": "command-status"
+    },
+    {
+      "type": "expect",
+      "name": "core_desired_enhanced",
+      "regex": "\"desiredMode\":\"enhanced\""
+    },
+    {
+      "type": "expect",
+      "name": "core_effective_native",
+      "regex": "\"effectiveMode\":\"native\""
+    },
+    {
+      "type": "expect",
+      "name": "core_pending_true",
+      "regex": "\"pendingRestart\":true"
+    },
+    {
+      "type": "quit"
+    }
+  ]
+}

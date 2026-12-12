@@ -1,0 +1,56 @@
+{
+  "id": "1797071812003-002",
+  "op": "mgmt",
+  "at": "2026-12-12T10:36:52.062Z",
+  "pid": 84615,
+  "ok": true,
+  "result": {
+    "ok": true,
+    "code": null,
+    "result": {
+      "namespace": "multi-root",
+      "status": "ready",
+      "statusDetail": "live owner",
+      "desiredMode": "native",
+      "effectiveMode": "native",
+      "pendingRestart": false,
+      "activationGeneration": 0,
+      "installed": {
+        "name": "@dsh-electron/dsh-plugin-multi-root-workspace",
+        "version": "0.2.4-bad-overlay",
+        "digest": "843dcf4644e40a4c9aa85d5a6dcf1a4c6603cc2aecf5fc597448e956f40ff5d8"
+      },
+      "artifactRoot": "<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace",
+      "running": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "017af720-521b-492d-aa48-336aa60a0dba",
+        "pid": 84615,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "843dcf4644e40a4c9aa85d5a6dcf1a4c6603cc2aecf5fc597448e956f40ff5d8",
+        "coreSha256": "90b4e4ab1965f52edf657cae416b18199abc69c4ed13fadbebd44b772db9b5a2"
+      },
+      "grants": {},
+      "protectedPaths": [],
+      "legacyRegistry": null,
+      "restrictions": [],
+      "reinstallConfirmationRequired": false,
+      "uninstalledMarker": null,
+      "activation": {
+        "mode": "native",
+        "generation": 0,
+        "activationId": null
+      },
+      "restartGuidance": null,
+      "socketPath": "<tmp>/dsh-multi-root-501/017af720-521b-492d-aa48-336aa60a.sock",
+      "coreSha256": "90b4e4ab1965f52edf657cae416b18199abc69c4ed13fadbebd44b772db9b5a2"
+    }
+  }
+}

@@ -9,6 +9,8 @@ import { loadHostKoffi } from '../compat/koffi.ts'
 export interface Channel {
   on: EventEmitter['on']
   readonly writableLength?: number
+  /** Kernel-attested peer facts; present on channels created by this module. */
+  readonly peer?: { readonly uid?: number; readonly pid?: number | null; readonly platform: 'darwin' | 'linux' | 'win32' | string }
   write(data: string): boolean
   destroy(): unknown
 }
@@ -81,7 +83,7 @@ async function loadPosix() {
     if (getsockopt(fd, level, name, bytes, length) !== 0 || length.readUInt32LE() !== size) throw new Error('kernel peer attestation is unavailable')
     return bytes
   }
-  function authenticate(fd: number, policy: PeerPolicy = {}): () => void {
+  function authenticate(fd: number, policy: PeerPolicy = {}): { cleanup: () => void; peer: { uid: number; pid: number | null } } {
     const uid = policy.expectedUid ?? process.getuid!()
     if (process.platform === 'darwin') {
       const token = option(fd, 0, 6, 32) // LOCAL_PEERTOKEN, contains pidversion
@@ -90,9 +92,12 @@ async function loadPosix() {
       if (token.readUInt32LE(4) !== uid || restricted) {
         throw new Error('registry IPC refuses a different user or sandboxed peer')
       }
-      return () => {}
+      // LOCAL_PEERTOKEN carries the pidversion, not a plain pid; the handshake
+      // binds the audit token, so exposing uid is the only portable fact here.
+      return { cleanup: () => {}, peer: { uid, pid: null } }
     }
     const cred = option(fd, 1, 17, 12) // SO_PEERCRED
+    const pid = cred.readInt32LE(0)
     // SO_PEERPIDFD pins the socket's actual peer, rather than a reusable PID.
     // Kernels without it fail closed; there is no PID-only fallback.
     const pidfd = option(fd, 1, 77, 4).readInt32LE()
@@ -104,7 +109,7 @@ async function loadPosix() {
       if (cred.readUInt32LE(4) !== uid || ids === null || ids.slice(1).some(value => Number(value) !== uid)
         || restricted || poll(pfd, 1, 0) !== 0) throw new Error('registry IPC refuses a different user, exited or restricted peer')
       // Keep the pidfd until this connection closes. It is close-on-exec.
-      return () => closeSync(pidfd)
+      return { cleanup: () => closeSync(pidfd), peer: { uid, pid } }
     } catch (error) { closeSync(pidfd); throw error }
   }
   function address(path: string): Buffer {
@@ -124,15 +129,16 @@ async function loadPosix() {
     return fd
   }
   function channel(fd: number, policy: PeerPolicy = {}): Channel {
-    let cleanup: (() => void) | undefined
+    let authenticated: { cleanup: () => void; peer: { uid: number; pid: number | null } } | undefined
     try {
       if (fcntl(fd, 2, 1) !== 0 || fcntl(fd, 4, process.platform === 'darwin' ? 4 : 2048) !== 0) throw new Error('cannot make registry connection non-inheritable/non-blocking')
-      cleanup = authenticate(fd, policy)
-      const result = new Socket({ fd, readable: true, writable: true })
-      result.on('close', cleanup)
+      authenticated = authenticate(fd, policy)
+      const result = new Socket({ fd, readable: true, writable: true }) as Socket & Channel
+      Object.defineProperty(result, 'peer', { value: Object.freeze({ uid: authenticated.peer.uid, pid: authenticated.peer.pid, platform: process.platform }), enumerable: false })
+      result.on('close', authenticated.cleanup)
       result.on('error', () => {})
       return result
-    } catch (error) { cleanup?.(); closeSync(fd); throw error }
+    } catch (error) { authenticated?.cleanup(); closeSync(fd); throw error }
   }
   return { open, channel, address, connect, bindSocket, listen, accept, authenticate, socketpair }
 }
@@ -146,7 +152,7 @@ export async function connectNative(endpoint: string, policy: PeerPolicy = {}): 
 }
 
 /** Called only by the kernel lease holder. Never removes another epoch's socket. */
-export async function listenNative(endpoint: string, accepted: (channel: Channel) => void, policy: PeerPolicy = {}): Promise<Listener> {
+export async function listenNative(endpoint: string, accepted: (channel: Channel) => void, policy: PeerPolicy = {}, rejected?: (error: unknown) => void): Promise<Listener> {
   if (process.platform === 'win32') return (await import('./native-win32.ts')).listenWindows(endpoint, accepted)
   const api = await posix(), address = api.address(endpoint), fd = api.open()
   try { unlinkSync(endpoint) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { closeSync(fd); throw error } }
@@ -163,7 +169,10 @@ export async function listenNative(endpoint: string, accepted: (channel: Channel
         // channel owns the descriptor after attestation.
         channel = api.channel(client, policy)
         accepted(channel)
-      } catch { channel?.destroy() /* authenticate closes rejected descriptors */ }
+      } catch (error) {
+        channel?.destroy() /* authenticate closes rejected descriptors */
+        rejected?.(error)
+      }
     }
   }, 20)
   timer.unref()
@@ -186,7 +195,7 @@ export async function nativeHostAvailability(): Promise<{ available: boolean; re
   }
   const api = await posix(), pair = Buffer.alloc(8)
   if (api.socketpair(1, 1, 0, pair) !== 0) throw new Error('cannot probe registry IPC credentials')
-  try { api.authenticate(pair.readInt32LE())() }
+  try { api.authenticate(pair.readInt32LE()) }
   catch (error) {
     if (process.platform === 'linux' && String(error).includes('kernel peer attestation is unavailable')) return { available: false, reason: 'the kernel lacks SO_PEERPIDFD; shared IPC requires a pinned peer identity' }
     throw error

@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "builtAt": "2026-12-12T11:11:30.280Z",
+  "version": "0.2.0-stage5c2",
+  "coreVersion": "5c2-1",
+  "source": {
+    "package": "@dsh-electron/dsh-plugin-multi-root-workspace",
+    "version": "0.1.26"
+  },
+  "artifacts": [
+    {
+      "key": "scoped",
+      "name": "@dsh-electron/dsh-plugin-multi-root-workspace",
+      "version": "0.2.0-stage5c2",
+      "legacyName": true,
+      "stagedDir": "<repo>/dist/stage5c2/build/scoped",
+      "tgzPath": "dist/stage5c2/dsh-electron-dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+      "tgzSha256": "573c665f807072f77614491426ce68f1f7accc1fba096c9304b97973acb0fc2e",
+      "installedDigest": "087cef05f17734edb6c14475542e74b0ae4eff6ddc8265b5fe48e61717d22b81",
+      "coreSha256": "27fbe6f74776a25c2b8f27d0f6e4d41f5f75f7e72e611b2d3dff2c9fa1489320",
+      "coreVersion": "5c2-1"
+    },
+    {
+      "key": "unscoped",
+      "name": "dsh-plugin-multi-root-workspace",
+      "version": "0.2.0-stage5c2",
+      "legacyName": false,
+      "stagedDir": "<repo>/dist/stage5c2/build/unscoped",
+      "tgzPath": "dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+      "tgzSha256": "fa44c4c22d6e2688bed1800ca3c3cb49a2b1125e74745399e59f8f3b87084032",
+      "installedDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+      "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f",
+      "coreVersion": "5c2-1"
+    }
+  ],
+  "legacy": {
+    "key": "legacy",
+    "name": "@dsh-electron/dsh-plugin-multi-root-workspace",
+    "version": "0.1.26",
+    "tgzPath": "dist/stage5c2/legacy-dsh-electron-dsh-plugin-multi-root-workspace-0.1.26.tgz",
+    "tgzSha256": "53298f85a8022887aa51815e2955754e27ccf4b8aebcbd8a7c2d1e9328a41edb"
+  },
+  "modes": [
+    "native",
+    "enhanced"
+  ],
+  "runtimePins": {
+    "dsh": "0.2.2-rc.5",
+    "node": "v24.22.3"
+  }
+}

@@ -1,0 +1,212 @@
+{
+  "lane": "owner-takeover",
+  "ok": true,
+  "artifact": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+  "home": "<tmp>/s5c2-takeover-DsIN11",
+  "assertions": [
+    {
+      "name": "first_host_is_owner",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "83fbf454-8d1f-4782-ae63-d09f2ca05361",
+        "pid": 81953,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+        "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+      }
+    },
+    {
+      "name": "second_host_is_follower",
+      "ok": true,
+      "detail": {
+        "role": "follower",
+        "profileName": "p",
+        "storeId": "83fbf454-8d1f-4782-ae63-d09f2ca05361",
+        "pid": 81966,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+        "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+      }
+    },
+    {
+      "name": "follower_same_store",
+      "ok": true,
+      "detail": {
+        "owner": "83fbf454-8d1f-4782-ae63-d09f2ca05361",
+        "follower": "83fbf454-8d1f-4782-ae63-d09f2ca05361"
+      }
+    },
+    {
+      "name": "follower_without_grant_denied",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "owner_grant_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 1,
+        "requestId": "stage5c2-ab2029ab6677909e9185fd1b",
+        "receiptId": "0630acda-1393-404b-9b02-297512b775fa",
+        "receiptDigest": "04e99734cfd953f8aaec0fde86ea3ec272506fc901bb2741095da1a823fd3bb0",
+        "key": "mr-1a09716522d6",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/safety-takeover/fixture/roots/extra",
+        "access": "inherit"
+      }
+    },
+    {
+      "name": "follower_inherit_native_writable",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "owner_revoke_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 2,
+        "requestId": "stage5c2-805426e13adc777e571faf43",
+        "receiptId": "08aa17df-83e8-4dc5-91c9-d8343635de9a",
+        "receiptDigest": "21268ec42fbd69bc1338eba66eda793f72c6c569628549f1e1cec7089dd0b6ad",
+        "key": "mr-1a09716522d6",
+        "revoked": true
+      }
+    },
+    {
+      "name": "follower_revoke_propagates_before_stale_write",
+      "ok": true,
+      "detail": {
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "owner_grant_again_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 3,
+        "requestId": "stage5c2-8e44aa659f6a3cb67c04f3b7",
+        "receiptId": "685fab79-4527-45b1-992d-7c010cb8034b",
+        "receiptDigest": "d42749b1e6bb3e74d2b904faf3ea49314bf7782b25887914fb78c82e3470779d",
+        "key": "mr-1a09716522d6",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/safety-takeover/fixture/roots/extra",
+        "access": "read-write"
+      }
+    },
+    {
+      "name": "follower_regrant_writable",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "takeover_barrier_held_before_promotion",
+      "ok": true,
+      "detail": {
+        "barrier": "<repo>/evidence/stage5c2/results/safety-takeover/fixture/takeover-barrier"
+      }
+    },
+    {
+      "name": "follower_not_promoted_while_barrier_held",
+      "ok": true,
+      "detail": {
+        "role": null
+      }
+    },
+    {
+      "name": "follower_denies_stale_permission_before_takeover",
+      "ok": true,
+      "detail": {
+        "role": null,
+        "code": "FS_SANDBOX_DENIED"
+      }
+    },
+    {
+      "name": "follower_promoted_to_owner",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "83fbf454-8d1f-4782-ae63-d09f2ca05361",
+        "pid": 81966,
+        "revision": 3,
+        "authorityGeneration": 2,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+        "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+      }
+    },
+    {
+      "name": "promotion_keeps_store",
+      "ok": true,
+      "detail": {
+        "before": "83fbf454-8d1f-4782-ae63-d09f2ca05361",
+        "after": "83fbf454-8d1f-4782-ae63-d09f2ca05361"
+      }
+    },
+    {
+      "name": "promotion_advances_generation",
+      "ok": true,
+      "detail": {
+        "before": 1,
+        "after": 2
+      }
+    },
+    {
+      "name": "promoted_owner_can_grant",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 4,
+        "requestId": "stage5c2-f7b98b8329423302333d62d4",
+        "receiptId": "0bd22ad7-7ada-4516-9ec4-4024839dbb9b",
+        "receiptDigest": "e7c8c337331506ed0bd415bd04e48e1dfba86270fd7b6e3e3d5277ec0f3a93c4",
+        "key": "mr-1a09716522d6",
+        "canonicalPath": "<repo>/evidence/stage5c2/results/safety-takeover/fixture/roots/extra",
+        "access": "read-write"
+      }
+    },
+    {
+      "name": "promoted_owner_can_write",
+      "ok": true,
+      "detail": {
+        "code": null
+      }
+    },
+    {
+      "name": "promoted_owner_can_revoke",
+      "ok": true,
+      "detail": {
+        "revoked": true,
+        "code": "FS_SANDBOX_DENIED"
+      }
+    }
+  ]
+}

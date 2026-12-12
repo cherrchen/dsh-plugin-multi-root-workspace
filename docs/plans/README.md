@@ -21,6 +21,9 @@ date: 2026-12-08
 
 active：
 
+- [Stage 5C.2 Final Closure](./active/2026-12-12-stage-5c2-final-closure.md)
+- [Stage 5C.2 Safety Gate Revalidation](./active/2026-12-12-stage-5c2-safety-gate-revalidation.md)
+- [Stage 5C.2 生产集成 PoC](./active/2026-12-11-stage-5c2-production-integration.md)
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
 - [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 多执行环境实施与验证](./active/2026-11-06-multi-environment-gates.md)

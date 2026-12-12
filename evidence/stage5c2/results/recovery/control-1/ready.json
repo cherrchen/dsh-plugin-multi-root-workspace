@@ -1,0 +1,79 @@
+{
+  "pid": 84615,
+  "readyAt": "2026-12-12T10:36:51.938Z",
+  "inventory": {
+    "pid": 84615,
+    "profileContext": {
+      "name": "p",
+      "dir": "<tmp>/s5c2-recovery-TMj88P/profiles/p",
+      "home": "<tmp>/s5c2-recovery-TMj88P",
+      "overlays": [
+        {
+          "insert": [
+            {
+              "id": "stage5c2-control",
+              "name": "file://<repo>/evidence/stage5c2/harness/control.mjs",
+              "config": {
+                "controlDir": {
+                  "__jsExpr": "process.env.STAGE5C2_CONTROL_DIR ?? ''"
+                },
+                "logDir": {
+                  "__jsExpr": "process.env.STAGE5C2_LOG_DIR ?? ''"
+                }
+              }
+            },
+            {
+              "id": "stage5c2-test-terminal",
+              "name": "@deepseek-ai/dsh-terminal"
+            },
+            {
+              "id": "stage5c2-test-terminal-bash",
+              "name": "@deepseek-ai/dsh-terminal-bash"
+            },
+            {
+              "id": "stage5c2-test-tool-terminal",
+              "name": "@deepseek-ai/dsh-tool-terminal"
+            }
+          ]
+        }
+      ]
+    },
+    "fs": {
+      "constructor": "SandboxedFileSystem",
+      "sandboxMode": "workspace-write",
+      "branded": false
+    },
+    "sandbox": {
+      "constructor": "LocalSandboxProvider",
+      "branded": false
+    },
+    "globalBrandedFs": false,
+    "globalBrandedSandbox": false,
+    "services": {
+      "fs": true,
+      "sandbox": true,
+      "sandboxPolicy": true,
+      "tools": true,
+      "commands": true,
+      "agents": true,
+      "sessions": true,
+      "hmr": false,
+      "pluginManager": true
+    },
+    "tools": {
+      "available": [],
+      "write": true,
+      "bash": true
+    },
+    "management": {
+      "namespace": "multi-root",
+      "fields": [
+        "desiredMode",
+        "effectiveMode",
+        "pendingRestart",
+        "activationGeneration",
+        "status"
+      ]
+    }
+  }
+}

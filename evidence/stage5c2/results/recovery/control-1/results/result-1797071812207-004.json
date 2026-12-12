@@ -1,0 +1,32 @@
+{
+  "id": "1797071812207-004",
+  "op": "mgmt",
+  "at": "2026-12-12T10:36:52.277Z",
+  "pid": 84615,
+  "ok": true,
+  "result": {
+    "ok": true,
+    "code": null,
+    "result": {
+      "ok": true,
+      "revision": 2,
+      "requestId": "stage5c2-2e92fd143296d89fb5804548",
+      "receiptId": "5a893ec4-a08c-42ea-a415-1ebe64cde500",
+      "receiptDigest": "73af5bb3e4b8fb24a745cfb1f66922b279c69de4bdd706ba977f9d9567e062c0",
+      "namespace": "multiRoot",
+      "key": "desiredMode",
+      "value": "enhanced"
+    },
+    "guidance": {
+      "action": "restart-required",
+      "requiredMode": "enhanced",
+      "to": "enhanced",
+      "steps": [
+        "Exit this host normally (no provider swap happens in a running process).",
+        "node \"<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-recovery-TMj88P\" --profile p   (prechecks + durable intent)",
+        "node \"<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-recovery-TMj88P\" --profile p   (consumes the intent, then boots the host with the launcher-owned activation overlay)"
+      ],
+      "cancel": "node \"<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-recovery-TMj88P\" --profile p --cancel"
+    }
+  }
+}

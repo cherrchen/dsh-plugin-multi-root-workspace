@@ -1,0 +1,75 @@
+{
+  "lane": "hmr",
+  "ok": true,
+  "artifact": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+  "fixture": "<lab>/experiments/SP-26/fixtures/hmr-probe",
+  "home": "<tmp>/s5c2-hmr-C6UJn5",
+  "assertions": [
+    {
+      "name": "artifact_install",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "hmr_v1_install",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "host_ready",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "v1_runtime_value",
+      "ok": true,
+      "detail": {
+        "version": "0.1.0"
+      }
+    },
+    {
+      "name": "hmr_v2_install",
+      "ok": true,
+      "detail": {
+        "code": 0
+      }
+    },
+    {
+      "name": "v1_to_v2_hmr_without_restart",
+      "ok": true,
+      "detail": {
+        "before": "0.1.0",
+        "afterInstall": "0.1.0",
+        "after": "0.2.0",
+        "pid": 84682
+      }
+    },
+    {
+      "name": "hmr_applied_and_disposed",
+      "ok": true,
+      "detail": {
+        "applyCount": 2,
+        "disposeCount": 1
+      }
+    },
+    {
+      "name": "native_fs_survives_hmr",
+      "ok": true,
+      "detail": {
+        "fs": {
+          "constructor": "SandboxedFileSystem",
+          "sandboxMode": "workspace-write",
+          "branded": false
+        },
+        "sandbox": {
+          "constructor": "LocalSandboxProvider",
+          "branded": false
+        }
+      }
+    }
+  ]
+}

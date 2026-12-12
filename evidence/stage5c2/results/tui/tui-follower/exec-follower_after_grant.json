@@ -1,0 +1,23 @@
+{
+  "command": "<home>/.nvm/versions/node/v24.22.3/bin/node",
+  "argv": [
+    "<repo>/evidence/stage5c2/harness/follower-probe.mjs",
+    "<tmp>/s5c2-tui-7Ooixo",
+    "dsh-tui",
+    "<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_modules/dsh-plugin-multi-root-workspace"
+  ],
+  "parsed": {
+    "attached": true,
+    "socketPath": "<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock",
+    "pid": 85055,
+    "storeId": "8e967fca-0157-4616-8d1b-1b961de559f8",
+    "generation": 5,
+    "revision": 2,
+    "grants": [
+      "mr-76337f7c57f6"
+    ],
+    "followerMutationWithoutCapability": "capability-required",
+    "profile": "8e967fca-0157-4616-8d1b-1b961de559f8"
+  },
+  "stdout": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":2,\"grants\":[\"mr-76337f7c57f6\"],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}\n"
+}

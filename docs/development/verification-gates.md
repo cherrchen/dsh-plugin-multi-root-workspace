@@ -52,6 +52,8 @@ DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 
 `pnpm test:coverage` 不使用单进程全量运行：`scripts/run-tests.mjs` 让 `unit`、`integration`、`e2e`、`runtime` 各自在独立 Vitest 进程中写 Istanbul `coverage-final.json`（不是原始 V8 执行数据）。`scripts/merge-coverage.mjs` 流式按源文件累加命中次数，执行一次全局门禁，再生成报告；合并前不评估任何分组阈值，任一必需分组失败或原始文件缺失时整条命令失败。`--no-report` 与 `--report-only` 分离渲染阶段，正式验收仍保留 HTML/JSON/summary/LCOV。`DSH_COVERAGE_MERGE=0` 只保留用于调试的单进程模式，不是验收路径。`DSH_TEST_MAX_WORKERS` 默认 `2`，`DSH_HEAVY_CONCURRENCY` 默认 `1`；提高并发不改变阈值。
 
+Stage 5C.2 的 Host 集成面不进入 V8 全局分母：冻结 Core（`src/stage5c2/core/**`，Round 4 Lab Core 的直接移植）、管理面 `management.ts`、Provider、settings adapter 与 provisioning 都在真实 DSH Host/TUI 进程中运行，Vitest 进程无法观察其执行，和独立进程入口同类。替代证据是 `tests/stage5c2-core.spec.ts` 与真实 Host/TUI lane（`evidence/stage5c2/`）；其余 Stage 5C.2 文件仍在全局与分组分母内。该排除是范围声明，不是阈值下调。
+
 CI：
 
 - 29 个精确版本 × 3 个 POSIX 镜像（ubuntu-latest、ubuntu-22.04、macos-latest）是主矩阵；Windows 由 `DSH_WINDOWS_CI=1` 追加。

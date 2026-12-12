@@ -1,0 +1,40 @@
+
+  Plugin settings                                                                                                                                1/5
+   General  Multi-root Workspace  Search                                                                                                              
+  ╭─ Multi-root Workspace (multi-root) ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯ Desired mode                                                                                            ‹ Enhanced (controlled cold start) › │
+  │   Effective mode (this host)                                                                                                            native │
+  │   Restart required                                                                                                                        [✓ ] │
+  │   Activation generation                                                                                                                      0 │
+  │   Status                                                                                                                                 ready │
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                                      
+  Persist the desired mode through the shared Core use case; a runni… · customized  Enter open/edit/toggle (auto-saves) · Tab switch page · Esc exit
+

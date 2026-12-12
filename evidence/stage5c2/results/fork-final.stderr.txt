@@ -1,0 +1,8 @@
+PASS source_grant_committed {"ok":true,"revision":1,"requestId":"ip02-grant-1","receiptId":"b8539868-1276-4eab-80e8-4532d18c136b","receiptDigest":"3817523f441774e6c96d06a8579d3abf2514e191d1e120174c7bea2141222566","key":"ip02-grant","canonicalPath":"<tmp>/s5c2-fork-M6aXlw/roots/granted","access":"read-write"}
+PASS fork_plan_preselected_valid_grant {"planId":"d1d6e8c8-d9f7-4eed-b96c-b5b65800bd08","items":[{"key":"ip02-grant","access":"read-write","canonicalPath":"<tmp>/s5c2-fork-M6aXlw/roots/granted","dev":16777234,"ino":118844134,"status":"valid","reason":null,"current":{"realpath":"<tmp>/s5c2-fork-M6aXlw/roots/granted","dev":16777234,"ino":118844134}}]}
+PASS fork_new_store_id {"source":"2563ae0b-e110-4468-8098-bb84f6156294","target":"0315154e-233f-4573-9460-08d40f98872b"}
+PASS fork_inherited_selected_grant {"ip02-grant":{"access":"read-write","canonicalPath":"<tmp>/s5c2-fork-M6aXlw/roots/granted","revision":1}}
+PASS fork_source_unchanged
+PASS fr03_revoked_grant_not_inherited {"storeId":"249b9198-c3a7-48b8-b5a6-837e23fc3a21","grants":{}}
+PASS rename_rebind_preserves_store_id {"storeId":"2563ae0b-e110-4468-8098-bb84f6156294","info":{"ok":true,"storeId":"2563ae0b-e110-4468-8098-bb84f6156294","profileName":"source-renamed","binding":{"realpath":"<tmp>/s5c2-fork-M6aXlw/profiles/source-renamed","dev":16777234,"ino":118844111},"revision":2,"planDigest":"4caa49ac7310070e69ad0131118ac33cc4d427ed1e43b5067a4bea7726a84bf1"}}
+PASS rename_preserves_authority {"generation":3,"revision":2}

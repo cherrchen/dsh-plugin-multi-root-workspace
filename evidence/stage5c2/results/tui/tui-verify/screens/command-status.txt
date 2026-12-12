@@ -1,0 +1,40 @@
+
+                                                                                                                                                    
+                                            ✦ dsh-TUI  v0.20.2                                                                                        
+                                            ██▀▀▄▄ ██▀▀▀▀ ██▀▀▀▀ ██▀▀▄▄ ██▀▀▀▀ ██▀▀▀▀ ██▀▀▀▀ ██  ██                                                 
+                                            ██  ██ ██     ██     ██  ██ ██     ██     ██     ██ ██                                                  
+                                            ██  ██ ██▀▀▀  ██▀▀▀  ██▄▄▀▀  ▀▀▀▀▄ ██▀▀▀  ██▀▀▀  ███                                                    
+                        ▄▀▄       ▄         ██  ██ ██     ██     ██         ██ ██     ██     ██ ██                                                  
+                        ▀▀▀▀▄  ▄▄▀▀▀        ██▄▄▀▀ ██▄▄▄▄ ██▄▄▄▄ ██     ██▄▄▄▀ ██▄▄▄▄ ██▄▄▄▄ ██  ██                                                 
+        ▄▄▄▄▄▄▄▄▄       ▀▀▀▀▀▀▀▀▀▀▀▀                                                                                                                
+      ▄▀▀▀▀▀▀▀▀▀▀▀▀▄▄     ▀▀▀▀▀▀▀▀▀         ██  ██   ▄▀▀▄   ██▀▀▄▄  ██  ██  ██▀▀▀▀  ██▀▀▀▀  ██▀▀▀▀                                                  
+    ▄▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▄  ▄▀▀▀▀▀            ██  ██  ██  ██  ██  ██  ███ ██  ██      ██      ██                                                      
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀            ██▀▀██  ██▀▀██  ██▄▄▀▀  ██ ███  ██▀▀▀    ▀▀▀▀▄   ▀▀▀▀▄                                                  
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀             ██  ██  ██  ██  ██ ██   ██  ██  ██          ██      ██                                                  
+    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀              ██  ██  ██  ██  ██  ██  ██  ██  ██▄▄▄▄  ██▄▄▄▀  ██▄▄▄▀                                                  
+     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀               deepseek-flash · Max effort                                                                             
+       ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▄              <tmp>/s5c2-tui-7Ooixo/roots/primary                  
+          ▀▀▀▀▀▀▀▀▀▀▀  ▀▀▀▀▀▀▀              Tip: Esc peels layers: help → preview → menus → selection → context chip → clear input · /tips more tips
+                                                                                                                                                    
+          Explore the uncharted!                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+  ! /multi-root                                                                                                                                     
+    {"namespace":"multi-root","status":"ready","statusDetail":"live owner","desiredMode":"enhanced","effectiveMode":"native","pendingRestart":true,"ac
+    tivationGeneration":0,"installed":{"name":"dsh-plugin-multi-root-workspace","version":"0.2.0-stage5c2","digest":"9bc3917760bb29d543e3fb19878cc4465
+    8d5a6978a4a3c3028b1f7a4f4baf0c9"},"artifactRoot":"<tmp>/s5c2-tui-7Ooixo/profiles/dsh-tui/node_m
+    odules/dsh-plugin-multi-root-workspace","running":{"role":"owner","profileName":"dsh-tui","storeId":"8e967fca-0157-4616-8d1b-1b961de559f8","pid":8
+    4966,"revision":1,"authorityGeneration":3,"protocol":1,"schema":2,"fsProvider":"SandboxedFileSystem","sandboxProvider":"LocalSandboxProvider","bra
+    ndedFs":false,"brandedSandbox":false,"artifactDigest":"9bc3917760bb29d543e3fb19878cc44658d5a6978a4a3c3028b1f7a4f4baf0c9","coreSha256":"61dfb353fb7
+    8efe8ba6d49b53b7f6662701574f2d7658b04cba1863d5e4af311"},"grants":{},"protectedPaths":[],"legacyRegistry":null,"restrictions" … 1404 chars folded 
+    (click or ctrl+o to expand)                                                                                                                     
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+                                                                                                                                                    
+  ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  ⌸ ❯                                                                                                                                              ⛶
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+   deepseek-flash · max · primary                                                                                                                     
+                                                                                                                                                    
+

@@ -1,0 +1,113 @@
+{
+  "ok": true,
+  "home": "<tmp>/s5c2-idc-NhmGO3",
+  "results": [
+    {
+      "name": "a",
+      "code": 0,
+      "json": {
+        "ok": true,
+        "value": {
+          "ok": true,
+          "storeId": "2816b9f8-eae9-4a83-85ed-08e61c698214",
+          "profileName": "a",
+          "binding": {
+            "realpath": "<tmp>/s5c2-idc-NhmGO3/profiles/a",
+            "dev": 16777234,
+            "ino": 118844282,
+            "mode": 16832,
+            "isDirectory": true
+          },
+          "revision": 1,
+          "recovered": false
+        }
+      },
+      "err": ""
+    },
+    {
+      "name": "b",
+      "code": 0,
+      "json": {
+        "ok": true,
+        "value": {
+          "ok": true,
+          "storeId": "0b5e47df-2574-4b70-9149-0dbb307db005",
+          "profileName": "b",
+          "binding": {
+            "realpath": "<tmp>/s5c2-idc-NhmGO3/profiles/b",
+            "dev": 16777234,
+            "ino": 118844280,
+            "mode": 16832,
+            "isDirectory": true
+          },
+          "revision": 1,
+          "recovered": false
+        }
+      },
+      "err": ""
+    },
+    {
+      "name": "c",
+      "code": 0,
+      "json": {
+        "ok": true,
+        "value": {
+          "ok": true,
+          "storeId": "862ab594-200a-42f5-9436-3e9b02ff6717",
+          "profileName": "c",
+          "binding": {
+            "realpath": "<tmp>/s5c2-idc-NhmGO3/profiles/c",
+            "dev": 16777234,
+            "ino": 118844281,
+            "mode": 16832,
+            "isDirectory": true
+          },
+          "revision": 1,
+          "recovered": false
+        }
+      },
+      "err": ""
+    },
+    {
+      "name": "d",
+      "code": 0,
+      "json": {
+        "ok": true,
+        "value": {
+          "ok": true,
+          "storeId": "2f2876a7-b357-4053-9447-705710f453ab",
+          "profileName": "d",
+          "binding": {
+            "realpath": "<tmp>/s5c2-idc-NhmGO3/profiles/d",
+            "dev": 16777234,
+            "ino": 118844283,
+            "mode": 16832,
+            "isDirectory": true
+          },
+          "revision": 1,
+          "recovered": false
+        }
+      },
+      "err": ""
+    }
+  ],
+  "active": [
+    {
+      "profile": "a",
+      "storeId": "2816b9f8-eae9-4a83-85ed-08e61c698214"
+    },
+    {
+      "profile": "b",
+      "storeId": "0b5e47df-2574-4b70-9149-0dbb307db005"
+    },
+    {
+      "profile": "c",
+      "storeId": "862ab594-200a-42f5-9436-3e9b02ff6717"
+    },
+    {
+      "profile": "d",
+      "storeId": "2f2876a7-b357-4053-9447-705710f453ab"
+    }
+  ],
+  "unique": 4
+}

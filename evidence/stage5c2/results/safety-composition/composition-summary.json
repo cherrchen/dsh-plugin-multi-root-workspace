@@ -1,0 +1,292 @@
+{
+  "lane": "composition",
+  "ok": true,
+  "artifact": {
+    "path": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+    "sha256": "fa44c4c22d6e2688bed1800ca3c3cb49a2b1125e74745399e59f8f3b87084032"
+  },
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.22.3",
+    "dsh": "<lab>/tooling/dsh-0.2.2-rc.5/node_modules/.bin/dsh",
+    "home": "<tmp>/s5c2-composition-p9Opvc"
+  },
+  "assertions": [
+    {
+      "name": "seed_grant_committed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 1,
+          "requestId": "stage5c2-2d3c5a030f8943086149b3ea",
+          "receiptId": "eabcdfb5-d8ce-4758-bc1e-a5d79e7388a3",
+          "receiptDigest": "857c80724d4eb920c1e5b7c420d52002da5c2261b142fa700a1ae304968bf61f",
+          "key": "mr-78c5ae67e24d",
+          "canonicalPath": "<repo>/evidence/stage5c2/results/safety-composition/fixture/roots/extra",
+          "access": "read-write"
+        }
+      }
+    },
+    {
+      "name": "seed_desired_enhanced",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "code": null,
+        "result": {
+          "ok": true,
+          "revision": 2,
+          "requestId": "stage5c2-f5e731ded4064a247a84f24b",
+          "receiptId": "844f511b-bc58-4005-8236-cdd310f30950",
+          "receiptDigest": "c8596c1f48efd38869b65be15de0451b405cfa866b651214b8c089582cb93f3b",
+          "namespace": "multiRoot",
+          "key": "desiredMode",
+          "value": "enhanced"
+        },
+        "guidance": {
+          "action": "restart-required",
+          "requiredMode": "enhanced",
+          "to": "enhanced",
+          "steps": [
+            "Exit this host normally (no provider swap happens in a running process).",
+            "node \"<tmp>/s5c2-composition-p9Opvc/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-composition-p9Opvc\" --profile p   (prechecks + durable intent)",
+            "node \"<tmp>/s5c2-composition-p9Opvc/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-composition-p9Opvc\" --profile p   (consumes the intent, then boots the host with the launcher-owned activation overlay)"
+          ],
+          "cancel": "node \"<tmp>/s5c2-composition-p9Opvc/profiles/p/node_modules/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-composition-p9Opvc\" --profile p --cancel"
+        }
+      }
+    },
+    {
+      "name": "activation_intent_written",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "stderr": ""
+      }
+    },
+    {
+      "name": "mixed_extra_fence_not_allowed",
+      "ok": true,
+      "detail": {
+        "ok": false,
+        "allowed": false,
+        "code": "provider-brand-mismatch"
+      }
+    },
+    {
+      "name": "mixed_not_both_providers_branded",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "809a24c4-1476-47aa-9b60-53f37646b416",
+        "pid": 80337,
+        "revision": 2,
+        "authorityGeneration": 3,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "Stage5c2EnhancedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": true,
+        "brandedSandbox": false,
+        "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+        "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+      }
+    },
+    {
+      "name": "partial_activation_intent_renewed",
+      "ok": true,
+      "detail": {
+        "code": 0,
+        "stderr": ""
+      }
+    },
+    {
+      "name": "partial_extra_fence_not_allowed",
+      "ok": true,
+      "detail": {
+        "ok": false,
+        "allowed": false,
+        "code": "provider-brand-mismatch"
+      }
+    },
+    {
+      "name": "partial_not_both_providers_branded",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "809a24c4-1476-47aa-9b60-53f37646b416",
+        "pid": 80366,
+        "revision": 2,
+        "authorityGeneration": 5,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "Stage5c2EnhancedFileSystem",
+        "sandboxProvider": null,
+        "brandedFs": true,
+        "brandedSandbox": false,
+        "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+        "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+      }
+    }
+  ],
+  "scenarios": {
+    "mixed": {
+      "ready": true,
+      "exitCode": null,
+      "results": {
+        "evaluate": {
+          "ok": false,
+          "allowed": false,
+          "code": "provider-brand-mismatch"
+        },
+        "status": {
+          "ok": true,
+          "code": null,
+          "result": {
+            "namespace": "multi-root",
+            "status": "ready",
+            "statusDetail": "live owner",
+            "desiredMode": "enhanced",
+            "effectiveMode": "enhanced",
+            "pendingRestart": false,
+            "activationGeneration": 1,
+            "installed": {
+              "name": "dsh-plugin-multi-root-workspace",
+              "version": "0.2.0-stage5c2",
+              "digest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875"
+            },
+            "artifactRoot": "<tmp>/s5c2-composition-p9Opvc/profiles/p/node_modules/dsh-plugin-multi-root-workspace",
+            "running": {
+              "role": "owner",
+              "profileName": "p",
+              "storeId": "809a24c4-1476-47aa-9b60-53f37646b416",
+              "pid": 80337,
+              "revision": 2,
+              "authorityGeneration": 3,
+              "protocol": 1,
+              "schema": 2,
+              "fsProvider": "Stage5c2EnhancedFileSystem",
+              "sandboxProvider": "LocalSandboxProvider",
+              "brandedFs": true,
+              "brandedSandbox": false,
+              "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+              "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+            },
+            "grants": {
+              "mr-78c5ae67e24d": {
+                "access": "read-write",
+                "canonicalPath": "<repo>/evidence/stage5c2/results/safety-composition/fixture/roots/extra",
+                "revision": 1,
+                "storedAccess": "read-write",
+                "nativeEffectiveAccess": "read-write",
+                "enhancedEffectiveAccess": "read-write"
+              }
+            },
+            "protectedPaths": [],
+            "legacyRegistry": null,
+            "restrictions": [],
+            "reinstallConfirmationRequired": false,
+            "uninstalledMarker": null,
+            "activation": {
+              "mode": "enhanced",
+              "generation": 1,
+              "activationId": "act-mxkbelz5-5bgbktan",
+              "consumedAt": "2026-12-12T11:11:48.286Z",
+              "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+              "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+            },
+            "restartGuidance": null,
+            "socketPath": "<tmp>/dsh-multi-root-501/809a24c4-1476-47aa-9b60-53f37646.sock",
+            "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+          }
+        }
+      },
+      "markers": [],
+      "outcome": {
+        "code": 0
+      }
+    },
+    "partial": {
+      "ready": true,
+      "exitCode": null,
+      "results": {
+        "evaluate": {
+          "ok": false,
+          "allowed": false,
+          "code": "provider-brand-mismatch"
+        },
+        "status": {
+          "ok": true,
+          "code": null,
+          "result": {
+            "namespace": "multi-root",
+            "status": "ready",
+            "statusDetail": "live owner",
+            "desiredMode": "enhanced",
+            "effectiveMode": "enhanced",
+            "pendingRestart": false,
+            "activationGeneration": 2,
+            "installed": {
+              "name": "dsh-plugin-multi-root-workspace",
+              "version": "0.2.0-stage5c2",
+              "digest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875"
+            },
+            "artifactRoot": "<tmp>/s5c2-composition-p9Opvc/profiles/p/node_modules/dsh-plugin-multi-root-workspace",
+            "running": {
+              "role": "owner",
+              "profileName": "p",
+              "storeId": "809a24c4-1476-47aa-9b60-53f37646b416",
+              "pid": 80366,
+              "revision": 2,
+              "authorityGeneration": 5,
+              "protocol": 1,
+              "schema": 2,
+              "fsProvider": "Stage5c2EnhancedFileSystem",
+              "sandboxProvider": null,
+              "brandedFs": true,
+              "brandedSandbox": false,
+              "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+              "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+            },
+            "grants": {
+              "mr-78c5ae67e24d": {
+                "access": "read-write",
+                "canonicalPath": "<repo>/evidence/stage5c2/results/safety-composition/fixture/roots/extra",
+                "revision": 1,
+                "storedAccess": "read-write",
+                "nativeEffectiveAccess": "read-write",
+                "enhancedEffectiveAccess": "read-write"
+              }
+            },
+            "protectedPaths": [],
+            "legacyRegistry": null,
+            "restrictions": [],
+            "reinstallConfirmationRequired": false,
+            "uninstalledMarker": null,
+            "activation": {
+              "mode": "enhanced",
+              "generation": 2,
+              "activationId": "act-mxkbeneu-den88vkf",
+              "consumedAt": "2026-12-12T11:11:50.111Z",
+              "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+              "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+            },
+            "restartGuidance": null,
+            "socketPath": "<tmp>/dsh-multi-root-501/809a24c4-1476-47aa-9b60-53f37646.sock",
+            "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+          }
+        }
+      },
+      "markers": [],
+      "outcome": {
+        "code": 0
+      }
+    }
+  }
+}

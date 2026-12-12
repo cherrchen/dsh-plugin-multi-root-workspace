@@ -1,0 +1,78 @@
+{
+  "lane": "web-profile",
+  "ok": true,
+  "artifact": {
+    "path": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz",
+    "sha256": "fa44c4c22d6e2688bed1800ca3c3cb49a2b1125e74745399e59f8f3b87084032"
+  },
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.22.3",
+    "dsh": "<lab>/tooling/dsh-0.2.2-rc.5/node_modules/.bin/dsh",
+    "home": "<tmp>/s5c2-web-gutpBv",
+    "profile": "web"
+  },
+  "assertions": [
+    {
+      "name": "web_profile_host_ready",
+      "ok": true,
+      "detail": {
+        "role": "owner",
+        "profileName": "web",
+        "storeId": "a196a5b4-4057-4706-9215-e612c153cc12",
+        "pid": 81716,
+        "revision": 0,
+        "authorityGeneration": 1,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+        "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+      }
+    },
+    {
+      "name": "web_profile_native_effective",
+      "ok": true,
+      "detail": {
+        "effectiveMode": "native",
+        "running": {
+          "role": "owner",
+          "profileName": "web",
+          "storeId": "a196a5b4-4057-4706-9215-e612c153cc12",
+          "pid": 81716,
+          "revision": 0,
+          "authorityGeneration": 1,
+          "protocol": 1,
+          "schema": 2,
+          "fsProvider": "SandboxedFileSystem",
+          "sandboxProvider": "LocalSandboxProvider",
+          "brandedFs": false,
+          "brandedSandbox": false,
+          "artifactDigest": "70184a3492a3c1d11c55f539445049ebaecfcd2c1386bbd92675a84532412875",
+          "coreSha256": "36bbfc2fb577b8b7f17cb98e297dac34bd3829af2a7d7823ed3c45cbe6b37b4f"
+        }
+      }
+    },
+    {
+      "name": "web_host_fence_denies_ungranted_root",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "allowed": false,
+        "code": "not-granted",
+        "revision": 0
+      }
+    },
+    {
+      "name": "web_host_started_http_surface",
+      "ok": true,
+      "detail": {
+        "sample": "dsh web: http://127.0.0.1:3080/?token=9UZipjXftMrVNsMt5BBAwU3iOoDcPbNOT2yaQLTg23s\n"
+      }
+    }
+  ]
+}

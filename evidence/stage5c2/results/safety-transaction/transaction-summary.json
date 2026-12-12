@@ -1,0 +1,182 @@
+{
+  "lane": "transaction",
+  "ok": true,
+  "packageRoot": "<repo>/dist/stage5c2/build/unscoped",
+  "home": "<tmp>/s5c2-tx-R873aZ",
+  "assertions": [
+    {
+      "name": "commit_child_was_killed",
+      "ok": true,
+      "detail": {
+        "code": null,
+        "signal": "SIGKILL"
+      }
+    },
+    {
+      "name": "commit_durable_after_kill",
+      "ok": true,
+      "detail": {
+        "revision": 1,
+        "grants": {
+          "commit-root": {
+            "access": "inherit",
+            "canonicalPath": "<tmp>/s5c2-tx-R873aZ/commit-root",
+            "revision": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "commit_and_receipt_durable",
+      "ok": true,
+      "detail": {
+        "commits": 1,
+        "receipts": 1
+      }
+    },
+    {
+      "name": "admission_after_reopen",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "allowed": true,
+        "root": "commit-root",
+        "access": "inherit",
+        "effectiveAccess": "read-write",
+        "sessionMode": "workspace-write",
+        "canonicalPath": "<tmp>/s5c2-tx-R873aZ/commit-root",
+        "revision": 1,
+        "generation": 2,
+        "storeId": "22c4b689-df12-4820-aff7-22426de39e7d"
+      }
+    },
+    {
+      "name": "db_creation_mode_0600",
+      "ok": true,
+      "detail": {
+        "mode": "600"
+      }
+    },
+    {
+      "name": "precommit_child_was_killed",
+      "ok": true,
+      "detail": {
+        "code": null,
+        "signal": "SIGKILL"
+      }
+    },
+    {
+      "name": "precommit_transaction_rolled_back",
+      "ok": true,
+      "detail": {
+        "revision": 1,
+        "grants": [
+          "commit-root"
+        ],
+        "commits": 1
+      }
+    },
+    {
+      "name": "precommit_capability_not_consumed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "revision": 2,
+        "requestId": "tx-precommit-retry",
+        "receiptId": "66d50437-f485-48ac-85a8-3214739bc9ca",
+        "receiptDigest": "c72ed700d8e24d7b4af693002918dbc9b766b4ffbf773a8fa1217d4452f80d08",
+        "key": "rollback-root",
+        "canonicalPath": "<tmp>/s5c2-tx-R873aZ/rollback-root",
+        "access": "inherit"
+      }
+    },
+    {
+      "name": "precommit_retry_durable",
+      "ok": true,
+      "detail": {
+        "access": "inherit",
+        "canonicalPath": "<tmp>/s5c2-tx-R873aZ/rollback-root",
+        "revision": 2
+      }
+    },
+    {
+      "name": "db_wal_shm_creation_modes_0600",
+      "ok": true,
+      "detail": {
+        "wal": "600",
+        "shm": "600",
+        "dir": "700"
+      }
+    },
+    {
+      "name": "migration_child_was_killed",
+      "ok": true,
+      "detail": {
+        "code": null,
+        "signal": "SIGKILL"
+      }
+    },
+    {
+      "name": "pending_migration_fails_closed",
+      "ok": true,
+      "detail": {
+        "code": "migration-pending"
+      }
+    },
+    {
+      "name": "pending_marker_durable",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "migration_retry_completes",
+      "ok": true,
+      "detail": {
+        "migrated": [
+          "read-only",
+          "read-write",
+          "inherit"
+        ]
+      }
+    },
+    {
+      "name": "pending_marker_removed",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "migration_preserves_three_states",
+      "ok": true,
+      "detail": {
+        "commit-root": "inherit",
+        "legacy-6ae0945cce81fe74adcb": "read-write",
+        "legacy-93cdf4b35cdc7b8d18bb": "inherit",
+        "legacy-dd508cfa9d42a4d1ab56": "read-only",
+        "rollback-root": "inherit"
+      }
+    },
+    {
+      "name": "different_source_refused",
+      "ok": true,
+      "detail": {
+        "code": "legacy-conflict"
+      }
+    },
+    {
+      "name": "old_generation_refused",
+      "ok": true,
+      "detail": {
+        "code": "authority-changed"
+      }
+    },
+    {
+      "name": "old_generation_wrote_nothing",
+      "ok": true,
+      "detail": {
+        "before": 3,
+        "after": 3,
+        "grant": null
+      }
+    }
+  ]
+}

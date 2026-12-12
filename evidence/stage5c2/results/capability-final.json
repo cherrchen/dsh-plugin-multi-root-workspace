@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "results": [
+    {
+      "name": "plan_digest_cannot_be_omitted",
+      "ok": true,
+      "detail": {
+        "code": "capability-invalid"
+      }
+    },
+    {
+      "name": "wrong_plan_digest_refused",
+      "ok": true,
+      "detail": {
+        "code": "capability-scope-mismatch",
+        "revision": 0
+      }
+    },
+    {
+      "name": "one_shot_not_burned_before_commit",
+      "ok": true,
+      "detail": {
+        "revision": 0
+      }
+    }
+  ]
+}

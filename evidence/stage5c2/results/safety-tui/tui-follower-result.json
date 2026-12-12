@@ -1,0 +1,169 @@
+{
+  "launcher": "<tmp>/s5c2-tui-sFKmud/profiles/dsh-tui/node_modules/.bin/dsh-tui",
+  "environment": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v24.22.3",
+    "home": "<tmp>/s5c2-tui-sFKmud",
+    "tuiTgz": "<lab>/.cache/deepseek-harness-tui-dsh-tui-0.20.2.tgz",
+    "artifact": "<repo>/dist/stage5c2/dsh-plugin-multi-root-workspace-0.2.0-stage5c2.tgz"
+  },
+  "follower": {
+    "launcher": "<tmp>/s5c2-tui-sFKmud/profiles/dsh-tui/node_modules/.bin/dsh-tui",
+    "cwd": "<tmp>/s5c2-tui-sFKmud/roots/primary",
+    "exit": {
+      "exitCode": 0,
+      "signal": 0
+    },
+    "cols": 150,
+    "rows": 40,
+    "envKeys": [
+      "DSH_HOME",
+      "DSH_MULTI_ROOT_TEST_ALLOW_RESTRICTED",
+      "DSH_TELEMETRY_DISABLED",
+      "DSH_TELEMETRY_MODE",
+      "DSH_TUI_LANG",
+      "HOME",
+      "LANG",
+      "NODE_ENV",
+      "PATH",
+      "SP26_CORE_DIR",
+      "SP26_LOG_DIR",
+      "STAGE5C2_LOG_DIR",
+      "TERM"
+    ],
+    "debug": false,
+    "ok": true,
+    "assertions": [
+      {
+        "name": "host_entry_injection_endpoint",
+        "ok": true,
+        "detail": "<tmp>/s5c2-tui-sFKmud/.dsh-tui/inject/servers.json"
+      },
+      {
+        "name": "onboarding_dismissed",
+        "ok": true,
+        "detail": "closed with Esc"
+      },
+      {
+        "name": "prompt_painted",
+        "ok": true
+      },
+      {
+        "name": "prompt_ready",
+        "ok": true,
+        "detail": "Say something|❯"
+      },
+      {
+        "name": "follower_before",
+        "ok": true,
+        "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/7b8e3c1c-d153-45cb-9ead-5beed524.sock\",\"pid\":83040,\"storeId\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\",\"generation\":5,\"revision\":1,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\"}"
+      },
+      {
+        "name": "grant_success",
+        "ok": true,
+        "detail": "granted|revision"
+      },
+      {
+        "name": "follower_after_grant",
+        "ok": true,
+        "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/7b8e3c1c-d153-45cb-9ead-5beed524.sock\",\"pid\":83040,\"storeId\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\",\"generation\":5,\"revision\":2,\"grants\":[\"mr-063a985c53b0\"],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\"}"
+      },
+      {
+        "name": "tui_status_stores_inherit",
+        "ok": true,
+        "detail": "\"access\":\"inherit\""
+      },
+      {
+        "name": "revoke_success",
+        "ok": true,
+        "detail": "revoked|revision"
+      },
+      {
+        "name": "follower_after_revoke",
+        "ok": true,
+        "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/7b8e3c1c-d153-45cb-9ead-5beed524.sock\",\"pid\":83040,\"storeId\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\",\"generation\":5,\"revision\":3,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\"}"
+      },
+      {
+        "name": "quit_exits",
+        "ok": true,
+        "detail": "{\"exitCode\":0,\"signal\":0}"
+      }
+    ],
+    "steps": [
+      "prompt_ready-screen",
+      "grant_success-screen",
+      "tui_status_stores_inherit-screen",
+      "revoke_success-screen",
+      "final"
+    ]
+  },
+  "assertions": [
+    {
+      "phase": "follower",
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-sFKmud/.dsh-tui/inject/servers.json"
+    },
+    {
+      "phase": "follower",
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "phase": "follower",
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "phase": "follower",
+      "name": "prompt_ready",
+      "ok": true,
+      "detail": "Say something|❯"
+    },
+    {
+      "phase": "follower",
+      "name": "follower_before",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/7b8e3c1c-d153-45cb-9ead-5beed524.sock\",\"pid\":83040,\"storeId\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\",\"generation\":5,\"revision\":1,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\"}"
+    },
+    {
+      "phase": "follower",
+      "name": "grant_success",
+      "ok": true,
+      "detail": "granted|revision"
+    },
+    {
+      "phase": "follower",
+      "name": "follower_after_grant",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/7b8e3c1c-d153-45cb-9ead-5beed524.sock\",\"pid\":83040,\"storeId\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\",\"generation\":5,\"revision\":2,\"grants\":[\"mr-063a985c53b0\"],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\"}"
+    },
+    {
+      "phase": "follower",
+      "name": "tui_status_stores_inherit",
+      "ok": true,
+      "detail": "\"access\":\"inherit\""
+    },
+    {
+      "phase": "follower",
+      "name": "revoke_success",
+      "ok": true,
+      "detail": "revoked|revision"
+    },
+    {
+      "phase": "follower",
+      "name": "follower_after_revoke",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/7b8e3c1c-d153-45cb-9ead-5beed524.sock\",\"pid\":83040,\"storeId\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\",\"generation\":5,\"revision\":3,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"7b8e3c1c-d153-45cb-9ead-5beed524b770\"}"
+    },
+    {
+      "phase": "follower",
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    }
+  ],
+  "ok": true
+}

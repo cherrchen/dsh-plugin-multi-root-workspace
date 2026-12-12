@@ -1,0 +1,78 @@
+{
+  "id": "1797071821042-010",
+  "op": "mgmt",
+  "at": "2026-12-12T10:37:01.141Z",
+  "pid": 84659,
+  "ok": true,
+  "result": {
+    "ok": true,
+    "code": null,
+    "result": {
+      "namespace": "multi-root",
+      "status": "ready",
+      "statusDetail": "live owner",
+      "desiredMode": "enhanced",
+      "effectiveMode": "native",
+      "pendingRestart": true,
+      "activationGeneration": 1,
+      "installed": {
+        "name": "@dsh-electron/dsh-plugin-multi-root-workspace",
+        "version": "0.2.4-bad-overlay",
+        "digest": "843dcf4644e40a4c9aa85d5a6dcf1a4c6603cc2aecf5fc597448e956f40ff5d8"
+      },
+      "artifactRoot": "<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace",
+      "running": {
+        "role": "owner",
+        "profileName": "p",
+        "storeId": "017af720-521b-492d-aa48-336aa60a0dba",
+        "pid": 84659,
+        "revision": 2,
+        "authorityGeneration": 5,
+        "protocol": 1,
+        "schema": 2,
+        "fsProvider": "SandboxedFileSystem",
+        "sandboxProvider": "LocalSandboxProvider",
+        "brandedFs": false,
+        "brandedSandbox": false,
+        "artifactDigest": "843dcf4644e40a4c9aa85d5a6dcf1a4c6603cc2aecf5fc597448e956f40ff5d8",
+        "coreSha256": "90b4e4ab1965f52edf657cae416b18199abc69c4ed13fadbebd44b772db9b5a2"
+      },
+      "grants": {
+        "mr-b13c2be5ab3f": {
+          "access": "inherit",
+          "canonicalPath": "<tmp>/s5c2-recovery-TMj88P/root-extra",
+          "revision": 1,
+          "storedAccess": "inherit",
+          "nativeEffectiveAccess": "read-write",
+          "enhancedEffectiveAccess": "session"
+        }
+      },
+      "protectedPaths": [],
+      "legacyRegistry": null,
+      "restrictions": [],
+      "reinstallConfirmationRequired": false,
+      "uninstalledMarker": null,
+      "activation": {
+        "mode": "enhanced",
+        "generation": 1,
+        "activationId": "act-mxka5p52-h82goyob",
+        "consumedAt": "2026-12-12T10:36:52.837Z",
+        "artifactDigest": "843dcf4644e40a4c9aa85d5a6dcf1a4c6603cc2aecf5fc597448e956f40ff5d8",
+        "coreSha256": "90b4e4ab1965f52edf657cae416b18199abc69c4ed13fadbebd44b772db9b5a2"
+      },
+      "restartGuidance": {
+        "action": "restart-required",
+        "requiredMode": "enhanced",
+        "to": "enhanced",
+        "steps": [
+          "Exit this host normally (no provider swap happens in a running process).",
+          "node \"<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-recovery-TMj88P\" --profile p   (prechecks + durable intent)",
+          "node \"<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/launch-enhanced.mjs\" --home \"<tmp>/s5c2-recovery-TMj88P\" --profile p   (consumes the intent, then boots the host with the launcher-owned activation overlay)"
+        ],
+        "cancel": "node \"<tmp>/s5c2-recovery-TMj88P/profiles/p/node_modules/@dsh-electron/dsh-plugin-multi-root-workspace/bin/activate.mjs\" --home \"<tmp>/s5c2-recovery-TMj88P\" --profile p --cancel"
+      },
+      "socketPath": "<tmp>/dsh-multi-root-501/017af720-521b-492d-aa48-336aa60a.sock",
+      "coreSha256": "90b4e4ab1965f52edf657cae416b18199abc69c4ed13fadbebd44b772db9b5a2"
+    }
+  }
+}

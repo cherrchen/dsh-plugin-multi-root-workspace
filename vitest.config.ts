@@ -70,6 +70,18 @@ export default defineConfig({
         'src/auto-review/legacy/upstream.ts',
         'src/auto-review/current/upstream.ts',
         ...autoReviewCoverageExclude,
+        // Stage 5C.2 Host-integration surface. The frozen Core is a direct
+        // port of the Round 4 Lab Core; the management plane, providers,
+        // settings adapter and provisioning run inside a real DSH Host/TUI
+        // process and cannot be observed by the Vitest process (the same
+        // reason standalone process entries are excluded). Their alternative
+        // evidence is tests/stage5c2-core.spec.ts plus the real Host/TUI lanes
+        // in evidence/stage5c2/. The remaining Stage 5C.2 files stay in scope.
+        'src/stage5c2/core/**',
+        'src/stage5c2/management.ts',
+        'src/stage5c2/providers/**',
+        'src/stage5c2/settings.ts',
+        'src/stage5c2/provision.ts',
         // Standalone process entries: they run in their own Node process, so
         // the Vitest process cannot observe their execution. Their behavior is
         // covered by the built-artifact e2e/smoke gates. `windows-deny.ts` is

@@ -42,7 +42,7 @@ closure_report: report-2026-12-08-technical-reference-rebaseline
 
 - 仓库：`develop@22c16446e2e035ce163dd754d851f39d20faa505`（Domain & Contract Rebaseline 验收提交），开始时工作树干净。
 - 上一阶段验收参考：`develop@22c16446`；外部审计记录为 [`docs/reviews/2026-12-08-domain-contract-rebaseline-audit.md`](../../reviews/2026-12-08-domain-contract-rebaseline-audit.md)。
-- 上游源码：本机只读 checkout `/Volumes/西数2T/Chen/deepseek-harness/deepseek-harness`，可解析全部受支持 tag；技术事实必须绑定 tag、commit 与路径。
+- 上游源码：本机只读 checkout `<upstream-checkout>`，可解析全部受支持 tag；技术事实必须绑定 tag、commit 与路径。
 - 本地环境：Darwin arm64，Node `v24.18.0`，pnpm `11.25.0`。该 Node 低于 `0.2.3` 行上游 `engines`，本轮不据此声明运行时或平台覆盖。
 
 事实来源与证据限制：

@@ -1,0 +1,218 @@
+{
+  "ok": true,
+  "assertions": [
+    {
+      "phase": "edit",
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-7Ooixo/.dsh-tui/inject/servers.json"
+    },
+    {
+      "phase": "edit",
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "phase": "edit",
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "phase": "edit",
+      "name": "section_reached",
+      "ok": true,
+      "detail": "reached"
+    },
+    {
+      "phase": "edit",
+      "name": "desired_focus",
+      "ok": true,
+      "detail": "reached after 0 down(s)"
+    },
+    {
+      "phase": "edit",
+      "name": "edit_desired_enhanced",
+      "ok": true,
+      "detail": "visible value changed"
+    },
+    {
+      "phase": "edit",
+      "name": "desired_enhanced_visible",
+      "ok": true,
+      "detail": "Desired mode[^|]{0,200}Enhanced"
+    },
+    {
+      "phase": "edit",
+      "name": "effective_native_visible",
+      "ok": true,
+      "detail": "Effective mode[^|]{0,200}native"
+    },
+    {
+      "phase": "edit",
+      "name": "pending_true_visible",
+      "ok": true,
+      "detail": "Restart required"
+    },
+    {
+      "phase": "edit",
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    },
+    {
+      "phase": "verify",
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-7Ooixo/.dsh-tui/inject/servers.json"
+    },
+    {
+      "phase": "verify",
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "phase": "verify",
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "phase": "verify",
+      "name": "section_reached",
+      "ok": true,
+      "detail": "reached"
+    },
+    {
+      "phase": "verify",
+      "name": "desired_persisted_enhanced",
+      "ok": true,
+      "detail": "Desired mode[^|]{0,200}Enhanced"
+    },
+    {
+      "phase": "verify",
+      "name": "effective_native_after_restart",
+      "ok": true,
+      "detail": "Effective mode[^|]{0,200}native"
+    },
+    {
+      "phase": "verify",
+      "name": "pending_visible_after_restart",
+      "ok": true,
+      "detail": "Restart required"
+    },
+    {
+      "phase": "verify",
+      "name": "core_desired_enhanced",
+      "ok": true,
+      "detail": "\"desiredMode\":\"enhanced\""
+    },
+    {
+      "phase": "verify",
+      "name": "core_effective_native",
+      "ok": true,
+      "detail": "\"effectiveMode\":\"native\""
+    },
+    {
+      "phase": "verify",
+      "name": "core_pending_true",
+      "ok": true,
+      "detail": "\"pendingRestart\":true"
+    },
+    {
+      "phase": "verify",
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    },
+    {
+      "phase": "follower",
+      "name": "host_entry_injection_endpoint",
+      "ok": true,
+      "detail": "<tmp>/s5c2-tui-7Ooixo/.dsh-tui/inject/servers.json"
+    },
+    {
+      "phase": "follower",
+      "name": "onboarding_dismissed",
+      "ok": true,
+      "detail": "closed with Esc"
+    },
+    {
+      "phase": "follower",
+      "name": "prompt_painted",
+      "ok": true
+    },
+    {
+      "phase": "follower",
+      "name": "prompt_ready",
+      "ok": true,
+      "detail": "Say something|❯"
+    },
+    {
+      "phase": "follower",
+      "name": "follower_before",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":1,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}"
+    },
+    {
+      "phase": "follower",
+      "name": "grant_success",
+      "ok": true,
+      "detail": "granted|revision"
+    },
+    {
+      "phase": "follower",
+      "name": "follower_after_grant",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":2,\"grants\":[\"mr-76337f7c57f6\"],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}"
+    },
+    {
+      "phase": "follower",
+      "name": "tui_status_stores_inherit",
+      "ok": true,
+      "detail": "\"access\":\"inherit\""
+    },
+    {
+      "phase": "follower",
+      "name": "revoke_success",
+      "ok": true,
+      "detail": "revoked|revision"
+    },
+    {
+      "phase": "follower",
+      "name": "follower_after_revoke",
+      "ok": true,
+      "detail": "{\"attached\":true,\"socketPath\":\"<tmp>/dsh-multi-root-501/8e967fca-0157-4616-8d1b-1b961de5.sock\",\"pid\":85055,\"storeId\":\"8e967fca-0157-4616-8d1b-1b961de559f8\",\"generation\":5,\"revision\":3,\"grants\":[],\"followerMutationWithoutCapability\":\"capability-required\",\"profile\":\"8e967fca-0157-4616-8d1b-1b961de559f8\"}"
+    },
+    {
+      "phase": "follower",
+      "name": "quit_exits",
+      "ok": true,
+      "detail": "{\"exitCode\":0,\"signal\":0}"
+    },
+    {
+      "phase": "lane",
+      "name": "settings_edit_ok",
+      "ok": true,
+      "detail": {
+        "exitCode": 0
+      }
+    },
+    {
+      "phase": "lane",
+      "name": "settings_restart_ok",
+      "ok": true,
+      "detail": {
+        "exitCode": 0
+      }
+    },
+    {
+      "phase": "lane",
+      "name": "follower_ok",
+      "ok": true,
+      "detail": {
+        "exitCode": 0
+      }
+    }
+  ]
+}

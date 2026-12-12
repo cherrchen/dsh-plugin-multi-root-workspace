@@ -1,0 +1,114 @@
+{
+  "lane": "transaction",
+  "ok": true,
+  "packageRoot": "<repo>/dist/stage5c2/build/unscoped",
+  "home": "<tmp>/s5c2-tx-zA6SXT",
+  "assertions": [
+    {
+      "name": "commit_child_was_killed",
+      "ok": true,
+      "detail": {
+        "code": null,
+        "signal": "SIGKILL"
+      }
+    },
+    {
+      "name": "commit_durable_after_kill",
+      "ok": true,
+      "detail": {
+        "revision": 1,
+        "grants": {
+          "commit-root": {
+            "access": "inherit",
+            "canonicalPath": "<tmp>/s5c2-tx-zA6SXT/commit-root",
+            "revision": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "commit_and_receipt_durable",
+      "ok": true,
+      "detail": {
+        "commits": 1,
+        "receipts": 1
+      }
+    },
+    {
+      "name": "admission_after_reopen",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "allowed": true,
+        "root": "commit-root",
+        "access": "inherit",
+        "effectiveAccess": "read-write",
+        "sessionMode": "workspace-write",
+        "canonicalPath": "<tmp>/s5c2-tx-zA6SXT/commit-root",
+        "revision": 1,
+        "generation": 2,
+        "storeId": "bb8c078a-68cb-49a0-ace8-d1450caebd7d"
+      }
+    },
+    {
+      "name": "db_creation_mode_0600",
+      "ok": true,
+      "detail": {
+        "mode": "600"
+      }
+    },
+    {
+      "name": "migration_child_was_killed",
+      "ok": true,
+      "detail": {
+        "code": null,
+        "signal": "SIGKILL"
+      }
+    },
+    {
+      "name": "pending_migration_fails_closed",
+      "ok": true,
+      "detail": {
+        "code": "migration-pending"
+      }
+    },
+    {
+      "name": "pending_marker_durable",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "migration_retry_completes",
+      "ok": true,
+      "detail": {
+        "migrated": [
+          "read-only",
+          "read-write",
+          "inherit"
+        ]
+      }
+    },
+    {
+      "name": "pending_marker_removed",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "migration_preserves_three_states",
+      "ok": true,
+      "detail": {
+        "commit-root": "inherit",
+        "legacy-21c791bfbe9809811696": "inherit",
+        "legacy-8a8cdc567c40da5663eb": "read-write",
+        "legacy-ed6507d4e621e6e48fcd": "read-only"
+      }
+    },
+    {
+      "name": "different_source_refused",
+      "ok": true,
+      "detail": {
+        "code": "legacy-conflict"
+      }
+    }
+  ]
+}
