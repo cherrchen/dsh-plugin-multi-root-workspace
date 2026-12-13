@@ -108,7 +108,7 @@ const allowedKeys = new Set([
   'schema', 'id', 'type', 'status', 'lang', 'date',
   'as_of', 'baseline', 'result', 'source_sha256',
   'supersedes', 'superseded_by', 'amends', 'amended_by',
-  'acceptance', 'closure_report'
+  'acceptance', 'closure_report', 'freeze_base', 'previous_target'
 ]);
 const adrArrayKeys = new Set(['supersedes', 'superseded_by', 'amends', 'amended_by']);
 const validDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
@@ -398,6 +398,26 @@ for (const rel of files) {
 // Cross-document & specialized checks
 for (const r of records.values()) {
   const { rel, m, spec, type, headings, h2, lang } = r;
+
+  if (type === 'target') {
+    const version = Number(/-v(\d+)$/.exec(m.id ?? '')?.[1]);
+    if (!Number.isSafeInteger(version)) err('DOC040', rel, 'Invalid target revision');
+    if (m.status === 'draft' ? m.freeze_base : !sha1Re.test(m.freeze_base ?? '')) {
+      err('DOC040', rel, 'Only frozen and historical targets require a 40-char freeze_base');
+    }
+    if (version === 1) {
+      if (m.previous_target) err('DOC040', rel, 'First revision cannot have a predecessor');
+    } else {
+      const prior = records.get(rel.replace(/-v\d+\.md$/, `-v${version - 1}.md`));
+      if (!prior || !['frozen', 'historical'].includes(prior.m.status)
+          || !m.previous_target || prior.m.id !== m.previous_target
+          || (m.status !== 'draft' && prior.m.status !== 'historical')) {
+        err('DOC040', rel, 'Expected previous target in same family, retired before new freeze');
+      }
+    }
+  } else if (m.freeze_base || m.previous_target) {
+    err('DOC013', rel, 'freeze_base and previous_target are reserved for targets');
+  }
 
   // Plan closure_report existence
   if (type === 'plan' && m.status === 'completed' && m.closure_report) {

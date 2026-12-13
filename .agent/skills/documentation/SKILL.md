@@ -69,3 +69,9 @@ Keep `AGENTS.md` to global constraints, safety red lines, task routing, and mand
 ### CHANGELOG pair
 
 `CHANGELOG.md` / `CHANGELOG.en.md` are one bilingual pair. Update both in the same change; the Chinese edition is canonical.
+
+## 5. Target specifications
+
+Use [target.md](../../templates/target.md) only under `docs/target/contracts/` for TGT behavior or `docs/target/architecture/` for implementation design. Reference one behavior owner per delta. Keep current facts in the AS-IS owners. Use unique Chinese `<slug>-v1.md` documents (24 KiB limit) and paired directory indexes. Link decisions and verification obligations. Archived plans still in active remain read-only inputs.
+
+Start with `draft`. After explicit maintainer acceptance, set `frozen` and record the accepted draft commit in `freeze_base` (40 hex digits). Review that commit, acceptance record and body equality in the diff. Lint checks metadata and lineage only. Never edit frozen bodies. To revise, create the next numbered draft in the same directory, setting `previous_target` to the preceding document ID. Mark that predecessor `historical` when freezing its successor. Preserve the freeze reference. Only after implementation acceptance, transfer verified facts and test mappings into the current owners, update references and retire the corresponding target as historical in the same change. For partial delivery, track realized clauses in the plan until the whole target retires. No automatic promotion.

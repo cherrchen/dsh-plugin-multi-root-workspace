@@ -4,7 +4,7 @@ id: index-docs-decisions
 type: index
 status: current
 lang: zh
-date: 2026-12-12
+date: 2026-12-13
 ---
 
 # 决策记录（Architecture Decision Records）
@@ -119,6 +119,14 @@ date: 2026-12-12
 | [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) | superseded | superseded_by 0020 | Windows token 安全属性与条件 deny ACL（未兑现拒写） |
 | [ADR-0020](./ADR-0020-windows-normal-deny-groups.md) | accepted | supersedes 0019 | Windows 普通 deny-only 组与局部拒写 |
 
+### 阶段 5E 范围与合同裁决
+
+- [ADR-0080 普通整文件覆盖的目录项授权等价](./ADR-0080-equivalent-file-entry-replacement.md)（accepted，amends 0076–0078）
+- [ADR-0079 按能力分期并保留 Native 附加写](./ADR-0079-phased-execution-and-native-grants.md)（accepted）
+- [ADR-0078 每个 Store 的单步执行保留权](./ADR-0078-locked-execution-reservation.md)（accepted，amends 0061、0068、0076、0077）
+- [ADR-0077 失权、会话切换与普通文件冲突边界](./ADR-0077-local-execution-boundaries.md)（accepted，amends 0076）
+- [ADR-0076 相对于宿主权限的插件安全责任](./ADR-0076-host-relative-security.md)（accepted，amends 0065、0066、0068、0069、0070、0072）
+
 ### 阶段 5D 目标架构（2026-12-12）
 
 ADR-0057–0075（19 accepted）的领域映射、状态与历史关系由 [Stage 5D 决策地图](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) 拥有；本页不重复。
@@ -127,9 +135,8 @@ ADR-0057–0075（19 accepted）的领域映射、状态与历史关系由 [Stag
 
 ## 维护规则
 
-- 新决策使用 `.agent/templates/adr.md`，遵循 schema v1；已接受 ADR 不改正文，用 `amends` / `superseded_by` 建立关系。
-- 一个决策一个文件；ADR 不承担当前实现说明，实施细节链接到计划、架构或合同。
-- Decision Register 只做领域导航与关系索引；状态、关系和决策正文以 ADR 为准，不在这里复制。
-- 已实现但曾为 Proposed 的 ADR 在 2026-12-08 追溯接受（ADR-0048、ADR-0052–ADR-0056）；ADR 状态说明保留原 Proposed 日期与实现/发布证据。
-- 中文是 canonical；ADR 不要求英文对。
+- 新决策使用 schema v1 与 `.agent/templates/adr.md`，一个决策一个文件。
+- 实施细节链接到计划、架构或合同。状态与关系以 ADR 元数据为准。
+- 追溯接受的状态说明保留原提案日期与实现或发布证据。
+- 中文为准，ADR 不要求英文对。
 - 修改后运行 `pnpm docs:check`。

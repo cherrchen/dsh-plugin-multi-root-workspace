@@ -4,8 +4,8 @@ id: index-docs-decisions
 type: index
 status: current
 lang: en
-date: 2026-12-12
-source_sha256: bc9c8128d0e6ea1256fb9f53f2159988eadb68e63743186cf2d063bcbde3f1ff
+date: 2026-12-13
+source_sha256: b22af4031b4ee708c665adad92938edba4f2857fbb4acf0eccf273f9c4f5b5cf
 ---
 
 # Architecture Decision Records
@@ -14,9 +14,7 @@ source_sha256: bc9c8128d0e6ea1256fb9f53f2159988eadb68e63743186cf2d063bcbde3f1ff
 
 ## Purpose
 
-This directory holds architecture and engineering decisions: context, decision, alternatives, and consequences. An ADR records why a choice was made; it does not describe the complete current implementation. Current behavior is owned by requirements, architecture, and contracts. Accepted ADR bodies are historical and are not rewritten as code evolves; later changes use `amends` / `supersedes`.
-
-This page is also the domain-organized Decision Register. It is navigation and relation indexing only; status and relations are owned by each ADR's frontmatter, and decision text is not duplicated here.
+ADRs preserve rationale and consequences. Current behavior belongs to requirements, architecture and contracts. Keep accepted bodies intact. Use `amends` or `supersedes` for changes. This domain index follows each ADR’s metadata.
 
 ## Document index
 
@@ -120,6 +118,14 @@ This page is also the domain-organized Decision Register. It is navigation and r
 | [ADR-0019](./ADR-0019-windows-token-attributes-and-conditional-acls.md) | superseded | superseded_by 0020 | Windows token security attributes and conditional deny ACLs (write denial not achieved) |
 | [ADR-0020](./ADR-0020-windows-normal-deny-groups.md) | accepted | supersedes 0019 | Windows normal deny-only groups and partial write denial |
 
+### Stage 5E scope and contract decisions
+
+- [ADR-0080 Equivalent whole-file replacement](./ADR-0080-equivalent-file-entry-replacement.md) (accepted, amends 0076–0078)
+- [ADR-0079 Phasing and Native grants](./ADR-0079-phased-execution-and-native-grants.md) (accepted)
+- [ADR-0078 Locked execution reservation](./ADR-0078-locked-execution-reservation.md) (accepted, amends 0061, 0068, 0076, 0077)
+- [ADR-0077 Execution boundaries](./ADR-0077-local-execution-boundaries.md) (accepted, amends 0076)
+- [ADR-0076 Host-relative plugin security](./ADR-0076-host-relative-security.md) (accepted, amends 0065, 0066, 0068, 0069, 0070, 0072)
+
 ### Stage 5D target architecture (2026-12-12)
 
 ADR-0057–0075 (19 accepted) are mapped by domain in the [Stage 5D decision map](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md); this page does not duplicate them.
@@ -128,9 +134,8 @@ ADR-0057–0075 (19 accepted) are mapped by domain in the [Stage 5D decision map
 
 ## Maintenance
 
-- New decisions use `.agent/templates/adr.md` and schema v1; accepted ADR bodies are not rewritten; use `amends` / `superseded_by`.
-- One decision per file; an ADR does not own current implementation description; link plans, architecture, or contracts for detail.
-- The Decision Register is domain navigation and relation indexing only; status, relations, and decision text are owned by the ADR and are not duplicated here.
-- ADRs that were implemented while still marked Proposed were retrospectively accepted on 2026-12-08 (ADR-0048, ADR-0052–ADR-0056); each ADR's status note preserves the original Proposed date and the implementation/release evidence.
-- Chinese is canonical; ADRs do not require an English peer.
+- Use schema v1 and `.agent/templates/adr.md` for one decision per file.
+- Link implementation details to plans, architecture or contracts. ADR metadata owns status and relations.
+- Retrospective status notes retain proposal dates and implementation or release evidence.
+- Chinese is canonical. English ADRs are optional.
 - Run `pnpm docs:check` after changes.

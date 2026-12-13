@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0058","ADR-0059"]
-amended_by: ["ADR-0075"]
+amended_by: ["ADR-0075","ADR-0076"]
 ---
 
 # ADR-0072：Native 能力 Allowlist、默认拒绝与最小必要拒绝范围

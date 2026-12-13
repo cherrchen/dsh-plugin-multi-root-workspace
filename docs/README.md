@@ -4,7 +4,7 @@ id: index-docs
 type: index
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-12
 ---
 
 # 项目文档
@@ -22,6 +22,7 @@ date: 2026-12-08
 | 目录 | 用途 |
 | --- | --- |
 | [`requirements/`](./requirements/README.md) | 产品定义、能力需求与验收标准 |
+| [`target/`](./target/README.md) | TO-BE 目标规格，与现行合同和架构隔离 |
 | [`architecture/`](./architecture/README.md) | 当前实现结构、数据流与边界 |
 | [`contracts/`](./contracts/README.md) | 稳定行为不变量（`INV-*`）与验证映射 |
 | [`decisions/`](./decisions/README.md) | Architecture Decision Records（历史取舍） |

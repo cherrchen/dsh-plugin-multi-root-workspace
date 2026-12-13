@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0065"]
-amended_by: ["ADR-0075"]
+amended_by: ["ADR-0075","ADR-0076"]
 ---
 
 # ADR-0070：运行状态正交化与 Ready 语义

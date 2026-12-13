@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-12
-source_sha256: 866ca8d2390f48189eb5b29e8968b075a8e6dd4808e77f2372dca2d67e319400
+date: 2026-12-13
+source_sha256: 17ca1284c66c082bd245d5513cd215e6d3fbd2b623d9465ba2ae69d8194c40c0
 ---
 
 # Plans
@@ -19,6 +19,9 @@ This directory holds task-level implementation plans and historical evidence: go
 `active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here. Stage 5D is accepted; its files remain under `active/` because accepted ADR bodies link them directly. Their `status` stays `active` to satisfy the directory gate, while `acceptance`/`closure_report` record acceptance; they are listed under "Accepted".
 
 ## Document index
+
+- [Stage 5E phased scope and execution dependencies](./active/2026-12-13-stage-5e-scope.md)
+- [Stage 5E design and decision map](./active/2026-12-12-stage-5e-design.md) · [Traceability](./active/2026-12-12-stage-5e-trace.md) · [Obligations](./active/2026-12-12-stage-5e-obligations.md)
 
 active:
 

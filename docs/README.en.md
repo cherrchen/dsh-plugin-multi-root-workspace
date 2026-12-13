@@ -4,8 +4,8 @@ id: index-docs
 type: index
 status: current
 lang: en
-date: 2026-12-08
-source_sha256: 57887848f587145a3508a0507044ce2e2aea0f65ea81cdbbb9dfe4d768c801e5
+date: 2026-12-12
+source_sha256: 86bfd22bd8b09bd608f685fb7e53c062dd5d86efd6ca79c127eeb62dbb23689e
 ---
 
 # Project documentation
@@ -23,6 +23,7 @@ Current behavior and commitments belong in requirements / architecture / contrac
 | Directory | Purpose |
 | --- | --- |
 | [`requirements/`](./requirements/README.md) | Product definition, capability requirements, acceptance |
+| [`target/`](./target/README.md) | TO-BE specifications, separate from current contracts and architecture |
 | [`architecture/`](./architecture/README.md) | Current structure, data flow, and boundaries |
 | [`contracts/`](./contracts/README.md) | Stable behavior invariants (`INV-*`) and verification maps |
 | [`decisions/`](./decisions/README.md) | Architecture Decision Records (historical rationale) |

@@ -4,7 +4,7 @@ id: index-docs-plans
 type: index
 status: current
 lang: zh
-date: 2026-12-12
+date: 2026-12-13
 ---
 
 # 开发计划（Plans）
@@ -18,6 +18,9 @@ date: 2026-12-12
 `active/` 是尚未收尾的计划，`completed/` 是已完成计划。四组已关闭的 legacy 计划正文因 schema 与入站链接约束保留在 `active/` 作为历史总账，不属于可执行任务；完成状态以[计划关闭报告](../reports/2026-12-08-plan-closure-batch.md)为准。历史计划的正文保持原样，不因代码演进重写；仍有效的结论迁入需求、架构或合同后，计划只保留执行与证据。Stage 5D 已验收，因 accepted ADR 正文直接链接而保留在 `active/`（`status` 保持 `active` 以符合目录门禁；验收由 `acceptance`/`closure_report` 记录），见「已验收」段。
 
 ## 文档索引
+
+- [Stage 5E 分期范围清单与执行依赖矩阵](./active/2026-12-13-stage-5e-scope.md)
+- [Stage 5E 详细设计与决策地图](./active/2026-12-12-stage-5e-design.md) · [追踪矩阵](./active/2026-12-12-stage-5e-trace.md) · [设计义务](./active/2026-12-12-stage-5e-obligations.md)
 
 active：
 

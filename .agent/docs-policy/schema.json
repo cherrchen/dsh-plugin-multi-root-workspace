@@ -563,6 +563,40 @@
       ],
       "pair": false,
       "baseline": false
+    },
+    "target": {
+      "path": "^docs/target/(?:contracts|architecture)/[a-z0-9]+(?:-[a-z0-9]+)*-v[1-9][0-9]*\\.md$",
+      "idPrefix": "target-",
+      "statuses": [
+        "draft",
+        "frozen",
+        "historical"
+      ],
+      "maxBytes": 24576,
+      "sections": [
+        {
+          "zh": "范围与依据",
+          "en": "Scope and basis",
+          "required": true
+        },
+        {
+          "zh": "目标规格",
+          "en": "Target specification",
+          "required": true
+        },
+        {
+          "zh": "失效与限制",
+          "en": "Failure and limitations",
+          "required": true
+        },
+        {
+          "zh": "验证与追踪",
+          "en": "Verification and traceability",
+          "required": true
+        }
+      ],
+      "pair": false,
+      "baseline": false
     }
   },
   "relations": {

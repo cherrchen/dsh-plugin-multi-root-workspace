@@ -6,6 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0004","ADR-0007","ADR-0024","ADR-0025"]
+amended_by: ["ADR-0078"]
 ---
 
 # ADR-0061：SQLite 授权真源、Live Owner、Strict Peer IPC 与事务 Fencing

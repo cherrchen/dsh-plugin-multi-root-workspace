@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-12
-source_sha256: 60c0ebcf6ba07420116980beab6c38a73d5daa00a188c7fdac56339be5fc3910
+date: 2026-12-13
+source_sha256: 8d39fbea57641eb104a42fe83799c0615374f81e3aaa6fc1a8752d81343426b3
 ---
 
 # Reports
@@ -17,6 +17,24 @@ source_sha256: 60c0ebcf6ba07420116980beab6c38a73d5daa00a188c7fdac56339be5fc3910
 This directory holds point-in-time verification results and evidence reports: one run, one baseline, one set of environments. A report records what was actually observed at that time. It does not own current behavior contracts and never turns one passing run into a permanent commitment.
 
 ## Document index
+
+- [Stage 5E RB-020 scoped design review (sign-off pending)](./2026-12-13-stage-5e-scoped-acceptance.md)
+- [Stage 5E RB-019 Upstream Dependency & Product Scope Review (decided in RB-020)](./2026-12-13-stage-5e-upstream-scope-review.md)
+- [Stage 5E RB-018 execution reservation and retained authority (BLOCKED)](./2026-12-13-stage-5e-reservation-validation.md)
+- [Stage 5E RB-017 bounded closure and final validation request (decided in RB-018)](./2026-12-13-stage-5e-bounded-closure-align.md)
+- [Stage 5E RB-016 minimal implementation review (BLOCKED)](./2026-12-13-stage-5e-execution-review.md)
+- [Stage 5E RB-015 local execution and protection boundaries (applied in RB-016)](./2026-12-13-stage-5e-local-execution-align.md)
+- [Stage 5E RB-014 contract amendment and closure readiness (BLOCKED)](./2026-12-13-stage-5e-security-closure.md)
+- [Stage 5E security contract decision packet (decided in RB-014)](./2026-12-13-stage-5e-security-align.md)
+- [Stage 5E security contract proportionality review through RB-013 (BLOCKED)](./2026-12-13-stage-5e-security-contract-proportionality.md)
+- [Stage 5E VOR-03 first access, retained references and session policy review (BLOCKED)](./2026-12-13-stage-5e-vor-03-entry-review.md)
+- [Stage 5E ALIGN-18B Darwin create-only publication after an ancestor move (BLOCKED)](./2026-12-13-stage-5e-vor-18b.md)
+- [Stage 5E ALIGN-18A Darwin directory identity revalidation (limited pass, VOR-18 still BLOCKED)](./2026-12-13-stage-5e-vor-18a.md)
+- [Stage 5E ALIGN-03 startup isolation and direct service calls (BLOCKED)](./2026-12-13-stage-5e-vor-03.md)
+- [Stage 5E VOR-18 physical identity and file publication primitives (BLOCKED)](./2026-12-13-stage-5e-vor-18.md)
+- [Stage 5E ALIGN-02 bidirectional mixed-mode Hosts (BLOCKED)](./2026-12-13-stage-5e-vor-02.md)
+- [Stage 5E VOR-01 revocation and execution boundaries (BLOCKED)](./2026-12-13-stage-5e-vor-01.md)
+- [Stage 5E checkpoints and handoff assessment](./2026-12-12-stage-5e-readiness.md)
 
 - [2026-12-12 Stage 5D acceptance and archival report (PASS WITH LIMITATIONS)](./2026-12-12-stage-5d-acceptance.md): acceptance verdict, SG-03/SG-02 evidence corrections, contract fixes, archival decision, and Stage 5E entry baseline.
 - [2026-12-12 Stage 5D final closure patch (AR-01–07)](./2026-12-12-stage-5d-final-closure-patch.md): state consistency, ADR semantic inheritance for 21 deltas, 77 INV re-audit (64/12/1), VOR-19, architecture-blocking stage conditions, SG evidence classification, full 5F expansion, D-G01–08, closure and 5E readiness.

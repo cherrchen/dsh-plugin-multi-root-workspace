@@ -426,3 +426,60 @@ test('cross-document diagnostics keep locations across many documents', () => {
   assert.equal(res.errors.filter((e) => e.rule === 'DOC015').length, 39);
   assert.ok(res.errors.some((e) => e.file === 'docs/architecture/doc-39.md'));
 });
+
+function targetFixture(version, state, extra = '') {
+  return `---
+schema: 1
+id: target-safety-v${version}
+type: target
+status: ${state}
+lang: zh
+date: 2026-12-12
+${extra}---
+
+# 安全规格
+
+## 范围与依据
+
+执行准入。
+
+## 目标规格
+
+提交后重验。
+
+## 失效与限制
+
+失权拒绝。
+
+## 验证与追踪
+
+VOR-01。
+`;
+}
+
+test('target revisions carry the accepted baseline and a unique predecessor', () => {
+  const base = `freeze_base: ${'a'.repeat(40)}\n`;
+  const prev = 'previous_target: target-safety-v1\n';
+  for (const owner of ['contracts', 'architecture']) {
+    const first = `docs/target/${owner}/safety-v1.md`;
+    const next = `docs/target/${owner}/safety-v2.md`;
+    const frozen = targetFixture(1, 'frozen', base);
+    for (const files of [
+      { [first]: targetFixture(1, 'draft') },
+      { [first]: frozen, [next]: targetFixture(2, 'draft', prev) },
+      { [first]: targetFixture(1, 'historical', base), [next]: targetFixture(2, 'frozen', base + prev) },
+    ]) assert.deepEqual(runCheck(makeRepo(files)).errors, []);
+    for (const files of [
+      { [first]: targetFixture(1, 'current') },
+      { [first]: targetFixture(1, 'draft', base) },
+      { [first]: targetFixture(1, 'historical') },
+      { [first]: targetFixture(1, 'frozen', 'freeze_base: short\n') },
+      { [next]: targetFixture(2, 'draft', prev) },
+      { [first]: frozen, [next]: targetFixture(2, 'draft', 'previous_target: target-other-v1\n') },
+      { [first]: frozen, [next]: targetFixture(2, 'frozen', base + prev) },
+      { [`docs/${owner}/safety-v1.md`]: targetFixture(1, 'draft') },
+      { [first]: targetFixture(1, 'draft').replace('## 目标规格', '## 非法章节') },
+      { [first]: targetFixture(1, 'draft') + 'x'.repeat(24576) },
+    ]) assert.notEqual(runCheck(makeRepo(files)).code, 0);
+  }
+});

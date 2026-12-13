@@ -4,7 +4,7 @@ id: index-docs-reports
 type: index
 status: current
 lang: zh
-date: 2026-12-12
+date: 2026-12-13
 ---
 
 # 验证报告（Reports）
@@ -16,6 +16,24 @@ date: 2026-12-12
 本目录保存点时间的验证结果与证据报告：一次执行、一个基线、一组环境。报告记录“当时实际观察到什么”，不承担当前行为合同，也不把一次通过升级为永久承诺。
 
 ## 文档索引
+
+- [Stage 5E RB-020 限定设计验收报告（待签认）](./2026-12-13-stage-5e-scoped-acceptance.md)
+- [Stage 5E RB-019 上游依赖与产品范围决策包（裁决见 RB-020）](./2026-12-13-stage-5e-upstream-scope-review.md)
+- [Stage 5E RB-018 单步执行与旧权限验证（BLOCKED）](./2026-12-13-stage-5e-reservation-validation.md)
+- [Stage 5E RB-017 有限收口与最终验证申请（裁决见 RB-018）](./2026-12-13-stage-5e-bounded-closure-align.md)
+- [Stage 5E RB-016 最小实现设计复核（BLOCKED）](./2026-12-13-stage-5e-execution-review.md)
+- [Stage 5E RB-015 本地执行与保护边界（裁决见 RB-016）](./2026-12-13-stage-5e-local-execution-align.md)
+- [Stage 5E RB-014 安全合同修订与收口评估（BLOCKED）](./2026-12-13-stage-5e-security-closure.md)
+- [Stage 5E 安全合同集中决策包（已由 RB-014 裁决）](./2026-12-13-stage-5e-security-align.md)
+- [Stage 5E 安全合同适度性复核（截至 RB-013，BLOCKED）](./2026-12-13-stage-5e-security-contract-proportionality.md)
+- [Stage 5E VOR-03 首次可达、旧引用与会话策略复核（BLOCKED）](./2026-12-13-stage-5e-vor-03-entry-review.md)
+- [Stage 5E ALIGN-18B Darwin 新建发布与祖先移动（BLOCKED）](./2026-12-13-stage-5e-vor-18b.md)
+- [Stage 5E ALIGN-18A Darwin 目录身份重验（限定样本通过，VOR-18 仍 BLOCKED）](./2026-12-13-stage-5e-vor-18a.md)
+- [Stage 5E ALIGN-03 启动隔离与直接服务验证（BLOCKED）](./2026-12-13-stage-5e-vor-03.md)
+- [Stage 5E VOR-18 物理身份与发布原语审查（BLOCKED）](./2026-12-13-stage-5e-vor-18.md)
+- [Stage 5E ALIGN-02 异构 Host 双向验证（BLOCKED）](./2026-12-13-stage-5e-vor-02.md)
+- [Stage 5E VOR-01 撤权与执行边界验证（BLOCKED）](./2026-12-13-stage-5e-vor-01.md)
+- [Stage 5E 检查点与移交评估](./2026-12-12-stage-5e-readiness.md)
 
 - [2026-12-12 Stage 5D 验收与归档报告（PASS WITH LIMITATIONS）](./2026-12-12-stage-5d-acceptance.md)：验收判定、SG-03/SG-02 证据纠正、合同修正、归档决定与 Stage 5E Entry Baseline。
 - [2026-12-12 Stage 5D Final Closure Patch（AR-01–07）](./2026-12-12-stage-5d-final-closure-patch.md)：状态一致性、21 项 Delta 的 ADR 语义继承、77 INV 复核（64/12/1）、VOR-19、架构阻塞阶段条件、SG 证据分类、5F 全量展开，D-G01–08 与收尾/5E Readiness。

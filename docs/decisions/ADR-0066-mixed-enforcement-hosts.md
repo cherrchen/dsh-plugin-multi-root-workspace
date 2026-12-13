@@ -6,6 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0025"]
+amended_by: ["ADR-0076"]
 ---
 
 # ADR-0066：共享授权合同与按 Host 能力准入（异构 Host 共存）
