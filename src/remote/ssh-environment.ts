@@ -8,13 +8,11 @@
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import { classifyInstallation, classifySshCapability, sshPackageVersion, sshPrivateCopy, type SshCapability } from '../compat/dsh-version.ts'
+import { loadHostSessionDataGeneration } from '../compat/session-data.ts'
 import { loadHostSshPackages } from '../compat/ssh-packages.ts'
 import { SftpClient, type SftpVersion } from './sftp.ts'
 import { verifyHelperEntry } from './personal/operations.ts'
@@ -29,63 +27,21 @@ import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiato
  * `SandboxPolicyService` injects it and `dsh-fs-ssh` injects the policy
  * service. From `0.3.0` that registry also requires `ctx.sessionData`, so a
  * stack without a provider stays inactive and the whole environment open hangs.
- * `PersistedSessionDataService` is the upstream provider that needs no
- * session-persistence backend: without one it keeps the data in memory, which
- * is all this permission/geometry seam needs. Releases before the session-data
- * split publish no such package and their registry activates alone, so a
- * resolution failure is the older generation, not a broken installation.
+ * Which generation this Host publishes — and whether the resolved package is
+ * part of this Host installation at all — is `src/compat/session-data.ts`'s
+ * decision; this lifecycle only mounts its answer and maps an inconsistent
+ * package to the helper error.
  * @param mount - the isolated context's plugin mounter.
  */
-function hostPackageVersion(entry: string): string | undefined {
-  // The resolved entry may be a package.json or a module inside the package;
-  // walk up until the manifest is found.
-  let directory = dirname(entry)
-  for (;;) {
-    try {
-      return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).version
-    } catch {
-      const parent = dirname(directory)
-      if (parent === directory) return undefined
-      directory = parent
-    }
-  }
-}
-
-function hostSessionDataEntry(): string | undefined {
-  // Resolve from the Host's own @deepseek-ai/dsh copy: the provider is part of
-  // the Host tree (dsh-base depends on it) and pnpm hoists that tree, so the
-  // host anchor resolves it on every supported release without this package
-  // declaring it as a peer — a peer whose exact-version union names releases
-  // that predate the package would make an old Host install a mixed copy.
-  let hostEntry: string
-  let entry: string
-  try {
-    const hostRequire = createRequire(import.meta.url)
-    hostEntry = hostRequire.resolve('@deepseek-ai/dsh/package.json')
-    entry = createRequire(hostEntry).resolve('@deepseek-ai/dsh-session-data-persisted')
-  } catch {
-    return undefined
-  }
-  // A newer SSH package's peer edge can leave a copy of this package in the
-  // virtual store of an older Host. Mounting it there would fail its own
-  // imports against the old dsh-session and keep the isolated stack inactive;
-  // only a provider from the same release as the Host is the generation this
-  // stack belongs to. A different release means the old, provider-less
-  // generation, exactly as if the package were absent.
-  return hostPackageVersion(entry) === hostPackageVersion(hostEntry) ? entry : undefined
-}
-
 async function mountSessionDataProvider(mount: (plugin: unknown) => unknown): Promise<void> {
-  const entry = hostSessionDataEntry()
-  // Below the session-data split this package does not exist; the registry
-  // there takes no provider and the environment opens as before.
-  if (entry === undefined) return
-  const module = await import(pathToFileURL(entry).href) as Record<string, unknown>
-  const provider = module['PersistedSessionDataService']
-  if (typeof provider !== 'function') {
-    throw new SshEnvironmentError('helper-outdated', 'the installed DSH publishes @deepseek-ai/dsh-session-data-persisted without PersistedSessionDataService; reinstall a supported release')
+  const generation = await loadHostSessionDataGeneration()
+  // Below the session-data split this package is not part of the Host; the
+  // registry there takes no provider and the environment opens as before.
+  if (generation.kind === 'legacy') return
+  if (generation.kind === 'inconsistent') {
+    throw new SshEnvironmentError('helper-outdated', `the installed DSH publishes an unusable @deepseek-ai/dsh-session-data-persisted: ${generation.detail}; reinstall a supported release`)
   }
-  await mount(provider)
+  await mount(generation.service)
 }
 
 export class SshEnvironmentError extends Error {
