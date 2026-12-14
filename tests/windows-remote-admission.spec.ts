@@ -7,7 +7,6 @@ import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
 import type { WslRuntimePaths } from '../src/remote/initiator/windows-selection.ts'
 import type { WindowsInitiatorIdentity } from '../src/remote/initiator/identity.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { loadPersonalConfig, savePersonalConfig, type PersonalConfig } from '../src/remote/personal/config.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
@@ -22,7 +21,7 @@ import { windowsOpenSshCommands } from '../src/remote/initiator/windows-openssh.
 import { createHash } from 'node:crypto'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 const openSshExec = vi.hoisted(() => ({
   handler: undefined as undefined | ((file: string, args: readonly string[], input: string | undefined) => { stdout: string; stderr: string; error: Error | null } | undefined),
   calls: [] as { file: string; args: string[]; input: string | undefined }[],
@@ -248,7 +247,7 @@ const mount = async (
     ...(options.bFactory === undefined ? {} : { windowsOpenSshFactoryForTesting: options.bFactory }),
     ...(options.sessionPolicy === true ? {
       beforeGate: async (ctx: import('@deepseek-ai/cordis').Context) => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       },

@@ -21,20 +21,20 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { DOMAIN_NAME } from '../src/registry.ts'
 import { primaryKey } from '../src/roots.ts'
 import type { Config as ScopeConfig } from '../src/scope.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 /** Mount one Full-access stack: real storage + registry + the multi-root fs fence. */
 async function stack(store: string, primary: string, scopeConfig: ScopeConfig = {}): Promise<RegistryStack> {
   return await mountRegistryStack(store, {}, {
     scopeConfig,
     beforeGate: async ctx => {
-      await ctx.plugin(SessionProjectionRegistry)
+      await mountSessionProjections(ctx)
       await ctx.plugin(SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: primary })
       await ctx.plugin(MultiRootFileSystem, { cwd: primary })
     },

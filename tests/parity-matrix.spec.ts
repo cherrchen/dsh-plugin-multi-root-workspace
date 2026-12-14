@@ -39,7 +39,6 @@ import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
@@ -51,6 +50,7 @@ import { requireKernelRunner } from './support/kernel-runner.ts'
 import { symlinkUnsupportedReason } from './support/temp-workspace.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 const DIALECTS = ['seatbelt', 'bwrap', 'landlock'] as const
 type Dialect = (typeof DIALECTS)[number]
@@ -110,7 +110,7 @@ async function mountWorld(
 ): Promise<World> {
   const ctx = new Context()
   fibers.push(
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
     await ctx.plugin(MultiRootScopeService),
   )

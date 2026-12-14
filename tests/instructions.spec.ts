@@ -37,7 +37,7 @@ import { mountProviderGate } from './support/providers.ts'
 import { mountRegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession, detachedSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, detachedSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let repoA: string
 let repoB: string
@@ -90,7 +90,7 @@ interface World {
 async function mountWorld(config: Instructions.Config = {}, roots: readonly string[] = []): Promise<World> {
   const ctx = new Context()
   fibers.push(
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     // The row keys its Registry lookups on the live Session's origin, so the
     // stack carries the real Session store: a fake workingDirectory can move
     // the effective policy root, but never the identity.
@@ -345,7 +345,13 @@ describe('with additional roots', () => {
     ]
     vi.spyOn(session, 'snapshotEvents').mockImplementation(() => seed)
     await mountWorkingDirectoryProjection(world, stateVersion)
-    const checkpoint = vi.spyOn(SessionProjectionRegistry.prototype, 'checkpoint')
+    // 0.3.0 removed the registry's `checkpoint()`; its snapshot reads report
+    // the registered `stateVersion` instead. Spy on whichever surface the
+    // installed release provides so the same degradation is driven on both.
+    const registryPrototype = SessionProjectionRegistry.prototype as unknown as Record<string, unknown>
+    const checkpoint = typeof registryPrototype['getProjections'] === 'function'
+      ? vi.spyOn(SessionProjectionRegistry.prototype as never, 'getProjections' as never)
+      : vi.spyOn(SessionProjectionRegistry.prototype as never, 'checkpoint' as never)
     const snapshotText = async (): Promise<string> => {
       const entries = await world.ctx.multiRootInstructions.snapshot(
         { session } as never, [repoB], undefined, new AbortController().signal,
@@ -701,7 +707,7 @@ describe('the byte budget', () => {
     writeFileSync(join(repoB, 'AGENTS.md'), '# priority bravo\n' + 'b'.repeat(2000))
     const stack = await mountRegistryStack(join(dshHome, 'storages'), {}, {
       beforeGate: async (ctx) => {
-        await ctx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(ctx)
         await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
         await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
       },
@@ -713,10 +719,10 @@ describe('the byte budget', () => {
 
       const firstStep = async (): Promise<string> => {
         const sessionId = SessionId(`sess-priority-${counter += 1}`)
-        const session = detachedSession(sessionId, undefined, {
+        const session = await detachedSession(sessionId, undefined, {
           version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0,
           isSeeded: false, cwd: fixture.workspace,
-        })
+        }, stack.ctx)
         const messages: UserMessage[] = []
         const decision = await stack.ctx.waterfall(
           'agent/pre-step',
@@ -866,9 +872,9 @@ describe('delivery bookkeeping under pressure', () => {
     writeFileSync(join(repoA, 'src', 'AGENTS.md'), '# first session nested rules')
     const world = await mountWorld({}, [repoA])
     const sessionId = SessionId('other-session')
-    const other = detachedSession(sessionId, undefined, {
+    const other = await detachedSession(sessionId, undefined, {
       version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 0, isSeeded: false, cwd: fixture.workspace,
-    })
+    }, world.ctx)
     const complete = world.touch(join(repoA, 'src', 'file.ts'), { callId: 'same', deferResult: true })
     world.touch(join(repoA, 'other.ts'), { callId: 'same', session: other })
     complete()

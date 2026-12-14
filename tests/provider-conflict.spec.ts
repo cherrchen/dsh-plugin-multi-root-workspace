@@ -27,7 +27,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
@@ -40,6 +39,7 @@ import MultiRootRegistry, { DOMAIN_NAME } from '../src/registry.ts'
 import MultiRootScopeService from '../src/scope.ts'
 import { mountCompat } from './support/compat.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 type ConflictKind = 'fs' | 'sandbox'
 type ConflictOrder = 'before' | 'after'
@@ -112,7 +112,7 @@ async function mountWorld(foreign: Partial<Record<ConflictKind, ConflictOrder>>)
   const facility = new DomainFacility(ctx, { backend: 'json', routes: {} })
   ctx.storage.mount('domain', facility)
   ctx.provide('storageDomain', facility)
-  await ctx.plugin(SessionProjectionRegistry)
+  await mountSessionProjections(ctx)
   await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
   await ctx.plugin(MultiRootScopeService)
   await mountCompat(ctx)

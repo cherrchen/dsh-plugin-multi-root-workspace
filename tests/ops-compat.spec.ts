@@ -10,7 +10,6 @@ import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
@@ -31,7 +30,7 @@ import { installOpsSetting } from './support/ops-settings.ts'
 import { MultiRootOpsCompatibility } from '../src/ops-compatibility.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
 const stacks: Array<{ dispose(): Promise<void>, registryFiber: Awaited<ReturnType<Context['plugin']>> }> = []
@@ -112,7 +111,7 @@ async function mountWorld(options: {
     }, {
       scopeConfig: options.scopeConfig ?? {},
       beforeGate: async (ctx) => {
-        await ctx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: fixture.workspace })
         await ctx.plugin(MultiRootSandboxProvider, {})
@@ -147,7 +146,7 @@ async function mountWorld(options: {
   const ctx = new Context()
   const scopeFiber = await ctx.plugin(MultiRootScopeService, options.scopeConfig ?? {})
   fibers.push(
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     await ctx.plugin(Sessions),
     await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: fixture.workspace }),
     scopeFiber,
@@ -399,7 +398,7 @@ describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'
     const scopeFiber = await ctx.plugin(MultiRootScopeService, {})
     fibers.push(
       scopeFiber,
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(Sessions),
       await ctx.plugin(SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: fixture.workspace }),
     )

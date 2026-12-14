@@ -3,12 +3,11 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions } from './support/session.ts'
+import { SessionStore as Sessions, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 beforeEach(() => { fixture = createFixtureWorkspace('local-authority'); stacks = [] })
@@ -18,7 +17,7 @@ async function mount(toolAccess?: Record<string, 'read-only'>): Promise<Registry
   const stack = await mountRegistryStack(join(fixture.base, 'store'), {}, {
     scopeConfig: toolAccess === undefined ? {} : { toolAccess },
     beforeGate: async ctx => {
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     },

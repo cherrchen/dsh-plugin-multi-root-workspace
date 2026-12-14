@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
@@ -18,7 +17,7 @@ import { createFixtureWorkspace, REPO_ROOT } from './support/temp-workspace.ts'
 import { runConfined, parseConfined } from './support/dialect-grants.ts'
 import { requireKernelRunner } from './support/kernel-runner.ts'
 import { loadRuntimeModule, runtimeRequire } from '../scripts/lib/dsh-runtime.mjs'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 // Older releases have no workingDirectory. Absence is an explicit skip, while
 // an installed service that fails evaluation must fail this file.
 async function optionalRuntime(name: string) {
@@ -46,7 +45,7 @@ async function world(options: { readonly scopeConfig?: ScopeConfig } = {}) {
     ...(options.scopeConfig === undefined ? {} : { scopeConfig: options.scopeConfig }),
     beforeGate: async ctx => {
       await ctx.plugin(Sessions)
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })

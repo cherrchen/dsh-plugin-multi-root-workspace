@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it } from 'vitest'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
@@ -18,6 +17,7 @@ import { mountRegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import { parseConfined } from './support/dialect-grants.ts'
 import { requireKernelRunner } from './support/kernel-runner.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 type Dialect = 'seatbelt' | 'bwrap' | 'landlock' | 'windows-acl'
 async function sandbox(home?: string) {
@@ -44,7 +44,7 @@ describe('unknown registry authority never grants shared temp writes', () => {
     const mount = () => mountRegistryStack(join(home, 'storages'), {}, {
       scopeConfig: { dshHome: home },
       beforeGate: async ctx => {
-        await ctx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(ctx)
         await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: fixture.workspace })
         await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
       },

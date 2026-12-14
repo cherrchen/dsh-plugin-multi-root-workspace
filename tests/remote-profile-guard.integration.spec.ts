@@ -4,11 +4,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import { installRemoteProfileGuard } from '../src/remote/profile-guard.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stack: RegistryStack | undefined
 let base: string
@@ -23,7 +22,7 @@ async function mount() {
   const spawned: unknown[] = []
   const world = await mountRegistryStack(join(base, 'store'), {}, {
     beforeGate: async ctx => {
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     },

@@ -27,6 +27,9 @@ export interface ReviewExecution {
   readonly name: string
   readonly arguments: unknown
   readonly parent?: unknown
+  /** Execution target spelling from `0.3.0`; see `nativeToolEnvironmentRefusal`. */
+  readonly host?: unknown
+  /** Execution target spelling through `0.2.3`; `0.3.0` removed it. */
   readonly environment?: unknown
 }
 export interface ReviewContext {

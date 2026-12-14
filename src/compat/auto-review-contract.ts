@@ -49,8 +49,15 @@ export const AUTO_REVIEW_LEGACY_RELEASES = ['0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-r
  * the source), so it is not in this set. The frozen `current/upstream.ts` was
  * re-frozen to the alpha.3 bytes; the releases before it drift only inside the
  * patch-replaced lines recorded in `src/auto-review/FORK.md`.
+ *
+ * The `0.3.0` releases publish reviewer `src` byte-identical to
+ * `0.2.3-alpha.4` (tree `1975d8c6` on every tag): the release's
+ * execution-host rename, session-state migration and projection rework live
+ * outside this package. They therefore join the same frozen generation rather
+ * than adding a third one; only the compile pin advances, to `0.3.0-rc.1`,
+ * whose cordis 4.2.0 declarations typecheck the fork.
  */
-export const AUTO_REVIEW_CURRENT_RELEASES = ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4'] as const
+export const AUTO_REVIEW_CURRENT_RELEASES = ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1'] as const
 
 /**
  * One frozen upstream reviewer source generation. Each baseline keeps one
@@ -66,7 +73,7 @@ export type AutoReviewBaseline = '0.2.1' | '0.2.2'
 export const AUTO_REVIEW_LEGACY_COMPILE_PIN = '0.2.1-rc.5'
 
 /** The release whose declarations typecheck the `0.2.2` fork implementation. */
-export const AUTO_REVIEW_CURRENT_COMPILE_PIN = '0.2.3-alpha.4'
+export const AUTO_REVIEW_CURRENT_COMPILE_PIN = '0.3.0-rc.1'
 
 /** Every release the optional integration is jointly verified against, in order. */
 export const AUTO_REVIEW_RELEASES = [...AUTO_REVIEW_LEGACY_RELEASES, ...AUTO_REVIEW_CURRENT_RELEASES] as const

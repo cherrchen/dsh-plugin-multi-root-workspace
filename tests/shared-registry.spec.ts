@@ -2,7 +2,6 @@ import { nativeHostAvailability, listenNative, storeIdentity } from '../src/auth
 /** Production owner/follower facade over a real kernel lease and local IPC. */
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
@@ -18,6 +17,7 @@ import type { Config as ScopeConfig } from '../src/scope.ts'
 import MultiRootFileSystem from '../src/fs.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason, type FixtureWorkspace } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 const availability = await nativeHostAvailability()
 if (!availability.available) console.info(`shared Registry native tests unavailable: ${availability.reason}`)
@@ -29,7 +29,7 @@ afterEach(async () => { vi.restoreAllMocks(); for (const stack of stacks.reverse
 async function mount(config: RegistryConfig = {}, scopeConfig: ScopeConfig = {}) {
   const root = join(fixture.base, 'store')
   const stack = await mountRegistryStack(root, { sharedStorageRoot: root, ...config }, { scopeConfig, beforeGate: async ctx => {
-    await ctx.plugin(SessionProjectionRegistry)
+    await mountSessionProjections(ctx)
     await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
   } })

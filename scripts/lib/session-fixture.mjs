@@ -39,18 +39,34 @@ export async function loadSessionFixtures(load = name => import(name)) {
     }
   }
   const { default: SessionStore, Session } = await load('@deepseek-ai/dsh-session-store')
-  const { ArraySessionData } = await load('@deepseek-ai/dsh-session-data')
-  const dataOf = (id, header, seed, inheritedEventCount, seedMode = 'snapshot') =>
-    new ArraySessionData(api.checkSessionLog(id, header, seed, inheritedEventCount, seedMode))
+  const { ArraySessionData, ReadonlyArraySessionData } = await load('@deepseek-ai/dsh-session-data')
+  // The split releases differ in how array data reaches its service: through
+  // `0.2.3-alpha.4` the constructor takes the log alone, while `0.3.0` binds
+  // the data to the live `sessionData` service it receives as a second
+  // argument. The generation is probed from the base class's constructor arity
+  // (the derived writable class declares none) instead of a release string, and
+  // the service is read from whichever owner the caller passes (a `Context` or
+  // the mounted `sessions` service).
+  const bindsSessionData = ReadonlyArraySessionData.length >= 2
+  const sessionDataOf = owner => owner?.sessionData ?? owner?.ctx?.sessionData
+  const dataOf = (owner, id, header, seed, inheritedEventCount, seedMode = 'snapshot') => {
+    const log = api.checkSessionLog(id, header, seed, inheritedEventCount, seedMode)
+    if (!bindsSessionData) return new ArraySessionData(log)
+    const service = sessionDataOf(owner)
+    if (service === undefined) {
+      throw new Error('this DSH release binds session data to ctx.sessionData; mount a sessionData provider before creating test sessions')
+    }
+    return new ArraySessionData(log, service)
+  }
   const prepare = (sessions, id, options) => {
     const restoring = options?.eventState !== undefined
     const header = restoring ? options.meta : api.buildSessionHeader(id, options?.meta)
-    const data = dataOf(id, header, options?.seed, options?.inheritedEventCount, options?.eventState)
+    const data = dataOf(sessions, id, header, options?.seed, options?.inheritedEventCount, options?.eventState)
     return sessions.prepare(data, { mode: restoring ? 'restore' : 'create' })
   }
   return {
     SessionStore,
-    detachedSession: (id, seed, header) => Session.fromData(dataOf(id, header, seed), { mode: 'create' }),
+    detachedSession: (id, seed, header, owner) => Session.fromData(dataOf(owner, id, header, seed), { mode: 'create' }),
     prepareTestSession: prepare,
     createTestSession(ctx, id, options) {
       const session = prepare(ctx.sessions, id, options)

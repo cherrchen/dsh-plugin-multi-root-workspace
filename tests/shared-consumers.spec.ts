@@ -1,7 +1,6 @@
 /** Public process, Files, LSP and native Skills seams on a shared Registry. */
 import { join } from 'node:path'
 import { writeFileSync, renameSync, symlinkSync } from 'node:fs'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { WorkspaceFiles } from '@deepseek-ai/dsh-api-workspace-files'
@@ -19,7 +18,7 @@ import { skillsStack, writeSkill } from './support/skills-stack.ts'
 import { internalSkillName } from '../src/skills/catalog.ts'
 import { sbplSubpath } from './support/sbpl.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason, type FixtureWorkspace } from './support/temp-workspace.ts'
-import { detachedSession } from './support/session.ts'
+import { detachedSession, mountSessionProjections } from './support/session.ts'
 const availability = await nativeHostAvailability()
 if (!availability.available) console.info(`shared Registry native tests unavailable: ${availability.reason}`)
 const nativeTest = it.skipIf(!availability.available)
@@ -34,7 +33,7 @@ const policy = () => ({ workspaceRoot: fixture.workspace, mode: 'workspace-write
 async function mount() {
   const root = join(fixture.base, 'store')
   const stack = await mountRegistryStack(root, { sharedStorageRoot: root }, { beforeGate: async ctx => {
-    await ctx.plugin(SessionProjectionRegistry)
+    await mountSessionProjections(ctx)
     await ctx.plugin(SandboxPolicyService, policy())
     await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
     await ctx.plugin(MultiRootSandboxProvider, {})
@@ -50,7 +49,7 @@ nativeTest('reauthorizes direct async shell/PTC and PTYs while preserving a sync
   const owner = await mount(), follower = await mount(), ctx = follower.ctx
   await owner.registry.add(fixture.workspace, { path: fixture.outside })
   const id = SessionId('shared-process-session')
-  const session = detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+  const session = await detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false }, ctx)
   const specs: unknown[] = []
   const execute = async () => {
     const facts = await ctx.sandbox.confine(['bash', '-c', 'true'], policy())
@@ -202,7 +201,7 @@ it('admits the forge service entries it can reach while leaving generators and u
   await owner.registry.add(fixture.workspace, { path: fixture.outside })
   ctx.provide('subprocess', { spawn: () => ({ pid: 1 }), spawnTerminal: async () => ({ pid: 2 }) } as never)
   const id = SessionId('forge-panel-session')
-  const session = detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+  const session = await detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false }, ctx)
   const mintAndSpawn = async () => ctx.subprocess.spawn({ argv: (await ctx.sandbox.confine(['git', 'status'], policy())).argv, cwd: fixture.workspace })
   ctx.provide('forgePanel', {
     branches: async () => ({ admitted: ctx.multiRootScope.hasAdmission(), spawned: (await mintAndSpawn()) !== undefined }),
@@ -226,7 +225,7 @@ it('degrades a wrapped entry to unadmitted when admission cannot be acquired, wi
   await owner.registry.add(fixture.workspace, { path: fixture.outside })
   ctx.provide('subprocess', { spawn: () => ({ pid: 1 }), spawnTerminal: async () => ({ pid: 2 }) } as never)
   const id = SessionId('forge-panel-session')
-  const session = detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false })
+  const session = await detachedSession(id, [], { id, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false }, ctx)
   let calls = 0
   ctx.provide('forgePanel', {
     // Plain async methods: a `vi.fn(async …)` reads as `Function`, not

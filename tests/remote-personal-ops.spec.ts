@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { RemoteControlPlane } from '../src/remote/plane.ts'
 import { SftpClient } from '../src/remote/sftp.ts'
@@ -33,7 +32,7 @@ import { readInstalledVersion, SUPPORTED_SSH_RELEASES } from '../src/compat/dsh-
 import { remoteNodeVersionStatus } from '../src/remote/ssh-diagnostics.ts'
 import { SSH_SETTINGS_CHANNEL } from '../src/remote/personal-contract.ts'
 import { parseErrorView } from '../src/contract.ts'
-import { SessionStore as Sessions } from './support/session.ts'
+import { SessionStore as Sessions, mountSessionProjections } from './support/session.ts'
 const dirs: string[] = []
 const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'mrfw-ops-')); dirs.push(dir); return dir }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -922,7 +921,7 @@ describe.skipIf(process.platform === 'win32')('the personal plane digest rebind 
       }, {
         allowUserOwnedRemoteManifestForTesting: true,
         beforeGate: async ctx => {
-          await ctx.plugin(Projections)
+          await mountSessionProjections(ctx)
           await ctx.plugin(Sessions)
           await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
         },
@@ -978,7 +977,7 @@ describe.skipIf(process.platform === 'win32')('the personal plane digest rebind 
       }, {
         allowUserOwnedRemoteManifestForTesting: true,
         beforeGate: async ctx => {
-          await ctx.plugin(Projections)
+          await mountSessionProjections(ctx)
           await ctx.plugin(Sessions)
           await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
         },
@@ -1072,7 +1071,7 @@ describe.skipIf(process.platform === 'win32')('the personal plane fails closed o
     }, {
       allowUserOwnedRemoteManifestForTesting: true,
       beforeGate: async ctx => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       },
@@ -1118,7 +1117,7 @@ describe.skipIf(process.platform === 'win32')('the personal plane fails closed o
     }, {
       allowUserOwnedRemoteManifestForTesting: true,
       beforeGate: async ctx => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       },
@@ -1141,7 +1140,7 @@ describe.skipIf(process.platform === 'win32')('the personal plane fails closed o
     }, {
       allowUserOwnedRemoteManifestForTesting: true,
       beforeGate: async ctx => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       },
@@ -1177,7 +1176,7 @@ describe.skipIf(process.platform === 'win32')('the personal plane rechecks prote
     }, {
       allowUserOwnedRemoteManifestForTesting: true,
       beforeGate: async ctx => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       },

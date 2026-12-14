@@ -28,7 +28,6 @@ import {
   SessionLogOffset,
   type Session,
 } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SubagentRuntime, {
   NO_START_CAPABILITIES,
   SUBAGENT_DESCRIPTOR_VERSION,
@@ -46,7 +45,7 @@ import ToolRuntime, {
 } from '@deepseek-ai/dsh-tools'
 import ApprovalService, { setApprovalPolicy, type ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import * as AutoReview from '../../../src/auto-review/legacy/fork.ts'
-import { SessionStore, createTestSession } from '../../support/session.ts'
+import { SessionStore, createTestSession, mountSessionProjections } from '../../support/session.ts'
 // The fork's execution-copy gate compares the host release the compat service
 // reports; this suite mounts the reviewer without the plugin's compat row, so
 // the stub carries the lane's development pin.
@@ -143,7 +142,7 @@ async function harness(
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjectionRegistry)
+  await mountSessionProjections(ctx)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolRuntime)
   ctx.provide('shell', {
@@ -1535,7 +1534,7 @@ describe('cancellation and integration teardown', () => {
     contexts.push(invalid)
     await invalid.plugin(LlmRuntime)
     await invalid.plugin(SessionStore)
-    await invalid.plugin(SessionProjectionRegistry)
+    await mountSessionProjections(invalid)
     await invalid.plugin(SystemPrompt, {})
     await invalid.plugin(ToolRuntime)
     invalid.provide('shell', {

@@ -20,7 +20,6 @@ import type { ConfinedArgv, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
 import { mountCompat } from './support/compat.ts'
@@ -28,6 +27,7 @@ import { confined } from './support/confine.ts'
 import { parseConfined } from './support/dialect-grants.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
@@ -73,7 +73,7 @@ interface Mounted {
 async function mount(plugin: unknown, mode: SandboxPolicy['mode'], internals: SandboxInternals): Promise<Mounted> {
   const ctx = new Context()
   fibers.push(
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: fixture.workspace }),
   )
   if (plugin === MultiRootSandboxProvider) {

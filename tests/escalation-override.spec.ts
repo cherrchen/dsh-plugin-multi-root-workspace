@@ -30,7 +30,6 @@ import type { SandboxExecutionPolicy, SandboxPolicy } from '@deepseek-ai/dsh-san
 import type { LocalSandboxProvider, SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
@@ -45,7 +44,7 @@ import type { RegistryStack } from './support/registry-stack.ts'
 import { sbplSubpath } from './support/sbpl.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-import { detachedSession } from './support/session.ts'
+import { detachedSession, mountSessionDataProvider, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
 const stacks: RegistryStack[] = []
@@ -110,18 +109,21 @@ async function mountScope(
   mountPolicy = true,
 ): Promise<{ ctx: Context; approval: ApprovalStub; agent: ToolCaller['agent'] }> {
   const ctx = new Context()
+  // The detached Session below binds the host's session-data service from
+  // `0.3.0` on; mount the provider before constructing it.
+  await mountSessionDataProvider(ctx)
   const approval = provideApproval(ctx, outcome)
   const sessionId = SessionId(`escalation-override-${fixture.base}`)
-  const session = detachedSession(sessionId, [], {
+  const session = await detachedSession(sessionId, [], {
     id: sessionId,
     cwd: fixture.workspace,
     version: SESSION_FORMAT_VERSION,
     createdAt: 0,
     isSeeded: false,
-  })
+  }, ctx)
   if (mountPolicy) {
     fibers.push(
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(SandboxPolicyService, { mode: standingMode, workspaceRoot: fixture.workspace }),
     )
   }
@@ -400,16 +402,16 @@ describe('the fs fence under an approved escalation', () => {
     const ctx = new Context()
     provideApproval(ctx)
     fibers.push(
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await ctx.plugin(MultiRootScopeService, scopeConfig),
     )
     await mountCompat(ctx)
     fibers.push(await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace }))
     const sessionId = SessionId(`escalation-fs-${fixture.base}`)
-    const session = detachedSession(sessionId, [], {
+    const session = await detachedSession(sessionId, [], {
       id: sessionId, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false,
-    })
+    }, ctx)
     return { ctx, agent: { session } as ToolCaller['agent'] }
   }
 
@@ -459,7 +461,7 @@ describe('the process fence under an approved escalation', () => {
     const ctx = new Context()
     provideApproval(ctx)
     fibers.push(
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await ctx.plugin(MultiRootScopeService, scopeConfig),
     )
@@ -481,9 +483,9 @@ describe('the process fence under an approved escalation', () => {
       },
     })
     const sessionId = SessionId(`escalation-proc-${fixture.base}`)
-    const session = detachedSession(sessionId, [], {
+    const session = await detachedSession(sessionId, [], {
       id: sessionId, cwd: fixture.workspace, version: SESSION_FORMAT_VERSION, createdAt: 0, isSeeded: false,
-    })
+    }, ctx)
     fibers.push(await ctx.plugin(ProcessFence))
     return { ctx, spawned, agent: { session } as ToolCaller['agent'] }
   }
@@ -533,19 +535,12 @@ describe('the shared Registry under an approved escalation', () => {
   }> {
     const spawned: SubprocessSpawnSpec[] = []
     const sessionId = SessionId('escalation-shared-session')
-    const session = detachedSession(sessionId, [], {
-      id: sessionId,
-      cwd: fixture.workspace,
-      version: SESSION_FORMAT_VERSION,
-      createdAt: 0,
-      isSeeded: false,
-    })
     const storeRoot = join(fixture.base, 'store')
     const stack = await mountRegistryStack(storeRoot, {}, {
       scopeConfig,
       beforeGate: async ctx => {
         provideApproval(ctx)
-        await ctx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(ctx)
         await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
         await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
         await ctx.plugin(MultiRootSandboxProvider, {})
@@ -554,6 +549,13 @@ describe('the shared Registry under an approved escalation', () => {
     })
     stacks.push(stack)
     const ctx = stack.ctx
+    const session = await detachedSession(sessionId, [], {
+      id: sessionId,
+      cwd: fixture.workspace,
+      version: SESSION_FORMAT_VERSION,
+      createdAt: 0,
+      isSeeded: false,
+    }, ctx)
     const execute = async () => ctx.subprocess.spawn({ argv: COMMAND, cwd: fixture.workspace })
     await ctx.plugin({
       name: 'escalation-shared-surfaces',

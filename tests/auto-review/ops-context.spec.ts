@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
@@ -17,7 +16,14 @@ import { MultiRootOpsCompatibility } from '../../src/ops-compatibility.ts'
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { installOpsSetting } from '../support/ops-settings.ts'
 import { executeTool, installToolExecutor } from '../support/tool-executor.ts'
-import { SessionStore as Sessions, createTestSession } from '../support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from '../support/session.ts'
+import { opsCompatibilityRelease } from '../../src/compat/ops-settings.ts'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
+
+// OPS is an experimental 0.2.*-only adaptation (ADR-0029). On a 0.3.0 host the
+// row is inert by policy, so the mode-dependent expectations below belong to
+// the releases the adaptation is scoped to; the disabled-mode cases still run.
+const opsHost = opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'))
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { vi.restoreAllMocks(); while (cleanup.length) await cleanup.pop()!() })
 
@@ -38,7 +44,7 @@ async function world(enabled = true) {
   const f = createFixtureWorkspace('ops-review')
   const ro = join(f.base, 'readonly'); mkdirSync(ro)
   const stack = await mountRegistryStack(join(f.base, 'store'), {}, { beforeGate: async ctx => {
-    await ctx.plugin(Sessions); await ctx.plugin(Projections); await ctx.plugin(SystemPrompt)
+    await ctx.plugin(Sessions); await mountSessionProjections(ctx); await ctx.plugin(SystemPrompt)
     await ctx.plugin(Policy, { mode: 'danger-full-access', workspaceRoot: f.workspace })
     await ctx.plugin(MultiRootFileSystem, { cwd: f.workspace })
   } })
@@ -93,7 +99,7 @@ async function world(enabled = true) {
 const constraintText = (context: { constraints: readonly { path: string; text: string }[] }) =>
   context.constraints.map(item => `${item.path}:${item.text}`).join('|')
 
-describe('OPS pending and durable activity in the review context', () => {
+describe.skipIf(!opsHost)('OPS pending and durable activity in the review context', () => {
   it('collects every pending read_files target chain', async () => {
     const w = await world()
     const a = join(w.outside, 'sub', 'a.txt')
@@ -228,14 +234,14 @@ describe('OPS pending and durable activity in the review context', () => {
 })
 
 describe('OPS compatibility mode off', () => {
-  it.each([false, true])('rejects a snapshot interrupted by a mode change (roots: %s)', async includeRoots => {
+  it.skipIf(!opsHost).each([false, true])('rejects a snapshot interrupted by a mode change (roots: %s)', async includeRoots => {
     const w = await world()
     const pending = w.ctx.multiRootInstructions.snapshot(w.agent, includeRoots ? [w.outside] : [], undefined, new AbortController().signal)
     w.setOpsEnabled(false)
     await expect(pending).rejects.toThrow('OPS compatibility changed')
   })
 
-  it('invalidates approval after disabling and after re-enabling the mode', async () => {
+  it.skipIf(!opsHost)('invalidates approval after disabling and after re-enabling the mode', async () => {
     const w = await world()
     const exec = { agent: w.agent, name: 'bash', arguments: {} }
     const snapshot = await w.build(exec.name, exec.arguments)
@@ -245,7 +251,7 @@ describe('OPS compatibility mode off', () => {
     await expect(w.ctx.multiRootReviewContext.assertCurrent(exec, snapshot, new AbortController().signal)).rejects.toThrow('changed')
   })
 
-  it('ignores the OPS incomplete flag for an ordinary review after disabling the mode', async () => {
+  it.skipIf(!opsHost)('ignores the OPS incomplete flag for an ordinary review after disabling the mode', async () => {
     const w = await world()
     const path = join(w.outside, 'sub', 'a.txt')
     w.opsTool('ops_read_files', { status: 'completed' }, [path])
@@ -255,7 +261,7 @@ describe('OPS compatibility mode off', () => {
     expect((await w.build('bash', {})).completeness).toBe('complete')
   })
 
-  it('ignores dynamic pending targets and OPS history when explicitly disabled', async () => {
+  it.skipIf(!opsHost)('ignores dynamic pending targets and OPS history when explicitly disabled', async () => {
     const w = await world(false)
     w.session.append('tool/call', { turn: 1, step: 1, callId: 'off-ghost', name: 'ops_read_files', arguments: '{}' })
     expect((await w.build('ops_replace', {})).completeness).toBe('complete')
@@ -265,7 +271,7 @@ describe('OPS compatibility mode off', () => {
   it('does not refuse OPS pending or history while the service is absent', async () => {
     const f = createFixtureWorkspace('ops-review-off')
     const stack = await mountRegistryStack(join(f.base, 'store'), {}, { beforeGate: async ctx => {
-      await ctx.plugin(Sessions); await ctx.plugin(Projections); await ctx.plugin(SystemPrompt)
+      await ctx.plugin(Sessions); await mountSessionProjections(ctx); await ctx.plugin(SystemPrompt)
       await ctx.plugin(Policy, { mode: 'danger-full-access', workspaceRoot: f.workspace })
       await ctx.plugin(MultiRootFileSystem, { cwd: f.workspace })
     } })

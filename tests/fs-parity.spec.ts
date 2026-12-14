@@ -25,7 +25,6 @@ import type { FileSystem, FsTarget } from '@deepseek-ai/dsh-fs'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
@@ -34,6 +33,7 @@ import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import { symlinkUnsupportedReason } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
 import { LocalOnlyFileSystem } from './support/local-fs-facade.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 const fixtures: FixtureWorkspace[] = []
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
@@ -62,7 +62,7 @@ async function mount(plugin: unknown, fixture: FixtureWorkspace, mode: SandboxMo
   fixtures.push(fixture)
   const ctx = new Context()
   fibers.push(
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: fixture.workspace }),
   )
   if (multiRoot) {
@@ -463,7 +463,7 @@ describe('configuration compatibility', () => {
 
     const ctx = new Context()
     fibers.push(
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await ctx.plugin(MultiRootScopeService),
     )

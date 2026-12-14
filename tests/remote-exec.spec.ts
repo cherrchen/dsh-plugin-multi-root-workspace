@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -27,7 +26,7 @@ import {
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 beforeEach(() => { fixture = createFixtureWorkspace('remote-exec'); stacks = [] })
@@ -100,7 +99,7 @@ async function mount(toolAccess?: Record<string, 'read-only'>) {
     allowUserOwnedRemoteManifestForTesting: true,
     scopeConfig: toolAccess === undefined ? {} : { toolAccess },
     beforeGate: async ctx => {
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     },
@@ -291,7 +290,7 @@ describe.skipIf(process.platform === 'win32')('the two-admission remote command 
       remoteEnvironments: { mode: 'personal', enabled: true, personalPath, credentialRoot: join(fixture.base, 'cred') },
     }, {
       beforeGate: async ctx => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
       },

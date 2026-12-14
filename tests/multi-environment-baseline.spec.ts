@@ -5,7 +5,6 @@ import { afterEach, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -17,7 +16,7 @@ import type { ToolCaller } from '../src/compat/tool-context.ts'
 import { mountCompat } from './support/compat.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 const NAME = 'g0_local_probe'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!() })
@@ -26,7 +25,7 @@ async function world(capped = false) {
   const fixture = createFixtureWorkspace('multi-environment-baseline')
   const ctx = new Context()
   cleanup.push(async () => { try { await ctx.fiber.dispose() } finally { fixture.dispose() } })
-  await ctx.plugin(Projections)
+  await mountSessionProjections(ctx)
   await ctx.plugin(Sessions)
   await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
   await ctx.plugin(MultiRootScopeService, capped ? { toolAccess: { [NAME]: 'read-only' } } : {})

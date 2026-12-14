@@ -20,7 +20,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { assertSupportedInstallation, DshCompatUnsupportedError } from '../src/compat.ts'
 import type { Koffi } from '../src/compat/koffi.ts'
 import {
@@ -45,6 +44,7 @@ import { MultiRootScopeService } from '../src/scope.ts'
 import * as WorkspaceFilesRouting from '../src/workspace-files.ts'
 import { mountCompat } from './support/compat.ts'
 import { createFixtureWorkspace, REPO_ROOT } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 /** A reader that reports one version for everything, then applies overrides. */
 function reader(base: string | undefined, overrides: Record<string, string | undefined> = {}): VersionReader {
@@ -212,7 +212,7 @@ describe('shared upstream packages resolve through the host, never a shipped cop
     // produced issue #30. The union names each alpha line the allowlisted
     // releases resolve, the same shape the cordis peer already uses.
     expect(manifest.peerDependencies['@deepseek-ai/schemastery'])
-      .toBe('>=3.18.2 <4.0.0 || 3.18.5-alpha.1 || 3.18.5-alpha.2 || 3.18.6-alpha.1 || 3.18.6-alpha.2 || 3.20.0-alpha.1 || 3.20.0-alpha.2 || 3.20.0-alpha.3')
+      .toBe('>=3.18.2 <4.0.0 || 3.18.5-alpha.1 || 3.18.5-alpha.2 || 3.18.6-alpha.1 || 3.18.6-alpha.2 || 3.20.0-alpha.1 || 3.20.0-alpha.2 || 3.20.0-alpha.3 || 3.20.0-alpha.4')
     expect(manifest.peerDependencies['@deepseek-ai/node-addon-system']).toBe('^0.1.2')
   })
 
@@ -436,7 +436,7 @@ describe('the gate is what the widened-authority rows wait on', () => {
     const fixture = createFixtureWorkspace('compat-gate')
     const ctx = new Context()
     const fibers = [
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await ctx.plugin(MultiRootScopeService),
       await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace }),

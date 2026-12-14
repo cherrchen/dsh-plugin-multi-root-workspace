@@ -11,13 +11,12 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import type { AdmittedLocalRoot } from '../src/remote/contract.ts'
 import type { RemoteControlPlane } from '../src/remote/plane.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 const REF = { environmentId: 'build-01', rootId: 'app' }
@@ -52,7 +51,7 @@ async function mount(): Promise<RegistryStack> {
   }, {
     allowUserOwnedRemoteManifestForTesting: true,
     beforeGate: async ctx => {
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     },

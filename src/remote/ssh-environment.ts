@@ -8,6 +8,8 @@
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
@@ -18,6 +20,47 @@ import { verifyHelperEntry } from './personal/operations.ts'
 import { clientPskPlan } from '../compat/ssh-stream-ciphers.ts'
 import { environmentDigest, type DeploymentManifest, type RemoteEnvironment } from './manifest.ts'
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiator/identity.ts'
+
+/**
+ * Mount the SessionData provider the `0.3.0` projection registry injects.
+ *
+ * The isolated Context below mounts `SessionProjectionRegistry` because
+ * `SandboxPolicyService` injects it and `dsh-fs-ssh` injects the policy
+ * service. From `0.3.0` that registry also requires `ctx.sessionData`, so a
+ * stack without a provider stays inactive and the whole environment open hangs.
+ * `PersistedSessionDataService` is the upstream provider that needs no
+ * session-persistence backend: without one it keeps the data in memory, which
+ * is all this permission/geometry seam needs. Releases before the session-data
+ * split publish no such package and their registry activates alone, so a
+ * resolution failure is the older generation, not a broken installation.
+ * @param mount - the isolated context's plugin mounter.
+ */
+function hostSessionDataEntry(): string | undefined {
+  // Resolve from the Host's own @deepseek-ai/dsh copy: the provider is part of
+  // the Host tree (dsh-base depends on it) and pnpm hoists that tree, so the
+  // host anchor resolves it on every supported release without this package
+  // declaring it as a peer — a peer whose exact-version union names releases
+  // that predate the package would make an old Host install a mixed copy.
+  try {
+    const hostRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'))
+    return hostRequire.resolve('@deepseek-ai/dsh-session-data-persisted')
+  } catch {
+    return undefined
+  }
+}
+
+async function mountSessionDataProvider(mount: (plugin: unknown) => unknown): Promise<void> {
+  const entry = hostSessionDataEntry()
+  // Below the session-data split this package does not exist; the registry
+  // there takes no provider and the environment opens as before.
+  if (entry === undefined) return
+  const module = await import(pathToFileURL(entry).href) as Record<string, unknown>
+  const provider = module['PersistedSessionDataService']
+  if (typeof provider !== 'function') {
+    throw new SshEnvironmentError('helper-outdated', 'the installed DSH publishes @deepseek-ai/dsh-session-data-persisted without PersistedSessionDataService; reinstall a supported release')
+  }
+  await mount(provider)
+}
 
 export class SshEnvironmentError extends Error {
   constructor(readonly code: string, message: string) {
@@ -873,6 +916,7 @@ export class SshEnvironmentManager {
     if (this.initiator?.kind === 'windows-openssh' && !lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
     const ctx = new Context()
     const mount = ctx.plugin.bind(ctx) as (plugin: unknown, config?: unknown) => { dispose(): Promise<void> }
+    await mountSessionDataProvider(mount)
     const fibers = [
       mount(SessionProjectionRegistry),
       mount(SandboxPolicyService, { mode: 'read-only', workspaceRoot: workspace }),
