@@ -8,6 +8,16 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.27] - 2026-12-14
+
+本版把精确支持合同推进到 DSH `0.3.0` 线：`0.3.0-alpha.1` 与 `0.3.0-rc.1` 同时纳入支持矩阵（31 个精确发布，SSH 支持矩阵 10 个，Auto Review 联合集合 16 个），开发 pin 前移到 `0.3.0-rc.1`（cordis `4.2.0`、schemastery `3.20.0`）。上游把工具执行对象的目标字段由 `environment` 改名为 `host`，并把 Session 状态迁入 `ctx.sessionData`；插件以结构探针同时接受新旧两代字段拼写，并按三代公开读取表面读取目录代际，非本地工具派发继续 fail-closed 拒绝，附加根指令的目录代际归因与 Auto Review 上下文保持原语义。没有配置格式、协议或默认行为层面的不兼容变更：OPS 适配仍只覆盖 `0.2.*`，SSH 仍为实验性、默认关闭，未启用 SSH 时行为与 `v0.1.26` 相同。
+
+### Changed
+
+- **精确支持 DSH `0.3.0-alpha.1` 与 `0.3.0-rc.1`**：支持合同扩至 31 个精确发布，开发 pin 与全部 DSH peer 前移到 `0.3.0-rc.1`（cordis `4.2.0`、schemastery `3.20.0`；`0.3.0-alpha.1` 的预发布 vendor 拼写 `4.2.0-alpha.4` / `3.20.0-alpha.4` 已显式纳入 peer 范围）。两个发布对插件消费的服务端源码逐字节相同（唯一例外是插件未使用的 `ui-primitives` 增量改动），因此一份适配同时覆盖两者；SSH 地板扩到 10 个发布，Auto Review 联合集合扩到 16 个、当前编译 pin 前移到 `0.3.0-rc.1`，reviewer 源码未变、不重新冻结。
+
+- **工具执行目标改名与 Session 状态迁移的结构适配**：`dsh-tools` 把 `ToolExecution` / `ToolCallParent` / `ToolDefinition` 的执行目标由 `environment` 改名为 `host`（错误码与错误类同步改为 `HOST_*` / `*Host*Error`），插件改为双拼写结构探针，非本地工具派发在 `aroundTool`、`tools.guard` 与 Review 上下文构建处继续 fail-closed 拒绝，不会因旧字段名恒假而静默放行。Session 状态迁入 `ctx.sessionData` 后，目录代际读取改走三代表面探测（快照 `meta.stateVersion` → 缓存读 → 旧 `checkpoint()`），无法读取时退回链尾比较；测试栈、SSH 隔离 Context 与 Auto Review 上下文按新的 provider 注入链挂载。
+
 ## [0.1.26] - 2026-12-07
 
 本版是 `0.1.26` 线的首个稳定版，收束 `0.1.26-beta.1`–`v0.1.26-beta.3` 的全部内容。Windows Host 个人 SSH 以实验性、默认关闭的形态进入稳定发布：可选择 Windows OpenSSH 或 WSL2 发行版后端，设置内可枚举已安装发行版并引导部署受版本锁定的 Bridge；Windows 个人配置、绑定与凭据使用受保护 NTFS I/O。精确支持合同推进到 DSH `0.2.3-alpha.4`（29 个精确发布，SSH 支持矩阵 8 个，Auto Review 联合集合 14 个），新 Session 运行时拆包只影响测试夹具，非本地工具派发在插件围栏外 fail-closed 拒绝。Windows WSL 直接接入同时修复 npm 符号链接解析与已记录发行版无法重新部署的问题；Windows 个人 SSH 存储首次启动与旧默认位置迁移修复一并保留。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，未开启 SSH 时行为与 `v0.1.25` 相同。Windows 发起端的 W4/W5 阶段判定为 PASS，但 Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN，Windows 远端目标仍不支持；证据与限制见[交付报告](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md)与[WSL 直接接入计划](./docs/plans/active/2026-12-06-windows-wsl-direct-init.md)。各 beta 的逐项预发布说明保留在下方条目。
@@ -620,7 +630,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26
 [0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3
 [0.1.26-beta.2]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.1...v0.1.26-beta.2

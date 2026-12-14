@@ -102,6 +102,8 @@ The `v0.1.1` hardening batch (**H1–H4**) landed on 2026-09-15 on `fix/v0.1.1-h
 
 `v0.1.26` is the first stable release of the `0.1.26` line, graduating `v0.1.26-beta.1`–`v0.1.26-beta.3`: the native Windows Host personal SSH initiator and direct WSL onboarding ship as experimental, default-off capabilities; the Windows protected personal-store first-start and legacy-migration fixes are included; and the exact-support contract advances to DSH `0.2.3-alpha.4` (29 exact releases, an eight-release SSH matrix, and a fourteen-release Auto Review joint set). SSH remains experimental and off by default, Windows remote targets remain unsupported, and the Electron/macOS/ARM64/independent-installed-process matrices remain NOT_RUN.
 
+`v0.1.27` ships exact support for DSH `0.3.0-alpha.1` and `0.3.0-rc.1` (31 exact releases, a ten-release SSH matrix, and a sixteen-release Auto Review joint set; dev pin `0.3.0-rc.1`, cordis `4.2.0`, schemastery `3.20.0`). It adapts the `dsh-tools` resolved-target rename (`environment` → `host`) and the Session-state move into `ctx.sessionData` with structural dual-generation probes, so the fail-closed non-local dispatch refusal and the directory-generation attribution survive on both generations; OPS stays `0.2.*`-only. No configuration, protocol, or default behavior changes: SSH remains experimental and off by default.
+
 The batch's four items:
 
 - **H1 (= M4) — one Registry Authority Process per store.** A store-wide kernel lease beside the JSON document; a contended process is fail-closed and takes over via `refresh()`. See `docs/decisions/ADR-0007-registry-authority-lease.md`.
