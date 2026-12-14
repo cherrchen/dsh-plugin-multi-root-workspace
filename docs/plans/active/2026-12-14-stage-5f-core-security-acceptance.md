@@ -82,4 +82,4 @@ VOR-01 由 ACC-EXEC-030 至 032 与 ACC-EXEC-062 覆盖；VOR-02 由 ACC-LIFE-02
 
 ## 收尾
 
-5F-B 的验收设计与机器登记已提交交叉复核；运行证据为空，Stage 6 未启动。本工作包未执行 commit、push、tag 或 release。
+5F-B 的验收设计与机器登记已完成复核，运行证据为空，Stage 6 未启动。

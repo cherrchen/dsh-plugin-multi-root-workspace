@@ -90,7 +90,7 @@ ACC-PLAT 18 条：VOR-06 为 ACC-PLAT-001–003；VOR-07 为 ACC-PLAT-004–006�
 
 判定分界：5F-D 的通过条件等于设计完整，即 13/13 义务、19/19 目标、AC-LOCAL-008 展开、四轴单值约束与证据类别齐备，不等于任何运行认证。未列入 `certification.json` 的 Host×平台×版本×制品×模式组合一律为 UNVERIFIED，不得由相邻目标、同平台其他 Host 或历史绿测推断；这些组合属于 Stage 6 未运行矩阵，须在证据报告中如实标 NOT_RUN。Stage 6 才在真实 Host、平台、版本、后端与制品上执行，本登记保持 pending；历史绿测、Lab 自构建包与源码测试不得升级为认证证据。
 
-矩阵完整性核对：Native 与 Enhanced 在 Web、Desktop、TUI 及 CLI alpha.4 lane 均有目标；三平台在每个 Host 上至少有一个目标；四个精确版本分别有目标；三个制品分别绑定对应 Host；12 个后端全部出现在目标中，且每个后端的真实平台义务有独立的 per-platform 用例。
+矩阵完整性核对：Native 与 Enhanced 在 Web、Desktop、TUI 及 CLI alpha.4 lane 均有目标；三平台在每个 Host 上至少有一个目标；三个精确版本及 `support-matrix` 分别有目标；三个制品分别绑定对应 Host；12 个后端全部出现在目标中，且每个后端的真实平台义务有独立的 per-platform 用例。
 
 ## 风险与回滚
 
@@ -106,4 +106,4 @@ ACC-PLAT 18 条：VOR-06 为 ACC-PLAT-001–003；VOR-07 为 ACC-PLAT-004–006�
 
 ## 收尾
 
-5F-D 交付完成：43 条用例、19 个认证目标、13/13 owner 义务覆盖、分片门禁零 error。后续由 Lead 运行 `--write-trace` 重生成追踪投影，5F-E 与 5F-A 交叉复核制品与治理衔接，Stage 6 按本矩阵执行取证。未 commit、push、tag 或 release，未启动 Stage 6。
+5F-D 交付完成：43 条用例、19 个认证目标、13/13 owner 义务覆盖、分片门禁零 error。追踪投影已核对。S6-0 负责展开矩阵，执行与取证待另行授权。

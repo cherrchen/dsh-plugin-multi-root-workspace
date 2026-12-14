@@ -70,7 +70,7 @@ CI：
 - `pnpm test:agent` 退出码与 Vitest 一致；成功时只打印退出码、files/tests、duration、跳过原因与日志路径，失败时额外打印 `Failed Tests` 块（最多 160 行），完整输出在 `.test-logs/`。
 - `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 各退出 0；前者覆盖面板对话框布局与滚动，后者覆盖远端根菜单、远端树绘制、展开 RPC 与 withheld 行禁用态。
 - `compat:check` 打印 29/8/14 与 pin；不一致时退出 1。
-- `acceptance:check` 校验 `scripts/acceptance/` 的冻结分母、228 条义务 owner 覆盖、64 条 RETAIN INV / 15 条分域 AC / 6 条工程 INV 展开、能力与合同引用、适用性单值约束、认证目标与用例的 Host、平台、版本、制品匹配及模式交集、认证目标覆盖与两份追踪投影的新鲜度；任一失败退出 1 并点名 ID。`--shard <5F-X>` 只校验单个工作包。`--write-trace` 和 `--render-trace` 只接受通过登记校验的全量输入。设计登记只声明验收入口，运行结果由 Stage 6 写回。
+- `acceptance:check` 校验 `scripts/acceptance/` 的冻结分母、228 条义务 owner 覆盖、64 条 RETAIN INV / 15 条分域 AC / 6 条工程 INV 展开、能力与合同引用、适用性单值约束、认证目标与用例的 Host、平台、版本、制品匹配及模式交集、认证目标覆盖与两份追踪投影的新鲜度；任一失败退出 1 并点名 ID。`--shard <5F-X>` 只校验单个工作包。`--write-trace` 和 `--render-trace` 只接受通过登记校验的全量输入。设计登记始终保留 `pending`。Stage 6 的独立运行记录与迁包追踪见[验收模型](../plans/active/2026-12-14-stage-5f-acceptance-model.md#4-证据合同)。
 - 本地 `verify:all` 依次执行 `acceptance:check` 与 `acceptance:test`。后者以复制登记并注入单一缺陷的方式验证门禁会拒绝：删义务/删用例、篡改分母、悬空引用、缺失路径、跨轴推断、缺证据类别、deny 无 effect、target_status 非 pending、投影过期。
 - `pack:check` 在打包产物上复查静态 SSH/optional peer 隔离与 chunk 完整性。
 

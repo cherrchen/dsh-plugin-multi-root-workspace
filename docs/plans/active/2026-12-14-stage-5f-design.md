@@ -64,7 +64,7 @@ Lead 负责 5F-A、公共格式、任务分派、交叉复核、整合与 5F-F�
 - `pnpm acceptance:check`：分母冻结、228 条义务 owner 覆盖、64 RETAIN / 15 分域 AC / 6 工程 INV 展开、引用完整、能力非 retired、适用性单值约束、认证目标覆盖、追踪投影新鲜度。
 - `pnpm acceptance:test`：门禁自身的正负夹具（删除义务/用例、篡改分母、悬空引用、缺失路径、跨轴推断、缺证据类别、deny 无 effect、target_status 非 pending、投影过期）。
 - `pnpm docs:check`、`pnpm docs:format:check`、`pnpm agents:check`、`pnpm resources:check`、`pnpm lint`、`git diff --check`。
-- `pnpm verify:all` 新增 `acceptance` 阶段（本地统一链），CI 由同一提交的 `gate` 承担最终验收。
+- `pnpm verify:all` 新增 `acceptance` 与 `acceptance-test` 两步（本地统一链），CI 由同一提交的 `gate` 承担最终验收。
 
 ## 验收与验证
 
@@ -96,4 +96,4 @@ Stage 5F 自身的验收门禁（5F-G01–G08）必须逐项成立，证据写�
 
 ## 收尾
 
-全量交付提交维护者审查；Stage 6 Readiness 以 `ACCEPTED WITH LIMITATIONS`（设计完成、运行取证在 Stage 6）为目标结论。未经维护者授权不 commit / push / 冻结新版本 / 启动 Stage 6。
+维护者已接受 5F 主体成果，结论为 PASS WITH LIMITATIONS。5F-A 至 5F-F 六个工作包已交付，其中五个分片保存验收用例，5F-F 交付七阶段实施计划。Stage 6 需另行授权。

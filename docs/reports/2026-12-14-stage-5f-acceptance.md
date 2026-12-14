@@ -13,11 +13,11 @@ result: pass-with-limitations
 
 ## 范围与结论
 
-**Stage 5F 全量验证与验收设计已交付，建议 PASS WITH LIMITATIONS，提交维护者审查。** 本轮按授权只做验收设计、计划编制与必要的验收治理工具：建立统一验收模型与机器可读登记，覆盖 21 Delta、77 产品 INV（64 RETAIN / 12 AMEND / 1 REPLACE）、6 工程 INV、86 需求与验收 ID（12 PRD / 29 FR / 23 NFR / 22 AC）、25 VOR、X01–X13 与 15 条分域 AC；交付 Host/平台矩阵、工程门禁规格、Stage 6 实施计划与 5F-A–5F-F 分册。
+**Stage 5F 全量验证与验收设计已交付，维护者已签认主体提交 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e`，结论 PASS WITH LIMITATIONS。** 本轮按授权只做验收设计、计划编制与必要的验收治理工具：建立统一验收模型与机器可读登记，覆盖 21 Delta、77 产品 INV（64 RETAIN / 12 AMEND / 1 REPLACE）、6 工程 INV、86 需求与验收 ID（12 PRD / 29 FR / 23 NFR / 22 AC）、25 VOR、X01–X13 与 15 条分域 AC；交付 Host/平台矩阵、工程门禁规格、Stage 6 实施计划与 5F-A–5F-F 分册。
 
-**5F-G01–G08 全部成立；维护者审查与 Stage 6 授权为后续动作**：分母完整且零孤立义务，用例可判定，展开完整，安全负路径与真实平台责任有入口，无合同漂移/覆盖缩减/证据升级，Stage 6 可执行，文档与新增门禁全绿，新门禁负例自证。
+**5F-G01–G08 全部成立；Stage 6 启动仍需单独授权**：分母完整且零孤立义务，用例可判定，展开完整，安全负路径与真实平台责任有入口，无合同漂移/覆盖缩减/证据升级，Stage 6 可执行，文档与新增门禁全绿，新门禁负例自证。
 
-**本报告不产生运行认证**：Stage 6 未启动，全部用例 `target_status=pending`，25 项 VOR 的 6 执行责任保留，EXP-03B FAIL、SG-03 状态反例、X13 静态限制、TUI 来源未证与平台矩阵 NOT_RUN 原样保留。
+**本报告不产生运行认证**：Stage 6 未启动，全部用例 `target_status=pending`，25 项 VOR 的 Stage 6 执行责任保留，EXP-03B FAIL、SG-03 状态反例、X13 静态限制、TUI 来源未证与平台矩阵 NOT_RUN 原样保留。
 
 ## 验证环境
 
@@ -73,8 +73,8 @@ result: pass-with-limitations
 | 5F-G03 展开完整 | PASS | expansion 检查覆盖 64 RETAIN、15 分域 AC、6 工程 INV |
 | 5F-G04 安全与真实责任 | PASS | X01/02/13、旧权限隔离、无残留增权、跨 Host、恢复有专项；5F-D 区分共享逻辑/平台义务/Host 独有 |
 | 5F-G05 无漂移/缩减/升级 | PASS | 冻结正文与 ADR 正文零改动；target_status=pending；无 SUPPORTED |
-| 5F-G06 Stage 6 可执行 | PASS | 6 阶段、顺序、模块职责、测试设施、并行边界、退出条件与发布前路径 |
-| 5F-G07 文档门禁 | PASS | docs/format/agents/resources/lint/diff 全绿（保留既有 4 项手动测量 warning） |
+| 5F-G06 Stage 6 可执行 | PASS | 7 个阶段（S6-0 至 S6-6）、顺序、模块职责、测试设施、并行边界、退出条件与发布前路径 |
+| 5F-G07 文档门禁 | PASS | docs/format/agents/resources/lint/diff 全绿（保留既有 4 项手动测量与 2 项 lint warning） |
 | 5F-G08 新门禁自证 | PASS | `acceptance:test` 负例逐类拒绝；`verify:all` 已接线 |
 
 ### 独立复核
@@ -86,7 +86,7 @@ result: pass-with-limitations
 | F-01 5F-E 分册残留“等待裁决 / 仅余 14 个 error” | 已按门禁修复后的实测重写结论、规则冲突与收尾段 |
 | F-02 12 条义务目标合同与冻结 5E 投影不一致 | 已按冻结投影改正（NFR-007、NFR-LOCAL-008 → TGT-HOST；AC-LOCAL-004/005/006/007 → IDENTITY/AUTHORITY/DISTRIBUTION/HOST；6 条工程 INV → TGT-ENG），并新增门禁 `frozen-projection` 检查逐条比对冻结追踪投影，防止再次漂移 |
 | F-03 验收模型 inherited 规则与门禁口径冲突 | 模型 §3、§5 已补充 6 条工程 INV 的展开与 inherited 规则 |
-| F-04 报告引用未定义门禁 ID、planned 并集计数、ACC-GOV-005 悬空 planned | 已限定为 5F-G01–G08 并写明后续动作；planned 并集改为 31；ACC-GOV-005 删除已存在的 planned_implementation |
+| F-04 报告引用未定义门禁 ID、planned 并集计数、ACC-GOV-005 悬空 planned | 已限定为 5F-G01–G08 并写明后续动作；planned 并集终值为 30；ACC-GOV-005 删除已存在的 planned_implementation |
 | F-05 trace 文档 LaTeX 转义残留 | 已改为行内代码 `pnpm acceptance:check` |
 | F-06 model.json 悬空 `$schema` | 已删除该字段 |
 | F-07 Stage 6 计划缺 VOR-04 | S6-2 退出条件与串行边界已补 VOR-04 的 WorkspaceKey 授权独立责任 |
@@ -94,7 +94,7 @@ result: pass-with-limitations
 | N-01 主计划/报告 inherited 表述未含工程 INV | 两处已改为“RETAIN INV / 分域 AC / 工程 INV 展开用例” |
 | N-02 门禁 expansion 提示未列工程 INV | 错误提示已改为“RETAIN / domain-AC / engineering expansion case” |
 
-复核的保留限制不变：5F 无运行证据；`acceptance:check` 本轮只接入本地 `verify:all`，CI `gate` 未执行；冻结字节一致与人工复核类检查（分域 AC 的 AS-IS 合同、冻结目标正文）仍为人工结论。
+复核的保留限制不变：5F 无运行证据；`acceptance:check` 与 `acceptance:test` 本轮只接入本地 `verify:all`，CI `gate` 未执行；冻结字节一致与人工复核类检查（分域 AC 的 AS-IS 合同、冻结目标正文）仍为人工结论。
 
 ### 合并前复查
 
@@ -105,17 +105,17 @@ result: pass-with-limitations
 
 ### 冻结输入完整性
 
-本轮改动仅限 `docs/plans/active/`、`docs/reports/`、`docs/reviews/`（复核）、`docs/development/verification-gates.md`、`scripts/acceptance/`、`scripts/check-acceptance.mjs`、`tests/check-acceptance.test.mjs`、`scripts/engineering/task-registry.json`、`scripts/verify-all.mjs`、`package.json` 与两个目录索引。15 份冻结目标、ADR 正文、现行合同、需求与生产/测试源码无修改；新增测试文件不属于对既有测试的改写。无未裁决的合同漂移，未提交或推送。
+主体提交改动仅限 `docs/plans/active/`、`docs/reports/`、`docs/reviews/`（复核）、`docs/development/verification-gates.md`、`scripts/acceptance/`、`scripts/check-acceptance.mjs`、`tests/check-acceptance.test.mjs`、`scripts/engineering/task-registry.json`、`scripts/verify-all.mjs`、`package.json` 与两个目录索引。15 份冻结目标、ADR 正文、现行合同、需求与生产/测试源码无修改；新增测试文件不属于对既有测试的改写。主体提交已进入 develop，无未裁决的合同漂移。
 
 ### Stage 6 Readiness
 
 - 实施计划给出 S6-0 至 S6-6 的分期、顺序、模块职责（domain/application/authority/execution/features/adapters/hosts/distribution）、测试设施与阶段退出条件，可直接承接 25 项 VOR 与 X01–X13。
-- 每项 VOR 的 5F 验收入口、平台/发布阻塞与 6 执行责任在登记与分册中可查；X01/02/13 与三态授权、原生等价、真实平台责任均有可判定用例。
-- Readiness 结论：**READY FOR MAINTAINER REVIEW**；Stage 6 启动仍需维护者单独授权，生产实现与真实运行取证未开始。
+- 每项 VOR 的 5F 验收入口、平台/发布阻塞与 Stage 6 执行责任在登记与分册中可查；X01/02/13 与三态授权、原生等价、真实平台责任均有可判定用例。
+- Readiness 结论：**S6-0 READY，待授权**；Stage 6 启动仍需维护者单独授权，生产实现与真实运行取证未开始。
 
 ## 限制与未验证项
 
-- 本轮无数值运行证据：全部用例 `pending`，不存在目标行为的 pass/partial；287 条用例的真实执行、证据归档与状态回填属 Stage 6。
+- 本轮无目标行为运行证据：全部用例 `pending`，不存在目标行为的 pass/partial；按 `implementation_stage` 分为 5F 静态 12、Stage 6 实施 246、CI 22、发布 7。执行阶段与证据等级分别统计，后续运行结果独立登记。
 - 25 项 VOR 全部保留运行责任；EXP-03B 异常撤除仍为 FAIL，SG-03 状态虚报、V2 Session 关联缺失、V3 旧策略写入后停测仍为反例；X13 仅源码静态路径。
 - CLI 默认只认证 Native；唯一 CLI Enhanced 目标为 `CT-cli-linux-alpha4`，依据 ADR-0063 第 7 项（Enhanced Desired Mode 与重启引导入口只在 Web/Desktop/TUI 提供）。若维护者要求 CLI×Enhanced 全矩阵，需另行裁决后新增目标。
 - 平台与 Host 矩阵为认证目标声明，不是运行结果：Darwin/Linux/Windows 原生 lane、Desktop/TUI 真实交互、Windows B/C、WSL、真实 SSH 与 TUI npm 制品来源映射均 NOT_RUN 或 UNVERIFIED。
@@ -125,7 +125,4 @@ result: pass-with-limitations
 
 ## 后续事项
 
-1. 维护者审查本报告、四份分册、验收模型与登记；如有合同层面异议，按最小 ALIGN 处理，不改冻结正文。
-2. 审查通过后另行授权 Stage 6；Stage 6 按计划执行用例、归档证据并把 `target_status` 由 pending 更新为带身份的结论，禁止无证据改状态。
-3. 发布前以同一提交 CI `gate`、双制品 packed、能力注册表六关与认证矩阵共同判定；未运行必需项不得进入支持声明。
-4. 未经授权不 commit / push / tag / release，不启动 Stage 6，不冻结新的架构版本。
+维护者另行授权后，按[实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)进入 S6-0。执行结果按[证据合同](../plans/active/2026-12-14-stage-5f-acceptance-model.md#4-证据合同)独立记录。重构验收、后续兼容适配与最终发布验收分别判定。
