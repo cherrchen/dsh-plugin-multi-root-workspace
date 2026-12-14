@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-13
-source_sha256: 508c66b0ac852041acdc2d0e305e6e78de757405d4e0b5b38e5baa8482f320cb
+source_sha256: e28a3dd47adf2ebdd2f05f582a23fd367e7fa8056648dc2791a21f44d2195f62
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [RB-025 Full design review, freeze candidates and 5F readiness](./2026-12-14-stage-5e-full-acceptance.md)
 - [RB-024 Protection lifecycle and full design review (approved in RB-025)](./2026-12-14-stage-5e-protection-lifecycle-align.md)
 - [RB-023 VOR-03 evidence accepted](./2026-12-14-stage-5e-vor-03-final-poc.md)
 - [RB-022 Path authorization, VOR-03 and Stage 5F readiness](./2026-12-14-stage-5e-path-and-composition-review.md)

@@ -17,6 +17,7 @@ date: 2026-12-13
 
 ## 文档索引
 
+- [RB-025 全量设计最终验收报告、冻结候选与 5F Readiness](./2026-12-14-stage-5e-full-acceptance.md)
 - [RB-024 保护生命周期合同复判与集中 ALIGN（RB-025 已批准）](./2026-12-14-stage-5e-protection-lifecycle-align.md)
 - [RB-023 VOR-03 实验证据已接受](./2026-12-14-stage-5e-vor-03-final-poc.md)
 - [RB-022 路径授权、VOR-03 复判与 Stage 5F Readiness](./2026-12-14-stage-5e-path-and-composition-review.md)

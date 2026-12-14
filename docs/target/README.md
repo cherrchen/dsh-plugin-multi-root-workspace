@@ -23,6 +23,7 @@ Stage 5E 的 TO-BE 草案。现行行为、实现与支持范围仍由原目录�
 - [追踪矩阵](../plans/active/2026-12-12-stage-5e-trace.md)
 - [设计义务](../plans/active/2026-12-12-stage-5e-obligations.md)
 - [分期范围清单与执行依赖矩阵](../plans/active/2026-12-13-stage-5e-scope.md)
+- [RB-025 全量设计最终验收报告、冻结候选与 5F Readiness](../reports/2026-12-14-stage-5e-full-acceptance.md)
 - [RB-024 保护生命周期合同复判与集中 ALIGN（RB-025 已批准）](../reports/2026-12-14-stage-5e-protection-lifecycle-align.md)
 - [RB-023 VOR-03 实验证据已接受](../reports/2026-12-14-stage-5e-vor-03-final-poc.md)
 - [RB-022 路径授权、VOR-03 复判与 Stage 5F Readiness](../reports/2026-12-14-stage-5e-path-and-composition-review.md)
