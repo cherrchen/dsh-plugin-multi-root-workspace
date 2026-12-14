@@ -92,5 +92,6 @@ root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0
 - **投影链是整条注入链**：0.3.0 起 `SessionProjectionRegistry` 需要 `sessionData`，而 `systemPrompt`/`sandboxPolicy`/`fs`/`tools` 都间接依赖它。任何测试或探针栈只 mount 投影而不 mount provider，会让后面所有服务静默不激活（表现为 `ctx.tools`/`ctx.fs` 为 undefined，而不是投影报错）。
 - **派生类的构造器长度不可用于代际探测**：`ArraySessionData.length === 0`；要用未派生基类 `ReadonlyArraySessionData.length`。
 - **SSH 隔离 Context 要补 provider**：与上游 `dsh-ssh` helper 相同，挂 `PersistedSessionDataService`；缺失时不会报错，而是 `SandboxPolicyService` 永不激活、远端栈打不开。
+- **可选 SSH peer 会把新世代的依赖带进旧 profile**：pnpm 按 peer 并集自动安装可选 SSH 包时选到最新版；0.3.0 的 SSH 包 peer 依赖 `dsh-session-data-persisted`，后者又依赖 `dsh-error`，于是 0.2.x 及更早的 profile 里会出现 0.3.0 的这两个包。它们不会执行，但若参与兼容判定会把统一安装误判为 `mixed` 并使插件拒绝启动。`dsh-error` 与 `dsh-session-data-persisted` 因此不进入 `CORE_PACKAGES`（见 `src/compat/dsh-version.ts` 的说明）；这是发布侧的既有限制，不改变运行时行为。
 - **OPS 不随 0.3.0 扩展**：`opsCompatibilityRelease` 只认 `0.2.*`；0.3.0 宿主的 OPS 行 inert，测试必须按发布门禁。
 - **沙箱内跑测试的既有噪声**：本会话 Host 自身处于 DSH 沙箱时，共享 Registry 的核内 IPC 按设计拒绝 sandboxed peer，`registry*`、`skills-*`、`authority-boundaries`、`b9-review-regressions`、`remote-*` 的 follower 用例会以 `contended`（期望 `follower`）失败；这是仓库既有环境限制，需由未沙箱化的 CI 复验。
