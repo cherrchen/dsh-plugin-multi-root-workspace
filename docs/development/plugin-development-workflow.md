@@ -228,7 +228,7 @@ dsh --profile web --dump-config     # 应看到两行 disabled + 十行 insert
 
   最后两步在 CI 里无所谓（每次都是干净 checkout），在本地则**会连同你对这三个文件的未提交修改一起抹掉**——先提交或 stash。
 
-  重指还把 probe overrides 收窄到目标发布真正携带的包：命名依据是目标 `dsh-base` 的 umbrella 依赖列表加上重指后的 manifest 声明，目标未发布的包不写 override。否则旧 lockfile 里上一个（更新的）发布解析出的 peer 边会让 pnpm 去解析目标从未发布的版本（典型：`0.2.2-alpha.2` 早于 `@deepseek-ai/dsh-error` 的首次发布），并以 `ERR_PNPM_NO_MATCHING_VERSION` 失败。lockfile 保留不动：旧解析同时给旧目标提供 SSH 包与传递 peer（typecheck 需要），这正是历史车道的行为。
+  重指只为**晚于目标发布**的包省略 probe override（当前只有 `@deepseek-ai/dsh-error`：首个受支持发布是 `0.2.2-rc.2`，更早的发布里它不存在，旧 lockfile 的 peer 边会让 pnpm 去解析 `<name>@<target>` 并以 `ERR_PNPM_NO_MATCHING_VERSION` 失败）。其余名字一律保留 override：上游包的范围（例如 `^0.1.7-alpha.1`）会接纳同线更晚的 rc，省略 override 会让探测树解析到 rc 而宿主是 alpha（`0.1.7-alpha.1` 车道的 `agent-preset-*` 就这样漂到 `rc.2`，agent 没有工具而 journey 失败）。省略判据是包的首个受支持发布（`PACKAGE_RELEASE_FLOORS`），不是从 `dsh-base` 依赖里猜的图；lockfile 保留不动，它的旧解析继续提供旧目标 typecheck 需要的 SSH 包与传递 peer。
 
   全绿之后才人工把版本加入 `SUPPORTED_DSH_RELEASES` 并同步 `peerDependencies`，最后 `pnpm compat:check`。**"CI 通过"不等于"支持该版本"**：绿灯是证据，不是授权。
 - `upgrade.yml` 不维护手写包名清单：`scripts/upgrade-dsh.mjs` 从 `package.json` 枚举所有直接 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 依赖，统一重指并可输出每个包**实际解析到**的版本（`--print-installed`）。新增直接 DSH 依赖不需要另外修工作流。
