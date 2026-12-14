@@ -8,9 +8,17 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
-## [0.1.27] - 2026-12-14
+## [0.1.28] - 2026-12-14
 
-本版把精确支持合同推进到 DSH `0.3.0` 线：`0.3.0-alpha.1` 与 `0.3.0-rc.1` 同时纳入支持矩阵（31 个精确发布，SSH 支持矩阵 10 个，Auto Review 联合集合 16 个），开发 pin 前移到 `0.3.0-rc.1`（cordis `4.2.0`、schemastery `3.20.0`）。上游把工具执行对象的目标字段由 `environment` 改名为 `host`，并把 Session 状态迁入 `ctx.sessionData`；插件以结构探针同时接受新旧两代字段拼写，并按三代公开读取表面读取目录代际，非本地工具派发继续 fail-closed 拒绝，附加根指令的目录代际归因与 Auto Review 上下文保持原语义。没有配置格式、协议或默认行为层面的不兼容变更：OPS 适配仍只覆盖 `0.2.*`，SSH 仍为实验性、默认关闭，未启用 SSH 时行为与 `v0.1.26` 相同。
+### Changed
+
+- **精确支持 DSH `0.3.0-rc.2`**：支持合同扩至 32 个精确发布，开发 pin 与全部 DSH peer 前移到 `0.3.0-rc.2`（cordis `4.2.0`、schemastery `3.20.0`）。上游 `rc.1 → rc.2` 是文档体系重组与 Computer Use 转正，插件消费的服务端接缝只有 `dsh-agent-loop` 的声明式 `agents` 配置由加载即拒改为接受并给一次 warning（插件运行时不配置 loop），其余为注释、CUA profile 迁移或逐字节相同；因此不新增适配分支，也不改 `cordis.patch.yml`、依赖图或默认行为。
+
+- **SSH 支持矩阵与 Auto Review 联合集合同步前移**：SSH 地板扩至 11 个发布（四个 SSH 包与 rc.1 逐字节相同，按同一验收子集复跑）；Auto Review 联合集合扩至 17 个精确发布，current 编译 pin 前移到 `0.3.0-rc.2`，reviewer 源码仍未变、不重新冻结。CUA 转正新解析的 15 个传递包补齐发布年龄豁免，`upgrade-dsh` 的 workspace-only probe overrides 不进入提交。
+
+- **CHANGELOG 格式统一**：每个版本条目只保留变更小节（Added／Changed／Fixed，不兼容变更另起独立小节），版本行与第一个变更小节之间不再写版本说明段落；历史条目一并清理，中英两份逐条对齐。
+
+## [0.1.27] - 2026-12-14
 
 ### Changed
 
@@ -19,8 +27,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **工具执行目标改名与 Session 状态迁移的结构适配**：`dsh-tools` 把 `ToolExecution` / `ToolCallParent` / `ToolDefinition` 的执行目标由 `environment` 改名为 `host`（错误码与错误类同步改为 `HOST_*` / `*Host*Error`），插件改为双拼写结构探针，非本地工具派发在 `aroundTool`、`tools.guard` 与 Review 上下文构建处继续 fail-closed 拒绝，不会因旧字段名恒假而静默放行。Session 状态迁入 `ctx.sessionData` 后，目录代际读取改走三代表面探测（快照 `meta.stateVersion` → 缓存读 → 旧 `checkpoint()`），无法读取时退回链尾比较；测试栈、SSH 隔离 Context 与 Auto Review 上下文按新的 provider 注入链挂载。
 
 ## [0.1.26] - 2026-12-07
-
-本版是 `0.1.26` 线的首个稳定版，收束 `0.1.26-beta.1`–`v0.1.26-beta.3` 的全部内容。Windows Host 个人 SSH 以实验性、默认关闭的形态进入稳定发布：可选择 Windows OpenSSH 或 WSL2 发行版后端，设置内可枚举已安装发行版并引导部署受版本锁定的 Bridge；Windows 个人配置、绑定与凭据使用受保护 NTFS I/O。精确支持合同推进到 DSH `0.2.3-alpha.4`（29 个精确发布，SSH 支持矩阵 8 个，Auto Review 联合集合 14 个），新 Session 运行时拆包只影响测试夹具，非本地工具派发在插件围栏外 fail-closed 拒绝。Windows WSL 直接接入同时修复 npm 符号链接解析与已记录发行版无法重新部署的问题；Windows 个人 SSH 存储首次启动与旧默认位置迁移修复一并保留。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，未开启 SSH 时行为与 `v0.1.25` 相同。Windows 发起端的 W4/W5 阶段判定为 PASS，但 Electron、macOS/ARM64 与独立 installed OS 进程等矩阵仍为 NOT_RUN，Windows 远端目标仍不支持；证据与限制见[交付报告](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md)与[WSL 直接接入计划](./docs/plans/active/2026-12-06-windows-wsl-direct-init.md)。各 beta 的逐项预发布说明保留在下方条目。
 
 ### Added
 
@@ -36,8 +42,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **WSL Bridge 引导失败**：npm 入口先经 `realpath` 解析再执行规范文件校验；已记录的发行版保留重新部署入口，重装或损坏后可从设置修复。
 
 ## [0.1.26-beta.3] - 2026-12-06
-
-本版是 `0.1.26` 线的第三个 beta，内容集中在 Windows 的 WSL 发起端：从设置里直接枚举已安装发行版、两级选择，并由 Host 引导部署受保护 Bridge，不再要求先跑脚本再手写 profile。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，精确支持合同（29 个精确发布）与上游运行时矩阵不变。
 
 ### Added
 
@@ -81,8 +85,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.25] - 2026-11-30
 
-本版是 `0.1.25` 线的首个稳定版，收束 `0.1.25-beta.1`–`0.1.25-beta.4` 的全部内容，并并入发布前最后一笔客户端改动（PR [#85](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/85)）：Files 页签可以浏览、预览、下载与搜索已授权的 SSH 远端 Workspace Root，四项文件能力都按绑定开启、默认关闭，绑定时用同一个 **工作区文件功能** 开关一次声明四项 `stable-path` 部署断言；SSH 依赖修复拆成安装／升级与重启两阶段，Desktop 启动器协议升到 v2；远端文件行获得与本地附加根对齐的原生风格菜单、服务端绝对路径复制与侧栏／浮窗预览目的地；插件管理器显示插件图标。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端文件能力按绑定默认关闭且各自 fail closed，精确支持合同仍为 27 个精确发布（其中 SSH 浏览矩阵为 `0.2.2-rc.1`–`0.2.3-alpha.2` 共 6 个版本）。各 beta 的逐项预发布说明保留在下方条目。
-
 ### Added
 
 - **Files 页签浏览已授权的远端 Workspace Root（按绑定开启，默认关闭）**：登记成功的 SSH 绑定可作为一类根出现在根切换菜单，与主根、本地附加根共享同一棵 fork 树的接管与展开／滚动语义；开启方式是该绑定的 **在文件中列出（稳定的 SFTP 路径）** 选项，只有同时允许 `read` 时可用，并声明一项部署断言（浏览期间不可信进程无法替换该根、其祖先或根下目录）。Helper 绑定在对象校验之外追加一次独立的 SFTP v3 路径校验，绝不复用对象授权；Broker 没有目录流时 fail closed。远端树只读、按需列举：符号链接置换、根重定向与非规范路径在列举前被拒绝，单目录错误以行内错误呈现而不清空整棵树；Host 侧 `remoteFiles.list` 以显式 UI 只读目的在 SSH I/O 前后各做一次有序准入，预算为 4 并发零排队、12 秒含准入、17 个稳定错误码，浏览授权以不产生任何远端 I/O 的元数据租约失效。
@@ -108,8 +110,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.25-beta.4] - 2026-11-29
 
-本版是 `0.1.25` 线的第四个 beta，两条用户可见改动都落在个人 SSH 远端环境上。其一，SSH 依赖的修复拆成**安装／升级**与**重启**两个阶段：新增用户显式触发、请求体为空的固定端点 `sshDependencyInstall`，Host 每次从当前精确版本与 `SUPPORTED_SSH_RELEASES` 重新推导目标，只写当前 Profile 的四个固定 SSH 包，任何写入都统一进入「需要重启」而不做热激活；Host 升级后遗留的旧版依赖现在有明确的「升级 SSH 运行时」引导，「稍后」按 Profile、Host 版本与四包状态记忆，Desktop 启动器协议升到 v2，把 `install` 与 `restart` 拆成彼此独立的能力。其二，Files 页签的 SSH 远端行获得与本地附加根对齐的浏览能力：原生风格行菜单与远端绝对路径复制、开启预览后可「在侧栏打开／在浮动面板打开」，以及两个各自独立的默认关闭部署断言——`fileDownload: 'stable-path'` 的有界下载与 `fileSearch: 'stable-path'` 的根内有界文件名／路径搜索；两者都要求既有的 `read` + `directoryListing`，既不从预览继承，也互不继承。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览、预览、下载与搜索均按绑定默认关闭，精确支持合同仍为 27 个精确发布。
-
 ### Added
 
 - **SSH 依赖的一键安装、修复与升级（Host 支持时）**：新增固定端点 `sshDependencyInstall`——请求体为空且 strict，调用方不能传包名、版本、argv、shell 命令、Profile、home 或 cwd；Host 每次从可信 `profileContext`、当前 compat release 与 `SUPPORTED_SSH_RELEASES` 重新推导目标，JavaScript CLI 入口由当前 Host 运行时启动（不依赖 PATH 中的 `node`），先核对 `dsh --version`，再以结构化 argv 执行一次 `dsh plugin --profile <name> add --save-exact <四个固定包>@<Host 精确版本>`。同一目标的并发调用合并、不同写入串行化；版本预检与写入各有五分钟上限；CLI 在 POSIX 上以独立进程组启动，超时先向整个进程组发 SIGTERM 并关闭捕获管道、两秒后升级 SIGKILL，终端中断同样转发进进程组。真正写入后不做热激活，结果一律是 `restart-required`；四包已对齐但当前进程尚未加载时也返回 `restart-required`。结果只含 `ready | restart-required` 与新的依赖视图，包管理器输出在 Host 内有界捕获，原始输出、环境变量与完整日志不进入面板响应。`ssh-deps-missing`、`ssh-deps-partial` 与 `ssh-deps-version` 现在可以一键安装／修复／升级；`ssh-deps-private`、`ssh-deps-resolution`、`ssh-host-unsupported` 与 `ssh-host-platform` 不提供一键按钮。
@@ -133,15 +133,11 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.25-beta.3] - 2026-11-28
 
-本版是 `0.1.25` 线的第三个 beta，只扩大 SSH 远端文件预览的宿主覆盖范围：`sftp-binary-v1` 预览能力原先只在 DSH `0.2.3-alpha.2` 上签发，现在与 SSH 远端浏览共用同一份精确支持矩阵（`0.2.2-rc.1`–`0.2.2-rc.5` 与 `0.2.3-alpha.2` 共 6 个版本），因此在 `0.2.2` 线的受支持宿主上，已开启预览的绑定也能打开远端文件，不必先升级到 `0.2.3`。版本门直接读取 `SUPPORTED_SSH_RELEASES`，不再维护第二份预览版本表；SSH 浏览地板以下的宿主本来就不能选择远端根，行为不变。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览与预览按绑定默认关闭，精确支持合同仍为 27 个精确发布。
-
 ### Changed
 
 - **预览能力的宿主范围与 SSH 浏览矩阵对齐**：`remoteFilePreviewTransport()` 改为直接读取 `SUPPORTED_SSH_RELEASES`，拒绝条件只剩「宿主版本不在该列表」；签发范围按每个受支持版本的真实内容链路补证（同一打包产物在六个版本上各 25/25 通过，详见计划的审查补证节），因此 `0.2.2-rc.1`–`0.2.2-rc.5` 上的远端文件行不再保持惰性，`0.2.3-alpha.2` 的行为不变。设置项、绑定摘要、读取协议、2 MiB 上限、只读边界与默认开关都没有变化。
 
 ## [0.1.25-beta.2] - 2026-11-27
-
-本版是 `0.1.25` 线的第二个 beta：Files 页签里的 **SSH 远端普通文件行现在可以打开只读预览**——按绑定额外开启、默认关闭，插件自有的 Viewer 对齐宿主文档预览的外观与操作（路径头、Markdown/代码/纯文本视图、源码行号与复制、刷新与可拖宽的目录导航），内容经单一严格的 `remoteFiles.read` 一次性完整读取、由 Connection 二进制附件承载，不落盘、不进入资源流，也不提供编辑、回写、下载、文件监视、搜索或「在应用中打开」。预览只对普通文件开放，超过 2 MiB 整份拒绝而不截断，Markdown 走安全白名单子集，二进制类型只显示元数据；旧版宿主不签发预览能力，文件行保持惰性，设置可以先保存、升级后无需重新勾选。没有配置格式、协议或默认行为层面的不兼容变更：SSH 仍为实验性、默认关闭，远端浏览与预览都按绑定默认关闭，精确支持合同仍为 27 个精确发布。
 
 ### Added
 
@@ -153,8 +149,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **远端文件行的预览端口接线**：`WorkspaceFilesProvider` 的可选 `preview` 端口在预览能力可用时把远端普通文件行路由到插件自有 Viewer；本地主根与本地附加根的打开路径、错误码与退化行为完全不变，未接线、能力缺席或宿主版本不支持时行为与 `v0.1.25-beta.1` 相同。
 
 ## [0.1.25-beta.1] - 2026-11-26
-
-本版是 `0.1.25` 线的第一个 beta：Files 页签现在可以像浏览本地附加根一样逐层浏览**已授权的 SSH 远端 Workspace Root**——按绑定开启、默认关闭，远端树只读且不做文件监视、搜索、预览或「在应用中打开」，每次列举在 SSH I/O 前后各做一次有序准入；文件树同时重构为按 Provider 分派的三类根实现，本地根的调用拼写、错误码与退化行为保持不变。另修复从 Files 根切换菜单打开的「管理工作区目录」对话框在开启远端模式时丢失远端添加入口，以及高延迟链路上 `remote_copy` 已提交的复制留下 staging 残留。没有配置格式、协议或默认行为层面的不兼容变更；SSH 仍为实验性、默认关闭，远端浏览按绑定默认关闭，精确支持合同仍为 27 个精确发布。
 
 ### Added
 
@@ -171,8 +165,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **高延迟链路上 `remote_copy` 会把已提交的复制留成 staging 残留**：清理路径原先共享同一个从首次调用起算的 1 秒窗口，`verify` 内的句柄关闭与 `finish` 的 closeHandle 可能在 publish 的清理运行前把它耗尽；真实 WAN RTT 下 `remove()` 见到 `remaining <= 0` 即按 `transfer-timeout` 收尾，已提交的复制留下 `.dsh-staging-<id>`。现在每次清理调用各自拥有 1 秒有界窗口（清理调用在结构上有限），本地与低延迟行为不变；真实 VPS 上 11 个残留失败全部转通过，`remote-copy` 系 61 个用例保持通过。
 
 ## [0.1.24] - 2026-11-24
-
-本版是 `0.1.24` 线的首个稳定版，收束 `0.1.24-beta.1`–`0.1.24-beta.6` 的全部内容：个人 SSH 远端环境以实验性、默认关闭的形态进入发布包，含连接与 Workspace Root 绑定管理、`remote_copy` 与 `remote_bash` 两个远端工具及它们的参数校验、失败文案与输出预算、SSH 依赖修复引导与 Helper 安装诊断、随包发行的 `install-ssh-deps` 依赖安装命令与 Desktop 一键安装入口；精确支持合同推进到 DSH `0.2.3-alpha.2`（27 个精确发布），Registry/scope 身份改用 Session 原始目录，并同步客户端复刻与 Auto Review 双 cordis 根探测；另含 Workspace Folders 对话框附加根列表滚动修复、DSH Desktop 转发流的 BoringSSL PSK 回退，以及活跃 SSH 连接下卸载插件导致 Host 退出的修复。没有不兼容变更；未开启 SSH 时行为与 `v0.1.23` 相同。`0.2.3-alpha.1` 不受支持：其已发布版本无法启动。各 beta 的逐项预发布说明保留在下方条目。
 
 ### Added
 
@@ -207,8 +199,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.24-beta.6] - 2026-11-24
 
-本版是 `0.1.24` 线的第六个 beta，把开发树与精确支持合同推进到 DSH `0.2.3-alpha.2`（27 个精确发布），并适配上游新的 Session workspace root：插件以 Session 的原始目录作为全部 Registry/scope 身份，不再跟随有效工作目录；同时同步 Files 页头与 open-in-app 的客户端复刻、为 Auto Review 增加双 cordis 根探测，并为 0.2.3 线启用 Node `24.22.3` 车道。`0.2.3-alpha.1` 不受支持：其已发布版本无法启动。已保存的 SSH 连接与配置沿用原样，SSH 仍为实验性、默认关闭。
-
 ### Changed
 
 - **精确支持 DSH `0.2.3-alpha.2`**：支持合同、全部 DSH peer、开发 pin、SSH 地板与 Auto Review 联合合同（12 个精确发布）一并前移到 alpha.2；上游 `engines` 要求 Node `^24.22.3 || >=26.13.1`，0.2.3 车道改用 Node `24.22.3`。`0.2.3-alpha.1` 排除在合同之外：其发布包仍 pin cordis 4.1 / loader 1.1，而源码已使用 4.2 根符号与 loader 1.2 导出，`dsh --version` 会因缺少 `EntryValidationError` 导出而退出；alpha.2 补上 vendor 4.2 升级后才可启动。alpha.2 相对 `0.2.2-rc.5` 的 `src` 差异只在 app-boot profile resolver、boot/hmr manifest 与 ptc-runtime-node vm-modules 三处不涉及插件接缝的行，全部服务端接缝差异来自 `rc.5 → alpha.1` 源码，两个 tag 共用一份适配。
@@ -222,8 +212,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.24-beta.5] - 2026-11-24
 
-本版是 `0.1.24` 线的第五个 beta，收紧个人 SSH 两个远端工具的参数、失败文案与输出预算：`remote_copy` 的两端使用同一份定义，只有省略 `environmentId` 才表示本机，结构错误在任何 Registry 准入与 SSH/SFTP I/O 之前以带字段位置的 `invalid-arguments` 结束；可诊断的失败补充有界 `message`/`hint`，端点类错误列出与对端匹配的候选；`remote_bash` 默认每路只预览 64 KiB 输出，JSON 转义同样受该预算约束，结果逐流报告可证实的字节计数。没有配置或协议层面的不兼容变更，已保存的 SSH 连接沿用原配置；SSH 仍为实验性、默认关闭。
-
 ### Changed
 
 - **`remote_copy` 参数统一**：`from` 与 `to` 引用同一份端点定义 `{environmentId?, rootId, relativePath}`，只有省略 `environmentId` 才取 `local`，`null` 与空串是参数错误，远端端点必须显式给出环境 ID；本地主根写作 `local:primary`，附加根使用登记的 `aliasId`。工具广告的 schema 与 execute 边界校验来自同一份声明，缺字段、错误类型、未知字段与嵌套对象都在工具层以带字段位置的 `invalid-arguments` 结束，早于 Registry 准入与任何 SSH/SFTP I/O。工具描述与用户指南补充一次上传和一次下载示例，用户指南与技术参考同时记录单文件传输属性（目标以 0600 创建、不保留源 mtime 与执行位、目标存在即拒绝）与延后的元数据、覆盖与递归设计。
@@ -234,8 +222,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **输出预算与字节计数**：`remote_bash` 默认给 stdout 与 stderr 各 64 KiB 预览预算，原始窗口与 JSON 字符串内容分别受同一上限约束；`maxOutputBytes` 可在该流的部署上限内显式调节。结果逐流报告 `truncated`、`totalBytes` 与 `droppedBytes`；`droppedBytes` 扣除的是未进入预览的原始字节，涵盖上游丢头、UTF-8 尾部舍弃与 JSON 预算裁剪，无法核实时为 `null`。新个人 SSH 连接保留 stdout 1 MiB、stderr 256 KiB 的采集上限，已保存连接沿用原配置。
 
 ## [0.1.24-beta.4] - 2026-11-23
-
-本版是 `0.1.24` 线的第四个 beta，修复个人 SSH 活跃时卸载插件导致 Host 退出的问题，并把 SSH 依赖安装收敛为一条随插件发行的命令。没有配置或协议变更；SSH 仍为实验性、默认关闭。
 
 ### Fixed
 
@@ -248,15 +234,11 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.24-beta.3] - 2026-11-23
 
-本版是 `0.1.24` 线的第三个 beta，只修复 DSH Desktop 上登记远端目录失败：Electron 的 BoringSSL 不实现上游转发流固定的 GCM-PSK 套件，Host 在本地创建 TLS 上下文时报 `NO_CIPHER_MATCH`，目录核验与登记中断。插件在 BoringSSL 运行时只改写上游的那一次转发流调用，改用 AEAD 的 ChaCha20-PSK，并给 Helper 部署附加入口；plain Node Host 继续协商原套件，记录与已登记 Root 不变，桌面端旧 Helper 需重装一次。没有不兼容变更；未开启 SSH 时行为与 `v0.1.24-beta.2` 相同。
-
 ### Fixed
 
 - **DSH Desktop 登记远端目录时报 `NO_CIPHER_MATCH`**：Electron 的 BoringSSL 不实现上游 `@deepseek-ai/dsh-ssh` 为转发流固定的 `PSK-AES256-GCM-SHA384`，Host 在本地创建 TLS 上下文时就失败，目录核验与登记授权因此中断。插件现在在 BoringSSL 运行时把上游 `authenticateStream` 的那一次调用替换为 `ECDHE-PSK-CHACHA20-POLY1305`（AEAD 且带前向保密；只匹配精确参数形状，调用方自己的 cipher 排除项保持原样），并额外生成 `helper-entry-v3.mjs`，在加载上游 Helper 前给服务端 cipher 列表追加同一套件；`helper-entry.mjs` 保持 beta.2 的逐字节模板，记录的 `integrity`、`helperPath` 与 `bindingDigest` 都不变，plain Node Host 继续协商原套件，beta.2 回退仍可校验并启动。桌面端旧 Helper 缺 v3 入口时以 `helper-outdated` 提示重装，已登记 Root 无需重新登记；面板会原样透传该错误码。实现与备选方案见 [ADR-0051](./docs/decisions/ADR-0051-ssh-stream-psk-boringssl-fallback.md)。
 
 ## [0.1.24-beta.2] - 2026-11-23
-
-本版是 `0.1.24` 线的第二个 beta，只处理启用个人 SSH 后的依赖准备与 Helper 安装诊断。开启 SSH 时若当前 Profile 的四个 SSH 包未就绪，界面直接给出可复制的精确安装命令；Helper 安装失败会说明失败阶段、远端状态与下一步。没有不兼容变更；未开启 SSH 时行为与 `v0.1.24-beta.1` 相同。
 
 ### Added
 
@@ -268,8 +250,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **Helper 前置条件在首次远端写入前检查完**：远端必须是 Linux 或 macOS，Node.js ≥ 24.9.0 且为规范化绝对路径，npm 可运行，`$HOME` 与 `~/.dsh-helper/<版本>`（或最近的现存父目录）可写；远端 PATH 选中旧版 Node 时可在连接卡片的安装表单里指定新版 Node 的绝对路径。`npm install` 仍只执行一次且不重试，入口脚本以 0600 临时文件加原子改名部署，安装结果与 Host 登记结果分别确认。
 
 ## [0.1.24-beta.1] - 2026-11-22
-
-本版是 `0.1.24` 线的首个 beta 预发布：SSH 远端环境以实验性、默认关闭的个人模式进入发布包，另含 Workspace Folders 对话框附加根列表的滚动修复。没有不兼容变更；未配置附加根、未开启 SSH 时，行为与 `v0.1.23` 相同。
 
 ### Added
 
@@ -543,23 +523,17 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.4] - 2026-09-25
 
-在 `v0.1.3` 的精确 allowlist 契约不变的前提下，把受支持的上游运行时扩展到 `0.1.7-rc.2`；设计取舍仍见 [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md)。
-
 ### Added
 
 - **支持上游运行时 `0.1.7-rc.2`**。相对 `0.1.7-rc.1`，`confine`、指令渲染、session format 4、工具失败位、面板图标、当前会话目录、进程内启动和 bash 执行的形状都没变，适配层没有新分支。cordis 仍是 `~4.0.4`。`rc.1` 起的安装期 peer 门禁仍然要求这个精确版本出现在 `peerDependencies` 里。开发 pin 仍是 `0.1.5-rc.2`。
 
 ## [0.1.3] - 2026-09-24
 
-在 `v0.1.2` 的精确 allowlist 契约不变的前提下，把受支持的上游运行时扩展到 `0.1.7-alpha.2` 与 `0.1.7-rc.1`；设计取舍仍见 [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md)。
-
 ### Added
 
 - **支持上游运行时 `0.1.7-alpha.2` 与 `0.1.7-rc.1`**。相对 `0.1.7-alpha.1`，`confine`、指令渲染、session format 4、工具失败位、面板图标、当前会话目录、进程内启动和 bash 执行的形状都没变，适配层没有新分支。`0.1.7-rc.1` 起，`dsh plugin add` 会按 `peerDependencies` 拒绝不满足当前运行时的插件，所以这两项必须出现在精确 allowlist 里。开发 pin 仍是 `0.1.5-rc.2`。
 
 ## [0.1.2] - 2026-09-22
-
-在 `v0.1.1` 的精确 allowlist 契约不变的前提下，把受支持的上游运行时扩展到 `0.1.6-alpha.2` 与 `0.1.7-alpha.1`；设计取舍仍见 [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md)。
 
 ### Added
 
@@ -571,8 +545,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - **`0.1.6-alpha.2` 上已打开的会话被面板显示成「当前没有活动会话」**：该版本从 Session 目录快照删除了 `current`，当前会话改由主视图 `retain(..., { source: 'mainView' })` 持有，投影在目录行的 `retainedBy.mainView`。`src/compat/client-session.ts` 用结构探测同时认两种形状；目录有行但没有主视图时仍显示空态，不会把 `ids[0]` 当成当前会话。
 
 ## [0.1.1] - 2026-09-16
-
-`v0.1.0` 之后的**硬化批次（H1–H4）**：不新增面向使用者的"功能"，而是补齐跨进程、面板权威、上游兼容性与附加根指令四类边界。设计取舍见 [ADR-0007](./docs/decisions/ADR-0007-registry-authority-lease.md)、[ADR-0008](./docs/decisions/ADR-0008-panel-session-derived-authority.md)、[ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md)、[ADR-0010](./docs/decisions/ADR-0010-additional-root-instruction-scope.md)。
 
 ### 升级注意（不兼容变更）
 
@@ -612,8 +584,6 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 ## [0.1.0] - 2026-09-13
 
-首个发布版本：MVP 的三个里程碑（M1–M3）。
-
 ### Added
 
 - **插件骨架与组合方式（M1）**：以 bundle patch 替换上游 `fs-sandbox` 与 `sandbox` 两行 provider 并插入本插件的行（`bash-sandbox` 保持上游——bash 与 PTY 的 confinement 全部经 `ctx.sandbox`）。未配置附加根时行为与未装插件逐项一致；组合、disable/insert 时序与 provide 冲突三类结构性风险由差分测试钉住。
@@ -630,7 +600,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26
 [0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3

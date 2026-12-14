@@ -104,6 +104,8 @@ The `v0.1.1` hardening batch (**H1–H4**) landed on 2026-09-15 on `fix/v0.1.1-h
 
 `v0.1.27` ships exact support for DSH `0.3.0-alpha.1` and `0.3.0-rc.1` (31 exact releases, a ten-release SSH matrix, and a sixteen-release Auto Review joint set; dev pin `0.3.0-rc.1`, cordis `4.2.0`, schemastery `3.20.0`). It adapts the `dsh-tools` resolved-target rename (`environment` → `host`) and the Session-state move into `ctx.sessionData` with structural dual-generation probes, so the fail-closed non-local dispatch refusal and the directory-generation attribution survive on both generations; OPS stays `0.2.*`-only. No configuration, protocol, or default behavior changes: SSH remains experimental and off by default.
 
+`v0.1.28` ships exact support for DSH `0.3.0-rc.2` (32 exact releases, an eleven-release SSH matrix, and a seventeen-release Auto Review joint set; dev pin `0.3.0-rc.2`, cordis `4.2.0`, schemastery `3.20.0`). The upstream delta is a documentation reorganisation plus the Computer Use promotion; the only consumed seam that changes behavior is the `dsh-agent-loop` declarative `agents` config (accepted with a warning instead of rejected), which the plugin never configures, so no adapter branch was added. The CHANGELOG now lists each release's user-visible changes directly under the version heading, without a summary paragraph. No configuration, protocol, or default behavior changes: SSH remains experimental and off by default, and OPS stays `0.2.*`-only.
+
 The batch's four items:
 
 - **H1 (= M4) — one Registry Authority Process per store.** A store-wide kernel lease beside the JSON document; a contended process is fail-closed and takes over via `refresh()`. See `docs/decisions/ADR-0007-registry-authority-lease.md`.

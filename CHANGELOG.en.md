@@ -8,9 +8,17 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
-## [0.1.27] - 2026-12-14
+## [0.1.28] - 2026-12-14
 
-This release advances the exact-support contract to the DSH `0.3.0` line: both `0.3.0-alpha.1` and `0.3.0-rc.1` join the support matrix (31 exact releases, a ten-release SSH matrix, and a sixteen-release Auto Review joint set), and the development pin moves to `0.3.0-rc.1` (cordis `4.2.0`, schemastery `3.20.0`). Upstream renamed the resolved tool-execution target from `environment` to `host` and moved Session state into `ctx.sessionData`; the plugin probes both field spellings structurally and reads the directory generation through three public surfaces, so non-local tool dispatch stays refused fail-closed and the additional-root instruction attribution and Auto Review context keep their semantics. There are no incompatible changes to configuration formats, protocols, or default behavior: the OPS adaptation still covers only `0.2.*`, SSH stays experimental and off by default, and behavior without SSH matches `v0.1.26`.
+### Changed
+
+- **Exact support for DSH `0.3.0-rc.2`**: the contract grows to 32 exact releases, and the dev pin and every DSH peer move to `0.3.0-rc.2` (cordis `4.2.0`, schemastery `3.20.0`). Upstream `rc.1 → rc.2` is a documentation reorganisation and the Computer Use promotion; the only consumed server seam that changes behaviour is the declarative `agents` config of `dsh-agent-loop`, which is now accepted with one warning instead of rejected at load (the plugin never configures the loop), and everything else is comments, a CUA profile migration, or byte-identical. No adapter branch is added, and `cordis.patch.yml`, the dependency graph and default behavior are unchanged.
+
+- **SSH matrix and Auto Review joint set advance together**: the SSH floor grows to 11 releases (the four SSH packages are byte-identical to rc.1 and re-ran the same acceptance subset); the Auto Review joint set grows to 17 exact releases with the current compile pin at `0.3.0-rc.2`, and the reviewer source is still unchanged, so there is no re-freeze. The 15 newly resolved transitive packages from the CUA promotion get release-age allowances, and the `upgrade-dsh` workspace-only probe overrides are not committed.
+
+- **CHANGELOG format unified**: each release entry keeps only its change sections (Added/Changed/Fixed, with breaking changes as their own section), with no version summary paragraph between the version heading and the first change section; historical entries are cleaned up the same way and both language editions match item for item.
+
+## [0.1.27] - 2026-12-14
 
 ### Changed
 
@@ -19,8 +27,6 @@ This release advances the exact-support contract to the DSH `0.3.0` line: both `
 - **Structural adaptation for the tool-target rename and the Session state move**: `dsh-tools` renames the resolved target of `ToolExecution` / `ToolCallParent` / `ToolDefinition` from `environment` to `host` (error codes and classes become `HOST_*` / `*Host*Error`); the plugin probes both spellings structurally, so non-local tool dispatch stays refused fail-closed in `aroundTool`, `tools.guard`, and Review context construction instead of silently passing once the old field name is always absent. After Session state moved into `ctx.sessionData`, the directory generation is read through three public surfaces (snapshot `meta.stateVersion` → cached read → legacy `checkpoint()`) and falls back to the chain-end comparison when none is readable; the test stacks, the SSH isolated Context, and the Auto Review context mount the new provider chain.
 
 ## [0.1.26] - 2026-12-07
-
-This is the first stable release of the `0.1.26` line, graduating the full `v0.1.26-beta.1`–`v0.1.26-beta.3` content. Personal SSH on the Windows Host ships as an experimental, default-off capability: users can select Windows OpenSSH or a WSL2 distribution, enumerate installed distributions in Settings, and run a guided deployment of the version-locked Bridge; personal configuration, bindings, and credentials use protected NTFS I/O. The exact-support contract advances to DSH `0.2.3-alpha.4` (29 exact releases, an eight-release SSH matrix, and a fourteen-release Auto Review joint set). The upstream Session package split affects only test fixtures, and optional non-local tool dispatch is refused fail-closed wherever it would bypass the plugin fences. The Windows store first-start and legacy-store migration fixes are included, as are the WSL npm-symlink and redeployment fixes. There are no incompatible changes to configuration formats, protocols, or default behavior: SSH stays experimental and off by default, and behavior without SSH matches `v0.1.25`. The Windows initiator W4/W5 stage verdicts are PASS, but the Electron, macOS/ARM64, and independent installed OS process matrices remain NOT_RUN, and Windows remote targets remain unsupported; see the [delivery report](./docs/plans/active/2026-11-25-windows-ssh-initiator-report.md) and [WSL direct-onboarding plan](./docs/plans/active/2026-12-06-windows-wsl-direct-init.md). The per-beta prerelease notes remain below.
 
 ### Added
 
@@ -36,8 +42,6 @@ This is the first stable release of the `0.1.26` line, graduating the full `v0.1
 - **WSL Bridge onboarding failures**: npm entries are resolved with `realpath` before the canonical-file proof, and recorded distributions keep a redeploy entry so reinstalled or damaged installations can be repaired from Settings.
 
 ## [0.1.26-beta.3] - 2026-12-06
-
-This is the third beta of the `0.1.26` line and it focuses on the Windows WSL initiator: Settings now enumerates installed distributions, offers a two-level picker, and hosts a guided, protected Bridge deployment instead of requiring a script run plus hand-written profile rows. There are no incompatible changes to configuration formats, protocols or default behavior: SSH stays experimental and off by default, and the exact-support contract (29 exact releases) and the upstream runtime matrix are unchanged.
 
 ### Added
 
@@ -81,8 +85,6 @@ This is the third beta of the `0.1.26` line and it focuses on the Windows WSL in
 
 ## [0.1.25] - 2026-11-30
 
-This is the first stable release of the `0.1.25` line, graduating the full `0.1.25-beta.1`–`0.1.25-beta.4` content together with the final client change (#85): the Files tab can browse, preview, download and search authorized SSH remote Workspace Roots, with all four file capabilities enabled per binding and off by default and declared together through one **Workspace file features** switch that writes the four `stable-path` deployment assertions; SSH dependency repair is split into install/upgrade and restart with Desktop launcher protocol v2; remote file rows gain the native-style menu, server-derived absolute-path copy and sidebar/floating preview destinations that match local additional roots; and the plugin manager shows the plugin icon. There are no incompatible changes to configuration formats, protocols or default behavior: SSH stays experimental and off by default, the remote file capabilities stay off by default per binding and each fails closed, and the exact-support contract remains 27 exact releases (the SSH browsing matrix is `0.2.2-rc.1`–`0.2.3-alpha.2`, six releases). The per-beta prerelease notes remain in the sections below.
-
 ### Added
 
 - **Browse authorized remote Workspace Roots in the Files tab (per-binding opt-in, off by default)**: a registered SSH binding appears as a root kind in the root switcher and shares the same forked tree, takeover and expansion/scroll semantics with the primary and local additional roots. It is enabled by the binding's **List in Files (stable SFTP path)** option, which is available only while `read` is also allowed and states a deployment assertion that untrusted processes cannot replace that root, its ancestors or directories below it while browsing. A Helper binding adds an independent SFTP v3 path probe on top of its object probe and never reuses the object grant; Broker still fails closed without a directory stream. The remote tree is read-only and lists on demand: symlink swaps, root redirection and non-canonical paths are refused before listing, and a single directory's failure renders inline instead of blanking the tree. Host-side `remoteFiles.list` enters ordered Registry admission with an explicit UI-read-only purpose once before the SSH I/O and once before returning bytes, allows 4 concurrent requests with zero queueing, gives one request 12 seconds including admission, returns 17 stable error codes, and invalidates browsing through a metadata lease that produces no remote file I/O at all.
@@ -108,8 +110,6 @@ This is the first stable release of the `0.1.25` line, graduating the full `0.1.
 
 ## [0.1.25-beta.4] - 2026-11-29
 
-This is the fourth beta of the `0.1.25` line, and both user-visible changes are in the personal SSH remote-environment surface. First, SSH dependency repair is split into **install/upgrade** and **restart**: a user-triggered, empty-request fixed endpoint `sshDependencyInstall` re-derives its target from the current exact release and `SUPPORTED_SSH_RELEASES` on every call, writes only the current Profile's four fixed SSH packages, and always reports "restart required" after a write instead of hot-activating anything; dependencies left old by a Host upgrade now get an explicit **SSH runtime needs an upgrade** prompt, "Later" is remembered by Profile, Host release and four-package state, and Desktop launcher protocol v2 separates the `install` and `restart` capabilities. Second, SSH remote rows in the Files tab gain the browsing capabilities local additional roots already had: a native-style row menu with remote absolute-path copy, sidebar/floating-panel destinations once preview is enabled, and two independent default-off deployment assertions — bounded download (`fileDownload: 'stable-path'`) and bounded in-root name/path search (`fileSearch: 'stable-path'`); both require the existing `read` + `directoryListing`, neither is inherited from preview, and neither is inherited from the other. There are no incompatible changes to configuration formats, protocols or default behavior: SSH stays experimental and off by default, remote browsing, preview, download and search all stay off by default per binding, and the exact-support contract remains 27 exact releases.
-
 ### Added
 
 - **One-click install, repair and upgrade of the SSH dependencies (when the Host supports it)**: the new fixed endpoint `sshDependencyInstall` takes an empty, strict request — callers cannot pass package names, versions, argv, shell commands, the Profile, the home or a cwd. The Host re-derives the target from the trusted `profileContext`, the current compat release and `SUPPORTED_SSH_RELEASES`, launches the JavaScript CLI entry through the current Host runtime (never a `node` from PATH), checks `dsh --version` first and then runs one structured-argv `dsh plugin --profile <name> add --save-exact <four fixed packages>@<Host exact version>`. Concurrent calls for the same target merge, different writes serialize, and the version precheck and the write each have a five-minute limit; on POSIX the CLI runs in its own process group, so a timeout sends SIGTERM to the whole group and closes the capture pipes, escalating to SIGKILL after two seconds, and terminal interrupts are forwarded into the group. A real write is never hot-activated: the result is always `restart-required`, and an already-aligned disk state the current process has not loaded also reports `restart-required`. Results contain only `ready | restart-required` plus the fresh dependency view; package-manager output is captured with bounds inside the Host, and raw output, environment variables and full logs never reach the panel response. `ssh-deps-missing`, `ssh-deps-partial` and `ssh-deps-version` now offer one-click install/repair/upgrade; `ssh-deps-private`, `ssh-deps-resolution`, `ssh-host-unsupported` and `ssh-host-platform` do not.
@@ -133,15 +133,11 @@ This is the fourth beta of the `0.1.25` line, and both user-visible changes are 
 
 ## [0.1.25-beta.3] - 2026-11-28
 
-This is the third beta of the `0.1.25` line, and it only widens the host coverage of SSH remote file preview: the `sftp-binary-v1` preview capability used to be issued on DSH `0.2.3-alpha.2` alone and is now issued on the same exact-support matrix as SSH remote browsing (`0.2.2-rc.1`–`0.2.2-rc.5` plus `0.2.3-alpha.2`, six releases), so a binding with preview enabled on a supported `0.2.2` host can open remote files without upgrading to `0.2.3` first. The version gate reads `SUPPORTED_SSH_RELEASES` directly instead of keeping a second preview release table; hosts below the SSH browsing floor cannot select a remote root in the first place, so their behavior is unchanged. There are no incompatible changes to configuration formats, protocols or default behavior; SSH stays experimental and off by default, remote browsing and preview stay off by default per binding, and the exact-support contract remains 27 exact releases.
-
 ### Changed
 
 - **The preview capability's host range now follows the SSH browsing matrix**: `remoteFilePreviewTransport()` reads `SUPPORTED_SSH_RELEASES` directly, so the only remaining refusal is a host outside that list. The wider issuance is backed by real content-path evidence on every supported release (one packed artifact, 25/25 checks on each of the six versions; see the plan's review-addendum section), so remote file rows on `0.2.2-rc.1`–`0.2.2-rc.5` are no longer inert while `0.2.3-alpha.2` keeps its behavior. The setting, the binding digest, the read protocol, the 2 MiB limit, the read-only boundary and the default-off switches are unchanged.
 
 ## [0.1.25-beta.2] - 2026-11-27
-
-This is the second beta of the `0.1.25` line: **ordinary SSH remote files in the Files tab can now open a read-only preview** — enabled per binding, off by default, in a plugin-owned viewer that follows the host document preview's appearance and interactions (path header, Markdown/code/plain-text views, source line numbers and copy, refresh, and a resizable folder navigator). Content comes from one strict `remoteFiles.read` that reads the file completely and travels as a single Connection binary attachment; nothing is written to disk or routed through the resource stream, and there is no editing, writeback, download, file watching, search or open-in-app. Preview is open to ordinary files only: anything above 2 MiB is refused whole rather than truncated, Markdown renders through a safe subset, and binary types show metadata only. Older hosts do not issue the preview capability, so file rows stay inert while the setting can still be saved and later works without re-ticking. There are no incompatible changes to configuration formats, protocols or default behavior; SSH stays experimental and off by default, remote browsing and preview stay off by default per binding, and the exact-support contract remains 27 exact releases.
 
 ### Added
 
@@ -153,8 +149,6 @@ This is the second beta of the `0.1.25` line: **ordinary SSH remote files in the
 - **The remote file row preview port is wired**: the optional `preview` port of `WorkspaceFilesProvider` routes ordinary remote file rows to the plugin-owned viewer when the capability is available; the primary root and local additional roots keep their open path, error codes and degradation behavior, and with the port unwired, the capability absent or the host version unsupported, behavior matches `v0.1.25-beta.1`.
 
 ## [0.1.25-beta.1] - 2026-11-26
-
-This is the first beta of the `0.1.25` line: the Files tab can now walk **authorized SSH remote Workspace Roots** the same way it browses local additional roots — enabled per binding, off by default, with a read-only tree that has no file watching, search, preview or open-in-app, and with every listing admitted twice in order, before and after its SSH I/O; the file tree is also reworked into a provider-dispatched implementation for the three root kinds, while the local roots keep their call spelling, error codes and degradation behavior. It also fixes the “Manage workspace directories” dialog opened from the Files root switcher dropping the remote add entry when remote mode is on, and `remote_copy` leaving staging residue for committed copies on high-latency links. There are no incompatible changes to configuration formats, protocols or default behavior; SSH stays experimental and off by default, remote browsing stays off by default per binding, and the exact-support contract remains 27 exact releases.
 
 ### Added
 
@@ -171,8 +165,6 @@ This is the first beta of the `0.1.25` line: the Files tab can now walk **author
 - **`remote_copy` left staging residue for committed copies on high-latency links**: the cleanup path shared one 1-second window measured from the first cleanup call, and the handle close inside `verify` plus the closeHandle in `finish` could exhaust it before publish's cleanup ran; on a real WAN RTT `remove()` saw `remaining <= 0` and finished with `transfer-timeout`, leaving `.dsh-staging-<id>` behind for a copy that had already been committed. Each cleanup call now gets its own bounded one-second window (cleanup calls are structurally finite), local and low-latency behavior is unchanged, and on the real VPS all 11 residue failures turned green while the 61 cases of the `remote-copy` suite stayed green.
 
 ## [0.1.24] - 2026-11-24
-
-This is the first stable release of the `0.1.24` line, graduating the full `0.1.24-beta.1`–`0.1.24-beta.6` content: personal SSH remote environments enter the published package as an experimental, off-by-default mode, with connection and Workspace Root binding management, the `remote_copy` and `remote_bash` remote tools plus their argument validation, failure guidance, and output budgets, SSH dependency repair guidance and Helper installation diagnostics, the shipped `install-ssh-deps` command and a one-click Desktop install entry; the exact-support contract moves to DSH `0.2.3-alpha.2` (27 exact releases) with the Session origin as the Registry/scope identity, a client fork re-sync, and a dual-cordis root probe for Auto Review; it also carries the Workspace Folders dialog additional-root list scroll fix, the BoringSSL PSK fallback for forwarded streams on DSH Desktop, and the fix for a Host exit when the plugin is uninstalled with a live SSH connection. There are no breaking changes; with SSH off, behavior matches `v0.1.23`. `0.2.3-alpha.1` is not supported because its published release cannot start. The per-beta prerelease notes remain in the sections below.
 
 ### Added
 
@@ -207,8 +199,6 @@ This is the first stable release of the `0.1.24` line, graduating the full `0.1.
 
 ## [0.1.24-beta.6] - 2026-11-24
 
-This is the sixth beta of the `0.1.24` line. It moves the development tree and the exact-support contract to DSH `0.2.3-alpha.2` (27 exact releases) and adapts to upstream's new Session workspace root: the plugin now uses the Session origin as its only Registry/scope identity instead of following the effective working directory. It also re-syncs the Files header and open-in-app client forks, adds a dual-cordis root probe for Auto Review, and enables Node `24.22.3` lanes for the 0.2.3 line. `0.2.3-alpha.1` is not supported because its published release cannot start. Saved SSH connections and configuration are unchanged, and SSH remains experimental and off by default.
-
 ### Changed
 
 - **Exact support for DSH `0.2.3-alpha.2`**: the support contract, every DSH peer range, the development pin, the SSH floor and Auto Review's joint contract (12 exact releases) move to alpha.2 together. Upstream's `engines` field requires Node `^24.22.3 || >=26.13.1`, so the 0.2.3 lane runs on Node `24.22.3`. `0.2.3-alpha.1` stays outside the contract: its published packages still pin cordis 4.1 / loader 1.1 while their sources already use the 4.2 root symbol and loader-1.2 exports, so `dsh --version` dies on the missing `EntryValidationError` export; alpha.2 adds the vendor 4.2 bump and starts normally. Relative to `0.2.2-rc.5`, alpha.2's `src` delta is three lines outside the plugin's seams (app-boot profile resolver, boot/hmr manifest, ptc-runtime-node vm-modules); every server-seam delta comes from the `rc.5 → alpha.1` source, and one adapter covers both tags.
@@ -222,8 +212,6 @@ This is the sixth beta of the `0.1.24` line. It moves the development tree and t
 
 ## [0.1.24-beta.5] - 2026-11-24
 
-This is the fifth beta of the `0.1.24` line. It tightens the arguments, failure guidance, and output budget of the two personal SSH remote tools: both `remote_copy` endpoints share one definition and only an omitted `environmentId` means the local machine; structural errors end as `invalid-arguments` with a field location before any Registry admission or SSH/SFTP I/O; diagnosable failures carry bounded `message`/`hint` text with matching endpoint candidates; and `remote_bash` previews at most 64 KiB per stream by default with JSON escaping counted against that budget and the provable per-stream byte counts reported. There is no configuration or protocol incompatibility; saved SSH connections keep their configuration and SSH remains experimental and off by default.
-
 ### Changed
 
 - **Unified `remote_copy` arguments**: `from` and `to` reference the same endpoint definition `{environmentId?, rootId, relativePath}`. Only an omitted `environmentId` defaults to `local`; `null` and the empty string are argument errors, and a remote endpoint must name its environment. The local primary root is spelled `local:primary` and additional roots use their registered `aliasId`. The schema the tools advertise and the execute-boundary validation come from one declaration, so missing fields, wrong types, unknown fields, and nested objects all end at the tool layer as `invalid-arguments` with a field location, before Registry admission and any SSH/SFTP I/O. Tool descriptions and the user guide now show one upload and one download example, and the guide and technical reference record the single-file transfer properties (the target is created 0600, the source mtime and executable bit are not preserved, an existing target is refused) plus the deferred metadata, overwrite, and recursive designs.
@@ -234,8 +222,6 @@ This is the fifth beta of the `0.1.24` line. It tightens the arguments, failure 
 - **Output budget and byte counts**: `remote_bash` gives stdout and stderr a 64 KiB preview budget each by default, with the raw window and the JSON string content each bounded by that same limit; `maxOutputBytes` adjusts the per-stream budget within that stream's deployment cap. Results report `truncated`, `totalBytes`, and `droppedBytes` per stream. `droppedBytes` subtracts only the raw bytes that did not reach the preview, covering upstream head loss, trailing UTF-8 trimming, and JSON budget cropping, and is `null` when it cannot be proven. New personal SSH connections keep the 1 MiB stdout and 256 KiB stderr collection caps; saved connections keep their existing configuration.
 
 ## [0.1.24-beta.4] - 2026-11-23
-
-This is the fourth beta of the `0.1.24` line. It fixes the Host exit caused by uninstalling the plugin while a personal SSH connection is active, and reduces SSH dependency installation to one command shipped with the package. There are no configuration or protocol changes; SSH remains experimental and off by default.
 
 ### Fixed
 
@@ -248,15 +234,11 @@ This is the fourth beta of the `0.1.24` line. It fixes the Host exit caused by u
 
 ## [0.1.24-beta.3] - 2026-11-23
 
-This is the third beta of the `0.1.24` line and only fixes remote-directory registration on DSH Desktop: Electron's BoringSSL does not implement the GCM-PSK suite that upstream pins for forwarded streams, so the Host fails with `NO_CIPHER_MATCH` while creating the local TLS context and the directory probe and registration stop. On a BoringSSL runtime the plugin now rewrites only that upstream stream call to use AEAD ChaCha20-PSK and installs an additive Helper entry; a plain-Node Host keeps negotiating the original suite, the recorded state and registered Roots stay unchanged, and a desktop Host must reinstall an older Helper once. There are no breaking changes; with SSH off, behavior matches `v0.1.24-beta.2`.
-
 ### Fixed
 
 - **Registering a remote directory from DSH Desktop reports `NO_CIPHER_MATCH`**: Electron's BoringSSL does not implement `PSK-AES256-GCM-SHA384`, the suite `@deepseek-ai/dsh-ssh` pins for forwarded streams, so the Host fails while creating the local TLS context and the directory probe and registration never complete. On a BoringSSL runtime the plugin now replaces exactly the upstream `authenticateStream` call with `ECDHE-PSK-CHACHA20-POLY1305` (AEAD with forward secrecy; only the exact option shape is matched, so a caller's own cipher exclusions stay intact), and installs an additive `helper-entry-v3.mjs` that appends the same suite to the Helper's server cipher list before loading the upstream Helper. `helper-entry.mjs` keeps the byte-identical beta.2 template, the recorded `integrity`, `helperPath`, and `bindingDigest` do not change, a plain-Node Host keeps negotiating the original suite, and a beta.2 rollback can still verify and launch the helper. A desktop Host without the v3 entry gets `helper-outdated` and reinstalls once; registered Roots need no re-registration, and the panel relays the code unchanged. See [ADR-0051](./docs/decisions/ADR-0051-ssh-stream-psk-boringssl-fallback.md).
 
 ## [0.1.24-beta.2] - 2026-11-23
-
-This is the second beta of the `0.1.24` line and only addresses dependency preparation and Helper installation diagnostics after personal SSH is enabled. When the four SSH packages are not ready in the current profile, enabling SSH now shows the exact install command to copy; a failed Helper installation names its stage, the remote state, and the next step. There are no breaking changes; with SSH off, behavior matches `v0.1.24-beta.1`.
 
 ### Added
 
@@ -268,8 +250,6 @@ This is the second beta of the `0.1.24` line and only addresses dependency prepa
 - **Helper prerequisites are checked before the first remote write**: the server must be Linux or macOS, run Node.js ≥ 24.9.0 at a normalized absolute path, provide a working npm, and allow writing `$HOME` and `~/.dsh-helper/<version>` (or its nearest existing parent). When the remote PATH selects an older Node, the connection card's installation form accepts the absolute path of the newer executable. `npm install` still runs exactly once and is never retried, the entry script is deployed as a 0600 temporary file followed by an atomic rename, and the installation and Host registration results are confirmed separately.
 
 ## [0.1.24-beta.1] - 2026-11-22
-
-This is the first beta of the `0.1.24` line: SSH remote environments enter the published package as an experimental, off-by-default personal mode, together with a scrolling fix for the additional-root list in the Workspace Folders dialog. There are no breaking changes; with no additional root configured and SSH off, behavior matches `v0.1.23`.
 
 ### Added
 
@@ -543,23 +523,17 @@ This is the first beta of the `0.1.24` line: SSH remote environments enter the p
 
 ## [0.1.4] - 2026-09-25
 
-With the exact allowlist contract from `v0.1.3` unchanged, the supported upstream runtimes grow to `0.1.7-rc.2`; the reasoning is still [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md).
-
 ### Added
 
 - **Support for the upstream runtime `0.1.7-rc.2`**. Relative to `0.1.7-rc.1`, `confine`, instruction rendering, session format 4, the tool-failure bit, panel icons, the current-session catalog, in-process boot, and bash execution keep their shapes, so the adapter layer has no new branch. cordis stays at `~4.0.4`. The install-time peer gate added in `rc.1` still requires this exact release in `peerDependencies`. The development pin remains `0.1.5-rc.2`.
 
 ## [0.1.3] - 2026-09-24
 
-With the exact allowlist contract from `v0.1.2` unchanged, the supported upstream runtimes grow to `0.1.7-alpha.2` and `0.1.7-rc.1`; the reasoning is still [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md).
-
 ### Added
 
 - **Support for the upstream runtimes `0.1.7-alpha.2` and `0.1.7-rc.1`**. Relative to `0.1.7-alpha.1`, `confine`, instruction rendering, session format 4, the tool-failure bit, panel icons, the current-session catalog, in-process boot, and bash execution keep their shapes, so the adapter layer has no new branch. From `0.1.7-rc.1`, `dsh plugin add` refuses a plugin whose `peerDependencies` do not satisfy the running runtime, which is why both releases have to be on the exact allowlist. The development pin remains `0.1.5-rc.2`.
 
 ## [0.1.2] - 2026-09-22
-
-With the exact allowlist contract from `v0.1.1` unchanged, the supported upstream runtimes grow to `0.1.6-alpha.2` and `0.1.7-alpha.1`; the reasoning is still [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md).
 
 ### Added
 
@@ -571,8 +545,6 @@ With the exact allowlist contract from `v0.1.1` unchanged, the supported upstrea
 - **An open session on `0.1.6-alpha.2` was shown as "No active session"** in the Workspace Folders panel. That release dropped `current` from the Session list snapshot; the session on screen is the catalog row whose `retainedBy.mainView` is positive, because the main view retains it with source `mainView`. `src/compat/client-session.ts` probes both shapes structurally. A populated catalog with nobody retained still shows the empty state and never falls back to `ids[0]`.
 
 ## [0.1.1] - 2026-09-16
-
-The **hardening batch (H1–H4)** after `v0.1.0`: no new user-facing features, but four boundary gaps closed — cross-process authority, panel authority, upstream compatibility, and additional-root instructions. The reasoning lives in [ADR-0007](./docs/decisions/ADR-0007-registry-authority-lease.md), [ADR-0008](./docs/decisions/ADR-0008-panel-session-derived-authority.md), [ADR-0009](./docs/decisions/ADR-0009-dsh-compat-contract.md), and [ADR-0010](./docs/decisions/ADR-0010-additional-root-instruction-scope.md).
 
 ### Upgrade Notes (Breaking Changes)
 
@@ -612,8 +584,6 @@ The **hardening batch (H1–H4)** after `v0.1.0`: no new user-facing features, b
 
 ## [0.1.0] - 2026-09-13
 
-The first release: the three MVP milestones (M1–M3).
-
 ### Added
 
 - **Plugin skeleton and composition (M1)**: a bundle patch replaces the upstream `fs-sandbox` and `sandbox` provider rows and inserts the plugin's rows (`bash-sandbox` stays upstream — all bash and PTY confinement goes through `ctx.sandbox`). With no additional root configured, behavior is item-for-item identical to an uninstalled harness; the three structural risks (composition, disable/insert ordering, duplicate provides) are pinned by differential tests.
@@ -630,7 +600,8 @@ The first release: the three MVP milestones (M1–M3).
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26
 [0.1.26-beta.3]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26-beta.2...v0.1.26-beta.3
