@@ -1,0 +1,96 @@
+# DSH 0.3.0 接口与安全契约审查
+
+2026-12-14 对上游发布 tag 做只读源码对照；发布包行为另由本仓库测试、隔离安装与真实 Host 证据验证，执行状态只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。不修改上游 checkout，也不深导入其内部源码。
+
+| tag | commit | 发布提交 | npm dist-tag |
+|---|---|---|---|
+| `dsh-v0.3.0-alpha.1` | `741a7ae1a55f760398cf93ae3fd9dbd97cb07e90` | `8d5a8f0d76` | `alpha` |
+| `dsh-v0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | `b0b57bb6ac` | `next` / `latest` |
+
+## 发布边界
+
+两个 tag 都是 `0.2.3-alpha.4`（`da0d984253`）的后代：`alpha.1` 之间合入 744 个提交，`alpha.1` 到 `rc.1` 只有 21 个提交，且后者是 CUA 动画 / 侧边会话 / app-cast 与 vendor 版本行，**没有改动本插件消费的任何服务端接缝**。两个发布都在 2026-12-11 / 12 发布到 npm；空目录安装后 `dsh --version` 分别输出 `0.3.0-alpha.1` 与 `0.3.0-rc.1`（`0.2.3-alpha.1` 发布不可启动的教训不再成立），因此两个都进入支持合同。
+
+对插件消费的包，`alpha.1` 与 `rc.1` 的 `src` 树**逐字节相同**，唯一例外是 `dsh-client-ui-primitives` 的 `HoverCard.tsx`（插件未使用，纯增量）。因此**同一份适配代码同时覆盖两版**，两者只作为两条精确发布各占一行 allowlist。
+
+## 逐树核对（`git rev-parse <tag>:<path>/src`）
+
+`0.2.3-alpha.4` → `0.3.0-alpha.1` = `0.3.0-rc.1`：
+
+| 包 | 0.2.3-alpha.4 | 0.3.0-alpha.1 / rc.1 |
+|---|---|---|
+| `dsh-fs` | `8e6e4088` | `1412cd37` |
+| `dsh-sandbox` | `a6f6b8c6` | `d2459612` |
+| `dsh-sandbox-local` | `db8cdefd` | `6b21b823` |
+| `dsh-sandbox-policy` | `c1fc6b14` | `3469e265` |
+| `dsh-tools` | `c91fed36` | `cdc82713` |
+| `dsh-tool-registry-ptc` | `fccb246b` | `a15fb699` |
+| `dsh-agent` | `dea13b5d` | `1dd672cf` |
+| `dsh-agent-loop` | `1df35e7d` | `8d6586ff` |
+| `dsh-session` | `68b48d83` | `91218e96` |
+| `dsh-session-projection` | `c85c1c3c` | `52ba6b01` |
+| `dsh-session-data` | `3ec8a0c4` | `3e871dbe` |
+| `dsh-session-store` | `9078603c` | `b0e937e0` |
+| `dsh-api-workspace-files` | `f843ba0c` | `84bd8b7f` |
+| `dsh-skill` | `2c9068b0` | `b026918f` |
+| `dsh-skill-filesystem` | `5b3b937d` | `bdb8f2e9` |
+| `dsh-settings` | `b636e51c` | `fd893b71` |
+| `dsh-system-prompt` | `9c846884` | `3e80427a` |
+| `dsh-agent-instructions` | `6c7bf1e8` | `7771128a` |
+| `dsh-session-query` | `00398fd1` | `1a4758a0` |
+| `dsh-api-session-controller` | `cccb7ba5` | `0db57ca9` |
+| `dsh-working-directory` | `d8497b70` | `4ff944ea` |
+| `dsh-util-values` | `408a56e0` | `c47c702c` |
+| `dsh-ssh` | `ac4b2a23` | `610547d0` |
+| `dsh-sandbox-ssh` | `ca2401aa` | `b13527e3` |
+| `dsh-client-connection` | `23cf791d` | `23cf791d`（未变） |
+| `dsh-client-ui-primitives` | `5422f216` | `57902256`（alpha.1）/ `f3ad56ac`（rc.1） |
+| `dsh-client-ui-sidebar-files` | `4511635c` | `4511635c`（未变） |
+| `dsh-client-ui-open-in-app` | `50d898ce` | `50d898ce`（未变） |
+| `dsh-host-open-in-app` | `c2af406f` | `c2af406f`（未变） |
+| `dsh-app-boot` | `262bfb58` | `262bfb58`（未变） |
+| `dsh-experimental-auto-review` | `1975d8c6` | `1975d8c6`（未变） |
+
+`dsh-fs-ssh`、`dsh-subprocess-ssh` 的 `src` 树在两个 tag 间也逐字节不变。上游官方在 `docs/upgrade-guide/v0.2.3-alpha.4/` 下新增了 21 篇升级指南，其中与本插件相关的五篇是 `exec-host-rename`、`session-state-map`、`session-projection-publication`、`session-data-service-binding` 与 `working-directory-context-plugin`。
+
+## 接口差异逐项分类
+
+| 接缝 / 上游源码 | 变化 | 分类与插件处理 |
+|---|---|---|
+| `dsh-tools` `src/contracts.ts`、`pipeline.ts`、`index.ts` | 执行目标从 "environment" 全量改名为 "host"：`ToolExecution.environment` → `host`、`ToolCallParent.environment` → `host`、`ToolDefinition.environment`/`resolveEnvironment` → `host`/`resolveHost`、`ctx.tools.setEnvironments` → `setHosts`、`ENVIRONMENT_*` 错误码与 `*Environment*Error` 类 → `HOST_*` / `*Host*Error`。 | **运行时适配（安全，P0）**：`src/compat/tool-context.ts` 原先只探测 `'environment' in exec`；在 0.3.0 上该字段不存在，探针恒假，`tools/execute` 与 `tools.guard` 对非本地派发的 fail-closed 拒绝会静默失效（fail-open），而编译与既有测试都不会报警。现在同时接受 `host` 与 `environment`（含 `parent` 的继承目标），两代字段都拒绝；回归测试覆盖两种拼写的 dispatch、真实 pipeline 与非本地 parent 目标。`tests/tool-access.spec.ts` 的 `skipIf` 探针也改为 `HostUnsupportedError` / `EnvironmentUnsupportedError` 双探测，避免新版上整条用例静默跳过。 |
+| `dsh-session-projection`、`dsh-session-data`、`dsh-session-store` | Session 状态注册迁入 `ctx.sessionData`：注册表 `inject = ['sessionData']`，`checkpoint()`/`restore`/`ProjectionCheckpoint*` 删除，`ProjectionSnapshot` 新增 `meta`（含 `stateVersion`）/ `error`；`ArraySessionData` / `ReadonlyArraySessionData` 构造器增加第二个 `sessionData` 参数；Store 的三个内核状态也注册到 `sessionData`。 | **运行时适配（P1）**：`src/compat/session-directory.ts` 的 `workingDirectoryStateVersion` 改为三代表面结构探测（先 `getProjections`、再 `getProjectionsFromCache` 的 `meta.workingDirectory.stateVersion`，最后旧 `checkpoint()`），仍只认 `1`/`3`；Host 不提供任何读面时退化为链尾比较而不是抛错。`scripts/lib/session-fixture.mjs` 用 `ReadonlyArraySessionData.length` 探测代际（派生类 `ArraySessionData.length` 为 0），新版经调用方 `Context`/`sessions` 服务绑定数据；测试栈统一在投影注册表之前挂 `MemorySessionDataService`。 |
+| `dsh-session-projection` 注入链 | `SystemPrompt`、`SandboxPolicyService` 都 inject `sessionProjections`；投影注册表不激活时 `systemPrompt` → `tools`、`sandboxPolicy` → `fs` 整条链都不激活。 | **测试夹具适配**：`mountRegistryStack` 与 `mountSessionProjections` 先在栈根挂 `sessionData` provider；所有直接 mount 投影的规格改为经同一入口，否则出现 `ctx.tools`/`ctx.fs` 为 undefined 的级联失败。 |
+| `src/remote/ssh-environment.ts` 自建 Context | 该隔离栈 mount `SessionProjectionRegistry` + `SandboxPolicyService` + 四个 SSH 包；0.3.0 起前者需要 `sessionData`，缺失时整栈不激活，`dsh-fs-ssh` 需要的 `sandboxPolicy` 缺失，SSH remote 打不开。 | **运行时适配（P1）**：在挂载前动态装载 `@deepseek-ai/dsh-session-data-persisted` 的 `PersistedSessionDataService`（与上游 `dsh-ssh` helper 同款：没有 persistence 后端时数据留在内存，足够本隔离栈使用）。旧版发布没有该包，解析失败即旧代际、行为不变；该包进入 `OPTIONAL_CORE_PACKAGES`/`RUNTIME_OPTIONAL_PACKAGES`，运行时经 `@deepseek-ai/dsh` 宿主锚点用 `createRequire` 解析（不声明 peer：其精确版本并集包含该包尚未发布的旧宿主，声明为 peer 会让旧宿主安装出混版副本）。 |
+| `dsh-agent-loop` | 声明式 `agents` 配置被删除（含 `agents: []`）：不认识该键的 profile 在加载时校验失败；`createAgent/resume` 改私有，改用 `ctx.agents`；`configuredAgentIdentities` 移除。 | **测试/脚本适配**：插件运行时不调用 agentLoop；只有手工 OPS 探针 `scripts/verify-ops-activity.mjs` 传了 `{ agents: [], maxParallelToolCalls: 3 }`，改为只传 `maxParallelToolCalls`（对旧版同样合法）。 |
+| `dsh-sandbox`、`dsh-sandbox-local` | 新增非抽象 `SandboxProvider.describe()`、`SANDBOX_RUNNERS`/`SandboxBackendDescription`；`EscalationEnvironment` → `EscalationHost`、`EscalationRequest.environment` → `host`。 | **无影响**：`MultiRootSandboxProvider extends LocalSandboxProvider` 自动继承 `describe()`；插件只在已拒绝非本地派发后匹配 `escalate sandbox to danger-full-access: ` 前缀，本地 reason 文案不变。 |
+| `dsh-sandbox-policy` | 新增模型可见的 `contextPolicy()`（仅在 `toolExecHosts.allowHostSwitch === false` 时把文本根的 workspaceRoot 换成 host cwd）；`resolve()` 本身不变。 | **无影响**：ADR-0012 的 origin/有效目录分离继续以 `session.header.cwd` 为准，默认组合不挂 `tool-exec-host`。 |
+| `dsh-fs`、`dsh-storage-json`、`dsh-error` | `HarnessError` 改从 `dsh-error` 导入；single-layout 序列化改 compact，`parseRecord` 仍接受缩进。 | **无影响**：插件不 import HarnessError；两个 storage domain 都走默认 single layout 且只写不读旧格式，compact 向后兼容。 |
+| `dsh-agent-instructions`、`dsh-skill`、`dsh-skill-filesystem`、`dsh-working-directory` | 内部 environment→exec-host 改名（`ctx.execHosts`/`ExecHostFiles`/`workingDirectory.host()`、新 `snapshot.ts`）；`renderAgentInstructions`、`discoverBaselineInstructionFiles` 名称与签名不变；`WorkingDirectory` 的 "Current working directory" 行移到新包 `@deepseek-ai/dsh-working-directory-context`；`SessionHeader.origin` 增 `'rewind'`。 | **无产品代码适配**：插件的指令发现/渲染走公开导出与绝对路径 displayPath；Skills provider 构造签名不变（delegate 假 ctx 的 `inject` 仍足以保持 `execHosts` 注入挂起）；插件只查 `origin === 'subagent'`。`dsh-base` 自动为新包加行，插件 patch 行 id 不变。测试夹具需要 `workingDirectory.host()` 的双拼写桩。 |
+| 客户端 | 被 fork 的 `ui-sidebar-files`/`ui-open-in-app`/`host-open-in-app`/`ui-workspace` `src` 树逐字节不变；`client-connection` 不变；`ui-primitives` 只增 DropZone/HoverCard/图标/Markdown 等 additive 变更；React 19.3.1 / TypeScript ^6.0.3 不变；`client-ui-environment` 改名 `client-ui-exec-host`、`client-ui-rewind` 移除。 | **无需重放 fork patch**，只做回归（client 套件、面板浏览器）。插件对旧 environment/exec-host 包名、`rewind` 零引用。 |
+| `@deepseek-ai/dsh-experimental-auto-review` | `src` 树逐字节不变（`1975d8c6`）；`0.3.0` 的改名与迁移都不在该包内。 | **联合合同扩展**：两个发布并入当前冻结代际，联合集 14 → 16，编译 pin 前移到 `0.3.0-rc.1`；不新增冻结代际、不改 `fork.patch`。 |
+| `dsh-ssh`、`dsh-sandbox-ssh` | helper 进程挂载 `PersistedSessionDataService` 并在回包里多带 `backend`；`SshSandboxProvider` 新增 `describe()` 并把 `factsSchema` 改为 strict + `backend`。`dsh-fs-ssh`/`dsh-subprocess-ssh` `src` 不变。 | **SSH 地板扩展**：插件从同一发布部署 helper、自身 remote 协议不消费 `backend`，因此在两版上跑独立验收（见账本）后把 `SUPPORTED_SSH_RELEASES` 扩到两版。混装 helper 会被 strict schema 拒绝，属既有的 tree/hash 校验范围。 |
+| `packages/bundle/base/cordis.patch.yml` | 新增 `working-directory-context` 行；`agent-loop` 去掉 `config.agents`；telemetry/account 微调。 | **无适配**：插件 patch 只 disable `fs-sandbox`/`sandbox` 并插入自己的行，不引用这些 id。 |
+
+## 环境要求变化
+
+root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0 车道继续走 Node `24.22.3`。vendor 从 alpha 转正式：cordis `4.2.0`、schemastery `3.20.0`、loader `1.2.0`。插件的 cordis/schemastery peer 稳定范围本就覆盖正式版；`0.3.0-alpha.1` 用的是 `4.2.0-alpha.4` / `3.20.0-alpha.4`，预发布不落入稳定范围，因此两个 peer 范围各追加这一条拼写。`pnpm-workspace.yaml` 的 release-age 条目由升级脚本整体重指到 `0.3.0-rc.1`。
+
+## 提升步骤（本分支已执行）
+
+1. `src/compat/auto-review-contract.ts` 先加两个发布与 rc.1 编译 pin（升级脚本按合同决定安装哪些 Auto Review 开发包）；`src/compat/dsh-version.ts` 允许列表追加两版，SSH 地板同步追加。
+2. `node scripts/upgrade-dsh.mjs 0.3.0-rc.1` 重指 devDependencies / release-age / 生态 pin；`pnpm install --config.minimumReleaseAge=0`；全部 DSH peer 列表改为 31 个精确版本，cordis/schemastery peer 各补 alpha.4 拼写。
+3. P0 安全适配：`tool-context` 双拼写探针与回归测试；修正 `tool-access` 的 `skipIf` 死探针。
+4. 投影迁移适配：`session-directory` 三代表面探针、`session-fixture` 代际构造、测试栈 sessionData provider、SSH 隔离 Context 的 provider。
+5. Auto Review 联合集 16、编译 pin `0.3.0-rc.1`、冻结源码与 `fork.patch` 不动。
+6. SSH 两版独立验收后扩地板到 10 个发布（证据见路线账本）。
+7. OPS 维持 `0.2.*` 限定；0.3.0 上 OPS 行为用例按 `opsCompatibilityRelease` 门禁跳过。
+8. 更新八语言 README、`AGENTS.md` 兼容契约段、双语兼容笔记、ADR-0012/ADR-0040 修订、路线账本与本文。
+
+## 安静陷阱（开发树）
+
+- **只认旧拼写就是 fail-open**：`exec.host` 改名没有任何编译错误；凡是按字段名探测 `ToolExecution` 的代码都必须双拼写，否则安全边界静默消失。
+- **投影链是整条注入链**：0.3.0 起 `SessionProjectionRegistry` 需要 `sessionData`，而 `systemPrompt`/`sandboxPolicy`/`fs`/`tools` 都间接依赖它。任何测试或探针栈只 mount 投影而不 mount provider，会让后面所有服务静默不激活（表现为 `ctx.tools`/`ctx.fs` 为 undefined，而不是投影报错）。
+- **派生类的构造器长度不可用于代际探测**：`ArraySessionData.length === 0`；要用未派生基类 `ReadonlyArraySessionData.length`。
+- **SSH 隔离 Context 要补 provider**：与上游 `dsh-ssh` helper 相同，挂 `PersistedSessionDataService`；缺失时不会报错，而是 `SandboxPolicyService` 永不激活、远端栈打不开。
+- **OPS 不随 0.3.0 扩展**：`opsCompatibilityRelease` 只认 `0.2.*`；0.3.0 宿主的 OPS 行 inert，测试必须按发布门禁。
+- **沙箱内跑测试的既有噪声**：本会话 Host 自身处于 DSH 沙箱时，共享 Registry 的核内 IPC 按设计拒绝 sandboxed peer，`registry*`、`skills-*`、`authority-boundaries`、`b9-review-regressions`、`remote-*` 的 follower 用例会以 `contended`（期望 `follower`）失败；这是仓库既有环境限制，需由未沙箱化的 CI 复验。

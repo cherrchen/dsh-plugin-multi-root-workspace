@@ -96,3 +96,8 @@ DSH `0.2.3-alpha.3` 加入联合支持集合（current 基线第 9 个发布，�
 side 分类修复对旧宿主等价：0.2.2 行没有 `'side'` origin，subagent 子会话仍满足 `origin === 'subagent'`，合并后的 fork 不改变旧宿主行为。
 
 执行器包在 alpha.3 改名为 `@deepseek-ai/dsh-tool-registry-native`/`-ptc`，而 current 基线同时服务 0.2.2 行（发布 `tool-executor-*`）与 alpha.3，一份 manifest 不能同时持有两种拼写：`scripts/lib/auto-review-development.mjs` 因此增加按基线、按 `since` 发布的 `renamedDevelopmentPackages` 映射，升级车道与 fork 门禁按目标发布选择拼写，迁移测试动态加载当前车道实际安装的插件。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#0233-alpha3-审查2026-11-28)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+## 修订七（2026-12-14，DSH 0.3.0-alpha.1 / 0.3.0-rc.1）
+
+DSH `0.3.0-alpha.1` 与 `0.3.0-rc.1` 加入联合支持集合（current 基线的第 11、12 个发布，联合集合共 **16 个精确发布**），编译 pin 前移到 `0.3.0-rc.1`。两个发布发布的 reviewer `src` 与 `0.2.3-alpha.4` 逐字节相同（tree `1975d8c6…`），其 `exec-host` 改名、Session 状态迁移与投影重构都在 reviewer 包之外，`locales.ts` 同样不变。
+
+因此本次不重冻、不修改 `fork.patch`，差分门禁的 upstream 哈希与 tail 归一化保持 alpha.3 字节，第 9 项根探测断言不变；编译 pin 前移只把类型检查车道切到 cordis 4.2.0 的声明。Auto Review 共享同一份 `AUTO_REVIEW_CURRENT_RELEASES`，故两版既是运行时支持成员，也是 CI 独立车道成员。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#030alpha1--030rc1-审查2026-12-14)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

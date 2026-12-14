@@ -106,3 +106,11 @@
 处理：冻结副本不重冻，`AUTO_REVIEW_CURRENT_RELEASES` 追加 alpha.4，`AUTO_REVIEW_CURRENT_COMPILE_PIN` 前移到 `0.2.3-alpha.4`；联合集合扩到 **14 个精确发布**。差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言不变；编译 pin 前移不改变「逐字节相同」的冻结依据——alpha.4 与 alpha.3 的 reviewer 源码本就相同，pin 只是类型检查车道的选择。
 
 **证据边界**：alpha.4 恢复「reviewer 源码逐字节相同」条件，联合支持的依据与 alpha.3 相同（冻结副本 + patch = fork 的差分门禁、该基线官方回归、联合冒烟与 CI 矩阵车道）；本机只对本分支的 dev pin 执行这些门禁。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+
+## 0.3.0-alpha.1 / 0.3.0-rc.1 审查（2026-12-14）
+
+两个 tag 的 reviewer `src` 树与 alpha.4 逐字节相同（`git rev-parse dsh-v0.3.0-alpha.1:packages/experimental/auto-review/src` = `dsh-v0.3.0-rc.1:…` = `dsh-v0.2.3-alpha.4:…` = `1975d8c6…`），`locales.ts` 不变；发布内的 exec-host 改名、Session 状态迁移与投影重构都落在 reviewer 包之外。
+
+处理：冻结副本不重冻，`AUTO_REVIEW_CURRENT_RELEASES` 追加两版，编译 pin 前移到 `0.3.0-rc.1`；联合集合扩到 **16 个精确发布**。差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言不变；编译 pin 前移只改变类型检查车道采用的 cordis 4.2.0 声明。
+
+**证据边界**：再次满足「reviewer 源码逐字节相同」条件；本机跑差分门禁、实现类型检查与联合冒烟，完整 31 版本矩阵由 PR CI 覆盖。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

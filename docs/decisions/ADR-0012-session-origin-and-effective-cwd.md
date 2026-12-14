@@ -96,6 +96,12 @@ Registry 在等待准入前捕获 Session 原始根。登记查询、操作 scop
 
 有效目录作为 wire root 的宿主必须从 live Session 或持久化头取得 Files 原始项目。持久化查询失败时拒绝本次请求，后续请求可以重试。旧宿主继续使用其原始根 wire 语义。共享 Registry 不可用时，原生列表按实际选中目录检查原始根边界，原生搜索按实际搜索根做同样的检查。已知的 withheld 边界继续生效。
 
+## 修订四：目录代际探针的第三代读面（2026-12-14）
+
+DSH `0.3.0` 把 Session 状态注册迁入 `ctx.sessionData`：`SessionProjectionRegistry` 的 `inject = ['sessionData']`，`checkpoint()` 与 `ProjectionCheckpoint*` 被删除，投影快照新增 `meta`（含注册时的 `stateVersion`）。不变量 13 依赖「Host 注册 working-directory 投影时的 `stateVersion`」区分 `1`（0.2.2 行事件代）与 `3`（`0.2.3` 起）；旧探针只调用 `registry.checkpoint()`，在 0.3.0 上会退化为链尾比较（安全但削弱「进入附加根又返回」的归因）。
+
+现在 `src/compat/session-directory.ts` 依次探测三种公开读面：`getProjections`、`getProjectionsFromCache` 的 `meta.workingDirectory.stateVersion`，最后是旧 `checkpoint()`；仍然只认 `1`/`3`，读不到就退回链尾比较。探针仍是结构探测（不比较发布字符串），且新读面要求 `sessionData` provider 存在——这只影响 Host 组合与测试夹具，不改变 Registry/scope 的 origin 身份规则。
+
 ## Alternatives Considered
 
 - 用 effective cwd 替换 policy root / Registry key：会隐式授权并错配持久化，拒绝。
