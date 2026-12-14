@@ -101,3 +101,9 @@ side 分类修复对旧宿主等价：0.2.2 行没有 `'side'` origin，subagent
 DSH `0.3.0-alpha.1` 与 `0.3.0-rc.1` 加入联合支持集合（current 基线的第 11、12 个发布，联合集合共 **16 个精确发布**），编译 pin 前移到 `0.3.0-rc.1`。两个发布发布的 reviewer `src` 与 `0.2.3-alpha.4` 逐字节相同（tree `1975d8c6…`），其 `exec-host` 改名、Session 状态迁移与投影重构都在 reviewer 包之外，`locales.ts` 同样不变。
 
 因此本次不重冻、不修改 `fork.patch`，差分门禁的 upstream 哈希与 tail 归一化保持 alpha.3 字节，第 9 项根探测断言不变；编译 pin 前移只把类型检查车道切到 cordis 4.2.0 的声明。Auto Review 共享同一份 `AUTO_REVIEW_CURRENT_RELEASES`，故两版既是运行时支持成员，也是 CI 独立车道成员。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#030alpha1--030rc1-审查2026-12-14)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+
+## 修订八（2026-12-14，DSH 0.3.0-rc.2）
+
+DSH `0.3.0-rc.2` 加入联合支持集合（current 基线的第 13 个发布，联合集合共 **17 个精确发布**），编译 pin 前移到 `0.3.0-rc.2`。该发布的 reviewer `src` 与 `0.3.0-rc.1` 逐字节相同（tree `1975d8c6…`，也与 `0.2.3-alpha.4` 相同）：它是文档体系重组与 Computer Use 转正发布，reviewer 包不在改动范围，`locales.ts` 同样不变。
+
+因此本次不重冻、不修改 `fork.patch`，差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言保持不变；编译 pin 前移只把类型检查车道切到同一 cordis 4.2.0 声明。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#030rc2-审查2026-12-14)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

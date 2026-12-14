@@ -6,6 +6,7 @@
 |---|---|---|---|
 | `dsh-v0.3.0-alpha.1` | `741a7ae1a55f760398cf93ae3fd9dbd97cb07e90` | `8d5a8f0d76` | `alpha` |
 | `dsh-v0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | `b0b57bb6ac` | `next` / `latest` |
+| `dsh-v0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | `694d792285` | `next` / `latest` |
 
 ## 发布边界
 
@@ -95,3 +96,35 @@ root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0
 - **可选 SSH peer 会把新世代的依赖带进旧 profile**：pnpm 按 peer 并集自动安装可选 SSH 包时选到最新版；0.3.0 的 SSH 包 peer 依赖 `dsh-session-data-persisted`，后者又依赖 `dsh-error`，于是 0.2.x 及更早的 profile 里会出现 0.3.0 的这两个包。它们不会执行，但若参与兼容判定会把统一安装误判为 `mixed` 并使插件拒绝启动。`dsh-error` 与 `dsh-session-data-persisted` 因此不进入 `CORE_PACKAGES`（见 `src/compat/dsh-version.ts` 的说明）；这是发布侧的既有限制，不改变运行时行为。
 - **OPS 不随 0.3.0 扩展**：`opsCompatibilityRelease` 只认 `0.2.*`；0.3.0 宿主的 OPS 行 inert，测试必须按发布门禁。
 - **沙箱内跑测试的既有噪声**：本会话 Host 自身处于 DSH 沙箱时，共享 Registry 的核内 IPC 按设计拒绝 sandboxed peer，`registry*`、`skills-*`、`authority-boundaries`、`b9-review-regressions`、`remote-*` 的 follower 用例会以 `contended`（期望 `follower`）失败；这是仓库既有环境限制，需由未沙箱化的 CI 复验。
+
+## `0.3.0-rc.2` 增量审查（2026-12-14）
+
+上游 tag `dsh-v0.3.0-rc.2` → `3c8592f5417a5cb74e52832ac656260f3a3b58ee`（发布提交 `694d792285`，npm `next` / `latest`）。`rc.1 → rc.2` 共 68 个提交，构成是发布形态调整而不是行为重写：
+
+- `.agents/` 归档重组（1894 个文件）与每包 `README` / `README.i18n.yaml` 拆分（245 个 `docs/` 文件）；
+- Computer Use 从 experimental 转正：新增 `computer-use/` 包分组（`cua`、`cua-macos`、`cua-windows`、`cua-mcp`、`cua-animations`、`app-cast` 迁移到位），`dsh-cua-bundle` 退役，`dsh-web-app` bundle 新增 `cua.patch.yml` 并在 `loadProfileDirectory` 中执行 `migrate-cua` 一次性迁移，`frame-forwarding` 移入 `shared-texture/`；
+- `packages/**/src` 只变 **151 个文件**，其中约 340 个属于 CUA / 共享纹理的包移动。
+
+**逐树核对（`git rev-parse <tag>:<path>/src`，`rc.1` → `rc.2`）**：插件消费的服务端包中只有 8 棵 `src` 树变化。
+
+| 包 | 变化 | 分类与插件处理 |
+|---|---|---|
+| `dsh-agent-loop` | `Config.agents` 由 `never`（加载即拒）改为 `unknown`（接受 + 每次加载一条 warning） | 唯一真实行为变化；插件运行时不调用 agentLoop，OPS 手工探针只传 `maxParallelToolCalls` → **无适配** |
+| `dsh-tools` | `contracts.ts` 一处 JSDoc 链接（composable-tool-registries 的归档路径） | 注释 |
+| `dsh-session-projection`、`dsh-session-projection-cache` | 模块头注释的决策链接 | 注释 |
+| `dsh-agent-instructions` | `render.ts` 一处注释链接 | 注释 |
+| `dsh-api-session-controller` | client `projection-store.ts` 注释 | 注释 |
+| `dsh-host-open-in-app` | `shared.ts` 注释 | 注释 |
+| `dsh-app-boot` | 新增 `migrate-cua.ts` 并在 `loadProfileDirectory` 调用 | 只影响选择 `dsh-cua-bundle` 的 profile；插件只用 `boot` / `initProfile` / `readProfilePatches` → 无适配 |
+
+其余插件消费的 `src` 树逐字节相同：`dsh-fs`、`dsh-fs-local`、`dsh-fs-sandbox`、`dsh-fs-patch`、`dsh-sandbox`、`dsh-sandbox-local`、`dsh-sandbox-policy`、`dsh-tool-registry-native`/`-ptc`、`dsh-agent`、`dsh-session`、`dsh-session-data`、`dsh-session-store`、`dsh-api-workspace-files`、`dsh-skill`、`dsh-skill-filesystem`、`dsh-settings`、`dsh-system-prompt`、`dsh-session-query`、`dsh-working-directory`、`dsh-util-values` 与四个 SSH 包。四个被 fork 的 client 树（`ui-sidebar-files`、`ui-open-in-app`、`host-open-in-app`、`ui-workspace`）以及插件全部 client 依赖不变；`dsh-experimental-auto-review` 的 reviewer `src` 仍为 `1975d8c6`（与 `0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1` 相同）。工具链不变：root `engines` `^24.22.3 || >=26.13.1`、vendor cordis `4.2.0`、schemastery `3.20.0`、React 19.3.1 / TypeScript ^6.0.3。
+
+**不相关但值得记录的发布变化**：`dsh-web-app` 的 `cua.patch.yml` 让 web profile 多挂 CUA 行并新增 `dsh-frame-forwarding` / `dsh-cua*` 依赖；`plugins.item.control` 是 `dsh-client-ui-plugin-manager` 的新 keyed slot（插件不 import 该包）；`dsh-client-ui-session-panel` 只改活动折叠预算；`dsh-util-official-bundles` 把 `dsh-experimental-auto-review` 从 `MORE_BUNDLES` 移到 `EXTENSION_BUNDLES`、移除 CUA bundle 分类（插件只引用 auto-review 包本身，不使用 bundle 分类）。
+
+**结论**：`rc.2` 不引入需要适配分支的接缝。插件把 allowlist 扩到 **32 个精确发布**，SSH floor 扩到 **11 个**（合同 suffix 规则要求；四包 `src` 与 rc.1 逐字节相同），Auto Review 联合集合扩到 **17 个**、编译 pin 前移到 `0.3.0-rc.2`（reviewer 源码不变，不重冻、不改 `fork.patch`），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.2`。安全不变量、授权模型与 OPS `0.2.*` 限定均不变。
+
+**安静陷阱（rc.2 开发树）**：
+
+- **release-age 是逐发布清单**：rc.2 在数小时前发布，其全部 388 个已解析 `@deepseek-ai/*` 包都落在发布年龄窗口内；`upgrade-dsh` 只重写既有条目，因此 15 个新解析的传递包（`dsh-app-cast`、`dsh-client-ui-device-info`、`dsh-client-ui-exec-host`、`dsh-client-ui-slot-inspector`、`dsh-cua-animations`、`dsh-device-hub`、`dsh-exec-host`、`dsh-exec-host-ssh`、`dsh-exec-host-ssh-config`、`dsh-fs-exec-host`、`dsh-host-environment`、`dsh-latest-reminder`、`dsh-sdk-preset`、`dsh-tool-exec-host`、`dsh-working-directory-context`）必须手动补进 `minimumReleaseAgeExclude`，否则此后每个 `pnpm run` 的依赖自检都会失败。CUA 转正把 `dsh-app-cast` / `dsh-cua-animations` 等带进 web-app 依赖图，是其中多数的来源。
+- **upgrade 脚本留下的 probe overrides 不能提交**：`upgrade-dsh` 会把 workspace-only 的 `# BEGIN DSH probe overrides` 块写进 `pnpm-workspace.yaml` 供探测安装使用；提升到合同前必须删除该块并重装，让 lockfile 回到无 override 的解析。
+- **`dsh-agent-loop` 的旧配置从“拒绝”变“警告”**：仍带声明式 `agents` 的 profile 在 rc.2 上不再启动失败，只记一条 warning；任何“配置会被拒绝”的旧断言都不再成立，插件侧没有这类配置。
