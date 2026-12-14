@@ -16,7 +16,6 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it } from 'vitest'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import type { MultiRootSandboxProvider } from '../src/sandbox.ts'
@@ -27,6 +26,7 @@ import { shortPathName } from './support/windows.ts'
 import { loadWindowsNative } from '../src/compat/windows-native.ts'
 import type { NativeFunction, WindowsNative } from '../src/compat/windows-native.ts'
 import { pinWindowsDenyPaths } from '../src/compat/windows-path-guard.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 const PLUGIN_RUNNER = join(REPO_ROOT, 'lib', 'windows-runner.js')
 const UPSTREAM_RUNNER_ARGS = (): string[] => [process.execPath, fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner'))]
@@ -957,7 +957,7 @@ close(minted);close(disabled);close(derived);close(source);close(h)});
       // context carrying the same scope entries.
       const fsCtx = new Context()
       try {
-        await fsCtx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(fsCtx)
         await fsCtx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary })
         await fsCtx.plugin(MultiRootScopeService)
         await mountCompat(fsCtx)
@@ -1398,7 +1398,7 @@ describe.runIf(process.platform === 'win32')('ancestor guard', () => {
       // fs writes too — reproducing the actual shell → fs sequence.
       const fsCtx = new Context()
       try {
-        await fsCtx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(fsCtx)
         await fsCtx.plugin(SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: fixture.workspace })
         await fsCtx.plugin(MultiRootScopeService)
         await mountCompat(fsCtx)

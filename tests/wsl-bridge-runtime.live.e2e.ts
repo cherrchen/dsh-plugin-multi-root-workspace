@@ -12,7 +12,6 @@ import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { SshCapability } from '../src/compat/dsh-version.ts'
 import { requireHostSshArtifact } from '../src/compat/ssh-packages.ts'
@@ -36,7 +35,7 @@ import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import { P_CREAT, P_EXCL, P_READ, P_WRITE } from '../src/remote/sftp.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 const RAW = process.env.DSH_TEST_WSL_BRIDGE_FIXTURE
 const liveDescribe = describe.skipIf(RAW === undefined || process.platform !== 'win32')
 type Distro = 'Ubuntu' | 'Debian'
@@ -237,7 +236,7 @@ async function openRig(distro: Distro, installed: HelperInstallResult, lifecycle
       remoteEnvironments: { enabled: true, personalPath, credentialRoot, wslRuntimePaths: fixture.records },
     }, {
       beforeGate: async ctx => {
-        await ctx.plugin(Projections)
+        await mountSessionProjections(ctx)
         await ctx.plugin(Sessions)
         await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: local.workspace })
       },

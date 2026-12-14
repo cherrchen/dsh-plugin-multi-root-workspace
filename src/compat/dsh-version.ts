@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url'
  * the upgrade smoke passed on that exact version — a green CI run on an
  * unlisted release is evidence, not authorization (ADR-0009).
  */
-export const SUPPORTED_DSH_RELEASES = ['0.1.5-rc.2', '0.1.6-alpha.1', '0.1.6-alpha.2', '0.1.7-alpha.1', '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-alpha.2', '0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4'] as const
+export const SUPPORTED_DSH_RELEASES = ['0.1.5-rc.2', '0.1.6-alpha.1', '0.1.6-alpha.2', '0.1.7-alpha.1', '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-alpha.1', '0.2.1-alpha.2', '0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1'] as const
 
 /** One release this plugin claims to support. */
 export type SupportedDshRelease = typeof SUPPORTED_DSH_RELEASES[number]
@@ -67,7 +67,6 @@ export const OPTIONAL_CORE_PACKAGES = [
   '@deepseek-ai/dsh-session-query',
 
   '@deepseek-ai/dsh-tools',
-  '@deepseek-ai/dsh-error',
   '@deepseek-ai/dsh-working-directory',
   '@deepseek-ai/dsh-lsp',
   '@deepseek-ai/dsh-lsp-stdio',
@@ -102,6 +101,21 @@ export const RUNTIME_OPTIONAL_PACKAGES = [
 ] as const
 
 /**
+ * Version-gated packages are deliberately absent from the inspected sets.
+ *
+ * `dsh-error` (first published with `0.2.2-rc.2`) and
+ * `dsh-session-data-persisted` (first published with `0.2.3-alpha.4`) are
+ * generation-gated providers. pnpm auto-installs the optional SSH peers from
+ * their union range, and on an old Host the newest peer drags both packages
+ * into the profile as peer dependencies of the SSH stack. Neither can execute
+ * there: the plugin reads `dsh-error` through no value import, and the SSH
+ * isolation mounts the provider only when its version equals the Host release.
+ * Listing them here would let an inert auto-installed copy turn a uniform old
+ * installation into `mixed`, which fail-closes the whole plugin on every Host
+ * that predates them.
+ */
+
+/**
  * The optional packages this plugin consumes only as mounted host services or
  * ambient types — it never imports them, so a copy inside this package's own
  * tree can never execute. The only version that testifies is the one the
@@ -128,12 +142,6 @@ export const HOST_SERVICE_PACKAGES = [
   '@deepseek-ai/dsh-subprocess',
   '@deepseek-ai/dsh-system-prompt',
   '@deepseek-ai/dsh-tools',
-  // 0.2.2-rc.2 moved the shared `HarnessError` base into this package; the
-  // sandbox, subprocess and working-directory failures now cross the seam as
-  // its instances, so two copies would split every `instanceof` check. The
-  // plugin imports no value from it and therefore testifies only through the
-  // composition's copy (host anchor), never a private one.
-  '@deepseek-ai/dsh-error',
   '@deepseek-ai/dsh-working-directory',
 ] as const
 
@@ -186,8 +194,20 @@ const RUNNER_ANCHOR_PACKAGE = '@deepseek-ai/dsh-sandbox-local'
  * `0.2.3-alpha.4` extends it because all four packages publish `src` trees
  * byte-identical to `0.2.3-alpha.3` — the release's session-store split does
  * not touch the SSH line at all.
+ *
+ * `0.3.0-alpha.1` and `0.3.0-rc.1` extend it on their own evidence, because
+ * this line is not byte-identical: the release renames the tool execution
+ * "environment" seam to "host" and changes two of the four packages. `dsh-ssh`
+ * mounts the session-data provider in its helper process and forwards the
+ * locally selected sandbox backend description; `dsh-sandbox-ssh` returns that
+ * description beside the confinement facts. Both changes are additive across
+ * every seam the experiment consumes, and `dsh-fs-ssh` / `dsh-subprocess-ssh`
+ * keep byte-identical `src` trees. The plugin deploys its helper from the same
+ * release and its own remote protocol never consumes the backend field, so the
+ * shared implementation still matches; the per-release remote acceptance
+ * evidence is recorded in the roadmap ledger.
  */
-export const SUPPORTED_SSH_RELEASES = ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4'] as const
+export const SUPPORTED_SSH_RELEASES = ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1'] as const
 
 /**
  * The optional SSH peers the multi-environment experiment loads. NOT part of

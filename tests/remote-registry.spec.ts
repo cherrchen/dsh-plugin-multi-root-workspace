@@ -3,14 +3,13 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import type { RemoteControlPlane } from '../src/remote/plane.ts'
 import type { RemoteOperationRequest } from '../src/remote/contract.ts'
 import { REMOTE_DOMAIN_NAME } from '../src/remote/records.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
 const REF = { environmentId: 'build-01', rootId: 'app' }
@@ -45,7 +44,7 @@ async function mount(remote?: { manifestPath?: string; enabled?: boolean | null 
     allowUserOwnedRemoteManifestForTesting: true,
     scopeConfig: toolAccess === undefined ? {} : { toolAccess },
     beforeGate: async ctx => {
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     },

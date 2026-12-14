@@ -1,7 +1,7 @@
 /** Session origin versus effective directory: identity always stays in the Session header. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader } from '@deepseek-ai/dsh-session'
 
 interface WorkingDirectory {
   get(session: Session): string
@@ -54,9 +54,61 @@ export function policyOriginRoot(ctx: Context, policy: SandboxExecutionPolicy): 
   return originDirectory(ctx, session) ?? policy.workspaceRoot
 }
 
-/** The slice of the host projection registry this module reads. */
-interface ProjectionCheckpointRegistry {
-  checkpoint(session: Session): Record<string, { readonly ver?: unknown } | undefined>
+/** One projection's registration position, as the newer snapshot reads report it. */
+interface ProjectionStateMeta {
+  readonly stateVersion?: unknown
+}
+
+/** The consistent read cut newer releases return; only the metadata is read here. */
+interface ProjectionSnapshotLike {
+  readonly meta?: Readonly<Record<string, ProjectionStateMeta | undefined>>
+}
+
+/**
+ * The slice of the host projection registry this module reads.
+ *
+ * Three generations exist: releases through `0.2.3-alpha.4` expose
+ * `checkpoint(session)` rows carrying the registering unit's `ver`; from
+ * `0.3.0` that method (and its row type) is gone and the registering unit's
+ * `stateVersion` is reported by the consistent snapshot reads
+ * (`getProjections`, and the zero-I/O `getProjectionsFromCache`). The probe
+ * stays structural: it asks each shape in turn and never compares a release
+ * string.
+ */
+interface ProjectionRegistryLike {
+  checkpoint?(session: Session): Readonly<Record<string, { readonly ver?: unknown } | undefined>>
+  getProjections?(subject: Session, keys?: readonly string[]): ProjectionSnapshotLike
+  getProjectionsFromCache?(header: SessionHeader, keys?: readonly string[]): ProjectionSnapshotLike | undefined
+}
+
+/**
+ * Read the working-directory projection's `stateVersion` from whichever
+ * public shape the installed Host provides.
+ * @param registry - the host projection registry.
+ * @param session - an attached Session the registry knows.
+ * @returns the raw version, or `undefined` when no supported read exists.
+ */
+function registeredStateVersion(registry: ProjectionRegistryLike, session: Session): unknown {
+  const reads: Array<() => unknown> = []
+  if (typeof registry.getProjections === 'function') {
+    reads.push(() => registry.getProjections?.(session, ['workingDirectory']).meta?.['workingDirectory']?.stateVersion)
+  }
+  if (typeof registry.getProjectionsFromCache === 'function') {
+    reads.push(() => registry.getProjectionsFromCache?.(session.header, ['workingDirectory'])?.meta?.['workingDirectory']?.stateVersion)
+  }
+  if (typeof registry.checkpoint === 'function') {
+    reads.push(() => registry.checkpoint?.(session)['workingDirectory']?.ver)
+  }
+  for (const read of reads) {
+    try {
+      const version = read()
+      if (version !== undefined) return version
+    } catch {
+      // One read surface may fail for this Session or an unrelated projection;
+      // the next generation is still worth asking before degrading.
+    }
+  }
+  return undefined
 }
 
 /**
@@ -66,23 +118,28 @@ interface ProjectionCheckpointRegistry {
  * The version is the structural marker of the event generation that unit folds:
  * releases through the `0.2.2` line register it at `1` and apply the deprecated
  * `working-directory/change`; `0.2.3` renamed the event and raised the version
- * to `3`. Reading it from the public projection checkpoint keeps the probe
+ * to `3`. Reading it from the public projection surface keeps the probe
  * structural — no DSH release string is compared — and it answers the case the
  * chain comparison cannot: a Session that entered another directory and
  * returned, where both candidate chains end at the same directory.
+ *
+ * `0.3.0` moved Session state into `ctx.sessionData` and removed the registry's
+ * `checkpoint()`; the same `stateVersion` is now reported by the snapshot
+ * metadata, so the probe accepts both surfaces. A Host that provides neither
+ * degrades to the chain comparison instead of failing.
  * @param ctx - host context carrying the projection registry.
- * @param session - an attached Session the registry can checkpoint.
+ * @param session - an attached Session the registry can read.
  * @returns a recognized version, or `undefined` when the Host cannot provide one.
  */
 export function workingDirectoryStateVersion(ctx: Context, session: Session): 1 | 3 | undefined {
-  const registry = ctx.get('sessionProjections' as never) as ProjectionCheckpointRegistry | undefined
-  if (registry === undefined || typeof registry.checkpoint !== 'function') return undefined
+  const registry = ctx.get('sessionProjections' as never) as ProjectionRegistryLike | undefined
+  if (registry === undefined) return undefined
   try {
-    const version = registry.checkpoint(session)['workingDirectory']?.ver
+    const version = registeredStateVersion(registry, session)
     return version === 1 || version === 3 ? version : undefined
   } catch {
-    // Checkpointing can fail for this Session or for an unrelated projection.
-    // The caller can use the chain comparison and retry the probe later.
+    // A read can fail for this Session or for an unrelated projection. The
+    // caller can use the chain comparison and retry the probe later.
     return undefined
   }
 }

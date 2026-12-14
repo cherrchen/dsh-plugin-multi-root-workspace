@@ -32,7 +32,6 @@ import {
   type Session,
   type SessionEvent,
 } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SubagentRuntime, {
   NO_START_CAPABILITIES,
   SUBAGENT_DESCRIPTOR_VERSION,
@@ -47,7 +46,7 @@ import ApprovalService, { setApprovalPolicy, type ApprovalOutcome } from '@deeps
 import * as AutoReview from '../../../src/auto-review/current/fork.ts'
 import { autoReviewRequestIdentity, type AutoReviewRelease } from '../../../src/compat/auto-review-contract.ts'
 import { rootContext } from '../../../src/compat/cordis-root.ts'
-import { SessionStore, createTestSession, prepareTestSession } from '../../support/session.ts'
+import { SessionStore, createTestSession, prepareTestSession, mountSessionProjections } from '../../support/session.ts'
 // The fork's execution-copy gate compares the host release the compat service
 // reports; this suite mounts the reviewer without the plugin's compat row, so
 // the stub carries the lane's development pin. The review request's identity
@@ -153,7 +152,7 @@ async function harness(
   await ctx.effect(async function* () {
     yield (await ctx.plugin(LlmRuntime)).dispose
     yield (await ctx.plugin(SessionStore)).dispose
-    yield (await ctx.plugin(SessionProjectionRegistry)).dispose
+    yield (await mountSessionProjections(ctx)).dispose
     yield (await ctx.plugin(AgentRegistry)).dispose
     yield (await ctx.plugin(SystemPrompt, {})).dispose
     yield (await ctx.plugin(ToolRuntime)).dispose
@@ -1797,7 +1796,7 @@ describe('cancellation and integration teardown', () => {
     contexts.push(invalid)
     await invalid.plugin(LlmRuntime)
     await invalid.plugin(SessionStore)
-    await invalid.plugin(SessionProjectionRegistry)
+    await mountSessionProjections(invalid)
     await invalid.plugin(AgentRegistry)
     await invalid.plugin(SystemPrompt, {})
     await invalid.plugin(ToolRuntime)

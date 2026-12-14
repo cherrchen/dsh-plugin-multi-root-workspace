@@ -16,13 +16,12 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { SESSION_FORMAT_VERSION, type Session, SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
 import { MULTI_ROOT_CONTEXT_NAME, MultiRootScopeService, sanitizeAdditionalRoots } from '../src/scope.ts'
 import type { Config as ScopeConfig } from '../src/scope.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-import { detachedSession } from './support/session.ts'
+import { detachedSession, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 let ctx: Context
 let fiber: Awaited<ReturnType<Context['plugin']>>
@@ -265,18 +264,18 @@ describe('workspace topology context', () => {
     promptCtx = new Context()
     promptFibers = [
       await promptCtx.plugin(SystemPrompt),
-      await promptCtx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(promptCtx),
       await promptCtx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await promptCtx.plugin(MultiRootScopeService),
     ]
     const sessionId = SessionId('sess-topology')
-    session = detachedSession(sessionId, undefined, {
+    session = await detachedSession(sessionId, undefined, {
       version: SESSION_FORMAT_VERSION,
       id: sessionId,
       createdAt: 0,
       isSeeded: false,
       cwd: fixture.workspace,
-    })
+    }, promptCtx)
   })
 
   afterEach(async () => {
@@ -333,7 +332,7 @@ describe('workspace topology context', () => {
     const readOnly = new Context()
     const fibers = [
       await readOnly.plugin(SystemPrompt),
-      await readOnly.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(readOnly),
       await readOnly.plugin(SandboxPolicyService, { mode: 'read-only', workspaceRoot: fixture.workspace }),
       await readOnly.plugin(MultiRootScopeService),
     ]
@@ -431,18 +430,18 @@ describe('read-only topology text', () => {
     promptCtx = new Context()
     promptFibers = [
       await promptCtx.plugin(SystemPrompt),
-      await promptCtx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(promptCtx),
       await promptCtx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await promptCtx.plugin(MultiRootScopeService),
     ]
     const sessionId = SessionId('sess-topology-ro')
-    session = detachedSession(sessionId, undefined, {
+    session = await detachedSession(sessionId, undefined, {
       version: SESSION_FORMAT_VERSION,
       id: sessionId,
       createdAt: 0,
       isSeeded: false,
       cwd: fixture.workspace,
-    })
+    }, promptCtx)
   })
 
   afterEach(async () => {

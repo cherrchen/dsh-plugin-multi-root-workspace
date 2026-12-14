@@ -125,7 +125,9 @@ try {
   ctx.on('tools/result', (exec, result) => output.results.push({ sessionId: exec.agent?.session.id, name: exec.name, nested: exec.parent !== undefined, result }), { global: true })
   ctx.on('agent/error', ({ error }) => output.errors.push({ message: String(error), stack: error?.stack }))
   if (SessionDataPersisted !== undefined) await ctx.plugin(SessionDataPersisted)
-  await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 3 })
+  // `0.3.0` removed the declarative `agents` config (its schema rejects the
+  // key); `maxParallelToolCalls` remains and is the only field this probe needs.
+  await ctx.plugin(Loop, { maxParallelToolCalls: 3 })
   await ctx.plugin(integration({ preset: 'ops-e2e-native', discovery: false, residentNames: ['inspect_local_file', 'read_files'], required: true }))
   const run = async (id, tool, args, ptc = false) => {
     const { agent } = await ctx.agents.create({ sessionId: id, meta: { cwd: primary, agentPreset: ptc ? 'ops-e2e-ptc' : 'ops-e2e-native' }, agentOptions: { provider: 'ops-e2e', model: 'scripted' } })

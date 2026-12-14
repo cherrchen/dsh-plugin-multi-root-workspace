@@ -10,7 +10,6 @@ import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -24,7 +23,7 @@ import { executeTool, installToolExecutor } from './tool-executor.ts'
 import { FakeManager, FakeRemote, fakeExecBackend, fakeManifest, FAKE_EXEC } from './fake-remote.ts'
 import type { FixtureWorkspace } from './temp-workspace.ts'
 
-import { SessionStore as Sessions, createTestSession } from './session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './session.ts'
 /** One mounted remote-tools world. */
 export interface RemoteToolsWorld {
   readonly stack: RegistryStack
@@ -140,7 +139,7 @@ export async function mountRemoteTools(fixture: FixtureWorkspace, options: Remot
   }, {
     allowUserOwnedRemoteManifestForTesting: true,
     beforeGate: async ctx => {
-      await ctx.plugin(Projections)
+      await mountSessionProjections(ctx)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: options.policyMode ?? 'workspace-write', workspaceRoot: fixture.workspace })
     },

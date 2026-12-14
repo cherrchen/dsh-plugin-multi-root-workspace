@@ -8,7 +8,6 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { FsTarget } from '@deepseek-ai/dsh-fs'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { MultiRootFileSystem } from '../src/fs.ts'
@@ -20,6 +19,7 @@ import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { LocalOnlyFileSystem, localFilesystemFacade } from './support/local-fs-facade.ts'
 import { loadRuntimeModule } from '../scripts/lib/dsh-runtime.mjs'
+import { mountSessionProjections } from './support/session.ts'
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { vi.restoreAllMocks(); while (cleanup.length) await cleanup.pop()!() })
@@ -28,7 +28,7 @@ async function world(facade: boolean, mode: SandboxMode = 'workspace-write', cap
   const fixture = createFixtureWorkspace('g1-local')
   const ctx = new Context()
   cleanup.push(async () => { try { await ctx.fiber.dispose() } finally { fixture.dispose() } })
-  await ctx.plugin(Projections)
+  await mountSessionProjections(ctx)
   await ctx.plugin(Policy, { mode, workspaceRoot: fixture.workspace })
   await ctx.plugin(MultiRootScopeService, capped ? { toolAccess: { edit: 'read-only' } } : {})
   await mountCompat(ctx)
@@ -143,7 +143,7 @@ it('retains real tool observations, intent callbacks and actor identity', async 
 it('preserves one Registry admission, revocation and disposal through the public service', async () => {
   const fixture = createFixtureWorkspace('g1-registry')
   const stack = await mountRegistryStack(join(fixture.base, 'store'), {}, { beforeGate: async ctx => {
-    await ctx.plugin(Projections)
+    await mountSessionProjections(ctx)
     await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     await ctx.plugin(LocalOnlyFileSystem, { cwd: fixture.workspace })
   } })

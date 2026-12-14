@@ -22,6 +22,7 @@ import MultiRootScopeService from '../../src/scope.ts'
 import type { Config as ScopeConfig } from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountProviderGate } from './providers.ts'
+import { mountSessionDataProvider } from './session.ts'
 
 /** One mounted stack, with everything a spec needs to act on it. */
 export interface RegistryStack {
@@ -73,6 +74,11 @@ export interface RegistryStackOptions {
 export async function mountRegistryStack(storeRoot: string, registryConfig: RegistryConfig = {}, options: RegistryStackOptions = {}): Promise<RegistryStack> {
   mkdirSync(storeRoot, { recursive: true })
   const ctx = new Context()
+  // From `0.3.0` the projection registry injects `ctx.sessionData`; a stack
+  // that mounts it — or creates a Session, whose announce drives the
+  // projections — needs the provider first, or the whole injection chain
+  // (systemPrompt, sandboxPolicy, fs, tools) stays inactive.
+  await mountSessionDataProvider(ctx)
   await ctx.plugin(Storage)
   await ctx.plugin(StorageJson, { root: storeRoot })
   const facility = new DomainFacility(ctx, { backend: 'json', routes: {} })

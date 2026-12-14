@@ -21,7 +21,6 @@ import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { LocalSandboxProvider, SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SubprocessSpawnSpec, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
@@ -34,7 +33,7 @@ import { confined } from './support/confine.ts'
 import { sbplSubpath } from './support/sbpl.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-import { detachedSession } from './support/session.ts'
+import { detachedSessionReady, mountSessionDataProvider, mountSessionProjections } from './support/session.ts'
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
 
@@ -87,7 +86,7 @@ async function mountStack(
   fibers.push(
     // `sandboxPolicy.resolve({ session })` reads the session's logged mode
     // override through this service, so it stays mounted.
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     await ctx.plugin(SandboxPolicyService, { mode, workspaceRoot: fixture.workspace }),
     await ctx.plugin(MultiRootScopeService, scopeConfig),
   )
@@ -335,14 +334,21 @@ describe('agent and user terminals', () => {
     graceMs: 500,
   })
 
-  const liveSession = (id: string): Session =>
-    detachedSession(SessionId(id), undefined, {
+  // These Sessions exist before their stack mounts, so they bind a dedicated
+  // in-memory data provider instead of the stack's `ctx.sessionData`; the
+  // wrappers under test read only the Session identity and header.
+  let sessionDataOwner: Context | undefined
+  const liveSession = async (id: string): Promise<Session> => {
+    sessionDataOwner ??= new Context()
+    await mountSessionDataProvider(sessionDataOwner)
+    return detachedSessionReady(SessionId(id), undefined, {
       version: SESSION_FORMAT_VERSION,
       id: SessionId(id),
       createdAt: 0,
       isSeeded: false,
       cwd: fixture.workspace,
-    })
+    }, sessionDataOwner)
+  }
 
   /** The controller-shaped spec: env carries only the session marker, like the panel. */
   const userSpec = (sessionId: string): SubprocessTerminalSpawnSpec =>
@@ -353,7 +359,7 @@ describe('agent and user terminals', () => {
     spec({ DSH_SESSION_ID: sessionId, DSH_PTY_SESSION_ID: ptyId })
 
   it('never confines a user terminal — the panel controller stamps no PTY marker, in any mode', async () => {
-    const session = liveSession('sess-user-pty')
+    const session = await liveSession('sess-user-pty')
     const { ctx, captured } = await mountStack('seatbelt', 'danger-full-access', {}, false, { pid: 1 }, new Map([[session.id, session]]))
     ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [member(fixture.outside, 'read-only')])
     await ctx.subprocess.spawnTerminal(userSpec(session.id))
@@ -366,7 +372,7 @@ describe('agent and user terminals', () => {
   })
 
   it('confines an agent PTY under Full-access with a denied root', async () => {
-    const session = liveSession('sess-agent-pty')
+    const session = await liveSession('sess-agent-pty')
     const { ctx, captured } = await mountStack('seatbelt', 'danger-full-access', {}, false, { pid: 1 }, new Map([[session.id, session]]))
     ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [member(fixture.outside, 'read-only')])
     await ctx.subprocess.spawnTerminal(agentSpec(session.id))
@@ -377,7 +383,7 @@ describe('agent and user terminals', () => {
   })
 
   it('limits an agent PTY to the primary root while the registry authority is unavailable', async () => {
-    const session = liveSession('sess-agent-clamped')
+    const session = await liveSession('sess-agent-clamped')
     const { ctx, provider, captured } = await mountStack('seatbelt', 'danger-full-access', {}, false, { pid: 1 }, new Map([[session.id, session]]))
     ctx.multiRootScope.setRegistryAuthority(false)
     await ctx.subprocess.spawnTerminal(agentSpec(session.id))
@@ -387,7 +393,7 @@ describe('agent and user terminals', () => {
 
   it('applies the DSH-home deny inside the clamped prefix when a grant covers it', async () => {
     const home = canonicalPath(tmpdir())
-    const session = liveSession('sess-agent-home')
+    const session = await liveSession('sess-agent-home')
     const { ctx, captured } = await mountStack('seatbelt', 'danger-full-access', { dshHome: home }, false, { pid: 1 }, new Map([[session.id, session]]))
     ctx.multiRootScope.setRegistryAuthority(false)
     await ctx.subprocess.spawnTerminal(agentSpec(session.id))
@@ -398,7 +404,7 @@ describe('agent and user terminals', () => {
   })
 
   it('leaves a workspace-write agent PTY untouched by the fence', async () => {
-    const session = liveSession('sess-ww-pty')
+    const session = await liveSession('sess-ww-pty')
     const { ctx, captured } = await mountStack('seatbelt', 'workspace-write', {}, false, { pid: 1 }, new Map([[session.id, session]]))
     ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [member(fixture.outside, 'read-only')])
     await ctx.subprocess.spawnTerminal(agentSpec(session.id))

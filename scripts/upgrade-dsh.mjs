@@ -253,6 +253,20 @@ function repointManifest(version, cordisVersion, pins, sessionDataPackages) {
 }
 
 /**
+ * Packages whose first supported release is later than some earlier releases.
+ *
+ * An override for one of these names pins the probe's resolution, but below the
+ * floor the package does not exist at all: pnpm then reports
+ * ERR_PNPM_NO_MATCHING_VERSION while resolving the stale peer edges the
+ * previous lockfile records. The floor is the first release in
+ * SUPPORTED_DSH_RELEASES that publishes the package; the SSH and session-store
+ * splits are handled by their own branches above.
+ */
+const PACKAGE_RELEASE_FLOORS = new Map([
+  ['@deepseek-ai/dsh-error', '0.2.2-rc.2'],
+])
+
+/**
  * Repoint the release-age allowances.
  *
  * Every upstream release is published minutes before this repository uses it, so
@@ -276,6 +290,15 @@ function repointWorkspace(version, cordisVersion, pins, sessionDataPackages) {
   // allowances (and therefore their probe overrides) would name releases
   // npm never published, so those lines are dropped for this probe.
   const sshSource = readFileSync(join(REPO_ROOT, 'src/compat/dsh-version.ts'), 'utf8')
+  const allowlist = contractArray(sshSource, 'SUPPORTED_DSH_RELEASES')
+  /** Whether this package exists at the target release, judged by its first supported release. */
+  const releasedAtOrBefore = (name, target) => {
+    const floor = PACKAGE_RELEASE_FLOORS.get(name)
+    if (floor === undefined) return true
+    const targetIndex = allowlist.indexOf(target)
+    if (targetIndex === -1) return true
+    return targetIndex >= allowlist.indexOf(floor)
+  }
   const sshNames = new Set(contractArray(sshSource, 'SSH_PEER_PACKAGES'))
   const sshSupported = contractArray(sshSource, 'SUPPORTED_SSH_RELEASES').includes(version)
   const sessionDataNames = new Set(SESSION_DATA_PACKAGES)
@@ -304,8 +327,15 @@ function repointWorkspace(version, cordisVersion, pins, sessionDataPackages) {
   if (/^overrides:/mu.test(updated)) {
     throw new Error('[upgrade] workspace has custom overrides; merge probe pins explicitly instead of replacing them')
   }
+  // Drop names the target release never published: an override for one of them
+  // would force pnpm to fetch `<name>@<version>` for the stale graph edges the
+  // previous (newer) lockfile still records, failing the probe install with
+  // ERR_PNPM_NO_MATCHING_VERSION. Every other name keeps its override: an
+  // upstream package's range such as `^0.1.7-alpha.1` admits a later rc of the
+  // same line, and without the override the probe would resolve that rc while
+  // the Host under test is the alpha.
   const names = [...new Set([...updated.matchAll(/^\s*- '(@deepseek-ai\/dsh(?:-[\w-]+)?)@[^']+'$/gmu)]
-    .map(match => match[1]))].sort()
+    .map(match => match[1]))].filter(name => releasedAtOrBefore(name, version)).sort()
   updated = updated.trimEnd() + `\n\n${marker}\noverrides:\n`
     + `  '@deepseek-ai/cordis': '${cordisVersion}'\n`
     + Object.entries(pins).map(([name, pin]) => `  '${name}': '${pin}'\n`).join('')
@@ -364,6 +394,7 @@ const pins = ecosystemPins(target, cordisVersion)
 const sessionDataPackages = sessionDataPackagesFor(target)
 const allowances = repointWorkspace(target, cordisVersion, pins, sessionDataPackages)
 const changed = repointManifest(target, cordisVersion, pins, sessionDataPackages)
+
 console.log(`[upgrade] cordis pin: ${cordisVersion}`)
 console.log(`[upgrade] pinned ${target}`)
 console.log(`[upgrade] devDependencies rewritten: ${changed.length}`)

@@ -4,13 +4,13 @@ import { join } from 'node:path'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MultiRootFileSystem from '../src/fs.ts'
 import { primaryKey } from '../src/roots.ts'
 import type { RegistryOperation } from '../src/registry-operation.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, symlinkUnsupportedReason, type FixtureWorkspace } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 let fixture: FixtureWorkspace
 let stacks: RegistryStack[]
@@ -31,7 +31,7 @@ async function mount(toolAccess?: Record<string, 'read-only'>): Promise<Registry
   const stack = await mountRegistryStack(join(fixture.base, 'store'), {}, {
     scopeConfig: toolAccess === undefined ? {} : { toolAccess },
     beforeGate: async ctx => {
-      await ctx.plugin(SessionProjectionRegistry)
+      await mountSessionProjections(ctx)
       await ctx.plugin(SandboxPolicyService, policy)
       await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
     },
@@ -222,7 +222,7 @@ describe('local Registry operation admission', () => {
     // granted and ambient writes stay refused in every mode.
     const stack = await mountRegistryStack(join(fixture.base, 'broken'), { leasePath: '' }, {
       beforeGate: async ctx => {
-        await ctx.plugin(SessionProjectionRegistry)
+        await mountSessionProjections(ctx)
         await ctx.plugin(SandboxPolicyService, policy)
         await ctx.plugin(MultiRootFileSystem, { cwd: fixture.workspace })
       },

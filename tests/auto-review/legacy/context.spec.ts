@@ -7,7 +7,6 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import LlmRuntime, { LlmAdapter, ToolCallId, createMessage, createUserMessage, createToolResultMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Presets from '@deepseek-ai/dsh-permission-presets'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import Tools, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
@@ -27,7 +26,7 @@ import { mountRegistryStack } from '../../support/registry-stack.ts'
 import { createFixtureWorkspace, REPO_ROOT } from '../../support/temp-workspace.ts'
 import { installOpsSetting } from '../../support/ops-settings.ts'
 import * as Companion from '../../../src/auto-review/legacy/fork.ts'
-import { SessionStore as Sessions, createTestSession } from '../../support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from '../../support/session.ts'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { vi.restoreAllMocks(); while(cleanup.length) await cleanup.pop()!() })
 function chunks(text = '{"risk":"low","decision":"allow"}'): StreamChunk[] {
@@ -43,7 +42,7 @@ async function world(toolAccess: Record<string,'read-only'> = {}, instructionCon
   const f = createFixtureWorkspace('review')
   const ro = join(f.base,'readonly'); mkdirSync(ro)
   const stack = await mountRegistryStack(join(f.base,'store'), {}, {scopeConfig:{toolAccess}, beforeGate: async ctx => {
-    await ctx.plugin(Sessions); await ctx.plugin(Projections); await ctx.plugin(SystemPrompt)
+    await ctx.plugin(Sessions); await mountSessionProjections(ctx); await ctx.plugin(SystemPrompt)
     await ctx.plugin(Policy,{mode:'danger-full-access',workspaceRoot:f.workspace})
     await ctx.plugin(MultiRootFileSystem,{cwd:f.workspace})
     if(ptc){

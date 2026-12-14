@@ -2,10 +2,9 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { mountRegistryStack } from './registry-stack.ts'
-import { SessionStore as Sessions, createTestSession } from './session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './session.ts'
 const windowsOpenSshFactoryForTesting = () => {
   let eligible = false
   const runtime = {
@@ -27,7 +26,7 @@ const stack = await mountRegistryStack(root, {
 }, {
   ...(personal ? { windowsOpenSshFactoryForTesting: windowsOpenSshFactoryForTesting as never } : { allowUserOwnedRemoteManifestForTesting: true }),
   beforeGate: async ctx => {
-  await ctx.plugin(Projections)
+  await mountSessionProjections(ctx)
   await ctx.plugin(Sessions)
   await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: primary })
 } })

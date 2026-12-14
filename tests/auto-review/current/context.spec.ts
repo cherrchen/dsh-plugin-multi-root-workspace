@@ -7,7 +7,6 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import LlmRuntime, { LlmAdapter, ToolCallId, createMessage, createUserMessage, createToolResultMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import Presets from '@deepseek-ai/dsh-permission-presets'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -30,7 +29,13 @@ import { mountRegistryStack } from '../../support/registry-stack.ts'
 import { createFixtureWorkspace, REPO_ROOT } from '../../support/temp-workspace.ts'
 import { installOpsSetting } from '../../support/ops-settings.ts'
 import * as Companion from '../../../src/auto-review/current/fork.ts'
-import { SessionStore as Sessions, createTestSession } from '../../support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from '../../support/session.ts'
+import { opsCompatibilityRelease } from '../../../src/compat/ops-settings.ts'
+import { readInstalledVersion } from '../../../src/compat/dsh-version.ts'
+
+// OPS is an experimental 0.2.*-only adaptation (ADR-0029); its dispatch
+// barriers are asserted only on the releases the adaptation serves.
+const opsHost = opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'))
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { vi.restoreAllMocks(); while(cleanup.length) await cleanup.pop()!() })
 function chunks(text = '{"risk":"low","decision":"allow"}'): StreamChunk[] {
@@ -46,7 +51,7 @@ async function world(toolAccess: Record<string,'read-only'> = {}, instructionCon
   const f = createFixtureWorkspace('review')
   const ro = join(f.base,'readonly'); mkdirSync(ro)
   const stack = await mountRegistryStack(join(f.base,'store'), {}, {scopeConfig:{toolAccess}, beforeGate: async ctx => {
-    await ctx.plugin(Sessions); await ctx.plugin(Projections); await ctx.plugin(SystemPrompt)
+    await ctx.plugin(Sessions); await mountSessionProjections(ctx); await ctx.plugin(SystemPrompt)
     await ctx.plugin(Policy,{mode:'danger-full-access',workspaceRoot:f.workspace})
     await ctx.plugin(MultiRootFileSystem,{cwd:f.workspace})
     if(ptc){
@@ -142,14 +147,21 @@ function pendingOf(request: GenerateOptions): any {
 }
 
 describe('current host review context and real tool fences', () => {
-  it('refuses a non-local environment target before session, registry or fs work',async()=>{
+  it('refuses a non-local execution target before session, registry or fs work',async()=>{
     const w=await world()
-    // No agent is supplied: the environment refusal must win over even the
+    // No agent is supplied: the target refusal must win over even the
     // missing-session check, proving it precedes every local gather.
-    await expect(w.ctx.multiRootReviewContext.build(
+    // `0.3.0` renamed the resolved target from `environment` to `host`;
+    // both spellings must be refused or the rename reopens the boundary.
+    for (const exec of [
       {name:'bash',arguments:{},environment:{id:'alternate'}},
-      new AbortController().signal,
-    )).rejects.toThrow('multi-root workspace: DSH tool environments do not use the workspace fence')
+      {name:'bash',arguments:{},host:{id:'alternate',cwd:w.f.workspace}},
+    ]) {
+      await expect(w.ctx.multiRootReviewContext.build(
+        exec,
+        new AbortController().signal,
+      )).rejects.toThrow('multi-root workspace: DSH tool execution hosts do not use the workspace fence')
+    }
   })
   it('sends trusted topology and current nested constraints as constraints, then fences scripted allow',async()=>{
     const w=await world({bash:'read-only'})
@@ -290,7 +302,7 @@ describe('current host review context and real tool fences', () => {
       role:'fact',content:[{type:'text',text}],
     }))
   })
-  it('sends every static OPS target chain through the actual reviewer before dispatch',async()=>{
+  it.skipIf(!opsHost)('sends every static OPS target chain through the actual reviewer before dispatch',async()=>{
     const w=await world()
     installOpsSetting(w.ctx,true)
     await w.ctx.plugin(MultiRootOpsCompatibility,{enabled:true})
@@ -312,7 +324,7 @@ describe('current host review context and real tool fences', () => {
     expect(constraints.map((item:any)=>item.text)).toEqual(['OPS-one-constraint','OPS-two-constraint'])
     expect(constraints.every((item:any)=>item.role==='constraint')).toBe(true)
   })
-  it('fails the actual review before a model request or write when OPS history lacks evidence',async()=>{
+  it.skipIf(!opsHost)('fails the actual review before a model request or write when OPS history lacks evidence',async()=>{
     const w=await world()
     installOpsSetting(w.ctx,true)
     await w.ctx.plugin(MultiRootOpsCompatibility,{enabled:true})
@@ -324,7 +336,7 @@ describe('current host review context and real tool fences', () => {
     expect(result.isError).toBe(true);expect(JSON.stringify(result)).toContain('OPS file activity lacks live evidence')
     expect(w.adapter.requests).toHaveLength(0);expect(()=>readFileSync(target)).toThrow()
   })
-  it('fails an OPS call before the reviewer when its dynamic targets are unknowable',async()=>{
+  it.skipIf(!opsHost)('fails an OPS call before the reviewer when its dynamic targets are unknowable',async()=>{
     const w=await world()
     installOpsSetting(w.ctx, true)
     await w.ctx.plugin(MultiRootOpsCompatibility, { enabled: true })

@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
@@ -15,6 +14,7 @@ import { MultiRootScopeService } from '../src/scope.ts'
 import { mountCompat } from './support/compat.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 const supportsPatch = typeof Reflect.get(LocalFileSystem.prototype, 'patchText') === 'function'
 const toolFs = supportsPatch ? await loadRuntimeModule('@deepseek-ai/dsh-tool-fs') : undefined
@@ -25,7 +25,7 @@ async function mount(capped: boolean) {
   const fixture = createFixtureWorkspace('apply-patch')
   const ctx = new Context()
   worlds.push({ ctx, dispose: fixture.dispose })
-  await ctx.plugin(SessionProjectionRegistry)
+  await mountSessionProjections(ctx)
   await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
   await ctx.plugin(MultiRootScopeService, capped ? { toolAccess: { apply_patch: 'read-only' } } : {})
   await mountCompat(ctx)

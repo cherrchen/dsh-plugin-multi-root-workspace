@@ -12,12 +12,37 @@ import { Context } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import { classifyInstallation, classifySshCapability, sshPackageVersion, sshPrivateCopy, type SshCapability } from '../compat/dsh-version.ts'
+import { loadHostSessionDataGeneration } from '../compat/session-data.ts'
 import { loadHostSshPackages } from '../compat/ssh-packages.ts'
 import { SftpClient, type SftpVersion } from './sftp.ts'
 import { verifyHelperEntry } from './personal/operations.ts'
 import { clientPskPlan } from '../compat/ssh-stream-ciphers.ts'
 import { environmentDigest, type DeploymentManifest, type RemoteEnvironment } from './manifest.ts'
 import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiator/identity.ts'
+
+/**
+ * Mount the SessionData provider the `0.3.0` projection registry injects.
+ *
+ * The isolated Context below mounts `SessionProjectionRegistry` because
+ * `SandboxPolicyService` injects it and `dsh-fs-ssh` injects the policy
+ * service. From `0.3.0` that registry also requires `ctx.sessionData`, so a
+ * stack without a provider stays inactive and the whole environment open hangs.
+ * Which generation this Host publishes — and whether the resolved package is
+ * part of this Host installation at all — is `src/compat/session-data.ts`'s
+ * decision; this lifecycle only mounts its answer and maps an inconsistent
+ * package to the helper error.
+ * @param mount - the isolated context's plugin mounter.
+ */
+async function mountSessionDataProvider(mount: (plugin: unknown) => unknown): Promise<void> {
+  const generation = await loadHostSessionDataGeneration()
+  // Below the session-data split this package is not part of the Host; the
+  // registry there takes no provider and the environment opens as before.
+  if (generation.kind === 'legacy') return
+  if (generation.kind === 'inconsistent') {
+    throw new SshEnvironmentError('helper-outdated', `the installed DSH publishes an unusable @deepseek-ai/dsh-session-data-persisted: ${generation.detail}; reinstall a supported release`)
+  }
+  await mount(generation.service)
+}
 
 export class SshEnvironmentError extends Error {
   constructor(readonly code: string, message: string) {
@@ -873,6 +898,7 @@ export class SshEnvironmentManager {
     if (this.initiator?.kind === 'windows-openssh' && !lifetime.current()) throw new SshEnvironmentError('remote-unavailable', 'the Helper opening no longer owns its generation')
     const ctx = new Context()
     const mount = ctx.plugin.bind(ctx) as (plugin: unknown, config?: unknown) => { dispose(): Promise<void> }
+    await mountSessionDataProvider(mount)
     const fibers = [
       mount(SessionProjectionRegistry),
       mount(SandboxPolicyService, { mode: 'read-only', workspaceRoot: workspace }),

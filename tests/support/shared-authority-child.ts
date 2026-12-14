@@ -2,13 +2,13 @@
 import { createInterface } from 'node:readline'
 import { wrapMethod } from '../../src/method-wrapper.ts'
 import { join } from 'node:path'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import MultiRootFileSystem from '../../src/fs.ts'
 import { mountRegistryStack } from './registry-stack.ts'
+import { mountSessionProjections } from './session.ts'
 const { root, primary } = JSON.parse(process.argv[2]!) as { root: string; primary: string }
 const stack = await mountRegistryStack(root, { sharedStorageRoot: root }, { beforeGate: async ctx => {
-  await ctx.plugin(SessionProjectionRegistry)
+  await mountSessionProjections(ctx)
   await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary })
   await ctx.plugin(MultiRootFileSystem, { cwd: primary })
 } })

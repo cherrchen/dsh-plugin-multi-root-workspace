@@ -24,7 +24,6 @@ import { FsError } from '@deepseek-ai/dsh-fs'
 import type { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import type { SandboxInternals } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
@@ -34,7 +33,7 @@ import { parseConfined, runConfined } from './support/dialect-grants.ts'
 import { requireKernelRunner } from './support/kernel-runner.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import type { FixtureWorkspace } from './support/temp-workspace.ts'
-import { detachedSession } from './support/session.ts'
+import { detachedSession, mountSessionProjections } from './support/session.ts'
 const DIALECTS = ['seatbelt', 'bwrap', 'landlock'] as const
 type Dialect = (typeof DIALECTS)[number]
 const COMMAND = ['bash', '-c', 'echo hi']
@@ -100,7 +99,7 @@ interface World {
 async function mountWorld(dialect: Dialect): Promise<World> {
   const ctx = new Context()
   fibers.push(
-    await ctx.plugin(SessionProjectionRegistry),
+    await mountSessionProjections(ctx),
     await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace, additionalWritableRoots: [nativeRoot] }),
     await ctx.plugin(MultiRootScopeService),
   )
@@ -140,7 +139,7 @@ describe.skipIf(!hasUpstreamAdditionalRoots)('native additionalWritableRoots com
     const { LocalSandboxProvider } = await import('@deepseek-ai/dsh-sandbox-local')
     const upstream = new Context()
     fibers.push(
-      await upstream.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(upstream),
       await upstream.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await upstream.plugin(LocalSandboxProvider, {}),
     )
@@ -187,13 +186,13 @@ describe.skipIf(!hasRegisterWritableRoot)('native per-Session writable roots com
   async function sessionWorld(dialect: Dialect): Promise<{ world: World; session: Session }> {
     const world = await mountWorld(dialect)
     const id = SessionId('sess-native-writable-root')
-    const session = detachedSession(id, undefined, {
+    const session = await detachedSession(id, undefined, {
       version: SESSION_FORMAT_VERSION,
       id,
       createdAt: 0,
       isSeeded: false,
       cwd: fixture.workspace,
-    })
+    }, world.ctx)
     ;(world.ctx.sandboxPolicy as unknown as SessionWritableRoots).registerWritableRoot(session, sessionRoot)
     return { world, session }
   }

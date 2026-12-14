@@ -8,7 +8,6 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
@@ -18,6 +17,7 @@ import { rootDenySid } from '../src/windows-runner-contract.ts'
 import { mountCompat } from './support/compat.ts'
 import { confined } from './support/confine.ts'
 import { createFixtureWorkspace, REPO_ROOT } from './support/temp-workspace.ts'
+import { mountSessionProjections } from './support/session.ts'
 
 // The upstream runner slot must be an absolute existing file: the standalone
 // runner resolves the upstream ACL package by self-reference FROM it.
@@ -256,7 +256,7 @@ describe('writable-only roots in the Windows ACL profile', () => {
   ): Promise<{ argv: readonly string[]; sid: string }> {
     const ctx = new Context()
     fibers.push(
-      await ctx.plugin(SessionProjectionRegistry),
+      await mountSessionProjections(ctx),
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: fixture.workspace }),
       await ctx.plugin(MultiRootScopeService),
     )

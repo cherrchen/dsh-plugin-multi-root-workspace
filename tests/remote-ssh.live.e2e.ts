@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import { runRemoteCommand, type RemoteExecutionBackend } from '../src/remote/exec.ts'
 import { runRemoteCopy, type RemoteCopyDeps } from '../src/remote/transfer.ts'
@@ -20,7 +19,7 @@ import { RemoteFilesService, remoteFilesAuthorization } from '../src/remote/file
 import { environmentDigest, type DeploymentManifest } from '../src/remote/manifest.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
-import { SessionStore as Sessions, createTestSession } from './support/session.ts'
+import { SessionStore as Sessions, createTestSession, mountSessionProjections } from './support/session.ts'
 const LIVE = process.env.DSH_MULTI_ROOT_SSH_LIVE
 const liveDescribe = describe.skipIf(LIVE === undefined || process.platform === 'win32')
 const live = LIVE === undefined ? {} as never : JSON.parse(readFileSync(LIVE, 'utf8')) as {
@@ -109,7 +108,7 @@ async function mount(
   }, {
     allowUserOwnedRemoteManifestForTesting: true,
     beforeGate: async ctx => {
-      await ctx.plugin(Projections); await ctx.plugin(Sessions)
+      await mountSessionProjections(ctx); await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: fixture.workspace })
     },
   })
