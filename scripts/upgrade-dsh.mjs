@@ -253,6 +253,32 @@ function repointManifest(version, cordisVersion, pins, sessionDataPackages) {
 }
 
 /**
+ * The DSH packages the repointed probe can actually resolve.
+ *
+ * A probe override pins the target release for a package the lockfile will
+ * resolve. Writing one for a name the target never published makes
+ * `pnpm install --no-frozen-lockfile` fetch `<name>@<target>` for the stale
+ * graph edges the previous (newer) lockfile recorded and fail with
+ * `ERR_PNPM_NO_MATCHING_VERSION` — `0.2.2-alpha.2` does exactly that for
+ * `@deepseek-ai/dsh-error`, which first ships in `0.2.2-rc.2`. The target's
+ * `dsh-base` dependency list is the umbrella that names the DSH packages its
+ * release carries; the rest of the set is what this manifest declares after the
+ * repoint. Overrides outside it can only name an unpublished release.
+ * @param version - the release to pin.
+ * @returns the package names the probe's resolution graph can contain.
+ */
+function probeGraphPackages(version) {
+  const base = JSON.parse(npmOutput(['view', `@deepseek-ai/dsh-base@${version}`, 'dependencies', '--json']) || '{}')
+  const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
+  return new Set([
+    ...Object.keys(base),
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.devDependencies ?? {}),
+    ...Object.keys(manifest.peerDependencies ?? {}),
+  ])
+}
+
+/**
  * Repoint the release-age allowances.
  *
  * Every upstream release is published minutes before this repository uses it, so
@@ -268,9 +294,10 @@ function repointManifest(version, cordisVersion, pins, sessionDataPackages) {
  * @param cordisVersion - the exact cordis version to write into the cordis allowance.
  * @param pins - the resolved ecosystem pins {@link ecosystemPins} returned.
  * @param sessionDataPackages - the split packages {@link sessionDataPackagesFor} resolved for this release.
+ * @param graphPackages - the DSH names the repointed probe can resolve.
  * @returns the number of rewritten entries.
  */
-function repointWorkspace(version, cordisVersion, pins, sessionDataPackages) {
+function repointWorkspace(version, cordisVersion, pins, sessionDataPackages, graphPackages) {
   const source = readFileSync(WORKSPACE, 'utf8')
   // The SSH packages exist only from their own floor: below it their
   // allowances (and therefore their probe overrides) would name releases
@@ -304,8 +331,11 @@ function repointWorkspace(version, cordisVersion, pins, sessionDataPackages) {
   if (/^overrides:/mu.test(updated)) {
     throw new Error('[upgrade] workspace has custom overrides; merge probe pins explicitly instead of replacing them')
   }
+  // Drop names the target release never published: an override for one of them
+  // would force pnpm to fetch `<name>@<version>` for the stale graph edges the
+  // previous (newer) lockfile still records, failing the probe install.
   const names = [...new Set([...updated.matchAll(/^\s*- '(@deepseek-ai\/dsh(?:-[\w-]+)?)@[^']+'$/gmu)]
-    .map(match => match[1]))].sort()
+    .map(match => match[1]))].filter(name => graphPackages.has(name)).sort()
   updated = updated.trimEnd() + `\n\n${marker}\noverrides:\n`
     + `  '@deepseek-ai/cordis': '${cordisVersion}'\n`
     + Object.entries(pins).map(([name, pin]) => `  '${name}': '${pin}'\n`).join('')
@@ -362,8 +392,10 @@ if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(target)) {
 const cordisVersion = cordisRequiredBy(target)
 const pins = ecosystemPins(target, cordisVersion)
 const sessionDataPackages = sessionDataPackagesFor(target)
-const allowances = repointWorkspace(target, cordisVersion, pins, sessionDataPackages)
 const changed = repointManifest(target, cordisVersion, pins, sessionDataPackages)
+const graphPackages = probeGraphPackages(target)
+const allowances = repointWorkspace(target, cordisVersion, pins, sessionDataPackages, graphPackages)
+
 console.log(`[upgrade] cordis pin: ${cordisVersion}`)
 console.log(`[upgrade] pinned ${target}`)
 console.log(`[upgrade] devDependencies rewritten: ${changed.length}`)

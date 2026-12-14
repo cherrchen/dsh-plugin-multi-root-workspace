@@ -219,7 +219,7 @@ dsh --profile web --dump-config     # 应看到两行 disabled + 十行 insert
   # 先确认这三个文件没有未提交改动 —— 最后一步会把它们整体退回 HEAD
   git status --porcelain package.json pnpm-workspace.yaml pnpm-lock.yaml
 
-  node scripts/upgrade-dsh.mjs 0.1.7-alpha.1                         # 重指 devDependencies 与 release-age 条目
+  node scripts/upgrade-dsh.mjs 0.1.7-alpha.1                         # 重指 devDependencies / release-age 与 probe overrides（按目标发布过滤）
   pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0     # 候选版本的整棵树都是刚发布的
   DSH_MULTI_ROOT_COMPAT=warn pnpm verify:all                         # 候选按设计还不在 allowlist 上
   git checkout -- package.json pnpm-workspace.yaml pnpm-lock.yaml    # 回退
@@ -227,6 +227,8 @@ dsh --profile web --dump-config     # 应看到两行 disabled + 十行 insert
   ```
 
   最后两步在 CI 里无所谓（每次都是干净 checkout），在本地则**会连同你对这三个文件的未提交修改一起抹掉**——先提交或 stash。
+
+  重指还把 probe overrides 收窄到目标发布真正携带的包：命名依据是目标 `dsh-base` 的 umbrella 依赖列表加上重指后的 manifest 声明，目标未发布的包不写 override。否则旧 lockfile 里上一个（更新的）发布解析出的 peer 边会让 pnpm 去解析目标从未发布的版本（典型：`0.2.2-alpha.2` 早于 `@deepseek-ai/dsh-error` 的首次发布），并以 `ERR_PNPM_NO_MATCHING_VERSION` 失败。lockfile 保留不动：旧解析同时给旧目标提供 SSH 包与传递 peer（typecheck 需要），这正是历史车道的行为。
 
   全绿之后才人工把版本加入 `SUPPORTED_DSH_RELEASES` 并同步 `peerDependencies`，最后 `pnpm compat:check`。**"CI 通过"不等于"支持该版本"**：绿灯是证据，不是授权。
 - `upgrade.yml` 不维护手写包名清单：`scripts/upgrade-dsh.mjs` 从 `package.json` 枚举所有直接 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 依赖，统一重指并可输出每个包**实际解析到**的版本（`--print-installed`）。新增直接 DSH 依赖不需要另外修工作流。

@@ -89,14 +89,24 @@ interface ProjectionRegistryLike {
  * @returns the raw version, or `undefined` when no supported read exists.
  */
 function registeredStateVersion(registry: ProjectionRegistryLike, session: Session): unknown {
+  const reads: Array<() => unknown> = []
   if (typeof registry.getProjections === 'function') {
-    return registry.getProjections(session, ['workingDirectory']).meta?.['workingDirectory']?.stateVersion
+    reads.push(() => registry.getProjections?.(session, ['workingDirectory']).meta?.['workingDirectory']?.stateVersion)
   }
   if (typeof registry.getProjectionsFromCache === 'function') {
-    return registry.getProjectionsFromCache(session.header, ['workingDirectory'])?.meta?.['workingDirectory']?.stateVersion
+    reads.push(() => registry.getProjectionsFromCache?.(session.header, ['workingDirectory'])?.meta?.['workingDirectory']?.stateVersion)
   }
   if (typeof registry.checkpoint === 'function') {
-    return registry.checkpoint(session)['workingDirectory']?.ver
+    reads.push(() => registry.checkpoint?.(session)['workingDirectory']?.ver)
+  }
+  for (const read of reads) {
+    try {
+      const version = read()
+      if (version !== undefined) return version
+    } catch {
+      // One read surface may fail for this Session or an unrelated projection;
+      // the next generation is still worth asking before degrading.
+    }
   }
   return undefined
 }

@@ -74,7 +74,6 @@ export const OPTIONAL_CORE_PACKAGES = [
   '@deepseek-ai/dsh-api-workspace-files',
   '@deepseek-ai/dsh-typert-protocol',
   '@deepseek-ai/dsh-sandbox-windows-acl',
-  '@deepseek-ai/dsh-session-data-persisted',
   '@deepseek-ai/dsh-agent',
   '@deepseek-ai/dsh-agent-instructions',
   '@deepseek-ai/dsh-client-connection',
@@ -99,7 +98,6 @@ export const RUNTIME_OPTIONAL_PACKAGES = [
   '@deepseek-ai/dsh-agent-instructions',
   '@deepseek-ai/dsh-llm',
   '@deepseek-ai/dsh-session',
-  '@deepseek-ai/dsh-session-data-persisted',
   '@deepseek-ai/dsh-typert-protocol',
 ] as const
 

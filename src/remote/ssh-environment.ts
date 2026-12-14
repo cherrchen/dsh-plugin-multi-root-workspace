@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -35,18 +36,43 @@ import { sameInitiatorIdentity, type WindowsInitiatorIdentity } from './initiato
  * resolution failure is the older generation, not a broken installation.
  * @param mount - the isolated context's plugin mounter.
  */
+function hostPackageVersion(entry: string): string | undefined {
+  // The resolved entry may be a package.json or a module inside the package;
+  // walk up until the manifest is found.
+  let directory = dirname(entry)
+  for (;;) {
+    try {
+      return JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).version
+    } catch {
+      const parent = dirname(directory)
+      if (parent === directory) return undefined
+      directory = parent
+    }
+  }
+}
+
 function hostSessionDataEntry(): string | undefined {
   // Resolve from the Host's own @deepseek-ai/dsh copy: the provider is part of
   // the Host tree (dsh-base depends on it) and pnpm hoists that tree, so the
   // host anchor resolves it on every supported release without this package
   // declaring it as a peer — a peer whose exact-version union names releases
   // that predate the package would make an old Host install a mixed copy.
+  let hostEntry: string
+  let entry: string
   try {
-    const hostRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'))
-    return hostRequire.resolve('@deepseek-ai/dsh-session-data-persisted')
+    const hostRequire = createRequire(import.meta.url)
+    hostEntry = hostRequire.resolve('@deepseek-ai/dsh/package.json')
+    entry = createRequire(hostEntry).resolve('@deepseek-ai/dsh-session-data-persisted')
   } catch {
     return undefined
   }
+  // A newer SSH package's peer edge can leave a copy of this package in the
+  // virtual store of an older Host. Mounting it there would fail its own
+  // imports against the old dsh-session and keep the isolated stack inactive;
+  // only a provider from the same release as the Host is the generation this
+  // stack belongs to. A different release means the old, provider-less
+  // generation, exactly as if the package were absent.
+  return hostPackageVersion(entry) === hostPackageVersion(hostEntry) ? entry : undefined
 }
 
 async function mountSessionDataProvider(mount: (plugin: unknown) => unknown): Promise<void> {
