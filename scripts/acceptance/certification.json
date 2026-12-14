@@ -1,0 +1,349 @@
+{
+  "schema": 1,
+  "stage": "5F",
+  "note": "Stage 5F Host/Platform certification targets. Axis values are owned by model.json; every target is referenced by at least one 5F-D case and evidence scope must not cross its axis.",
+  "targets": [
+    {
+      "id": "CT-web-darwin-rc5",
+      "host": "web",
+      "platform": "darwin",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket",
+        "openssh",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-web-linux-rc5",
+      "host": "web",
+      "platform": "linux",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "bwrap",
+        "landlock",
+        "sqlite-wal",
+        "flock",
+        "unix-socket",
+        "openssh",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-web-win32-rc5",
+      "host": "web",
+      "platform": "win32",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "windows-acl",
+        "windows-job",
+        "sqlite-wal",
+        "named-pipe",
+        "openssh",
+        "wsl-bridge",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-web-darwin-alpha4",
+      "host": "web",
+      "platform": "darwin",
+      "dshVersion": "dsh-0.2.3-alpha.4",
+      "artifact": "dsh",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket",
+        "openssh",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-web-linux-supportmatrix",
+      "host": "web",
+      "platform": "linux",
+      "dshVersion": "support-matrix",
+      "artifact": "dsh",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "bwrap",
+        "landlock",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-desktop-darwin-rc5",
+      "host": "desktop",
+      "platform": "darwin",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh-electron",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-desktop-linux-rc5",
+      "host": "desktop",
+      "platform": "linux",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh-electron",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "bwrap",
+        "landlock",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-desktop-win32-rc5",
+      "host": "desktop",
+      "platform": "win32",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh-electron",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "windows-acl",
+        "windows-job",
+        "sqlite-wal",
+        "named-pipe"
+      ]
+    },
+    {
+      "id": "CT-desktop-darwin-alpha4",
+      "host": "desktop",
+      "platform": "darwin",
+      "dshVersion": "dsh-0.2.3-alpha.4",
+      "artifact": "dsh-electron",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-desktop-win32-alpha4",
+      "host": "desktop",
+      "platform": "win32",
+      "dshVersion": "dsh-0.2.3-alpha.4",
+      "artifact": "dsh-electron",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "windows-acl",
+        "windows-job",
+        "sqlite-wal",
+        "named-pipe"
+      ]
+    },
+    {
+      "id": "CT-tui-darwin-0202",
+      "host": "tui",
+      "platform": "darwin",
+      "dshVersion": "tui-0.20.2",
+      "artifact": "tui-npm",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-tui-linux-0202",
+      "host": "tui",
+      "platform": "linux",
+      "dshVersion": "tui-0.20.2",
+      "artifact": "tui-npm",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "bwrap",
+        "landlock",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-tui-win32-0202",
+      "host": "tui",
+      "platform": "win32",
+      "dshVersion": "tui-0.20.2",
+      "artifact": "tui-npm",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "windows-acl",
+        "windows-job",
+        "sqlite-wal",
+        "named-pipe"
+      ]
+    },
+    {
+      "id": "CT-cli-darwin-rc5",
+      "host": "cli",
+      "platform": "darwin",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh",
+      "modes": [
+        "native"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket",
+        "openssh",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-cli-linux-rc5",
+      "host": "cli",
+      "platform": "linux",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh",
+      "modes": [
+        "native"
+      ],
+      "backends": [
+        "bwrap",
+        "landlock",
+        "sqlite-wal",
+        "flock",
+        "unix-socket",
+        "openssh",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-cli-win32-rc5",
+      "host": "cli",
+      "platform": "win32",
+      "dshVersion": "dsh-0.2.2-rc.5",
+      "artifact": "dsh",
+      "modes": [
+        "native"
+      ],
+      "backends": [
+        "windows-acl",
+        "windows-job",
+        "sqlite-wal",
+        "named-pipe",
+        "openssh",
+        "wsl-bridge",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-cli-linux-alpha4",
+      "host": "cli",
+      "platform": "linux",
+      "dshVersion": "dsh-0.2.3-alpha.4",
+      "artifact": "dsh",
+      "modes": [
+        "native",
+        "enhanced"
+      ],
+      "backends": [
+        "bwrap",
+        "landlock",
+        "sqlite-wal",
+        "flock",
+        "unix-socket",
+        "openssh",
+        "ssh-sftp"
+      ]
+    },
+    {
+      "id": "CT-cli-darwin-supportmatrix",
+      "host": "cli",
+      "platform": "darwin",
+      "dshVersion": "support-matrix",
+      "artifact": "dsh",
+      "modes": [
+        "native"
+      ],
+      "backends": [
+        "seatbelt",
+        "sqlite-wal",
+        "flock",
+        "unix-socket"
+      ]
+    },
+    {
+      "id": "CT-cli-win32-supportmatrix",
+      "host": "cli",
+      "platform": "win32",
+      "dshVersion": "support-matrix",
+      "artifact": "dsh",
+      "modes": [
+        "native"
+      ],
+      "backends": [
+        "windows-acl",
+        "windows-job",
+        "sqlite-wal",
+        "named-pipe"
+      ]
+    }
+  ]
+}

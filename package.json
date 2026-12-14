@@ -127,6 +127,8 @@
   },
   "icon": "./public/multi-root-mark.svg",
   "scripts": {
+    "acceptance:check": "node scripts/check-acceptance.mjs",
+    "acceptance:test": "node --test tests/check-acceptance.test.mjs",
     "baseline:multi-environment": "node scripts/probe-multi-environment-baseline.mjs",
     "bench:roots": "node --experimental-transform-types scripts/bench-root-scale.mjs",
     "build": "node scripts/build.mjs",

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-14
-source_sha256: be1fdb80727c2d50ab45106f2f555ea73f14a1d8e51703ff0e80891b61a847bd
+source_sha256: e9bcb7d7f2ac5f011bdb01c6c4049ae86ac5d59c963617aa913128d66bb0aaf4
 ---
 
 # Reports
@@ -17,6 +17,8 @@ source_sha256: be1fdb80727c2d50ab45106f2f555ea73f14a1d8e51703ff0e80891b61a847bd
 This directory holds point-in-time verification results and evidence reports: one run, one baseline, one set of environments. A report records what was actually observed at that time. It does not own current behavior contracts and never turns one passing run into a permanent commitment.
 
 ## Document index
+
+- [Stage 5F full acceptance report and Stage 6 readiness](./2026-12-14-stage-5f-acceptance.md)
 
 - [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](./2026-12-14-stage-5e-freeze.md)
 

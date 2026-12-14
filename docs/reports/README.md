@@ -17,6 +17,8 @@ date: 2026-12-14
 
 ## 文档索引
 
+- [Stage 5F 全量验收报告与 Stage 6 Readiness](./2026-12-14-stage-5f-acceptance.md)
+
 - [Stage 5E 正式签认、冻结清单与 Stage 5F 入口基线](./2026-12-14-stage-5e-freeze.md)
 
 - [RB-025 全量设计最终验收报告、冻结候选与 5F Readiness](./2026-12-14-stage-5e-full-acceptance.md)

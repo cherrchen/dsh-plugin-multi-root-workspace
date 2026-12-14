@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-14
-source_sha256: 23c211a5d95c5e4b52e5c41089945054963e2b689043ca5187774a750947a160
+source_sha256: 24c622fbef925ef19957eec59b6a0b85fe5025a3f093e9b3cab79c6ff4b775e7
 ---
 
 # Plans
@@ -19,6 +19,17 @@ This directory holds task-level implementation plans and historical evidence: go
 `active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here. Accepted ADRs and frozen specifications link directly to Stage 5D and 5E plans. These closed records retain their original paths and directory status. See `acceptance` and `closure_report` for sign-off.
 
 ## Document index
+
+Stage 5F in progress (acceptance design and governance; Stage 6 not started):
+
+- [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
+- [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
+- [Stage 5F trace matrix: deltas / invariants / engineering invariants / execution entries / obligations](./active/2026-12-14-stage-5f-trace.md) · [requirements and acceptance criteria](./active/2026-12-14-stage-5f-trace-requirements.md)
+- [Stage 5F-B core and security acceptance specification](./active/2026-12-14-stage-5f-core-security-acceptance.md)
+- [Stage 5F-C feature regression acceptance specification](./active/2026-12-14-stage-5f-feature-regression-acceptance.md)
+- [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
+- [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
+- [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md)
 
 active:
 

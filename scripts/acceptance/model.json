@@ -1,0 +1,382 @@
+{
+  "schema": 1,
+  "stage": "5F",
+  "purpose": "Stage 5F acceptance registry model: case identity, applicability axes, evidence contract, and frozen denominators. Normative acceptance cases live in cases/*.json; this file owns the vocabulary only.",
+  "baseline": {
+    "branch": "feat/verification-acceptance-design",
+    "entryHead": "053bfd5c504de7522084050d86a0f5a78b555d68",
+    "frozenTarget": "b8b6cc95108d5e6431540e040065c4886e457d2d",
+    "freezeReport": "docs/reports/2026-12-14-stage-5e-freeze.md",
+    "entryReport": "docs/reports/2026-12-14-stage-5e-full-acceptance.md"
+  },
+  "frozenDenominators": {
+    "deltas": 21,
+    "invariants": 77,
+    "retain": 64,
+    "amend": 12,
+    "replace": 1,
+    "requirements": 86,
+    "requirementsByKind": {
+      "prd": 12,
+      "fr": 29,
+      "nfr": 23,
+      "ac": 22
+    },
+    "acceptanceCriteria": 15,
+    "engineeringInvariants": 6,
+    "vor": 25,
+    "xEntries": 13,
+    "targets": 15
+  },
+  "shards": {
+    "5F-A": {
+      "caseFile": "5f-a-gov.json",
+      "title": "Verification Baseline & Traceability",
+      "prefixes": [
+        "ACC-GOV"
+      ]
+    },
+    "5F-B": {
+      "caseFile": "5f-b-core.json",
+      "title": "Core & Security Acceptance",
+      "prefixes": [
+        "ACC-CORE",
+        "ACC-EXEC",
+        "ACC-LIFE"
+      ]
+    },
+    "5F-C": {
+      "caseFile": "5f-c-feature.json",
+      "title": "Feature Regression Acceptance",
+      "prefixes": [
+        "ACC-CTX",
+        "ACC-FILES",
+        "ACC-REMOTE",
+        "ACC-WORKTREE",
+        "ACC-REVIEW",
+        "ACC-OPS"
+      ]
+    },
+    "5F-D": {
+      "caseFile": "5f-d-host.json",
+      "title": "Host & Platform Certification",
+      "prefixes": [
+        "ACC-HOST",
+        "ACC-PLAT"
+      ]
+    },
+    "5F-E": {
+      "caseFile": "5f-e-eng.json",
+      "title": "Engineering & Artifact Quality Gates",
+      "prefixes": [
+        "ACC-ENG",
+        "ACC-ART"
+      ]
+    }
+  },
+  "caseIdPattern": "^ACC-[A-Z]{3,8}-[0-9]{3}$",
+  "targetIdPattern": "^CT-[a-z0-9]+(?:-[a-z0-9]+)*$",
+  "axes": {
+    "modes": [
+      "native",
+      "enhanced"
+    ],
+    "hosts": [
+      "web",
+      "desktop",
+      "tui",
+      "cli"
+    ],
+    "platforms": [
+      "darwin",
+      "linux",
+      "win32"
+    ],
+    "versions": [
+      "dsh-0.2.2-rc.5",
+      "dsh-0.2.3-alpha.4",
+      "support-matrix",
+      "tui-0.20.2"
+    ],
+    "artifacts": [
+      "dsh-electron",
+      "dsh",
+      "tui-npm"
+    ],
+    "backends": [
+      "seatbelt",
+      "bwrap",
+      "landlock",
+      "windows-acl",
+      "windows-job",
+      "sqlite-wal",
+      "flock",
+      "unix-socket",
+      "named-pipe",
+      "openssh",
+      "wsl-bridge",
+      "ssh-sftp",
+      "node-sqlite"
+    ],
+    "levels": [
+      "static",
+      "unit",
+      "integration",
+      "e2e",
+      "live",
+      "packed",
+      "ci",
+      "manual"
+    ],
+    "scopes": [
+      "shared-logic",
+      "per-platform",
+      "per-host",
+      "per-artifact",
+      "per-mode"
+    ],
+    "stages": [
+      "5f",
+      "stage-6",
+      "ci",
+      "release"
+    ],
+    "evidenceStatuses": [
+      "verified",
+      "partial",
+      "unverified",
+      "not-applicable"
+    ],
+    "evidenceClasses": [
+      "identity",
+      "environment",
+      "artifact",
+      "observation",
+      "negative-path",
+      "retention",
+      "reproduction"
+    ],
+    "assertionKinds": [
+      "allow",
+      "deny",
+      "state",
+      "artifact",
+      "protocol",
+      "side-effect",
+      "absence",
+      "sequence"
+    ],
+    "caseGroups": [
+      "identity",
+      "registry",
+      "storage",
+      "authority",
+      "ipc",
+      "confirmation",
+      "migration",
+      "root-identity",
+      "authorization",
+      "execution",
+      "lifecycle",
+      "recovery",
+      "files",
+      "context",
+      "skills",
+      "lsp",
+      "worktree",
+      "review",
+      "ops",
+      "remote",
+      "host",
+      "platform",
+      "engineering",
+      "artifact",
+      "governance"
+    ]
+  },
+  "capabilities": {
+    "active": [
+      "identity.origin",
+      "composition.guard",
+      "authority.live",
+      "store.private",
+      "admission.ordered",
+      "dispatch.bound",
+      "identity.root",
+      "grant.scoped",
+      "grant.fixed",
+      "grant.deny",
+      "grant.cap",
+      "home.protect",
+      "approval.once",
+      "files.local",
+      "context.instructions",
+      "skills.route",
+      "lsp.route",
+      "host.confirm",
+      "host.restart",
+      "host.cleanup",
+      "fs.path",
+      "fs.bound",
+      "fs.staging",
+      "fs.exclusive",
+      "fs.residue",
+      "fs.overwrite",
+      "fs.delete",
+      "fs.move.paths",
+      "ptc.snapshot",
+      "ptc.admit",
+      "fs.managed.delta",
+      "process.confine",
+      "process.admit",
+      "pty.snapshot",
+      "pty.owner",
+      "session.full.veto",
+      "worktree.proof",
+      "review.snapshot",
+      "ops.guard",
+      "ssh.control",
+      "ssh.exec",
+      "ssh.copy",
+      "ssh.windows",
+      "ssh.wsl",
+      "remote.list",
+      "remote.search",
+      "remote.preview",
+      "remote.download",
+      "grant.fixed.readonly",
+      "grant.deny.full",
+      "grant.cap.unbound",
+      "home.protect.full",
+      "admission.ordered.native",
+      "grant.native.call",
+      "process.confine.extra"
+    ],
+    "retired": [
+      "admission.handoff",
+      "admission.reservation",
+      "grant.revocable",
+      "fs.pinned",
+      "process.launch",
+      "ptc.submit",
+      "pty.submit",
+      "admission.current",
+      "fs.publish",
+      "fs.move",
+      "process.start",
+      "pty.input",
+      "fs.object",
+      "fs.create",
+      "fs.stage",
+      "fs.replace",
+      "fs.replace.entry",
+      "fs.unlink",
+      "fs.rename",
+      "fs.cleanup",
+      "fs.managed"
+    ]
+  },
+  "contracts": {
+    "TGT-IDENTITY": "docs/target/contracts/behavior-v1.md",
+    "TGT-ROOT-REGISTRY": "docs/target/contracts/behavior-v1.md",
+    "TGT-AUTHORITY": "docs/target/contracts/behavior-v1.md",
+    "TGT-LOCAL-AUTH": "docs/target/contracts/behavior-v1.md",
+    "TGT-LIFECYCLE": "docs/target/contracts/behavior-v1.md",
+    "TGT-HOST": "docs/target/contracts/behavior-v1.md",
+    "TGT-CAPABILITY": "docs/target/contracts/behavior-v1.md",
+    "TGT-FILES": "docs/target/contracts/extensions-v1.md",
+    "TGT-AGENT-CTX": "docs/target/contracts/extensions-v1.md",
+    "TGT-WORKTREE": "docs/target/contracts/extensions-v1.md",
+    "TGT-REVIEW": "docs/target/contracts/extensions-v1.md",
+    "TGT-OPS": "docs/target/contracts/extensions-v1.md",
+    "TGT-REMOTE": "docs/target/contracts/extensions-v1.md",
+    "TGT-DISTRIBUTION": "docs/target/contracts/extensions-v1.md",
+    "TGT-ENG": "docs/target/contracts/extensions-v1.md",
+    "contract-local-authorization": "docs/contracts/local-authorization.md",
+    "contract-root-registry": "docs/contracts/root-registry.md",
+    "contract-agent-context": "docs/contracts/agent-context.md",
+    "contract-files-browsing": "docs/contracts/files-browsing.md",
+    "contract-remote-environments": "docs/contracts/remote-environments.md",
+    "contract-worktree": "docs/contracts/worktree.md",
+    "contract-auto-review": "docs/contracts/auto-review.md",
+    "contract-ops-compatibility": "docs/contracts/ops-compatibility.md",
+    "contract-engineering-resource-governance": "docs/contracts/engineering-resource-governance.md"
+  },
+  "invariantContractPrefixes": {
+    "INV-LOCAL-": "contract-local-authorization",
+    "INV-REG-": "contract-root-registry",
+    "INV-CTX-": "contract-agent-context",
+    "INV-FILES-": "contract-files-browsing",
+    "INV-REMOTE-": "contract-remote-environments",
+    "INV-WORKTREE-": "contract-worktree",
+    "INV-REVIEW-": "contract-auto-review",
+    "INV-OPS-": "contract-ops-compatibility",
+    "INV-ENGINEERING-RESOURCE-": "contract-engineering-resource-governance"
+  },
+  "evidenceContract": {
+    "classes": {
+      "identity": "Run identity: repository commit SHA, artifact tarball SHA-256, Core fingerprint, exact DSH/TUI version pin, host run id.",
+      "environment": "Execution environment: host, platform and OS build, kernel or sandbox backend, Node/ABI, volume or filesystem format, profile/store identity where applicable.",
+      "artifact": "Both published package identities, tarball SHA-256, Core fingerprint equality, packed manifest delta, and the independent external verifier result.",
+      "observation": "How each assertion outcome is observed independently of the code under test: side-effect scan, IPC transcript, SQLite/WAL group, process table, tool return, log/marker scan.",
+      "negative-path": "For every deny assertion: the concrete denial code, the observable absence (no write, no grant, no marker, no receipt, no spawn), and the attribution to the intended denial point.",
+      "retention": "Where raw evidence is retained and its digest: transcript, DB/WAL/SHM group, process listing, stdout/stderr, captured tool result.",
+      "reproduction": "Exact commands and deterministic setup, including injected failures, clock/barrier control, and the CI lane that re-executes the case on the same commit."
+    },
+    "mandatoryByLevel": {
+      "static": [
+        "identity",
+        "observation"
+      ],
+      "unit": [
+        "identity",
+        "observation"
+      ],
+      "integration": [
+        "identity",
+        "environment",
+        "observation"
+      ],
+      "e2e": [
+        "identity",
+        "environment",
+        "observation",
+        "retention"
+      ],
+      "live": [
+        "identity",
+        "environment",
+        "observation",
+        "retention"
+      ],
+      "packed": [
+        "identity",
+        "artifact",
+        "observation",
+        "retention"
+      ],
+      "ci": [
+        "identity",
+        "observation",
+        "reproduction"
+      ],
+      "manual": [
+        "identity",
+        "environment",
+        "observation",
+        "retention"
+      ]
+    }
+  },
+  "assertionKindsRequiring": {
+    "deny": [
+      "negative-path"
+    ]
+  },
+  "stageRules": {
+    "5f": "Design-time static check only; must not claim runtime evidence.",
+    "stage-6": "Executed by Stage 6 production implementation and evidence collection.",
+    "ci": "Executed by the same-commit CI gate.",
+    "release": "Executed by the release gate before any publish."
+  }
+}

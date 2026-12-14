@@ -40,6 +40,8 @@ console.log(`[verify:all] run=${process.env.DSH_ENGINEERING_RUN} policy ${policy
 
 const ALL_STAGES = [
   { name: 'docs', script: 'docs:check' },
+  { name: 'acceptance', script: 'acceptance:check' },
+  { name: 'acceptance-test', script: 'acceptance:test' },
   { name: 'lint', script: 'lint' },
   { name: 'imports', script: 'imports:check' },
   { name: 'typecheck', script: 'typecheck' },

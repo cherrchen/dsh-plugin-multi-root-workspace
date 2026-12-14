@@ -19,6 +19,17 @@ date: 2026-12-14
 
 ## 文档索引
 
+Stage 5F 进行中（验收设计与治理，Stage 6 未启动）：
+
+- [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
+- [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)
+- [Stage 5F 追踪矩阵：Delta / INV / 工程不变量 / 执行入口 / 义务](./active/2026-12-14-stage-5f-trace.md) · [需求与验收标准](./active/2026-12-14-stage-5f-trace-requirements.md)
+- [Stage 5F-B Core & Security 验收规格](./active/2026-12-14-stage-5f-core-security-acceptance.md)
+- [Stage 5F-C Feature Regression 验收规格](./active/2026-12-14-stage-5f-feature-regression-acceptance.md)
+- [Stage 5F-D Host & Platform 认证矩阵](./active/2026-12-14-stage-5f-host-platform-matrix.md)
+- [Stage 5F-E 工程与制品质量门禁验收规格](./active/2026-12-14-stage-5f-engineering-gates.md)
+- [Stage 6 实施与运行取证计划（5F-F）](./active/2026-12-14-stage-6-implementation-plan.md)
+
 active：
 
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
