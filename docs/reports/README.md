@@ -17,7 +17,12 @@ date: 2026-12-13
 
 ## 文档索引
 
-- [Stage 5E RB-020 限定设计验收报告（待签认）](./2026-12-13-stage-5e-scoped-acceptance.md)
+- [RB-024 保护生命周期合同复判与集中 ALIGN（RB-025 已批准）](./2026-12-14-stage-5e-protection-lifecycle-align.md)
+- [RB-023 VOR-03 实验证据已接受](./2026-12-14-stage-5e-vor-03-final-poc.md)
+- [RB-022 路径授权、VOR-03 复判与 Stage 5F Readiness](./2026-12-14-stage-5e-path-and-composition-review.md)
+- [RB-021 设计复判与签认基线（已接受）](./2026-12-14-stage-5e-reconciliation.md)
+- [RB-021 集中裁决包](./2026-12-14-stage-5e-align.md)
+- [Stage 5E RB-020 限定设计验收报告（RB-021 已签认）](./2026-12-13-stage-5e-scoped-acceptance.md)
 - [Stage 5E RB-019 上游依赖与产品范围决策包（裁决见 RB-020）](./2026-12-13-stage-5e-upstream-scope-review.md)
 - [Stage 5E RB-018 单步执行与旧权限验证（BLOCKED）](./2026-12-13-stage-5e-reservation-validation.md)
 - [Stage 5E RB-017 有限收口与最终验证申请（裁决见 RB-018）](./2026-12-13-stage-5e-bounded-closure-align.md)

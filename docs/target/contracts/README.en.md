@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-12
-source_sha256: 4d28d95d0b8803ecbde5c455fe84e49b657fc09e4889c0cfb1c2cfabe07c7b33
+source_sha256: 5042bf23bfd15a30fd0df89ba3020f4d7f4df4dd8390375ec958091db4bed588
 ---
 
 # Target behavioral contracts
@@ -19,3 +19,5 @@ Stage 5E TO-BE drafts. Current behavior, implementation and support remain in th
 ## Document index
 
 - [TGT contracts and inherited behavior](./behavior-v1.md)
+
+- [File effects, integrations and delivery](./extensions-v1.md)

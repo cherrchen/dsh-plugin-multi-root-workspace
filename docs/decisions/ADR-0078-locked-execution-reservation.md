@@ -2,7 +2,8 @@
 schema: 1
 id: ADR-0078
 type: adr
-status: accepted
+status: superseded
+superseded_by: ["ADR-0081"]
 lang: zh
 date: 2026-12-13
 amends: ["ADR-0061","ADR-0068","ADR-0076","ADR-0077"]

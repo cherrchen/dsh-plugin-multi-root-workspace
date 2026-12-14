@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0024"]
-amended_by: ["ADR-0076","ADR-0078"]
+amended_by: ["ADR-0076","ADR-0078","ADR-0081"]
 ---
 
 # ADR-0068：提交点撤权、实时准入与有界执行快照

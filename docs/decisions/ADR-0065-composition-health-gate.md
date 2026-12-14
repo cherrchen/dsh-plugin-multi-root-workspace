@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0014"]
-amended_by: ["ADR-0070","ADR-0076"]
+amended_by: ["ADR-0070","ADR-0076","ADR-0083"]
 ---
 
 # ADR-0065：组合健康门禁与不完整 Provider 组合的显式失效

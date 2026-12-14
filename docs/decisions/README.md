@@ -121,9 +121,12 @@ date: 2026-12-13
 
 ### 阶段 5E 范围与合同裁决
 
-- [ADR-0080 普通整文件覆盖的目录项授权等价](./ADR-0080-equivalent-file-entry-replacement.md)（accepted，amends 0076–0078）
+- [ADR-0083 本 Host 保护的生效、退役与强制撤除](./ADR-0083-protection-lifecycle.md) (accepted)
+- [ADR-0082 普通文件按路径授权与合理重验](./ADR-0082-path-based-file-authorization.md) (accepted)
+- [ADR-0081 按操作准入撤权与原生能力边界](./ADR-0081-admission-based-revocation.md) (accepted)
+- [ADR-0080 普通整文件覆盖的目录项授权等价](./ADR-0080-equivalent-file-entry-replacement.md)（由 0082 替代）
 - [ADR-0079 按能力分期并保留 Native 附加写](./ADR-0079-phased-execution-and-native-grants.md)（accepted）
-- [ADR-0078 每个 Store 的单步执行保留权](./ADR-0078-locked-execution-reservation.md)（accepted，amends 0061、0068、0076、0077）
+- [ADR-0078 每个 Store 的单步执行保留权](./ADR-0078-locked-execution-reservation.md) (superseded by 0081)
 - [ADR-0077 失权、会话切换与普通文件冲突边界](./ADR-0077-local-execution-boundaries.md)（accepted，amends 0076）
 - [ADR-0076 相对于宿主权限的插件安全责任](./ADR-0076-host-relative-security.md)（accepted，amends 0065、0066、0068、0069、0070、0072）
 

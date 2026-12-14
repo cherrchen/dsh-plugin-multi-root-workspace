@@ -4,15 +4,15 @@ id: roadmap-current
 type: roadmap
 status: current
 lang: zh
-date: 2026-12-13
-as_of: 2026-12-13
+date: 2026-12-14
+as_of: 2026-12-14
 ---
 
 # 当前路线图
 
 ## 目标与范围
 
-本路线图描述 DSH Multi-root Workspace 在 2026-12-13 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
+本路线图描述 DSH Multi-root Workspace 在 2026-12-14 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
 
 “当前里程碑”保留已完成里程碑作为上下文，避免读者只看到未完成项；“后续路线”只列尚未开始或尚未形成计划的方向。发布状态与历史证据仍以进度账本和 `CHANGELOG.md` 为准。
 
@@ -40,9 +40,9 @@ as_of: 2026-12-13
 | RM-0014 | D | completed | P0 | [技术参考基线重建](../plans/completed/2026-12-08-technical-reference-rebaseline.md) | 维护者已复核验收（2026-12-08）；外部审计 1 High/11 Medium/8 Low 与复核轮 R-L-01–R-L-03 已整改；闭包报告 [report-2026-12-08-technical-reference-rebaseline](../reports/2026-12-08-technical-reference-rebaseline.md) |
 | RM-0015 | D | completed | P0 | [验证基线重建](../plans/completed/2026-12-08-verification-rebaseline.md) | 维护者复核 P3 修正后验收（2026-12-08）；闭包报告 [report-2026-12-08-verification-baseline](../reports/2026-12-08-verification-baseline.md) |
 | RM-0016 | D | active | P0 | [Stage 5D 架构决策收口](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) | 已验收 PASS WITH LIMITATIONS（`a83a7cd9`）；19 accepted ADR、77 INV（64/12/1）、21 项增量、25 条义务；归档与 5E Entry Baseline 见 [验收报告](../reports/2026-12-12-stage-5d-acceptance.md) |
-| RM-0017 | D | blocked | P0 | [Stage 5E 目标架构详细设计](../plans/active/2026-12-12-stage-5e-design.md) | [全量义务](../plans/active/2026-12-12-stage-5e-obligations.md)仍为 8/11，01、03、18B 阻塞。已批准分期，保留全部必需目标 |
-| RM-0018 | D | active | P0 | [Stage 5E 限定设计 S01–08](../plans/active/2026-12-13-stage-5e-scope.md) | Registry、授权、身份、成员、确认、能力、状态与独立业务的[验收报告](../reports/2026-12-13-stage-5e-scoped-acceptance.md)待签认 |
-| RM-0019 | D | blocked | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | Native A、持续保护、文件发布、进程、PTY、PTC 按入口解锁。Enhanced 自有路径可独立推进，保留 R1 与限定 18B-3 |
+| RM-0017 | D | active | P0 | [Stage 5E 目标架构详细设计](../plans/active/2026-12-12-stage-5e-design.md) | [设计义务](../plans/active/2026-12-12-stage-5e-obligations.md) 11/11，全量待维护者验收，15 份 draft 未冻结 |
+| RM-0018 | D | active | P0 | [Stage 5E 原签认 S01–08](../plans/active/2026-12-13-stage-5e-scope.md) | develop@acc24e137 的 PASS WITH LIMITATIONS 保留。差异并入全量审查，不再准备限定冻结 |
+| RM-0019 | D | active | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | [0083](../decisions/ADR-0083-protection-lifecycle.md) 已接受。X01 撤除失败保留，X02 限定样本，X13 仅静态。运行待证 |
 | RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线
@@ -57,7 +57,7 @@ as_of: 2026-12-13
 
 ## 依赖与风险
 
-- RM-0018 不等待无关执行接口。共享前提和实际副作用随范围核验。按通过的范围另请批准冻结、5F 和 6。当前未冻结，未授权进入后续阶段或实施。
+- 全量验收、正式冻结及 5F 启动各待授权。运行验证和平台认证仍按原义务执行，未进入 5F/6。
 
 - 精确支持矩阵仍是所有能力的前置条件；不在 allowlist 或核心包混装的宿主上，安全相关行不启动。
 - SSH 稳定化依赖既有关卡、平台矩阵、外部评审与维护者签收；“未来稳定发布”是方向，不是日期或版本承诺。

@@ -2,7 +2,7 @@
 schema: 1
 id: plan-2026-12-12-stage-5e-design
 type: plan
-status: blocked
+status: active
 lang: zh
 date: 2026-12-12
 acceptance: pending
@@ -12,34 +12,36 @@ acceptance: pending
 
 ## 目标与范围
 
-维护者于 2026-12-12 批准启动详细设计。交付 [TO-BE 规格](../../target/README.md)、[追踪矩阵](./2026-12-12-stage-5e-trace.md)、[设计义务登记表](./2026-12-12-stage-5e-obligations.md)及检查点报告。范围包括工程设计、已批准的文档治理、RB-008–012、018 限定验证及 RB-014、016、018、020 正式修订。blocked 指全量，限定设计单独验收。
+维护者于 2026-12-12 批准启动详细设计。交付 [TO-BE 规格](../../target/README.md)、[追踪矩阵](./2026-12-12-stage-5e-trace.md)、[设计义务登记表](./2026-12-12-stage-5e-obligations.md)及检查点报告。范围包括工程设计、已批准的文档治理、RB-008–012、018、023 限定验证及 RB-014、016、018、020–022、025 正式修订。全量待验收。
 
 ## 基线与非目标
 
 - 初始工作树干净，develop@8da32aefef6d024a356bf44e512e7ffaeb2da3ed，直接父提交 a83a7cd9d00fb11c41b45f7730028fb2644f92dc。沿用 [5D 验收](../../reports/2026-12-12-stage-5d-acceptance.md) CLOSED / PASS WITH LIMITATIONS。其六份 [active 原位历史](../README.md) 只读，目录状态不表示重新打开。
 - [5D 计划](./2026-12-12-stage-5d-architecture-decision-closure.md)、[OD](./2026-12-12-stage-5d-open-decision-register.md)、[Delta](./2026-12-12-stage-5d-contract-delta-register.md)、[执行面](./2026-12-12-stage-5d-contract-delta-specifications.md)、[系统面](./2026-12-12-stage-5d-contract-delta-specifications-system.md)、[VOR](./2026-12-12-stage-5d-verification-obligation-register.md) 用于追踪；语义按需求、合同与 [ADR](../../decisions/README.md)。
 - feat/refactor-poc@a484866c829d56931dab13d90a4f36b8a2b3636e 只读 Git 对象；邻仓 dsh-multi-root-workspace-lab Round 1–4 仅读。DSH dsh-v0.2.2-rc.5 对应 9c2670d3bce5275e0d1610272958121af87787bb；@deepseek-harness-tui/dsh-tui@0.20.2，source pin cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0，SOURCE_MAPPING_UNVERIFIED。
-- 不迁包、不改生产、上游、历史或现行行为，除 RB-008–012、018 外不运行新实验，不提交、合并、发布或启动 5F/6。
+- 不迁包、不改生产、上游、历史或现行行为，除 RB-008–012、018、023 外不运行新实验，RB-025 仅准提交推送 develop，不冻结、发布或启动 5F/6。
 
 ### 输入复核
 
 冻结树 evidence/stage5c2/harness/takeover-lane.mjs:45–153 与 results/safety-takeover/takeover-summary.json（相对同一 stage5c2 目录）显示 p 下两个独立 PID、相同 storeId、原生 Provider，Owner grant/revoke 后 Follower 真实 write、SIGKILL 屏障拒写、升主及新写撤销。SG-02 包含该双 Native 路径，未覆盖完整并发、异构与全工具。不同 primary 互写不能证明共享物理目录的独立登记。SG-03 判定拒绝与 status 虚报同时成立。
 
-入口基线的 CD-AM-02 依 ADR-0068 收窄解读，排队已准入者仍须在实际开始处重验，仅已开始的不可分割步骤及运行中进程保留有界快照。跨域 CD-A09 唯一行为 owner 为 TGT-AUTHORITY，CD-A11 为 TGT-IDENTITY，消费方引用。以上均不追改 5D。
+CD-AM-02 原按 ADR-0068 解释。RB-021 起按 ADR-0081 与 CD-A09 解释。跨域 CD-A09 唯一行为 owner 为 TGT-AUTHORITY，CD-A11 为 TGT-IDENTITY，消费方引用。以上均不追改 5D。
 
 ## 任务与依赖
 
 ### Design Decision Map
+
+分类记录首次判定，状态列记录处理结果。以下各轮的阻塞与授权以当时为准，当前结论见收尾。
 
 | ID | 分类 | 前置 | 记录与去向 | 状态 |
 | --- | --- | --- | --- | --- |
 | RB-001 | ALIGN | schema v1 无 design 类型 | 维护者本轮明确批准新增 target 类型、配套治理与测试，未授权冻结；[规则](../../../.agent/skills/documentation/SKILL.md) | verified |
 | RB-002 | AUTO | 5D 原始证据 | 上述输入复核，保留 77 产品 INV 与另列的 6 工程 INV | verified |
 | RB-003 | AUTO | 001、002 | A，E-01/02 的身份、合同、依赖及 E-03 接口方向 | applied |
-| RB-004 | BLOCKED | 003、006 | B，E-04/05 的存储、IPC 与实际执行时序，E-06 的装配与拒绝 | blocked |
+| RB-004 | BLOCKED | 003、006 | B，E-04–06，阻塞经 RB-025 解除 | applied |
 | RB-005 | AUTO | 003、004 | C，E-07–10 的认证、Host、能力、双发行与全链追踪 | applied |
 | RB-006 | ALIGN | 002、003 | 维护者本轮有条件批准 Live Owner Execution 方向，适用条件见下；[协议](../../target/architecture/execution-v1.md) | applied |
-| RB-007 | BLOCKED | 004 | 经 RB-014 收窄，剩余问题以[设计义务](./2026-12-12-stage-5e-obligations.md)为准 | blocked |
+| RB-007 | BLOCKED | 004 | [设计义务](./2026-12-12-stage-5e-obligations.md) 11/11 | verified |
 | RB-008 | ALIGN | 004、006、007 | ALIGN-01 选择 A，仅限独立 Lab 的 VOR-01 最小验证。[ALIGN-01 分项证据](../../reports/2026-12-13-stage-5e-vor-01.md) | verified |
 | RB-009 | ALIGN | 004、006、007 | ALIGN-02 选择 A，独立 Lab 限定 rc.5 同 Profile/Store 双向异构 Host。[分层证据](../../reports/2026-12-13-stage-5e-vor-02.md)；仅完成验证批次，VOR-02 仍 BLOCKED | verified |
 | RB-010 | ALIGN | 004、007、009 | 维护者批准 ALIGN-03 单 Host 最小验证。[首个启动缺口已记录](../../reports/2026-12-13-stage-5e-vor-03.md)，按停止条件结束，VOR-03 仍 BLOCKED | verified |
@@ -53,10 +55,15 @@ acceptance: pending
 | RB-018 | ALIGN | 017 | [ADR-0078](../../decisions/ADR-0078-locked-execution-reservation.md) 与[验证结果](../../reports/2026-12-13-stage-5e-reservation-validation.md)。V1 限定样本完成，V3 触发停止条件 | verified |
 | RB-019 | ALIGN | 018 | 维护者接受 RB-018 结果，停止同类实验。[上游依赖与产品范围决策包](../../reports/2026-12-13-stage-5e-upstream-scope-review.md)已获裁决 | verified |
 | RB-020 | ALIGN | 019 | 维护者批准[能力分期](./2026-12-13-stage-5e-scope.md)、Native A、保留 R1 和限定 18B-3。ADR-0079/0080 与目标合同已同步 | applied |
+| RB-021 | ALIGN | 020 | 维护者签认 develop@acc24e137 的 S01–08，PASS WITH LIMITATIONS。0081 恢复按操作准入，Native 按实效。18B [集中裁决](../../reports/2026-12-14-stage-5e-align.md)当时待定 | applied |
+| RB-022 | ALIGN | 021 | 维护者接受 RB-021，批准 P1–P3、保留 P4。0082 恢复路径授权。X03–08 设计解除，03 仍阻塞 | applied |
+| RB-023 | ALIGN | 022 | 接受 RB-022。03A 限定通过，03B 撤防失败停测 | verified |
+| RB-024 | ALIGN | 023 | [LC-1–4](../../reports/2026-12-14-stage-5e-protection-lifecycle-align.md) 已批准 | applied |
+| RB-025 | ALIGN | 024 | 0083，恢复全量送审，停止限定冻结准备 | applied |
 
 ### RB-018 · 取证停点
 
-V3 旧策略写入后停测，未继续换图或 Enhanced 异常对照。verified 仅指取证完成。原 R2 未启用。仅采纳 ADR-0080 的限定例外。
+V3 旧策略写入后停测，未继续换图或 Enhanced 异常对照。verified 仅指取证完成。原 R2 未启用。当时仅采纳 0080。
 
 ### RB-016 · 最小实现复核
 
@@ -66,7 +73,7 @@ V3 旧策略写入后停测，未继续换图或 Enhanced 异常对照。verifie
 
 2026-12-13 维护者确认[适度性复核](../../reports/2026-12-13-stage-5e-security-contract-proportionality.md)的前提、限制与残余风险。已登记设置与本 Host 实效分开，保留仅承担保护的 Host。原 Host 优先，逐接口有界移交，按实际消费路径协调，独立外部移动例外不复验。保留必需能力。决策含义见 ADR-0076，实施影响见[追踪矩阵](./2026-12-12-stage-5e-trace.md)。
 
-本次仅授权正式合同修订与详细设计收口。下列 RB-006–013 的选择、提案和停点为执行历史，关于全启动隔离、代执托管和普遍祖先稳定性的前提不再指导后续工作。当时判定见[收口复核](../../reports/2026-12-13-stage-5e-security-closure.md)。不新增实验、生产实现、冻结、移交或发布。
+本次仅授权正式合同修订与详细设计收口。下列 RB-006–013 为历史，全启动隔离、代执托管和普遍祖先稳定性不再作为前提。当时判定见[收口复核](../../reports/2026-12-13-stage-5e-security-closure.md)。不新增实验、生产实现、冻结、移交或发布。
 
 ### RB-006 的授权范围（历史）
 
@@ -153,11 +160,11 @@ V3 旧策略写入后停测，未继续换图或 Enhanced 异常对照。verifie
 
 RB-010 与 VOR-18 资料审查后复核 E-G01–10，E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其余沿用原判定。独立 Lab 的 23 件清单、三版源码对照及事件验算通过。沿用[上次单次 pnpm 参数](../../reports/2026-12-12-stage-5e-readiness.md)，docs:check 252 份通过、108 份 legacy 跳过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、resources:gate -- --static、lint 与 git diff --check 通过。保留 4 项手动测量适用性警告和 2 项 require-yield 警告，未测动态资源或完整运行矩阵。
 
-RB-011 后 E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其他判定不变。Lab 归档校验和离线验算通过。沿用同一 pnpm 参数，docs:check 253 份通过、108 份 legacy 跳过，AGENTS 预算通过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、静态资源门禁、lint 与 git diff --check 通过。仍有 4 项手动测量适用性警告和 2 项 require-yield 警告。动态资源与完整运行矩阵 NOT_RUN。
+RB-011 后 E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其他判定不变。Lab 归档校验和离线验算通过。docs:check 253 份通过、108 份 legacy 跳过，AGENTS 预算通过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、静态资源门禁、lint 与 git diff --check 通过。仍有 4 项手动测量适用性警告和 2 项 require-yield 警告。动态资源与完整运行矩阵 NOT_RUN。
 
-RB-012 后 E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其余判定不变。独立 Lab 的 11 件清单、32 条事件验算通过。沿用同一 pnpm 参数，docs:check 254 份通过、108 份 legacy 跳过，AGENTS 预算通过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、静态资源门禁、lint 与 git diff --check 通过。保留 4 项手动测量适用性警告、2 项 require-yield 警告。动态资源与完整运行矩阵 NOT_RUN。
+RB-012 后 E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其余判定不变。独立 Lab 的 11 件清单、32 条事件验算通过。docs:check 254 份通过、108 份 legacy 跳过，AGENTS 预算通过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、静态资源门禁、lint 与 git diff --check 通过。保留 4 项原警告、2 项 require-yield 警告。动态资源与完整运行矩阵 NOT_RUN。
 
-RB-013 后 E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其他判定不变。沿用同一 pnpm 参数，docs:check 255 份通过、108 份 legacy 跳过，AGENTS 预算通过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、静态资源门禁、lint 与 git diff --check 通过。保留 4 项手动测量适用性警告和 2 项 require-yield 警告。新运行验证、动态资源与完整矩阵 NOT_RUN。
+RB-013 后 E-G04/07 仍 BLOCKED，E-G05/10 仍 PARTIAL，其他判定不变。docs:check 255 份通过、108 份 legacy 跳过，AGENTS 预算通过，docs:format:test 13/13、agents:test 24/24、resources:check 80 项、静态资源门禁、lint 与 git diff --check 通过。保留 4 项原警告和 2 项 require-yield 警告。新运行验证、动态资源与完整矩阵 NOT_RUN。
 
 RB-016 后按[最小实现设计复核](../../reports/2026-12-13-stage-5e-execution-review.md)记录 E-G04/07 BLOCKED、E-G05/10 PARTIAL 及静态校验。运行矩阵 NOT_RUN。
 
@@ -171,4 +178,4 @@ RB-019 静态复核沿用同一参数。docs:check 266 份通过、108 份 legac
 
 ## 收尾
 
-RB-020 [限定验收报告](../../reports/2026-12-13-stage-5e-scoped-acceptance.md)待签认。S01–08 可独立评审。X01–13 逐项解锁。全量 8/11，未冻结、未移交。
+全量 11/11 待验收。未冻结，5F/6 未启动。

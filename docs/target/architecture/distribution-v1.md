@@ -4,14 +4,14 @@ id: target-distribution-v1
 type: target
 status: draft
 lang: zh
-date: 2026-12-12
+date: 2026-12-14
 ---
 
 # 发行、构建隔离与工程治理
 
 ## 范围与依据
 
-E-10，对应 [TGT-DISTRIBUTION、TGT-ENG](../contracts/behavior-v1.md)。继承[工程治理](../../reference/engineering-resource-governance.md)、[验证门禁](../../development/verification-gates.md)、[构建](../../development/build-test-release.md)与[发布流程](../../development/release-workflow.md)。仅定义未来流水线，当前包、矩阵与阈值不变。
+E-10，对应 [TGT-DISTRIBUTION、TGT-ENG](../contracts/extensions-v1.md)。继承[工程治理](../../reference/engineering-resource-governance.md)、[验证门禁](../../development/verification-gates.md)、[构建](../../development/build-test-release.md)与[发布流程](../../development/release-workflow.md)。仅定义未来流水线，当前包、矩阵与阈值不变。
 
 ## 目标规格
 

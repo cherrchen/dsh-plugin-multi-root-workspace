@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-13
 amends: ["ADR-0076"]
-amended_by: ["ADR-0078","ADR-0080"]
+amended_by: ["ADR-0078","ADR-0080","ADR-0081","ADR-0082"]
 ---
 
 # ADR-0077 失权、会话切换与普通文件冲突边界

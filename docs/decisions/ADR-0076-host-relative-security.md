@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-13
 amends: ["ADR-0065","ADR-0066","ADR-0068","ADR-0069","ADR-0070","ADR-0072"]
-amended_by: ["ADR-0077","ADR-0078","ADR-0080"]
+amended_by: ["ADR-0077","ADR-0078","ADR-0080","ADR-0081","ADR-0082","ADR-0083"]
 ---
 
 # ADR-0076 相对于宿主权限的插件安全责任

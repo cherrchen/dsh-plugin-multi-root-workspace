@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-13
-source_sha256: b22af4031b4ee708c665adad92938edba4f2857fbb4acf0eccf273f9c4f5b5cf
+source_sha256: 01c7c278f48b93f810b63db5828140b78e2970498f7060c8d020666459e673ed
 ---
 
 # Architecture Decision Records
@@ -14,7 +14,7 @@ source_sha256: b22af4031b4ee708c665adad92938edba4f2857fbb4acf0eccf273f9c4f5b5cf
 
 ## Purpose
 
-ADRs preserve rationale and consequences. Current behavior belongs to requirements, architecture and contracts. Keep accepted bodies intact. Use `amends` or `supersedes` for changes. This domain index follows each ADR’s metadata.
+ADRs record decisions and consequences. Preserve accepted bodies and use `amends` or `supersedes` for changes. Current behavior lives in requirements, architecture and contracts.
 
 ## Document index
 
@@ -24,7 +24,7 @@ ADRs preserve rationale and consequences. Current behavior belongs to requiremen
 | --- | --- | --- | --- |
 | [ADR-0001](./ADR-0001-provider-replacement-scope.md) | accepted | amended_by 0017,0058 | Replace only the `fs-sandbox` and `sandbox` provider rows; bash/PTY take roots through `ctx.sandbox` |
 | [ADR-0002](./ADR-0002-upstream-coupling-policy.md) | accepted | amended_by 0009,0064 | Package-entry imports only, exact pins, upgrade smoke; no deep imports or range promises |
-| [ADR-0004](./ADR-0004-root-registry-persistence-and-validation.md) | accepted | amended_by 0014,0027,0028,0060,0061 | Root registry persistence, validation semantics, and reclassification before mutation |
+| [ADR-0004](./ADR-0004-root-registry-persistence-and-validation.md) | accepted | amended_by 0014,0027,0028,0060,0061 | Persist and validate the root registry. Reclassify before mutation |
 | [ADR-0007](./ADR-0007-registry-authority-lease.md) | accepted | amended_by 0025,0028,0061 | Cross-process Registry Authority Lease: one storage owner, kernel lease, teardown order |
 | [ADR-0008](./ADR-0008-panel-session-derived-authority.md) | accepted | amends 0005 | Panel RPC derives the primary root from a live host session, never a client-named root |
 | [ADR-0012](./ADR-0012-session-origin-and-effective-cwd.md) | accepted | amended_by 0017 | Session origin separated from the effective working directory |
@@ -120,15 +120,18 @@ ADRs preserve rationale and consequences. Current behavior belongs to requiremen
 
 ### Stage 5E scope and contract decisions
 
-- [ADR-0080 Equivalent whole-file replacement](./ADR-0080-equivalent-file-entry-replacement.md) (accepted, amends 0076–0078)
+- [ADR-0083 Host protection lifecycle](./ADR-0083-protection-lifecycle.md) (accepted)
+- [ADR-0082 Path-based file authorization](./ADR-0082-path-based-file-authorization.md) (accepted)
+- [ADR-0081 Admission-based revocation](./ADR-0081-admission-based-revocation.md) (accepted)
+- [ADR-0080 Equivalent whole-file replacement](./ADR-0080-equivalent-file-entry-replacement.md) (superseded by 0082)
 - [ADR-0079 Phasing and Native grants](./ADR-0079-phased-execution-and-native-grants.md) (accepted)
-- [ADR-0078 Locked execution reservation](./ADR-0078-locked-execution-reservation.md) (accepted, amends 0061, 0068, 0076, 0077)
+- [ADR-0078 Locked execution reservation](./ADR-0078-locked-execution-reservation.md) (superseded by 0081)
 - [ADR-0077 Execution boundaries](./ADR-0077-local-execution-boundaries.md) (accepted, amends 0076)
 - [ADR-0076 Host-relative plugin security](./ADR-0076-host-relative-security.md) (accepted, amends 0065, 0066, 0068, 0069, 0070, 0072)
 
 ### Stage 5D target architecture (2026-12-12)
 
-ADR-0057–0075 (19 accepted) are mapped by domain in the [Stage 5D decision map](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md); this page does not duplicate them.
+See the [Stage 5D decision map](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) for ADR-0057–0075 (19 accepted).
 
 **Retrospective acceptance scope (2026-12-08).** ADR-0048 and ADR-0052–ADR-0056 were Proposed and are retrospectively accepted on implementation and release evidence; bodies are unchanged. Scope follows each ADR status note: ADR-0048's broker has live evidence, but the public build only offers personal custody; team/hardened/broker tiers stay disabled and unshipped. ADR-0052–ADR-0055 shipped on the `v0.1.25` line; ADR-0054's native Desktop save dialog is untested. ADR-0056 shipped on `v0.1.26` but stays experimental, default-off, matrix `NOT_RUN`. ADR-0029's acceptance is limited to the default-off experimental fallback and Phase A live; its earlier "remains unaccepted" sentence is Proposed-era history.
 

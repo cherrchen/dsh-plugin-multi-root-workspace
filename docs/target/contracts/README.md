@@ -18,3 +18,5 @@ Stage 5E 的 TO-BE 草案。现行行为、实现与支持范围仍由原目录�
 ## 文档索引
 
 - [TGT 合同与继承关系](./behavior-v1.md)
+
+- [文件效果、集成与交付条款](./extensions-v1.md)

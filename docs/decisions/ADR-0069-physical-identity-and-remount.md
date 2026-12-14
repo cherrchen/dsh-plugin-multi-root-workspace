@@ -6,7 +6,7 @@ status: accepted
 lang: zh
 date: 2026-12-12
 amends: ["ADR-0027","ADR-0067"]
-amended_by: ["ADR-0076"]
+amended_by: ["ADR-0076","ADR-0082"]
 ---
 
 # ADR-0069：Canonical Path + Verified Physical Identity

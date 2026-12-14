@@ -5,6 +5,7 @@ type: adr
 status: accepted
 lang: zh
 date: 2026-12-13
+amended_by: ["ADR-0081"]
 ---
 
 # ADR-0079 按能力分期并保留 Native 附加写

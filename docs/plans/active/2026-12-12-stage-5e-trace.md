@@ -22,33 +22,33 @@ acceptance: pending
 
 ### 决定 → 增量 → 唯一行为 owner
 
-列中 ADR 与 VOR 省略前缀，模块名依[包图](../../target/architecture/core-v1.md)。ADR-0057 贯穿全部模块，约束每行依赖方向，经 CD-A05/A06 接至 VOR-08/09/13；不虚构专属增量。ADR-0068 另约束 AM-02 的开始边界。OD-01 至 10 顺次由 ADR-0067、0066、0068、0069、0071、0072、0070、0073、0074、0075 落实。
+列中 ADR 与 VOR 省略前缀，模块名依[包图](../../target/architecture/integration-v1.md)。ADR-0057 贯穿全部模块，约束每行依赖方向，经 CD-A05/A06 接至 VOR-08/09/13；不虚构专属增量。ADR-0068 由 0081 修订，AM-02 服从 A09。OD-01 至 10 顺次由 ADR-0067、0066、0068、0069、0071、0072、0070、0073、0074、0075 落实。
 
 | ADR | Delta | INV 后缀或需求 | TGT | 模块 | VOR |
 | --- | --- | --- | --- | --- | --- |
-| 0059/0079 | CD-AM-01 | LOCAL-002、PRD-003 | TGT-LOCAL-AUTH | execution | 05/23 |
-| 0058/0059/0072/0076/0077/0079 | CD-AM-02 | LOCAL-003/004/006、NFR-001 | TGT-LOCAL-AUTH | execution | 01/03/05/23 |
+| 0059/0079/0081 | CD-AM-01 | LOCAL-002、PRD-003 | TGT-LOCAL-AUTH | execution | 05/23 |
+| 0058/0059/0072/0076/0077/0079/0081/0083 | CD-AM-02 | LOCAL-003/004/006、NFR-001 | TGT-LOCAL-AUTH | execution | 01/03/05/23 |
 | 0058/0064/0071 | CD-AM-03 | LOCAL-008、NFR-003/004 | TGT-DISTRIBUTION | distribution | 13/14/24 |
 | 0061 | CD-AM-04 | LOCAL-009、REG-007、PRD-008 | TGT-AUTHORITY | authority | 11/15/21 |
 | 0061 | CD-AM-05 | REG-001 | TGT-AUTHORITY | authority | 11 |
-| 0059/0060/0079 | CD-AM-06 | REG-004、PRD-002 | TGT-ROOT-REGISTRY | workspace | 14/24 |
+| 0059/0060/0079/0081 | CD-AM-06 | REG-004、PRD-002 | TGT-ROOT-REGISTRY | workspace | 14/24 |
 | 0061 | CD-AM-07 | REG-005 | TGT-ROOT-REGISTRY | workspace | 04/18 |
 | 0063 | CD-AM-08 | REG-008、PRD-002 | TGT-HOST | hosts | 08/09/15 |
-| 0065/0070/0076 | CD-RP-01 | LOCAL-007、NFR-002 | TGT-LIFECYCLE | activation | 03/22 |
-| 0058/0059/0070/0071/0076/0077 | CD-A01 | 新模式（PRD-003/008） | TGT-LIFECYCLE | activation | 03/20/22/24 |
+| 0065/0070/0076/0081/0083 | CD-RP-01 | LOCAL-007、NFR-002 | TGT-LIFECYCLE | activation | 03/22 |
+| 0058/0059/0070/0071/0076/0077/0081/0083 | CD-A01 | 新模式（PRD-003/008） | TGT-LIFECYCLE | activation | 03/20/22/24 |
 | 0060/0071 | CD-A02 | 身份与迁移（PRD-001） | TGT-IDENTITY | identity | 14/15/18 |
 | 0061 | CD-A03 | 持久授权（PRD-008） | TGT-AUTHORITY | authority | 11/12 |
 | 0062 | CD-A04 | 敏感操作（NFR-001） | TGT-AUTHORITY | authority | 11/15 |
 | 0063/0074 | CD-A05 | Host 支持（PRD-001/005） | TGT-HOST | hosts | 08/09/10 |
 | 0064/0071 | CD-A06 | 发行（NFR-003/004） | TGT-DISTRIBUTION | distribution | 10/13/14 |
-| 0058/0070/0072/0075/0076/0079/0080 | CD-A07 | 能力声明（NFR-008） | TGT-CAPABILITY | capabilities | 23/25 |
+| 0058/0070/0072/0075/0076/0079/0080/0081/0082/0083 | CD-A07 | 能力声明（NFR-008） | TGT-CAPABILITY | capabilities | 23/25 |
 | 0073 | CD-A08 | 工程安全（NFR-002） | TGT-ENG | distribution | 13/19 |
-| 0061/0068/0076/0077/0078/0079 | CD-A09 | 撤权时序（NFR-001） | TGT-AUTHORITY | authority | 01/11 |
-| 0066/0076/0079 | CD-A10 | 混合 Host（NFR-002） | TGT-LIFECYCLE | activation | 02/22 |
-| 0069/0076/0077/0080 | CD-A11 | LOCAL-001、REG-005；NFR-008 | TGT-IDENTITY | identity | 18 |
+| 0024/0025/0061/0068/0076/0077/0078/0079/0081 | CD-A09 | 撤权时序（NFR-001） | TGT-AUTHORITY | authority | 01/11 |
+| 0066/0076/0079/0081/0083 | CD-A10 | 混合 Host（NFR-002） | TGT-LIFECYCLE | activation | 02/03/22 |
+| 0069/0076/0077/0080/0082 | CD-A11 | LOCAL-001、REG-005；NFR-008 | TGT-IDENTITY | identity | 18 |
 | 0067 | CD-A12 | LOCAL-011；PRD-001 | TGT-IDENTITY | identity | 04/15 |
 
-### RB-014、016、018、020 修订交叉索引
+### RB-014、016、018、020 修订交叉索引（历史，时序见下节）
 
 [ADR-0076](../../decisions/ADR-0076-host-relative-security.md)、[ADR-0077](../../decisions/ADR-0077-local-execution-boundaries.md) 与 [ADR-0078](../../decisions/ADR-0078-locked-execution-reservation.md)、[ADR-0079](../../decisions/ADR-0079-phased-execution-and-native-grants.md) 和 [ADR-0080](../../decisions/ADR-0080-equivalent-file-entry-replacement.md) 衔接上表，复用原 Delta ID 和唯一行为 owner。表中联动项只引用修订，不改变原决定的授权、事务或身份语义。
 
@@ -66,6 +66,37 @@ acceptance: pending
 | 限定 18B-3 | CD-A11 | CD-A07、CD-AM-02 | E-03 意图、E-04 等价、E-05 发布、E-07 分证，X05 | 01/05/18B/23/25 |
 
 18A、18B 是 VOR-18 内部分项。RB-006 仅留作历史候选。E-09 的执行路径复用上述时序，E-10 的工程资源 Supervisor 与产品执行无关。
+
+### RB-021 覆盖与条款位置（18B 见下节）
+
+[0081](../../decisions/ADR-0081-admission-based-revocation.md) 优先于上表 C1、01A、R1、Native A 的旧时序。按[共享合同](../../target/contracts/behavior-v1.md)查行为。以下明确标出的增补仅归[扩展条款](../../target/contracts/extensions-v1.md)。引用不另建 Delta。
+
+| 增量与归属 | 实现位置与影响 | 义务与入口 |
+| --- | --- | --- |
+| CD-A09 → AUTHORITY，AM-02 消费 | E-03 withOperation、E-04 单 Lease、E-05 admit、E-07 admission.ordered、E-08 既有进程提示。替换 5D AR-05 中在途与 PTY 的判据，保留原验证场景 | 01/02/05/11/21/23，S02/05/06/07，X03–13 |
+| CD-AM-01/02 → LOCAL-AUTH，AM-06 → ROOT-REGISTRY | E-03 仅验新准入来源与失效，E-04 三态迁移，E-07 grant.scoped。Stored 与实效分开 | 03/05/14/23/24/25，S03/06，X01–02/13 |
+| CD-RP-01、A01/10 → LIFECYCLE，A07 → CAPABILITY | E-05 先封冲突新准入，E-06 按实效投影，E-07 分项、旧证书退役。真实持续拒绝另验 | 02/03/20/22/23/25，S02/06/07，X01–02 |
+| CD-A11 → IDENTITY | 18A 留 E-04；18B 只在扩展合同，E-03/04 文件效果和 E-07 执行项。当时未采用待决放宽 | 05/06/07/18/23/25，S04 不变，X03–08 |
+
+CD-A02 的跨 Store 变更、AM-03/A06、A08 及各 RETAIN 业务的非限定部分由扩展合同承接。S08 只在共享合同定义读取与路由的继承边界，后续调用再接 X。完整文件去向和固定输入见[冻结准备清单](../../reports/2026-12-14-stage-5e-reconciliation.md#独立冻结准备)。
+
+### RB-022 文件合同差异
+
+[0082](../../decisions/ADR-0082-path-based-file-authorization.md) 替代 0080。共享层引用的 0080 仅作历史索引，文件行为以[扩展合同](../../target/contracts/extensions-v1.md)为准。[复判](../../reports/2026-12-14-stage-5e-path-and-composition-review.md)不改变 CD-A09、18A、共享能力算法与签认边界。
+
+| 决定与 Delta | 消费方与证据 | 入口与 VOR |
+| --- | --- | --- |
+| P1、P4 → CD-A11 / IDENTITY | E-03 意图、E-04 父链与来源、E-05 文件和进程交接、E-07 实际变体 | X03–08，涉及进程叠加 X09–13。01/05/06/07/18 |
+| P2、P3 → CD-A11，CD-A07 消费 | E-04 原生冲突、两端与部分结果，E-07 分项退役和重新认证 | X05–07。05/18/23/25 |
+| 0081 既有 CD-AM-02、A01/07/09 | E-05 单次原生策略、持久快照，E-06 持续拒绝，E-07 按方法分证 | X01/02/13。01/02/03/05/22/23/25 |
+
+### RB-023 验证差异
+
+[EXP-03A/B](../../reports/2026-12-14-stage-5e-vor-03-final-poc.md) 不改变 Delta、行为 owner 或 S01–08。CD-AM-01/02、A09 → E-05 单次策略 → X02 的公开方法接入已有分版样本。CD-RP-01、A01/07 → E-06 退役与 E-07 证据 → X01 在开发版意外撤防失败。X13 仅源码。关联 VOR-03/05/20/22/23/25。01、18 不重开，旧 03B 会话切换与本轮 EXP-03B 分列。
+
+### RB-025 保护生命周期
+
+[LC-1 至 LC-4](../../reports/2026-12-14-stage-5e-protection-lifecycle-align.md#集中-align) 已由 [0083](../../decisions/ADR-0083-protection-lifecycle.md) 正式细化 CD-RP-01、A01、A10 → TGT-LIFECYCLE。E-04/05 保留登记与封闭证明，E-06 区分保护结束和失控，E-07/08 按生效范围判定与展示。A07、AM-02 仅消费，CD-A09、A11 不调整。关联 X01 与 VOR-03，交叉检查 02/20/22/23/25 和 S02/05/06/07。X02 仅限单次消费，X13 按启动上界和新 run 分证。原反例及验收分母保留。
 
 ### 产品不变量逐项转接
 
@@ -246,7 +277,7 @@ TGT 列省略前缀；按[5D 处置](./2026-12-12-stage-5d-contract-delta-regist
 
 ## 验收与验证
 
-核对 5D 的 19 份 accepted ADR 与 5E 的 5 份 accepted ADR、21 approved Delta、77 产品 INV（64/12/1）及 86 条产品和分域 ID（12 PRD、29 FR、23 NFR、22 AC）。另有 [INV-ENGINEERING-RESOURCE-001 至 006](../../contracts/engineering-resource-governance.md) 全部接 TGT-ENG → distribution → VOR-13/19，不混入 77。
+核对 5D 的 19 份 accepted ADR 与 5E 的 8 份 ADR（6 accepted，0078、0080 superseded）、21 approved Delta、77 产品 INV（64/12/1）及 86 条产品和分域 ID（12 PRD、29 FR、23 NFR、22 AC）。另有 [INV-ENGINEERING-RESOURCE-001 至 006](../../contracts/engineering-resource-governance.md) 全部接 TGT-ENG → distribution → VOR-13/19，不混入 77。
 
 ## 收尾
 

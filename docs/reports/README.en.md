@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-13
-source_sha256: 8d39fbea57641eb104a42fe83799c0615374f81e3aaa6fc1a8752d81343426b3
+source_sha256: 508c66b0ac852041acdc2d0e305e6e78de757405d4e0b5b38e5baa8482f320cb
 ---
 
 # Reports
@@ -18,7 +18,12 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
-- [Stage 5E RB-020 scoped design review (sign-off pending)](./2026-12-13-stage-5e-scoped-acceptance.md)
+- [RB-024 Protection lifecycle and full design review (approved in RB-025)](./2026-12-14-stage-5e-protection-lifecycle-align.md)
+- [RB-023 VOR-03 evidence accepted](./2026-12-14-stage-5e-vor-03-final-poc.md)
+- [RB-022 Path authorization, VOR-03 and Stage 5F readiness](./2026-12-14-stage-5e-path-and-composition-review.md)
+- [RB-021 Design review (accepted)](./2026-12-14-stage-5e-reconciliation.md)
+- [RB-021 Consolidated ALIGN package](./2026-12-14-stage-5e-align.md)
+- [Stage 5E RB-020 scoped design review (accepted in RB-021)](./2026-12-13-stage-5e-scoped-acceptance.md)
 - [Stage 5E RB-019 Upstream Dependency & Product Scope Review (decided in RB-020)](./2026-12-13-stage-5e-upstream-scope-review.md)
 - [Stage 5E RB-018 execution reservation and retained authority (BLOCKED)](./2026-12-13-stage-5e-reservation-validation.md)
 - [Stage 5E RB-017 bounded closure and final validation request (decided in RB-018)](./2026-12-13-stage-5e-bounded-closure-align.md)
