@@ -2,7 +2,8 @@
 schema: 1
 id: target-operations-v1
 type: target
-status: draft
+status: frozen
+freeze_base: 4bc1e0be0990b190721a9597222b2928de4fe23b
 lang: zh
 date: 2026-12-14
 ---
