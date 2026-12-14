@@ -4,8 +4,8 @@ id: index-docs-target
 type: index
 status: current
 lang: en
-date: 2026-12-13
-source_sha256: 81fea9d5bb9d5155021eab938ca63a452f312860a2010896384ee3d3d1fac35b
+date: 2026-12-14
+source_sha256: 78d282e6800a0da1864c5d3050996ff018c7e93b1e6dfd219f65b6199a56f637
 ---
 
 # Target specifications
@@ -14,13 +14,15 @@ source_sha256: 81fea9d5bb9d5155021eab938ca63a452f312860a2010896384ee3d3d1fac35b
 
 ## Purpose
 
-Stage 5E TO-BE drafts. Current behavior, implementation and support remain in their existing directories.
+Frozen Stage 5E specifications. Current behavior, implementation and support remain in their existing directories.
 
 ## Document index
 
+- [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](../reports/2026-12-14-stage-5e-freeze.md)
+
 - [Behavioral contracts](./contracts/README.md)
 - [Implementation design](./architecture/README.md)
-- [Living plan and decision map](../plans/active/2026-12-12-stage-5e-design.md)
+- [Accepted plan and decision map](../plans/active/2026-12-12-stage-5e-design.md)
 - [Traceability matrix](../plans/active/2026-12-12-stage-5e-trace.md)
 - [Design obligations](../plans/active/2026-12-12-stage-5e-obligations.md)
 - [Phased scope and execution dependencies](../plans/active/2026-12-13-stage-5e-scope.md)

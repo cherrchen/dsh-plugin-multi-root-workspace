@@ -4,8 +4,8 @@ id: index-docs-target-contracts
 type: index
 status: current
 lang: en
-date: 2026-12-12
-source_sha256: 5042bf23bfd15a30fd0df89ba3020f4d7f4df4dd8390375ec958091db4bed588
+date: 2026-12-14
+source_sha256: d18624895d2adc81351abd8fb21e3b0e1f996818dc48287aca091e0676ebceb9
 ---
 
 # Target behavioral contracts
@@ -14,9 +14,11 @@ source_sha256: 5042bf23bfd15a30fd0df89ba3020f4d7f4df4dd8390375ec958091db4bed588
 
 ## Purpose
 
-Stage 5E TO-BE drafts. Current behavior, implementation and support remain in their existing directories.
+Frozen Stage 5E specifications. Current behavior, implementation and support remain in their existing directories.
 
 ## Document index
+
+- [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](../../reports/2026-12-14-stage-5e-freeze.md)
 
 - [TGT contracts and inherited behavior](./behavior-v1.md)
 

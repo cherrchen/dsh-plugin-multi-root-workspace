@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-14-stage-5e-freeze
 ---
 
 # 设计追踪矩阵

@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-14-stage-5e-freeze
 ---
 
 # 设计义务与关闭登记表
@@ -58,4 +59,4 @@ RB-025 接受 [RB-024](../../reports/2026-12-14-stage-5e-protection-lifecycle-al
 
 ## 收尾
 
-运行义务未整体关闭。RB-023 两批限定样本按版本保留，未覆盖矩阵 NOT_RUN。未批准冻结、5F 或 6。
+运行义务未整体关闭。RB-023 两批限定样本按版本保留，未覆盖矩阵 NOT_RUN。[全量设计已签认冻结](../../reports/2026-12-14-stage-5e-freeze.md)。5F 与 6 尚未启动。

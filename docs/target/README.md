@@ -4,7 +4,7 @@ id: index-docs-target
 type: index
 status: current
 lang: zh
-date: 2026-12-13
+date: 2026-12-14
 ---
 
 # 目标规格
@@ -13,9 +13,11 @@ date: 2026-12-13
 
 ## 用途
 
-Stage 5E 的 TO-BE 草案。现行行为、实现与支持范围仍由原目录维护。
+Stage 5E 已冻结目标规格。现行行为、实现与支持范围仍由原目录维护。
 
 ## 文档索引
+
+- [Stage 5E 正式签认、冻结清单与 Stage 5F 入口基线](../reports/2026-12-14-stage-5e-freeze.md)
 
 - [行为合同](./contracts/README.md)
 - [实现设计](./architecture/README.md)

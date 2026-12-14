@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-13
-source_sha256: 17ca1284c66c082bd245d5513cd215e6d3fbd2b623d9465ba2ae69d8194c40c0
+date: 2026-12-14
+source_sha256: 23c211a5d95c5e4b52e5c41089945054963e2b689043ca5187774a750947a160
 ---
 
 # Plans
@@ -16,18 +16,20 @@ source_sha256: 17ca1284c66c082bd245d5513cd215e6d3fbd2b623d9465ba2ae69d8194c40c0
 
 This directory holds task-level implementation plans and historical evidence: goal, baseline, dependencies, acceptance, risks, and closeout. A plan describes how one task is executed and how far it got; it does not own current product commitments or stable behavior contracts. Current direction and milestones live in the [roadmap](../roadmap/current.md).
 
-`active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here. Stage 5D is accepted; its files remain under `active/` because accepted ADR bodies link them directly. Their `status` stays `active` to satisfy the directory gate, while `acceptance`/`closure_report` record acceptance; they are listed under "Accepted".
+`active/` holds plans not yet closed out; `completed/` holds finished plans. Four closed legacy plan bodies remain under `active/` as historical ledgers because of schema and inbound-link constraints; they are not executable tasks, and completion is owned by the [plan closure report](../reports/2026-12-08-plan-closure-batch.md). Historical plan bodies stay as written and are not rewritten as code evolves. Conclusions that still hold move into requirements, architecture, or contracts, leaving execution and evidence here. Accepted ADRs and frozen specifications link directly to Stage 5D and 5E plans. These closed records retain their original paths and directory status. See `acceptance` and `closure_report` for sign-off.
 
 ## Document index
-
-- [Stage 5E phased scope and execution dependencies](./active/2026-12-13-stage-5e-scope.md)
-- [Stage 5E design and decision map](./active/2026-12-12-stage-5e-design.md) · [Traceability](./active/2026-12-12-stage-5e-trace.md) · [Obligations](./active/2026-12-12-stage-5e-obligations.md)
 
 active:
 
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)
+
+Closed and accepted · [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](../reports/2026-12-14-stage-5e-freeze.md)
+
+- [Stage 5E phased scope and execution dependencies](./active/2026-12-13-stage-5e-scope.md)
+- [Stage 5E design and decision map](./active/2026-12-12-stage-5e-design.md) · [Traceability](./active/2026-12-12-stage-5e-trace.md) · [Obligations](./active/2026-12-12-stage-5e-obligations.md)
 
 Accepted (retained under `active/` as 5E input and provenance; completion is recorded by the [Stage 5D acceptance report](../reports/2026-12-12-stage-5d-acceptance.md)):
 

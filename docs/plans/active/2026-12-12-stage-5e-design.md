@@ -5,14 +5,15 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-12
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-14-stage-5e-freeze
 ---
 
-# Stage 5E 目标架构详细设计 · Living Plan
+# Stage 5E 目标架构详细设计
 
 ## 目标与范围
 
-维护者于 2026-12-12 批准启动详细设计。交付 [TO-BE 规格](../../target/README.md)、[追踪矩阵](./2026-12-12-stage-5e-trace.md)、[设计义务登记表](./2026-12-12-stage-5e-obligations.md)及检查点报告。范围包括工程设计、已批准的文档治理、RB-008–012、018、023 限定验证及 RB-014、016、018、020–022、025 正式修订。全量待验收。
+维护者于 2026-12-12 批准启动详细设计。交付 [TO-BE 规格](../../target/README.md)、[追踪矩阵](./2026-12-12-stage-5e-trace.md)、[设计义务登记表](./2026-12-12-stage-5e-obligations.md)及检查点报告。范围包括工程设计、已批准的文档治理、RB-008–012、018、023 限定验证及 RB-014、016、018、020–022、025 正式修订。
 
 ## 基线与非目标
 
@@ -178,4 +179,4 @@ RB-019 静态复核沿用同一参数。docs:check 266 份通过、108 份 legac
 
 ## 收尾
 
-[RB-025 全量送审](../../reports/2026-12-14-stage-5e-full-acceptance.md)。11/11 待验收。未冻结，5F/6 未启动。
+[全量签认与冻结](../../reports/2026-12-14-stage-5e-freeze.md)。11/11，E-G10 PASS。5F 待授权。

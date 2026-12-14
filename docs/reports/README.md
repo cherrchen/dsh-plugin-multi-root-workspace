@@ -4,7 +4,7 @@ id: index-docs-reports
 type: index
 status: current
 lang: zh
-date: 2026-12-13
+date: 2026-12-14
 ---
 
 # 验证报告（Reports）
@@ -16,6 +16,8 @@ date: 2026-12-13
 本目录保存点时间的验证结果与证据报告：一次执行、一个基线、一组环境。报告记录“当时实际观察到什么”，不承担当前行为合同，也不把一次通过升级为永久承诺。
 
 ## 文档索引
+
+- [Stage 5E 正式签认、冻结清单与 Stage 5F 入口基线](./2026-12-14-stage-5e-freeze.md)
 
 - [RB-025 全量设计最终验收报告、冻结候选与 5F Readiness](./2026-12-14-stage-5e-full-acceptance.md)
 - [RB-024 保护生命周期合同复判与集中 ALIGN（RB-025 已批准）](./2026-12-14-stage-5e-protection-lifecycle-align.md)

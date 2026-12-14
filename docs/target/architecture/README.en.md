@@ -4,8 +4,8 @@ id: index-docs-target-architecture
 type: index
 status: current
 lang: en
-date: 2026-12-12
-source_sha256: f037f6f25b7c5d8d42c65b085dfcd811de5d6e5e7215eba9c3d61cd0510d8c67
+date: 2026-12-14
+source_sha256: 80de2097c0560d2f079503d4e3979d56847715ea40034f828898f6eb9e01721a
 ---
 
 # Target architecture
@@ -14,9 +14,11 @@ source_sha256: f037f6f25b7c5d8d42c65b085dfcd811de5d6e5e7215eba9c3d61cd0510d8c67
 
 ## Purpose
 
-Stage 5E TO-BE drafts. Current behavior, implementation and support remain in their existing directories.
+Frozen Stage 5E specifications. Current behavior, implementation and support remain in their existing directories.
 
 ## Document index
+
+- [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](../../reports/2026-12-14-stage-5e-freeze.md)
 
 - [Domain and identity](./core-v1.md)
 - [Ports and adapters](./ports-v1.md)

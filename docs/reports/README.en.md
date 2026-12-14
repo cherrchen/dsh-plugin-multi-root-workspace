@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-13
-source_sha256: e28a3dd47adf2ebdd2f05f582a23fd367e7fa8056648dc2791a21f44d2195f62
+date: 2026-12-14
+source_sha256: be1fdb80727c2d50ab45106f2f555ea73f14a1d8e51703ff0e80891b61a847bd
 ---
 
 # Reports
@@ -17,6 +17,8 @@ source_sha256: e28a3dd47adf2ebdd2f05f582a23fd367e7fa8056648dc2791a21f44d2195f62
 This directory holds point-in-time verification results and evidence reports: one run, one baseline, one set of environments. A report records what was actually observed at that time. It does not own current behavior contracts and never turns one passing run into a permanent commitment.
 
 ## Document index
+
+- [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](./2026-12-14-stage-5e-freeze.md)
 
 - [RB-025 Full design review, freeze candidates and 5F readiness](./2026-12-14-stage-5e-full-acceptance.md)
 - [RB-024 Protection lifecycle and full design review (approved in RB-025)](./2026-12-14-stage-5e-protection-lifecycle-align.md)
