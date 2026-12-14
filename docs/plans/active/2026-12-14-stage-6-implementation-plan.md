@@ -18,7 +18,7 @@ acceptance: pending
 
 ## 基线与非目标
 
-- 入口基线：以包含本次交接规格的 develop 提交为准，精确 SHA 由 5F 关闭记录签认。5F 主体验收提交为 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e`，原报告的 `baseline` 仅标识 5F 开始前的输入；冻结目标 `b8b6cc95108d5e6431540e040065c4886e457d2d`。
+- 入口基线：[Stage 6 Entry Baseline](../../reports/2026-12-14-stage-5f-closeout.md#stage-6-entry-baseline) 为 `develop@d7f94f2740ce29b075cd5be1dcaafa8759240038`。5F 主体验收提交为 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e`，原报告的 `baseline` 仅标识 5F 开始前的输入；冻结目标 `b8b6cc95108d5e6431540e040065c4886e457d2d`。
 - 目标基线运行时：DSH `0.2.2-rc.5`（重构行为对照）、现有开发 pin `0.2.3-alpha.4`、TUI `0.20.2`（`SOURCE_MAPPING_UNVERIFIED` 须在发布前另行裁定）。
 - 非目标：不修改冻结正文；不恢复已放弃的安全强化；不以全拒绝、状态改名、授予用户同意或永久削减能力消除缺口；不以单一平台、版本、制品或历史绿测外推；不在无证据时生成 SUPPORTED。
 - Stage 6 仍受“生产实现与真实执行”约束：任何“设计可判定”不得在报告中写成运行认证。

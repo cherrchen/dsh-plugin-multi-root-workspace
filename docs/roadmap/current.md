@@ -43,6 +43,8 @@ as_of: 2026-12-14
 | RM-0017 | D | active | P0 | [Stage 5E 目标架构详细设计](../plans/active/2026-12-12-stage-5e-design.md) | 已关闭，PASS WITH LIMITATIONS，11/11，E-G10 PASS。[15 份正式冻结](../reports/2026-12-14-stage-5e-freeze.md)于 b8b6cc95 |
 | RM-0018 | D | active | P0 | [Stage 5E 原签认 S01–08](../plans/active/2026-12-13-stage-5e-scope.md) | 已关闭。保留 develop@acc24e137 的原签认，差异已纳入全量验收 |
 | RM-0019 | D | active | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | 设计追踪已关闭。X01 撤除失败保留，X02 限定样本，X13 仅静态。13 项执行依赖仍须分证 |
+| RM-0020 | D | active | P0 | [Stage 5F 验收设计](../plans/active/2026-12-14-stage-5f-design.md) | 已签认关闭，PASS WITH LIMITATIONS。[关闭与交接](../reports/2026-12-14-stage-5f-closeout.md) |
+| RM-0021 | D | planned | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 READY，启动待授权。重构基线、后续兼容迁移与发布分别验收 |
 | RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线
@@ -57,7 +59,7 @@ as_of: 2026-12-14
 
 ## 依赖与风险
 
-- RM-0017–0019 沿用 RM-0016 的原位归档方式，active 反映计划路径，5E 已关闭。[5F 入口基线](../reports/2026-12-14-stage-5e-freeze.md#stage-5f-readiness)已就绪，启动待授权。25 项 VOR 后续责任保留。
+- RM-0017–0020 沿用 RM-0016 的原位归档方式，active 反映计划路径。5E、5F 均已关闭，25 项 VOR 的运行责任保留。main 持续适配，develop 以 DSH `0.2.2-rc.5` 为重构基线。后续迁移见 [Delta Register](../plans/active/2026-12-14-stage-6-implementation-plan.md#delta-register)。
 
 - 精确支持矩阵仍是所有能力的前置条件；不在 allowlist 或核心包混装的宿主上，安全相关行不启动。
 - SSH 稳定化依赖既有关卡、平台矩阵、外部评审与维护者签收；“未来稳定发布”是方向，不是日期或版本承诺。
@@ -66,7 +68,7 @@ as_of: 2026-12-14
 
 ## 历史与发布索引
 
-- 当前稳定版本：`v0.1.26`。用户可见变更见 [CHANGELOG](../../CHANGELOG.md)。
+- develop 保留 `v0.1.26` 版本快照。main 已记录 `v0.1.27`，见 [main 变更记录](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/blob/c7058be9ad874eceabce10ff5c510c426b749e16/CHANGELOG.md)。本分支用户可见变更见 [CHANGELOG](../../CHANGELOG.md)。
 - AS-IS 基线：`develop@e06d73b64c748b963df9c5b0ee6b77f1ba9bd7cb` 加阶段 4.5 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；入口与剩余缺口见 [Stage 4.5 最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)。
 - 历史进度、平台证据与逐版本发布状态：[进度总账](../plans/active/2026-09-12-multi-root-workspace.md)。
 - 早期里程碑计划：[M1](../plans/completed/2026-09-12-m1-composition-and-passthrough.md)、[M2](../plans/completed/2026-09-12-m2-additional-roots-and-dialect-grants.md)、[M3](../plans/completed/2026-09-12-m3-root-registry-command-and-ui.md)。

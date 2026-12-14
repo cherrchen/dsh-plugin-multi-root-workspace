@@ -5,7 +5,8 @@ type: plan
 status: active
 lang: zh
 date: 2026-12-14
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-14-stage-5f-closeout
 ---
 
 # Stage 5F 追踪矩阵：Delta、INV、工程不变量、执行入口与义务

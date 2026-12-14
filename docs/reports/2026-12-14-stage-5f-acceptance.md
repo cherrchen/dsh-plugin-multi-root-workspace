@@ -125,4 +125,6 @@ result: pass-with-limitations
 
 ## 后续事项
 
+[正式关闭与 S6-0 交接](./2026-12-14-stage-5f-closeout.md)固定 Stage 6 入口。本文 `baseline` 保留 5F 入口身份。
+
 维护者另行授权后，按[实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)进入 S6-0。执行结果按[证据合同](../plans/active/2026-12-14-stage-5f-acceptance-model.md#4-证据合同)独立记录。重构验收、后续兼容适配与最终发布验收分别判定。

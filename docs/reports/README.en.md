@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-14
-source_sha256: e9bcb7d7f2ac5f011bdb01c6c4049ae86ac5d59c963617aa913128d66bb0aaf4
+source_sha256: c10a1bb18f81f0167ce9804a94217ffddca0b2746e6e22cb9ad8c7c25879c244
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [Stage 5F final closeout and S6-0 handoff](./2026-12-14-stage-5f-closeout.md)
 - [Stage 5F full acceptance report and Stage 6 readiness](./2026-12-14-stage-5f-acceptance.md)
 
 - [Stage 5E acceptance, frozen specifications and Stage 5F entry baseline](./2026-12-14-stage-5e-freeze.md)

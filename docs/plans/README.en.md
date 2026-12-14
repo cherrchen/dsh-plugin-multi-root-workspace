@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-14
-source_sha256: 24c622fbef925ef19957eec59b6a0b85fe5025a3f093e9b3cab79c6ff4b775e7
+source_sha256: e4b8eb3763f4c938accb02bf3b4b313929976609d32b507b7b80e9e26673c652
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-Stage 5F in progress (acceptance design and governance; Stage 6 not started):
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 has not started.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -29,7 +29,7 @@ Stage 5F in progress (acceptance design and governance; Stage 6 not started):
 - [Stage 5F-C feature regression acceptance specification](./active/2026-12-14-stage-5f-feature-regression-acceptance.md)
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
-- [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md)
+- [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
 
 active:
 
