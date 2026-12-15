@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkEvidence } from './lib/acceptance-evidence.mjs'
 import { validateMigration } from './lib/acceptance-migration.mjs'
-import { expandMatrix } from './lib/acceptance-matrix.mjs'
+import { expandMatrix, validateTargetExclusions } from './lib/acceptance-matrix.mjs'
 
 export const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 export const TRACE_DOCS = [
@@ -303,12 +303,14 @@ function validateCase(issues, item, context) {
     if (!obligation || obligation.kind !== 'x') pushIssue(issues, 'error', check, 'unknown execution entry ' + xItem)
   }
 
+  for (const error of validateTargetExclusions(item)) pushIssue(issues, 'error', check, error)
   const axes = item.applicability ?? {}
   if (typeof axes !== 'object' || Array.isArray(axes)) {
     pushIssue(issues, 'error', check, 'applicability must be an object')
   } else {
     const emptyAllowed = new Set(['governance', 'engineering', 'artifact'])
     for (const [axisName, axisValues] of Object.entries(axes)) {
+      if (axisName === 'exclusions') continue
       if (!Object.hasOwn(context.model.axes, axisName)) pushIssue(issues, 'error', check, 'unknown applicability axis ' + axisName)
       else if (!isStringArray(axisValues)) pushIssue(issues, 'error', check, 'applicability.' + axisName + ' must be a string array')
       else for (const value of axisValues) {

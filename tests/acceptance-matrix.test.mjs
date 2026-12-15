@@ -62,7 +62,7 @@ test('missing and cross-axis records fail closed', () => {
   assert.ok(missing.errors.some(error => /unknown backend/.test(error)))
   const cases = [{ id: 'ACC-TEST-004', title: 'cross axis', targets: ['CT-web-darwin-rc5'], applicability: { versions: ['dsh-0.2.2-rc.5'], platforms: ['linux'], hosts: ['web'] } }]
   const cross = expand({ cases })
-  assert.ok(cross.errors.some(error => /declared CT target/.test(error)))
+  assert.ok(cross.errors.some(error => /no expansion/.test(error)))
 })
 
 test('support-matrix and TUI targets retain exact target identity', () => {
@@ -70,6 +70,68 @@ test('support-matrix and TUI targets retain exact target identity', () => {
   assert.ok(support.expansions.some(row => row.targetId === 'CT-web-linux-supportmatrix' && row.version === '0.2.2-rc.5'))
   assert.ok(support.expansions.some(row => row.targetId === 'CT-web-linux-supportmatrix' && row.version === '0.2.3-alpha.4'))
   assert.ok(support.expansions.some(row => row.targetId === 'CT-tui-darwin-0202' && row.version === 'tui:tui-0.20.2'))
+})
+
+test('actual ACC-PLAT-017 exclusions retain Web and CLI SSH evidence targets', () => {
+  const item = structuredClone(caseEntries().find(item => item.id === 'ACC-PLAT-017'))
+  const result = expand({ cases: [item], stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } })
+  assert.deepEqual(result.errors, [])
+  const ids = result.summary.targetExclusions.map(row => row.target).sort()
+  assert.deepEqual(ids, ['CT-desktop-win32-rc5', 'CT-tui-win32-0202'])
+  assert.ok(result.summary.targetExclusions.every(row => row.code === 'frozen-target-no-ssh-backend'))
+  assert.ok(!result.expansions.some(row => ids.includes(row.targetId)))
+  assert.ok(result.expansions.some(row => row.targetId === 'CT-web-win32-rc5'))
+  assert.ok(result.expansions.some(row => row.targetId === 'CT-cli-win32-rc5'))
+  item.applicability.exclusions = []
+  assert.ok(expand({ cases: [item], stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } }).errors.some(error => /no expansion/.test(error)))
+})
+
+test('support-matrix target expands all 29 exact versions', () => {
+  const cases = caseEntries().filter(item => ['ACC-PLAT-013', 'ACC-PLAT-014', 'ACC-PLAT-015'].includes(item.id))
+  for (const item of cases) {
+    const result = expand({ cases: [item], stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } })
+    const versions = result.expansions.filter(row => row.targetId === 'CT-web-linux-supportmatrix').map(row => row.version)
+    assert.equal(versions.length, 29)
+    assert.equal(new Set(versions).size, 29)
+  }
+})
+
+test('target exclusions require declared identities and cannot replace available expansions', () => {
+  const cases = [{ id: 'ACC-TEST-EXCLUSION', title: 'exclusion', targets: ['CT-web-darwin-rc5'], applicability: { versions: ['dsh-0.2.2-rc.5'], exclusions: [{ target: 'CT-web-darwin-rc5', versions: ['dsh-0.2.2-rc.5'], code: 'frozen-target-no-ssh-backend', reason: 'test' }] } }]
+  assert.ok(expand({ cases }).errors.some(error => /cannot replace available target expansion/.test(error)))
+  const missing = expand({ cases: [{ id: 'ACC-TEST-MISSING', title: 'missing', targets: ['CT-desktop-win32-rc5'], applicability: { versions: ['dsh-0.2.2-rc.5'], hosts: ['desktop'], platforms: ['win32'], artifacts: ['dsh-electron'], backends: ['openssh'] } }] })
+  assert.ok(missing.errors.some(error => /no expansion/.test(error)))
+})
+
+test('forged SSH exclusion codes and missing exclusions fail closed', () => {
+  const sshCase = { id: 'ACC-TEST-SSH-EXCLUSION', title: 'SSH', capabilities: ['ssh'], requirements: ['REMOTE-001'], targets: ['CT-desktop-win32-rc5'], applicability: { versions: ['dsh-0.2.2-rc.5'], hosts: ['desktop'], platforms: ['win32'], artifacts: ['dsh-electron'], backends: ['openssh'], exclusions: [{ target: 'CT-desktop-win32-rc5', versions: ['dsh-0.2.2-rc.5'], code: 'frozen-target-no-ssh-backend', reason: 'frozen local target' }] } }
+  assert.deepEqual(expand({ cases: [sshCase], stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } }).errors, [])
+  assert.ok(!expand({ cases: [sshCase] }).expansions.some(row => row.targetId === 'CT-desktop-win32-rc5'))
+  const removed = structuredClone(sshCase)
+  removed.applicability.exclusions = []
+  assert.ok(expand({ cases: [removed] }).errors.some(error => /no expansion/.test(error)))
+  const forged = structuredClone(sshCase)
+  forged.capabilities = []
+  forged.requirements = []
+  assert.ok(expand({ cases: [forged] }).errors.some(error => /forged SSH exclusion basis/.test(error)))
+  const unknown = structuredClone(sshCase)
+  unknown.applicability.exclusions[0].target = 'CT-web-win32-rc5'
+  assert.ok(expand({ cases: [unknown] }).errors.some(error => /unknown exact version|forged SSH/.test(error)))
+})
+
+test('frozen target backend changes invalidate only that target exclusion', () => {
+  const item = structuredClone(caseEntries().find(item => item.id === 'ACC-PLAT-017'))
+  const certification = structuredClone(read('scripts/acceptance/certification.json'))
+  const target = certification.targets.find(target => target.id === 'CT-desktop-win32-rc5')
+  target.backends = ['windows-acl', 'windows-job', 'sqlite-wal', 'named-pipe', 'openssh']
+  const result = expand({ cases: [item], certification, stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } })
+  assert.ok(result.errors.some(error => /forged SSH exclusion basis/.test(error)))
+  assert.ok(result.errors.some(error => /cannot replace available target expansion CT-desktop-win32-rc5/.test(error)))
+  assert.ok(!result.errors.some(error => /CT-tui-win32-0202: forged/.test(error)))
+  assert.ok(result.expansions.some(row => row.targetId === 'CT-desktop-win32-rc5'))
+  assert.ok(!result.expansions.some(row => row.targetId === 'CT-tui-win32-0202'))
+  item.applicability.exclusions[0].versions = ['tui-0.20.2']
+  assert.ok(expand({ cases: [item], certification, stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } }).errors.some(error => /exclusion has unknown exact version/.test(error)))
 })
 
 test('architecture is explicit and no-CT-required cases stay separate', () => {

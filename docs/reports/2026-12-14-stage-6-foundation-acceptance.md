@@ -6,14 +6,14 @@ status: recorded
 lang: zh
 date: 2026-12-14
 baseline: d7f94f2740ce29b075cd5be1dcaafa8759240038
-result: pass-with-limitations
+result: fail
 ---
 
 # Stage 6 S6-0 工程基础阶段验收
 
 ## 范围与结论
 
-S6-0A–D 已完成，最终门禁通过，独立审查发现的问题已整改。结论为 **PASS WITH LIMITATIONS**：本阶段只建立可持续实施的工程基础，未迁移业务源码，未实现 Domain、Authority 或执行层，未改变产品行为。工作树尚未提交；未 commit/push，未进入 S6-1。
+维护者已驳回候选提交 `34781cde8ed084196274f6fc9b99132db74ce041` 的验收：精确矩阵存在漏项与跨轴展开，且同提交 CI `gate` 尚无运行记录。当前结论为 **FAIL，等待复验**。本轮已修复矩阵展开并补充回归，但未合并、未推送 `develop`，未进入 S6-1；候选提交保持原状，修复尚未提交。
 
 ## 验证环境
 
@@ -22,7 +22,7 @@ S6-0A–D 已完成，最终门禁通过，独立审查发现的问题已整改�
 - 冻结目标：`b8b6cc95108d5e6431540e040065c4886e457d2d`。
 - 签认设计：`eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e`。
 - DSH 重构对照：`0.2.2-rc.5`；开发 pin 保持 `0.2.3-alpha.4`，未开展新版适配。
-- 本机：macOS arm64 / Node `24.22.3` / pnpm `11.25.0`。结果针对当前未提交工作树；HEAD 仍为入口基线。
+- 本机：macOS arm64 / Node `24.22.3` / pnpm `11.25.0`。维护者复验时 `develop` 为 `161b25b807f4b42828135dbbdf27345b225312b8`，候选为 `34781cde8ed084196274f6fc9b99132db74ce041`；本轮矩阵修复位于候选之上的未提交工作树。
 
 ## 结果与证据
 
@@ -51,14 +51,21 @@ scripts/lib/{workspace-graph,coverage-map,acceptance-evidence,acceptance-migrati
 | `pnpm resources:check` | PASS；94 tasks / 0 errors / 4 个既有 manual warning |
 | `pnpm resources:gate -- --static` | PASS；未评估动态资源证据 |
 | `pnpm acceptance:check` | PASS；287 用例 / 228 义务 / 19 CT 目标 / 15 TGT 合同 |
-| `pnpm acceptance:test` | PASS；48/48，四份 Node 测试全部接入默认门禁 |
+| `pnpm acceptance:test` | PASS；53/53，四份 Node 测试全部接入默认门禁 |
 | `pnpm acceptance:evidence` | NOT_RUN；0 runs / 0 accepted / 0 of 287 covered |
 | `pnpm acceptance:migration` | PASS；签认树 1,218 映射 / 287 用例 |
-| `pnpm acceptance:matrix` | NOT_RUN；18,641 精确展开，SSH 能力仅落到 SSH 后端目标 |
+| `pnpm acceptance:matrix` | NOT_RUN；18,640 精确展开，SSH 能力仅落到 SSH 后端目标 |
 | S6-0 基础 Vitest | PASS；108/108 |
 | `pnpm build` / `pack:check` | PASS；lib `482ec5af68bc`；tarball SHA-256 `3d8b3151a44e94d2…`；packed types 通过 |
 | `pnpm install --frozen-lockfile --ignore-scripts --offline` | PASS；9 个 workspace projects |
 | `git diff --check` | PASS |
+
+### 维护者驳回项整改
+
+- `ACC-PLAT-017` 的 `CT-desktop-win32-rc5` 与 `CT-tui-win32-0202` 不再展开为 SSH 验证目标；两者以 `applicability.exclusions` 显式记录 `code: frozen-target-no-ssh-backend` 和冻结依据。Web/CLI SSH 目标继续展开。
+- 矩阵按声明目标的规范精确版本逐项检查；无展开且无显式排除现在失败，排除不能替代可用展开。
+- 排除码校验用例确实要求 SSH 能力、对应冻结目标确实缺少 SSH 后端；篡改目标后端、版本、目标 ID 或删除排除均有拒绝夹具。
+- TUI 与 DSH 分支使用相同的 SSH 后端过滤；`support-matrix` 仍展开全部 29 个精确版本。
 
 ### 设施与负例覆盖
 
@@ -71,11 +78,11 @@ scripts/lib/{workspace-graph,coverage-map,acceptance-evidence,acceptance-migrati
 ## 限制与未验证项
 
 - Windows/Linux 原生平台车道、Windows Job Object 实跑与完整 CI `gate` 未在本机执行，保持 `NOT_RUN`；macOS 源树安全脚手架通过不等于跨平台认证。
-- 独立运行证据为空；18,641 条矩阵展开全部为 `NOT_RUN`，不构成支持声明或发布验收。
+- 独立运行证据为空；18,640 条矩阵展开全部为 `NOT_RUN`，不构成支持声明或发布验收。
 - 资源静态治理通过，但动态预算、历史测量复用和 accepted budget 未验收。
 - 签认提交的密码学签名验证未配置信任签名人；当前只验证提交对象、直接父提交与祖先关系。
 - 八个包仍为空边界，不代表能力已实现；后续迁移须保持根发布面兼容并逐阶段取证。
 
 ## 后续事项
 
-**S6-1 Readiness：READY，等待维护者审查。** S6-0 的工程门禁、负例、文档和断点已齐备。进入 S6-1 须维护者明确授权；本阶段不自动启动后续业务迁移。
+**S6-1 Readiness：NOT READY。** 矩阵修复已通过本地门禁，但仍需维护者独立复验及同提交 CI `gate` 运行记录。进入 S6-1 须维护者明确授权；本阶段不自动启动后续业务迁移。

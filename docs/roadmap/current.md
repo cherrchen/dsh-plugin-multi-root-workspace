@@ -44,7 +44,7 @@ as_of: 2026-12-14
 | RM-0018 | D | active | P0 | [Stage 5E 原签认 S01–08](../plans/active/2026-12-13-stage-5e-scope.md) | 已关闭。保留 develop@acc24e137 的原签认，差异已纳入全量验收 |
 | RM-0019 | D | active | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | 设计追踪已关闭。X01 撤除失败保留，X02 限定样本，X13 仅静态。13 项执行依赖仍须分证 |
 | RM-0020 | D | active | P0 | [Stage 5F 验收设计](../plans/active/2026-12-14-stage-5f-design.md) | 已签认关闭，PASS WITH LIMITATIONS。[关闭与交接](../reports/2026-12-14-stage-5f-closeout.md) |
-| RM-0021 | D | active | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 PASS WITH LIMITATIONS，S6-1 READY，等待维护者审查；S6-1 未启动。重构基线、后续兼容迁移与发布分别验收，见[验收报告](../reports/2026-12-14-stage-6-foundation-acceptance.md) |
+| RM-0021 | D | active | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 候选 `34781cde` 被维护者驳回；矩阵已修复，等待复验及同提交 CI gate。S6-1 NOT READY，未启动。见[验收报告](../reports/2026-12-14-stage-6-foundation-acceptance.md) |
 | RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线

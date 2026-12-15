@@ -31,6 +31,7 @@ export function loadSupportMatrix(root = process.cwd()) {
 }
 
 const OPS_RELEASE = /^0\.2\.\d+(?:[-+].*)?$/u
+const text = value => typeof value === 'string' && value.trim() !== ''
 
 export function requiredCapabilities(item) {
   const refs = [...(item.deltas ?? []), ...(item.invariants ?? []), ...(item.requirements ?? []), ...(item.x_items ?? [])]
@@ -59,6 +60,26 @@ function backendCapabilities(item) {
   return [...caps]
 }
 
+export function validateTargetExclusions(item) {
+  const errors = []
+  if (item.applicability?.exclusions === undefined) return errors
+  if (!Array.isArray(item.applicability.exclusions)) return [item.id + ': applicability.exclusions must be an array']
+  const seen = new Set()
+  for (const exclusion of item.applicability.exclusions) {
+    if (!object(exclusion) || !(item.targets ?? []).includes(exclusion.target) || !Array.isArray(exclusion.versions) || !exclusion.versions.length || new Set(exclusion.versions).size !== exclusion.versions.length || !text(exclusion.reason) || !text(exclusion.code)) errors.push(item.id + ': invalid target exclusion')
+    if (!object(exclusion) || !Array.isArray(exclusion.versions)) continue
+    for (const version of exclusion.versions) {
+      if (!(item.applicability.versions ?? ['support-matrix']).includes(version)) errors.push(item.id + ': exclusion version is outside applicability: ' + version)
+      const key = exclusion.target + '\0' + version
+      if (seen.has(key)) errors.push(item.id + ': duplicate target exclusion ' + key)
+      seen.add(key)
+    }
+  }
+  return errors
+}
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
 export function expandMatrix({ root = process.cwd(), model, certification, cases, stage }) {
   const matrix = loadSupportMatrix(root)
   const issues = []
@@ -75,6 +96,7 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
       else if (!model.axes.backends.includes(backend) && !model.axes.backends.some(value => value.trim() === backend)) issue(target.id + ': unknown backend ' + backend)
     }
   }
+  const targetExclusions = []
   const expanded = []
   const seen = new Set()
   const caseIds = new Set(cases.map(item => item.id))
@@ -82,9 +104,11 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
   for (const item of cases) {
     const applicable = item.applicability ?? {}
     for (const [axis, values] of Object.entries(applicable)) {
+      if (axis === 'exclusions') continue
       if (!AXES.includes(axis)) { issue(item.id + ': unknown applicability axis ' + axis); continue }
       if (!Array.isArray(values) || values.some(value => !(model.axes[axis] ?? []).includes(value))) issue(item.id + ': invalid applicability.' + axis)
     }
+    for (const error of validateTargetExclusions(item)) issue(error)
     if (applicable.architectures && !Array.isArray(applicable.architectures)) issue(item.id + ': invalid architecture axis')
     const caps = requiredCapabilities(item)
     const versionAxis = [...(applicable.versions ?? ['support-matrix']), ...(item.targets ?? []).map(id => certification.targets.find(target => target.id === id)?.dshVersion).filter(value => value?.startsWith('tui-'))]
@@ -102,6 +126,7 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
       if (version.startsWith('tui:')) {
         const tuiVersion = version.slice(4)
         const targets = certification.targets.filter(target => item.targets?.includes(target.id) && (target.dshVersion === tuiVersion || target.dshVersion === version) && intersects(applicable.modes, target.modes) &&
+          (!caps.includes('ssh') || target.backends.some(backend => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend))) &&
           (!applicable.hosts || applicable.hosts.includes(target.host)) && (!applicable.platforms || applicable.platforms.includes(target.platform)) &&
           (!applicable.artifacts || applicable.artifacts.includes(target.artifact)) && (!applicable.backends || applicable.backends.some(backend => target.backends.includes(backend))))
         for (const target of targets) {
@@ -124,10 +149,7 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
        (!applicable.artifacts || applicable.artifacts.includes(target.artifact)) &&
       (!applicable.backends || applicable.backends.some(backend => target.backends.includes(backend))) &&
       (!applicable.architectures || applicable.architectures.length > 0))
-      if (!targets.length) {
-        if (item.targets?.some(id => { const target = certification.targets.find(target => target.id === id); return target?.dshVersion === 'dsh-' + version || target?.dshVersion === 'support-matrix' })) issue(item.id + ': declared CT target has no exact-version expansion ' + version)
-        continue
-      }
+      if (!targets.length) continue
       for (const target of targets) {
         if (backendCapabilities(item).includes('ssh') && !(item.applicability?.backends ?? []).some(value => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(value) && target.backends.includes(value))) issue(item.id + ': SSH inferred from non-SSH target ' + target.id)
         const key = [item.id, target.id, version, caps.join(','), [...backendCapabilities(item)].sort().join(',')].join('|')
@@ -137,10 +159,36 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
       }
     }
   }
+  const targetExclusionKeys = new Set()
+  for (const item of cases) {
+    const declared = (item.targets ?? []).map(id => ({ id, target: certification.targets.find(target => target.id === id) })).filter(row => row.target)
+    for (const exclusion of item.applicability?.exclusions ?? []) {
+      if (!object(exclusion) || !Array.isArray(exclusion.versions)) continue
+      const key = [item.id, exclusion.target, ...exclusion.versions].join('\0')
+      if (targetExclusionKeys.has(key)) issue(item.id + ': duplicate target exclusion')
+      targetExclusionKeys.add(key)
+      const excludedTarget = declared.find(row => row.id === exclusion.target)
+      if (!excludedTarget) issue(item.id + ': exclusion target is not declared')
+      if (exclusion.versions.some(version => version !== excludedTarget?.target.dshVersion && version !== excludedTarget?.target.dshVersion.replace(/^dsh-/u, '') && !(excludedTarget?.target.dshVersion === 'support-matrix' && version === 'support-matrix'))) issue(item.id + ': exclusion has unknown exact version')
+      if (exclusion.code !== 'frozen-target-no-ssh-backend') issue(item.id + ': unknown exclusion code ' + exclusion.code)
+      else if (!requiredCapabilities(item).includes('ssh') || excludedTarget?.target.backends.some(backend => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend))) issue(item.id + ': forged SSH exclusion basis')
+      targetExclusions.push({ caseId: item.id, target: exclusion.target, versions: exclusion.versions, code: exclusion.code, reason: exclusion.reason })
+    }
+    for (const { id, target } of declared) {
+      const canonicalVersion = target.dshVersion === 'support-matrix' ? 'support-matrix' : target.dshVersion.startsWith('tui-') ? 'tui:' + target.dshVersion : target.dshVersion.replace(/^dsh-/u, '')
+      const atCanonicalVersion = target.dshVersion === 'support-matrix' ? expanded.some(row => row.caseId === item.id && row.targetId === id) : expanded.some(row => row.caseId === item.id && row.targetId === id && row.version === canonicalVersion)
+      if (atCanonicalVersion) {
+        if ((item.applicability?.exclusions ?? []).some(exclusion => exclusion.target === id)) issue(item.id + ': exclusion cannot replace available target expansion ' + id)
+        continue
+      }
+      const excluded = (item.applicability?.exclusions ?? []).some(exclusion => exclusion.target === id && exclusion.versions.some(version => version === target.dshVersion || version === target.dshVersion.replace(/^dsh-/u, '') || target.dshVersion === 'support-matrix' && version === 'support-matrix'))
+      if (!excluded) issue(item.id + ': declared target ' + id + ' has no expansion at ' + canonicalVersion + ' and no explicit exclusion')
+    }
+  }
   const noCt = cases.filter(item => !(item.targets ?? []).length)
   const excluded = cases.filter(item => (item.applicability?.versions ?? []).some(value => value !== 'support-matrix' && !value.startsWith('tui-')))
   const filteredCases = cases.map(item => ({ caseId: item.id, versions: [...new Set(expanded.filter(row => row.caseId === item.id).map(row => row.version))], capabilities: requiredCapabilities(item) }))
-  return { errors: issues, summary: { status: 'NOT_RUN', certification: false, cases: cases.length, obligations: stage?.frozenDenominators?.obligations, certificationTargets: certification.targets.length, expansions: expanded.length, noCtRequired: noCt.map(item => item.id), exclusions: excluded.map(item => item.id), filteredCases, matrix }, expansions: expanded }
+  return { errors: issues, summary: { status: 'NOT_RUN', certification: false, cases: cases.length, obligations: stage?.frozenDenominators?.obligations, certificationTargets: certification.targets.length, expansions: expanded.length, noCtRequired: noCt.map(item => item.id), exclusions: excluded.map(item => item.id), targetExclusions, filteredCases, matrix }, expansions: expanded }
 }
 
 function intersects(left, right) {
