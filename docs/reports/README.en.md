@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-15
-source_sha256: 480b7887eaeb7dcc1a21d26c59866c17b182a93754f0649aa967c8ba08b4fc45
+source_sha256: dfb7ca56ea5581a7d598004c192a61aa621b2dd1d3a639271d1488ffb07d889a
 ---
 
 # Reports
@@ -17,6 +17,8 @@ source_sha256: 480b7887eaeb7dcc1a21d26c59866c17b182a93754f0649aa967c8ba08b4fc45
 This directory holds point-in-time verification results and evidence reports: one run, one baseline, one set of environments. A report records what was actually observed at that time. It does not own current behavior contracts and never turns one passing run into a permanent commitment.
 
 ## Document index
+
+- [S6-1 final remediation and S6-2 readiness](./2026-12-15-stage-6-remediation.md)
 
 - [Stage 6 S6-1 domain and application acceptance](./2026-12-15-stage-6-domain-application-acceptance.md)
 - [Stage 6 S6-0 engineering foundation acceptance](./2026-12-14-stage-6-foundation-acceptance.md)

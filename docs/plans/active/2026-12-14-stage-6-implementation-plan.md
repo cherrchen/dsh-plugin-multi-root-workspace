@@ -73,9 +73,9 @@ S6-0 已建立以下设施，阶段结果与限制见[验收报告](../../report
 S6-1 在维护者授权下完成，范围与证据见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)。
 
 1. S6-1-PRE 完成四项工程衔接：覆盖率 `core-auth` 分组随 Domain/Application 迁移且阈值/分母不降；独立运行证据按精确认证目标与轴组合关联并保留失败历史；建立 S6-x 阶段计划、到期与退出检查；删除私有包无效 `main`/`types` 并保持冻结根 exports。
-2. S6-1A–D 实现纯 Domain（身份、路径几何、根/成员/授权、分类、三态访问、工具上限、范围投影、能力规则）与纯 Application（端口、配置约束、根命令/计划/绑定确认、租约用例、视图），不触 I/O、DSH、Cordis、SQLite 或 Host UI。
+2. S6-1A–D 实现纯 Domain（身份、路径几何、根/成员/授权、分类、三态访问、工具上限、范围投影、能力规则）与纯 Application（端口、配置约束、根命令/计划/绑定确认、Authority Facade 用例、视图），不触 I/O、DSH、Cordis、SQLite 或 Host UI。
 3. S6-1E 交付 `tests/contracts/domain.spec.ts`、`tests/contracts/application.spec.ts`、内存端口测试支撑、入口迁移 additions 与阶段退出检查；本地合同、构建、类型、lint、验收门禁与专项覆盖率通过。
-4. S6-1 尚未提交固化，未取得同提交 CI `gate` 与维护者验收；`stage-6.json` 的 `current` 保持 S6-1，`accepted` 仅含 S6-0。未经另行验收不进入 S6-2。
+4. S6-1 主体提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233` 已获接受；[最终整改](../../reports/2026-12-15-stage-6-remediation.md)候选 `297a9d99` 已通过同提交 CI `gate`，等待维护者审查。`stage-6.json` 的 `current` 保持 S6-1，`accepted` 仅含 S6-0；未经另行验收不进入 S6-2。
 
 ### 模块职责与并行边界
 
@@ -126,4 +126,4 @@ S6-1 在维护者授权下完成，范围与证据见[领域与应用阶段报�
 
 ## 收尾
 
-S6-0 已通过验收；S6-1 已实施并通过本地阶段验证，等待维护者验收与提交固化，尚未进入 S6-2。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-2 及后续阶段须分别获得授权。
+S6-0 已通过验收；S6-1 已实施并通过本地阶段验证，等待维护者审查最终整改，尚未进入 S6-2。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-2 及后续阶段须分别获得授权。

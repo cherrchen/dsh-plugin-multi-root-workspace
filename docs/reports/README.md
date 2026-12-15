@@ -17,6 +17,8 @@ date: 2026-12-15
 
 ## 文档索引
 
+- [S6-1 最终整改与 S6-2 就绪评估](./2026-12-15-stage-6-remediation.md)
+
 - [Stage 6 S6-1 领域与应用阶段验收](./2026-12-15-stage-6-domain-application-acceptance.md)
 - [Stage 6 S6-0 工程基础阶段验收](./2026-12-14-stage-6-foundation-acceptance.md)
 - [Stage 5F 正式关闭与 S6-0 交接](./2026-12-14-stage-5f-closeout.md)
