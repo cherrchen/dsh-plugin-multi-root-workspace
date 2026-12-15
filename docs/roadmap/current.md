@@ -4,15 +4,15 @@ id: roadmap-current
 type: roadmap
 status: current
 lang: zh
-date: 2026-12-14
-as_of: 2026-12-14
+date: 2026-12-15
+as_of: 2026-12-15
 ---
 
 # 当前路线图
 
 ## 目标与范围
 
-本路线图描述 DSH Multi-root Workspace 在 2026-12-14 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
+本路线图描述 DSH Multi-root Workspace 在 2026-12-15 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
 
 “当前里程碑”保留已完成里程碑作为上下文，避免读者只看到未完成项；“后续路线”只列尚未开始或尚未形成计划的方向。发布状态与历史证据仍以进度账本和 `CHANGELOG.md` 为准。
 
@@ -44,7 +44,7 @@ as_of: 2026-12-14
 | RM-0018 | D | active | P0 | [Stage 5E 原签认 S01–08](../plans/active/2026-12-13-stage-5e-scope.md) | 已关闭。保留 develop@acc24e137 的原签认，差异已纳入全量验收 |
 | RM-0019 | D | active | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | 设计追踪已关闭。X01 撤除失败保留，X02 限定样本，X13 仅静态。13 项执行依赖仍须分证 |
 | RM-0020 | D | active | P0 | [Stage 5F 验收设计](../plans/active/2026-12-14-stage-5f-design.md) | 已签认关闭，PASS WITH LIMITATIONS。[关闭与交接](../reports/2026-12-14-stage-5f-closeout.md) |
-| RM-0021 | D | active | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 候选 `34781cde` 被维护者驳回；矩阵已修复，等待复验及同提交 CI gate。S6-1 NOT READY，未启动。见[验收报告](../reports/2026-12-14-stage-6-foundation-acceptance.md) |
+| RM-0021 | D | active | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 工程基础已[通过验收](../reports/2026-12-14-stage-6-foundation-acceptance.md)并合入 `develop`（`70deb156`）。S6-1 尚未启动，等待维护者授权。 |
 | RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线
