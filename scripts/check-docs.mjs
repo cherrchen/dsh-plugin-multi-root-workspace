@@ -71,7 +71,8 @@ function findMarkdownFiles(dir = REPO_ROOT, result = []) {
 }
 
 const ALL_MARKDOWN_FILES = findMarkdownFiles();
-const RELATIVE_MARKDOWN_FILES = ALL_MARKDOWN_FILES.map((p) => path.relative(REPO_ROOT, p));
+// Repository rules and diagnostics use slash-separated paths on every host.
+const RELATIVE_MARKDOWN_FILES = ALL_MARKDOWN_FILES.map((p) => path.relative(REPO_ROOT, p).split(path.sep).join("/"));
 function readDocument(rel) {
   return readFileSync(path.join(REPO_ROOT, rel), "utf8");
 }
