@@ -253,7 +253,15 @@ $command = [string]$request.command
 if ($request.shell -and $command -eq 'pnpm') {
   # The pnpm shim locates its CLI relative to %~dp0. A quoted bare name
   # resolves that directory against the isolated checkout on Windows.
-  $command = (Get-Command pnpm -CommandType Application -ErrorAction Stop).Source
+  $command = (Get-Command pnpm -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  # pnpm/action-setup installs a .bin shim alongside the pnpm package.
+  # Run that package with the lane's pinned Node, without cmd re-parsing argv.
+  $binDir = Split-Path -Parent $command
+  $cli = Join-Path $binDir '..\pnpm\bin\pnpm.mjs'
+  if ((Split-Path -Leaf $binDir) -eq '.bin' -and (Test-Path -LiteralPath $cli -PathType Leaf)) {
+    $command = [string]$request.nodePath
+    $arguments = [DshJob]::Quote([IO.Path]::GetFullPath($cli)) + ' ' + $arguments
+  }
 }
 if ($request.shell -and $command -match '\.cmd$') {
   $executable = [string]$env:ComSpec

@@ -16,7 +16,7 @@ export async function runWindowsJob(command, args, options = {}) {
   const request = join(directory, 'request.json')
   const resultPath = join(directory, 'result.json')
   writeFileSync(request, JSON.stringify({
-    command, args, resultPath,
+    command, args, resultPath, nodePath: process.execPath,
     shell: options.shell === true,
     cwd: options.cwd ?? process.cwd(),
     env: options.env ?? process.env,
