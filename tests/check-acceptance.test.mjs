@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadRegistry, validateAcceptance, checkTraceFreshness, validateStage6 } from '../scripts/check-acceptance.mjs'
+import { generateInitialMigration, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
 
 const registry = loadRegistry()
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -166,4 +167,40 @@ test('requires a current contract for domain acceptance criteria', () => {
   const item = findCase(context.cases, 'ACC-OPS-012')
   item.contracts = item.contracts.filter(key => key.startsWith('TGT-'))
   assert.ok(errorsOf(context).some(message => message.includes('AC-LOCAL-007 requires an AS-IS contract')))
+})
+
+test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
+  const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
+  const migration = JSON.parse(readFileSync(new URL('../scripts/acceptance/entry-migration.json', import.meta.url), 'utf8'))
+  assert.equal(stage.stagePlan.order.length, 7)
+  assert.equal(stage.stagePlan.current, 'S6-1')
+  assert.deepEqual(stage.stagePlan.accepted, { 'S6-0': '70deb15613bb99bc056c6fd5be50ede4a7e04422' })
+  const plan = structuredClone(stage.stagePlan)
+  plan.stages['S6-1'].requiredEntries = []
+  const generated = generateInitialMigration()
+  const pending = generated.mappings.find(row => row.status === 'pending' && row.dueStage === 'S6-2')
+  assert.ok(pending)
+  pending.dueStage = 'S6-1'
+  const blocked = validateStageExit({ migration: generated, stagePlan: plan }).errors
+  assert.ok(blocked.some(message => message.includes(pending.caseId) && message.includes(pending.sourcePath) && message.includes('due at S6-1')))
+  pending.dueStage = 'S6-2'
+  assert.deepEqual(validateStageExit({ migration: generated, stagePlan: plan }).errors, [])
+  const missingRequired = structuredClone(stage)
+  missingRequired.stagePlan.stages['S6-1'].requiredEntries = [['missing/entry.ts', 'missing/test.spec.ts']]
+  const requiredErrors = validateStage6({ stage: missingRequired }).map(item => item.message)
+  assert.ok(requiredErrors.some(message => /required entry missing: missing\/entry\.ts/u.test(message)))
+  const noReason = structuredClone(migration)
+  delete noReason.additions[0].reason
+  assert.ok(validateMigration({ migration: noReason }).errors.some(message => /addition requires reason/u.test(message)))
+  const absentName = structuredClone(migration)
+  const domainAddition = absentName.additions.find(row => row.targetEntry === 'packages/domain/src/index.ts')
+  domainAddition.targetTestPath = 'tests/engineering/coverage-map.spec.ts'
+  domainAddition.targetTestNames = ['definitely absent test title']
+  assert.ok(validateMigration({ migration: absentName }).errors.some(message => /target test name is absent/u.test(message)))
+  const swapped = structuredClone(stage.stagePlan)
+  swapped.order = ['S6-1', 'S6-0', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6']
+  assert.ok(validateStageExit({ migration: generated, stagePlan: swapped }).errors.some(message => /stage plan order/u.test(message)))
+  const unaccepted = structuredClone(stage.stagePlan)
+  delete unaccepted.accepted['S6-0']
+  assert.ok(validateStageExit({ migration: generated, stagePlan: unaccepted }).errors.some(message => /requires accepted prerequisite S6-0/u.test(message)))
 })

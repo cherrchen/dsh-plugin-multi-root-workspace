@@ -4,7 +4,7 @@ id: index-docs-plans
 type: index
 status: current
 lang: zh
-date: 2026-12-14
+date: 2026-12-15
 ---
 
 # 开发计划（Plans）
@@ -19,7 +19,7 @@ date: 2026-12-14
 
 ## 文档索引
 
-[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)，Stage 6 未启动。
+[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中：S6-0 已验收，S6-1 已实施并通过本地阶段验证，[待维护者验收](../reports/2026-12-15-stage-6-domain-application-acceptance.md)；未进入 S6-2。
 
 - [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)

@@ -20,7 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkEvidence } from './lib/acceptance-evidence.mjs'
-import { validateMigration } from './lib/acceptance-migration.mjs'
+import { validateMigration, validateStageExit } from './lib/acceptance-migration.mjs'
 import { expandMatrix, validateTargetExclusions } from './lib/acceptance-matrix.mjs'
 
 export const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -442,6 +442,7 @@ export function validateStage6({ root = REPO_ROOT, stage, model, obligations, ce
   cases ??= loadRegistry(root).cases
   if (stage?.schema !== 1 || stage.stage !== '6-0') pushIssue(issues, 'error', 'stage-6', 'missing Stage 6 identity')
   else {
+    if (stage.stagePlan === null || typeof stage.stagePlan !== 'object' || Array.isArray(stage.stagePlan)) pushIssue(issues, 'error', 'stage-6', 'missing stagePlan')
     const expected = { entryHead: 'd7f94f2740ce29b075cd5be1dcaafa8759240038', signedDesign: 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e', close: '161b25b807f4b42828135dbbdf27345b225312b8', frozenTarget: 'b8b6cc95108d5e6431540e040065c4886e457d2d', dshBaseline: '0.2.2-rc.5' }
     for (const [key, value] of Object.entries(expected)) if (stage.baseline?.[key] !== value || model.baseline?.[key] !== value) pushIssue(issues, 'error', 'stage-6', 'baseline drift: ' + key)
     const frozen = { cases: 287, obligations: 228, certificationTargets: 19, targetContracts: 15 }
@@ -455,6 +456,7 @@ export function validateStage6({ root = REPO_ROOT, stage, model, obligations, ce
   try {
     const migration = JSON.parse(readFileSync(join(root, 'scripts/acceptance/entry-migration.json'), 'utf8'))
     for (const error of validateMigration({ root, migration }).errors) pushIssue(issues, 'error', 'migration', error)
+    for (const error of validateStageExit({ root, migration, stagePlan: stage?.stagePlan ?? null }).errors) pushIssue(issues, 'error', 'stage-exit', error)
   } catch (error) { pushIssue(issues, 'error', 'migration', error.message) }
   try {
     const matrix = expandMatrix({ root, model, certification, cases, stage })

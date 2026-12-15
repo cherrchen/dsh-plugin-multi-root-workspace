@@ -43,6 +43,31 @@ function repoPath(root, value) {
   return path
 }
 
+function loadCertification(root) {
+  let certification
+  try {
+    certification = JSON.parse(readFileSync(join(root, 'scripts/acceptance/certification.json'), 'utf8'))
+  } catch (error) {
+    if (error?.code === 'ENOENT') fail('missing certification.json')
+    throw error
+  }
+  if (!object(certification) || !Array.isArray(certification.targets)) fail('invalid certification targets')
+  const targets = new Map()
+  for (const target of certification.targets) {
+    if (!object(target) || !text(target.id) || targets.has(target.id)) fail('invalid certification target identity')
+    targets.set(target.id, target)
+  }
+  return targets
+}
+
+function loadModelAndCases(root) {
+  const model = JSON.parse(readFileSync(join(root, 'scripts/acceptance/model.json'), 'utf8'))
+  const caseById = new Map()
+  for (const shard of Object.values(model.shards ?? {})) {
+    for (const item of JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases', shard.caseFile), 'utf8'))) caseById.set(item.id, item)
+  }
+  return { model, caseById }
+}
 
 export function readEvidenceRegistry(root = process.cwd()) {
   const file = join(root, '.engineering/acceptance/index.json')
@@ -63,9 +88,27 @@ function atomicJson(path, value) {
   }
 }
 
-function validateRun(run, registry, model, caseById, root, { allowUnreviewed = false } = {}) {
+function canonicalAxes(axes) {
+  const canonical = {}
+  for (const axis of AXES) {
+    const values = Array.isArray(axes?.[axis]) ? axes[axis].filter(value => typeof value === 'string') : []
+    canonical[axis] = [...values].sort()
+  }
+  return canonical
+}
+
+function combinationKey(run) {
+  return stable([run?.caseId ?? null, run?.targetId ?? null, run?.testedCommit ?? null, canonicalAxes(run?.axes)])
+}
+
+function assertionResultOf(run) {
+  const assertions = Array.isArray(run?.assertionObjects) ? run.assertionObjects : []
+  return assertions.some(assertion => assertion?.result === 'fail') ? 'fail' : 'pass'
+}
+
+function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false } = {}) {
   if (!object(run) || run.schema !== EVIDENCE_SCHEMA) fail('run schema must be 1')
-  for (const key of ['caseId', 'spec', 'testedCommit', 'runId', 'retryOf', 'stage', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'reproduction', 'review']) {
+  for (const key of ['caseId', 'spec', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'reproduction', 'review']) {
     if (!Object.hasOwn(run, key)) fail('missing field ' + key)
   }
   const item = caseById.get(run.caseId)
@@ -73,14 +116,15 @@ function validateRun(run, registry, model, caseById, root, { allowUnreviewed = f
   if (!text(run.spec) || run.spec !== item.id + ': ' + item.title) fail('spec must exactly match case id and title')
   if (!SHA.test(run.testedCommit)) fail('testedCommit must be a full lowercase commit SHA')
   if (!ID.test(run.runId)) fail('runId must be a UUID v4')
-  if (allowUnreviewed && registry.runs.some(other => other.runId === run.runId)) fail('immutable runId already exists: ' + run.runId)
+  if (checkNewRunId && registry.runs.some(other => other.runId === run.runId)) fail('immutable runId already exists: ' + run.runId)
   if (run.retryOf === run.runId) fail('retryOf cannot reference itself')
   if (run.retryOf !== null && !ID.test(run.retryOf)) fail('retryOf must be null or a UUID v4')
+  let prior
   if (run.retryOf !== null) {
-    const prior = registry.runs.find(other => other.runId === run.retryOf)
+    prior = registry.runs.find(other => other.runId === run.retryOf)
     if (!prior) fail('retryOf must reference an existing retained run')
     if (prior.caseId !== run.caseId || prior.testedCommit !== run.testedCommit) fail('retry must retain case and tested commit identity')
-    if (prior.review.status === 'accepted') fail('accepted run cannot be retried')
+    if (prior.review?.status === 'accepted') fail('accepted run cannot be retried')
   }
   if (!STAGES.includes(run.stage)) fail('invalid stage')
   if (typeof run.time !== 'string' || !Number.isFinite(Date.parse(run.time))) fail('time must be a recorded ISO timestamp')
@@ -91,12 +135,22 @@ function validateRun(run, registry, model, caseById, root, { allowUnreviewed = f
     if (!strings(values) || !unique(values) || values.some(value => !(model.axes[axis] ?? []).includes(value))) fail('invalid actual axis ' + axis)
     if (axis === 'architectures' && values.some(value => !model.axes.architectures?.includes(value))) fail('invalid architecture axis')
   }
-  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'architectures']) {
+  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
     if (!run.axes[axis]) fail('missing actual axis ' + axis)
   }
-  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'architectures']) {
+  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
     if (item.applicability?.[axis] !== undefined && (!run.axes[axis] || run.axes[axis].some(value => !item.applicability[axis].includes(value)))) fail('record crosses case applicability.' + axis)
   }
+  if (!text(run.targetId) || !/^CT-/u.test(run.targetId)) fail('targetId must name a certification target')
+  const target = certification.get(run.targetId)
+  if (!target) fail('unknown targetId ' + run.targetId)
+  for (const [axis, expected] of [['hosts', target.host], ['platforms', target.platform], ['versions', target.dshVersion], ['artifacts', target.artifact]]) {
+    if (run.axes[axis].length !== 1 || run.axes[axis][0] !== expected) fail(`axes.${axis} must exactly match target ${target.id} (${expected})`)
+  }
+  if (!run.axes.modes.every(value => (target.modes ?? []).includes(value))) fail(`axes.modes must be a subset of target ${target.id}`)
+  if (!run.axes.backends.every(value => (target.backends ?? []).includes(value))) fail(`axes.backends must be a subset of target ${target.id}`)
+  if (Array.isArray(item.targets) && !item.targets.includes(run.targetId)) fail(`targetId ${run.targetId} is not declared by case ${run.caseId}`)
+  if (prior !== undefined && (prior.targetId !== run.targetId || combinationKey(prior) !== combinationKey(run))) fail('retry must retain exact target and axes combination')
   if (!strings(run.assertions) || !unique(run.assertions)) fail('assertions must be unique expected/actual strings')
   if (!Array.isArray(run.assertionObjects) || run.assertionObjects.length !== (item.verification?.assertions ?? []).length) fail('assertionObjects must cover every assertion')
   for (const [index, assertion] of (item.verification?.assertions ?? []).entries()) {
@@ -137,7 +191,6 @@ function validateRun(run, registry, model, caseById, root, { allowUnreviewed = f
   const review = run.review
   if (!object(review) || !['pending', 'accepted', 'rejected'].includes(review.status)) fail('invalid review')
   if (review.status === 'accepted' && (!text(review.reviewer) || review.reviewer === run.entry || !text(review.time))) fail('accepted review requires independent reviewer and time')
-  if (review.status !== 'accepted' && !allowUnreviewed) fail('partial or unreviewed evidence is not accepted')
 }
 
 export function recordEvidence({ root = process.cwd(), input }) {
@@ -147,13 +200,14 @@ export function recordEvidence({ root = process.cwd(), input }) {
   run.__root = root
   if (input.axes && run.axes) run.axes = structuredClone(input.axes)
   const registry = readEvidenceRegistry(root)
-  const model = JSON.parse(readFileSync(join(root, 'scripts/acceptance/model.json'), 'utf8'))
-  const caseById = new Map()
-  for (const shard of Object.values(model.shards ?? {})) {
-    const data = JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases', shard.caseFile), 'utf8'))
-    for (const item of data) caseById.set(item.id, item)
+  const { model, caseById } = loadModelAndCases(root)
+  const certification = loadCertification(root)
+  validateRun(run, registry, model, certification, caseById, root, { checkNewRunId: true })
+  if (run.review.status === 'accepted') {
+    const key = combinationKey(run)
+    const conflict = registry.runs.find(other => other.review?.status === 'accepted' && combinationKey(other) === key)
+    if (conflict) fail('duplicate accepted run for combination (existing ' + conflict.runId + ')')
   }
-  validateRun(run, registry, model, caseById, root, { allowUnreviewed: true })
   const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
   if (existsSync(runFile)) fail('immutable runId already exists: ' + run.runId)
   atomicJson(runFile, run)
@@ -166,17 +220,21 @@ export function recordEvidence({ root = process.cwd(), input }) {
 export function checkEvidence({ root = process.cwd() } = {}) {
   root = resolve(root)
   const registry = readEvidenceRegistry(root)
-  const model = JSON.parse(readFileSync(join(root, 'scripts/acceptance/model.json'), 'utf8'))
-  const caseById = new Map()
-  for (const shard of Object.values(model.shards ?? {})) {
-    for (const item of JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases', shard.caseFile), 'utf8'))) caseById.set(item.id, item)
-  }
+  const { model, caseById } = loadModelAndCases(root)
+  const certification = loadCertification(root)
   const errors = []
   const runs = []
   for (const run of registry.runs) {
     const local = { ...structuredClone(run), __root: root }
-    try { validateRun(local, registry, model, caseById, root); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
-    if (local.review?.status !== 'accepted' && !errors.some(error => error.runId === local.runId)) errors.push({ runId: local.runId, message: 'partial or unreviewed evidence is not accepted' })
+    try { validateRun(local, registry, model, certification, caseById, root); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
+  }
+  const acceptedKeys = new Map()
+  for (const run of runs) {
+    if (run.review?.status !== 'accepted') continue
+    const key = combinationKey(run)
+    const existing = acceptedKeys.get(key)
+    if (existing !== undefined) errors.push({ runId: run.runId, message: 'duplicate accepted run for combination (conflicts with ' + existing + ')' })
+    else acceptedKeys.set(key, run.runId)
   }
   for (const run of runs) {
     const runPath = join(root, DEFAULT_RUNS, run.runId + '-run.json')
@@ -193,6 +251,40 @@ export function checkEvidence({ root = process.cwd() } = {}) {
 export function summarizeEvidence(runs, caseById) {
   const ids = caseById instanceof Map ? [...caseById.keys()] : []
   const accepted = runs.filter(run => run.review?.status === 'accepted')
+  const failedAssertions = runs.reduce((count, run) => count + (Array.isArray(run.assertionObjects) ? run.assertionObjects.filter(assertion => assertion?.result === 'fail').length : 0), 0)
+  const groups = new Map()
+  for (const run of runs) {
+    const key = combinationKey(run)
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { key, caseId: run.caseId ?? null, targetId: run.targetId ?? null, testedCommit: run.testedCommit ?? null, axes: canonicalAxes(run.axes), runs: [] }
+      groups.set(key, group)
+    }
+    group.runs.push(run)
+  }
+  const combinations = [...groups.values()]
+    .sort((left, right) => left.key.localeCompare(right.key))
+    .map(group => {
+      const ordered = [...group.runs].sort((left, right) => {
+        const leftTime = typeof left.time === 'string' ? left.time : ''
+        const rightTime = typeof right.time === 'string' ? right.time : ''
+        if (leftTime !== rightTime) return leftTime.localeCompare(rightTime)
+        return String(left.runId ?? '').localeCompare(String(right.runId ?? ''))
+      })
+      const history = ordered.map(run => ({
+        runId: run.runId ?? null,
+        retryOf: run.retryOf ?? null,
+        reviewStatus: run.review?.status ?? 'rejected',
+        assertionResult: assertionResultOf(run),
+      }))
+      const latest = history.at(-1)
+      const status = history.some(entry => entry.reviewStatus === 'accepted')
+        ? 'accepted'
+        : latest?.reviewStatus === 'pending' ? 'pending' : 'rejected'
+      return { key: group.key, caseId: group.caseId, targetId: group.targetId, testedCommit: group.testedCommit, axes: group.axes, history, status }
+    })
+  const acceptedCombinations = combinations.filter(combination => combination.status === 'accepted').map(combination => combination.key)
+  const acceptedCaseIds = new Set(accepted.map(run => run.caseId))
   return {
     schema: EVIDENCE_SCHEMA,
     status: 'NOT_RUN',
@@ -201,15 +293,20 @@ export function summarizeEvidence(runs, caseById) {
     accepted: accepted.length,
     pendingReview: runs.filter(run => run.review?.status === 'pending').length,
     rejected: runs.filter(run => run.review?.status === 'rejected').length,
+    failedAssertions,
     cases: ids.length,
-    coveredCases: ids.filter(id => accepted.some(run => run.caseId === id)).length,
-    missingCases: ids.filter(id => !accepted.some(run => run.caseId === id)),
+    acceptedCases: acceptedCaseIds.size,
+    coveredCases: acceptedCaseIds.size,
+    missingCases: ids.filter(id => !acceptedCaseIds.has(id)),
+    acceptedCombinations,
+    acceptedCombinationCount: acceptedCombinations.length,
+    coveredCombinations: acceptedCombinations.length,
+    combinations,
   }
 }
 
 export function summarizeEvidenceFrom(root = process.cwd()) {
   const registry = readEvidenceRegistry(root)
-  const model = JSON.parse(readFileSync(join(root, 'scripts/acceptance/model.json'), 'utf8'))
-  const ids = Object.values(model.shards ?? {}).flatMap(shard => JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases', shard.caseFile), 'utf8')).map(item => item.id))
-  return summarizeEvidence(registry.runs, new Map(ids.map(id => [id, {}])))
+  const { caseById } = loadModelAndCases(root)
+  return summarizeEvidence(registry.runs, caseById)
 }

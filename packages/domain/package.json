@@ -3,8 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "./lib/index.js",
-  "types": "./lib/types/index.d.ts",
   "exports": {
     ".": {
       "types": "./lib/types/index.d.ts",
@@ -14,7 +12,7 @@
   "files": [
     "lib"
   ],
-  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "packageDocumentation": "Implemented S6-1 domain layer: workspace identity, access and authorization rules as pure functions with no I/O.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
     "build": "tsc -p tsconfig.json"

@@ -69,7 +69,7 @@ export function validateWorkspace(root = REPO_ROOT, { requireRootCommands = true
     check(manifest.name === item.name, `${item.name}: package name must remain exact`)
     check(manifest.private === true, `${item.name}: private must be true`)
     check(manifest.type === 'module', `${item.name}: type must be module`)
-    check(/scaffold only/iu.test(manifest.packageDocumentation ?? ''), `${item.name}: packageDocumentation must state scaffold only`)
+    check(typeof manifest.packageDocumentation === 'string' && manifest.packageDocumentation.trim().length > 0, `${item.name}: packageDocumentation must be a non-empty string`)
     const expectedDependencies = Object.fromEntries(item.dependencies.map(name => [packageName(name), 'workspace:*']))
     check(JSON.stringify(Object.entries(manifest.dependencies ?? {}).sort()) === JSON.stringify(Object.entries(expectedDependencies).sort()), `${item.name}: dependencies must match the frozen direction using workspace:*`)
     for (const field of ['devDependencies', 'peerDependencies', 'optionalDependencies']) {
@@ -84,12 +84,11 @@ export function validateWorkspace(root = REPO_ROOT, { requireRootCommands = true
     check(JSON.stringify(actualExports) === JSON.stringify(expectedExports), `${item.name}: exports must exactly match the frozen subpaths and per-package emit targets`)
     check(JSON.stringify(Object.keys(manifest.exports ?? {}).sort()) === JSON.stringify([...item.exports].sort()), `${item.name}: unexpected or missing export subpath`)
     check(manifest.exports?.['./package.json'] === undefined, `${item.name}: package.json export is not part of the frozen API`)
-    check(manifest.main === './lib/index.js' && manifest.types === './lib/types/index.d.ts', `${item.name}: main/types must point at the package emit`)
+    check(!Object.hasOwn(manifest, 'main') && !Object.hasOwn(manifest, 'types'), `${item.name}: main/types must not be declared on private packages`)
     check(existsSync(join(directory, 'tsconfig.json')), `${item.name}: missing tsconfig.json`)
     for (const subpath of item.exports) {
       const source = join(directory, sourceEntry(subpath))
       check(existsSync(source), `${item.name}: missing boundary module ${sourceEntry(subpath)}`)
-      if (existsSync(source)) check(readFileSync(source, 'utf8').trim() === 'export {}', `${item.name}: ${sourceEntry(subpath)} must remain an empty boundary barrel`)
     }
   }
 
@@ -132,5 +131,5 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(
   const errors = validateWorkspace()
   for (const error of errors) console.error(`[workspace:check] ${error}`)
   if (errors.length > 0) process.exitCode = 1
-  else console.log('[workspace:check] 8 private scaffold packages; frozen exports and dependency direction valid')
+  else console.log('[workspace:check] 8 private workspace packages; frozen exports and dependency direction valid')
 }

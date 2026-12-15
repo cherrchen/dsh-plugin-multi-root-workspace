@@ -4,8 +4,8 @@ id: index-docs-architecture
 type: index
 status: current
 lang: en
-date: 2026-12-08
-source_sha256: f36d46a04a6fb74d1b873d3df0dd7af6b53aa372d7c8b41a0d494f2e55bc8f1a
+date: 2026-12-15
+source_sha256: c901639499b8380d69ddac25a7e54d5f172623d66cd8e99ab7ff8582751e0aef
 ---
 
 # Architecture
@@ -19,6 +19,7 @@ This directory describes the responsibilities, components, data flow, lifecycle,
 ## Document index
 
 - [Local multi-root workspace](./local-workspace.md): provider replacement, scope, registry, consumers, and failure boundaries.
+- [Domain and application core (S6-1)](./domain-application-core.md): pure domain identity/geometry/access/capability rules, application ports, root-management use cases, and view projection.
 - [Registry authority service](./registry-authority-service.md): shared storage across hosts, IPC, takeover, and failure handling.
 - [Files browsing providers](./file-browsing-providers.md): local additional-root and SSH remote file trees, preview, search, and download.
 - [SSH remote environments](./remote-environments.md): remote control plane, connections/bindings, tools, Files, and the Windows initiator.

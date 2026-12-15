@@ -33,6 +33,31 @@ describe('workspace coverage map', () => {
     expect(COVERAGE_THRESHOLDS.statements).toBe(70)
     expect(COVERAGE_THRESHOLDS.functions).toBe(73)
     expect(COVERAGE_THRESHOLDS.branches).toBe(64)
+    const groupKeys = Object.keys(COVERAGE_THRESHOLDS).filter(key => !['lines', 'statements', 'functions', 'branches'].includes(key))
+    expect(groupKeys).toHaveLength(5)
+    expect(COVERAGE_THRESHOLDS['src/{instructions,skills,lsp,review-context}.ts']).toEqual({ lines: 90, statements: 86, functions: 90, branches: 75 })
+    expect(COVERAGE_THRESHOLDS['src/{workspace-files,files-search,contract,command}.ts']).toEqual({ lines: 88, statements: 86, functions: 93, branches: 78 })
+    expect(COVERAGE_THRESHOLDS['src/remote/{files-service,files-contract,transfer,exec,tools,manifest,protocol,plane,records}.ts']).toEqual({ lines: 75, statements: 73, functions: 72, branches: 60 })
+    expect(COVERAGE_THRESHOLDS['src/client/**/*.{ts,tsx}']).toEqual({ lines: 85, statements: 82, functions: 78, branches: 72 })
+    expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx}}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
+  })
+
+  it('classifies migrated domain and application sources in the core-auth group', () => {
+    const root = fixture()
+    mkdirSync(join(root, 'packages/domain/src'), { recursive: true })
+    mkdirSync(join(root, 'packages/application/src'), { recursive: true })
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - .\n  - packages/*\n')
+    writeFileSync(join(root, 'packages/domain/package.json'), JSON.stringify({ name: '@dsh-plugin-multi-root-workspace/domain', exports: { '.': { types: './lib/types/index.d.ts', import: './lib/index.js' } } }))
+    writeFileSync(join(root, 'packages/application/package.json'), JSON.stringify({ name: '@dsh-plugin-multi-root-workspace/application', exports: { './ports': { types: './lib/types/ports.d.ts', import: './lib/ports.js' } } }))
+    writeFileSync(join(root, 'packages/domain/src/index.ts'), 'export const domain = true\n')
+    writeFileSync(join(root, 'packages/application/src/ports.ts'), 'export const ports = true\n')
+    writeFileSync(join(root, 'src/roots.ts'), 'export const roots = true\n')
+    const analysis = analyzeCoverageMap({ root })
+    expect(analysis.issues).toEqual([])
+    const core = analysis.groups.find(group => group.name === 'core-auth')
+    expect(core.glob).toBe('{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx}}')
+    expect(core.files).toEqual(['packages/application/src/ports.ts', 'packages/domain/src/index.ts', 'src/roots.ts'])
+    expect(analysis.classified).toHaveLength(analysis.files.length)
   })
 
   it('fails a future production file omitted from every group', () => {
@@ -56,5 +81,10 @@ describe('workspace coverage map', () => {
     expect(analysis.classified).toHaveLength(analysis.files.length)
     expect(analysis.files.length).toBeGreaterThan(300)
     expect(readFileSync('vitest.config.ts', 'utf8')).toContain("include: ['src/**/*.ts', 'src/**/*.tsx', 'packages/*/src/**/*.{ts,tsx}']")
+    expect(analysis.groups.map(group => group.name)).toEqual(['global', 'inherited', 'core-auth', 'context', 'workspace-files', 'remote-core', 'client'])
+    const core = analysis.groups.find(group => group.name === 'core-auth')
+    for (const file of ['src/roots.ts', 'src/scope.ts', 'src/fs.ts', 'src/sandbox.ts', 'src/dialects.ts', 'src/providers.ts', 'src/registry.ts', 'src/registry-operation.ts', 'src/registry-lease.ts', 'src/process-fence.ts']) {
+      expect(core.files).toContain(file)
+    }
   })
 })

@@ -21,10 +21,36 @@ function packagePath(root, name) {
 }
 
 describe('private workspace package boundary', () => {
-  it('accepts the frozen scaffold graph', () => {
+  it('accepts the frozen workspace package graph', () => {
     const root = fixture()
     try {
       expect(validateWorkspace(root, { requireRootCommands: false })).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['main', 'types'])('rejects a private package %s field', field => {
+    const root = fixture()
+    try {
+      const path = packagePath(root, 'domain')
+      const manifest = JSON.parse(readFileSync(path, 'utf8'))
+      manifest[field] = field === 'main' ? './lib/index.js' : './lib/types/index.d.ts'
+      writeFileSync(path, JSON.stringify(manifest))
+      expect(validateWorkspace(root, { requireRootCommands: false })).toContain('@dsh-plugin-multi-root-workspace/domain: main/types must not be declared on private packages')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects empty package documentation', () => {
+    const root = fixture()
+    try {
+      const path = packagePath(root, 'domain')
+      const manifest = JSON.parse(readFileSync(path, 'utf8'))
+      manifest.packageDocumentation = '   '
+      writeFileSync(path, JSON.stringify(manifest))
+      expect(validateWorkspace(root, { requireRootCommands: false })).toContain('@dsh-plugin-multi-root-workspace/domain: packageDocumentation must be a non-empty string')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

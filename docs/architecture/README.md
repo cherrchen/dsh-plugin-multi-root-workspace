@@ -4,7 +4,7 @@ id: index-docs-architecture
 type: index
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-15
 ---
 
 # 架构（Architecture）
@@ -19,6 +19,7 @@ date: 2026-12-08
 
 - [本地多根工作区](./local-workspace.md)：provider 替换、scope、registry、消费方与失败边界。
 - [Agent 上下文](./agent-context.md)：拓扑快照、附加根指令、Skills 与 LSP 路由。
+- [领域与应用核心（S6-1）](./domain-application-core.md)：纯领域身份/几何/访问/能力规则、应用端口、根管理用例与视图投影。
 - [Registry authority 服务](./registry-authority-service.md)：多 Host 共享存储、IPC、接管与故障处理。
 - [Files 浏览提供方](./file-browsing-providers.md)：本地附加根与 SSH 远端的文件树、预览、搜索与下载。
 - [SSH 远端环境](./remote-environments.md)：远端控制面、连接/绑定、工具、Files 与 Windows 发起端。

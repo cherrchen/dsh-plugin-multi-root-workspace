@@ -12,9 +12,9 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。维护者已授权启动 S6-0；S6-1 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。维护者已授权启动 S6-0 与 S6-1；S6-2 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
-5F-F 的计划交付已验收。S6-0 工程基础已实施，验收结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
+5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 已实施并通过本地阶段验证，结果见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)，等待维护者验收。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
 ## 基线与非目标
 
@@ -68,6 +68,15 @@ S6-0 已建立以下设施，阶段结果与限制见[验收报告](../../report
 3. 按验收范围展开[19 个抽样目标](./2026-12-14-stage-5f-host-platform-matrix.md)和其他必需组合。将 `support-matrix` 解析为该基线对应的精确版本清单，按能力子集、用例与目标的适用交集列出模式、平台、Host、制品和实际后端变体。单列无 CT 的必需用例。校验无漏项、无重复、无跨轴外推，保留未运行项与排除依据。
 4. 将 `acceptance:check`、`acceptance:test`、路径与矩阵检查及证据校验接入 CI 并由同提交 `gate` 汇总。验证错误与缺失必需任务都会阻断。按阶段检查到期结果，后续未到期项保留 NOT_RUN，发布前检查全部必需项。
 
+### S6-1 实施与退出检查
+
+S6-1 在维护者授权下完成，范围与证据见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)。
+
+1. S6-1-PRE 完成四项工程衔接：覆盖率 `core-auth` 分组随 Domain/Application 迁移且阈值/分母不降；独立运行证据按精确认证目标与轴组合关联并保留失败历史；建立 S6-x 阶段计划、到期与退出检查；删除私有包无效 `main`/`types` 并保持冻结根 exports。
+2. S6-1A–D 实现纯 Domain（身份、路径几何、根/成员/授权、分类、三态访问、工具上限、范围投影、能力规则）与纯 Application（端口、配置约束、根命令/计划/绑定确认、租约用例、视图），不触 I/O、DSH、Cordis、SQLite 或 Host UI。
+3. S6-1E 交付 `tests/contracts/domain.spec.ts`、`tests/contracts/application.spec.ts`、内存端口测试支撑、入口迁移 additions 与阶段退出检查；本地合同、构建、类型、lint、验收门禁与专项覆盖率通过。
+4. S6-1 尚未提交固化，未取得同提交 CI `gate` 与维护者验收；`stage-6.json` 的 `current` 保持 S6-1，`accepted` 仅含 S6-0。未经另行验收不进入 S6-2。
+
 ### 模块职责与并行边界
 
 按[目标装配图](../../target/architecture/integration-v1.md#目标树和公共面)建立 `domain / application / authority / execution / features / adapters / hosts / distribution` 包组；`distribution` 是唯一 composition root。并行边界：
@@ -117,4 +126,4 @@ S6-0 已建立以下设施，阶段结果与限制见[验收报告](../../report
 
 ## 收尾
 
-S6-0 已通过验收，S6-1 未启动。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-1 须维护者另行授权。
+S6-0 已通过验收；S6-1 已实施并通过本地阶段验证，等待维护者验收与提交固化，尚未进入 S6-2。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-2 及后续阶段须分别获得授权。

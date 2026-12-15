@@ -34,6 +34,13 @@ const rawCoverage = process.env.DSH_COVERAGE_RAW === '1'
 export default defineConfig({
   resolve: {
     alias: {
+      // Workspace packages are private source packages; tests resolve their
+      // frozen exports directly to source so a clean checkout does not need a
+      // prior workspace:build emit.
+      '@dsh-plugin-multi-root-workspace/domain': resolve(import.meta.dirname, 'packages/domain/src/index.ts'),
+      '@dsh-plugin-multi-root-workspace/application/ports': resolve(import.meta.dirname, 'packages/application/src/ports.ts'),
+      '@dsh-plugin-multi-root-workspace/application/use-cases': resolve(import.meta.dirname, 'packages/application/src/use-cases.ts'),
+      '@dsh-plugin-multi-root-workspace/application/views': resolve(import.meta.dirname, 'packages/application/src/views.ts'),
       // The host's published primitives barrel carries bare `.module.css`
       // imports and host-side dependencies the jsdom suite cannot resolve; the
       // stand-in keeps the same DOM shape (see tests/stubs/ui-primitives.tsx).

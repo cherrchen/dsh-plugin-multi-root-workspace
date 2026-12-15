@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { caseEntries, generateInitialMigration, gitTree, HISTORICAL_COMMIT, resolveHistoricalPath, targetForPath, validateMigration } from '../scripts/lib/acceptance-migration.mjs'
+import { caseEntries, generateInitialMigration, gitTree, HISTORICAL_COMMIT, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
+
+const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
+const stagePlan = () => {
+  const plan = structuredClone(stage.stagePlan)
+  plan.stages['S6-1'].requiredEntries = []
+  return plan
+}
+const migrationFile = () => JSON.parse(readFileSync(new URL('../scripts/acceptance/entry-migration.json', import.meta.url), 'utf8'))
 
 test('all 287 cases and every historical reference resolve at the signed tree', () => {
   const cases = caseEntries()
@@ -95,4 +103,85 @@ test('migration commits must resolve to a retained tree', () => {
 test('historical tree contains the signed acceptance registry', () => {
   const result = execFileSync('git', ['show', HISTORICAL_COMMIT + ':scripts/acceptance/model.json'], { encoding: 'utf8' })
   assert.equal(JSON.parse(result).schema, 1)
+})
+
+test('entry migration keeps 1218 historical mappings and stage-level pending due stages', () => {
+  const migration = migrationFile()
+  assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
+  assert.equal(migration.mappings.length, 1218)
+  assert.equal(migration.additions.length, 4)
+  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[2-6]$/u.test(row.dueStage)))
+  const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
+  assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
+  assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
+  assert.equal(additions.get('packages/application/src/use-cases.ts').targetExport, './use-cases')
+  assert.ok(migration.additions.every(row => row.status === 'migrated' && row.dueStage === 'S6-1' && row.migrationCommit === null && row.targetTestNames === undefined))
+})
+
+test('stage exit rejects pending mappings due at or before current stage and allows future ones', () => {
+  const migration = generateInitialMigration()
+  const plan = stagePlan()
+  assert.deepEqual(validateStageExit({ migration, stagePlan: plan }).errors, [])
+  const row = migration.mappings.find(item => item.status === 'pending' && item.dueStage === 'S6-2')
+  assert.ok(row)
+  row.dueStage = 'S6-1'
+  const errors = validateStageExit({ migration, stagePlan: plan }).errors
+  assert.ok(errors.some(message => message.includes(row.caseId) && message.includes(row.sourcePath) && message.includes('due at S6-1') && message.includes('blocks stage exit S6-1')))
+  row.dueStage = 'stage-6'
+  assert.ok(!validateStageExit({ migration, stagePlan: plan }).errors.some(message => message.includes(row.caseId) && /blocks stage exit/u.test(message)))
+})
+
+test('stage exit verifies required entries, target paths and discoverable test names', () => {
+  const migration = generateInitialMigration()
+  const plan = stagePlan()
+  plan.stages['S6-1'].requiredEntries = [['scripts/lib/acceptance-migration.mjs', 'tests/entry-migration.test.mjs']]
+  assert.deepEqual(validateStageExit({ migration, stagePlan: plan }).errors, [])
+  plan.stages['S6-1'].requiredEntries = [['packages/domain/src/missing.ts', 'tests/contracts/missing.spec.ts']]
+  const missing = validateStageExit({ migration, stagePlan: plan }).errors
+  assert.ok(missing.some(message => /required entry missing: packages\/domain\/src\/missing\.ts/u.test(message)))
+  assert.ok(missing.some(message => /required test missing: tests\/contracts\/missing\.spec\.ts/u.test(message)))
+  const actual = migrationFile()
+  const addition = actual.additions.find(row => row.targetEntry === 'packages/domain/src/index.ts')
+  addition.targetTestPath = 'tests/engineering/coverage-map.spec.ts'
+  addition.targetTestNames = ['definitely absent test title']
+  const nameErrors = validateMigration({ migration: actual }).errors
+  assert.ok(nameErrors.some(message => /target test name is absent/u.test(message)))
+  addition.targetTestNames = ['retains the global and security denominators without lowering thresholds']
+  assert.ok(!validateMigration({ migration: actual }).errors.some(message => /target test name/u.test(message)))
+})
+
+test('additions validate reason, identity, source absence and declared package export', () => {
+  const migration = migrationFile()
+  const addition = migration.additions[0]
+  delete addition.reason
+  let errors = validateMigration({ migration }).errors
+  assert.ok(errors.some(message => /addition requires reason/u.test(message)))
+  addition.reason = 'restored'
+  addition.sourcePath = 'src/index.ts'
+  errors = validateMigration({ migration }).errors
+  assert.ok(errors.some(message => /must not declare sourcePath/u.test(message)))
+  delete addition.sourcePath
+  addition.targetExport = './missing'
+  errors = validateMigration({ migration }).errors
+  assert.ok(errors.some(message => /targetPackage\/export mismatch/u.test(message)))
+  addition.targetExport = '.'
+  migration.additions.push(structuredClone(addition))
+  errors = validateMigration({ migration }).errors
+  assert.ok(errors.some(message => /duplicate addition identity/u.test(message)))
+})
+
+test('stage plan validates order, prerequisites and accepted predecessors', () => {
+  const migration = generateInitialMigration()
+  const swapped = stagePlan()
+  swapped.order = ['S6-1', 'S6-0', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6']
+  assert.ok(validateStageExit({ migration, stagePlan: swapped }).errors.some(message => /stage plan order/u.test(message)))
+  const unaccepted = stagePlan()
+  delete unaccepted.accepted['S6-0']
+  assert.ok(validateStageExit({ migration, stagePlan: unaccepted }).errors.some(message => /requires accepted prerequisite S6-0/u.test(message)))
+  const backward = stagePlan()
+  backward.stages['S6-1'].prerequisites = ['S6-2']
+  assert.ok(validateStageExit({ migration, stagePlan: backward }).errors.some(message => /must precede S6-1/u.test(message)))
+  const unknownCurrent = stagePlan()
+  unknownCurrent.current = 'S6-9'
+  assert.ok(validateStageExit({ migration, stagePlan: unknownCurrent }).errors.some(message => /current must name a stage/u.test(message)))
 })

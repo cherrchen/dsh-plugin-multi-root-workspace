@@ -3,8 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "./lib/index.js",
-  "types": "./lib/types/index.d.ts",
   "exports": {
     "./files": {
       "types": "./lib/types/files.d.ts",
@@ -34,7 +32,7 @@
   "files": [
     "lib"
   ],
-  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "packageDocumentation": "Scaffold boundary package for feature workflows; product implementation begins in S6-5.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
     "build": "tsc -p tsconfig.json"

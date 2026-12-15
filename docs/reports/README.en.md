@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-14
-source_sha256: f5738bd541fa2ed526e50408544c60bb695c028a77ce04e4c9c3cee7e2885b04
+date: 2026-12-15
+source_sha256: 480b7887eaeb7dcc1a21d26c59866c17b182a93754f0649aa967c8ba08b4fc45
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [Stage 6 S6-1 domain and application acceptance](./2026-12-15-stage-6-domain-application-acceptance.md)
 - [Stage 6 S6-0 engineering foundation acceptance](./2026-12-14-stage-6-foundation-acceptance.md)
 - [Stage 5F final closeout and S6-0 handoff](./2026-12-14-stage-5f-closeout.md)
 - [Stage 5F full acceptance report and Stage 6 readiness](./2026-12-14-stage-5f-acceptance.md)

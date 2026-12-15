@@ -15,6 +15,86 @@
     "certificationTargets": 19,
     "targetContracts": 15
   },
+  "stagePlan": {
+    "order": [
+      "S6-0",
+      "S6-1",
+      "S6-2",
+      "S6-3",
+      "S6-4",
+      "S6-5",
+      "S6-6"
+    ],
+    "current": "S6-1",
+    "accepted": {
+      "S6-0": "70deb15613bb99bc056c6fd5be50ede4a7e04422"
+    },
+    "stages": {
+      "S6-0": {
+        "title": "工程基线",
+        "prerequisites": []
+      },
+      "S6-1": {
+        "title": "领域与应用",
+        "prerequisites": [
+          "S6-0"
+        ],
+        "requiredEntries": [
+          [
+            "packages/domain/src/index.ts",
+            "tests/contracts/domain.spec.ts"
+          ],
+          [
+            "packages/application/src/ports.ts",
+            "tests/contracts/application.spec.ts"
+          ],
+          [
+            "packages/application/src/use-cases.ts",
+            "tests/contracts/application.spec.ts"
+          ],
+          [
+            "packages/application/src/views.ts",
+            "tests/contracts/application.spec.ts"
+          ]
+        ]
+      },
+      "S6-2": {
+        "title": "Authority 与存储",
+        "prerequisites": [
+          "S6-1"
+        ]
+      },
+      "S6-3": {
+        "title": "执行适配",
+        "prerequisites": [
+          "S6-1",
+          "S6-2"
+        ]
+      },
+      "S6-4": {
+        "title": "生命周期与装配",
+        "prerequisites": [
+          "S6-3"
+        ]
+      },
+      "S6-5": {
+        "title": "业务与远端",
+        "prerequisites": [
+          "S6-4"
+        ]
+      },
+      "S6-6": {
+        "title": "制品与认证",
+        "prerequisites": [
+          "S6-1",
+          "S6-2",
+          "S6-3",
+          "S6-4",
+          "S6-5"
+        ]
+      }
+    }
+  },
   "evidence": {
     "registry": ".engineering/acceptance/runs",
     "index": ".engineering/acceptance/index.json",

@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-14
-source_sha256: e4b8eb3763f4c938accb02bf3b4b313929976609d32b507b7b80e9e26673c652
+date: 2026-12-15
+source_sha256: 5a62d7e5a0865dad074a8e6fb9c16f8a9c240977e65fbdedc4e6714459e411da
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 has not started.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress: S6-0 is accepted and S6-1 is implemented with local stage verification, [pending maintainer acceptance](../reports/2026-12-15-stage-6-domain-application-acceptance.md); S6-2 has not started.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)

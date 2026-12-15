@@ -3,8 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "./lib/index.js",
-  "types": "./lib/types/index.d.ts",
   "exports": {
     "./ports": {
       "types": "./lib/types/ports.d.ts",
@@ -22,7 +20,7 @@
   "files": [
     "lib"
   ],
-  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "packageDocumentation": "Implemented S6-1 application layer: ports, use cases and views for the multi-root workspace.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
     "build": "tsc -p tsconfig.json"

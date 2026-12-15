@@ -3,8 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "./lib/index.js",
-  "types": "./lib/types/index.d.ts",
   "exports": {
     "./owner": {
       "types": "./lib/types/owner.d.ts",
@@ -18,7 +16,7 @@
   "files": [
     "lib"
   ],
-  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "packageDocumentation": "Scaffold boundary package for authority ownership and follower logic; product implementation begins in S6-2.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
     "build": "tsc -p tsconfig.json"
