@@ -15,7 +15,7 @@ result: pass-with-limitations
 
 维护者接受[主体成果](./2026-12-15-stage-6-domain-application-acceptance.md)后，本次只完成 S6-1 有限整改：Authority 边界、Root/Membership/Grant 领域聚合、能力与预算语义、确认与授权合同，以及 S60-R02/R03 验收证据关联。冻结目标、287 条验收用例、228 项义务、19 个 CT 目标、覆盖率门槛与现有生产入口均未变更；不提前实现 SQLite/IPC 或后续阶段。
 
-整改候选提交为 `297a9d99da0cc2caa03e295a3e721a48c7216aa2`（父提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233`，分支 `develop`）。本地专项测试、全量合并覆盖率与现行工程门禁通过，同提交 CI `gate` 结果见下文。**S6-1 保持开放，`stage-6.json` 的 `accepted` 仍仅含 S6-0；S6-2 Readiness 为 BLOCKED。**
+整改候选提交为 `297a9d99da0cc2caa03e295a3e721a48c7216aa2`（父提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233`，分支 `develop`）。本地专项测试、全量合并覆盖率与现行工程门禁通过，同提交 CI `gate` 成功。2026-12-15 维护者正式接受该候选并判定 **PASS WITH LIMITATIONS**，**S6-1 已关闭**；正式关闭提交（同时为 S6-2 Entry Baseline）为 `30325321104978135583b4d66024e04bf389832b`。`stage-6.json` 的 `current` 已更新为 `S6-2`、`accepted` 含 S6-0/S6-1；S6-2 尚未启动，须另行授权。
 
 ## 验证环境
 
@@ -62,12 +62,21 @@ result: pass-with-limitations
 
 [GitHub Actions 运行 49551265165](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/49551265165)（attempt 2）在精确提交 `297a9d99da0cc2caa03e295a3e721a48c7216aa2` 上完成：37 个作业全部成功，包括 releases、Node 26、平台安全、全部版本分组与[最终 gate 作业](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/49551265165/job/152620589304)。首次尝试仅 `verify (macos-latest, group 8, Node 24.22.3)` 的既有计时抖动失败（`tests/remote-copy.spec.ts:865` 的 `bounds a stalled hardlink without publishing again`，与本整改改动无关），随后在同一提交上仅重跑失败作业，该车道与 gate 均通过。
 
-候选提交已推送至 `develop`；本报告与索引、计划、路线图状态在同一提交中记录，不合并 `main`，不发布。
+### 维护者签认、关闭与 S6-2 Entry Baseline
+
+- 维护者接受提交 `297a9d99da0cc2caa03e295a3e721a48c7216aa2`，判定 **PASS WITH LIMITATIONS**；S6-1 关闭，不自动进入 S6-2。
+- 正式关闭提交（同时为 **S6-2 Entry Baseline**）：`30325321104978135583b4d66024e04bf389832b`（`develop`）。该提交将 `stage-6.json` 的 `current` 更新为 `S6-2`、`accepted` 加 S6-1，并把 4 条 S6-1 迁移 additions 的 `migrationCommit` 固定为 `297a9d99da0cc2caa03e295a3e721a48c7216aa2`；1,218 条历史映射与 S6-2–S6-6 pending 到期项保持不变。
+- 阶段退出检查改为核对最近已验收阶段（无已验收阶段时为当前阶段），因此 S6-1 关闭后进入 S6-2 不会提前要求完成 S6-2 的 pending 义务；S6-2 启动后先执行计划中的 S6-2-PRE。
+- 关闭改动后复跑：`pnpm acceptance:test`（76/76）、`pnpm acceptance:check`、`pnpm acceptance:migration`（stage=S6-1）、`pnpm acceptance:evidence`（`NOT_RUN`，0/287）、`pnpm acceptance:matrix`（`NOT_RUN`，6150 展开）、`pnpm lint`、`pnpm typecheck` 与 `pnpm docs:check` 通过。
+
+本报告、计划、参考与路线图在关闭提交之后记录；不合并 `main`，不发布。
 
 ## 限制与未验证项
 
-内存端口没有执行 SQLite、真实选主、跨进程传输或平台认证；运行证据登记继续保持 `NOT_RUN`、`certification: false` 和 `0/287`。本地通过不等于 Darwin/Linux/Windows 全矩阵通过，CI 绿灯也只证明其实际执行的同提交车道。`tests/support/application-memory.ts` 仅为测试夹具，不升级为平台能力或认证证据。Authority、执行适配、生命周期装配、业务 Host 与双制品仍未在 S6-1 实现。
+内存端口没有执行 SQLite、真实选主、跨进程传输或平台认证；运行证据登记继续保持 `NOT_RUN`、`certification: false` 和 `0/287`。本地通过不等于 Darwin/Linux/Windows 全矩阵通过，CI 绿灯也只证明其实际执行的同提交车道。`tests/support/application-memory.ts` 仅为测试夹具，不升级为平台能力或认证证据。Authority、执行适配、生命周期装配、业务 Host 与双制品仍未在 S6-1 实现，S6-2 尚未启动。
+
+S6-1 的 `testedCommit` 仍只校验 SHA 格式与证据内一致，实际 Git 身份校验尚未实现；共享逻辑断言与真实 Authority 验收的责任分离尚未落地。两项与全部未完成运行义务一并纳入 [S6-2-PRE](../plans/active/2026-12-14-stage-6-implementation-plan.md#s6-2-进入与前置检查s6-2-pre)，不在本次阶段关闭中扩大 S6-1 范围。
 
 ## 后续事项
 
-S6-2 Readiness 为 **BLOCKED**。仅在同提交 CI `gate` 成功、维护者审查本整改并明确关闭 S6-1 后，才可另行授权启动[下一阶段](../plans/active/2026-12-14-stage-6-implementation-plan.md)。本次不进入 S6-2，不合并 `main`，不发布。
+S6-1 已正式关闭；**S6-2 尚未启动**，入口基线为 `develop@30325321104978135583b4d66024e04bf389832b`，须维护者另行授权。启动后先完成 S6-2-PRE 的 `testedCommit` 实际身份校验、共享逻辑断言与真实 Authority 验收责任分离，并保留全部 287 用例、228 义务、19 个认证目标、25 项 VOR 与 X01–X13 的未完成运行义务；详见 [Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)。本次不进入 S6-2，不合并 `main`，不发布。

@@ -13,7 +13,7 @@ date: 2026-12-15
 
 本文拥有 S6-0 建立并由 S6-1-PRE 修正的 workspace 工程契约、依赖图、验收证据登记、历史树追踪与精确矩阵操作入口。适用于 Stage 6 重构分支；行为基线固定为 DSH `0.2.2-rc.5`。产品行为、授权语义与发布支持范围不变。
 
-目标设计见[装配图](../target/architecture/integration-v1.md)与[发行设计](../target/architecture/distribution-v1.md)；阶段边界见[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)。本文描述已实现的工程设施；S6-1 的 Domain/Application 实现见[领域与应用核心](../architecture/domain-application-core.md)，不代表 Authority、执行或 Host 层已迁移。
+目标设计见[装配图](../target/architecture/integration-v1.md)与[发行设计](../target/architecture/distribution-v1.md)；阶段边界见[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)。本文描述已实现的工程设施；S6-1 的 Domain/Application 实现见[领域与应用核心](../architecture/domain-application-core.md)，已通过验收并由关闭提交 `30325321` 固化；不代表 Authority、执行或 Host 层已迁移，S6-2 尚未启动。
 
 ## 技术参考
 
@@ -50,7 +50,7 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 ### 独立运行证据
 
-运行结果保存在被忽略的 `.engineering/acceptance/runs/`，与 `scripts/acceptance/` 的设计规格分离。运行记录、证据包与事件须关联同次实际运行。用 `specCommit` 核对当前验收规格内容（含模型、用例、认证目标、义务与阶段计划），另记 `testedCommit`、用例、阶段、执行入口和 run/retry；`stage` 必须是 runtime 阶段且不早于该用例的 `implementation_stage`。每轴填写单个实际值，版本必须精确到具体 DSH 或 TUI 版本，不能填写 `support-matrix`。只接受矩阵展开中该用例、目标及版本的交集。有 CT 时核对声明目标以及 Host、平台、制品、模式和后端，无 CT 时显式填写 `targetId: null`。
+运行结果保存在被忽略的 `.engineering/acceptance/runs/`，与 `scripts/acceptance/` 的设计规格分离。运行记录、证据包与事件须关联同次实际运行。用 `specCommit` 核对当前验收规格内容（含模型、用例、认证目标、义务与阶段计划），另记 `testedCommit`、用例、阶段、执行入口和 run/retry；`stage` 必须是 runtime 阶段且不早于该用例的 `implementation_stage`。每轴填写单个实际值，版本必须精确到具体 DSH 或 TUI 版本，不能填写 `support-matrix`。只接受矩阵展开中该用例、目标及版本的交集。有 CT 时核对声明目标以及 Host、平台、制品、模式和后端，无 CT 时显式填写 `targetId: null`。S6-1 对 `testedCommit` 只校验 SHA 格式及证据包/事件内一致；实际 Git 身份校验列入 S6-2-PRE，尚未实现。
 
 `runtime` 记录 HostRun、CPU 架构、系统构建、变体及制品 SHA-256。允许无制品的场景须说明依据。记录还包含逐断言预期/实际、独立观察、拒绝副作用、证据包摘要、复现步骤和复核结论。内存端口与共享逻辑测试只证明当前阶段的共享判定，不升级为平台认证；汇总始终保持 `NOT_RUN` 与 `certification: false`。
 
@@ -60,7 +60,7 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 历史 `implementation` / `tests` 路径以维护者签认提交 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e` 的 Git 树对象校验；当前工作树继续校验 AS-IS 路径。`scripts/acceptance/entry-migration.json` 按用例 ID、入口类型与原路径关联目标包、入口、符号、测试路径/名称、迁移提交和状态。阶段计划中的 `dueAssertions` 逐项核对用例断言摘要、共享逻辑范围、目标入口、测试名称与新增映射；静态校验接入 `acceptance:check` 的阶段退出检查，`acceptance:migration` 另外执行对应合同测试并核对每个到期断言唯一匹配通过的测试结果。
 
-映射允许拆分与合并，但每个历史来源与义务关联必须保留。未到期入口显式 pending 并登记 `dueStage`；S6-x 阶段退出检查按 `stage-6.json` 的顺序、前置接受状态、当前阶段与必需入口阻止到期未完成项。到期目标必须存在于受测提交且测试可发现；新增入口必须说明无历史来源、声明目标包导出并关联目标测试。CI 获取签认树，不得用浅克隆缺失或当前文件存在替代历史校验。
+映射允许拆分与合并，但每个历史来源与义务关联必须保留。未到期入口显式 pending 并登记 `dueStage`；S6-x 阶段退出检查按 `stage-6.json` 的顺序、前置接受状态、最近已验收阶段（无已验收阶段时为当前阶段）、必需入口与到期断言阻止到期未完成项。S6-1 的 4 条 additions 已将 `migrationCommit` 固定为 `297a9d99da0cc2caa03e295a3e721a48c7216aa2`，历史 pending 映射保留到各自 `dueStage`。到期目标必须存在于受测提交且测试可发现；新增入口必须说明无历史来源、声明目标包导出并关联目标测试。CI 获取签认树，不得用浅克隆缺失或当前文件存在替代历史校验。
 
 ### 精确矩阵与平台车道
 
@@ -76,8 +76,8 @@ Darwin、Linux、Windows 车道独立计划、执行与归档。平台 harness �
 - 阶段到期断言与测试证据：`scripts/acceptance/stage-6.json` 的 `dueAssertions`、`scripts/acceptance/entry-migration.json` 的 S6-1 additions、`tests/contracts/domain.spec.ts`、`tests/contracts/application.spec.ts`。
 - CI 与设施：`scripts/ci/check-foundation.mjs`、`scripts/ci/platform-lanes.mjs`、`tests/support/` 与 `tests/engineering/` 的 S6-0 harness 测试。
 - 领域与应用实现：`docs/architecture/domain-application-core.md`、`packages/domain/src/`、`packages/application/src/`、`tests/contracts/`。
-- 点时间结果：`docs/reports/2026-12-14-stage-6-foundation-acceptance.md`、`docs/reports/2026-12-15-stage-6-domain-application-acceptance.md`。
+- 点时间结果：`docs/reports/2026-12-14-stage-6-foundation-acceptance.md`、`docs/reports/2026-12-15-stage-6-domain-application-acceptance.md`、`docs/reports/2026-12-15-stage-6-remediation.md`。
 
 ## 限制
 
-S6-1 只实现纯 Domain 与 Application 及内存端口合同测试；Authority、SQLite 存储、IPC fencing、执行适配、生命周期装配、业务 Host 与双制品仍未实现，其余六个私有包的空入口不是能力实现。`acceptance:evidence` 与 `acceptance:matrix` 的登记继续为 `NOT_RUN` 与 `certification: false`，内存端口测试不得作为平台认证或支持声明。本地单平台结果不代表 Darwin/Linux/Windows 全矩阵通过；CI 绿灯只证明其实际执行的同提交车道，不补造未运行证据。资源静态门禁不等同动态预算验收。
+S6-1 只实现纯 Domain 与 Application 及内存端口合同测试，已通过验收并关闭；S6-2 尚未启动，Authority、SQLite 存储、IPC fencing、执行适配、生命周期装配、业务 Host 与双制品仍未实现，其余六个私有包的空入口不是能力实现。`acceptance:evidence` 与 `acceptance:matrix` 的登记继续为 `NOT_RUN` 与 `certification: false`，内存端口测试不得作为平台认证或支持声明。本地单平台结果不代表 Darwin/Linux/Windows 全矩阵通过；CI 绿灯只证明其实际执行的同提交车道，不补造未运行证据。资源静态门禁不等同动态预算验收。

@@ -12,13 +12,14 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。维护者已授权启动 S6-0 与 S6-1；S6-2 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 与 S6-1 已验收关闭；S6-2 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
-5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 已实施并通过本地阶段验证，结果见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)，等待维护者验收。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
+5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-1 已关闭，S6-2 未启动。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
 ## 基线与非目标
 
 - 入口基线：[Stage 6 Entry Baseline](../../reports/2026-12-14-stage-5f-closeout.md#stage-6-entry-baseline) 为 `develop@d7f94f2740ce29b075cd5be1dcaafa8759240038`。5F 主体验收提交为 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e`，原报告的 `baseline` 仅标识 5F 开始前的输入；冻结目标 `b8b6cc95108d5e6431540e040065c4886e457d2d`。
+- S6-2 入口基线：`develop@30325321104978135583b4d66024e04bf389832b`（S6-1 正式关闭提交，包含阶段签认与迁移提交固化）。
 - 目标基线运行时：DSH `0.2.2-rc.5`（重构行为对照）、现有开发 pin `0.2.3-alpha.4`、TUI `0.20.2`（`SOURCE_MAPPING_UNVERIFIED` 须在发布前另行裁定）。
 - 非目标：不修改冻结正文；不恢复已放弃的安全强化；不以全拒绝、状态改名、授予用户同意或永久削减能力消除缺口；不以单一平台、版本、制品或历史绿测外推；不在无证据时生成 SUPPORTED。
 - Stage 6 仍受“生产实现与真实执行”约束：任何“设计可判定”不得在报告中写成运行认证。
@@ -75,7 +76,16 @@ S6-1 在维护者授权下完成，范围与证据见[领域与应用阶段报�
 1. S6-1-PRE 完成四项工程衔接：覆盖率 `core-auth` 分组随 Domain/Application 迁移且阈值/分母不降；独立运行证据按精确认证目标与轴组合关联并保留失败历史；建立 S6-x 阶段计划、到期与退出检查；删除私有包无效 `main`/`types` 并保持冻结根 exports。
 2. S6-1A–D 实现纯 Domain（身份、路径几何、根/成员/授权、分类、三态访问、工具上限、范围投影、能力规则）与纯 Application（端口、配置约束、根命令/计划/绑定确认、Authority Facade 用例、视图），不触 I/O、DSH、Cordis、SQLite 或 Host UI。
 3. S6-1E 交付 `tests/contracts/domain.spec.ts`、`tests/contracts/application.spec.ts`、内存端口测试支撑、入口迁移 additions 与阶段退出检查；本地合同、构建、类型、lint、验收门禁与专项覆盖率通过。
-4. S6-1 主体提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233` 已获接受；[最终整改](../../reports/2026-12-15-stage-6-remediation.md)候选 `297a9d99` 已通过同提交 CI `gate`，等待维护者审查。`stage-6.json` 的 `current` 保持 S6-1，`accepted` 仅含 S6-0；未经另行验收不进入 S6-2。
+4. S6-1 主体提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233` 与最终整改候选 `297a9d99da0cc2caa03e295a3e721a48c7216aa2` 经维护者验收（PASS WITH LIMITATIONS），结果见[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。关闭提交 `30325321104978135583b4d66024e04bf389832b` 将 `stage-6.json` 的 `current` 更新为 `S6-2`、`accepted` 固化为 S6-0/S6-1，并把 4 条 S6-1 additions 的 `migrationCommit` 固定为 `297a9d99`；S6-1 已关闭，S6-2 尚未启动。
+
+### S6-2 进入与前置检查（S6-2-PRE）
+
+S6-2 尚未启动，须维护者另行授权。入口基线固定为 S6-1 正式关闭提交 `develop@30325321104978135583b4d66024e04bf389832b`；范围仍限定为冻结目标的 Authority 与存储，不扩大 S6-1 语义、不改写冻结目标或 ADR 正文。启动后先完成 S6-2-PRE，再进入实现与运行取证：
+
+1. **`testedCommit` 实际身份校验**：S6-1 证据校验只要求 `testedCommit` 为 40 位小写 SHA 并与证据包/事件内身份一致；S6-2-PRE 须扩展为实际 Git 身份校验（提交存在、无歧义且与实际受测树或制品身份一致），并补充伪造、缺失、错树与跨提交拼接拒绝用例；`specCommit` 的验收规格绑定规则保持不变。
+2. **共享逻辑断言与真实 Authority 验收责任分离**：S6-2 的 `shared-logic` 到期断言只证明纯 Domain/Application 与端口逻辑，不能替代或升级为 Authority 运行验收；真实 Authority 验收必须由实际 SQLite schema/事务/回执/消费、单写 Lease、双向认证 IPC、代际 fencing、旧 JSON 迁移状态机和物理锚的真实运行证据承担。阶段退出与证据登记须区分两类责任，禁止以共享逻辑测试或内存端口结果冒充 Authority 验收。
+3. **保留全部未完成运行义务**：287 条验收用例、228 项义务、19 个认证目标、25 项 VOR、X01–X13 与 S6-2–S6-6 pending 迁移义务保持原登记；`acceptance:evidence` 与 `acceptance:matrix` 继续为 `NOT_RUN`、`certification: false`，不得生成 `SUPPORTED`、平台认证或跨轴外推。S6-2-PRE 只补证据身份与责任边界，不升级任何未运行项。
+4. **范围与契约**：承接已验收的 Application 端口与 Domain 判定；实现 Authority 与存储时按本计划阶段表退出条件补齐精确用例、真实平台与迁移证据，跨阶段义务保持显式 pending。
 
 ### 模块职责与并行边界
 
@@ -126,4 +136,4 @@ S6-1 在维护者授权下完成，范围与证据见[领域与应用阶段报�
 
 ## 收尾
 
-S6-0 已通过验收；S6-1 已实施并通过本地阶段验证，等待维护者审查最终整改，尚未进入 S6-2。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-2 及后续阶段须分别获得授权。
+S6-0 与 S6-1 已通过验收并关闭；S6-2 尚未启动，入口基线为 `develop@30325321104978135583b4d66024e04bf389832b`，启动后先执行 S6-2-PRE。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-2 及后续阶段须分别获得授权。
