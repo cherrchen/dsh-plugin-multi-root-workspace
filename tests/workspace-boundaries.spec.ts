@@ -1,5 +1,4 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -69,12 +68,13 @@ describe('private workspace package boundary', () => {
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  it.each(['name', 'exports', 'files', 'main', 'types', 'dsh'])('locks root public %s against HEAD', field => {
+  it.each(['name', 'exports', 'files', 'main', 'types', 'dsh'])('rejects a change to root public %s', field => {
     const root = fixture()
     try {
-      const baseline = JSON.parse(execFileSync('git', ['show', 'HEAD:package.json'], { encoding: 'utf8' }))
+      // Version lanes run from git archive. Mutate an isolated copy of the real manifest.
+      const baseline = JSON.parse(readFileSync('package.json', 'utf8'))
       const path = join(root, 'package.json')
-      const manifest = JSON.parse(readFileSync(path, 'utf8'))
+      const manifest = structuredClone(baseline)
       manifest[field] = field === 'name' ? 'renamed' : ['exports', 'files', 'dsh'].includes(field) ? {} : 'changed'
       writeFileSync(path, JSON.stringify(manifest))
       expect(validateWorkspace(root, { requireRootCommands: false, baseline })).toContain(`root public ${field} must match the S6-0 baseline`)

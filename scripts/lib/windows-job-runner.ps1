@@ -42,6 +42,7 @@ public static class DshJob {
     public uint cntUsage;
     public uint th32ProcessID;
     public UIntPtr th32DefaultHeapID;
+    public uint th32ModuleID;
     public uint cntThreads;
     public uint th32ParentProcessID;
     public int pcPriClassBase;
@@ -246,7 +247,7 @@ public static class DshJob {
   }
 }
 '@
-$request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json
+$request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $arguments = ($request.args | ForEach-Object { [DshJob]::Quote([string]$_) }) -join ' '
 if ($request.shell -and [string]$request.command -match '\.cmd$/i') {
   $executable = [string]$env:ComSpec
@@ -269,7 +270,9 @@ $cleanupError = $null
 $survivors = @()
 $started = $false
 function Write-RunnerResult {
-  @{ started = $started; startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress | Set-Content -LiteralPath $request.resultPath -Encoding utf8
+  $json = @{ started = $started; startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress
+  # Windows PowerShell's Set-Content -Encoding UTF8 prefixes a BOM that JSON.parse rejects.
+  [IO.File]::WriteAllText($request.resultPath, $json)
 }
 try {
   # The job exists before any child code can execute. Assignment precedes resume.
@@ -323,6 +326,10 @@ try {
     } catch { $cleanupError = $_.Exception.Message }
   }
   $cleanupError = $_.Exception.Message
+  $cause = $_.Exception.GetBaseException()
+  if (-not $started -and $cause -is [System.ComponentModel.Win32Exception] -and $cause.NativeErrorCode -in 2, 3) {
+    $cleanupError = "ENOENT: $cleanupError"
+  }
   if (-not $started) { Write-RunnerResult }
 } finally {
   if ($job -ne [IntPtr]::Zero) {

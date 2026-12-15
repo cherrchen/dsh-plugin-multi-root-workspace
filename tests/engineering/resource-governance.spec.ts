@@ -1,7 +1,7 @@
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { RESOURCE_DEFAULTS, resolveResourcePolicy } from '../../scripts/lib/resource-policy.mjs'
 import { resolveMeasurementScenario, resolveTaskCommand } from '../../scripts/lib/engineering-tasks.mjs'
@@ -33,9 +33,23 @@ function registryContext(overrides = {}) {
   }
 }
 
+// CI version lanes use git archive. Give the evidence gate a real, stable
+// checkout independent of both the archive and concurrent test writes.
+const evidenceRoot = mkdtempSync(join(tmpdir(), 'resource-source-'))
+afterAll(() => rmSync(evidenceRoot, { recursive: true, force: true }))
+beforeAll(() => {
+  for (const file of ['scripts/engineering', 'pnpm-lock.yaml', 'node_modules/typescript/package.json']) {
+    cpSync(file, join(evidenceRoot, file), { recursive: true })
+  }
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: evidenceRoot, stdio: 'pipe' })
+  git('init', '-q')
+  git('add', 'scripts/engineering', 'pnpm-lock.yaml')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'Initialize evidence fixture')
+})
+
 function evidenceFixture(overrides = {}) {
-  const source = sourceIdentity(process.cwd())
-  const toolchain = toolchainIdentity(process.cwd())
+  const source = sourceIdentity(evidenceRoot)
+  const toolchain = toolchainIdentity(evidenceRoot)
   const currentPolicy = resolveResourcePolicy()
   const sample = {
     version: 2,
@@ -262,14 +276,15 @@ describe('engineering resource governance', () => {
     try {
       const file = join(directory, 'docs.json')
       writeFileSync(file, JSON.stringify(fixture.sample))
-      const result = JSON.parse(execFileSync(process.execPath, ['scripts/check-resource-baseline.mjs', '--scenario', 'docs', '--measurement', file, '--json'], { encoding: 'utf8' }))
+      const args = ['scripts/check-resource-baseline.mjs', '--root', evidenceRoot, '--scenario', 'docs', '--measurement', file, '--json']
+      const result = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }))
       expect(result.mode).toBe('evidence')
       expect(result.errors).toEqual([])
       expect(result.samples).toBe(1)
 
       const failed = { ...fixture.sample, measurement: { ...fixture.sample.measurement, exitCode: 1 } }
       writeFileSync(file, JSON.stringify(failed))
-      expect(() => execFileSync(process.execPath, ['scripts/check-resource-baseline.mjs', '--scenario', 'docs', '--measurement', file, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })).toThrow()
+      expect(() => execFileSync(process.execPath, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })).toThrow()
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

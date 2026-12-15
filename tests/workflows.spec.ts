@@ -59,7 +59,7 @@ describe('CI workflow gates', () => {
     const node26Commands = node26.steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(node26Commands).toEqual([
       'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm imports:check', 'pnpm typecheck',
-      'pnpm build', 'pnpm test', 'pnpm smoke',
+      'pnpm build', 'pnpm test --reporter=default', 'pnpm smoke',
     ])
     const upgrade = read('.github/workflows/upgrade.yml')
     expect(upgrade).toContain('node-version: 24.22.3')

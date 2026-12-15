@@ -199,7 +199,7 @@ jobs:
       - run: pnpm imports:check
       - run: pnpm typecheck
       - run: pnpm build
-      - run: pnpm test
+      - run: pnpm test --reporter=default
       - run: pnpm smoke
 
   platform:
