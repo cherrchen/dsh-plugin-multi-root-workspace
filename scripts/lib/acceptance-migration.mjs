@@ -473,7 +473,13 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     if (typeof commit !== 'string' || !SHA.test(commit)) issue('stage plan accepted stage ' + id + ' requires a full lowercase commit SHA')
     if (stageRank(current) !== -1 && stageRank(id) !== -1 && stageRank(id) >= stageRank(current)) issue('stage plan accepted stage ' + id + ' must precede current stage ' + current)
   }
-  const targetStage = stage ?? current
+  const latestAccepted = object(accepted)
+    ? Object.keys(accepted)
+        .filter(id => stageRank(id) !== -1)
+        .sort((left, right) => stageRank(left) - stageRank(right))
+        .at(-1)
+    : undefined
+  const targetStage = stage ?? latestAccepted ?? current
   if (!text(targetStage) || stageRank(targetStage) === -1) { issue('stage exit requires a stage in order'); return { errors } }
   if (stageRank(current) !== -1 && stageRank(targetStage) > stageRank(current)) issue('stage exit ' + targetStage + ' cannot exceed current stage ' + current)
   const targetStageRank = stageRank(targetStage)

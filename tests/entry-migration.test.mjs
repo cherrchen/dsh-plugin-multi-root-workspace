@@ -116,10 +116,10 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
   assert.equal(additions.get('packages/application/src/use-cases.ts').targetExport, './use-cases')
-  assert.ok(migration.additions.every(row => row.status === 'migrated' && row.dueStage === 'S6-1' && row.migrationCommit === null && row.targetTestNames.length > 0))
+  assert.ok(migration.additions.every(row => row.status === 'migrated' && row.dueStage === 'S6-1' && row.migrationCommit === stage.stagePlan.accepted['S6-1'] && row.targetTestNames.length > 0))
 })
 
-test('stage exit rejects pending mappings due at or before current stage and allows future ones', () => {
+test('stage exit checks the latest accepted stage and allows future due work', () => {
   const migration = generatedWithAdditions()
   const plan = stagePlan()
   assert.deepEqual(validateStageExit({ migration, stagePlan: plan }).errors, [])

@@ -173,8 +173,11 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
   const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
   const migration = JSON.parse(readFileSync(new URL('../scripts/acceptance/entry-migration.json', import.meta.url), 'utf8'))
   assert.equal(stage.stagePlan.order.length, 7)
-  assert.equal(stage.stagePlan.current, 'S6-1')
-  assert.deepEqual(stage.stagePlan.accepted, { 'S6-0': '70deb15613bb99bc056c6fd5be50ede4a7e04422' })
+  assert.equal(stage.stagePlan.current, 'S6-2')
+  assert.deepEqual(stage.stagePlan.accepted, {
+    'S6-0': '70deb15613bb99bc056c6fd5be50ede4a7e04422',
+    'S6-1': '297a9d99da0cc2caa03e295a3e721a48c7216aa2',
+  })
   const plan = structuredClone(stage.stagePlan)
   plan.stages['S6-1'].requiredEntries = []
   const generated = { ...generateInitialMigration(), additions: migration.additions }

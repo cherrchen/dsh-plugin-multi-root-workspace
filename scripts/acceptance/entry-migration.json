@@ -19532,7 +19532,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null,
+      "migrationCommit": "297a9d99da0cc2caa03e295a3e721a48c7216aa2",
       "targetTestNames": [
         "creates workspace keys preserving bytes and rejects bad spellings",
         "validates session origins and keeps effectiveCwd separate from the key",
@@ -19565,7 +19565,7 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null,
+      "migrationCommit": "297a9d99da0cc2caa03e295a3e721a48c7216aa2",
       "targetTestNames": [
         "applies refusal ordering and scope checks"
       ]
@@ -19607,7 +19607,7 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null,
+      "migrationCommit": "297a9d99da0cc2caa03e295a3e721a48c7216aa2",
       "targetTestNames": [
         "routes Owner and Follower queries through one term without acquiring per request",
         "changes the digest when any canonical field changes",
@@ -19636,7 +19636,7 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null,
+      "migrationCommit": "297a9d99da0cc2caa03e295a3e721a48c7216aa2",
       "targetTestNames": [
         "maps effective access and scope fields from an EffectiveScope"
       ]
