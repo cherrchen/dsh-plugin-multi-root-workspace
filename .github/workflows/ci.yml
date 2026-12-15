@@ -217,7 +217,6 @@ jobs:
       DSH_PLATFORM_MODE: ${{ matrix.mode }}
       DSH_PLATFORM_BACKEND: ${{ matrix.backend }}
       DSH_PLATFORM_STATUS: NOT_RUN
-      CI_PLATFORM_EVIDENCE: ${{ runner.temp }}/platform-safety.jsonl
       DSH_CI_VERSION_LANE_CONCURRENCY: '1'
       DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
     steps:
@@ -235,6 +234,8 @@ jobs:
       - name: Verify commit identity and signed-design ancestry
         run: node scripts/ci/platform-lanes.mjs --verify-identity
       - name: Run real owned-child safety fixtures (certification remains NOT_RUN)
+        env:
+          CI_PLATFORM_EVIDENCE: ${{ runner.temp }}/platform-safety.jsonl
         run: pnpm harness:platform-safety
       - name: Upload platform safety evidence
         if: always()
