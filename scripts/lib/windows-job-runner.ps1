@@ -249,9 +249,10 @@ public static class DshJob {
 '@
 $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $arguments = ($request.args | ForEach-Object { [DshJob]::Quote([string]$_) }) -join ' '
-if ($request.shell -and [string]$request.command -match '\.cmd$/i') {
+if ($request.shell -and [string]$request.command -match '^(pnpm|.+\.cmd)$') {
   $executable = [string]$env:ComSpec
-  $arguments = '/d /s /c "' + [string]$request.command + '" ' + $arguments
+  # /s strips the outer quotes. Keep the command path separately quoted.
+  $arguments = '/d /s /c ""' + [string]$request.command + '" ' + $arguments + '"'
 } else {
   $executable = [string]$request.command
 }

@@ -148,7 +148,11 @@ nativeTest.runIf(process.platform === 'linux')('refuses a real bubblewrap child 
   try {
     const argv = [process.execPath, ...NODE_TS_ARGS, fileURLToPath(new URL('./support/authority-auth-child.ts', import.meta.url)), identity.endpoint, identity.id, root, root + '/extra']
     const facts = await provider.confine(argv, { mode: 'workspace-write', workspaceRoot: root })
-    const child = spawn(facts.argv[0]!, facts.argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
+    // The confined process has its own /tmp. Keep its tracking file inside
+    // the fixture workspace while the parent continues to track bwrap.
+    const env = { ...process.env }
+    if (env.DSH_PROCESS_TRACKING_FILE) env.DSH_PROCESS_TRACKING_FILE = join(root, 'children')
+    const child = spawn(facts.argv[0]!, facts.argv.slice(1), { env, stdio: ['ignore', 'pipe', 'pipe'] })
     cleanups.push(() => { child.kill() })
     let output = '', stderr = ''
     child.stdout.on('data', data => { output += data }); child.stderr.on('data', data => { stderr += data })
