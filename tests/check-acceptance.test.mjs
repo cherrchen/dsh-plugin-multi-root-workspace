@@ -177,7 +177,7 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
   assert.deepEqual(stage.stagePlan.accepted, { 'S6-0': '70deb15613bb99bc056c6fd5be50ede4a7e04422' })
   const plan = structuredClone(stage.stagePlan)
   plan.stages['S6-1'].requiredEntries = []
-  const generated = generateInitialMigration()
+  const generated = { ...generateInitialMigration(), additions: migration.additions }
   const pending = generated.mappings.find(row => row.status === 'pending' && row.dueStage === 'S6-2')
   assert.ok(pending)
   pending.dueStage = 'S6-1'
@@ -203,4 +203,13 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
   const unaccepted = structuredClone(stage.stagePlan)
   delete unaccepted.accepted['S6-0']
   assert.ok(validateStageExit({ migration: generated, stagePlan: unaccepted }).errors.some(message => /requires accepted prerequisite S6-0/u.test(message)))
+  const tampered = structuredClone(stage)
+  tampered.stagePlan.stages['S6-1'].dueAssertions[0].assertionSha256 = '0'.repeat(64)
+  assert.ok(validateStage6({ stage: tampered }).some(item => /due assertion|assertionSha256/u.test(item.message)))
+  const missingDue = structuredClone(stage)
+  delete missingDue.stagePlan.stages['S6-1'].dueAssertions
+  assert.ok(validateStage6({ stage: missingDue }).some(item => /non-empty dueAssertions/u.test(item.message)))
+  const scope = structuredClone(stage)
+  scope.stagePlan.stages['S6-1'].dueAssertions[0].scope = 'platform'
+  assert.ok(validateStage6({ stage: scope }).some(item => /scope must be shared-logic/u.test(item.message)))
 })

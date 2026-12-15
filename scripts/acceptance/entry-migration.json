@@ -19506,7 +19506,8 @@
         "ACC-CORE-044",
         "ACC-CORE-050",
         "ACC-CORE-054",
-        "ACC-CORE-055"
+        "ACC-CORE-055",
+        "ACC-PLAT-013"
       ],
       "reason": "Frozen target package boundary packages/domain introduces a new workspace package with no pre-refactor source path.",
       "targetPackage": "@dsh-plugin-multi-root-workspace/domain",
@@ -19531,7 +19532,15 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null
+      "migrationCommit": null,
+      "targetTestNames": [
+        "creates workspace keys preserving bytes and rejects bad spellings",
+        "validates session origins and keeps effectiveCwd separate from the key",
+        "keeps independent grants for the same physical root across workspaces and stores",
+        "produces the stored×mode×session writable matrix",
+        "binds the approval to the current dispatch and never lifts ancestor or invalid caps",
+        "evaluates conditions tri-state and rejects retired capability ids"
+      ]
     },
     {
       "caseIds": [
@@ -19556,7 +19565,10 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null
+      "migrationCommit": null,
+      "targetTestNames": [
+        "applies refusal ordering and scope checks"
+      ]
     },
     {
       "caseIds": [
@@ -19570,7 +19582,9 @@
         "ACC-CORE-040",
         "ACC-CORE-042",
         "ACC-CORE-045",
-        "ACC-CORE-046"
+        "ACC-CORE-046",
+        "ACC-CORE-018",
+        "ACC-CORE-021"
       ],
       "reason": "Frozen target package boundary packages/application introduces use cases in S6-1 with no pre-refactor source path.",
       "targetPackage": "@dsh-plugin-multi-root-workspace/application",
@@ -19593,7 +19607,13 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null
+      "migrationCommit": null,
+      "targetTestNames": [
+        "routes Owner and Follower queries through one term without acquiring per request",
+        "changes the digest when any canonical field changes",
+        "binds confirmation to Profile, Store, generation, operation, target and digest and rechecks the plan before submission",
+        "rejects replay, expired, drifted and untrusted confirmations without changing state"
+      ]
     },
     {
       "caseIds": [
@@ -19616,7 +19636,10 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "status": "migrated",
       "dueStage": "S6-1",
-      "migrationCommit": null
+      "migrationCommit": null,
+      "targetTestNames": [
+        "maps effective access and scope fields from an EffectiveScope"
+      ]
     }
   ]
 }

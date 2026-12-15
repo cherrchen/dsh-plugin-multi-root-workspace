@@ -28,6 +28,7 @@ import {
   type Opaque,
   type Origin,
   type OriginRef,
+  workspaceKeyEquals,
   type Platform,
   type Profile,
   type ProtectedBoundary,
@@ -35,7 +36,7 @@ import {
   type SessionMode,
   type Stamp,
   type StoreId,
-  type StoredRootRecord,
+  type RootAggregate,
   type U64,
   type WorkspaceKey,
 } from '@dsh-plugin-multi-root-workspace/domain'
@@ -57,6 +58,11 @@ import { fail, ok } from '../../packages/application/src/ports.ts'
 import {
   DEFAULT_MAX_ADDITIONAL_ROOTS,
   buildPlanDraft,
+  sha256Hex,
+  canonicalJson,
+  checkBudget,
+  verifyPlanDigest,
+  sameStamp,
   createConfirmationBinding,
   normalizeRootAlias,
   validateConfirmationSubmission,
@@ -139,6 +145,16 @@ export function memoryProfile(): Profile {
   }
 }
 
+export function cloneMemoryProfile(profile: Profile): Profile {
+  return {
+    id: profile.id,
+    store: profile.store,
+    bindingEpoch: profile.bindingEpoch,
+    anchor: profile.anchor,
+    run: profile.run,
+  }
+}
+
 export function memoryOrigin(key: WorkspaceKey = MEMORY_KEY): Origin {
   return {
     session: MEMORY_SESSION_ID,
@@ -169,7 +185,7 @@ export type MemoryHostOptions = {
 }
 
 export class MemoryHostContext implements HostContext {
-  readonly profileValue: Profile
+  profileValue: Profile
   readonly key: WorkspaceKey
   readonly agent: Id
   readonly runToken: Opaque
@@ -179,19 +195,21 @@ export class MemoryHostContext implements HostContext {
   private currentLive: Opaque
   private currentSessionId: Id
   private sessionEpoch: Id
+  private policy: Hash
   private liveCounter = 1
   private epochCounter = 0
   private runRetired = false
 
   constructor(options: MemoryHostOptions = {}) {
     this.key = options.key ?? MEMORY_KEY
-    this.profileValue = options.profile ?? memoryProfile()
+    this.profileValue = cloneMemoryProfile(options.profile ?? memoryProfile())
     this.agent = options.agent ?? MEMORY_AGENT_ID
     this.runToken = options.run ?? asOpaque('run-1')
     this.currentLive = options.live ?? asOpaque('live-1')
     this.currentSessionId = options.sessionId ?? MEMORY_SESSION_ID
     this.sessionEpoch = options.sessionEpoch ?? MEMORY_SESSION_EPOCH
     this.currentDispatch = options.dispatch ?? asOpaque('dispatch-1')
+    this.policy = options.policy ?? MEMORY_POLICY
     const origin: Origin = {
       session: this.currentSessionId,
       epoch: this.sessionEpoch,
@@ -199,7 +217,7 @@ export class MemoryHostContext implements HostContext {
       key: this.key,
       agent: this.agent,
       cwd: options.cwd ?? this.key.primarySpelling,
-      policy: options.policy ?? MEMORY_POLICY,
+      policy: this.policy,
     }
     this.originByLive.set(this.currentLive, origin)
     this.dispatchTokens.add(this.currentDispatch)
@@ -227,11 +245,27 @@ export class MemoryHostContext implements HostContext {
     if (this.runRetired || run !== this.runToken) {
       return fail('run-stale', 'the run handle is no longer current')
     }
-    return ok(this.profileValue)
+    return ok(cloneMemoryProfile(this.profileValue))
+  }
+
+  rebindProfile(overrides: Partial<Profile> = {}): Profile {
+    this.profileValue = cloneMemoryProfile({ ...this.profileValue, ...overrides })
+    for (const [live, origin] of this.originByLive) {
+      this.originByLive.set(live, { ...origin, hostRun: this.profileValue.run })
+    }
+    return cloneMemoryProfile(this.profileValue)
+  }
+
+  setPolicy(policy: Hash): void {
+    this.policy = policy
+    for (const [live, origin] of this.originByLive) {
+      this.originByLive.set(live, { ...origin, policy })
+    }
   }
 
   origin(live: Opaque, sessionId: Id): Result<Origin> {
     const origin = this.originByLive.get(live)
+    if (this.runRetired) return fail('run-stale', 'the run handle is no longer current')
     if (origin === undefined) return fail('session-stale', 'the live session handle is no longer valid')
     if (origin.session !== sessionId) {
       return fail('session-stale', 'the session id does not match the live session')
@@ -240,7 +274,9 @@ export class MemoryHostContext implements HostContext {
   }
 
   invocation(dispatch: Opaque, origin: Origin): Result<Invocation> {
-    if (!this.dispatchTokens.has(dispatch)) {
+    const live = this.origin(this.live, origin.session)
+    if (!live.ok) return live
+    if (!this.dispatchTokens.has(dispatch) || canonicalJson(live.value) !== canonicalJson(origin)) {
       return fail('dispatch-stale', 'the dispatch handle is no longer current')
     }
     return ok({
@@ -267,6 +303,7 @@ export class MemoryHostContext implements HostContext {
 
   rotateSession(): { run: Opaque; live: Opaque; sessionId: Id } {
     this.originByLive.delete(this.currentLive)
+    this.dispatchTokens.clear()
     this.liveCounter += 1
     this.epochCounter += 1
     this.currentLive = asOpaque(`live-${this.liveCounter}`)
@@ -279,7 +316,7 @@ export class MemoryHostContext implements HostContext {
       key: this.key,
       agent: this.agent,
       cwd: this.key.primarySpelling,
-      policy: MEMORY_POLICY,
+      policy: this.policy,
     }
     this.originByLive.set(this.currentLive, origin)
     return { run: this.runToken, live: this.currentLive, sessionId: this.currentSessionId }
@@ -321,6 +358,7 @@ export class MemoryLease implements Lease {
   }
 
   async dispose(): Promise<void> {
+    if (!this.held) return
     this.disposeAttempts += 1
     this.held = false
   }
@@ -346,6 +384,10 @@ export class MemoryAuthorityLease implements AuthorityLease {
   }
 
   async acquire(profile: Profile, b: Budget): Promise<Result<Lease>> {
+    return this.elect(profile, b)
+  }
+
+  elect(profile: Profile, b: Budget): Result<Lease> {
     this.acquireCalls += 1
     if (b.signal.aborted) return fail('cancelled', 'the operation was cancelled')
     if (this.disposed) {
@@ -375,7 +417,7 @@ export class MemoryAuthorityLease implements AuthorityLease {
 export type MemoryWorkspaceData = {
   key: WorkspaceKey
   primaryRoot: string
-  records: StoredRootRecord[]
+  records: RootAggregate[]
 }
 
 export type MemoryCandidateGeometry = {
@@ -406,38 +448,10 @@ export type MemoryStateOptions = {
   protectedPaths?: readonly ProtectedBoundary[]
 }
 
-function grantFields(access: Access, recordedPath: string): Pick<
-  StoredRootRecord,
-  'recordedPath' | 'readOnlyRecordedPath' | 'readWriteRecordedPath'
-> {
-  switch (access) {
-    case 'inherit':
-      return { recordedPath }
-    case 'read-only':
-      return { readOnlyRecordedPath: recordedPath }
-    case 'read-write':
-      return { readWriteRecordedPath: recordedPath }
-  }
-}
-
-function baseRecord(record: StoredRootRecord): Omit<
-  StoredRootRecord,
-  'recordedPath' | 'readOnlyRecordedPath' | 'readWriteRecordedPath'
-> {
-  return {
-    id: record.id,
-    path: record.path,
-    ...(record.alias === undefined ? {} : { alias: record.alias }),
-    ...(record.aliasId === undefined ? {} : { aliasId: record.aliasId }),
-    ...(record.skillsEnabled === undefined ? {} : { skillsEnabled: record.skillsEnabled }),
-    ...(record.addedAt === undefined ? {} : { addedAt: record.addedAt }),
-  }
-}
-
-function isRecordIdListed(records: readonly StoredRootRecord[], id: Id): number[] {
+function isRecordIdListed(records: readonly RootAggregate[], id: Id): number[] {
   const indexes: number[] = []
   for (let index = 0; index < records.length; index += 1) {
-    if (records[index]?.id === id) indexes.push(index)
+    if (records[index]?.membership.memberId === id) indexes.push(index)
   }
   return indexes
 }
@@ -486,17 +500,14 @@ export class MemoryWorkspaceState {
     this.workspace(key).primaryRoot = primaryRoot
   }
 
-  records(key: WorkspaceKey): readonly StoredRootRecord[] {
+  records(key: WorkspaceKey): readonly RootAggregate[] {
     return this.workspace(key).records
   }
 
-  setRecords(key: WorkspaceKey, records: readonly StoredRootRecord[]): void {
-    this.workspace(key).records = [...records]
-  }
-
-  seedRecord(key: WorkspaceKey, record: StoredRootRecord): StoredRootRecord {
-    this.workspace(key).records.push(record)
-    return record
+  setRecords(key: WorkspaceKey, records: readonly RootAggregate[]): void {
+    this.workspace(key).records = records.map((row, position) => ({
+      ...row, membership: { ...row.membership, position },
+    }))
   }
 
   seedObservation(recordId: Id, observation: RootObservation): void {
@@ -537,26 +548,42 @@ export class MemoryWorkspaceState {
     return undefined
   }
 
-  seedRoot(key: WorkspaceKey, options: MemorySeedRootOptions): StoredRootRecord {
-    const access = options.access ?? 'inherit'
+  aggregate(key: WorkspaceKey, options: MemorySeedRootOptions, position: number): RootAggregate {
     const canonical = options.canonical
-    const id = options.id ?? this.nextId()
-    const record: StoredRootRecord = {
-      id,
-      path: options.path ?? canonical,
-      ...grantFields(access, canonical),
-      ...(options.alias === undefined ? {} : { alias: options.alias }),
-      ...(options.aliasId === undefined ? {} : { aliasId: options.aliasId }),
-      ...(options.skillsEnabled === undefined ? {} : { skillsEnabled: options.skillsEnabled }),
-      addedAt: options.addedAt ?? this.timestamp,
+    const memberId = options.id ?? this.nextId()
+    const rootRef = this.nextId()
+    const anchor = {
+      kind: 'verified' as const, canonical, volume: MEMORY_NAMESPACE,
+      object: sha256Hex(canonical), reuse: MEMORY_ANCHOR,
     }
-    this.seedRecord(key, record)
+    return {
+      root: { ref: rootRef, anchor },
+      membership: {
+        memberId, rootRef, key, position, spelling: options.path ?? canonical,
+        ...(options.alias === undefined ? {} : { alias: options.alias }),
+        ...(options.aliasId === undefined ? {} : { aliasId: options.aliasId }),
+        skillsEnabled: options.skillsEnabled ?? options.access !== 'read-only',
+        addedAt: options.addedAt ?? this.timestamp,
+      },
+      grant: {
+        memberId, rootRef, key, canonical, anchor, access: options.access ?? 'inherit',
+        grantEpoch: asU64('1'), availabilityEpoch: asU64('1'), incarnation: this.nextId(),
+      },
+    }
+  }
+
+  seedRoot(key: WorkspaceKey, options: MemorySeedRootOptions): { id: Id } {
+    const records = this.workspace(key).records
+    const record = this.aggregate(key, options, records.length)
+    const id = record.membership.memberId
+    const canonical = options.canonical
+    records.push(record)
     if (options.observation !== undefined) {
       this.seedObservation(id, options.observation)
     } else if (options.observe !== false) {
       this.seedObservationForPath(id, canonical)
     }
-    return record
+    return { id }
   }
 
   addProtectedPath(boundary: ProtectedBoundary): void {
@@ -573,7 +600,7 @@ export class MemoryWorkspaceState {
     const observations: Record<string, RootObservation> = Object.fromEntries(this.observations.entries())
     return classifyRoots({
       key,
-      records: workspace.records,
+      aggregates: workspace.records,
       observations,
       primaryRoot: workspace.primaryRoot,
       protectedPaths: this.protectedPaths,
@@ -721,32 +748,27 @@ export type MemoryConfirmationOptions = {
   profile?: Profile
   key?: WorkspaceKey
   actor?: Id
-  origin?: OriginRef
+  host: MemoryHostContext
+  lease: Lease
+  nowMonoMs: () => number
   references?: MemoryEditReferencePort
   ttlMs?: number
   now?: () => number
 }
 
-function targetOf(change: Change): Opaque | undefined {
-  switch (change.kind) {
-    case 'add':
-      return change.candidate === '' ? undefined : change.candidate
-    case 'remove':
-    case 'revoke':
-    case 'access':
-      return change.member === '' ? undefined : (change.member as unknown as Opaque)
-    case 'alias':
-    case 'alias-id':
-    case 'skills':
-    case 'order':
-      return change.edit === '' ? undefined : change.edit
-    case 'restore':
-    case 'rebind':
-    case 'fork':
-    case 'migrate':
-    case 'remote-bind':
-      return change.selection === '' ? undefined : change.selection
-  }
+function targetOf(change: Change): Opaque {
+  if ('candidate' in change) return change.candidate
+  if ('member' in change) return change.member as unknown as Opaque
+  if ('edit' in change) return change.edit
+  return change.selection
+}
+
+function sameMemoryProfile(left: Profile, right: Profile): boolean {
+  return left.id === right.id
+    && left.store === right.store
+    && left.bindingEpoch === right.bindingEpoch
+    && left.anchor === right.anchor
+    && left.run === right.run
 }
 
 export class MemoryConfirmation implements Confirmation {
@@ -754,7 +776,9 @@ export class MemoryConfirmation implements Confirmation {
   readonly profile: Profile
   readonly key: WorkspaceKey
   readonly actor: Id
-  readonly originRef: OriginRef
+  readonly host: MemoryHostContext
+  readonly lease: Lease
+  readonly nowMonoMs: () => number
   readonly references: MemoryEditReferencePort
   readonly plans = new Map<string, MemoryPlanRecord>()
   readonly tokens = new Map<string, Id>()
@@ -764,20 +788,18 @@ export class MemoryConfirmation implements Confirmation {
   approvalCount = 0
   private nowProvider: (() => number) | undefined
   private readonly usedNonces = new Set<string>()
-  private readonly trustedInteractions = new Map<string, Id | undefined>()
+  private readonly trustedInteractions = new Map<string, { id: Id; digest: Hash }>()
   private interactionCounter = 0
   private tokenCounter = 0
 
-  constructor(state: MemoryWorkspaceState, options: MemoryConfirmationOptions = {}) {
+  constructor(state: MemoryWorkspaceState, options: MemoryConfirmationOptions) {
     this.state = state
     this.key = options.key ?? MEMORY_KEY
-    this.profile = options.profile ?? memoryProfile()
+    this.profile = cloneMemoryProfile(options.profile ?? memoryProfile())
     this.actor = options.actor ?? state.actor
-    this.originRef = options.origin ?? {
-      session: MEMORY_SESSION_ID,
-      epoch: MEMORY_SESSION_EPOCH,
-      hostRun: state.version.hostRun,
-    }
+    this.host = options.host
+    this.lease = options.lease
+    this.nowMonoMs = options.nowMonoMs
     this.references = options.references ?? new MemoryEditReferencePort()
     this.ttlMs = options.ttlMs ?? 60_000
     this.clockMs = MEMORY_NOW_MS
@@ -796,14 +818,15 @@ export class MemoryConfirmation implements Confirmation {
     this.clockMs += ms
   }
 
-  issueInteraction(planId?: Id): Opaque {
+  issueInteraction(planId: Id): Opaque {
     this.interactionCounter += 1
     const token = asOpaque(`interaction:${this.interactionCounter}`)
-    this.trustedInteractions.set(token, planId)
+    const plan = this.plans.get(planId)?.plan
+    if (plan) this.trustedInteractions.set(token, { id: plan.id, digest: plan.digest })
     return token
   }
 
-  trustInteraction(planId?: Id): Opaque {
+  trustInteraction(planId: Id): Opaque {
     return this.issueInteraction(planId)
   }
 
@@ -811,72 +834,112 @@ export class MemoryConfirmation implements Confirmation {
     return this.plans.get(planId)
   }
 
-  private originOf(change: Change): OriginRef {
-    if ('origin' in change) return change.origin
-    return this.originRef
+  live(b: Budget, expected?: OriginRef): Result<Origin> {
+    const ready = checkBudget(b, this.nowMonoMs)
+    if (!ready.ok) return ready
+    const lease = this.lease.assertHeld()
+    if (!lease.ok) return lease
+    const profile = this.host.profile(this.host.run)
+    if (!profile.ok) return profile
+    const origin = this.host.origin(this.host.live, this.host.sessionId)
+    if (!origin.ok) return origin
+    const current = origin.value
+    if (!sameMemoryProfile(profile.value, this.profile)
+      || current.agent !== this.actor || !workspaceKeyEquals(current.key, this.key)
+      || current.session !== this.host.sessionId
+      || current.hostRun !== profile.value.run || current.key.store !== this.lease.store
+      || profile.value.store !== this.lease.store || profile.value.store !== this.key.store
+      || this.key.store !== this.lease.store
+      || (expected && (current.session !== expected.session
+        || current.epoch !== expected.epoch || current.hostRun !== expected.hostRun))) {
+      return fail('session-stale', 'the Host binding has changed')
+    }
+    return origin
+  }
+
+  private draft(change: Change, planId: Id, origin: OriginRef) {
+    const target = targetOf(change)
+    if (!target) return fail('invalid-ref', 'the change has no target')
+    const edit = 'edit' in change ? this.references.resolve(change.edit) : undefined
+    if ('edit' in change && edit?.kind !== change.kind) return fail('invalid-ref', 'unknown edit')
+    const candidate = 'candidate' in change ? this.state.geometryOf(change.candidate) : undefined
+    if ('candidate' in change && !candidate) return fail('invalid-ref', 'unknown candidate')
+    const member = 'member' in change ? change.member : edit?.member
+    const current = this.state.records(this.key).find(row => row.membership.memberId === member)
+    const beforeAccess = current?.grant.access ?? null
+    const afterAccess = 'access' in change ? change.access : edit ? beforeAccess : null
+    const detail = candidate?.canonical ?? (edit ? canonicalJson(edit) : current?.membership.spelling ?? target)
+    return buildPlanDraft({
+      planId, target, profile: this.profile,
+      operation: change.kind, actor: this.actor, origin, key: this.key,
+      beforeAccess, afterAccess, version: cloneStamp(this.state.version),
+      anchor: candidate || current ? sha256Hex(canonicalJson(candidate ?? current)) : null,
+      selectionBoundary: 'selection' in change ? sha256Hex(change.selection) : null,
+      consequences: [change.kind + ' root change'],
+      summary: [change.kind, detail, this.key.primarySpelling, beforeAccess ?? 'none', afterAccess ?? 'none'],
+    })
+  }
+
+  private recheck(record: MemoryPlanRecord, b: Budget): Result<true> {
+    if (record.plan.version.gen !== this.state.version.gen) {
+      return fail('authority-changed', 'the generation changed')
+    }
+    const origin = this.live(b, record.canonical.origin)
+    if (!origin.ok) return origin
+    const rebuilt = this.draft(record.change, record.plan.id, origin.value)
+    if (!rebuilt.ok || !verifyPlanDigest(record.plan, rebuilt.value.canonical)
+      || !verifyPlanDigest(record.plan, record.canonical)) {
+      return fail('plan-mismatch', 'the Owner plan or concrete target changed')
+    }
+    return checkBudget(b, this.nowMonoMs)
   }
 
   async propose(change: Change, b: Budget): Promise<Result<Plan>> {
-    if (b.signal.aborted) return fail('cancelled', 'the operation was cancelled')
-    let beforeAccess: Access | null = null
-    let afterAccess: Access | null = null
-    if (change.kind === 'add') {
-      afterAccess = change.access
-    } else if (change.kind === 'access') {
-      const current = this.state.classify(this.key).find(row => row.id === change.member)
-      beforeAccess = current?.access ?? null
-      afterAccess = change.access
-    }
+    const origin = this.live(b, 'origin' in change ? change.origin : undefined)
+    if (!origin.ok) return origin
     this.proposalCount += 1
     const planId = this.state.nextId()
-    const draft = buildPlanDraft({
-      planId,
-      operation: change.kind,
-      actor: this.actor,
-      origin: this.originOf(change),
-      key: this.key,
-      beforeAccess,
-      afterAccess,
-      version: cloneStamp(this.state.version),
-      consequences: [`${change.kind} root change`],
-      summary: [`${change.kind} additional root`],
-    })
+    const draft = this.draft(change, planId, origin.value)
     if (!draft.ok) return draft
     const record: MemoryPlanRecord = {
       plan: draft.value.plan,
       canonical: draft.value.canonical,
-      change,
+      change: structuredClone(change),
       binding: null,
       token: null,
       consumed: false,
     }
     this.plans.set(draft.value.plan.id, record)
-    return ok(draft.value.plan)
+    return ok(structuredClone(draft.value.plan))
   }
 
   async approve(planId: Id, interaction: Opaque, b: Budget): Promise<Result<Opaque>> {
-    if (b.signal.aborted) return fail('cancelled', 'the operation was cancelled')
+    const ready = checkBudget(b, this.nowMonoMs)
+    if (!ready.ok) return ready
     const record = this.plans.get(planId)
     if (record === undefined) return fail('plan-not-found', 'the plan is not known to this confirmation port')
     if (!this.trustedInteractions.has(interaction)) {
       return fail('capability-invalid', 'the interaction token was not issued by a trusted interaction')
     }
     const boundPlan = this.trustedInteractions.get(interaction)
-    if (boundPlan !== undefined && boundPlan !== planId) {
+    if (boundPlan?.id !== planId || boundPlan.digest !== record.plan.digest) {
       return fail('capability-invalid', 'the interaction token is bound to a different plan')
     }
     this.trustedInteractions.delete(interaction)
     if (record.binding !== null || record.token !== null) {
       return fail('capability-used', 'the plan has already been approved')
     }
+    const checked = this.recheck(record, b)
+    if (!checked.ok) return checked
     const expiresAt = new Date(this.nowMs() + this.ttlMs).toISOString()
     const target = targetOf(record.change)
     const binding = createConfirmationBinding({
       plan: record.plan,
+      canonical: record.canonical,
       profile: this.profile,
       generation: this.state.version.gen,
       operation: record.change.kind,
-      ...(target === undefined ? {} : { target }),
+      target,
       expiresAt,
       nonce: this.state.nextId(),
     })
@@ -891,7 +954,8 @@ export class MemoryConfirmation implements Confirmation {
   }
 
   async submit(planId: Id, token: Opaque, request: Id, b: Budget): Promise<Result<Receipt>> {
-    if (b.signal.aborted) return fail('cancelled', 'the operation was cancelled')
+    const ready = checkBudget(b, this.nowMonoMs)
+    if (!ready.ok) return ready
     const record = this.plans.get(planId)
     if (record === undefined) return fail('plan-not-found', 'the plan is not known to this confirmation port')
     const tokenPlan = this.tokens.get(token)
@@ -905,23 +969,35 @@ export class MemoryConfirmation implements Confirmation {
     if (binding === null) {
       return fail('capability-invalid', 'the plan has not been approved')
     }
+    const live = this.live(b, record.canonical.origin)
+    if (!live.ok) return live
+    if (record.plan.version.gen !== this.state.version.gen) return fail('authority-changed', 'the generation changed')
+    if (this.state.receiptsByRequest.has(request)) {
+      const previous = this.state.receiptFor(this.actor, request)
+      return previous?.digest === record.plan.digest
+        ? ok(previous)
+        : fail('request-conflict', 'this request was already used for another plan')
+    }
     const consumed = record.consumed || this.usedNonces.has(binding.nonce)
     const now = new Date(this.nowMs()).toISOString()
     const target = targetOf(record.change)
     const validation = validateConfirmationSubmission({
       binding,
       plan: record.plan,
+      canonical: record.canonical,
       profile: this.profile,
       store: this.profile.store,
       generation: this.state.version.gen,
       operation: record.change.kind,
-      ...(target === undefined ? {} : { target }),
+      target,
       now,
       consumed,
     })
     if (!validation.ok) {
       return fail(validation.error.code, validation.error.message)
     }
+    const checked = this.recheck(record, b)
+    if (!checked.ok) return checked
     const applied = this.applyChange(record.change)
     if (!applied.ok) return applied
     record.consumed = true
@@ -971,13 +1047,15 @@ export class MemoryConfirmation implements Confirmation {
         const validated = validateAccessChange(current, change.access)
         if (!validated.ok) return fail(validated.error.code, validated.error.message)
         const record = workspace.records[index]!
-        const base = baseRecord(record)
-        const recordedPath = current.recordedPath
-        const updated: StoredRootRecord = {
-          ...base,
-          ...(recordedPath === undefined ? {} : grantFields(validated.value.access, recordedPath)),
-          skillsEnabled: validated.value.access !== 'read-only',
-          path: record.path,
+        const updated: RootAggregate = {
+          root: record.root,
+          membership: { ...record.membership, skillsEnabled: validated.value.access !== 'read-only' },
+          grant: {
+            ...record.grant,
+            access: validated.value.access,
+            grantEpoch: asU64(String(BigInt(record.grant.grantEpoch) + 1n)),
+            incarnation: this.state.nextId(),
+          },
         }
         const next = [...workspace.records]
         next[index] = updated
@@ -1045,30 +1123,21 @@ export class MemoryConfirmation implements Confirmation {
     if (reviveIndex !== -1) {
       const oldRow = classified[reviveIndex]!
       const oldRecord = workspace.records[reviveIndex]!
-      const base = baseRecord(oldRecord)
-      const revised: StoredRootRecord = {
-        ...base,
-        path: canonical,
-        ...grantFields(change.access, canonical),
+      const revised = this.state.aggregate(this.key, {
+        ...oldRecord.membership,
+        id: oldRecord.membership.memberId,
+        canonical,
+        access: change.access,
         ...(oldRow.access !== change.access ? { skillsEnabled: change.access !== 'read-only' } : {}),
         addedAt: this.state.timestamp,
-      }
+      }, reviveIndex)
       const next = [...workspace.records]
       next[reviveIndex] = revised
       this.state.setRecords(this.key, next)
-      this.state.seedObservationForPath(oldRecord.id, canonical)
+      this.state.seedObservationForPath(oldRecord.membership.memberId, canonical)
       return ok(true)
     }
-    const id = this.state.nextId()
-    const record: StoredRootRecord = {
-      id,
-      path: canonical,
-      ...grantFields(change.access, canonical),
-      skillsEnabled: change.access !== 'read-only',
-      addedAt: this.state.timestamp,
-    }
-    this.state.setRecords(this.key, [...workspace.records, record])
-    this.state.seedObservationForPath(id, canonical)
+    this.state.seedRoot(this.key, { canonical, access: change.access })
     return ok(true)
   }
 
@@ -1089,37 +1158,37 @@ export class MemoryConfirmation implements Confirmation {
       case 'alias': {
         const normalized = normalizeRootAlias(edit.alias)
         if (!normalized.ok) return normalized
-        const { alias: _previousAlias, ...rest } = record
+        const { alias: _previousAlias, ...rest } = record.membership
         void _previousAlias
-        const updated: StoredRootRecord = normalized.value === undefined
+        const updated = normalized.value === undefined
           ? rest
           : { ...rest, alias: normalized.value }
         const next = [...workspace.records]
-        next[index] = updated
+        next[index] = { ...record, membership: updated }
         this.state.setRecords(this.key, next)
         return ok(true)
       }
       case 'alias-id': {
         const taken = workspace.records
           .filter((_, position) => position !== index)
-          .map(row => (typeof row.aliasId === 'string' ? row.aliasId : ''))
+          .map(row => (row.membership.aliasId ?? ''))
           .filter(value => value !== '')
         const validated = validateRootAliasId(edit.aliasId, taken)
         if (!validated.ok) return validated
-        const { aliasId: _previousAliasId, ...rest } = record
+        const { aliasId: _previousAliasId, ...rest } = record.membership
         void _previousAliasId
-        const updated: StoredRootRecord = { ...rest, aliasId: validated.value }
+        const updated = { ...rest, aliasId: validated.value }
         const next = [...workspace.records]
-        next[index] = updated
+        next[index] = { ...record, membership: updated }
         this.state.setRecords(this.key, next)
         return ok(true)
       }
       case 'skills': {
         const validated = validateRootSkillsEnabled(edit.skillsEnabled)
         if (!validated.ok) return validated
-        const updated: StoredRootRecord = { ...record, skillsEnabled: validated.value }
+        const updated = { ...record.membership, skillsEnabled: validated.value }
         const next = [...workspace.records]
-        next[index] = updated
+        next[index] = { ...record, membership: updated }
         this.state.setRecords(this.key, next)
         return ok(true)
       }
@@ -1128,7 +1197,7 @@ export class MemoryConfirmation implements Confirmation {
         const remaining = workspace.records.filter((_, position) => position !== index)
         let insertAt = remaining.length
         if (edit.before !== null) {
-          const anchor = remaining.findIndex(row => row.id === edit.before)
+          const anchor = remaining.findIndex(row => row.membership.memberId === edit.before)
           if (anchor === -1) {
             return fail('not-found', `no registered root matches id "${edit.before}"`)
           }
@@ -1155,6 +1224,7 @@ export type MemoryApplicationOptions = {
   limit?: number
   ttlMs?: number
   now?: () => number
+  nowMonoMs?: () => number
   protectedPaths?: readonly ProtectedBoundary[]
 }
 
@@ -1171,7 +1241,7 @@ export interface MemoryApplication {
   budget: Budget
   deps: RootManagementDependencies
   session(): RootManagementSession
-  interaction(planId?: Id): Opaque
+  interaction(planId: Id): Opaque
   candidate(canonical: string, options?: { exists?: boolean; isDirectory?: boolean }): Opaque
   rotate(): RootManagementSession
   disposeSession(): void
@@ -1182,11 +1252,11 @@ export interface MemoryApplication {
 /** Build one deterministic wired stack of memory ports and use-case dependencies. */
 export function createMemoryApplication(options: MemoryApplicationOptions = {}): MemoryApplication {
   const key = options.key ?? MEMORY_KEY
-  const profile = options.profile ?? {
+  const profile = cloneMemoryProfile(options.profile ?? {
     ...memoryProfile(),
     store: key.store,
     run: MEMORY_RUN_ID,
-  }
+  })
   const state = new MemoryWorkspaceState({
     actor: options.actor ?? MEMORY_AGENT_ID,
     ...(options.platform === undefined ? {} : { platform: options.platform }),
@@ -1204,23 +1274,47 @@ export function createMemoryApplication(options: MemoryApplicationOptions = {}):
   const storage = new MemoryRegistryStorage(state)
   const references = new MemoryEditReferencePort()
   const hostOrigin = host.currentOrigin
-  const originRef: OriginRef = {
-    session: hostOrigin.session,
-    epoch: hostOrigin.epoch,
-    hostRun: hostOrigin.hostRun,
-  }
+  const controller = new AbortController()
+  const budget: Budget = { signal: controller.signal, deadlineMonoMs: Number.POSITIVE_INFINITY }
+  const nowMonoMs = options.nowMonoMs ?? (() => 0)
+  // Fixture setup stands in for election. A single Lease lives through Owner shutdown.
+  const elected = leases.elect(profile, budget)
+  if (!elected.ok) throw new Error(elected.error.code)
+  const lease = elected.value
   const confirmation = new MemoryConfirmation(state, {
-    profile,
-    key,
-    actor: state.actor,
-    origin: originRef,
-    references,
+    profile: cloneMemoryProfile(profile), key, actor: state.actor, host, lease, nowMonoMs, references,
     ...(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
   })
-  const controller = new AbortController()
-  const budget: Budget = { signal: controller.signal, deadlineMonoMs: Number.POSITIVE_INFINITY }
-  const deps: RootManagementDependencies = { host, storage, leases, confirmation, references }
+  const displayed = new Map<Id, Plan>()
+  const deps: RootManagementDependencies = {
+    host, references, nowMonoMs,
+    authority: {
+      async list(origin, b) {
+        const live = confirmation.live(b, origin)
+        if (!live.ok) return live
+        return storage.read(live.value.key, lease)
+      },
+      async receipt(origin, request, b) {
+        const live = confirmation.live(b, origin)
+        if (!live.ok) return live
+        return storage.receipt(lease, live.value.agent, request)
+      },
+      async propose(change, b) {
+        const plan = await confirmation.propose(change, b)
+        if (plan.ok) displayed.set(plan.value.id, structuredClone(plan.value))
+        return plan
+      },
+      matchesPlan(plan) {
+        const expected = displayed.get(plan.id)
+        return expected && expected.digest === plan.digest && sameStamp(expected.version, plan.version)
+          && canonicalJson(expected.summary) === canonicalJson(plan.summary)
+          ? ok(true) : fail('plan-mismatch', 'the displayed plan differs from the proposal')
+      },
+      approve: (id, interaction, b) => confirmation.approve(id, interaction, b),
+      submit: (id, token, request, b) => confirmation.submit(id, token, request, b),
+    },
+  }
   const currentPreRoot = options.primaryRoot
   const origin: Origin = currentPreRoot === undefined
     ? { ...hostOrigin }

@@ -18,6 +18,10 @@ function literal(source, name) {
 
 export function loadSupportMatrix(root = process.cwd()) {
   gitTree(root, HISTORICAL_COMMIT)
+  return readSupportVersions(root)
+}
+
+export function readSupportVersions(root) {
   const dsh = readFileSync(join(root, 'src/compat/dsh-version.ts'), 'utf8')
   const review = readFileSync(join(root, 'src/compat/auto-review-contract.ts'), 'utf8')
   return {
@@ -80,12 +84,11 @@ export function validateTargetExclusions(item) {
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-export function expandMatrix({ root = process.cwd(), model, certification, cases, stage }) {
-  const matrix = loadSupportMatrix(root)
+export function expandMatrix({ root = process.cwd(), model, certification, cases, stage, matrix = loadSupportMatrix(root) }) {
   const issues = []
   const issue = message => issues.push(message)
-  if (stage?.frozenDenominators?.cases !== cases.length) issue('case denominator drift')
-  if (stage?.frozenDenominators?.certificationTargets !== certification.targets.length) issue('certification target denominator drift')
+  if (stage?.frozenDenominators && stage.frozenDenominators.cases !== cases.length) issue('case denominator drift')
+  if (stage?.frozenDenominators && stage.frozenDenominators.certificationTargets !== certification.targets.length) issue('certification target denominator drift')
   if (new Set(model.axes.backends).size !== model.axes.backends.length) issue('duplicate backend axis')
   for (const backend of model.axes.backends) if (!/^[a-z][a-z0-9-]*$/.test(backend)) issue('unknown backend axis ' + backend)
   if (model.axes.versions.includes('support-matrix') === false) issue('missing support-matrix axis')
@@ -125,6 +128,13 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
     for (const version of versions) {
       if (version.startsWith('tui:')) {
         const tuiVersion = version.slice(4)
+        if (!item.targets?.length) {
+          const key = [item.id, 'null', version, caps.join(','), [...backendCapabilities(item)].sort().join(',')].join('|')
+          if (seen.has(key)) issue(item.id + ': duplicate expansion ' + key)
+          seen.add(key)
+          expanded.push({ caseId: item.id, version, targetId: null, capabilities: caps, backendCapabilities: backendCapabilities(item), axes: applicable, status: 'NOT_RUN' })
+          continue
+        }
         const targets = certification.targets.filter(target => item.targets?.includes(target.id) && (target.dshVersion === tuiVersion || target.dshVersion === version) && intersects(applicable.modes, target.modes) &&
           (!caps.includes('ssh') || target.backends.some(backend => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend))) &&
           (!applicable.hosts || applicable.hosts.includes(target.host)) && (!applicable.platforms || applicable.platforms.includes(target.platform)) &&
@@ -141,7 +151,11 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
       if (caps.includes('ssh') && !matrix.ssh.includes(version)) continue
       if (caps.includes('autoReview') && !matrix.autoReview.includes(version)) continue
       if (caps.includes('ops') && !OPS_RELEASE.test(version)) continue
-      const targetUniverse = item.targets?.length ? certification.targets.filter(target => item.targets.includes(target.id)) : certification.targets
+      if (!item.targets?.length) {
+        expanded.push({ caseId: item.id, version, targetId: null, capabilities: caps, backendCapabilities: backendCapabilities(item), axes: applicable, status: 'NOT_RUN' })
+        continue
+      }
+      const targetUniverse = certification.targets.filter(target => item.targets.includes(target.id))
       const targets = targetUniverse.filter(target => (target.dshVersion === 'dsh-' + version || target.dshVersion === 'support-matrix') && intersects(applicable.modes, target.modes) &&
         (!caps.includes('ssh') || target.backends.some(backend => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend))) &&
         (!applicable.hosts || applicable.hosts.includes(target.host)) &&

@@ -11,8 +11,10 @@
 import {
   isAbsolutePath,
   isLosslessText,
+  isSha256Hex,
   parseCanonicalU64,
   validateRootLimit,
+  workspaceKeyEquals,
   type Hash as DomainHash,
   type Id as DomainId,
   type StoreId as DomainStoreId,
@@ -20,10 +22,10 @@ import {
 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Access,
-  AuthorityLease,
+  AuthorityFacade,
   Budget,
   Change,
-  Confirmation,
+  Origin,
   EditReferencePort,
   Hash,
   HostContext,
@@ -34,7 +36,6 @@ import type {
   Plan,
   Profile,
   Receipt,
-  RegistryStorage,
   Result,
   RootEdit,
   Stamp,
@@ -619,6 +620,8 @@ export type CanonicalPlanPayload = {
   domain: 'multi-root-workspace.plan.v1'
   planId: Id
   operation: Change['kind']
+  target: Opaque
+  profile: Profile
   actor: Id
   origin: OriginRef
   key: Key
@@ -628,11 +631,14 @@ export type CanonicalPlanPayload = {
   version: Stamp
   selectionBoundary: Hash | null
   consequences: readonly string[]
+  summary: readonly string[]
 }
 
 export type PlanDraftInput = {
   planId: Id
   operation: Change['kind']
+  target: Opaque
+  profile: Profile
   actor: Id
   origin: OriginRef
   key: Key
@@ -666,14 +672,27 @@ function cloneKey(key: Key): Key {
   return { store: key.store, primarySpelling: key.primarySpelling }
 }
 
+function cloneProfile(profile: Profile): Profile {
+  return {
+    id: profile.id,
+    store: profile.store,
+    bindingEpoch: profile.bindingEpoch,
+    anchor: profile.anchor,
+    run: profile.run,
+  }
+}
+
 /** Normalize a plan draft into the exact canonical payload that is digested. */
 export function canonicalPlanPayload(
-  input: PlanDraftInput | Omit<PlanDraftInput, 'summary'>,
+  input: PlanDraftInput,
 ): CanonicalPlanPayload {
   return {
     domain: 'multi-root-workspace.plan.v1',
     planId: input.planId,
     operation: input.operation,
+    target: input.target,
+    profile: cloneProfile(input.profile),
+    summary: [...input.summary],
     actor: input.actor,
     origin: cloneOrigin(input.origin),
     key: cloneKey(input.key),
@@ -687,7 +706,7 @@ export function canonicalPlanPayload(
 }
 
 /** Digest one canonical plan payload. */
-export function computePlanDigest(input: PlanDraftInput | Omit<PlanDraftInput, 'summary'>): Hash {
+export function computePlanDigest(input: PlanDraftInput): Hash {
   return sha256Hex(canonicalJson(canonicalPlanPayload(input)))
 }
 
@@ -712,11 +731,137 @@ function u64Field(value: unknown, field: string): Result<U64> {
   return ok(parsed.value as DomainU64 as U64)
 }
 
+function hashField(value: unknown, field: string): Result<Hash> {
+  if (typeof value !== 'string' || !isSha256Hex(value)) {
+    return fail('capability-invalid', `${field} must be a lowercase SHA-256 hash`)
+  }
+  return ok(value as DomainHash as Hash)
+}
+
+function isHashString(value: unknown): value is Hash {
+  return typeof value === 'string' && isSha256Hex(value)
+}
+
+function isCanonicalU64(value: unknown): value is U64 {
+  return typeof value === 'string' && parseCanonicalU64(value).ok
+}
+
+function isNonEmptyLossless(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && isLosslessText(value)
+}
+
+function isAccessValue(value: unknown): value is Access {
+  return value === 'inherit' || value === 'read-only' || value === 'read-write'
+}
+
+function isStampShape(value: unknown): value is Stamp {
+  return isRecord(value)
+    && isNonEmptyLossless(value.hostRun)
+    && isHashString(value.composition)
+    && isCanonicalU64(value.compositionEpoch)
+    && isCanonicalU64(value.capabilityEpoch)
+    && isCanonicalU64(value.registration)
+    && isCanonicalU64(value.gen)
+    && isCanonicalU64(value.rev)
+    && Array.isArray(value.incarnations)
+    && value.incarnations.every(isNonEmptyLossless)
+}
+
+function isProfileShape(value: unknown): value is Profile {
+  return isRecord(value)
+    && isNonEmptyLossless(value.id)
+    && isNonEmptyLossless(value.store)
+    && isCanonicalU64(value.bindingEpoch)
+    && isHashString(value.anchor)
+    && isNonEmptyLossless(value.run)
+}
+
+function isOriginRefShape(value: unknown): value is OriginRef {
+  return isRecord(value)
+    && isNonEmptyLossless(value.session)
+    && isNonEmptyLossless(value.epoch)
+    && isNonEmptyLossless(value.hostRun)
+}
+
+function isKeyShape(value: unknown): value is Key {
+  return isRecord(value)
+    && isNonEmptyLossless(value.store)
+    && isNonEmptyLossless(value.primarySpelling)
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  if (!isRecord(value)) return false
+  const actual = Object.keys(value)
+  if (actual.length !== keys.length) return false
+  return keys.every(key => Object.prototype.hasOwnProperty.call(value, key))
+}
+
+function isCanonicalPlanPayloadShape(value: unknown): value is CanonicalPlanPayload {
+  if (!isRecord(value)) return false
+  if (!hasExactKeys(value, [
+    'domain', 'planId', 'operation', 'target', 'profile', 'actor', 'origin', 'key',
+    'beforeAccess', 'afterAccess', 'anchor', 'version', 'selectionBoundary', 'consequences', 'summary',
+  ])) {
+    return false
+  }
+  if (value.domain !== 'multi-root-workspace.plan.v1') return false
+  if (!isNonEmptyLossless(value.planId) || !isOperationKind(value.operation) || !isNonEmptyLossless(value.target)) {
+    return false
+  }
+  if (!isProfileShape(value.profile) || !isNonEmptyLossless(value.actor)
+    || !isOriginRefShape(value.origin) || !isKeyShape(value.key)) {
+    return false
+  }
+  if (!hasExactKeys(value.profile as unknown as Record<string, unknown>, ['id', 'store', 'bindingEpoch', 'anchor', 'run'])
+    || !hasExactKeys(value.origin as unknown as Record<string, unknown>, ['session', 'epoch', 'hostRun'])
+    || !hasExactKeys(value.key as unknown as Record<string, unknown>, ['store', 'primarySpelling'])
+    || !hasExactKeys(value.version as unknown as Record<string, unknown>, [
+      'hostRun', 'composition', 'compositionEpoch', 'capabilityEpoch', 'registration', 'gen', 'rev', 'incarnations',
+    ])) {
+    return false
+  }
+  if (!(value.beforeAccess === null || isAccessValue(value.beforeAccess))) return false
+  if (!(value.afterAccess === null || isAccessValue(value.afterAccess))) return false
+  if (!(value.anchor === null || isHashString(value.anchor))) return false
+  if (!isStampShape(value.version)) return false
+  if (!(value.selectionBoundary === null || isHashString(value.selectionBoundary))) return false
+  if (!Array.isArray(value.consequences)
+    || !value.consequences.every(item => typeof item === 'string' && isLosslessText(item))) {
+    return false
+  }
+  if (!Array.isArray(value.summary) || value.summary.length === 0
+    || !value.summary.every(isNonEmptyLossless)) {
+    return false
+  }
+  return true
+}
+
+function validateProfile(value: unknown): Result<Profile> {
+  if (!isRecord(value)) return fail('capability-invalid', 'profile must be an object')
+  const id = textField(value.id, 'profile.id')
+  if (!id.ok) return id
+  const store = textField(value.store, 'profile.store')
+  if (!store.ok) return store
+  const bindingEpoch = u64Field(value.bindingEpoch, 'profile.bindingEpoch')
+  if (!bindingEpoch.ok) return bindingEpoch
+  const anchor = hashField(value.anchor, 'profile.anchor')
+  if (!anchor.ok) return anchor
+  const run = textField(value.run, 'profile.run')
+  if (!run.ok) return run
+  return ok({
+    id: id.value as DomainId as Id,
+    store: store.value as DomainStoreId,
+    bindingEpoch: bindingEpoch.value,
+    anchor: anchor.value,
+    run: run.value as DomainId as Id,
+  })
+}
+
 function validateStamp(value: unknown): Result<Stamp> {
   if (!isRecord(value)) return fail('capability-invalid', 'version must be an object')
   const hostRun = textField(value.hostRun, 'version.hostRun')
   if (!hostRun.ok) return hostRun
-  const composition = textField(value.composition, 'version.composition')
+  const composition = hashField(value.composition, 'version.composition')
   if (!composition.ok) return composition
   const compositionEpoch = u64Field(value.compositionEpoch, 'version.compositionEpoch')
   if (!compositionEpoch.ok) return compositionEpoch
@@ -739,7 +884,7 @@ function validateStamp(value: unknown): Result<Stamp> {
   }
   return ok({
     hostRun: hostRun.value as DomainId as Id,
-    composition: composition.value as DomainHash as Hash,
+    composition: composition.value,
     compositionEpoch: compositionEpoch.value,
     capabilityEpoch: capabilityEpoch.value,
     registration: registration.value,
@@ -773,6 +918,14 @@ export function buildPlanDraft(input: PlanDraftInput): Result<PlanDraft> {
   if (!primarySpelling.ok) return primarySpelling
   const version = validateStamp(input.version)
   if (!version.ok) return version
+  const target = textField(input.target, 'target')
+  if (!target.ok) return target
+  const profile = validateProfile(input.profile)
+  if (!profile.ok) return profile
+  if (profile.value.store !== keyStore.value || profile.value.run !== originHostRun.value
+    || version.value.hostRun !== originHostRun.value) {
+    return fail('capability-invalid', 'the plan requires a target and matching Host and workspace identities')
+  }
 
   let beforeAccess: Access | null = null
   if (input.beforeAccess !== undefined && input.beforeAccess !== null) {
@@ -788,15 +941,15 @@ export function buildPlanDraft(input: PlanDraftInput): Result<PlanDraft> {
   }
   let anchor: Hash | null = null
   if (input.anchor !== undefined && input.anchor !== null) {
-    const value = textField(input.anchor, 'anchor')
+    const value = hashField(input.anchor, 'anchor')
     if (!value.ok) return value
-    anchor = value.value as DomainHash as Hash
+    anchor = value.value
   }
   let selectionBoundary: Hash | null = null
   if (input.selectionBoundary !== undefined && input.selectionBoundary !== null) {
-    const value = textField(input.selectionBoundary, 'selectionBoundary')
+    const value = hashField(input.selectionBoundary, 'selectionBoundary')
     if (!value.ok) return value
-    selectionBoundary = value.value as DomainHash as Hash
+    selectionBoundary = value.value
   }
   const consequences: string[] = []
   if (input.consequences !== undefined) {
@@ -823,6 +976,8 @@ export function buildPlanDraft(input: PlanDraftInput): Result<PlanDraft> {
   const normalized: PlanDraftInput = {
     planId: planId.value as DomainId as Id,
     operation: input.operation,
+    target: target.value as Opaque,
+    profile: profile.value,
     actor: actor.value as DomainId as Id,
     origin: {
       session: session.value as DomainId as Id,
@@ -854,11 +1009,28 @@ export function buildPlanDraft(input: PlanDraftInput): Result<PlanDraft> {
 
 /** Verify that a plan carries the digest and identity of a canonical payload. */
 export function verifyPlanDigest(plan: Plan, canonical: CanonicalPlanPayload): boolean {
-  return plan.digest === sha256Hex(canonicalJson(canonical)) && plan.id === canonical.planId
+  if (!isRecord(plan) || !isRecord(canonical)) return false
+  if (!isCanonicalPlanPayloadShape(canonical)) return false
+  if (!isNonEmptyLossless(plan.id) || !isHashString(plan.digest)) return false
+  if (!isStampShape(plan.version)) return false
+  if (!Array.isArray(plan.summary) || !plan.summary.every(isNonEmptyLossless)) return false
+  if (plan.id !== canonical.planId) return false
+  if (!sameStamp(plan.version, canonical.version)) return false
+  if (plan.summary.length !== canonical.summary.length) return false
+  if (!plan.summary.every((line, index) => line === canonical.summary[index])) return false
+  let digest: string
+  try {
+    digest = sha256Hex(canonicalJson(canonical))
+  } catch {
+    return false
+  }
+  return plan.digest === digest
 }
 
 /** Exact equality of two run stamps, including incarnation order. */
 export function sameStamp(a: Stamp, b: Stamp): boolean {
+  if (!isRecord(a) || !isRecord(b)) return false
+  if (!Array.isArray(a.incarnations) || !Array.isArray(b.incarnations)) return false
   return a.hostRun === b.hostRun
     && a.composition === b.composition
     && a.compositionEpoch === b.compositionEpoch
@@ -877,7 +1049,7 @@ export type ConfirmationBinding = {
   store: StoreId
   generation: U64
   operation: Change['kind']
-  target?: Opaque
+  target: Opaque
   expiresAt: string
   nonce: Id
 }
@@ -888,13 +1060,40 @@ function validDateMillis(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-/** Bind an approved plan to its profile, store, generation, operation and target. */
-export function createConfirmationBinding(input: {
-  plan: Plan
+function matchesPlanScope(input: {
+  canonical: CanonicalPlanPayload
   profile: Profile
   generation: U64
   operation: Change['kind']
-  target?: Opaque
+  target: Opaque
+}): boolean {
+  if (!isRecord(input)) return false
+  const { canonical, profile } = input
+  if (!isRecord(canonical) || !isRecord(profile) || !isProfileShape(profile)) return false
+  if (!isStampShape(canonical.version) || !isProfileShape(canonical.profile)
+    || !isOriginRefShape(canonical.origin) || !isKeyShape(canonical.key)) {
+    return false
+  }
+  if (!isCanonicalU64(input.generation) || !isOperationKind(input.operation)
+    || !isNonEmptyLossless(input.target)) {
+    return false
+  }
+  return canonical.operation === input.operation && canonical.target === input.target
+    && canonical.version.gen === input.generation && canonical.key.store === profile.store
+    && canonical.profile.id === profile.id && canonical.profile.store === profile.store
+    && canonical.profile.run === profile.run
+    && canonical.profile.bindingEpoch === profile.bindingEpoch && canonical.profile.anchor === profile.anchor
+    && canonical.origin.hostRun === profile.run && canonical.version.hostRun === profile.run
+}
+
+/** Bind an approved plan to its profile, store, generation, operation and target. */
+export function createConfirmationBinding(input: {
+  plan: Plan
+  canonical: CanonicalPlanPayload
+  profile: Profile
+  generation: U64
+  operation: Change['kind']
+  target: Opaque
   expiresAt: string
   nonce: Id
 }): Result<ConfirmationBinding> {
@@ -905,21 +1104,27 @@ export function createConfirmationBinding(input: {
   if (!isNonEmptyText(input.nonce)) {
     return fail('capability-invalid', 'nonce must be a non-empty identifier')
   }
-  if (!isRecord(input.plan) || !isNonEmptyText(input.plan.id) || !isNonEmptyText(input.plan.digest)) {
+  if (!isRecord(input.plan) || !isNonEmptyLossless(input.plan.id) || !isHashString(input.plan.digest)
+    || !isStampShape(input.plan.version) || !Array.isArray(input.plan.summary)
+    || !input.plan.summary.every(isNonEmptyLossless)) {
     return fail('capability-invalid', 'plan identity and digest are required')
   }
-  if (!isRecord(input.profile) || !isNonEmptyText(input.profile.id) || !isNonEmptyText(input.profile.store)) {
+  if (!isProfileShape(input.profile)) {
     return fail('capability-invalid', 'profile identity and store are required')
   }
-  if (!isNonEmptyText(input.generation)) {
-    return fail('capability-invalid', 'generation must be a non-empty identifier')
+  if (!isCanonicalU64(input.generation)) {
+    return fail('capability-invalid', 'generation must be a canonical unsigned 64-bit integer')
   }
   if (!isOperationKind(input.operation)) {
     return fail('capability-invalid', 'operation must be a known change kind')
   }
-  if (input.target !== undefined && !isNonEmptyText(input.target)) {
-    return fail('capability-invalid', 'target must be a non-empty local reference when present')
+  if (!isNonEmptyText(input.target)) {
+    return fail('capability-invalid', 'target must be a non-empty local reference')
   }
+  if (!isRecord(input.canonical) || !verifyPlanDigest(input.plan, input.canonical)) {
+    return fail('plan-mismatch', 'the presented plan differs from the canonical plan')
+  }
+  if (!matchesPlanScope(input)) return fail('capability-scope-mismatch', 'the plan scope has changed')
   return ok({
     planId: input.plan.id,
     planDigest: input.plan.digest,
@@ -927,7 +1132,7 @@ export function createConfirmationBinding(input: {
     store: input.profile.store,
     generation: input.generation,
     operation: input.operation,
-    ...(input.target === undefined ? {} : { target: input.target }),
+    target: input.target,
     expiresAt: input.expiresAt,
     nonce: input.nonce,
   })
@@ -936,11 +1141,12 @@ export function createConfirmationBinding(input: {
 export type ConfirmationSubmissionInput = {
   binding: ConfirmationBinding
   plan: Plan
+  canonical: CanonicalPlanPayload
   profile: Profile
   store: StoreId
   generation: U64
   operation: Change['kind']
-  target?: Opaque
+  target: Opaque
   now: string
   consumed: boolean
 }
@@ -954,27 +1160,33 @@ export function validateConfirmationSubmission(input: ConfirmationSubmissionInpu
   if (!isRecord(rawBinding)) return fail('capability-invalid', 'confirmation binding must be an object')
   const expiresMs = validDateMillis(rawBinding.expiresAt)
   if (expiresMs === undefined) return fail('capability-invalid', 'binding expiresAt must be a valid timestamp')
-  if (!isNonEmptyText(rawBinding.planId) || !isNonEmptyText(rawBinding.planDigest)
-    || !isNonEmptyText(rawBinding.profile) || !isNonEmptyText(rawBinding.store)
-    || !isNonEmptyText(rawBinding.generation) || !isOperationKind(rawBinding.operation)
-    || !isNonEmptyText(rawBinding.nonce)
-    || (rawBinding.target !== undefined && !isNonEmptyText(rawBinding.target))) {
+  if (!isNonEmptyLossless(rawBinding.planId) || !isHashString(rawBinding.planDigest)
+    || !isNonEmptyLossless(rawBinding.profile) || !isNonEmptyLossless(rawBinding.store)
+    || !isCanonicalU64(rawBinding.generation) || !isOperationKind(rawBinding.operation)
+    || !isNonEmptyLossless(rawBinding.nonce)
+    || !isNonEmptyLossless(rawBinding.target)) {
     return fail('capability-invalid', 'confirmation binding is malformed')
   }
-  if (!isRecord(input.plan) || !isNonEmptyText(input.plan.id) || !isNonEmptyText(input.plan.digest)) {
+  if (!isRecord(input.plan) || !isNonEmptyLossless(input.plan.id) || !isHashString(input.plan.digest)
+    || !isStampShape(input.plan.version) || !Array.isArray(input.plan.summary)
+    || !input.plan.summary.every(isNonEmptyLossless)) {
     return fail('capability-invalid', 'plan identity and digest are malformed')
   }
-  if (!isRecord(input.profile) || !isNonEmptyText(input.profile.id) || !isNonEmptyText(input.profile.store)) {
+  if (!isProfileShape(input.profile)) {
     return fail('capability-invalid', 'profile identity and store are malformed')
   }
-  if (!isNonEmptyText(input.store) || !isNonEmptyText(input.generation) || !isOperationKind(input.operation)) {
+  if (!isNonEmptyLossless(input.store) || !isCanonicalU64(input.generation)
+    || !isOperationKind(input.operation)) {
     return fail('capability-invalid', 'confirmation scope is malformed')
   }
-  if (input.target !== undefined && !isNonEmptyText(input.target)) {
-    return fail('capability-invalid', 'target must be a non-empty local reference when present')
+  if (!isNonEmptyLossless(input.target)) {
+    return fail('capability-invalid', 'target must be a non-empty local reference')
   }
   if (typeof input.consumed !== 'boolean') {
     return fail('capability-invalid', 'consumed must be a boolean')
+  }
+  if (!isCanonicalPlanPayloadShape(input.canonical)) {
+    return fail('capability-invalid', 'canonical plan is malformed')
   }
   const binding = rawBinding as unknown as ConfirmationBinding
   if (input.consumed) {
@@ -984,7 +1196,8 @@ export function validateConfirmationSubmission(input: ConfirmationSubmissionInpu
   if (binding.planId !== input.plan.id) {
     return fail('capability-mismatch', 'confirmation does not match the submitted plan')
   }
-  if (binding.planDigest !== input.plan.digest) {
+  if (binding.planDigest !== input.plan.digest || !isRecord(input.canonical)
+    || !verifyPlanDigest(input.plan, input.canonical)) {
     return fail('plan-mismatch', 'confirmation was issued for a different plan digest')
   }
   if (binding.profile !== input.profile.id
@@ -992,7 +1205,7 @@ export function validateConfirmationSubmission(input: ConfirmationSubmissionInpu
     || binding.store !== input.profile.store
     || binding.generation !== input.generation
     || binding.operation !== input.operation
-    || (binding.target ?? null) !== (input.target ?? null)) {
+    || binding.target !== input.target || !matchesPlanScope(input)) {
     return fail('capability-scope-mismatch', 'confirmation scope does not match the current request')
   }
   if (nowMs >= expiresMs) {
@@ -1007,9 +1220,8 @@ export function validateConfirmationSubmission(input: ConfirmationSubmissionInpu
 
 export type RootManagementDependencies = {
   host: HostContext
-  storage: RegistryStorage
-  leases: AuthorityLease
-  confirmation: Confirmation
+  authority: AuthorityFacade
+  nowMonoMs(): number
   references?: EditReferencePort
 }
 
@@ -1020,126 +1232,136 @@ export type RootManagementSession = {
   budget: Budget
 }
 
-function cancelled<T>(): Result<T> {
-  return fail('cancelled', 'the operation was cancelled')
+/** Check before starting each step. A known commit always wins over late cancellation. */
+export function checkBudget(budget: Budget, nowMonoMs: () => number): Result<true> {
+  if (budget.signal.aborted) return fail('cancelled', 'the operation was cancelled')
+  if (!(nowMonoMs() < budget.deadlineMonoMs)) return fail('timeout', 'the operation deadline has elapsed')
+  return ok(true)
 }
 
-function budgetExhausted(budget: Budget): boolean {
-  return budget.signal.aborted
+type ResolvedOrigin = Readonly<{ origin: Origin; profile: Profile }>
+
+function sameProfileIdentity(left: Profile, right: Profile): boolean {
+  return left.id === right.id
+    && left.store === right.store
+    && left.bindingEpoch === right.bindingEpoch
+    && left.anchor === right.anchor
+    && left.run === right.run
 }
 
-async function withDisposedLease<T>(lease: { dispose(): Promise<void> }, body: () => Result<T>): Promise<Result<T>> {
-  let result: Result<T>
-  try {
-    result = body()
-  } catch (error) {
-    try {
-      await lease.dispose()
-    } catch {
-      /* keep the primary failure */
-    }
-    throw error
+function resolveOrigin(deps: RootManagementDependencies, input: RootManagementSession): Result<ResolvedOrigin> {
+  const start = checkBudget(input.budget, deps.nowMonoMs)
+  if (!start.ok) return start
+  const profile = deps.host.profile(input.run)
+  if (!profile.ok) return profile
+  const live = checkBudget(input.budget, deps.nowMonoMs)
+  if (!live.ok) return live
+  const origin = deps.host.origin(input.live, input.sessionId)
+  if (!origin.ok) return origin
+  if (origin.value.session !== input.sessionId || origin.value.hostRun !== profile.value.run
+    || origin.value.key.store !== profile.value.store) {
+    return fail('session-stale', 'the live session does not belong to the current Host and Store')
   }
-  let disposal: { error: unknown } | undefined
-  try {
-    await lease.dispose()
-  } catch (error) {
-    disposal = { error }
-  }
+  const ready = checkBudget(input.budget, deps.nowMonoMs)
+  return ready.ok ? ok({ origin: origin.value, profile: profile.value }) : ready
+}
+
+/** Queries are delivered only while the original live Session still resolves. */
+async function query<T>(
+  deps: RootManagementDependencies,
+  input: RootManagementSession,
+  read: (origin: Origin) => Task<T>,
+): Task<T> {
+  const resolved = resolveOrigin(deps, input)
+  if (!resolved.ok) return resolved
+  const result = await read(resolved.value.origin)
   if (!result.ok) return result
-  if (disposal !== undefined) throw disposal.error
+  const current = resolveOrigin(deps, input)
+  if (!current.ok) return current
+  if (!sameProfileIdentity(current.value.profile, resolved.value.profile)
+    || current.value.origin.epoch !== resolved.value.origin.epoch
+    || current.value.origin.hostRun !== resolved.value.origin.hostRun
+    || current.value.origin.agent !== resolved.value.origin.agent
+    || current.value.origin.key.store !== resolved.value.origin.key.store
+    || current.value.origin.key.primarySpelling !== resolved.value.origin.key.primarySpelling
+    || current.value.origin.policy !== resolved.value.origin.policy) {
+    return fail('session-stale', 'the session changed while the request was pending')
+  }
   return result
 }
 
-/** Resolve the session origin, acquire the authority lease and read the view. */
-export async function listRoots(
-  deps: RootManagementDependencies,
-  input: RootManagementSession,
-): Task<View> {
-  if (budgetExhausted(input.budget)) return cancelled()
-  const profile = deps.host.profile(input.run)
-  if (!profile.ok) return profile
-  if (budgetExhausted(input.budget)) return cancelled()
-  const origin = deps.host.origin(input.live, input.sessionId)
-  if (!origin.ok) return origin
-  if (budgetExhausted(input.budget)) return cancelled()
-  const acquired = await deps.leases.acquire(profile.value, input.budget)
-  if (!acquired.ok) return acquired
-  const lease = acquired.value
-  return await withDisposedLease(lease, () => {
-    if (budgetExhausted(input.budget)) return cancelled()
-    return deps.storage.read(origin.value.key, lease)
+export function listRoots(deps: RootManagementDependencies, input: RootManagementSession): Task<View> {
+  return query(deps, input, async origin => {
+    const view = await deps.authority.list(origin, input.budget)
+    if (view.ok && (!workspaceKeyEquals(view.value.key, origin.key) || view.value.version.hostRun !== origin.hostRun)) {
+      return fail('session-stale', 'the Authority returned a different workspace or Host')
+    }
+    return view
   })
 }
 
-/** Look up a previously committed receipt for this origin actor. */
-export async function getRootReceipt(
+export function getRootReceipt(
   deps: RootManagementDependencies,
   input: RootManagementSession & { request: Id },
 ): Task<Receipt | null> {
-  if (budgetExhausted(input.budget)) return cancelled()
-  const profile = deps.host.profile(input.run)
-  if (!profile.ok) return profile
-  if (budgetExhausted(input.budget)) return cancelled()
-  const origin = deps.host.origin(input.live, input.sessionId)
-  if (!origin.ok) return origin
-  if (budgetExhausted(input.budget)) return cancelled()
-  const acquired = await deps.leases.acquire(profile.value, input.budget)
-  if (!acquired.ok) return acquired
-  const lease = acquired.value
-  return await withDisposedLease(lease, () => {
-    if (budgetExhausted(input.budget)) return cancelled()
-    return deps.storage.receipt(lease, origin.value.agent, input.request)
+  return query(deps, input, async origin => {
+    const receipt = await deps.authority.receipt(origin, input.request, input.budget)
+    if (receipt.ok && receipt.value && receipt.value.request !== input.request) {
+      return fail('request-conflict', 'the receipt belongs to another request')
+    }
+    return receipt
   })
 }
 
-/** Validate a root command and ask the confirmation port to plan it. */
 export async function proposeRootCommand(
   deps: RootManagementDependencies,
   input: RootManagementSession & { command: RootCommand },
 ): Task<Plan> {
-  if (budgetExhausted(input.budget)) return cancelled()
-  const origin = deps.host.origin(input.live, input.sessionId)
-  if (!origin.ok) return origin
-  const originRef: OriginRef = {
-    session: origin.value.session,
-    epoch: origin.value.epoch,
-    hostRun: origin.value.hostRun,
-  }
-  const command = validateRootCommand(input.command)
-  if (!command.ok) return command
-  const change = commandToChange(command.value, originRef, deps.references)
-  if (!change.ok) return change
-  if (budgetExhausted(input.budget)) return cancelled()
-  return await deps.confirmation.propose(change.value, input.budget)
+  return query(deps, input, async origin => {
+    const command = validateRootCommand(input.command)
+    if (!command.ok) return command
+    const change = commandToChange(command.value, cloneOrigin(origin), deps.references)
+    if (!change.ok) return change
+    const ready = checkBudget(input.budget, deps.nowMonoMs)
+    if (!ready.ok) return ready
+    return deps.authority.propose(change.value, input.budget)
+  })
 }
 
-/** Ask for the trusted interaction confirmation token for a plan. */
 export async function approveRootPlan(
   deps: RootManagementDependencies,
   input: { planId: Id; interaction: Opaque; budget: Budget },
 ): Task<Opaque> {
-  if (budgetExhausted(input.budget)) return cancelled()
-  return await deps.confirmation.approve(input.planId, input.interaction, input.budget)
+  const ready = checkBudget(input.budget, deps.nowMonoMs)
+  if (!ready.ok) return ready
+  const token = await deps.authority.approve(input.planId, input.interaction, input.budget)
+  if (!token.ok) return token
+  const delivery = checkBudget(input.budget, deps.nowMonoMs)
+  return delivery.ok ? token : delivery
 }
 
-/** Submit an approved plan with its one-time confirmation token. */
 export async function submitRootPlan(
   deps: RootManagementDependencies,
   input: { planId: Id; token: Opaque; request: Id; budget: Budget },
 ): Task<Receipt> {
-  if (budgetExhausted(input.budget)) return cancelled()
-  return await deps.confirmation.submit(input.planId, input.token, input.request, input.budget)
+  const ready = checkBudget(input.budget, deps.nowMonoMs)
+  if (!ready.ok) return ready
+  return deps.authority.submit(input.planId, input.token, input.request, input.budget)
 }
 
-/** Approve and immediately submit a plan, stopping between the two if cancelled. */
 export async function confirmAndSubmitRootPlan(
   deps: RootManagementDependencies,
   input: { plan: Plan; interaction: Opaque; request: Id; budget: Budget },
 ): Task<Receipt> {
-  if (budgetExhausted(input.budget)) return cancelled()
-  const token = await deps.confirmation.approve(input.plan.id, input.interaction, input.budget)
+  const ready = checkBudget(input.budget, deps.nowMonoMs)
+  if (!ready.ok) return ready
+  if (!isRecord(input.plan) || !isNonEmptyText(input.plan.id)) {
+    return fail('capability-invalid', 'the plan must carry a non-empty plan id')
+  }
+  const match = deps.authority.matchesPlan(input.plan)
+  if (!match.ok) return match
+  const { id: planId } = input.plan
+  const token = await approveRootPlan(deps, { planId, interaction: input.interaction, budget: input.budget })
   if (!token.ok) return token
-  if (budgetExhausted(input.budget)) return cancelled()
-  return await deps.confirmation.submit(input.plan.id, token.value, input.request, input.budget)
+  return submitRootPlan(deps, { planId, token: token.value, request: input.request, budget: input.budget })
 }

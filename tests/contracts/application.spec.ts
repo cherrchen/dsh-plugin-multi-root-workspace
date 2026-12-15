@@ -13,23 +13,17 @@ import {
   type Stamp,
   type StoreId,
   type U64,
-  type WorkspaceKey,
 } from '@dsh-plugin-multi-root-workspace/domain'
 import * as ports from '../../packages/application/src/ports.ts'
 import type {
-  AuthorityLease,
   Budget,
   Change,
-  Confirmation,
   Denial,
   HostContext,
-  Lease,
   Origin,
   Plan,
-  RegistryStorage,
   Result,
   RootEdit,
-  View,
 } from '../../packages/application/src/ports.ts'
 import * as app from '../../packages/application/src/use-cases.ts'
 import type { ConfirmationBinding, PlanDraftInput, RootCommand } from '../../packages/application/src/use-cases.ts'
@@ -39,7 +33,6 @@ import {
   MEMORY_NOW_MS,
   MEMORY_PROFILE_ID,
   MEMORY_STAMP,
-  MEMORY_TIMESTAMP,
   MemoryHostContext,
   asHash,
   asId,
@@ -90,12 +83,20 @@ describe('ports helpers', () => {
     expect('correlation' in lean).toBe(false)
 
     const id = asId('corr-1')
+    const context = {
+      host: 'desktop', hostVersion: '1', dsh: '0.2.2-rc.5', os: 'linux', osBuild: '6', arch: 'x64', version: '1',
+    }
+    const modeRemedy = {
+      current: { ...context, mode: 'native' },
+      alternative: { ...context, mode: 'enhanced' },
+      certified: true, authorized: true, available: new Set(['a', 'b']),
+    } as const
     const full = ports.denial('c', 'm', {
       contract: 'TGT-X',
       missing: ['a', 'b'],
       scope: 'root',
       remedy: 'fix',
-      requiredMode: 'enhanced',
+      modeRemedy,
       correlation: id,
     })
     expect(full).toEqual({
@@ -108,8 +109,13 @@ describe('ports helpers', () => {
       requiredMode: 'enhanced',
       correlation: id,
     })
-    const viaFail = ports.fail<never>('c', 'm', { scope: 'tool', requiredMode: 'native' })
-    expect(viaFail).toEqual({ ok: false, error: { code: 'c', message: 'm', scope: 'tool', requiredMode: 'native' } })
+    const viaFail = ports.fail<never>('c', 'm', { scope: 'tool', missing: ['c'], modeRemedy })
+    expect(viaFail).toEqual({ ok: false, error: { code: 'c', message: 'm', scope: 'tool', missing: ['c'] } })
+    expect(ports.denial('c', 'm', { modeRemedy })).not.toHaveProperty('requiredMode')
+    for (const requiredMode of ['native', 'enhanced']) {
+      const unverified = { missing: ['a'], requiredMode }
+      expect(ports.denial('c', 'm', unverified)).not.toHaveProperty('requiredMode')
+    }
   })
 })
 
@@ -334,7 +340,7 @@ describe('canonicalJson and sha256Hex', () => {
 const originRef: OriginRef = {
   session: asId('session-1'),
   epoch: asId('epoch-1'),
-  hostRun: asId('host-run-1'),
+  hostRun: MEMORY_STAMP.hostRun,
 }
 
 function richVersion(): Stamp {
@@ -348,6 +354,8 @@ function baseDraft(overrides: Partial<PlanDraftInput> = {}): PlanDraftInput {
   return {
     planId: asId('plan-1'),
     operation: 'add',
+    target: asOpaque('candidate-1'),
+    profile: memoryProfile(),
     actor: asId('actor-1'),
     origin: { ...originRef },
     key: { ...MEMORY_KEY },
@@ -362,12 +370,7 @@ function baseDraft(overrides: Partial<PlanDraftInput> = {}): PlanDraftInput {
   }
 }
 
-const basePlan = (): Plan => ({
-  id: asId('plan-1'),
-  digest: asHash('3'.repeat(64)),
-  version: richVersion(),
-  summary: ['summary-a'],
-})
+const basePlan = (): Plan => unwrap(app.buildPlanDraft(baseDraft())).plan
 
 const baseProfile = (): Profile => memoryProfile()
 
@@ -376,7 +379,8 @@ type BindingInput = {
   profile: Profile
   generation: U64
   operation: Change['kind']
-  target?: Opaque
+  canonical: app.CanonicalPlanPayload
+  target: Opaque
   expiresAt: string
   nonce: Id
 }
@@ -388,7 +392,8 @@ type Submission = {
   store: StoreId
   generation: U64
   operation: 'add'
-  target?: Opaque
+  canonical: app.CanonicalPlanPayload
+  target: Opaque
   now: string
   consumed: boolean
 }
@@ -396,6 +401,7 @@ type Submission = {
 function baseBindingInput(): BindingInput {
   return {
     plan: basePlan(),
+    canonical: app.canonicalPlanPayload(baseDraft()),
     profile: baseProfile(),
     generation: asU64('1'),
     operation: 'add',
@@ -406,7 +412,7 @@ function baseBindingInput(): BindingInput {
 }
 
 describe('canonical plan payload and digest', () => {
-  it('normalizes defaults, copies arrays and versions, and ignores summary', () => {
+  it('normalizes defaults, copies arrays and versions, and binds the displayed summary', () => {
     const input = baseDraft()
     const canonical = app.canonicalPlanPayload(input)
     expect(canonical).toEqual({
@@ -414,6 +420,9 @@ describe('canonical plan payload and digest', () => {
       planId: input.planId,
       operation: input.operation,
       actor: input.actor,
+      profile: input.profile,
+      summary: input.summary,
+      target: input.target,
       origin: { session: originRef.session, epoch: originRef.epoch, hostRun: originRef.hostRun },
       key: { store: MEMORY_KEY.store, primarySpelling: MEMORY_KEY.primarySpelling },
       beforeAccess: 'inherit',
@@ -448,10 +457,7 @@ describe('canonical plan payload and digest', () => {
       selectionBoundary: null,
       consequences: [],
     })
-    const { summary: _summary, ...withoutSummary } = input
-    void _summary
-    expect(app.canonicalPlanPayload(withoutSummary)).toEqual(canonical)
-    expect(app.computePlanDigest(withoutSummary)).toBe(app.computePlanDigest(input))
+    expect(canonical.summary).not.toBe(input.summary)
   })
 
   it('changes the digest when any canonical field changes', () => {
@@ -468,6 +474,8 @@ describe('canonical plan payload and digest', () => {
     })
     const mutations: Array<(draft: PlanDraftInput) => void> = [
       draft => { draft.planId = asId('plan-2') },
+      draft => { draft.target = asOpaque('candidate-2') },
+      draft => { draft.profile = { ...draft.profile, bindingEpoch: asU64('2') } },
       draft => { draft.operation = 'remove' },
       draft => { draft.actor = asId('actor-2') },
       draft => { draft.origin.session = asId('session-2') },
@@ -498,10 +506,9 @@ describe('canonical plan payload and digest', () => {
       seen.add(digest)
     }
     expect(seen.size).toBe(mutations.length + 1)
-    // Summary is not part of the canonical payload.
     const summaryChanged = customDraft()
     summaryChanged.summary = ['different']
-    expect(app.computePlanDigest(summaryChanged)).toBe(baseline)
+    expect(app.computePlanDigest(summaryChanged)).not.toBe(baseline)
   })
 
   it('builds and verifies plan drafts', () => {
@@ -538,6 +545,14 @@ describe('canonical plan payload and digest', () => {
     const cases: Array<(draft: Record<string, unknown>) => void> = [
       draft => { draft.planId = '' },
       draft => { draft.actor = '' },
+      draft => { draft.target = '' },
+      draft => { draft.profile = null },
+      draft => { (draft.profile as Record<string, unknown>).id = '' },
+      draft => { (draft.profile as Record<string, unknown>).anchor = 'A'.repeat(64) },
+      draft => { (draft.profile as Record<string, unknown>).anchor = 'a'.repeat(63) },
+      draft => { (draft.profile as Record<string, unknown>).bindingEpoch = '01' },
+      draft => { (draft.profile as Record<string, unknown>).run = 'other-run' },
+      draft => { (draft.profile as Record<string, unknown>).store = 'store-other' },
       draft => { draft.operation = 'bogus' },
       draft => { draft.origin = null },
       draft => { draft.origin.session = '' },
@@ -549,6 +564,8 @@ describe('canonical plan payload and digest', () => {
       draft => { draft.version = null },
       draft => { draft.version.hostRun = '' },
       draft => { draft.version.composition = '' },
+      draft => { draft.version.composition = 'A'.repeat(64) },
+      draft => { draft.version.hostRun = asId('other-run') },
       draft => { draft.version.compositionEpoch = '01' },
       draft => { draft.version.capabilityEpoch = 'x' },
       draft => { draft.version.registration = 1 },
@@ -560,7 +577,9 @@ describe('canonical plan payload and digest', () => {
       draft => { draft.afterAccess = 'write' },
       draft => { draft.anchor = '' },
       draft => { draft.anchor = 42 },
+      draft => { draft.anchor = 'A'.repeat(64) },
       draft => { draft.selectionBoundary = '' },
+      draft => { draft.selectionBoundary = 'a'.repeat(63) },
       draft => { draft.consequences = 'nope' },
       draft => { draft.consequences = ['ok', 42] },
       draft => { draft.summary = [] },
@@ -576,6 +595,85 @@ describe('canonical plan payload and digest', () => {
     expectFailure(app.buildPlanDraft(null as never), 'capability-invalid')
     expectFailure(app.buildPlanDraft([] as never), 'capability-invalid')
     expectFailure(app.buildPlanDraft(42 as never), 'capability-invalid')
+  })
+
+  it('drops non-canonical extra fields and validates hash, profile and identity consistency', () => {
+    const extraProfile = { ...memoryProfile(), extra: 'profile-extra' } as Profile
+    const extraOrigin = { ...originRef, extra: 'origin-extra' } as OriginRef
+    const extraKey = { ...MEMORY_KEY, extra: 'key-extra' } as typeof MEMORY_KEY
+    const extraVersion = { ...richVersion(), extra: 'version-extra' } as Stamp
+    const canonical = app.canonicalPlanPayload(baseDraft({
+      profile: extraProfile,
+      origin: extraOrigin,
+      key: extraKey,
+      version: extraVersion,
+    }))
+    expect('extra' in canonical.profile).toBe(false)
+    expect('extra' in canonical.origin).toBe(false)
+    expect('extra' in canonical.key).toBe(false)
+    expect('extra' in canonical.version).toBe(false)
+    expect(app.computePlanDigest(baseDraft({
+      profile: extraProfile,
+      origin: extraOrigin,
+      key: extraKey,
+      version: extraVersion,
+    }))).toBe(app.computePlanDigest(baseDraft()))
+
+    const mismatches: Array<(draft: PlanDraftInput) => void> = [
+      draft => { draft.profile.anchor = asHash('A'.repeat(64)) },
+      draft => { draft.profile.bindingEpoch = asU64('01') },
+      draft => { draft.profile.run = asId('other-run') },
+      draft => { draft.profile.store = asStoreId('store-other') },
+      draft => { draft.anchor = asHash('g'.repeat(64)) },
+      draft => { draft.selectionBoundary = asHash('0'.repeat(63)) },
+      draft => { draft.version.composition = asHash('not-a-hash') },
+      draft => { draft.version.hostRun = asId('other-run') },
+    ]
+    for (const mutate of mismatches) {
+      const draft = baseDraft()
+      mutate(draft)
+      expectFailure(app.buildPlanDraft(draft), 'capability-invalid')
+    }
+  })
+
+  it('returns false for malformed plan, version, summary and canonical inputs without throwing', () => {
+    const draft = unwrap(app.buildPlanDraft(baseDraft()))
+    const malformedPlans: unknown[] = [
+      null,
+      { ...draft.plan, id: '' },
+      { ...draft.plan, digest: 'not-a-hash' },
+      { ...draft.plan, version: null },
+      { ...draft.plan, version: { ...draft.plan.version, gen: '01' } },
+      { ...draft.plan, version: { ...draft.plan.version, incarnations: 'none' } },
+      { ...draft.plan, summary: null },
+      { ...draft.plan, summary: ['ok', 1] },
+      { ...draft.plan, digest: asHash('9'.repeat(64)) },
+      { ...draft.plan, summary: ['different'] },
+      { ...draft.plan, version: { ...draft.plan.version, rev: asU64('9') } },
+    ]
+    for (const plan of malformedPlans) {
+      expect(app.verifyPlanDigest(plan as never, draft.canonical)).toBe(false)
+    }
+    const malformedCanonical: unknown[] = [
+      null,
+      {},
+      { ...draft.canonical, domain: 'other' },
+      { ...draft.canonical, version: null },
+      { ...draft.canonical, version: { ...draft.canonical.version, gen: '01' } },
+      { ...draft.canonical, summary: null },
+      { ...draft.canonical, summary: [] },
+      { ...draft.canonical, summary: ['ok', 1] },
+      { ...draft.canonical, profile: null },
+      { ...draft.canonical, consequences: [undefined] },
+      { ...draft.canonical, origin: null },
+      { ...draft.canonical, key: null },
+      { ...draft.canonical, extra: 'not-canonical' },
+      { ...draft.canonical, profile: { ...draft.canonical.profile, extra: 'not-canonical' } },
+      { ...draft.canonical, version: { ...draft.canonical.version, extra: 'not-canonical' } },
+    ]
+    for (const canonical of malformedCanonical) {
+      expect(app.verifyPlanDigest(draft.plan, canonical as never)).toBe(false)
+    }
   })
 
   it('compares stamps exactly, including incarnation order', () => {
@@ -601,11 +699,11 @@ describe('canonical plan payload and digest', () => {
 })
 
 describe('confirmation binding and submission', () => {
-  it('creates bindings with optional targets', () => {
+  it('requires an exact target and canonical plan at issuance', () => {
     const binding = unwrap(app.createConfirmationBinding(baseBindingInput()))
     expect(binding).toEqual({
       planId: asId('plan-1'),
-      planDigest: asHash('3'.repeat(64)),
+      planDigest: basePlan().digest,
       profile: MEMORY_PROFILE_ID,
       store: baseProfile().store,
       generation: asU64('1'),
@@ -616,8 +714,11 @@ describe('confirmation binding and submission', () => {
     })
     const input = baseBindingInput()
     delete (input as Partial<BindingInput>).target
-    const noTarget = unwrap(app.createConfirmationBinding(input))
-    expect('target' in noTarget).toBe(false)
+    expectFailure(app.createConfirmationBinding(input), 'capability-invalid')
+    expectFailure(app.createConfirmationBinding({ ...baseBindingInput(), target: asOpaque('other') }), 'capability-scope-mismatch')
+    expectFailure(app.createConfirmationBinding({
+      ...baseBindingInput(), plan: { ...basePlan(), summary: ['other'] },
+    }), 'plan-mismatch')
   })
 
   it('rejects invalid binding inputs', () => {
@@ -651,6 +752,7 @@ describe('confirmation binding and submission', () => {
     return {
       binding,
       plan: basePlan(),
+      canonical: app.canonicalPlanPayload(baseDraft()),
       profile: baseProfile(),
       store: baseProfile().store,
       generation: asU64('1'),
@@ -664,12 +766,9 @@ describe('confirmation binding and submission', () => {
   it('accepts a matching, unexpired, unconsumed confirmation', () => {
     const submission = submissionFor()
     expect(app.validateConfirmationSubmission(submission)).toEqual({ ok: true, value: 'ready' })
-    const noTargetInput = baseBindingInput()
-    delete (noTargetInput as Partial<BindingInput>).target
-    const noTargetBinding = unwrap(app.createConfirmationBinding(noTargetInput))
-    const noTargetSubmission = submissionFor(noTargetBinding)
-    delete (noTargetSubmission as Partial<Submission>).target
-    expect(app.validateConfirmationSubmission(noTargetSubmission)).toEqual({ ok: true, value: 'ready' })
+    expectFailure(app.validateConfirmationSubmission({
+      ...submission, plan: { ...submission.plan, version: MEMORY_STAMP },
+    }), 'plan-mismatch')
     // Expiry is exclusive at now === expiresAt.
     expectFailure(app.validateConfirmationSubmission({
       ...submission,
@@ -679,6 +778,10 @@ describe('confirmation binding and submission', () => {
       ...submission,
       now: '2026-01-01T00:02:00.000Z',
     }), 'plan-expired')
+    expect(app.validateConfirmationSubmission({
+      ...submission,
+      now: '2026-01-01T00:00:59.999Z',
+    })).toEqual({ ok: true, value: 'ready' })
   })
 
   it('applies refusal ordering and scope checks', () => {
@@ -748,12 +851,110 @@ describe('confirmation binding and submission', () => {
       ...base,
       binding: noTargetBinding,
       target: asOpaque('candidate-1'),
-    }), 'capability-scope-mismatch')
+    }), 'capability-invalid')
     // Scope mismatch takes precedence over expiry.
     expectFailure(app.validateConfirmationSubmission({
       ...base,
       now: '2030-01-01T00:00:00.000Z',
       profile: { ...base.profile, id: asId('profile-2') },
+    }), 'capability-scope-mismatch')
+    expectFailure(app.validateConfirmationSubmission({
+      ...base,
+      plan: { ...base.plan, id: asId('plan-2'), digest: asHash('8'.repeat(64)) },
+    }), 'capability-mismatch')
+    expectFailure(app.validateConfirmationSubmission({
+      ...base,
+      plan: { ...base.plan, summary: ['other'] },
+    }), 'plan-mismatch')
+  })
+
+  it('rejects malformed plans, profiles, generations and canonical payloads without throwing', () => {
+    const bindingInputs: Array<(input: Record<string, unknown>) => void> = [
+      input => { input.generation = asU64('01') },
+      input => { input.generation = '1.0' },
+      input => { input.profile = { ...baseProfile(), bindingEpoch: asU64('01') } },
+      input => { input.profile = { ...baseProfile(), anchor: 'A'.repeat(64) } },
+      input => { input.profile = { ...baseProfile(), anchor: 'short' } },
+      input => { input.profile = { ...baseProfile(), run: '' } },
+      input => { input.profile = { ...baseProfile(), id: '' } },
+      input => { input.plan = { ...basePlan(), version: null } },
+      input => { input.plan = { ...basePlan(), version: { ...basePlan().version, gen: '01' } } },
+      input => { input.plan = { ...basePlan(), summary: null } },
+      input => { input.plan = { ...basePlan(), summary: ['ok', 1] } },
+    ]
+    for (const mutate of bindingInputs) {
+      const input = baseBindingInput()
+      mutate(input)
+      expectFailure(app.createConfirmationBinding(input), 'capability-invalid')
+    }
+    for (const canonical of [null, {}, { ...app.canonicalPlanPayload(baseDraft()), summary: null }]) {
+      const result = app.createConfirmationBinding({ ...baseBindingInput(), canonical: canonical as never })
+      expect(result.ok).toBe(false)
+    }
+
+    const submission = submissionFor()
+    const badSubmissions: Array<(input: Record<string, unknown>) => void> = [
+      input => { input.plan = { ...submission.plan, version: null } },
+      input => { input.plan = { ...submission.plan, summary: null } },
+      input => { input.canonical = null },
+      input => { input.canonical = {} },
+      input => { input.profile = { ...submission.profile, bindingEpoch: asU64('01') } },
+      input => { input.generation = asU64('01') },
+      input => { input.binding = { ...submission.binding, generation: asU64('01') } },
+      input => { input.binding = { ...submission.binding, planDigest: 'not-a-hash' } },
+    ]
+    for (const mutate of badSubmissions) {
+      const input = submissionFor()
+      mutate(input)
+      expectFailure(app.validateConfirmationSubmission(input as never), 'capability-invalid')
+    }
+  })
+
+  it('checks full profile identity, key store and origin/version hostRun consistency', () => {
+    const baseline = app.canonicalPlanPayload(baseDraft())
+    const withCanonical = <T extends app.CanonicalPlanPayload>(canonical: T) => ({
+      plan: {
+        ...basePlan(),
+        version: canonical.version,
+        summary: canonical.summary,
+        digest: app.sha256Hex(app.canonicalJson(canonical)),
+      },
+      canonical,
+    })
+    const scopeMismatches: Array<{
+      canonical: app.CanonicalPlanPayload
+      profile?: Profile
+    }> = [
+      { canonical: { ...baseline, profile: { ...baseline.profile, store: asStoreId('store-other') } } },
+      { canonical: { ...baseline, profile: { ...baseline.profile, bindingEpoch: asU64('2') } } },
+      { canonical: { ...baseline, profile: { ...baseline.profile, anchor: asHash('3'.repeat(64)) } } },
+      { canonical: { ...baseline, profile: { ...baseline.profile, run: asId('other-run') } } },
+      { canonical: { ...baseline, origin: { ...baseline.origin, hostRun: asId('other-run') } } },
+      { canonical: { ...baseline, version: { ...baseline.version, hostRun: asId('other-run') } } },
+      { canonical: { ...baseline, key: { ...baseline.key, store: asStoreId('store-other') } } },
+      { canonical: baseline, profile: { ...baseProfile(), store: asStoreId('store-other') } },
+      { canonical: baseline, profile: { ...baseProfile(), bindingEpoch: asU64('2') } },
+      { canonical: baseline, profile: { ...baseProfile(), anchor: asHash('3'.repeat(64)) } },
+      { canonical: baseline, profile: { ...baseProfile(), run: asId('other-run') } },
+    ]
+    for (const entry of scopeMismatches) {
+      const { plan, canonical } = withCanonical(entry.canonical)
+      expectFailure(app.createConfirmationBinding({
+        ...baseBindingInput(),
+        plan,
+        canonical,
+        ...(entry.profile === undefined ? {} : { profile: entry.profile }),
+      }), 'capability-scope-mismatch')
+    }
+
+    const badCanonical = { ...baseline, origin: { ...baseline.origin, hostRun: asId('other-run') } }
+    const { plan: badPlan, canonical: badPlanCanonical } = withCanonical(badCanonical)
+    const binding = unwrap(app.createConfirmationBinding(baseBindingInput()))
+    expectFailure(app.validateConfirmationSubmission({
+      ...submissionFor(),
+      binding: { ...binding, planDigest: badPlan.digest },
+      plan: badPlan,
+      canonical: badPlanCanonical,
     }), 'capability-scope-mismatch')
   })
 })
@@ -896,229 +1097,527 @@ function addRootCommandSafe(candidate: string, access: 'inherit'): RootCommand {
 /* 6. Use cases with memory ports                                             */
 /* -------------------------------------------------------------------------- */
 
-const VALID_VIEW: View = { key: MEMORY_KEY, version: MEMORY_STAMP, rows: [] }
-
 function spyDeps(appInstance: MemoryApplication) {
   const host: HostContext = {
     profile: vi.fn((run: Opaque) => appInstance.host.profile(run)),
     origin: vi.fn((live: Opaque, sessionId: Id) => appInstance.host.origin(live, sessionId)),
     invocation: vi.fn((dispatch: Opaque, origin: Origin) => appInstance.host.invocation(dispatch, origin)),
   }
-  const leases: AuthorityLease = {
-    acquire: vi.fn((profile: Profile, budget: Budget) => appInstance.leases.acquire(profile, budget)),
-  }
-  const storage: RegistryStorage = {
-    recover: vi.fn((lease: Lease, budget: Budget) => appInstance.storage.recover(lease, budget)),
-    read: vi.fn((key: WorkspaceKey, lease: Lease) => appInstance.storage.read(key, lease)),
-    commit: vi.fn((lease: Lease, gen: U64, request: Id, plan: Plan, proof: Opaque) =>
-      appInstance.storage.commit(lease, gen, request, plan, proof)),
-    receipt: vi.fn((lease: Lease, actor: Id, request: Id) => appInstance.storage.receipt(lease, actor, request)),
-    dispose: vi.fn(() => Promise.resolve()),
-  }
-  const confirmation: Confirmation = {
-    propose: vi.fn((change: Change, budget: Budget) => appInstance.confirmation.propose(change, budget)),
-    approve: vi.fn((plan: Id, interaction: Opaque, budget: Budget) =>
-      appInstance.confirmation.approve(plan, interaction, budget)),
-    submit: vi.fn((plan: Id, token: Opaque, request: Id, budget: Budget) =>
-      appInstance.confirmation.submit(plan, token, request, budget)),
+  const authority = appInstance.deps.authority
+  const confirmation = {
+    propose: vi.fn(authority.propose),
+    approve: vi.fn(authority.approve),
+    submit: vi.fn(authority.submit),
   }
   return {
     deps: {
+      ...appInstance.deps,
       host,
-      storage,
-      leases,
-      confirmation,
-      references: appInstance.references,
-    } as app.RootManagementDependencies,
+      authority: { ...authority, ...confirmation },
+    },
     host,
-    leases,
-    storage,
     confirmation,
   }
 }
 
 describe('root management use cases', () => {
-  it('lists roots, resolves origin and disposes the lease on success', async () => {
-    const appInstance = createMemoryApplication()
-    const seeded = appInstance.state.seedRoot(appInstance.key, {
-      canonical: '/workspace/extra',
-      access: 'read-write',
-      alias: 'Extra',
-    })
-    const spies = spyDeps(appInstance)
-    const result = unwrap(await app.listRoots(spies.deps, appInstance.session()))
-    expect(result.key).toEqual(MEMORY_KEY)
-    expect(result.rows).toHaveLength(1)
-    expect(result.rows[0]).toMatchObject({ id: seeded.id, alias: 'Extra', access: 'read-write', state: 'available' })
-    expect(spies.host.profile).toHaveBeenCalledWith(appInstance.host.run)
-    expect(spies.host.origin).toHaveBeenCalledWith(appInstance.host.live, appInstance.host.sessionId)
-    expect(spies.leases.acquire).toHaveBeenCalledTimes(1)
-    const lease = appInstance.leases.current
-    expect(lease?.isHeld).toBe(false)
-    expect(lease?.disposeCalls).toBe(1)
-    // A second call acquires a fresh lease after the first was released.
-    unwrap(await app.listRoots(spies.deps, appInstance.session()))
-    expect(spies.leases.acquire).toHaveBeenCalledTimes(2)
-    expect(lease?.isHeld).toBe(false)
+  it('routes Owner and Follower queries through one term without acquiring per request', async () => {
+    const owner = createMemoryApplication()
+    const lease = owner.leases.current!
+    owner.state.seedRoot(owner.key, { canonical: '/workspace/extra' })
+    expectFailure(await owner.leases.acquire(owner.profile, owner.budget), 'registry-contended')
+    const follower = { ...owner.deps, authority: {
+      ...owner.deps.authority,
+      list: vi.fn(owner.deps.authority.list),
+      receipt: vi.fn(owner.deps.authority.receipt),
+    } }
+    const reads = owner.leases.acquireCalls
+    const view = unwrap(await app.listRoots(owner.deps, owner.session()))
+    expect(view.rows).toHaveLength(1)
+    expect(unwrap(await app.listRoots(follower, owner.session()))).toEqual(view)
+    expect(unwrap(await app.getRootReceipt(follower, { ...owner.session(), request: asId('absent') }))).toBeNull()
+    expect(follower.authority.list).toHaveBeenCalledOnce()
+    expect(follower.authority.receipt).toHaveBeenCalledOnce()
+    expect(owner.leases.acquireCalls).toBe(reads)
+    expect(lease.isHeld).toBe(true)
+    vi.spyOn(owner.storage, 'read').mockReturnValueOnce(ports.fail('storage-failed', 'unavailable'))
+    expectFailure(await app.listRoots(follower, owner.session()), 'storage-failed')
+    expect(lease.isHeld).toBe(true)
+    await owner.dispose()
+    expect(lease.disposeCalls).toBe(1)
+    expectFailure(await app.listRoots(follower, owner.session()), 'lease-lost')
+    expect(owner.leases.acquireCalls).toBe(reads)
   })
 
-  it('returns host profile, origin and lease failures without leaking leases', async () => {
-    const appInstance = createMemoryApplication()
-    const spies = spyDeps(appInstance)
-    spies.host.profile.mockReturnValueOnce(ports.fail('profile-missing', 'no profile'))
-    expectFailure(await app.listRoots(spies.deps, appInstance.session()), 'profile-missing')
-    expect(spies.host.origin).not.toHaveBeenCalled()
-    expect(spies.leases.acquire).not.toHaveBeenCalled()
-
-    spies.host.origin.mockReturnValueOnce(ports.fail('session-stale', 'stale'))
-    expectFailure(await app.listRoots(spies.deps, appInstance.session()), 'session-stale')
-    expect(spies.leases.acquire).not.toHaveBeenCalled()
-
-    spies.leases.acquire.mockReturnValueOnce(Promise.resolve(ports.fail('registry-contended', 'busy')))
-    expectFailure(await app.listRoots(spies.deps, appInstance.session()), 'registry-contended')
-    expect(spies.storage.read).not.toHaveBeenCalled()
-
-    appInstance.disposeSession()
-    expectFailure(await app.listRoots(spies.deps, appInstance.session()), 'session-stale')
-  })
-
-  it('cancels before each step and after acquiring a lease', async () => {
-    const appInstance = createMemoryApplication()
-    const spies = spyDeps(appInstance)
-    const initial = deferredBudget()
-    initial.controller.abort()
-    expectFailure(await app.listRoots(spies.deps, { ...appInstance.session(), budget: initial.budget }), 'cancelled')
-    expect(spies.host.profile).not.toHaveBeenCalled()
-
-    const afterProfile = deferredBudget()
-    spies.host.profile.mockImplementationOnce(run => {
-      const result = appInstance.host.profile(run)
-      afterProfile.controller.abort()
-      return result
-    })
-    expectFailure(await app.listRoots(spies.deps, { ...appInstance.session(), budget: afterProfile.budget }), 'cancelled')
-    expect(spies.host.origin).not.toHaveBeenCalled()
-
-    const afterOrigin = deferredBudget()
-    spies.host.profile.mockImplementation(run => appInstance.host.profile(run))
-    spies.host.origin.mockImplementationOnce((live, sessionId) => {
-      const result = appInstance.host.origin(live, sessionId)
-      afterOrigin.controller.abort()
-      return result
-    })
-    expectFailure(await app.listRoots(spies.deps, { ...appInstance.session(), budget: afterOrigin.budget }), 'cancelled')
-    expect(spies.leases.acquire).not.toHaveBeenCalled()
-
-    const afterAcquire = deferredBudget()
-    const realLease = new (class {
-      readonly store = appInstance.profile.store
-      held = true
-      async dispose(): Promise<void> { this.held = false }
-      assertHeld(): Result<true> { return this.held ? ports.ok(true) : ports.fail('lease-lost', 'lost') }
-    })()
-    spies.host.origin.mockImplementation((live, sessionId) => appInstance.host.origin(live, sessionId))
-    spies.leases.acquire.mockImplementationOnce(async () => {
-      afterAcquire.controller.abort()
-      return ports.ok(realLease)
-    })
-    expectFailure(await app.listRoots(spies.deps, { ...appInstance.session(), budget: afterAcquire.budget }), 'cancelled')
-    expect(realLease.held).toBe(false)
-    expect(spies.storage.read).not.toHaveBeenCalled()
-  })
-
-  it('disposes leases on storage failures and propagates dispose errors appropriately', async () => {
-    const appInstance = createMemoryApplication()
-    const spies = spyDeps(appInstance)
-
-    const storageDenial = ports.fail<View>('storage-failed', 'cannot read')
-    spies.storage.read.mockReturnValueOnce(storageDenial)
-    const failed = await app.listRoots(spies.deps, appInstance.session())
-    expectFailure(failed, 'storage-failed')
-    expect(appInstance.leases.current?.isHeld).toBe(false)
-
-    // A failing body still releases the lease and keeps the primary error.
-    const leaseThrowBody = {
-      store: appInstance.profile.store,
-      dispose: vi.fn(async () => { throw new Error('dispose-failed') }),
-      assertHeld: vi.fn(() => ports.ok(true)),
+  it('keeps one Owner lease across mutations and exposes no storage or lease fields to use cases', async () => {
+    const fixture = createMemoryApplication()
+    expect(fixture.deps).not.toHaveProperty('storage')
+    expect(fixture.deps).not.toHaveProperty('leases')
+    expect(fixture.deps).not.toHaveProperty('lease')
+    expect(fixture.deps).not.toHaveProperty('confirmation')
+    expect(Object.keys(fixture.deps).sort()).toEqual(['authority', 'host', 'nowMonoMs', 'references'])
+    const lease = fixture.leases.current!
+    const acquireCalls = fixture.leases.acquireCalls
+    const readSpy = vi.spyOn(fixture.storage, 'read')
+    const receiptSpy = vi.spyOn(fixture.storage, 'receipt')
+    const followerAuthority = {
+      ...fixture.deps.authority,
+      list: vi.fn(fixture.deps.authority.list),
+      receipt: vi.fn(fixture.deps.authority.receipt),
+      propose: vi.fn(fixture.deps.authority.propose),
+      approve: vi.fn(fixture.deps.authority.approve),
+      submit: vi.fn(fixture.deps.authority.submit),
     }
-    spies.leases.acquire.mockImplementationOnce(async () => ports.ok(leaseThrowBody))
-    spies.storage.read.mockImplementationOnce(() => { throw new Error('body-failed') })
-    await expect(app.listRoots(spies.deps, appInstance.session())).rejects.toThrow('body-failed')
-    expect(leaseThrowBody.dispose).toHaveBeenCalledTimes(1)
-
-    // A failure result is returned even when dispose fails.
-    spies.leases.acquire.mockImplementationOnce(async () => ports.ok(leaseThrowBody))
-    spies.storage.read.mockReturnValueOnce(ports.fail('storage-failed', 'cannot read'))
-    expectFailure(await app.listRoots(spies.deps, appInstance.session()), 'storage-failed')
-
-    // A successful result propagates a dispose failure.
-    spies.leases.acquire.mockImplementationOnce(async () => ports.ok(leaseThrowBody))
-    spies.storage.read.mockReturnValueOnce(ports.ok(VALID_VIEW))
-    await expect(app.listRoots(spies.deps, appInstance.session())).rejects.toThrow('dispose-failed')
-  })
-
-  it('gets receipts, propagates failures and disposes leases', async () => {
-    const appInstance = createMemoryApplication()
-    const spies = spyDeps(appInstance)
-    const request = asId('request-1')
-    const seeded = appInstance.state.seedRoot(appInstance.key, { canonical: '/workspace/extra' })
-    const proposed = unwrap(await app.proposeRootCommand(spies.deps, {
-      ...appInstance.session(),
-      command: app.setRootAccessCommand(seeded.id, 'read-only'),
+    const followerDeps = { ...fixture.deps, authority: followerAuthority }
+    const ownerView = unwrap(await app.listRoots(fixture.deps, fixture.session()))
+    expect(unwrap(await app.listRoots(followerDeps, fixture.session()))).toEqual(ownerView)
+    const candidate = fixture.candidate('/workspace/leased')
+    const followerSession = fixture.session()
+    const plan = unwrap(await app.proposeRootCommand(followerDeps, {
+      ...followerSession,
+      command: app.addRootCommand(candidate, 'inherit'),
     }))
-    const token = unwrap(await app.approveRootPlan(spies.deps, {
-      planId: proposed.id,
-      interaction: appInstance.interaction(proposed.id),
-      budget: appInstance.budget,
+    expect(followerAuthority.propose).toHaveBeenCalledOnce()
+    const interaction = fixture.interaction(plan.id)
+    const token = unwrap(await app.approveRootPlan(followerDeps, {
+      planId: plan.id,
+      interaction,
+      budget: fixture.budget,
     }))
-    const receipt = unwrap(await app.submitRootPlan(spies.deps, {
-      planId: proposed.id,
+    expect(followerAuthority.approve).toHaveBeenCalledOnce()
+    const request = asId('lease-request')
+    const receipt = unwrap(await app.submitRootPlan(followerDeps, {
+      planId: plan.id,
       token,
       request,
-      budget: appInstance.budget,
+      budget: fixture.budget,
     }))
-    const fetched = await app.getRootReceipt(spies.deps, { ...appInstance.session(), request })
-    expect(fetched).toEqual({ ok: true, value: receipt })
-    expect(appInstance.leases.current?.isHeld).toBe(false)
+    expect(receipt.request).toBe(request)
+    expect(followerAuthority.submit).toHaveBeenCalledOnce()
+    expect(unwrap(await app.getRootReceipt(followerDeps, { ...fixture.session(), request }))).toEqual(receipt)
+    expect(followerAuthority.receipt).toHaveBeenCalledOnce()
+    expect(readSpy).toHaveBeenCalledTimes(2)
+    expect(receiptSpy).toHaveBeenCalledOnce()
+    expect(fixture.leases.acquireCalls).toBe(acquireCalls)
+    expect(lease.isHeld).toBe(true)
+    expect(lease.disposeCalls).toBe(0)
+  })
 
-    const missingRequest = asId('request-2')
-    expect(await app.getRootReceipt(spies.deps, { ...appInstance.session(), request: missingRequest }))
-      .toEqual({ ok: true, value: null })
+  it('closes storage before releasing the Owner lease exactly once at dispose', async () => {
+    const fixture = createMemoryApplication()
+    const lease = fixture.leases.current!
+    const acquireCalls = fixture.leases.acquireCalls
+    const storageDispose = vi.spyOn(fixture.storage, 'dispose')
+    const leaseDispose = vi.spyOn(lease, 'dispose')
+    await fixture.dispose()
+    expect(storageDispose).toHaveBeenCalledOnce()
+    expect(leaseDispose).toHaveBeenCalledOnce()
+    expect(storageDispose.mock.invocationCallOrder[0]!).toBeLessThan(leaseDispose.mock.invocationCallOrder[0]!)
+    expect(lease.disposeCalls).toBe(1)
+    expectFailure(await app.listRoots(fixture.deps, fixture.session()), 'lease-lost')
+    expectFailure(await app.getRootReceipt(fixture.deps, {
+      ...fixture.session(),
+      request: asId('after-dispose'),
+    }), 'lease-lost')
+    expect(fixture.leases.acquireCalls).toBe(acquireCalls)
+    await fixture.dispose()
+    expect(lease.disposeCalls).toBe(1)
+    expect(lease.isHeld).toBe(false)
+  })
 
-    const initial = deferredBudget()
-    initial.controller.abort()
-    expectFailure(await app.getRootReceipt(spies.deps, {
-      ...appInstance.session(),
-      request,
-      budget: initial.budget,
-    }), 'cancelled')
+  it('validates the authority view key and hostRun and receipt request', async () => {
+    const fixture = createMemoryApplication()
+    fixture.state.seedRoot(fixture.key, { canonical: '/workspace/validated' })
+    const view = unwrap(await app.listRoots(fixture.deps, fixture.session()))
+    const otherKey = unwrap(createWorkspaceKey(asStoreId('store-other'), '/workspace/other'))
+    const wrongKey = { ...view, key: otherKey }
+    expectFailure(await app.listRoots({
+      ...fixture.deps,
+      authority: { ...fixture.deps.authority, list: async () => ports.ok(wrongKey) },
+    }, fixture.session()), 'session-stale')
+    const wrongRun = { ...view, version: { ...view.version, hostRun: asId('other-run') } }
+    expectFailure(await app.listRoots({
+      ...fixture.deps,
+      authority: { ...fixture.deps.authority, list: async () => ports.ok(wrongRun) },
+    }, fixture.session()), 'session-stale')
+    const wrongReceipt = {
+      request: asId('other-request'),
+      id: asId('receipt-1'),
+      rev: asU64('0'),
+      digest: asHash('1'.repeat(64)),
+    }
+    expectFailure(await app.getRootReceipt({
+      ...fixture.deps,
+      authority: { ...fixture.deps.authority, receipt: async () => ports.ok(wrongReceipt) },
+    }, { ...fixture.session(), request: asId('wanted') }), 'request-conflict')
+    expect(unwrap(await app.getRootReceipt({
+      ...fixture.deps,
+      authority: { ...fixture.deps.authority, receipt: async () => ports.ok(null) },
+    }, { ...fixture.session(), request: asId('wanted') }))).toBeNull()
+  })
 
-    spies.host.profile.mockReturnValueOnce(ports.fail('profile-missing', 'no profile'))
-    expectFailure(await app.getRootReceipt(spies.deps, { ...appInstance.session(), request }), 'profile-missing')
+  it('enforces the injected deadline boundary and fails before any port call', async () => {
+    let time = 10
+    const fixture = createMemoryApplication({ nowMonoMs: () => time })
+    const { deps, host, confirmation } = spyDeps(fixture)
+    const budget = { ...fixture.budget, deadlineMonoMs: 10 }
+    const session = { ...fixture.session(), budget }
+    const command = app.addRootCommand(fixture.candidate('/workspace/none'), 'inherit')
+    expectFailure(await app.listRoots(deps, session), 'timeout')
+    expectFailure(await app.getRootReceipt(deps, { ...session, request: asId('deadline') }), 'timeout')
+    expectFailure(await app.proposeRootCommand(deps, { ...session, command }), 'timeout')
+    expectFailure(await app.approveRootPlan(deps, {
+      planId: asId('plan'), interaction: asOpaque('interaction'), budget,
+    }), 'timeout')
+    expectFailure(await app.submitRootPlan(deps, {
+      planId: asId('plan'), token: asOpaque('token'), request: asId('request'), budget,
+    }), 'timeout')
+    expectFailure(await app.confirmAndSubmitRootPlan(deps, {
+      plan: basePlan(), interaction: asOpaque('interaction'), request: asId('request'), budget,
+    }), 'timeout')
+    expect(host.profile).not.toHaveBeenCalled()
+    expect(host.origin).not.toHaveBeenCalled()
+    expect(confirmation.propose).not.toHaveBeenCalled()
+    expect(confirmation.approve).not.toHaveBeenCalled()
+    expect(confirmation.submit).not.toHaveBeenCalled()
+    time = 9
+    unwrap(await app.listRoots(deps, session))
+    expect(host.profile).toHaveBeenCalled()
+  })
 
-    spies.host.origin.mockReturnValueOnce(ports.fail('session-stale', 'stale'))
-    expectFailure(await app.getRootReceipt(spies.deps, { ...appInstance.session(), request }), 'session-stale')
-
-    spies.leases.acquire.mockReturnValueOnce(Promise.resolve(ports.fail('registry-contended', 'busy')))
-    expectFailure(await app.getRootReceipt(spies.deps, { ...appInstance.session(), request }), 'registry-contended')
-
-    spies.storage.receipt.mockReturnValueOnce(ports.fail('storage-failed', 'nope'))
-    expectFailure(await app.getRootReceipt(spies.deps, { ...appInstance.session(), request }), 'storage-failed')
-    expect(appInstance.leases.current?.isHeld).toBe(false)
-
-    const afterOrigin = deferredBudget()
-    spies.host.profile.mockImplementation(run => appInstance.host.profile(run))
-    spies.host.origin.mockImplementationOnce((live, sessionId) => {
-      const result = appInstance.host.origin(live, sessionId)
-      afterOrigin.controller.abort()
+  it('cancels between approval and token delivery and preserves a known pending submit', async () => {
+    const fixture = createMemoryApplication()
+    const spies = spyDeps(fixture)
+    const candidate = fixture.candidate('/workspace/between-approve')
+    const plan = unwrap(await app.proposeRootCommand(spies.deps, {
+      ...fixture.session(),
+      command: app.addRootCommand(candidate, 'inherit'),
+    }))
+    const interaction = fixture.interaction(plan.id)
+    const cancelAfterApprove = deferredBudget()
+    spies.confirmation.approve.mockImplementationOnce(async (...args) => {
+      const result = await fixture.confirmation.approve(...args)
+      cancelAfterApprove.controller.abort()
       return result
     })
-    expectFailure(await app.getRootReceipt(spies.deps, {
-      ...appInstance.session(),
-      request,
-      budget: afterOrigin.budget,
+    expectFailure(await app.approveRootPlan(spies.deps, {
+      planId: plan.id,
+      interaction,
+      budget: cancelAfterApprove.budget,
     }), 'cancelled')
+    expect(fixture.confirmation.planRecord(plan.id)?.token).not.toBeNull()
+
+    const postPropose = deferredBudget()
+    const basePropose = spies.deps.authority.propose
+    const postProposeDeps = {
+      ...spies.deps,
+      authority: {
+        ...spies.deps.authority,
+        propose: vi.fn(async (...args: Parameters<typeof basePropose>) => {
+          const result = await basePropose(...args)
+          postPropose.controller.abort()
+          return result
+        }),
+      },
+    }
+    expectFailure(await app.proposeRootCommand(postProposeDeps, {
+      ...fixture.session(),
+      command: app.addRootCommand(fixture.candidate('/workspace/post-propose'), 'inherit'),
+      budget: postPropose.budget,
+    }), 'cancelled')
+
+    let time = 0
+    const submitFixture = createMemoryApplication({ nowMonoMs: () => time })
+    const submitSpies = spyDeps(submitFixture)
+    const submitPlan = unwrap(await app.proposeRootCommand(submitSpies.deps, {
+      ...submitFixture.session(),
+      command: app.addRootCommand(submitFixture.candidate('/workspace/submit-wins'), 'inherit'),
+    }))
+    const submitToken = unwrap(await app.approveRootPlan(submitSpies.deps, {
+      planId: submitPlan.id,
+      interaction: submitFixture.interaction(submitPlan.id),
+      budget: submitFixture.budget,
+    }))
+    const lateBudget = { ...submitFixture.budget, deadlineMonoMs: 5 }
+    submitSpies.confirmation.submit.mockImplementationOnce(async (...args) => {
+      const result = await submitFixture.confirmation.submit(...args)
+      time = 5
+      return result
+    })
+    const receipt = unwrap(await app.submitRootPlan(submitSpies.deps, {
+      planId: submitPlan.id,
+      token: submitToken,
+      request: asId('wins-over-timeout'),
+      budget: lateBudget,
+    }))
+    expect(receipt.request).toBe(asId('wins-over-timeout'))
+    expect(submitFixture.state.records(submitFixture.key)).toHaveLength(1)
+    expect(submitFixture.state.version.rev).toBe(asU64('1'))
+
+    const abortFixture = createMemoryApplication()
+    const abortSpies = spyDeps(abortFixture)
+    const abortPlan = unwrap(await app.proposeRootCommand(abortSpies.deps, {
+      ...abortFixture.session(),
+      command: app.addRootCommand(abortFixture.candidate('/workspace/submit-abort'), 'inherit'),
+    }))
+    const abortToken = unwrap(await app.approveRootPlan(abortSpies.deps, {
+      planId: abortPlan.id,
+      interaction: abortFixture.interaction(abortPlan.id),
+      budget: abortFixture.budget,
+    }))
+    const abortBudget = deferredBudget()
+    abortSpies.confirmation.submit.mockImplementationOnce(async (...args) => {
+      const result = await abortFixture.confirmation.submit(...args)
+      abortBudget.controller.abort()
+      return result
+    })
+    const abortReceipt = unwrap(await app.submitRootPlan(abortSpies.deps, {
+      planId: abortPlan.id,
+      token: abortToken,
+      request: asId('wins-over-abort'),
+      budget: abortBudget.budget,
+    }))
+    expect(abortReceipt.request).toBe(asId('wins-over-abort'))
+    expect(abortFixture.state.records(abortFixture.key)).toHaveLength(1)
+  })
+
+  it('propagates failed facade results without rewriting them', async () => {
+    const fixture = createMemoryApplication()
+    const spies = spyDeps(fixture)
+    const base = fixture.deps.authority
+    const candidate = fixture.candidate('/workspace/fail-propagate')
+    expectFailure(await app.listRoots({
+      ...spies.deps,
+      authority: { ...base, list: async () => ports.fail('read-failed', 'no read') },
+    }, fixture.session()), 'read-failed')
+    expectFailure(await app.getRootReceipt({
+      ...spies.deps,
+      authority: { ...base, receipt: async () => ports.fail('receipt-failed', 'no receipt') },
+    }, { ...fixture.session(), request: asId('r') }), 'receipt-failed')
+    const plan = unwrap(await app.proposeRootCommand(spies.deps, {
+      ...fixture.session(),
+      command: app.addRootCommand(candidate, 'inherit'),
+    }))
+    const interaction = fixture.interaction(plan.id)
+    spies.confirmation.approve.mockResolvedValueOnce(ports.fail('approve-failed', 'no approval'))
+    expectFailure(await app.approveRootPlan(spies.deps, {
+      planId: plan.id,
+      interaction,
+      budget: fixture.budget,
+    }), 'approve-failed')
+    expect(spies.confirmation.submit).not.toHaveBeenCalled()
+    const token = unwrap(await app.approveRootPlan(spies.deps, {
+      planId: plan.id,
+      interaction: fixture.interaction(plan.id),
+      budget: fixture.budget,
+    }))
+    spies.confirmation.submit.mockResolvedValueOnce(ports.fail('commit-failed', 'no commit'))
+    expectFailure(await app.submitRootPlan(spies.deps, {
+      planId: plan.id,
+      token,
+      request: asId('r-submit'),
+      budget: fixture.budget,
+    }), 'commit-failed')
+    expect(spies.confirmation.submit).toHaveBeenCalled()
+    expectFailure(await app.confirmAndSubmitRootPlan({
+      ...spies.deps,
+      authority: { ...base, matchesPlan: () => ports.fail('plan-mismatch', 'displayed differs') },
+    }, {
+      plan,
+      interaction: fixture.interaction(plan.id),
+      request: asId('r-confirm'),
+      budget: fixture.budget,
+    }), 'plan-mismatch')
+  })
+
+  it('rejects expired or cancelled budgets before dispatch and between steps', async () => {
+    let time = 10
+    const fixture = createMemoryApplication({ nowMonoMs: () => time })
+    const { deps, host, confirmation } = spyDeps(fixture)
+    const budget = { ...fixture.budget, deadlineMonoMs: 10 }
+    const session = { ...fixture.session(), budget }
+    const command = app.addRootCommand(fixture.candidate('/workspace/new'), 'inherit')
+    const request = asId('budget')
+    expectFailure(await app.listRoots(deps, session), 'timeout')
+    expectFailure(await app.getRootReceipt(deps, { ...session, request }), 'timeout')
+    expectFailure(await app.proposeRootCommand(deps, { ...session, command }), 'timeout')
+    expect(host.profile).not.toHaveBeenCalled()
+    time = 9
+    const plan = unwrap(await app.proposeRootCommand(deps, { ...session, command }))
+    const interaction = fixture.interaction(plan.id)
+    confirmation.approve.mockImplementationOnce(async (...args) => {
+      const result = await fixture.confirmation.approve(...args)
+      time = 10
+      return result
+    })
+    expectFailure(await app.confirmAndSubmitRootPlan(deps, { plan, interaction, request, budget }), 'timeout')
+    expect(confirmation.submit).not.toHaveBeenCalled()
+    expect(fixture.state.records(fixture.key)).toHaveLength(0)
+    time = 9
+    host.profile.mockImplementationOnce(run => {
+      fixture.abort()
+      return fixture.host.profile(run)
+    })
+    expectFailure(await app.listRoots(deps, session), 'cancelled')
+    expectFailure(await app.getRootReceipt(deps, { ...session, request }), 'cancelled')
+  })
+
+  it('rejects retired Hosts and rotated Sessions before confirmation or submission', async () => {
+    const fixture = createMemoryApplication()
+    const command = app.addRootCommand(fixture.candidate('/workspace/new'), 'inherit')
+    const plan = unwrap(await app.proposeRootCommand(fixture.deps, { ...fixture.session(), command }))
+    const interaction = fixture.interaction(plan.id)
+    fixture.rotate()
+    expectFailure(await app.approveRootPlan(fixture.deps, {
+      planId: plan.id, interaction, budget: fixture.budget,
+    }), 'session-stale')
+    expectFailure(fixture.host.invocation(fixture.host.currentDispatch, fixture.origin), 'dispatch-stale')
+    const next = await proposeAndApprove(fixture, command)
+    fixture.host.retireRun()
+    expectFailure(await app.submitRootPlan(fixture.deps, {
+      planId: next.plan.id, token: next.token, request: asId('stale'), budget: fixture.budget,
+    }), 'run-stale')
+    expectFailure(await app.proposeRootCommand(fixture.deps, { ...fixture.session(), command }), 'run-stale')
+    expect(fixture.state.records(fixture.key)).toHaveLength(0)
+
+    const retiredBeforeApprove = createMemoryApplication()
+    const retirePlan = unwrap(await app.proposeRootCommand(retiredBeforeApprove.deps, {
+      ...retiredBeforeApprove.session(),
+      command: app.addRootCommand(retiredBeforeApprove.candidate('/workspace/retire'), 'inherit'),
+    }))
+    retiredBeforeApprove.host.retireRun()
+    expectFailure(await app.approveRootPlan(retiredBeforeApprove.deps, {
+      planId: retirePlan.id,
+      interaction: retiredBeforeApprove.interaction(retirePlan.id),
+      budget: retiredBeforeApprove.budget,
+    }), 'run-stale')
+    expect(retiredBeforeApprove.state.records(retiredBeforeApprove.key)).toHaveLength(0)
+
+    const rotatedBeforeSubmit = createMemoryApplication()
+    const rotatedFlow = await proposeAndApprove(rotatedBeforeSubmit, app.addRootCommand(
+      rotatedBeforeSubmit.candidate('/workspace/rotate-submit'),
+      'inherit',
+    ))
+    rotatedBeforeSubmit.rotate()
+    expectFailure(await app.submitRootPlan(rotatedBeforeSubmit.deps, {
+      planId: rotatedFlow.plan.id,
+      token: rotatedFlow.token,
+      request: asId('rotate-submit'),
+      budget: rotatedBeforeSubmit.budget,
+    }), 'session-stale')
+    expect(rotatedBeforeSubmit.state.records(rotatedBeforeSubmit.key)).toHaveLength(0)
+  })
+
+  it('detects profile rebind and drift before approval or submission', async () => {
+    const drifts: Array<Partial<Profile>> = [
+      { bindingEpoch: asU64('2') },
+      { anchor: asHash('f'.repeat(64)) },
+      { id: asId('other-profile') },
+      { run: asId('other-run') },
+      { store: asStoreId('store-other') },
+    ]
+    for (const overrides of drifts) {
+      const beforeApprove = createMemoryApplication()
+      const planBefore = unwrap(await app.proposeRootCommand(beforeApprove.deps, {
+        ...beforeApprove.session(),
+        command: app.addRootCommand(beforeApprove.candidate('/workspace/drift-approve'), 'inherit'),
+      }))
+      beforeApprove.host.rebindProfile(overrides)
+      expectFailure(await app.approveRootPlan(beforeApprove.deps, {
+        planId: planBefore.id,
+        interaction: beforeApprove.interaction(planBefore.id),
+        budget: beforeApprove.budget,
+      }), 'session-stale')
+      expect(beforeApprove.confirmation.approvalCount).toBe(0)
+      expect(beforeApprove.state.records(beforeApprove.key)).toHaveLength(0)
+
+      const beforeSubmit = createMemoryApplication()
+      const flow = await proposeAndApprove(beforeSubmit, app.addRootCommand(
+        beforeSubmit.candidate('/workspace/drift-submit'),
+        'inherit',
+      ))
+      beforeSubmit.host.rebindProfile(overrides)
+      expectFailure(await app.submitRootPlan(beforeSubmit.deps, {
+        planId: flow.plan.id,
+        token: flow.token,
+        request: beforeSubmit.state.nextId(),
+        budget: beforeSubmit.budget,
+      }), 'session-stale')
+    expect(beforeSubmit.state.records(beforeSubmit.key)).toHaveLength(0)
+    expect(beforeSubmit.state.version.rev).toBe(asU64('0'))
+    }
+  })
+
+  it('rejects Profile identity drift during pending queries', async () => {
+    const drifts: Array<Partial<Profile>> = [
+      { id: asId('other-profile') },
+      { store: asStoreId('store-other') },
+      { bindingEpoch: asU64('2') },
+      { anchor: asHash('e'.repeat(64)) },
+      { run: asId('other-run') },
+    ]
+    for (const drift of drifts) {
+      const fixture = createMemoryApplication()
+      const { deps, host } = spyDeps(fixture)
+      host.profile
+        .mockReturnValueOnce(ports.ok({ ...fixture.profile }))
+        .mockReturnValueOnce(ports.ok({ ...fixture.profile, ...drift }))
+      expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
+    }
+  })
+
+  it('refuses stale or mismatched Host and Session responses', async () => {
+    const fixture = createMemoryApplication()
+    const { deps, host } = spyDeps(fixture)
+    host.origin.mockReturnValueOnce(ports.ok({ ...fixture.origin, hostRun: asId('other') }))
+    expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
+    host.origin.mockReturnValueOnce(ports.ok(fixture.origin))
+    host.origin.mockReturnValueOnce(ports.ok({ ...fixture.origin, epoch: asId('reused') }))
+    expectFailure(await app.getRootReceipt(deps, { ...fixture.session(), request: asId('x') }), 'session-stale')
+    host.profile.mockReturnValueOnce(ports.fail('profile-missing', 'missing'))
+    expectFailure(await app.listRoots(deps, fixture.session()), 'profile-missing')
+    host.origin.mockReturnValueOnce(ports.ok({ ...fixture.origin, session: asId('wrong-session') }))
+    expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
+    host.origin.mockReturnValueOnce(ports.ok({
+      ...fixture.origin,
+      key: { ...fixture.origin.key, store: asStoreId('store-other') },
+    }))
+    expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
+    host.origin.mockReturnValueOnce(ports.ok(fixture.origin))
+    host.origin.mockReturnValueOnce(ports.ok({ ...fixture.origin, policy: asHash('f'.repeat(64)) }))
+    expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
+    host.origin.mockReturnValueOnce(ports.ok(fixture.origin))
+    host.origin.mockReturnValueOnce(ports.ok({
+      ...fixture.origin,
+      key: { ...fixture.origin.key, primarySpelling: '/workspace/other' },
+    }))
+    expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
+
+    const view = unwrap(await app.listRoots(deps, fixture.session()))
+    const otherKey = unwrap(createWorkspaceKey(asStoreId('store-other'), '/workspace/other'))
+    expectFailure(await app.listRoots({
+      ...deps,
+      authority: { ...deps.authority, list: async () => ports.ok({ ...view, key: otherKey }) },
+    }, fixture.session()), 'session-stale')
+    expectFailure(await app.listRoots({
+      ...deps,
+      authority: {
+        ...deps.authority,
+        list: async () => ports.ok({ ...view, version: { ...view.version, hostRun: asId('other-run') } }),
+      },
+    }, fixture.session()), 'session-stale')
+    const staleReceipt = {
+      request: asId('other'),
+      id: asId('receipt'),
+      rev: asU64('0'),
+      digest: asHash('1'.repeat(64)),
+    }
+    expectFailure(await app.getRootReceipt({
+      ...deps,
+      authority: { ...deps.authority, receipt: async () => ports.ok(staleReceipt) },
+    }, { ...fixture.session(), request: asId('wanted') }), 'request-conflict')
+    fixture.disposeSession()
+    expectFailure(await app.listRoots(deps, fixture.session()), 'session-stale')
   })
 
   it('proposes, approves and submits plans through the confirmation port', async () => {
@@ -1130,9 +1629,13 @@ describe('root management use cases', () => {
       command: app.addRootCommand(candidate, 'read-write'),
     })
     const plan = unwrap(proposed)
-    expect(plan.summary).toEqual(['add additional root'])
+    expect(plan.summary).toEqual(['add', '/workspace/added', MEMORY_KEY.primarySpelling, 'none', 'read-write'])
     expect(plan.version).toEqual(MEMORY_STAMP)
     expect(appInstance.confirmation.plans.has(plan.id)).toBe(true)
+    const stored = appInstance.confirmation.planRecord(plan.id)!
+    expect(stored.plan).toEqual(plan)
+    expect(app.verifyPlanDigest(plan, stored.canonical)).toBe(true)
+    expect(app.canonicalJson(stored.canonical)).toContain('"domain":"multi-root-workspace.plan.v1"')
     expect(spies.confirmation.propose).toHaveBeenCalledTimes(1)
 
     const interaction = appInstance.interaction(plan.id)
@@ -1452,13 +1955,9 @@ describe('memory confirmation mutation flow', () => {
     const records = appInstance.state.records(appInstance.key)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({
-      id: seeded.id,
-      path: '/workspace/original',
-      readOnlyRecordedPath: '/workspace/original',
-      alias: 'Old',
-      skillsEnabled: false,
+      membership: { memberId: seeded.id, spelling: '/workspace/original', alias: 'Old', skillsEnabled: false },
+      grant: { canonical: '/workspace/original', access: 'read-only' },
     })
-    expect(records[0]?.recordedPath).toBeUndefined()
     expect(appInstance.state.classify(appInstance.key)[0]).toMatchObject({ state: 'available', access: 'read-only' })
 
     const redirected = createMemoryApplication()
@@ -1496,7 +1995,7 @@ describe('memory confirmation mutation flow', () => {
       request: appInstance.state.nextId(),
       budget: appInstance.budget,
     }))
-    expect(appInstance.state.records(appInstance.key).map(record => record.id)).toEqual([second.id])
+    expect(appInstance.state.records(appInstance.key).map(record => record.membership.memberId)).toEqual([second.id])
 
     const revokeFlow = await proposeAndApprove(appInstance, app.revokeRootCommand(second.id))
     unwrap(await app.submitRootPlan(appInstance.deps, {
@@ -1516,11 +2015,9 @@ describe('memory confirmation mutation flow', () => {
     }), 'not-found')
 
     const duplicate = appInstance.state.seedRoot(appInstance.key, { canonical: '/workspace/dupe-a' })
-    appInstance.state.seedRecord(appInstance.key, {
+    appInstance.state.seedRoot(appInstance.key, {
       id: duplicate.id,
-      path: '/workspace/dupe-b',
-      recordedPath: '/workspace/dupe-b',
-      addedAt: MEMORY_TIMESTAMP,
+      canonical: '/workspace/dupe-b',
     })
     const ambiguousFlow = await proposeAndApprove(appInstance, app.removeRootCommand(duplicate.id))
     expectFailure(await appInstance.confirmation.submit(
@@ -1547,7 +2044,7 @@ describe('memory confirmation mutation flow', () => {
       budget: appInstance.budget,
     }))
     expect(appInstance.state.classify(appInstance.key)[0]).toMatchObject({ access: 'read-only', skillsEnabled: false })
-    expect(appInstance.state.records(appInstance.key)[0]?.readOnlyRecordedPath).toBe('/workspace/access')
+    expect(appInstance.state.records(appInstance.key)[0]?.grant.canonical).toBe('/workspace/access')
 
     const upgrade = await proposeAndApprove(appInstance, app.setRootAccessCommand(root.id, 'read-write'))
     unwrap(await app.submitRootPlan(appInstance.deps, {
@@ -1601,7 +2098,7 @@ describe('memory confirmation mutation flow', () => {
       request: appInstance.state.nextId(),
       budget: appInstance.budget,
     }))
-    expect(appInstance.state.records(appInstance.key)[0]?.alias).toBe('Alpha')
+    expect(appInstance.state.records(appInstance.key)[0]?.membership.alias).toBe('Alpha')
 
     const clearFlow = await proposeAndApprove(appInstance, app.setRootAliasCommand(a.id, '   '))
     unwrap(await app.submitRootPlan(appInstance.deps, {
@@ -1610,7 +2107,7 @@ describe('memory confirmation mutation flow', () => {
       request: appInstance.state.nextId(),
       budget: appInstance.budget,
     }))
-    expect('alias' in (appInstance.state.records(appInstance.key)[0] ?? {})).toBe(false)
+    expect('alias' in (appInstance.state.records(appInstance.key)[0]?.membership ?? {})).toBe(false)
 
     const aliasIdFlow = await proposeAndApprove(appInstance, app.setRootAliasIdCommand(a.id, 'alpha-two'))
     unwrap(await app.submitRootPlan(appInstance.deps, {
@@ -1619,7 +2116,7 @@ describe('memory confirmation mutation flow', () => {
       request: appInstance.state.nextId(),
       budget: appInstance.budget,
     }))
-    expect(appInstance.state.records(appInstance.key)[0]?.aliasId).toBe('alpha-two')
+    expect(appInstance.state.records(appInstance.key)[0]?.membership.aliasId).toBe('alpha-two')
     const duplicateAliasId = await proposeAndApprove(appInstance, app.setRootAliasIdCommand(a.id, 'beta'))
     expectFailure(await appInstance.confirmation.submit(
       duplicateAliasId.plan.id,
@@ -1635,7 +2132,7 @@ describe('memory confirmation mutation flow', () => {
       request: appInstance.state.nextId(),
       budget: appInstance.budget,
     }))
-    expect(appInstance.state.records(appInstance.key)[0]?.skillsEnabled).toBe(true)
+    expect(appInstance.state.records(appInstance.key)[0]?.membership.skillsEnabled).toBe(true)
 
     const orderFlow = await proposeAndApprove(appInstance, app.reorderRootCommand(c.id, a.id))
     unwrap(await app.submitRootPlan(appInstance.deps, {
@@ -1644,11 +2141,11 @@ describe('memory confirmation mutation flow', () => {
       request: appInstance.state.nextId(),
       budget: appInstance.budget,
     }))
-    expect(appInstance.state.records(appInstance.key).map(record => record.id)).toEqual([c.id, a.id, b.id])
+    expect(appInstance.state.records(appInstance.key).map(record => record.membership.memberId)).toEqual([c.id, a.id, b.id])
 
     const endFlow = await proposeAndApprove(appInstance, app.reorderRootCommand(c.id, null))
     unwrap(await appInstance.confirmation.submit(endFlow.plan.id, endFlow.token, appInstance.state.nextId(), appInstance.budget))
-    expect(appInstance.state.records(appInstance.key).map(record => record.id)).toEqual([a.id, b.id, c.id])
+    expect(appInstance.state.records(appInstance.key).map(record => record.membership.memberId)).toEqual([a.id, b.id, c.id])
 
     const missingAnchor = await proposeAndApprove(appInstance, app.reorderRootCommand(a.id, asId('ghost')))
     expectFailure(await appInstance.confirmation.submit(
@@ -1658,19 +2155,8 @@ describe('memory confirmation mutation flow', () => {
       appInstance.budget,
     ), 'not-found')
 
-    const unknownEdit: Change = { kind: 'alias', edit: asOpaque('unknown-edit'), origin: originRef }
-    const unknownPlan = unwrap(await appInstance.confirmation.propose(unknownEdit, appInstance.budget))
-    const unknownToken = unwrap(await appInstance.confirmation.approve(
-      unknownPlan.id,
-      appInstance.interaction(unknownPlan.id),
-      appInstance.budget,
-    ))
-    expectFailure(await appInstance.confirmation.submit(
-      unknownPlan.id,
-      unknownToken,
-      appInstance.state.nextId(),
-      appInstance.budget,
-    ), 'invalid-ref')
+    const unknownEdit: Change = { kind: 'alias', edit: asOpaque('unknown-edit'), origin: appInstance.origin }
+    expectFailure(await appInstance.confirmation.propose(unknownEdit, appInstance.budget), 'invalid-ref')
 
     const ghostEdit = await proposeAndApprove(appInstance, app.setRootAliasCommand(asId('ghost'), 'X'))
     expectFailure(await appInstance.confirmation.submit(
@@ -1707,18 +2193,7 @@ describe('memory confirmation mutation flow', () => {
     ), 'unsupported-operation')
 
     const emptySelection: Change = { kind: 'restore', selection: asOpaque('') }
-    const emptyPlan = unwrap(await appInstance.confirmation.propose(emptySelection, appInstance.budget))
-    const emptyToken = unwrap(await appInstance.confirmation.approve(
-      emptyPlan.id,
-      appInstance.interaction(emptyPlan.id),
-      appInstance.budget,
-    ))
-    expectFailure(await appInstance.confirmation.submit(
-      emptyPlan.id,
-      emptyToken,
-      appInstance.state.nextId(),
-      appInstance.budget,
-    ), 'invalid-ref')
+    expectFailure(await appInstance.confirmation.propose(emptySelection, appInstance.budget), 'invalid-ref')
   })
 
   it('rejects replay, expired, drifted and untrusted confirmations without changing state', async () => {
@@ -1764,7 +2239,7 @@ describe('memory confirmation mutation flow', () => {
       driftedFlow.token,
       drifted.state.nextId(),
       drifted.budget,
-    ), 'capability-scope-mismatch')
+    ), 'authority-changed')
     expect(drifted.state.records(drifted.key)).toHaveLength(0)
     expect(drifted.state.version.rev).toBe(asU64('0'))
 
@@ -1878,11 +2353,9 @@ describe('memory confirmation mutation flow', () => {
       appInstance.confirmation.submit(first.plan.id, first.token, request, appInstance.budget),
       appInstance.confirmation.submit(first.plan.id, first.token, request, appInstance.budget),
     ])
-    const okCount = outcomes.filter(outcome => outcome.ok).length
-    const failures = outcomes.filter(outcome => !outcome.ok)
-    expect(okCount).toBe(1)
-    expect(failures).toHaveLength(1)
-    expect(failures[0]?.ok === false ? failures[0].error.code : '').toBe('capability-used')
+    expect(unwrap(outcomes[0]!)).toEqual(unwrap(outcomes[1]!))
+    expectFailure(await appInstance.confirmation.submit(second.plan.id, second.token, request, appInstance.budget),
+      'request-conflict')
     expect(appInstance.state.records(appInstance.key)).toHaveLength(1)
     expect(appInstance.state.version.rev).toBe(asU64('1'))
 
@@ -1908,6 +2381,313 @@ describe('memory confirmation mutation flow', () => {
     expect(usedNonceApp.state.records(usedNonceApp.key)).toHaveLength(1)
   })
 
+  it('rejects single-use interactions that are reused or bound to another plan', async () => {
+    const fixture = createMemoryApplication()
+    const planA = unwrap(await app.proposeRootCommand(fixture.deps, {
+      ...fixture.session(),
+      command: app.addRootCommand(fixture.candidate('/workspace/interaction-a'), 'inherit'),
+    }))
+    const planB = unwrap(await app.proposeRootCommand(fixture.deps, {
+      ...fixture.session(),
+      command: app.addRootCommand(fixture.candidate('/workspace/interaction-b'), 'inherit'),
+    }))
+    const interactionA = fixture.interaction(planA.id)
+    expectFailure(await app.approveRootPlan(fixture.deps, {
+      planId: planB.id,
+      interaction: interactionA,
+      budget: fixture.budget,
+    }), 'capability-invalid')
+    unwrap(await app.approveRootPlan(fixture.deps, {
+      planId: planA.id,
+      interaction: interactionA,
+      budget: fixture.budget,
+    }))
+    expectFailure(await app.approveRootPlan(fixture.deps, {
+      planId: planA.id,
+      interaction: interactionA,
+      budget: fixture.budget,
+    }), 'capability-invalid')
+    expectFailure(await app.approveRootPlan(fixture.deps, {
+      planId: planA.id,
+      interaction: fixture.interaction(planA.id),
+      budget: fixture.budget,
+    }), 'capability-used')
+    expect(fixture.state.records(fixture.key)).toHaveLength(0)
+    expect(fixture.state.version.rev).toBe(asU64('0'))
+  })
+
+  it('rejects revision, target and member drift with plan-mismatch without changing state', async () => {
+    const revision = createMemoryApplication()
+    const revisionFlow = await proposeAndApprove(revision, app.addRootCommand(
+      revision.candidate('/workspace/revision-drift'),
+      'inherit',
+    ))
+    const revisionAfter = revision.state.bumpRevision()
+    expectFailure(await revision.confirmation.submit(
+      revisionFlow.plan.id,
+      revisionFlow.token,
+      revision.state.nextId(),
+      revision.budget,
+    ), 'plan-mismatch')
+    expect(revision.state.version.rev).toBe(revisionAfter)
+    expect(revision.state.records(revision.key)).toHaveLength(0)
+
+    const target = createMemoryApplication()
+    const candidate = target.candidate('/workspace/target-a')
+    const targetFlow = await proposeAndApprove(target, app.addRootCommand(candidate, 'inherit'))
+    target.state.seedCandidate(candidate, { canonical: '/workspace/target-b', exists: true, isDirectory: true })
+    expectFailure(await target.confirmation.submit(
+      targetFlow.plan.id,
+      targetFlow.token,
+      target.state.nextId(),
+      target.budget,
+    ), 'plan-mismatch')
+    expect(target.state.version.rev).toBe(asU64('0'))
+    expect(target.state.records(target.key)).toHaveLength(0)
+
+    const member = createMemoryApplication()
+    const root = member.state.seedRoot(member.key, {
+      canonical: '/workspace/member-drift',
+      access: 'inherit',
+    })
+    const memberFlow = await proposeAndApprove(member, app.setRootAccessCommand(root.id, 'read-only'))
+    const current = member.state.records(member.key)[0]!
+    member.state.setRecords(member.key, [{
+      ...current,
+      grant: { ...current.grant, access: 'read-write' },
+    }])
+    expectFailure(await member.confirmation.submit(
+      memberFlow.plan.id,
+      memberFlow.token,
+      member.state.nextId(),
+      member.budget,
+    ), 'plan-mismatch')
+    expect(member.state.version.rev).toBe(asU64('0'))
+    expect(member.state.records(member.key)).toHaveLength(1)
+  })
+
+  it('handles idempotent retries, consumed nonces and concurrent distinct requests once', async () => {
+    const appInstance = createMemoryApplication()
+    const flow = await proposeAndApprove(appInstance, app.addRootCommand(
+      appInstance.candidate('/workspace/idempotent'),
+      'inherit',
+    ))
+    const request = asId('request-idempotent')
+    const firstReceipt = unwrap(await appInstance.confirmation.submit(
+      flow.plan.id,
+      flow.token,
+      request,
+      appInstance.budget,
+    ))
+    const retried = unwrap(await appInstance.confirmation.submit(
+      flow.plan.id,
+      flow.token,
+      request,
+      appInstance.budget,
+    ))
+    expect(retried).toEqual(firstReceipt)
+    expect(appInstance.state.records(appInstance.key)).toHaveLength(1)
+    expect(appInstance.state.version.rev).toBe(asU64('1'))
+    expectFailure(await appInstance.confirmation.submit(
+      flow.plan.id,
+      flow.token,
+      asId('request-idempotent-other'),
+      appInstance.budget,
+    ), 'capability-used')
+    expect(appInstance.state.records(appInstance.key)).toHaveLength(1)
+    expect(appInstance.state.version.rev).toBe(asU64('1'))
+
+    const second = await proposeAndApprove(appInstance, app.addRootCommand(
+      appInstance.candidate('/workspace/idempotent-two'),
+      'inherit',
+    ))
+    expectFailure(await appInstance.confirmation.submit(
+      second.plan.id,
+      second.token,
+      request,
+      appInstance.budget,
+    ), 'request-conflict')
+    expect(appInstance.state.records(appInstance.key)).toHaveLength(1)
+
+    const nonceApp = createMemoryApplication()
+    const planA = await proposeAndApprove(nonceApp, app.addRootCommand(
+      nonceApp.candidate('/workspace/concurrent-a'),
+      'inherit',
+    ))
+    const planB = await proposeAndApprove(nonceApp, app.addRootCommand(
+      nonceApp.candidate('/workspace/concurrent-b'),
+      'inherit',
+    ))
+    const recordB = nonceApp.confirmation.planRecord(planB.plan.id)!
+    recordB.binding = {
+      ...recordB.binding!,
+      nonce: nonceApp.confirmation.planRecord(planA.plan.id)!.binding!.nonce,
+    }
+    const outcomes = await Promise.all([
+      nonceApp.confirmation.submit(planA.plan.id, planA.token, asId('request-a'), nonceApp.budget),
+      nonceApp.confirmation.submit(planB.plan.id, planB.token, asId('request-b'), nonceApp.budget),
+    ])
+    expect(outcomes.filter(outcome => outcome.ok)).toHaveLength(1)
+    const failure = outcomes.find(outcome => !outcome.ok)
+    expect(failure !== undefined && !failure.ok ? failure.error.code : undefined).toBe('capability-used')
+    expect(nonceApp.state.records(nonceApp.key)).toHaveLength(1)
+    expect(nonceApp.state.version.rev).toBe(asU64('1'))
+
+    const samePlanApp = createMemoryApplication()
+    const sameFlow = await proposeAndApprove(samePlanApp, app.addRootCommand(
+      samePlanApp.candidate('/workspace/concurrent-same'),
+      'inherit',
+    ))
+    const sameOutcomes = await Promise.all([
+      samePlanApp.confirmation.submit(sameFlow.plan.id, sameFlow.token, asId('same-a'), samePlanApp.budget),
+      samePlanApp.confirmation.submit(sameFlow.plan.id, sameFlow.token, asId('same-b'), samePlanApp.budget),
+    ])
+    expect(sameOutcomes.filter(outcome => outcome.ok)).toHaveLength(1)
+    const sameFailure = sameOutcomes.find(outcome => !outcome.ok)
+    expect(sameFailure !== undefined && !sameFailure.ok ? sameFailure.error.code : undefined).toBe('capability-used')
+    expect(samePlanApp.state.records(samePlanApp.key)).toHaveLength(1)
+    expect(samePlanApp.state.version.rev).toBe(asU64('1'))
+  })
+
+  it('binds confirmation to Profile, Store, generation, operation, target and digest and rechecks the plan before submission', async () => {
+    const fixture = createMemoryApplication()
+    const candidate = fixture.candidate('/workspace/confirmation-bound')
+    const plan = unwrap(await app.proposeRootCommand(fixture.deps, {
+      ...fixture.session(),
+      command: app.addRootCommand(candidate, 'read-write'),
+    }))
+    const record = fixture.confirmation.planRecord(plan.id)!
+    const expiresAt = new Date(MEMORY_NOW_MS + 60_000).toISOString()
+    const binding = unwrap(app.createConfirmationBinding({
+      plan,
+      canonical: record.canonical,
+      profile: fixture.profile,
+      generation: fixture.state.version.gen,
+      operation: 'add',
+      target: candidate,
+      expiresAt,
+      nonce: fixture.state.nextId(),
+    }))
+    expect(binding).toMatchObject({
+      planId: plan.id,
+      planDigest: plan.digest,
+      profile: fixture.profile.id,
+      store: fixture.profile.store,
+      generation: fixture.state.version.gen,
+      operation: 'add',
+      target: candidate,
+      expiresAt,
+    })
+    const baseSubmission = {
+      binding,
+      plan,
+      canonical: record.canonical,
+      profile: fixture.profile,
+      store: fixture.profile.store,
+      generation: fixture.state.version.gen,
+      operation: 'add' as const,
+      target: candidate,
+      now: new Date(MEMORY_NOW_MS + 30_000).toISOString(),
+      consumed: false,
+    }
+    expect(app.validateConfirmationSubmission(baseSubmission)).toEqual({ ok: true, value: 'ready' })
+    for (const [change, code] of [
+      [{ binding: { ...binding, profile: asId('other-profile') } }, 'capability-scope-mismatch'],
+      [{ binding: { ...binding, store: asStoreId('store-other') } }, 'capability-scope-mismatch'],
+      [{ binding: { ...binding, generation: asU64('2') } }, 'capability-scope-mismatch'],
+      [{ binding: { ...binding, operation: 'remove' as const } }, 'capability-scope-mismatch'],
+      [{ binding: { ...binding, target: asOpaque('other-target') } }, 'capability-scope-mismatch'],
+      [{ binding: { ...binding, planDigest: asHash('8'.repeat(64)) } }, 'plan-mismatch'],
+    ] as const) {
+      expectFailure(app.validateConfirmationSubmission({ ...baseSubmission, ...change }), code)
+    }
+
+    const interaction = fixture.interaction(plan.id)
+    const token = unwrap(await app.approveRootPlan(fixture.deps, {
+      planId: plan.id,
+      interaction,
+      budget: fixture.budget,
+    }))
+    const request = asId('confirmation-bound-request')
+    const receipt = unwrap(await app.submitRootPlan(fixture.deps, {
+      planId: plan.id,
+      token,
+      request,
+      budget: fixture.budget,
+    }))
+    expect(receipt.digest).toBe(plan.digest)
+    expect(fixture.state.version.rev).toBe(asU64('1'))
+    expectFailure(await app.submitRootPlan(fixture.deps, {
+      planId: plan.id,
+      token,
+      request: asId('confirmation-bound-other-request'),
+      budget: fixture.budget,
+    }), 'capability-used')
+    expect(fixture.state.version.rev).toBe(asU64('1'))
+
+    const drifted = createMemoryApplication()
+    const driftedPlan = unwrap(await app.proposeRootCommand(drifted.deps, {
+      ...drifted.session(),
+      command: app.addRootCommand(drifted.candidate('/workspace/confirmation-drift'), 'inherit'),
+    }))
+    const driftedToken = unwrap(await app.approveRootPlan(drifted.deps, {
+      planId: driftedPlan.id,
+      interaction: drifted.interaction(driftedPlan.id),
+      budget: drifted.budget,
+    }))
+    drifted.state.bumpRevision()
+    expectFailure(await app.submitRootPlan(drifted.deps, {
+      planId: driftedPlan.id,
+      token: driftedToken,
+      request: asId('confirmation-drift-request'),
+      budget: drifted.budget,
+    }), 'plan-mismatch')
+    expect(drifted.state.records(drifted.key)).toHaveLength(0)
+    expect(drifted.state.version.rev).toBe(asU64('1'))
+  })
+
+  it('cannot lift protected paths or create escalation through confirmation', async () => {
+    const fixture = createMemoryApplication()
+    fixture.state.addProtectedPath({ kind: 'dsh-home', path: '/home/dsh' })
+    const candidate = fixture.candidate('/home/dsh/inside')
+    const hostile = {
+      kind: 'add',
+      candidate,
+      access: 'read-write',
+      origin: {
+        session: fixture.origin.session,
+        epoch: fixture.origin.epoch,
+        hostRun: fixture.origin.hostRun,
+      },
+      escalation: 'allowed-once',
+      settings: { sessionMode: 'danger-full-access', mode: 'enhanced' },
+      protectedHome: null,
+    } as unknown as Change
+    const plan = unwrap(await fixture.confirmation.propose(hostile, fixture.budget))
+    expect(Object.keys(plan).sort()).toEqual(['digest', 'id', 'summary', 'version'])
+    expect('escalation' in plan).toBe(false)
+    const record = fixture.confirmation.planRecord(plan.id)!
+    expect(app.canonicalJson(record.canonical)).not.toContain('escalation')
+    expect(app.canonicalJson(record.canonical)).not.toContain('danger-full-access')
+    const token = unwrap(await fixture.confirmation.approve(
+      plan.id,
+      fixture.interaction(plan.id),
+      fixture.budget,
+    ))
+    expectFailure(await fixture.confirmation.submit(
+      plan.id,
+      token,
+      fixture.state.nextId(),
+      fixture.budget,
+    ), 'protected-path')
+    expect(fixture.state.records(fixture.key)).toHaveLength(0)
+    expect(fixture.state.version.rev).toBe(asU64('0'))
+    expectFailure(await fixture.confirmation.propose({
+      kind: 'escalation',
+      selection: asOpaque('escalation-1'),
+    } as never, fixture.budget), 'capability-invalid')
+  })
+
   it('supports host session rotation, run retirement and memory lease semantics', async () => {
     const appInstance = createMemoryApplication()
     const origin = unwrap(appInstance.host.origin(appInstance.host.live, appInstance.host.sessionId))
@@ -1930,7 +2710,7 @@ describe('memory confirmation mutation flow', () => {
     expectFailure(appInstance.host.profile(appInstance.host.run), 'run-stale')
 
     const manual = createMemoryApplication()
-    const lease = unwrap(await manual.leases.acquire(manual.profile, manual.budget))
+    const lease = manual.leases.current!
     expectFailure(await manual.leases.acquire(manual.profile, manual.budget), 'registry-contended')
     expect(unwrap(lease.assertHeld())).toBe(true)
     await lease.dispose()
@@ -1961,7 +2741,8 @@ describe('memory confirmation mutation flow', () => {
 
 function classifiedRow(overrides: Partial<ClassifiedRoot> & { id: Id }): ClassifiedRoot {
   return {
-    id: overrides.id,
+    key: MEMORY_KEY,
+    rootRef: overrides.id,
     state: 'available',
     position: 0,
     ...overrides,
@@ -2233,7 +3014,7 @@ describe('views', () => {
     expect(result.unavailable).toBe('ignored-unavailable-string')
     expect(result.count).toBe(4)
     expect(result.rows[0]?.effectiveAccess).toBe('read-only')
-    expect(result.rows[1]?.effectiveAccess).toBe('full-access')
+    expect(result.rows[1]?.effectiveAccess).toBeUndefined()
     expect('effectiveAccess' in result.rows[2]!).toBe(false)
     expect('effectiveAccess' in result.rows[3]!).toBe(false)
     expect(result.writableRoots).not.toBe(scope.writableRoots)
@@ -2293,6 +3074,98 @@ describe('views', () => {
     expect(view.deniedRoots).toEqual(['/workspace/readonly'])
     expect('protectedHome' in view).toBe(false)
   })
+
+  it('filters rows by workspace key and matches scope by id and incarnation without path fallback', () => {
+    const otherKey = unwrap(createWorkspaceKey(asStoreId('store-other'), '/workspace/other'))
+    const rowA = classifiedRow({
+      id: asId('view-inc-1'),
+      key: MEMORY_KEY,
+      canonical: '/workspace/same',
+      recordedPath: '/workspace/same',
+      state: 'available',
+      access: 'inherit',
+      incarnation: asId('incarnation-a'),
+      position: 0,
+    })
+    const rowOther = classifiedRow({
+      id: asId('view-other-key'),
+      key: otherKey,
+      canonical: '/workspace/same',
+      recordedPath: '/workspace/same',
+      state: 'available',
+      access: 'inherit',
+      incarnation: asId('incarnation-a'),
+      position: 1,
+    })
+    expect(views.createView(MEMORY_KEY, MEMORY_STAMP, [rowA, rowOther]).rows.map(row => row.id))
+      .toEqual([rowA.id])
+    const scope: EffectiveScope = {
+      key: MEMORY_KEY,
+      primaryRoot: '/workspace/primary',
+      roots: [
+        {
+          id: rowA.id,
+          incarnation: asId('incarnation-b'),
+          path: '/workspace/same',
+          access: 'inherit',
+          effective: 'full-access',
+        },
+        {
+          id: asId('scope-other-id'),
+          incarnation: asId('incarnation-a'),
+          path: '/workspace/same',
+          access: 'inherit',
+          effective: 'read-write',
+        },
+      ],
+      additionalRoots: ['/workspace/same'],
+      writableRoots: ['/workspace/same'],
+      deniedRoots: [],
+      authority: 'available',
+    }
+    const stale = views.createRootsView({
+      key: MEMORY_KEY,
+      version: MEMORY_STAMP,
+      primaryRoot: '/workspace/primary',
+      sessionMode: 'workspace-write',
+      mode: 'enhanced',
+      scope,
+      rows: [rowA, rowOther],
+      limit: 16,
+    })
+    expect(stale.rows).toHaveLength(1)
+    expect(stale.rows[0]?.id).toBe(rowA.id)
+    expect(stale.rows[0]?.effectiveAccess).toBeUndefined()
+    const matched = views.createRootsView({
+      key: MEMORY_KEY,
+      version: MEMORY_STAMP,
+      primaryRoot: '/workspace/primary',
+      sessionMode: 'workspace-write',
+      mode: 'enhanced',
+      scope: { ...scope, roots: [{ ...scope.roots[0]!, incarnation: rowA.incarnation! }] },
+      rows: [rowA, rowOther],
+      limit: 16,
+    })
+    expect(matched.rows).toHaveLength(1)
+    expect(matched.rows[0]?.effectiveAccess).toBe('full-access')
+    const mismatched = views.createRootsView({
+      key: MEMORY_KEY,
+      version: MEMORY_STAMP,
+      primaryRoot: '/workspace/primary',
+      sessionMode: 'workspace-write',
+      mode: 'enhanced',
+      scope: { ...scope, key: otherKey },
+      rows: [rowA, rowOther],
+      limit: 16,
+    })
+    expect(mismatched.authority).toBe('unavailable')
+    expect(mismatched.unavailable).toBe('scope-mismatch')
+    expect(mismatched.writableRoots).toEqual([])
+    expect(mismatched.deniedRoots).toEqual([])
+    expect('protectedHome' in mismatched).toBe(false)
+    expect(mismatched.rows.map(row => row.id)).toEqual([rowA.id])
+    expect(mismatched.rows[0]?.effectiveAccess).toBeUndefined()
+  })
 })
 
 /* -------------------------------------------------------------------------- */
@@ -2312,7 +3185,7 @@ describe('memory support isolation', () => {
     expect(rowA.id).not.toBe(rowB.id)
     const unseeded = unwrap(createStoreId('store-unseeded'))
     expect(unseeded).toBe('store-unseeded')
-    const viewA = unwrap(appInstance.storage.read(keyA, unwrap(await appInstance.leases.acquire(appInstance.profile, appInstance.budget))))
+    const viewA = unwrap(appInstance.storage.read(keyA, appInstance.leases.current!))
     expect(viewA.rows).toHaveLength(1)
     const lease = appInstance.leases.current!
     await lease.dispose()

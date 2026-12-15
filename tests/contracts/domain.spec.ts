@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canWriteInScope,
+  classifyLegacyRoots,
   classifyRoots,
   compileCapabilityRules,
   createSessionOrigin,
@@ -8,6 +9,7 @@ import {
   createWorkspaceKey,
   decodeStoredAccess,
   effectiveAccess,
+  enhancedRemedy,
   evaluateCapabilityNeed,
   evaluateCondition,
   evaluateWriteAccess,
@@ -52,9 +54,14 @@ import type {
   Fact,
   Id,
   Mode,
+  ModeContext,
+  ModeRemedy,
   ProtectedBoundary,
+  WriteAccessInput,
   WriteDecision,
   RootObservation,
+  RootAggregate,
+  Hash,
   SessionMode,
   StoreId,
   StoredRootRecord,
@@ -109,6 +116,8 @@ function classified(overrides: {
 } = {}): ClassifiedRoot {
   const present: Record<string, unknown> = {
     id: id('root-1'),
+    key: key('/primary'),
+    rootRef: id('ref-1'),
     access: 'inherit',
     recordedPath: '/extra',
     canonical: '/extra',
@@ -136,7 +145,6 @@ function escalation(overrides: Partial<EscalationGrant> = {}): EscalationGrant {
     kind: 'allowed-once',
     reason: 'escalate sandbox to danger-full-access: just testing',
     callId: 'call-1',
-    dispatchCallId: 'call-1',
     standingMode: 'workspace-write',
     ...overrides,
   }
@@ -587,14 +595,261 @@ describe('root model and stored access', () => {
 })
 
 describe('classifyRoots', () => {
+  const anchor = {
+    kind: 'verified' as const, canonical: '/extra',
+    volume: 'a'.repeat(64) as Hash, object: 'b'.repeat(64) as Hash, reuse: 'c'.repeat(64) as Hash,
+  }
+  const root = { ref: id('physical'), anchor }
+  function aggregate(workspace: WorkspaceKey, access: Access): RootAggregate {
+    const identity = { key: workspace, memberId: id('m'), rootRef: root.ref }
+    return {
+      root,
+      membership: { ...identity, spelling: '/link', position: 2, alias: 'Docs', addedAt: '2026-01-01', skillsEnabled: true },
+      grant: {
+        ...identity, access, canonical: anchor.canonical, anchor, grantEpoch: u64('3'),
+        availabilityEpoch: u64('4'), incarnation: id('nonce'),
+      },
+    }
+  }
+  const primary = key('/primary')
+  const base = aggregate(primary, 'read-write')
+  const context = { key: primary, observations: { m: obs() }, primaryRoot: '/primary' }
+  const scope = { ...context, mode: 'enhanced', authority: 'available', sessionMode: 'workspace-write' } as const
+
+  it('keeps independent grants for the same physical root across workspaces and stores', () => {
+    const first = classifyRoots({ ...context, aggregates: [base] })
+    expect(first[0]).toMatchObject({
+      key: primary, id: 'm', rootRef: root.ref, state: 'available', access: 'read-write', alias: 'Docs',
+      position: 2, grantEpoch: '3', availabilityEpoch: '4', incarnation: 'nonce',
+    })
+    expect(projectEffectiveScope({ ...scope, classified: first }).writableRoots).toEqual(['/extra'])
+    for (const other of [key('/Primary'), key('/primary', 'another')]) {
+      const second = aggregate(other, 'read-only')
+      const rows = classifyRoots({ ...context, key: other, aggregates: [second] })
+      expect(projectEffectiveScope({ ...scope, key: other, classified: [...first, ...rows] }).deniedRoots).toEqual(['/extra'])
+      expect(projectEffectiveScope({ ...scope, key: other, classified: first }).additionalRoots).toEqual([])
+      expect(classifyRoots({ ...context, aggregates: [second] })[0]?.state).toBe('invalid')
+    }
+    const linked = aggregate(primary, 'read-only')
+    const sibling = {
+      ...linked,
+      membership: { ...linked.membership, memberId: id('other'), position: 1, aliasId: 'other-alias' },
+      grant: { ...linked.grant, memberId: id('other') },
+    }
+    const conflict = classifyRoots({ ...context, aggregates: [base, sibling] })
+    expect(conflict.map(row => row.id)).toEqual(['other', 'm'])
+    expect(conflict[0]?.aliasId).toBe('other-alias')
+    expect(conflict.map(row => row.reason)).toEqual(['membership-conflict', 'membership-conflict'])
+    const legacy = classifyLegacyRoots({ ...context, records: [record({ id: id('m') })] })
+    expect(projectEffectiveScope({ ...scope, classified: legacy }).writableRoots).toEqual([])
+  })
+
+  it('rejects misbound, ambiguous and malformed grants without a deny boundary', () => {
+    for (const change of [
+      { key: key('/other') }, { memberId: id('n') }, { rootRef: id('other') },
+      { rootRef: id('') },
+      { incarnation: id('') }, { grantEpoch: u64('01') }, { availabilityEpoch: u64('-1') },
+      { access: 'bogus' as Access }, { canonical: '/elsewhere' },
+      { anchor: { ...anchor, canonical: '/elsewhere' } },
+      { anchor: { ...anchor, volume: anchor.object } }, { anchor: { ...anchor, object: anchor.reuse } },
+      { anchor: { ...anchor, reuse: anchor.volume } },
+    ]) {
+      const bad = { ...base, grant: { ...base.grant, ...change } }
+      const [row] = classifyRoots({ ...context, aggregates: [bad] })
+      expect(row).toMatchObject({ state: 'invalid', reason: 'invalid-binding' })
+      expect(row).not.toHaveProperty('denyBoundary')
+    }
+    const badAggregates: RootAggregate[] = [
+      { ...base, membership: { ...base.membership, key: key('/other') } },
+      { ...base, membership: { ...base.membership, rootRef: id('other') } },
+      { ...base, root: { ...root, ref: id('') } },
+      { ...base, root: { ...root, anchor: { ...anchor, canonical: '/elsewhere' } } },
+      { ...base, root: { ...root, anchor: { ...anchor, volume: 'A'.repeat(64) as Hash } } },
+      { ...base, root: { ...root, anchor: { ...anchor, kind: 'bogus' as 'verified' } } },
+      { ...base, root: { ...root, anchor: { kind: 'pending-record' as const, canonical: '/extra' } } },
+    ]
+    for (const bad of badAggregates) {
+      const [row] = classifyRoots({ ...context, aggregates: [bad] })
+      expect(row).toMatchObject({ state: 'invalid', reason: 'invalid-binding' })
+      expect(row).not.toHaveProperty('denyBoundary')
+    }
+    expect(classifyRoots({ ...context, aggregates: [base, base] }).map(row => row.reason))
+      .toEqual(['duplicate-id', 'duplicate-id'])
+  })
+
+  it('normalizes metadata identically for aggregates and legacy records', () => {
+    const malformed: RootAggregate = {
+      ...base,
+      membership: {
+        ...base.membership,
+        alias: '',
+        aliasId: 42 as unknown as string,
+        skillsEnabled: 'yes' as unknown as boolean,
+        addedAt: '',
+      },
+    }
+    const [aggregateRow] = classifyRoots({ ...context, aggregates: [malformed] })
+    expect(aggregateRow).toMatchObject({ state: 'available' })
+    for (const field of ['alias', 'aliasId', 'skillsEnabled', 'addedAt']) {
+      expect(aggregateRow).not.toHaveProperty(field)
+    }
+    const [legacyRow] = classifyLegacyRoots({
+      ...context,
+      records: [{
+        id: id('m'), path: '/link', recordedPath: '/extra',
+        alias: '', aliasId: 42, skillsEnabled: 'yes', addedAt: '',
+      }],
+    })
+    expect(legacyRow).toMatchObject({ state: 'available' })
+    for (const field of ['alias', 'aliasId', 'skillsEnabled', 'addedAt']) {
+      expect(legacyRow).not.toHaveProperty(field)
+    }
+    const [complete] = classifyRoots({
+      ...context,
+      aggregates: [{
+        ...base,
+        membership: {
+          ...base.membership,
+          alias: 'Docs',
+          aliasId: 'alias-a',
+          skillsEnabled: false,
+          addedAt: '2026-02-02',
+        },
+      }],
+    })
+    expect(complete).toMatchObject({
+      state: 'available',
+      alias: 'Docs',
+      aliasId: 'alias-a',
+      skillsEnabled: false,
+      addedAt: '2026-02-02',
+    })
+  })
+
+  it('compares aggregate observations canonically with platform path semantics', () => {
+    const primaryWin = key('C:\\Primary', 'store-win')
+    const winAnchor = {
+      kind: 'verified' as const,
+      canonical: 'C:\\Work\\Extra',
+      volume: 'a'.repeat(64) as Hash,
+      object: 'b'.repeat(64) as Hash,
+      reuse: 'c'.repeat(64) as Hash,
+    }
+    const winRoot = { ref: id('physical-win'), anchor: winAnchor }
+    const winAggregate: RootAggregate = {
+      root: winRoot,
+      membership: {
+        key: primaryWin,
+        memberId: id('m'),
+        rootRef: winRoot.ref,
+        spelling: 'C:\\Work\\Extra',
+        position: 0,
+        addedAt: '2026-01-01',
+        skillsEnabled: true,
+      },
+      grant: {
+        key: primaryWin,
+        memberId: id('m'),
+        rootRef: winRoot.ref,
+        access: 'read-write',
+        canonical: winAnchor.canonical,
+        anchor: winAnchor,
+        grantEpoch: u64('1'),
+        availabilityEpoch: u64('2'),
+        incarnation: id('nonce'),
+      },
+    }
+    const winContext = {
+      key: primaryWin,
+      observations: { m: obs({ canonical: 'c:/work/extra' }) },
+      primaryRoot: 'C:\\Primary',
+      platform: 'win32' as const,
+    }
+    expect(classifyRoots({ ...winContext, aggregates: [winAggregate] })[0]).toMatchObject({
+      state: 'available',
+      canonical: 'c:/work/extra',
+      denyBoundary: 'C:\\Work\\Extra',
+    })
+    expect(classifyRoots({
+      ...winContext,
+      aggregates: [winAggregate],
+      observations: { m: obs({ canonical: 'C:\\Other' }) },
+    })[0]).toMatchObject({
+      state: 'redirected',
+      reason: 'redirected',
+      denyBoundary: 'C:\\Work\\Extra',
+    })
+    expect(classifyRoots({
+      ...winContext,
+      aggregates: [winAggregate],
+      observations: { m: obs({ canonical: 'C:\\Work\\Extra', status: 'missing', identity: 'missing' }) },
+    })[0]).toMatchObject({
+      state: 'missing',
+      reason: 'missing',
+      denyBoundary: 'C:\\Work\\Extra',
+    })
+    expect(classifyRoots({
+      ...winContext,
+      aggregates: [winAggregate],
+      observations: { m: obs({ canonical: 'C:\\Work\\Extra', status: 'unprovable' }) },
+    })[0]).toMatchObject({
+      state: 'withheld',
+      reason: 'identity-unverified',
+      denyBoundary: 'C:\\Work\\Extra',
+    })
+  })
+
+  it('withholds pending anchors and never follows a redirected membership', () => {
+    const pending = { kind: 'pending-record' as const, canonical: '/extra' }
+    const waiting = { ...base, root: { ...root, anchor: pending }, grant: { ...base.grant, anchor: pending } }
+    expect(classifyRoots({ ...context, aggregates: [waiting] })[0]).toMatchObject({
+      state: 'withheld', reason: 'legacy-unconfirmed', denyBoundary: '/extra',
+    })
+    for (const observation of [obs({ canonical: '/elsewhere' }), obs({ identity: 'changed' })]) {
+      expect(classifyRoots({ ...context, aggregates: [base], observations: { m: observation } })[0])
+        .toMatchObject({ state: 'redirected', denyBoundary: '/extra' })
+    }
+    expect(classifyRoots({ ...context, aggregates: [base], observations: { '/extra': obs() } })[0]?.state)
+      .toBe('withheld')
+  })
+})
+
+describe('classifyLegacyRoots', () => {
   const primary = '/primary'
+
+  it('never exposes a root reference or writable scope for legacy records', () => {
+    const result = classifyLegacyRoots({
+      key: key(primary),
+      records: [{
+        ...record({ id: id('legacy'), path: '/legacy', recordedPath: '/legacy' }),
+        rootRef: id('forged'),
+      } as StoredRootRecord],
+      observations: { legacy: obs({ canonical: '/legacy' }) },
+      primaryRoot: primary,
+    })
+    expect(result[0]).toMatchObject({ id: id('legacy'), state: 'available' })
+    expect('rootRef' in result[0]!).toBe(false)
+    const scope = projectEffectiveScope({
+      key: key(primary),
+      primaryRoot: primary,
+      classified: result,
+      mode: 'enhanced',
+      sessionMode: 'workspace-write',
+      authority: 'available',
+    })
+    expect(scope.roots).toEqual([])
+    expect(scope.additionalRoots).toEqual([])
+    expect(scope.writableRoots).toEqual([])
+    expect(scope.deniedRoots).toEqual(['/legacy'])
+    expect(canWriteInScope(scope, '/legacy/file')).toBe(false)
+  })
 
   it('classifies an available record with stable position and metadata', () => {
     const records: StoredRootRecord[] = [
       record({ id: id('a'), path: '/extra', recordedPath: '/extra', alias: 'Docs', aliasId: 'alias-a', skillsEnabled: true, addedAt: '2026-01-01' }),
       record({ id: id('b'), path: '/other', readOnlyRecordedPath: '/other', alias: '', aliasId: 42, skillsEnabled: 'yes', addedAt: '' }),
     ]
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key('/primary'),
       records,
       observations: { a: obs({ canonical: '/extra' }), b: obs({ canonical: '/other' }) },
@@ -641,7 +896,7 @@ describe('classifyRoots', () => {
       record({ id: id('invalid-grant'), path: '/ig', recordedPath: 'relative/grant' }),
       record({ id: id('recorded-noncanonical'), path: '/rn', recordedPath: '/a/../b' }),
     ]
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key(primary),
       records,
       observations: {},
@@ -673,7 +928,7 @@ describe('classifyRoots', () => {
       record({ id: id('unc-path'), path: '//host/share', recordedPath: '//host/share' }),
       record({ id: id('unc-recorded'), path: 'C:\\Local', recordedPath: '\\\\?\\C:\\x' }),
     ]
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key('C:\\Primary', 'store-win'),
       records,
       observations: {},
@@ -686,7 +941,7 @@ describe('classifyRoots', () => {
 
   it('withholds protected-path before primary-overlap while retaining the recorded boundary', () => {
     const record1 = record({ id: id('both'), path: '/primary', recordedPath: '/primary' })
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key(primary),
       records: [record1],
       observations: {},
@@ -700,7 +955,7 @@ describe('classifyRoots', () => {
       recordedPath: '/primary',
       canonical: '/primary',
     })
-    const primaryOverlap = classifyRoots({
+    const primaryOverlap = classifyLegacyRoots({
       key: key(primary),
       records: [record({ id: id('p'), path: '/primary/sub', recordedPath: '/primary/sub' })],
       observations: {},
@@ -711,7 +966,7 @@ describe('classifyRoots', () => {
       reason: 'primary-overlap',
       denyBoundary: '/primary/sub',
     })
-    const protectedParent = classifyRoots({
+    const protectedParent = classifyLegacyRoots({
       key: key(primary),
       records: [record({ id: id('pp'), path: '/p', recordedPath: '/p' })],
       observations: {},
@@ -759,7 +1014,7 @@ describe('classifyRoots', () => {
       'r-unknownStatus': obs({ canonical: '/unknown-status', status: 'bogus' as RootObservation['status'], identity: 'same' }),
       'r-unknownIdentity': obs({ canonical: '/unknown-identity', status: 'present', identity: 'bogus' as RootObservation['identity'] }),
     }
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key(primary),
       records,
       observations,
@@ -789,7 +1044,7 @@ describe('classifyRoots', () => {
   })
 
   it('uses platform path equality when matching observation canonical', () => {
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key('C:\\Primary', 'store-win'),
       records: [record({ id: id('win'), path: 'C:\\Work\\Extra', recordedPath: 'C:\\Work\\Extra' })],
       observations: { win: obs({ canonical: 'c:/work/extra', status: 'present', identity: 'same' }) },
@@ -797,7 +1052,7 @@ describe('classifyRoots', () => {
       platform: 'win32',
     })
     expect(result[0]).toMatchObject({ state: 'available', canonical: 'c:/work/extra' })
-    const mismatch = classifyRoots({
+    const mismatch = classifyLegacyRoots({
       key: key('C:\\Primary', 'store-win'),
       records: [record({ id: id('win'), path: 'C:\\Work\\Extra', recordedPath: 'C:\\Work\\Extra' })],
       observations: { win: obs({ canonical: 'C:\\Other', status: 'present', identity: 'same' }) },
@@ -808,7 +1063,7 @@ describe('classifyRoots', () => {
   })
 
   it('can match observations supplied under the record path spelling', () => {
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key(primary),
       records: [record({ id: id('by-path'), path: '/by-path', recordedPath: '/by-path' })],
       observations: { '/by-path': obs({ canonical: '/by-path' }) },
@@ -828,14 +1083,14 @@ describe('classifyRoots', () => {
       two: obs({ canonical: '/a/b' }),
       three: obs({ canonical: '/outside' }),
     }
-    const result = classifyRoots({ key: key(primary), records, observations, primaryRoot: primary })
+    const result = classifyLegacyRoots({ key: key(primary), records, observations, primaryRoot: primary })
     expect(result[0]).toMatchObject({ state: 'withheld', reason: 'membership-conflict', denyBoundary: '/a' })
     expect(result[1]).toMatchObject({ state: 'withheld', reason: 'membership-conflict', denyBoundary: '/a/b' })
     expect(result[2]).toMatchObject({ state: 'available' })
   })
 
   it('conflicts missing and redirected records and keeps protected/primary verdicts', () => {
-    const missingAndRedirected = classifyRoots({
+    const missingAndRedirected = classifyLegacyRoots({
       key: key(primary),
       records: [
         record({ id: id('gone'), path: '/gone', recordedPath: '/gone' }),
@@ -852,7 +1107,7 @@ describe('classifyRoots', () => {
       ['withheld', 'membership-conflict', '/gone'],
     ])
 
-    const protectedKeeps = classifyRoots({
+    const protectedKeeps = classifyLegacyRoots({
       key: key(primary),
       records: [
         record({ id: id('protected'), path: '/a/b', recordedPath: '/a/b' }),
@@ -868,7 +1123,7 @@ describe('classifyRoots', () => {
     expect(protectedKeeps[0]).toMatchObject({ state: 'withheld', reason: 'protected-path', denyBoundary: '/a/b' })
     expect(protectedKeeps[1]).toMatchObject({ state: 'withheld', reason: 'membership-conflict', denyBoundary: '/a/b/x' })
 
-    const structural = classifyRoots({
+    const structural = classifyLegacyRoots({
       key: key(primary),
       records: [
         record({ id: id('corrupt'), path: '/a', recordedPath: 'relative' }),
@@ -883,7 +1138,7 @@ describe('classifyRoots', () => {
   })
 
   it('reserves only trustworthy deny boundaries', () => {
-    const result = classifyRoots({
+    const result = classifyLegacyRoots({
       key: key(primary),
       records: [
         record({ id: id('ok'), path: '/ok', recordedPath: '/ok' }),
@@ -925,16 +1180,21 @@ describe('effectiveAccess, tool caps, escalations', () => {
   })
 
   it('validates allowed-once escalation grants fail-closed', () => {
-    expect(isEscalationValid(escalation())).toBe(true)
-    expect(isEscalationValid(escalation({ standingMode: 'read-only' }))).toBe(true)
-    expect(isEscalationValid(escalation({ kind: 'allowed' as 'allowed-once' }))).toBe(false)
-    expect(isEscalationValid(escalation({ reason: 'please' }))).toBe(false)
-    expect(isEscalationValid(escalation({ reason: 'escalate sandbox to danger-full-access' }))).toBe(false)
-    expect(isEscalationValid(escalation({ callId: '' }))).toBe(false)
-    expect(isEscalationValid(escalation({ callId: 'a', dispatchCallId: 'b' }))).toBe(false)
-    expect(isEscalationValid(escalation({ standingMode: 'danger-full-access' }))).toBe(false)
-    expect(isEscalationValid(escalation({ standingMode: 'bogus' as SessionMode }))).toBe(false)
-    expect(isEscalationValid(null as unknown as EscalationGrant)).toBe(false)
+    expect(isEscalationValid(escalation(), 'call-1')).toBe(true)
+    expect(isEscalationValid(escalation({ standingMode: 'read-only' }), 'call-1')).toBe(true)
+    expect(isEscalationValid(escalation({ kind: 'allowed' as 'allowed-once' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ reason: 'please' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ reason: 'escalate sandbox to danger-full-access' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ reason: 'escalate sandbox to danger-full-access:x' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ reason: ' escalate sandbox to danger-full-access: x' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ callId: '' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ callId: 'a' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ callId: 'sibling' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation(), undefined)).toBe(false)
+    expect(isEscalationValid(escalation({ standingMode: 'danger-full-access' }), 'call-1')).toBe(false)
+    expect(isEscalationValid(escalation({ standingMode: 'bogus' as SessionMode }), 'call-1')).toBe(false)
+    expect(isEscalationValid(null as unknown as EscalationGrant, 'call-1')).toBe(false)
+    expect(isEscalationValid(undefined as unknown as EscalationGrant, 'call-1')).toBe(false)
   })
 
   it('caps tools by config, unknown dispatch and invalid config', () => {
@@ -952,6 +1212,19 @@ describe('effectiveAccess, tool caps, escalations', () => {
     expect(narrowToolCap(true, true)).toBe(true)
   })
 })
+
+const current = {
+  mode: 'native' as const, host: 'cli', hostVersion: '0.2.2-rc.5', dsh: '0.2.2-rc.5',
+  os: 'darwin', osBuild: 'fixture', arch: 'arm64', version: 'fixture',
+}
+const modeRemedy: ModeRemedy = {
+  current, alternative: { ...current, mode: 'enhanced' }, authorized: true, certified: true,
+  available: new Set(['grant.fixed', 'missing.one', 'grant.cap']),
+}
+const writeRemedy: ModeRemedy = {
+  ...modeRemedy,
+  available: new Set([...modeRemedy.available, 'home.protect', 'grant.deny']),
+}
 
 describe('evaluateWriteAccess', () => {
   const base = {
@@ -997,6 +1270,7 @@ describe('evaluateWriteAccess', () => {
       sessionMode: 'danger-full-access',
       toolAccess: { write: 'read-only' },
       tool: 'write',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })
     expect(lifted).toEqual({ allowed: true, effective: 'full-access' })
@@ -1004,11 +1278,135 @@ describe('evaluateWriteAccess', () => {
       ...base,
       toolAccess: { write: 'read-only' },
       tool: 'write',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })
     expect(wrongSession.allowed).toBe(false)
     expect(decisionCode(wrongSession)).toBe('tool-access-capped')
     expect(decisionCode(evaluateWriteAccess({ ...base, toolAccess: { write: 'read-only' }, tool: 'write', escalation: escalation() }))).toBe('tool-access-capped')
+  })
+
+  it('binds the approval to the current dispatch and never lifts ancestor or invalid caps', () => {
+    const full = { ...base, stored: 'read-only', sessionMode: 'danger-full-access', escalation: escalation() } as const
+    expect(evaluateWriteAccess(full).allowed).toBe(false)
+    expect(evaluateWriteAccess({ ...full, dispatchCallId: undefined }).allowed).toBe(false)
+    expect(evaluateWriteAccess({ ...full, dispatchCallId: 'sibling' }).allowed).toBe(false)
+    expect(evaluateWriteAccess({ ...full, dispatchCallId: 'call-1', parentCapped: true }).allowed).toBe(false)
+    expect(evaluateWriteAccess({ ...full, dispatchCallId: 'call-1', toolAccessInvalid: true }).allowed).toBe(false)
+    expect(evaluateWriteAccess({
+      ...full,
+      dispatchCallId: 'call-1',
+      escalation: escalation({ standingMode: 'danger-full-access' }),
+    }).allowed).toBe(false)
+    expect(evaluateWriteAccess({
+      ...full,
+      dispatchCallId: 'call-1',
+      escalation: escalation({ kind: 'allowed' as 'allowed-once' }),
+    }).allowed).toBe(false)
+    expect(evaluateWriteAccess({
+      ...full,
+      dispatchCallId: 'call-1',
+      escalation: escalation({ reason: 'wrong reason' }),
+    }).allowed).toBe(false)
+    expect(evaluateWriteAccess({
+      ...full,
+      dispatchCallId: 'call-1',
+      escalation: escalation({ standingMode: 'bogus' as SessionMode }),
+    }).allowed).toBe(false)
+    expect(evaluateWriteAccess({ ...full, dispatchCallId: 'call-1' }).allowed).toBe(true)
+  })
+
+  it('only hints Enhanced for an authorized fixed write with a certified remedy', () => {
+    expect(evaluateWriteAccess({ ...base, mode: 'native', stored: 'read-write', sessionMode: 'read-only', modeRemedy }))
+      .toMatchObject({ allowed: false, denial: { requiredMode: 'enhanced' } })
+    expect(evaluateWriteAccess({ ...base, mode: 'native', stored: 'read-only', sessionMode: 'danger-full-access', modeRemedy }))
+      .not.toHaveProperty('denial.requiredMode')
+  })
+
+  it('gates requiredMode per missing-capability write denial through enhancedRemedy', () => {
+    const cases: Array<{
+      readonly label: string
+      readonly input: WriteAccessInput
+      readonly code: string
+      readonly missing: string
+    }> = [
+      {
+        label: 'tool cap',
+        input: { ...base, toolAccess: { write: 'read-only' }, tool: 'write', modeRemedy: writeRemedy },
+        code: 'tool-access-capped',
+        missing: 'grant.cap',
+      },
+      {
+        label: 'protected home',
+        input: { ...base, stored: 'inherit', sessionMode: 'danger-full-access', protectedHome: true, modeRemedy: writeRemedy },
+        code: 'protected-home',
+        missing: 'home.protect',
+      },
+      {
+        label: 'fixed write',
+        input: { ...base, mode: 'native', stored: 'read-write', sessionMode: 'read-only', modeRemedy: writeRemedy },
+        code: 'native-contract-unsupported',
+        missing: 'grant.fixed',
+      },
+      {
+        label: 'full read-only deny',
+        input: { ...base, mode: 'native', stored: 'read-only', sessionMode: 'danger-full-access', modeRemedy: writeRemedy },
+        code: 'native-contract-unsupported',
+        missing: 'grant.deny',
+      },
+    ]
+    for (const testCase of cases) {
+      const denied = evaluateWriteAccess(testCase.input)
+      expect(denied.allowed, testCase.label).toBe(false)
+      if (denied.allowed) continue
+      expect(denied.denial, testCase.label).toMatchObject({
+        code: testCase.code,
+        missing: [testCase.missing],
+        requiredMode: 'enhanced',
+      })
+    }
+  })
+
+  it('never attaches requiredMode to availability, authority or access denials', () => {
+    for (const input of [
+      { ...base, available: false, modeRemedy: writeRemedy },
+      { ...base, authority: 'unavailable', modeRemedy: writeRemedy },
+      { ...base, stored: 'read-only', modeRemedy: writeRemedy },
+      { ...base, mode: 'native', stored: 'read-only', sessionMode: 'workspace-write', modeRemedy: writeRemedy },
+      { ...base, stored: 'inherit', sessionMode: 'read-only', modeRemedy: writeRemedy },
+      { ...base, parentCapped: true, modeRemedy: writeRemedy },
+      { ...base, toolAccessInvalid: true, modeRemedy: writeRemedy },
+    ] satisfies WriteAccessInput[]) {
+      const denied = evaluateWriteAccess(input)
+      expect(denied.allowed).toBe(false)
+      if (denied.allowed) continue
+      expect(denied.denial).not.toHaveProperty('requiredMode')
+    }
+  })
+
+  it('requires a certified authorized exact-context alternative covering each write denial', () => {
+    const denials: WriteAccessInput[] = [
+      { ...base, toolAccess: { write: 'read-only' }, tool: 'write' },
+      { ...base, stored: 'inherit', sessionMode: 'danger-full-access', protectedHome: true },
+      { ...base, mode: 'native', stored: 'read-write', sessionMode: 'read-only' },
+      { ...base, mode: 'native', stored: 'read-only', sessionMode: 'danger-full-access' },
+    ]
+    const badProofs: ModeRemedy[] = [
+      { ...writeRemedy, certified: false },
+      { ...writeRemedy, authorized: false },
+      { ...writeRemedy, current: { ...writeRemedy.current, mode: 'enhanced' } },
+      { ...writeRemedy, alternative: { ...writeRemedy.alternative, mode: 'native' } },
+      { ...writeRemedy, alternative: { ...writeRemedy.alternative, host: 'web' } },
+      { ...writeRemedy, available: new Set() },
+    ]
+    for (const input of denials) {
+      for (const proof of badProofs) {
+        const denied = evaluateWriteAccess({ ...input, modeRemedy: proof })
+        expect(denied.allowed).toBe(false)
+        if (denied.allowed) continue
+        expect(denied.denial).not.toHaveProperty('requiredMode')
+      }
+    }
   })
 
   it('handles stored read-only across modes and escalation', () => {
@@ -1023,9 +1421,8 @@ describe('evaluateWriteAccess', () => {
       denial: {
         code: 'native-contract-unsupported',
         contract: 'TGT-LOCAL-AUTH',
-        missing: ['grant.deny.full'],
+        missing: ['grant.deny'],
         scope: 'root',
-        requiredMode: 'enhanced',
       },
     })
     expect(evaluateWriteAccess({
@@ -1033,12 +1430,14 @@ describe('evaluateWriteAccess', () => {
       stored: 'read-only',
       mode: 'native',
       sessionMode: 'danger-full-access',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })).toEqual({ allowed: true, effective: 'full-access' })
     expect(evaluateWriteAccess({
       ...base,
       stored: 'read-only',
       sessionMode: 'danger-full-access',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
       protectedHome: true,
     })).toEqual({
@@ -1055,9 +1454,8 @@ describe('evaluateWriteAccess', () => {
       denial: {
         code: 'native-contract-unsupported',
         contract: 'TGT-LOCAL-AUTH',
-        missing: ['grant.fixed.readonly'],
+        missing: ['grant.fixed'],
         scope: 'root',
-        requiredMode: 'enhanced',
       },
     })
     expect(evaluateWriteAccess({ ...base, stored: 'read-write', mode: 'enhanced', sessionMode: 'read-only' })).toEqual({
@@ -1078,12 +1476,14 @@ describe('evaluateWriteAccess', () => {
       sessionMode: 'danger-full-access',
       toolAccess: { write: 'read-only' },
       tool: 'write',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })).toEqual({ allowed: true, effective: 'full-access' })
     expect(evaluateWriteAccess({
       ...base,
       stored: 'read-write',
       sessionMode: 'danger-full-access',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })).toEqual({ allowed: true, effective: 'read-write' })
     expect(evaluateWriteAccess({ ...base, stored: 'read-write', protectedHome: true })).toEqual({
@@ -1118,6 +1518,7 @@ describe('evaluateWriteAccess', () => {
       sessionMode: 'danger-full-access',
       toolAccess: { write: 'read-only' },
       tool: 'write',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })).toEqual({ allowed: true, effective: 'full-access' })
     expect(evaluateWriteAccess({ ...base, stored: 'inherit', sessionMode: 'danger-full-access', protectedHome: true })).toEqual({
@@ -1131,6 +1532,7 @@ describe('evaluateWriteAccess', () => {
       sessionMode: 'danger-full-access',
       toolAccess: { write: 'read-only' },
       tool: 'write',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
       protectedHome: true,
     }))).toBe('protected-home')
@@ -1166,9 +1568,8 @@ describe('projectEffectiveScope and canWriteInScope', () => {
     expect(scope.roots).toEqual([
       { id: id('a'), path: '/a', access: 'inherit', effective: 'read-write', alias: 'A', skillsEnabled: true },
       { id: id('b'), path: '/b', access: 'read-write', effective: 'read-write' },
-      { id: id('badaccess'), path: '/c', access: 'read-only', effective: 'read-only' },
     ])
-    expect(scope.additionalRoots).toEqual(['/a', '/b', '/c'])
+    expect(scope.additionalRoots).toEqual(['/a', '/b'])
     expect(scope.writableRoots).toEqual(['/a', '/b'])
     expect(scope.deniedRoots).toEqual(['/w', '/m', '/c'])
     expect(scope.authority).toBe('available')
@@ -1180,7 +1581,7 @@ describe('projectEffectiveScope and canWriteInScope', () => {
       key: key('C:\\Primary', 's'),
       primaryRoot: 'C:\\Primary',
       classified: [
-        classified({ id: id('one'), canonical: 'C:\\Work', recordedPath: 'C:\\Work', denyBoundary: 'C:\\Work' }),
+        classified({ key: key('C:\\Primary', 's'), id: id('one'), canonical: 'C:\\Work', recordedPath: 'C:\\Work', denyBoundary: 'C:\\Work' }),
         classified({ id: id('dup'), canonical: 'c:/work', recordedPath: 'c:/work', denyBoundary: 'c:/work', position: 1 }),
         classified({ id: id('prim'), canonical: 'c:/primary', recordedPath: 'c:/primary', denyBoundary: 'c:/primary', position: 2 }),
       ],
@@ -1295,12 +1696,13 @@ describe('projectEffectiveScope and canWriteInScope', () => {
       authority: 'available',
       toolAccess: { write: 'read-only' },
       activeTool: 'write',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
       protectedHome: '/home/u',
     })
     // baseDenied was non-empty before the override, so protectedHome still applies.
     expect(escalated.writableRoots).toEqual(['/ro', '/rw'])
-    expect(escalated.deniedRoots).toEqual(['/home/u'])
+    expect(escalated.deniedRoots).toEqual(['/miss', '/home/u'])
     expect(escalated.protectedHome).toBe('/home/u')
 
     const escalatedNoRestrictions = projectEffectiveScope({
@@ -1310,6 +1712,7 @@ describe('projectEffectiveScope and canWriteInScope', () => {
       mode: 'native',
       sessionMode: 'danger-full-access',
       authority: 'available',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
       protectedHome: '/home/u',
     })
@@ -1333,6 +1736,7 @@ describe('projectEffectiveScope and canWriteInScope', () => {
       sessionMode: 'danger-full-access',
       authority: 'unavailable',
       protectedHome: '/home/u',
+      dispatchCallId: 'call-1',
       escalation: escalation(),
     })
     expect(full.roots).toEqual([])
@@ -1366,6 +1770,27 @@ describe('projectEffectiveScope and canWriteInScope', () => {
     })
     expect(emptyFull.deniedRoots).toEqual(['/home/u'])
     expect(emptyFull.protectedHome).toBe('/home/u')
+  })
+
+  it('keeps deny-only and protected home boundaries under a one-shot override', () => {
+    const full = {
+      key: keyValue, primaryRoot: primary, mode: 'enhanced', sessionMode: 'danger-full-access',
+      authority: 'available', escalation: escalation(), dispatchCallId: 'call-1',
+      classified: [
+        classified({ access: 'read-only', incarnation: id('fresh') }),
+        classified({ id: id('deny'), state: 'invalid', reason: 'primary-overlap', denyBoundary: primary }),
+      ],
+    } as const
+    const scope = projectEffectiveScope({ ...full, protectedHome: '/extra/home' })
+    expect(scope.roots[0]?.incarnation).toBe('fresh')
+    expect(scope.deniedRoots).toEqual([primary, '/extra/home'])
+    expect(canWriteInScope(scope, '/extra/file')).toBe(true)
+    expect(canWriteInScope(scope, '/extra/home/file')).toBe(false)
+    for (const change of [{ parentCapped: true }, { toolAccessInvalid: true }, { dispatchCallId: 'other' }]) {
+      const blocked = projectEffectiveScope({ ...full, ...change, protectedHome: '/home' })
+      expect(blocked.writableRoots).toEqual([])
+      expect(blocked.deniedRoots).toEqual(['/extra', primary, '/home'])
+    }
   })
 
   it('protects home only under Full with restrictions and a valid configured boundary', () => {
@@ -1421,21 +1846,22 @@ describe('projectEffectiveScope and canWriteInScope', () => {
       sessionMode: 'danger-full-access',
       authority: 'available',
       protectedHome: 'relative/home',
-      protectedHomeConfigured: true,
     })
     expect(invalidHome.protectedHome).toBeUndefined()
     expect(invalidHome.deniedRoots).toEqual(['/ro'])
+    expect('denial' in invalidHome).toBe(false)
 
-    const absentConfigured = projectEffectiveScope({
+    const absentHome = projectEffectiveScope({
       key: keyValue,
       primaryRoot: primary,
       classified: readOnlyRoot,
       mode: 'enhanced',
       sessionMode: 'danger-full-access',
       authority: 'available',
-      protectedHomeConfigured: true,
     })
-    expect(absentConfigured.protectedHome).toBeUndefined()
+    expect(absentHome.protectedHome).toBeUndefined()
+    expect(absentHome.deniedRoots).toEqual(['/ro'])
+    expect('denial' in absentHome).toBe(false)
 
     const alreadyDenied = projectEffectiveScope({
       key: keyValue,
@@ -1457,6 +1883,75 @@ describe('projectEffectiveScope and canWriteInScope', () => {
     })
     expect(alreadyDenied.deniedRoots).toEqual(['/home/u'])
     expect(alreadyDenied.protectedHome).toBe('/home/u')
+  })
+
+  it('keeps the primary root denied when it lies inside protectedHome', () => {
+    const homePrimary = key('/home/u/primary')
+    const scope = projectEffectiveScope({
+      key: homePrimary,
+      primaryRoot: '/home/u/primary',
+      classified: [
+        classified({
+          key: homePrimary,
+          id: id('ro'),
+          access: 'read-only',
+          canonical: '/ro',
+          recordedPath: '/ro',
+          denyBoundary: '/ro',
+        }),
+      ],
+      mode: 'enhanced',
+      sessionMode: 'danger-full-access',
+      authority: 'available',
+      protectedHome: '/home/u',
+    })
+    expect(scope.protectedHome).toBe('/home/u')
+    expect(scope.deniedRoots).toEqual(['/ro', '/home/u'])
+    expect(canWriteInScope(scope, '/home/u/primary')).toBe(false)
+    expect(canWriteInScope(scope, '/home/u/primary/file')).toBe(false)
+  })
+
+  it('never lifts scope denials with invalid escalation boundaries', () => {
+    const classifiedRoots: ClassifiedRoot[] = [
+      classified({ id: id('ro'), access: 'read-only', canonical: '/ro', recordedPath: '/ro', denyBoundary: '/ro' }),
+      classified({ id: id('rw'), access: 'read-write', canonical: '/rw', recordedPath: '/rw', denyBoundary: '/rw' }),
+    ]
+    const baseInput = {
+      key: keyValue,
+      primaryRoot: primary,
+      classified: classifiedRoots,
+      mode: 'native' as Mode,
+      sessionMode: 'danger-full-access' as SessionMode,
+      authority: 'available' as const,
+      toolAccess: { write: 'read-only' as const },
+      activeTool: 'write',
+      dispatchCallId: 'call-1',
+      protectedHome: '/home/u',
+    }
+    const good = projectEffectiveScope({ ...baseInput, escalation: escalation() })
+    expect(good.writableRoots).toEqual(['/ro', '/rw'])
+    expect(good.deniedRoots).toEqual(['/home/u'])
+    expect(good.protectedHome).toBe('/home/u')
+    expect(canWriteInScope(good, '/home/u/file')).toBe(false)
+    const invalidGrants: EscalationGrant[] = [
+      escalation({ callId: 'sibling' }),
+      escalation({ standingMode: 'danger-full-access' }),
+      escalation({ kind: 'allowed' as 'allowed-once' }),
+      escalation({ reason: 'escalate sandbox to danger-full-access:x' }),
+      escalation({ standingMode: 'bogus' as SessionMode }),
+    ]
+    for (const grant of invalidGrants) {
+      const blocked = projectEffectiveScope({ ...baseInput, escalation: grant })
+      expect(blocked.writableRoots).toEqual([])
+      expect(blocked.deniedRoots).toEqual(['/ro', '/rw', '/home/u'])
+    }
+    const undefinedDispatch = projectEffectiveScope({
+      ...baseInput,
+      dispatchCallId: undefined,
+      escalation: escalation(),
+    })
+    expect(undefinedDispatch.writableRoots).toEqual([])
+    expect(undefinedDispatch.deniedRoots).toEqual(['/ro', '/rw', '/home/u'])
   })
 
   it('evaluates in-scope writes with deny precedence and platform semantics', () => {
@@ -1517,6 +2012,8 @@ describe('capability conditions', () => {
       { fact: 'run.covered' },
       { equals: true },
       { fact: '', equals: true },
+      { fact: 'unknown.fact', equals: true },
+      { fact: 1, equals: true },
       { fact: 'run.covered', equals: 'yes' },
       { fact: 'run.covered', equals: true, extra: 1 },
       { all: [] },
@@ -1533,7 +2030,7 @@ describe('capability conditions', () => {
     }
   })
 
-  it('evaluates conditions tri-state with missing facts failing closed', () => {
+  it('evaluates conditions tri-state and rejects retired capability ids', () => {
     const yes = factCondition('run.covered', true)
     const no = factCondition('run.covered', false)
     const other = factCondition('dispatch.known', true)
@@ -1545,12 +2042,55 @@ describe('capability conditions', () => {
     expect(evaluateCondition({ all: [yes, no] }, { 'run.covered': true })).toBe(false)
     expect(evaluateCondition({ all: [yes, other] }, { 'run.covered': true })).toBeUndefined()
     expect(evaluateCondition({ all: [yes, other] }, { 'run.covered': true, 'dispatch.known': true })).toBe(true)
-    expect(evaluateCondition({ any: [yes, other] }, { 'run.covered': true })).toBe(true)
+    for (const condition of [
+      { any: [yes, other] }, { any: [other, yes] }, { all: [no, other] }, { all: [other, no] },
+      { any: [yes, { all: [no, other] }] },
+    ]) expect(evaluateCondition(condition, { 'run.covered': true })).toBeUndefined()
+    expect(evaluateCondition({ any: [yes, other] }, { 'run.covered': true, 'dispatch.known': false })).toBe(true)
+    expect(evaluateCondition({ fact: 'unlisted' as Fact, equals: true }, { unlisted: true } as Partial<Record<Fact, boolean>>)).toBeUndefined()
     expect(evaluateCondition({ any: [no, other] }, { 'run.covered': true })).toBeUndefined()
     expect(evaluateCondition({ any: [no, other] }, { 'run.covered': true, 'dispatch.known': false })).toBe(false)
     expect(evaluateCondition({ fact: 'run.covered', equals: true, all: [] } as unknown as Condition, { 'run.covered': true })).toBeUndefined()
     expect(evaluateCondition(yes, null as unknown as Readonly<Partial<Record<Fact, boolean>>>)).toBeUndefined()
     expect(evaluateCondition({ fact: 'unknown.fact' as Fact, equals: true }, { 'run.covered': true })).toBeUndefined()
+    expect(errorOf(compileCapabilityRules([{
+      id: id('retired-rule'), contexts: [id('ctx')], cap: cap('admission.handoff'),
+      verdict: { status: 'UNSUPPORTED', basis: 'retired' },
+    }], id('ctx'))).code).toBe('invalid-capability-rules')
+    const retiredNeed: CapabilityNeed = {
+      operation: 'write', contract: 'TGT-CAPABILITY', all: [cap('admission.handoff')], extra: [], denialScope: 'root',
+    }
+    expect(errorOf(evaluateCapabilityNeed(retiredNeed, new Set(), {}, { correlation: id('corr-retired') })).code)
+      .toBe('invalid-capability-need')
+    const retiredExtra: CapabilityNeed = {
+      operation: 'write', contract: 'TGT-CAPABILITY', all: [], extra: [{
+        when: factCondition('run.covered', true), require: [cap('fs.pinned')],
+      }], denialScope: 'root',
+    }
+    expect(errorOf(evaluateCapabilityNeed(retiredExtra, new Set(), { 'run.covered': true }, {
+      correlation: id('corr-retired-extra'),
+    })).code).toBe('invalid-capability-need')
+  })
+
+  it('rejects any unknown fact across decisive siblings in any order', () => {
+    const knownTrue = factCondition('run.covered', true)
+    const knownFalse = factCondition('run.covered', false)
+    const unknown = factCondition('dispatch.known', true)
+    const facts: Partial<Record<Fact, boolean>> = { 'run.covered': true }
+    const conditions: Condition[] = [
+      { all: [knownFalse, unknown] },
+      { all: [unknown, knownFalse] },
+      { all: [knownTrue, unknown] },
+      { all: [unknown, knownTrue] },
+      { any: [knownTrue, unknown] },
+      { any: [unknown, knownTrue] },
+      { any: [knownFalse, unknown] },
+      { any: [unknown, knownFalse] },
+      { any: [knownTrue, { all: [knownFalse, unknown] }] },
+    ]
+    for (const condition of conditions) {
+      expect(evaluateCondition(condition, facts), JSON.stringify(condition)).toBeUndefined()
+    }
   })
 })
 
@@ -1715,6 +2255,104 @@ describe('capability rule compilation and resolution', () => {
     const compileFailure = resolveCapabilitySet(rules, '' as Id, {})
     expect(errorOf(compileFailure).code).toBe('invalid-capability-rules')
   })
+
+  it('never admits a conditional capability when any part of its condition is unknown', () => {
+    const rules: CapabilityRule[] = [
+      rule({
+        id: id('c-any'),
+        cap: cap('grant.cap'),
+        verdict: {
+          status: 'CONDITIONAL',
+          evidence: ev,
+          when: { any: [factCondition('run.covered', true), factCondition('dispatch.known', true)] },
+          otherwise: 'unknown',
+        },
+      }),
+      rule({
+        id: id('c-all'),
+        cap: cap('grant.fixed'),
+        verdict: {
+          status: 'CONDITIONAL',
+          evidence: ev,
+          when: { all: [factCondition('run.covered', false), factCondition('dispatch.known', true)] },
+          otherwise: 'unknown',
+        },
+      }),
+    ]
+    const resolution = mustOk(resolveCapabilitySet(rules, ctx, { 'run.covered': true }))
+    expect([...resolution.available]).toEqual([])
+    expect(resolution.verdicts.get(cap('grant.cap'))).toEqual({
+      status: 'conditional',
+      reason: 'condition-unavailable',
+    })
+    expect(resolution.verdicts.get(cap('grant.fixed'))).toEqual({
+      status: 'conditional',
+      reason: 'condition-unavailable',
+    })
+  })
+})
+
+describe('enhancedRemedy', () => {
+  const fields = ['host', 'hostVersion', 'dsh', 'os', 'osBuild', 'arch', 'version'] as const
+  const withField = (context: ModeContext, field: typeof fields[number], value: string): ModeContext => {
+    const copy: Record<string, unknown> = { ...context }
+    copy[field] = value
+    return copy as unknown as ModeContext
+  }
+
+  it('requires certified authorized exact-context full coverage', () => {
+    expect(enhancedRemedy(modeRemedy, ['grant.fixed'])).toBe('enhanced')
+    expect(enhancedRemedy(modeRemedy, ['grant.fixed', 'missing.one', 'grant.cap'])).toBe('enhanced')
+    expect(enhancedRemedy(undefined, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({ ...modeRemedy, certified: false }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({ ...modeRemedy, authorized: false }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({ ...modeRemedy, certified: 1 as unknown as boolean }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({ ...modeRemedy, authorized: 'true' as unknown as boolean }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({
+      ...modeRemedy,
+      current: { ...modeRemedy.current, mode: 'enhanced' },
+    }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({
+      ...modeRemedy,
+      alternative: { ...modeRemedy.alternative, mode: 'native' },
+    }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({
+      ...modeRemedy,
+      current: { ...modeRemedy.current, mode: 'bogus' as Mode },
+    }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({
+      ...modeRemedy,
+      alternative: { ...modeRemedy.alternative, mode: 'bogus' as Mode },
+    }, ['grant.fixed'])).toBeUndefined()
+    for (const field of fields) {
+      expect(enhancedRemedy({
+        ...modeRemedy,
+        alternative: withField(modeRemedy.alternative, field, `${String(modeRemedy.alternative[field])}-changed`),
+      }, ['grant.fixed']), field).toBeUndefined()
+      expect(enhancedRemedy({
+        ...modeRemedy,
+        alternative: withField(modeRemedy.alternative, field, ''),
+      }, ['grant.fixed']), `empty alternative ${field}`).toBeUndefined()
+      expect(enhancedRemedy({
+        ...modeRemedy,
+        current: withField(modeRemedy.current, field, ''),
+        alternative: withField(modeRemedy.alternative, field, ''),
+      }, ['grant.fixed']), `empty both ${field}`).toBeUndefined()
+      expect(enhancedRemedy({
+        ...modeRemedy,
+        current: withField(modeRemedy.current, field, ''),
+      }, ['grant.fixed']), `empty current ${field}`).toBeUndefined()
+    }
+    expect(enhancedRemedy({
+      ...modeRemedy,
+      available: new Set(['grant.fixed']),
+    }, ['grant.fixed', 'missing.one'])).toBeUndefined()
+    expect(enhancedRemedy({ ...modeRemedy, available: new Set() }, ['grant.fixed'])).toBeUndefined()
+    expect(enhancedRemedy({
+      ...modeRemedy,
+      available: undefined as unknown as ReadonlySet<string>,
+    }, ['grant.fixed'])).toBeUndefined()
+  })
 })
 
 describe('evaluateCapabilityNeed', () => {
@@ -1759,7 +2397,7 @@ describe('evaluateCapabilityNeed', () => {
       contract: 'TGT-LOCAL-AUTH',
       missing: ['missing.one', 'missing.two'],
       scope: 'root',
-      remedy: 'enable the required capability or use a supported mode',
+      remedy: 'verify the required capabilities for this operation',
       correlation: id('corr-1'),
     })
     expect(isCapabilityDenial(error)).toBe(true)
@@ -1769,7 +2407,7 @@ describe('evaluateCapabilityNeed', () => {
     })
     expect(errorOf(evaluateCapabilityNeed(need({ all: [cap('missing.one')] }), available, facts, {
       correlation: id('corr-2'),
-      requiredMode: 'enhanced',
+      modeRemedy,
     }))).toMatchObject({
       code: 'native-contract-unsupported',
       requiredMode: 'enhanced',
@@ -1779,16 +2417,33 @@ describe('evaluateCapabilityNeed', () => {
       correlation: id('corr-3'),
       code: 'custom-code',
       remedy: 'do the thing',
-      requiredMode: 'enhanced',
+      modeRemedy,
     }))).toMatchObject({
       code: 'custom-code',
       remedy: 'do the thing',
       requiredMode: 'enhanced',
     })
-    expect(errorOf(evaluateCapabilityNeed(need({ all: [cap('missing.one')] }), available, facts, {
-      correlation: id('corr-4'),
-      requiredMode: 'native',
-    }))).toMatchObject({ code: 'capability-missing', requiredMode: 'native' })
+  })
+
+  it('does not suggest switching without exact context, authorization and full coverage', () => {
+    for (const proof of [
+      { ...modeRemedy, certified: false },
+      { ...modeRemedy, authorized: false },
+      { ...modeRemedy, alternative: modeRemedy.current },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, mode: 'native' as Mode } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, host: 'web' } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, hostVersion: '0.2.3-alpha.4' } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, dsh: '0.2.3-alpha.4' } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, os: 'linux' } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, osBuild: 'other' } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, arch: 'x64' } },
+      { ...modeRemedy, alternative: { ...modeRemedy.alternative, version: 'other' } },
+      { ...modeRemedy, available: new Set(['missing.one']) },
+    ]) {
+      const denied = evaluateCapabilityNeed(need({ all: [cap('missing.one'), cap('identity.origin')] }),
+        available, facts, { ...options, modeRemedy: proof })
+      expect(errorOf(denied)).not.toHaveProperty('requiredMode')
+    }
   })
 
   it('fails closed when an extra condition is unknown', () => {
@@ -1801,7 +2456,7 @@ describe('evaluateCapabilityNeed', () => {
       }),
       available,
       {},
-      { correlation: id('corr-u'), requiredMode: 'enhanced', remedy: 'provide facts' },
+      { correlation: id('corr-u'), modeRemedy, remedy: 'provide facts' },
     )
     const error = errorOf(result)
     expect(error).toMatchObject({
@@ -1810,9 +2465,9 @@ describe('evaluateCapabilityNeed', () => {
       missing: ['grant.cap'],
       scope: 'root',
       remedy: 'provide facts',
-      requiredMode: 'enhanced',
       correlation: id('corr-u'),
     })
+    expect(error).not.toHaveProperty('requiredMode')
     expect(isCapabilityDenial(error)).toBe(true)
     const emptyRequire = evaluateCapabilityNeed(
       need({ extra: [{ when: factCondition('run.covered', true), require: [] }] }),
@@ -1821,6 +2476,65 @@ describe('evaluateCapabilityNeed', () => {
       options,
     )
     expect(errorOf(emptyRequire)).toMatchObject({ code: 'capability-condition-unavailable', missing: [] })
+  })
+
+  it('rejects false and unknown extras in either order without a mode hint', () => {
+    const falseEntry = {
+      when: factCondition('dispatch.known', false),
+      require: [cap('missing.two')],
+    }
+    const unknownEntry = {
+      when: factCondition('run.covered', true),
+      require: [cap('missing.three')],
+    }
+    for (const extra of [[falseEntry, unknownEntry], [unknownEntry, falseEntry]]) {
+      const denied = evaluateCapabilityNeed(
+        need({ all: [], extra }),
+        available,
+        facts,
+        { correlation: id('corr-multi'), modeRemedy: writeRemedy, remedy: 'provide facts' },
+      )
+      const error = errorOf(denied)
+      expect(error).toMatchObject({
+        code: 'capability-condition-unavailable',
+        missing: [cap('missing.three')],
+        remedy: 'provide facts',
+      })
+      expect(error).not.toHaveProperty('requiredMode')
+    }
+  })
+
+  it('requires the alternative to cover every required capability including matched extras', () => {
+    const requiredWithExtra = need({
+      all: [cap('missing.one'), cap('identity.origin')],
+      extra: [{ when: factCondition('dispatch.known', true), require: [cap('missing.two')] }],
+    })
+    const coversAll: ModeRemedy = {
+      ...modeRemedy,
+      available: new Set([...modeRemedy.available, 'identity.origin', 'missing.two']),
+    }
+    expect(errorOf(evaluateCapabilityNeed(requiredWithExtra, available, facts, {
+      ...options,
+      modeRemedy: coversAll,
+    }))).toMatchObject({ requiredMode: 'enhanced', missing: ['missing.one', 'missing.two'] })
+
+    const missingBaseCoverage: ModeRemedy = {
+      ...coversAll,
+      available: new Set([...coversAll.available].filter(capability => capability !== 'identity.origin')),
+    }
+    expect(errorOf(evaluateCapabilityNeed(requiredWithExtra, available, facts, {
+      ...options,
+      modeRemedy: missingBaseCoverage,
+    }))).not.toHaveProperty('requiredMode')
+
+    const missingExtraCoverage: ModeRemedy = {
+      ...coversAll,
+      available: new Set([...coversAll.available].filter(capability => capability !== 'missing.two')),
+    }
+    expect(errorOf(evaluateCapabilityNeed(requiredWithExtra, available, facts, {
+      ...options,
+      modeRemedy: missingExtraCoverage,
+    }))).not.toHaveProperty('requiredMode')
   })
 
   it('rejects malformed needs and options', () => {
@@ -1843,10 +2557,6 @@ describe('evaluateCapabilityNeed', () => {
     expect(errorOf(evaluateCapabilityNeed(need(), available, facts, { correlation: id('') })).code).toBe('invalid-capability-need')
     expect(errorOf(evaluateCapabilityNeed(need(), available, facts, {
       correlation: id('c'),
-      requiredMode: 'bogus' as Mode,
-    })).code).toBe('invalid-capability-need')
-    expect(errorOf(evaluateCapabilityNeed(need(), available, facts, {
-      correlation: id('c'),
       code: '',
     })).code).toBe('invalid-capability-need')
     expect(errorOf(evaluateCapabilityNeed(need(), available, facts, {
@@ -1866,6 +2576,7 @@ describe('evaluateCapabilityNeed', () => {
     expect(isCapabilityDenial({ ...denied, missing: 'x' })).toBe(false)
     expect(isCapabilityDenial({ ...denied, missing: [1] })).toBe(false)
     expect(isCapabilityDenial({ ...denied, requiredMode: 'bogus' })).toBe(false)
+    expect(isCapabilityDenial({ ...denied, requiredMode: 'native' })).toBe(false)
     expect(isCapabilityDenial({ ...denied, contract: 1 })).toBe(false)
     expect(isCapabilityDenial({ ...denied, remedy: 1 })).toBe(false)
     expect(isCapabilityDenial({ ...denied, correlation: 1 })).toBe(false)

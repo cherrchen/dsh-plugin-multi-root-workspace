@@ -3,6 +3,7 @@
  * into the minimal projection surfaces consume, without I/O or mutating input.
  */
 
+import { workspaceKeyEquals } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   ClassifiedRoot,
   EffectiveAccess,
@@ -77,7 +78,7 @@ export function createView(key: Key, version: Stamp, rows: readonly ClassifiedRo
   return {
     key,
     version,
-    rows: rows.map(row => memberViewOf(row)),
+    rows: rows.filter(row => workspaceKeyEquals(row.key, key)).map(row => memberViewOf(row)),
   }
 }
 
@@ -114,23 +115,15 @@ export type RootsViewInput = {
 
 /** Build the complete management view, resolving effective access from the scope. */
 export function createRootsView(input: RootsViewInput): RootsView {
-  const scope = input.scope
-  const rows = input.rows.map((row, index) => {
-    let effectiveAccess: EffectiveAccess | undefined
-    if (scope !== undefined) {
-      const byId = scope.roots.find(candidate => candidate.id === row.id)
-      if (byId !== undefined) {
-        effectiveAccess = byId.effective
-      } else {
-        const path = row.canonical ?? row.recordedPath ?? ''
-        if (path !== '') {
-          const byPath = scope.roots.find(candidate => candidate.path === path)
-          if (byPath !== undefined) effectiveAccess = byPath.effective
-        }
-      }
-    }
-    return rootRowViewOf(row, index + 1, effectiveAccess)
+  const scopeMismatch = input.scope !== undefined && !workspaceKeyEquals(input.scope.key, input.key)
+  const scope = input.scope !== undefined && !scopeMismatch ? input.scope : undefined
+  const rows = input.rows.filter(row => workspaceKeyEquals(row.key, input.key)).map((row, index) => {
+    const match = scope?.roots.find(candidate => candidate.id === row.id && candidate.incarnation === row.incarnation)
+    return rootRowViewOf(row, index + 1, match?.effective)
   })
+  const unavailable = scopeMismatch
+    ? (input.unavailable ?? 'scope-mismatch')
+    : input.unavailable
   return {
     key: input.key,
     version: input.version,
@@ -138,13 +131,13 @@ export function createRootsView(input: RootsViewInput): RootsView {
     ...(input.effectiveCwd === undefined ? {} : { effectiveCwd: input.effectiveCwd }),
     sessionMode: input.sessionMode,
     mode: input.mode,
-    authority: scope?.authority ?? (input.unavailable === undefined ? 'available' : 'unavailable'),
+    authority: scope?.authority ?? (unavailable === undefined ? 'available' : 'unavailable'),
     rows,
     writableRoots: scope === undefined ? [] : [...scope.writableRoots],
     deniedRoots: scope === undefined ? [] : [...scope.deniedRoots],
     ...(scope?.protectedHome === undefined ? {} : { protectedHome: scope.protectedHome }),
     limit: input.limit,
-    count: input.count ?? input.rows.length,
-    ...(input.unavailable === undefined ? {} : { unavailable: input.unavailable }),
+    count: input.count ?? rows.length,
+    ...(unavailable === undefined ? {} : { unavailable }),
   }
 }

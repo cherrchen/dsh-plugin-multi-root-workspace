@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { generateInitialMigration, validateMigration, validateStageExit } from './lib/acceptance-migration.mjs'
+import { checkDueContracts, generateInitialMigration, validateMigration, validateStageExit } from './lib/acceptance-migration.mjs'
 
 export const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 export function main(args = process.argv.slice(2), root = REPO_ROOT) {
@@ -20,7 +20,7 @@ export function main(args = process.argv.slice(2), root = REPO_ROOT) {
     const result = validateMigration({ root, migration })
     const stage = JSON.parse(readFileSync(join(root, 'scripts/acceptance/stage-6.json'), 'utf8'))
     const exit = validateStageExit({ root, migration, stagePlan: stage.stagePlan })
-    const errors = [...result.errors, ...exit.errors]
+    const errors = [...result.errors, ...exit.errors, ...checkDueContracts(root)]
     if (args.includes('--json')) console.log(JSON.stringify({ ...result, stage: exit.stage, errors }, null, 2))
     else {
       console.log('[acceptance:migration] historical=' + migration.historicalCommit + ' mappings=' + result.mappings + ' additions=' + result.additions + ' cases=' + result.cases + ' stage=' + exit.stage)

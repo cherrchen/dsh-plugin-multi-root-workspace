@@ -1,6 +1,8 @@
+import { enhancedRemedy, type ModeRemedy } from './capabilities.ts'
+import { workspaceKeyEquals } from './identity.ts'
 import { isSamePath, pathRelation, validateCanonicalPath } from './geometry.ts'
 import type { Access, EffectiveAccess, Id, Mode, Platform, SessionMode, WorkspaceKey } from './identity.ts'
-import type { ClassifiedRoot } from './model.ts'
+import { reservedRootBoundary, type ClassifiedRoot } from './model.ts'
 
 export function effectiveAccess(stored: Access, _mode: Mode, sessionMode: SessionMode): EffectiveAccess {
   if (stored === 'read-only') return 'read-only'
@@ -17,18 +19,17 @@ export type EscalationGrant = Readonly<{
   kind: 'allowed-once'
   reason: string
   callId: string
-  dispatchCallId: string
   standingMode: SessionMode
 }>
 
 const ESCALATION_REASON_PREFIX = 'escalate sandbox to danger-full-access: '
 
-export function isEscalationValid(grant: EscalationGrant): boolean {
+export function isEscalationValid(grant: EscalationGrant, dispatchCallId: string | undefined): boolean {
   if (grant === null || typeof grant !== 'object') return false
   if (grant.kind !== 'allowed-once') return false
   if (typeof grant.reason !== 'string' || !grant.reason.startsWith(ESCALATION_REASON_PREFIX)) return false
   if (typeof grant.callId !== 'string' || grant.callId.length === 0) return false
-  if (grant.callId !== grant.dispatchCallId) return false
+  if (grant.callId !== dispatchCallId) return false
   return grant.standingMode === 'read-only' || grant.standingMode === 'workspace-write'
 }
 
@@ -53,7 +54,7 @@ export type WriteDenial = Readonly<{
   contract: string
   missing: readonly string[]
   scope: 'operation' | 'root' | 'tool' | 'session' | 'host'
-  requiredMode?: Mode
+  requiredMode?: 'enhanced'
 }>
 
 export type WriteDecision =
@@ -70,7 +71,9 @@ export type WriteAccessInput = Readonly<{
   toolAccess?: Readonly<Record<string, 'read-only'>>
   toolAccessInvalid?: boolean
   parentCapped?: boolean
+  dispatchCallId?: string
   escalation?: EscalationGrant
+  modeRemedy?: ModeRemedy
   protectedHome?: boolean
 }>
 
@@ -81,7 +84,7 @@ function writeDenial(
   contract: string,
   missing: readonly string[],
   scope: DenialScope,
-  requiredMode?: Mode,
+  requiredMode?: 'enhanced',
 ): WriteDenial {
   return requiredMode === undefined
     ? { code, contract, missing, scope }
@@ -102,8 +105,8 @@ function validAccess(value: unknown): value is Access {
 
 /**
  * Pure write-access adjudication for one additional-root member. The order is
- * fail-closed: availability, authority, tool caps, standing grant semantics,
- * protected home. A valid one-shot full-access escalation lifts only the
+ * fail-closed: availability, authority, tool caps, protected home,
+ * standing grant semantics. A valid one-shot full-access escalation lifts only the
  * tool-cap and stored read-only refusals.
  */
 export function evaluateWriteAccess(input: WriteAccessInput): WriteDecision {
@@ -116,27 +119,41 @@ export function evaluateWriteAccess(input: WriteAccessInput): WriteDecision {
   }
   const escalationActive = input.escalation !== undefined
     && input.sessionMode === 'danger-full-access'
-    && isEscalationValid(input.escalation)
-  const toolCapped = input.parentCapped === true
-    || isToolCapped(input.toolAccess, input.toolAccessInvalid === true, input.tool)
-  if (toolCapped && !escalationActive) {
-    return deny(baseEffective, writeDenial('tool-access-capped', 'TGT-LOCAL-AUTH', ['grant.cap'], 'tool'))
+    && isEscalationValid(input.escalation, input.dispatchCallId)
+  const toolCapped = isToolCapped(input.toolAccess, false, input.tool)
+  if (input.parentCapped || input.toolAccessInvalid) {
+    return deny(
+      baseEffective,
+      writeDenial('tool-access-capped', 'TGT-LOCAL-AUTH', ['grant.cap'], 'tool'),
+    )
   }
-  const protectedHome = input.protectedHome === true
-  const stored: Access = validAccess(input.stored) ? input.stored : 'read-only'
+  if (toolCapped && !escalationActive) {
+    return deny(
+      baseEffective,
+      writeDenial('tool-access-capped', 'TGT-LOCAL-AUTH', ['grant.cap'], 'tool',
+        enhancedRemedy(input.modeRemedy, ['grant.cap'])),
+    )
+  }
+  if (input.protectedHome) {
+    return deny(
+      baseEffective,
+      writeDenial('protected-home', 'TGT-LOCAL-AUTH', ['home.protect'], 'root',
+        enhancedRemedy(input.modeRemedy, ['home.protect'])),
+    )
+  }
+  const stored = input.stored
+  if (!validAccess(stored)) return deny(baseEffective, writeDenial('read-only-root', 'TGT-LOCAL-AUTH', [], 'root'))
 
   if (stored === 'read-only') {
     if (!escalationActive) {
       if (input.mode === 'native' && input.sessionMode === 'danger-full-access') {
         return deny(
           baseEffective,
-          writeDenial('native-contract-unsupported', 'TGT-LOCAL-AUTH', ['grant.deny.full'], 'root', 'enhanced'),
+          writeDenial('native-contract-unsupported', 'TGT-LOCAL-AUTH', ['grant.deny'], 'root',
+            enhancedRemedy(input.modeRemedy, ['grant.deny'])),
         )
       }
       return deny(baseEffective, writeDenial('read-only-root', 'TGT-LOCAL-AUTH', [], 'root'))
-    }
-    if (protectedHome) {
-      return deny(baseEffective, writeDenial('protected-home', 'TGT-LOCAL-AUTH', ['home.protect'], 'root'))
     }
     return allow('full-access')
   }
@@ -145,11 +162,9 @@ export function evaluateWriteAccess(input: WriteAccessInput): WriteDecision {
     if (input.mode === 'native' && input.sessionMode === 'read-only') {
       return deny(
         baseEffective,
-        writeDenial('native-contract-unsupported', 'TGT-LOCAL-AUTH', ['grant.fixed.readonly'], 'root', 'enhanced'),
+        writeDenial('native-contract-unsupported', 'TGT-LOCAL-AUTH', ['grant.fixed'], 'root',
+          enhancedRemedy(input.modeRemedy, ['grant.fixed'])),
       )
-    }
-    if (protectedHome) {
-      return deny(baseEffective, writeDenial('protected-home', 'TGT-LOCAL-AUTH', ['home.protect'], 'root'))
     }
     return allow(escalationActive && toolCapped ? 'full-access' : baseEffective)
   }
@@ -157,14 +172,12 @@ export function evaluateWriteAccess(input: WriteAccessInput): WriteDecision {
   if (input.sessionMode === 'read-only') {
     return deny(baseEffective, writeDenial('read-only-session', 'TGT-LOCAL-AUTH', [], 'root'))
   }
-  if (protectedHome) {
-    return deny(baseEffective, writeDenial('protected-home', 'TGT-LOCAL-AUTH', ['home.protect'], 'root'))
-  }
   return allow(escalationActive && toolCapped ? 'full-access' : baseEffective)
 }
 
 export type ScopeRow = Readonly<{
   id: Id
+  incarnation?: Id
   path: string
   access: Access
   effective: EffectiveAccess
@@ -183,9 +196,9 @@ export type ScopeInput = Readonly<{
   toolAccessInvalid?: boolean
   activeTool?: string
   parentCapped?: boolean
+  dispatchCallId?: string
   escalation?: EscalationGrant
   protectedHome?: string
-  protectedHomeConfigured?: boolean
   platform?: Platform
 }>
 
@@ -200,24 +213,15 @@ export type EffectiveScope = Readonly<{
   protectedHome?: string
 }>
 
-function uniqueStrings(values: readonly string[]): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const value of values) {
-    if (seen.has(value)) continue
-    seen.add(value)
-    result.push(value)
-  }
-  return result
-}
-
-function standingWriteDecision(input: ScopeInput, access: Access): WriteDecision {
+function scopeDecision(input: ScopeInput, access: Access, standing: boolean): WriteDecision {
   return evaluateWriteAccess({
     stored: access,
     mode: input.mode,
     sessionMode: input.sessionMode,
     available: true,
     authority: 'available',
+    ...(standing || input.escalation === undefined ? {} : { escalation: input.escalation }),
+    ...(input.dispatchCallId === undefined ? {} : { dispatchCallId: input.dispatchCallId }),
     ...(input.activeTool === undefined ? {} : { tool: input.activeTool }),
     ...(input.toolAccess === undefined ? {} : { toolAccess: input.toolAccess }),
     ...(input.toolAccessInvalid === undefined ? {} : { toolAccessInvalid: input.toolAccessInvalid }),
@@ -231,24 +235,27 @@ function standingWriteDecision(input: ScopeInput, access: Access): WriteDecision
  */
 export function projectEffectiveScope(input: ScopeInput): EffectiveScope {
   const platform = input.platform ?? 'linux'
+  const keyed = input.classified.filter(row => workspaceKeyEquals(input.key, row.key))
+  // Legacy rows carry no immutable Root reference: they may only deny, never grant.
+  const members = keyed.filter(row => row.rootRef !== undefined)
   const availableEntries: Array<{ readonly root: ClassifiedRoot; readonly path: string; readonly access: Access }> = []
   const seenPaths: string[] = []
 
   if (input.authority === 'available') {
-    for (const root of input.classified) {
-      if (root.state !== 'available') continue
+    for (const root of members) {
+      if (root.state !== 'available' || !validAccess(root.access)) continue
       const path = root.canonical ?? root.recordedPath
       if (typeof path !== 'string' || path.length === 0) continue
       if (isSamePath(path, input.primaryRoot, platform)) continue
       if (seenPaths.some(seen => isSamePath(seen, path, platform))) continue
       seenPaths.push(path)
-      const access: Access = validAccess(root.access) ? root.access : 'read-only'
-      availableEntries.push({ root, path, access })
+      availableEntries.push({ root, path, access: root.access })
     }
   }
 
   const rows: ScopeRow[] = availableEntries.map(entry => ({
     id: entry.root.id,
+    ...(entry.root.incarnation === undefined ? {} : { incarnation: entry.root.incarnation }),
     path: entry.path,
     access: entry.access,
     effective: effectiveAccess(entry.access, input.mode, input.sessionMode),
@@ -256,46 +263,23 @@ export function projectEffectiveScope(input: ScopeInput): EffectiveScope {
     ...(typeof entry.root.skillsEnabled === 'boolean' ? { skillsEnabled: entry.root.skillsEnabled } : {}),
   }))
 
-  const capped = input.toolAccessInvalid === true
-    || input.parentCapped === true
-    || isToolCapped(input.toolAccess, false, input.activeTool)
-  const escalationActive = input.sessionMode === 'danger-full-access'
-    && input.escalation !== undefined
-    && isEscalationValid(input.escalation)
-
-  const baseDenied: string[] = []
-  if (input.authority === 'available') {
-    for (const root of input.classified) {
-      const boundary = root.denyBoundary
-      if (typeof boundary !== 'string' || boundary.length === 0) continue
-      if (root.state !== 'available') {
-        baseDenied.push(boundary)
-        continue
-      }
-      const access: Access = validAccess(root.access) ? root.access : 'read-only'
-      const decision = standingWriteDecision(input, access)
-      if (capped || !decision.allowed) baseDenied.push(boundary)
+  const denied = new Set<string>()
+  let standingDeny = input.authority === 'unavailable'
+  for (const root of keyed) {
+    const boundary = reservedRootBoundary(root)
+    if (!boundary) continue
+    if (root.rootRef === undefined) {
+      denied.add(boundary)
+      standingDeny = true
+      continue
     }
-  } else {
-    for (const root of input.classified) {
-      const boundary = root.denyBoundary
-      if (typeof boundary === 'string' && boundary.length > 0) baseDenied.push(boundary)
+    if (input.authority !== 'available' || root.state !== 'available' || !validAccess(root.access)) {
+      denied.add(boundary)
+      standingDeny = true
+      continue
     }
-  }
-
-  let writableRoots: string[]
-  let deniedRoots: string[]
-  if (input.authority === 'unavailable') {
-    writableRoots = []
-    deniedRoots = uniqueStrings(baseDenied)
-  } else if (escalationActive) {
-    writableRoots = availableEntries.map(entry => entry.path)
-    deniedRoots = []
-  } else {
-    writableRoots = availableEntries
-      .filter(entry => standingWriteDecision(input, entry.access).allowed)
-      .map(entry => entry.path)
-    deniedRoots = uniqueStrings(baseDenied)
+    if (!scopeDecision(input, root.access, true).allowed) standingDeny = true
+    if (!scopeDecision(input, root.access, false).allowed) denied.add(boundary)
   }
 
   let protectedHome: string | undefined
@@ -304,24 +288,28 @@ export function projectEffectiveScope(input: ScopeInput): EffectiveScope {
     && validateCanonicalPath(input.protectedHome, platform).ok
     ? input.protectedHome
     : undefined
-  if (
-    homeCandidate !== undefined
-    && input.sessionMode === 'danger-full-access'
-    && (baseDenied.length > 0 || input.authority === 'unavailable')
-  ) {
-    if (!deniedRoots.some(root => isSamePath(root, homeCandidate, platform))) {
-      deniedRoots.push(homeCandidate)
+  if (input.sessionMode === 'danger-full-access' && standingDeny && homeCandidate !== undefined) {
+    let alreadyDenied = false
+    for (const boundary of denied) {
+      if (isSamePath(boundary, homeCandidate, platform)) {
+        alreadyDenied = true
+        break
+      }
     }
+    if (!alreadyDenied) denied.add(homeCandidate)
     protectedHome = homeCandidate
   }
 
+  const writableRoots = availableEntries
+    .filter(entry => scopeDecision(input, entry.access, false).allowed)
+    .map(entry => entry.path)
   return {
     key: input.key,
     primaryRoot: input.primaryRoot,
     roots: rows,
     additionalRoots: rows.map(row => row.path),
     writableRoots,
-    deniedRoots,
+    deniedRoots: [...denied],
     authority: input.authority,
     ...(protectedHome === undefined ? {} : { protectedHome }),
   }

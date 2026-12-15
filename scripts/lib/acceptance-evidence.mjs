@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process'
+import { isDeepStrictEqual } from 'node:util'
+import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -11,6 +14,8 @@ const DIGEST = /^[0-9a-f]{64}$/u
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const STAGES = ['5f', 'stage-6', 'ci', 'release']
 const AXES = ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']
+const SPEC_FILES = ['scripts/acceptance/model.json', 'scripts/acceptance/cases', 'scripts/acceptance/certification.json', 'scripts/acceptance/obligations.json']
+const OPTIONAL_SPEC_FILES = ['scripts/acceptance/stage-6.json']
 
 export const sha256 = value => createHash('sha256').update(value).digest('hex')
 const fail = message => { throw new Error(message) }
@@ -97,8 +102,13 @@ function canonicalAxes(axes) {
   return canonical
 }
 
+function runtimeIdentity(runtime) {
+  if (!object(runtime)) return null
+  return stable(Object.keys(runtime).filter(key => key !== 'hostRun').sort().map(key => [key, runtime[key]]))
+}
+
 function combinationKey(run) {
-  return stable([run?.caseId ?? null, run?.targetId ?? null, run?.testedCommit ?? null, canonicalAxes(run?.axes)])
+  return stable([run?.caseId, run?.targetId, run?.specCommit, run?.testedCommit, run?.stage, canonicalAxes(run?.axes), runtimeIdentity(run?.runtime)])
 }
 
 function assertionResultOf(run) {
@@ -106,11 +116,80 @@ function assertionResultOf(run) {
   return assertions.some(assertion => assertion?.result === 'fail') ? 'fail' : 'pass'
 }
 
+function validateSpecCommit(root, specCommit) {
+  if (!SHA.test(specCommit)) fail('specCommit must be a full lowercase commit SHA')
+  const verify = spawnSync('git', ['-C', root, 'rev-parse', '--verify', '--quiet', specCommit + '^{commit}'], { encoding: 'utf8', timeout: 10_000 })
+  if (verify.error || verify.status !== 0) fail('specCommit must name a valid commit in the repository')
+  const commitHas = path => {
+    const result = spawnSync('git', ['-C', root, 'cat-file', '-e', specCommit + ':' + path], { encoding: 'utf8', timeout: 10_000 })
+    if (result.error) fail('cannot inspect specCommit tree')
+    return result.status === 0
+  }
+  const paths = [...SPEC_FILES]
+  for (const path of OPTIONAL_SPEC_FILES) {
+    if (existsSync(join(root, path)) || commitHas(path)) paths.push(path)
+  }
+  const spec = spawnSync('git', ['-C', root, 'diff', '--quiet', specCommit, '--', ...paths], { encoding: 'utf8', timeout: 10_000 })
+  if (spec.error || spec.status === null) fail('cannot compare specCommit against the acceptance specification')
+  if (spec.status !== 0) fail('specCommit does not match the current acceptance specification')
+  const untracked = spawnSync('git', ['-C', root, 'ls-files', '--others', '--exclude-standard', '--', ...paths], { encoding: 'utf8', timeout: 10_000 })
+  if (untracked.error || untracked.status !== 0) fail('cannot inspect untracked acceptance specification files')
+  if (untracked.stdout.trim() !== '') fail('specCommit does not match the current acceptance specification')
+}
+
+function validateIdentity(run, item, root) {
+  validateSpecCommit(root, run.specCommit)
+  if (!STAGES.includes(run.stage) || run.stage === '5f') fail('stage is not runtime evidence for this case')
+  if (item.evidence.level === 'static') fail('static level is not runtime evidence for this case')
+  const requiredStage = item.verification?.implementation_stage
+  if (!STAGES.includes(requiredStage)) fail('case implementation stage is invalid')
+  if (STAGES.indexOf(run.stage) < STAGES.indexOf(requiredStage)) fail('run stage precedes the case implementation stage')
+  const runtime = run.runtime
+  if (!object(runtime) || ![runtime.hostRun, runtime.cpuArch, runtime.build, runtime.variant].every(text)) fail('missing runtime identity')
+  if (Object.hasOwn(runtime, 'artifactSha256')) {
+    if (!DIGEST.test(runtime.artifactSha256) || Object.hasOwn(runtime, 'nonArtifactReason')) fail('invalid artifact identity')
+  } else {
+    if (!text(runtime.nonArtifactReason)) fail('artifact digest or non-artifact basis required')
+    if (item.evidence.requirements?.includes('artifact') || item.evidence.level === 'packed') fail('artifact digest is required for this case')
+  }
+}
+
+function sameIdentity(run, record) {
+  return ['runId', 'caseId', 'specCommit', 'testedCommit', 'stage', 'entry', 'targetId', 'runtime', 'axes']
+    .every(key => isDeepStrictEqual(run[key], record[key]))
+}
+
+function validateCombination(run, item, certification, model, root) {
+  for (const axis of AXES) if (run.axes[axis].length !== 1) fail('one actual value required for ' + axis)
+  const [version] = run.axes.versions
+  if (!/^(?:dsh|tui)-/u.test(version)) fail('actual version must be exact')
+  const declaredTargets = Array.isArray(item.targets) ? item.targets : []
+  if (declaredTargets.length > 0) {
+    if (!text(run.targetId) || !/^CT-/u.test(run.targetId)) fail('targetId must name a certification target')
+    const target = certification.get(run.targetId)
+    if (!target) fail('unknown targetId ' + run.targetId)
+    if (!declaredTargets.includes(run.targetId)) fail(`targetId ${run.targetId} is not declared by case ${run.caseId}`)
+    for (const [axis, expected] of [['hosts', target.host], ['platforms', target.platform], ['artifacts', target.artifact]]) {
+      if (run.axes[axis][0] !== expected) fail(`axes.${axis} must exactly match target ${target.id} (${expected})`)
+    }
+    for (const axis of ['modes', 'backends']) {
+      if (!target[axis].includes(run.axes[axis][0])) fail(`axes.${axis} must be a subset of target ${target.id}`)
+    }
+  } else if (run.targetId !== null) fail('case without a CT requires targetId null')
+  const targets = [...certification.values()]
+  const { errors, expansions } = expandMatrix({ model, cases: [item], certification: { targets }, matrix: readSupportVersions(root) })
+  const exact = version.startsWith('tui-') ? 'tui:' + version : version.slice(4)
+  const expectedTarget = declaredTargets.length > 0 ? run.targetId : null
+  const matches = errors.length === 0 && expansions.some(row => row.targetId === expectedTarget && row.version === exact)
+  if (!matches) fail('actual target/version is outside exact matrix expansion: ' + errors.join(', '))
+}
+
 function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false } = {}) {
   if (!object(run) || run.schema !== EVIDENCE_SCHEMA) fail('run schema must be 1')
-  for (const key of ['caseId', 'spec', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'reproduction', 'review']) {
+  for (const key of ['caseId', 'spec', 'specCommit', 'runtime', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'envelopePath', 'envelopeSha256', 'reproduction', 'review']) {
     if (!Object.hasOwn(run, key)) fail('missing field ' + key)
   }
+  if (run.fixture === true) fail('fixtures never count as certification evidence')
   const item = caseById.get(run.caseId)
   if (!item) fail('unknown caseId ' + run.caseId)
   if (!text(run.spec) || run.spec !== item.id + ': ' + item.title) fail('spec must exactly match case id and title')
@@ -119,38 +198,29 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (checkNewRunId && registry.runs.some(other => other.runId === run.runId)) fail('immutable runId already exists: ' + run.runId)
   if (run.retryOf === run.runId) fail('retryOf cannot reference itself')
   if (run.retryOf !== null && !ID.test(run.retryOf)) fail('retryOf must be null or a UUID v4')
-  let prior
+  const prior = run.retryOf === null ? undefined : registry.runs.find(other => other.runId === run.retryOf)
   if (run.retryOf !== null) {
-    prior = registry.runs.find(other => other.runId === run.retryOf)
     if (!prior) fail('retryOf must reference an existing retained run')
-    if (prior.caseId !== run.caseId || prior.testedCommit !== run.testedCommit) fail('retry must retain case and tested commit identity')
     if (prior.review?.status === 'accepted') fail('accepted run cannot be retried')
+    if (prior.caseId !== run.caseId || prior.testedCommit !== run.testedCommit || prior.targetId !== run.targetId || combinationKey(prior) !== combinationKey(run)) fail('retry must retain exact target and axes combination')
   }
   if (!STAGES.includes(run.stage)) fail('invalid stage')
   if (typeof run.time !== 'string' || !Number.isFinite(Date.parse(run.time))) fail('time must be a recorded ISO timestamp')
   if (!text(run.entry)) fail('entry must identify the executed entry')
   if (run.stage === '5f') fail('5F design records are not runtime evidence')
+  validateIdentity(run, item, root)
   if (!object(run.axes) || Object.keys(run.axes).some(key => !AXES.includes(key))) fail('unknown actual axis')
   for (const [axis, values] of Object.entries(run.axes)) {
-    if (!strings(values) || !unique(values) || values.some(value => !(model.axes[axis] ?? []).includes(value))) fail('invalid actual axis ' + axis)
+    if (!strings(values) || !unique(values) || (axis !== 'versions' && values.some(value => !(model.axes[axis] ?? []).includes(value)))) fail('invalid actual axis ' + axis)
     if (axis === 'architectures' && values.some(value => !model.axes.architectures?.includes(value))) fail('invalid architecture axis')
   }
   for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
     if (!run.axes[axis]) fail('missing actual axis ' + axis)
   }
   for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
-    if (item.applicability?.[axis] !== undefined && (!run.axes[axis] || run.axes[axis].some(value => !item.applicability[axis].includes(value)))) fail('record crosses case applicability.' + axis)
+    if (axis !== 'versions' && item.applicability?.[axis] !== undefined && (!run.axes[axis] || run.axes[axis].some(value => !item.applicability[axis].includes(value)))) fail('record crosses case applicability.' + axis)
   }
-  if (!text(run.targetId) || !/^CT-/u.test(run.targetId)) fail('targetId must name a certification target')
-  const target = certification.get(run.targetId)
-  if (!target) fail('unknown targetId ' + run.targetId)
-  for (const [axis, expected] of [['hosts', target.host], ['platforms', target.platform], ['versions', target.dshVersion], ['artifacts', target.artifact]]) {
-    if (run.axes[axis].length !== 1 || run.axes[axis][0] !== expected) fail(`axes.${axis} must exactly match target ${target.id} (${expected})`)
-  }
-  if (!run.axes.modes.every(value => (target.modes ?? []).includes(value))) fail(`axes.modes must be a subset of target ${target.id}`)
-  if (!run.axes.backends.every(value => (target.backends ?? []).includes(value))) fail(`axes.backends must be a subset of target ${target.id}`)
-  if (Array.isArray(item.targets) && !item.targets.includes(run.targetId)) fail(`targetId ${run.targetId} is not declared by case ${run.caseId}`)
-  if (prior !== undefined && (prior.targetId !== run.targetId || combinationKey(prior) !== combinationKey(run))) fail('retry must retain exact target and axes combination')
+  validateCombination(run, item, certification, model, root)
   if (!strings(run.assertions) || !unique(run.assertions)) fail('assertions must be unique expected/actual strings')
   if (!Array.isArray(run.assertionObjects) || run.assertionObjects.length !== (item.verification?.assertions ?? []).length) fail('assertionObjects must cover every assertion')
   for (const [index, assertion] of (item.verification?.assertions ?? []).entries()) {
@@ -166,27 +236,33 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   const path = repoPath(root, run.evidencePath)
   if (!path.startsWith(resolve(root, DEFAULT_RUNS) + sep)) fail('evidence must be inside ' + DEFAULT_RUNS)
   if (!existsSync(path) || !statSync(path).isFile()) fail('missing evidence file')
-  const actual = sha256(readBounded(path))
-  if (actual !== run.evidenceSha256) fail('evidence sha256 mismatch')
+  const evidenceText = readBounded(path)
+  if (sha256(evidenceText) !== run.evidenceSha256) fail('evidence sha256 mismatch')
   const envelopePath = repoPath(root, run.envelopePath)
   if (!envelopePath.startsWith(resolve(root, DEFAULT_RUNS) + sep)) fail('evidence envelope must be inside ' + DEFAULT_RUNS)
-  if (!existsSync(envelopePath) || sha256(readBounded(envelopePath)) !== run.envelopeSha256) fail('missing or mismatched evidence envelope')
-  const evidence = JSON.parse(readBounded(envelopePath))
-  if (evidence.schema !== EVIDENCE_SCHEMA || evidence.runId !== run.runId || evidence.caseId !== run.caseId || evidence.testedCommit !== run.testedCommit) fail('evidence identity mismatch')
+  if (!existsSync(envelopePath) || !statSync(envelopePath).isFile()) fail('missing evidence envelope')
+  const envelopeText = readBounded(envelopePath)
+  if (sha256(envelopeText) !== run.envelopeSha256) fail('mismatched evidence envelope sha256')
+  const evidence = JSON.parse(envelopeText)
+  if (evidence.schema !== EVIDENCE_SCHEMA || !sameIdentity(run, evidence)) fail('evidence identity mismatch')
   if (evidence.fixture === true) fail('fixtures never count as certification evidence')
-  const lines = readBounded(path).trimEnd().split('\n')
+  const transcript = evidenceText.trimEnd()
+  const lines = transcript.split('\n')
   if (lines.length < 3) fail('static/forged evidence: runtime transcript is empty')
   const entries = lines.map(line => JSON.parse(line))
-  if (evidence.sha256 !== sha256(lines.join('\n')) || evidence.sha256 !== sha256(readBounded(path).trimEnd())) fail('evidence envelope digest mismatch')
+  if (evidence.sha256 !== sha256(transcript)) fail('evidence envelope digest mismatch')
+  if (typeof evidence.sha256 !== 'string' || !DIGEST.test(evidence.sha256)) fail('evidence envelope digest must be sha256')
   for (const event of entries) {
-    if (!object(event) || event.runId !== run.runId || event.caseId !== run.caseId || event.testedCommit !== run.testedCommit) fail('evidence event identity mismatch')
+    if (!object(event) || !sameIdentity(run, event)) fail('evidence event identity mismatch')
     if (event.fixture === true) fail('fixtures never count as certification evidence')
     if (!text(event.observer) || event.observer === run.entry || event.observer === 'self' || event.observer === 'fixture') fail('observation must be independent')
     if (!text(event.time) || !text(event.output)) fail('runtime event requires observer, time and output')
   }
-  const deny = (item.verification?.assertions ?? []).filter(assertion => assertion.kind === 'deny')
-  for (const assertion of deny) {
-    if (!entries.some(event => event.kind === 'deny' && event.expect === assertion.expect && event.effect === assertion.effect && event.zeroSideEffect === true)) fail('deny record lacks zero-side-effect absence for: ' + assertion.expect)
+  for (const [index, assertion] of item.verification.assertions.entries()) {
+    const actual = run.assertionObjects[index]
+    const events = entries.filter(event => event.kind === assertion.kind && event.expect === assertion.expect)
+    if (events.length !== 1 || events[0].actual !== actual.actual || events[0].result !== actual.result) fail('runtime assertion mismatch: ' + assertion.expect)
+    if (assertion.kind === 'deny' && (events[0].effect !== assertion.effect || events[0].zeroSideEffect !== true)) fail('deny record lacks zero-side-effect absence for: ' + assertion.expect)
   }
   const review = run.review
   if (!object(review) || !['pending', 'accepted', 'rejected'].includes(review.status)) fail('invalid review')
@@ -197,7 +273,6 @@ export function recordEvidence({ root = process.cwd(), input }) {
   root = resolve(root)
   const run = structuredClone(input)
   if (run.__root) fail('__root is not record input')
-  run.__root = root
   if (input.axes && run.axes) run.axes = structuredClone(input.axes)
   const registry = readEvidenceRegistry(root)
   const { model, caseById } = loadModelAndCases(root)
@@ -211,10 +286,9 @@ export function recordEvidence({ root = process.cwd(), input }) {
   const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
   if (existsSync(runFile)) fail('immutable runId already exists: ' + run.runId)
   atomicJson(runFile, run)
-  const { __root, ...portable } = run
-  const next = { schema: EVIDENCE_SCHEMA, runs: [...registry.runs, portable] }
+  const next = { schema: EVIDENCE_SCHEMA, runs: [...registry.runs, run] }
   atomicJson(registry.file, next)
-  return portable
+  return run
 }
 
 export function checkEvidence({ root = process.cwd() } = {}) {
@@ -225,8 +299,7 @@ export function checkEvidence({ root = process.cwd() } = {}) {
   const errors = []
   const runs = []
   for (const run of registry.runs) {
-    const local = { ...structuredClone(run), __root: root }
-    try { validateRun(local, registry, model, certification, caseById, root); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
+    try { validateRun(run, { runs }, model, certification, caseById, root, { checkNewRunId: true }); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
   }
   const acceptedKeys = new Map()
   for (const run of runs) {
@@ -245,7 +318,8 @@ export function checkEvidence({ root = process.cwd() } = {}) {
       if (stable(portable) !== stable(run)) errors.push({ runId: run.runId, message: 'index and immutable run file differ' })
     }
   }
-  return { errors, summary: summarizeEvidence(registry.runs, caseById) }
+  const invalid = new Set(errors.map(error => error.runId))
+  return { errors, summary: summarizeEvidence(runs.filter(run => !invalid.has(run.runId)), caseById) }
 }
 
 export function summarizeEvidence(runs, caseById) {
@@ -274,6 +348,10 @@ export function summarizeEvidence(runs, caseById) {
       const history = ordered.map(run => ({
         runId: run.runId ?? null,
         retryOf: run.retryOf ?? null,
+        runtime: run.runtime,
+        specCommit: run.specCommit,
+        stage: run.stage,
+        entry: run.entry,
         reviewStatus: run.review?.status ?? 'rejected',
         assertionResult: assertionResultOf(run),
       }))
@@ -306,7 +384,7 @@ export function summarizeEvidence(runs, caseById) {
 }
 
 export function summarizeEvidenceFrom(root = process.cwd()) {
-  const registry = readEvidenceRegistry(root)
-  const { caseById } = loadModelAndCases(root)
-  return summarizeEvidence(registry.runs, caseById)
+  const { errors, summary } = checkEvidence({ root })
+  if (errors.length) fail(errors.map(error => error.message).join(', '))
+  return summary
 }

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,17 +11,22 @@ const caseId = 'ACC-GOV-001'
 const spec = 'ACC-GOV-001: 冻结分母与登记完整性'
 const commit = 'a'.repeat(40)
 const makeRoot = () => mkdtempSync(join(tmpdir(), 'dsh-evidence-'))
-const rootWith = t => {
+const git = (root, ...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim()
+const rootWith = (t, { noCt = false, matrix = false, capabilities = [], level = 'integration', implementationStage = 'ci', versions = ['support-matrix'], requirements = [] } = {}) => {
   const root = makeRoot()
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const [file, text] of [
-    ['scripts/acceptance/model.json', JSON.stringify({ axes: { modes: ['native', 'enhanced'], hosts: ['web', 'desktop', 'tui', 'cli'], platforms: ['darwin', 'linux', 'win32'], versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh', 'dsh-electron'], backends: ['seatbelt', 'bwrap', 'sqlite-wal'], architectures: ['plugin-host-seams'] }, shards: { '5F-A': { caseFile: 'case.json' } } })],
+    ...['dsh-version', 'auto-review-contract'].map(name => ['src/compat/' + name + '.ts', readFileSync('src/compat/' + name + '.ts')]),
+    ['scripts/acceptance/model.json', JSON.stringify({ axes: { modes: ['native', 'enhanced'], hosts: ['web', 'desktop', 'tui', 'cli'], platforms: ['darwin', 'linux', 'win32'], versions: ['support-matrix', 'dsh-0.2.2-rc.5', 'tui-0.20.2'], artifacts: ['dsh', 'dsh-electron'], backends: ['seatbelt', 'bwrap', 'sqlite-wal', 'openssh'], architectures: ['plugin-host-seams'] }, shards: { '5F-A': { caseFile: 'case.json' } } })],
     ['scripts/acceptance/certification.json', JSON.stringify({ schema: 1, targets: [
-      { id: 'CT-web-darwin-rc5', host: 'web', platform: 'darwin', dshVersion: 'dsh-0.2.2-rc.5', artifact: 'dsh', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal'] },
-      { id: 'CT-desktop-darwin-rc5', host: 'desktop', platform: 'darwin', dshVersion: 'dsh-0.2.2-rc.5', artifact: 'dsh-electron', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal'] },
+      { id: 'CT-web-darwin-rc5', host: 'web', platform: 'darwin', dshVersion: matrix ? 'support-matrix' : 'dsh-0.2.2-rc.5', artifact: 'dsh', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] },
+      { id: 'CT-desktop-darwin-rc5', host: 'desktop', platform: 'darwin', dshVersion: 'dsh-0.2.2-rc.5', artifact: 'dsh-electron', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] },
     ] })],
-    ['scripts/acceptance/cases/case.json', JSON.stringify([{ id: caseId, title: '冻结分母与登记完整性', targets: ['CT-web-darwin-rc5'], applicability: { modes: ['native', 'enhanced'], platforms: ['darwin'] }, verification: { assertions: [{ kind: 'state', expect: 'registry intact' }, { kind: 'deny', expect: 'deny mutation', effect: 'no write' }] } }])],
+    ['scripts/acceptance/cases/case.json', JSON.stringify([{ id: caseId, title: '冻结分母与登记完整性', targets: noCt ? undefined : ['CT-web-darwin-rc5'], evidence: { level, requirements }, capabilities, applicability: { versions, modes: ['native', 'enhanced'], platforms: ['darwin'] }, verification: { implementation_stage: implementationStage, assertions: [{ kind: 'state', expect: 'registry intact' }, { kind: 'deny', expect: 'deny mutation', effect: 'no write' }] } }])],
   ]) { mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), text) }
+  git(root, 'init', '-q')
+  git(root, 'add', 'scripts')
+  git(root, 'commit', '--no-gpg-sign', '-qm', 'Fixture')
   return root
 }
 const input = (root, changes = {}) => {
@@ -29,20 +35,26 @@ const input = (root, changes = {}) => {
     { expected: 'registry intact', actual: 'intact', result: 'pass' },
     { expected: 'deny mutation', actual: 'denied', result: 'pass' },
   ]
+  const identity = {
+    runId, caseId, testedCommit: commit, specCommit: git(root, 'rev-parse', 'HEAD'), stage: 'ci',
+    targetId: 'CT-web-darwin-rc5', entry: 'tests/registry.test.mjs',
+    runtime: { hostRun: 'run-1', cpuArch: 'arm64', build: 'rc5', artifactSha256: 'd'.repeat(64), variant: 'default' },
+    axes: { modes: ['native'], hosts: ['web'], platforms: ['darwin'], versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh'], backends: ['seatbelt'], architectures: ['plugin-host-seams'] },
+  }
+  for (const key of ['axes', 'targetId', 'runtime', 'stage']) if (Object.hasOwn(changes, key)) identity[key] = changes[key]
   const lines = [
-    { runId, caseId, testedCommit: commit, observer: 'external-auditor', time: '2026-12-14T00:00:00Z', kind: 'state', expect: 'registry intact', effect: 'intact', output: 'observed registry intact' },
-    { runId, caseId, testedCommit: commit, observer: 'external-auditor', time: '2026-12-14T00:00:00Z', kind: 'artifact', output: 'independent artifact digest captured' },
-    { runId, caseId, testedCommit: commit, observer: 'external-auditor', time: '2026-12-14T00:00:01Z', kind: 'deny', expect: 'deny mutation', effect: 'no write', zeroSideEffect: true, output: 'write scan: absent' },
+    { ...identity, observer: 'external-auditor', time: '2026-12-14T00:00:00Z', kind: 'state', expect: 'registry intact', actual: 'intact', result: changes.assertionObjects?.[0].result ?? 'pass', output: 'observed registry intact' },
+    { ...identity, observer: 'external-auditor', time: '2026-12-14T00:00:00Z', kind: 'artifact', output: 'independent artifact digest captured' },
+    { ...identity, observer: 'external-auditor', time: '2026-12-14T00:00:01Z', kind: 'deny', expect: 'deny mutation', effect: 'no write', zeroSideEffect: true, actual: 'denied', result: 'pass', output: 'write scan: absent' },
   ]
   const evidencePath = '.engineering/acceptance/runs/' + runId + '.jsonl'
   const envelopePath = '.engineering/acceptance/runs/' + runId + '.json'
   mkdirSync(join(root, evidencePath, '..'), { recursive: true })
   const body = lines.map(line => JSON.stringify(line)).join('\n') + '\n'
   writeFileSync(join(root, evidencePath), body)
-  writeFileSync(join(root, envelopePath), JSON.stringify({ schema: 1, runId, caseId, testedCommit: commit, sha256: createHash('sha256').update(body.trimEnd()).digest('hex') }) + '\n')
+  writeFileSync(join(root, envelopePath), JSON.stringify({ schema: 1, ...identity, sha256: createHash('sha256').update(body.trimEnd()).digest('hex') }) + '\n')
   const run = {
-    schema: 1, caseId, spec, testedCommit: commit, runId, retryOf: null, targetId: 'CT-web-darwin-rc5', stage: 'ci', time: '2026-12-14T00:00:00Z', entry: 'tests/registry.test.mjs',
-    axes: { modes: ['native'], hosts: ['web'], platforms: ['darwin'], versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh'], backends: ['seatbelt'], architectures: ['plugin-host-seams'] },
+    schema: 1, spec, ...identity, retryOf: null, time: '2026-12-14T00:00:00Z',
     assertionObjects,     assertions: assertionObjects.map(row => 'EXPECTED: ' + row.expected + ' => ACTUAL: ' + row.actual), observation: 'External filesystem scan observed no mutation', negativePathAbsence: 'no write', evidencePath, evidenceSha256: createHash('sha256').update(readFileSync(join(root, evidencePath))).digest('hex'), envelopePath, envelopeSha256: createHash('sha256').update(readFileSync(join(root, envelopePath))).digest('hex'), reproduction: 'node --test tests/registry.test.mjs',
     review: { status: 'accepted', reviewer: 'independent-reviewer', time: '2026-12-14T00:01:00Z' }, ...changes,
   }
@@ -166,7 +178,9 @@ test('evidence binds to an existing exact certification target and axes', t => {
 
 test('retry retains exact target and axes combination and keeps failure history separate', t => {
   const root = rootWith(t)
-  const failedInput = input(root, { review: { status: 'rejected' }, time: '2026-12-14T00:00:00Z' })
+  const assertionObjects = input(root).assertionObjects
+  assertionObjects[0].result = 'fail'
+  const failedInput = input(root, { assertionObjects, review: { status: 'rejected' }, time: '2026-12-14T00:00:00Z' })
   failedInput.assertionObjects[0].result = 'fail'
   failedInput.assertions = failedInput.assertionObjects.map(row => 'EXPECTED: ' + row.expected + ' => ACTUAL: ' + row.actual)
   const failed = recordEvidence({ root, input: failedInput })
@@ -188,7 +202,7 @@ test('retry retains exact target and axes combination and keeps failure history 
   assert.equal(combination.targetId, 'CT-web-darwin-rc5')
   assert.equal(combination.testedCommit, commit)
   assert.equal(combination.status, 'accepted')
-  assert.deepEqual(combination.history, [
+  assert.deepEqual(combination.history.map(({ runId, retryOf, reviewStatus, assertionResult }) => ({ runId, retryOf, reviewStatus, assertionResult })), [
     { runId: failed.runId, retryOf: null, reviewStatus: 'rejected', assertionResult: 'fail' },
     { runId: retry.runId, retryOf: failed.runId, reviewStatus: 'accepted', assertionResult: 'pass' },
   ])
@@ -237,4 +251,142 @@ test('check reports tampered indexed evidence without changing the run', async t
   const result = checkEvidence({ root })
   assert.ok(result.errors.length > 0)
   assert.equal(JSON.parse(readFileSync(join(root, '.engineering/acceptance/index.json'), 'utf8')).runs.length, 1)
+})
+
+test('matrix targets admit only expanded exact versions and one actual combination', t => {
+  const root = rootWith(t, { matrix: true, capabilities: ['ssh'] })
+  const axes = input(root).axes
+  const version = value => ({ axes: { ...axes, versions: [value] } })
+  record(root, version('dsh-0.2.2-rc.5'))
+  record(root, version('dsh-0.2.3-alpha.4'))
+  assert.equal(checkEvidence({ root }).summary.acceptedCombinationCount, 2)
+  assert.throws(() => record(root, version('support-matrix')), /must be exact/)
+  assert.throws(() => record(root, version('dsh-0.1.5-rc.2')), /outside exact matrix/)
+  assert.throws(() => record(root, version('dsh-0.2.3-alpha.1')), /outside exact matrix/)
+  for (const [axis, values] of Object.entries({ modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] })) {
+    assert.throws(() => record(root, { axes: { ...axes, [axis]: values } }), /one actual value/)
+  }
+})
+
+test('non-CT evidence stays separate and can use exact releases outside model literals', t => {
+  const root = rootWith(t, { noCt: true })
+  const axes = { ...input(root).axes, versions: ['dsh-0.1.5-rc.2'] }
+  const runtime = { hostRun: 'unit-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'source test' }
+  record(root, { axes, runtime, targetId: null })
+  assert.throws(() => record(root, { axes }), /requires targetId null/)
+  const { summary, errors } = checkEvidence({ root })
+  assert.deepEqual(errors, [])
+  assert.equal(summary.combinations[0].targetId, null)
+  assert.equal(summary.certification, false)
+  assert.throws(() => record(rootWith(t, { level: 'static' })), /not runtime evidence/)
+})
+
+test('spec, host run, cpu, build, artifact, variant and assertion observations cannot be relabelled', t => {
+  const root = rootWith(t)
+  const { runtime } = input(root)
+  for (const key of Object.keys(runtime)) {
+    const run = input(root)
+    run.runtime[key] = key === 'artifactSha256' ? 'a'.repeat(64) : 'other'
+    assert.throws(() => recordEvidence({ root, input: run }), /identity mismatch/)
+    delete run.runtime[key]
+    assert.throws(() => recordEvidence({ root, input: run }), /runtime identity|artifact digest/)
+  }
+  const run = input(root)
+  run.assertionObjects[0].actual = 'different'
+  run.assertions[0] = 'EXPECTED: registry intact => ACTUAL: different'
+  assert.throws(() => recordEvidence({ root, input: run }), /runtime assertion mismatch/)
+  assert.throws(() => record(root, { specCommit: 'f'.repeat(40) }), /specCommit/)
+  const failed = record(root, { review: { status: 'rejected' } })
+  assert.throws(() => record(root, { retryOf: failed.runId, runtime: { ...runtime, variant: 'other' } }), /retry must retain exact/)
+  record(root, { retryOf: failed.runId, runtime: { ...runtime, hostRun: 'run-2' } })
+  assert.deepEqual(checkEvidence({ root }).summary.combinations[0].history.map(row => row.runtime.hostRun).sort(), ['run-1', 'run-2'])
+  writeFileSync(join(root, 'scripts/acceptance/obligations.json'), '{}')
+  git(root, 'add', 'scripts')
+  assert.throws(() => summarizeEvidenceFrom(root), /specCommit/)
+  assert.equal(checkEvidence({ root }).summary.accepted, 0)
+})
+
+test('run stage must be at or after case implementation stage and static stays rejected', t => {
+  const staged = rootWith(t, { implementationStage: 'stage-6' })
+  record(staged, { stage: 'stage-6' })
+  record(staged, { stage: 'release' })
+  assert.equal(checkEvidence({ root: staged }).summary.accepted, 2)
+  const runtimeCase = rootWith(t)
+  assert.throws(() => record(runtimeCase, { stage: 'stage-6' }), /precedes the case implementation stage/)
+  assert.throws(() => record(runtimeCase, { stage: '5f' }), /not runtime evidence/)
+  assert.throws(() => record(rootWith(t, { level: 'static' })), /not runtime evidence/)
+})
+
+test('no-CT TUI exact versions associate with targetId null and stay non-certifying', t => {
+  const root = rootWith(t, { noCt: true, versions: ['tui-0.20.2'] })
+  const axes = { ...input(root).axes, versions: ['tui-0.20.2'], hosts: ['tui'] }
+  const run = record(root, { axes, targetId: null })
+  assert.equal(run.targetId, null)
+  assert.throws(() => record(root, { axes, targetId: 'CT-web-darwin-rc5' }), /requires targetId null/)
+  const { errors, summary } = checkEvidence({ root })
+  assert.deepEqual(errors, [])
+  assert.equal(summary.status, 'NOT_RUN')
+  assert.equal(summary.certification, false)
+  assert.equal(summary.combinations[0].targetId, null)
+})
+
+test('specCommit tracks stage-6.json when present and fails closed on invalid commits', t => {
+  const root = rootWith(t)
+  writeFileSync(join(root, 'scripts/acceptance/stage-6.json'), JSON.stringify({ schema: 1 }) + '\n')
+  assert.throws(() => record(root), /specCommit/)
+  git(root, 'add', 'scripts')
+  git(root, 'commit', '--no-gpg-sign', '-qm', 'stage specification')
+  const specCommit = git(root, 'rev-parse', 'HEAD')
+  record(root, { specCommit })
+  writeFileSync(join(root, 'scripts/acceptance/stage-6.json'), JSON.stringify({ schema: 2 }) + '\n')
+  assert.throws(() => record(root, { specCommit }), /specCommit/)
+  assert.throws(() => record(root, { specCommit: 'f'.repeat(40) }), /valid commit/)
+})
+
+test('runtime artifact and non-artifact identity rules fail closed', t => {
+  const root = rootWith(t)
+  const withReason = input(root)
+  withReason.runtime = { ...withReason.runtime, nonArtifactReason: 'source test' }
+  assert.throws(() => recordEvidence({ root, input: withReason }), /invalid artifact identity/)
+  const required = rootWith(t, { noCt: true, requirements: ['artifact'] })
+  const sourceRuntime = { hostRun: 'unit-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'memory source run' }
+  const axes = { ...input(required).axes, versions: ['dsh-0.2.2-rc.5'] }
+  assert.throws(() => record(required, { axes, targetId: null, runtime: sourceRuntime }), /artifact digest is required/)
+  const packed = rootWith(t, { noCt: true, level: 'packed' })
+  assert.throws(() => record(packed, { axes, targetId: null, runtime: sourceRuntime }), /artifact digest is required/)
+  const source = rootWith(t, { noCt: true })
+  const accepted = record(source, { axes, targetId: null, runtime: sourceRuntime })
+  assert.equal(accepted.runtime.nonArtifactReason, 'memory source run')
+  const { errors, summary } = checkEvidence({ root: source })
+  assert.deepEqual(errors, [])
+  assert.equal(summary.status, 'NOT_RUN')
+  assert.equal(summary.certification, false)
+})
+
+test('retry rejects changed stage, spec commit, target and runtime identity except hostRun', t => {
+  const root = rootWith(t)
+  const failed = record(root, { review: { status: 'rejected' } })
+  const runtime = input(root).runtime
+  for (const key of ['cpuArch', 'build', 'artifactSha256', 'variant']) {
+    const value = key === 'artifactSha256' ? 'e'.repeat(64) : 'different'
+    assert.throws(() => record(root, { retryOf: failed.runId, runtime: { ...runtime, [key]: value } }), /retry must retain exact/)
+  }
+  assert.throws(() => record(root, { retryOf: failed.runId, stage: 'release' }), /retry must retain exact/)
+  assert.throws(() => record(root, { retryOf: failed.runId, targetId: 'CT-desktop-darwin-rc5' }), /retry must retain exact/)
+  git(root, 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'next commit')
+  assert.throws(() => record(root, { retryOf: failed.runId, specCommit: git(root, 'rev-parse', 'HEAD') }), /retry must retain exact/)
+})
+
+test('envelope digest and required evidence fields fail closed', t => {
+  const root = rootWith(t)
+  const missing = input(root)
+  delete missing.envelopePath
+  assert.throws(() => recordEvidence({ root, input: missing }), /missing field envelopePath/)
+  const run = input(root)
+  const envelope = JSON.parse(readFileSync(join(root, run.envelopePath), 'utf8'))
+  envelope.sha256 = '0'.repeat(64)
+  const text = JSON.stringify(envelope) + '\n'
+  writeFileSync(join(root, run.envelopePath), text)
+  run.envelopeSha256 = createHash('sha256').update(text).digest('hex')
+  assert.throws(() => recordEvidence({ root, input: run }), /evidence envelope digest mismatch/)
 })

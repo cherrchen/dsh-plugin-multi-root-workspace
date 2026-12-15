@@ -36,11 +36,11 @@ test('SSH versions are filtered by exact capability subset', () => {
   const cases = [{ id: 'ACC-TEST-001', title: 'SSH remote', capabilities: ['ssh.exec'], applicability: { versions: ['support-matrix'] } }]
   const result = expand({ cases })
   assert.deepEqual(result.summary.filteredCases[0].versions, [...new Set(result.expansions.map(row => row.version))])
-  assert.deepEqual(result.summary.filteredCases[0].versions, ['0.2.2-rc.5', '0.2.3-alpha.4'])
+  assert.deepEqual(result.summary.filteredCases[0].versions, loadSupportMatrix().ssh)
 })
 
-test('SSH cases without backend applicability require SSH targets', () => {
-  const cases = [{ id: 'ACC-TEST-SSH', title: 'SSH remote', capabilities: ['ssh.exec'], applicability: { versions: ['support-matrix'] } }]
+test('SSH cases with declared CT require SSH targets', () => {
+  const cases = [{ id: 'ACC-TEST-SSH', targets: ['CT-web-darwin-rc5'], title: 'SSH remote', capabilities: ['ssh.exec'], applicability: { versions: ['support-matrix'] } }]
   const result = expand({ cases })
   assert.ok(result.errors.some(error => /declared CT target|SSH inferred/.test(error)) || result.expansions.every(row => read('scripts/acceptance/certification.json').targets.find(target => target.id === row.targetId).backends.some(backend => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend))))
 })
@@ -136,8 +136,59 @@ test('frozen target backend changes invalidate only that target exclusion', () =
 
 test('architecture is explicit and no-CT-required cases stay separate', () => {
   const result = expand()
-  assert.ok(result.summary.cases === result.expansions.length + result.summary.noCtRequired.length || result.summary.noCtRequired.length === 244)
+  assert.equal(result.summary.noCtRequired.length, 244)
+  assert.deepEqual(new Set(result.expansions.filter(row => row.targetId === null).map(row => row.caseId)), new Set(result.summary.noCtRequired))
+  assert.ok(result.expansions.every(row => (row.targetId === null) === result.summary.noCtRequired.includes(row.caseId)))
   const arch = context().model.axes.architectures
   assert.equal(arch.length, 6)
   assert.ok(result.summary.noCtRequired.every(id => id.startsWith('ACC-')))
+})
+
+test('no-CT cases expand exact local and TUI versions with targetId null', () => {
+  const certificationTargets = context().certification.targets.length
+  const local = loadSupportMatrix().local
+  const support = expand({
+    cases: [{ id: 'ACC-TEST-NOCT', title: 'no CT', applicability: { versions: ['support-matrix'] } }],
+    stage: { frozenDenominators: { cases: 1, certificationTargets } },
+  })
+  assert.deepEqual(support.errors, [])
+  assert.equal(support.expansions.length, local.length)
+  assert.ok(support.expansions.every(row => row.targetId === null && row.status === 'NOT_RUN'))
+  assert.ok(support.expansions.some(row => row.version === '0.1.5-rc.2'))
+  const tui = expand({
+    cases: [{ id: 'ACC-TEST-TUI', title: 'TUI no CT', applicability: { versions: ['tui-0.20.2'], hosts: ['tui'], platforms: ['darwin'] } }],
+    stage: { frozenDenominators: { cases: 1, certificationTargets } },
+  })
+  assert.deepEqual(tui.errors, [])
+  assert.deepEqual(tui.expansions.map(row => ({ targetId: row.targetId, version: row.version, status: row.status })), [
+    { targetId: null, version: 'tui:tui-0.20.2', status: 'NOT_RUN' },
+  ])
+})
+
+test('explicit exact versions filter expansion and reject unsupported versions', () => {
+  const certificationTargets = context().certification.targets.length
+  const exact = expand({
+    cases: [{ id: 'ACC-TEST-EXACT', title: 'exact', applicability: { versions: ['dsh-0.2.2-rc.5', 'tui-0.20.2'], hosts: ['tui'], platforms: ['darwin'] } }],
+    stage: { frozenDenominators: { cases: 1, certificationTargets } },
+  })
+  assert.deepEqual(exact.errors, [])
+  assert.deepEqual(exact.expansions.map(row => row.version).sort(), ['0.2.2-rc.5', 'tui:tui-0.20.2'])
+  assert.ok(exact.expansions.every(row => row.targetId === null && row.status === 'NOT_RUN'))
+  const unsupported = expand({
+    cases: [{ id: 'ACC-TEST-UNSUPPORTED', title: 'unsupported', applicability: { versions: ['dsh-9.9.9'] } }],
+    stage: { frozenDenominators: { cases: 1, certificationTargets } },
+  })
+  assert.ok(unsupported.errors.some(error => /unsupported exact version/u.test(error)))
+  assert.equal(unsupported.expansions.length, 0)
+})
+
+test('shared-logic and memory-scoped cases remain NOT_RUN and never certify', () => {
+  const sharedLogic = caseEntries().filter(item => item.evidence?.scope === 'shared-logic').map(item => item.id)
+  assert.ok(sharedLogic.length > 0)
+  const result = expand()
+  assert.equal(result.summary.status, 'NOT_RUN')
+  assert.equal(result.summary.certification, false)
+  const rows = result.expansions.filter(row => sharedLogic.includes(row.caseId))
+  assert.ok(rows.length > 0)
+  assert.ok(rows.every(row => row.status === 'NOT_RUN'))
 })

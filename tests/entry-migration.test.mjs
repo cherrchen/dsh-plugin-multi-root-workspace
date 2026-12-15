@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { caseEntries, generateInitialMigration, gitTree, HISTORICAL_COMMIT, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
+import { caseEntries, checkDueContracts, generateInitialMigration, gitTree, HISTORICAL_COMMIT, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
 
 const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
 const stagePlan = () => {
@@ -13,6 +13,7 @@ const stagePlan = () => {
   return plan
 }
 const migrationFile = () => JSON.parse(readFileSync(new URL('../scripts/acceptance/entry-migration.json', import.meta.url), 'utf8'))
+const generatedWithAdditions = () => ({ ...generateInitialMigration(), additions: migrationFile().additions })
 
 test('all 287 cases and every historical reference resolve at the signed tree', () => {
   const cases = caseEntries()
@@ -115,11 +116,11 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
   assert.equal(additions.get('packages/application/src/use-cases.ts').targetExport, './use-cases')
-  assert.ok(migration.additions.every(row => row.status === 'migrated' && row.dueStage === 'S6-1' && row.migrationCommit === null && row.targetTestNames === undefined))
+  assert.ok(migration.additions.every(row => row.status === 'migrated' && row.dueStage === 'S6-1' && row.migrationCommit === null && row.targetTestNames.length > 0))
 })
 
 test('stage exit rejects pending mappings due at or before current stage and allows future ones', () => {
-  const migration = generateInitialMigration()
+  const migration = generatedWithAdditions()
   const plan = stagePlan()
   assert.deepEqual(validateStageExit({ migration, stagePlan: plan }).errors, [])
   const row = migration.mappings.find(item => item.status === 'pending' && item.dueStage === 'S6-2')
@@ -132,7 +133,7 @@ test('stage exit rejects pending mappings due at or before current stage and all
 })
 
 test('stage exit verifies required entries, target paths and discoverable test names', () => {
-  const migration = generateInitialMigration()
+  const migration = generatedWithAdditions()
   const plan = stagePlan()
   plan.stages['S6-1'].requiredEntries = [['scripts/lib/acceptance-migration.mjs', 'tests/entry-migration.test.mjs']]
   assert.deepEqual(validateStageExit({ migration, stagePlan: plan }).errors, [])
@@ -171,7 +172,7 @@ test('additions validate reason, identity, source absence and declared package e
 })
 
 test('stage plan validates order, prerequisites and accepted predecessors', () => {
-  const migration = generateInitialMigration()
+  const migration = generatedWithAdditions()
   const swapped = stagePlan()
   swapped.order = ['S6-1', 'S6-0', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6']
   assert.ok(validateStageExit({ migration, stagePlan: swapped }).errors.some(message => /stage plan order/u.test(message)))
@@ -184,4 +185,72 @@ test('stage plan validates order, prerequisites and accepted predecessors', () =
   const unknownCurrent = stagePlan()
   unknownCurrent.current = 'S6-9'
   assert.ok(validateStageExit({ migration, stagePlan: unknownCurrent }).errors.some(message => /current must name a stage/u.test(message)))
+})
+
+test('stage exit validates due assertions structurally and against migrated additions', () => {
+  const plan = structuredClone(stage.stagePlan)
+  const migration = structuredClone(migrationFile())
+  const errors = (nextPlan, nextMigration = migration) => validateStageExit({ migration: nextMigration, stagePlan: nextPlan }).errors
+  assert.deepEqual(errors(plan, migration), [])
+  const row = plan.stages['S6-1'].dueAssertions[0]
+  const tampered = (change = () => {}) => {
+    const next = structuredClone(plan)
+    change(next.stages['S6-1'].dueAssertions)
+    return errors(next)
+  }
+  assert.ok(tampered(rows => { rows[0].assertionSha256 = '0'.repeat(64) }).some(message => /assertionSha256 does not match/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].ordinal = 999 }).some(message => /ordinal is out of range/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].ordinal = 0 }).some(message => /positive integer/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].scope = 'full-stack' }).some(message => /scope must be shared-logic/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].extra = true }).some(message => /unknown field extra/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].entry = 'packages/domain/src/missing.ts' }).some(message => /not a declared addition/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].caseId = 'ACC-GOV-001' }).some(message => /is not declared by addition/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].testName = 'unlisted test name' }).some(message => /is not declared by addition/u.test(message)))
+  assert.ok(tampered(rows => { rows[0].ordinal = 2 }).some(message => /assertionSha256 does not match/u.test(message)))
+  assert.ok(tampered(rows => { rows.pop() }).some(message => /missing due assertion coverage for test/u.test(message)))
+  assert.ok(tampered(rows => { rows[1] = { ...rows[0] } }).some(message => /duplicates entry\/testName/u.test(message)))
+  const absentSource = structuredClone(migration)
+  absentSource.additions.find(item => item.targetEntry === 'packages/domain/src/index.ts').targetTestPath = 'tests/engineering/coverage-map.spec.ts'
+  assert.ok(errors(plan, absentSource).some(message => /testName is absent from addition target test source/u.test(message)))
+  const missingDue = structuredClone(plan)
+  delete missingDue.stages['S6-1'].dueAssertions
+  assert.ok(errors(missingDue).some(message => /stage S6-1 must declare non-empty dueAssertions/u.test(message)))
+  const emptyDue = structuredClone(plan)
+  emptyDue.stages['S6-1'].dueAssertions = []
+  assert.ok(errors(emptyDue).some(message => /dueAssertions must be a non-empty array/u.test(message)))
+  assert.ok(row)
+})
+
+test('checkDueContracts requires exactly one passed report result per due assertion', () => {
+  const migration = migrationFile()
+  const due = stage.stagePlan.stages['S6-1'].dueAssertions
+  const additions = new Map(migration.additions.map(item => [item.targetEntry, item]))
+  const buildReport = () => {
+    const files = new Map()
+    for (const row of due) {
+      const path = additions.get(row.entry).targetTestPath
+      if (!files.has(path)) files.set(path, { name: join(process.cwd(), path), assertionResults: [] })
+      files.get(path).assertionResults.push({ title: row.testName, status: 'passed' })
+    }
+    return { testResults: [...files.values()] }
+  }
+  const report = buildReport()
+  assert.deepEqual(checkDueContracts(process.cwd(), { report }), [])
+  assert.deepEqual(checkDueContracts(process.cwd(), { runTests: ({ files }) => {
+    assert.deepEqual(files.sort(), ['tests/contracts/application.spec.ts', 'tests/contracts/domain.spec.ts'])
+    return report
+  } }), [])
+  const failed = structuredClone(report)
+  failed.testResults[0].assertionResults[0].status = 'failed'
+  assert.ok(checkDueContracts(process.cwd(), { report: failed }).some(message => /due test did not pass/u.test(message)))
+  const skipped = structuredClone(report)
+  skipped.testResults[0].assertionResults[0].status = 'skipped'
+  assert.ok(checkDueContracts(process.cwd(), { report: skipped }).some(message => /due test did not pass.*skipped/u.test(message)))
+  const missing = structuredClone(report)
+  missing.testResults[0].assertionResults.pop()
+  assert.ok(checkDueContracts(process.cwd(), { report: missing }).some(message => /missing due test result/u.test(message)))
+  const duplicated = structuredClone(report)
+  duplicated.testResults[0].assertionResults.push({ ...duplicated.testResults[0].assertionResults[0] })
+  assert.ok(checkDueContracts(process.cwd(), { report: duplicated }).some(message => /duplicate due test result/u.test(message)))
+  assert.ok(checkDueContracts(process.cwd(), { report: { testResults: [] } }).some(message => /missing due test result/u.test(message)))
 })

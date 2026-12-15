@@ -8,6 +8,7 @@
  * binding any concrete transport, database, process or UI.
  */
 
+import { enhancedRemedy, type ModeRemedy } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Access,
   EffectiveAccess,
@@ -62,7 +63,7 @@ export type Denial = {
   missing?: readonly string[]
   scope?: 'operation' | 'root' | 'tool' | 'session' | 'host'
   remedy?: string
-  requiredMode?: Mode
+  requiredMode?: 'enhanced'
   correlation?: Id
 }
 
@@ -71,10 +72,11 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: Denial }
 export type Task<T> = Promise<Result<T>>
 
 /** Extra optional fields accepted by {@link denial}. */
-export type DenialExtra = Omit<Partial<Denial>, 'code' | 'message'>
+export type DenialExtra = Omit<Partial<Denial>, 'code' | 'message' | 'requiredMode'> & { modeRemedy?: ModeRemedy }
 
 /** Build a structured denial, dropping absent optional fields. */
 export function denial(code: string, message: string, extra: DenialExtra = {}): Denial {
+  const requiredMode = extra.missing?.length ? enhancedRemedy(extra.modeRemedy, extra.missing) : undefined
   return {
     code,
     message,
@@ -82,7 +84,7 @@ export function denial(code: string, message: string, extra: DenialExtra = {}): 
     ...(extra.missing === undefined ? {} : { missing: extra.missing }),
     ...(extra.scope === undefined ? {} : { scope: extra.scope }),
     ...(extra.remedy === undefined ? {} : { remedy: extra.remedy }),
-    ...(extra.requiredMode === undefined ? {} : { requiredMode: extra.requiredMode }),
+    ...(requiredMode === undefined ? {} : { requiredMode }),
     ...(extra.correlation === undefined ? {} : { correlation: extra.correlation }),
   }
 }
@@ -178,6 +180,13 @@ export interface Confirmation {
   propose(change: Change, b: Budget): Task<Plan>
   approve(plan: Id, interaction: Opaque, b: Budget): Task<Opaque>
   submit(plan: Id, token: Opaque, request: Id, b: Budget): Task<Receipt>
+}
+
+/** Bound to one authenticated Host connection. Both roles use the same Owner. */
+export interface AuthorityFacade extends Confirmation {
+  list(origin: Origin, b: Budget): Task<View>
+  receipt(origin: Origin, request: Id, b: Budget): Task<Receipt | null>
+  matchesPlan(plan: Plan): Result<true>
 }
 
 export interface RegistryStorage extends Owned {

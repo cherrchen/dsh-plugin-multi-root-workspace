@@ -56,6 +56,104 @@
             "packages/application/src/views.ts",
             "tests/contracts/application.spec.ts"
           ]
+        ],
+        "dueAssertions": [
+          {
+            "caseId": "ACC-CORE-001",
+            "ordinal": 1,
+            "assertionSha256": "da4f04d952d974dc2124972c3c296559102ba3f00a955e1c8406723f87e3193d",
+            "scope": "shared-logic",
+            "entry": "packages/domain/src/index.ts",
+            "testName": "creates workspace keys preserving bytes and rejects bad spellings"
+          },
+          {
+            "caseId": "ACC-CORE-003",
+            "ordinal": 1,
+            "assertionSha256": "6b494821ed25494e66df6a84229f3bc6781625234ec4e75237f3ff4bdeb05df7",
+            "scope": "shared-logic",
+            "entry": "packages/domain/src/index.ts",
+            "testName": "validates session origins and keeps effectiveCwd separate from the key"
+          },
+          {
+            "caseId": "ACC-CORE-006",
+            "ordinal": 1,
+            "assertionSha256": "50c42601d881ffb913d4c6a6ef4994abe75db27a84a268189873dbbb1cef083c",
+            "scope": "shared-logic",
+            "entry": "packages/domain/src/index.ts",
+            "testName": "keeps independent grants for the same physical root across workspaces and stores"
+          },
+          {
+            "caseId": "ACC-CORE-040",
+            "ordinal": 1,
+            "assertionSha256": "f280ca66a33a91ea0577104624554d7effe8a5ae9e26210cd1f71454dcfbbbe0",
+            "scope": "shared-logic",
+            "entry": "packages/domain/src/index.ts",
+            "testName": "produces the stored×mode×session writable matrix"
+          },
+          {
+            "caseId": "ACC-CORE-043",
+            "ordinal": 4,
+            "assertionSha256": "4d1a84eb6c88a08b1934d2d93fdf946304084097c0903298d1c1a03dcef6a221",
+            "scope": "shared-logic",
+            "entry": "packages/domain/src/index.ts",
+            "testName": "binds the approval to the current dispatch and never lifts ancestor or invalid caps"
+          },
+          {
+            "caseId": "ACC-PLAT-013",
+            "ordinal": 3,
+            "assertionSha256": "6e39ea6de5a672414bf55bc973f94d623a4cec5262d86f2f4c63a19d68e1508c",
+            "scope": "shared-logic",
+            "entry": "packages/domain/src/index.ts",
+            "testName": "evaluates conditions tri-state and rejects retired capability ids"
+          },
+          {
+            "caseId": "ACC-CORE-031",
+            "ordinal": 1,
+            "assertionSha256": "1e2246bc8e8aefb317cbe0f55ddc7581400e9a7ec866ae70acec606ffce678fa",
+            "scope": "shared-logic",
+            "entry": "packages/application/src/ports.ts",
+            "testName": "applies refusal ordering and scope checks"
+          },
+          {
+            "caseId": "ACC-CORE-021",
+            "ordinal": 1,
+            "assertionSha256": "f611079dcfae8c4d10ff0caf4fd6b8062a26593291a829e3732401f9e0f3f20d",
+            "scope": "shared-logic",
+            "entry": "packages/application/src/use-cases.ts",
+            "testName": "routes Owner and Follower queries through one term without acquiring per request"
+          },
+          {
+            "caseId": "ACC-CORE-030",
+            "ordinal": 1,
+            "assertionSha256": "e80982ed1b2d9b39e7bae351234238987076ce9ef5f16332eced6ac425f8a111",
+            "scope": "shared-logic",
+            "entry": "packages/application/src/use-cases.ts",
+            "testName": "changes the digest when any canonical field changes"
+          },
+          {
+            "caseId": "ACC-CORE-030",
+            "ordinal": 2,
+            "assertionSha256": "dd6c5bf8e59e9efd86f75d424138baf6a773d19976ff9ca1a311ad79d6aef1f1",
+            "scope": "shared-logic",
+            "entry": "packages/application/src/use-cases.ts",
+            "testName": "binds confirmation to Profile, Store, generation, operation, target and digest and rechecks the plan before submission"
+          },
+          {
+            "caseId": "ACC-CORE-031",
+            "ordinal": 2,
+            "assertionSha256": "6fc939ff9aa45280fd2be4c22aef3ea3aedd9cf0bf686d59ded6e48d0d44c367",
+            "scope": "shared-logic",
+            "entry": "packages/application/src/use-cases.ts",
+            "testName": "rejects replay, expired, drifted and untrusted confirmations without changing state"
+          },
+          {
+            "caseId": "ACC-CORE-040",
+            "ordinal": 1,
+            "assertionSha256": "f280ca66a33a91ea0577104624554d7effe8a5ae9e26210cd1f71454dcfbbbe0",
+            "scope": "shared-logic",
+            "entry": "packages/application/src/views.ts",
+            "testName": "maps effective access and scope fields from an EffectiveScope"
+          }
         ]
       },
       "S6-2": {

@@ -50,13 +50,15 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 ### 独立运行证据
 
-运行结果保存在被忽略的 `.engineering/acceptance/runs/`，与 `scripts/acceptance/` 的设计规格分离。每条记录绑定用例、规格提交、受测提交、run/retry、阶段、时间、执行入口、实际平台与架构、Host、精确版本、模式、制品、后端及变体，并核对其 `targetId` 指向既有认证目标，`hosts`、`platforms`、`versions`、`artifacts` 精确匹配目标，`modes`、`backends` 为目标允许子集。记录还包含逐断言预期/实际、独立观察、拒绝副作用、证据包摘要、复现步骤和复核结论。
+运行结果保存在被忽略的 `.engineering/acceptance/runs/`，与 `scripts/acceptance/` 的设计规格分离。运行记录、证据包与事件须关联同次实际运行。用 `specCommit` 核对当前验收规格内容（含模型、用例、认证目标、义务与阶段计划），另记 `testedCommit`、用例、阶段、执行入口和 run/retry；`stage` 必须是 runtime 阶段且不早于该用例的 `implementation_stage`。每轴填写单个实际值，版本必须精确到具体 DSH 或 TUI 版本，不能填写 `support-matrix`。只接受矩阵展开中该用例、目标及版本的交集。有 CT 时核对声明目标以及 Host、平台、制品、模式和后端，无 CT 时显式填写 `targetId: null`。
+
+`runtime` 记录 HostRun、CPU 架构、系统构建、变体及制品 SHA-256。允许无制品的场景须说明依据。记录还包含逐断言预期/实际、独立观察、拒绝副作用、证据包摘要、复现步骤和复核结论。内存端口与共享逻辑测试只证明当前阶段的共享判定，不升级为平台认证；汇总始终保持 `NOT_RUN` 与 `certification: false`。
 
 写入采用追加/原子方式；`retryOf` 必须保留同一用例、受测提交、目标与精确轴组合，失败与原始证据不得覆盖。pending/rejected 历史用于保留失败轨迹，不阻断汇总；重复 accepted 组合被拒绝。校验拒绝错身份、缺证、partial、未复核、跨制品拼接和静态证据升级。汇总始终为 `status: NOT_RUN`、`certification: false`，分别输出 run 总数、失败断言数、逐组合历史与最终状态、accepted 组合和覆盖用例；单条 pass 不外推为整例、目标或支持矩阵通过。测试夹具不进入正式运行登记。
 
 ### 历史树与入口迁移
 
-历史 `implementation` / `tests` 路径以维护者签认提交 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e` 的 Git 树对象校验；当前工作树继续校验 AS-IS 路径。`scripts/acceptance/entry-migration.json` 按用例 ID、入口类型与原路径关联目标包、入口、符号、测试路径/名称、迁移提交和状态。
+历史 `implementation` / `tests` 路径以维护者签认提交 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e` 的 Git 树对象校验；当前工作树继续校验 AS-IS 路径。`scripts/acceptance/entry-migration.json` 按用例 ID、入口类型与原路径关联目标包、入口、符号、测试路径/名称、迁移提交和状态。阶段计划中的 `dueAssertions` 逐项核对用例断言摘要、共享逻辑范围、目标入口、测试名称与新增映射；静态校验接入 `acceptance:check` 的阶段退出检查，`acceptance:migration` 另外执行对应合同测试并核对每个到期断言唯一匹配通过的测试结果。
 
 映射允许拆分与合并，但每个历史来源与义务关联必须保留。未到期入口显式 pending 并登记 `dueStage`；S6-x 阶段退出检查按 `stage-6.json` 的顺序、前置接受状态、当前阶段与必需入口阻止到期未完成项。到期目标必须存在于受测提交且测试可发现；新增入口必须说明无历史来源、声明目标包导出并关联目标测试。CI 获取签认树，不得用浅克隆缺失或当前文件存在替代历史校验。
 
@@ -70,11 +72,12 @@ Darwin、Linux、Windows 车道独立计划、执行与归档。平台 harness �
 
 - workspace 与图：`scripts/check-workspace.mjs`、`scripts/build-workspace.mjs`、`scripts/check-import-graph.mjs`、`scripts/lib/workspace-graph.mjs`。
 - 覆盖与治理：`scripts/check-coverage-map.mjs`、`scripts/lib/coverage-map.mjs`、`scripts/check-engineering-registry.mjs`。
-- 验收：`scripts/check-acceptance*.mjs`、`scripts/check-entry-migration.mjs`、`scripts/lib/acceptance-evidence.mjs`、`scripts/acceptance/stage-6.json`。
+- 验收：`scripts/check-acceptance*.mjs`、`scripts/check-entry-migration.mjs`、`scripts/lib/acceptance-evidence.mjs`、`scripts/lib/acceptance-migration.mjs`、`scripts/lib/acceptance-matrix.mjs`、`scripts/acceptance/stage-6.json`。
+- 阶段到期断言与测试证据：`scripts/acceptance/stage-6.json` 的 `dueAssertions`、`scripts/acceptance/entry-migration.json` 的 S6-1 additions、`tests/contracts/domain.spec.ts`、`tests/contracts/application.spec.ts`。
 - CI 与设施：`scripts/ci/check-foundation.mjs`、`scripts/ci/platform-lanes.mjs`、`tests/support/` 与 `tests/engineering/` 的 S6-0 harness 测试。
 - 领域与应用实现：`docs/architecture/domain-application-core.md`、`packages/domain/src/`、`packages/application/src/`、`tests/contracts/`。
 - 点时间结果：`docs/reports/2026-12-14-stage-6-foundation-acceptance.md`、`docs/reports/2026-12-15-stage-6-domain-application-acceptance.md`。
 
 ## 限制
 
-S6-1 只实现纯 Domain 与 Application 及内存端口合同测试；Authority、SQLite 存储、IPC fencing、执行适配、生命周期装配、业务 Host 与双制品仍未实现，其余六个私有包的空入口不是能力实现。本地单平台结果不代表 Darwin/Linux/Windows 全矩阵通过；CI 绿灯只证明其实际执行的同提交车道，不补造未运行证据。资源静态门禁不等同动态预算验收。
+S6-1 只实现纯 Domain 与 Application 及内存端口合同测试；Authority、SQLite 存储、IPC fencing、执行适配、生命周期装配、业务 Host 与双制品仍未实现，其余六个私有包的空入口不是能力实现。`acceptance:evidence` 与 `acceptance:matrix` 的登记继续为 `NOT_RUN` 与 `certification: false`，内存端口测试不得作为平台认证或支持声明。本地单平台结果不代表 Darwin/Linux/Windows 全矩阵通过；CI 绿灯只证明其实际执行的同提交车道，不补造未运行证据。资源静态门禁不等同动态预算验收。

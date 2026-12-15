@@ -1,15 +1,20 @@
+import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 
 export const HISTORICAL_COMMIT = 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e'
 export const STAGE_ORDER = Object.freeze(['S6-0', 'S6-1', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6'])
 export const DUE_STAGES = Object.freeze(['S6-1', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6'])
 const LEGACY_DUE_STAGE = 'stage-6'
 const SHA = /^[0-9a-f]{40}$/u
+const DIGEST = /^[0-9a-f]{64}$/u
+const DUE_FIELDS = ['caseId', 'ordinal', 'assertionSha256', 'scope', 'entry', 'testName']
 const error = message => { throw new Error(message) }
 const text = value => typeof value === 'string' && value.trim() !== ''
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const digest = value => createHash('sha256').update(value).digest('hex')
 
 export function gitTree(root, commit = HISTORICAL_COMMIT) {
   if (!SHA.test(commit)) error('signed historical commit must be a full lowercase SHA')
@@ -340,6 +345,96 @@ function stageRank(stage) {
   return STAGE_ORDER.indexOf(stage)
 }
 
+function validateDueAssertions({ root, plan, targetStage, targetStageRank, map, issue }) {
+  const stages = object(plan?.stages) ? plan.stages : {}
+  let cases
+  try { cases = caseEntries(root) } catch (err) { issue('cannot load acceptance cases for due assertions: ' + err.message); return }
+  const caseById = new Map(cases.map(item => [item.id, item]))
+  const additions = Array.isArray(map?.additions) ? map.additions : []
+  const dueRows = []
+  const seenAssociations = new Set()
+  for (const [stageId, stageEntry] of Object.entries(stages)) {
+    const rank = stageRank(stageId)
+    if (rank === -1 || rank > targetStageRank) continue
+    if (!object(stageEntry)) continue
+    if (stageId === 'S6-1' && stageEntry.dueAssertions === undefined) {
+      issue('stage S6-1 must declare non-empty dueAssertions')
+      continue
+    }
+    if (stageEntry.dueAssertions === undefined) continue
+    if (!Array.isArray(stageEntry.dueAssertions) || stageEntry.dueAssertions.length === 0) {
+      issue('stage ' + stageId + ' dueAssertions must be a non-empty array')
+      continue
+    }
+    for (const row of stageEntry.dueAssertions) {
+      const label = 'stage ' + stageId + ' dueAssertion'
+      if (!object(row)) { issue(label + ' must be an object'); continue }
+      const keys = Object.keys(row)
+      for (const key of keys) if (!DUE_FIELDS.includes(key)) issue(label + ' has unknown field ' + key)
+      for (const field of DUE_FIELDS) if (!Object.hasOwn(row, field)) issue(label + ' missing field ' + field)
+      if (!text(row.caseId)) issue(label + ' requires caseId')
+      else if (!caseById.has(row.caseId)) issue(label + ' references unknown caseId ' + row.caseId)
+      if (!Number.isInteger(row.ordinal) || row.ordinal <= 0) issue(label + ' ordinal must be a positive integer')
+      if (!text(row.entry)) issue(label + ' requires entry')
+      if (!text(row.testName)) issue(label + ' requires testName')
+      if (!DIGEST.test(row.assertionSha256 ?? '')) issue(label + ' assertionSha256 must be lowercase sha256')
+      if (row.scope !== 'shared-logic') issue(label + ' scope must be shared-logic')
+      const item = text(row.caseId) ? caseById.get(row.caseId) : undefined
+      let assertion
+      if (item && Number.isInteger(row.ordinal) && row.ordinal > 0) {
+        const assertions = item.verification?.assertions ?? []
+        if (row.ordinal > assertions.length) issue(label + ' ordinal is out of range for ' + row.caseId)
+        else assertion = assertions[row.ordinal - 1]
+      }
+      if (assertion && DIGEST.test(row.assertionSha256 ?? '') && digest(JSON.stringify(assertion)) !== row.assertionSha256) {
+        issue(label + ' assertionSha256 does not match case assertion')
+      }
+      if (text(row.entry) && text(row.testName)) {
+        const associationKey = row.entry + '\0' + row.testName
+        if (seenAssociations.has(associationKey)) issue(label + ' duplicates entry/testName association ' + row.entry + ' ' + row.testName)
+        seenAssociations.add(associationKey)
+      }
+      if (text(row.entry)) {
+        const addition = additions.find(candidate => object(candidate) && candidate.targetEntry === row.entry)
+        if (!addition) issue(label + ' entry is not a declared addition: ' + row.entry)
+        else {
+          const additionDue = normalizeDueStage(addition.dueStage)
+          if (additionDue === undefined || stageRank(additionDue) > targetStageRank) issue(label + ' addition dueStage must be at or before ' + targetStage)
+          if (addition.status !== 'migrated') issue(label + ' addition ' + row.entry + ' must have status migrated')
+          if (!Array.isArray(addition.caseIds) || !addition.caseIds.includes(row.caseId)) issue(label + ' caseId ' + row.caseId + ' is not declared by addition ' + row.entry)
+          if (!Array.isArray(addition.targetTestNames) || !addition.targetTestNames.includes(row.testName)) issue(label + ' testName ' + row.testName + ' is not declared by addition ' + row.entry)
+          if (!text(addition.targetTestPath)) issue(label + ' addition ' + row.entry + ' requires targetTestPath')
+          else {
+            try {
+              const source = readTargetSource(root, addition, addition.targetTestPath)
+              if (text(row.testName) && !containsStringLiteral(source, row.testName)) issue(label + ' testName is absent from addition target test source: ' + row.testName)
+            } catch (err) {
+              issue(label + ' addition target test path is unavailable: ' + err.message)
+            }
+          }
+        }
+      }
+      dueRows.push(row)
+    }
+  }
+  for (const addition of additions) {
+    if (!object(addition) || addition.status !== 'migrated') continue
+    if (!text(addition.targetEntry)) continue
+    const due = normalizeDueStage(addition.dueStage)
+    if (due === undefined || stageRank(due) > targetStageRank) continue
+    if (!Array.isArray(addition.targetTestNames) || addition.targetTestNames.length === 0) {
+      issue(addition.targetEntry + ': migrated addition due at/before ' + targetStage + ' requires targetTestNames')
+      continue
+    }
+    for (const name of addition.targetTestNames) {
+      if (!text(name)) { issue(addition.targetEntry + ': invalid targetTestName'); continue }
+      if (!dueRows.some(row => object(row) && row.entry === addition.targetEntry && row.testName === name)) {
+        issue(addition.targetEntry + ': missing due assertion coverage for test ' + name)
+      }
+    }
+  }
+}
+
 export function validateStageExit({ root = process.cwd(), migration, stagePlan, stage } = {}) {
   const errors = []
   const issue = message => errors.push(message)
@@ -443,6 +538,7 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
       validateTestNames({ root, row, label, issue })
     }
   }
+  validateDueAssertions({ root, plan, targetStage, targetStageRank, map, issue })
   return { errors, stage: targetStage }
 }
 
@@ -451,4 +547,151 @@ export function writeInitialMigration(root = process.cwd()) {
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, JSON.stringify(generateInitialMigration(root), null, 2) + '\n')
   return file
+}
+
+function parseReport(value) {
+  let report = value
+  if (typeof report === 'string') report = JSON.parse(report)
+  if (object(report) && !Array.isArray(report.testResults) && !Array.isArray(report.results)) {
+    if (Object.hasOwn(report, 'report')) return parseReport(report.report)
+    if (typeof report.stdout === 'string') {
+      const stdout = report.stdout
+      const start = stdout.indexOf('{')
+      const end = stdout.lastIndexOf('}')
+      if (start !== -1 && end > start) report = JSON.parse(stdout.slice(start, end + 1))
+    }
+  }
+  return report
+}
+
+function reportFiles(report) {
+  if (!object(report)) return []
+  if (Array.isArray(report.testResults)) return report.testResults
+  if (Array.isArray(report.results)) return report.results
+  return []
+}
+
+function assertionResultsAt(report, root, targetPath) {
+  const expected = resolve(root, targetPath)
+  const results = []
+  for (const file of reportFiles(report)) {
+    if (!object(file) || !text(file.name)) continue
+    if (resolve(root, file.name) !== expected) continue
+    const assertions = Array.isArray(file.assertionResults) ? file.assertionResults : Array.isArray(file.tests) ? file.tests : []
+    results.push(...assertions)
+  }
+  return results
+}
+
+function runVitestReport(root, files) {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-due-report-'))
+  const output = join(directory, 'report.json')
+  try {
+    const result = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', ...files, '--reporter=json', '--outputFile=' + output], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
+    if (result.error) throw new Error('S6-1 contract execution failed: ' + result.error.message)
+    if (existsSync(output)) return { report: JSON.parse(readFileSync(output, 'utf8')), status: result.status }
+    const stdout = result.stdout ?? ''
+    const start = stdout.indexOf('{')
+    const end = stdout.lastIndexOf('}')
+    if (start !== -1 && end > start) {
+      try { return { report: JSON.parse(stdout.slice(start, end + 1)), status: result.status } } catch { /* fall through */ }
+    }
+    throw new Error('S6-1 contract execution failed: ' + (result.stderr || result.stdout || ('exit ' + result.status)))
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+/** Execute only the S6-1 shared contracts, never register platform evidence. */
+export function checkDueContracts(root = process.cwd(), options = {}) {
+  const errors = []
+  let stagePlan
+  let migration
+  let cases
+  try { stagePlan = JSON.parse(readFileSync(join(root, 'scripts/acceptance/stage-6.json'), 'utf8'))?.stagePlan } catch (err) { return ['stage plan unavailable: ' + err.message] }
+  try { migration = JSON.parse(readFileSync(join(root, 'scripts/acceptance/entry-migration.json'), 'utf8')) } catch (err) { return ['entry migration unavailable: ' + err.message] }
+  try { cases = caseEntries(root) } catch (err) { return ['acceptance cases unavailable: ' + err.message] }
+  const due = stagePlan?.stages?.['S6-1']?.dueAssertions
+  if (!Array.isArray(due) || due.length === 0) return ['missing S6-1 due assertions']
+  const additions = Array.isArray(migration?.additions) ? migration.additions : []
+  const caseById = new Map(cases.map(item => [item.id, item]))
+  const expected = []
+  const seenAssociations = new Set()
+  for (const row of due) {
+    if (!object(row)) { errors.push('malformed due assertion row'); continue }
+    const keys = Object.keys(row)
+    for (const key of keys) if (!DUE_FIELDS.includes(key)) errors.push('unknown due assertion field: ' + key)
+    for (const field of DUE_FIELDS) if (!Object.hasOwn(row, field)) errors.push('missing due assertion field: ' + field)
+    const label = (text(row.caseId) ? row.caseId : '<case>') + ' ' + (text(row.testName) ? row.testName : '<test>')
+    if (!text(row.caseId)) errors.push('missing due assertion caseId: ' + label)
+    const item = text(row.caseId) ? caseById.get(row.caseId) : undefined
+    if (text(row.caseId) && !item) errors.push('missing due assertion case: ' + label)
+    if (!Number.isInteger(row.ordinal) || row.ordinal <= 0) errors.push('invalid due assertion ordinal: ' + label)
+    const assertions = item?.verification?.assertions ?? []
+    const assertion = item && Number.isInteger(row.ordinal) && row.ordinal > 0 ? assertions[row.ordinal - 1] : undefined
+    if (item && Number.isInteger(row.ordinal) && row.ordinal > 0 && !assertion) errors.push('missing due assertion ordinal: ' + label)
+    if (!DIGEST.test(row.assertionSha256 ?? '')) errors.push('invalid due assertion sha256: ' + label)
+    else if (assertion && digest(JSON.stringify(assertion)) !== row.assertionSha256) errors.push('due assertion sha256 mismatch: ' + label)
+    if (row.scope !== 'shared-logic') errors.push('due assertion scope must be shared-logic: ' + label)
+    if (!text(row.entry)) errors.push('missing due assertion entry: ' + label)
+    if (!text(row.testName)) errors.push('missing due assertion testName: ' + label)
+    if (text(row.entry) && text(row.testName)) {
+      const key = row.entry + '\0' + row.testName
+      if (seenAssociations.has(key)) errors.push('duplicate due assertion entry/testName: ' + label)
+      seenAssociations.add(key)
+    }
+    const addition = text(row.entry) ? additions.find(candidate => object(candidate) && candidate.targetEntry === row.entry) : undefined
+    if (text(row.entry) && !addition) errors.push('unknown due assertion addition/entry: ' + row.entry)
+    if (addition) {
+      const additionDue = normalizeDueStage(addition.dueStage)
+      if (additionDue === undefined || additionDue !== 'S6-1') errors.push('due assertion addition is not due at S6-1: ' + row.entry)
+      if (addition.status !== 'migrated') errors.push('due assertion addition is not migrated: ' + row.entry)
+      if (!Array.isArray(addition.caseIds) || !addition.caseIds.includes(row.caseId)) errors.push('due assertion caseId mismatch: ' + label)
+      if (!Array.isArray(addition.targetTestNames) || !addition.targetTestNames.includes(row.testName)) errors.push('due assertion testName mismatch: ' + label)
+      if (!text(addition.targetTestPath)) errors.push('missing due assertion test path: ' + row.entry)
+      else expected.push({ row, addition })
+    }
+  }
+  for (const addition of additions) {
+    if (!object(addition) || addition.status !== 'migrated' || normalizeDueStage(addition.dueStage) !== 'S6-1') continue
+    if (!Array.isArray(addition.targetTestNames) || addition.targetTestNames.length === 0) {
+      errors.push('missing due test: ' + addition.targetEntry)
+      continue
+    }
+    for (const name of addition.targetTestNames) {
+      if (!due.some(row => object(row) && row.entry === addition.targetEntry && row.testName === name)) {
+        errors.push('missing due assertion coverage: ' + addition.targetEntry + ' ' + name)
+      }
+    }
+  }
+  if (errors.length > 0) return errors
+  const files = [...new Set(expected.map(({ addition }) => addition.targetTestPath))]
+  let report
+  let executionStatus = 0
+  try {
+    if (options.report !== undefined) report = parseReport(options.report)
+    else if (typeof options.runTests === 'function') {
+      const result = options.runTests({ root, files })
+      if (result && typeof result.then === 'function') throw new Error('runTests must return a report synchronously')
+      report = parseReport(result)
+    } else {
+      const result = runVitestReport(root, files)
+      report = result.report
+      executionStatus = result.status
+    }
+  } catch (err) {
+    return ['S6-1 contract execution failed: ' + err.message]
+  }
+  if (executionStatus !== 0 && executionStatus !== null && executionStatus !== undefined) {
+    errors.push('S6-1 contract execution failed with exit ' + executionStatus)
+  }
+  for (const { row, addition } of expected) {
+    const assertionResults = assertionResultsAt(report, root, addition.targetTestPath)
+    const matches = assertionResults.filter(item => object(item) && (item.title ?? item.name) === row.testName)
+    const label = row.caseId + ' ' + row.testName
+    if (matches.length === 0) errors.push('missing due test result: ' + label)
+    else if (matches.length > 1) errors.push('duplicate due test result: ' + label)
+    else if (matches[0].status !== 'passed') errors.push('due test did not pass: ' + label + ' (' + String(matches[0].status) + ')')
+  }
+  return errors
 }

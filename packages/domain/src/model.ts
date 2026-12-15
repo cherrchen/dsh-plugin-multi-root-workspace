@@ -1,3 +1,4 @@
+import { isSha256Hex, parseCanonicalU64, workspaceKeyEquals } from './identity.ts'
 import { isAbsolutePath, validateCanonicalPath, isWindowsNetworkOrDevicePath, pathRelation, protectedOverlap } from './geometry.ts'
 import type { Access, Hash, Id, Platform, U64, WorkspaceKey } from './identity.ts'
 
@@ -31,6 +32,12 @@ export type Grant = Readonly<{
   grantEpoch: U64
   availabilityEpoch: U64
   incarnation: Id
+}>
+
+export type RootAggregate = Readonly<{
+  root: Root
+  membership: Membership
+  grant: Grant
 }>
 
 export type AuthorizationIncarnation = Readonly<{
@@ -121,6 +128,7 @@ export type RootClassificationReason =
   | 'ambiguous-grant'
   | 'invalid-path'
   | 'duplicate-id'
+  | 'invalid-binding'
   | 'not-absolute'
   | 'unsupported-path'
   | 'protected-path'
@@ -133,6 +141,11 @@ export type RootClassificationReason =
   | 'not-a-directory'
 
 export type ClassifiedRoot = Readonly<{
+  key: WorkspaceKey
+  rootRef?: RootId
+  grantEpoch?: U64
+  availabilityEpoch?: U64
+  incarnation?: Id
   id: Id
   access?: Access
   recordedPath?: string
@@ -147,9 +160,8 @@ export type ClassifiedRoot = Readonly<{
   position: number
 }>
 
-export type ClassifyRootsInput = Readonly<{
+type ClassificationContext = Readonly<{
   key: WorkspaceKey
-  records: readonly StoredRootRecord[]
   observations: Readonly<Record<string, RootObservation>>
   primaryRoot: string
   protectedPaths?: readonly ProtectedBoundary[]
@@ -177,12 +189,19 @@ type StoredMetadata = Readonly<{
   addedAt?: string
 }>
 
-function decodeMetadata(record: StoredRootRecord): StoredMetadata {
+type MetadataSource = Readonly<{
+  alias?: unknown
+  aliasId?: unknown
+  skillsEnabled?: unknown
+  addedAt?: unknown
+}>
+
+function decodeMetadata(source: MetadataSource): StoredMetadata {
   return {
-    ...(typeof record.alias === 'string' && record.alias !== '' ? { alias: record.alias } : {}),
-    ...(typeof record.aliasId === 'string' && record.aliasId !== '' ? { aliasId: record.aliasId } : {}),
-    ...(typeof record.skillsEnabled === 'boolean' ? { skillsEnabled: record.skillsEnabled } : {}),
-    ...(typeof record.addedAt === 'string' && record.addedAt !== '' ? { addedAt: record.addedAt } : {}),
+    ...(typeof source.alias === 'string' && source.alias !== '' ? { alias: source.alias } : {}),
+    ...(typeof source.aliasId === 'string' && source.aliasId !== '' ? { aliasId: source.aliasId } : {}),
+    ...(typeof source.skillsEnabled === 'boolean' ? { skillsEnabled: source.skillsEnabled } : {}),
+    ...(typeof source.addedAt === 'string' && source.addedAt !== '' ? { addedAt: source.addedAt } : {}),
   }
 }
 
@@ -198,14 +217,88 @@ function observationIdentityValid(identity: unknown): boolean {
     || identity === 'pending'
 }
 
-/**
- * Classifies stored records in two passes: structural trust / recorded
- * boundary rules / current observation first, then pairwise recorded-boundary
- * overlap over all structurally sound records.
- */
+export type ClassifyRootsInput = ClassificationContext & Readonly<{
+  aggregates: readonly RootAggregate[]
+}>
+
+type Candidate = Readonly<{
+  id: Id
+  path: string
+  position: number
+  metadata: StoredMetadata & Partial<Pick<Grant, 'rootRef' | 'grantEpoch' | 'availabilityEpoch' | 'incarnation'>>
+  decoded: DecodedStoredAccess
+  observation: RootObservation | undefined
+  pending: boolean
+  validBinding: boolean
+}>
+
+function nonEmptyId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+function boundTo(key: WorkspaceKey, { root, membership, grant }: RootAggregate): boolean {
+  if (!membership || !grant || !root) return false
+  if (!membership.key || !grant.key
+    || !workspaceKeyEquals(key, membership.key)
+    || !workspaceKeyEquals(key, grant.key)) return false
+  if (!nonEmptyId(root.ref) || !nonEmptyId(membership.memberId)
+    || membership.memberId !== grant.memberId) return false
+  if (!nonEmptyId(membership.rootRef) || membership.rootRef !== root.ref
+    || !nonEmptyId(grant.rootRef) || grant.rootRef !== root.ref) return false
+  if (!nonEmptyId(grant.incarnation)
+    || !parseCanonicalU64(grant.grantEpoch).ok
+    || !parseCanonicalU64(grant.availabilityEpoch).ok
+    || !['inherit', 'read-only', 'read-write'].includes(grant.access)) return false
+
+  const anchor = root.anchor
+  if (!anchor || !grant.anchor) return false
+  if (grant.canonical !== anchor.canonical || grant.canonical !== grant.anchor.canonical) return false
+  if (anchor.kind === 'pending-record') return grant.anchor.kind === 'pending-record'
+  if (anchor.kind !== 'verified' || grant.anchor.kind !== 'verified') return false
+  return isSha256Hex(anchor.volume) && anchor.volume === grant.anchor.volume
+    && isSha256Hex(anchor.object) && anchor.object === grant.anchor.object
+    && isSha256Hex(anchor.reuse) && anchor.reuse === grant.anchor.reuse
+}
+
+/** Each observation is the physical comparison for this membership's spelling and anchor. */
 export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoot[] {
+  const candidates = input.aggregates.map((aggregate): Candidate => {
+    const { membership, grant, root } = aggregate
+    const { memberId, spelling, position } = membership
+    const { grantEpoch, availabilityEpoch, incarnation } = grant
+    return {
+      id: memberId, path: spelling, position,
+      metadata: {
+        ...decodeMetadata(membership),
+        rootRef: root.ref, grantEpoch, availabilityEpoch, incarnation,
+      },
+      decoded: { ok: true, access: grant.access, recordedPath: grant.canonical },
+      observation: input.observations[memberId],
+      pending: root.anchor.kind === 'pending-record',
+      validBinding: boundTo(input.key, aggregate),
+    }
+  })
+  return classifyCandidates(input, candidates.sort((a, b) => a.position - b.position))
+}
+
+/** Historical layout only. Migration never infers an anchor from a pathname. */
+export function classifyLegacyRoots(
+  input: ClassificationContext & Readonly<{ records: readonly StoredRootRecord[] }>,
+): readonly ClassifiedRoot[] {
+  return classifyCandidates(input, input.records.map((record, position) => {
+    const decoded = decodeStoredAccess(record)
+    return {
+      id: record.id, path: record.path, position, metadata: decodeMetadata(record), decoded,
+      observation: input.observations[record.id] ?? input.observations[record.path]
+        ?? (decoded.ok ? input.observations[decoded.recordedPath] : undefined),
+      pending: false, validBinding: true,
+    }
+  }))
+}
+
+/** One classification and recorded-boundary conflict pass for both input layouts. */
+function classifyCandidates(input: ClassificationContext, records: readonly Candidate[]): readonly ClassifiedRoot[] {
   const platform = input.platform ?? 'linux'
-  const records = input.records
   const protectedPaths = input.protectedPaths ?? []
   const seenIds = new Set<string>()
   const duplicatedIds = new Set<string>()
@@ -219,14 +312,13 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
   const firstPass: ClassifiedRoot[] = []
   const boundaries: Array<string | undefined> = []
 
-  for (let position = 0; position < records.length; position += 1) {
-    const record = records[position]!
-    const metadata = decodeMetadata(record)
-    const decoded = decodeStoredAccess(record)
+  for (const record of records) {
+    const { position, metadata, decoded, observation } = record
     const decodedFields = decoded.ok
       ? { access: decoded.access, recordedPath: decoded.recordedPath }
       : {}
     const structural = (reason?: RootClassificationReason): ClassifiedRoot => ({
+      key: input.key,
       id: record.id,
       ...decodedFields,
       ...metadata,
@@ -242,6 +334,11 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
     }
     if (duplicatedIds.has(record.id)) {
       firstPass.push(structural('duplicate-id'))
+      boundaries.push(undefined)
+      continue
+    }
+    if (!record.validBinding) {
+      firstPass.push({ id: record.id, key: input.key, position, state: 'invalid', reason: 'invalid-binding' })
       boundaries.push(undefined)
       continue
     }
@@ -270,9 +367,6 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
 
     const access = decoded.access
     const recordedPath = decoded.recordedPath
-    const observation = input.observations[record.id]
-      ?? input.observations[record.path]
-      ?? input.observations[recordedPath]
     const observedCanonical = observation !== undefined && typeof observation.canonical === 'string'
       ? observation.canonical
       : recordedPath
@@ -280,6 +374,7 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
     const protectedConflict = protectedOverlap(recordedPath, protectedPaths, platform)
     if (protectedConflict !== undefined) {
       firstPass.push({
+        key: input.key,
         id: record.id,
         access,
         recordedPath,
@@ -295,6 +390,7 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
     }
     if (pathRelation(recordedPath, input.primaryRoot, platform) !== 'disjoint') {
       firstPass.push({
+        key: input.key,
         id: record.id,
         access,
         recordedPath,
@@ -311,7 +407,10 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
 
     let state: RootState
     let reason: RootClassificationReason | undefined
-    if (observation === undefined) {
+    if (record.pending) {
+      state = 'withheld'
+      reason = 'legacy-unconfirmed'
+    } else if (observation === undefined) {
       state = 'withheld'
       reason = 'identity-unverified'
     } else if (observation.identity === 'pending') {
@@ -334,7 +433,10 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
     } else if (observation.status === 'changed' || observation.identity === 'changed') {
       state = 'redirected'
       reason = 'redirected'
-    } else if (typeof observation.canonical !== 'string' || pathRelation(observation.canonical, recordedPath, platform) !== 'same') {
+    } else if (
+      typeof observation.canonical !== 'string'
+      || pathRelation(observation.canonical, recordedPath, platform) !== 'same'
+    ) {
       state = 'redirected'
       reason = 'redirected'
     } else {
@@ -342,6 +444,7 @@ export function classifyRoots(input: ClassifyRootsInput): readonly ClassifiedRoo
     }
 
     firstPass.push({
+      key: input.key,
       id: record.id,
       access,
       recordedPath,

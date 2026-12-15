@@ -3,17 +3,12 @@ import type { Brand, DomainError, DomainResult, Id, Mode } from './identity.ts'
 
 export type CapabilityId = Brand<'capability'>
 
-export type Fact =
-  | 'session.workspaceWrite'
-  | 'targets.pinned'
-  | 'dispatch.known'
-  | 'run.covered'
-  | 'peer.current'
-  | 'dialect.subtracts'
-  | 'backend.proved'
-  | 'composition.intact'
-  | 'binding.current'
-  | 'target.unrestricted'
+const FACTS = [
+  'session.workspaceWrite', 'targets.pinned', 'dispatch.known', 'run.covered', 'peer.current',
+  'dialect.subtracts', 'backend.proved', 'composition.intact', 'binding.current', 'target.unrestricted',
+] as const
+
+export type Fact = typeof FACTS[number]
 
 export type Condition =
   | Readonly<{ fact: Fact; equals: boolean }>
@@ -50,7 +45,7 @@ export type CapabilityDenial = Readonly<{
   missing: readonly CapabilityId[]
   scope: CapabilityDenialScope
   remedy: string
-  requiredMode?: Mode
+  requiredMode?: 'enhanced'
   correlation: Id
 }>
 
@@ -68,12 +63,25 @@ export type CapabilityNeedError = DomainError & CapabilityDenial
 
 const CAPABILITY_PATTERN = /^[a-z][a-z0-9]*([.][a-z][a-z0-9]*)+$/
 
+/** Capability IDs retired by the frozen target may never be used for new rules or needs. */
+const RETIRED_CAPABILITY_IDS: Readonly<Record<string, true>> = {
+  'admission.handoff': true, 'admission.reservation': true, 'grant.revocable': true, 'fs.pinned': true,
+  'process.launch': true, 'ptc.submit': true, 'pty.submit': true, 'admission.current': true,
+  'fs.publish': true, 'fs.move': true, 'process.start': true, 'pty.input': true, 'fs.object': true,
+  'fs.create': true, 'fs.stage': true, 'fs.replace': true, 'fs.replace.entry': true, 'fs.unlink': true,
+  'fs.rename': true, 'fs.cleanup': true, 'fs.managed': true,
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
 function isValidCapabilityId(value: unknown): value is CapabilityId {
   return typeof value === 'string' && CAPABILITY_PATTERN.test(value)
+}
+
+function isUsableCapabilityId(value: unknown): value is CapabilityId {
+  return isValidCapabilityId(value) && RETIRED_CAPABILITY_IDS[value] !== true
 }
 
 const MAX_CONDITION_DEPTH = 8
@@ -111,8 +119,8 @@ function validateConditionNode(
     if (keys.length !== 2 || !hasFact || !hasEquals) {
       return conditionError('a fact condition must contain exactly fact and equals')
     }
-    if (!isNonEmptyString(record.fact)) {
-      return conditionError('condition fact must be a non-empty string')
+    if (!FACTS.includes(record.fact as Fact)) {
+      return conditionError('condition fact must be a known probe')
     }
     if (typeof record.equals !== 'boolean') {
       return conditionError('condition equals must be a boolean')
@@ -166,22 +174,15 @@ function evaluateValidCondition(
     if (typeof value !== 'boolean') return undefined
     return value === condition.equals
   }
-  if ('all' in condition) {
-    let unknown = false
-    for (const child of condition.all) {
-      const result = evaluateValidCondition(child, facts)
-      if (result === false) return false
-      if (result === undefined) unknown = true
-    }
-    return unknown ? undefined : true
-  }
-  let unknown = false
-  for (const child of condition.any) {
+  // Only unknown is decisive before visiting every child.
+  const conjunction = 'all' in condition
+  let value = conjunction
+  for (const child of conjunction ? condition.all : condition.any) {
     const result = evaluateValidCondition(child, facts)
-    if (result === true) return true
-    if (result === undefined) unknown = true
+    if (result === undefined) return undefined
+    if (result !== conjunction) value = result
   }
-  return unknown ? undefined : false
+  return value
 }
 
 /** Tri-state evaluation; missing facts and invalid trees fail closed. */
@@ -243,8 +244,8 @@ export function compileCapabilityRules(
     if (!Array.isArray(rule.contexts) || rule.contexts.length === 0 || !rule.contexts.every((item: unknown) => isNonEmptyString(item))) {
       return fail('invalid-capability-rules', `rule "${rule.id}" must list at least one context`, { id: rule.id })
     }
-    if (!isValidCapabilityId(rule.cap)) {
-      return fail('invalid-capability-rules', `rule "${rule.id}" has an invalid capability id`, { id: rule.id })
+    if (!isUsableCapabilityId(rule.cap)) {
+      return fail('invalid-capability-rules', `rule "${rule.id}" has an invalid or retired capability id`, { id: rule.id })
     }
     if (rule.replaces !== undefined && !isNonEmptyString(rule.replaces)) {
       return fail('invalid-capability-rules', `rule "${rule.id}" has an invalid replaces id`, { id: rule.id })
@@ -340,7 +341,7 @@ export function resolveCapabilitySet(
   return ok({ available, verdicts })
 }
 
-const DEFAULT_REMEDY = 'enable the required capability or use a supported mode'
+const DEFAULT_REMEDY = 'verify the required capabilities for this operation'
 
 function uniqueCapabilities(caps: readonly CapabilityId[]): CapabilityId[] {
   const seen = new Set<CapabilityId>()
@@ -359,7 +360,7 @@ function needError(
   missing: readonly CapabilityId[],
   remedy: string,
   correlation: Id,
-  requiredMode?: Mode,
+  requiredMode?: 'enhanced',
 ): CapabilityNeedError {
   return {
     code,
@@ -383,15 +384,15 @@ function validateNeed(need: CapabilityNeed): DomainError | undefined {
   if (!isNonEmptyString(need.contract)) {
     return { code: 'invalid-capability-need', message: 'capability need requires a non-empty contract' }
   }
-  if (!Array.isArray(need.all) || !need.all.every(item => isValidCapabilityId(item))) {
-    return { code: 'invalid-capability-need', message: 'capability need.all must contain valid capability ids' }
+  if (!Array.isArray(need.all) || !need.all.every(item => isUsableCapabilityId(item))) {
+    return { code: 'invalid-capability-need', message: 'capability need.all must contain valid non-retired capability ids' }
   }
   if (!Array.isArray(need.extra)) {
     return { code: 'invalid-capability-need', message: 'capability need.extra must be an array' }
   }
   for (const entry of need.extra) {
-    if (typeof entry !== 'object' || entry === null || !Array.isArray(entry.require) || !entry.require.every((item: unknown) => isValidCapabilityId(item))) {
-      return { code: 'invalid-capability-need', message: 'each capability need extra must carry valid require ids' }
+    if (typeof entry !== 'object' || entry === null || !Array.isArray(entry.require) || !entry.require.every((item: unknown) => isUsableCapabilityId(item))) {
+      return { code: 'invalid-capability-need', message: 'each capability need extra must carry valid non-retired require ids' }
     }
     const condition = validateCondition(entry.when)
     if (!condition.ok) {
@@ -414,6 +415,44 @@ function validateNeed(need: CapabilityNeed): DomainError | undefined {
   return undefined
 }
 
+/** Trusted resolver output. A mode hint must preserve the operation and its authorization. */
+export type ModeContext = Readonly<{
+  mode: Mode
+  host: string
+  hostVersion: string
+  dsh: string
+  os: string
+  osBuild: string
+  arch: string
+  version: string
+}>
+
+export type ModeRemedy = Readonly<{
+  current: ModeContext
+  alternative: ModeContext
+  certified: boolean
+  authorized: boolean
+  available: ReadonlySet<string>
+}>
+
+export function enhancedRemedy(proof: ModeRemedy | undefined, required: readonly string[]): 'enhanced' | undefined {
+  if (proof === undefined || proof === null || typeof proof !== 'object') return undefined
+  if (proof.certified !== true || proof.authorized !== true) return undefined
+  const { current, alternative } = proof
+  if (current === null || typeof current !== 'object') return undefined
+  if (alternative === null || typeof alternative !== 'object') return undefined
+  if (current.mode !== 'native' || alternative.mode !== 'enhanced') return undefined
+  for (const field of ['host', 'hostVersion', 'dsh', 'os', 'osBuild', 'arch', 'version'] as const) {
+    if (
+      !isNonEmptyString(current[field])
+      || !isNonEmptyString(alternative[field])
+      || current[field] !== alternative[field]
+    ) return undefined
+  }
+  if (proof.available === null || typeof proof.available?.has !== 'function') return undefined
+  return required.every(cap => proof.available.has(cap)) ? 'enhanced' : undefined
+}
+
 /**
  * Evaluates one operation's capability need against the currently available
  * set. Extra requirements whose condition is unknown fail closed.
@@ -422,15 +461,12 @@ export function evaluateCapabilityNeed(
   need: CapabilityNeed,
   available: ReadonlySet<CapabilityId>,
   facts: Readonly<Partial<Record<Fact, boolean>>>,
-  options?: Readonly<{ correlation: Id; requiredMode?: Mode; code?: string; remedy?: string }>,
+  options?: Readonly<{ correlation: Id; modeRemedy?: ModeRemedy; code?: string; remedy?: string }>,
 ): DomainResult<true> {
   const invalidNeed = validateNeed(need)
   if (invalidNeed !== undefined) return { ok: false, error: invalidNeed }
   if (options === undefined || !isNonEmptyString(options.correlation)) {
     return fail('invalid-capability-need', 'options.correlation is required', { field: 'correlation' })
-  }
-  if (options.requiredMode !== undefined && options.requiredMode !== 'native' && options.requiredMode !== 'enhanced') {
-    return fail('invalid-capability-need', 'options.requiredMode must be native or enhanced', { field: 'requiredMode' })
   }
   if (options.code !== undefined && !isNonEmptyString(options.code)) {
     return fail('invalid-capability-need', 'options.code must be a non-empty string when supplied', { field: 'code' })
@@ -452,7 +488,6 @@ export function evaluateCapabilityNeed(
   for (const cap of need.all) addRequired(cap)
 
   const remedy = options.remedy ?? DEFAULT_REMEDY
-  const requiredMode = options.requiredMode
   for (const entry of need.extra) {
     const result = evaluateCondition(entry.when, facts)
     if (result === undefined) {
@@ -464,7 +499,6 @@ export function evaluateCapabilityNeed(
           uniqueCapabilities(entry.require),
           remedy,
           options.correlation,
-          requiredMode,
         ),
       }
     }
@@ -481,6 +515,7 @@ export function evaluateCapabilityNeed(
     missing.push(cap)
   }
   if (missing.length > 0) {
+    const requiredMode = enhancedRemedy(options.modeRemedy, required)
     const code = options.code ?? (requiredMode === 'enhanced' ? 'native-contract-unsupported' : 'capability-missing')
     return {
       ok: false,
@@ -507,6 +542,5 @@ export function isCapabilityDenial(error: unknown): error is CapabilityNeedError
     && typeof record.remedy === 'string'
     && typeof record.correlation === 'string'
     && (record.requiredMode === undefined
-      || record.requiredMode === 'native'
       || record.requiredMode === 'enhanced')
 }
