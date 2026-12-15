@@ -4,8 +4,12 @@
   "purpose": "Stage 5F acceptance registry model: case identity, applicability axes, evidence contract, and frozen denominators. Normative acceptance cases live in cases/*.json; this file owns the vocabulary only.",
   "baseline": {
     "branch": "feat/verification-acceptance-design",
-    "entryHead": "053bfd5c504de7522084050d86a0f5a78b555d68",
+    "originalEntryHead": "053bfd5c504de7522084050d86a0f5a78b555d68",
+    "entryHead": "d7f94f2740ce29b075cd5be1dcaafa8759240038",
+    "signedDesign": "eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e",
+    "close": "161b25b807f4b42828135dbbdf27345b225312b8",
     "frozenTarget": "b8b6cc95108d5e6431540e040065c4886e457d2d",
+    "dshBaseline": "0.2.2-rc.5",
     "freezeReport": "docs/reports/2026-12-14-stage-5e-freeze.md",
     "entryReport": "docs/reports/2026-12-14-stage-5e-full-acceptance.md"
   },
@@ -117,6 +121,14 @@
       "wsl-bridge",
       "ssh-sftp",
       "node-sqlite"
+    ],
+    "architectures": [
+      "plugin-host-seams",
+      "in-process-authority",
+      "ipc-process-boundary",
+      "filesystem-backend",
+      "host-platform-adapter",
+      "build-distribution"
     ],
     "levels": [
       "static",
@@ -377,6 +389,7 @@
     "5f": "Design-time static check only; must not claim runtime evidence.",
     "stage-6": "Executed by Stage 6 production implementation and evidence collection.",
     "ci": "Executed by the same-commit CI gate.",
-    "release": "Executed by the release gate before any publish."
+    "release": "Executed by the release gate before any publish.",
+    "s6Historical": "Historical AS-IS paths resolve at signedDesign; current paths remain worktree-validated. Migration targets may be explicitly pending but must declare a due stage."
   }
 }

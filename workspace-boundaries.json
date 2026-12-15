@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "specification": "docs/target/architecture/integration-v1.md",
+  "freezeBase": "b8b6cc95108d5e6431540e040065c4886e457d2d",
+  "entry": "d7f94f2740ce29b075cd5be1dcaafa8759240038",
+  "packages": {
+    "@dsh-plugin-multi-root-workspace/domain": {
+      "productionRoots": ["src"],
+      "exports": ["."],
+      "allows": [],
+      "environment": "universal"
+    },
+    "@dsh-plugin-multi-root-workspace/application": {
+      "productionRoots": ["src"],
+      "exports": ["./ports", "./use-cases", "./views"],
+      "allows": ["@dsh-plugin-multi-root-workspace/domain"],
+      "environment": "universal"
+    },
+    "@dsh-plugin-multi-root-workspace/authority": {
+      "productionRoots": ["src"],
+      "exports": ["./owner", "./follower"],
+      "allows": ["@dsh-plugin-multi-root-workspace/application", "@dsh-plugin-multi-root-workspace/domain"],
+      "environment": "node"
+    },
+    "@dsh-plugin-multi-root-workspace/execution": {
+      "productionRoots": ["src"],
+      "exports": ["./native", "./enhanced", "./runtime"],
+      "allows": ["@dsh-plugin-multi-root-workspace/application", "@dsh-plugin-multi-root-workspace/domain"],
+      "environment": "node"
+    },
+    "@dsh-plugin-multi-root-workspace/features": {
+      "productionRoots": ["src"],
+      "exports": ["./files", "./context", "./worktrees", "./review", "./ops", "./remote"],
+      "allows": ["@dsh-plugin-multi-root-workspace/application", "@dsh-plugin-multi-root-workspace/domain"],
+      "environment": "universal"
+    },
+    "@dsh-plugin-multi-root-workspace/adapters": {
+      "productionRoots": ["src"],
+      "exports": ["./sqlite", "./platform", "./ipc", "./dsh", "./git", "./ssh"],
+      "allows": ["@dsh-plugin-multi-root-workspace/application", "@dsh-plugin-multi-root-workspace/domain"],
+      "environment": "node"
+    },
+    "@dsh-plugin-multi-root-workspace/hosts": {
+      "productionRoots": ["src"],
+      "exports": ["./web", "./desktop", "./tui", "./commands", "./settings"],
+      "allows": ["@dsh-plugin-multi-root-workspace/application", "@dsh-plugin-multi-root-workspace/domain"],
+      "environment": "universal"
+    },
+    "@dsh-plugin-multi-root-workspace/distribution": {
+      "productionRoots": ["src"],
+      "exports": ["./bootstrap", "./launcher", "./client"],
+      "allows": [
+        "@dsh-plugin-multi-root-workspace/domain",
+        "@dsh-plugin-multi-root-workspace/application",
+        "@dsh-plugin-multi-root-workspace/authority",
+        "@dsh-plugin-multi-root-workspace/execution",
+        "@dsh-plugin-multi-root-workspace/features",
+        "@dsh-plugin-multi-root-workspace/adapters",
+        "@dsh-plugin-multi-root-workspace/hosts"
+      ],
+      "environment": "universal"
+    }
+  }
+}

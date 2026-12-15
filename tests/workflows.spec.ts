@@ -9,6 +9,7 @@ import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
 import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
 import { planMatrix, nodeForRelease, versionLanePolicy } from '../scripts/ci/plan.mjs'
 import { artifactName, platformForImage, verifyResults } from '../scripts/ci/gate.mjs'
+import { REQUIRED_COMMANDS } from '../scripts/ci/platform-lanes.mjs'
 import { atomicWriteJson } from '../scripts/lib/test-evidence.mjs'
 import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
 
@@ -92,12 +93,14 @@ describe('CI workflow gates', () => {
 
   it('checks exact installations before building and runs shared static and browser checks once', () => {
     const ci = parse(read('.github/workflows/ci.yml'))
-    const steps = ci.jobs.releases.steps.filter((step: { name?: string }) => !step.name?.includes('ratchet'))
+    const steps = ci.jobs.releases.steps.filter((step: { name?: string }) => !step.name?.includes('ratchet') && !step.name?.includes('identity and signed-design') && !step.name?.includes('Record required'))
     const commands = steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(commands).toEqual([
-      'node scripts/ci/plan.mjs', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
+      'node scripts/ci/plan.mjs', 'pnpm ci:platform-lanes', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
       'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm exec playwright install --with-deps chromium',
-      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser', 'pnpm resources:check', 'pnpm resources:gate -- --static',
+      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser', 'pnpm resources:check',
+      ...REQUIRED_COMMANDS.map(command => `pnpm ${command}`),
+      'pnpm resources:gate -- --static',
     ])
     const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
     expect(ratchet.if).toBe("github.event_name == 'pull_request'")
@@ -202,13 +205,15 @@ describe('CI workflow gates', () => {
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
     const gate = parse(read('.github/workflows/ci.yml')).jobs.gate
-    expect(gate.needs).toEqual(['releases', 'verify', 'node26'])
+    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform'])
     expect(gate.if).toBe('always()')
     expect(gate.steps.at(-1).env).toEqual({
       CI_MATRIX: '${{ needs.releases.outputs.matrix }}',
       PLAN_RESULT: '${{ needs.releases.result }}',
       VERIFY_RESULT: '${{ needs.verify.result }}',
       NODE26_RESULT: '${{ needs.node26.result }}',
+      PLATFORM_RESULT: '${{ needs.platform.result }}',
+      CI_FOUNDATION_EVIDENCE: 'foundation-evidence/foundation-checks.jsonl',
     })
     const plan = planMatrix(true)
     const sha = 'a'.repeat(40)
@@ -250,6 +255,7 @@ describe('CI workflow gates', () => {
 
   it('reads nested CI artifacts and writes the final per-version aggregate', () => {
     const root = mkdtempSync(join(tmpdir(), 'ci-gate-'))
+    const foundationPath = join(tmpdir(), `ci-foundation-${process.pid}.json`)
     try {
       const plan = [{ os: 'ubuntu-latest', group: 1, node: '24.22.3', versions: ['1.0.0'] }]
       const sha = 'a'.repeat(40)
@@ -268,23 +274,65 @@ describe('CI workflow gates', () => {
       })
       const env = {
         ...process.env, CI_MATRIX: JSON.stringify({ include: plan }), GITHUB_SHA: sha,
-        PLAN_RESULT: 'success', VERIFY_RESULT: 'success', NODE26_RESULT: 'success',
+        PLAN_RESULT: 'success', VERIFY_RESULT: 'success', NODE26_RESULT: 'success', PLATFORM_RESULT: 'success',
+        CI_FOUNDATION_EVIDENCE: foundationPath,
       }
+      atomicWriteJson(foundationPath, {
+        schemaVersion: 1, complete: true, sha, platform: process.platform,
+        commands: Object.fromEntries(REQUIRED_COMMANDS.map(command => [command, { status: 'success', sha, platform: process.platform }])),
+      })
       execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })
       expect(JSON.parse(read(join(root, '1.0.0', 'vitest-cases.json')))).toMatchObject({
         schemaVersion: 1, complete: true, sha, version: '1.0.0', identities: [identity],
         cases: [{ file: 'tests/example.spec.ts', name: 'works', state: 'passed', os: 'ubuntu-latest', group: 1 }],
       })
+      atomicWriteJson(foundationPath, {
+        schemaVersion: 1, complete: true, sha: 'b'.repeat(40), platform: process.platform,
+        commands: Object.fromEntries(REQUIRED_COMMANDS.map(command => [command, { status: 'success', sha, platform: process.platform }])),
+      })
+      expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow('Mismatched foundation evidence SHA')
+      atomicWriteJson(foundationPath, {
+        schemaVersion: 1, complete: true, sha, platform: process.platform,
+        commands: Object.fromEntries(REQUIRED_COMMANDS.filter(command => command !== 'coverage:check').map(command => [command, { status: 'success' }])),
+      })
+      expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow('Missing required command result')
       const duplicate = join(root, artifact, 'group-1', '1.0.0', 'copy')
       mkdirSync(duplicate, { recursive: true })
       atomicWriteJson(join(duplicate, 'result.json'), { version: '1.0.0', status: 'success' })
       expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow()
       rmSync(duplicate, { recursive: true, force: true })
+      atomicWriteJson(foundationPath, {
+        schemaVersion: 1, complete: true, sha, platform: process.platform,
+        commands: Object.fromEntries(REQUIRED_COMMANDS.map(command => [command, { status: 'success', sha, platform: process.platform }])),
+      })
       mkdirSync(join(root, `ci-group-${plan[0]!.os}-99`))
       expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow('Unexpected CI artifacts')
     } finally {
       rmSync(root, { recursive: true, force: true })
+      rmSync(foundationPath, { force: true })
     }
+  })
+
+  it('fetches signed entry history and validates honest platform and evidence scaffolds', () => {
+    const ci = parse(read('.github/workflows/ci.yml'))
+    const checkout = ci.jobs.releases.steps.find((step: { uses?: string }) => step.uses === 'actions/checkout@v4')
+    expect(checkout.with['fetch-depth']).toBe(0)
+    expect(ci.jobs.releases.steps.some((step: { run?: string }) => step.run?.includes('git cat-file -e b8b6cc95108d5e6431540e040065c4886e457d2d^{commit}'))).toBe(true)
+    expect(ci.jobs.platform.env).toMatchObject({ DSH_BASELINE_VERSION: '0.2.2-rc.5', DSH_PLATFORM_STATUS: 'NOT_RUN' })
+    expect(ci.jobs.platform.strategy.matrix).toBe('${{ fromJSON(needs.releases.outputs.platform_matrix) }}')
+    expect(ci.jobs.platform.steps.find((step: { run?: string }) => step.run === 'node scripts/ci/platform-lanes.mjs --verify-identity')).toBeTruthy()
+    for (const job of [ci.jobs.platform, ci.jobs.gate]) {
+      expect(job.steps.find((step: { uses?: string }) => step.uses === 'pnpm/action-setup@v4').with.version).toBe('11.25.0')
+      expect(job.steps.find((step: { uses?: string }) => step.uses === 'actions/setup-node@v4').with['node-version']).toBe('24.22.3')
+    }
+    const artifactNames = ci.jobs.releases.steps.filter((step: { uses?: string }) => step.uses === 'actions/upload-artifact@v4').map((step: { with: { name: string } }) => step.with.name)
+    expect(new Set(artifactNames).size).toBe(artifactNames.length)
+    expect(artifactNames).toContain('ci-foundation-checks')
+    expect(ci.jobs.gate.steps.find((step: { uses?: string }) => step.uses === 'actions/download-artifact@v4').with.name).toBe('ci-foundation-checks')
+    expect(ci.jobs.platform.steps.some((step: { run?: string }) => step.run === 'pnpm harness:platform-safety')).toBe(true)
+    expect(ci.jobs.platform.steps.find((step: { uses?: string }) => step.uses === 'actions/upload-artifact@v4').with.name).toBe('ci-platform-${{ matrix.id }}')
+    expect(ci.jobs.gate.steps.at(-1).run).toContain('pnpm ci:platform-evidence ci-platform-evidence')
+    expect(ci.jobs.gate.steps.find((step: { uses?: string; with?: { pattern?: string } }) => step.with?.pattern === 'ci-platform-*')?.with['merge-multiple']).toBe(false)
   })
 
   it('drops stale push branches and keeps main', () => {

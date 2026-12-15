@@ -1,0 +1,39 @@
+{
+  "name": "@dsh-plugin-multi-root-workspace/distribution",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    "./bootstrap": {
+      "types": "./lib/types/bootstrap.d.ts",
+      "import": "./lib/bootstrap.js"
+    },
+    "./launcher": {
+      "types": "./lib/types/launcher.d.ts",
+      "import": "./lib/launcher.js"
+    },
+    "./client": {
+      "types": "./lib/types/client.d.ts",
+      "import": "./lib/client.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-plugin-multi-root-workspace/application": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/domain": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/authority": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/execution": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/features": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/adapters": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/hosts": "workspace:*"
+  }
+}

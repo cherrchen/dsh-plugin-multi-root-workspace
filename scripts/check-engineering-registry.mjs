@@ -5,6 +5,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { validateBaseline, validateRatchet } from './lib/resource-evidence.mjs'
+import { loadWorkspaceGraph } from './lib/workspace-graph.mjs'
 
 const ROOT = process.env.DSH_RESOURCE_REGISTRY_ROOT ?? dirname(dirname(fileURLToPath(import.meta.url)))
 const registry = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/task-registry.json'), 'utf8'))
@@ -12,7 +13,12 @@ const errors = []
 const warnings = []
 const check = (condition, message) => { if (!condition) errors.push(message) }
 
-export function validateRegistry({ registry: candidate = registry, manifest, policy, verifySource, ciRunner, agent, format, baseline, ratchet, scenarios = [] }) {
+function pnpmBypass(source) {
+  if (typeof source !== 'string') return false
+  return source.split(/\r?\n|[;&|]/u).some(line => /\bpnpm\s+[^'"\n]*?(?:--filter(?:\s|=)|-F(?:\s|=)|-r(?:\s|$)|--recursive\b|-C(?:\s+|=)|--dir(?:\s+|=))/u.test(line))
+}
+
+export function validateRegistry({ registry: candidate = registry, manifest, workspaceManifests = [], ciEntries = [], policy, verifySource, ciRunner, agent, format, baseline, ratchet, scenarios = [] }) {
   const issues = []
   const ids = new Set()
   const levels = new Set(['lightweight', 'standard', 'heavy', 'exclusive', 'interactive', 'manual', 'side-effectful'])
@@ -32,6 +38,19 @@ export function validateRegistry({ registry: candidate = registry, manifest, pol
   for (const match of verifySource.matchAll(/script:\s*'([^']+)'/gu)) {
     if (!candidate.tasks.some(task => task.command === match[1])) issues.push(`verify:all subtask ${match[1]} is not governed`)
   }
+  for (const packageManifest of workspaceManifests) {
+    for (const name of Object.keys(packageManifest.scripts ?? {})) {
+      const count = candidate.tasks.filter(task => task.command === name).length
+      if (count !== 1) issues.push(`workspace package script ${packageManifest.name}/${name} must have exactly one registry declaration (found ${count})`)
+    }
+  }
+  for (const file of ciEntries) {
+    if (!candidate.tasks.some(task => task.entry?.startsWith(`node ${file}`) || task.entry?.startsWith(`${file} `) || task.entry === file || task.script === file.replace(/^scripts\//u, ''))) issues.push(`direct CI engineering entry ${file} is not governed`)
+  }
+  for (const source of [verifySource, ciRunner]) {
+    if (pnpmBypass(source)) issues.push('pnpm workspace/filter/directory bypasses the task registry')
+  }
+  if (pnpmBypass(JSON.stringify(manifest.scripts))) issues.push('package script bypasses registry with pnpm workspace/filter/directory flags')
   if (!(policy.defaults.workspaceConcurrency === 1 && policy.defaults.heavyConcurrency === 1 && policy.defaults.browserConcurrency === 1)) issues.push('default exclusive/heavy/browser concurrency was raised')
   if (/const\s+concurrent\s*=\s*full\s*\?\s*2\s*:\s*1/u.test(ciRunner)) issues.push('CI version-lane concurrency bypasses resource policy')
   if (/DSH_TEST_MAX_WORKERS:\s*workers/u.test(ciRunner)) issues.push('CI worker count bypasses resource policy')
@@ -61,6 +80,12 @@ for (const task of registry.tasks) {
 }
 
 const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+const workspaceManifests = []
+const workspaceGraph = loadWorkspaceGraph(ROOT)
+for (const workspacePackage of workspaceGraph.packages.values()) {
+  if (workspacePackage.manifest.name !== manifest.name) workspaceManifests.push(workspacePackage.manifest)
+}
+const ciEntries = []
 for (const name of Object.keys(manifest.scripts)) {
   const matches = registry.tasks.filter(task => task.command === name)
   check(matches.length === 1, `package script ${name} must have exactly one registry declaration (found ${matches.length})`)
@@ -90,6 +115,7 @@ for (const file of filesUnder(join(ROOT, 'scripts'))) {
 
 for (const workflow of filesUnder(join(ROOT, '.github/workflows')).filter(file => /\.ya?ml$/u.test(file))) {
   const source = readFileSync(workflow, 'utf8')
+  for (const match of source.matchAll(/\bnode\s+(scripts\/[\w./-]+\.mjs)/gu)) ciEntries.push(match[1])
   for (const match of source.matchAll(/pnpm\s+([a-z][a-z0-9:-]*)/gu)) {
     if (match[1] === 'exec' || match[1] === 'install' || match[1] === 'dlx') continue
     if (['exec', 'install', 'dlx'].includes(match[1])) continue
@@ -101,6 +127,7 @@ for (const workflow of filesUnder(join(ROOT, '.github/workflows')).filter(file =
     check(registry.tasks.some(task => task.command === match[1]), `${relative(ROOT, workflow)}: ungoverned pnpm task ${match[1]}`)
   }
   if (/max-parallel:/u.test(source)) warnings.push(`${relative(ROOT, workflow)}: max-parallel must use the shared CI resource profile`)
+  if (pnpmBypass(source)) errors.push(`${relative(ROOT, workflow)}: pnpm workspace/filter/directory bypasses the task registry`)
 }
 
 const policy = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-policy.json'), 'utf8'))
@@ -119,6 +146,7 @@ const ratchet = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource
 const scenarios = [...new Set(registry.tasks.map(task => task.measurement).filter(name => typeof name === 'string' && !['manual', 'self', 'interactive', 'benchmark', 'resources'].includes(name)))]
 const sourceIssues = validateRegistry({
   registry, manifest, policy: JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/resource-policy.json'), 'utf8')),
+  workspaceManifests, ciEntries,
   verifySource, ciRunner: readFileSync(join(ROOT, 'scripts/ci/run-group.mjs'), 'utf8'),
   agent: readFileSync(join(ROOT, 'scripts/test-agent.mjs'), 'utf8'), format,
   baseline, ratchet, scenarios,

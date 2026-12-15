@@ -13,13 +13,14 @@
         "required": ["id", "class", "level", "dependsOn", "outputs", "sideEffects", "measurement", "defaultAcceptance", "platforms"],
         "anyOf": [
           { "required": ["command"] },
-          { "required": ["script"] }
+          { "required": ["script"] },
+          { "required": ["entry"] }
         ],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9:.-]*$" },
           "command": { "type": "string" },
           "script": { "type": "string" },
-          "class": { "enum": ["build", "declaration", "bundle", "typecheck", "test", "coverage", "docs", "lint", "imports", "license", "compatibility", "pack", "smoke", "probe", "verification", "ci", "package-manager", "benchmark", "generation", "lifecycle", "cleanup", "measurement", "governance", "release", "soak"] },
+          "class": { "enum": ["build", "declaration", "bundle", "typecheck", "test", "coverage", "docs", "lint", "imports", "license", "compatibility", "pack", "smoke", "probe", "verification", "ci", "package-manager", "benchmark", "generation", "lifecycle", "cleanup", "measurement", "governance", "release", "soak", "browser"] },
           "level": { "enum": ["lightweight", "standard", "heavy", "exclusive", "interactive", "manual", "side-effectful"] },
           "entry": { "type": "string" },
           "resourceProfile": { "enum": ["local", "agent", "ci", "full", "smoke", "probe", "tui", "benchmark", "live"] },

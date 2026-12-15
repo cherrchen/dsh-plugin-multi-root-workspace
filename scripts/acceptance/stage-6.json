@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "stage": "6-0",
+  "kind": "acceptance-evidence-registry",
+  "baseline": {
+    "dshBaseline": "0.2.2-rc.5",
+    "entryHead": "d7f94f2740ce29b075cd5be1dcaafa8759240038",
+    "signedDesign": "eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e",
+    "close": "161b25b807f4b42828135dbbdf27345b225312b8",
+    "frozenTarget": "b8b6cc95108d5e6431540e040065c4886e457d2d"
+  },
+  "frozenDenominators": {
+    "cases": 287,
+    "obligations": 228,
+    "certificationTargets": 19,
+    "targetContracts": 15
+  },
+  "evidence": {
+    "registry": ".engineering/acceptance/runs",
+    "index": ".engineering/acceptance/index.json",
+    "indexContract": "Runtime index is gitignored under .engineering/acceptance; empty or missing index means zero runs. Runtime run objects and evidence remain append-only under runs/.",
+    "gitignored": true,
+    "appendOnly": true,
+    "immutableRunIds": true,
+    "retryLinksRetainFailures": true,
+    "fixturesAreCertification": false,
+    "outputStatus": "NOT_RUN"
+  },
+  "matrix": {
+    "supportSource": "src/compat/dsh-version.ts",
+    "sshSource": "src/compat/dsh-version.ts",
+    "autoReviewSource": "src/compat/auto-review-contract.ts",
+    "outputStatus": "NOT_RUN",
+    "certification": false
+  }
+}

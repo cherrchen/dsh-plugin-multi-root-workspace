@@ -39,7 +39,7 @@ const INPUT_FILES = [
   'cordis.patch.yml', 'README.md', 'README.en.md', 'CHANGELOG.md', 'CHANGELOG.en.md',
   'LICENSE', 'THIRD_PARTY_LICENSE',
 ]
-const INPUT_DIRECTORIES = ['src', 'scripts', 'public', 'locale', 'detail', 'runtime']
+const INPUT_DIRECTORIES = ['src', 'scripts', 'public', 'locale', 'detail', 'runtime', 'packages']
 
 /** Build stages, in dependency order (each is a separate Node process). */
 export const BUILD_STAGES = Object.freeze([
@@ -70,7 +70,9 @@ function inputFiles(repoRoot) {
   for (const directory of INPUT_DIRECTORIES) {
     for (const file of walk(repoRoot, join(repoRoot, directory))) {
       const rel = relativePosix(repoRoot, file)
-      if (!rel.startsWith('scripts/ssh-broker/')) files.push(file)
+      if (rel.startsWith('scripts/ssh-broker/')) continue
+      if (rel.startsWith('packages/') && rel.split('/').some(part => part === 'lib' || part === 'node_modules')) continue
+      files.push(file)
     }
   }
   return files

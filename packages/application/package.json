@@ -1,0 +1,33 @@
+{
+  "name": "@dsh-plugin-multi-root-workspace/application",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    "./ports": {
+      "types": "./lib/types/ports.d.ts",
+      "import": "./lib/ports.js"
+    },
+    "./use-cases": {
+      "types": "./lib/types/use-cases.d.ts",
+      "import": "./lib/use-cases.js"
+    },
+    "./views": {
+      "types": "./lib/types/views.d.ts",
+      "import": "./lib/views.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-plugin-multi-root-workspace/domain": "workspace:*"
+  }
+}

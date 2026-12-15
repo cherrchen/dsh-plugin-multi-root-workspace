@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: bb163b94411b70bea7a9f27022ac094be26e9d59a84ba4d28a4471748c7c3710
+source_sha256: dbe4c6cd726bc79aa041c57ebcbd9936889854d401ac58180844fb0468d47b7e
 ---
 
 # Reference
@@ -31,6 +31,7 @@ Current technical facts are owned by the schema v1 documents below. Legacy-forma
 - [Configuration](./configuration.md): loader keys, defaults, live Settings, precedence, hidden/experimental fields, and failure behavior.
 - [Implementation dependencies](./implementation-dependencies.md): build faces, module dependency graph, actual cycles, forbidden graphs, security-critical paths, and technical debt.
 - [Engineering resource governance](./engineering-resource-governance.md): task registry, shared resource policy, process and evidence lifecycle, artifact reuse, measurement, and baseline gates.
+- [Stage 6 engineering foundation](./stage-6-engineering-foundation.md): private workspace, package dependency graph, coverage mapping, independent acceptance evidence, historical-tree tracing, and the exact matrix.
 
 **Point-in-time reviews and operational references:**
 

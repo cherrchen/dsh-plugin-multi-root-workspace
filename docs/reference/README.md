@@ -30,6 +30,7 @@ date: 2026-12-08
 - [配置参考](./configuration.md)：行配置键、默认值、实时 Settings、优先级、隐藏/实验字段与失败行为。
 - [实现依赖](./implementation-dependencies.md)：构建面、模块依赖图、实际循环、禁止图、安全关键路径与技术债。
 - [工程资源治理](./engineering-resource-governance.md)：任务清单、统一策略、进程/证据生命周期、制品复用、测量与基线门禁。
+- [Stage 6 工程基础](./stage-6-engineering-foundation.md)：私有 workspace、包依赖图、覆盖映射、独立验收证据、历史树追踪与精确矩阵。
 
 **点时间审查与运行参考：**
 

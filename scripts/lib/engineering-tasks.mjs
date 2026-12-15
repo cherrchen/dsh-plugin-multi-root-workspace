@@ -4,6 +4,12 @@ import { join } from 'node:path'
 
 const DIRECT = new Map([
   ['scripts/build.mjs', ['scripts/build.mjs']],
+  ['scripts/build-workspace.mjs', ['scripts/build-workspace.mjs']],
+  ['scripts/check-workspace.mjs', ['scripts/check-workspace.mjs']],
+  ['scripts/check-acceptance-evidence.mjs', ['scripts/check-acceptance-evidence.mjs']],
+  ['scripts/check-entry-migration.mjs', ['scripts/check-entry-migration.mjs']],
+  ['scripts/check-acceptance-matrix.mjs', ['scripts/check-acceptance-matrix.mjs']],
+  ['scripts/check-coverage-map.mjs', ['scripts/check-coverage-map.mjs']],
   ['scripts/build-declarations.mjs', ['scripts/build-declarations.mjs']],
   ['scripts/build-bundle.mjs', ['scripts/build-bundle.mjs']],
   ['scripts/typecheck.mjs', ['scripts/typecheck.mjs']],
@@ -49,6 +55,11 @@ export function resolveMeasurementScenario(registry, input) {
 export function resolveTaskCommand(task, root, extraArgs = []) {
   if (!task) throw new Error('[measure] task is not registered')
   if (task.id === 'package-manager-startup') return { command: 'pnpm', args: ['--version'] }
+  if (task.id === 'ci:foundation') return { command: process.execPath, args: ['scripts/ci/check-foundation.mjs', ...extraArgs] }
+  if (task.id === 'ci:platform-lanes') return { command: process.execPath, args: ['scripts/ci/platform-lanes.mjs', ...extraArgs] }
+  if (task.id === 'ci:platform-evidence') return { command: process.execPath, args: ['scripts/ci/check-platform-evidence.mjs', ...extraArgs] }
+  if (task.id === 'harness:platform-safety') return { command: process.execPath, args: ['scripts/harness/platform-safety.mjs', ...extraArgs] }
+  if (task.id === 'test:stage6-harness') return { command: join(root, 'node_modules', '.bin', 'vitest'), args: ['run', 'tests/engineering/process-harness.spec.ts', 'tests/engineering/port-contract-harness.spec.ts', 'tests/engineering/gate-foundation.spec.ts', ...extraArgs] }
   if (task.id === 'install') return { command: 'pnpm', args: ['install', '--frozen-lockfile'] }
   if (task.id === 'docs:check') return { command: process.execPath, args: ['scripts/check-docs-all.mjs'] }
   if (task.id === 'verify:all') return { command: process.execPath, args: ['scripts/verify-all.mjs'] }

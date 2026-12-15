@@ -267,6 +267,10 @@ $owned = New-Object DshJob+Tracker
 $exitCode = 1
 $cleanupError = $null
 $survivors = @()
+$started = $false
+function Write-RunnerResult {
+  @{ started = $started; startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress | Set-Content -LiteralPath $request.resultPath -Encoding utf8
+}
 try {
   # The job exists before any child code can execute. Assignment precedes resume.
   $job = [DshJob]::Create()
@@ -276,6 +280,8 @@ try {
   [DshJob]::Assign($job, $processHandle)
   $owned.Add($processHandle, $info.ProcessId)
   [DshJob]::Resume($threadHandle)
+  $started = $true
+  Write-RunnerResult
   [DshJob]::CloseThread($threadHandle)
   $threadHandle = [IntPtr]::Zero
 
@@ -317,6 +323,7 @@ try {
     } catch { $cleanupError = $_.Exception.Message }
   }
   $cleanupError = $_.Exception.Message
+  if (-not $started) { Write-RunnerResult }
 } finally {
   if ($job -ne [IntPtr]::Zero) {
     try {
@@ -339,6 +346,7 @@ try {
   }
 }
 if ($cleanupError) {
+  Write-RunnerResult
   [Console]::Error.WriteLine($cleanupError)
   exit 1
 }

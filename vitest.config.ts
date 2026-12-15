@@ -61,7 +61,7 @@ export default defineConfig({
       // Keep the report (and its diagnostics) in the artifact even when a test
       // fails; the run is already non-zero.
       reportOnFailure: true,
-      include: ['src/**/*.ts', 'src/**/*.tsx'],
+      include: ['src/**/*.ts', 'src/**/*.tsx', 'packages/*/src/**/*.{ts,tsx}'],
       all: true,
       exclude: [
         // Type-only surfaces.

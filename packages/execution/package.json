@@ -1,0 +1,34 @@
+{
+  "name": "@dsh-plugin-multi-root-workspace/execution",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    "./native": {
+      "types": "./lib/types/native.d.ts",
+      "import": "./lib/native.js"
+    },
+    "./enhanced": {
+      "types": "./lib/types/enhanced.d.ts",
+      "import": "./lib/enhanced.js"
+    },
+    "./runtime": {
+      "types": "./lib/types/runtime.d.ts",
+      "import": "./lib/runtime.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-plugin-multi-root-workspace/application": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/domain": "workspace:*"
+  }
+}

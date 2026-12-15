@@ -19,6 +19,7 @@ date: 2026-12-08
 
 - [构建、测试与发版门禁](./build-test-release.md)：当前常用命令、构建与测试顺序、门禁职责与失败处理。
 - [验证门禁](./verification-gates.md)：覆盖率阈值、分组采集与合并、依赖图检查、Agent 测试输出、浏览器套件与 CI 车道。
+- [Stage 6 测试设施](./stage-6-testing.md)：平台安全脚手架、真实子进程 harness 与同提交基础证据门禁。
 - [工程资源治理](../reference/engineering-resource-governance.md)：工程任务清单、统一资源策略、进程/证据生命周期、制品复用与基线门禁。
 - [资源测量指南](./resource-measurement.md)：逐任务测量场景、资源身份、采样限制、候选基线与回归门禁。
 - [发版流程](./release-workflow.md)：发版准备、版本号变更、tag、npm 发布与 GitHub Release。

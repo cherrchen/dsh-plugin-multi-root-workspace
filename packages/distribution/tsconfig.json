@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib",
+    "declarationDir": "./lib/types",
+    "tsBuildInfoFile": "./node_modules/.cache/types/package.tsbuildinfo"
+  },
+  "include": [
+    "src/**/*.ts"
+  ]
+}

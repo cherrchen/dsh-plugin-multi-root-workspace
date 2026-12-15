@@ -1,0 +1,46 @@
+{
+  "name": "@dsh-plugin-multi-root-workspace/adapters",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    "./sqlite": {
+      "types": "./lib/types/sqlite.d.ts",
+      "import": "./lib/sqlite.js"
+    },
+    "./platform": {
+      "types": "./lib/types/platform.d.ts",
+      "import": "./lib/platform.js"
+    },
+    "./ipc": {
+      "types": "./lib/types/ipc.d.ts",
+      "import": "./lib/ipc.js"
+    },
+    "./dsh": {
+      "types": "./lib/types/dsh.d.ts",
+      "import": "./lib/dsh.js"
+    },
+    "./git": {
+      "types": "./lib/types/git.d.ts",
+      "import": "./lib/git.js"
+    },
+    "./ssh": {
+      "types": "./lib/types/ssh.d.ts",
+      "import": "./lib/ssh.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-plugin-multi-root-workspace/application": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/domain": "workspace:*"
+  }
+}

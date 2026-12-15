@@ -7,12 +7,13 @@
  * @module tests/import-graph.spec
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { analyzeImportGraph, cycles, IMPORT_GRAPH_CACHE_FILE, KNOWN_RUNTIME_CYCLES, OPTIONAL_PEERS, parseImports } from '../scripts/check-import-graph.mjs'
 import { readImportGraphCache, validImportGraphCache } from '../scripts/lib/import-graph-cache.mjs'
+import { resolveExportTarget } from '../scripts/lib/workspace-graph.mjs'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'import-graph-'))
@@ -109,6 +110,11 @@ describe('source import graph', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+  it('rejects bare package imports from subpath-only exports', () => {
+    expect(resolveExportTarget({ './ports': './lib/ports.js' }, '.')).toBeUndefined()
+    expect(resolveExportTarget({ './ports': './lib/ports.js' }, 'ports')).toBe('./lib/ports.js')
+  })
+
   it('finds multi-node components and self loops', () => {
     const adjacency = new Map([
       ['a', ['b']],
@@ -254,3 +260,167 @@ describe('source import graph', () => {
     }
   })
  })
+
+
+function workspaceFixture() {
+  const root = mkdtempSync(join(tmpdir(), 'import-workspace-'))
+  mkdirSync(join(root, 'src'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@dsh-electron/dsh-plugin-multi-root-workspace', scripts: {}, peerDependenciesMeta: {} }))
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - .\n  - packages/*\n')
+  copyFileSync('workspace-boundaries.json', join(root, 'workspace-boundaries.json'))
+  writeFileSync(join(root, 'workspace-coverage.json'), JSON.stringify({ global: { glob: '{src,packages}/**/*.{ts,tsx}' }, groups: { inherited: { kind: 'threshold', glob: '{src,packages/*/src}/**/*.{ts,tsx}' } }, nonCovered: [] }))
+  const cacheFile = join(root, '.engineering', 'import-graph.json')
+  const addPackage = (name, subpath, source = 'export {}\n', dependencies = {}) => {
+    const short = name.split('/')[1]
+    const directory = join(root, 'packages', short)
+    mkdirSync(join(directory, 'src'), { recursive: true })
+    const exports = Object.fromEntries((subpath === '.' ? ['.'] : ['./ports', './use-cases', './views']).map(key => [key, './lib/' + (key === '.' ? 'index' : key.slice(2)) + '.js']))
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ name, type: 'module', exports, dependencies }))
+    writeFileSync(join(directory, 'src', subpath === '.' ? 'index.ts' : subpath + '.ts'), source)
+    return directory
+  }
+  return { root, cacheFile, addPackage, analyze: async () => await analyzeImportGraph({ root, cacheFile }) }
+}
+
+describe('workspace import graph', () => {
+  it('resolves bare package exports, type edges, dynamic edges and typeof queries to real files', async () => {
+    const { root, addPackage, analyze } = workspaceFixture()
+    try {
+      addPackage('@dsh-plugin-multi-root-workspace/application', 'ports')
+      addPackage('@dsh-plugin-multi-root-workspace/application', 'use-cases')
+      addPackage('@dsh-plugin-multi-root-workspace/application', 'views')
+      addPackage('@dsh-plugin-multi-root-workspace/domain', '.')
+      writeFileSync(join(root, 'src/index.ts'), [
+        "import { port } from '@dsh-plugin-multi-root-workspace/application/ports'",
+        "import type { Domain } from '@dsh-plugin-multi-root-workspace/domain'",
+        "type Query = typeof import('@dsh-plugin-multi-root-workspace/domain')",
+        "export const lazy = () => import('@dsh-plugin-multi-root-workspace/application/ports')",
+        'export { port, type Domain, type Query, lazy }',
+      ].join('\n'))
+      const analysis = await analyze()
+      expect(analysis.violations).toEqual([])
+      expect(analysis.unresolved).toEqual([])
+      expect(analysis.files).toBe(5)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('rejects deep imports, reverse dependencies and relative package escapes', async () => {
+    for (const [specifier, rule] of [
+      ['@dsh-plugin-multi-root-workspace/domain/internal', 'unexported-subpath'],
+      ['@dsh-plugin-multi-root-workspace/domain', 'reverse-dependency'],
+      ['../../domain/package/src/index.ts', 'package-relative-import'],
+    ]) {
+      const { root, addPackage, analyze } = workspaceFixture()
+      try {
+        const directory = addPackage('@dsh-plugin-multi-root-workspace/application', 'ports', rule === 'package-relative-import' ? 'export {}\n' : "import '" + specifier + "'\n")
+        const domain = addPackage('@dsh-plugin-multi-root-workspace/domain', '.')
+        if (rule !== 'package-relative-import') addPackage('@dsh-plugin-multi-root-workspace/application', 'use-cases')
+        if (rule !== 'package-relative-import') addPackage('@dsh-plugin-multi-root-workspace/application', 'views')
+        if (rule === 'reverse-dependency') writeFileSync(join(domain, 'src/index.ts'), "import '@dsh-plugin-multi-root-workspace/application/ports'\n")
+        if (rule === 'package-relative-import') {
+          writeFileSync(join(domain, 'src/index.ts'), "import '../../application/src/ports.ts'\nexport {}\n")
+          writeFileSync(join(directory, 'src/ports.ts'), 'export {}\n')
+        }
+        const analysis = await analyze()
+        expect(analysis.violations.map(item => item.rule)).toContain(rule)
+        expect(analysis.violations.some(item => item.file.startsWith('packages/'))).toBe(true)
+        expect(directory).toContain('packages')
+      } finally { rmSync(root, { recursive: true, force: true }) }
+    }
+  })
+
+  it('deduplicates root production files and excludes package declarations', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'import-workspace-dedupe-'))
+    try {
+      mkdirSync(join(root, 'src'), { recursive: true })
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@dsh-electron/dsh-plugin-multi-root-workspace', scripts: {} }))
+      writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - .\n  - packages/*\n')
+      writeFileSync(join(root, 'src/index.ts'), 'export {}\n')
+      expect((await analyzeImportGraph({ root, cache: false })).files).toBe(1)
+      mkdirSync(join(root, 'packages/domain/src'), { recursive: true })
+      writeFileSync(join(root, 'packages/domain/package.json'), JSON.stringify({ name: '@dsh-plugin-multi-root-workspace/domain', exports: { '.': './lib/index.js' } }))
+      writeFileSync(join(root, 'packages/domain/src/index.ts'), 'export {}\n')
+      writeFileSync(join(root, 'packages/domain/src/types.d.ts'), 'export {}\n')
+      expect((await analyzeImportGraph({ root, cache: false })).files).toBe(2)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('applies package-relative and direction rules to dynamic relative imports', async () => {
+    for (const [specifier, expected] of [
+      ['../../domain/src/index.ts', 'package-relative-import'],
+      ['../../application/src/ports.ts', 'reverse-dependency'],
+    ]) {
+      const { root, addPackage, analyze } = workspaceFixture()
+      try {
+        const application = addPackage('@dsh-plugin-multi-root-workspace/application', 'ports')
+        addPackage('@dsh-plugin-multi-root-workspace/application', 'use-cases')
+        addPackage('@dsh-plugin-multi-root-workspace/application', 'views')
+        const domain = addPackage('@dsh-plugin-multi-root-workspace/domain', '.')
+        const from = expected === 'reverse-dependency' ? domain : application
+        const sourcePath = expected === 'reverse-dependency' ? 'index.ts' : 'ports.ts'
+        writeFileSync(join(from, 'src', sourcePath), `export const load = () => import('${specifier}')\n`)
+        const analysis = await analyze()
+        expect(analysis.violations.map(item => item.rule)).toContain(expected)
+      } finally { rmSync(root, { recursive: true, force: true }) }
+    }
+  })
+
+  it('rejects package SCCs across type edges', async () => {
+    const { root, addPackage, analyze } = workspaceFixture()
+    try {
+      addPackage('@dsh-plugin-multi-root-workspace/domain', '.', "import type { X } from '@dsh-plugin-multi-root-workspace/application/ports'\nexport type {}\n")
+      addPackage('@dsh-plugin-multi-root-workspace/application', 'ports', "import type { X } from '@dsh-plugin-multi-root-workspace/domain'\nexport type {}\n")
+      const analysis = await analyze()
+      expect(analysis.packageCycles).toHaveLength(1)
+      expect(analysis.violations.some(item => item.rule === 'package-cycle')).toBe(true)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('rejects undeclared peers and Node builtins in universal packages', async () => {
+    const { root, addPackage, analyze } = workspaceFixture()
+    try {
+      addPackage('@dsh-plugin-multi-root-workspace/domain', '.', "import 'undeclared-peer'\nimport fs from 'node:fs'\n")
+      const analysis = await analyze()
+      expect(analysis.violations.map(item => item.rule)).toEqual(expect.arrayContaining(['peer-declaration', 'client-node-builtin']))
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('recomputes workspace rules on a parse-cache hit', async () => {
+    const { root, addPackage, analyze } = workspaceFixture()
+    try {
+      addPackage('@dsh-plugin-multi-root-workspace/domain', '.')
+      writeFileSync(join(root, 'src/index.ts'), "import '@dsh-plugin-multi-root-workspace/domain'\n")
+      await analyze()
+      const rules = JSON.parse(readFileSync(join(root, 'workspace-boundaries.json'), 'utf8'))
+      rules.packages['@dsh-plugin-multi-root-workspace/application'].allows = ['@dsh-plugin-multi-root-workspace/domain']
+      writeFileSync(join(root, 'workspace-boundaries.json'), JSON.stringify(rules))
+      const cached = await analyze()
+      expect(cached.cache).toMatchObject({ hit: true, parsedFiles: 0, reusedFiles: 2 })
+      expect(cached.violations).toEqual([])
+      writeFileSync(join(root, 'workspace-boundaries.json'), JSON.stringify(rules))
+      expect((await analyze()).cache.hit).toBe(true)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('fails closed when an exported production entry is missing', async () => {
+    const { root, addPackage, analyze } = workspaceFixture()
+    try {
+      const directory = addPackage('@dsh-plugin-multi-root-workspace/domain', '.')
+      rmSync(join(directory, 'src/index.ts'))
+      const analysis = await analyze()
+      expect(analysis.violations.some(item => item.rule === 'workspace-entry')).toBe(true)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('does not let a type-only edge mask a value edge with the same specifier', async () => {
+    const { root, addPackage, analyze } = workspaceFixture()
+    try {
+      addPackage('@dsh-plugin-multi-root-workspace/domain', '.')
+      writeFileSync(join(root, 'src/index.ts'), "import type { X } from '@dsh-plugin-multi-root-workspace/domain'\nimport { X } from '@dsh-plugin-multi-root-workspace/domain'\n")
+      writeFileSync(join(root, 'src/cycle.ts'), "import './index.ts'\n")
+      writeFileSync(join(root, 'src/value-cycle.ts'), "import './type-cycle.ts'\n")
+      writeFileSync(join(root, 'src/type-cycle.ts'), "import type { X } from './value-cycle.ts'\nimport './value-cycle.ts'\nexport type { X }\n")
+      expect((await analyze()).newRuntimeCycles).toContainEqual(['src/type-cycle.ts', 'src/value-cycle.ts'])
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+})

@@ -105,6 +105,26 @@ describe('engineering resource governance', () => {
     expect(() => resolveTaskCommand({ id: 'unknown' }, process.cwd())).toThrow('no executable mapping')
   })
 
+  it('governs package-local scripts and direct CI entries', () => {
+    expect(validateRegistry(registryContext({ workspaceManifests: [{ name: 'fixture-package', scripts: { 'package:check': 'node check.mjs' } }] })))
+      .toContain('workspace package script fixture-package/package:check must have exactly one registry declaration (found 0)')
+    expect(validateRegistry(registryContext({ ciEntries: ['scripts/not-registered.mjs'] })))
+      .toContain('direct CI engineering entry scripts/not-registered.mjs is not governed')
+    expect(validateRegistry(registryContext({ ciEntries: ['scripts/check-docs.mjs'] }))).toEqual([])
+    for (const command of ['pnpm --filter fixture build', 'pnpm -r build', 'pnpm --recursive build', 'pnpm -C packages/fixture build', 'pnpm --dir packages/fixture build']) {
+      expect(validateRegistry(registryContext({ manifest: { scripts: { bypass: command } } })).join('\n')).toContain('pnpm workspace/filter/directory')
+    }
+    for (const id of ['workspace:check', 'workspace:build', 'coverage:check', 'acceptance:evidence', 'acceptance:migration', 'acceptance:matrix', 'ci:platform-lanes', 'ci:foundation', 'ci:platform-evidence', 'harness:platform-safety', 'test:stage6-harness']) {
+      expect(registry.tasks.filter(task => task.id === id), id).toHaveLength(1)
+    }
+    expect(resolveTaskCommand(registry.tasks.find(task => task.id === 'coverage:check'), process.cwd())).toEqual({ command: process.execPath, args: ['scripts/check-coverage-map.mjs'] })
+    expect(resolveTaskCommand(registry.tasks.find(task => task.id === 'workspace:build'), process.cwd())).toEqual({ command: process.execPath, args: ['scripts/build-workspace.mjs'] })
+  })
+
+  it.each(['run: pnpm -F fixture build', 'run: pnpm --filter=fixture build', 'run: pnpm run -F fixture build'])('detects workflow alias bypass: %s', verifySource => {
+    expect(validateRegistry(registryContext({ verifySource }))).toContain('pnpm workspace/filter/directory bypasses the task registry')
+  })
+
   it('validates the accepted-budget authority and PR-base ratchet contract', () => {
     expect(validateBaseline(baseline)).toEqual([])
     expect(validateRatchet(ratchet, { baseline, scenarios })).toEqual([])

@@ -1,14 +1,35 @@
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { loadRegistry, validateAcceptance, checkTraceFreshness } from '../scripts/check-acceptance.mjs'
+import { loadRegistry, validateAcceptance, checkTraceFreshness, validateStage6 } from '../scripts/check-acceptance.mjs'
 
 const registry = loadRegistry()
 const clone = value => JSON.parse(JSON.stringify(value))
 const fresh = () => clone({ model: registry.model, obligations: registry.obligations, cases: registry.cases, certification: registry.certification })
 const errorsOf = context => validateAcceptance(context).errors.map(item => item.message)
 const findCase = (cases, id) => cases.find(item => item.id === id)
+
+test('Stage 6 locks 287 cases, 228 obligations and 19 CT targets without certifying', () => {
+  const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
+  assert.equal(stage.frozenDenominators.cases, 287)
+  assert.equal(stage.frozenDenominators.obligations, 228)
+  assert.equal(stage.frozenDenominators.certificationTargets, 19)
+  assert.equal(registry.model.frozenDenominators.targets, 15)
+  assert.ok(registry.cases.every(item => item.evidence.target_status === 'pending'))
+  assert.deepEqual(validateStage6(), [])
+})
+
+test('rejects Stage 6 identity and denominator drift', () => {
+  const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
+  const model = clone(registry.model)
+  stage.frozenDenominators.cases = 288
+  model.baseline.signedDesign = '0'.repeat(40)
+  const errors = validateStage6({ stage, model }).map(item => item.message)
+  assert.ok(errors.some(message => /denominator drift: cases/.test(message)))
+  assert.ok(errors.some(message => /baseline drift: signedDesign/.test(message)))
+})
 
 test('complete registry passes the acceptance gate', () => {
   const issues = []

@@ -15,10 +15,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.contract.outputs.matrix }}
+      platform_matrix: ${{ steps.platform.outputs.platform_matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Verify Stage 6 commit identity and signed-design ancestry
+        run: |
+          git cat-file -e d7f94f2740ce29b075cd5be1dcaafa8759240038^{commit}
+          git cat-file -e b8b6cc95108d5e6431540e040065c4886e457d2d^{commit}
+          git cat-file -e eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e^{commit}
+          test "$(git show -s --format=%P d7f94f2740ce29b075cd5be1dcaafa8759240038)" = "eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e"
+          git show -s --format=%G? d7f94f2740ce29b075cd5be1dcaafa8759240038
       - uses: pnpm/action-setup@v4
         with:
           version: 11.25.0
@@ -30,6 +39,8 @@ jobs:
         env:
           DSH_WINDOWS_CI: ${{ vars.DSH_WINDOWS_CI }}
         run: node scripts/ci/plan.mjs
+      - id: platform
+        run: pnpm ci:platform-lanes
       - run: pnpm install --frozen-lockfile
       - run: pnpm compat:check
       - run: pnpm lint
@@ -60,6 +71,32 @@ jobs:
       - run: pnpm test:panel-browser
       - run: pnpm test:remote-tree-browser
       - run: pnpm resources:check
+      - run: pnpm acceptance:check
+      - run: pnpm acceptance:test
+      - run: pnpm acceptance:evidence
+      - run: pnpm acceptance:migration
+      - run: pnpm acceptance:matrix
+      - run: pnpm workspace:check
+      - run: pnpm workspace:build
+      - run: pnpm coverage:check
+      - name: Record required foundation command results
+        env:
+          CHECK_ACCEPTANCE_CHECK: success
+          CHECK_ACCEPTANCE_TEST: success
+          CHECK_ACCEPTANCE_EVIDENCE: success
+          CHECK_ACCEPTANCE_MIGRATION: success
+          CHECK_ACCEPTANCE_MATRIX: success
+          CHECK_WORKSPACE_CHECK: success
+          CHECK_WORKSPACE_BUILD: success
+          CHECK_COVERAGE_CHECK: success
+          CI_CHECKS_FILE: ${{ runner.temp }}/foundation-checks.jsonl
+        run: pnpm ci:platform-lanes --record-checks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-foundation-checks
+          path: ${{ runner.temp }}/foundation-checks.jsonl
+          if-no-files-found: error
+          retention-days: 7
       - name: Static resource governance gate (no dynamic evidence)
         run: pnpm resources:gate -- --static
       - if: github.event_name == 'pull_request'
@@ -89,6 +126,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 11.25.0
@@ -148,6 +186,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 11.25.0
@@ -163,14 +202,75 @@ jobs:
       - run: pnpm test
       - run: pnpm smoke
 
+  platform:
+    name: platform safety scaffold (${{ matrix.platform }})
+    needs: releases
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.releases.outputs.platform_matrix) }}
+    env:
+      CI: 'true'
+      DSH_PLATFORM: ${{ matrix.platform }}
+      DSH_BASELINE_VERSION: '0.2.2-rc.5'
+      DSH_PLATFORM_MODE: ${{ matrix.mode }}
+      DSH_PLATFORM_BACKEND: ${{ matrix.backend }}
+      DSH_PLATFORM_STATUS: NOT_RUN
+      CI_PLATFORM_EVIDENCE: ${{ runner.temp }}/platform-safety.jsonl
+      DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+      DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - name: Verify commit identity and signed-design ancestry
+        run: node scripts/ci/platform-lanes.mjs --verify-identity
+      - name: Run real owned-child safety fixtures (certification remains NOT_RUN)
+        run: pnpm harness:platform-safety
+      - name: Upload platform safety evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-platform-${{ matrix.id }}
+          path: ${{ runner.temp }}/platform-safety.jsonl
+          if-no-files-found: error
+          retention-days: 7
+
   gate:
-    needs: [releases, verify, node26]
+    needs: [releases, verify, node26, platform]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-foundation-checks
+          path: foundation-evidence
+      - uses: actions/download-artifact@v4
+        if: needs.platform.result == 'success'
+        with:
+          pattern: ci-platform-*
+          path: ci-platform-evidence
+          merge-multiple: false
       - uses: actions/download-artifact@v4
         if: needs.releases.result == 'success' && needs.verify.result == 'success'
         with:
@@ -183,4 +283,8 @@ jobs:
           PLAN_RESULT: ${{ needs.releases.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           NODE26_RESULT: ${{ needs.node26.result }}
-        run: node scripts/ci/gate.mjs ci-results
+          PLATFORM_RESULT: ${{ needs.platform.result }}
+          CI_FOUNDATION_EVIDENCE: foundation-evidence/foundation-checks.jsonl
+        run: |
+          node scripts/ci/gate.mjs ci-results
+          pnpm ci:platform-evidence ci-platform-evidence

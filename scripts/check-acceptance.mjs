@@ -14,10 +14,14 @@
  *   node scripts/check-acceptance.mjs --render-trace  # print trace projections
  *   node scripts/check-acceptance.mjs --write-trace   # rewrite trace projections
  *   node scripts/check-acceptance.mjs --json          # machine-readable diagnostics
+ *   --historical-tree / --migration                  # explicit Stage 6 checks (also in full gate)
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { checkEvidence } from './lib/acceptance-evidence.mjs'
+import { validateMigration } from './lib/acceptance-migration.mjs'
+import { expandMatrix } from './lib/acceptance-matrix.mjs'
 
 export const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 export const TRACE_DOCS = [
@@ -400,6 +404,7 @@ function validateCertification(issues, model, certification, cases, shard) {
     for (const [axis, field] of axes) {
       if (!(model.axes[axis] ?? []).includes(target?.[field])) pushIssue(issues, 'error', 'certification', (target?.id ?? '?') + ': invalid ' + field + ' ' + JSON.stringify(target?.[field]))
     }
+    if (!isStringArray(target?.backends) || target.backends.length === 0 || target.backends.some(backend => !(model.axes.backends ?? []).includes(backend))) pushIssue(issues, 'error', 'certification', (target?.id ?? '?') + ': invalid backends')
     if (!isStringArray(target?.modes) || !target.modes.length || target.modes.some(mode => !(model.axes.modes ?? []).includes(mode))) pushIssue(issues, 'error', 'certification', (target.id ?? '?') + ': invalid modes')
   }
   const referenced = new Set()
@@ -425,11 +430,46 @@ function validateCertification(issues, model, certification, cases, shard) {
   return ids
 }
 
+/** Validate Stage 6 identity, migration, matrix and evidence without certifying runtime behavior. */
+export function validateStage6({ root = REPO_ROOT, stage, model, obligations, certification, cases } = {}) {
+  const issues = []
+  stage ??= readJson(root, 'scripts/acceptance/stage-6.json')
+  model ??= readJson(root, 'scripts/acceptance/model.json')
+  obligations ??= readJson(root, 'scripts/acceptance/obligations.json')
+  certification ??= readJson(root, 'scripts/acceptance/certification.json')
+  cases ??= loadRegistry(root).cases
+  if (stage?.schema !== 1 || stage.stage !== '6-0') pushIssue(issues, 'error', 'stage-6', 'missing Stage 6 identity')
+  else {
+    const expected = { entryHead: 'd7f94f2740ce29b075cd5be1dcaafa8759240038', signedDesign: 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e', close: '161b25b807f4b42828135dbbdf27345b225312b8', frozenTarget: 'b8b6cc95108d5e6431540e040065c4886e457d2d', dshBaseline: '0.2.2-rc.5' }
+    for (const [key, value] of Object.entries(expected)) if (stage.baseline?.[key] !== value || model.baseline?.[key] !== value) pushIssue(issues, 'error', 'stage-6', 'baseline drift: ' + key)
+    const frozen = { cases: 287, obligations: 228, certificationTargets: 19, targetContracts: 15 }
+    for (const [key, value] of Object.entries(frozen)) if (stage.frozenDenominators?.[key] !== value) pushIssue(issues, 'error', 'stage-6', 'denominator drift: ' + key)
+    if (cases.length !== 287) pushIssue(issues, 'error', 'stage-6', 'case denominator changed: ' + cases.length)
+    if (obligations.obligations?.length !== 228) pushIssue(issues, 'error', 'stage-6', 'obligation denominator changed')
+    if (certification.targets?.length !== 19) pushIssue(issues, 'error', 'stage-6', 'CT target denominator changed')
+    if (model.frozenDenominators?.targets !== 15) pushIssue(issues, 'error', 'stage-6', 'TGT contract denominator changed')
+    if (stage.evidence?.outputStatus !== 'NOT_RUN' || stage.matrix?.outputStatus !== 'NOT_RUN' || stage.evidence?.fixturesAreCertification !== false) pushIssue(issues, 'error', 'stage-6', 'Stage 6 must remain NOT_RUN and non-certifying')
+  }
+  try {
+    const migration = JSON.parse(readFileSync(join(root, 'scripts/acceptance/entry-migration.json'), 'utf8'))
+    for (const error of validateMigration({ root, migration }).errors) pushIssue(issues, 'error', 'migration', error)
+  } catch (error) { pushIssue(issues, 'error', 'migration', error.message) }
+  try {
+    const matrix = expandMatrix({ root, model, certification, cases, stage })
+    for (const error of matrix.errors) pushIssue(issues, 'error', 'matrix', error)
+  } catch (error) { pushIssue(issues, 'error', 'matrix', error.message) }
+  try {
+    for (const error of checkEvidence({ root }).errors) pushIssue(issues, 'error', 'evidence', (error.runId ?? '') + ': ' + error.message)
+  } catch (error) { pushIssue(issues, 'error', 'evidence', error.message) }
+  return issues
+}
+
 /** Validate one loaded registry. Returns errors, warnings and coverage. */
-export function validateAcceptance({ model, obligations, cases, certification, shard, root = REPO_ROOT }) {
+export function validateAcceptance({ model, obligations, cases, certification, shard, root = REPO_ROOT, stage6 = false }) {
   const issues = []
   const base = validateModelAndObligations(issues, model, obligations)
   validateFrozenProjection(issues, obligations, root)
+  if (!shard && stage6) issues.push(...validateStage6({ root, model, obligations, certification, cases }))
   if (!base) return { errors: issues.filter(item => item.level === 'error'), warnings: issues.filter(item => item.level === 'warning'), coverage: new Map() }
   const targets = validateCertification(issues, model, certification, cases, shard)
   const seen = new Map()
@@ -552,6 +592,7 @@ function main() {
     cases: registry.cases,
     certification: registry.certification,
     shard,
+    stage6: true,
   })
   if (projecting && result.errors.length) {
     for (const error of result.errors) console.error('[acceptance] error: ' + error.check + ': ' + error.message)

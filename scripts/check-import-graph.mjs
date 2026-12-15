@@ -25,7 +25,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -33,6 +33,8 @@ import { loadTypeScriptParser } from './lib/typescript-parser.mjs'
 import { ENGINEERING_ROOT } from './lib/engineering-ledger.mjs'
 import { readImportGraphCache, writeImportGraphCache } from './lib/import-graph-cache.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
+import { boundaryViolation, loadWorkspaceGraph, packageName, resolveWorkspaceRelative, resolveWorkspaceSpecifier, validateBoundaryRules } from './lib/workspace-graph.mjs'
+import { readBounded } from './lib/bounded-read.mjs'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
@@ -134,12 +136,12 @@ export async function parseImports(source, fileName) {
     ts.forEachChild(node, visit)
   }
   ts.forEachChild(file, visit)
-  // Keep declaration order while removing duplicate imports of one specifier.
+  // Runtime wins when the same specifier has both value and type edges.
   const unique = edges => {
     const seen = new Map()
     for (const edge of edges) {
       const previous = seen.get(edge.specifier)
-      if (previous === undefined || (!previous.typeOnly && edge.typeOnly)) seen.set(edge.specifier, edge)
+      if (previous === undefined || (previous.typeOnly && !edge.typeOnly)) seen.set(edge.specifier, edge)
     }
     return [...seen.values()]
   }
@@ -232,19 +234,7 @@ function contentHash(bytes) {
  * Read a source or identity input within the resource policy's file limit.
  * Oversized inputs fail the gate instead of being silently skipped.
  */
-function readBounded(file, maxBytes) {
-  const descriptor = openSync(file, 'r')
-  try {
-    if (readSync(descriptor, Buffer.alloc(1), 0, 1, maxBytes) === 1) {
-      throw new Error(`import graph input exceeds ${maxBytes} bytes: ${file}`)
-    }
-    const bytes = Buffer.alloc(maxBytes)
-    const read = readSync(descriptor, bytes, 0, maxBytes, 0)
-    return bytes.subarray(0, read)
-  } finally {
-    closeSync(descriptor)
-  }
-}
+export { readBounded }
 
 /** Validated optional peer names from the manifest and path environment. */
 function optionalPeerNames() {
@@ -259,8 +249,8 @@ function optionalPeerNames() {
 }
 
 /** Identity of parser inputs and the rules evaluated against parsed records. */
-async function graphIdentity(root, maxBytes) {
-  const configFiles = ['package.json', 'tsconfig.json', 'tsconfig.host.json', 'tsconfig.client.json', 'tsdown.config.ts']
+async function graphIdentity(root, maxBytes, graph) {
+  const configFiles = ['package.json', 'pnpm-workspace.yaml', 'tsconfig.json', 'tsconfig.host.json', 'tsconfig.client.json', 'tsdown.config.ts']
   const optionalPeers = optionalPeerNames()
   const environment = Object.fromEntries(Object.entries(process.env)
     .filter(([key]) => key === 'NODE_PATH' || key === 'NODE_OPTIONS'
@@ -268,6 +258,14 @@ async function graphIdentity(root, maxBytes) {
     .sort(([a], [b]) => a.localeCompare(b)))
   return contentHash(JSON.stringify({
     version: 2,
+    workspaceManifests: Object.fromEntries([...graph.packages.values()].map(workspacePackage => [workspacePackage.name, {
+      manifest: JSON.stringify(workspacePackage.manifest),
+      productionRoots: workspacePackage.productionRoots.map(path => relative(root, path).split(sep).join('/')),
+      entries: [...graph.entries].map(([key, file]) => [key, relative(root, file).split(sep).join('/')]),
+    }])),
+    // v3 records resolve workspace exports against source roots instead of
+    // retaining only relative edge strings.
+    recordVersion: 3,
     parser: contentHash(readFileSync(new URL('./lib/typescript-parser.mjs', import.meta.url))),
     gate: contentHash(readFileSync(fileURLToPath(import.meta.url))),
     typescript: JSON.parse(readFileSync(new URL('../node_modules/typescript/package.json', import.meta.url), 'utf8')).version,
@@ -284,6 +282,7 @@ async function graphIdentity(root, maxBytes) {
     tsKind: 3,
     environment,
     manifest: JSON.stringify(manifest),
+
     configs: Object.fromEntries(configFiles.map(file => [file,
       existsSync(join(root, file)) ? contentHash(readBounded(join(root, file), maxBytes)) : null,
     ])),
@@ -297,14 +296,25 @@ async function graphIdentity(root, maxBytes) {
  */
 export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = true, cacheFile = IMPORT_GRAPH_CACHE_FILE } = {}) {
   const policy = resolveResourcePolicy()
-  const identity = await graphIdentity(root, policy.maxFileReadBytes)
+  let rules
+  try { rules = JSON.parse(readBounded(join(root, 'workspace-boundaries.json'), policy.maxFileReadBytes).toString('utf8')) } catch (error) {
+    if (error?.code !== 'ENOENT' && !String(error.message).includes('workspace-boundaries.json')) throw error
+    // Isolated source-only fixtures do not need a package-boundary contract.
+    rules = { version: 1, packages: {} }
+  }
+  const graph = loadWorkspaceGraph(root, { rules })
+  const identity = await graphIdentity(root, policy.maxFileReadBytes, graph)
+  const filteredRules = { ...rules, packages: Object.fromEntries(Object.entries(rules.packages ?? {}).filter(([name]) => graph.packages.has(name))) }
+  const boundaryIssues = validateBoundaryRules(graph, filteredRules)
+  const { analyzeCoverageMap } = await import('./lib/coverage-map.mjs')
+  const coverage = analyzeCoverageMap({ root, graph })
   // The parse cache is one file, so it is bounded by the single-file read
   // budget. `artifactCacheBytes` remains the separate on-disk artifact capacity.
   const cached = cache && policy.artifactReuse && existsSync(cacheFile)
     ? readImportGraphCache(cacheFile, policy.maxFileReadBytes)
     : undefined
   const reusable = cached?.identity === identity ? new Map(cached.records.map(record => [record[0], record])) : new Map()
-  const files = sourceFiles(root)
+  const files = [...new Set([...sourceFiles(root), ...graph.files])].sort()
   const toRelative = path => relative(root, path).split(sep).join('/')
   const nodes = new Set(files)
   const runtime = new Map(files.map(file => [file, []]))
@@ -312,6 +322,7 @@ export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = tr
   const dynamic = new Map(files.map(file => [file, []]))
   const external = new Map(files.map(file => [file, []]))
   const unresolved = []
+  const violations = []
   const records = []
   let parsedFiles = 0
   let reusedFiles = 0
@@ -331,24 +342,59 @@ export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = tr
     }
     records.push(parsed)
     for (const [specifier, typeOnly] of parsed[2]) {
+      const owner = graph.owners.get(file)
       if (specifier.startsWith('.')) {
-        const target = resolveRelative(specifier, file)
+        const resolved = resolveWorkspaceRelative(graph, specifier, file)
+        const target = resolved.target
         if (target === undefined) {
           unresolved.push({ file: path, specifier })
           continue
         }
         ;(typeOnly ? typed : runtime).get(file).push(target)
+        if (owner !== undefined && resolved.targetPackage !== undefined && owner !== resolved.targetPackage) {
+          violations.push({ file: path, specifier, rule: 'package-relative-import' })
+        }
+        const rule = boundaryViolation(graph, file, owner, resolved.targetPackage, rules)
+        if (rule !== undefined) violations.push({ file: path, specifier, rule })
       } else {
         external.get(file).push({ specifier, typeOnly })
+        const resolved = resolveWorkspaceSpecifier(graph, specifier, { typeOnly })
+        if (resolved?.error !== undefined) {
+          if (graph.packages.has(packageName(specifier))) violations.push({ file: path, specifier, rule: resolved.error })
+        } else if (resolved?.target !== undefined) {
+          ;(typeOnly ? typed : runtime).get(file).push(resolved.target)
+          const rule = boundaryViolation(graph, file, owner, resolved.targetPackage, rules)
+          if (rule !== undefined) violations.push({ file: path, specifier, rule })
+        }
       }
     }
     for (const specifier of parsed[3]) {
-      if (!specifier.startsWith('.')) continue
-      const target = resolveRelative(specifier, file)
-      if (target === undefined) unresolved.push({ file: path, specifier, kind: 'dynamic' })
-      else dynamic.get(file).push(target)
+      if (specifier.startsWith('.')) {
+        const resolved = resolveWorkspaceRelative(graph, specifier, file)
+        const target = resolved.target
+        if (target === undefined) unresolved.push({ file: path, specifier, kind: 'dynamic' })
+        else {
+          dynamic.get(file).push(target)
+          const owner = graph.owners.get(file)
+          if (owner !== undefined && resolved.targetPackage !== undefined && owner !== resolved.targetPackage) {
+            violations.push({ file: path, specifier, rule: 'package-relative-import' })
+          }
+          const rule = boundaryViolation(graph, file, owner, resolved.targetPackage, rules)
+          if (rule !== undefined) violations.push({ file: path, specifier, rule })
+        }
+      } else {
+        const resolved = resolveWorkspaceSpecifier(graph, specifier, { dynamic: true })
+        if (resolved?.error !== undefined && graph.packages.has(packageName(specifier))) {
+          violations.push({ file: path, specifier, rule: resolved.error })
+        } else if (resolved?.target !== undefined) {
+          dynamic.get(file).push(resolved.target)
+          const rule = boundaryViolation(graph, file, graph.owners.get(file), resolved.targetPackage, rules)
+          if (rule !== undefined) violations.push({ file: path, specifier, rule })
+        }
+      }
     }
   }
+  for (const issue of boundaryIssues) violations.push({ file: issue, specifier: 'workspace-boundaries.json', rule: 'workspace-entry' })
   const runtimeCycles = cycles([...nodes], runtime).map(component => component.map(toRelative).sort())
   const known = new Set(KNOWN_RUNTIME_CYCLES.map(cycle => [...cycle].sort().join('|')))
   const knownRuntimeCycles = runtimeCycles.filter(cycle => known.has(cycle.join('|')))
@@ -392,6 +438,58 @@ export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = tr
   }
 
   const runnerReachable = reachable('src/windows-runner.ts')
+  const packageNodes = [...graph.packages.keys()].filter(name => name !== '@dsh-electron/dsh-plugin-multi-root-workspace')
+  const packageAdjacency = new Map(packageNodes.map(name => [name, []]))
+  for (const edge of [runtime, typed, dynamic]) {
+    for (const [file, targets] of edge) {
+      const from = graph.owners.get(file)
+      if (from === undefined || !packageAdjacency.has(from)) continue
+      for (const target of targets) {
+        const to = graph.owners.get(target)
+        if (to !== undefined && to !== from) packageAdjacency.get(from).push(to)
+      }
+    }
+  }
+  const packageCycles = cycles(packageNodes, packageAdjacency)
+    .filter(component => component.length > 1 || (packageAdjacency.get(component[0]) ?? []).includes(component[0]))
+    .map(component => component.sort())
+  for (const component of packageCycles) {
+    violations.push({ file: component.join(', '), specifier: component.join('|'), rule: 'package-cycle' })
+  }
+  const runtimeReachable = start => {
+    const seen = new Set()
+    const queue = [start]
+    while (queue.length > 0) {
+      const file = queue.pop()
+      if (seen.has(file)) continue
+      seen.add(file)
+      queue.push(...(runtime.get(file) ?? []))
+    }
+    return seen
+  }
+  for (const [name, workspacePackage] of graph.packages) {
+    const declarations = new Set(Object.keys({ ...workspacePackage.manifest.dependencies, ...workspacePackage.manifest.devDependencies, ...workspacePackage.manifest.peerDependencies, ...workspacePackage.manifest.optionalDependencies }))
+    for (const start of name === '@dsh-electron/dsh-plugin-multi-root-workspace' ? [] : workspacePackage.files) {
+      for (const edge of external.get(start) ?? []) {
+        if (isBuiltin(edge.specifier) || edge.specifier.startsWith('node:')) continue
+        const dependency = packageName(edge.specifier)
+        if (!declarations.has(dependency) && !graph.packages.has(dependency)) {
+          violations.push({ file: relative(root, start).split(sep).join('/'), specifier: edge.specifier, rule: 'peer-declaration' })
+        }
+      }
+      for (const file of name === '@dsh-electron/dsh-plugin-multi-root-workspace' ? [] : runtimeReachable(start)) {
+        for (const edge of external.get(file) ?? []) {
+          if (edge.typeOnly) continue
+          if (SSH_PACKAGES.test(edge.specifier) && name !== '@dsh-electron/dsh-plugin-multi-root-workspace') {
+            violations.push({ file: relative(root, file).split(sep).join('/'), specifier: edge.specifier, rule: 'package-static-ssh' })
+          }
+          if (isBuiltin(edge.specifier) && (rules.packages[name]?.environment === 'universal' || relative(root, file).split(sep).join('/').includes('/client/'))) {
+            violations.push({ file: relative(root, file).split(sep).join('/'), specifier: edge.specifier, rule: 'client-node-builtin' })
+          }
+        }
+      }
+    }
+  }
   for (const file of runnerReachable) {
     for (const edge of external.get(file)) {
       if (!edge.typeOnly && !isBuiltin(edge.specifier)) {
@@ -424,6 +522,10 @@ export async function analyzeImportGraph({ root = REPO_ROOT, entries, cache = tr
     dynamicCycles,
     unresolved,
     forbidden,
+    violations,
+    packageCycles,
+    workspacePackages: [...graph.packages.keys()].sort(),
+    coverage,
     hostReachable: hostReachable.size,
     clientReachable: clientReachable.size,
     runnerReachable: runnerReachable.size,
@@ -442,6 +544,8 @@ export function report(analysis) {
   for (const cycle of analysis.newRuntimeCycles) failures.push(`new runtime import cycle: ${cycle.join(' -> ')}`)
   for (const item of analysis.unresolved) failures.push(`${item.file}: unresolved relative import ${item.specifier}`)
   for (const item of analysis.forbidden) failures.push(`${item.file}: ${item.rule} (${item.specifier})`)
+  for (const item of analysis.violations) failures.push(`${item.file}: ${item.rule} (${item.specifier})`)
+  for (const issue of analysis.coverage.issues) failures.push(`${issue} (coverage-map)`)
   for (const cycle of analysis.typeCycles) console.log(`[imports] type-only cycle (not a runtime edge): ${cycle.join(' <-> ')}`)
   if (failures.length > 0) {
     for (const failure of failures) console.error(`[imports] FAIL ${failure}`)

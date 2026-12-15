@@ -1,0 +1,46 @@
+{
+  "name": "@dsh-plugin-multi-root-workspace/features",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    "./files": {
+      "types": "./lib/types/files.d.ts",
+      "import": "./lib/files.js"
+    },
+    "./context": {
+      "types": "./lib/types/context.d.ts",
+      "import": "./lib/context.js"
+    },
+    "./worktrees": {
+      "types": "./lib/types/worktrees.d.ts",
+      "import": "./lib/worktrees.js"
+    },
+    "./review": {
+      "types": "./lib/types/review.d.ts",
+      "import": "./lib/review.js"
+    },
+    "./ops": {
+      "types": "./lib/types/ops.d.ts",
+      "import": "./lib/ops.js"
+    },
+    "./remote": {
+      "types": "./lib/types/remote.d.ts",
+      "import": "./lib/remote.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-plugin-multi-root-workspace/application": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/domain": "workspace:*"
+  }
+}

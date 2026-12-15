@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-08
-source_sha256: ef2dda8d4ecdbbfe92d7532a4e84c7863a56db3a51468b20b4b2d79bba29a24e
+source_sha256: c18fabe37e2f03cba59ea26a168891d9e0762693b65da04cdf6db2510d2ae110
 ---
 
 # Development
@@ -20,6 +20,7 @@ This directory holds development, testing, build, and release procedures. It ans
 
 - [Build, test, and release gates](./build-test-release.md): current commands, build/test order, gate responsibilities, and failure handling.
 - [Verification gates](./verification-gates.md): coverage thresholds, grouped collection and merge, import-graph checks, Agent test output, browser suites, and CI lanes.
+- [Stage 6 test facilities](./stage-6-testing.md): platform safety scaffold, real child-process harness, and same-commit foundation evidence gates.
 - [Engineering resource governance](../reference/engineering-resource-governance.md): the task registry, shared resource policy, process/evidence lifecycle, artifact reuse, and baseline gates.
 - [Resource measurement guide](./resource-measurement.md): task scenarios, resource identity, sampling limits, candidate baselines, and regression gates.
 - [Release workflow](./release-workflow.md): release preparation, version bump, tags, npm publishing, and GitHub Release.

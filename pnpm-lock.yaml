@@ -704,6 +704,83 @@ importers:
         specifier: ~4.5.7
         version: 4.5.7(@types/react@19.3.3)(immer@10.2.0)(react@19.3.1)
 
+  packages/adapters:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/application':
+        specifier: workspace:*
+        version: link:../application
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+
+  packages/application:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+
+  packages/authority:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/application':
+        specifier: workspace:*
+        version: link:../application
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+
+  packages/distribution:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/adapters':
+        specifier: workspace:*
+        version: link:../adapters
+      '@dsh-plugin-multi-root-workspace/application':
+        specifier: workspace:*
+        version: link:../application
+      '@dsh-plugin-multi-root-workspace/authority':
+        specifier: workspace:*
+        version: link:../authority
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@dsh-plugin-multi-root-workspace/execution':
+        specifier: workspace:*
+        version: link:../execution
+      '@dsh-plugin-multi-root-workspace/features':
+        specifier: workspace:*
+        version: link:../features
+      '@dsh-plugin-multi-root-workspace/hosts':
+        specifier: workspace:*
+        version: link:../hosts
+
+  packages/domain: {}
+
+  packages/execution:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/application':
+        specifier: workspace:*
+        version: link:../application
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+
+  packages/features:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/application':
+        specifier: workspace:*
+        version: link:../application
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+
+  packages/hosts:
+    dependencies:
+      '@dsh-plugin-multi-root-workspace/application':
+        specifier: workspace:*
+        version: link:../application
+      '@dsh-plugin-multi-root-workspace/domain':
+        specifier: workspace:*
+        version: link:../domain
+
 packages:
 
   '@agentclientprotocol/sdk@1.4.0':
@@ -5552,6 +5629,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:

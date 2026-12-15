@@ -4,6 +4,8 @@ import { pathToFileURL } from 'node:url'
 import { nodeForRelease } from './plan.mjs'
 import { resolveResourcePolicy } from '../lib/resource-policy.mjs'
 import { atomicWriteJson, aggregateTestReports, readTestReport } from '../lib/test-evidence.mjs'
+import { REQUIRED_COMMANDS, verifyFoundationEvidence } from './platform-lanes.mjs'
+import { parseFoundationEvidenceLine } from './check-foundation.mjs'
 
 export const artifactName = ({ os, group }) => `ci-group-${os}-${group}`
 
@@ -83,6 +85,26 @@ export function aggregateResults(plan, sha, reports) {
   }))
 }
 
+/** Every foundation command must have one successful same-commit result. */
+export function verifyFoundationResults(sha, results, evidence = []) {
+  const errors = []
+  const seen = new Set()
+  for (const result of results) {
+    if (!REQUIRED_COMMANDS.includes(result.command)) errors.push(`Unexpected foundation command: ${result.command}`)
+    if (seen.has(result.command)) errors.push(`Duplicate foundation command result: ${result.command}`)
+    seen.add(result.command)
+    if (result.sha !== sha || result.platform !== process.platform || result.status !== 'success') {
+      errors.push(`Unsuccessful or mismatched foundation command: ${result.command}`)
+    }
+  }
+  for (const command of REQUIRED_COMMANDS) if (!seen.has(command)) errors.push(`Missing required command result: ${command}`)
+  for (const item of evidence) {
+    try { verifyFoundationEvidence(item, sha) } catch (error) { errors.push(error.message) }
+  }
+  if (errors.length > 0) throw new Error(errors.join('\n'))
+  return results.length
+}
+
 function readResult(path) {
   const policy = resolveResourcePolicy()
   const size = statSync(path).size
@@ -92,10 +114,14 @@ function readResult(path) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [dir] = process.argv.slice(2)
-  const { CI_MATRIX, GITHUB_SHA, PLAN_RESULT, VERIFY_RESULT, NODE26_RESULT } = process.env
-  if (PLAN_RESULT !== 'success' || VERIFY_RESULT !== 'success' || NODE26_RESULT !== 'success') {
-    throw new Error(`CI jobs must succeed: releases=${PLAN_RESULT} verify=${VERIFY_RESULT} node26=${NODE26_RESULT}`)
+  const { CI_MATRIX, GITHUB_SHA, PLAN_RESULT, VERIFY_RESULT, NODE26_RESULT, PLATFORM_RESULT, CI_FOUNDATION_EVIDENCE } = process.env
+  if (PLAN_RESULT !== 'success' || VERIFY_RESULT !== 'success' || NODE26_RESULT !== 'success' || PLATFORM_RESULT !== 'success') {
+    throw new Error(`CI jobs must succeed: releases=${PLAN_RESULT} verify=${VERIFY_RESULT} node26=${NODE26_RESULT} platform=${PLATFORM_RESULT}`)
   }
+  if (CI_FOUNDATION_EVIDENCE === undefined) throw new Error('Missing required foundation evidence path')
+  const foundation = readResult(CI_FOUNDATION_EVIDENCE)
+  parseFoundationEvidenceLine(readFileSync(CI_FOUNDATION_EVIDENCE, 'utf8').trim())
+  verifyFoundationResults(GITHUB_SHA, Object.entries(foundation.commands ?? {}).map(([command, result]) => ({ command, ...result })), [foundation])
   const plan = JSON.parse(CI_MATRIX).include
   const artifacts = new Map(plan.map(entry => [artifactName(entry), entry]))
   const records = []

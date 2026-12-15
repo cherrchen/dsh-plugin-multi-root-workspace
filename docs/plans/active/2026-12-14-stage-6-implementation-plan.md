@@ -12,9 +12,9 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。本文只规划，不启动；执行须维护者另行授权。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。维护者已授权启动 S6-0；S6-1 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
-5F-F 的计划交付已验收。Stage 6 实施仍为 planned，分期退出、兼容迁移与发布分别验收。
+5F-F 的计划交付已验收。S6-0 工程基础已实施，验收结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
 ## 基线与非目标
 
@@ -61,7 +61,7 @@ acceptance: pending
 
 ### S6-0 交接与退出检查
 
-以下均待实施。证据与路径按[验收模型](./2026-12-14-stage-5f-acceptance-model.md#4-证据合同)执行。
+S6-0 已建立以下设施，阶段结果与限制见[验收报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)。证据与路径按[验收模型](./2026-12-14-stage-5f-acceptance-model.md#4-证据合同)执行。
 
 1. 建立独立运行登记、证据包校验与结果汇总。以夹具验证重试留痕、错身份、缺证、拒绝路径和静态证据隔离。夹具不得计入认证。
 2. 首次移包前接入历史树与目标入口映射，CI 获取可验证的签认树。用迁移、拆分和缺失入口夹具证明检查有效，保留 287 用例及 228 项义务。
@@ -117,4 +117,4 @@ acceptance: pending
 
 ## 收尾
 
-Stage 6 未启动。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；启动须维护者另行授权。
+S6-0 已实施并等待维护者审查；S6-1 未启动。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-1 须维护者另行授权。

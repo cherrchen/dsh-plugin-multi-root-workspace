@@ -1,0 +1,42 @@
+{
+  "name": "@dsh-plugin-multi-root-workspace/hosts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    "./web": {
+      "types": "./lib/types/web.d.ts",
+      "import": "./lib/web.js"
+    },
+    "./desktop": {
+      "types": "./lib/types/desktop.d.ts",
+      "import": "./lib/desktop.js"
+    },
+    "./tui": {
+      "types": "./lib/types/tui.d.ts",
+      "import": "./lib/tui.js"
+    },
+    "./commands": {
+      "types": "./lib/types/commands.d.ts",
+      "import": "./lib/commands.js"
+    },
+    "./settings": {
+      "types": "./lib/types/settings.d.ts",
+      "import": "./lib/settings.js"
+    }
+  },
+  "files": [
+    "lib"
+  ],
+  "packageDocumentation": "Scaffold only: empty package-boundary modules with no product logic.",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-plugin-multi-root-workspace/application": "workspace:*",
+    "@dsh-plugin-multi-root-workspace/domain": "workspace:*"
+  }
+}

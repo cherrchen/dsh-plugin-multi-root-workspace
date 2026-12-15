@@ -26,6 +26,7 @@ const isRecord = value => Array.isArray(value) && value.length === 4
 export function validImportGraphCache(payload) {
   return payload !== null && typeof payload === 'object'
     && payload.version === 1
+    && payload.recordVersion === 3
     && typeof payload.identity === 'string'
     && Array.isArray(payload.records)
     && (payload.hitCount === undefined || (Number.isSafeInteger(payload.hitCount) && payload.hitCount >= 0))
@@ -80,7 +81,7 @@ export function readImportGraphCache(file, maxBytes) {
 export function writeImportGraphCache(file, payload, maxBytes) {
   let temporary
   try {
-    const serialized = `${JSON.stringify({ ...payload, hitCount: payload.hitCount ?? 0, checksum: createHash('sha256').update(JSON.stringify(payload.records)).digest('hex') })}\n`
+    const serialized = `${JSON.stringify({ ...payload, recordVersion: 3, hitCount: payload.hitCount ?? 0, checksum: createHash('sha256').update(JSON.stringify(payload.records)).digest('hex') })}\n`
     if (Buffer.byteLength(serialized) > maxBytes) return false
     mkdirSync(dirname(file), { recursive: true })
     temporary = `${file}.${process.pid}.tmp`

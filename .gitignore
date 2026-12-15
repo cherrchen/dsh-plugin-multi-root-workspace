@@ -152,6 +152,9 @@ vite.config.ts.timestamp-*
 # Root-anchored: `scripts/lib/` is source and must stay tracked.
 /lib/
 
+# Private scaffold package emit (produced by `pnpm workspace:build`).
+/packages/*/lib/
+
 # Local smoke scratch directories (overridable via DSH_SMOKE_HOME)
 .dsh-smoke/
 

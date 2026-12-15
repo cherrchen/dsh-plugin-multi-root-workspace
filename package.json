@@ -128,13 +128,17 @@
   "icon": "./public/multi-root-mark.svg",
   "scripts": {
     "acceptance:check": "node scripts/check-acceptance.mjs",
-    "acceptance:test": "node --test tests/check-acceptance.test.mjs",
+    "acceptance:test": "node --test tests/check-acceptance.test.mjs tests/acceptance-evidence.test.mjs tests/acceptance-matrix.test.mjs tests/entry-migration.test.mjs",
+    "acceptance:evidence": "node scripts/check-acceptance-evidence.mjs",
+    "acceptance:migration": "node scripts/check-entry-migration.mjs",
+    "acceptance:matrix": "node scripts/check-acceptance-matrix.mjs",
     "baseline:multi-environment": "node scripts/probe-multi-environment-baseline.mjs",
     "bench:roots": "node --experimental-transform-types scripts/bench-root-scale.mjs",
     "build": "node scripts/build.mjs",
     "build:types": "node scripts/build-declarations.mjs",
     "bundle": "node scripts/build-bundle.mjs",
     "compat:check": "node scripts/check-dsh-compat.mjs",
+    "coverage:check": "node scripts/check-coverage-map.mjs",
     "docs:check": "node scripts/check-docs.mjs && node scripts/check-docs-format.mjs && node scripts/check-agents.mjs",
     "docs:format:check": "node scripts/check-docs-format.mjs",
     "docs:format:test": "node --test tests/check-docs-format.test.mjs",
@@ -158,6 +162,8 @@
     "test:remote-tree-browser": "node scripts/run-tests.mjs --groups remote-tree-browser",
     "test:watch": "vitest",
     "typecheck": "node scripts/typecheck.mjs",
+    "workspace:check": "node scripts/check-workspace.mjs",
+    "workspace:build": "node scripts/build-workspace.mjs",
     "verify:all": "node scripts/verify-all.mjs",
     "prepare": "node scripts/build.mjs",
     "auto-review:fork": "node scripts/check-auto-review-fork.mjs",
@@ -173,7 +179,12 @@
     "resources:inventory": "node scripts/check-engineering-registry.mjs --inventory",
     "resources:check": "node scripts/check-engineering-registry.mjs",
     "resources:measure": "node scripts/measure-resources.mjs",
-    "resources:gate": "node scripts/check-resource-baseline.mjs"
+    "resources:gate": "node scripts/check-resource-baseline.mjs",
+    "ci:platform-lanes": "node scripts/ci/platform-lanes.mjs",
+    "ci:foundation": "node scripts/ci/check-foundation.mjs",
+    "ci:platform-evidence": "node scripts/ci/check-platform-evidence.mjs",
+    "harness:platform-safety": "node scripts/harness/platform-safety.mjs",
+    "test:stage6-harness": "vitest run tests/engineering/process-harness.spec.ts tests/engineering/port-contract-harness.spec.ts tests/engineering/gate-foundation.spec.ts"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
