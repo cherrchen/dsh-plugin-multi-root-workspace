@@ -127,7 +127,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const records = []
   const reports = []
   for (const [artifact, entry] of artifacts) {
-    const groupDirectory = join(dir, artifact, `group-${entry.group}`)
+    // run-group uploads ci-results with its image directory intact.
+    const groupDirectory = join(dir, artifact, entry.os, `group-${entry.group}`)
     if (!existsSync(groupDirectory)) throw new Error(`Missing CI artifact: ${artifact}`)
     for (const version of entry.versions) {
       const lane = join(groupDirectory, version)

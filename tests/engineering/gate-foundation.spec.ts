@@ -111,7 +111,7 @@ describe('same-commit CI gate fixtures', () => {
     const root = mkdtempSync(join(tmpdir(), 'stage6-gate-'))
     try {
       const { plan, artifact, records, reports } = versionFixtures()
-      const lane = join(root, artifact, 'group-1', '1.0.0')
+      const lane = join(root, artifact, 'ubuntu-latest', 'group-1', '1.0.0')
       mkdirSync(lane, { recursive: true })
       atomicWriteJson(join(lane, 'result.json'), records[0]!.record)
       atomicWriteJson(join(lane, 'vitest-cases.json'), reports[0]!.report)

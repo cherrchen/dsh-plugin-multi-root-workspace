@@ -260,7 +260,7 @@ describe('CI workflow gates', () => {
       const plan = [{ os: 'ubuntu-latest', group: 1, node: '24.22.3', versions: ['1.0.0'] }]
       const sha = 'a'.repeat(40)
       const artifact = artifactName(plan[0]!)
-      const lane = join(root, artifact, 'group-1', '1.0.0')
+      const lane = join(root, artifact, 'ubuntu-latest', 'group-1', '1.0.0')
       mkdirSync(lane, { recursive: true })
       const identity = {
         runId: `${sha}-ubuntu-latest-group-1`, group: '1', scope: 'group', platform: 'linux', version: '1.0.0',
@@ -296,7 +296,7 @@ describe('CI workflow gates', () => {
         commands: Object.fromEntries(REQUIRED_COMMANDS.filter(command => command !== 'coverage:check').map(command => [command, { status: 'success' }])),
       })
       expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow('Missing required command result')
-      const duplicate = join(root, artifact, 'group-1', '1.0.0', 'copy')
+      const duplicate = join(lane, 'copy')
       mkdirSync(duplicate, { recursive: true })
       atomicWriteJson(join(duplicate, 'result.json'), { version: '1.0.0', status: 'success' })
       expect(() => execFileSync(process.execPath, ['scripts/ci/gate.mjs', root], { env, stdio: 'pipe' })).toThrow()
