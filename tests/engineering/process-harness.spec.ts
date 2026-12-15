@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { runLocalBin } from '../../scripts/lib/spawn-child.mjs'
 import { boundedCollector, fixturePath, runCrashPoint, runHarnessChild, runNodeFixture, runRefusalProbe } from '../support/process-harness.ts'
 
 const crash = fixturePath('crash-point.mjs')
 const refusal = fixturePath('refusal-probe.mjs')
 
 describe('owned child process harness', () => {
+  it.runIf(process.platform === 'win32')('resolves the pnpm shim outside the version checkout', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'pnpm fixture '))
+    try {
+      const result = await runLocalBin('pnpm', ['--version'], { cwd })
+      assert.equal(result.code, 0)
+      assert.ok(result.ownedPid > 0)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('truncates output by bytes without splitting UTF-8 code points', () => {
     const collector = boundedCollector(5)
     collector.write(Buffer.from('é'))

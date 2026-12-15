@@ -249,12 +249,18 @@ public static class DshJob {
 '@
 $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $arguments = ($request.args | ForEach-Object { [DshJob]::Quote([string]$_) }) -join ' '
-if ($request.shell -and [string]$request.command -match '^(pnpm|.+\.cmd)$') {
+$command = [string]$request.command
+if ($request.shell -and $command -eq 'pnpm') {
+  # The pnpm shim locates its CLI relative to %~dp0. A quoted bare name
+  # resolves that directory against the isolated checkout on Windows.
+  $command = (Get-Command pnpm -CommandType Application -ErrorAction Stop).Source
+}
+if ($request.shell -and $command -match '\.cmd$') {
   $executable = [string]$env:ComSpec
   # /s strips the outer quotes. Keep the command path separately quoted.
-  $arguments = '/d /s /c ""' + [string]$request.command + '" ' + $arguments + '"'
+  $arguments = '/d /s /c ""' + $command + '" ' + $arguments + '"'
 } else {
-  $executable = [string]$request.command
+  $executable = $command
 }
 if ($null -ne $request.env) {
   foreach ($property in $request.env.PSObject.Properties) {
