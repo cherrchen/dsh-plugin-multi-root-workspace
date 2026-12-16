@@ -46,3 +46,32 @@ jobs:
           name: authority-runtime-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
           path: runtime-results
           if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run NTFS Authority fixtures
+        shell: bash
+        run: |
+          mkdir -p runtime-results
+          git rev-parse HEAD HEAD^{tree} > runtime-results/identity.txt
+          node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
+          pnpm exec vitest run tests/integration/windows-authority.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/windows.json
+          node scripts/ci/check-authority-runtime.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: authority-runtime-Windows-${{ github.sha }}-${{ github.run_attempt }}
+          path: runtime-results
+          if-no-files-found: error

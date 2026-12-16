@@ -66,7 +66,7 @@ date: 2026-12-16
 ## 兼容性与限制
 
 - **生产入口未替换。** 本页所有入口位于私有包，根包 `exports`、`main/types`、DSH 兼容矩阵与现有 `src/` 运行时未变；S6-2 不构成生产启用或发布。
-- **平台范围。** Linux 仅尝试 ext4。在同一 mount namespace 以 mount ID 定位设备，核对受信 udev 唯一 UUID、块设备与原路径的完整 export handle。mount ID 不进入持久摘要。缺少这些证据时拒绝。Windows 介质、IPC 与物理身份尚未完成。
+- **平台范围。** Linux 仅尝试 ext4。在同一 mount namespace 以 mount ID 定位设备，核对受信 udev 唯一 UUID、块设备与原路径的完整 export handle。mount ID 不进入持久摘要。缺少这些证据时拒绝。Windows x64 的受保护布局限固定 NTFS 卷。[windows.ts](../../packages/adapters/src/platform/windows.ts) 以当前 SID 的受保护 DACL 创建目录和文件，固定父目录句柄并核验 reparse、链接数及 FileIdInfo。Lease 独占打开已有文件，SQLite 只使用预建介质并检查 sidecar。Windows IPC 与物理身份仍待验证。
 - **严格 peer 正例与宿主限制。** 本实施会话的进程受 Seatbelt 限制，严格非受限同用户正向认证无法在本机执行，标为 `NOT_RUN`；受限对端拒绝、真实可达同用户子进程（显式非严格测试模式）、MAC/seq/过载负向路径实际运行。非受限 CI/终端需单独复核。
 - **未接线范围。** Owner 通用协议目前对 `fork/rebind/remote-bind` 变更种类与 SSH `Env` 准入返回 `capability-unsupported`；Profile Copy/Rename/Rebind 与迁移状态机以独立模块实现并由真实 SQLite 测试覆盖，完整 Host 旅程、受控安装/旧版 Host 与四维回退切换留待 S6-6。执行效果、Host 生命周期与远端业务分别留待 S6-3、S6-4、S6-5。
 - **风险域与退役。** 登记缩小使用范围或移除路由时，`sealed` 必须精确覆盖旧域。退役可通过 `keys` 选择域，剩余域保留原版本，全部结束才记录退役证明。仅含 ordered 路由的域也要提供空本地路由清单的封印。行版本作为持续高水位，重加分配更高版本。未登记 grant/both 域不能取得该工作区准入。实际 DSH 撤防未接线。

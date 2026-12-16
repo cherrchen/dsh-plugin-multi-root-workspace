@@ -531,7 +531,7 @@ describe('protected Store creation', () => {
 
   it('returns capability-missing for Windows or cross-platform creation without creating paths', withFixture('create-capability', async (fixture) => {
     const windows = process.platform === 'win32'
-      ? await prepareProtectedStore({ root: fixture.root, store: fixture.store })
+      ? await prepareProtectedStore({ root: fixture.root, store: fixture.store, platform: 'darwin' })
       : await prepareProtectedStore({ root: fixture.root, store: fixture.store, platform: 'win32' })
     const windowsMessage = expectFailure(windows, 'capability-missing')
     expect(windowsMessage).toMatch(/Windows|NOT_RUN/)

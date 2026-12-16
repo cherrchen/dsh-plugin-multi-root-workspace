@@ -9,10 +9,13 @@ assert.equal(commit, process.env.GITHUB_SHA)
 assert.equal(commit, git('HEAD'))
 assert.equal(tree, git('HEAD^{tree}'))
 assert.deepEqual(JSON.parse(runtime), [process.platform, process.arch, process.version])
-assert.ok(['linux', 'darwin'].includes(process.platform))
-const report = JSON.parse(readFileSync('runtime-results/posix.json', 'utf8'))
+assert.ok(['linux', 'darwin', 'win32'].includes(process.platform))
+const report = JSON.parse(readFileSync(process.platform === 'win32' ? 'runtime-results/windows.json' : 'runtime-results/posix.json', 'utf8'))
 assert.equal(report.success, true)
-const required = [
+const required = process.platform === 'win32' ? [
+  ['windows-authority', 'creates private media and detects an added hard link'],
+  ['windows-authority', 'excludes concurrent holders and verifies SQLite sidecars through recovery and reopen'],
+] : [
   ['platform-lease', 'elects one holder across real OS processes and refuses a child blocker'],
   ['platform-creation', 'creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask'],
   ['physical-identity', process.platform === 'linux'
@@ -23,7 +26,7 @@ const required = [
   ['migration', 'seals an imported Store through Owner confirmation, consumption and receipt lookup'],
 ]
 for (const [file, title] of required) {
-  const suites = report.testResults.filter(suite => suite.name.endsWith('/tests/integration/' + file + '.spec.ts'))
+  const suites = report.testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/tests/integration/' + file + '.spec.ts'))
   assert.equal(suites.length, 1, file)
   const results = suites[0].assertionResults.filter(test => test.title === title)
   assert.deepEqual(results.map(test => test.status), ['passed'], title)

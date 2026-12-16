@@ -7,6 +7,7 @@
  * header/schema verification shared with the per-Store registry database.
  */
 
+import { verifyWindowsObject } from '../platform/windows.ts'
 import {
   closeSync,
   constants,
@@ -211,6 +212,7 @@ function verifyPosixStats(stats: Stats, label: string, expectDirectory: boolean)
  * @returns True when the directory is acceptable.
  */
 export function verifyPrivateDirectory(directory: string): Result<true> {
+  if (process.platform === 'win32') return verifyWindowsObject(directory, true)
   let stats: Stats
   try {
     stats = lstatSync(directory)
@@ -232,8 +234,10 @@ export function verifyPrivateDirectory(directory: string): Result<true> {
  * @returns True when the directory exists and is private.
  */
 export function ensurePrivateDirectory(directory: string, platform: Platform): Result<true> {
+  if (platform !== process.platform) return fail('capability-missing', 'cross-platform storage unavailable')
   if (platform === 'win32') {
-    return fail('capability-missing', 'private directory verification is not implemented for win32 in this adapter')
+    if (!pathExists(directory)) return fail('capability-missing', 'Windows requires pre-created protected media')
+    return verifyPrivateDirectory(directory)
   }
   const exists = pathExists(directory)
   if (!exists) {
@@ -263,6 +267,10 @@ export function verifyPrivateFile(path: string, allowMissing: boolean): Result<'
         : fail('store-file-unsafe', `private file is missing: ${path}`)
     }
     return fail('store-file-unsafe', `cannot inspect ${path}: ${sqliteErrorText(error)}`)
+  }
+  if (process.platform === 'win32') {
+    const verified = verifyWindowsObject(path, false)
+    return verified.ok ? ok('present') : verified
   }
   const checked = verifyPosixStats(stats, `file ${path}`, false)
   if (!checked.ok) return checked
@@ -473,7 +481,7 @@ function classifyDatabaseError(error: unknown, label: string): Result<never> {
 export async function openPrivateDatabase(
   options: OpenPrivateDatabaseOptions,
 ): Promise<Result<OpenedPrivateDatabase>> {
-  if (options.platform === 'win32') {
+  if (options.platform !== process.platform) {
     return fail('capability-missing', 'private SQLite file verification is not implemented for win32 in this adapter')
   }
   const directoryCheck = ensurePrivateDirectory(dirname(options.path), options.platform)
@@ -484,6 +492,7 @@ export async function openPrivateDatabase(
   if (!existed && !options.createIfMissing) {
     return fail(options.missingCode, options.missingMessage)
   }
+  if (!existed && process.platform === 'win32') return fail('capability-missing', 'protected database missing')
   if (!existed) {
     const created = ensurePrivateDatabaseFile(options.path)
     if (!created.ok) return created
@@ -722,7 +731,7 @@ export class SqliteIdentityIndex implements IdentityIndex {
    */
   static async open(options: OpenSqliteIdentityIndexOptions): Promise<Result<SqliteIdentityIndex>> {
     const platform = resolveAdapterPlatform(options.platform)
-    if (platform === 'win32') {
+    if (platform !== process.platform) {
       return fail('capability-missing', 'private identity index files are not supported on win32 in this adapter')
     }
     const directory = ensurePrivateDirectory(options.identityDirectory, platform)

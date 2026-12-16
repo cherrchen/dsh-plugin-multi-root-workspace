@@ -83,8 +83,8 @@ export type PlatformFeatureAvailability = {
 const PLATFORM_FEATURES: readonly PlatformFeature[] = ['store-lease', 'protected-store', 'physical-identity']
 
 const WINDOWS_REASONS: Readonly<Record<PlatformFeature, string>> = {
-  'store-lease': 'Windows Store lease requires a kernel-exclusive file handle; this adapter does not implement or verify one (Windows NOT_RUN)',
-  'protected-store': 'Windows protected DACL creation is not implemented; POSIX mode checks are never used to imitate it (Windows NOT_RUN)',
+  'store-lease': 'Windows lease requires a verified local NTFS file (per-path probe, NOT_RUN)',
+  'protected-store': 'Windows requires Win64, local NTFS and verified private ACLs (per-path probe, NOT_RUN)',
   'physical-identity': 'Windows Volume GUID, FileIdInfo and reparse evidence are not implemented (Windows NOT_RUN)',
 }
 

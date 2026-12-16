@@ -2254,8 +2254,8 @@ export class SqliteRegistryStore implements AuthorityStore {
  */
 export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<Result<SqliteRegistryStore>> {
   const platform = resolveAdapterPlatform(options.platform)
-  if (platform === 'win32') {
-    return fail('capability-missing', 'private SQLite registry storage is not implemented for win32 in this adapter')
+  if (platform !== process.platform) {
+    return fail('capability-missing', 'cross-platform registry storage unavailable')
   }
   if (!isShortIdentifier(options.store)) return fail('store-incompatible', 'StoreId must be a non-empty lossless identifier')
   const directory = ensurePrivateDirectory(options.directory, platform)

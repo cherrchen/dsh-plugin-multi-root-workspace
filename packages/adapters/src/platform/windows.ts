@@ -1,0 +1,249 @@
+/** Win64 private NTFS objects. Keep non-share-delete directory handles until the operation ends. */
+import { randomBytes } from 'node:crypto'
+import { lstatSync, readdirSync } from 'node:fs'
+import { basename, dirname, join, parse, resolve, sep } from 'node:path'
+import { fail, ok, type Lease, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { ProtectedStorePaths } from './protected-store.ts'
+import { loadHostKoffiSync } from './koffi.ts'
+import { describeError } from './shared.ts'
+
+const ptr = (b: Buffer) => Number(b.readBigUInt64LE())
+const wide = (s: string) => Buffer.from(s + '\0', 'utf16le')
+const required = (value: number, label: string) => {
+  if (!value || value === -1) throw new Error('Windows ' + label + ' failed')
+  return value
+}
+
+/** Load the Win64 kernel and security APIs from the host runtime. */
+export function windowsNative() {
+  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Win64 required')
+  const koffi = loadHostKoffiSync() as unknown as {
+    load(path: string): { func(prototype: string): (...args: (number | Buffer | null)[]) => number }
+    decode(address: number, type: string, length: number): string
+  }
+  const kernel = koffi.load('kernel32.dll')
+  const security = koffi.load('advapi32.dll')
+  const k = (p: string) => kernel.func(p)
+  const a = (p: string) => security.func(p)
+  const close = k('int CloseHandle(intptr)')
+  const free = k('intptr LocalFree(intptr)')
+  const error = k('uint GetLastError()')
+  const create = k('intptr CreateFileW(void *, uint, uint, void *, uint, uint, intptr)')
+  const attributes = k('int GetFileInformationByHandleEx(intptr, int, void *, uint)')
+  const getSecurity = a('uint GetSecurityInfo(intptr, int, uint, void *, void *, void *, void *, void *)')
+  const toText = a('int ConvertSecurityDescriptorToStringSecurityDescriptorW(intptr, uint, uint, void *, void *)')
+  const fromText = a('int ConvertStringSecurityDescriptorToSecurityDescriptorW(void *, uint, void *, void *)')
+  const sidText = a('int ConvertSidToStringSidW(intptr, void *)')
+  const openToken = a('int OpenProcessToken(intptr, uint, void *)')
+  const info = a('int GetTokenInformation(intptr, int, void *, uint, void *)')
+  const restricted = a('int IsTokenRestricted(intptr)')
+  function text(output: Buffer): string {
+    const address = ptr(output)
+    try { return koffi.decode(address, 'char16_t', -1) } finally { free(address) }
+  }
+  function tokenSid(token: number): string {
+    const data = Buffer.alloc(65536)
+    const size = Buffer.alloc(4)
+    const result = Buffer.alloc(8)
+    if (restricted(token)) throw new Error('restricted token')
+    required(info(token, 29, data, data.length, size), 'app container')
+    if (data.readUInt32LE()) throw new Error('app container token')
+    required(info(token, 1, data, data.length, size), 'token user')
+    required(sidText(ptr(data), result), 'token SID')
+    return text(result)
+  }
+  function user(processHandle: number) {
+    const handle = Buffer.alloc(8)
+    required(openToken(processHandle, 8, handle), 'process token')
+    try { return tokenSid(ptr(handle)) } finally { close(ptr(handle)) }
+  }
+  const sid = user(-1)
+  function descriptor<T>(dir: boolean, fn: (sa: Buffer) => T): T {
+    const out = Buffer.alloc(8)
+    required(fromText(wide('O:' + sid + 'D:P(A;' + (dir ? 'OICI' : '') + ';FA;;;' + sid + ')'), 1, out, null), 'descriptor')
+    const sa = Buffer.alloc(24)
+    sa.writeUInt32LE(24)
+    out.copy(sa, 8)
+    try { return fn(sa) } finally { free(ptr(out)) }
+  }
+  function inspect(handle: number, dir: boolean, privateObject: boolean, sidecar = false) {
+    const tag = Buffer.alloc(8)
+    const standard = Buffer.alloc(24)
+    const identity = Buffer.alloc(24)
+    required(attributes(handle, 9, tag, tag.length), 'attribute tag')
+    required(attributes(handle, 1, standard, standard.length), 'standard information')
+    required(attributes(handle, 18, identity, identity.length), 'FileIdInfo')
+    if (tag.readUInt32LE() & 0x400 || tag.readUInt32LE(4) || standard[20] || !!standard[21] !== dir ||
+      !dir && standard.readUInt32LE(16) !== 1 || identity.subarray(8).every(byte => !byte)) throw new Error('unsafe Windows object')
+    if (privateObject) {
+      const sd = Buffer.alloc(8)
+      const out = Buffer.alloc(8)
+      if (getSecurity(handle, 1, 5, null, null, null, null, sd)) throw new Error('Windows owner/DACL unavailable')
+      try {
+        required(toText(ptr(sd), 1, 5, out, null), 'DACL inspection')
+        const acl = text(out)
+        const prefix = 'O:' + sid + 'D:'
+        const expected = dir ? 'P(A;OICI;FA;;;' + sid + ')' : 'P(A;;FA;;;' + sid + ')'
+        const inherited = '(A;ID;FA;;;' + sid + ')'
+        if (acl !== prefix + expected && !(sidecar && (acl === prefix + 'AI' + inherited || acl === prefix + inherited))) {
+          throw new Error('unexpected Windows owner or DACL')
+        }
+      } finally { free(ptr(sd)) }
+    }
+    return identity.toString('hex')
+  }
+  function open(path: string, dir: boolean, access = 0x20080, share = 3) {
+    const handle = create(wide(path), access, share, null, 3, dir ? 0x2200000 : 0x200000, 0)
+    if (handle === -1) throw new Error('Windows open failed ' + error())
+    return handle
+  }
+  function pin(path: string, handles: number[], privateRoot?: string) {
+    if (!/^[A-Za-z]:\\/u.test(path) || resolve(path) !== path || path.slice(2).includes(':') || [...path].some(ch => ch.charCodeAt(0) < 32)) throw new Error('local drive required')
+    let current = parse(path).root
+    const volume = wide(current)
+    const fs = Buffer.alloc(64)
+    if (k('uint GetDriveTypeW(void *)')(volume) !== 3 ||
+        !k('int GetVolumeInformationW(void *, void *, uint, void *, void *, void *, void *, uint)')(volume, null, 0, null, null, null, fs, 32) ||
+        fs.toString('utf16le').split('\0')[0] !== 'NTFS') throw new Error('fixed NTFS volume required')
+    for (const part of ['', ...path.slice(current.length).split(sep).filter(Boolean)]) {
+      if (/[. ]$/u.test(part)) throw new Error('ambiguous path component')
+      current = join(current, part)
+      const handle = open(current, true)
+      handles.push(handle)
+      inspect(handle, true, current === privateRoot)
+    }
+    return handles.at(-1)!
+  }
+  return { k, a, user, tokenSid, sid, open, create, inspect, descriptor, pin, error, close }
+}
+
+type Win = ReturnType<typeof windowsNative>
+
+function scoped<T>(fn: (win: Win, handles: number[]) => T): Result<T> {
+  try {
+    const win = windowsNative()
+    const handles: number[] = []
+    try { return ok(fn(win, handles)) } finally { for (const h of handles.reverse()) win.close(h) }
+  } catch (error) { return fail('store-path-unsafe', describeError(error)) }
+}
+
+function verifyFile(win: Win, path: string) {
+  const handle = win.open(path, false)
+  try { return win.inspect(handle, false, true, /-(?:wal|shm|journal)$/u.test(path)) } finally { win.close(handle) }
+}
+
+/** Recheck a private SQLite object before or after a driver operation. */
+export function verifyWindowsObject(path: string, directory: boolean): Result<true> {
+  return scoped((win, handles) => {
+    const parent = directory ? path : dirname(path)
+    win.pin(parent, handles, parent)
+    if (!directory) verifyFile(win, path)
+    return true as const
+  })
+}
+
+function exists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+}
+
+/** Create or verify the fixed Store and identity layout on local NTFS. */
+export function windowsLayout(paths: ProtectedStorePaths, create: boolean): Result<true> {
+  return scoped((win, handles) => {
+    const root = dirname(paths.identityDirectory)
+    const stores = dirname(paths.directory)
+    win.pin(dirname(root), handles)
+    const fresh = new Set<string>()
+    const mkdir = win.k('int CreateDirectoryW(void *, void *)')
+    for (const path of [root, paths.identityDirectory, stores, paths.directory]) {
+      if (create && !exists(path)) {
+        if (path === paths.identityDirectory && exists(stores)) throw new Error('missing identity directory')
+        win.descriptor(true, sa => required(mkdir(wide(path), sa), 'private directory creation'))
+        fresh.add(path)
+      }
+      const handle = win.open(path, true)
+      handles.push(handle)
+      win.inspect(handle, true, true)
+    }
+    for (const name of readdirSync(stores)) {
+      if (!/^store-[a-f0-9]{64}$/u.test(name)) throw new Error('unexpected Store directory')
+      const h = win.open(join(stores, name), true)
+      try { win.inspect(h, true, true) } finally { win.close(h) }
+    }
+    const files = [paths.identityDatabase, paths.installKey, paths.database, paths.lease]
+    for (const dir of [paths.identityDirectory, paths.directory]) {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name)
+        if (files.includes(path)) continue
+        if (!/^(?:registry|identity)\.sqlite-(?:wal|shm|journal)$/u.test(name) ||
+          !files.includes(path.replace(/-(?:wal|shm|journal)$/u, ''))) throw new Error('unexpected Store file')
+        verifyFile(win, path)
+      }
+    }
+    for (const path of files) {
+      if (fresh.has(dirname(path))) {
+        const h = win.descriptor(false, sa => required(win.create(wide(path), 0xc0000000, 0, sa, 1, 0x200000, 0), 'exclusive file creation'))
+        try {
+          win.inspect(h, false, true)
+          if (path === paths.installKey) {
+            const written = Buffer.alloc(4)
+            required(win.k('int WriteFile(intptr, void *, uint, void *, void *)')(h, randomBytes(32), 32, written, null), 'install key creation')
+            if (written.readUInt32LE() !== 32) throw new Error('short key write')
+          }
+          required(win.k('int FlushFileBuffers(intptr)')(h), 'flush')
+        } finally { win.close(h) }
+      }
+      verifyFile(win, path)
+    }
+    if (lstatSync(paths.installKey).size !== 32) throw new Error('incorrect installation key size')
+    return true as const
+  })
+}
+
+/** Hold the lease file with no permitted sharing, including delete sharing. */
+export function windowsLease(path: string, identity: Pick<Lease, 'store' | 'ownerInstance' | 'leaseNonce'>): Result<Lease> {
+  const result = scoped((win, handles) => {
+    win.pin(dirname(path), handles, dirname(path))
+    const h = win.create(wide(path), 0xc0000000, 0, null, 3, 0x200000, 0)
+    if (h === -1) return win.error() === 32 ? 'busy' : 'unavailable'
+    try {
+      const id = win.inspect(h, false, true)
+      const parents = handles.splice(0)
+      let held = true
+      return {
+        ...identity,
+        assertHeld(): Result<true> {
+          try {
+            if (held && win.inspect(h, false, true) === id) return ok(true)
+          } catch { /* cannot establish continuity */ }
+          return fail('lease-lost', 'the Windows Store handle is unavailable')
+        },
+        async dispose() {
+          if (!held) return
+          held = false
+          win.close(h)
+          for (const parent of parents.reverse()) win.close(parent)
+        },
+      }
+    } catch (error) { win.close(h); throw error }
+  })
+  if (!result.ok) return result
+  if (result.value === 'busy') return fail('registry-contended', 'another Windows Store holder is active')
+  if (result.value === 'unavailable') return fail('capability-missing', 'Windows requires a prepared private lease')
+  return ok(result.value)
+}
+
+/** Read a verified installation key while holding the parent directory. */
+export function windowsKey(path: string): Result<Buffer> {
+  return scoped((win, handles) => {
+    if (basename(path) !== 'install.key') throw new Error('invalid installation key name')
+    win.pin(dirname(path), handles, dirname(path))
+    const h = win.open(path, false, 0x80000000, 1)
+    handles.push(h)
+    win.inspect(h, false, true)
+    const bytes = Buffer.alloc(33)
+    const count = Buffer.alloc(4)
+    required(win.k('int ReadFile(intptr, void *, uint, void *, void *)')(h, bytes, 33, count, null), 'key read')
+    if (count.readUInt32LE() !== 32) throw new Error('invalid key size')
+    return bytes.subarray(0, 32)
+  })
+}

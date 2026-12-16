@@ -6,14 +6,13 @@
  * O_CREAT|O_EXCL|O_NOFOLLOW, then fsynced with their parents. The parent never
  * changes its own umask. Verification rejects symlinks, hard links, foreign
  * owners, widened modes, ACL widening on Darwin and replaceable ancestors, and
- * fails closed on partial or mixed layouts without chmod or repair. Windows
- * returns an honest capability-missing because no protected DACL creation is
- * implemented.
+ * fails closed on partial or mixed layouts without chmod or repair. Windows uses creation-time protected security descriptors.
  *
  * @module @dsh-plugin-multi-root-workspace/adapters/platform/protected-store
  */
 
 import { createRequire } from 'node:module'
+import { windowsKey, windowsLayout } from './windows.ts'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -131,7 +130,7 @@ export function protectedStorePaths(options: ProtectedStorePathOptions): Protect
   if (typeof options.store !== 'string' || options.store.length === 0) {
     throw new Error('protected StoreId must be a non-empty string')
   }
-  const root = canonicalExistingPrefix(requested)
+  const root = process.platform === 'win32' ? requested : canonicalExistingPrefix(requested)
   const digest = createHash('sha256').update(options.store, 'utf8').digest('hex')
   const directory = join(root, PROTECTED_STORE_LAYOUT.storesDirectory, PROTECTED_STORE_LAYOUT.storeDirectoryPrefix + digest)
   const identityDirectory = join(root, PROTECTED_STORE_LAYOUT.identityDirectory)
@@ -474,6 +473,7 @@ function verifyLayout(paths: ProtectedStorePaths, expectedUid: number, allowMiss
  * @returns ok(true), or a structured denial naming the unsafe or missing path.
  */
 export function verifyProtectedStore(paths: ProtectedStorePaths): Result<true> {
+  if (process.platform === 'win32') return layoutOf(paths) ? windowsLayout(paths, false) : fail('store-path-unsafe', 'invalid layout')
   const expectedUid = process.getuid?.()
   if (expectedUid === undefined) {
     return fail(PLATFORM_ERROR_CODES.capabilityMissing, 'POSIX uid is unavailable in this process')
@@ -862,10 +862,11 @@ export async function prepareProtectedStore(options: ProtectedStoreOptions): Pro
   const platform = resolveHostPlatform(options.platform)
   if (!platform.ok) return platform
   if (platform.value === 'win32') {
-    return fail(
-      PLATFORM_ERROR_CODES.capabilityMissing,
-      'Windows protected DACL creation is not implemented; POSIX mode checks are never used to imitate it (Windows NOT_RUN)',
-    )
+    try {
+      const paths = protectedStorePaths(options)
+      const verified = windowsLayout(paths, true)
+      return verified.ok ? ok(paths) : verified
+    } catch (error) { return fail('store-path-unsafe', describeError(error)) }
   }
   const expectedUid = process.getuid?.()
   if (expectedUid === undefined) {
@@ -904,6 +905,7 @@ export async function prepareProtectedStore(options: ProtectedStoreOptions): Pro
  * @returns a 32-byte buffer, or a structured denial.
  */
 export function readInstallKey(path: string): Result<Buffer> {
+  if (process.platform === 'win32') return windowsKey(path)
   const expectedUid = process.getuid?.()
   if (expectedUid === undefined) {
     return fail(PLATFORM_ERROR_CODES.capabilityMissing, 'POSIX uid is unavailable in this process')

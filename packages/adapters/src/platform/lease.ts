@@ -7,8 +7,7 @@
  * must still be the one the configured path names, otherwise the opener retries
  * a bounded number of times. Contention fails closed as registry-contended;
  * there is no timeout, heartbeat or PID stealing. Releasing closes the
- * descriptor, which drops the kernel lock. Windows returns an honest
- * capability-missing because no kernel-exclusive handle is implemented.
+ * descriptor, which drops the kernel lock. Windows holds a non-inheritable share-zero handle on prepared NTFS media.
  *
  * @module @dsh-plugin-multi-root-workspace/adapters/platform/lease
  */
@@ -21,6 +20,7 @@ import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
 import type { AuthorityLease, Budget, Lease, Result, Task } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Hash, Id, Platform, Profile, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import { windowsLease } from './windows.ts'
 import { darwinAclWidening } from './acl.ts'
 import {
   describeError,
@@ -438,10 +438,11 @@ export class PlatformLeaseProvider implements AuthorityLease {
     const platform = resolveHostPlatform(this.platform)
     if (!platform.ok) return platform
     if (platform.value === 'win32') {
-      return fail(
-        PLATFORM_ERROR_CODES.capabilityMissing,
-        'Windows Store lease requires a kernel-exclusive handle held without share-delete; this adapter does not implement one (Windows NOT_RUN)',
-      )
+      return windowsLease(this.leaseFile, {
+        store: this.store,
+        ownerInstance: this.fixedOwnerInstance ?? this.id?.() ?? randomOwnerInstance(),
+        leaseNonce: this.fixedLeaseNonce ?? randomLeaseNonce(),
+      })
     }
     const expectedUid = process.getuid?.()
     if (expectedUid === undefined) {

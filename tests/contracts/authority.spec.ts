@@ -1,3 +1,4 @@
+import * as refs from '../../packages/authority/src/references.ts'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import type {
@@ -28,6 +29,7 @@ import type {
 import { LocalReferenceTable as ReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import {
+  acceptBarrier, markBarrierCommitted, recordBlocked, resumeBarrier,
   admittedHostRun,
   computeRoster,
   createBarrierRegistry,
@@ -62,6 +64,7 @@ import {
 } from '../../packages/authority/src/protocol.ts'
 import { createStoreQueue, QueueClosedError, QueueReentrancyError } from '../../packages/authority/src/queue.ts'
 import {
+  bumpAvailability, pendingRestoreEntries, isCanonicalSelectionOrder, restoreBoundary,
   createAuthorityState,
   decorateAggregates,
   noteAvailability,
@@ -589,6 +592,41 @@ describe('S6-2 Authority shared logic', () => {
         selection,
         effects: { grants: [{ key: keyOf(), member: asId('m1'), incarnation: asId('inc-1'), grantEpoch: asU64('4') }] },
       })
+      const grant = doc.effects.grants[0]!
+      const corrupt = [
+        null, { ...doc, plan: null }, { ...doc, payload: null }, { ...doc, effects: null },
+        { ...doc, effects: {} }, { ...doc, selection: null }, { ...doc, selection: { kind: 'restore', members: [null] } },
+        ...[{ id: '' }, { digest: '' }, { version: {} }].map(fields => ({ ...doc, plan: { ...plan, ...fields } })),
+        ...[{ key: null }, { operation: 'unknown' }, { target: '' }].map(fields => ({ ...doc, payload: { ...payload, ...fields } })),
+        ...[null, {}, ...[{ member: '' }, { incarnation: '' }, { grantEpoch: '01' }, { availabilityEpoch: '-1' }]
+          .map(fields => ({ ...grant, ...fields }))].map(item => ({ ...doc, effects: { grants: [item] } })),
+      ]
+      for (const invalid of corrupt) {
+        expect(parseExecutionDocument(JSON.stringify(invalid))).toMatchObject({ ok: false, error: { code: 'store-corrupt' } })
+      }
+      expect(isCanonicalSelectionOrder(selection)).toBe(true)
+      expect(isCanonicalSelectionOrder({ ...selection, members: [...selection.members].reverse() })).toBe(false)
+      expect(restoreBoundary(selection)).toBe(selectionBoundaryOf(selection))
+      const clone = refs.clonePlan(plan)
+      expect(clone).toEqual(plan)
+      expect(clone.version).not.toBe(plan.version)
+      expect(clone.summary).not.toBe(plan.summary)
+      expect(refs.cloneBoundSelection(selection)).toEqual(selection)
+      expect(refs.cloneBoundSelection(selection)).not.toBe(selection)
+      const migration = { kind: 'migrate' as const, op: plan.id, sourceDigest: plan.digest }
+      expect(refs.cloneBoundSelection(migration)).toEqual(migration)
+      const member = refs.idOf('m1')
+      const edits: RootEdit[] = [
+        { kind: 'alias', member, alias: 'new' }, { kind: 'alias-id', member, aliasId: 'new-id' },
+        { kind: 'skills', member, skillsEnabled: false }, { kind: 'order', member, before: null },
+      ]
+      for (const edit of edits) {
+        expect(refs.cloneRootEdit(edit)).toEqual(edit)
+        expect(refs.cloneRootEdit(edit)).not.toBe(edit)
+      }
+      expect(targetOf({ kind: 'remove', member, origin: payload.origin })).toBe(refs.memberTarget(member))
+      expect(targetOf({ kind: 'add', candidate: payload.target, access: 'read-only', origin: payload.origin })).toBe(payload.target)
+      expect(targetOf({ kind: 'skills', edit: payload.target, origin: payload.origin })).toBe(payload.target)
       const encoded = encodeExecutionDocument(doc)
       const parsed = parseExecutionDocument(encoded)
       expect(parsed.ok).toBe(true)
@@ -740,6 +778,11 @@ describe('S6-2 Authority shared logic', () => {
       expect(restored.ok).toBe(true)
       if (!restored.ok) throw new Error('restored state failed')
       const memberKey = key.store + '\u0000' + key.primarySpelling + '\u0000m1'
+      expect(refs.memberCacheKey(key, asId('m1'))).toBe(memberKey)
+      expect(pendingRestoreEntries(restored.value, key, { kind: 'restore', members: [{ member: asId('m1'), access: 'read-write' }] }))
+        .toMatchObject({ ok: false, error: { code: 'revive-target-changed' } })
+      expect(bumpAvailability(restored.value, key, asId('unseen'))).toBe('1')
+      expect(bumpAvailability(restored.value, key, asId('unseen'))).toBe('2')
       expect(restored.value.pending.size).toBe(0)
       expect(restored.value.restored.get(memberKey)).toBe('inc-2')
       expect(restored.value.currentTerm.get(memberKey)?.grantEpoch).toBe('2')
@@ -928,6 +971,31 @@ describe('S6-2 Authority shared logic', () => {
       }
     })
 
+    it('isolates registration scopes and fences stale versions at retirement', () => {
+      const register = (domains: AdmissionDomain[], existing: HostRunRecord | null = null) =>
+        planRegistration({ registration: registrationOf(profile, domains, existing?.version ?? ZERO_U64),
+          connectionHostRun: profile.run, profile, meta, existing })
+      const first = register([domain()])
+      if (!first.ok) throw new Error(first.error.code)
+      const row = first.value.record
+      const old = row.domains[0]!
+      for (const invalid of [
+        [domain(), domain()], [domain(), domain({ key: keyOf('/other') })],
+        [domain({ key: { ...key, store: 'foreign' as Key['store'] } })],
+        [domain({ routes: [...old.routes, ...old.routes] })], [old],
+      ]) expect(register(invalid).ok).toBe(false)
+      expect(register([domain()], row).ok).toBe(false)
+      expect(register([{ ...old, scope: fakeHash('other') }], row).ok).toBe(false)
+      expect(register([old], { ...row, phase: 'retired' }).ok).toBe(false)
+      expect(register([old], { ...row, version: ZERO_U64 }).ok).toBe(false)
+      const full = { ...row, version: asU64('9223372036854775807') }
+      expect(register([old], full)).toMatchObject({ error: { code: 'counter-overflow' } })
+      const retire = (existing: HostRunRecord | null, version = row.version) =>
+        planRetirement({ existing, connectionHostRun: profile.run, retirement: { version, sealed: [], retirement: fakeHash('end') } })
+      for (const result of [retire(null), retire({ ...row, run: asId('other') }), retire({ ...row, phase: 'retired' }),
+        retire(row, ZERO_U64), retire({ ...row, bindingDigest: null }), retire(full, full.version)]) expect(result.ok).toBe(false)
+    })
+
     it('recomputes barrier rosters from registered domains and rejects stale barriers', () => {
       const first = planRegistration({ registration: registrationOf(profile, [domain()]), connectionHostRun: profile.run, profile, meta, existing: null })
       if (!first.ok) throw new Error('registration failed')
@@ -945,6 +1013,44 @@ describe('S6-2 Authority shared logic', () => {
         roster,
         binding: first.value.record.bindingDigest!,
       }
+      const input = { gen: meta.gen, meta, hostRuns, connectionHostRun: profile.run, channelId: asId('channel') }
+      const gates = createBarrierRegistry()
+      const request = { ...barrier, keys: [key] }
+      const accept = (patch: Partial<BarrierRequest>) => acceptBarrier(gates, { ...input, request: { ...request, ...patch } })
+      for (const patch of [{ epoch: ZERO_U64 }, { base: ZERO_U64 }, { keys: [] }, { keys: [key, key] },
+        { keys: [{ ...key, store: 'foreign' as Key['store'] }] }, { binding: ZERO_HASH }, { roster: ZERO_HASH }]) {
+        expect(accept(patch).ok).toBe(false)
+      }
+      const seal = { scope: domain().scope, version: asU64('1'), routes: [asId('route-local')], binding: barrier.binding,
+        entryClosed: fakeHash('closed'), copiesInvalidated: fakeHash('invalid'), queueDisposition: fakeHash('queue') }
+      const block = (patch: Partial<Barrier> = {}, sealed = [seal]) =>
+        recordBlocked(gates, { ...input, request: { ...barrier, sealed, ...patch } })
+      const resume = (decision: 'aborted' | 'committed', revision = meta.rev, patch: Partial<Barrier> = {}) =>
+        resumeBarrier(gates, { ...input, request: { ...barrier, revision, decision, ...patch }, commitRecord: () => ok(null) })
+      expect(block().ok).toBe(false)
+      expect(resume('aborted').ok).toBe(false)
+      expect(accept({}).ok).toBe(true)
+      expect(accept({}).ok).toBe(true)
+      expect(accept({ scope: ZERO_HASH }).ok).toBe(false)
+      expect(accept({ change: asId('other') }).ok).toBe(false)
+      for (const patch of [{ epoch: ZERO_U64 }, { scope: ZERO_HASH }]) {
+        expect(block(patch).ok).toBe(false)
+        expect(resume('aborted', meta.rev, patch).ok).toBe(false)
+      }
+      expect(block({}, [{ ...seal, routes: [] }]).ok).toBe(false)
+      expect(block({}, [{ ...seal, version: ZERO_U64 }]).ok).toBe(false)
+      expect(block().ok).toBe(true)
+      expect(block({}, [{ ...seal, entryClosed: ZERO_HASH }]).ok).toBe(false)
+      expect(resume('committed').ok).toBe(false)
+      expect(resume('aborted', ZERO_U64).ok).toBe(false)
+      const revision = asU64('4')
+      expect(markBarrierCommitted(gates, barrier.change, asId('request'), revision)).toBe(1)
+      expect(markBarrierCommitted(gates, barrier.change, asId('request'), revision)).toBe(0)
+      expect(block().ok).toBe(false)
+      expect(resume('aborted').ok).toBe(false)
+      expect(resume('committed').ok).toBe(false)
+      expect(resume('committed', revision)).toMatchObject({ error: { code: 'commit-missing' } })
+      expect(gates.states).toHaveLength(1)
       const accepted = (() => {
         // The owner accepts through acceptBarrier; this pure check proves verifyClosingForCommit refuses unsealed local domains.
         return verifyClosingForCommit({ registry, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns })
@@ -963,6 +1069,118 @@ describe('S6-2 Authority shared logic', () => {
   /* ------------------------------------------------------------------------ */
 
   describe('Owner refusal ordering and confirmation tokens', () => {
+    function requireValue<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)
+      return result.value
+    }
+
+    it('invalidates interaction, cached plan and local references across origin loss and disconnect', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const b = h.budget()
+      const origin = originRef(h.origin)
+      expect(api.generation).toBe(h.owner.generation)
+      h.physical.add('/root-a')
+      const candidate = requireValue(await api.bindCandidate('/root-a', b))
+      const change: Change = { kind: 'add', origin, candidate, access: 'read-only' }
+      const plan = requireValue(await api.propose(change, b))
+      expect(api.matchesPlan(plan)).toEqual(ok(true))
+      for (const patch of [{ digest: ZERO_HASH }, { version: { ...plan.version, rev: asU64('33') } },
+        { summary: [] }, { summary: plan.summary.map(() => 'wrong') }]) {
+        expect(api.matchesPlan({ ...plan, ...patch })).toMatchObject({ error: { code: 'plan-mismatch' } })
+      }
+      expect(api.matchesPlan({ ...plan, id: asId('') }).ok).toBe(false)
+      const interaction = requireValue(await api.bindInteraction(plan.id, b))
+      expect((await api.unbindOrigin(origin, b)).ok).toBe(true)
+      expect(api.matchesPlan(plan).ok).toBe(false)
+      expect((await api.approve(plan.id, interaction, b)).ok).toBe(false)
+      expect((await api.bindOrigin(h.origin, b)).ok).toBe(false)
+      expect((await api.list(h.origin, b)).ok).toBe(false)
+      const fresh = { ...h.origin, epoch: asId('fresh') }
+      requireValue(await api.bindOrigin(fresh, b))
+      const next = requireValue(await api.propose({ ...change, origin: originRef(fresh) }, b))
+      const bound = requireValue(await api.bindInteraction(next.id, b))
+      const token = requireValue(await api.approve(next.id, bound, b))
+      expect((await api.bindInteraction(next.id, b)).ok).toBe(false)
+      expect((await api.approve(next.id, bound, b)).ok).toBe(false)
+      await api.disconnect()
+      expect(api.matchesPlan(next).ok).toBe(false)
+      expect((await api.submit(next.id, token, asId('request'), b)).ok).toBe(false)
+      expect((await api.refresh(fresh, b)).ok).toBe(false)
+      expect(h.store.commits).toHaveLength(0)
+      await h.owner.dispose()
+    })
+
+    it('refuses malformed, ambiguous or foreign origin and selection bindings', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const b = h.budget()
+      const empty = asId('')
+      const member = asId('m')
+      const origin = originRef(h.origin)
+      for (const invalid of [null, { ...h.origin, policy: 'bad' }, { ...h.origin, cwd: '' },
+        { ...h.origin, key: { ...h.key, store: 'other' } }, { ...h.origin, key: { ...h.key, primarySpelling: '' } },
+        { ...h.origin, hostRun: member }]) {
+        expect((await api.bindOrigin(invalid as Origin, b)).ok).toBe(false)
+      }
+      expect((await api.unbindOrigin({ ...origin, epoch: empty }, b)).ok).toBe(false)
+      expect((await api.list({ ...h.origin, agent: member }, b)).ok).toBe(false)
+      expect((await api.bindCandidate('', b)).ok).toBe(false)
+      expect((await api.bindEdit({ kind: 'alias', member: empty, alias: 'bad' }, b)).ok).toBe(false)
+      expect((await api.bindEdit({ kind: 'alias', member, alias: 'valid' }, b)).ok).toBe(true)
+      expect((await api.bindSelection({ kind: 'migrate', op: empty, sourceDigest: ZERO_HASH }, b)).ok).toBe(false)
+      expect((await api.bindSelection({ kind: 'migrate', op: member, sourceDigest: 'bad' as never }, b)).ok).toBe(false)
+      expect((await api.bindSelection({ kind: 'restore', members: [] }, b)).ok).toBe(false)
+      const selection = requireValue(await api.bindSelection({ kind: 'migrate', op: member, sourceDigest: ZERO_HASH }, b))
+      for (const kind of ['fork', 'restore', 'migrate', 'rebind'] as const) {
+        expect((await api.propose({ kind, selection }, b)).ok).toBe(false)
+      }
+      const other = { ...h.origin, session: member }
+      requireValue(await api.bindOrigin(other, b))
+      expect(await api.propose({ kind: 'migrate', selection }, b)).toMatchObject({ error: { code: 'session-stale' } })
+      await api.disconnect()
+      expect(await api.propose({ kind: 'migrate', selection }, b)).toMatchObject({ error: { code: 'session-stale' } })
+      expect(h.store.commits).toHaveLength(0)
+      await h.owner.dispose()
+    })
+
+    it('checks the operation budget and lifecycle at each Owner entry', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const id = asId('missing')
+      const empty = asId('')
+      const token = asOpaque('unknown')
+      const origin = originRef(h.origin)
+      const barrier = { change: id, epoch: h.owner.generation, scope: ZERO_HASH, base: ZERO_U64, roster: ZERO_HASH, binding: ZERO_HASH }
+      const blocked = { ...barrier, sealed: [] }
+      const retirement = { version: asU64('1'), sealed: [], retirement: ZERO_HASH }
+      const attempts = (b: Budget) => [
+        api.bindOrigin(h.origin, b), api.unbindOrigin(origin, b), api.bindCandidate('/new', b),
+        api.bindEdit({ kind: 'alias', member: id, alias: 'valid' }, b),
+        api.bindSelection({ kind: 'migrate', op: id, sourceDigest: ZERO_HASH }, b),
+        api.bindInteraction(id, b), api.list(h.origin, b), api.receipt(h.origin, id, b),
+        api.register(registrationOf(h.profile, []), b), api.retire(retirement, b),
+        api.barrier({ ...barrier, keys: [h.key] }, b), api.blocked(blocked, b),
+        api.resume({ ...barrier, decision: 'committed', revision: ZERO_U64 }, b),
+        api.approve(id, token, b), api.cancel(id, b), api.submit(id, token, id, b),
+        api.propose({ kind: 'remove', origin, member: id }, b),
+      ]
+      const b = h.budget()
+      for (const result of await Promise.all(attempts(fakeBudget(-10)))) expect(result.ok).toBe(false)
+      for (const result of await Promise.all([
+        api.bindInteraction(empty, b), api.bindInteraction(id, b), api.cancel(empty, b),
+        api.submit(empty, token, id, b), api.approve(empty, token, b), api.receipt(h.origin, empty, b),
+        api.barrier({ ...barrier, keys: [] }, b), api.blocked(blocked, b),
+        api.resume({ ...barrier, decision: 'aborted', revision: ZERO_U64 }, b),
+        api.register(registrationOf({ ...h.profile, run: id }, []), b),
+        api.register(registrationOf({ ...h.profile, bindingEpoch: asU64('9') }, []), b),
+      ])) expect(result.ok).toBe(false)
+      expect(h.store.commits).toHaveLength(0)
+      await h.owner.dispose()
+      for (const result of await Promise.all(attempts(b))) expect(result.ok).toBe(false)
+      await h.owner.dispose()
+    })
+
     it('requires a bound origin and a registered host run before proposing', async () => {
       const harness = await startHarness({ prepare: false })
       const candidate = harness.candidates.bind('/root-a')
