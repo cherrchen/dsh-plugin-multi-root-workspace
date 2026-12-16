@@ -77,6 +77,7 @@ function hash(label: string): Hash {
 
 /** Options for one Authority test host. */
 export type AuthorityTestHostOptions = {
+  readonly migrationSource?: Parameters<typeof startAuthorityHost>[0]['migrationSource']
   readonly root: string
   readonly endpointDirectory: string
   readonly primaryRoot: string
@@ -164,6 +165,7 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   })
   const started = await startAuthorityHost({
+    ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
     profile,
     root: options.root,
     endpointDirectory: options.endpointDirectory,
@@ -207,7 +209,10 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     budget,
     session,
     deps,
-    async register(domains = [], version = registration) {
+    async register(domains = [{
+      key, scope: hash(key.primarySpelling), version: asU64('0'), use: 'grant',
+      routes: [{ id: asId('ordered'), class: 'ordered' }],
+    }], version = registration) {
       const result = await facade.register({
         runtime: {
           run: profile.run,

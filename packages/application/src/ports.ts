@@ -555,6 +555,8 @@ export type HostRuntime = {
 }
 
 export type HostRegistration = {
+  /** Evidence for exactly the old domains narrowed in this registration. */
+  sealed?: readonly Seal[]
   runtime: HostRuntime
   binding: Hash
   version: U64
@@ -562,6 +564,8 @@ export type HostRegistration = {
 }
 
 export type HostRetirement = {
+  /** Omit to retire the entire run. Selected keys close before narrower re-registration. */
+  keys?: readonly Key[]
   version: U64
   sealed: readonly Seal[]
   retirement: Hash

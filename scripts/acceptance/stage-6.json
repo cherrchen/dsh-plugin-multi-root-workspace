@@ -550,6 +550,7 @@
               "binds confirmation to plan drift, replay and receipt queries across Owner and Follower",
               "restores selected prior-term grants after takeover and refuses unconfirmed writes",
               "requires barrier and blocked closure seals for tightening, then blocks and resumes admission",
+              "keeps surviving domain versions and refuses retired keys until fresh registration",
               "evaluates admission rights and deny boundaries from current grants and restore state",
               "fences stale plans of a previous generation and returns authority-changed for old requests",
               "refuses to open or write a rolled-back Store whose identity high-water mark is ahead"
@@ -585,6 +586,7 @@
             "testFile": "tests/integration/migration.spec.ts",
             "testNames": [
               "records pending with the source digest and imports nothing until the old writer is isolated",
+              "seals an imported Store through Owner confirmation, consumption and receipt lookup",
               "imports, verifies counts and digest, and seals only after consuming a bound confirmation",
               "returns legacy-conflict for a different source digest, keeps pending unchanged, and continues the same digest",
               "refuses to merge a legacy import into a Store that already holds authorization rows",

@@ -50,6 +50,7 @@ export type PlannedAnchor = {
 
 /** Concrete mutation plan resolved from a change and its bound references. */
 export type PlannedChange =
+  | { readonly kind: 'migrate'; readonly op: Id; readonly sourceDigest: Hash; readonly boundary: Hash }
   | { readonly kind: 'add'; readonly candidatePath: string; readonly access: Access; readonly anchor: PlannedAnchor; readonly revive: Id | null }
   | { readonly kind: 'remove' | 'revoke'; readonly member: Id }
   | { readonly kind: 'access'; readonly member: Id; readonly access: Access }

@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { verifyHighWater } from './migration.ts'
+import { prepareMigrationSeal, type MigrationSource, verifyHighWater } from './migration.ts'
 import {
   classifyRoots,
   isSamePath,
@@ -182,6 +182,7 @@ export const MAX_COMMITTED_PLANS = 4096
 
 /** Options for {@link createAuthorityOwner}. */
 export type AuthorityOwnerOptions = {
+  migrationSource?: (op: Id) => MigrationSource | undefined
   profile: Profile
   leaseProvider: AuthorityLease
   openStore: (resolveProof: (proof: Opaque) => PlanExecution | undefined) => Promise<Result<AuthorityStore>>
@@ -269,6 +270,7 @@ type DraftOutcome = {
 }
 
 type MutationPlan =
+  | { kind: 'migrate'; seal: (tx: RegistryTransaction, plan: Id, digest: Hash) => Result<{ summary: readonly string[] }> }
   | {
     readonly kind: 'add'
     readonly reviveMemberId: Id | null
@@ -929,7 +931,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const normalized = normalizeSelection(rawSelection.value)
         if (!normalized.ok) return normalized
         if (normalized.value.kind !== 'restore') {
-          return fail('capability-unsupported', 'migrate selections are not implemented in the S6-2 Authority')
+          return fail('invalid-ref', 'restore requires a restore selection')
         }
         const reconstruction = o.reconstruction
         if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
@@ -958,9 +960,25 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           observations,
         })
       }
+      case 'migrate': {
+        const selected = resolveConnectionReference(connection, 'selection', o.selections, change.selection)
+        if (!selected.ok) return selected
+        if (selected.value.kind !== 'migrate') return fail('invalid-ref', 'migration requires a migration selection')
+        const { op, sourceDigest } = selected.value
+        const source = options.migrationSource?.(op)
+        if (!source || !o.store || !o.lease) return fail('migration-absent', 'controlled migration source unavailable')
+        const prepared = prepareMigrationSeal({ ...source, op, store: o.store, lease: o.lease, budget }, sourceDigest)
+        if (!prepared.ok) return prepared
+        const { boundary } = prepared.value
+        return ok({
+          planned: { kind: 'migrate', op, sourceDigest, boundary },
+          target: change.selection, beforeAccess: null, afterAccess: null, anchor: boundary,
+          selectionBoundary: boundary, observations, summary: ['migrate', op, sourceDigest],
+          consequences: ['seal the verified legacy import for this Store'],
+        })
+      }
       case 'fork':
       case 'rebind':
-      case 'migrate':
       case 'remote-bind': {
         return fail(
           'capability-unsupported',
@@ -1187,7 +1205,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the origin belongs to another Host run')
     if (origin.key.store !== o.profile.store) return fail('store-mismatch', 'the origin key belongs to another Store')
     const key = keyOfOrigin(origin)
-    return runQueued([key], async () => {
+    return runQueued(change.kind === 'migrate' ? 'all' : [key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const planId = o.newId()
@@ -1234,7 +1252,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         ? fail('already-committed', 'the plan was already committed')
         : fail('plan-not-found', 'the plan is not known on this connection')
     }
-    return runQueued([initial.key], async () => {
+    return runQueued(initial.change.kind === 'migrate' ? 'all' : [initial.key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const record = connection.plans.get(planId)
@@ -1355,12 +1373,20 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return fail('capability-invalid', 'the confirmation token is not recognized on this connection')
   }
 
-  function planMutation(built: BuiltPlan, key: Key, newRev: U64, nowMs: number): Result<MutationPlan> {
+  function planMutation(budget: Budget, built: BuiltPlan, key: Key, newRev: U64, nowMs: number): Result<MutationPlan> {
     const reconstruction = o.reconstruction
     if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
     const availabilityOf = (memberId: Id): U64 => reconstruction.availability.get(grantKeyId(key, memberId)) ?? ZERO_U64
     const planned = built.planned
     switch (planned.kind) {
+      case 'migrate': {
+        const source = options.migrationSource?.(planned.op)
+        if (!source || !o.store || !o.lease) return fail('migration-absent', 'migration context unavailable')
+        const prepared = prepareMigrationSeal({ ...source, op: planned.op, store: o.store, lease: o.lease, budget }, planned.sourceDigest)
+        if (!prepared.ok) return prepared
+        if (prepared.value.boundary !== planned.boundary) return fail('plan-mismatch', 'migration evidence changed')
+        return ok({ kind: 'migrate', seal: prepared.value.seal })
+      }
       case 'add': {
         const memberId = planned.revive ?? o.newId()
         return ok({
@@ -1449,6 +1475,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const reconstruction = o.reconstruction
     if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    if (mutation.kind === 'migrate') {
+      if (!record.binding) return fail('confirmation-required', 'migration requires a confirmed plan')
+      return mutation.seal(tx, record.plan.id, sha256Hex(canonicalJson(record.binding)))
+    }
     const rawAggregates = tx.readAggregates(key)
     const decorated = decorateAggregates(rawAggregates, reconstruction)
     const aggregates = [...decorated]
@@ -1731,7 +1761,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const newRevResult = nextU64(record.version.rev)
     if (!newRevResult.ok) return newRevResult
     const newRev = newRevResult.value
-    const mutationResult = planMutation(built, key, newRev, nowMs)
+    const mutationResult = planMutation(b, built, key, newRev, nowMs)
     if (!mutationResult.ok) return mutationResult
     const mutation = mutationResult.value
     const effects = mutationEffects(mutation, key)
@@ -1815,7 +1845,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (initial === undefined) {
       return runQueued([], () => missingPlanSubmit(connection, planId, token, request, b))
     }
-    return runQueued([initial.key], async () => {
+    return runQueued(initial.change.kind === 'migrate' ? 'all' : [initial.key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const record = connection.plans.get(planId)
@@ -1939,14 +1969,15 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           return fail('authority-changed', 'the Store header is no longer live for this Authority term')
         }
         const existing = tx.readHostRun(connection.hostRun)
+        if (existing?.version !== existingPreview.version) return fail('stale-registration', 'the queued retirement roster changed')
         const planned = planRetirement({ retirement, connectionHostRun: connection.hostRun, existing })
         if (!planned.ok) return planned
         tx.putHostRun(planned.value)
-        return ok(planned.value.version)
+        return ok(planned.value)
       }, b)
       if (!result.ok) return result
-      o.runtimes.delete(connection.hostRun)
-      return ok(result.value)
+      if (result.value.phase === 'retired') o.runtimes.delete(connection.hostRun)
+      return ok(result.value.version)
     })
   }
 
@@ -2048,7 +2079,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       return fail('not-found', 'no pending plan matches the cancel reference')
     }
-    return runQueued([initial.key], async () => {
+    return runQueued(initial.change.kind === 'migrate' ? 'all' : [initial.key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const record = connection.plans.get(original)

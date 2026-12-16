@@ -157,11 +157,11 @@ export function platformAvailability(platform?: Platform): readonly PlatformFeat
   const verifiedOnHost = host === 'darwin' && target === 'darwin'
   const notRunReason = 'the ' + target + ' real path has not been exercised on this ' + process.platform + ' host (' + (target === 'linux' ? 'Linux' : 'Darwin') + ' NOT_RUN)'
   return PLATFORM_FEATURES.map((feature) => {
-    if (feature === 'physical-identity' && target !== 'darwin') {
+    if (feature === 'physical-identity' && target === 'linux') {
       return {
         feature,
         status: 'unavailable' as const,
-        reason: 'physical identity requires Darwin volume UUID, FileID and VOL_CAP_FMT_PATH_FROM_ID evidence; Linux and Windows physical identity are not implemented (NOT_RUN)',
+        reason: 'Linux requires per-directory ext4 export handle and trusted unique UUID evidence. Generic capability NOT_RUN',
         verifiedOnHost: false,
       }
     }

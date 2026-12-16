@@ -13,6 +13,7 @@
  * @module @dsh-plugin-multi-root-workspace/adapters/platform/protected-store
  */
 
+import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -639,12 +640,44 @@ function preflight() {
   }
   if (storesInfo !== undefined) checkStoresEntries();
 }
-function ensureDir(target, label) {
-  if (lstatIf(target) === undefined) {
-    try { fs.mkdirSync(target, { mode: 0o700 }); } catch (error) {
-      if (codeOf(error) !== 'EEXIST') deny('store-create-failed', 'cannot create ' + label + ': ' + messageOf(error));
+const koffi = require(payload.native);
+const libc = koffi.load(process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6');
+const openAt = libc.func('int openat(int, const char *, int, ...)');
+const mkdirAt = libc.func('int mkdirat(int, const char *, unsigned int)');
+const getAttr = process.platform === 'linux' ? libc.func('long fgetxattr(int, const char *, void *, size_t)') : null;
+const directoryFlags = FLAGS.O_RDONLY | FLAGS.O_DIRECTORY | FLAGS.O_NOFOLLOW | CLOEXEC;
+const anchors = new Map();
+function assertSame(fd, target) {
+  const held = fs.fstatSync(fd, { bigint: true });
+  const named = lstatIf(target);
+  if (!named || held.dev !== named.dev || held.ino !== named.ino) deny('store-path-unsafe', 'directory entry changed: ' + target);
+  if (getAttr && held.isDirectory()) {
+    if (getAttr(fd, 'system.posix_acl_default', null, 0) >= 0 || koffi.errno() !== 61) {
+      deny('store-dir-unsafe', 'default ACL present or unverified: ' + target);
     }
   }
+}
+function anchor(target) {
+  let fd = anchors.get(target);
+  if (fd === undefined) {
+    fd = target === '/' ? fs.openSync('/', directoryFlags) : openAt(anchor(path.dirname(target)), path.basename(target), directoryFlags);
+    if (fd < 0) deny('store-path-unsafe', 'cannot pin directory: ' + target);
+    anchors.set(target, fd);
+  }
+  assertSame(fd, target);
+  return fd;
+}
+function createDir(target) {
+  const parent = anchor(path.dirname(target));
+  if (mkdirAt(parent, path.basename(target), 0o700) !== 0 && koffi.errno() !== 17) deny('store-create-failed', 'mkdirat failed: ' + target);
+  anchor(target);
+  fs.fsyncSync(parent);
+}
+function ensureDir(target, label) {
+  if (lstatIf(target) === undefined) {
+    createDir(target);
+  }
+  anchor(target);
   checkPrivateDir(target, label, false);
 }
 function ensureRootChain() {
@@ -659,27 +692,25 @@ function ensureRootChain() {
       current = parent;
     }
     for (const dir of missing.reverse()) {
-      try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (error) {
-        if (codeOf(error) !== 'EEXIST') deny('store-create-failed', 'cannot create protected directory: ' + messageOf(error));
-      }
+      createDir(dir);
       checkPrivateDir(dir, 'protected root directory', false);
     }
   }
   const info = lstatIf(root);
   if (info === undefined) deny('store-create-failed', 'protected root was not created');
+  anchor(root);
   checkRootRule(info);
 }
 function ensureFile(target, label, isKey) {
   if (lstatIf(target) === undefined) {
-    let fd;
-    try {
-      fd = fs.openSync(target, FLAGS.O_WRONLY | FLAGS.O_CREAT | FLAGS.O_EXCL | FLAGS.O_NOFOLLOW | CLOEXEC, 0o600);
-    } catch (error) {
-      if (codeOf(error) !== 'EEXIST') deny('store-create-failed', 'cannot create ' + label + ': ' + messageOf(error));
-    }
-    if (fd !== undefined) {
+    const fd = openAt(anchor(path.dirname(target)), path.basename(target),
+      FLAGS.O_WRONLY | FLAGS.O_CREAT | FLAGS.O_EXCL | FLAGS.O_NOFOLLOW | CLOEXEC, 'int', 0o600);
+    if (fd < 0 && koffi.errno() !== 17) deny('store-create-failed', 'exclusive openat failed: ' + label);
+    if (fd >= 0) {
       try {
-        if (isKey) fs.writeSync(fd, randomBytes(32), 0, 32, 0);
+        assertSame(fd, target);
+        checkPrivateFile(target, label, undefined, false);
+        if (isKey && fs.writeSync(fd, randomBytes(32), 0, 32, 0) !== 32) deny('store-create-failed', 'short install key write');
         fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
@@ -689,15 +720,7 @@ function ensureFile(target, label, isKey) {
   checkPrivateFile(target, label, isKey ? 32 : undefined, false);
 }
 function fsyncDir(target) {
-  let fd;
-  try {
-    fd = fs.openSync(target, FLAGS.O_RDONLY | FLAGS.O_DIRECTORY);
-    fs.fsyncSync(fd);
-  } catch (error) {
-    deny('store-create-failed', 'cannot sync directory ' + target + ': ' + messageOf(error));
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch (error) { /* descriptor already closed */ } }
-  }
+  fs.fsyncSync(anchor(target));
 }
 try {
   preflight();
@@ -736,7 +759,14 @@ interface ChildFailure {
 
 function spawnCreationHelper(root: string, layout: StoreLayout, paths: ProtectedStorePaths, fsyncRootParent: boolean): Promise<Result<true>> {
   const expected = expectedEntryKinds()
+  let native: string
+  try {
+    native = createRequire(import.meta.url).resolve(process.env.DSH_KOFFI_PATH?.trim() || 'koffi')
+  } catch {
+    return Promise.resolve(fail(PLATFORM_ERROR_CODES.capabilityMissing, 'native directory operations unavailable'))
+  }
   const payload = JSON.stringify({
+    native,
     root,
     stores: layout.stores,
     paths: {

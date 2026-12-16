@@ -60,6 +60,7 @@ export function createAuthorityReferences(): AuthorityReferences {
 
 /** Inputs for starting one Authority host (Owner or Follower). */
 export type AuthorityHostOptions = {
+  readonly migrationSource?: Parameters<typeof createAuthorityOwner>[0]['migrationSource']
   readonly profile: Profile
   /** Protected root directory that owns the store layout. */
   readonly root: string
@@ -260,6 +261,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     return opened
   }
   const owner = createAuthorityOwner({
+    ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
     profile,
     leaseProvider,
     openStore,

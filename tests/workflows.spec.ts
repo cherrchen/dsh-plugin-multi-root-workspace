@@ -205,7 +205,9 @@ describe('CI workflow gates', () => {
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
     const gate = parse(read('.github/workflows/ci.yml')).jobs.gate
-    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform'])
+    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform', 'authority'])
+    expect(gate.steps[0].env.AUTHORITY_RESULT).toBe('${{ needs.authority.result }}')
+    expect(gate.steps[0].run).toBe('test "$AUTHORITY_RESULT" = success')
     expect(gate.if).toBe('always()')
     expect(gate.steps.at(-1).env).toEqual({
       CI_MATRIX: '${{ needs.releases.outputs.matrix }}',

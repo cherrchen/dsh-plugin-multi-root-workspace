@@ -49,6 +49,7 @@ import type {
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Hash, Opaque, Platform } from '@dsh-plugin-multi-root-workspace/domain'
+import { linuxIdentity } from './linux.ts'
 import { darwinAclWidening } from './acl.ts'
 import { loadHostKoffiSync, type HostKoffi, type KoffiFunction } from './koffi.ts'
 import {
@@ -732,6 +733,10 @@ export function createPhysicalIdentity(options: PhysicalIdentityOptions): Physic
   if (!host.ok) {
     const target = options.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
     return unavailablePhysicalIdentity(target, host.error.message)
+  }
+  if (host.value === 'linux') {
+    try { return linuxIdentity(normalizeResolver(options.resolveCandidate), relativeComponents) }
+    catch (error) { return unavailablePhysicalIdentity('linux', describeError(error)) }
   }
   if (host.value !== 'darwin') {
     return unavailablePhysicalIdentity(

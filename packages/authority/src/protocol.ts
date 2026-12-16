@@ -531,7 +531,7 @@ function parseDomain(value: unknown, label: string): Result<HostRegistration['do
 }
 
 function parseHostRegistration(value: unknown, label: string): Result<HostRegistration> {
-  const record = recordOf(value, label, ['runtime', 'binding', 'version', 'domains'])
+  const record = recordOf(value, label, ['runtime', 'binding', 'version', 'domains'], ['sealed'])
   if (!record.ok) return record
   const runtime = parseHostRuntime(record.value.runtime, label + '.runtime')
   if (!runtime.ok) return runtime
@@ -541,7 +541,10 @@ function parseHostRegistration(value: unknown, label: string): Result<HostRegist
   if (!version.ok) return version
   const domains = listOf(record.value.domains, label + '.domains', parseDomain)
   if (!domains.ok) return domains
-  return ok({ runtime: runtime.value, binding: binding.value, version: version.value, domains: domains.value })
+  const sealed = optionalOf(record.value.sealed, label + '.sealed', (entry, name) => listOf(entry, name, parseSeal))
+  if (!sealed.ok) return sealed
+  return ok({ runtime: runtime.value, binding: binding.value, version: version.value, domains: domains.value,
+    ...(sealed.value === undefined ? {} : { sealed: sealed.value }) })
 }
 
 function parseSeal(value: unknown, label: string): Result<Seal> {
@@ -581,7 +584,7 @@ function parseSeal(value: unknown, label: string): Result<Seal> {
 }
 
 function parseHostRetirement(value: unknown, label: string): Result<HostRetirement> {
-  const record = recordOf(value, label, ['version', 'sealed', 'retirement'])
+  const record = recordOf(value, label, ['version', 'sealed', 'retirement'], ['keys'])
   if (!record.ok) return record
   const version = u64(record.value.version, label + '.version')
   if (!version.ok) return version
@@ -589,7 +592,10 @@ function parseHostRetirement(value: unknown, label: string): Result<HostRetireme
   if (!sealed.ok) return sealed
   const retirement = hash(record.value.retirement, label + '.retirement')
   if (!retirement.ok) return retirement
-  return ok({ version: version.value, sealed: sealed.value, retirement: retirement.value })
+  const keys = optionalOf(record.value.keys, label + '.keys', (entry, name) => listOf(entry, name, parseKey))
+  if (!keys.ok) return keys
+  return ok({ version: version.value, sealed: sealed.value, retirement: retirement.value,
+    ...(keys.value === undefined ? {} : { keys: keys.value }) })
 }
 
 function parseBarrier(value: unknown, label: string): Result<Barrier> {

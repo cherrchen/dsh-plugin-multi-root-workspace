@@ -155,6 +155,9 @@ export function planRegistration(input: {
   if (existing !== null && existing.phase === 'retired') {
     return fail('host-run-retired', 'a retired host run cannot be registered again; a new run binding is required')
   }
+  if (existing && existing.domains.some(domain => BigInt(domain.version) > BigInt(existing.version))) {
+    return fail('domain-version-mismatch', 'domain exceeds the durable host version')
+  }
   const expectedVersion = existing === null ? ZERO_U64 : existing.version
   if (registration.version !== expectedVersion) {
     return fail('stale-registration', 'the host run version changed; re-read the registration version before retrying')
@@ -162,17 +165,21 @@ export function planRegistration(input: {
   const nextVersion: Result<U64> = existing === null ? ok('1' as U64) : incrementVersion(existing.version)
   if (!nextVersion.ok) return nextVersion
   const rowVersion = nextVersion.value
+  const seenScopes = new Set<Hash>()
   const seenKeys = new Set<string>()
   const priorByKey = new Map<string, AdmissionDomain>()
   if (existing !== null) {
     for (const domain of existing.domains) priorByKey.set(keyEqualsId(domain.key), domain)
   }
   const computed: AdmissionDomain[] = []
+  const narrowed: Key[] = []
   for (const domain of registration.domains) {
     const keyId = keyEqualsId(domain.key)
     if (seenKeys.has(keyId)) {
       return fail('invalid-ref', 'a registration must not declare the same risk domain key twice')
     }
+    if (seenScopes.has(domain.scope)) return fail('invalid-ref', 'domain scopes must identify exactly one seal target')
+    seenScopes.add(domain.scope)
     seenKeys.add(keyId)
     if (domain.key.store !== profile.store) {
       return fail('store-mismatch', 'a risk domain key belongs to another Store')
@@ -199,14 +206,9 @@ export function planRegistration(input: {
     if (domain.scope !== prior.scope) {
       return fail('retirement-required', 'a risk domain scope cannot change without retiring the domain first')
     }
-    if (!useCovers(domain.use, prior.use)) {
-      return fail('retirement-required', 'shrinking a risk domain use requires retiring the domain first')
-    }
-    for (const oldRoute of prior.routes) {
-      const nextRoute = domain.routes.find(route => route.id === oldRoute.id)
-      if (nextRoute === undefined || nextRoute.class !== oldRoute.class) {
-        return fail('retirement-required', 'removing or changing a risk domain route requires retiring the domain first')
-      }
+    if (!useCovers(domain.use, prior.use) || prior.routes.some(old =>
+      !domain.routes.some(route => route.id === old.id && route.class === old.class))) {
+      narrowed.push(prior.key)
     }
     const unchanged = domain.use === prior.use && routeSetEqual(domain.routes, prior.routes)
     computed.push({ ...domain, version: unchanged ? prior.version : rowVersion })
@@ -215,6 +217,13 @@ export function planRegistration(input: {
     if (!seenKeys.has(keyEqualsId(prior.key))) {
       return fail('retirement-required', 'removing a risk domain requires an accepted retirement with closure evidence')
     }
+  }
+  if (narrowed.length > 0) {
+    if (!registration.sealed?.length) return fail('retirement-required', 'narrowing requires old-version closure evidence')
+    const proof = checkClosure(existing!, narrowed, registration.sealed)
+    if (!proof.ok) return proof
+  } else if (registration.sealed?.length) {
+    return fail('seal-invalid', 'no domain was narrowed')
   }
   computed.sort((left, right) => keyEqualsId(left.key).localeCompare(keyEqualsId(right.key)))
   const record: HostRunRecord = {
@@ -238,7 +247,7 @@ function keyEqualsId(key: Key): string {
 
 function incrementVersion(version: U64): Result<U64> {
   const parsed = BigInt(version)
-  if (parsed >= 18446744073709551615n) return fail('counter-overflow', 'the host run version would overflow')
+  if (parsed >= 9223372036854775807n) return fail('counter-overflow', 'the host run version would overflow')
   return ok((parsed + 1n).toString() as U64)
 }
 
@@ -252,6 +261,28 @@ function sealCoversDomain(seal: Seal, domain: AdmissionDomain, binding: Hash): b
   const sealed = [...seal.routes].sort()
   if (local.length !== sealed.length) return false
   return local.every((route, index) => route === sealed[index])
+}
+
+function checkClosure(existing: HostRunRecord, selected: readonly Key[], sealed: readonly Seal[]): Result<Set<AdmissionDomain>> {
+  const ids = new Set(selected.map(keyEqualsId))
+  const targets = existing.domains.filter(domain => ids.has(keyEqualsId(domain.key)))
+  if (ids.size !== selected.length || targets.length !== ids.size || selected.length === 0 && existing.domains.length > 0) {
+    return fail('invalid-ref', 'retirement keys must select distinct currently registered domains')
+  }
+  const covered = new Set<AdmissionDomain>()
+  for (const seal of sealed) {
+    const matches = existing.domains.filter(domain => sealCoversDomain(seal, domain, existing.bindingDigest!))
+    const match = matches[0]
+    if (matches.length !== 1 || !match || !targets.includes(match) || covered.has(match)) {
+      return fail('seal-invalid', 'a retirement seal must identify exactly one selected old domain, once')
+    }
+    covered.add(match)
+  }
+  const missing = targets.filter(domain => !covered.has(domain)).map(domain => domain.key.primarySpelling)
+  if (missing.length > 0) {
+    return fail('retirement-incomplete', 'retirement closure evidence is incomplete; unproven domains were kept', { missing })
+  }
+  return ok(covered)
 }
 
 /**
@@ -280,36 +311,23 @@ export function planRetirement(input: {
   if (existing.bindingDigest === null) {
     return fail('invalid-ref', 'the host run has no registered binding to seal against')
   }
-  const binding = existing.bindingDigest
-  const missing: string[] = []
-  const covered = new Set<string>()
-  for (const domain of existing.domains) {
-    const local = localRoutesOf(domain)
-    if (local.length === 0) continue
-    const seal = retirement.sealed.find(candidate => sealCoversDomain(candidate, domain, binding))
-    if (seal === undefined) {
-      missing.push(domain.key.primarySpelling + ':' + domain.scope + ':' + local.join(','))
-      continue
-    }
-    covered.add(keyEqualsId(domain.key) + ':' + domain.scope + ':' + domain.version)
-  }
-  for (const seal of retirement.sealed) {
-    const matching = existing.domains.find(domain =>
-      domain.scope === seal.scope && domain.version === seal.version && localRoutesOf(domain).length > 0)
-    if (matching === undefined || seal.binding !== binding) {
-      return fail('seal-invalid', 'a retirement seal does not match a registered local-route domain and binding')
-    }
-    if (!sealCoversDomain(seal, matching, binding)) {
-      return fail('seal-invalid', 'a retirement seal must cover exactly the registered local routes of its domain')
-    }
-  }
-  if (missing.length > 0) {
-    return fail('retirement-incomplete', 'retirement closure evidence is incomplete; unproven domains were kept', { missing })
+  const next = incrementVersion(existing.version)
+  if (!next.ok) return next
+  const selected = retirement.keys ?? existing.domains.map(domain => domain.key)
+  if (retirement.keys?.length === 0) return fail('invalid-ref', 'empty retirement selection')
+  const closure = checkClosure(existing, selected, retirement.sealed)
+  if (!closure.ok) return closure
+  const covered = closure.value
+  // The durable run CAS is a high-water mark even for absent keys. Re-additions
+  // get a later row version, while surviving domains keep their exact versions.
+  const remaining = existing.domains.filter(domain => !covered.has(domain))
+  if (remaining.length > 0) {
+    return ok({ ...existing, domains: remaining, version: next.value, retirementProof: null })
   }
   return ok({
     ...existing,
     domains: [],
-    version: (BigInt(existing.version) + 1n).toString() as U64,
+    version: next.value,
     phase: 'retired',
     retirementProof: retirement.retirement,
   })
@@ -874,17 +892,8 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
       incarnations,
     })
   }
-  if (!relevantDomains.some(entry => entry.run.run === input.hostRun.run)) {
-    stamps.push({
-      hostRun: input.hostRun.run,
-      composition: input.runtime.composition,
-      compositionEpoch: input.runtime.compositionEpoch,
-      capabilityEpoch: input.runtime.capabilityEpoch,
-      registration: input.hostRun.version,
-      gen: input.gen,
-      rev: input.meta.rev,
-      incarnations,
-    })
+  if (!relevantDomains.some(({ run, domain }) => run.run === input.hostRun.run && useCovers(domain.use, 'grant'))) {
+    return fail('registration-required', 'the Host has no active grant domain for this workspace')
   }
   const snapshotInput: AdmissionSnapshotInput = {
     invocation,

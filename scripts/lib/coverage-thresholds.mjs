@@ -19,7 +19,7 @@ export const COVERAGE_THRESHOLDS = Object.freeze({
   statements: 70,
   functions: 73,
   branches: 64,
-  '{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx}}': Object.freeze({
+  '{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/{owner,admission,plans,queue,restore,references}.ts,packages/adapters/src/platform/lease.ts}': Object.freeze({
     lines: 90,
     statements: 88,
     functions: 90,

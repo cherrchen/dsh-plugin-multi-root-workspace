@@ -8,6 +8,8 @@
  * mocked. Windows is not exercised by this SQLite adapter and is reported as
  * NOT_RUN by skipping the suite there.
  */
+import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { startAuthorityTestHost } from '../support/authority-host.ts'
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -273,6 +275,46 @@ function seedPlan(request: string, digest: Hash): { plan: Plan; proof: Opaque } 
 }
 
 describe.skipIf(process.platform === 'win32')('legacy JSON migration on real SQLite', () => {
+  it('seals an imported Store through Owner confirmation, consumption and receipt lookup', async () => {
+    const store = 'store-seal' as StoreId
+    const root = join(base, 'authority')
+    const paths = await prepareProtectedStore({ root, store })
+    if (!paths.ok) throw new Error(paths.error.message)
+    const handle = await openStore(store, paths.value)
+    const primaryRoot = join(base, 'primary')
+    const local = localDocument({ [primaryRoot]: { roots: [] } })
+    const sourceDigest = sha256(local)
+    const isolation = isolationFor(sourceDigest)
+    const op = 'op-owner' as Id
+    const imported = await importLegacyRegistry(await migrationInput(handle, op, local, { isolation }))
+    if (!imported.ok) throw new Error(imported.error.message)
+    await closeHandle(handle)
+    const host = await startAuthorityTestHost({
+      root, store, primaryRoot, endpointDirectory: join(base, 'ipc'),
+      migrationSource: id => id === op ? { local, isolation, platform: PLATFORM } : undefined,
+    })
+    function unwrap<T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T {
+      if (!result.ok) throw new Error(result.error.message)
+      return result.value
+    }
+    try {
+      unwrap(await host.register())
+      unwrap(await host.bindOrigin())
+      const { facade, budget: b } = host
+      const selection = unwrap(await facade.bindSelection({ kind: 'migrate', op, sourceDigest }, b))
+      const plan = unwrap(await facade.propose({ kind: 'migrate', selection }, b))
+      expect((await facade.approve(plan.id, 'unknown' as Opaque, b)).ok).toBe(false)
+      const interaction = unwrap(await facade.bindInteraction(plan.id, b))
+      const token = unwrap(await facade.approve(plan.id, interaction, b))
+      const request = 'request-migrate' as Id
+      const receipt = unwrap(await facade.submit(plan.id, token, request, b))
+      expect(unwrap(await host.receipt(request))).toEqual(receipt)
+      expect((await facade.submit(plan.id, token, 'other' as Id, b)).ok).toBe(false)
+    } finally { await host.dispose() }
+    const reopened = await openStore(store, paths.value)
+    expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
+  })
+
   it('records pending with the source digest and imports nothing until the old writer is isolated', async () => {
     const handle = await openStore('store-migration')
     const raw = localDocument({

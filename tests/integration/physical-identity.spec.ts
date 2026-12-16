@@ -383,6 +383,25 @@ describe('physical identity', () => {
     expectFailure(world.identity.beneath(anchored, relative('sub')), 'relative-path-rejected')
   }))
 
+  it.skipIf(process.platform !== 'linux' || process.env.DSH_EXT4_ACCEPTANCE !== '1')('pins ext4 export handles and detects directory replacement', withHarness('ext4', async world => {
+    const path = world.dir('root')
+    const ref = world.bind(path)
+    const held = unwrap(await world.identity.pin(ref, budget))
+    try {
+      expect(held.anchor.platform).toBe('linux')
+      expect(unwrap(world.identity.compareAnchor(held, held.anchor))).toBe('same')
+      mkdirSync(join(path, 'child'))
+      expect(world.identity.resolve(unwrap(world.identity.beneath(held, relative('child'))))).toBe(join(path, 'child'))
+      renameSync(path, path + '-old')
+      expect(unwrap(world.identity.compareAnchor(held, held.anchor))).toBe('missing')
+      mkdirSync(path)
+      expect(unwrap(world.identity.compareAnchor(held, held.anchor))).toBe('changed')
+      const fresh = unwrap(await world.identity.pin(ref, budget))
+      try { expect(unwrap(world.identity.compareAnchor(fresh, held.anchor))).toBe('changed') }
+      finally { await fresh.dispose() }
+    } finally { await held.dispose() }
+  }))
+
   it('reports unrun non-Darwin platforms honestly without simulated evidence', async () => {
     const host: Platform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'win32'
     const current = platformAvailability().find(entry => entry.feature === 'physical-identity')

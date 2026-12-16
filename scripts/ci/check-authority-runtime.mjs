@@ -1,0 +1,30 @@
+/** Positive native observations, independent of the aggregate Vitest exit code. */
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import assert from 'node:assert/strict'
+
+const git = rev => execFileSync('git', ['rev-parse', rev], { encoding: 'utf8' }).trim()
+const [commit, tree, runtime] = readFileSync('runtime-results/identity.txt', 'utf8').trim().split(/\r?\n/u)
+assert.equal(commit, process.env.GITHUB_SHA)
+assert.equal(commit, git('HEAD'))
+assert.equal(tree, git('HEAD^{tree}'))
+assert.deepEqual(JSON.parse(runtime), [process.platform, process.arch, process.version])
+assert.ok(['linux', 'darwin'].includes(process.platform))
+const report = JSON.parse(readFileSync('runtime-results/posix.json', 'utf8'))
+assert.equal(report.success, true)
+const required = [
+  ['platform-lease', 'elects one holder across real OS processes and refuses a child blocker'],
+  ['platform-creation', 'creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask'],
+  ['physical-identity', process.platform === 'linux'
+    ? 'pins ext4 export handles and detects directory replacement'
+    : 'pins a real APFS directory with canonical path, volume UUID, FileID and capability evidence'],
+  ['ipc-peer-auth', 'accepts a same-uid unrestricted child under the strict default peer policy'],
+  ['ipc-protocol', 'completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint'],
+  ['migration', 'seals an imported Store through Owner confirmation, consumption and receipt lookup'],
+]
+for (const [file, title] of required) {
+  const suites = report.testResults.filter(suite => suite.name.endsWith('/tests/integration/' + file + '.spec.ts'))
+  assert.equal(suites.length, 1, file)
+  const results = suites[0].assertionResults.filter(test => test.title === title)
+  assert.deepEqual(results.map(test => test.status), ['passed'], title)
+}

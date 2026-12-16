@@ -848,6 +848,33 @@ describe('S6-2 Authority shared logic', () => {
         copiesInvalidated: fakeHash('copies'),
         queueDisposition: fakeHash('queue'),
       }
+      const other = domain({ key: keyOf('/other'), scope: fakeHash('other'), version: asU64('1') })
+      const wide = domain({ version: asU64('1'), routes: [...domain().routes, { id: asId('ordered'), class: 'ordered' }] })
+      const source = { ...existing, domains: [wide, other] }
+      const shrink = registrationOf(profile, [domain({ version: asU64('1') }), other], source.version)
+      const input = { profile, meta, existing: source, connectionHostRun: profile.run }
+      expect(planRegistration({ ...input, registration: shrink }).ok).toBe(false)
+      const shrunk = planRegistration({ ...input, registration: { ...shrink, sealed: [seal] } })
+      if (!shrunk.ok) throw new Error(shrunk.error.code)
+      expect(shrunk.value.domains).toContainEqual(other)
+      expect(shrunk.value.domains).toContainEqual(domain({ version: asU64('2') }))
+      const partial = { version: source.version, keys: [key], sealed: [seal], retirement: fakeHash('partial') }
+      const close = (keys: readonly typeof key[], sealed = [seal]) => planRetirement({
+        retirement: { ...partial, keys, sealed }, connectionHostRun: profile.run, existing: source,
+      })
+      for (const invalid of [close([]), close([key,key]), close([other.key]), close([key], [seal,seal]), close([keyOf('/missing')])]) {
+        expect(invalid.ok).toBe(false)
+      }
+      const closed = close([key])
+      if (!closed.ok) throw new Error(closed.error.code)
+      expect(closed.value).toEqual({ ...existing, domains: [other], version: '2', retirementProof: null })
+      const narrowed = planRegistration({ registration: registrationOf(profile, [domain(), other], closed.value.version),
+        connectionHostRun: profile.run, profile, meta, existing: closed.value })
+      if (!narrowed.ok) throw new Error(narrowed.error.code)
+      expect(narrowed.value.domains.find(d => d.scope === seal.scope)?.version).toBe('3')
+      expect(narrowed.value.domains).toContainEqual(other)
+      expect(planRetirement({ retirement: { ...partial, version: asU64('3') }, connectionHostRun: profile.run,
+        existing: narrowed.value.record }).ok).toBe(false)
       const missing = planRetirement({ retirement: { version: asU64('1'), sealed: [], retirement: fakeHash('retire') }, connectionHostRun: profile.run, existing })
       expect(missing.ok ? '' : missing.error.code).toBe('retirement-incomplete')
       if (!missing.ok) expect(missing.error.missing).toHaveLength(1)
@@ -893,7 +920,11 @@ describe('S6-2 Authority shared logic', () => {
           connectionHostRun: profile.run,
           existing: orderedOnly.value.record,
         })
-        expect(orderedRetire.ok).toBe(true)
+        expect(orderedRetire.ok).toBe(false)
+        expect(planRetirement({
+          retirement: { version: asU64('1'), sealed: [{ ...seal, routes: [] }], retirement: fakeHash('retire') },
+          connectionHostRun: profile.run, existing: orderedOnly.value.record,
+        }).ok).toBe(true)
       }
     })
 
@@ -1169,7 +1200,10 @@ describe('S6-2 Authority shared logic', () => {
     })
 
     it('restores selected prior-term grants, leaves unselected ones locked and refuses revoked targets', async () => {
-      const harness = await startHarness({ seed: priorTermSeed(), primary: '/primary' })
+      const harness = await startHarness({ seed: priorTermSeed(), primary: '/primary', domains: [{
+        key: keyOf('/primary'), scope: fakeHash('grant'), version: ZERO_U64, use: 'grant',
+        routes: [{ id: asId('ordered'), class: 'ordered' }],
+      }] })
       const firstMember = asId('m1')
       harness.physical.add('/root-a')
       harness.physical.add('/root-b')

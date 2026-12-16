@@ -972,6 +972,47 @@ function observedDigest(tx: RegistryTransaction, state: DecodedMigrationSource, 
   return stateDigestOf(op, state.sourceDigest, observedFingerprints(tx, state.plans))
 }
 
+/** Trusted installation input. The wire selection cannot supply isolation evidence. */
+export type MigrationSource = Omit<LegacyMigrationInput, 'op' | 'store' | 'lease' | 'budget' | 'confirmation'>
+
+/**
+ * Reconstruct the entire migration from the controlled source at proposal,
+ * approval and submit. Only the digest is included in the public plan.
+ * @param input Owner-bound source and Store
+ * @param sourceDigest selection supplied by the requester
+ * @returns the confirmation boundary and synchronous commit-time verification
+ */
+export function prepareMigrationSeal(input: LegacyMigrationInput, sourceDigest: Hash) {
+  const decoded = decodeSource(input)
+  if (!decoded.ok) return fail(decoded.code, decoded.message)
+  const state = decoded.value
+  if (state.sourceDigest !== sourceDigest) return fail('legacy-conflict', 'migration source changed')
+  const isolation = checkIsolation(input.isolation, {
+    sourceDigest, remote: state.remote !== null, platform: input.platform,
+  })
+  if (!isolation.ok) return fail('legacy-writer-not-isolated', isolation.message)
+  const snapshot = input.store.snapshot(input.lease)
+  if (!snapshot.ok) return snapshot
+  const check = verifySnapshotState(snapshot.value, state, input.op)
+  if (!check.ok) return fail('migration-conflict', check.message)
+  const boundary = hashOf({ op: input.op, sourceDigest, state: state.stateDigest, evidence: state.evidenceDigest, isolation: isolation.digest })
+  return ok({
+    boundary,
+    seal(tx: RegistryTransaction, plan: Id, tokenDigest: Hash): Result<{ summary: readonly string[] }> {
+      const current = tx.readMigration(input.op)
+      const cursor = parseCursor(current?.cursor ?? null)
+      if (current?.stage !== 'imported' || current.sourceDigest !== sourceDigest || current.evidenceDigest !== state.evidenceDigest
+        || cursor?.phase !== 'imported' || cursor.isolationDigest !== isolation.digest || cursor.stateDigest !== state.stateDigest
+        || observedDigest(tx, state, input.op) !== state.stateDigest) {
+        return fail('migration-conflict', 'imported state or isolation changed before confirmation')
+      }
+      tx.putMigration({ ...current, stage: 'sealed', cursor: sealedCursorOf(state, isolation.digest, { plan, tokenDigest }) })
+      return ok({ summary: ['migration sealed'] })
+    },
+  })
+}
+
+
 /**
  * Read one migration row without writing anything.
  *

@@ -246,11 +246,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  authority:
+    uses: ./.github/workflows/authority-runtime.yml
+
   gate:
-    needs: [releases, verify, node26, platform]
+    needs: [releases, verify, node26, platform, authority]
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Require same-commit Authority observations
+        env:
+          AUTHORITY_RESULT: ${{ needs.authority.result }}
+        run: test "$AUTHORITY_RESULT" = success
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

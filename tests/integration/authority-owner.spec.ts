@@ -8,6 +8,7 @@ import type { AdmissionDomain, Id, Result } from '@dsh-plugin-multi-root-workspa
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { computeRoster } from '../../packages/authority/src/admission.ts'
+import { asU64 } from '../support/application-memory.ts'
 import { asId } from '../../packages/authority/src/plans.ts'
 import { startAuthorityTestHost, type AuthorityTestHost } from '../support/authority-host.ts'
 
@@ -450,6 +451,34 @@ describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real ad
     const afterAbort = await owner.facade.submit(plan2.id, token2, asId(randomUUID()), owner.budget)
     expect(afterAbort.ok ? '' : afterAbort.error.code).toBe('closing-required')
     expectOk(await owner.facade.cancel(plan2.id, owner.budget))
+  })
+
+  it('keeps surviving domain versions and refuses retired keys until fresh registration', async () => {
+    const owner = await ownerHost(directory('primary'))
+    const first: AdmissionDomain = {
+      key: owner.key, scope: sha256Hex('first'), version: asU64('0'), use: 'grant',
+      routes: [{ id: asId('ordered'), class: 'ordered' }],
+    }
+    const second = { ...first, scope: sha256Hex('second'), key: { ...first.key, primarySpelling: directory('second') } }
+    expectOk(await owner.bindOrigin())
+    const version = expectOk(await owner.register([first, second]))
+    expectOk(await owner.addRoot(directory('extra'), 'read-write'))
+    const member = expectOk(await owner.list()).rows[0]!.id
+    const read = () => owner.facade.admit({ ...owner.invocation([{ member, components: [] }]), kind: 'read' }, owner.budget)
+    expectOk(await read())
+    const retirement = {
+      version, keys: [first.key], retirement: sha256Hex('closed'),
+      sealed: [{ scope: first.scope, version, routes: [], binding: sha256Hex('binding:' + owner.profile.run),
+        entryClosed: sha256Hex('entry'), copiesInvalidated: sha256Hex('copies'), queueDisposition: sha256Hex('queue') }],
+    }
+    const next = expectOk(await owner.facade.retire(retirement, owner.budget))
+    expect(await read()).toMatchObject({ ok: false, error: { code: 'registration-required' } })
+    const latest = expectOk(await owner.register([first, { ...second, version }], next))
+    expect(latest).toBe('3')
+    expect(await owner.facade.retire({ ...retirement, version: latest }, owner.budget)).toMatchObject({
+      ok: false, error: { code: 'seal-invalid' },
+    })
+    expectOk(await read())
   })
 
   it('evaluates admission rights and deny boundaries from current grants and restore state', async () => {

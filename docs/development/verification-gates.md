@@ -51,7 +51,7 @@ DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
 | 范围 | Lines | Statements | Functions | Branches |
 | --- | ---: | ---: | ---: | ---: |
 | 全局 | 74 | 70 | 73 | 64 |
-| core-auth（roots/scope/fs/sandbox/dialects/providers/registry/operation/lease/process-fence） | 90 | 88 | 90 | 78 |
+| core-auth（roots/scope/fs/sandbox/dialects/providers/registry/operation/lease/process-fence、私有 domain/application、Authority 的 owner/admission/plans/queue/restore/references 及平台 lease） | 90 | 88 | 90 | 78 |
 | context（instructions/skills/lsp/review-context） | 90 | 86 | 90 | 75 |
 | workspace-files（workspace-files/files-search/contract/command） | 88 | 86 | 93 | 78 |
 | remote-core（files-service/files-contract/transfer/exec/tools/manifest/protocol/plane/records） | 75 | 73 | 72 | 60 |

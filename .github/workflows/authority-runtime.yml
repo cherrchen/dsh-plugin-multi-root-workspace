@@ -1,0 +1,48 @@
+name: S6-2 Authority runtime
+on:
+  workflow_call:
+  push:
+    branches: [feat/refactor-authority-storage]
+
+permissions:
+  contents: read
+
+jobs:
+  posix:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Exercise the actual filesystem, lease and peer on this runner
+        env:
+          DSH_EXT4_ACCEPTANCE: '1'
+        run: |
+          mkdir -p runtime-results
+          git rev-parse HEAD HEAD^{tree} > runtime-results/identity.txt
+          node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
+          pnpm exec vitest run tests/integration/{platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration}.spec.ts --reporter=json --outputFile=runtime-results/posix.json
+          node scripts/ci/check-authority-runtime.mjs
+      - name: Execute the explicit S6-2 stage suite
+        if: runner.os == 'macOS'
+        run: node scripts/check-stage-exit.mjs --stage S6-2 --json > runtime-results/stage-exit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: authority-runtime-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: runtime-results
+          if-no-files-found: error
