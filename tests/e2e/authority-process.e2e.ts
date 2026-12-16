@@ -110,7 +110,7 @@ let base: string
 let children: ChildHost[] = []
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-process-')))
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-process-')))
   children = []
   mkdirSync(join(base, 'endpoints'), { recursive: true, mode: 0o700 })
 })

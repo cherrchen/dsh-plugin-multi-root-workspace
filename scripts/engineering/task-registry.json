@@ -1920,6 +1920,24 @@
       ]
     },
     {
+      "id": "ci:authority-runtime",
+      "script": "ci/check-authority-runtime.mjs",
+      "class": "ci",
+      "level": "lightweight",
+      "dependsOn": [],
+      "outputs": [
+        "native Authority assertion diagnostics"
+      ],
+      "sideEffects": [],
+      "measurement": "ci-authority-runtime",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "ci:plan",
       "command": "ci:plan",
       "class": "ci",

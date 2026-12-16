@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-16
-source_sha256: b89c04e4d724af26db934c05e1ae0e2325b61a1e594b6936c4080978d4f6e872
+source_sha256: 83ce0b1ada53bf35630a3fc3e5a851cd44504d2ea4fb6856dbbfbdf748fd5c95
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [S6-2 remediation handoff and outstanding gates](./2026-12-16-stage-6-authority-remediation.md)
 - [S6-2 Authority and storage stage acceptance (candidate)](./2026-12-16-stage-6-authority-storage-acceptance.md)
 - [S6-1 final remediation and S6-2 readiness](./2026-12-15-stage-6-remediation.md)
 

@@ -50,7 +50,7 @@ date: 2026-12-16
 
 **迁移与 Profile。** 旧 JSON 以严格只读解码进入 `pending` 记录；导入前须有绑定源摘要的旧写者停止与受控安装证据，`mutate` 事务内导入本地/远端登记并复核摘要，损坏/重复项按索引与源摘要隔离且不部分导入；相同确认只在原摘要下幂等，旧 canonical-key 导入到原拼写并留空墓碑，已撤销授权不被旧副本复活；组合根经 `migrationSource` 提供受控来源。Owner 对 `migrate` 预留整个 Store，在提案、批准与提交时核对源和隔离证明，事务内重读导入行并复算摘要，同步封存、消费与写入回执。高水位以 `identity.sqlite` 中的 Store 绑定与 receipt 链判定，离群/冲突/quarantine 不被当作可回滚。Profile Copy/Rename/Rebind 提供绑定保留、最低权限筛选、连续性计划与旧 epoch 拒绝，由测试与后续 Host 装配调用。
 
-**平台与传输。** `prepareProtectedStore` 在独立子进程固定 `umask 077` 后创建私有布局，父进程在创建前/后以私有根路径逐段 lstat/打开校验、最终文件 `O_NOFOLLOW` 与 inode 核对，不事后 chmod 补救；外部 owner、宽 ACL、symlink/hardlink、意外 sidecar 或不可证明的私有性均拒绝打开。创建子进程从根目录 fd 逐段 `openat`，以 `mkdirat` 创建缺失目录，核对名字与句柄的 dev/ino 后同步父目录。Linux 检查 default ACL，无法核对时拒绝创建。物理锚在 Darwin 上记录卷 UUID、FileID、canonical、挂载归属与取证能力位；缺失、替换、重命名后重定向或不可证明分别映射 `missing`/`redirected`/`unprovable`。IPC 端点位于私有目录，握手前核验安装密钥与对端内核身份，双方以 32 字节 nonce 与方向标记做规范 transcript 的 HMAC-SHA256 认证，任何帧的 MAC/seq/规范编码失败即关闭通道；受限对端在严格模式下被拒绝，`allowRestricted` 只用于本机测试模式。
+**平台与传输。** POSIX 下 `prepareProtectedStore` 在独立子进程固定 `umask 077` 后创建私有布局，父进程在创建前/后以私有根路径逐段 lstat/打开校验、最终文件 `O_NOFOLLOW` 与 inode 核对，不事后 chmod 补救；外部 owner、宽 ACL、symlink/hardlink、意外 sidecar 或不可证明的私有性均拒绝打开。创建子进程从根目录 fd 逐段 `openat`，以 `mkdirat` 创建缺失目录，核对名字与句柄的 dev/ino 后同步父目录。Linux 检查 default ACL，无法核对时拒绝创建。物理锚在 Darwin 上记录卷 UUID、FileID、canonical、挂载归属与取证能力位；缺失、替换、重命名后重定向或不可证明分别映射 `missing`/`redirected`/`unprovable`。IPC 端点位于私有目录，握手前核验安装密钥与对端内核身份，双方以 32 字节 nonce 与方向标记做规范 transcript 的 HMAC-SHA256 认证，任何帧的 MAC/seq/规范编码失败即关闭通道；受限对端在严格模式下被拒绝，`allowRestricted` 只用于本机测试模式。
 
 ## 失败与安全边界
 
@@ -67,10 +67,10 @@ date: 2026-12-16
 
 - **生产入口未替换。** 本页所有入口位于私有包，根包 `exports`、`main/types`、DSH 兼容矩阵与现有 `src/` 运行时未变；S6-2 不构成生产启用或发布。
 - **平台范围。** Linux 仅尝试 ext4。在同一 mount namespace 以 mount ID 定位设备，核对受信 udev 唯一 UUID、块设备与原路径的完整 export handle。mount ID 不进入持久摘要。缺少这些证据时拒绝。Windows x64 的受保护布局限固定 NTFS 卷。[windows.ts](../../packages/adapters/src/platform/windows.ts) 以当前 SID 的受保护 DACL 创建目录和文件，固定父目录句柄并核验 reparse、链接数及 FileIdInfo。Lease 独占打开已有文件，SQLite 只使用预建介质并检查 sidecar。[NTFS 物理锚](../../packages/adapters/src/platform/ntfs.ts) 要求卷 GUID、完整 FileIdInfo 和可读 USN 日志。仅在日志代际与目标 USN 同时匹配时通过，否则保留不确定状态或拒绝。
-- **严格 peer 正例与宿主限制。** 本实施会话的进程受 Seatbelt 限制，严格非受限同用户正向认证无法在本机执行，标为 `NOT_RUN`；受限对端拒绝、真实可达同用户子进程（显式非严格测试模式）、MAC/seq/过载负向路径实际运行。非受限 CI/终端需单独复核。
-- **未接线范围。** Owner 通用协议目前对 `fork/rebind/remote-bind` 变更种类与 SSH `Env` 准入返回 `capability-unsupported`；Profile Copy/Rename/Rebind 与迁移状态机以独立模块实现并由真实 SQLite 测试覆盖，完整 Host 旅程、受控安装/旧版 Host 与四维回退切换留待 S6-6。执行效果、Host 生命周期与远端业务分别留待 S6-3、S6-4、S6-5。
+- **严格 peer。** 本地 Seatbelt 允许显式测试模式。专用 CI 要求严格同用户认证，按实际运行平台分别取证。
+- **管理操作。** Owner 从受控来源重建迁移封存计划。[Profile 计划](../../packages/authority/src/profile-plan.ts)只接受 Owner 本地管理端解析的选择。复制的确认消费和回执在目标 Store，改名与重绑在原 Store。Identity Index 单独按阶段发布，跨库没有原子提交。Host UI、生产切换、remote-bind 和 SSH 执行未接线。
 - **风险域与退役。** 登记缩小使用范围或移除路由时，`sealed` 必须精确覆盖旧域。退役可通过 `keys` 选择域，剩余域保留原版本，全部结束才记录退役证明。仅含 ordered 路由的域也要提供空本地路由清单的封印。行版本作为持续高水位，重加分配更高版本。未登记 grant/both 域不能取得该工作区准入。实际 DSH 撤防未接线。
-- **创建期限制。** 句柄逐段创建限于 POSIX 受保护布局。SQLite 驱动的按名重开与自动 sidecar 仍需独立平台取证。普通工作区文件操作保持原有边界。
+- **创建期限制。** POSIX 通过目录 fd 逐段创建，Windows 以受保护 DACL 创建并固定父目录。SQLite 驱动的按名重开与自动 sidecar 仍需独立平台取证。普通工作区文件操作保持原有边界。
 - **幂等与证据保留限制。** Owner 提交后重复提交返回 `capability-used`，回执经 request id 查询获得；直接存储层幂等比较规范计划字节，含新 incarnation 的再次提交返回 `request-conflict`。Quarantine 保留采用关闭前后 DB/WAL/SHM 快照恢复，恢复写非原子，部分写失败可能损坏保留证据；测试覆盖正常隔离路径，未注入恢复写失败。
 - **回执查询范围。** 回执按 Store/Profile 内 request id 查询，同 Profile 的其他 Host 可在知道 request id 时查询同一 Store 的脱敏回执；回执不存凭证原文，提交 actor 仍记录在 commit 中。该范围需在 S6-4 Host 装配与后续认证中复核是否满足最小可见性。
 - **覆盖率分组。** Registry 与 Lease 对应源码按[验证门禁](../development/verification-gates.md)归入 core-auth，保留原生产文件与阈值。
@@ -87,5 +87,5 @@ date: 2026-12-16
 - Authority：[`packages/authority/src/owner.ts`](../../packages/authority/src/owner.ts)、[`follower.ts`](../../packages/authority/src/follower.ts)；共享合同 [`tests/contracts/authority.spec.ts`](../../tests/contracts/authority.spec.ts)（26 条）、真实适配集成 [`tests/integration/authority-owner.spec.ts`](../../tests/integration/authority-owner.spec.ts)（9 条）、独立进程 [`tests/e2e/authority-process.e2e.ts`](../../tests/e2e/authority-process.e2e.ts)（3 条）。
 - 迁移与 Profile：[`legacy-json.ts`](../../packages/authority/src/legacy-json.ts)、[`migration.ts`](../../packages/authority/src/migration.ts)、[`profile.ts`](../../packages/authority/src/profile.ts)；测试 [`tests/contracts/migration.spec.ts`](../../tests/contracts/migration.spec.ts)（26 条）、[`tests/integration/migration.spec.ts`](../../tests/integration/migration.spec.ts)（18 条）、[`profile-identity.spec.ts`](../../tests/integration/profile-identity.spec.ts)（7 条）。
 - 组合根：[`packages/distribution/src/bootstrap.ts`](../../packages/distribution/src/bootstrap.ts)；测试 [`tests/integration/authority-facade.spec.ts`](../../tests/integration/authority-facade.spec.ts)（5 条）。
-- 显式阶段退出运行 `node scripts/check-stage-exit.mjs --stage S6-2`。CI 的 [Authority 车道](../../.github/workflows/authority-runtime.yml)逐项核对 POSIX 正例并保留运行记录。
+- 显式阶段退出运行 `node scripts/check-stage-exit.mjs --stage S6-2`。CI 的 [Authority 车道](../../.github/workflows/authority-runtime.yml)逐项核对三平台正例及跨进程接管并保留运行记录。
 - 覆盖率按 [coverage-thresholds.mjs](../../scripts/lib/coverage-thresholds.mjs) 核验。

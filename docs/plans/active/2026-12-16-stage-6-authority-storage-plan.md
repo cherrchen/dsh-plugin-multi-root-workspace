@@ -130,4 +130,4 @@ POSIX 在专用子进程固定 `umask 077` 后独占创建 DB/lease/identity/ins
 
 ## 收尾
 
-实现完成后形成阶段报告，列明工作包、验证证据、迁移登记、到期义务、独立审查与整改、候选裁决和 S6-3 Readiness；等待维护者审查，不推送、不发布、不启动 S6-3。
+维护者授权推送 feature 分支并运行 CI。[整改交接](../../reports/2026-12-16-stage-6-authority-remediation.md)记录后续进展。S6-2 未关闭，不启动 S6-3。
