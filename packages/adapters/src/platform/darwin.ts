@@ -49,6 +49,7 @@ import type {
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Hash, Opaque, Platform } from '@dsh-plugin-multi-root-workspace/domain'
+import { ntfsIdentity } from './ntfs.ts'
 import { linuxIdentity } from './linux.ts'
 import { darwinAclWidening } from './acl.ts'
 import { loadHostKoffiSync, type HostKoffi, type KoffiFunction } from './koffi.ts'
@@ -738,11 +739,9 @@ export function createPhysicalIdentity(options: PhysicalIdentityOptions): Physic
     try { return linuxIdentity(normalizeResolver(options.resolveCandidate), relativeComponents) }
     catch (error) { return unavailablePhysicalIdentity('linux', describeError(error)) }
   }
-  if (host.value !== 'darwin') {
-    return unavailablePhysicalIdentity(
-      host.value,
-      'physical identity requires Darwin volume UUID, FileID and VOL_CAP_FMT_PATH_FROM_ID evidence; ' + host.value + ' physical identity is not implemented (NOT_VERIFIED)',
-    )
+  if (host.value === 'win32') {
+    try { return ntfsIdentity(normalizeResolver(options.resolveCandidate), relativeComponents) }
+    catch (error) { return unavailablePhysicalIdentity('win32', describeError(error)) }
   }
   const expectedUid = options.uid ?? process.getuid?.()
   if (expectedUid === undefined) {

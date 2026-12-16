@@ -1,9 +1,10 @@
-import { linkSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { linkSync, unlinkSync, mkdirSync, renameSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { createPlatformLeaseProvider, prepareProtectedStore, readInstallKey, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { createPhysicalIdentity, createPlatformLeaseProvider, prepareProtectedStore, readInstallKey, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { createNativeTransport } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
-import { ok, type Id, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { LocalReferenceTable, ok, type Id, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createPlatformFixture } from '../support/platform-fixture.ts'
 
 function value<T>(result: Result<T>): T {
@@ -12,6 +13,26 @@ function value<T>(result: Result<T>): T {
 }
 
 describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => {
+  it('binds NTFS volume, full FileIdInfo and USN evidence and detects replacement', async () => {
+    const f = createPlatformFixture('win-id')
+    try {
+      const refs = new LocalReferenceTable<string>()
+      const physical = createPhysicalIdentity({ resolveCandidate: refs })
+      const path = join(f.base, 'Target')
+      mkdirSync(path)
+      const ref = refs.bind(path)
+      const directory = value(await physical.pin(ref, f.budget))
+      const recorded = directory.anchor
+      try { expect(value(physical.compareAnchor(directory, recorded))).toBe('same') }
+      finally { await directory.dispose() }
+      renameSync(path, path + '-old')
+      mkdirSync(path)
+      const other = value(await physical.pin(ref, f.budget))
+      try { expect(value(physical.compareAnchor(other, recorded))).toBe('changed') }
+      finally { await other.dispose() }
+    } finally { f.dispose() }
+  })
+
   it('creates private media and detects an added hard link', async () => {
     const f = createPlatformFixture('win-files')
     try {

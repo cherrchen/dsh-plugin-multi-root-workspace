@@ -85,7 +85,7 @@ const PLATFORM_FEATURES: readonly PlatformFeature[] = ['store-lease', 'protected
 const WINDOWS_REASONS: Readonly<Record<PlatformFeature, string>> = {
   'store-lease': 'Windows lease requires a verified local NTFS file (per-path probe, NOT_RUN)',
   'protected-store': 'Windows requires Win64, local NTFS and verified private ACLs (per-path probe, NOT_RUN)',
-  'physical-identity': 'Windows Volume GUID, FileIdInfo and reparse evidence are not implemented (Windows NOT_RUN)',
+  'physical-identity': 'Windows NTFS identity requires a readable USN journal (per-path probe, NOT_RUN)',
 }
 
 /**

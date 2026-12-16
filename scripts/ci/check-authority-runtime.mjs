@@ -14,6 +14,7 @@ const report = JSON.parse(readFileSync(process.platform === 'win32' ? 'runtime-r
 assert.equal(report.success, true)
 const required = process.platform === 'win32' ? [
   ['windows-authority', 'attests both Windows pipe peers before an authenticated exchange'],
+  ['windows-authority', 'binds NTFS volume, full FileIdInfo and USN evidence and detects replacement'],
   ['windows-authority', 'creates private media and detects an added hard link'],
   ['windows-authority', 'excludes concurrent holders and verifies SQLite sidecars through recovery and reopen'],
 ] : [

@@ -76,6 +76,21 @@ export function windowsNative() {
     out.copy(sa, 8)
     try { return fn(sa) } finally { free(ptr(out)) }
   }
+  function securityText(address: number) {
+    const out = Buffer.alloc(8)
+    required(toText(address, 1, 5, out, null), 'DACL inspection')
+    return text(out).replace('D:PAI(', 'D:P(')
+  }
+  // Windows renders some local SIDs using SDDL aliases. Compare native
+  // renderings and independently require the binary owner and ACE trustee.
+  const expectedFile = descriptor(false, sa => securityText(ptr(sa.subarray(8))))
+  const expectedDirectory = descriptor(true, sa => securityText(ptr(sa.subarray(8))))
+  const getAce = a('int GetAce(intptr, uint, void *)')
+  const checkSid = (address: number) => {
+    const result = Buffer.alloc(8)
+    required(sidText(address, result), 'object SID')
+    if (text(result) !== sid) throw new Error('foreign owner or trustee')
+  }
   function inspect(handle: number, dir: boolean, privateObject: boolean, sidecar = false) {
     const tag = Buffer.alloc(8)
     const standard = Buffer.alloc(24)
@@ -87,17 +102,19 @@ export function windowsNative() {
       !dir && standard.readUInt32LE(16) !== 1 || identity.subarray(8).every(byte => !byte)) throw new Error('unsafe Windows object')
     if (privateObject) {
       const sd = Buffer.alloc(8)
-      const out = Buffer.alloc(8)
-      if (getSecurity(handle, 1, 5, null, null, null, null, sd)) throw new Error('Windows owner/DACL unavailable')
+      const owner = Buffer.alloc(8)
+      const dacl = Buffer.alloc(8)
+      if (getSecurity(handle, 1, 5, owner, null, dacl, null, sd)) throw new Error('Windows owner/DACL unavailable')
       try {
-        required(toText(ptr(sd), 1, 5, out, null), 'DACL inspection')
-        const acl = text(out).replace('D:PAI(', 'D:P(')
-        const prefix = 'O:' + sid + 'D:'
-        const expected = dir ? 'P(A;OICI;FA;;;' + sid + ')' : 'P(A;;FA;;;' + sid + ')'
-        const inherited = '(A;ID;FA;;;' + sid + ')'
-        if (acl !== prefix + expected && !(sidecar && (acl === prefix + 'AI' + inherited || acl === prefix + inherited))) {
+        const acl = securityText(ptr(sd))
+        const inherited = expectedFile.replace('D:P(A;;', 'D:AI(A;ID;')
+        if (acl !== (dir ? expectedDirectory : expectedFile) && !(sidecar && (acl === inherited || acl === inherited.replace('D:AI', 'D:')))) {
           throw new Error('unexpected Windows owner or DACL ' + acl.replaceAll(sid, 'SELF').replace(/S-1-[0-9-]+/gu, 'OTHER'))
         }
+        const ace = Buffer.alloc(8)
+        required(getAce(ptr(dacl), 0, ace), 'private ACL')
+        checkSid(ptr(owner))
+        checkSid(ptr(ace) + 8)
       } finally { free(ptr(sd)) }
     }
     return identity.toString('hex')
