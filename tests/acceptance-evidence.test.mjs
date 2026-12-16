@@ -9,9 +9,10 @@ import { checkEvidence, recordEvidence, summarizeEvidenceFrom } from '../scripts
 
 const caseId = 'ACC-GOV-001'
 const spec = 'ACC-GOV-001: 冻结分母与登记完整性'
-const commit = 'a'.repeat(40)
 const makeRoot = () => mkdtempSync(join(tmpdir(), 'dsh-evidence-'))
 const git = (root, ...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim()
+const commitOf = (root, rev = 'HEAD') => git(root, 'rev-parse', rev)
+const treeOf = (root, rev = 'HEAD') => git(root, 'rev-parse', rev + '^{tree}')
 const rootWith = (t, { noCt = false, matrix = false, capabilities = [], level = 'integration', implementationStage = 'ci', versions = ['support-matrix'], requirements = [] } = {}) => {
   const root = makeRoot()
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -26,7 +27,11 @@ const rootWith = (t, { noCt = false, matrix = false, capabilities = [], level = 
   ]) { mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), text) }
   git(root, 'init', '-q')
   git(root, 'add', 'scripts')
-  git(root, 'commit', '--no-gpg-sign', '-qm', 'Fixture')
+  git(root, 'commit', '--no-gpg-sign', '-qm', 'Fixture specification')
+  mkdirSync(join(root, 'tests'), { recursive: true })
+  writeFileSync(join(root, 'tests/registry.test.mjs'), "test('registry fixture', () => {})\n")
+  git(root, 'add', 'tests')
+  git(root, 'commit', '--no-gpg-sign', '-qm', 'Fixture tested commit')
   return root
 }
 const input = (root, changes = {}) => {
@@ -35,10 +40,12 @@ const input = (root, changes = {}) => {
     { expected: 'registry intact', actual: 'intact', result: 'pass' },
     { expected: 'deny mutation', actual: 'denied', result: 'pass' },
   ]
+  const testedCommit = commitOf(root)
+  const testedTree = treeOf(root)
   const identity = {
-    runId, caseId, testedCommit: commit, specCommit: git(root, 'rev-parse', 'HEAD'), stage: 'ci',
+    runId, caseId, testedCommit, specCommit: testedCommit, stage: 'ci', verificationClass: 'execution-runtime',
     targetId: 'CT-web-darwin-rc5', entry: 'tests/registry.test.mjs',
-    runtime: { hostRun: 'run-1', cpuArch: 'arm64', build: 'rc5', artifactSha256: 'd'.repeat(64), variant: 'default' },
+    runtime: { hostRun: 'run-1', cpuArch: 'arm64', build: 'rc5', artifactSha256: 'd'.repeat(64), variant: 'default', testedTree, artifactSourceCommit: testedCommit, artifactSourceTree: testedTree },
     axes: { modes: ['native'], hosts: ['web'], platforms: ['darwin'], versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh'], backends: ['seatbelt'], architectures: ['plugin-host-seams'] },
   }
   for (const key of ['axes', 'targetId', 'runtime', 'stage']) if (Object.hasOwn(changes, key)) identity[key] = changes[key]
@@ -76,7 +83,7 @@ test('rejects wrong case/spec/commit identity and immutable run ids', t => {
   const root = rootWith(t)
   assert.throws(() => record(root, { caseId: 'ACC-GOV-002' }), /unknown caseId/)
   assert.throws(() => record(root, { spec: 'forged' }), /spec/)
-  assert.throws(() => record(root, { testedCommit: 'b'.repeat(40) }), /evidence identity mismatch/)
+  assert.throws(() => record(root, { testedCommit: 'b'.repeat(40) }), /must name a real commit/)
   const run = record(root)
   assert.throws(() => record(root, { runId: run.runId }), /immutable runId/)
 })
@@ -200,7 +207,7 @@ test('retry retains exact target and axes combination and keeps failure history 
   const [combination] = summary.combinations
   assert.equal(combination.caseId, caseId)
   assert.equal(combination.targetId, 'CT-web-darwin-rc5')
-  assert.equal(combination.testedCommit, commit)
+  assert.equal(combination.testedCommit, commitOf(root))
   assert.equal(combination.status, 'accepted')
   assert.deepEqual(combination.history.map(({ runId, retryOf, reviewStatus, assertionResult }) => ({ runId, retryOf, reviewStatus, assertionResult })), [
     { runId: failed.runId, retryOf: null, reviewStatus: 'rejected', assertionResult: 'fail' },
@@ -271,7 +278,7 @@ test('matrix targets admit only expanded exact versions and one actual combinati
 test('non-CT evidence stays separate and can use exact releases outside model literals', t => {
   const root = rootWith(t, { noCt: true })
   const axes = { ...input(root).axes, versions: ['dsh-0.1.5-rc.2'] }
-  const runtime = { hostRun: 'unit-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'source test' }
+  const runtime = { hostRun: 'unit-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'source test', testedTree: treeOf(root) }
   record(root, { axes, runtime, targetId: null })
   assert.throws(() => record(root, { axes }), /requires targetId null/)
   const { summary, errors } = checkEvidence({ root })
@@ -284,12 +291,25 @@ test('non-CT evidence stays separate and can use exact releases outside model li
 test('spec, host run, cpu, build, artifact, variant and assertion observations cannot be relabelled', t => {
   const root = rootWith(t)
   const { runtime } = input(root)
+  const otherCommit = commitOf(root, 'HEAD~1')
+  const otherTree = treeOf(root, 'HEAD~1')
+  const expectations = {
+    hostRun: [/identity mismatch/, /runtime identity/],
+    cpuArch: [/identity mismatch/, /runtime identity/],
+    build: [/identity mismatch/, /runtime identity/],
+    variant: [/identity mismatch/, /runtime identity/],
+    artifactSha256: [/identity mismatch/, /artifact source identity requires an artifact digest/],
+    testedTree: [/does not match testedCommit tree/, /runtime tree identity/],
+    artifactSourceCommit: [/artifactSourceCommit must equal testedCommit/, /artifactSourceCommit must equal testedCommit/],
+    artifactSourceTree: [/artifactSourceTree must equal testedCommit tree/, /artifactSourceTree must equal testedCommit tree/],
+  }
+  assert.deepEqual(Object.keys(runtime).sort(), Object.keys(expectations).sort())
   for (const key of Object.keys(runtime)) {
     const run = input(root)
-    run.runtime[key] = key === 'artifactSha256' ? 'a'.repeat(64) : 'other'
-    assert.throws(() => recordEvidence({ root, input: run }), /identity mismatch/)
+    run.runtime[key] = key === 'artifactSha256' ? 'a'.repeat(64) : key === 'testedTree' || key === 'artifactSourceTree' ? otherTree : key === 'artifactSourceCommit' ? otherCommit : 'other'
+    assert.throws(() => recordEvidence({ root, input: run }), expectations[key][0], key)
     delete run.runtime[key]
-    assert.throws(() => recordEvidence({ root, input: run }), /runtime identity|artifact digest/)
+    assert.throws(() => recordEvidence({ root, input: run }), expectations[key][1], key)
   }
   const run = input(root)
   run.assertionObjects[0].actual = 'different'
@@ -349,13 +369,13 @@ test('runtime artifact and non-artifact identity rules fail closed', t => {
   withReason.runtime = { ...withReason.runtime, nonArtifactReason: 'source test' }
   assert.throws(() => recordEvidence({ root, input: withReason }), /invalid artifact identity/)
   const required = rootWith(t, { noCt: true, requirements: ['artifact'] })
-  const sourceRuntime = { hostRun: 'unit-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'memory source run' }
+  const sourceRuntimeFor = root => ({ hostRun: 'unit-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'memory source run', testedTree: treeOf(root) })
   const axes = { ...input(required).axes, versions: ['dsh-0.2.2-rc.5'] }
-  assert.throws(() => record(required, { axes, targetId: null, runtime: sourceRuntime }), /artifact digest is required/)
+  assert.throws(() => record(required, { axes, targetId: null, runtime: sourceRuntimeFor(required) }), /artifact digest is required/)
   const packed = rootWith(t, { noCt: true, level: 'packed' })
-  assert.throws(() => record(packed, { axes, targetId: null, runtime: sourceRuntime }), /artifact digest is required/)
+  assert.throws(() => record(packed, { axes, targetId: null, runtime: sourceRuntimeFor(packed) }), /artifact digest is required/)
   const source = rootWith(t, { noCt: true })
-  const accepted = record(source, { axes, targetId: null, runtime: sourceRuntime })
+  const accepted = record(source, { axes, targetId: null, runtime: sourceRuntimeFor(source) })
   assert.equal(accepted.runtime.nonArtifactReason, 'memory source run')
   const { errors, summary } = checkEvidence({ root: source })
   assert.deepEqual(errors, [])
@@ -367,10 +387,16 @@ test('retry rejects changed stage, spec commit, target and runtime identity exce
   const root = rootWith(t)
   const failed = record(root, { review: { status: 'rejected' } })
   const runtime = input(root).runtime
+  const otherCommit = commitOf(root, 'HEAD~1')
+  const otherTree = treeOf(root, 'HEAD~1')
   for (const key of ['cpuArch', 'build', 'artifactSha256', 'variant']) {
     const value = key === 'artifactSha256' ? 'e'.repeat(64) : 'different'
     assert.throws(() => record(root, { retryOf: failed.runId, runtime: { ...runtime, [key]: value } }), /retry must retain exact/)
   }
+  assert.throws(() => record(root, { retryOf: failed.runId, runtime: { ...runtime, testedTree: otherTree } }), /retry must retain exact/)
+  assert.throws(() => record(root, { retryOf: failed.runId, runtime: { ...runtime, artifactSourceCommit: otherCommit } }), /retry must retain exact/)
+  assert.throws(() => record(root, { retryOf: failed.runId, runtime: { ...runtime, artifactSourceTree: otherTree } }), /retry must retain exact/)
+  assert.throws(() => record(root, { retryOf: failed.runId, verificationClass: 'shared-logic' }), /retry must retain exact/)
   assert.throws(() => record(root, { retryOf: failed.runId, stage: 'release' }), /retry must retain exact/)
   assert.throws(() => record(root, { retryOf: failed.runId, targetId: 'CT-desktop-darwin-rc5' }), /retry must retain exact/)
   git(root, 'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'next commit')
@@ -382,6 +408,13 @@ test('envelope digest and required evidence fields fail closed', t => {
   const missing = input(root)
   delete missing.envelopePath
   assert.throws(() => recordEvidence({ root, input: missing }), /missing field envelopePath/)
+  const missingCommit = input(root)
+  delete missingCommit.testedCommit
+  assert.throws(() => recordEvidence({ root, input: missingCommit }), /missing field testedCommit/)
+  const classless = input(root)
+  delete classless.verificationClass
+  assert.throws(() => recordEvidence({ root, input: classless }), /missing field verificationClass/)
+  assert.throws(() => record(root, { verificationClass: 'self-attested' }), /verificationClass must be one of/)
   const run = input(root)
   const envelope = JSON.parse(readFileSync(join(root, run.envelopePath), 'utf8'))
   envelope.sha256 = '0'.repeat(64)
@@ -389,4 +422,124 @@ test('envelope digest and required evidence fields fail closed', t => {
   writeFileSync(join(root, run.envelopePath), text)
   run.envelopeSha256 = createHash('sha256').update(text).digest('hex')
   assert.throws(() => recordEvidence({ root, input: run }), /evidence envelope digest mismatch/)
+})
+
+const rewriteEvidence = (root, run, { mutateLines, mutateEnvelope } = {}) => {
+  const lines = readFileSync(join(root, run.evidencePath), 'utf8').trim().split('\n').map(JSON.parse)
+  if (mutateLines) mutateLines(lines)
+  const body = lines.map(line => JSON.stringify(line)).join('\n') + '\n'
+  writeFileSync(join(root, run.evidencePath), body)
+  const envelope = JSON.parse(readFileSync(join(root, run.envelopePath), 'utf8'))
+  if (mutateEnvelope) mutateEnvelope(envelope)
+  envelope.sha256 = createHash('sha256').update(body.trimEnd()).digest('hex')
+  const envelopeText = JSON.stringify(envelope) + '\n'
+  writeFileSync(join(root, run.envelopePath), envelopeText)
+  run.evidenceSha256 = createHash('sha256').update(body).digest('hex')
+  run.envelopeSha256 = createHash('sha256').update(envelopeText).digest('hex')
+}
+
+test('testedCommit binds to a real unambiguous commit, its tree and the artifact source commit', t => {
+  const root = rootWith(t)
+  const testedCommit = commitOf(root)
+  const testedTree = treeOf(root)
+  const otherCommit = commitOf(root, 'HEAD~1')
+  const otherTree = treeOf(root, 'HEAD~1')
+  const treeObject = git(root, 'rev-parse', testedCommit + '^{tree}')
+  assert.notEqual(testedTree, otherTree)
+  for (const forged of ['b'.repeat(40), 'abc1234', testedCommit.toUpperCase(), treeObject, 'HEAD']) {
+    assert.throws(() => record(root, { testedCommit: forged }), /testedCommit must (?:be a full lowercase commit SHA|name a real commit)/, forged)
+  }
+  assert.throws(() => record(root, { testedCommit: otherCommit }), /does not match testedCommit tree/)
+  const { runtime } = input(root)
+  const missingTree = { ...runtime }
+  delete missingTree.testedTree
+  assert.throws(() => record(root, { runtime: missingTree }), /runtime tree identity/)
+  assert.throws(() => record(root, { runtime: { ...runtime, testedTree: otherTree } }), /does not match testedCommit tree/)
+  assert.throws(() => record(root, { runtime: { ...runtime, artifactSourceCommit: otherCommit } }), /artifactSourceCommit must equal testedCommit/)
+  assert.throws(() => record(root, { runtime: { ...runtime, artifactSourceTree: otherTree } }), /artifactSourceTree must equal testedCommit tree/)
+  const missingSourceCommit = { ...runtime }
+  delete missingSourceCommit.artifactSourceCommit
+  assert.throws(() => record(root, { runtime: missingSourceCommit }), /artifactSourceCommit must equal testedCommit/)
+  const missingSourceTree = { ...runtime }
+  delete missingSourceTree.artifactSourceTree
+  assert.throws(() => record(root, { runtime: missingSourceTree }), /artifactSourceTree must equal testedCommit tree/)
+  const sourceWithArtifactSource = { hostRun: 'source-1', cpuArch: 'arm64', build: 'source', variant: 'default', nonArtifactReason: 'source run', testedTree, artifactSourceCommit: testedCommit, artifactSourceTree: testedTree }
+  assert.throws(() => record(root, { runtime: sourceWithArtifactSource }), /artifact source identity requires an artifact digest/)
+})
+
+test('cross-commit envelope, event and run identity splicing is rejected', t => {
+  const root = rootWith(t)
+  const testedCommit = commitOf(root)
+  const otherCommit = commitOf(root, 'HEAD~1')
+  const otherTree = treeOf(root, 'HEAD~1')
+  const otherRuntime = runtime => ({ ...runtime, testedTree: otherTree, artifactSourceCommit: otherCommit, artifactSourceTree: otherTree })
+  const splicedRun = input(root)
+  splicedRun.testedCommit = otherCommit
+  splicedRun.runtime = otherRuntime(splicedRun.runtime)
+  assert.throws(() => recordEvidence({ root, input: splicedRun }), /evidence identity mismatch/)
+  const eventSplice = input(root)
+  rewriteEvidence(root, eventSplice, { mutateLines: lines => { for (const line of lines) { line.testedCommit = otherCommit; line.runtime = otherRuntime(line.runtime) } } })
+  assert.throws(() => recordEvidence({ root, input: eventSplice }), /evidence event identity mismatch/)
+  const envelopeSplice = input(root)
+  rewriteEvidence(root, envelopeSplice, { mutateEnvelope: envelope => { envelope.testedCommit = otherCommit; envelope.runtime = otherRuntime(envelope.runtime) } })
+  assert.throws(() => recordEvidence({ root, input: envelopeSplice }), /evidence identity mismatch/)
+  const accepted = record(root)
+  assert.equal(accepted.testedCommit, testedCommit)
+})
+
+test('verificationClass separates shared-logic acceptance from runtime coverage', t => {
+  const root = rootWith(t)
+  const shared = record(root, { verificationClass: 'shared-logic', time: '2026-12-14T00:00:00Z' })
+  assert.equal(shared.verificationClass, 'shared-logic')
+  let result = checkEvidence({ root })
+  assert.deepEqual(result.errors, [])
+  let summary = result.summary
+  assert.equal(summary.status, 'NOT_RUN')
+  assert.equal(summary.certification, false)
+  assert.deepEqual(summary.acceptedByClass, { 'shared-logic': 1, 'authority-runtime': 0, 'execution-runtime': 0, 'host-runtime': 0, 'artifact-runtime': 0 })
+  assert.equal(summary.accepted, 1)
+  assert.equal(summary.acceptedCases, 0)
+  assert.equal(summary.coveredCases, 0)
+  assert.deepEqual(summary.missingCases, [caseId])
+  assert.equal(summary.sharedLogicCases, 1)
+  assert.deepEqual(summary.acceptedCombinations, [])
+  assert.equal(summary.acceptedCombinationCount, 0)
+  assert.deepEqual(summary.sharedLogicCombinations, [summary.combinations[0].key])
+  assert.equal(summary.combinations[0].verificationClass, 'shared-logic')
+  assert.throws(() => record(root, { verificationClass: 'shared-logic', time: '2026-12-14T00:01:00Z' }), /duplicate accepted run/)
+  const runtimeRun = record(root, { verificationClass: 'authority-runtime', time: '2026-12-14T00:02:00Z' })
+  assert.equal(runtimeRun.verificationClass, 'authority-runtime')
+  result = checkEvidence({ root })
+  assert.deepEqual(result.errors, [])
+  summary = result.summary
+  assert.equal(summary.accepted, 2)
+  assert.equal(summary.acceptedByClass['shared-logic'], 1)
+  assert.equal(summary.acceptedByClass['authority-runtime'], 1)
+  assert.equal(summary.acceptedCases, 1)
+  assert.equal(summary.coveredCases, 1)
+  assert.deepEqual(summary.missingCases, [])
+  assert.equal(summary.acceptedCombinationCount, 1)
+  assert.equal(summary.coveredCombinations, 1)
+  assert.equal(summary.sharedLogicCases, 1)
+  assert.equal(summary.combinations.length, 2)
+  assert.equal(summary.combinations.find(item => item.verificationClass === 'shared-logic').status, 'accepted')
+  assert.throws(() => record(root, { verificationClass: 'authority-runtime', time: '2026-12-14T00:03:00Z' }), /duplicate accepted run/)
+  const failed = record(root, { verificationClass: 'shared-logic', review: { status: 'rejected' }, time: '2026-12-14T00:04:00Z' })
+  assert.throws(() => record(root, { retryOf: failed.runId, verificationClass: 'authority-runtime', time: '2026-12-14T00:05:00Z' }), /retry must retain exact/)
+})
+
+test('specCommit drift is rejected while testedCommit resolves to a real commit', t => {
+  const root = rootWith(t)
+  const specCommit = commitOf(root)
+  record(root, { specCommit })
+  writeFileSync(join(root, 'scripts/acceptance/obligations.json'), '{}')
+  assert.throws(() => record(root, { specCommit }), /specCommit does not match the current acceptance specification/)
+  git(root, 'add', 'scripts')
+  git(root, 'commit', '--no-gpg-sign', '-qm', 'Spec revision')
+  const nextSpec = commitOf(root)
+  record(root, { specCommit: nextSpec })
+  assert.throws(() => record(root, { specCommit }), /specCommit does not match the current acceptance specification/)
+  writeFileSync(join(root, 'scripts/acceptance/obligations.json'), '{"drift":true}')
+  assert.throws(() => record(root, { specCommit: nextSpec }), /specCommit does not match the current acceptance specification/)
+  assert.throws(() => record(root, { specCommit: 'f'.repeat(40) }), /valid commit/)
 })

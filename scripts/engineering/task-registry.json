@@ -1785,6 +1785,27 @@
       ]
     },
     {
+      "id": "acceptance:stage-exit",
+      "command": "acceptance:stage-exit",
+      "class": "verification",
+      "level": "standard",
+      "entry": "scripts/check-stage-exit.mjs",
+      "dependsOn": [
+        "acceptance:test"
+      ],
+      "outputs": [
+        "candidate stage exit diagnostics"
+      ],
+      "sideEffects": [],
+      "measurement": "docs",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "coverage:check",
       "command": "coverage:check",
       "class": "coverage",

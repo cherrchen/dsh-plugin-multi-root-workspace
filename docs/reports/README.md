@@ -4,7 +4,7 @@ id: index-docs-reports
 type: index
 status: current
 lang: zh
-date: 2026-12-15
+date: 2026-12-16
 ---
 
 # 验证报告（Reports）
@@ -17,6 +17,7 @@ date: 2026-12-15
 
 ## 文档索引
 
+- [S6-2 Authority 与存储阶段验收（候选）](./2026-12-16-stage-6-authority-storage-acceptance.md)
 - [S6-1 最终整改与 S6-2 就绪评估](./2026-12-15-stage-6-remediation.md)
 
 - [Stage 6 S6-1 领域与应用阶段验收](./2026-12-15-stage-6-domain-application-acceptance.md)

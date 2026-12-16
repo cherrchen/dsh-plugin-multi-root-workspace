@@ -12,14 +12,18 @@ import { enhancedRemedy, type ModeRemedy } from '@dsh-plugin-multi-root-workspac
 import type {
   Access,
   EffectiveAccess,
+  Grant,
   Hash,
   Id,
   Key,
+  Membership,
   Mode,
   Opaque,
   OriginRef,
   Platform,
   Profile,
+  Root,
+  RootAggregate,
   SessionMode,
   Store,
   StoreId,
@@ -31,14 +35,18 @@ import type {
 export type {
   Access,
   EffectiveAccess,
+  Grant,
   Hash,
   Id,
   Key,
+  Membership,
   Mode,
   Opaque,
   OriginRef,
   Platform,
   Profile,
+  Root,
+  RootAggregate,
   SessionMode,
   Store,
   StoreId,
@@ -189,15 +197,29 @@ export interface AuthorityFacade extends Confirmation {
   matchesPlan(plan: Plan): Result<true>
 }
 
+/** Optional Host identity the Authority stamps into a returned View. */
+export type RegistryViewContext = {
+  hostRun: Id
+  composition?: Hash
+  compositionEpoch?: U64
+  capabilityEpoch?: U64
+  registration?: U64
+  incarnations?: readonly Id[]
+}
+
 export interface RegistryStorage extends Owned {
   recover(lease: Lease, b: Budget): Task<{ gen: U64; rev: U64 }>
-  read(key: Key, lease: Lease): Result<View>
+  read(key: Key, lease: Lease, context?: RegistryViewContext): Result<View>
   commit(lease: Lease, gen: U64, request: Id, plan: Plan, proof: Opaque): Result<Receipt>
   receipt(lease: Lease, actor: Id, request: Id): Result<Receipt | null>
 }
 
 export interface Lease extends Owned {
   store: StoreId
+  /** Runtime instance identity of the process that holds this Store lease. */
+  readonly ownerInstance?: Id
+  /** Unpredictable nonce of the current Owner term, written to Store meta. */
+  readonly leaseNonce?: Hash
   assertHeld(): Result<true>
 }
 
@@ -209,9 +231,25 @@ export type Request = Readonly<{ id: Id; kind: string; body: unknown }>
 
 export type Reply = Readonly<{ request: Id; body: unknown }>
 
+/** Attested identity of the peer at the other end of an accepted channel. */
+export type ChannelPeer = {
+  profile: Profile
+  binding: Hash
+  health: Hash
+  processInstance: Hash
+}
+
+export type IncomingRequestHandler = (msg: Request, b: Budget) => Task<Reply>
+
 export interface Channel extends Owned {
   request(msg: Request, b: Budget): Task<Reply>
   closed: Promise<'lost' | 'drained' | 'invalid'>
+  /** Server side of an accepted channel: install the request handler once. */
+  serve?(handler: IncomingRequestHandler): void
+  /** Authenticated peer identity recorded by the transport handshake. */
+  readonly peer?: ChannelPeer
+  /** Authority generation attested by the handshake (client side learns it here). */
+  readonly generation?: U64
 }
 
 export interface AuthorityTransport {
@@ -219,16 +257,44 @@ export interface AuthorityTransport {
   attach(profile: Profile, health: Hash, b: Budget): Task<Channel>
 }
 
-export type Anchored = Owned & {
+/**
+ * Provenance of one physical anchor observation. Every field is bound to the
+ * platform-specific evidence method that produced it; a weaker or different
+ * method is never compared as if it were the same proof.
+ */
+export type PhysicalAnchor = {
+  platform: Platform
+  proofKind: string
+  format: string
+  method: string
+  version: string
   canonical: string
   volume: Hash
   object: Hash
   reuse: Hash
 }
 
+export type Anchored = Owned & {
+  canonical: string
+  volume: Hash
+  object: Hash
+  reuse: Hash
+  anchor: PhysicalAnchor
+}
+
 export interface PhysicalIdentity {
   pin(candidate: Opaque, b: Budget): Task<Anchored>
+  /**
+   * Frozen ports-v1 signature: compare the pinned descriptor against the
+   * recorded anchor digest (see `physicalAnchorDigest` in use-cases).
+   */
   compare(fd: Anchored, recorded: Hash): Result<'same' | 'missing' | 'changed' | 'unprovable'>
+  /**
+   * Additive S6-2 extension: proof-method-aware comparison against a full
+   * recorded `PhysicalAnchor`. Implementations that support full evidence
+   * comparison provide it; callers fall back to `compare(fd, digest)`.
+   */
+  compareAnchor?(fd: Anchored, recorded: PhysicalAnchor): Result<'same' | 'missing' | 'changed' | 'unprovable'>
   beneath(fd: Anchored, relative: Relative): Result<Opaque>
 }
 
@@ -344,3 +410,372 @@ export type RootEdit =
 export interface EditReferencePort {
   bindEdit(edit: RootEdit): Opaque
 }
+
+/* -------------------------------------------------------------------------- */
+/* S6-2 Authority, storage and platform ports                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Device-local table for non-serializable references. An Opaque value is only
+ * meaningful to the process that issued it and resolves to one live entry;
+ * wire frames carry the opaque key, never the referenced object.
+ */
+export class LocalReferenceTable<T> {
+  private readonly entries = new Map<Opaque, T>()
+  private sequence = 0
+
+  /** Bind one local value and return an opaque reference to it. */
+  bind(value: T, prefix = 'ref'): Opaque {
+    this.sequence += 1
+    const reference = `${prefix}-${this.sequence.toString(36)}-${Math.random().toString(36).slice(2, 10)}` as Opaque
+    this.entries.set(reference, value)
+    return reference
+  }
+
+  /** Resolve a reference issued by this table; unknown references yield undefined. */
+  resolve(reference: Opaque): T | undefined {
+    return this.entries.get(reference)
+  }
+
+  /** Revoke a reference; later resolution fails closed. */
+  release(reference: Opaque): void {
+    this.entries.delete(reference)
+  }
+
+  /** Number of live references, for bounded-table diagnostics. */
+  get size(): number {
+    return this.entries.size
+  }
+}
+
+/** Durable Store header written by the current Owner term. */
+export type StoreMeta = {
+  store: StoreId
+  gen: U64
+  rev: U64
+  ownerInstance: Id
+  leaseNonce: Hash
+  bindingEpoch: U64
+  semantics: U64
+  protocol: U64
+  activation: U64
+  phase: StorePhase
+}
+
+/** One stored Root with its immutable reference and physical proof provenance. */
+export type RegistryRootRecord = {
+  root: Root
+  proofKind: string
+  physical: PhysicalAnchor | null
+}
+
+/** One read aggregate: the shared RootAggregate plus its physical anchor evidence. */
+export type RegistryAggregate = {
+  aggregate: RootAggregate
+  proofKind: string
+  physical: PhysicalAnchor | null
+}
+
+export type CommitRecord = {
+  rev: U64
+  gen: U64
+  request: Id
+  actor: Id
+  planCanonical: string
+  kind: Change['kind']
+  scopeDigest: Hash
+}
+
+export type ConsumptionRecord = {
+  nonce: Id
+  request: Id
+  capabilityDigest: Hash
+}
+
+export type ReceiptRecord = Receipt & {
+  resultDigest: Hash
+  summary: string
+}
+
+export type RemoteAction = 'read' | 'write' | 'exec'
+
+/** Remote authorization stored separately from local three-state grants. */
+export type RemoteGrantRecord = {
+  key: Key
+  environmentId: Id
+  rootId: Id
+  digest: Hash
+  incarnation: Id
+  target: string
+  actions: readonly RemoteAction[]
+  state: 'registered' | 'withheld' | 'revoked'
+}
+
+export type HostRunPhase = 'held' | 'admitted' | 'uncertain' | 'draining' | 'retired'
+
+export type AdmissionDomainRoute = { id: Id; class: 'ordered' | 'local' }
+
+/**
+ * Risk domain a managed Host claims before publishing permission or
+ * protection. Routes identify the trusted adapter entry points that can
+ * start conflicting operations; a missing route mapping refuses publication.
+ */
+export type AdmissionDomain = {
+  key: Key
+  scope: Hash
+  version: U64
+  use: 'grant' | 'protect' | 'both'
+  routes: readonly AdmissionDomainRoute[]
+}
+
+export type HostRunRecord = {
+  run: Id
+  processInstance: Hash
+  install: Hash
+  bindingEpoch: U64
+  lastGen: U64
+  domains: readonly AdmissionDomain[]
+  version: U64
+  bindingDigest: Hash | null
+  phase: HostRunPhase
+  retirementProof: Hash | null
+}
+
+/** Ratings needed to authenticate one Host connection and stamp its replies. */
+export type HostRuntime = {
+  run: Id
+  processInstance: Hash
+  install: Hash
+  bindingEpoch: U64
+  composition: Hash
+  compositionEpoch: U64
+  capabilityEpoch: U64
+  mode: Mode
+  capabilities: Hash
+}
+
+export type HostRegistration = {
+  runtime: HostRuntime
+  binding: Hash
+  version: U64
+  domains: readonly AdmissionDomain[]
+}
+
+export type HostRetirement = {
+  version: U64
+  sealed: readonly Seal[]
+  retirement: Hash
+}
+
+/** A barrier identifies the change, base revision, scope and roster it closes. */
+export type Barrier = {
+  change: Id
+  epoch: U64
+  scope: Hash
+  base: U64
+  roster: Hash
+  binding: Hash
+}
+
+/** Locally verifiable closure evidence for one sealed domain path set. */
+export type Seal = {
+  scope: Hash
+  version: U64
+  routes: readonly Id[]
+  binding: Hash
+  entryClosed: Hash
+  copiesInvalidated: Hash
+  queueDisposition: Hash
+}
+
+export type BarrierRequest = Barrier & { keys: readonly Key[] }
+
+export type BlockedRequest = Barrier & { sealed: readonly Seal[] }
+
+export type ResumeRequest = Barrier & {
+  revision: U64
+  decision: 'committed' | 'aborted'
+}
+
+export type MigrationStage = 'pending' | 'imported' | 'sealed' | 'conflict'
+
+export type MigrationRecord = {
+  op: Id
+  sourceDigest: Hash
+  sourceRev: U64 | null
+  stage: MigrationStage
+  cursor: string | null
+  evidenceDigest: Hash | null
+}
+
+export type ExportDecisionRecord = {
+  op: Id
+  dest: StoreId
+  sourceRev: U64
+  request: Id
+  selection: string
+  payloadDigest: Hash
+}
+
+/**
+ * One Owner-side plan execution resolved from an opaque proof. The storage
+ * adapter owns the transaction; the Authority callback owns authorization
+ * semantics and returns the human-readable receipt summary.
+ */
+export type PlanEffect = {
+  summary: readonly string[]
+}
+
+export type PlanExecution = {
+  actor: Id
+  kind: Change['kind']
+  plan: Plan
+  planCanonical: string
+  scopeDigest: Hash
+  receiptId: Id
+  consumption: { nonce: Id; capabilityDigest: Hash } | null
+  execute(tx: RegistryTransaction): Result<PlanEffect>
+}
+
+/** Resolves an opaque plan proof to the Owner's live execution record. */
+export interface PlanProofResolver {
+  resolve(proof: Opaque): PlanExecution | undefined
+}
+
+/**
+ * Authorized view of one open Store transaction. The storage adapter commits
+ * only after the Authority decision succeeds and every cross-table invariant
+ * holds.
+ */
+export interface RegistryTransaction {
+  readonly meta: StoreMeta
+  readAggregates(key: Key): readonly RegistryAggregate[]
+  ensureWorkspace(key: Key): void
+  setLegacyChecked(key: Key, checked: boolean): void
+  putRoot(record: RegistryRootRecord): void
+  putMembership(membership: Membership): void
+  putGrant(grant: Grant): void
+  removeMember(key: Key, memberId: Id): void
+  readHostRun(run: Id): HostRunRecord | null
+  putHostRun(record: HostRunRecord): void
+  readRemoteGrants(key: Key): readonly RemoteGrantRecord[]
+  putRemoteGrant(record: RemoteGrantRecord): void
+  readMigration(op: Id): MigrationRecord | null
+  putMigration(record: MigrationRecord): void
+  readExportDecision(op: Id): ExportDecisionRecord | null
+  putExportDecision(record: ExportDecisionRecord): void
+  setPhase(phase: StorePhase): void
+  setBindingEpoch(bindingEpoch: U64): void
+}
+
+/** Workspace row including the empty-tombstone marker and legacy-import flag. */
+export type RegistryWorkspaceRecord = {
+  key: Key
+  legacyChecked: boolean
+}
+
+export type RegistrySnapshot = {
+  meta: StoreMeta
+  aggregates: readonly RegistryAggregate[]
+  hostRuns: readonly HostRunRecord[]
+  workspaces: readonly RegistryWorkspaceRecord[]
+  remoteGrants: readonly RemoteGrantRecord[]
+}
+
+/** Profile binding held by the separate identity index. */
+export type IdentityBinding = {
+  profile: Id
+  locator: Hash
+  anchor: Hash
+  store: StoreId
+  epoch: U64
+  phase: 'reserved' | 'active' | 'rebinding' | 'retired'
+  sourceStore: StoreId | null
+  operation: Id | null
+}
+
+/** Rollback high-water mark: monotonically advancing (gen, rev, receipt digest). */
+export type HighWaterMark = {
+  store: StoreId
+  gen: U64
+  rev: U64
+  receiptDigest: Hash
+}
+
+export interface IdentityIndex extends Owned {
+  binding(profile: Id): Result<IdentityBinding | null>
+  bindingsForStore(store: StoreId): Result<readonly IdentityBinding[]>
+  bind(binding: IdentityBinding): Result<IdentityBinding>
+  update(binding: IdentityBinding): Result<IdentityBinding>
+  highWater(store: StoreId): Result<HighWaterMark | null>
+  advanceHighWater(mark: HighWaterMark): Result<HighWaterMark>
+}
+
+/**
+ * Extended Store port consumed by the Authority Owner. The frozen
+ * RegistryStorage methods remain the semantic commit/receipt surface; the
+ * Owner additionally needs snapshot reads, non-revision mutations for
+ * host_run/barrier records and the identity index.
+ */
+export interface AuthorityStore extends RegistryStorage {
+  readonly store: StoreId
+  readonly identity: IdentityIndex
+  info(lease: Lease): Result<StoreMeta>
+  snapshot(lease: Lease): Result<RegistrySnapshot>
+  /** Run an Owner callback inside one Store transaction without advancing rev. */
+  mutate<T>(lease: Lease, gen: U64, body: (tx: RegistryTransaction) => Result<T>, b: Budget): Task<T>
+  /** Close and quarantine the Store after integrity or durability failure. */
+  quarantine(reason: string): Promise<void>
+  /** Read the latest commit record for request idempotency diagnostics. */
+  commitRecord(lease: Lease, request: Id): Result<CommitRecord | null>
+  /** Read commit records for one generation (or every generation when gen is omitted). */
+  commitsForGen(lease: Lease, gen?: U64): Result<readonly CommitRecord[]>
+  /** Read receipt metadata including result digest and summary. */
+  receiptRecord(lease: Lease, actor: Id, request: Id): Result<ReceiptRecord | null>
+  /** Persist one sealed legacy migration row inside an Owner transaction. */
+  recordMigration(lease: Lease, gen: U64, record: MigrationRecord, b: Budget): Task<MigrationRecord>
+}
+
+/**
+ * Unified business entry for Owner and Follower. Both roles implement this
+ * interface; the Follower only reaches it through the authenticated transport
+ * and never opens the Store database itself.
+ */
+export interface AuthorityControlFacade extends AuthorityFacade {
+  readonly role: 'owner' | 'follower'
+  readonly generation: U64
+  /** Recompute root classification and publish a fresh view without writing. */
+  refresh(origin: Origin, b: Budget): Task<View>
+  /** Register or tombstone one live-origin binding on this connection. */
+  bindOrigin(origin: Origin, b: Budget): Task<U64>
+  unbindOrigin(origin: OriginRef, b: Budget): Task<'unbound'>
+  /** Ordered admission of one concrete invocation. */
+  admit(invocation: Invocation, b: Budget): Task<Admission>
+  /** Register the connected Host run and its risk domains. */
+  register(registration: HostRegistration, b: Budget): Task<U64>
+  /** Retire sealed risk domains with verifiable closure evidence. */
+  retire(retirement: HostRetirement, b: Budget): Task<U64>
+  barrier(request: BarrierRequest, b: Budget): Task<'barrier-accepted'>
+  blocked(request: BlockedRequest, b: Budget): Task<'block-recorded'>
+  resume(request: ResumeRequest, b: Budget): Task<U64>
+  cancel(original: Id, b: Budget): Task<'cancelled'>
+  /** Bind a concrete candidate path to this connection and return its local reference. */
+  bindCandidate(path: string, b: Budget): Task<Opaque>
+  /** Bind a concrete root edit payload to this connection and return its local reference. */
+  bindEdit(edit: RootEdit, b: Budget): Task<Opaque>
+  /** Bind a typed selection (restore/migrate) to this connection and return its local reference. */
+  bindSelection(selection: BoundSelection, b: Budget): Task<Opaque>
+  /**
+   * Bind one Host-private trusted interaction to a proposed plan. This is the
+   * binding frame of a trusted user channel; Settings writes, tool approvals
+   * and model calls never reach it.
+   */
+  bindInteraction(planId: Id, b: Budget): Task<Opaque>
+  /** Close this connection's work without touching the Store lease. */
+  disconnect(): Promise<void>
+}
+
+/** Concrete selections resolved from an opaque reference inside a plan. */
+export type BoundSelection =
+  | { kind: 'restore'; members: readonly { member: Id; access: Access }[] }
+  | { kind: 'migrate'; op: Id; sourceDigest: Hash }

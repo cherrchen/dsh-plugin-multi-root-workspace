@@ -253,7 +253,18 @@ export function validateBoundaryRules(graph, rules) {
   for (const [name, rule] of Object.entries(rules.packages)) {
     if (!graph.packages.has(name)) issues.push(`workspace-boundaries.json: unknown package ${name}`)
     for (const field of Object.keys(rule)) {
-      if (!['productionRoots', 'exports', 'allows', 'environment'].includes(field)) issues.push(`${name}: unknown boundary field ${field}`)
+      if (!['productionRoots', 'exports', 'allows', 'externalDependencies', 'environment'].includes(field)) issues.push(`${name}: unknown boundary field ${field}`)
+    }
+    if (rule.externalDependencies !== undefined) {
+      if (!Array.isArray(rule.externalDependencies) || !rule.externalDependencies.every(value => typeof value === 'string' && /^@[a-z0-9-]+\/[a-z0-9-]+$/u.test(value))) issues.push(`${name}: externalDependencies must be explicit scoped package names`)
+      else if (rule.environment !== 'node') issues.push(`${name}: externalDependencies require the node environment`)
+      else {
+        const declared = graph.packages.get(name)?.manifest.dependencies ?? {}
+        for (const dependency of rule.externalDependencies) {
+          if (graph.packages.has(dependency)) issues.push(`${name}: ${dependency} is a workspace package, not an external dependency`)
+          else if (!Object.hasOwn(declared, dependency)) issues.push(`${name}: external dependency ${dependency} is not declared in package.json`)
+        }
+      }
     }
     if (!Array.isArray(rule.productionRoots) || rule.productionRoots.length === 0 || !rule.productionRoots.every(value => typeof value === 'string' && value.length > 0 && !value.startsWith('.') && !value.includes('..') && !value.includes('\\'))) issues.push(`${name}: productionRoots must be explicit package-relative directories`)
     if (!Array.isArray(rule.exports) || rule.exports.length === 0 || !rule.exports.every(value => value === '.' || /^\.\/[a-zA-Z0-9_/-]+$/u.test(value))) issues.push(`${name}: exports must be an explicit subpath array`)

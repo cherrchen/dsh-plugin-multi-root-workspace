@@ -1,1 +1,790 @@
-export {}
+/**
+ * Authority Follower: the same AuthorityControlFacade reached only through an
+ * authenticated AuthorityTransport channel.
+ *
+ * The Follower never opens the Store or takes a lease. It binds live origins,
+ * translates device-local references to connection references through the
+ * Owner's bind operations, passes confirmation tokens through unchanged, and
+ * fences itself on channel loss. Mutations are never replayed automatically;
+ * after an unknown outcome the caller reconnects and queries the receipt.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { isLosslessText } from '@dsh-plugin-multi-root-workspace/domain'
+import type {
+  Admission,
+  AuthorityControlFacade,
+  AuthorityTransport,
+  BarrierRequest,
+  BlockedRequest,
+  BoundSelection,
+  Budget,
+  Change,
+  Channel,
+  Hash,
+  HostRegistration,
+  HostRetirement,
+  Id,
+  Invocation,
+  Opaque,
+  Origin,
+  OriginRef,
+  Owned,
+  Plan,
+  Profile,
+  Receipt,
+  Reply,
+  Request,
+  ResumeRequest,
+  Result,
+  RootEdit,
+  Task,
+  U64,
+  View,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { sameStamp, validateRootEdit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import {
+  checkBudget,
+  encodeWireRequest,
+  parseWireReply,
+  parseWireRequest,
+  remainingMsForBudget,
+  validateReplyBinding,
+  type AuthorityOp,
+  type WireEnvelope,
+  type WireValue,
+} from './protocol.ts'
+import { asId, asOpaque, nextU64, normalizeSelection, ZERO_U64 } from './plans.ts'
+
+/** Call kinds whose loss must be reported as an unknown outcome rather than fence-only. */
+const MUTATION_OPS: readonly AuthorityOp[] = [
+  'commit',
+  'admit',
+  'register',
+  'retire',
+  'barrier',
+  'blocked',
+  'resume',
+  'cancel',
+]
+
+/** Options for {@link createAuthorityFollower}. */
+export type AuthorityFollowerOptions = {
+  profile: Profile
+  transport: AuthorityTransport
+  health: Hash
+  now?: () => number
+  newId?: () => Id
+  resolveCandidate?: (ref: Opaque) => string | undefined
+  resolveEdit?: (ref: Opaque) => RootEdit | undefined
+  resolveSelection?: (ref: Opaque) => BoundSelection | undefined
+}
+
+/** Running Authority Follower handle. */
+export type AuthorityFollower = Owned & {
+  readonly facade: AuthorityControlFacade
+  readonly generation: U64
+  connect(b: Budget): Task<{ gen: U64 }>
+}
+
+type FollowerRuntime = {
+  readonly profile: Profile
+  readonly transport: AuthorityTransport
+  readonly health: Hash
+  readonly now: () => number
+  readonly newId: () => Id
+  readonly resolveCandidate?: (ref: Opaque) => string | undefined
+  readonly resolveEdit?: (ref: Opaque) => RootEdit | undefined
+  readonly resolveSelection?: (ref: Opaque) => BoundSelection | undefined
+  channel: Channel | null
+  generation: U64
+  connected: boolean
+  fenced: boolean
+  connectionId: Id
+  nextSeq: U64
+  readonly origins: Map<string, Origin>
+  readonly ownerOriginVersions: Map<string, U64>
+  readonly candidateValues: Map<Opaque, string>
+  readonly editValues: Map<Opaque, RootEdit>
+  readonly selectionValues: Map<Opaque, BoundSelection>
+  readonly ownerCandidateRefs: Map<Opaque, Opaque>
+  readonly ownerEditRefs: Map<Opaque, Opaque>
+  readonly ownerSelectionRefs: Map<Opaque, Opaque>
+  readonly plans: Map<Id, Plan>
+  readonly planOrder: Id[]
+  connecting: Promise<Result<{ gen: U64 }>> | null
+  disposePromise: Promise<void> | null
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function safeDispose(owned: Owned | null): Promise<void> {
+  if (owned === null) return
+  try {
+    await owned.dispose()
+  } catch (error) {
+    void messageOf(error)
+  }
+}
+
+function originRefOf(origin: Origin): OriginRef {
+  return { session: origin.session, epoch: origin.epoch, hostRun: origin.hostRun }
+}
+
+function originKeyOf(ref: OriginRef): string {
+  return ref.session + '\u0000' + ref.epoch + '\u0000' + ref.hostRun
+}
+
+function sameOrigin(left: Origin, right: Origin): boolean {
+  return left.session === right.session && left.epoch === right.epoch && left.hostRun === right.hostRun
+    && left.key.store === right.key.store && left.key.primarySpelling === right.key.primarySpelling
+    && left.agent === right.agent && left.cwd === right.cwd && left.policy === right.policy
+}
+
+function cloneOrigin(origin: Origin): Origin {
+  return {
+    session: origin.session,
+    epoch: origin.epoch,
+    hostRun: origin.hostRun,
+    key: { store: origin.key.store, primarySpelling: origin.key.primarySpelling },
+    agent: origin.agent,
+    cwd: origin.cwd,
+    policy: origin.policy,
+  }
+}
+
+function clonePlan(plan: Plan): Plan {
+  return {
+    id: plan.id,
+    digest: plan.digest,
+    version: {
+      hostRun: plan.version.hostRun,
+      composition: plan.version.composition,
+      compositionEpoch: plan.version.compositionEpoch,
+      capabilityEpoch: plan.version.capabilityEpoch,
+      registration: plan.version.registration,
+      gen: plan.version.gen,
+      rev: plan.version.rev,
+      incarnations: [...plan.version.incarnations],
+    },
+    summary: [...plan.summary],
+  }
+}
+
+/**
+ * Create one Authority Follower bound to a Profile and transport.
+ * @param options follower profile, transport, health digest, clock, id source and local reference resolvers.
+ * @returns the Follower handle exposing the facade, generation, connect and dispose.
+ */
+export function createAuthorityFollower(options: AuthorityFollowerOptions): AuthorityFollower {
+  const profile: Profile = {
+    id: options.profile.id,
+    store: options.profile.store,
+    bindingEpoch: options.profile.bindingEpoch,
+    anchor: options.profile.anchor,
+    run: options.profile.run,
+  }
+  const f: FollowerRuntime = {
+    profile,
+    transport: options.transport,
+    health: options.health,
+    now: options.now ?? (() => Date.now()),
+    newId: options.newId ?? (() => randomUUID() as Id),
+    ...(options.resolveCandidate === undefined ? {} : { resolveCandidate: options.resolveCandidate }),
+    ...(options.resolveEdit === undefined ? {} : { resolveEdit: options.resolveEdit }),
+    ...(options.resolveSelection === undefined ? {} : { resolveSelection: options.resolveSelection }),
+    channel: null,
+    generation: ZERO_U64,
+    connected: false,
+    fenced: false,
+    connectionId: asId('0'),
+    nextSeq: '1' as U64,
+    origins: new Map<string, Origin>(),
+    ownerOriginVersions: new Map<string, U64>(),
+    candidateValues: new Map<Opaque, string>(),
+    editValues: new Map<Opaque, RootEdit>(),
+    selectionValues: new Map<Opaque, BoundSelection>(),
+    ownerCandidateRefs: new Map<Opaque, Opaque>(),
+    ownerEditRefs: new Map<Opaque, Opaque>(),
+    ownerSelectionRefs: new Map<Opaque, Opaque>(),
+    plans: new Map<Id, Plan>(),
+    planOrder: [],
+    connecting: null,
+    disposePromise: null,
+  }
+
+  function clearPlanCache(): void {
+    f.plans.clear()
+    f.planOrder.length = 0
+  }
+
+  function clearOwnerSide(): void {
+    f.ownerOriginVersions.clear()
+    f.ownerCandidateRefs.clear()
+    f.ownerEditRefs.clear()
+    f.ownerSelectionRefs.clear()
+    clearPlanCache()
+    f.connectionId = asId('0')
+    f.nextSeq = '1' as U64
+  }
+
+  function rememberPlan(plan: Plan): void {
+    const copy = clonePlan(plan)
+    if (f.plans.has(copy.id)) {
+      f.plans.set(copy.id, copy)
+      return
+    }
+    f.plans.set(copy.id, copy)
+    f.planOrder.push(copy.id)
+    while (f.planOrder.length > 64) {
+      const oldest = f.planOrder.shift()
+      if (oldest !== undefined) f.plans.delete(oldest)
+    }
+  }
+
+  function forgetPlan(planId: Id): void {
+    f.plans.delete(planId)
+    const index = f.planOrder.indexOf(planId)
+    if (index !== -1) f.planOrder.splice(index, 1)
+  }
+
+  function onChannelFenced(channel: Channel): void {
+    if (f.channel !== channel) return
+    f.fenced = true
+    f.connected = false
+    clearOwnerSide()
+  }
+
+  function onChannelClosed(channel: Channel): void {
+    if (f.channel !== channel) return
+    f.channel = null
+    f.connected = false
+    f.fenced = true
+    clearOwnerSide()
+  }
+
+  function lossFailure(op: AuthorityOp, mutation: boolean): Result<never> {
+    if (mutation || MUTATION_OPS.includes(op)) {
+      return fail('outcome-unknown', 'the Authority connection was lost before the reply arrived; reconnect and query the receipt before retrying')
+    }
+    return fail('authority-changed', 'the Authority connection was lost; reconnect before retrying')
+  }
+
+  async function send<T extends WireValue>(
+    op: AuthorityOp,
+    fields: Record<string, unknown>,
+    b: Budget,
+    mutation: boolean,
+  ): Promise<Result<T>> {
+    const channel = f.channel
+    if (channel === null || f.fenced) {
+      if (f.fenced) return fail('authority-changed', 'the Authority connection was lost; reconnect before retrying')
+      return fail('authority-unavailable', 'the Authority Follower is not connected')
+    }
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const remaining = remainingMsForBudget(b)
+    if (!remaining.ok) return remaining
+    const requestId = f.newId()
+    const seq = f.nextSeq
+    const advanced = nextU64(seq)
+    if (advanced.ok) f.nextSeq = advanced.value
+    const envelope: WireEnvelope = {
+      v: 2,
+      channel: f.connectionId,
+      seq,
+      requestId,
+      op,
+      profile: f.profile.id,
+      store: f.profile.store,
+      bindingEpoch: f.profile.bindingEpoch,
+      gen: f.generation,
+      hostRun: f.profile.run,
+      remainingMs: remaining.value,
+    }
+    const raw: Record<string, unknown> = { ...envelope, ...fields }
+    const parsed = parseWireRequest(raw)
+    if (!parsed.ok) return parsed
+    const request: Request = encodeWireRequest(parsed.value)
+    const replyResult: Result<Reply> = await channel.request(request, b)
+    if (f.channel !== channel) {
+      return lossFailure(op, mutation)
+    }
+    if (!replyResult.ok) {
+      const code = replyResult.error.code
+      if (code === 'authority-disconnected') {
+        onChannelFenced(channel)
+        return lossFailure(op, mutation)
+      }
+      if (code === 'timeout' && op === 'commit') {
+        onChannelFenced(channel)
+        return lossFailure(op, true)
+      }
+      if (code === 'duplicate-request') return fail('replay-rejected', 'the transport rejected a duplicate request id')
+      return replyResult
+    }
+    const reply = replyResult.value
+    const decoded = parseWireReply(reply.body)
+    if (!decoded.ok) {
+      onChannelFenced(channel)
+      return fail('peer-rejected', 'the Authority reply was malformed: ' + decoded.error.message)
+    }
+    if (reply.request !== requestId || decoded.value.requestId !== requestId) {
+      return fail('peer-rejected', 'a late or mismatched reply was dropped')
+    }
+    const binding = validateReplyBinding(decoded.value, {
+      requestId,
+      op,
+      gen: f.generation,
+      profile: f.profile.id,
+      store: f.profile.store,
+      bindingEpoch: f.profile.bindingEpoch,
+      hostRun: f.profile.run,
+    })
+    if (!binding.ok) {
+      if (binding.error.code === 'authority-changed' || binding.error.code === 'binding-stale'
+        || binding.error.code === 'profile-mismatch' || binding.error.code === 'store-mismatch') {
+        onChannelFenced(channel)
+      }
+      return binding
+    }
+    if (!decoded.value.ok) {
+      const error = decoded.value.error
+      if (error.code === 'authority-changed' || error.code === 'binding-stale') onChannelFenced(channel)
+      if (decoded.value.outcome === 'unknown') {
+        return fail('outcome-unknown', error.message)
+      }
+      return { ok: false, error }
+    }
+    return ok(decoded.value.value as T)
+  }
+
+  async function ensureOriginBound(origin: Origin, b: Budget): Promise<Result<true>> {
+    const key = originKeyOf(originRefOf(origin))
+    if (f.ownerOriginVersions.has(key)) return ok(true)
+    const bound = await send<U64>('bind-origin', { origin }, b, false)
+    if (!bound.ok) return bound
+    f.origins.set(origin.session, cloneOrigin(origin))
+    f.ownerOriginVersions.set(key, bound.value)
+    return ok(true)
+  }
+
+  function knownOriginFor(ref: OriginRef): Origin | undefined {
+    const existing = f.origins.get(ref.session)
+    if (existing === undefined) return undefined
+    if (existing.epoch !== ref.epoch || existing.hostRun !== ref.hostRun) return undefined
+    return existing
+  }
+
+  async function ownerCandidateRef(localRef: Opaque, b: Budget): Promise<Result<Opaque>> {
+    const cached = f.ownerCandidateRefs.get(localRef)
+    if (cached !== undefined) return ok(cached)
+    let value = f.candidateValues.get(localRef)
+    if (value === undefined && f.resolveCandidate !== undefined) value = f.resolveCandidate(localRef)
+    if (value === undefined) return fail('invalid-ref', 'the candidate reference is unknown on this Follower')
+    const bound = await send<Opaque>('bind-candidate', { path: value }, b, false)
+    if (!bound.ok) return bound
+    if (typeof bound.value !== 'string' || bound.value.length === 0) {
+      return fail('peer-rejected', 'the bind-candidate reply did not carry a reference')
+    }
+    f.ownerCandidateRefs.set(localRef, bound.value)
+    return ok(bound.value)
+  }
+
+  async function ownerEditRef(localRef: Opaque, b: Budget): Promise<Result<Opaque>> {
+    const cached = f.ownerEditRefs.get(localRef)
+    if (cached !== undefined) return ok(cached)
+    let value = f.editValues.get(localRef)
+    if (value === undefined && f.resolveEdit !== undefined) value = f.resolveEdit(localRef)
+    if (value === undefined) return fail('invalid-ref', 'the edit reference is unknown on this Follower')
+    const validated = validateRootEdit(value)
+    if (!validated.ok) return validated
+    const bound = await send<Opaque>('bind-edit', { edit: validated.value }, b, false)
+    if (!bound.ok) return bound
+    if (typeof bound.value !== 'string' || bound.value.length === 0) {
+      return fail('peer-rejected', 'the bind-edit reply did not carry a reference')
+    }
+    f.ownerEditRefs.set(localRef, bound.value)
+    return ok(bound.value)
+  }
+
+  async function ownerSelectionRef(localRef: Opaque, b: Budget): Promise<Result<Opaque>> {
+    const cached = f.ownerSelectionRefs.get(localRef)
+    if (cached !== undefined) return ok(cached)
+    let value = f.selectionValues.get(localRef)
+    if (value === undefined && f.resolveSelection !== undefined) value = f.resolveSelection(localRef)
+    if (value === undefined) return fail('invalid-ref', 'the selection reference is unknown on this Follower')
+    const normalized = normalizeSelection(value)
+    if (!normalized.ok) return normalized
+    const wireSelection: BoundSelection = normalized.value.kind === 'restore'
+      ? { kind: 'restore', members: normalized.value.canonical.members.map(item => ({ member: item.member, access: item.access })) }
+      : { kind: 'migrate', op: normalized.value.op, sourceDigest: normalized.value.sourceDigest }
+    const bound = await send<Opaque>('bind-selection', { selection: wireSelection }, b, false)
+    if (!bound.ok) return bound
+    if (typeof bound.value !== 'string' || bound.value.length === 0) {
+      return fail('peer-rejected', 'the bind-selection reply did not carry a reference')
+    }
+    f.ownerSelectionRefs.set(localRef, bound.value)
+    return ok(bound.value)
+  }
+
+  async function translateChange(change: Change, b: Budget): Promise<Result<Change>> {
+    switch (change.kind) {
+      case 'add': {
+        const candidate = await ownerCandidateRef(change.candidate, b)
+        if (!candidate.ok) return candidate
+        return ok({ ...change, candidate: candidate.value })
+      }
+      case 'remove':
+      case 'revoke':
+      case 'access':
+        return ok({ ...change })
+      case 'alias':
+      case 'alias-id':
+      case 'skills':
+      case 'order': {
+        const edit = await ownerEditRef(change.edit, b)
+        if (!edit.ok) return edit
+        return ok({ ...change, edit: edit.value })
+      }
+      case 'restore': {
+        const selection = await ownerSelectionRef(change.selection, b)
+        if (!selection.ok) return selection
+        return ok({ kind: 'restore', selection: selection.value })
+      }
+      case 'fork':
+      case 'rebind':
+      case 'migrate':
+      case 'remote-bind':
+        return ok({ ...change })
+    }
+  }
+
+  async function originHintFor(change: Change, b: Budget): Promise<Result<OriginRef | null>> {
+    if ('origin' in change) {
+      const known = knownOriginFor(change.origin)
+      if (known !== undefined) {
+        const bound = await ensureOriginBound(known, b)
+        if (!bound.ok) return bound
+      }
+      return ok(change.origin)
+    }
+    const all = [...f.origins.values()]
+    if (all.length === 1) {
+      const only = all[0]!
+      const bound = await ensureOriginBound(only, b)
+      if (!bound.ok) return bound
+      return ok(originRefOf(only))
+    }
+    return ok(null)
+  }
+
+  async function doPropose(change: Change, b: Budget): Promise<Result<Plan>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const hint = await originHintFor(change, b)
+    if (!hint.ok) return hint
+    const translated = await translateChange(change, b)
+    if (!translated.ok) return translated
+    const plan = await send<Plan>('plan', { origin: hint.value, change: translated.value }, b, false)
+    if (!plan.ok) return plan
+    rememberPlan(plan.value)
+    return ok(clonePlan(plan.value))
+  }
+
+  async function doApprove(planId: Id, interaction: Opaque, b: Budget): Promise<Result<Opaque>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<Opaque>('confirm', { plan: planId, interaction }, b, false)
+  }
+
+  async function doSubmit(planId: Id, token: Opaque, request: Id, b: Budget): Promise<Result<Receipt>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const submitted = await send<Receipt>('commit', { plan: planId, token, request }, b, true)
+    if (submitted.ok) {
+      forgetPlan(planId)
+      return submitted
+    }
+    const code = submitted.error.code
+    if (code === 'plan-expired' || code === 'plan-mismatch' || code === 'capability-used'
+      || code === 'already-committed' || code === 'capability-invalid' || code === 'request-conflict') {
+      forgetPlan(planId)
+    }
+    return submitted
+  }
+
+  async function doList(origin: Origin, b: Budget): Promise<Result<View>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const bound = await ensureOriginBound(origin, b)
+    if (!bound.ok) return bound
+    return send<View>('list', { origin: originRefOf(origin) }, b, false)
+  }
+
+  async function doRefresh(origin: Origin, b: Budget): Promise<Result<View>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const bound = await ensureOriginBound(origin, b)
+    if (!bound.ok) return bound
+    return send<View>('refresh', { origin: originRefOf(origin) }, b, false)
+  }
+
+  async function doReceipt(origin: Origin, request: Id, b: Budget): Promise<Result<Receipt | null>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const bound = await ensureOriginBound(origin, b)
+    if (!bound.ok) return bound
+    return send<Receipt | null>('receipt', { origin: originRefOf(origin), request }, b, false)
+  }
+
+  async function doAdmit(invocation: Invocation, b: Budget): Promise<Result<Admission>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const known = knownOriginFor(invocation.origin)
+    if (known !== undefined) {
+      const bound = await ensureOriginBound(known, b)
+      if (!bound.ok) return bound
+    }
+    return send<Admission>('admit', { invocation }, b, true)
+  }
+
+  async function doRegister(registration: HostRegistration, b: Budget): Promise<Result<U64>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<U64>('register', { registration }, b, true)
+  }
+
+  async function doRetire(retirement: HostRetirement, b: Budget): Promise<Result<U64>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<U64>('retire', { retirement }, b, true)
+  }
+
+  async function doBarrier(request: BarrierRequest, b: Budget): Promise<Result<'barrier-accepted'>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<'barrier-accepted'>('barrier', { barrier: request }, b, true)
+  }
+
+  async function doBlocked(request: BlockedRequest, b: Budget): Promise<Result<'block-recorded'>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<'block-recorded'>('blocked', { blocked: request }, b, true)
+  }
+
+  async function doResume(request: ResumeRequest, b: Budget): Promise<Result<U64>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<U64>('resume', { resume: request }, b, true)
+  }
+
+  async function doCancel(original: Id, b: Budget): Promise<Result<'cancelled'>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const cancelled = await send<'cancelled'>('cancel', { original }, b, true)
+    if (cancelled.ok) forgetPlan(original)
+    else if (cancelled.error.code === 'already-committed') forgetPlan(original)
+    return cancelled
+  }
+
+  async function doBindOrigin(origin: Origin, b: Budget): Promise<Result<U64>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const existing = f.origins.get(origin.session)
+    const key = originKeyOf(originRefOf(origin))
+    if (existing !== undefined && sameOrigin(existing, origin) && f.ownerOriginVersions.has(key)) {
+      return ok(f.ownerOriginVersions.get(key)!)
+    }
+    const bound = await send<U64>('bind-origin', { origin }, b, false)
+    if (!bound.ok) return bound
+    f.origins.set(origin.session, cloneOrigin(origin))
+    f.ownerOriginVersions.set(key, bound.value)
+    return ok(bound.value)
+  }
+
+  async function doUnbindOrigin(ref: OriginRef, b: Budget): Promise<Result<'unbound'>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    const result = await send<'unbound'>('unbind-origin', { origin: ref }, b, false)
+    if (!result.ok) return result
+    const existing = f.origins.get(ref.session)
+    if (existing !== undefined && existing.epoch === ref.epoch && existing.hostRun === ref.hostRun) {
+      f.origins.delete(ref.session)
+    }
+    f.ownerOriginVersions.delete(originKeyOf(ref))
+    return ok('unbound')
+  }
+
+  async function doBindCandidate(path: string, b: Budget): Promise<Result<Opaque>> {
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (typeof path !== 'string' || path.length === 0 || path.length > 4096 || !isLosslessText(path)) {
+      return fail('invalid-ref', 'a candidate path must be a non-empty lossless path')
+    }
+    const ref = asOpaque('follower-candidate:' + f.newId())
+    f.candidateValues.set(ref, path)
+    return ok(ref)
+  }
+
+  async function doBindEdit(edit: RootEdit, b: Budget): Promise<Result<Opaque>> {
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const validated = validateRootEdit(edit)
+    if (!validated.ok) return validated
+    const ref = asOpaque('follower-edit:' + f.newId())
+    f.editValues.set(ref, validated.value)
+    return ok(ref)
+  }
+
+  async function doBindSelection(selection: BoundSelection, b: Budget): Promise<Result<Opaque>> {
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const normalized = normalizeSelection(selection)
+    if (!normalized.ok) return normalized
+    const stored: BoundSelection = normalized.value.kind === 'restore'
+      ? { kind: 'restore', members: normalized.value.canonical.members.map(item => ({ member: item.member, access: item.access })) }
+      : { kind: 'migrate', op: normalized.value.op, sourceDigest: normalized.value.sourceDigest }
+    const ref = asOpaque('follower-selection:' + f.newId())
+    f.selectionValues.set(ref, stored)
+    return ok(ref)
+  }
+
+  async function doBindInteraction(planId: Id, b: Budget): Promise<Result<Opaque>> {
+    if (f.channel === null || f.fenced) return disconnected()
+    return send<Opaque>('bind-interaction', { plan: planId }, b, false)
+  }
+
+  function disconnected(): Result<never> {
+    if (f.fenced) return fail('authority-changed', 'the Authority connection was lost; reconnect before retrying')
+    return fail('authority-unavailable', 'the Authority Follower is not connected')
+  }
+
+  function matchesPlan(plan: Plan): Result<true> {
+    if (typeof plan !== 'object' || plan === null || typeof plan.id !== 'string' || plan.id.length === 0) {
+      return fail('capability-invalid', 'the plan must carry a non-empty plan id')
+    }
+    const cached = f.plans.get(plan.id)
+    if (cached === undefined) return fail('plan-not-found', 'the plan is not in this Follower plan cache')
+    if (cached.digest !== plan.digest || !sameStamp(cached.version, plan.version)
+      || cached.summary.length !== plan.summary.length
+      || !cached.summary.every((line, index) => line === plan.summary[index])) {
+      return fail('plan-mismatch', 'the presented plan differs from the proposed plan')
+    }
+    return ok(true)
+  }
+
+  async function doConnect(b: Budget): Promise<Result<{ gen: U64 }>> {
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (f.channel !== null) {
+      const stale = f.channel
+      f.channel = null
+      f.connected = false
+      clearOwnerSide()
+      await safeDispose(stale)
+    }
+    clearOwnerSide()
+    f.fenced = false
+    const attached = await f.transport.attach(f.profile, f.health, b)
+    if (!attached.ok) return attached
+    const channel = attached.value
+    if (f.disposePromise !== null) {
+      await safeDispose(channel)
+      return fail('authority-unavailable', 'the Authority Follower is disposed')
+    }
+    const attested = channel.generation
+    if (attested === undefined) {
+      await safeDispose(channel)
+      return fail('peer-rejected', 'the channel handshake did not attest an Authority generation')
+    }
+    const peer = channel.peer
+    if (peer !== undefined) {
+      if (peer.profile.id !== f.profile.id || peer.profile.store !== f.profile.store
+        || peer.profile.bindingEpoch !== f.profile.bindingEpoch || peer.profile.anchor !== f.profile.anchor) {
+        await safeDispose(channel)
+        return fail('profile-mismatch', 'the attached Authority serves a different Profile')
+      }
+    }
+    f.channel = channel
+    f.generation = attested
+    f.connected = true
+    f.fenced = false
+    f.connectionId = f.newId()
+    f.nextSeq = '1' as U64
+    clearPlanCache()
+    f.ownerOriginVersions.clear()
+    f.ownerCandidateRefs.clear()
+    f.ownerEditRefs.clear()
+    f.ownerSelectionRefs.clear()
+    void channel.closed.then(
+      () => {
+        onChannelClosed(channel)
+      },
+      () => {
+        onChannelClosed(channel)
+      },
+    )
+    return ok({ gen: attested })
+  }
+
+  async function connect(b: Budget): Promise<Result<{ gen: U64 }>> {
+    if (f.disposePromise !== null) return fail('authority-unavailable', 'the Authority Follower is disposed')
+    if (f.connecting !== null) return f.connecting
+    const promise = doConnect(b)
+    f.connecting = promise
+    try {
+      return await promise
+    } finally {
+      if (f.connecting === promise) f.connecting = null
+    }
+  }
+
+  async function disconnect(): Promise<void> {
+    const channel = f.channel
+    f.channel = null
+    f.connected = false
+    f.fenced = true
+    clearOwnerSide()
+    if (channel !== null) await safeDispose(channel)
+  }
+
+  function dispose(): Promise<void> {
+    if (f.disposePromise !== null) return f.disposePromise
+    const promise = (async (): Promise<void> => {
+      // A connect in flight may still be awaiting transport.attach; let it
+      // observe disposePromise, dispose its channel and finish before teardown.
+      if (f.connecting !== null) {
+        try { await f.connecting } catch { /* connect resolves Result; be defensive */ }
+      }
+      await disconnect()
+    })()
+    f.disposePromise = promise
+    return promise
+  }
+
+  const facade: AuthorityControlFacade = {
+    role: 'follower',
+    get generation(): U64 {
+      return f.generation
+    },
+    propose: doPropose,
+    approve: doApprove,
+    submit: doSubmit,
+    list: doList,
+    refresh: doRefresh,
+    receipt: doReceipt,
+    matchesPlan,
+    admit: doAdmit,
+    register: doRegister,
+    retire: doRetire,
+    barrier: doBarrier,
+    blocked: doBlocked,
+    resume: doResume,
+    cancel: doCancel,
+    bindCandidate: doBindCandidate,
+    bindEdit: doBindEdit,
+    bindSelection: doBindSelection,
+    bindInteraction: doBindInteraction,
+    bindOrigin: doBindOrigin,
+    unbindOrigin: doUnbindOrigin,
+    disconnect,
+  }
+
+  return {
+    facade,
+    get generation(): U64 {
+      return f.generation
+    },
+    connect,
+    dispose,
+  }
+}

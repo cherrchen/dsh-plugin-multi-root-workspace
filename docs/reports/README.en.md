@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-15
-source_sha256: dfb7ca56ea5581a7d598004c192a61aa621b2dd1d3a639271d1488ffb07d889a
+date: 2026-12-16
+source_sha256: b89c04e4d724af26db934c05e1ae0e2325b61a1e594b6936c4080978d4f6e872
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [S6-2 Authority and storage stage acceptance (candidate)](./2026-12-16-stage-6-authority-storage-acceptance.md)
 - [S6-1 final remediation and S6-2 readiness](./2026-12-15-stage-6-remediation.md)
 
 - [Stage 6 S6-1 domain and application acceptance](./2026-12-15-stage-6-domain-application-acceptance.md)

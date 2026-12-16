@@ -1,0 +1,1129 @@
+/**
+ * Real-SQLite integration of the legacy JSON migration state machine,
+ * high-water rollback detection and anti-migration export.
+ *
+ * Every test opens a real `registry.sqlite` + `identity.sqlite` group through
+ * `@dsh-plugin-multi-root-workspace/adapters/sqlite` in a fresh temp directory
+ * and writes real legacy JSON files. No database, lease or process behavior is
+ * mocked. Windows is not exercised by this SQLite adapter and is reported as
+ * NOT_RUN by skipping the suite there.
+ */
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Budget, Lease, Plan, PlanExecution, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { Hash, Id, Opaque, Platform, StoreId, U64, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
+import { createHash } from 'node:crypto'
+import {
+  SQLITE_ACTIVATION_VERSION,
+  SQLITE_EMPTY_RECEIPT_DIGEST,
+  SQLITE_PROTOCOL_VERSION,
+  SQLITE_REGISTRY_APPLICATION_ID,
+  SQLITE_REGISTRY_DDL_FINGERPRINT,
+  SQLITE_SCHEMA_VERSION,
+  SQLITE_SEMANTICS_VERSION,
+  openSqliteStore,
+  type SqliteRegistryStore,
+} from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { canonicalJson } from '../../packages/application/src/use-cases.ts'
+import {
+  decodeLegacyLocalRegistry,
+  decodeLegacyRemoteRegistry,
+  legacySourceDigest,
+  LEGACY_REMOTE_ACTIONS,
+} from '../../packages/authority/src/legacy-json.ts'
+import {
+  EMPTY_RECEIPT_DIGEST,
+  continueMigration,
+  evaluateRollbackCompatibility,
+  exportForRollback,
+  importLegacyRegistry,
+  migrationAllowsOpen,
+  readMigrationRecord,
+  sealMigration,
+  verifyHighWater,
+  type LegacyMigrationInput,
+  type MigrationConfirmation,
+  type OldWriterIsolationEvidence,
+  type RollbackCandidate,
+  type StoreCompatibilityVector,
+} from '../../packages/authority/src/migration.ts'
+
+const PLATFORM: Platform = process.platform as Platform
+
+function sha256(value: string | Uint8Array): Hash {
+  return createHash('sha256').update(value).digest('hex') as Hash
+}
+
+function budget(): Budget {
+  return { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 20_000 }
+}
+
+class TestLease implements Lease {
+  readonly store: StoreId
+  private held = true
+
+  constructor(store: StoreId) {
+    this.store = store
+  }
+
+  assertHeld() {
+    return this.held ? ok(true as const) : fail('lease-lost', 'the test lease is no longer held')
+  }
+
+  async dispose(): Promise<void> {
+    this.held = false
+  }
+}
+
+interface StoreHandle {
+  store: SqliteRegistryStore
+  lease: TestLease
+  directory: string
+  identityDirectory: string
+  gen: U64
+}
+
+let base: string
+let handles: StoreHandle[]
+const executions = new Map<Opaque, PlanExecution>()
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'mrw-migration-'))
+  handles = []
+  executions.clear()
+})
+
+afterEach(async () => {
+  await Promise.allSettled(handles.map(handle => handle.store.dispose()))
+  rmSync(base, { recursive: true, force: true })
+})
+
+async function openStore(storeId: string, options: Readonly<{
+  directory?: string
+  identityDirectory?: string
+  resolveProof?: (proof: Opaque) => PlanExecution | undefined
+}> = {}): Promise<StoreHandle> {
+  const directory = options.directory ?? join(base, 'stores', storeId)
+  const identityDirectory = options.identityDirectory ?? join(base, 'identity')
+  const opened = await openSqliteStore({
+    store: storeId as StoreId,
+    directory,
+    identityDirectory,
+    resolveProof: options.resolveProof ?? (proof => executions.get(proof)),
+  })
+  if (!opened.ok) throw new Error(`openSqliteStore failed: ${opened.error.code}: ${opened.error.message}`)
+  const lease = new TestLease(storeId as StoreId)
+  const recovered = await opened.value.recover(lease, budget())
+  if (!recovered.ok) throw new Error(`recover failed: ${recovered.error.code}: ${recovered.error.message}`)
+  const handle: StoreHandle = { store: opened.value, lease, directory, identityDirectory, gen: recovered.value.gen }
+  handles.push(handle)
+  return handle
+}
+
+/** Close one Store handle so a later test step reopens the same files. */
+async function closeHandle(handle: StoreHandle): Promise<void> {
+  await handle.store.dispose()
+}
+
+function localDocument(workspaces: Record<string, unknown>): string {
+  return JSON.stringify({
+    unit: { name: 'multi_root_workspace', version: 1 },
+    global: null,
+    tables: { roots: workspaces },
+  })
+}
+
+function remoteDocument(workspaces: Record<string, unknown>): string {
+  return JSON.stringify({
+    unit: { name: 'multi_root_workspace_remote', version: 1 },
+    global: null,
+    tables: { grants: workspaces },
+  })
+}
+
+function rootRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
+  const base: Record<string, unknown> = { id: 'root-1', path: '/data/root', addedAt: '2026-01-01T00:00:00.000Z' }
+  const declaresGrant = 'recordedPath' in over || 'readOnlyRecordedPath' in over || 'readWriteRecordedPath' in over
+  return { ...base, ...(declaresGrant ? {} : { recordedPath: '/data/root' }), ...over }
+}
+
+function remoteGrantRecord(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    environmentId: 'build-01',
+    rootId: 'app',
+    displayPath: '/work/app',
+    verifiedTarget: { kind: 'path', value: '/work/app' },
+    configVersion: 'cfg-1',
+    bindingDigest: 'a'.repeat(64),
+    addedAt: '2026-01-01T00:00:00.000Z',
+    grantId: '11111111-1111-4111-8111-111111111111',
+    ...over,
+  }
+}
+
+function isolationFor(sourceDigest: Hash, withRemote = false): OldWriterIsolationEvidence {
+  return {
+    sourceDigest,
+    legacyDomains: withRemote
+      ? ['multi_root_workspace', 'multi_root_workspace_remote']
+      : ['multi_root_workspace'],
+    writerStopped: { proof: 'a'.repeat(64) as Hash, stoppedAt: '2026-12-16T00:00:00.000Z' },
+    lock: { path: join(base, 'legacy', 'multi_root_workspace.lock'), heldExclusive: true, attestation: 'b'.repeat(64) as Hash },
+    controlledInstall: { manifest: 'c'.repeat(64) as Hash, excludesOldWriter: true },
+    medium: { legacyRoot: join(base, 'legacy'), identity: 'd'.repeat(64) as Hash },
+  }
+}
+
+function confirmationFor(record: Readonly<{ op: Id; sourceDigest: Hash; evidenceDigest: Hash | null }>, token = 'migration-confirmation-secret'): MigrationConfirmation {
+  return {
+    plan: 'plan-migrate-1' as Id,
+    token,
+    op: record.op,
+    sourceDigest: record.sourceDigest,
+    evidenceDigest: record.evidenceDigest ?? ('0'.repeat(64) as Hash),
+  }
+}
+
+async function migrationInput(
+  handle: StoreHandle,
+  op: string,
+  local: string,
+  over: Readonly<{
+    remote?: string
+    claims?: LegacyMigrationInput['claims']
+    isolation?: OldWriterIsolationEvidence
+    confirmation?: MigrationConfirmation
+  }> = {},
+): Promise<LegacyMigrationInput> {
+  return {
+    op: op as Id,
+    store: handle.store,
+    lease: handle.lease,
+    budget: budget(),
+    platform: PLATFORM,
+    local,
+    ...(over.remote === undefined ? {} : { remote: over.remote }),
+    ...(over.claims === undefined ? {} : { claims: over.claims }),
+    ...(over.isolation === undefined ? {} : { isolation: over.isolation }),
+    ...(over.confirmation === undefined ? {} : { confirmation: over.confirmation }),
+  }
+}
+
+async function rowOf(handle: StoreHandle, op: string) {
+  const result = await readMigrationRecord({ store: handle.store, lease: handle.lease, budget: budget(), op: op as Id })
+  if (!result.ok) throw new Error(`readMigrationRecord failed: ${result.error.code}: ${result.error.message}`)
+  return result.value
+}
+
+async function snapshotOf(handle: StoreHandle) {
+  const result = handle.store.snapshot(handle.lease)
+  if (!result.ok) throw new Error(`snapshot failed: ${result.error.code}: ${result.error.message}`)
+  return result.value
+}
+
+function keyOf(handle: StoreHandle, spelling: string): WorkspaceKey {
+  return { store: handle.store.store, primarySpelling: spelling }
+}
+
+function physicalAnchor(canonical: string) {
+  return {
+    platform: PLATFORM,
+    proofKind: 'apfs-fileid',
+    format: 'apfs-fileid-v1',
+    method: 'fstatat',
+    version: '1',
+    canonical,
+    volume: 'a'.repeat(64) as Hash,
+    object: 'b'.repeat(64) as Hash,
+    reuse: 'c'.repeat(64) as Hash,
+  }
+}
+
+function seedPlan(request: string, digest: Hash): { plan: Plan; proof: Opaque } {
+  const plan: Plan = {
+    id: `plan-${request}` as Id,
+    digest,
+    version: {
+      hostRun: 'host-run-1' as Id,
+      composition: 'e'.repeat(64) as Hash,
+      compositionEpoch: '0' as U64,
+      capabilityEpoch: '0' as U64,
+      registration: '1' as U64,
+      gen: '1' as U64,
+      rev: '0' as U64,
+      incarnations: [],
+    },
+    summary: [`seed commit ${request}`],
+  }
+  const proof = `proof-${request}` as Opaque
+  executions.set(proof, {
+    actor: 'actor-1' as Id,
+    kind: 'add',
+    plan,
+    planCanonical: canonicalJson({ op: 'seed', request }),
+    scopeDigest: 'f'.repeat(64) as Hash,
+    receiptId: `receipt-${request}` as Id,
+    consumption: null,
+    execute: () => ok({ summary: [`seeded ${request}`] }),
+  })
+  return { plan, proof }
+}
+
+describe.skipIf(process.platform === 'win32')('legacy JSON migration on real SQLite', () => {
+  it('records pending with the source digest and imports nothing until the old writer is isolated', async () => {
+    const handle = await openStore('store-migration')
+    const raw = localDocument({
+      '/work/primary': { roots: [rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' })] },
+    })
+    const result = await importLegacyRegistry(await migrationInput(handle, 'op-pending', raw))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('legacy-writer-not-isolated')
+    expect(result.error.missing).toContain('isolation')
+
+    const row = await rowOf(handle, 'op-pending')
+    expect(row).toMatchObject({ op: 'op-pending', sourceDigest: sha256(raw), stage: 'pending', cursor: null })
+    expect(row?.evidenceDigest).toMatch(/^[0-9a-f]{64}$/)
+    const snapshot = await snapshotOf(handle)
+    expect(snapshot.workspaces).toEqual([])
+    expect(snapshot.aggregates).toEqual([])
+    expect(snapshot.remoteGrants).toEqual([])
+    const open = migrationAllowsOpen(row)
+    expect(open.ok).toBe(false)
+    if (!open.ok) expect(open.error.code).toBe('migration-pending')
+
+    // An attestation missing the controlled installation or writer-stop proof is still pending.
+    const partialEvidence = isolationFor(sha256(raw))
+    const mutableEvidence = partialEvidence as { controlledInstall: { manifest: Hash; excludesOldWriter: boolean } }
+    mutableEvidence.controlledInstall.excludesOldWriter = false
+    const retried = await importLegacyRegistry(await migrationInput(handle, 'op-pending', raw, { isolation: partialEvidence }))
+    expect(retried.ok).toBe(false)
+    if (!retried.ok) {
+      expect(retried.error.code).toBe('legacy-writer-not-isolated')
+      expect(retried.error.missing).toContain('controlledInstall.excludesOldWriter')
+    }
+    const stillPending = await rowOf(handle, 'op-pending')
+    expect(stillPending?.stage).toBe('pending')
+    expect((await snapshotOf(handle)).aggregates).toEqual([])
+  })
+
+  it('imports, verifies counts and digest, and seals only after consuming a bound confirmation', async () => {
+    const handle = await openStore('store-migration')
+    const local = localDocument({
+      '/work/primary': {
+        roots: [
+          rootRecord({ id: 'r-inherit', path: '/data/inherit', recordedPath: '/data/inherit', alias: 'Inherit', aliasId: 'inherit-root', skillsEnabled: true }),
+          rootRecord({ id: 'r-read', path: '/data/read', readOnlyRecordedPath: '/data/read' }),
+          rootRecord({ id: 'r-write', path: '/data/Write Root', readWriteRecordedPath: '/data/Write Root', alias: 'Write Root', aliasId: 'write-root', skillsEnabled: false }),
+        ],
+      },
+      '/work/empty': { roots: [] },
+    })
+    const remote = remoteDocument({
+      '/work/primary': {
+        grants: [
+          remoteGrantRecord(),
+          remoteGrantRecord({ rootId: 'withheld-root', verifiedTarget: { kind: 'object', value: 'obj-42' }, bindingDigest: '0'.repeat(64), grantId: undefined }),
+        ],
+      },
+    })
+    const sourceDigest = legacySourceDigest({ local: sha256(local), remote: sha256(remote) })
+    const isolation = isolationFor(sourceDigest, true)
+
+    const imported = await importLegacyRegistry(await migrationInput(handle, 'op-import', local, { remote, isolation }))
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+    expect(imported.value).toMatchObject({
+      stage: 'imported',
+      open: false,
+      counts: {
+        workspaces: 2,
+        tombstones: 1,
+        members: 3,
+        grants: 3,
+        remoteGrants: 2,
+        withheldRemoteGrants: 1,
+        isolated: 0,
+        metadataWarnings: 0,
+      },
+      confirmationPlan: null,
+    })
+    expect(imported.value.record).toMatchObject({ op: 'op-import', sourceDigest, stage: 'imported' })
+
+    const snapshot = await snapshotOf(handle)
+    expect(snapshot.workspaces.map(row => [row.key.primarySpelling, row.legacyChecked])).toEqual([
+      ['/work/empty', true],
+      ['/work/primary', true],
+    ])
+    expect(snapshot.aggregates).toHaveLength(3)
+    const byId = new Map(snapshot.aggregates.map(aggregate => [aggregate.aggregate.membership.memberId, aggregate] as const))
+    const inherit = byId.get('r-inherit' as Id)!
+    expect(inherit.aggregate.root.anchor).toEqual({ kind: 'pending-record', canonical: '/data/inherit' })
+    expect(inherit.proofKind).toBe('legacy')
+    expect(inherit.physical).toBeNull()
+    expect(inherit.aggregate.grant).toMatchObject({
+      access: 'inherit',
+      canonical: '/data/inherit',
+      grantEpoch: '1',
+      availabilityEpoch: '1',
+    })
+    expect(inherit.aggregate.grant.incarnation).toMatch(/^legacy-grant-[0-9a-f]{32}$/)
+    expect(inherit.aggregate.membership).toMatchObject({
+      spelling: '/data/inherit',
+      alias: 'Inherit',
+      aliasId: 'inherit-root',
+      skillsEnabled: true,
+      addedAt: '2026-01-01T00:00:00.000Z',
+      position: 0,
+    })
+    expect(byId.get('r-read' as Id)!.aggregate.grant.access).toBe('read-only')
+    expect(byId.get('r-read' as Id)!.aggregate.membership).toMatchObject({ aliasId: 'read', skillsEnabled: false })
+    expect(byId.get('r-write' as Id)!.aggregate.grant.access).toBe('read-write')
+    expect(byId.get('r-write' as Id)!.aggregate.membership).toMatchObject({ spelling: '/data/Write Root', aliasId: 'write-root', skillsEnabled: false })
+
+    expect(snapshot.remoteGrants).toHaveLength(2)
+    const registered = snapshot.remoteGrants.find(grant => grant.rootId === 'app')!
+    expect(registered).toMatchObject({
+      environmentId: 'build-01',
+      digest: 'a'.repeat(64),
+      incarnation: '11111111-1111-4111-8111-111111111111',
+      target: '{"kind":"path","v":1,"value":"/work/app"}',
+      actions: LEGACY_REMOTE_ACTIONS,
+      state: 'registered',
+    })
+    const withheld = snapshot.remoteGrants.find(grant => grant.rootId === 'withheld-root')!
+    expect(withheld).toMatchObject({ digest: '0'.repeat(64), state: 'withheld' })
+    expect(withheld.incarnation).toMatch(/^legacy-remote-[0-9a-f]{32}$/)
+
+    const importedOpen = migrationAllowsOpen(imported.value.record)
+    expect(importedOpen.ok).toBe(false)
+
+    // A wrong confirmation does not seal.
+    const wrongPlan = confirmationFor(imported.value.record)
+    const wrongSeal = await sealMigration(await migrationInput(handle, 'op-import', local, {
+      remote,
+      isolation,
+      confirmation: { ...wrongPlan, evidenceDigest: '0'.repeat(64) as Hash },
+    }))
+    expect(wrongSeal.ok).toBe(false)
+    if (!wrongSeal.ok) expect(wrongSeal.error.code).toBe('confirmation-invalid')
+    expect((await rowOf(handle, 'op-import'))?.stage).toBe('imported')
+
+    const confirmation = confirmationFor(imported.value.record)
+    const sealed = await sealMigration(await migrationInput(handle, 'op-import', local, { remote, isolation, confirmation }))
+    expect(sealed.ok).toBe(true)
+    if (!sealed.ok) return
+    expect(sealed.value).toMatchObject({ stage: 'sealed', open: true, confirmationPlan: 'plan-migrate-1' })
+    const sealedRow = await rowOf(handle, 'op-import')
+    expect(sealedRow?.stage).toBe('sealed')
+    expect(sealedRow?.evidenceDigest).toBe(imported.value.record.evidenceDigest)
+    const cursor = JSON.parse(sealedRow!.cursor!) as { v: number; phase: string; confirmation: { plan: string; tokenDigest: string } }
+    expect(cursor).toMatchObject({ v: 1, phase: 'sealed', confirmation: { plan: 'plan-migrate-1' } })
+    expect(cursor.confirmation.tokenDigest).toBe(sha256('migration-confirmation-secret'))
+    expect(sealedRow!.cursor).not.toContain('migration-confirmation-secret')
+    expect(migrationAllowsOpen(sealedRow).ok).toBe(true)
+    // Repeating the same call with the same confirmation is idempotent.
+    const again = await sealMigration(await migrationInput(handle, 'op-import', local, { remote, isolation, confirmation }))
+    expect(again.ok).toBe(true)
+    if (again.ok) expect(again.value).toMatchObject({ stage: 'sealed', open: true })
+    // A different confirmation cannot replace the consumed one.
+    const different = await sealMigration(await migrationInput(handle, 'op-import', local, {
+      remote,
+      isolation,
+      confirmation: confirmationFor(imported.value.record, 'another-token'),
+    }))
+    expect(different.ok).toBe(false)
+    if (!different.ok) expect(different.error.code).toBe('confirmation-used')
+    // The sealed rows are unchanged.
+    const after = await snapshotOf(handle)
+    expect(after.aggregates).toHaveLength(3)
+    expect(after.remoteGrants).toHaveLength(2)
+  })
+
+  it('returns legacy-conflict for a different source digest, keeps pending unchanged, and continues the same digest', async () => {
+    const handle = await openStore('store-migration')
+    const first = localDocument({ '/work/primary': { roots: [rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' })] } })
+    const second = localDocument({ '/work/primary': { roots: [rootRecord({ id: 'r2', path: '/data/two', recordedPath: '/data/two' })] } })
+    const pending = await importLegacyRegistry(await migrationInput(handle, 'op-conflict', first))
+    expect(pending.ok).toBe(false)
+
+    const conflicting = await importLegacyRegistry(await migrationInput(handle, 'op-conflict', second, { isolation: isolationFor(sha256(second)) }))
+    expect(conflicting.ok).toBe(false)
+    if (!conflicting.ok) expect(conflicting.error.code).toBe('legacy-conflict')
+    const still = await rowOf(handle, 'op-conflict')
+    expect(still).toMatchObject({ stage: 'pending', sourceDigest: sha256(first), cursor: null })
+    expect((await snapshotOf(handle)).aggregates).toEqual([])
+
+    // Same operation and source digest continues with the original mapping.
+    const continued = await continueMigration(await migrationInput(handle, 'op-conflict', first, { isolation: isolationFor(sha256(first)) }))
+    expect(continued.ok).toBe(true)
+    if (continued.ok) expect(continued.value).toMatchObject({ stage: 'imported', open: false })
+    expect((await snapshotOf(handle)).aggregates.map(aggregate => aggregate.aggregate.membership.memberId)).toEqual(['r1'])
+
+    // After sealing, a different source is still refused and the row stays sealed.
+    const record = (await rowOf(handle, 'op-conflict'))!
+    const sealed = await sealMigration(await migrationInput(handle, 'op-conflict', first, {
+      isolation: isolationFor(sha256(first)),
+      confirmation: confirmationFor(record),
+    }))
+    expect(sealed.ok).toBe(true)
+    const reopened = await importLegacyRegistry(await migrationInput(handle, 'op-conflict', second, { isolation: isolationFor(sha256(second)) }))
+    expect(reopened.ok).toBe(false)
+    if (!reopened.ok) expect(reopened.error.code).toBe('legacy-conflict')
+    expect((await rowOf(handle, 'op-conflict'))?.stage).toBe('sealed')
+    expect((await snapshotOf(handle)).aggregates).toHaveLength(1)
+  })
+
+  it('refuses to merge a legacy import into a Store that already holds authorization rows', async () => {
+    const handle = await openStore('store-migration')
+    const key = keyOf(handle, '/work/existing')
+    const seeded = await handle.store.mutate(handle.lease, handle.gen, (tx) => {
+      tx.ensureWorkspace(key)
+      tx.setLegacyChecked(key, true)
+      tx.putRoot({ root: { ref: 'existing-root' as Id, anchor: { kind: 'pending-record', canonical: '/data/existing' } }, proofKind: 'legacy', physical: null })
+      tx.putMembership({ key, memberId: 'existing-member' as Id, rootRef: 'existing-root' as Id, spelling: '/data/existing', addedAt: '2026-01-01T00:00:00.000Z', position: 0, skillsEnabled: false })
+      tx.putGrant({
+        key,
+        memberId: 'existing-member' as Id,
+        rootRef: 'existing-root' as Id,
+        access: 'read-only',
+        canonical: '/data/existing',
+        anchor: { kind: 'pending-record', canonical: '/data/existing' },
+        grantEpoch: '1' as U64,
+        availabilityEpoch: '1' as U64,
+        incarnation: 'existing-incarnation' as Id,
+      })
+      return ok(null)
+    }, budget())
+    expect(seeded.ok).toBe(true)
+
+    const raw = localDocument({ '/work/primary': { roots: [rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' })] } })
+    const result = await importLegacyRegistry(await migrationInput(handle, 'op-merge', raw, { isolation: isolationFor(sha256(raw)) }))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('migration-conflict')
+    const row = await rowOf(handle, 'op-merge')
+    expect(row?.stage).toBe('conflict')
+    const snapshot = await snapshotOf(handle)
+    expect(snapshot.aggregates).toHaveLength(1)
+    expect(snapshot.aggregates[0]!.aggregate.membership.spelling).toBe('/data/existing')
+    expect(snapshot.workspaces.map(ws => ws.key.primarySpelling)).toEqual(['/work/existing'])
+  })
+
+  it('isolates corrupted entries without importing a valid sibling', async () => {
+    const handle = await openStore('store-migration')
+    const raw = localDocument({
+      '/work/primary': {
+        roots: [
+          rootRecord({ id: 'good', path: '/data/good', recordedPath: '/data/good' }),
+          rootRecord({ id: 'ambiguous', path: '/data/ambiguous', recordedPath: '/data/ambiguous', readOnlyRecordedPath: '/data/ambiguous' }),
+        ],
+      },
+    })
+    const result = await importLegacyRegistry(await migrationInput(handle, 'op-corrupt', raw, { isolation: isolationFor(sha256(raw)) }))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('invalid-legacy-record')
+    expect(result.error.missing).toEqual(['ambiguous-grant'])
+    const row = await rowOf(handle, 'op-corrupt')
+    expect(row).toMatchObject({ stage: 'conflict', sourceDigest: sha256(raw) })
+    const parsedCursor = JSON.parse(row!.cursor!) as { phase: string; code: string; isolated: number }
+    expect(parsedCursor).toMatchObject({ phase: 'conflict', code: 'invalid-legacy-record', isolated: 1 })
+    const snapshot = await snapshotOf(handle)
+    expect(snapshot.aggregates).toEqual([])
+    expect(snapshot.workspaces).toEqual([])
+    const open = migrationAllowsOpen(row)
+    expect(open.ok).toBe(false)
+    if (!open.ok) expect(open.error.code).toBe('invalid-legacy-record')
+  })
+
+  it('rolls back the import transaction and records conflict when storage rejects a legacy row', async () => {
+    const handle = await openStore('store-migration')
+    const overlongId = 'x'.repeat(300)
+    const raw = localDocument({
+      '/work/primary': {
+        roots: [
+          rootRecord({ id: 'good', path: '/data/good', recordedPath: '/data/good' }),
+          rootRecord({ id: overlongId, path: '/data/long-id', recordedPath: '/data/long-id' }),
+        ],
+      },
+    })
+    const decoded = decodeLegacyLocalRegistry({ raw, platform: PLATFORM })
+    expect(decoded.ok).toBe(true)
+    const result = await importLegacyRegistry(await migrationInput(handle, 'op-rollback', raw, { isolation: isolationFor(sha256(raw)) }))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.code).toBe('migration-conflict')
+    expect(result.error.message).toContain('rejected')
+    const row = await rowOf(handle, 'op-rollback')
+    expect(row?.stage).toBe('conflict')
+    // Nothing from the transaction survived: not even the valid sibling or its root row.
+    const snapshot = await snapshotOf(handle)
+    expect(snapshot.aggregates).toEqual([])
+    expect(snapshot.workspaces).toEqual([])
+    expect(snapshot.remoteGrants).toEqual([])
+  })
+
+  it('copies canonical-key records once to the claimed spelling and keeps the old key as an empty tombstone', async () => {
+    const handle = await openStore('store-migration')
+    const raw = localDocument({
+      '/real/workspace': { roots: [rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' })] },
+    })
+    const claims = [{ primarySpelling: '/link/workspace', legacyKey: '/real/workspace' }]
+    const sourceDigest = sha256(raw)
+    const imported = await importLegacyRegistry(await migrationInput(handle, 'op-copy', raw, {
+      claims,
+      isolation: isolationFor(sourceDigest),
+    }))
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+    const snapshot = await snapshotOf(handle)
+    expect(snapshot.workspaces.map(row => [row.key.primarySpelling, row.legacyChecked])).toEqual([
+      ['/link/workspace', true],
+      ['/real/workspace', true],
+    ])
+    expect(snapshot.aggregates).toHaveLength(1)
+    expect(snapshot.aggregates[0]!.aggregate.membership.key.primarySpelling).toBe('/link/workspace')
+    expect(snapshot.aggregates[0]!.aggregate.membership.spelling).toBe('/data/one')
+
+    const record = (await rowOf(handle, 'op-copy'))!
+    const sealed = await sealMigration(await migrationInput(handle, 'op-copy', raw, {
+      claims,
+      isolation: isolationFor(sourceDigest),
+      confirmation: confirmationFor(record),
+    }))
+    expect(sealed.ok).toBe(true)
+
+    // The old canonical document cannot be imported a second time: the one-time copy is closed.
+    const replay = await importLegacyRegistry(await migrationInput(handle, 'op-copy-again', raw, {
+      claims,
+      isolation: isolationFor(sourceDigest),
+    }))
+    expect(replay.ok).toBe(false)
+    if (!replay.ok) expect(replay.error.code).toBe('migration-conflict')
+    const after = await snapshotOf(handle)
+    expect(after.aggregates).toHaveLength(1)
+    expect(after.workspaces.map(row => row.key.primarySpelling)).toEqual(['/link/workspace', '/real/workspace'])
+  })
+
+  it('rejects a canonical copy that would merge into a spelling that already holds records', async () => {
+    const handle = await openStore('store-migration')
+    const raw = localDocument({
+      '/real/workspace': { roots: [rootRecord({ id: 'r-real', path: '/data/real', recordedPath: '/data/real' })] },
+      '/link/workspace': { roots: [rootRecord({ id: 'r-link', path: '/data/link', recordedPath: '/data/link' })] },
+    })
+    const result = await importLegacyRegistry(await migrationInput(handle, 'op-merge-canonical', raw, {
+      claims: [{ primarySpelling: '/link/workspace', legacyKey: '/real/workspace' }],
+      isolation: isolationFor(sha256(raw)),
+    }))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('legacy-conflict')
+    expect((await rowOf(handle, 'op-merge-canonical'))?.stage).toBe('conflict')
+    expect((await snapshotOf(handle)).aggregates).toEqual([])
+  })
+
+  it('resumes an interrupted migration after reopening the Store and converges to one sealed copy', async () => {
+    const handle = await openStore('store-migration')
+    const raw = localDocument({
+      '/work/primary': { roots: [rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' })] },
+    })
+    const sourceDigest = sha256(raw)
+    const pending = await importLegacyRegistry(await migrationInput(handle, 'op-resume', raw))
+    expect(pending.ok).toBe(false)
+
+    // Reopen before the import: the pending row and digest survive.
+    await closeHandle(handle)
+    const reopened = await openStore('store-migration', { directory: handle.directory, identityDirectory: handle.identityDirectory })
+    expect((await rowOf(reopened, 'op-resume'))?.stage).toBe('pending')
+
+    const imported = await continueMigration(await migrationInput(reopened, 'op-resume', raw, { isolation: isolationFor(sourceDigest) }))
+    expect(imported.ok).toBe(true)
+    if (imported.ok) expect(imported.value).toMatchObject({ stage: 'imported', open: false })
+
+    // Reopen between import and seal: no duplicate rows and the confirmation still seals.
+    await closeHandle(reopened)
+    const reopenedAgain = await openStore('store-migration', { directory: handle.directory, identityDirectory: handle.identityDirectory })
+    const beforeSeal = await snapshotOf(reopenedAgain)
+    expect(beforeSeal.aggregates).toHaveLength(1)
+    const record = (await rowOf(reopenedAgain, 'op-resume'))!
+    const confirmation = confirmationFor(record, 'resume-confirmation-secret')
+    const sealed = await sealMigration(await migrationInput(reopenedAgain, 'op-resume', raw, {
+      isolation: isolationFor(sourceDigest),
+      confirmation,
+    }))
+    expect(sealed.ok).toBe(true)
+    if (sealed.ok) expect(sealed.value).toMatchObject({ stage: 'sealed', open: true })
+    const after = await snapshotOf(reopenedAgain)
+    expect(after.aggregates).toHaveLength(1)
+    expect(after.aggregates[0]!.aggregate.membership.memberId).toBe('r1')
+    expect((await rowOf(reopenedAgain, 'op-resume'))?.stage).toBe('sealed')
+  })
+
+  it('never resurrects a removed grant from an old legacy copy', async () => {
+    const handle = await openStore('store-migration')
+    const raw = localDocument({
+      '/work/primary': {
+        roots: [
+          rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' }),
+          rootRecord({ id: 'r2', path: '/data/two', recordedPath: '/data/two' }),
+        ],
+      },
+    })
+    const sourceDigest = sha256(raw)
+    const imported = await importLegacyRegistry(await migrationInput(handle, 'op-revoke', raw, { isolation: isolationFor(sourceDigest) }))
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+    const sealed = await sealMigration(await migrationInput(handle, 'op-revoke', raw, {
+      isolation: isolationFor(sourceDigest),
+      confirmation: confirmationFor(imported.value.record),
+    }))
+    expect(sealed.ok).toBe(true)
+
+    const key = keyOf(handle, '/work/primary')
+    const removed = await handle.store.mutate(handle.lease, handle.gen, (tx) => {
+      tx.removeMember(key, 'r1' as Id)
+      return ok(null)
+    }, budget())
+    expect(removed.ok).toBe(true)
+    expect((await snapshotOf(handle)).aggregates.map(aggregate => aggregate.aggregate.membership.memberId)).toEqual(['r2'])
+
+    // An old copy of the legacy document still lists r1. Importing it again must not restore r1.
+    const replay = await importLegacyRegistry(await migrationInput(handle, 'op-revoke-replay', raw, { isolation: isolationFor(sourceDigest) }))
+    expect(replay.ok).toBe(false)
+    if (!replay.ok) expect(replay.error.code).toBe('migration-conflict')
+    const afterReplay = await snapshotOf(handle)
+    expect(afterReplay.aggregates.map(aggregate => aggregate.aggregate.membership.memberId)).toEqual(['r2'])
+    expect(afterReplay.workspaces).toHaveLength(1)
+    expect(afterReplay.workspaces[0]!.legacyChecked).toBe(true)
+
+    // Removing the last grant leaves the legacy-checked workspace marker; the old copy still cannot revive it.
+    const removedLast = await handle.store.mutate(handle.lease, handle.gen, (tx) => {
+      tx.removeMember(key, 'r2' as Id)
+      return ok(null)
+    }, budget())
+    expect(removedLast.ok).toBe(true)
+    const replayEmpty = await importLegacyRegistry(await migrationInput(handle, 'op-revoke-replay-2', raw, { isolation: isolationFor(sourceDigest) }))
+    expect(replayEmpty.ok).toBe(false)
+    if (!replayEmpty.ok) expect(replayEmpty.error.code).toBe('migration-conflict')
+    const emptySnapshot = await snapshotOf(handle)
+    expect(emptySnapshot.aggregates).toEqual([])
+    expect(emptySnapshot.workspaces.map(row => [row.key.primarySpelling, row.legacyChecked])).toEqual([['/work/primary', true]])
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('high-water rollback detection on real identity.sqlite', () => {
+  it('initializes, matches and catches up the high-water mark only after real receipts are verified', async () => {
+    const handle = await openStore('store-hw')
+    expect(EMPTY_RECEIPT_DIGEST).toBe(SQLITE_EMPTY_RECEIPT_DIGEST)
+    const first = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.value.verdict).toEqual({
+      status: 'initialize',
+      mark: { store: 'store-hw', gen: handle.gen, rev: '0', receiptDigest: SQLITE_EMPTY_RECEIPT_DIGEST },
+    })
+    expect(first.value.advanced).toBe(true)
+    expect(first.value.quarantined).toBe(false)
+    const stored = handle.store.identity.highWater(handle.store.store)
+    expect(stored.ok).toBe(true)
+    if (stored.ok) expect(stored.value).toEqual(first.value.mark)
+
+    const second = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(second.ok).toBe(true)
+    if (second.ok) expect(second.value).toMatchObject({ advanced: false, verdict: { status: 'match' } })
+
+    const digest1 = sha256('plan-one')
+    const digest2 = sha256('plan-two')
+    const one = seedPlan('one', digest1)
+    const two = seedPlan('two', digest2)
+    const committedOne = handle.store.commit(handle.lease, handle.gen, 'request-1' as Id, one.plan, one.proof)
+    expect(committedOne.ok).toBe(true)
+    const committedTwo = handle.store.commit(handle.lease, handle.gen, 'request-2' as Id, two.plan, two.proof)
+    expect(committedTwo.ok).toBe(true)
+    if (committedTwo.ok) expect(committedTwo.value.rev).toBe('2')
+
+    const catchUp = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(catchUp.ok).toBe(true)
+    if (!catchUp.ok) return
+    expect(catchUp.value.verdict).toMatchObject({ status: 'catch-up', from: { rev: '0' }, verifiedRevisions: ['1', '2'] })
+    expect(catchUp.value.mark).toEqual({ store: 'store-hw', gen: handle.gen, rev: '2', receiptDigest: digest2 })
+    expect(catchUp.value.advanced).toBe(true)
+    const mark = handle.store.identity.highWater(handle.store.store)
+    if (mark.ok) expect(mark.value).toEqual(catchUp.value.mark)
+
+    const matched = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(matched.ok).toBe(true)
+    if (matched.ok) expect(matched.value.verdict.status).toBe('match')
+  })
+
+  it('quarantines a Store that has commits but no high-water record', async () => {
+    const handle = await openStore('store-hw')
+    const one = seedPlan('one', sha256('plan-one'))
+    const committed = handle.store.commit(handle.lease, handle.gen, 'request-1' as Id, one.plan, one.proof)
+    expect(committed.ok).toBe(true)
+    const result = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('high-water-missing')
+    expect(handle.store.quarantined).toBe(true)
+    await closeHandle(handle)
+    const reopened = await openSqliteStore({
+      store: 'store-hw' as StoreId,
+      directory: handle.directory,
+      identityDirectory: handle.identityDirectory,
+      resolveProof: () => undefined,
+    })
+    expect(reopened.ok).toBe(true)
+    if (!reopened.ok) return
+    handles.push({ store: reopened.value, lease: new TestLease('store-hw' as StoreId), directory: handle.directory, identityDirectory: handle.identityDirectory, gen: '0' as U64 })
+    const recoverLease = new TestLease('store-hw' as StoreId)
+    const recovered = await reopened.value.recover(recoverLease, budget())
+    expect(recovered.ok).toBe(false)
+    if (!recovered.ok) expect(recovered.error.code).toBe('store-quarantined')
+  })
+
+  it('quarantines a high-water mark ahead of the Store', async () => {
+    const handle = await openStore('store-hw')
+    const initialized = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(initialized.ok).toBe(true)
+    const advanced = handle.store.identity.advanceHighWater({
+      store: handle.store.store,
+      gen: '5' as U64,
+      rev: '4' as U64,
+      receiptDigest: 'a'.repeat(64) as Hash,
+    })
+    expect(advanced.ok).toBe(true)
+    const result = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('high-water-ahead')
+    expect(handle.store.quarantined).toBe(true)
+    const snapshot = handle.store.snapshot(handle.lease)
+    expect(snapshot.ok).toBe(false)
+  })
+
+  it('quarantines a same-revision receipt digest conflict against a restored registry database', async () => {
+    // Store A in identity A records commit digest D1 and high-water (rev 1, D1).
+    const identityA = join(base, 'identity-a')
+    const storeA = await openStore('store-hw', { directory: join(base, 'stores-a', 'store-hw'), identityDirectory: identityA })
+    const initialized = await verifyHighWater({ store: storeA.store, lease: storeA.lease })
+    expect(initialized.ok).toBe(true)
+    const digest1 = sha256('history-one')
+    const plan1 = seedPlan('one', digest1)
+    expect(storeA.store.commit(storeA.lease, storeA.gen, 'request-1' as Id, plan1.plan, plan1.proof).ok).toBe(true)
+    const verifiedA = await verifyHighWater({ store: storeA.store, lease: storeA.lease })
+    expect(verifiedA.ok).toBe(true)
+    if (verifiedA.ok) expect(verifiedA.value.mark).toMatchObject({ rev: '1', receiptDigest: digest1 })
+    await closeHandle(storeA)
+
+    // Alternative history with the same StoreId and revision 1 but a different receipt digest D2.
+    const identityB = join(base, 'identity-b')
+    const storeB = await openStore('store-hw', { directory: join(base, 'stores-b', 'store-hw'), identityDirectory: identityB })
+    // Initialize B's high-water at revision 0 before committing its alternative history.
+    expect((await verifyHighWater({ store: storeB.store, lease: storeB.lease })).ok).toBe(true)
+    const digest2 = sha256('history-two')
+    const plan2 = seedPlan('two', digest2)
+    expect(storeB.store.commit(storeB.lease, storeB.gen, 'request-1' as Id, plan2.plan, plan2.proof).ok).toBe(true)
+    const verifiedB = await verifyHighWater({ store: storeB.store, lease: storeB.lease })
+    expect(verifiedB.ok).toBe(true)
+    await closeHandle(storeB)
+
+    // Replace A's registry group with the alternative history; identity A still holds (rev 1, D1).
+    for (const name of readdirSync(storeA.directory)) {
+      if (name.startsWith('registry.sqlite')) rmSync(join(storeA.directory, name), { force: true })
+    }
+    for (const name of readdirSync(storeB.directory)) {
+      if (name.startsWith('registry.sqlite')) copyFileSync(join(storeB.directory, name), join(storeA.directory, name))
+    }
+    const restored = await openStore('store-hw', { directory: storeA.directory, identityDirectory: identityA })
+    const conflict = await verifyHighWater({ store: restored.store, lease: restored.lease })
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.error.code).toBe('high-water-digest-conflict')
+    expect(restored.store.quarantined).toBe(true)
+  })
+
+  it('refuses to initialize an empty Store under an existing high-water StoreId', async () => {
+    const handle = await openStore('store-hw')
+    const initialized = await verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect(initialized.ok).toBe(true)
+    await closeHandle(handle)
+    for (const name of readdirSync(handle.directory)) {
+      if (name.startsWith('registry.sqlite')) rmSync(join(handle.directory, name), { force: true })
+    }
+    const reopened = await openSqliteStore({
+      store: 'store-hw' as StoreId,
+      directory: handle.directory,
+      identityDirectory: handle.identityDirectory,
+      resolveProof: () => undefined,
+    })
+    expect(reopened.ok).toBe(false)
+    if (!reopened.ok) expect(reopened.error.code).toBe('store-missing')
+    expect(existsSync(join(handle.directory, 'registry.sqlite'))).toBe(false)
+  })
+
+  it('evaluates four-dimension rollback compatibility from the live Store vector', async () => {
+    const handle = await openStore('store-hw')
+    const meta = handle.store.info(handle.lease)
+    expect(meta.ok).toBe(true)
+    const diagnostics = handle.store.diagnostics()
+    expect(diagnostics.ok).toBe(true)
+    if (!meta.ok || !diagnostics.ok) return
+    const current: StoreCompatibilityVector = {
+      storageSchema: {
+        applicationId: diagnostics.value.applicationId!,
+        userVersion: diagnostics.value.userVersion!,
+        ddlDigest: diagnostics.value.ddlFingerprint,
+      },
+      authorizationSemantics: meta.value.semantics,
+      authorityProtocol: meta.value.protocol,
+      activationContract: meta.value.activation,
+    }
+    expect(current.storageSchema.applicationId).toBe(SQLITE_REGISTRY_APPLICATION_ID)
+    expect(current.storageSchema.userVersion).toBe(SQLITE_SCHEMA_VERSION)
+    expect(current.storageSchema.ddlDigest).toBe(SQLITE_REGISTRY_DDL_FINGERPRINT)
+    expect(current.authorizationSemantics).toBe(String(SQLITE_SEMANTICS_VERSION))
+    expect(current.authorityProtocol).toBe(String(SQLITE_PROTOCOL_VERSION))
+    expect(current.activationContract).toBe(String(SQLITE_ACTIVATION_VERSION))
+
+    const exact: RollbackCandidate = {
+      installation: 'exact-candidate',
+      storageSchema: {
+        applicationId: SQLITE_REGISTRY_APPLICATION_ID,
+        nativeUserVersion: SQLITE_SCHEMA_VERSION,
+        readableUserVersions: [SQLITE_SCHEMA_VERSION],
+        writableUserVersions: [SQLITE_SCHEMA_VERSION],
+        acceptedDdlDigests: [SQLITE_REGISTRY_DDL_FINGERPRINT],
+      },
+      authorizationSemantics: {
+        supported: [String(SQLITE_SEMANTICS_VERSION) as U64],
+        knownCompatible: [],
+        rejected: [],
+        preservesThreeStateGrants: true,
+        preservesNegativeGrants: true,
+        preservesRevocations: true,
+      },
+      authorityProtocol: {
+        supported: [String(SQLITE_PROTOCOL_VERSION) as U64],
+        knownCompatible: [],
+        rejected: [],
+        enforcesGenerationFencing: true,
+      },
+      activationContract: {
+        supported: [String(SQLITE_ACTIVATION_VERSION) as U64],
+        knownCompatible: [],
+        rejected: [],
+        preservesExplicitMode: true,
+      },
+    }
+    const compatible = evaluateRollbackCompatibility({ current, candidate: exact })
+    expect(compatible).toMatchObject({ compatible: true, code: 'rollback-compatible', deniedBy: [] })
+
+    const olderProtocol = evaluateRollbackCompatibility({
+      current,
+      candidate: {
+        ...exact,
+        authorityProtocol: {
+          supported: ['1' as U64],
+          knownCompatible: [],
+          rejected: [],
+          enforcesGenerationFencing: true,
+        },
+      },
+    })
+    expect(olderProtocol).toMatchObject({ compatible: false, code: 'rollback-unknown', deniedBy: ['authorityProtocol'] })
+
+    const withoutRevocations = evaluateRollbackCompatibility({
+      current,
+      candidate: {
+        ...exact,
+        authorizationSemantics: { ...exact.authorizationSemantics, preservesRevocations: false },
+      },
+    })
+    expect(withoutRevocations).toMatchObject({ compatible: false, code: 'rollback-incompatible', deniedBy: ['authorizationSemantics'] })
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('anti-migration export on real SQLite', () => {
+  async function migratedStore() {
+    const handle = await openStore('store-export')
+    const local = localDocument({
+      '/work/primary': {
+        roots: [
+          rootRecord({ id: 'r1', path: '/data/inherit', recordedPath: '/data/inherit', alias: 'Inherit', aliasId: 'inherit-root', skillsEnabled: true }),
+          rootRecord({ id: 'r2', path: '/data/read', readOnlyRecordedPath: '/data/read' }),
+          rootRecord({ id: 'r3', path: '/data/write', readWriteRecordedPath: '/data/write' }),
+        ],
+      },
+      '/work/empty': { roots: [] },
+    })
+    const sourceDigest = sha256(local)
+    const imported = await importLegacyRegistry(await migrationInput(handle, 'op-export-migrate', local, { isolation: isolationFor(sourceDigest) }))
+    if (!imported.ok) throw new Error(`import failed: ${imported.error.code}: ${imported.error.message}`)
+    const sealed = await sealMigration(await migrationInput(handle, 'op-export-migrate', local, {
+      isolation: isolationFor(sourceDigest),
+      confirmation: confirmationFor(imported.value.record),
+    }))
+    if (!sealed.ok) throw new Error(`seal failed: ${sealed.error.code}: ${sealed.error.message}`)
+    const migration = (await rowOf(handle, 'op-export-migrate'))!
+    const meta = handle.store.info(handle.lease)
+    if (!meta.ok) throw new Error(meta.error.message)
+    return { handle, migration, meta: meta.value, local, sourceDigest }
+  }
+
+  function exportConfirmation(over: Record<string, unknown> = {}) {
+    return {
+      plan: 'plan-rollback-1' as Id,
+      token: 'rollback-export-secret',
+      op: 'op-export' as Id,
+      store: 'store-export' as StoreId,
+      sourceRev: '0' as U64,
+      destination: 'store-legacy-dest' as StoreId,
+      ...over,
+    }
+  }
+
+  it('exports the latest legacy-lossless subset only with explicit confirmation and preserves tombstones', async () => {
+    const { handle, migration, meta } = await migratedStore()
+    const baseInput = {
+      op: 'op-export' as Id,
+      request: 'request-export-1' as Id,
+      destination: 'store-legacy-dest' as StoreId,
+      store: handle.store,
+      lease: handle.lease,
+      budget: budget(),
+      platform: PLATFORM,
+      migration,
+    }
+    const wrongRev = await exportForRollback({ ...baseInput, confirmation: exportConfirmation({ sourceRev: '9' as U64 }) })
+    expect(wrongRev.ok).toBe(false)
+    if (!wrongRev.ok) expect(wrongRev.error.code).toBe('confirmation-invalid')
+
+    const exported = await exportForRollback({ ...baseInput, confirmation: exportConfirmation({ sourceRev: meta.rev }) })
+    expect(exported.ok).toBe(true)
+    if (!exported.ok) return
+    const value = exported.value
+    expect(value.decision).toMatchObject({
+      op: 'op-export',
+      dest: 'store-legacy-dest',
+      sourceRev: meta.rev,
+      request: 'request-export-1',
+    })
+    expect(value.decision.payloadDigest).toBe(sha256(canonicalJson({ v: 1, local: value.local, remote: value.remote })))
+    expect(value.selection).not.toContain('rollback-export-secret')
+    expect(value.selection).toContain(sha256('rollback-export-secret'))
+    expect(value).toMatchObject({ rootsExported: 3, workspacesExported: 2, tombstonesExported: 1 })
+
+    // The exported legacy local document re-decodes into the same stored grants and tombstone.
+    const decodedLocal = decodeLegacyLocalRegistry({ raw: value.local, platform: PLATFORM })
+    expect(decodedLocal.ok).toBe(true)
+    if (decodedLocal.ok) {
+      expect(decodedLocal.value.workspaces.map(workspace => [workspace.primarySpelling, workspace.tombstone, workspace.entries.length])).toEqual([
+        ['/work/empty', true, 0],
+        ['/work/primary', false, 3],
+      ])
+      const entries = decodedLocal.value.workspaces[1]!.entries
+      expect(entries.map(entry => [entry.id, entry.path, entry.access, entry.recordedPath, entry.alias ?? null, entry.aliasId ?? null, entry.skillsEnabled])).toEqual([
+        ['r1', '/data/inherit', 'inherit', '/data/inherit', 'Inherit', 'inherit-root', true],
+        ['r2', '/data/read', 'read-only', '/data/read', null, 'read', false],
+        ['r3', '/data/write', 'read-write', '/data/write', null, 'write', true],
+      ])
+    }
+    const decodedRemote = decodeLegacyRemoteRegistry({ raw: value.remote, platform: PLATFORM })
+    expect(decodedRemote.ok).toBe(true)
+    if (decodedRemote.ok) expect(decodedRemote.value.workspaces).toEqual([])
+  })
+
+  it('refuses anti-migration when migration state or deny semantics cannot be represented', async () => {
+    const handle = await openStore('store-export')
+    // An unsealed migration refuses export before any confirmation is honoured.
+    const local = localDocument({ '/work/primary': { roots: [rootRecord({ id: 'r1', path: '/data/one', recordedPath: '/data/one' })] } })
+    const imported = await importLegacyRegistry(await migrationInput(handle, 'op-unsealed', local, { isolation: isolationFor(sha256(local)) }))
+    expect(imported.ok).toBe(true)
+    if (imported.ok) {
+      const unsealed = await exportForRollback({
+        op: 'op-export-unsealed' as Id,
+        request: 'request-export-2' as Id,
+        destination: 'store-legacy-dest' as StoreId,
+        store: handle.store,
+        lease: handle.lease,
+        budget: budget(),
+        platform: PLATFORM,
+        migration: imported.value.record,
+        confirmation: exportConfirmation({ op: 'op-export-unsealed' as Id, sourceRev: '0' as U64 }),
+      })
+      expect(unsealed.ok).toBe(false)
+      if (!unsealed.ok) expect(unsealed.error.code).toBe('legacy-export-unsealed')
+    }
+
+    // A sealed migration with remote registrations cannot be exported losslessly.
+    const handleRemote = await openStore('store-export-remote')
+    const remote = remoteDocument({ '/work/primary': { grants: [remoteGrantRecord()] } })
+    const sourceDigest = legacySourceDigest({ local: sha256(local), remote: sha256(remote) })
+    const importedRemote = await importLegacyRegistry(await migrationInput(handleRemote, 'op-remote', local, {
+      remote,
+      isolation: isolationFor(sourceDigest, true),
+    }))
+    expect(importedRemote.ok).toBe(true)
+    if (importedRemote.ok) {
+      const sealedRemote = await sealMigration(await migrationInput(handleRemote, 'op-remote', local, {
+        remote,
+        isolation: isolationFor(sourceDigest, true),
+        confirmation: confirmationFor(importedRemote.value.record),
+      }))
+      expect(sealedRemote.ok).toBe(true)
+      if (sealedRemote.ok) {
+        const refused = await exportForRollback({
+          op: 'op-export-remote' as Id,
+          request: 'request-export-remote' as Id,
+          destination: 'store-legacy-dest' as StoreId,
+          store: handleRemote.store,
+          lease: handleRemote.lease,
+          budget: budget(),
+          platform: PLATFORM,
+          migration: sealedRemote.value.record,
+          confirmation: exportConfirmation({ op: 'op-export-remote' as Id, store: 'store-export-remote' as StoreId, sourceRev: '0' as U64 }),
+        })
+        expect(refused.ok).toBe(false)
+        if (!refused.ok) expect(refused.error.code).toBe('legacy-export-remote-unsupported')
+      }
+    }
+
+    // A verified physical anchor cannot be expressed in legacy JSON: export refuses rather than downgrading it.
+    const handleVerified = await openStore('store-export-verified')
+    const key = keyOf(handleVerified, '/work/verified')
+    const physical = physicalAnchor('/data/verified')
+    const rootAnchor = { kind: 'verified' as const, canonical: physical.canonical, volume: physical.volume, object: physical.object, reuse: physical.reuse }
+    const seeded = await handleVerified.store.mutate(handleVerified.lease, handleVerified.gen, (tx: RegistryTransaction) => {
+      tx.ensureWorkspace(key)
+      tx.setLegacyChecked(key, true)
+      tx.putRoot({ root: { ref: 'verified-root' as Id, anchor: rootAnchor }, proofKind: 'apfs-fileid', physical })
+      tx.putMembership({ key, memberId: 'verified-member' as Id, rootRef: 'verified-root' as Id, spelling: '/data/verified', addedAt: '2026-01-01T00:00:00.000Z', position: 0, skillsEnabled: false })
+      tx.putGrant({
+        key,
+        memberId: 'verified-member' as Id,
+        rootRef: 'verified-root' as Id,
+        access: 'read-only',
+        canonical: '/data/verified',
+        anchor: rootAnchor,
+        grantEpoch: '1' as U64,
+        availabilityEpoch: '1' as U64,
+        incarnation: 'verified-incarnation' as Id,
+      })
+      return ok(null)
+    }, budget())
+    expect(seeded.ok).toBe(true)
+    const refusedVerified = await exportForRollback({
+      op: 'op-export-verified' as Id,
+      request: 'request-export-verified' as Id,
+      destination: 'store-legacy-dest' as StoreId,
+      store: handleVerified.store,
+      lease: handleVerified.lease,
+      budget: budget(),
+      platform: PLATFORM,
+      migration: null,
+      confirmation: exportConfirmation({ op: 'op-export-verified' as Id, store: 'store-export-verified' as StoreId, sourceRev: '0' as U64 }),
+    })
+    expect(refusedVerified.ok).toBe(false)
+    if (!refusedVerified.ok) expect(refusedVerified.error.code).toBe('legacy-export-verified-anchor')
+  })
+})

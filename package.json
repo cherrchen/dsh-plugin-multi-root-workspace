@@ -132,6 +132,7 @@
     "acceptance:evidence": "node scripts/check-acceptance-evidence.mjs",
     "acceptance:migration": "node scripts/check-entry-migration.mjs",
     "acceptance:matrix": "node scripts/check-acceptance-matrix.mjs",
+    "acceptance:stage-exit": "node scripts/check-stage-exit.mjs",
     "baseline:multi-environment": "node scripts/probe-multi-environment-baseline.mjs",
     "bench:roots": "node --experimental-transform-types scripts/bench-root-scale.mjs",
     "build": "node scripts/build.mjs",

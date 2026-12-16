@@ -2,15 +2,22 @@ import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 export const HISTORICAL_COMMIT = 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e'
 export const STAGE_ORDER = Object.freeze(['S6-0', 'S6-1', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6'])
 export const DUE_STAGES = Object.freeze(['S6-1', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6'])
+export const VERIFICATION_CLASSES = Object.freeze(['shared-logic', 'authority-runtime', 'execution-runtime', 'host-runtime', 'artifact-runtime'])
+export const RUNTIME_REQUIRES = Object.freeze(['sqlite', 'real-process', 'ipc', 'flock', 'platform-fs', 'legacy-json', 'physical-identity'])
+export const EVIDENCE_CATEGORIES = Object.freeze(['identity', 'environment', 'observation', 'negative-path', 'retention', 'reproduction', 'artifact'])
+const RUNTIME_OBLIGATION_STAGE = 'S6-2'
 const LEGACY_DUE_STAGE = 'stage-6'
 const SHA = /^[0-9a-f]{40}$/u
 const DIGEST = /^[0-9a-f]{64}$/u
 const DUE_FIELDS = ['caseId', 'ordinal', 'assertionSha256', 'scope', 'entry', 'testName']
+const RUNTIME_FIELDS = ['id', 'area', 'description', 'testFile', 'testNames', 'requires']
+const EVIDENCE_REQUIREMENT_FIELDS = ['verificationClasses', 'requires', 'requiredEvidence', 'outputStatus', 'certification']
+const BASE_EVIDENCE = ['identity', 'environment', 'observation', 'negative-path', 'retention', 'reproduction']
 const error = message => { throw new Error(message) }
 const text = value => typeof value === 'string' && value.trim() !== ''
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -95,12 +102,12 @@ export function normalizeDueStage(value) {
 export function defaultDueStageForSource(sourcePath) {
   const path = sourcePath.replace(/\/+$/u, '')
   if (
-    ['src/registry.ts', 'src/registry-operation.ts', 'src/profile-isolation.ts', 'src/compat/authority-storage.ts',
-      'src/remote/plane.ts', 'src/remote/records.ts', 'src/remote/manifest.ts', 'src/remote/capabilities.ts', 'src/remote/ssh-environment.ts'].includes(path) ||
+    ['src/registry.ts', 'src/compat/authority-storage.ts', 'src/remote/records.ts'].includes(path) ||
     /^src\/registry-lease[^/]*\.ts$/u.test(path) || path === 'src/authority' || path.startsWith('src/authority/')
   ) return 'S6-2'
   if (
-    ['src/fs.ts', 'src/sandbox.ts', 'src/dialects.ts', 'src/process-fence.ts', 'src/compat/fs-patch.ts', 'src/compat/sandbox-confine.ts', 'src/compat/tool-context.ts'].includes(path) ||
+    ['src/fs.ts', 'src/sandbox.ts', 'src/dialects.ts', 'src/process-fence.ts', 'src/compat/fs-patch.ts', 'src/compat/sandbox-confine.ts', 'src/compat/tool-context.ts',
+      'src/registry-operation.ts', 'src/profile-isolation.ts'].includes(path) ||
     /^src\/windows-[^/]*\.ts$/u.test(path) || /^src\/compat\/windows-[^/]*\.ts$/u.test(path) || /^src\/compat\/process-[^/]*\.ts$/u.test(path)
   ) return 'S6-3'
   if (['src/compat.ts', 'src/compat/dsh-version.ts', 'src/providers.ts', 'src/index.ts', 'src/contract.ts', 'src/scope.ts', 'src/command.ts'].includes(path)) return 'S6-4'
@@ -345,6 +352,160 @@ function stageRank(stage) {
   return STAGE_ORDER.indexOf(stage)
 }
 
+function uniqueValues(values) {
+  return new Set(values).size === values.length
+}
+
+function uniqueTexts(values) {
+  return Array.isArray(values) && values.length > 0 && values.every(text) && uniqueValues(values)
+}
+
+function latestAcceptedStage(plan) {
+  const accepted = object(plan?.accepted) ? plan.accepted : {}
+  return Object.keys(accepted)
+    .filter(id => stageRank(id) !== -1)
+    .sort((left, right) => stageRank(left) - stageRank(right))
+    .at(-1)
+}
+
+/**
+ * Resolve the stage a due or exit check targets; an explicit stage overrides the
+ * latest accepted stage and never silently falls back to the current stage.
+ *
+ * @param plan - parsed Stage 6 stage plan.
+ * @param stage - explicit candidate stage, or undefined for daily regression.
+ * @returns resolved stage id or undefined when the plan has no stage.
+ */
+export function stageExitTarget(plan, stage) {
+  return text(stage) ? stage : (latestAcceptedStage(plan) ?? (text(plan?.current) ? plan.current : undefined))
+}
+
+function additionByEntry(additions, entry) {
+  return additions.find(candidate => object(candidate) && candidate.targetEntry === entry)
+}
+
+function dueRowsAtOrBefore(plan, maxRank) {
+  const stages = object(plan?.stages) ? plan.stages : {}
+  const rows = []
+  for (const [stageId, stageEntry] of Object.entries(stages)) {
+    const rank = stageRank(stageId)
+    if (rank === -1 || rank > maxRank || !object(stageEntry) || !Array.isArray(stageEntry.dueAssertions)) continue
+    for (const row of stageEntry.dueAssertions) if (object(row)) rows.push({ stageId, row })
+  }
+  return rows
+}
+
+function runtimeRowsAtOrBefore(plan, maxRank) {
+  const stages = object(plan?.stages) ? plan.stages : {}
+  const rows = []
+  for (const [stageId, stageEntry] of Object.entries(stages)) {
+    const rank = stageRank(stageId)
+    if (rank === -1 || rank > maxRank || !object(stageEntry) || !Array.isArray(stageEntry.runtimeObligations)) continue
+    for (const row of stageEntry.runtimeObligations) if (object(row)) rows.push({ stageId, row })
+  }
+  return rows
+}
+
+function sharedLogicTestFiles(plan, map, maxRank) {
+  const additions = Array.isArray(map?.additions) ? map.additions : []
+  const files = new Set()
+  for (const { row } of dueRowsAtOrBefore(plan, maxRank)) {
+    const addition = text(row.entry) ? additionByEntry(additions, row.entry) : undefined
+    if (addition && text(addition.targetTestPath)) files.add(addition.targetTestPath)
+  }
+  return files
+}
+
+function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, issue }) {
+  const stages = object(plan?.stages) ? plan.stages : {}
+  const stageEntry = object(stages[stage]) ? stages[stage] : undefined
+  if (!object(stageEntry)) return
+  const required = targetStageRank >= stageRank(RUNTIME_OBLIGATION_STAGE)
+  if (stageEntry.runtimeObligations === undefined) {
+    if (required) issue('stage ' + stage + ' must declare non-empty runtimeObligations')
+    return
+  }
+  if (!Array.isArray(stageEntry.runtimeObligations) || stageEntry.runtimeObligations.length === 0) {
+    issue('stage ' + stage + ' runtimeObligations must be a non-empty array')
+    return
+  }
+  const sharedFiles = sharedLogicTestFiles(plan, map, targetStageRank)
+  const ids = new Set()
+  const runtimeTests = new Set()
+  for (const row of stageEntry.runtimeObligations) {
+    if (!object(row)) { issue('stage ' + stage + ' runtimeObligation must be an object'); continue }
+    const label = 'stage ' + stage + ' runtimeObligation ' + (text(row.id) ? row.id : '<runtime>')
+    for (const key of Object.keys(row)) if (!RUNTIME_FIELDS.includes(key)) issue(label + ' has unknown field ' + key)
+    for (const field of RUNTIME_FIELDS) if (!Object.hasOwn(row, field)) issue(label + ' missing field ' + field)
+    if (!text(row.id)) issue(label + ' requires id')
+    else if (ids.has(row.id)) issue(label + ' duplicate id')
+    else ids.add(row.id)
+    if (!text(row.area)) issue(label + ' requires area')
+    if (!text(row.description)) issue(label + ' requires description')
+    let source
+    if (!text(row.testFile)) issue(label + ' requires testFile')
+    else {
+      const path = row.testFile
+      if (isAbsolute(path) || path.split('/').includes('..')) issue(label + ' testFile must be repository-relative: ' + path)
+      else if (!existsSync(join(root, path))) issue(label + ' testFile missing: ' + path)
+      else {
+        try { source = readFileSync(join(root, path), 'utf8') } catch (error) { issue(label + ' testFile unreadable: ' + path + ' (' + error.message + ')') }
+      }
+      if (sharedFiles.has(path)) issue(label + ' testFile is a shared-logic due-assertion test file: ' + path)
+    }
+    if (!Array.isArray(row.testNames) || row.testNames.length === 0 || row.testNames.some(name => !text(name)) || !uniqueValues(row.testNames)) {
+      issue(label + ' testNames must be a non-empty unique string array')
+    } else {
+      for (const testName of row.testNames) {
+        if (source !== undefined && !containsStringLiteral(source, testName)) issue(label + ' testName is absent from runtime test source: ' + testName)
+        if (text(row.testFile)) {
+          const key = row.testFile + '\0' + testName
+          if (runtimeTests.has(key)) issue(label + ' duplicates runtime test association: ' + testName)
+          runtimeTests.add(key)
+        }
+      }
+    }
+    if (!Array.isArray(row.requires) || row.requires.length === 0 || row.requires.some(value => !RUNTIME_REQUIRES.includes(value)) || !uniqueValues(row.requires)) {
+      issue(label + ' requires must be a non-empty unique array from: ' + RUNTIME_REQUIRES.join(', '))
+    }
+  }
+}
+
+function validateEvidenceRequirements({ plan, stage, targetStageRank, issue }) {
+  const stages = object(plan?.stages) ? plan.stages : {}
+  const stageEntry = object(stages[stage]) ? stages[stage] : undefined
+  if (!object(stageEntry)) return
+  const required = targetStageRank >= stageRank(RUNTIME_OBLIGATION_STAGE)
+  const announced = stageEntry.evidenceRequirements
+  if (announced === undefined) {
+    if (required) issue('stage ' + stage + ' must declare evidenceRequirements')
+    return
+  }
+  if (!object(announced)) { issue('stage ' + stage + ' evidenceRequirements must be an object'); return }
+  for (const key of Object.keys(announced)) if (!EVIDENCE_REQUIREMENT_FIELDS.includes(key)) issue('stage ' + stage + ' evidenceRequirements has unknown field ' + key)
+  for (const field of EVIDENCE_REQUIREMENT_FIELDS) if (!Object.hasOwn(announced, field)) issue('stage ' + stage + ' evidenceRequirements missing field ' + field)
+  const classes = announced.verificationClasses
+  if (!uniqueTexts(classes) || classes.some(value => !VERIFICATION_CLASSES.includes(value))) issue('stage ' + stage + ' evidenceRequirements.verificationClasses must be unique values from: ' + VERIFICATION_CLASSES.join(', '))
+  else {
+    if (!classes.includes('shared-logic')) issue('stage ' + stage + ' evidenceRequirements must declare shared-logic responsibility')
+    if (!classes.some(value => value !== 'shared-logic')) issue('stage ' + stage + ' evidenceRequirements must declare runtime verification classes')
+    if (stage === 'S6-2' && !classes.includes('authority-runtime')) issue('stage S6-2 evidenceRequirements must include authority-runtime')
+  }
+  const requires = announced.requires
+  if (!uniqueTexts(requires) || requires.some(value => !RUNTIME_REQUIRES.includes(value))) issue('stage ' + stage + ' evidenceRequirements.requires must be unique values from: ' + RUNTIME_REQUIRES.join(', '))
+  else {
+    const obligations = Array.isArray(stageEntry.runtimeObligations) ? stageEntry.runtimeObligations : []
+    const used = new Set(obligations.flatMap(row => object(row) && Array.isArray(row.requires) ? row.requires : []))
+    for (const value of used) if (!requires.includes(value)) issue('stage ' + stage + ' evidenceRequirements.requires must include runtime obligation requirement ' + value)
+    for (const value of requires) if (!used.has(value)) issue('stage ' + stage + ' evidenceRequirements.requires has no runtime obligation for ' + value)
+  }
+  const requiredEvidence = announced.requiredEvidence
+  if (!uniqueTexts(requiredEvidence) || requiredEvidence.some(value => !EVIDENCE_CATEGORIES.includes(value))) issue('stage ' + stage + ' evidenceRequirements.requiredEvidence must be unique values from: ' + EVIDENCE_CATEGORIES.join(', '))
+  else for (const base of BASE_EVIDENCE) if (!requiredEvidence.includes(base)) issue('stage ' + stage + ' evidenceRequirements.requiredEvidence missing ' + base)
+  if (announced.outputStatus !== 'NOT_RUN') issue('stage ' + stage + ' evidenceRequirements.outputStatus must be NOT_RUN')
+  if (announced.certification !== false) issue('stage ' + stage + ' evidenceRequirements.certification must be false')
+}
+
 function validateDueAssertions({ root, plan, targetStage, targetStageRank, map, issue }) {
   const stages = object(plan?.stages) ? plan.stages : {}
   let cases
@@ -361,7 +522,10 @@ function validateDueAssertions({ root, plan, targetStage, targetStageRank, map, 
       issue('stage S6-1 must declare non-empty dueAssertions')
       continue
     }
-    if (stageEntry.dueAssertions === undefined) continue
+    if (stageEntry.dueAssertions === undefined) {
+      if (stageId === 'S6-1' || (stageId === targetStage && stageRank(stageId) >= stageRank('S6-1'))) issue('stage ' + stageId + ' must declare non-empty dueAssertions')
+      continue
+    }
     if (!Array.isArray(stageEntry.dueAssertions) || stageEntry.dueAssertions.length === 0) {
       issue('stage ' + stageId + ' dueAssertions must be a non-empty array')
       continue
@@ -417,6 +581,7 @@ function validateDueAssertions({ root, plan, targetStage, targetStageRank, map, 
       dueRows.push(row)
     }
   }
+  const runtimeRows = runtimeRowsAtOrBefore(plan, targetStageRank).map(({ row }) => row)
   for (const addition of additions) {
     if (!object(addition) || addition.status !== 'migrated') continue
     if (!text(addition.targetEntry)) continue
@@ -428,9 +593,9 @@ function validateDueAssertions({ root, plan, targetStage, targetStageRank, map, 
     }
     for (const name of addition.targetTestNames) {
       if (!text(name)) { issue(addition.targetEntry + ': invalid targetTestName'); continue }
-      if (!dueRows.some(row => object(row) && row.entry === addition.targetEntry && row.testName === name)) {
-        issue(addition.targetEntry + ': missing due assertion coverage for test ' + name)
-      }
+      const dueCovered = dueRows.some(row => object(row) && row.entry === addition.targetEntry && row.testName === name)
+      const runtimeCovered = text(addition.targetTestPath) && runtimeRows.some(row => row.testFile === addition.targetTestPath && Array.isArray(row.testNames) && row.testNames.includes(name))
+      if (!dueCovered && !runtimeCovered) issue(addition.targetEntry + ': missing due assertion or runtime obligation coverage for test ' + name)
     }
   }
 }
@@ -473,13 +638,8 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     if (typeof commit !== 'string' || !SHA.test(commit)) issue('stage plan accepted stage ' + id + ' requires a full lowercase commit SHA')
     if (stageRank(current) !== -1 && stageRank(id) !== -1 && stageRank(id) >= stageRank(current)) issue('stage plan accepted stage ' + id + ' must precede current stage ' + current)
   }
-  const latestAccepted = object(accepted)
-    ? Object.keys(accepted)
-        .filter(id => stageRank(id) !== -1)
-        .sort((left, right) => stageRank(left) - stageRank(right))
-        .at(-1)
-    : undefined
-  const targetStage = stage ?? latestAccepted ?? current
+  const latestAccepted = latestAcceptedStage(plan)
+  const targetStage = stageExitTarget(plan, stage)
   if (!text(targetStage) || stageRank(targetStage) === -1) { issue('stage exit requires a stage in order'); return { errors } }
   if (stageRank(current) !== -1 && stageRank(targetStage) > stageRank(current)) issue('stage exit ' + targetStage + ' cannot exceed current stage ' + current)
   const targetStageRank = stageRank(targetStage)
@@ -509,8 +669,10 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
       }
     }
   }
+  const declaredStageGate = stageRank(targetStage) >= stageRank(RUNTIME_OBLIGATION_STAGE)
+  if (declaredStageGate && (!object(targetPlan) || targetPlan.requiredEntries === undefined)) issue('stage ' + targetStage + ' must declare non-empty requiredEntries')
   if (object(targetPlan) && targetPlan.requiredEntries !== undefined) {
-    if (!Array.isArray(targetPlan.requiredEntries)) issue('stage ' + targetStage + ' requiredEntries must be an array of [entry, test] pairs')
+    if (!Array.isArray(targetPlan.requiredEntries) || (declaredStageGate && targetPlan.requiredEntries.length === 0)) issue('stage ' + targetStage + ' requiredEntries must be a ' + (declaredStageGate ? 'non-empty ' : '') + 'array of [entry, test] pairs')
     else for (const pair of targetPlan.requiredEntries) {
       if (!Array.isArray(pair) || pair.length !== 2 || !text(pair[0]) || !text(pair[1])) {
         issue('stage ' + targetStage + ' requiredEntries must be [entry, test] pairs')
@@ -545,7 +707,9 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     }
   }
   validateDueAssertions({ root, plan, targetStage, targetStageRank, map, issue })
-  return { errors, stage: targetStage }
+  validateRuntimeObligations({ root, plan, stage: targetStage, targetStageRank, map, issue })
+  validateEvidenceRequirements({ plan, stage: targetStage, targetStageRank, issue })
+  return { errors, stage: targetStage, current: text(current) ? current : null, latestAccepted: latestAccepted ?? null }
 }
 
 export function writeInitialMigration(root = process.cwd()) {
@@ -589,12 +753,12 @@ function assertionResultsAt(report, root, targetPath) {
   return results
 }
 
-function runVitestReport(root, files) {
-  const directory = mkdtempSync(join(tmpdir(), 'dsh-due-report-'))
+function runVitestReport(root, files, label = 'stage contract') {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-stage-report-'))
   const output = join(directory, 'report.json')
   try {
     const result = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', ...files, '--reporter=json', '--outputFile=' + output], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
-    if (result.error) throw new Error('S6-1 contract execution failed: ' + result.error.message)
+    if (result.error) throw new Error(label + ' execution failed: ' + result.error.message)
     if (existsSync(output)) return { report: JSON.parse(readFileSync(output, 'utf8')), status: result.status }
     const stdout = result.stdout ?? ''
     const start = stdout.indexOf('{')
@@ -602,23 +766,57 @@ function runVitestReport(root, files) {
     if (start !== -1 && end > start) {
       try { return { report: JSON.parse(stdout.slice(start, end + 1)), status: result.status } } catch { /* fall through */ }
     }
-    throw new Error('S6-1 contract execution failed: ' + (result.stderr || result.stdout || ('exit ' + result.status)))
+    throw new Error(label + ' execution failed: ' + (result.stderr || result.stdout || ('exit ' + result.status)))
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
 }
 
-/** Execute only the S6-1 shared contracts, never register platform evidence. */
-export function checkDueContracts(root = process.cwd(), options = {}) {
-  const errors = []
-  let stagePlan
-  let migration
+function loadStagePlan(root, options) {
+  if (options.stagePlan !== undefined) return { plan: options.stagePlan }
+  try { return { plan: JSON.parse(readFileSync(join(root, 'scripts/acceptance/stage-6.json'), 'utf8'))?.stagePlan } } catch (err) { return { error: 'stage plan unavailable: ' + err.message } }
+}
+
+function loadStageMigration(root, options) {
+  if (options.migration !== undefined) return { migration: options.migration }
+  try { return { migration: JSON.parse(readFileSync(join(root, 'scripts/acceptance/entry-migration.json'), 'utf8')) } } catch (err) { return { error: 'entry migration unavailable: ' + err.message } }
+}
+
+function resolveExecutionStage(plan, explicitStage) {
+  const target = stageExitTarget(plan, explicitStage)
+  if (!text(target) || stageRank(target) === -1) return { error: 'stage gate requires a stage in order' }
+  if (text(plan?.current) && stageRank(plan.current) !== -1 && stageRank(target) > stageRank(plan.current)) return { error: 'stage ' + target + ' cannot exceed current stage ' + plan.current }
+  return { stage: target }
+}
+
+function executeReport({ root, files, kind, stage, options, label }) {
+  if (options.report !== undefined) return { report: parseReport(options.report), status: 0 }
+  if (typeof options.runTests === 'function') {
+    const result = options.runTests({ root, files, kind, stage })
+    if (result && typeof result.then === 'function') throw new Error('runTests must return a report synchronously')
+    return { report: parseReport(result), status: 0 }
+  }
+  return runVitestReport(root, files, label)
+}
+
+/** Execute one stage's shared-logic due assertions and report counts without writing evidence. */
+export function executeDueAssertions(root = process.cwd(), options = {}) {
+  const result = { stage: null, total: 0, passed: 0, failed: 0, executed: false, files: [], errors: [] }
+  const errors = result.errors
+  const loadedPlan = loadStagePlan(root, options)
+  if (loadedPlan.error) { errors.push(loadedPlan.error); return result }
+  const stagePlan = loadedPlan.plan
+  const resolved = resolveExecutionStage(stagePlan, options.stage)
+  if (resolved.error) { errors.push(resolved.error); return result }
+  const stage = result.stage = resolved.stage
+  const loadedMigration = loadStageMigration(root, options)
+  if (loadedMigration.error) { errors.push(loadedMigration.error); return result }
+  const migration = loadedMigration.migration
   let cases
-  try { stagePlan = JSON.parse(readFileSync(join(root, 'scripts/acceptance/stage-6.json'), 'utf8'))?.stagePlan } catch (err) { return ['stage plan unavailable: ' + err.message] }
-  try { migration = JSON.parse(readFileSync(join(root, 'scripts/acceptance/entry-migration.json'), 'utf8')) } catch (err) { return ['entry migration unavailable: ' + err.message] }
-  try { cases = caseEntries(root) } catch (err) { return ['acceptance cases unavailable: ' + err.message] }
-  const due = stagePlan?.stages?.['S6-1']?.dueAssertions
-  if (!Array.isArray(due) || due.length === 0) return ['missing S6-1 due assertions']
+  try { cases = caseEntries(root) } catch (err) { errors.push('acceptance cases unavailable: ' + err.message); return result }
+  const due = stagePlan?.stages?.[stage]?.dueAssertions
+  if (!Array.isArray(due) || due.length === 0) { errors.push('missing ' + stage + ' due assertions'); return result }
+  result.total = due.length
   const additions = Array.isArray(migration?.additions) ? migration.additions : []
   const caseById = new Map(cases.map(item => [item.id, item]))
   const expected = []
@@ -646,11 +844,11 @@ export function checkDueContracts(root = process.cwd(), options = {}) {
       if (seenAssociations.has(key)) errors.push('duplicate due assertion entry/testName: ' + label)
       seenAssociations.add(key)
     }
-    const addition = text(row.entry) ? additions.find(candidate => object(candidate) && candidate.targetEntry === row.entry) : undefined
+    const addition = text(row.entry) ? additionByEntry(additions, row.entry) : undefined
     if (text(row.entry) && !addition) errors.push('unknown due assertion addition/entry: ' + row.entry)
     if (addition) {
       const additionDue = normalizeDueStage(addition.dueStage)
-      if (additionDue === undefined || additionDue !== 'S6-1') errors.push('due assertion addition is not due at S6-1: ' + row.entry)
+      if (additionDue === undefined || stageRank(additionDue) > stageRank(stage)) errors.push('due assertion addition is not due at or before ' + stage + ': ' + row.entry)
       if (addition.status !== 'migrated') errors.push('due assertion addition is not migrated: ' + row.entry)
       if (!Array.isArray(addition.caseIds) || !addition.caseIds.includes(row.caseId)) errors.push('due assertion caseId mismatch: ' + label)
       if (!Array.isArray(addition.targetTestNames) || !addition.targetTestNames.includes(row.testName)) errors.push('due assertion testName mismatch: ' + label)
@@ -658,46 +856,142 @@ export function checkDueContracts(root = process.cwd(), options = {}) {
       else expected.push({ row, addition })
     }
   }
+  const coverageDueRows = dueRowsAtOrBefore(stagePlan, stageRank(stage)).map(({ row }) => row)
+  const coverageRuntimeRows = runtimeRowsAtOrBefore(stagePlan, stageRank(stage)).map(({ row }) => row)
   for (const addition of additions) {
-    if (!object(addition) || addition.status !== 'migrated' || normalizeDueStage(addition.dueStage) !== 'S6-1') continue
+    if (!object(addition) || addition.status !== 'migrated') continue
+    const additionDue = normalizeDueStage(addition.dueStage)
+    if (additionDue === undefined || stageRank(additionDue) > stageRank(stage)) continue
     if (!Array.isArray(addition.targetTestNames) || addition.targetTestNames.length === 0) {
       errors.push('missing due test: ' + addition.targetEntry)
       continue
     }
     for (const name of addition.targetTestNames) {
-      if (!due.some(row => object(row) && row.entry === addition.targetEntry && row.testName === name)) {
-        errors.push('missing due assertion coverage: ' + addition.targetEntry + ' ' + name)
-      }
+      const dueCovered = coverageDueRows.some(row => row.entry === addition.targetEntry && row.testName === name)
+      const runtimeCovered = text(addition.targetTestPath) && coverageRuntimeRows.some(row => row.testFile === addition.targetTestPath && Array.isArray(row.testNames) && row.testNames.includes(name))
+      if (!dueCovered && !runtimeCovered) errors.push('missing due assertion or runtime obligation coverage: ' + addition.targetEntry + ' ' + name)
     }
   }
-  if (errors.length > 0) return errors
+  if (errors.length > 0) { result.failed = result.total; return result }
   const files = [...new Set(expected.map(({ addition }) => addition.targetTestPath))]
-  let report
+  result.files = files
   let executionStatus = 0
+  let report
   try {
-    if (options.report !== undefined) report = parseReport(options.report)
-    else if (typeof options.runTests === 'function') {
-      const result = options.runTests({ root, files })
-      if (result && typeof result.then === 'function') throw new Error('runTests must return a report synchronously')
-      report = parseReport(result)
-    } else {
-      const result = runVitestReport(root, files)
-      report = result.report
-      executionStatus = result.status
-    }
+    const output = executeReport({ root, files, kind: 'shared-logic', stage, options, label: 'stage ' + stage + ' contract' })
+    report = output.report
+    executionStatus = output.status
   } catch (err) {
-    return ['S6-1 contract execution failed: ' + err.message]
+    errors.push('stage ' + stage + ' contract execution failed: ' + err.message)
+    result.failed = result.total
+    return result
   }
-  if (executionStatus !== 0 && executionStatus !== null && executionStatus !== undefined) {
-    errors.push('S6-1 contract execution failed with exit ' + executionStatus)
-  }
+  if (executionStatus !== 0 && executionStatus !== null && executionStatus !== undefined) errors.push('stage ' + stage + ' contract execution failed with exit ' + executionStatus)
+  result.executed = true
   for (const { row, addition } of expected) {
     const assertionResults = assertionResultsAt(report, root, addition.targetTestPath)
     const matches = assertionResults.filter(item => object(item) && (item.title ?? item.name) === row.testName)
     const label = row.caseId + ' ' + row.testName
-    if (matches.length === 0) errors.push('missing due test result: ' + label)
-    else if (matches.length > 1) errors.push('duplicate due test result: ' + label)
-    else if (matches[0].status !== 'passed') errors.push('due test did not pass: ' + label + ' (' + String(matches[0].status) + ')')
+    if (matches.length === 0) { errors.push('missing due test result: ' + label); result.failed += 1 }
+    else if (matches.length > 1) { errors.push('duplicate due test result: ' + label); result.failed += 1 }
+    else if (matches[0].status !== 'passed') { errors.push('due test did not pass: ' + label + ' (' + String(matches[0].status) + ')'); result.failed += 1 }
+    else result.passed += 1
   }
-  return errors
+  if (executionStatus !== 0 && executionStatus !== null && executionStatus !== undefined) result.failed = Math.max(result.failed, 1)
+  return result
+}
+
+/** Execute only the selected stage's shared contracts; never registers platform evidence. */
+export function checkDueContracts(root = process.cwd(), options = {}) {
+  return executeDueAssertions(root, options).errors
+}
+
+/** Execute one stage's real runtime obligations independently of shared-logic due assertions. */
+export function executeRuntimeObligations(root = process.cwd(), options = {}) {
+  const result = { stage: null, total: 0, passed: 0, failed: 0, tests: 0, passedTests: 0, failedTests: 0, executed: false, files: [], obligations: [], errors: [] }
+  const errors = result.errors
+  const loadedPlan = loadStagePlan(root, options)
+  if (loadedPlan.error) { errors.push(loadedPlan.error); return result }
+  const stagePlan = loadedPlan.plan
+  const resolved = resolveExecutionStage(stagePlan, options.stage)
+  if (resolved.error) { errors.push(resolved.error); return result }
+  const stage = result.stage = resolved.stage
+  const loadedMigration = loadStageMigration(root, options)
+  if (loadedMigration.error) { errors.push(loadedMigration.error); return result }
+  const migration = loadedMigration.migration
+  const stageEntry = object(stagePlan?.stages?.[stage]) ? stagePlan.stages[stage] : undefined
+  const raw = stageEntry?.runtimeObligations
+  const required = stageRank(stage) >= stageRank(RUNTIME_OBLIGATION_STAGE)
+  if (raw === undefined) {
+    if (required) errors.push('stage ' + stage + ' must declare non-empty runtimeObligations')
+    return result
+  }
+  if (!Array.isArray(raw) || raw.length === 0) { errors.push('stage ' + stage + ' runtimeObligations must be a non-empty array'); return result }
+  result.total = raw.length
+  validateRuntimeObligations({ root, plan: stagePlan, stage, targetStageRank: stageRank(stage), map: migration, issue: message => errors.push(message) })
+  result.obligations = raw.filter(row => object(row)).map(row => ({
+    id: text(row.id) ? row.id : null,
+    area: text(row.area) ? row.area : null,
+    description: text(row.description) ? row.description : null,
+    testFile: text(row.testFile) ? row.testFile : null,
+    testNames: Array.isArray(row.testNames) ? [...row.testNames] : [],
+    requires: Array.isArray(row.requires) ? [...row.requires] : [],
+    status: 'NOT_RUN',
+    results: [],
+  }))
+  const expected = []
+  for (const row of raw) {
+    if (!object(row) || !text(row.testFile) || !Array.isArray(row.testNames)) continue
+    for (const testName of row.testNames) if (text(testName)) expected.push({ row, testFile: row.testFile, testName })
+  }
+  result.tests = expected.length
+  if (errors.length > 0) {
+    result.failed = result.total
+    result.failedTests = result.tests
+    for (const entry of result.obligations) entry.status = 'failed'
+    return result
+  }
+  const files = [...new Set(expected.map(item => item.testFile))]
+  result.files = files
+  let executionStatus = 0
+  let report
+  try {
+    const output = executeReport({ root, files, kind: 'runtime-obligation', stage, options, label: 'stage ' + stage + ' runtime obligation' })
+    report = output.report
+    executionStatus = output.status
+  } catch (err) {
+    errors.push('stage ' + stage + ' runtime obligation execution failed: ' + err.message)
+    result.failed = result.total
+    result.failedTests = result.tests
+    for (const entry of result.obligations) entry.status = 'failed'
+    return result
+  }
+  if (executionStatus !== 0 && executionStatus !== null && executionStatus !== undefined) errors.push('stage ' + stage + ' runtime obligation execution failed with exit ' + executionStatus)
+  result.executed = true
+  for (const item of expected) {
+    const assertionResults = assertionResultsAt(report, root, item.testFile)
+    const matches = assertionResults.filter(entry => object(entry) && (entry.title ?? entry.name) === item.testName)
+    const label = (text(item.row.id) ? item.row.id : '<runtime>') + ' ' + item.testName
+    let status = 'passed'
+    if (matches.length === 0) { errors.push('missing runtime obligation test result: ' + label); status = 'missing' }
+    else if (matches.length > 1) { errors.push('duplicate runtime obligation test result: ' + label); status = 'duplicate' }
+    else if (matches[0].status !== 'passed') { errors.push('runtime obligation test did not pass: ' + label + ' (' + String(matches[0].status) + ')'); status = String(matches[0].status) }
+    const entry = result.obligations.find(candidate => candidate.id === item.row.id)
+    if (entry) entry.results.push({ testName: item.testName, status })
+    if (status === 'passed') result.passedTests += 1
+    else result.failedTests += 1
+  }
+  for (const entry of result.obligations) {
+    const passed = entry.testNames.length > 0 && entry.results.length === entry.testNames.length && entry.results.every(item => item.status === 'passed')
+    entry.status = passed ? 'passed' : 'failed'
+    if (passed) result.passed += 1
+    else result.failed += 1
+  }
+  if (executionStatus !== 0 && executionStatus !== null && executionStatus !== undefined) result.failed = Math.max(result.failed, 1)
+  return result
+}
+
+/** Check one stage's runtime obligations without registering evidence. */
+export function checkRuntimeObligations(root = process.cwd(), options = {}) {
+  return executeRuntimeObligations(root, options).errors
 }

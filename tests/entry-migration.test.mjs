@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { caseEntries, checkDueContracts, generateInitialMigration, gitTree, HISTORICAL_COMMIT, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
+import { STAGE_ORDER, caseEntries, checkDueContracts, checkRuntimeObligations, defaultDueStageForSource, executeDueAssertions, executeRuntimeObligations, generateInitialMigration, gitTree, HISTORICAL_COMMIT, normalizeDueStage, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
+import { runStageExit } from '../scripts/check-stage-exit.mjs'
 
 const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
 const stagePlan = () => {
@@ -14,6 +16,49 @@ const stagePlan = () => {
 }
 const migrationFile = () => JSON.parse(readFileSync(new URL('../scripts/acceptance/entry-migration.json', import.meta.url), 'utf8'))
 const generatedWithAdditions = () => ({ ...generateInitialMigration(), additions: migrationFile().additions })
+const stageExitScript = fileURLToPath(new URL('../scripts/check-stage-exit.mjs', import.meta.url))
+const migrationScript = fileURLToPath(new URL('../scripts/check-entry-migration.mjs', import.meta.url))
+const runtimeTestFile = 'tests/engineering/gate-foundation.spec.ts'
+const sharedLogicTestFile = 'tests/contracts/application.spec.ts'
+const fixtureRuntimeTitle = 'keeps every product release lane and requires all existing results'
+const fixtureSecondRuntimeTitle = 'CLI gate rejects missing or mismatched foundation evidence'
+const fixtureSharedTitle = 'constructs ok, fail and denial values with conditional optional fields'
+const domainDueAssertion = stage.stagePlan.stages['S6-1'].dueAssertions[0]
+const stageExitFixture = ({ completeMappings = true } = {}) => {
+  const plan = structuredClone(stage.stagePlan)
+  plan.current = 'S6-2'
+  plan.stages['S6-2'] = {
+    ...plan.stages['S6-2'],
+    title: plan.stages['S6-2']?.title ?? 'Authority 与存储',
+    prerequisites: ['S6-1'],
+    requiredEntries: [['packages/authority/src/owner.ts', runtimeTestFile]],
+    dueAssertions: [{ caseId: domainDueAssertion.caseId, ordinal: domainDueAssertion.ordinal, assertionSha256: domainDueAssertion.assertionSha256, scope: 'shared-logic', entry: 'packages/authority/src/follower.ts', testName: fixtureSharedTitle }],
+    runtimeObligations: [{ id: 'RT-PROCESS-01', area: 'authority-process', description: 'fixture real authority process test', testFile: runtimeTestFile, testNames: [fixtureRuntimeTitle], requires: ['real-process'] }],
+    evidenceRequirements: { verificationClasses: ['shared-logic', 'authority-runtime'], requires: ['real-process'], requiredEvidence: ['identity', 'environment', 'observation', 'negative-path', 'retention', 'reproduction'], outputStatus: 'NOT_RUN', certification: false },
+  }
+  const migration = { ...structuredClone(generateInitialMigration()), additions: structuredClone(migrationFile().additions.filter(row => normalizeDueStage(row.dueStage) === 'S6-1')) }
+  if (completeMappings) {
+    for (const row of migration.mappings) {
+      if (row.status !== 'pending') continue
+      const due = normalizeDueStage(row.dueStage)
+      if (due === undefined || STAGE_ORDER.indexOf(due) > STAGE_ORDER.indexOf('S6-2')) continue
+      row.status = 'migrated'
+      row.targetEntry = 'packages/application/src/ports.ts'
+      row.targetSymbol = null
+      row.targetTestPath = null
+      row.targetTestName = null
+      row.testNameStatus = 'not-applicable'
+      row.migrationCommit = null
+    }
+  }
+  migration.additions.push(
+    { caseIds: [domainDueAssertion.caseId], reason: 'fixture shared-logic addition', targetPackage: '@dsh-plugin-multi-root-workspace/authority', targetExport: './follower', targetEntry: 'packages/authority/src/follower.ts', targetSymbols: ['fixtureSharedEntry'], targetTestPath: sharedLogicTestFile, status: 'migrated', dueStage: 'S6-2', migrationCommit: null, targetTestNames: [fixtureSharedTitle] },
+    { caseIds: [domainDueAssertion.caseId], reason: 'fixture runtime addition with no historical source path', targetPackage: '@dsh-plugin-multi-root-workspace/authority', targetExport: './owner', targetEntry: 'packages/authority/src/owner.ts', targetSymbols: ['fixtureRuntimeEntry'], targetTestPath: runtimeTestFile, status: 'migrated', dueStage: 'S6-2', migrationCommit: null, targetTestNames: [fixtureRuntimeTitle] },
+  )
+  const dueReport = { testResults: [{ name: join(process.cwd(), sharedLogicTestFile), assertionResults: [{ title: fixtureSharedTitle, status: 'passed' }] }] }
+  const runtimeReport = { testResults: [{ name: join(process.cwd(), runtimeTestFile), assertionResults: [{ title: fixtureRuntimeTitle, status: 'passed' }] }] }
+  return { plan, migration, dueReport, runtimeReport }
+}
 
 test('all 287 cases and every historical reference resolve at the signed tree', () => {
   const cases = caseEntries()
@@ -110,13 +155,20 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   const migration = migrationFile()
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
-  assert.equal(migration.additions.length, 4)
+  assert.equal(migration.additions.length, 10)
   assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[2-6]$/u.test(row.dueStage)))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
   assert.equal(additions.get('packages/application/src/use-cases.ts').targetExport, './use-cases')
-  assert.ok(migration.additions.every(row => row.status === 'migrated' && row.dueStage === 'S6-1' && row.migrationCommit === stage.stagePlan.accepted['S6-1'] && row.targetTestNames.length > 0))
+  const s61 = migration.additions.filter(row => row.dueStage === 'S6-1')
+  assert.equal(s61.length, 4)
+  assert.ok(s61.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-1'] && row.targetTestNames.length > 0))
+  const s62 = migration.additions.filter(row => row.dueStage === 'S6-2')
+  assert.equal(s62.length, 6)
+  assert.ok(s62.every(row => row.status === 'migrated' && row.migrationCommit === null && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-2' && row.status === 'migrated').length, 96)
+  assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-2').length, 0)
 })
 
 test('stage exit checks the latest accepted stage and allows future due work', () => {
@@ -207,7 +259,7 @@ test('stage exit validates due assertions structurally and against migrated addi
   assert.ok(tampered(rows => { rows[0].caseId = 'ACC-GOV-001' }).some(message => /is not declared by addition/u.test(message)))
   assert.ok(tampered(rows => { rows[0].testName = 'unlisted test name' }).some(message => /is not declared by addition/u.test(message)))
   assert.ok(tampered(rows => { rows[0].ordinal = 2 }).some(message => /assertionSha256 does not match/u.test(message)))
-  assert.ok(tampered(rows => { rows.pop() }).some(message => /missing due assertion coverage for test/u.test(message)))
+  assert.ok(tampered(rows => { rows.pop() }).some(message => /missing due assertion or runtime obligation coverage for test/u.test(message)))
   assert.ok(tampered(rows => { rows[1] = { ...rows[0] } }).some(message => /duplicates entry\/testName/u.test(message)))
   const absentSource = structuredClone(migration)
   absentSource.additions.find(item => item.targetEntry === 'packages/domain/src/index.ts').targetTestPath = 'tests/engineering/coverage-map.spec.ts'
@@ -253,4 +305,225 @@ test('checkDueContracts requires exactly one passed report result per due assert
   duplicated.testResults[0].assertionResults.push({ ...duplicated.testResults[0].assertionResults[0] })
   assert.ok(checkDueContracts(process.cwd(), { report: duplicated }).some(message => /duplicate due test result/u.test(message)))
   assert.ok(checkDueContracts(process.cwd(), { report: { testResults: [] } }).some(message => /missing due test result/u.test(message)))
+})
+
+test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappings', () => {
+  assert.equal(defaultDueStageForSource('src/registry-operation.ts'), 'S6-3')
+  assert.equal(defaultDueStageForSource('src/profile-isolation.ts'), 'S6-3')
+  for (const path of ['src/remote/plane.ts', 'src/remote/manifest.ts', 'src/remote/capabilities.ts', 'src/remote/ssh-environment.ts']) assert.equal(defaultDueStageForSource(path), 'S6-5', path)
+  for (const path of ['src/registry.ts', 'src/registry-lease.ts', 'src/registry-lease-win32.ts', 'src/authority/native.ts', 'src/authority/protocol.ts', 'src/compat/authority-storage.ts']) assert.equal(defaultDueStageForSource(path), 'S6-2', path)
+  const migration = migrationFile()
+  assert.equal(migration.mappings.length, 1218)
+  const expectations = new Map([['src/registry-operation.ts', 'S6-3'], ['src/profile-isolation.ts', 'S6-3'], ['src/remote/plane.ts', 'S6-5'], ['src/remote/manifest.ts', 'S6-5'], ['src/remote/capabilities.ts', 'S6-5'], ['src/remote/ssh-environment.ts', 'S6-5']])
+  for (const [source, due] of expectations) {
+    const rows = migration.mappings.filter(row => row.sourcePath === source)
+    assert.ok(rows.length > 0, source)
+    assert.ok(rows.every(row => row.status === 'pending' && row.dueStage === due), source)
+  }
+  const dueS62 = migration.mappings.filter(row => normalizeDueStage(row.dueStage) === 'S6-2')
+  assert.equal(dueS62.length, 96)
+  assert.ok(dueS62.every(row => row.status === 'pending' || row.status === 'migrated'))
+  assert.deepEqual([...new Set(dueS62.map(row => row.sourcePath))].sort(), [
+    'src/authority/native-win32.ts', 'src/authority/native.ts', 'src/authority/protocol.ts', 'src/authority/recovery.ts',
+    'src/compat/authority-storage.ts', 'src/registry-lease-win32.ts', 'src/registry-lease.ts', 'src/registry.ts',
+  ])
+})
+
+test('checkDueContracts and checkRuntimeObligations generalise beyond S6-1 and stay separate', () => {
+  const { plan, migration, dueReport, runtimeReport } = stageExitFixture()
+  const due = executeDueAssertions(process.cwd(), { stage: 'S6-2', stagePlan: plan, migration, report: dueReport })
+  assert.deepEqual(due.errors, [])
+  assert.equal(due.executed, true)
+  assert.equal(due.total, 1)
+  assert.equal(due.passed, 1)
+  assert.deepEqual(due.files, [sharedLogicTestFile])
+  assert.deepEqual(checkDueContracts(process.cwd(), { stage: 'S6-2', stagePlan: plan, migration, report: dueReport }), [])
+  const runtime = executeRuntimeObligations(process.cwd(), { stage: 'S6-2', stagePlan: plan, migration, report: runtimeReport })
+  assert.deepEqual(runtime.errors, [])
+  assert.equal(runtime.executed, true)
+  assert.equal(runtime.total, 1)
+  assert.equal(runtime.passed, 1)
+  assert.equal(runtime.tests, 1)
+  assert.equal(runtime.passedTests, 1)
+  assert.deepEqual(runtime.files, [runtimeTestFile])
+  assert.deepEqual(checkRuntimeObligations(process.cwd(), { stage: 'S6-2', stagePlan: plan, migration, report: runtimeReport }), [])
+})
+
+test('explicit S6-2 stage exit passes only with due work, runtime obligations and separate summaries', () => {
+  const { plan, migration, dueReport, runtimeReport } = stageExitFixture()
+  assert.deepEqual(validateMigration({ root: process.cwd(), migration }).errors, [])
+  assert.deepEqual(validateStageExit({ root: process.cwd(), migration, stagePlan: plan, stage: 'S6-2' }).errors, [])
+  const index = join(process.cwd(), '.engineering/acceptance/index.json')
+  const before = existsSync(index) ? readFileSync(index, 'utf8') : null
+  const result = runStageExit(process.cwd(), { stage: 'S6-2', stagePlan: plan, migration, dueReport, runtimeReport })
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.status, 'PASS')
+  assert.equal(result.certification, false)
+  assert.equal(result.stage, 'S6-2')
+  assert.equal(result.current, 'S6-2')
+  assert.deepEqual(result.sharedLogic, { executed: true, assertions: 1, passed: 1, failed: 0 })
+  assert.equal(result.runtimeObligations.executed, true)
+  assert.equal(result.runtimeObligations.obligations, 1)
+  assert.equal(result.runtimeObligations.passed, 1)
+  assert.equal(result.runtimeObligations.failed, 0)
+  assert.equal(result.runtimeObligations.tests, 1)
+  assert.equal(result.runtimeObligations.passedTests, 1)
+  assert.equal(result.runtimeObligations.entries[0].id, 'RT-PROCESS-01')
+  assert.equal(result.runtimeObligations.entries[0].status, 'passed')
+  assert.equal(result.due.mappings.pending, 0)
+  assert.equal(result.due.mappings.resolved, 96)
+  assert.equal(result.downstreamPending.status, 'NOT_RUN')
+  assert.equal(result.downstreamPending.mappings, 448)
+  assert.deepEqual(result.downstreamPending.dueStages, { 'S6-3': 118, 'S6-4': 114, 'S6-5': 175, 'S6-6': 41 })
+  assert.equal(result.acceptanceEvidence.status, 'NOT_RUN')
+  assert.equal(result.acceptanceEvidence.certification, false)
+  assert.equal(result.acceptanceEvidence.cases, 287)
+  assert.equal(result.acceptanceEvidence.acceptedByClass['shared-logic'], 0)
+  assert.equal(existsSync(index) ? readFileSync(index, 'utf8') : null, before)
+})
+
+test('explicit S6-2 exit fails while S6-2 pending mappings, entries or obligations are incomplete', () => {
+  const pendingFixture = stageExitFixture({ completeMappings: false })
+  const pending = runStageExit(process.cwd(), { stage: 'S6-2', stagePlan: pendingFixture.plan, migration: pendingFixture.migration, dueReport: pendingFixture.dueReport, runtimeReport: pendingFixture.runtimeReport })
+  assert.equal(pending.status, 'FAIL')
+  assert.equal(pending.due.mappings.pending, 96)
+  assert.ok(pending.errors.some(message => /pending mapping due at S6-2 blocks stage exit S6-2/.test(message)))
+  const entryFixture = stageExitFixture()
+  entryFixture.plan.stages['S6-2'].requiredEntries = [['packages/authority/src/missing.ts', 'tests/missing.spec.ts']]
+  const entries = runStageExit(process.cwd(), { stage: 'S6-2', stagePlan: entryFixture.plan, migration: entryFixture.migration, dueReport: entryFixture.dueReport, runtimeReport: entryFixture.runtimeReport })
+  assert.equal(entries.status, 'FAIL')
+  assert.ok(entries.errors.some(message => /required entry missing: packages\/authority\/src\/missing\.ts/.test(message)))
+  assert.ok(entries.errors.some(message => /required test missing: tests\/missing\.spec\.ts/.test(message)))
+  const obligationFixture = stageExitFixture()
+  delete obligationFixture.plan.stages['S6-2'].runtimeObligations
+  const obligations = runStageExit(process.cwd(), { stage: 'S6-2', stagePlan: obligationFixture.plan, migration: obligationFixture.migration, dueReport: obligationFixture.dueReport, runtimeReport: obligationFixture.runtimeReport })
+  assert.equal(obligations.status, 'FAIL')
+  assert.ok(obligations.errors.some(message => /must declare non-empty runtimeObligations/.test(message)))
+  assert.equal(obligations.runtimeObligations.executed, false)
+})
+
+test('runtime obligations reject failed tests, missing files/names, shared-logic files and bad requires', () => {
+  const base = stageExitFixture()
+  const failedReport = structuredClone(base.runtimeReport)
+  failedReport.testResults[0].assertionResults[0].status = 'failed'
+  const failed = runStageExit(process.cwd(), { stage: 'S6-2', stagePlan: base.plan, migration: base.migration, dueReport: base.dueReport, runtimeReport: failedReport })
+  assert.equal(failed.status, 'FAIL')
+  assert.equal(failed.sharedLogic.passed, 1)
+  assert.equal(failed.runtimeObligations.passed, 0)
+  assert.equal(failed.runtimeObligations.failed, 1)
+  assert.equal(failed.runtimeObligations.passedTests, 0)
+  assert.equal(failed.runtimeObligations.failedTests, 1)
+  assert.ok(failed.errors.some(message => /runtime obligation test did not pass: RT-PROCESS-01/.test(message)))
+  assert.ok(checkRuntimeObligations(process.cwd(), { stage: 'S6-2', stagePlan: base.plan, migration: base.migration, report: failedReport }).some(message => /runtime obligation test did not pass/.test(message)))
+  assert.ok(checkRuntimeObligations(process.cwd(), { stage: 'S6-2', stagePlan: base.plan, migration: base.migration, report: { testResults: [] } }).some(message => /missing runtime obligation test result/.test(message)))
+  const duplicateReport = structuredClone(base.runtimeReport)
+  duplicateReport.testResults[0].assertionResults.push({ ...duplicateReport.testResults[0].assertionResults[0] })
+  assert.ok(checkRuntimeObligations(process.cwd(), { stage: 'S6-2', stagePlan: base.plan, migration: base.migration, report: duplicateReport }).some(message => /duplicate runtime obligation test result/.test(message)))
+  const missingFile = stageExitFixture()
+  missingFile.plan.stages['S6-2'].runtimeObligations[0].testFile = 'tests/integration/does-not-exist.spec.ts'
+  assert.ok(validateStageExit({ root: process.cwd(), migration: missingFile.migration, stagePlan: missingFile.plan, stage: 'S6-2' }).errors.some(message => /testFile missing: tests\/integration\/does-not-exist\.spec\.ts/.test(message)))
+  const missingName = stageExitFixture()
+  missingName.plan.stages['S6-2'].runtimeObligations[0].testNames = ['definitely absent runtime title']
+  assert.ok(validateStageExit({ root: process.cwd(), migration: missingName.migration, stagePlan: missingName.plan, stage: 'S6-2' }).errors.some(message => /testName is absent from runtime test source: definitely absent runtime title/.test(message)))
+  const shared = stageExitFixture()
+  shared.plan.stages['S6-2'].runtimeObligations[0].testFile = sharedLogicTestFile
+  shared.plan.stages['S6-2'].runtimeObligations[0].testNames = [fixtureSharedTitle]
+  assert.ok(validateStageExit({ root: process.cwd(), migration: shared.migration, stagePlan: shared.plan, stage: 'S6-2' }).errors.some(message => /testFile is a shared-logic due-assertion test file: tests\/contracts\/application\.spec\.ts/.test(message)))
+  const badRequires = stageExitFixture()
+  badRequires.plan.stages['S6-2'].runtimeObligations[0].requires = ['bogus']
+  assert.ok(validateStageExit({ root: process.cwd(), migration: badRequires.migration, stagePlan: badRequires.plan, stage: 'S6-2' }).errors.some(message => /requires must be a non-empty unique array/.test(message)))
+})
+
+test('runtime obligations may cover addition test names while shared-logic due assertions remain required', () => {
+  const base = stageExitFixture()
+  assert.deepEqual(validateStageExit({ root: process.cwd(), migration: base.migration, stagePlan: base.plan, stage: 'S6-2' }).errors, [])
+  const uncovered = stageExitFixture()
+  uncovered.plan.stages['S6-2'].runtimeObligations[0].testNames = [fixtureSecondRuntimeTitle]
+  const errors = validateStageExit({ root: process.cwd(), migration: uncovered.migration, stagePlan: uncovered.plan, stage: 'S6-2' }).errors
+  assert.ok(errors.some(message => /missing due assertion or runtime obligation coverage for test keeps every product release lane and requires all existing results/.test(message)))
+  const noDue = stageExitFixture()
+  noDue.plan.stages['S6-2'].dueAssertions = []
+  const dueErrors = validateStageExit({ root: process.cwd(), migration: noDue.migration, stagePlan: noDue.plan, stage: 'S6-2' }).errors
+  assert.ok(dueErrors.some(message => /dueAssertions must be a non-empty array/.test(message)))
+  assert.ok(dueErrors.some(message => /missing due assertion or runtime obligation coverage for test constructs ok, fail and denial values/.test(message)))
+})
+
+test('runtime obligations and evidence requirements are validated structurally', () => {
+  const errorsFor = change => {
+    const fixture = stageExitFixture()
+    change(fixture.plan.stages['S6-2'])
+    return validateStageExit({ root: process.cwd(), migration: fixture.migration, stagePlan: fixture.plan, stage: 'S6-2' }).errors
+  }
+  assert.ok(errorsFor(stage => { stage.runtimeObligations = [] }).some(message => /runtimeObligations must be a non-empty array/.test(message)))
+  assert.ok(errorsFor(stage => { delete stage.evidenceRequirements }).some(message => /must declare evidenceRequirements/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.verificationClasses = ['shared-logic'] }).some(message => /must declare runtime verification classes/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.verificationClasses = ['shared-logic', 'execution-runtime'] }).some(message => /stage S6-2 evidenceRequirements must include authority-runtime/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.requires = ['sqlite'] }).some(message => /must include runtime obligation requirement real-process/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.requires = ['real-process', 'sqlite'] }).some(message => /has no runtime obligation for sqlite/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.requiredEvidence = ['identity', 'environment', 'observation', 'negative-path', 'reproduction'] }).some(message => /requiredEvidence missing retention/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.outputStatus = 'PASS' }).some(message => /outputStatus must be NOT_RUN/.test(message)))
+  assert.ok(errorsFor(stage => { stage.evidenceRequirements.certification = true }).some(message => /certification must be false/.test(message)))
+  assert.ok(errorsFor(stage => { stage.runtimeObligations[0].extra = true }).some(message => /has unknown field extra/.test(message)))
+  assert.ok(errorsFor(stage => { stage.runtimeObligations.push({ ...stage.runtimeObligations[0], testNames: [fixtureSecondRuntimeTitle] }) }).some(message => /runtimeObligation RT-PROCESS-01 duplicate id/.test(message)))
+  assert.ok(errorsFor(stage => { stage.runtimeObligations[0].requires = [] }).some(message => /requires must be a non-empty unique array/.test(message)))
+})
+
+test('explicit stage exit requires --stage and never falls back to the latest accepted stage', () => {
+  const missing = runStageExit(process.cwd(), {})
+  assert.equal(missing.status, 'FAIL')
+  assert.equal(missing.stage, null)
+  assert.ok(missing.errors.some(message => /requires --stage/.test(message)))
+  const noArgs = spawnSync(process.execPath, [stageExitScript], { cwd: process.cwd(), encoding: 'utf8' })
+  assert.equal(noArgs.status, 1)
+  assert.match(noArgs.stderr, /--stage <S6-x> is required/)
+  const missingValue = spawnSync(process.execPath, [stageExitScript, '--stage'], { cwd: process.cwd(), encoding: 'utf8' })
+  assert.equal(missingValue.status, 1)
+  assert.match(missingValue.stderr, /--stage requires a stage id/)
+  const emptyValue = spawnSync(process.execPath, [stageExitScript, '--stage='], { cwd: process.cwd(), encoding: 'utf8' })
+  assert.equal(emptyValue.status, 1)
+  assert.match(emptyValue.stderr, /--stage requires a stage id/)
+})
+
+test('explicit stage exit rejects wrong, future and unknown stages', () => {
+  const current = stage.stagePlan.current
+  const currentRank = STAGE_ORDER.indexOf(current)
+  const accepted = Object.keys(stage.stagePlan.accepted).sort((left, right) => STAGE_ORDER.indexOf(left) - STAGE_ORDER.indexOf(right))
+  const latestAccepted = accepted.at(-1)
+  if (latestAccepted && latestAccepted !== current) {
+    const wrong = runStageExit(process.cwd(), { stage: latestAccepted })
+    assert.equal(wrong.status, 'FAIL')
+    assert.ok(wrong.errors.some(message => message.includes('must target current stage ' + current)))
+    const cli = spawnSync(process.execPath, [stageExitScript, '--stage', latestAccepted], { cwd: process.cwd(), encoding: 'utf8' })
+    assert.equal(cli.status, 1)
+    assert.match(cli.stderr, /must target current stage/)
+  }
+  const beyond = STAGE_ORDER[currentRank + 1]
+  if (beyond) {
+    const future = runStageExit(process.cwd(), { stage: beyond })
+    assert.equal(future.status, 'FAIL')
+    assert.ok(future.errors.some(message => message.includes('cannot exceed current stage ' + current)))
+  }
+  const unknown = runStageExit(process.cwd(), { stage: 'S9-9' })
+  assert.equal(unknown.status, 'FAIL')
+  assert.ok(unknown.errors.some(message => /unknown stage S9-9/.test(message)))
+})
+
+test('daily migration gate stays on the latest accepted stage and never claims current-stage completion', () => {
+  const current = stage.stagePlan.current
+  const accepted = Object.keys(stage.stagePlan.accepted).sort((left, right) => STAGE_ORDER.indexOf(left) - STAGE_ORDER.indexOf(right))
+  const expectedDaily = accepted.at(-1)
+  const exit = validateStageExit({ root: process.cwd() })
+  assert.equal(exit.stage, expectedDaily)
+  assert.equal(exit.current, current)
+  if (expectedDaily !== current) assert.notEqual(exit.stage, current)
+  const cli = spawnSync(process.execPath, [migrationScript], { cwd: process.cwd(), encoding: 'utf8', timeout: 120_000 })
+  assert.equal(cli.status, 0, cli.stderr)
+  assert.ok(cli.stdout.includes('stage=' + expectedDaily))
+  assert.ok(cli.stdout.includes('mode=daily-regression'))
+  assert.ok(cli.stdout.includes('current=' + current))
+  assert.ok(cli.stdout.includes('candidate-stage-exit=NOT_RUN'))
+  assert.ok(!cli.stdout.includes('stage=' + current))
+  const rejected = spawnSync(process.execPath, [migrationScript, '--stage', 'S6-2'], { cwd: process.cwd(), encoding: 'utf8' })
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /acceptance:stage-exit/)
 })

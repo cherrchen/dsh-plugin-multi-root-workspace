@@ -108,6 +108,15 @@ flowchart TD
 | `src/auto-review/` | 可选 reviewer fork 与基线 loader | review context、compat contract、上游包 | 可选 disabled row | 冻结 reviewer 源码与 Cordis root API |
 | `src/review-context.ts` | 只读 review context/指纹 | registry、scope、instructions、fs | Auto Review forks | agent/session/working-directory 契约 |
 
+### 私有包依赖（S6-1/S6-2）
+
+S6-0 建立八个私有包 `packages/{domain,application,authority,execution,features,adapters,hosts,distribution}`，依赖方向固定为 `distribution → {hosts, features, adapters, execution, authority} → application → domain`；分包清单、export 集合、允许的内部依赖与外部依赖由 `workspace-boundaries.json` 与 `scripts/check-workspace.mjs` 校验。
+
+- `domain` 无运行时依赖；`application` 只依赖 `domain`。S6-1 的域与用例实现见[领域与应用核心](../architecture/domain-application-core.md)。
+- `authority` 只依赖 `application`、`domain` 与 Node 内置模块；导出 `./owner`、`./follower`。S6-2 实现见 [Authority 与存储](../architecture/authority-storage.md)。
+- `adapters` 允许依赖 `application`、`domain` 与 Node 内置，导出 `./sqlite`、`./platform`、`./ipc`、`./dsh`、`./git`、`./ssh`。其中 `./sqlite`、`./platform`、`./ipc` 为 S6-2 实现。`platform/` 使用内核 `flock` 与平台文件系统证据，因此 `workspace-boundaries.json` 的 adapters `externalDependencies` 精确声明根包已 pin 的 `@deepseek-ai/node-addon-system`（`0.1.2`），`check-workspace` 同时校验其与根 `package.json` 的版本一致；这是有限依赖对齐，不新增外部依赖、公共 exports 或发布面。Koffi 仍由宿主提供并在 `ipc/koffi.ts` 惰性加载，不进入包依赖。
+- `distribution` 是唯一组合根，`bootstrap/` 为 S6-2 入口；S6-0 的空边界环境分类曾为 `universal`，S6-2 组合根实际引入 node-only 的 adapters/authority 后修正为 `node`，`client` 保留给 S6-4/S6-6 的浏览器入口并按环境为界拆分。`execution`、`features`、`hosts` 在 S6-2 仍为空边界。
+
 ### 依赖方向规则
 
 - **Registry 是排序点。** 变更按主根串行；authority 是 store-wide；owner/follower 都经同一准入。

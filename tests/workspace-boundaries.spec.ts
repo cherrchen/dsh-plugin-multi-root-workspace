@@ -11,7 +11,12 @@ function fixture() {
     filter: source => !['lib', 'node_modules', '.DS_Store'].includes(source.split(/[\\/]/u).at(-1)),
   })
   writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - .\n  - packages/*\nallowBuilds:\n  esbuild: false\n')
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@dsh-electron/dsh-plugin-multi-root-workspace', private: true, scripts: {} }))
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name: '@dsh-electron/dsh-plugin-multi-root-workspace',
+    private: true,
+    scripts: {},
+    devDependencies: { '@deepseek-ai/node-addon-system': '0.1.2' },
+  }))
   cpSync('workspace-boundaries.json', join(root, 'workspace-boundaries.json'))
   return root
 }

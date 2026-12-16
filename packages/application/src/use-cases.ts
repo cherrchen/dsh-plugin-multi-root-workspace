@@ -33,6 +33,7 @@ import type {
   Key,
   Opaque,
   OriginRef,
+  PhysicalAnchor,
   Plan,
   Profile,
   Receipt,
@@ -614,6 +615,26 @@ function sha256Bytes(bytes: Uint8Array): string {
 /** Pure synchronous SHA-256 over UTF-8 text, lowercase hex. */
 export function sha256Hex(text: string): Hash {
   return sha256Bytes(utf8Bytes(text)) as Hash
+}
+
+/**
+ * Digest of the identity-bearing fields of a recorded physical anchor.
+ *
+ * The frozen `PhysicalIdentity.compare(fd, recorded: Hash)` port receives this
+ * digest: it binds the platform, canonical path and volume/object/reuse
+ * evidence while leaving the full proof-method-aware comparison to the
+ * additive `compareAnchor(fd, PhysicalAnchor)` extension.
+ * @param anchor - recorded physical anchor.
+ * @returns lowercase SHA-256 digest.
+ */
+export function physicalAnchorDigest(anchor: PhysicalAnchor): Hash {
+  return sha256Hex(canonicalJson([
+    anchor.platform,
+    anchor.canonical,
+    anchor.volume,
+    anchor.object,
+    anchor.reuse,
+  ]))
 }
 
 export type CanonicalPlanPayload = {

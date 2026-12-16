@@ -1,0 +1,604 @@
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import type { AdmissionDomain, Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { computeRoster } from '../../packages/authority/src/admission.ts'
+import { asId } from '../../packages/authority/src/plans.ts'
+import { startAuthorityTestHost, type AuthorityTestHost } from '../support/authority-host.ts'
+
+/**
+ * S6-2 integration: Authority Owner and Follower over the real SQLite store,
+ * real Darwin kernel lease and physical identity, and the real authenticated
+ * Unix-socket transport.
+ *
+ * The harness process is Seatbelt-restricted, so these functional tests use
+ * the explicit allowRestricted test mode; strict peer positive attestation is
+ * covered by the IPC suite and reported as NOT_RUN on restricted hosts.
+ */
+
+let base: string
+const hosts: AuthorityTestHost[] = []
+const cleanups: Array<() => void> = []
+
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-owner-')))
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+})
+
+afterEach(async () => {
+  for (const host of hosts.splice(0).reverse()) await host.dispose().catch(() => undefined)
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+})
+
+function layout() {
+  const root = join(base, 'authority')
+  const endpointDirectory = join(base, 'endpoints')
+  mkdirSync(endpointDirectory, { recursive: true, mode: 0o700 })
+  return { root, endpointDirectory }
+}
+
+function directory(name: string): string {
+  const path = join(base, name)
+  mkdirSync(path, { mode: 0o700, recursive: true })
+  return path
+}
+
+function expectOk<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+  return result.value
+}
+
+async function ownerHost(primary: string, overrides: Partial<Parameters<typeof startAuthorityTestHost>[0]> = {}): Promise<AuthorityTestHost> {
+  const paths = layout()
+  const host = await startAuthorityTestHost({
+    ...paths,
+    primaryRoot: primary,
+    platform: 'darwin',
+    allowRestricted: true,
+    ...overrides,
+  })
+  hosts.push(host)
+  return host
+}
+
+async function followerHost(owner: AuthorityTestHost, primary: string, overrides: Partial<Parameters<typeof startAuthorityTestHost>[0]> = {}): Promise<AuthorityTestHost> {
+  const paths = layout()
+  const host = await startAuthorityTestHost({
+    ...paths,
+    primaryRoot: primary,
+    platform: 'darwin',
+    allowRestricted: true,
+    store: owner.profile.store,
+    profileId: owner.profile.id,
+    anchor: owner.profile.anchor,
+    bindingEpoch: owner.profile.bindingEpoch,
+    ...overrides,
+  })
+  hosts.push(host)
+  return host
+}
+
+function originRef(host: AuthorityTestHost) {
+  return { session: host.origin.session, epoch: host.origin.epoch, hostRun: host.origin.hostRun }
+}
+
+function rowRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function readRows(database: string) {
+  const db = new DatabaseSync(database, { readOnly: true })
+  try {
+    const grants: Array<{ m: string; access: string; incarnation: string }> = []
+    for (const entry of db.prepare('SELECT m, access, incarnation FROM access_grant ORDER BY m').all()) {
+      const row = rowRecord(entry)
+      if (row === undefined || typeof row.m !== 'string' || typeof row.access !== 'string' || typeof row.incarnation !== 'string') {
+        throw new Error('unexpected access_grant row')
+      }
+      grants.push({ m: row.m, access: row.access, incarnation: row.incarnation })
+    }
+    const members: Array<{ m: string; position: number; alias: string | null; alias_id: string | null }> = []
+    for (const entry of db.prepare('SELECT m, position, alias, alias_id FROM member ORDER BY position').all()) {
+      const row = rowRecord(entry)
+      if (row === undefined || typeof row.m !== 'string' || typeof row.position !== 'number') {
+        throw new Error('unexpected member row')
+      }
+      members.push({
+        m: row.m,
+        position: row.position,
+        alias: typeof row.alias === 'string' ? row.alias : null,
+        alias_id: typeof row.alias_id === 'string' ? row.alias_id : null,
+      })
+    }
+    const metaRow = rowRecord(db.prepare('SELECT gen, rev FROM meta WHERE singleton = 1').get())
+    if (metaRow === undefined || typeof metaRow.gen !== 'number' || typeof metaRow.rev !== 'number') {
+      throw new Error('unexpected meta row')
+    }
+    const commitRow = rowRecord(db.prepare('SELECT COUNT(*) AS count FROM commits').get())
+    if (commitRow === undefined || typeof commitRow.count !== 'number') throw new Error('unexpected commit count row')
+    return { grants, members, meta: { gen: metaRow.gen, rev: metaRow.rev }, commits: commitRow.count }
+  } finally {
+    db.close()
+  }
+}
+
+describe('S6-2 Authority Owner over real adapters', () => {
+  it('applies add, access, alias, order, skills, alias-id and removal mutations in order', async () => {
+    const primary = directory('primary')
+    const rootA = directory('root-a')
+    const rootB = directory('root-b')
+    const owner = await ownerHost(primary)
+    expectOk(await owner.register())
+    expectOk(await owner.bindOrigin())
+
+    expectOk(await owner.addRoot(rootA, 'read-write'))
+    expectOk(await owner.addRoot(rootB, 'read-only'))
+    let view = expectOk(await owner.list())
+    expect(view.rows.map(row => row.state)).toEqual(['available', 'available'])
+    expect(view.rows.map(row => row.access)).toEqual(['read-write', 'read-only'])
+    const memberA = view.rows[0]!.id
+    const memberB = view.rows[1]!.id
+
+    const aliased = expectOk(await owner.setAlias(memberA, '  Alpha  '))
+    expect(aliased.rev).toBe('3')
+    view = expectOk(await owner.list())
+    expect(view.rows[0]!.alias).toBe('Alpha')
+
+    expectOk(await owner.setAliasId(memberA, 'alpha-root'))
+    const duplicateAliasId = await owner.setAliasId(memberB, 'alpha-root')
+    expect(duplicateAliasId.ok ? '' : duplicateAliasId.error.code).toBe('invalid-alias-id')
+
+    expectOk(await owner.setSkills(memberA, false))
+    expectOk(await owner.reorder(memberB, memberA))
+    view = expectOk(await owner.list())
+    expect(view.rows.map(row => row.id)).toEqual([memberB, memberA])
+    expect(view.rows.map(row => row.access)).toEqual(['read-only', 'read-write'])
+
+    expectOk(await owner.setAccess(memberB, 'inherit'))
+    view = expectOk(await owner.list())
+    expect(view.rows.map(row => row.id)).toEqual([memberB, memberA])
+    expect(view.rows[0]!.access).toBe('inherit')
+    expect(view.rows[0]!.state).toBe('available')
+
+    expectOk(await owner.revokeRoot(memberA))
+    view = expectOk(await owner.list())
+    expect(view.rows.map(row => row.id)).toEqual([memberB])
+    expectOk(await owner.removeRoot(memberB))
+    view = expectOk(await owner.list())
+    expect(view.rows).toEqual([])
+  })
+
+  it('keeps independent grants for the same physical root across two WorkspaceKeys (VOR-04)', async () => {
+    const primaryA = directory('primary-a')
+    const primaryB = directory('primary-b')
+    const shared = directory('shared-root')
+    const owner = await ownerHost(primaryA)
+    const second = await followerHost(owner, primaryB)
+    for (const host of [owner, second]) {
+      expectOk(await host.register())
+      expectOk(await host.bindOrigin())
+    }
+    expectOk(await owner.addRoot(shared, 'read-write'))
+    expectOk(await second.addRoot(shared, 'read-write'))
+
+    const dbPath = authorityStorePaths(hostRoot(owner), owner.profile.store).database
+    const viewA = expectOk(await owner.list())
+    const viewB = expectOk(await second.list())
+    const memberA = viewA.rows[0]!.id
+    const memberB = viewB.rows[0]!.id
+    const before = readRows(dbPath)
+    expect(before.grants).toHaveLength(2)
+    const grantA = before.grants.find(row => row.m === memberA)!
+    const grantB = before.grants.find(row => row.m === memberB)!
+    expect(grantA.access).toBe('read-write')
+    expect(grantB.access).toBe('read-write')
+    expect(grantA.incarnation).not.toBe(grantB.incarnation)
+    expect(memberA).not.toBe(memberB)
+    expect(viewA.rows[0]!.state).toBe('available')
+    expect(viewB.rows[0]!.state).toBe('available')
+
+    expectOk(await owner.setAccess(memberA, 'read-only'))
+    const after = readRows(dbPath)
+    const lowered = after.grants.find(row => row.m === memberA)!
+    const untouched = after.grants.find(row => row.m === memberB)!
+    expect(lowered.access).toBe('read-only')
+    expect(lowered.incarnation).not.toBe(grantA.incarnation)
+    expect(untouched.access).toBe('read-write')
+    expect(untouched.incarnation).toBe(grantB.incarnation)
+
+    const afterA = expectOk(await owner.list())
+    const afterB = expectOk(await second.list())
+    expect(afterA.rows[0]!.access).toBe('read-only')
+    expect(afterB.rows[0]!.access).toBe('read-write')
+    expect(afterB.rows[0]!.state).toBe('available')
+    // The other Workspace's incarnation and member row are untouched.
+    expect(afterB.version.incarnations).toEqual([grantB.incarnation as Id])
+    expect(afterA.version.incarnations).toEqual([lowered.incarnation as Id])
+    expect(afterB.version.incarnations).not.toEqual(afterA.version.incarnations)
+  })
+
+  it('refreshes classification without writing the database or advancing the revision', async () => {
+    const primary = directory('primary')
+    const additional = directory('root-a')
+    const owner = await ownerHost(primary)
+    expectOk(await owner.register())
+    expectOk(await owner.bindOrigin())
+    expectOk(await owner.addRoot(additional, 'read-write'))
+    const database = authorityStorePaths(hostRoot(owner), owner.profile.store).database
+    const before = expectOk(await owner.refresh())
+    const rowsBefore = readRows(database)
+    const dbBytesBefore = readFileSync(database)
+    const view = expectOk(await owner.refresh())
+    const rowsAfter = readRows(database)
+    expect(view.version.rev).toBe(before.version.rev)
+    expect(Number(view.version.rev)).toBe(rowsBefore.meta.rev)
+    expect(rowsAfter.meta.rev).toBe(rowsBefore.meta.rev)
+    expect(rowsAfter.commits).toBe(rowsBefore.commits)
+    expect(readFileSync(database).equals(dbBytesBefore)).toBe(true)
+    expect(view.rows[0]?.state).toBe('available')
+
+    rmSync(additional, { recursive: true, force: true })
+    const afterDelete = expectOk(await owner.list())
+    expect(afterDelete.rows[0]?.state).toBe('missing')
+    expect(afterDelete.version.rev).toBe(before.version.rev)
+    expect(Number(afterDelete.version.rev)).toBe(rowsBefore.meta.rev)
+    expect(readRows(database).meta.rev).toBe(rowsBefore.meta.rev)
+  })
+
+  it('binds confirmation to plan drift, replay and receipt queries across Owner and Follower', async () => {
+    const primary = directory('primary')
+    const rootA = directory('root-a')
+    const rootB = directory('root-b')
+    const owner = await ownerHost(primary, { ownerOptions: { planTtlMs: 60_000 } })
+    const follower = await followerHost(owner, primary)
+    for (const host of [owner, follower]) {
+      expectOk(await host.register())
+      expectOk(await host.bindOrigin())
+    }
+
+    // Drift: approve a plan, then let another commit advance the revision.
+    const candidateA = owner.references.candidates.bind(rootA)
+    const planA = expectOk(await owner.facade.propose({ kind: 'add', candidate: candidateA, access: 'read-only', origin: originRef(owner) }, owner.budget))
+    const interactionA = expectOk(await owner.facade.bindInteraction(planA.id, owner.budget))
+    const tokenA = expectOk(await owner.facade.approve(planA.id, interactionA, owner.budget))
+
+    const candidateB = owner.references.candidates.bind(rootB)
+    const planB = expectOk(await owner.facade.propose({ kind: 'add', candidate: candidateB, access: 'read-only', origin: originRef(owner) }, owner.budget))
+    const interactionB = expectOk(await owner.facade.bindInteraction(planB.id, owner.budget))
+    const tokenB = expectOk(await owner.facade.approve(planB.id, interactionB, owner.budget))
+    const requestB = asId(randomUUID())
+    const receiptB = expectOk(await owner.facade.submit(planB.id, tokenB, requestB, owner.budget))
+    const drifted = await owner.facade.submit(planA.id, tokenA, asId(randomUUID()), owner.budget)
+    expect(drifted.ok ? '' : drifted.error.code).toBe('plan-mismatch')
+    expect(expectOk(await owner.list()).rows).toHaveLength(1)
+
+    // Replay of a consumed token is refused; receipt lookup returns the original receipt.
+    const replay = await owner.facade.submit(planB.id, tokenB, requestB, owner.budget)
+    expect(replay.ok ? '' : replay.error.code).toBe('capability-used')
+    const ownerReceipt = expectOk(await owner.receipt(requestB))
+    expect(ownerReceipt).toEqual(receiptB)
+    expect(expectOk(await follower.receipt(requestB))).toEqual(receiptB)
+    const followerView = expectOk(await follower.list())
+    expect(followerView.version.rev).toBe(expectOk(await owner.list()).version.rev)
+
+    // A mutation proposed and confirmed through the Follower commits through the same Authority.
+    expectOk(await follower.addRoot(directory('root-c'), 'read-write'))
+    expect(expectOk(await owner.list()).rows).toHaveLength(2)
+  })
+
+  it('restores selected prior-term grants after takeover and refuses unconfirmed writes', async () => {
+    const primary = directory('primary')
+    const rootA = directory('root-a')
+    const rootB = directory('root-b')
+    const first = await ownerHost(primary)
+    expectOk(await first.register())
+    expectOk(await first.bindOrigin())
+    expectOk(await first.addRoot(rootA, 'read-write'))
+    expectOk(await first.addRoot(rootB, 'read-write'))
+    const members = expectOk(await first.list()).rows.map(row => row.id)
+    const memberA = members[0]!
+    const memberB = members[1]!
+    const firstGeneration = first.authorityHost.generation
+
+    // Stop the first Owner; a second Host takes over the same Store with gen + 1.
+    const root = hostRoot(first)
+    const endpointDirectory = hostDirectory(first)
+    await first.dispose()
+    hosts.splice(hosts.indexOf(first), 1)
+    const second = await startAuthorityTestHost({
+      root,
+      endpointDirectory,
+      primaryRoot: primary,
+      platform: 'darwin',
+      allowRestricted: true,
+      store: first.profile.store,
+      profileId: first.profile.id,
+      anchor: first.profile.anchor,
+      bindingEpoch: first.profile.bindingEpoch,
+      run: asId(randomUUID()),
+    })
+    hosts.push(second)
+    expect(second.authorityHost.role).toBe('owner')
+    expect(BigInt(second.authorityHost.generation)).toBe(BigInt(firstGeneration) + 1n)
+    expectOk(await second.register())
+    expectOk(await second.bindOrigin())
+
+    const view = expectOk(await second.list())
+    expect(view.rows.map(row => row.state)).toEqual(['available', 'available'])
+    const writeInvocation = (targets: { member: Id; components: string[] }[]) => ({
+      ...second.invocation(targets),
+      kind: 'write',
+    })
+    const lockedA = await second.facade.admit(writeInvocation([{ member: memberA, components: [] }]), second.budget)
+    expect(lockedA.ok ? '' : lockedA.error.code).toBe('restore-required')
+    const readA = await second.facade.admit({ ...second.invocation([{ member: memberA, components: [] }]), kind: 'read' }, second.budget)
+    expect(readA.ok).toBe(true)
+
+    // A grant added in the current term is exempt from the restore roster.
+    const added = expectOk(await second.addRoot(directory('root-c'), 'read-write'))
+    expect(added.request).toBeTruthy()
+    const addedMember = expectOk(await second.list()).rows.find(row => row.id !== memberA && row.id !== memberB)!.id
+    const writeNew = await second.facade.admit(writeInvocation([{ member: addedMember, components: [] }]), second.budget)
+    expect(writeNew.ok).toBe(true)
+    // Revoking a member removes it from the restore roster; it cannot be resurrected.
+    expectOk(await second.revokeRoot(addedMember))
+    const revokedRestore = await second.restore({ kind: 'restore', members: [{ member: addedMember, access: 'read-write' }] })
+    expect(revokedRestore.ok ? '' : revokedRestore.error.code).toBe('revive-target-changed')
+
+    const wrongAccess = await second.restore({ kind: 'restore', members: [{ member: memberA, access: 'read-only' }] })
+    expect(wrongAccess.ok ? '' : wrongAccess.error.code).toBe('revive-target-changed')
+    const unknownTarget = await second.restore({ kind: 'restore', members: [{ member: asId(randomUUID()), access: 'read-write' }] })
+    expect(unknownTarget.ok ? '' : unknownTarget.error.code).toBe('revive-target-changed')
+    expect((await second.restore({ kind: 'restore', members: [{ member: memberA, access: 'read-write' }] })).ok).toBe(true)
+    const afterRestoreA = await second.facade.admit(writeInvocation([{ member: memberA, components: [] }]), second.budget)
+    expect(afterRestoreA.ok).toBe(true)
+    if (afterRestoreA.ok) {
+      expect(afterRestoreA.value.rights).toEqual([{ target: { member: memberA, components: [] }, access: 'write' }])
+      expect(afterRestoreA.value.stamps.length).toBeGreaterThan(0)
+    }
+    // Unselected members stay locked.
+    const stillLockedB = await second.facade.admit(writeInvocation([{ member: memberB, components: [] }]), second.budget)
+    expect(stillLockedB.ok ? '' : stillLockedB.error.code).toBe('restore-required')
+    expect((await second.restore({ kind: 'restore', members: [{ member: memberB, access: 'read-write' }] })).ok).toBe(true)
+    expect((await second.facade.admit(writeInvocation([
+      { member: memberA, components: [] },
+      { member: memberB, components: [] },
+    ]), second.budget)).ok).toBe(true)
+
+    // A grant from the previous generation cannot be restored twice.
+    const again = await second.restore({ kind: 'restore', members: [{ member: memberA, access: 'read-write' }] })
+    expect(again.ok ? '' : again.error.code).toBe('revive-target-changed')
+  })
+
+  it('requires barrier and blocked closure seals for tightening, then blocks and resumes admission', async () => {
+    const primary = directory('primary')
+    const rootA = directory('root-a')
+    const rootB = directory('root-b')
+    const owner = await ownerHost(primary)
+    const scope = sha256Hex('domain-scope')
+    const routeLocal = asId('route-local')
+    const domain: AdmissionDomain = {
+      key: owner.key,
+      scope,
+      version: '0' as never,
+      use: 'grant',
+      routes: [{ id: routeLocal, class: 'local' }],
+    }
+    expectOk(await owner.bindOrigin())
+    const registration = await owner.register([domain])
+    expectOk(registration)
+    expectOk(await owner.addRoot(rootA, 'read-write'))
+    const memberA = expectOk(await owner.list()).rows[0]!.id
+    expectOk(await owner.addRoot(rootB, 'read-write'))
+    const memberB = expectOk(await owner.list()).rows[1]!.id
+    const binding = sha256Hex('binding:' + owner.profile.run)
+    const roster = computeRoster([{
+      run: owner.profile.run,
+      bindingDigest: binding,
+      domains: [{ ...domain, version: '1' as never }],
+      phase: 'admitted',
+    }], [owner.key])
+    const barrierBase = (plan: { id: Id; digest: string; version: { rev: string } }, change: Id, epoch: string, base: string) => ({
+      change,
+      epoch: epoch as never,
+      scope: plan.digest as never,
+      base: base as never,
+      roster,
+      binding,
+      keys: [owner.key],
+    })
+
+    const plan = expectOk(await owner.facade.propose({ kind: 'remove', member: memberA, origin: originRef(owner) }, owner.budget))
+    const interaction = expectOk(await owner.facade.bindInteraction(plan.id, owner.budget))
+    const token = expectOk(await owner.facade.approve(plan.id, interaction, owner.budget))
+    const request = asId(randomUUID())
+    const unsealed = await owner.facade.submit(plan.id, token, request, owner.budget)
+    expect(unsealed.ok ? '' : unsealed.error.code).toBe('closing-required')
+    expect(expectOk(await owner.list()).rows).toHaveLength(2)
+
+    const barrier = barrierBase(plan, plan.id, owner.authorityHost.generation, plan.version.rev)
+    expectOk(await owner.facade.barrier(barrier, owner.budget))
+    const admitWhileClosed = await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)
+    expect(admitWhileClosed.ok ? '' : admitWhileClosed.error.code).toBe('closing-required')
+    const badSeal = await owner.facade.blocked({
+      ...barrier,
+      sealed: [{ scope, version: '1' as never, routes: [asId('other-route')], binding, entryClosed: sha256Hex('e'), copiesInvalidated: sha256Hex('c'), queueDisposition: sha256Hex('q') }],
+    }, owner.budget)
+    expect(badSeal.ok ? '' : badSeal.error.code).toBe('seal-invalid')
+    expectOk(await owner.facade.blocked({
+      ...barrier,
+      sealed: [{ scope, version: '1' as never, routes: [routeLocal], binding, entryClosed: sha256Hex('e'), copiesInvalidated: sha256Hex('c'), queueDisposition: sha256Hex('q') }],
+    }, owner.budget))
+    const committed = expectOk(await owner.facade.submit(plan.id, token, request, owner.budget))
+    expect((await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)).ok).toBe(false)
+    expect(await owner.facade.resume({ ...barrier, revision: committed.rev, decision: 'committed' }, owner.budget)).toEqual({ ok: true, value: committed.rev })
+    expect((await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)).ok).toBe(true)
+
+    // An aborted barrier releases the keys without committing the plan.
+    const plan2 = expectOk(await owner.facade.propose({ kind: 'remove', member: memberB, origin: originRef(owner) }, owner.budget))
+    const interaction2 = expectOk(await owner.facade.bindInteraction(plan2.id, owner.budget))
+    const token2 = expectOk(await owner.facade.approve(plan2.id, interaction2, owner.budget))
+    const barrier2 = barrierBase(plan2, plan2.id, owner.authorityHost.generation, plan2.version.rev)
+    expectOk(await owner.facade.barrier(barrier2, owner.budget))
+    const aborted = expectOk(await owner.facade.resume({ ...barrier2, revision: plan2.version.rev, decision: 'aborted' }, owner.budget))
+    expect(aborted).toBe(plan2.version.rev)
+    const afterAbort = await owner.facade.submit(plan2.id, token2, asId(randomUUID()), owner.budget)
+    expect(afterAbort.ok ? '' : afterAbort.error.code).toBe('closing-required')
+    expectOk(await owner.facade.cancel(plan2.id, owner.budget))
+  })
+
+  it('evaluates admission rights and deny boundaries from current grants and restore state', async () => {
+    const primary = directory('primary')
+    const rootWritable = directory('root-writable')
+    const rootReadOnly = directory('root-readonly')
+    const rootGone = directory('root-gone')
+    const owner = await ownerHost(primary)
+    expectOk(await owner.register())
+    expectOk(await owner.bindOrigin())
+    expectOk(await owner.addRoot(rootWritable, 'read-write'))
+    expectOk(await owner.addRoot(rootReadOnly, 'read-only'))
+    expectOk(await owner.addRoot(rootGone, 'read-write'))
+    const rows = expectOk(await owner.list()).rows
+    const writable = rows[0]!.id
+    const readOnly = rows[1]!.id
+    const gone = rows[2]!.id
+    const readable = await owner.facade.admit({ ...owner.invocation([{ member: writable, components: [] }]), kind: 'read' }, owner.budget)
+    expect(readable.ok).toBe(true)
+    if (readable.ok) {
+      expect(readable.value.rights).toEqual([{ target: { member: writable, components: [] }, access: 'read' }])
+      expect(readable.value.call).toBeTruthy()
+    }
+    const writeWritable = await owner.facade.admit({ ...owner.invocation([{ member: writable, components: [] }]), kind: 'write' }, owner.budget)
+    expect(writeWritable.ok).toBe(true)
+    if (writeWritable.ok) expect(writeWritable.value.rights[0]?.access).toBe('write')
+    const writeReadOnly = await owner.facade.admit({ ...owner.invocation([{ member: readOnly, components: [] }]), kind: 'write' }, owner.budget)
+    expect(writeReadOnly.ok ? '' : writeReadOnly.error.code).toBe('admission-denied')
+    rmSync(rootGone, { recursive: true, force: true })
+    const view = expectOk(await owner.list())
+    expect(view.rows.map(row => row.state)).toEqual(['available', 'available', 'missing'])
+    const writeGone = await owner.facade.admit({ ...owner.invocation([{ member: gone, components: [] }]), kind: 'write' }, owner.budget)
+    expect(writeGone.ok ? '' : writeGone.error.code).toBe('admission-denied')
+    const readWritable = await owner.facade.admit({ ...owner.invocation([{ member: writable, components: [] }]), kind: 'read' }, owner.budget)
+    expect(readWritable.ok).toBe(true)
+    if (readWritable.ok) {
+      // The missing root contributes a deny boundary reference to every admission snapshot.
+      expect(readWritable.value.deny).toHaveLength(1)
+      expect(readWritable.value.deny[0]).toMatch(/^[0-9a-f]{64}$/u)
+    }
+  })
+
+  it('fences stale plans of a previous generation and returns authority-changed for old requests', async () => {
+    const primary = directory('primary')
+    const rootA = directory('root-a')
+    const first = await ownerHost(primary)
+    expectOk(await first.register())
+    expectOk(await first.bindOrigin())
+    const candidate = first.references.candidates.bind(rootA)
+    const plan = expectOk(await first.facade.propose({ kind: 'add', candidate, access: 'read-only', origin: originRef(first) }, first.budget))
+    const interaction = expectOk(await first.facade.bindInteraction(plan.id, first.budget))
+    const token = expectOk(await first.facade.approve(plan.id, interaction, first.budget))
+    const request = asId(randomUUID())
+    expectOk(await first.facade.submit(plan.id, token, request, first.budget))
+    const firstGeneration = first.authorityHost.generation
+    const root = hostRoot(first)
+    const endpointDirectory = hostDirectory(first)
+    await first.dispose()
+    hosts.splice(hosts.indexOf(first), 1)
+    const second = await startAuthorityTestHost({
+      root,
+      endpointDirectory,
+      primaryRoot: primary,
+      platform: 'darwin',
+      allowRestricted: true,
+      store: first.profile.store,
+      profileId: first.profile.id,
+      anchor: first.profile.anchor,
+      bindingEpoch: first.profile.bindingEpoch,
+      run: asId(randomUUID()),
+    })
+    hosts.push(second)
+    expectOk(await second.register())
+    expectOk(await second.bindOrigin())
+    expect(BigInt(second.authorityHost.generation)).toBe(BigInt(firstGeneration) + 1n)
+    // Old generation request ids are refused as authority-changed, not replayed.
+    const oldSubmit = await second.facade.submit(plan.id, token, request, second.budget)
+    expect(oldSubmit.ok ? '' : oldSubmit.error.code).toBe('authority-changed')
+    const oldPlan = await second.facade.submit(plan.id, token, asId(randomUUID()), second.budget)
+    expect(oldPlan.ok ? '' : oldPlan.error.code).toBe('authority-changed')
+    // The old receipt is still queryable by request id on the new connection.
+    const receipt = await second.receipt(request)
+    expect(receipt.ok).toBe(true)
+    if (receipt.ok) expect(receipt.value?.request).toBe(request)
+  })
+
+  it('refuses to open or write a rolled-back Store whose identity high-water mark is ahead', async () => {
+    const primary = directory('primary')
+    const first = await ownerHost(primary)
+    const { store, id: profileId, anchor, bindingEpoch } = first.profile
+    const paths = layout()
+    // Reuse the exact same protected root and endpoint directory across starts.
+    const shared = { root: paths.root, endpointDirectory: paths.endpointDirectory }
+    const dbPath = authorityStorePaths(shared.root, store).database
+    await first.dispose()
+    for (let index = 0; index < 16; index += 1) {
+      if (existsSync(dbPath) && !existsSync(dbPath + '-wal')) break
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    const rev0 = join(base, 'registry-rev0.sqlite')
+    copyFileSync(dbPath, rev0)
+    expect(existsSync(dbPath + '-wal')).toBe(false)
+
+    const second = await startAuthorityTestHost({
+      ...shared,
+      primaryRoot: primary,
+      platform: 'darwin',
+      allowRestricted: true,
+      store,
+      profileId,
+      anchor,
+      bindingEpoch,
+    })
+    hosts.push(second)
+    expectOk(await second.register())
+    expectOk(await second.bindOrigin())
+    expectOk(await second.addRoot(directory('root-a'), 'read-write'))
+    await second.dispose()
+
+    // Roll the registry database back to the captured rev-0 bytes while the
+    // identity index keeps the rev-1 high-water mark.
+    for (const suffix of ['-wal', '-shm']) rmSync(dbPath + suffix, { force: true })
+    copyFileSync(rev0, dbPath)
+
+    await expect(startAuthorityTestHost({
+      ...shared,
+      primaryRoot: primary,
+      platform: 'darwin',
+      allowRestricted: true,
+      store,
+      profileId,
+      anchor,
+      bindingEpoch,
+    })).rejects.toThrow(/high-water|quarantin|store-corrupt/)
+    const raw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      expect(raw.prepare('SELECT phase FROM meta WHERE singleton = 1').get()?.phase).toBe('quarantine')
+    } finally {
+      raw.close()
+    }
+  })
+})
+
+function hostRoot(host: AuthorityTestHost): string {
+  void host
+  return join(base, 'authority')
+}
+
+function hostDirectory(host: AuthorityTestHost): string {
+  void host
+  return join(base, 'endpoints')
+}

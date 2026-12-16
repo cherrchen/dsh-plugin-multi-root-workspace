@@ -38,6 +38,7 @@
       "productionRoots": ["src"],
       "exports": ["./sqlite", "./platform", "./ipc", "./dsh", "./git", "./ssh"],
       "allows": ["@dsh-plugin-multi-root-workspace/application", "@dsh-plugin-multi-root-workspace/domain"],
+      "externalDependencies": ["@deepseek-ai/node-addon-system"],
       "environment": "node"
     },
     "@dsh-plugin-multi-root-workspace/hosts": {
@@ -58,7 +59,7 @@
         "@dsh-plugin-multi-root-workspace/adapters",
         "@dsh-plugin-multi-root-workspace/hosts"
       ],
-      "environment": "universal"
+      "environment": "node"
     }
   }
 }

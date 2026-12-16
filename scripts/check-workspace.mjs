@@ -15,7 +15,7 @@ export const WORKSPACE_PACKAGES = Object.freeze([
   { directory: 'authority', name: '@dsh-plugin-multi-root-workspace/authority', exports: ['./owner', './follower'], dependencies: ['application', 'domain'] },
   { directory: 'execution', name: '@dsh-plugin-multi-root-workspace/execution', exports: ['./native', './enhanced', './runtime'], dependencies: ['application', 'domain'] },
   { directory: 'features', name: '@dsh-plugin-multi-root-workspace/features', exports: ['./files', './context', './worktrees', './review', './ops', './remote'], dependencies: ['application', 'domain'] },
-  { directory: 'adapters', name: '@dsh-plugin-multi-root-workspace/adapters', exports: ['./sqlite', './platform', './ipc', './dsh', './git', './ssh'], dependencies: ['application', 'domain'] },
+  { directory: 'adapters', name: '@dsh-plugin-multi-root-workspace/adapters', exports: ['./sqlite', './platform', './ipc', './dsh', './git', './ssh'], dependencies: ['application', 'domain'], externalDependencies: { '@deepseek-ai/node-addon-system': '0.1.2' } },
   { directory: 'hosts', name: '@dsh-plugin-multi-root-workspace/hosts', exports: ['./web', './desktop', './tui', './commands', './settings'], dependencies: ['application', 'domain'] },
   { directory: 'distribution', name: '@dsh-plugin-multi-root-workspace/distribution', exports: ['./bootstrap', './launcher', './client'], dependencies: ['application', 'domain', 'authority', 'execution', 'features', 'adapters', 'hosts'] },
 ])
@@ -58,6 +58,7 @@ export function validateWorkspace(root = REPO_ROOT, { requireRootCommands = true
   const directories = entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
   check(JSON.stringify(directories) === JSON.stringify(WORKSPACE_PACKAGES.map(item => item.directory).sort()), 'packages/ must contain exactly the eight frozen package directories')
 
+  const rootManifest = readManifest(join(root, 'package.json'))
   for (const item of WORKSPACE_PACKAGES) {
     const directory = join(root, 'packages', item.directory)
     const manifestPath = join(directory, 'package.json')
@@ -70,8 +71,16 @@ export function validateWorkspace(root = REPO_ROOT, { requireRootCommands = true
     check(manifest.private === true, `${item.name}: private must be true`)
     check(manifest.type === 'module', `${item.name}: type must be module`)
     check(typeof manifest.packageDocumentation === 'string' && manifest.packageDocumentation.trim().length > 0, `${item.name}: packageDocumentation must be a non-empty string`)
-    const expectedDependencies = Object.fromEntries(item.dependencies.map(name => [packageName(name), 'workspace:*']))
+    const expectedDependencies = {
+      ...Object.fromEntries(item.dependencies.map(name => [packageName(name), 'workspace:*'])),
+      ...(item.externalDependencies ?? {}),
+    }
     check(JSON.stringify(Object.entries(manifest.dependencies ?? {}).sort()) === JSON.stringify(Object.entries(expectedDependencies).sort()), `${item.name}: dependencies must match the frozen direction using workspace:*`)
+    for (const [dependency, version] of Object.entries(item.externalDependencies ?? {})) {
+      const rootPin = rootManifest?.devDependencies?.[dependency] ?? rootManifest?.peerDependencies?.[dependency]
+      check(typeof rootPin === 'string', `${item.name}: external dependency ${dependency} must be pinned by the root manifest`)
+      check(version === rootPin, `${item.name}: external dependency ${dependency} must match the root pin`)
+    }
     for (const field of ['devDependencies', 'peerDependencies', 'optionalDependencies']) {
       check(Object.keys(manifest[field] ?? {}).length === 0, `${item.name}: ${field} are forbidden in S6-0`)
     }
@@ -92,7 +101,6 @@ export function validateWorkspace(root = REPO_ROOT, { requireRootCommands = true
     }
   }
 
-  const rootManifest = readManifest(join(root, 'package.json'))
   if (baseline !== undefined) {
     for (const field of ['name', 'exports', 'files', 'main', 'types', 'dsh']) {
       check(JSON.stringify(rootManifest[field]) === JSON.stringify(baseline[field]), `root public ${field} must match the S6-0 baseline`)
@@ -105,7 +113,11 @@ export function validateWorkspace(root = REPO_ROOT, { requireRootCommands = true
     errors.push(...validateBoundaryRules(graph, rules))
     for (const item of WORKSPACE_PACKAGES) {
       const rule = rules.packages[item.name]
-      const expected = { productionRoots: ['src'], exports: item.exports, allows: item.dependencies.map(packageName), environment: ['authority', 'execution', 'adapters'].includes(item.directory) ? 'node' : 'universal' }
+      const expected = {
+        productionRoots: ['src'], exports: item.exports, allows: item.dependencies.map(packageName),
+        environment: ['authority', 'execution', 'adapters', 'distribution'].includes(item.directory) ? 'node' : 'universal',
+        ...(item.externalDependencies === undefined ? {} : { externalDependencies: Object.keys(item.externalDependencies) }),
+      }
       expected.allows = item.directory === 'distribution'
         ? ['domain', 'application', 'authority', 'execution', 'features', 'adapters', 'hosts'].map(packageName)
         : expected.allows

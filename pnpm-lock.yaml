@@ -706,6 +706,9 @@ importers:
 
   packages/adapters:
     dependencies:
+      '@deepseek-ai/node-addon-system':
+        specifier: 0.1.2
+        version: 0.1.2
       '@dsh-plugin-multi-root-workspace/application':
         specifier: workspace:*
         version: link:../application

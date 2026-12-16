@@ -1,0 +1,772 @@
+/**
+ * Real-SQLite + real identity.sqlite integration of Profile copy, rename and
+ * rebind. Each test creates a fresh Store registry group and Identity Index in
+ * temp directories; no database, lease or identity check is mocked. Windows is
+ * not supported by the SQLite adapter and the suite is skipped there.
+ */
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Budget, Lease, RegistryAggregate, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { Access, Hash, Id, Platform, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
+import { openSqliteStore, type SqliteRegistryStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import {
+  copyProfile,
+  planProfileCopy,
+  rebindProfile,
+  renameProfile,
+  verifyProfileBinding,
+  type ProfileContinuityPlan,
+  type ProfileCopyAvailability,
+  type ProfileCopyConfirmation,
+} from '../../packages/authority/src/profile.ts'
+
+const PLATFORM: Platform = process.platform as Platform
+
+function sha256(value: string): Hash {
+  return createHash('sha256').update(value).digest('hex') as Hash
+}
+
+function budget(): Budget {
+  return { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 20_000 }
+}
+
+class TestLease implements Lease {
+  readonly store: StoreId
+  private held = true
+
+  constructor(store: StoreId) {
+    this.store = store
+  }
+
+  assertHeld() {
+    return this.held ? ok(true as const) : fail('lease-lost', 'the test lease is no longer held')
+  }
+
+  async dispose(): Promise<void> {
+    this.held = false
+  }
+}
+
+interface StoreHandle {
+  store: SqliteRegistryStore
+  lease: TestLease
+  gen: U64
+}
+
+let base: string
+let handles: StoreHandle[]
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'mrw-profile-'))
+  handles = []
+})
+
+afterEach(async () => {
+  await Promise.allSettled(handles.map(handle => handle.store.dispose()))
+  rmSync(base, { recursive: true, force: true })
+})
+
+async function openStore(storeId: string, directory: string, identityDirectory: string): Promise<StoreHandle> {
+  const opened = await openSqliteStore({
+    store: storeId as StoreId,
+    directory,
+    identityDirectory,
+    resolveProof: () => undefined,
+  })
+  if (!opened.ok) throw new Error(`openSqliteStore failed: ${opened.error.code}: ${opened.error.message}`)
+  const lease = new TestLease(storeId as StoreId)
+  const recovered = await opened.value.recover(lease, budget())
+  if (!recovered.ok) throw new Error(`recover failed: ${recovered.error.code}: ${recovered.error.message}`)
+  const handle: StoreHandle = { store: opened.value, lease, gen: recovered.value.gen }
+  handles.push(handle)
+  return handle
+}
+
+function physicalAnchor(canonical: string) {
+  return {
+    platform: PLATFORM,
+    proofKind: 'apfs-fileid',
+    format: 'apfs-fileid-v1',
+    method: 'fstatat',
+    version: '1',
+    canonical,
+    volume: 'a'.repeat(64) as Hash,
+    object: 'b'.repeat(64) as Hash,
+    reuse: 'c'.repeat(64) as Hash,
+  }
+}
+
+const PRIMARY = '/work/primary'
+const SOURCE_STORE = 'store-source' as StoreId
+const PROFILE_A = 'profile-a' as Id
+const LOCATOR_A = sha256('/profiles/source')
+const ANCHOR_A = sha256('/anchors/source')
+const CONFIRMED_LOCATOR = sha256('/profiles/confirmed')
+const CONFIRMED_ANCHOR = sha256('/anchors/confirmed')
+
+async function seedMember(
+  handle: StoreHandle,
+  options: Readonly<{
+    memberId: string
+    spelling: string
+    access: Access
+    position: number
+    legacy?: boolean
+    alias?: string
+    aliasId?: string
+    skillsEnabled?: boolean
+  }>,
+): Promise<void> {
+  const key = { store: handle.store.store, primarySpelling: PRIMARY }
+  const canonical = options.spelling
+  const physical = physicalAnchor(canonical)
+  const verified = options.legacy !== true
+  const anchor = verified
+    ? { kind: 'verified' as const, canonical, volume: physical.volume, object: physical.object, reuse: physical.reuse }
+    : { kind: 'pending-record' as const, canonical }
+  const rootRef = `root-${options.memberId}` as Id
+  const result = await handle.store.mutate(handle.lease, handle.gen, (tx: RegistryTransaction) => {
+    tx.ensureWorkspace(key)
+    tx.setLegacyChecked(key, true)
+    tx.putRoot({ root: { ref: rootRef, anchor }, proofKind: verified ? 'apfs-fileid' : 'legacy', physical: verified ? physical : null })
+    tx.putMembership({
+      key,
+      memberId: options.memberId as Id,
+      rootRef,
+      spelling: options.spelling,
+      ...(options.alias === undefined ? {} : { alias: options.alias }),
+      ...(options.aliasId === undefined ? {} : { aliasId: options.aliasId }),
+      addedAt: '2026-01-01T00:00:00.000Z',
+      position: options.position,
+      skillsEnabled: options.skillsEnabled ?? false,
+    })
+    tx.putGrant({
+      key,
+      memberId: options.memberId as Id,
+      rootRef,
+      access: options.access,
+      canonical,
+      anchor,
+      grantEpoch: '1' as U64,
+      availabilityEpoch: '1' as U64,
+      incarnation: `inc-${options.memberId}` as Id,
+    })
+    return ok(null)
+  }, budget())
+  if (!result.ok) throw new Error(`seed failed: ${result.error.code}: ${result.error.message}`)
+}
+
+async function seedRemoteGrant(handle: StoreHandle): Promise<void> {
+  const key = { store: handle.store.store, primarySpelling: PRIMARY }
+  const result = await handle.store.mutate(handle.lease, handle.gen, (tx: RegistryTransaction) => {
+    tx.putRemoteGrant({
+      key,
+      environmentId: 'build-01' as Id,
+      rootId: 'app' as Id,
+      digest: 'd'.repeat(64) as Hash,
+      incarnation: 'remote-inc-1' as Id,
+      target: '{"kind":"path","v":1,"value":"/work/app"}',
+      actions: ['read'],
+      state: 'registered',
+    })
+    return ok(null)
+  }, budget())
+  if (!result.ok) throw new Error(`remote seed failed: ${result.error.code}: ${result.error.message}`)
+}
+
+function availabilityFor(aggregate: RegistryAggregate): ProfileCopyAvailability {
+  const spelling = aggregate.aggregate.membership.spelling
+  if (spelling === '/data/missing') return 'missing'
+  if (spelling === '/data/redirected') return 'redirected'
+  return 'available'
+}
+
+async function setupSource(): Promise<Readonly<{
+  identityDirectory: string
+  source: StoreHandle
+  availability: (aggregate: RegistryAggregate) => ProfileCopyAvailability
+}>> {
+  const identityDirectory = join(base, 'identity')
+  const source = await openStore(SOURCE_STORE, join(base, 'source'), identityDirectory)
+  const epoch = await source.store.mutate(source.lease, source.gen, (tx: RegistryTransaction) => {
+    tx.setBindingEpoch('1' as U64)
+    return ok(null)
+  }, budget())
+  expect(epoch.ok).toBe(true)
+  const bound = source.store.identity.bind({
+    profile: PROFILE_A,
+    locator: LOCATOR_A,
+    anchor: ANCHOR_A,
+    store: SOURCE_STORE,
+    epoch: '1' as U64,
+    phase: 'active',
+    sourceStore: null,
+    operation: null,
+  })
+  expect(bound.ok).toBe(true)
+  await seedMember(source, { memberId: 'm-keep', spelling: '/data/keep', access: 'read-only', position: 0, alias: 'Keep', aliasId: 'keep-root', skillsEnabled: true })
+  await seedMember(source, { memberId: 'm-write', spelling: '/data/write', access: 'read-write', position: 1 })
+  await seedMember(source, { memberId: 'm-inherit', spelling: '/data/inherit', access: 'inherit', position: 2 })
+  await seedMember(source, { memberId: 'm-missing', spelling: '/data/missing', access: 'read-write', position: 3 })
+  await seedMember(source, { memberId: 'm-redirected', spelling: '/data/redirected', access: 'inherit', position: 4 })
+  await seedMember(source, { memberId: 'm-legacy', spelling: '/data/legacy', access: 'inherit', position: 5, legacy: true })
+  await seedRemoteGrant(source)
+  return { identityDirectory, source, availability: availabilityFor }
+}
+
+function renamePlan(over: Partial<ProfileContinuityPlan> & Pick<ProfileContinuityPlan, 'fromEpoch' | 'oldLocator' | 'newLocator' | 'oldAnchor' | 'newAnchor'>): ProfileContinuityPlan {
+  return {
+    plan: 'plan-rebind-1' as Id,
+    token: 'rebind-confirmation-secret',
+    oldLocatorExited: true,
+    exitProof: sha256('old-locator-exit-evidence'),
+    continuityProof: sha256('identity-continuity-evidence'),
+    ...over,
+  }
+}
+
+describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sqlite and Store', () => {
+  it('copies only eligible local grants with least privilege and carries no remote or runtime authority', async () => {
+    const { identityDirectory, source, availability } = await setupSource()
+    const target = await openStore('store-copy', join(base, 'copy'), identityDirectory)
+    // A fresh Store starts at binding epoch 1, matching the first Profile binding epoch.
+    expect(target.store.info(target.lease)).toMatchObject({ ok: true, value: { bindingEpoch: '1' } })
+    const targetLocator = sha256('/profiles/copy')
+    const targetAnchor = sha256('/anchors/copy')
+    const result = await copyProfile({
+      op: 'op-copy-1' as Id,
+      profile: PROFILE_A,
+      sourceStore: source.store,
+      sourceLease: source.lease,
+      sourceBudget: budget(),
+      targetStore: target.store,
+      targetLease: target.lease,
+      targetBudget: budget(),
+      targetProfile: 'profile-b' as Id,
+      targetLocator,
+      targetAnchor,
+      targetRun: 'run-copy' as Id,
+      targetEpoch: '1' as U64,
+      availability,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const outcome = result.value
+    expect(outcome).toMatchObject({
+      confirmed: false,
+      accessDowngraded: true,
+      sourceStore: SOURCE_STORE,
+      skippedRemoteGrants: 1,
+      profile: { id: 'profile-b', store: 'store-copy', bindingEpoch: '1', anchor: targetAnchor, run: 'run-copy' },
+      binding: {
+        profile: 'profile-b',
+        locator: targetLocator,
+        anchor: targetAnchor,
+        store: 'store-copy',
+        epoch: '1',
+        phase: 'active',
+        sourceStore: SOURCE_STORE,
+        operation: 'op-copy-1',
+      },
+    })
+    expect(outcome.copied.map(member => [member.memberId, member.sourceAccess, member.access])).toEqual([
+      ['m-keep', 'read-only', 'read-only'],
+      ['m-write', 'read-write', 'read-only'],
+      ['m-inherit', 'inherit', 'read-only'],
+    ])
+    expect(outcome.skipped.map(member => [member.memberId, member.reason])).toEqual([
+      ['m-missing', 'missing'],
+      ['m-redirected', 'redirected'],
+      ['m-legacy', 'legacy-unconfirmed'],
+    ])
+
+    const targetSnapshot = target.store.snapshot(target.lease)
+    expect(targetSnapshot.ok).toBe(true)
+    if (!targetSnapshot.ok) return
+    expect(targetSnapshot.value.remoteGrants).toEqual([])
+    expect(targetSnapshot.value.hostRuns).toEqual([])
+    expect(targetSnapshot.value.workspaces.map(row => [row.key.primarySpelling, row.legacyChecked])).toEqual([[PRIMARY, true]])
+    expect(targetSnapshot.value.aggregates).toHaveLength(3)
+    for (const aggregate of targetSnapshot.value.aggregates) {
+      expect(aggregate.aggregate.grant.access).toBe('read-only')
+      expect(aggregate.aggregate.root.anchor.kind).toBe('verified')
+      expect(aggregate.proofKind).toBe('apfs-fileid')
+      expect(aggregate.physical).not.toBeNull()
+      expect(aggregate.aggregate.grant.incarnation).toMatch(/^copy-grant-[0-9a-f]{32}$/)
+      expect(aggregate.aggregate.root.ref).toMatch(/^copy-root-[0-9a-f]{32}$/)
+    }
+    const kept = targetSnapshot.value.aggregates.find(aggregate => aggregate.aggregate.membership.memberId === ('m-keep' as Id))!
+    expect(kept.aggregate.membership).toMatchObject({ spelling: '/data/keep', alias: 'Keep', aliasId: 'keep-root', skillsEnabled: true, addedAt: '2026-01-01T00:00:00.000Z' })
+    const targetMeta = target.store.info(target.lease)
+    expect(targetMeta.ok).toBe(true)
+    if (targetMeta.ok) expect(targetMeta.value.bindingEpoch).toBe('1')
+
+    // The source Profile, its grants and its active binding are untouched.
+    const sourceBinding = source.store.identity.binding(PROFILE_A)
+    expect(sourceBinding.ok).toBe(true)
+    if (sourceBinding.ok) expect(sourceBinding.value).toMatchObject({ phase: 'active', epoch: '1', locator: LOCATOR_A, store: SOURCE_STORE })
+    const sourceSnapshot = source.store.snapshot(source.lease)
+    expect(sourceSnapshot.ok).toBe(true)
+    if (sourceSnapshot.ok) {
+      expect(sourceSnapshot.value.aggregates).toHaveLength(6)
+      expect(sourceSnapshot.value.remoteGrants).toHaveLength(1)
+    }
+  })
+
+  it('refuses a duplicate Profile, Store, locator or anchor reservation and copies never share a Store', async () => {
+    const { identityDirectory, source, availability } = await setupSource()
+    const target = await openStore('store-copy', join(base, 'copy'), identityDirectory)
+    const copyOnce = (over: Partial<Parameters<typeof copyProfile>[0]> = {}) => copyProfile({
+      op: 'op-copy-1' as Id,
+      profile: PROFILE_A,
+      sourceStore: source.store,
+      sourceLease: source.lease,
+      sourceBudget: budget(),
+      targetStore: target.store,
+      targetLease: target.lease,
+      targetBudget: budget(),
+      targetProfile: 'profile-b' as Id,
+      targetLocator: sha256('/profiles/copy'),
+      targetAnchor: sha256('/anchors/copy'),
+      targetRun: 'run-copy' as Id,
+      targetEpoch: '1' as U64,
+      availability,
+      ...over,
+    })
+    expect((await copyOnce()).ok).toBe(true)
+
+    // Same target Profile already active: refused without touching the rows.
+    const duplicateProfile = await copyOnce({ op: 'op-copy-2' as Id, targetLocator: sha256('/profiles/copy-2'), targetAnchor: sha256('/anchors/copy-2') })
+    expect(duplicateProfile.ok).toBe(false)
+    if (!duplicateProfile.ok) expect(duplicateProfile.error.code).toBe('profile-copy-conflict')
+
+    // Target Store already bound to another Profile: refused.
+    const occupiedStore = await copyOnce({
+      op: 'op-copy-3' as Id,
+      targetProfile: 'profile-c' as Id,
+      targetLocator: sha256('/profiles/copy-3'),
+      targetAnchor: sha256('/anchors/copy-3'),
+    })
+    expect(occupiedStore.ok).toBe(false)
+    if (!occupiedStore.ok) expect(occupiedStore.error.code).toBe('profile-copy-conflict')
+
+    // A locator already bound to another Profile is refused by the identity index.
+    const freshTarget = await openStore('store-copy-locator', join(base, 'copy-locator'), identityDirectory)
+    const duplicateLocator = await copyOnce({
+      op: 'op-copy-4' as Id,
+      targetStore: freshTarget.store,
+      targetLease: freshTarget.lease,
+      targetProfile: 'profile-d' as Id,
+      targetLocator: sha256('/profiles/copy'),
+      targetAnchor: sha256('/anchors/copy-d'),
+    })
+    expect(duplicateLocator.ok).toBe(false)
+    if (!duplicateLocator.ok) expect(duplicateLocator.error.code).toBe('profile-copy-conflict')
+    const freshSnapshot = freshTarget.store.snapshot(freshTarget.lease)
+    expect(freshSnapshot.ok).toBe(true)
+    if (freshSnapshot.ok) {
+      expect(freshSnapshot.value.workspaces).toEqual([])
+      expect(freshSnapshot.value.aggregates).toEqual([])
+    }
+    expect(freshTarget.store.identity.binding('profile-d' as Id)).toMatchObject({ ok: true, value: null })
+
+    // A copy may never reuse the source Store as a duplicate authority core.
+    const sameStore = await copyProfile({
+      op: 'op-copy-5' as Id,
+      profile: PROFILE_A,
+      sourceStore: source.store,
+      sourceLease: source.lease,
+      sourceBudget: budget(),
+      targetStore: source.store,
+      targetLease: source.lease,
+      targetBudget: budget(),
+      targetProfile: 'profile-e' as Id,
+      targetLocator: sha256('/profiles/copy-e'),
+      targetAnchor: sha256('/anchors/copy-e'),
+      targetRun: 'run-copy-e' as Id,
+      targetEpoch: '1' as U64,
+      availability,
+    })
+    expect(sameStore.ok).toBe(false)
+    if (!sameStore.ok) expect(sameStore.error.code).toBe('profile-copy-conflict')
+
+    // Unknown source Profile and an unsealed source migration are refused.
+    const missing = await copyOnce({ op: 'op-copy-6' as Id, profile: 'profile-missing' as Id })
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.error.code).toBe('profile-not-found')
+    const pendingMigration = await copyOnce({
+      op: 'op-copy-7' as Id,
+      targetProfile: 'profile-f' as Id,
+      targetLocator: sha256('/profiles/copy-f'),
+      targetAnchor: sha256('/anchors/copy-f'),
+      sourceMigration: { op: 'op-mig' as Id, sourceDigest: sha256('legacy'), sourceRev: null, stage: 'pending', cursor: null, evidenceDigest: null },
+    })
+    expect(pendingMigration.ok).toBe(false)
+    if (!pendingMigration.ok) expect(pendingMigration.error.code).toBe('migration-pending')
+  })
+
+  it('requires a confirmation bound to the source revision and selection to preserve write access', async () => {
+    const { identityDirectory, source, availability } = await setupSource()
+    const plan = planProfileCopy({
+      profile: PROFILE_A,
+      sourceStore: source.store,
+      sourceLease: source.lease,
+      targetProfile: 'profile-c' as Id,
+      targetStore: 'store-confirmed' as StoreId,
+      targetLocator: CONFIRMED_LOCATOR,
+      targetAnchor: CONFIRMED_ANCHOR,
+      availability,
+    })
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    expect(plan.value.sourceRevision).toBe('0')
+    expect(plan.value.selected.map(member => [member.memberId, member.access])).toEqual([
+      ['m-inherit', 'inherit'],
+      ['m-keep', 'read-only'],
+      ['m-write', 'read-write'],
+    ])
+    expect(plan.value.skipped).toHaveLength(3)
+    expect(plan.value.skippedRemoteGrants).toBe(1)
+    expect(plan.value.selectionDigest).toMatch(/^[0-9a-f]{64}$/)
+
+    const target = await openStore('store-confirmed', join(base, 'confirmed'), identityDirectory)
+    const copy = (confirmation: ProfileCopyConfirmation) => copyProfile({
+      op: 'op-copy-confirmed' as Id,
+      profile: PROFILE_A,
+      sourceStore: source.store,
+      sourceLease: source.lease,
+      sourceBudget: budget(),
+      targetStore: target.store,
+      targetLease: target.lease,
+      targetBudget: budget(),
+      targetProfile: 'profile-c' as Id,
+      targetLocator: CONFIRMED_LOCATOR,
+      targetAnchor: CONFIRMED_ANCHOR,
+      targetRun: 'run-confirmed' as Id,
+      targetEpoch: '1' as U64,
+      availability,
+      confirmation,
+    })
+    const baseConfirmation: ProfileCopyConfirmation = {
+      plan: 'plan-copy-confirmed' as Id,
+      token: 'copy-confirmation-secret',
+      sourceRev: plan.value.sourceRevision,
+      selectionDigest: plan.value.selectionDigest,
+    }
+    const wrongSelection = await copy({ ...baseConfirmation, selectionDigest: '0'.repeat(64) as Hash })
+    expect(wrongSelection.ok).toBe(false)
+    if (!wrongSelection.ok) expect(wrongSelection.error.code).toBe('confirmation-invalid')
+    const stale = await copy({ ...baseConfirmation, sourceRev: '9' as U64 })
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.error.code).toBe('profile-copy-stale')
+    expect((await target.store.snapshot(target.lease)).ok).toBe(true)
+
+    const confirmed = await copy(baseConfirmation)
+    expect(confirmed.ok).toBe(true)
+    if (!confirmed.ok) return
+    expect(confirmed.value).toMatchObject({ confirmed: true, accessDowngraded: false, selectionDigest: plan.value.selectionDigest })
+    expect(confirmed.value.copied.map(member => [member.memberId, member.sourceAccess, member.access])).toEqual([
+      ['m-keep', 'read-only', 'read-only'],
+      ['m-write', 'read-write', 'read-write'],
+      ['m-inherit', 'inherit', 'inherit'],
+    ])
+    const targetSnapshot = target.store.snapshot(target.lease)
+    expect(targetSnapshot.ok).toBe(true)
+    if (targetSnapshot.ok) {
+      const access = new Map(targetSnapshot.value.aggregates.map(aggregate => [aggregate.aggregate.membership.memberId, aggregate.aggregate.grant.access] as const))
+      expect(access.get('m-write' as Id)).toBe('read-write')
+      expect(access.get('m-inherit' as Id)).toBe('inherit')
+      expect(access.get('m-keep' as Id)).toBe('read-only')
+    }
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real identity.sqlite and Store', () => {
+  it('renames the locator by advancing the binding epoch and rejects the retired epoch', async () => {
+    const { source } = await setupSource()
+    const newLocator = sha256('/profiles/source-renamed')
+    const plan = renamePlan({
+      plan: 'plan-rename-1' as Id,
+      fromEpoch: '1' as U64,
+      oldLocator: LOCATOR_A,
+      newLocator,
+      oldAnchor: ANCHOR_A,
+      newAnchor: ANCHOR_A,
+    })
+    const renamed = await renameProfile({
+      profile: PROFILE_A,
+      op: 'op-rename-1' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator,
+      plan,
+    })
+    expect(renamed.ok).toBe(true)
+    if (!renamed.ok) return
+    expect(renamed.value).toMatchObject({
+      kind: 'rename',
+      idempotent: false,
+      retiredEpoch: '1',
+      newEpoch: '2',
+      previous: { locator: LOCATOR_A, anchor: ANCHOR_A, epoch: '1' },
+      binding: {
+        profile: PROFILE_A,
+        locator: newLocator,
+        anchor: ANCHOR_A,
+        store: SOURCE_STORE,
+        epoch: '2',
+        phase: 'active',
+        operation: 'op-rename-1',
+      },
+      evidence: { plan: 'plan-rename-1', oldLocator: LOCATOR_A, newLocator, oldAnchor: ANCHOR_A, newAnchor: ANCHOR_A },
+    })
+    expect(renamed.value.evidence.tokenDigest).toBe(sha256('rebind-confirmation-secret'))
+    const meta = source.store.info(source.lease)
+    expect(meta.ok).toBe(true)
+    if (meta.ok) expect(meta.value.bindingEpoch).toBe('2')
+
+    // Old-epoch requests fail binding-stale; the new epoch is accepted.
+    const oldEpoch = verifyProfileBinding({ binding: renamed.value.binding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '1' as U64 })
+    expect(oldEpoch.ok).toBe(false)
+    if (!oldEpoch.ok) expect(oldEpoch.error.code).toBe('binding-stale')
+    const newEpoch = verifyProfileBinding({ binding: renamed.value.binding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '2' as U64 })
+    expect(newEpoch.ok).toBe(true)
+
+    // Repeating the same operation is idempotent; a different operation with the stale plan is refused.
+    const replay = await renameProfile({
+      profile: PROFILE_A,
+      op: 'op-rename-1' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator,
+      plan,
+    })
+    expect(replay.ok).toBe(true)
+    if (replay.ok) expect(replay.value).toMatchObject({ idempotent: true, newEpoch: '2' })
+    const stalePlan = await renameProfile({
+      profile: PROFILE_A,
+      op: 'op-rename-2' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator,
+      plan,
+    })
+    expect(stalePlan.ok).toBe(false)
+    if (!stalePlan.ok) expect(stalePlan.error.code).toBe('profile-rebind-plan-invalid')
+    expect(source.store.info(source.lease)).toMatchObject({ ok: true, value: { bindingEpoch: '2' } })
+    // Rename never changes the Store grants.
+    const snapshot = source.store.snapshot(source.lease)
+    expect(snapshot.ok).toBe(true)
+    if (snapshot.ok) expect(snapshot.value.aggregates).toHaveLength(6)
+  })
+
+  it('requires an explicit exit and continuity plan before renaming', async () => {
+    const { source } = await setupSource()
+    const newLocator = sha256('/profiles/source-renamed')
+    const basePlan = renamePlan({
+      plan: 'plan-rename-exit' as Id,
+      fromEpoch: '1' as U64,
+      oldLocator: LOCATOR_A,
+      newLocator,
+      oldAnchor: ANCHOR_A,
+      newAnchor: ANCHOR_A,
+    })
+    const exitless = { ...basePlan }
+    const mutableExit = exitless as { oldLocatorExited: boolean }
+    mutableExit.oldLocatorExited = false
+    const noExit = await renameProfile({
+      profile: PROFILE_A,
+      op: 'op-rename-exit' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator,
+      plan: exitless,
+    })
+    expect(noExit.ok).toBe(false)
+    if (!noExit.ok) expect(noExit.error.code).toBe('profile-rebind-plan-invalid')
+    const wrongBinding = await renameProfile({
+      profile: PROFILE_A,
+      op: 'op-rename-exit' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator,
+      plan: { ...basePlan, oldLocator: sha256('/profiles/other') },
+    })
+    expect(wrongBinding.ok).toBe(false)
+    if (!wrongBinding.ok) expect(wrongBinding.error.code).toBe('profile-rebind-plan-invalid')
+    const changedAnchorInRename = await renameProfile({
+      profile: PROFILE_A,
+      op: 'op-rename-exit' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator,
+      plan: { ...basePlan, newAnchor: sha256('/anchors/changed') },
+    })
+    expect(changedAnchorInRename.ok).toBe(false)
+    if (!changedAnchorInRename.ok) expect(changedAnchorInRename.error.code).toBe('profile-rebind-plan-invalid')
+    // Nothing moved: the old epoch is still active and the Store epoch unchanged.
+    expect(source.store.info(source.lease)).toMatchObject({ ok: true, value: { bindingEpoch: '1' } })
+    const binding = source.store.identity.binding(PROFILE_A)
+    expect(binding).toMatchObject({ ok: true, value: { phase: 'active', epoch: '1', locator: LOCATOR_A } })
+    expect(verifyProfileBinding({ binding: binding.ok ? binding.value : null, profile: PROFILE_A, store: SOURCE_STORE, epoch: '1' as U64 }).ok).toBe(true)
+  })
+
+  it('rebinds the anchor, retires the old epoch and converges an interrupted rebinding', async () => {
+    const { source } = await setupSource()
+    const movedLocator = sha256('/profiles/moved')
+    const movedAnchor = sha256('/anchors/moved')
+    const firstPlan = renamePlan({
+      plan: 'plan-rebind-1' as Id,
+      fromEpoch: '1' as U64,
+      oldLocator: LOCATOR_A,
+      newLocator: movedLocator,
+      oldAnchor: ANCHOR_A,
+      newAnchor: movedAnchor,
+    })
+    const rebound = await rebindProfile({
+      profile: PROFILE_A,
+      op: 'op-rebind-1' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator: movedLocator,
+      newAnchor: movedAnchor,
+      plan: firstPlan,
+    })
+    expect(rebound.ok).toBe(true)
+    if (!rebound.ok) return
+    expect(rebound.value).toMatchObject({
+      kind: 'rebind',
+      idempotent: false,
+      retiredEpoch: '1',
+      newEpoch: '2',
+      binding: { locator: movedLocator, anchor: movedAnchor, epoch: '2', phase: 'active', operation: 'op-rebind-1' },
+    })
+    const oldEpoch = verifyProfileBinding({ binding: rebound.value.binding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '1' as U64 })
+    expect(oldEpoch.ok).toBe(false)
+    if (!oldEpoch.ok) expect(oldEpoch.error.code).toBe('binding-stale')
+
+    // Simulate a crash after the Index moved to rebinding and before the Store epoch advanced.
+    const secondLocator = sha256('/profiles/moved-2')
+    const secondAnchor = sha256('/anchors/moved-2')
+    const op2 = 'op-rebind-resume' as Id
+    const reserved = source.store.identity.update({
+      ...rebound.value.binding,
+      phase: 'rebinding',
+      operation: op2,
+    })
+    expect(reserved.ok).toBe(true)
+    const reservedBinding = reserved.ok ? reserved.value : rebound.value.binding
+    const interrupted = verifyProfileBinding({ binding: reservedBinding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '2' as U64 })
+    expect(interrupted.ok).toBe(false)
+    if (!interrupted.ok) expect(interrupted.error.code).toBe('binding-stale')
+
+    const secondPlan = renamePlan({
+      plan: 'plan-rebind-2' as Id,
+      fromEpoch: '2' as U64,
+      oldLocator: movedLocator,
+      newLocator: secondLocator,
+      oldAnchor: movedAnchor,
+      newAnchor: secondAnchor,
+    })
+    const otherOperation = await rebindProfile({
+      profile: PROFILE_A,
+      op: 'op-rebind-other' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator: secondLocator,
+      newAnchor: secondAnchor,
+      plan: secondPlan,
+    })
+    expect(otherOperation.ok).toBe(false)
+    if (!otherOperation.ok) expect(otherOperation.error.code).toBe('profile-rebind-in-progress')
+    const resumed = await rebindProfile({
+      profile: PROFILE_A,
+      op: op2,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator: secondLocator,
+      newAnchor: secondAnchor,
+      plan: secondPlan,
+    })
+    expect(resumed.ok).toBe(true)
+    if (!resumed.ok) return
+    expect(resumed.value).toMatchObject({
+      idempotent: false,
+      newEpoch: '3',
+      binding: { locator: secondLocator, anchor: secondAnchor, epoch: '3', phase: 'active', operation: 'op-rebind-resume' },
+    })
+    expect(source.store.info(source.lease)).toMatchObject({ ok: true, value: { bindingEpoch: '3' } })
+    // The retired epoch 2 is rejected; epoch 3 is accepted.
+    const retired = verifyProfileBinding({ binding: resumed.value.binding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '2' as U64 })
+    expect(retired.ok).toBe(false)
+    if (!retired.ok) expect(retired.error.code).toBe('binding-stale')
+    expect(verifyProfileBinding({ binding: resumed.value.binding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '3' as U64 }).ok).toBe(true)
+  })
+
+  it('refuses a rebind to a locator already bound to another Profile and stays fail-closed', async () => {
+    const { identityDirectory, source, availability } = await setupSource()
+    const target = await openStore('store-other', join(base, 'other'), identityDirectory)
+    const otherLocator = sha256('/profiles/other')
+    const otherAnchor = sha256('/anchors/other')
+    const copied = await copyProfile({
+      op: 'op-copy-other' as Id,
+      profile: PROFILE_A,
+      sourceStore: source.store,
+      sourceLease: source.lease,
+      sourceBudget: budget(),
+      targetStore: target.store,
+      targetLease: target.lease,
+      targetBudget: budget(),
+      targetProfile: 'profile-other' as Id,
+      targetLocator: otherLocator,
+      targetAnchor: otherAnchor,
+      targetRun: 'run-other' as Id,
+      targetEpoch: '1' as U64,
+      availability,
+    })
+    expect(copied.ok).toBe(true)
+
+    const plan = renamePlan({
+      plan: 'plan-rebind-conflict' as Id,
+      fromEpoch: '1' as U64,
+      oldLocator: LOCATOR_A,
+      newLocator: otherLocator,
+      oldAnchor: ANCHOR_A,
+      newAnchor: sha256('/anchors/other-copy'),
+    })
+    const conflict = await rebindProfile({
+      profile: PROFILE_A,
+      op: 'op-rebind-conflict' as Id,
+      store: source.store,
+      lease: source.lease,
+      budget: budget(),
+      newLocator: otherLocator,
+      newAnchor: sha256('/anchors/other-copy'),
+      plan,
+    })
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.error.code).toBe('profile-rebind-conflict')
+    // The binding remains rebinding (old connections retired) and the new epoch is not published.
+    const binding = source.store.identity.binding(PROFILE_A)
+    expect(binding).toMatchObject({ ok: true, value: { phase: 'rebinding', operation: 'op-rebind-conflict', locator: LOCATOR_A, epoch: '1' } })
+    if (binding.ok && binding.value !== null) {
+      const old = verifyProfileBinding({ binding: binding.value, profile: PROFILE_A, store: SOURCE_STORE, epoch: '1' as U64 })
+      expect(old.ok).toBe(false)
+      if (!old.ok) expect(old.error.code).toBe('binding-stale')
+    }
+    expect(source.store.info(source.lease)).toMatchObject({ ok: true, value: { bindingEpoch: '2' } })
+  })
+})

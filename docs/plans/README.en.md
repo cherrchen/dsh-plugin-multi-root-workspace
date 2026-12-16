@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-15
-source_sha256: 39dadc0096c5057189cd88681d908d47c380e3bda3818d6db6f67371b28c4b6b
+date: 2026-12-16
+source_sha256: 4fc2205f742e92bd514306ba36d4652a269172b0e5c77013416e17323f8f9059
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress: S6-0 and S6-1 are accepted and closed (S6-1 is PASS WITH LIMITATIONS; see the [final remediation and closure report](../reports/2026-12-15-stage-6-remediation.md)); S6-2 has not started, with entry baseline `30325321` and requires separate maintainer authorization.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress: S6-0 and S6-1 are accepted and closed (S6-1 is PASS WITH LIMITATIONS; see the [final remediation and closure report](../reports/2026-12-15-stage-6-remediation.md)); the S6-2 candidate implementation and local stage verification are complete and await independent review and maintainer acceptance, with entry baseline `30325321`; see the [stage report](../reports/2026-12-16-stage-6-authority-storage-acceptance.md) and [stage plan](./active/2026-12-16-stage-6-authority-storage-plan.md); S6-3 has not started and requires separate maintainer authorization.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -30,6 +30,7 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
+- [Stage 6 S6-2 Authority and storage implementation plan](./active/2026-12-16-stage-6-authority-storage-plan.md)
 
 active:
 

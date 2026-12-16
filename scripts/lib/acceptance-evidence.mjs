@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
+import { VERIFICATION_CLASSES } from './acceptance-migration.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -9,6 +10,7 @@ export const EVIDENCE_SCHEMA = 1
 export const DEFAULT_RUNS = '.engineering/acceptance/runs'
 export const MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
 export const MAX_INDEX_BYTES = 16 * 1024 * 1024
+const COVERING_CLASSES = VERIFICATION_CLASSES.filter(value => value !== 'shared-logic')
 const SHA = /^[0-9a-f]{40}$/u
 const DIGEST = /^[0-9a-f]{64}$/u
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
@@ -108,7 +110,7 @@ function runtimeIdentity(runtime) {
 }
 
 function combinationKey(run) {
-  return stable([run?.caseId, run?.targetId, run?.specCommit, run?.testedCommit, run?.stage, canonicalAxes(run?.axes), runtimeIdentity(run?.runtime)])
+  return stable([run?.caseId, run?.targetId, run?.specCommit, run?.testedCommit, run?.stage, run?.verificationClass, canonicalAxes(run?.axes), runtimeIdentity(run?.runtime)])
 }
 
 function assertionResultOf(run) {
@@ -137,6 +139,17 @@ function validateSpecCommit(root, specCommit) {
   if (untracked.stdout.trim() !== '') fail('specCommit does not match the current acceptance specification')
 }
 
+function testedCommitTree(root, testedCommit) {
+  if (!SHA.test(testedCommit)) fail('testedCommit must be a full lowercase commit SHA')
+  const objectType = spawnSync('git', ['-C', root, 'cat-file', '-t', testedCommit], { encoding: 'utf8', timeout: 10_000 })
+  if (objectType.error || objectType.status !== 0 || objectType.stdout.trim() !== 'commit') fail('testedCommit must name a real commit in the repository')
+  const resolved = spawnSync('git', ['-C', root, 'rev-parse', '--verify', '--quiet', testedCommit + '^{commit}'], { encoding: 'utf8', timeout: 10_000 })
+  if (resolved.error || resolved.status !== 0 || resolved.stdout.trim() !== testedCommit) fail('testedCommit must name an unambiguous commit object in the repository')
+  const tree = spawnSync('git', ['-C', root, 'rev-parse', '--verify', '--quiet', testedCommit + '^{tree}'], { encoding: 'utf8', timeout: 10_000 })
+  if (tree.error || tree.status !== 0 || !SHA.test(tree.stdout.trim())) fail('testedCommit tree cannot be resolved in the repository')
+  return tree.stdout.trim()
+}
+
 function validateIdentity(run, item, root) {
   validateSpecCommit(root, run.specCommit)
   if (!STAGES.includes(run.stage) || run.stage === '5f') fail('stage is not runtime evidence for this case')
@@ -146,9 +159,15 @@ function validateIdentity(run, item, root) {
   if (STAGES.indexOf(run.stage) < STAGES.indexOf(requiredStage)) fail('run stage precedes the case implementation stage')
   const runtime = run.runtime
   if (!object(runtime) || ![runtime.hostRun, runtime.cpuArch, runtime.build, runtime.variant].every(text)) fail('missing runtime identity')
+  const expectedTree = testedCommitTree(root, run.testedCommit)
+  if (!text(runtime.testedTree) || !SHA.test(runtime.testedTree)) fail('missing runtime tree identity: runtime.testedTree must be the tested commit tree')
+  if (runtime.testedTree !== expectedTree) fail('runtime.testedTree does not match testedCommit tree')
   if (Object.hasOwn(runtime, 'artifactSha256')) {
     if (!DIGEST.test(runtime.artifactSha256) || Object.hasOwn(runtime, 'nonArtifactReason')) fail('invalid artifact identity')
+    if (runtime.artifactSourceCommit !== run.testedCommit) fail('runtime.artifactSourceCommit must equal testedCommit')
+    if (runtime.artifactSourceTree !== expectedTree) fail('runtime.artifactSourceTree must equal testedCommit tree')
   } else {
+    if (Object.hasOwn(runtime, 'artifactSourceCommit') || Object.hasOwn(runtime, 'artifactSourceTree')) fail('artifact source identity requires an artifact digest')
     if (!text(runtime.nonArtifactReason)) fail('artifact digest or non-artifact basis required')
     if (item.evidence.requirements?.includes('artifact') || item.evidence.level === 'packed') fail('artifact digest is required for this case')
   }
@@ -186,10 +205,11 @@ function validateCombination(run, item, certification, model, root) {
 
 function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false } = {}) {
   if (!object(run) || run.schema !== EVIDENCE_SCHEMA) fail('run schema must be 1')
-  for (const key of ['caseId', 'spec', 'specCommit', 'runtime', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'envelopePath', 'envelopeSha256', 'reproduction', 'review']) {
+  for (const key of ['caseId', 'spec', 'specCommit', 'runtime', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'verificationClass', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'envelopePath', 'envelopeSha256', 'reproduction', 'review']) {
     if (!Object.hasOwn(run, key)) fail('missing field ' + key)
   }
   if (run.fixture === true) fail('fixtures never count as certification evidence')
+  if (!VERIFICATION_CLASSES.includes(run.verificationClass)) fail('verificationClass must be one of ' + VERIFICATION_CLASSES.join(', '))
   const item = caseById.get(run.caseId)
   if (!item) fail('unknown caseId ' + run.caseId)
   if (!text(run.spec) || run.spec !== item.id + ': ' + item.title) fail('spec must exactly match case id and title')
@@ -325,13 +345,15 @@ export function checkEvidence({ root = process.cwd() } = {}) {
 export function summarizeEvidence(runs, caseById) {
   const ids = caseById instanceof Map ? [...caseById.keys()] : []
   const accepted = runs.filter(run => run.review?.status === 'accepted')
+  const coveringAccepted = accepted.filter(run => COVERING_CLASSES.includes(run.verificationClass))
+  const acceptedByClass = Object.fromEntries(VERIFICATION_CLASSES.map(value => [value, accepted.filter(run => run.verificationClass === value).length]))
   const failedAssertions = runs.reduce((count, run) => count + (Array.isArray(run.assertionObjects) ? run.assertionObjects.filter(assertion => assertion?.result === 'fail').length : 0), 0)
   const groups = new Map()
   for (const run of runs) {
     const key = combinationKey(run)
     let group = groups.get(key)
     if (group === undefined) {
-      group = { key, caseId: run.caseId ?? null, targetId: run.targetId ?? null, testedCommit: run.testedCommit ?? null, axes: canonicalAxes(run.axes), runs: [] }
+      group = { key, caseId: run.caseId ?? null, targetId: run.targetId ?? null, testedCommit: run.testedCommit ?? null, verificationClass: run.verificationClass ?? null, axes: canonicalAxes(run.axes), runs: [] }
       groups.set(key, group)
     }
     group.runs.push(run)
@@ -351,6 +373,7 @@ export function summarizeEvidence(runs, caseById) {
         runtime: run.runtime,
         specCommit: run.specCommit,
         stage: run.stage,
+        verificationClass: run.verificationClass,
         entry: run.entry,
         reviewStatus: run.review?.status ?? 'rejected',
         assertionResult: assertionResultOf(run),
@@ -359,10 +382,12 @@ export function summarizeEvidence(runs, caseById) {
       const status = history.some(entry => entry.reviewStatus === 'accepted')
         ? 'accepted'
         : latest?.reviewStatus === 'pending' ? 'pending' : 'rejected'
-      return { key: group.key, caseId: group.caseId, targetId: group.targetId, testedCommit: group.testedCommit, axes: group.axes, history, status }
+      return { key: group.key, caseId: group.caseId, targetId: group.targetId, testedCommit: group.testedCommit, verificationClass: group.verificationClass, axes: group.axes, history, status }
     })
-  const acceptedCombinations = combinations.filter(combination => combination.status === 'accepted').map(combination => combination.key)
-  const acceptedCaseIds = new Set(accepted.map(run => run.caseId))
+  const acceptedCombinations = combinations.filter(combination => combination.status === 'accepted' && combination.verificationClass !== 'shared-logic').map(combination => combination.key)
+  const sharedLogicCombinations = combinations.filter(combination => combination.status === 'accepted' && combination.verificationClass === 'shared-logic').map(combination => combination.key)
+  const acceptedCaseIds = new Set(coveringAccepted.map(run => run.caseId))
+  const sharedLogicCaseIds = new Set(accepted.filter(run => run.verificationClass === 'shared-logic').map(run => run.caseId))
   return {
     schema: EVIDENCE_SCHEMA,
     status: 'NOT_RUN',
@@ -376,9 +401,12 @@ export function summarizeEvidence(runs, caseById) {
     acceptedCases: acceptedCaseIds.size,
     coveredCases: acceptedCaseIds.size,
     missingCases: ids.filter(id => !acceptedCaseIds.has(id)),
+    acceptedByClass,
+    sharedLogicCases: sharedLogicCaseIds.size,
     acceptedCombinations,
     acceptedCombinationCount: acceptedCombinations.length,
     coveredCombinations: acceptedCombinations.length,
+    sharedLogicCombinations,
     combinations,
   }
 }

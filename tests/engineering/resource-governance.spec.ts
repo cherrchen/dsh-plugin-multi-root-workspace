@@ -128,7 +128,7 @@ describe('engineering resource governance', () => {
     for (const command of ['pnpm --filter fixture build', 'pnpm -r build', 'pnpm --recursive build', 'pnpm -C packages/fixture build', 'pnpm --dir packages/fixture build']) {
       expect(validateRegistry(registryContext({ manifest: { scripts: { bypass: command } } })).join('\n')).toContain('pnpm workspace/filter/directory')
     }
-    for (const id of ['workspace:check', 'workspace:build', 'coverage:check', 'acceptance:evidence', 'acceptance:migration', 'acceptance:matrix', 'ci:platform-lanes', 'ci:foundation', 'ci:platform-evidence', 'harness:platform-safety', 'test:stage6-harness']) {
+    for (const id of ['workspace:check', 'workspace:build', 'coverage:check', 'acceptance:evidence', 'acceptance:migration', 'acceptance:matrix', 'acceptance:stage-exit', 'ci:platform-lanes', 'ci:foundation', 'ci:platform-evidence', 'harness:platform-safety', 'test:stage6-harness']) {
       expect(registry.tasks.filter(task => task.id === id), id).toHaveLength(1)
     }
     expect(resolveTaskCommand(registry.tasks.find(task => task.id === 'coverage:check'), process.cwd())).toEqual({ command: process.execPath, args: ['scripts/check-coverage-map.mjs'] })

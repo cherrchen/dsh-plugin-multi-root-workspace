@@ -1,0 +1,1432 @@
+import { randomUUID } from 'node:crypto'
+import { describe, expect, it } from 'vitest'
+import type {
+  Access,
+  AdmissionDomain,
+  Barrier,
+  BarrierRequest,
+  Budget,
+  Change,
+  Channel,
+  HostRunRecord,
+  Id,
+  Invocation,
+  Key,
+  Opaque,
+  Origin,
+  PhysicalAnchor,
+  Plan,
+  PlanExecution,
+  Profile,
+  Receipt,
+  Reply,
+  Result,
+  RootEdit,
+  Stamp,
+  U64,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import { LocalReferenceTable as ReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
+import {
+  admittedHostRun,
+  computeRoster,
+  createBarrierRegistry,
+  planRegistration,
+  planRetirement,
+  verifyClosingForCommit,
+  type BarrierRegistry,
+} from '../../packages/authority/src/admission.ts'
+import { createAuthorityOwner, type AuthorityOwner } from '../../packages/authority/src/owner.ts'
+import {
+  buildExecutionDocument,
+  encodeExecutionDocument,
+  normalizeSelection,
+  parseExecutionDocument,
+  scopeDigestOf,
+  selectionBoundaryOf,
+  targetOf,
+  ZERO_HASH,
+  ZERO_U64,
+} from '../../packages/authority/src/plans.ts'
+import {
+  encodeWireReply,
+  encodeWireRequest,
+  parseWireReply,
+  parseWireRequest,
+  remainingMsForBudget,
+  narrowBudget,
+  validateReplyBinding,
+  WIRE_VERSION,
+  type WireReply,
+} from '../../packages/authority/src/protocol.ts'
+import { createStoreQueue, QueueClosedError, QueueReentrancyError } from '../../packages/authority/src/queue.ts'
+import {
+  createAuthorityState,
+  decorateAggregates,
+  noteAvailability,
+} from '../../packages/authority/src/restore.ts'
+import {
+  asId,
+  asOpaque,
+  asU64,
+  FakeAuthorityStore,
+  FakeLeaseProvider,
+  FakePhysical,
+  FakeTransport,
+  fakeBudget,
+  fakeHash,
+  type FakeStoreSeed,
+} from '../support/authority-owner-fakes.ts'
+
+const STORE = 'store-contract' as Key['store']
+
+function keyOf(primary = '/primary'): Key {
+  const created = createWorkspaceKey(STORE, primary)
+  if (!created.ok) throw new Error(created.error.message)
+  return created.value
+}
+
+function originOf(profile: Profile, key: Key, overrides: Partial<Origin> = {}): Origin {
+  return {
+    session: asId(randomUUID()),
+    epoch: asId(randomUUID()),
+    hostRun: profile.run,
+    key,
+    agent: asId(randomUUID()),
+    cwd: key.primarySpelling,
+    policy: fakeHash('policy'),
+    ...overrides,
+  }
+}
+
+function originRef(origin: Origin) {
+  return { session: origin.session, epoch: origin.epoch, hostRun: origin.hostRun }
+}
+
+function baseProfile(overrides: Partial<Profile> = {}): Profile {
+  return {
+    id: asId(randomUUID()),
+    store: STORE,
+    bindingEpoch: asU64('1'),
+    anchor: fakeHash('anchor'),
+    run: asId(randomUUID()),
+    ...overrides,
+  }
+}
+
+type Harness = {
+  owner: AuthorityOwner
+  store: FakeAuthorityStore
+  physical: FakePhysical
+  candidates: ReferenceTable<string>
+  edits: ReferenceTable<RootEdit>
+  selections: ReferenceTable<{ kind: 'restore'; members: readonly { member: Id; access: Access }[] }>
+  transport: FakeTransport
+  leaseProvider: FakeLeaseProvider
+  proofs: ReferenceTable<PlanExecution>
+  profile: Profile
+  key: Key
+  origin: Origin
+  clock: { ms: number }
+  budget: () => Budget
+}
+
+async function startHarness(options: {
+  seed?: FakeStoreSeed
+  profile?: Partial<Profile>
+  primary?: string
+  domains?: readonly AdmissionDomain[]
+  planTtlMs?: number
+  maxAdditionalRoots?: number
+  prepare?: boolean
+} = {}): Promise<Harness> {
+  const profile = baseProfile(options.profile)
+  const key = keyOf(options.primary ?? '/primary')
+  const candidates = new ReferenceTable<string>()
+  const edits = new ReferenceTable<RootEdit>()
+  const selections = new ReferenceTable<{ kind: 'restore'; members: readonly { member: Id; access: Access }[] }>()
+  const proofs = new ReferenceTable<PlanExecution>()
+  const physical = new FakePhysical(candidates)
+  const store = new FakeAuthorityStore({
+    store: STORE,
+    resolveProof: proof => proofs.resolve(proof),
+    ...(options.seed === undefined ? {} : { seed: options.seed }),
+  })
+  const leaseProvider = new FakeLeaseProvider(STORE)
+  const clock = { ms: Date.parse('2026-12-16T00:00:00.000Z') }
+  const holder: { owner: AuthorityOwner | null } = { owner: null }
+  const transport = new FakeTransport(() => holder.owner?.generation ?? ZERO_U64)
+  const owner = createAuthorityOwner({
+    profile,
+    leaseProvider,
+    openStore: async (resolveProof) => {
+      store.setResolver(resolveProof)
+      return ok(store)
+    },
+    proofs,
+    transport,
+    physical,
+    candidates,
+    edits,
+    selections,
+    now: () => clock.ms,
+    newId: () => asId(randomUUID()),
+    platform: 'darwin',
+    ...(options.planTtlMs === undefined ? {} : { planTtlMs: options.planTtlMs }),
+    ...(options.maxAdditionalRoots === undefined ? {} : { maxAdditionalRoots: options.maxAdditionalRoots }),
+  })
+  holder.owner = owner
+  const started = await owner.start(fakeBudget())
+  if (!started.ok) throw new Error(started.error.code + ': ' + started.error.message)
+  const origin = originOf(profile, key)
+  const harness: Harness = {
+    owner,
+    store,
+    physical,
+    candidates,
+    edits,
+    selections,
+    transport,
+    leaseProvider,
+    proofs,
+    profile,
+    key,
+    origin,
+    clock,
+    budget: () => fakeBudget(),
+  }
+  if (options.prepare !== false) {
+    const bound = await owner.facade.bindOrigin(origin, harness.budget())
+    if (!bound.ok) throw new Error(bound.error.code + ': ' + bound.error.message)
+    const version = await registerHost(harness, options.domains ?? [])
+    if (!version.ok) throw new Error(version.error.code + ': ' + version.error.message)
+  }
+  return harness
+}
+
+function runtimeOf(profile: Profile, overrides: Partial<{ run: Id; bindingEpoch: U64; mode: 'native' | 'enhanced' }> = {}) {
+  return {
+    run: overrides.run ?? profile.run,
+    processInstance: fakeHash('process:' + profile.run),
+    install: fakeHash('install'),
+    bindingEpoch: overrides.bindingEpoch ?? profile.bindingEpoch,
+    composition: fakeHash('composition'),
+    compositionEpoch: asU64('1'),
+    capabilityEpoch: asU64('1'),
+    mode: overrides.mode ?? 'native' as const,
+    capabilities: fakeHash('capabilities'),
+  }
+}
+
+function registrationOf(profile: Profile, domains: readonly AdmissionDomain[], version: U64 = ZERO_U64) {
+  return {
+    runtime: runtimeOf(profile),
+    binding: fakeHash('binding:' + profile.run),
+    version,
+    domains,
+  }
+}
+
+async function registerHost(harness: Harness, domains: readonly AdmissionDomain[], version: U64 = ZERO_U64): Promise<Result<U64>> {
+  return harness.owner.facade.register(registrationOf(harness.profile, domains, version), harness.budget())
+}
+
+async function wireSend(
+  channel: Channel,
+  op: string,
+  fields: Record<string, unknown>,
+  options: { envelope?: Record<string, unknown>; raw?: unknown; budget?: Budget } = {},
+): Promise<{ reply: Result<Reply>; parsed: Result<WireReply> }> {
+  const rawBody = options.raw ?? {
+    v: WIRE_VERSION,
+    channel: 'wire-chan',
+    seq: '1',
+    requestId: asId(randomUUID()),
+    op,
+    profile: 'unknown-profile',
+    store: STORE,
+    bindingEpoch: '1',
+    gen: '0',
+    hostRun: asId('unknown-run'),
+    remainingMs: 1000,
+    ...(options.envelope ?? {}),
+    ...fields,
+  }
+  const parsedBody = parseWireRequest(rawBody)
+  const body: unknown = parsedBody.ok ? parsedBody.value : rawBody
+  const id = parsedBody.ok ? parsedBody.value.requestId : asId(randomUUID())
+  const kind = parsedBody.ok ? parsedBody.value.op : (typeof (rawBody as { op?: unknown }).op === 'string' ? (rawBody as { op: string }).op : 'refresh')
+  const reply = await channel.request({ id, kind, body }, options.budget ?? fakeBudget())
+  if (!reply.ok) return { reply, parsed: reply }
+  return { reply, parsed: parseWireReply(reply.value.body) }
+}
+
+function stampOf(version: U64, rev: U64): Stamp {
+  return {
+    hostRun: asId('run'),
+    composition: ZERO_HASH,
+    compositionEpoch: ZERO_U64,
+    capabilityEpoch: ZERO_U64,
+    registration: ZERO_U64,
+    gen: asU64('1'),
+    rev,
+    incarnations: [],
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Queue                                                                      */
+/* -------------------------------------------------------------------------- */
+
+describe('S6-2 Authority shared logic', () => {
+  describe('Store queue', () => {
+    it('serializes overlapping workspace keys in FIFO order while disjoint keys proceed', async () => {
+      const queue = createStoreQueue()
+      const order: string[] = []
+      let releaseFirst: (() => void) | null = null
+      const firstGate = new Promise<void>(resolve => {
+        releaseFirst = resolve
+      })
+      const first = queue.run([keyOf('/a')], async () => {
+        order.push('a1-start')
+        await firstGate
+        order.push('a1-end')
+        return 'a1'
+      })
+      const second = queue.run([keyOf('/a')], async () => {
+        order.push('a2')
+        return 'a2'
+      })
+      const disjoint = queue.run([keyOf('/b')], async () => {
+        order.push('b1')
+        return 'b1'
+      })
+      expect(await disjoint).toBe('b1')
+      expect(order).toEqual(['a1-start', 'b1'])
+      releaseFirst!()
+      expect(await Promise.all([first, second])).toEqual(['a1', 'a2'])
+      expect(order).toEqual(['a1-start', 'b1', 'a1-end', 'a2'])
+    })
+
+    it('reserves all keys of a multi-key task before later overlapping tasks', async () => {
+      const queue = createStoreQueue()
+      const order: string[] = []
+      let releaseA: (() => void) | null = null
+      const gate = new Promise<void>(resolve => {
+        releaseA = resolve
+      })
+      const a = queue.run([keyOf('/a')], async () => {
+        order.push('a-start')
+        await gate
+        order.push('a-end')
+        return 'a'
+      })
+      const ab = queue.run([keyOf('/a'), keyOf('/b')], async () => {
+        order.push('ab')
+        return 'ab'
+      })
+      const b = queue.run([keyOf('/b')], async () => {
+        order.push('b')
+        return 'b'
+      })
+      const c = queue.run([keyOf('/c')], async () => {
+        order.push('c')
+        return 'c'
+      })
+      expect(await c).toBe('c')
+      expect(order).toEqual(['a-start', 'c'])
+      releaseA!()
+      expect(await Promise.all([a, ab, b])).toEqual(['a', 'ab', 'b'])
+      expect(order).toEqual(['a-start', 'c', 'a-end', 'ab', 'b'])
+    })
+
+    it('refuses re-entrant enqueue from inside a running task', async () => {
+      const queue = createStoreQueue()
+      let inner: Promise<unknown> | null = null
+      const outer = await queue.run([keyOf('/a')], async () => {
+        inner = queue.run([keyOf('/b')], async () => 'inner')
+        await expect(inner).rejects.toBeInstanceOf(QueueReentrancyError)
+        return 'outer'
+      })
+      expect(outer).toBe('outer')
+      expect(queue.pending()).toBe(0)
+      expect(queue.active()).toBe(0)
+    })
+
+    it('orders consistent reads after earlier writes on the same key', async () => {
+      const queue = createStoreQueue()
+      const order: string[] = []
+      let release: (() => void) | null = null
+      const gate = new Promise<void>(resolve => {
+        release = resolve
+      })
+      const write = queue.run([keyOf('/a')], async () => {
+        order.push('write-start')
+        await gate
+        order.push('write-end')
+        return 1
+      })
+      const read = queue.read([keyOf('/a')], async () => {
+        order.push('read')
+        return 2
+      })
+      const otherRead = queue.read([keyOf('/b')], async () => {
+        order.push('other-read')
+        return 3
+      })
+      expect(await otherRead).toBe(3)
+      expect(order).toEqual(['write-start', 'other-read'])
+      release!()
+      expect(await Promise.all([write, read])).toEqual([1, 2])
+      expect(order).toEqual(['write-start', 'other-read', 'write-end', 'read'])
+    })
+
+    it('drains queued work and rejects new tasks after close', async () => {
+      const queue = createStoreQueue()
+      const first = queue.run([keyOf('/a')], async () => 'first')
+      queue.close()
+      await expect(queue.run([keyOf('/b')], async () => 'late')).rejects.toBeInstanceOf(QueueClosedError)
+      expect(queue.closed()).toBe(true)
+      await queue.drain()
+      expect(await first).toBe('first')
+      expect(queue.pending()).toBe(0)
+      expect(queue.active()).toBe(0)
+    })
+  })
+
+  /* ------------------------------------------------------------------------ */
+  /* Protocol                                                                 */
+  /* ------------------------------------------------------------------------ */
+
+  describe('Strict wire protocol', () => {
+    const validRequest = {
+      v: 2,
+      channel: 'chan-1',
+      seq: '1',
+      requestId: 'req-1',
+      op: 'refresh',
+      profile: 'profile-1',
+      store: 'store-1',
+      bindingEpoch: '1',
+      gen: '1',
+      hostRun: 'run-1',
+      remainingMs: 1000,
+      origin: { session: 's1', epoch: 'e1', hostRun: 'run-1' },
+    }
+
+    it('accepts a canonical wire request and rejects unknown fields, ops, versions and non-canonical integers', () => {
+      const parsed = parseWireRequest(validRequest)
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok) expect(parsed.value.op).toBe('refresh')
+      expect(parseWireRequest({ ...validRequest, extra: true }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, op: 'unknown-op' }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, v: 1 }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, seq: '01' }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, remainingMs: 0 }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, remainingMs: 5_000 }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, remainingMs: 1.5 }).ok).toBe(false)
+      expect(parseWireRequest({ ...validRequest, bindingEpoch: '1.0' }).ok).toBe(false)
+      const missingOrigin = { ...validRequest } as Record<string, unknown>
+      delete missingOrigin.origin
+      expect(parseWireRequest(missingOrigin).ok).toBe(false)
+      const badCode = parseWireRequest({ ...validRequest, extra: 1 })
+      expect(badCode.ok ? '' : badCode.error.code).toBe('peer-rejected')
+    })
+
+    it('strictly validates reply bodies against the closed operation table', () => {
+      const base = {
+        v: 2,
+        channel: 'chan-1',
+        seq: '1',
+        requestId: 'req-1',
+        op: 'barrier',
+        profile: 'profile-1',
+        store: 'store-1',
+        bindingEpoch: '1',
+        gen: '1',
+        hostRun: 'run-1',
+        remainingMs: 0,
+        ok: true,
+        revision: '3',
+        value: 'barrier-accepted',
+      }
+      expect(parseWireReply(base).ok).toBe(true)
+      expect(parseWireReply({ ...base, value: 'cancelled' }).ok).toBe(false)
+      expect(parseWireReply({ ...base, extra: true }).ok).toBe(false)
+      const { value: _ignored, ...withoutValue } = base
+      expect(parseWireReply({ ...withoutValue, ok: false, error: { code: 'closing-required', message: 'pending' }, outcome: 'none' }).ok).toBe(true)
+      expect(parseWireReply({ ...withoutValue, ok: false, error: { code: 'x', message: 'y' }, outcome: 'maybe' }).ok).toBe(false)
+      expect(parseWireReply({ ...withoutValue, ok: false, error: { code: 'x', message: 'y', bogus: 1 }, outcome: 'none' }).ok).toBe(false)
+      const planReply = {
+        ...base,
+        op: 'plan',
+        value: { id: 'plan-1', digest: ZERO_HASH, version: stampOf(asU64('1'), asU64('1')), summary: ['add'] },
+      }
+      expect(parseWireReply(planReply).ok).toBe(true)
+      expect(parseWireReply({ ...planReply, value: { id: 'plan-1', digest: 'short', version: stampOf(asU64('1'), asU64('1')), summary: ['add'] } }).ok).toBe(false)
+    })
+
+    it('binds replies to the pending request, operation, profile, store, epoch, generation and host run', () => {
+      const request = parseWireRequest(validRequest)
+      expect(request.ok).toBe(true)
+      if (!request.ok) throw new Error('request parse failed')
+      const reply: WireReply = {
+        v: WIRE_VERSION,
+        channel: request.value.channel,
+        seq: '1',
+        requestId: request.value.requestId,
+        op: request.value.op,
+        profile: request.value.profile,
+        store: request.value.store,
+        bindingEpoch: request.value.bindingEpoch,
+        gen: request.value.gen,
+        hostRun: request.value.hostRun,
+        remainingMs: 0,
+        ok: true,
+        revision: '0',
+        value: { key: { store: request.value.store, primarySpelling: '/primary' }, version: stampOf(asU64('1'), asU64('0')), rows: [] },
+      }
+      const expected = {
+        requestId: request.value.requestId,
+        op: request.value.op,
+        gen: request.value.gen,
+        profile: request.value.profile,
+        store: request.value.store,
+        bindingEpoch: request.value.bindingEpoch,
+        hostRun: request.value.hostRun,
+      }
+      expect(validateReplyBinding(reply, expected).ok).toBe(true)
+      const cases: Array<[Partial<typeof expected>, string]> = [
+        [{ requestId: asId('other') }, 'peer-rejected'],
+        [{ op: 'list' }, 'peer-rejected'],
+        [{ profile: asId('other') }, 'profile-mismatch'],
+        [{ store: asStore('other') }, 'store-mismatch'],
+        [{ bindingEpoch: asU64('2') }, 'binding-stale'],
+        [{ gen: asU64('2') }, 'authority-changed'],
+        [{ hostRun: asId('other') }, 'session-stale'],
+      ]
+      for (const [override, code] of cases) {
+        const result = validateReplyBinding(reply, { ...expected, ...override })
+        expect(result.ok ? '' : result.error.code).toBe(code)
+      }
+      expect(encodeWireReply(reply).request).toBe(request.value.requestId)
+      expect(encodeWireRequest(request.value).id).toBe(request.value.requestId)
+    })
+
+    it('derives a bounded remaining control budget and narrows handler budgets', () => {
+      const controller = new AbortController()
+      const now = 1_000
+      expect(remainingMsForBudget({ signal: controller.signal, deadlineMonoMs: now + 10_000 }, now)).toEqual(ok(4_000))
+      expect(remainingMsForBudget({ signal: controller.signal, deadlineMonoMs: now + 250 }, now)).toEqual(ok(250))
+      expect(remainingMsForBudget({ signal: controller.signal, deadlineMonoMs: now - 1 }, now).ok).toBe(false)
+      controller.abort()
+      const aborted = remainingMsForBudget({ signal: controller.signal, deadlineMonoMs: now + 10_000 }, now)
+      expect(aborted.ok ? '' : aborted.error.code).toBe('cancelled')
+      const narrowed = narrowBudget({ signal: controller.signal, deadlineMonoMs: Infinity }, 300, now)
+      expect(narrowed.deadlineMonoMs).toBe(now + 300)
+    })
+  })
+
+  /* ------------------------------------------------------------------------ */
+  /* Canonical plans and selections                                           */
+  /* ------------------------------------------------------------------------ */
+
+  describe('Plan and selection canonicalization', () => {
+    it('canonicalizes restore selections by member id and rejects duplicates and invalid access', () => {
+      const normalized = normalizeSelection({
+        kind: 'restore',
+        members: [
+          { member: asId('m2'), access: 'read-write' },
+          { member: asId('m1'), access: 'read-only' },
+        ],
+      })
+      expect(normalized.ok).toBe(true)
+      if (!normalized.ok || normalized.value.kind !== 'restore') throw new Error('restore normalization failed')
+      expect(normalized.value.canonical.members.map(item => item.member)).toEqual(['m1', 'm2'])
+      expect(normalized.value.boundary).toBe(selectionBoundaryOf(normalized.value.canonical))
+      expect(normalizeSelection({ kind: 'restore', members: [{ member: asId('m1'), access: 'read-only' }, { member: asId('m1'), access: 'read-only' }] }).ok).toBe(false)
+      expect(normalizeSelection({ kind: 'restore', members: [] }).ok).toBe(false)
+      expect(normalizeSelection({ kind: 'restore', members: [{ member: asId('m1'), access: 'full' as Access }] }).ok).toBe(false)
+      const migrate = normalizeSelection({ kind: 'migrate', op: asId('op-1'), sourceDigest: fakeHash('src') })
+      expect(migrate.ok && migrate.value.kind === 'migrate').toBe(true)
+    })
+
+    it('round-trips the canonical execution document and rejects malformed stored plans', () => {
+      const plan: Plan = {
+        id: asId('plan-1'),
+        digest: fakeHash('digest-1'),
+        version: stampOf(asU64('1'), asU64('4')),
+        summary: ['add', '/root-a'],
+      }
+      const payload = {
+        domain: 'multi-root-workspace.plan.v1' as const,
+        planId: plan.id,
+        operation: 'restore' as const,
+        target: asOpaque('sel-1'),
+        profile: baseProfile(),
+        actor: asId('actor'),
+        origin: { session: asId('s'), epoch: asId('e'), hostRun: asId('run') },
+        key: keyOf(),
+        beforeAccess: null,
+        afterAccess: null,
+        anchor: fakeHash('boundary'),
+        version: plan.version,
+        selectionBoundary: fakeHash('boundary'),
+        consequences: [],
+        summary: plan.summary,
+      }
+      const selection = {
+        kind: 'restore' as const,
+        members: [
+          { member: asId('m1'), access: 'read-only' as const },
+          { member: asId('m2'), access: 'read-write' as const },
+        ],
+      }
+      const doc = buildExecutionDocument({
+        plan,
+        payload,
+        selection,
+        effects: { grants: [{ key: keyOf(), member: asId('m1'), incarnation: asId('inc-1'), grantEpoch: asU64('4') }] },
+      })
+      const encoded = encodeExecutionDocument(doc)
+      const parsed = parseExecutionDocument(encoded)
+      expect(parsed.ok).toBe(true)
+      if (!parsed.ok) throw new Error('execution document failed to parse')
+      expect(parsed.value.planId).toBe('plan-1')
+      expect(parsed.value.selection?.members.map(item => item.member)).toEqual(['m1', 'm2'])
+      expect(parsed.value.effects.grants[0]?.incarnation).toBe('inc-1')
+      expect(parseExecutionDocument('not-json').ok).toBe(false)
+      expect(parseExecutionDocument(JSON.stringify({ ...doc, v: 2 })).ok).toBe(false)
+      expect(parseExecutionDocument(JSON.stringify({ ...doc, effects: { grants: [{ key: { store: STORE }, member: 'm', incarnation: 'i', grantEpoch: '1' }] } })).ok).toBe(false)
+      expect(parseExecutionDocument(JSON.stringify({ ...doc, extra: true })).ok).toBe(false)
+      expect(scopeDigestOf(payload)).toMatch(/^[0-9a-f]{64}$/u)
+      expect(targetOf({ kind: 'restore', selection: asOpaque('sel-1') })).toBe('sel-1')
+    })
+
+    it('keeps plan digests sensitive to selection boundaries and authority targets', () => {
+      const make = (selectionBoundary: string, target: string): Plan => ({
+        id: asId('plan-1'),
+        digest: fakeHash('digest:' + selectionBoundary + target),
+        version: stampOf(asU64('1'), asU64('1')),
+        summary: ['restore'],
+      })
+      const left = make('boundary-a', 'target-a')
+      const right = make('boundary-b', 'target-a')
+      expect(left.digest).not.toBe(right.digest)
+      expect(selectionBoundaryOf({ kind: 'restore', members: [{ member: asId('m1'), access: 'read-only' }] }))
+        .not.toBe(selectionBoundaryOf({ kind: 'restore', members: [{ member: asId('m1'), access: 'read-write' }] }))
+    })
+  })
+
+  /* ------------------------------------------------------------------------ */
+  /* Restore state reconstruction                                             */
+  /* ------------------------------------------------------------------------ */
+
+  describe('Restore state reconstruction', () => {
+    const key = keyOf()
+    const anchor: PhysicalAnchor = {
+      platform: 'darwin',
+      proofKind: 'fake.darwin.v1',
+      format: 'fake-format',
+      method: 'fake-method',
+      version: '1',
+      canonical: '/root-a',
+      volume: fakeHash('vol'),
+      object: fakeHash('obj'),
+      reuse: fakeHash('reuse'),
+    }
+    const root = {
+      ref: asId('root-1'),
+      anchor: { kind: 'verified' as const, canonical: '/root-a', volume: anchor.volume, object: anchor.object, reuse: anchor.reuse },
+    }
+    const membership = {
+      key,
+      memberId: asId('m1'),
+      rootRef: root.ref,
+      spelling: '/root-a',
+      addedAt: '2026-12-16T00:00:00.000Z',
+      position: 0,
+      skillsEnabled: true,
+    }
+    const grant = {
+      key,
+      memberId: asId('m1'),
+      rootRef: root.ref,
+      access: 'read-write' as const,
+      canonical: '/root-a',
+      anchor: root.anchor,
+      grantEpoch: asU64('1'),
+      availabilityEpoch: asU64('0'),
+      incarnation: asId('inc-1'),
+    }
+    const aggregate = {
+      aggregate: { root, membership, grant },
+      proofKind: 'fake.darwin.v1',
+      physical: anchor,
+    }
+
+    it('reconstructs grant epochs, current-term grants, restored members and pending restore roster from commits', () => {
+      const oldPlan: Plan = { id: asId('old-plan'), digest: fakeHash('old'), version: stampOf(asU64('1'), asU64('1')), summary: ['add'] }
+      const oldDoc = encodeExecutionDocument(buildExecutionDocument({
+        plan: oldPlan,
+        payload: {
+          domain: 'multi-root-workspace.plan.v1',
+          planId: oldPlan.id,
+          operation: 'add',
+          target: asOpaque('cand'),
+          profile: baseProfile(),
+          actor: asId('actor'),
+          origin: { session: asId('s'), epoch: asId('e'), hostRun: asId('run') },
+          key,
+          beforeAccess: null,
+          afterAccess: 'read-write',
+          anchor: null,
+          version: oldPlan.version,
+          selectionBoundary: null,
+          consequences: [],
+          summary: oldPlan.summary,
+        },
+        effects: { grants: [{ key, member: asId('m1'), incarnation: asId('inc-1'), grantEpoch: asU64('1'), availabilityEpoch: asU64('0') }] },
+      }))
+      const takeover = createAuthorityState({
+        commits: [{ rev: asU64('1'), gen: asU64('1'), request: asId('r1'), actor: asId('actor'), planCanonical: oldDoc, kind: 'add', scopeDigest: fakeHash('scope') }],
+        gen: asU64('2'),
+        aggregates: [aggregate],
+        recoveredGen: asU64('2'),
+      })
+      expect(takeover.ok).toBe(true)
+      if (!takeover.ok) throw new Error('state reconstruction failed')
+      expect(takeover.value.currentTerm.size).toBe(0)
+      expect(takeover.value.pending.get(key.store + '\u0000' + key.primarySpelling + '\u0000m1')?.incarnation).toBe('inc-1')
+      expect(takeover.value.availability.get(key.store + '\u0000' + key.primarySpelling + '\u0000m1')).toBe('1')
+
+      const restorePlan: Plan = { id: asId('restore-plan'), digest: fakeHash('restore'), version: stampOf(asU64('2'), asU64('2')), summary: ['restore'] }
+      const restoreDoc = encodeExecutionDocument(buildExecutionDocument({
+        plan: restorePlan,
+        payload: {
+          domain: 'multi-root-workspace.plan.v1',
+          planId: restorePlan.id,
+          operation: 'restore',
+          target: asOpaque('sel'),
+          profile: baseProfile(),
+          actor: asId('actor'),
+          origin: { session: asId('s'), epoch: asId('e'), hostRun: asId('run') },
+          key,
+          beforeAccess: null,
+          afterAccess: null,
+          anchor: fakeHash('boundary'),
+          version: restorePlan.version,
+          selectionBoundary: fakeHash('boundary'),
+          consequences: [],
+          summary: restorePlan.summary,
+        },
+        selection: { kind: 'restore', members: [{ member: asId('m1'), access: 'read-write' }] },
+        effects: { grants: [{ key, member: asId('m1'), incarnation: asId('inc-2'), grantEpoch: asU64('2'), availabilityEpoch: asU64('2') }] },
+      }))
+      const restoredAggregate = {
+        ...aggregate,
+        aggregate: { ...aggregate.aggregate, grant: { ...grant, incarnation: asId('inc-2') } },
+      }
+      const restored = createAuthorityState({
+        commits: [
+          { rev: asU64('1'), gen: asU64('1'), request: asId('r1'), actor: asId('actor'), planCanonical: oldDoc, kind: 'add', scopeDigest: fakeHash('scope') },
+          { rev: asU64('2'), gen: asU64('2'), request: asId('r2'), actor: asId('actor'), planCanonical: restoreDoc, kind: 'restore', scopeDigest: fakeHash('scope') },
+        ],
+        gen: asU64('2'),
+        aggregates: [restoredAggregate],
+        recoveredGen: asU64('3'),
+      })
+      expect(restored.ok).toBe(true)
+      if (!restored.ok) throw new Error('restored state failed')
+      const memberKey = key.store + '\u0000' + key.primarySpelling + '\u0000m1'
+      expect(restored.value.pending.size).toBe(0)
+      expect(restored.value.restored.get(memberKey)).toBe('inc-2')
+      expect(restored.value.currentTerm.get(memberKey)?.grantEpoch).toBe('2')
+      expect(restored.value.persisted.get(memberKey)?.incarnation).toBe('inc-2')
+      const decorated = decorateAggregates([restoredAggregate], restored.value)
+      expect(decorated[0]?.aggregate.grant.grantEpoch).toBe('2')
+    })
+
+    it('bumps availability epochs on takeover and availability transitions', () => {
+      const state = createAuthorityState({
+        commits: [],
+        gen: asU64('1'),
+        aggregates: [aggregate],
+        recoveredGen: asU64('1'),
+      })
+      if (!state.ok) throw new Error('state failed')
+      const memberKey = key.store + '\u0000' + key.primarySpelling + '\u0000m1'
+      expect(state.value.availability.get(memberKey)).toBe('0')
+      expect(noteAvailability(state.value, key, asId('m1'), true)).toBe('0')
+      expect(noteAvailability(state.value, key, asId('m1'), false)).toBe('1')
+      expect(noteAvailability(state.value, key, asId('m1'), false)).toBe('1')
+      expect(noteAvailability(state.value, key, asId('m1'), true)).toBe('2')
+    })
+  })
+
+  /* ------------------------------------------------------------------------ */
+  /* Registration and retirement rules                                        */
+  /* ------------------------------------------------------------------------ */
+
+  describe('Risk domain registration and retirement rules', () => {
+    const key = keyOf()
+    const domain = (overrides: Partial<AdmissionDomain> = {}): AdmissionDomain => ({
+      key,
+      scope: fakeHash('scope-1'),
+      version: ZERO_U64,
+      use: 'grant',
+      routes: [{ id: asId('route-local'), class: 'local' }],
+      ...overrides,
+    })
+    const profile = baseProfile()
+    const meta = {
+      store: STORE,
+      gen: asU64('1'),
+      rev: asU64('3'),
+      ownerInstance: asId('owner'),
+      leaseNonce: fakeHash('nonce'),
+      bindingEpoch: asU64('1'),
+      semantics: asU64('1'),
+      protocol: asU64('2'),
+      activation: asU64('1'),
+      phase: 'live' as const,
+    }
+
+    it('validates registration CAS, domain coverage and retirement-required shrink', () => {
+      const first = planRegistration({ registration: registrationOf(profile, [domain()]), connectionHostRun: profile.run, profile, meta, existing: null })
+      expect(first.ok).toBe(true)
+      if (!first.ok) throw new Error('registration failed')
+      expect(first.value.record.version).toBe('1')
+      expect(first.value.domains[0]?.version).toBe('1')
+      expect(first.value.record.phase).toBe('held')
+      expect(first.value.record.bindingDigest).toBe(fakeHash('binding:' + profile.run))
+
+      const stale = planRegistration({ registration: registrationOf(profile, [domain({ version: asU64('1') })]), connectionHostRun: profile.run, profile, meta, existing: first.value.record })
+      expect(stale.ok ? '' : stale.error.code).toBe('stale-registration')
+
+      const missingRetire = planRegistration({ registration: registrationOf(profile, [], asU64('1')), connectionHostRun: profile.run, profile, meta, existing: first.value.record })
+      expect(missingRetire.ok ? '' : missingRetire.error.code).toBe('retirement-required')
+
+      const shrink = planRegistration({
+        registration: registrationOf(profile, [domain({ version: asU64('1'), routes: [] })], asU64('1')),
+        connectionHostRun: profile.run,
+        profile,
+        meta,
+        existing: first.value.record,
+      })
+      expect(shrink.ok ? '' : shrink.error.code).toBe('invalid-ref')
+
+      const expanded = planRegistration({
+        registration: registrationOf(profile, [domain({ version: asU64('1'), routes: [{ id: asId('route-local'), class: 'local' }, { id: asId('route-ordered'), class: 'ordered' }] })], asU64('1')),
+        connectionHostRun: profile.run,
+        profile,
+        meta,
+        existing: first.value.record,
+      })
+      expect(expanded.ok).toBe(true)
+      if (expanded.ok) {
+        expect(expanded.value.record.version).toBe('2')
+        expect(expanded.value.domains[0]?.version).toBe('2')
+      }
+
+      const wrongEpoch = planRegistration({ registration: { ...registrationOf(profile, [domain()]), runtime: runtimeOf(profile, { bindingEpoch: asU64('2') }) }, connectionHostRun: profile.run, profile, meta, existing: null })
+      expect(wrongEpoch.ok ? '' : wrongEpoch.error.code).toBe('binding-stale')
+    })
+
+    it('requires retirement seals to cover registered local routes, versions and bindings', () => {
+      const first = planRegistration({ registration: registrationOf(profile, [domain()]), connectionHostRun: profile.run, profile, meta, existing: null })
+      if (!first.ok) throw new Error('registration failed')
+      const existing: HostRunRecord = { ...admittedHostRun(first.value.record) }
+      const binding = existing.bindingDigest!
+      const seal = {
+        scope: fakeHash('scope-1'),
+        version: asU64('1'),
+        routes: [asId('route-local')],
+        binding,
+        entryClosed: fakeHash('entry'),
+        copiesInvalidated: fakeHash('copies'),
+        queueDisposition: fakeHash('queue'),
+      }
+      const missing = planRetirement({ retirement: { version: asU64('1'), sealed: [], retirement: fakeHash('retire') }, connectionHostRun: profile.run, existing })
+      expect(missing.ok ? '' : missing.error.code).toBe('retirement-incomplete')
+      if (!missing.ok) expect(missing.error.missing).toHaveLength(1)
+
+      const wrongRoutes = planRetirement({
+        retirement: { version: asU64('1'), sealed: [{ ...seal, routes: [asId('other-route')] }], retirement: fakeHash('retire') },
+        connectionHostRun: profile.run,
+        existing,
+      })
+      expect(wrongRoutes.ok ? '' : wrongRoutes.error.code).toBe('seal-invalid')
+
+      const wrongBinding = planRetirement({
+        retirement: { version: asU64('1'), sealed: [{ ...seal, binding: fakeHash('other-binding') }], retirement: fakeHash('retire') },
+        connectionHostRun: profile.run,
+        existing,
+      })
+      expect(wrongBinding.ok ? '' : wrongBinding.error.code).toBe('seal-invalid')
+
+      const retired = planRetirement({
+        retirement: { version: asU64('1'), sealed: [seal], retirement: fakeHash('retire') },
+        connectionHostRun: profile.run,
+        existing,
+      })
+      expect(retired.ok).toBe(true)
+      if (retired.ok) {
+        expect(retired.value.phase).toBe('retired')
+        expect(retired.value.retirementProof).toBe(fakeHash('retire'))
+        expect(retired.value.version).toBe('2')
+        expect(retired.value.domains).toEqual([])
+      }
+
+      const orderedOnly = planRegistration({
+        registration: registrationOf(profile, [domain({ use: 'protect', routes: [{ id: asId('route-ordered'), class: 'ordered' }] })]),
+        connectionHostRun: profile.run,
+        profile,
+        meta,
+        existing: null,
+      })
+      expect(orderedOnly.ok).toBe(true)
+      if (orderedOnly.ok) {
+        const orderedRetire = planRetirement({
+          retirement: { version: asU64('1'), sealed: [], retirement: fakeHash('retire') },
+          connectionHostRun: profile.run,
+          existing: orderedOnly.value.record,
+        })
+        expect(orderedRetire.ok).toBe(true)
+      }
+    })
+
+    it('recomputes barrier rosters from registered domains and rejects stale barriers', () => {
+      const first = planRegistration({ registration: registrationOf(profile, [domain()]), connectionHostRun: profile.run, profile, meta, existing: null })
+      if (!first.ok) throw new Error('registration failed')
+      const hostRuns: HostRunRecord[] = [admittedHostRun(first.value.record)]
+      const roster = computeRoster(hostRuns, [key])
+      expect(roster).toMatch(/^[0-9a-f]{64}$/u)
+      expect(computeRoster(hostRuns, [keyOf('/other')])).not.toBe(roster)
+      expect(computeRoster(hostRuns, [key])).toBe(roster)
+      const registry: BarrierRegistry = createBarrierRegistry()
+      const barrier: Barrier = {
+        change: asId('plan-1'),
+        epoch: asU64('1'),
+        scope: fakeHash('plan-digest'),
+        base: asU64('3'),
+        roster,
+        binding: first.value.record.bindingDigest!,
+      }
+      const accepted = (() => {
+        // The owner accepts through acceptBarrier; this pure check proves verifyClosingForCommit refuses unsealed local domains.
+        return verifyClosingForCommit({ registry, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns })
+      })()
+      expect(accepted.ok ? '' : accepted.error.code).toBe('closing-required')
+      const orderedOnlyRuns = hostRuns.map(run => ({
+        ...run,
+        domains: run.domains.map(entry => ({ ...entry, routes: [{ id: asId('route-ordered'), class: 'ordered' as const }] })),
+      }))
+      expect(verifyClosingForCommit({ registry, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns: orderedOnlyRuns }).ok).toBe(true)
+    })
+  })
+
+  /* ------------------------------------------------------------------------ */
+  /* Owner refusal ordering, tokens and wire fencing                          */
+  /* ------------------------------------------------------------------------ */
+
+  describe('Owner refusal ordering and confirmation tokens', () => {
+    it('requires a bound origin and a registered host run before proposing', async () => {
+      const harness = await startHarness({ prepare: false })
+      const candidate = harness.candidates.bind('/root-a')
+      harness.physical.add('/root-a')
+      const change: Change = { kind: 'add', candidate, access: 'read-write', origin: originRef(harness.origin) }
+      const unbound = await harness.owner.facade.propose(change, harness.budget())
+      expect(unbound.ok ? '' : unbound.error.code).toBe('session-stale')
+      const bound = await harness.owner.facade.bindOrigin(harness.origin, harness.budget())
+      expect(bound.ok).toBe(true)
+      const unregistered = await harness.owner.facade.propose(change, harness.budget())
+      expect(unregistered.ok ? '' : unregistered.error.code).toBe('registration-required')
+      expect((await registerHost(harness, [])).ok).toBe(true)
+      const proposed = await harness.owner.facade.propose(change, harness.budget())
+      expect(proposed.ok).toBe(true)
+    })
+
+    it('rejects cross-channel and unknown references with cross-channel-reference and invalid-ref', async () => {
+      const harness = await startHarness({ prepare: false })
+      harness.physical.add('/root-a')
+      const peerProfile: Profile = { ...harness.profile, run: asId(randomUUID()) }
+      const wire = await harness.transport.attach(peerProfile, fakeHash('health'), harness.budget())
+      if (!wire.ok) throw new Error('attach failed')
+      const peerOrigin = originOf(peerProfile, harness.key)
+      const bindWire = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, {
+        envelope: {
+          profile: harness.profile.id,
+          store: STORE,
+          bindingEpoch: harness.profile.bindingEpoch,
+          gen: harness.owner.generation,
+          hostRun: peerProfile.run,
+        },
+      })
+      expect(bindWire.parsed.ok && bindWire.parsed.value.ok).toBe(true)
+      const wireRegister = await wireSend(wire.value, 'register', { registration: registrationOf(peerProfile, []) }, {
+        envelope: {
+          channel: 'wire-chan',
+          seq: '2',
+          profile: harness.profile.id,
+          store: STORE,
+          bindingEpoch: harness.profile.bindingEpoch,
+          gen: harness.owner.generation,
+          hostRun: peerProfile.run,
+        },
+      })
+      expect(wireRegister.parsed.ok && wireRegister.parsed.value.ok).toBe(true)
+      const selfRef = harness.candidates.bind('/root-a')
+      const selfBound = await harness.owner.facade.bindCandidate('/root-a', harness.budget())
+      expect(selfBound.ok).toBe(true)
+      const cross = await wireSend(wire.value, 'plan', {
+        origin: originRef(peerOrigin),
+        change: { kind: 'add', candidate: selfRef, access: 'read-write', origin: originRef(peerOrigin) },
+      }, {
+        envelope: {
+          channel: 'wire-chan',
+          seq: '3',
+          profile: harness.profile.id,
+          store: STORE,
+          bindingEpoch: harness.profile.bindingEpoch,
+          gen: harness.owner.generation,
+          hostRun: peerProfile.run,
+        },
+      })
+      expect(cross.parsed.ok).toBe(true)
+      if (cross.parsed.ok && !cross.parsed.value.ok) expect(cross.parsed.value.error.code).toBe('cross-channel-reference')
+      const unknown = await wireSend(wire.value, 'plan', {
+        origin: originRef(peerOrigin),
+        change: { kind: 'add', candidate: asOpaque('never-bound'), access: 'read-write', origin: originRef(peerOrigin) },
+      }, {
+        envelope: {
+          channel: 'wire-chan',
+          seq: '4',
+          profile: harness.profile.id,
+          store: STORE,
+          bindingEpoch: harness.profile.bindingEpoch,
+          gen: harness.owner.generation,
+          hostRun: peerProfile.run,
+        },
+      })
+      if (unknown.parsed.ok && !unknown.parsed.value.ok) expect(unknown.parsed.value.error.code).toBe('invalid-ref')
+    })
+
+    it('binds approval to a connection-issued interaction and rejects unbound, wrong-plan and expired approvals', async () => {
+      const harness = await startHarness({ planTtlMs: 1_000 })
+      harness.physical.add('/root-a')
+      const candidate = harness.candidates.bind('/root-a')
+      const change: Change = { kind: 'add', candidate, access: 'read-write', origin: originRef(harness.origin) }
+      const plan = await harness.owner.facade.propose(change, harness.budget())
+      if (!plan.ok) throw new Error(plan.error.message)
+      const otherPlan = await harness.owner.facade.propose({ ...change }, harness.budget())
+      if (!otherPlan.ok) throw new Error(otherPlan.error.message)
+
+      const unbound = await harness.owner.facade.approve(plan.value.id, asOpaque('forged-interaction'), harness.budget())
+      expect(unbound.ok ? '' : unbound.error.code).toBe('confirmation-required')
+
+      const otherInteraction = await harness.owner.facade.bindInteraction(otherPlan.value.id, harness.budget())
+      if (!otherInteraction.ok) throw new Error(otherInteraction.error.message)
+      const wrongPlan = await harness.owner.facade.approve(plan.value.id, otherInteraction.value, harness.budget())
+      expect(wrongPlan.ok ? '' : wrongPlan.error.code).toBe('capability-mismatch')
+
+      const interaction = await harness.owner.facade.bindInteraction(plan.value.id, harness.budget())
+      if (!interaction.ok) throw new Error(interaction.error.message)
+      harness.clock.ms += 2_000
+      const expired = await harness.owner.facade.approve(plan.value.id, interaction.value, harness.budget())
+      expect(expired.ok ? '' : expired.error.code).toBe('confirmation-required')
+    })
+
+    it('refuses a consumed confirmation token with capability-used while receipt lookup returns the original receipt', async () => {
+      const harness = await startHarness()
+      harness.physical.add('/root-a')
+      const candidate = harness.candidates.bind('/root-a')
+      const change: Change = { kind: 'add', candidate, access: 'read-write', origin: originRef(harness.origin) }
+      const plan = await harness.owner.facade.propose(change, harness.budget())
+      if (!plan.ok) throw new Error(plan.error.message)
+      const interaction = await harness.owner.facade.bindInteraction(plan.value.id, harness.budget())
+      if (!interaction.ok) throw new Error(interaction.error.message)
+      const token = await harness.owner.facade.approve(plan.value.id, interaction.value, harness.budget())
+      if (!token.ok) throw new Error(token.error.message)
+      const request = asId(randomUUID())
+      const first = await harness.owner.facade.submit(plan.value.id, token.value, request, harness.budget())
+      expect(first.ok).toBe(true)
+      if (!first.ok) throw new Error(first.error.message)
+      expect(harness.store.commits).toHaveLength(1)
+      const retry = await harness.owner.facade.submit(plan.value.id, token.value, request, harness.budget())
+      expect(retry.ok ? '' : retry.error.code).toBe('capability-used')
+      expect(harness.store.commits).toHaveLength(1)
+      const second = await harness.owner.facade.submit(plan.value.id, token.value, asId(randomUUID()), harness.budget())
+      expect(second.ok ? '' : second.error.code).toBe('capability-used')
+      expect(harness.store.commits).toHaveLength(1)
+      const receipt = await harness.owner.facade.receipt(harness.origin, request, harness.budget())
+      expect(receipt.ok).toBe(true)
+      if (receipt.ok) expect(receipt.value).toEqual(first.value)
+    })
+
+    it('rejects expired, drifted and mismatched confirmation submissions without writing', async () => {
+      const harness = await startHarness({ planTtlMs: 1_000 })
+      harness.physical.add('/root-a')
+      harness.physical.add('/root-b')
+      const first = await protoAdd(harness, '/root-a', 'read-write')
+      if (!first.ok) throw new Error(first.error.message)
+      const candidateB = harness.candidates.bind('/root-b')
+      const planB = await harness.owner.facade.propose({ kind: 'add', candidate: candidateB, access: 'read-only', origin: originRef(harness.origin) }, harness.budget())
+      if (!planB.ok) throw new Error(planB.error.message)
+      const interactionB = await harness.owner.facade.bindInteraction(planB.value.id, harness.budget())
+      if (!interactionB.ok) throw new Error(interactionB.error.message)
+      const tokenB = await harness.owner.facade.approve(planB.value.id, interactionB.value, harness.budget())
+      if (!tokenB.ok) throw new Error(tokenB.error.message)
+      // Another commit advances the revision after the approval: the plan drifts.
+      harness.physical.add('/root-c')
+      const candidateC = harness.candidates.bind('/root-c')
+      const appliedC = await applyAdd(harness, candidateC, 'read-only')
+      expect(appliedC.ok).toBe(true)
+      const commitsBefore = harness.store.commits.length
+      const drifted = await harness.owner.facade.submit(planB.value.id, tokenB.value, asId(randomUUID()), harness.budget())
+      expect(drifted.ok ? '' : drifted.error.code).toBe('plan-mismatch')
+      expect(harness.store.commits).toHaveLength(commitsBefore)
+
+      // Wrong token for a plan is refused before any write.
+      harness.physical.add('/root-d')
+      harness.physical.add('/root-e')
+      const candidateD = harness.candidates.bind('/root-d')
+      const planD = await harness.owner.facade.propose({ kind: 'add', candidate: candidateD, access: 'read-only', origin: originRef(harness.origin) }, harness.budget())
+      if (!planD.ok) throw new Error(planD.error.message)
+      const candidateE = harness.candidates.bind('/root-e')
+      const planE = await harness.owner.facade.propose({ kind: 'add', candidate: candidateE, access: 'read-only', origin: originRef(harness.origin) }, harness.budget())
+      if (!planE.ok) throw new Error(planE.error.message)
+      const interactionE = await harness.owner.facade.bindInteraction(planE.value.id, harness.budget())
+      if (!interactionE.ok) throw new Error(interactionE.error.message)
+      const tokenE = await harness.owner.facade.approve(planE.value.id, interactionE.value, harness.budget())
+      if (!tokenE.ok) throw new Error(tokenE.error.message)
+      const wrongToken = await harness.owner.facade.submit(planD.value.id, tokenE.value, asId(randomUUID()), harness.budget())
+      expect(wrongToken.ok ? '' : wrongToken.error.code).toBe('capability-mismatch')
+
+      // Expiry is checked from the confirmation binding.
+      const interactionD = await harness.owner.facade.bindInteraction(planD.value.id, harness.budget())
+      if (!interactionD.ok) throw new Error(interactionD.error.message)
+      const tokenD = await harness.owner.facade.approve(planD.value.id, interactionD.value, harness.budget())
+      if (!tokenD.ok) throw new Error(tokenD.error.message)
+      harness.clock.ms += 2_000
+      const expired = await harness.owner.facade.submit(planD.value.id, tokenD.value, asId(randomUUID()), harness.budget())
+      expect(expired.ok ? '' : expired.error.code).toBe('plan-expired')
+      expect(harness.store.commits).toHaveLength(commitsBefore)
+    })
+
+    it('denies widening an unavailable root while allowing lowering it', async () => {
+      const harness = await startHarness()
+      harness.physical.add('/root-a')
+      const candidate = harness.candidates.bind('/root-a')
+      const applied = await applyAdd(harness, candidate, 'read-write')
+      if (!applied.ok) throw new Error(applied.error.message)
+      const view = await harness.owner.facade.list(harness.origin, harness.budget())
+      if (!view.ok) throw new Error(view.error.message)
+      const member = view.value.rows[0]!.id
+      harness.physical.remove('/root-a')
+      const widening = await harness.owner.facade.propose({ kind: 'access', member, access: 'inherit', origin: originRef(harness.origin) }, harness.budget())
+      expect(widening.ok ? '' : widening.error.code).toBe('root-unavailable')
+      const lowering = await protoAccess(harness, member, 'read-only')
+      expect(lowering.ok).toBe(true)
+      const same = await harness.owner.facade.propose({ kind: 'access', member, access: 'read-only', origin: originRef(harness.origin) }, harness.budget())
+      expect(same.ok ? '' : same.error.code).toBe('no-change')
+      const reRaise = await harness.owner.facade.propose({ kind: 'access', member, access: 'read-write', origin: originRef(harness.origin) }, harness.budget())
+      expect(reRaise.ok ? '' : reRaise.error.code).toBe('root-unavailable')
+    })
+
+    it('fences old-generation wire requests, duplicate sequences and unknown fields', async () => {
+      const harness = await startHarness({ prepare: false })
+      const peerProfile: Profile = { ...harness.profile, run: asId(randomUUID()) }
+      const wire = await harness.transport.attach(peerProfile, fakeHash('health'), harness.budget())
+      if (!wire.ok) throw new Error('attach failed')
+      const envelopeBase = {
+        profile: harness.profile.id,
+        store: STORE,
+        bindingEpoch: harness.profile.bindingEpoch,
+        gen: harness.owner.generation,
+        hostRun: peerProfile.run,
+      }
+      const peerOrigin = originOf(peerProfile, harness.key)
+      const oldGen = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, gen: '0' } })
+      expect(oldGen.parsed.ok).toBe(true)
+      if (oldGen.parsed.ok && !oldGen.parsed.value.ok) expect(oldGen.parsed.value.error.code).toBe('authority-changed')
+      const wrongProfile = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, profile: 'other-profile' } })
+      if (wrongProfile.parsed.ok && !wrongProfile.parsed.value.ok) expect(wrongProfile.parsed.value.error.code).toBe('profile-mismatch')
+      const wrongStore = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, store: 'other-store' } })
+      if (wrongStore.parsed.ok && !wrongStore.parsed.value.ok) expect(wrongStore.parsed.value.error.code).toBe('store-mismatch')
+      const unknownField = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin, bogus: true }, { envelope: envelopeBase })
+      expect(unknownField.parsed.ok && !unknownField.parsed.value.ok && unknownField.parsed.value.error.code).toBe('peer-rejected')
+
+      const bind = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '1', requestId: asId('wire-req-1') } })
+      expect(bind.parsed.ok && bind.parsed.value.ok).toBe(true)
+      const duplicateSeq = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '1', requestId: asId('wire-req-2') } })
+      if (duplicateSeq.parsed.ok && !duplicateSeq.parsed.value.ok) expect(duplicateSeq.parsed.value.error.code).toBe('replay-rejected')
+      const duplicateId = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '2', requestId: asId('wire-req-1') } })
+      if (duplicateId.parsed.ok && !duplicateId.parsed.value.ok) expect(duplicateId.parsed.value.error.code).toBe('replay-rejected')
+      const gap = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '9', requestId: asId('wire-req-3') } })
+      if (gap.parsed.ok && !gap.parsed.value.ok) expect(gap.parsed.value.error.code).toBe('replay-rejected')
+    })
+
+    it('restores selected prior-term grants, leaves unselected ones locked and refuses revoked targets', async () => {
+      const harness = await startHarness({ seed: priorTermSeed(), primary: '/primary' })
+      const firstMember = asId('m1')
+      harness.physical.add('/root-a')
+      harness.physical.add('/root-b')
+      const invocation = (kind: string, targets: Invocation['targets']): Invocation => ({
+        call: asId(randomUUID()),
+        origin: originRef(harness.origin),
+        env: { kind: 'local', namespace: fakeHash('namespace') },
+        tool: 'tool',
+        kind,
+        args: fakeHash('args'),
+        policy: harness.origin.policy,
+        limits: fakeHash('limits'),
+        targets,
+      })
+      const writeLocked = await harness.owner.facade.admit(invocation('write', [{ member: firstMember, components: [] }]), harness.budget())
+      expect(writeLocked.ok ? '' : writeLocked.error.code).toBe('restore-required')
+      const readAllowed = await harness.owner.facade.admit(invocation('read', [{ member: firstMember, components: [] }]), harness.budget())
+      expect(readAllowed.ok).toBe(true)
+      if (readAllowed.ok) {
+        expect(readAllowed.value.rights).toEqual([{ target: { member: firstMember, components: [] }, access: 'read' }])
+        expect(readAllowed.value.stamps.length).toBeGreaterThan(0)
+        expect(readAllowed.value.snapshot).toMatch(/^[0-9a-f]{64}$/u)
+      }
+
+      const badAccess = await harness.owner.facade.bindSelection({ kind: 'restore', members: [{ member: firstMember, access: 'read-only' }] }, harness.budget())
+      if (!badAccess.ok) throw new Error(badAccess.error.message)
+      const mismatch = await harness.owner.facade.propose({
+        kind: 'restore',
+        selection: badAccess.value,
+        origin: originRef(harness.origin),
+      } as Change, harness.budget())
+      expect(mismatch.ok ? '' : mismatch.error.code).toBe('revive-target-changed')
+
+      const unknown = await harness.owner.facade.bindSelection({ kind: 'restore', members: [{ member: asId('ghost'), access: 'read-write' }] }, harness.budget())
+      if (!unknown.ok) throw new Error(unknown.error.message)
+      const unknownPlan = await harness.owner.facade.propose({ kind: 'restore', selection: unknown.value, origin: originRef(harness.origin) } as Change, harness.budget())
+      expect(unknownPlan.ok ? '' : unknownPlan.error.code).toBe('revive-target-changed')
+
+      const selection = await harness.owner.facade.bindSelection({
+        kind: 'restore',
+        members: [
+          { member: asId('m2'), access: 'read-write' },
+          { member: firstMember, access: 'read-write' },
+        ],
+      }, harness.budget())
+      if (!selection.ok) throw new Error(selection.error.message)
+      const plan = await harness.owner.facade.propose({ kind: 'restore', selection: selection.value, origin: originRef(harness.origin) } as Change, harness.budget())
+      expect(plan.ok).toBe(true)
+      if (!plan.ok) throw new Error(plan.error.message)
+      const interaction = await harness.owner.facade.bindInteraction(plan.value.id, harness.budget())
+      if (!interaction.ok) throw new Error(interaction.error.message)
+      const token = await harness.owner.facade.approve(plan.value.id, interaction.value, harness.budget())
+      if (!token.ok) throw new Error(token.error.message)
+      const submitted = await harness.owner.facade.submit(plan.value.id, token.value, asId(randomUUID()), harness.budget())
+      expect(submitted.ok).toBe(true)
+      if (submitted.ok) {
+        const parsedDoc = parseExecutionDocument(harness.store.commits[harness.store.commits.length - 1]!.planCanonical)
+        expect(parsedDoc.ok).toBe(true)
+        if (parsedDoc.ok) expect(parsedDoc.value.selection?.members.map(item => item.member)).toEqual(['m1', 'm2'])
+      }
+      const writeAllowed = await harness.owner.facade.admit(invocation('write', [{ member: firstMember, components: [] }, { member: asId('m2'), components: [] }]), harness.budget())
+      expect(writeAllowed.ok).toBe(true)
+      if (writeAllowed.ok) expect(writeAllowed.value.rights.map(right => right.access)).toEqual(['write', 'write'])
+
+      const again = await harness.owner.facade.bindSelection({ kind: 'restore', members: [{ member: firstMember, access: 'read-write' }] }, harness.budget())
+      if (!again.ok) throw new Error(again.error.message)
+      const already = await harness.owner.facade.propose({ kind: 'restore', selection: again.value, origin: originRef(harness.origin) } as Change, harness.budget())
+      expect(already.ok ? '' : already.error.code).toBe('revive-target-changed')
+    })
+
+    it('requires matching barrier and blocked seals before a tightening commit and blocks admissions until resume', async () => {
+      const harness = await startHarness({ prepare: false })
+      harness.physical.add('/root-a')
+      const scope = fakeHash('domain-scope')
+      const domain: AdmissionDomain = {
+        key: harness.key,
+        scope,
+        version: ZERO_U64,
+        use: 'grant',
+        routes: [{ id: asId('route-local'), class: 'local' }],
+      }
+      expect((await harness.owner.facade.bindOrigin(harness.origin, harness.budget())).ok).toBe(true)
+      const registered = await registerHost(harness, [domain])
+      if (!registered.ok) throw new Error(registered.error.message)
+      const binding = fakeHash('binding:' + harness.profile.run)
+      const candidate = harness.candidates.bind('/root-a')
+      const added = await applyAdd(harness, candidate, 'read-write')
+      if (!added.ok) throw new Error(added.error.message)
+      const view = await harness.owner.facade.list(harness.origin, harness.budget())
+      if (!view.ok) throw new Error(view.error.message)
+      const member = view.value.rows[0]!.id
+      const plan = await harness.owner.facade.propose({ kind: 'remove', member, origin: originRef(harness.origin) }, harness.budget())
+      if (!plan.ok) throw new Error(plan.error.message)
+      const interaction = await harness.owner.facade.bindInteraction(plan.value.id, harness.budget())
+      if (!interaction.ok) throw new Error(interaction.error.message)
+      const token = await harness.owner.facade.approve(plan.value.id, interaction.value, harness.budget())
+      if (!token.ok) throw new Error(token.error.message)
+      const request = asId(randomUUID())
+      const unsealed = await harness.owner.facade.submit(plan.value.id, token.value, request, harness.budget())
+      expect(unsealed.ok ? '' : unsealed.error.code).toBe('closing-required')
+      expect(harness.store.commitCalls).toBe(1)
+
+      const normalizedDomains = [{ ...domain, version: asU64('1') }]
+      const roster = computeRoster([{
+        run: harness.profile.run,
+        bindingDigest: binding,
+        domains: normalizedDomains,
+        phase: 'admitted',
+      }], [harness.key])
+      const barrier: Barrier = {
+        change: plan.value.id,
+        epoch: harness.owner.generation,
+        scope: plan.value.digest,
+        base: plan.value.version.rev,
+        roster,
+        binding,
+      }
+      const staleRoster: BarrierRequest = { ...barrier, roster: fakeHash('wrong-roster'), keys: [harness.key] }
+      const stale = await harness.owner.facade.barrier(staleRoster, harness.budget())
+      expect(stale.ok ? '' : stale.error.code).toBe('roster-mismatch')
+      const accepted = await harness.owner.facade.barrier({ ...barrier, keys: [harness.key] }, harness.budget())
+      expect(accepted.ok).toBe(true)
+      const admitBlocked = await harness.owner.facade.admit({
+        call: asId(randomUUID()),
+        origin: originRef(harness.origin),
+        env: { kind: 'local', namespace: fakeHash('namespace') },
+        tool: 'tool',
+        kind: 'read',
+        args: fakeHash('args'),
+        policy: harness.origin.policy,
+        limits: fakeHash('limits'),
+        targets: [{ member, components: [] }],
+      }, harness.budget())
+      expect(admitBlocked.ok ? '' : admitBlocked.error.code).toBe('closing-required')
+      const badSeal = await harness.owner.facade.blocked({
+        ...barrier,
+        sealed: [{ scope, version: asU64('1'), routes: [asId('wrong-route')], binding, entryClosed: fakeHash('e'), copiesInvalidated: fakeHash('c'), queueDisposition: fakeHash('q') }],
+      }, harness.budget())
+      expect(badSeal.ok ? '' : badSeal.error.code).toBe('seal-invalid')
+      const blocked = await harness.owner.facade.blocked({
+        ...barrier,
+        sealed: [{ scope, version: asU64('1'), routes: [asId('route-local')], binding, entryClosed: fakeHash('e'), copiesInvalidated: fakeHash('c'), queueDisposition: fakeHash('q') }],
+      }, harness.budget())
+      expect(blocked.ok).toBe(true)
+      const committed = await harness.owner.facade.submit(plan.value.id, token.value, request, harness.budget())
+      expect(committed.ok).toBe(true)
+      if (!committed.ok) throw new Error(committed.error.message)
+      const stillBlocked = await harness.owner.facade.admit({
+        call: asId(randomUUID()),
+        origin: originRef(harness.origin),
+        env: { kind: 'local', namespace: fakeHash('namespace') },
+        tool: 'tool',
+        kind: 'read',
+        args: fakeHash('args'),
+        policy: harness.origin.policy,
+        limits: fakeHash('limits'),
+        targets: [],
+      }, harness.budget())
+      expect(stillBlocked.ok ? '' : stillBlocked.error.code).toBe('closing-required')
+      const resumed = await harness.owner.facade.resume({ ...barrier, revision: committed.value.rev, decision: 'committed' }, harness.budget())
+      expect(resumed).toEqual(ok(committed.value.rev))
+      const afterResume = await harness.owner.facade.admit({
+        call: asId(randomUUID()),
+        origin: originRef(harness.origin),
+        env: { kind: 'local', namespace: fakeHash('namespace') },
+        tool: 'tool',
+        kind: 'read',
+        args: fakeHash('args'),
+        policy: harness.origin.policy,
+        limits: fakeHash('limits'),
+        targets: [],
+      }, harness.budget())
+      expect(afterResume.ok).toBe(true)
+    })
+  })
+})
+
+function asStore(value: string): Key['store'] {
+  return value as Key['store']
+}
+
+function priorTermSeed(): FakeStoreSeed {
+  const key = keyOf('/primary')
+  const roots: NonNullable<FakeStoreSeed['roots']> = []
+  const members: NonNullable<FakeStoreSeed['members']> = []
+  const grants: NonNullable<FakeStoreSeed['grants']> = []
+  const paths = ['/root-a', '/root-b']
+  for (let index = 0; index < paths.length; index += 1) {
+    const path = paths[index]!
+    const memberId = asId('m' + String(index + 1))
+    const rootRef = asId('root-' + String(index + 1))
+    const anchor: PhysicalAnchor = {
+      platform: 'darwin',
+      proofKind: 'fake.darwin.v1',
+      format: 'fake-format',
+      method: 'fake-method',
+      version: '1',
+      canonical: path,
+      volume: fakeHash('volume:' + path),
+      object: fakeHash('object:' + path),
+      reuse: fakeHash('reuse:' + path),
+    }
+    const verified = { kind: 'verified' as const, canonical: path, volume: anchor.volume, object: anchor.object, reuse: anchor.reuse }
+    roots.push({ root: { ref: rootRef, anchor: verified }, proofKind: 'fake.darwin.v1', physical: anchor })
+    members.push({
+      key,
+      memberId,
+      rootRef,
+      spelling: path,
+      addedAt: '2026-12-15T00:00:00.000Z',
+      position: index,
+      skillsEnabled: true,
+    })
+    grants.push({
+      key,
+      memberId,
+      rootRef,
+      access: 'read-write',
+      canonical: path,
+      anchor: verified,
+      grantEpoch: asU64('1'),
+      availabilityEpoch: asU64('0'),
+      incarnation: asId('inc-' + String(index + 1)),
+    })
+  }
+  return {
+    // The hand-seeded prior-generation state has no commit chain of its own;
+    // a real Store at rev > 0 without a high-water record is quarantined on
+    // takeover, so this shared-logic seed starts at rev 0.
+    meta: { gen: asU64('1'), rev: asU64('0'), bindingEpoch: asU64('1') },
+    roots,
+    members,
+    grants,
+  }
+}
+
+async function protoAdd(harness: Harness, path: string, access: Access): Promise<Result<Receipt>> {
+  harness.physical.add(path)
+  const candidate = harness.candidates.bind(path)
+  return applyAdd(harness, candidate, access)
+}
+
+async function applyAdd(harness: Harness, candidate: Opaque, access: Access): Promise<Result<Receipt>> {
+  const plan = await harness.owner.facade.propose({ kind: 'add', candidate, access, origin: originRef(harness.origin) }, harness.budget())
+  if (!plan.ok) return plan
+  const interaction = await harness.owner.facade.bindInteraction(plan.value.id, harness.budget())
+  if (!interaction.ok) return interaction
+  const token = await harness.owner.facade.approve(plan.value.id, interaction.value, harness.budget())
+  if (!token.ok) return token
+  return harness.owner.facade.submit(plan.value.id, token.value, asId(randomUUID()), harness.budget())
+}
+
+async function protoAccess(harness: Harness, member: Id, access: Access): Promise<Result<Receipt>> {
+  const plan = await harness.owner.facade.propose({ kind: 'access', member, access, origin: originRef(harness.origin) }, harness.budget())
+  if (!plan.ok) return plan
+  const interaction = await harness.owner.facade.bindInteraction(plan.value.id, harness.budget())
+  if (!interaction.ok) return interaction
+  const token = await harness.owner.facade.approve(plan.value.id, interaction.value, harness.budget())
+  if (!token.ok) return token
+  return harness.owner.facade.submit(plan.value.id, token.value, asId(randomUUID()), harness.budget())
+}

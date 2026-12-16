@@ -1,1 +1,105 @@
-export {}
+/**
+ * Public entry for the SQLite Authority storage adapter.
+ *
+ * `openSqliteStore` opens or creates one per-Store `registry.sqlite` plus the
+ * device-local `identity.sqlite` index, verifies private files, frozen DDL,
+ * application ids, user version, compatibility vector and connection pragmas,
+ * and returns an `AuthorityStore` implementation. Codecs and schema constants
+ * are exported for durable-row verification and tests.
+ */
+
+export {
+  openSqliteStore,
+  SqliteRegistryStore,
+  SQLITE_DEFAULT_COMPOSITION,
+  SQLITE_DEFAULT_HOST_RUN,
+  type OpenSqliteStoreOptions,
+  type SqliteStoreDiagnostics,
+} from './sqlite/store.ts'
+
+export {
+  SqliteIdentityIndex,
+  openSqliteIdentityIndex,
+  type OpenSqliteIdentityIndexOptions,
+  type SqliteConnectionState,
+  type SqlitePragmaSnapshot,
+} from './sqlite/identity.ts'
+
+export {
+  SQLITE_ACTIVATION_VERSION,
+  SQLITE_COMPAT_VECTOR,
+  SQLITE_COMPAT_VECTOR_U64,
+  SQLITE_EMPTY_RECEIPT_DIGEST,
+  SQLITE_IDENTITY_APPLICATION_ID,
+  SQLITE_IDENTITY_DDL,
+  SQLITE_IDENTITY_DDL_FINGERPRINT,
+  SQLITE_IDENTITY_FILE,
+  SQLITE_IDENTITY_SCHEMA_ROWS,
+  SQLITE_IDENTITY_TABLES,
+  SQLITE_INITIAL_BINDING_EPOCH,
+  SQLITE_INITIAL_LEASE_NONCE,
+  SQLITE_PROTOCOL_VERSION,
+  SQLITE_REGISTRY_APPLICATION_ID,
+  SQLITE_REGISTRY_DDL,
+  SQLITE_REGISTRY_DDL_FINGERPRINT,
+  SQLITE_REGISTRY_FILE,
+  SQLITE_REGISTRY_SCHEMA_ROWS,
+  SQLITE_REGISTRY_TABLES,
+  SQLITE_SCHEMA_VERSION,
+  SQLITE_SEMANTICS_VERSION,
+  fingerprintSchemaRows,
+  readSchemaRows,
+  type SqliteSchemaRow,
+} from './sqlite/schema.ts'
+
+export {
+  ADMISSION_DOMAINS_CODEC_VERSION,
+  ADMISSION_DOMAINS_MAX_BYTES,
+  PATH_TEXT_MAX_BYTES,
+  PHYSICAL_ANCHOR_CODEC_VERSION,
+  PHYSICAL_ANCHOR_MAX_BYTES,
+  PLAN_CANONICAL_MAX_BYTES,
+  REMOTE_ACTIONS_CODEC_VERSION,
+  REMOTE_ACTIONS_MAX_BYTES,
+  SHORT_TEXT_MAX_BYTES,
+  SQLITE_I64_MAX,
+  SQLITE_I64_MAX_U64,
+  SUMMARY_MAX_BYTES,
+  SUMMARY_MAX_LINES,
+  decodeAdmissionDomains,
+  decodeDigest,
+  decodeIdentifier,
+  decodeLosslessText,
+  decodeNullableDigest,
+  decodePathText,
+  decodePhysicalAnchor,
+  decodePlanCanonical,
+  decodeRemoteActions,
+  decodeSqlU64,
+  decodeSummary,
+  decodeU64,
+  encodeAdmissionDomains,
+  encodeDigest,
+  encodeIdentifier,
+  encodeLosslessText,
+  encodeNullableDigest,
+  encodePathText,
+  encodePhysicalAnchor,
+  encodePlanCanonical,
+  encodeRemoteActions,
+  encodeSummary,
+  encodeU64,
+  isAccess,
+  isBindingPhase,
+  isChangeKind,
+  isHashText,
+  isHostRunPhase,
+  isMigrationStage,
+  isNullableIdentifier,
+  isPathText,
+  isPlatform,
+  isRemoteAction,
+  isShortIdentifier,
+  isSqliteU64,
+  isStorePhase,
+} from './sqlite/codec.ts'

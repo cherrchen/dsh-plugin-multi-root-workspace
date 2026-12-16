@@ -24,7 +24,8 @@ export function main(args = process.argv.slice(2), root = REPO_ROOT) {
     const result = checkEvidence({ root })
     if (args.includes('--json')) console.log(JSON.stringify(result, null, 2))
     else {
-      console.log('[acceptance:evidence] status=NOT_RUN certification=false runs=' + result.summary.total + ' accepted=' + result.summary.accepted + ' covered=' + result.summary.coveredCases + '/' + result.summary.cases)
+      const byClass = Object.entries(result.summary.acceptedByClass).map(([value, count]) => value + '=' + count).join(',')
+      console.log('[acceptance:evidence] status=NOT_RUN certification=false runs=' + result.summary.total + ' accepted=' + result.summary.accepted + ' covered=' + result.summary.coveredCases + '/' + result.summary.cases + ' sharedLogicCases=' + result.summary.sharedLogicCases + ' acceptedByClass=' + byClass)
       for (const error of result.errors) console.error('[acceptance:evidence] ' + error.runId + ': ' + error.message)
     }
     return result.errors.length ? 1 : 0

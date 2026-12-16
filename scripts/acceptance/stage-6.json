@@ -161,7 +161,516 @@
         "title": "Authority 与存储",
         "prerequisites": [
           "S6-1"
-        ]
+        ],
+        "requiredEntries": [
+          [
+            "packages/authority/src/owner.ts",
+            "tests/contracts/authority.spec.ts"
+          ],
+          [
+            "packages/authority/src/follower.ts",
+            "tests/e2e/authority-process.e2e.ts"
+          ],
+          [
+            "packages/authority/src/legacy-json.ts",
+            "tests/contracts/migration.spec.ts"
+          ],
+          [
+            "packages/authority/src/migration.ts",
+            "tests/integration/migration.spec.ts"
+          ],
+          [
+            "packages/authority/src/profile.ts",
+            "tests/integration/profile-identity.spec.ts"
+          ],
+          [
+            "packages/adapters/src/sqlite.ts",
+            "tests/integration/sqlite-storage.spec.ts"
+          ],
+          [
+            "packages/adapters/src/platform.ts",
+            "tests/integration/platform-lease.spec.ts"
+          ],
+          [
+            "packages/adapters/src/ipc.ts",
+            "tests/integration/ipc-protocol.spec.ts"
+          ],
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/authority-facade.spec.ts"
+          ],
+          [
+            "packages/application/src/ports.ts",
+            "tests/contracts/application.spec.ts"
+          ]
+        ],
+        "dueAssertions": [
+          {
+            "caseId": "ACC-CORE-010",
+            "ordinal": 2,
+            "assertionSha256": "a133f45f5403e05cb5e4f5a64b29d392e5d38db24532b29f60a7f5b40693658f",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "serializes overlapping workspace keys in FIFO order while disjoint keys proceed"
+          },
+          {
+            "caseId": "ACC-CORE-010",
+            "ordinal": 1,
+            "assertionSha256": "24d7eb7747643ee243fc7bd6b839f3474d093c8978702ad57ababb9bf065db68",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "reserves all keys of a multi-key task before later overlapping tasks"
+          },
+          {
+            "caseId": "ACC-CORE-011",
+            "ordinal": 4,
+            "assertionSha256": "6ba7c76018dbce522888ae4c041fd14f6985101d92ccdeea821de319f379a424",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "denies widening an unavailable root while allowing lowering it"
+          },
+          {
+            "caseId": "ACC-CORE-018",
+            "ordinal": 1,
+            "assertionSha256": "86cd3db5e0924661cffcc847ffa34ed031cd55af737b3c3b2114c49d4b425883",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "derives a bounded remaining control budget and narrows handler budgets"
+          },
+          {
+            "caseId": "ACC-CORE-021",
+            "ordinal": 4,
+            "assertionSha256": "454746fcd8cbdebc70774172baddc966fc5a6e7612115c38b5d8c443cf895be7",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "drains queued work and rejects new tasks after close"
+          },
+          {
+            "caseId": "ACC-CORE-023",
+            "ordinal": 2,
+            "assertionSha256": "b539092b314eb1943278dab73ef1d078204eecf1d9d13bd8fa3ee61c007da73a",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "accepts a canonical wire request and rejects unknown fields, ops, versions and non-canonical integers"
+          },
+          {
+            "caseId": "ACC-CORE-025",
+            "ordinal": 2,
+            "assertionSha256": "faf5cb9f80a5f1d934b6bd78180a00889a2c54902e881f1e56be9a008e1f6fd8",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "rejects cross-channel and unknown references with cross-channel-reference and invalid-ref"
+          },
+          {
+            "caseId": "ACC-CORE-026",
+            "ordinal": 1,
+            "assertionSha256": "9d730284f1c42195ff199532ce367fd8d2ae91cb7e7806f40e0f46d76deb61d3",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "fences old-generation wire requests, duplicate sequences and unknown fields"
+          },
+          {
+            "caseId": "ACC-CORE-030",
+            "ordinal": 1,
+            "assertionSha256": "e80982ed1b2d9b39e7bae351234238987076ce9ef5f16332eced6ac425f8a111",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "keeps plan digests sensitive to selection boundaries and authority targets"
+          },
+          {
+            "caseId": "ACC-CORE-031",
+            "ordinal": 1,
+            "assertionSha256": "1e2246bc8e8aefb317cbe0f55ddc7581400e9a7ec866ae70acec606ffce678fa",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "refuses a consumed confirmation token with capability-used while receipt lookup returns the original receipt"
+          },
+          {
+            "caseId": "ACC-CORE-031",
+            "ordinal": 2,
+            "assertionSha256": "6fc939ff9aa45280fd2be4c22aef3ea3aedd9cf0bf686d59ded6e48d0d44c367",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "rejects expired, drifted and mismatched confirmation submissions without writing"
+          },
+          {
+            "caseId": "ACC-CORE-032",
+            "ordinal": 1,
+            "assertionSha256": "782029dde2737738830bcb4038c5d4c59ade1e6e4cc1a8cf4dd0ca5a60bf567c",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "binds approval to a connection-issued interaction and rejects unbound, wrong-plan and expired approvals"
+          },
+          {
+            "caseId": "ACC-CORE-032",
+            "ordinal": 3,
+            "assertionSha256": "a1051ad5d9cc5e56f0840206840df34ef77ecb5cab629bc96fcd2c61276b9934",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "requires a bound origin and a registered host run before proposing"
+          },
+          {
+            "caseId": "ACC-CORE-033",
+            "ordinal": 1,
+            "assertionSha256": "a9decef1a0a7e314c9e06f8b215a5fc960a27c791ce2e36005315d0eec263ba7",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "reconstructs grant epochs, current-term grants, restored members and pending restore roster from commits"
+          },
+          {
+            "caseId": "ACC-CORE-033",
+            "ordinal": 2,
+            "assertionSha256": "aad906760ad5f24dbeddcf730074a4fc5dad14156310073de7611af320282b3b",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "canonicalizes restore selections by member id and rejects duplicates and invalid access"
+          },
+          {
+            "caseId": "ACC-CORE-033",
+            "ordinal": 3,
+            "assertionSha256": "32ccccc3a3191067a841d864c0099c5d65fec80fcac3b00c1cb968a979dcca89",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "restores selected prior-term grants, leaves unselected ones locked and refuses revoked targets"
+          },
+          {
+            "caseId": "ACC-CORE-080",
+            "ordinal": 3,
+            "assertionSha256": "092cc53c8d057785c228a392c9b688237845725323aefc4904cbf1cc37deeb6a",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "validates registration CAS, domain coverage and retirement-required shrink"
+          },
+          {
+            "caseId": "ACC-CORE-080",
+            "ordinal": 4,
+            "assertionSha256": "ec74bb73a812121ec854ae1663c564447cb2666a397ee354416957bed2f5886f",
+            "scope": "shared-logic",
+            "entry": "packages/authority/src/owner.ts",
+            "testName": "requires matching barrier and blocked seals before a tightening commit and blocks admissions until resume"
+          }
+        ],
+        "runtimeObligations": [
+          {
+            "id": "RT-SQLITE-01",
+            "area": "sqlite-storage",
+            "description": "Real SQLite frozen schema, strict codecs, commit/consumption/receipt and transaction invariants.",
+            "testFile": "tests/integration/sqlite-storage.spec.ts",
+            "testNames": [
+              "creates private databases with frozen ids, DDL, compatibility vector and pragmas",
+              "rejects unsafe file permissions, symlinks, hardlinks and orphan sidecars before opening",
+              "rejects wrong application ids, higher user versions, tampered DDL and mismatched store ids as incompatible",
+              "rejects incompatible compatibility vectors and platform capability gaps",
+              "fails closed when the identity index is missing or a bound registry database is missing",
+              "reopens a manually quarantined store as quarantined and refuses recovery and writes",
+              "round-trips physical anchors and rejects extra fields, unknown providers, short digests, bad enums and non-canonical bytes",
+              "round-trips remote actions and admission domains and rejects malformed variants",
+              "validates plan documents, receipt summaries, digests, lossless text and SQLite-range u64 values",
+              "commits a plan atomically across commits, consumption, receipt and rev CAS",
+              "replays a committed request idempotently and rejects conflicting reuse or consumed nonces",
+              "rejects stale generations, old lease terms, released leases and store mismatches without writing",
+              "rolls back business writes, consumption and receipt when execution fails or invariants break",
+              "validates resolved proofs, plan identity and effect summaries before writing",
+              "reads receipts with actor binding and returns the original digest and summary",
+              "runs mutate and recordMigration without advancing rev and enforces phase and binding-epoch rules",
+              "enforces host_run, remote_grant and membership invariants before commit",
+              "shares a root reference across workspace keys with independent grants and incarnations",
+              "exposes workspaces, tombstones and remote grants through snapshot and keeps read fail-closed",
+              "records and reads migration and export rows inside transactions",
+              "rejects an unknown higher user_version before switching journal mode or creating WAL sidecars"
+            ],
+            "requires": [
+              "sqlite"
+            ]
+          },
+          {
+            "id": "RT-SQLITE-02",
+            "area": "sqlite-recovery",
+            "description": "Real SQLite crash points, WAL commit retention, corruption quarantine and high-water isolation across processes.",
+            "testFile": "tests/integration/sqlite-recovery.spec.ts",
+            "testNames": [
+              "rolls back a child crash before commit without committing or consuming",
+              "rolls back consumed-but-uncommitted rows written by a child that dies before COMMIT",
+              "rolls back in-flight business rows when a child dies inside the commit callback",
+              "reopens after a WAL-committed lost notification and returns the original receipt without re-executing",
+              "quarantines a receipt mismatch during recovery and preserves the DB/WAL/SHM group without deleting the WAL",
+              "quarantines malformed stored rows during recovery, preserves evidence and refuses grants or commits",
+              "fails closed on a corrupted registry file without deleting files or accepting writes",
+              "reports outcome-unknown when COMMIT fails on a real disk I/O error and recovers by querying the receipt",
+              "rejects stale owner terms and leases that no longer hold the kernel lock",
+              "advances high-water marks monotonically and rejects regression or same-revision digest conflicts",
+              "fails closed on corrupt or missing identity records while the index is in use",
+              "rejects high-water marks that are not canonical or exceed the SQLite range",
+              "cancels or times out budgeted recovery and mutation without writing"
+            ],
+            "requires": [
+              "sqlite",
+              "real-process"
+            ]
+          },
+          {
+            "id": "RT-LEASE-01",
+            "area": "platform-lease",
+            "description": "Real Darwin kernel flock lease: single holder, contention, holder pause/kill and release.",
+            "testFile": "tests/integration/platform-lease.spec.ts",
+            "testNames": [
+              "elects one holder in-process and reports registry-contended to a second acquirer",
+              "keeps the lease file inode 0600 across acquire, release and re-acquire without unlinking it",
+              "acquires the store.lease created by prepareProtectedStore without changing its inode or mode",
+              "honours a custom leaseFile name inside the private directory",
+              "elects one holder across real OS processes and refuses a child blocker",
+              "releases the kernel lock when the holder process is killed with SIGKILL",
+              "keeps the lock while the holder is SIGSTOPped without timing out or stealing it",
+              "returns capability-missing for Windows or cross-platform lease requests without creating a lock file",
+              "rejects a mismatched Store, unsafe lease paths and bad budgets without writing",
+              "fails assertHeld when the lease path is replaced while held, without losing the descriptor",
+              "retries a bounded number of times when the lease path is replaced between open and lock verification",
+              "generates fresh ownerInstance and leaseNonce per term and honours id and now providers",
+              "reports lease availability and NOT_RUN limits per platform",
+              "rejects invalid provider options before any lock attempt"
+            ],
+            "requires": [
+              "flock",
+              "real-process",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-CREATE-01",
+            "area": "protected-store",
+            "description": "Real Darwin protected Store creation via umask-077 child, dangerous old medium rejection and private sidecar verification.",
+            "testFile": "tests/integration/platform-creation.spec.ts",
+            "testNames": [
+              "creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask",
+              "is idempotent for a fully private existing store and preserves the installation key and inodes",
+              "rejects a partial store directory and leaves the missing files absent",
+              "rejects a partial identity directory and a partial protected root without recreating missing paths",
+              "rejects a mixed store directory with an unexpected entry without removing it",
+              "rejects a wrong-mode, symlinked, hard-linked or non-regular database without chmod or write",
+              "rejects unsafe root, store and identity directories and replaceable ancestors without chmod",
+              "accepts a private root beneath a root-owned sticky /tmp ancestor",
+              "rejects a replaceable ancestor during verification without changing modes",
+              "rejects a malformed installation key without overwriting it",
+              "rejects Darwin ACL-widened protected directories and files observed through ls -lde",
+              "verifies the complete layout and reads the install key only after private-file checks",
+              "rejects symlinked protected directories without touching the link target",
+              "derives the same protected paths read-only before creation and across a symlinked ancestor",
+              "tolerates private SQLite sidecars and rejects widened or unexpected ones",
+              "returns capability-missing for Windows or cross-platform creation without creating paths",
+              "reports protected-store availability and NOT_RUN limits per platform"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-PHYS-01",
+            "area": "physical-identity",
+            "description": "Real Darwin volume UUID, FileID and reuse-proof physical identity pin/compare/revalidation.",
+            "testFile": "tests/integration/physical-identity.spec.ts",
+            "testNames": [
+              "pins a real APFS directory with canonical path, volume UUID, FileID and capability evidence",
+              "pins a root-owned sticky directory such as /private/tmp as trusted evidence",
+              "returns stable volume and object anchors across repeated pins with independent descriptors",
+              "reports root-missing after deletion and missing from a held descriptor",
+              "reports changed evidence after rename, replacement and symlink retargeting",
+              "rejects missing, non-directory and untrusted candidates with structured denials",
+              "compares recorded anchors as same, changed or unprovable only on matching proof fields",
+              "resolves relative children through the anchored descriptor and rejects escapes and links",
+              "reports unrun non-Darwin platforms honestly without simulated evidence"
+            ],
+            "requires": [
+              "physical-identity",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-IPC-01",
+            "area": "ipc-protocol",
+            "description": "Real Unix socket mrw-authority/2 strict framing, MAC/seq enforcement, request/reply, timeout and disconnect.",
+            "testFile": "tests/integration/ipc-protocol.spec.ts",
+            "testNames": [
+              "completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint",
+              "rejects a legacy v1 NDJSON frame on the v2 endpoint without dispatch",
+              "rejects duplicate keys, unknown fields, non-canonical integers and invalid UTF-8 in attach frames",
+              "rejects non-canonical integers, unknown fields and invalid UTF-8 in authenticated request frames",
+              "rejects a tampered frame MAC and closes the channel as invalid",
+              "rejects a frame sequence gap and a duplicate sequence number",
+              "rejects a duplicate request id from the peer and stops after one dispatch",
+              "rejects frames whose length exceeds the limit before allocation and truncated frames",
+              "rejects pending requests when the peer disconnects",
+              "times out and cancels individual requests while keeping the channel open",
+              "rejects a second serve and serves each request once",
+              "bounds pending requests per channel",
+              "bounds in-flight bytes, outbound frame size and duplicate local request ids",
+              "removes its endpoint on dispose and unlinks only the inode it bound",
+              "replaces a stale endpoint left by a crashed listener",
+              "authenticates with an in-memory install key configured identically on both sides",
+              "reads generation at accept time and binds run and artifact identity into the transcript",
+              "refuses a symlinked or group-accessible endpoint directory",
+              "bounds peers with maxPeers and closes established channels on listener dispose",
+              "refuses to replace a live endpoint while another listener owns it"
+            ],
+            "requires": [
+              "ipc"
+            ]
+          },
+          {
+            "id": "RT-IPC-02",
+            "area": "ipc-peer-auth",
+            "description": "Real kernel peer attestation and mutual challenge transcript over Unix sockets, including restricted rejection.",
+            "testFile": "tests/integration/ipc-peer-auth.spec.ts",
+            "testNames": [
+              "accepts a separate child process over the real socket and serves its request",
+              "rejects a restricted child at kernel attestation before any frame",
+              "rejects a same-uid child when the listener expects another uid",
+              "rejects a stale profile binding epoch with profile-mismatch",
+              "rejects a copied profile through verifyAttach and records the attested peer",
+              "rejects a raw attach that claims another store or binding epoch",
+              "rejects a tampered handshake transcript proof with peer-rejected",
+              "rejects a profile for another store before connecting",
+              "accepts only protocol 2 in the transport configuration",
+              "fails closed with install-key-unavailable for missing, loose, linked or empty install keys",
+              "reports host restriction and fails closed on Windows or mismatched platforms"
+            ],
+            "requires": [
+              "ipc",
+              "real-process"
+            ]
+          },
+          {
+            "id": "RT-AUTH-01",
+            "area": "authority-owner",
+            "description": "Real Owner over SQLite and platform: queue, plans, confirmations, consumption, receipts, fencing, VOR-04 independence, restore, risk domains and admission.",
+            "testFile": "tests/integration/authority-owner.spec.ts",
+            "testNames": [
+              "applies add, access, alias, order, skills, alias-id and removal mutations in order",
+              "keeps independent grants for the same physical root across two WorkspaceKeys (VOR-04)",
+              "refreshes classification without writing the database or advancing the revision",
+              "binds confirmation to plan drift, replay and receipt queries across Owner and Follower",
+              "restores selected prior-term grants after takeover and refuses unconfirmed writes",
+              "requires barrier and blocked closure seals for tightening, then blocks and resumes admission",
+              "evaluates admission rights and deny boundaries from current grants and restore state",
+              "fences stale plans of a previous generation and returns authority-changed for old requests",
+              "refuses to open or write a rolled-back Store whose identity high-water mark is ahead"
+            ],
+            "requires": [
+              "sqlite",
+              "flock",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-PROCESS-01",
+            "area": "authority-process",
+            "description": "Independent owner/follower processes over real socket, SQLite and flock: same facade semantics, single authority, takeover, old-gen rejection and reconnect.",
+            "testFile": "tests/e2e/authority-process.e2e.ts",
+            "testNames": [
+              "serves a follower process through the authenticated transport with one Authority",
+              "takes over after the owner dies and fences the stale follower connection",
+              "refuses a process whose Profile is not bound to the Store"
+            ],
+            "requires": [
+              "sqlite",
+              "flock",
+              "ipc",
+              "real-process",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-MIGRATE-01",
+            "area": "migration",
+            "description": "Real legacy JSON migration state machine over SQLite: pending/sealed/conflict, corruption isolation, tombstone, anti-resurrection, high-water, rollback compatibility.",
+            "testFile": "tests/integration/migration.spec.ts",
+            "testNames": [
+              "records pending with the source digest and imports nothing until the old writer is isolated",
+              "imports, verifies counts and digest, and seals only after consuming a bound confirmation",
+              "returns legacy-conflict for a different source digest, keeps pending unchanged, and continues the same digest",
+              "refuses to merge a legacy import into a Store that already holds authorization rows",
+              "isolates corrupted entries without importing a valid sibling",
+              "rolls back the import transaction and records conflict when storage rejects a legacy row",
+              "copies canonical-key records once to the claimed spelling and keeps the old key as an empty tombstone",
+              "rejects a canonical copy that would merge into a spelling that already holds records",
+              "resumes an interrupted migration after reopening the Store and converges to one sealed copy",
+              "never resurrects a removed grant from an old legacy copy",
+              "initializes, matches and catches up the high-water mark only after real receipts are verified",
+              "quarantines a Store that has commits but no high-water record",
+              "quarantines a high-water mark ahead of the Store",
+              "quarantines a same-revision receipt digest conflict against a restored registry database",
+              "refuses to initialize an empty Store under an existing high-water StoreId",
+              "evaluates four-dimension rollback compatibility from the live Store vector",
+              "exports the latest legacy-lossless subset only with explicit confirmation and preserves tombstones",
+              "refuses anti-migration when migration state or deny semantics cannot be represented"
+            ],
+            "requires": [
+              "sqlite",
+              "legacy-json"
+            ]
+          },
+          {
+            "id": "RT-PROFILE-01",
+            "area": "profile-identity",
+            "description": "Real Identity Index and Store profile copy/rename/rebind continuity and old-binding rejection.",
+            "testFile": "tests/integration/profile-identity.spec.ts",
+            "testNames": [
+              "copies only eligible local grants with least privilege and carries no remote or runtime authority",
+              "refuses a duplicate Profile, Store, locator or anchor reservation and copies never share a Store",
+              "requires a confirmation bound to the source revision and selection to preserve write access",
+              "renames the locator by advancing the binding epoch and rejects the retired epoch",
+              "requires an explicit exit and continuity plan before renaming",
+              "rebinds the anchor, retires the old epoch and converges an interrupted rebinding",
+              "refuses a rebind to a locator already bound to another Profile and stays fail-closed"
+            ],
+            "requires": [
+              "sqlite"
+            ]
+          },
+          {
+            "id": "RT-FACADE-01",
+            "area": "authority-facade",
+            "description": "Application AuthorityFacade wired to the real SQLite, platform, IPC and Owner/Follower composition root.",
+            "testFile": "tests/integration/authority-facade.spec.ts",
+            "testNames": [
+              "runs owner self-use and a follower through the same business entry",
+              "keeps independent grants for the same physical root across two WorkspaceKeys",
+              "confirms a plan once and returns the original receipt for a repeated request",
+              "refuses a follower whose Profile is not bound to the Store",
+              "refresh never writes to the store"
+            ],
+            "requires": [
+              "sqlite",
+              "flock",
+              "ipc",
+              "real-process"
+            ]
+          }
+        ],
+        "evidenceRequirements": {
+          "verificationClasses": [
+            "shared-logic",
+            "authority-runtime"
+          ],
+          "requires": [
+            "sqlite",
+            "real-process",
+            "ipc",
+            "flock",
+            "platform-fs",
+            "legacy-json",
+            "physical-identity"
+          ],
+          "requiredEvidence": [
+            "identity",
+            "environment",
+            "observation",
+            "negative-path",
+            "retention",
+            "reproduction"
+          ],
+          "outputStatus": "NOT_RUN",
+          "certification": false
+        }
       },
       "S6-3": {
         "title": "执行适配",

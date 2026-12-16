@@ -38,6 +38,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@deepseek-ai/node-addon-system": "0.1.2",
     "@dsh-plugin-multi-root-workspace/application": "workspace:*",
     "@dsh-plugin-multi-root-workspace/domain": "workspace:*"
   }

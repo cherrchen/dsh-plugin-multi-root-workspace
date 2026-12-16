@@ -1,1 +1,2671 @@
-export {}
+/**
+ * Authority Owner: single-writer election, recovery, plan/confirmation/commit,
+ * no-write refresh, host-run registration, closing barriers, admission and
+ * takeover restore.
+ *
+ * The Owner holds the single Store lease, opens the Store only after winning
+ * the lease, serializes operations through a per-Store queue and serves both
+ * the Owner's own Host facade and authenticated Follower connections through
+ * the same internal operations. Every mutating request goes through a planned,
+ * confirmed, single-use capability and commits inside one Store transaction
+ * that re-reads the latest aggregates and reapplies the domain decisions.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { verifyHighWater } from './migration.ts'
+import {
+  classifyRoots,
+  isSamePath,
+  reservedRootBoundary,
+  validateAccessChange,
+  validateRevive,
+  validateRootGeometry,
+  workspaceKeyEquals,
+  type ClassifiedRoot,
+  type Platform,
+  type ProtectedBoundary,
+  type RootAnchor,
+  type RootObservation,
+} from '@dsh-plugin-multi-root-workspace/domain'
+import type {
+  Access,
+  Admission,
+  AuthorityControlFacade,
+  AuthorityLease,
+  AuthorityStore,
+  AuthorityTransport,
+  BarrierRequest,
+  BlockedRequest,
+  BoundSelection,
+  Budget,
+  Change,
+  Channel,
+  Denial,
+  Grant,
+  Hash,
+  HostRegistration,
+  HostRetirement,
+  HostRunRecord,
+  HostRuntime,
+  Id,
+  Invocation,
+  Key,
+  Lease,
+  LocalReferenceTable as LocalReferenceTableType,
+  Membership,
+  Opaque,
+  Origin,
+  OriginRef,
+  Owned,
+  PhysicalIdentity,
+  Plan,
+  PlanExecution,
+  Profile,
+  Receipt,
+  RegistryAggregate,
+  RegistryTransaction,
+  Reply,
+  Request,
+  Result,
+  ResumeRequest,
+  Root,
+  RootAggregate,
+  RootEdit,
+  Stamp,
+  StoreMeta,
+  Task,
+  U64,
+  View,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import { denial, fail, LocalReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import {
+  canonicalJson,
+  createConfirmationBinding,
+  DEFAULT_MAX_ADDITIONAL_ROOTS,
+  parseRootLimit,
+  sha256Hex,
+  validateAccessValue,
+  validateConfirmationSubmission,
+  sameStamp,
+  validateRootEdit,
+  validateRootLimitForAdd,
+  verifyPlanDigest,
+} from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { createView } from '@dsh-plugin-multi-root-workspace/application/views'
+import {
+  checkBudget,
+  encodeWireReply,
+  isAuthorityOp,
+  MAX_CONTROL_REMAINING_MS,
+  narrowBudget,
+  parseWireRequest,
+  WIRE_VERSION,
+  type AuthorityOp,
+  type WireEnvelope,
+  type WireOutcome,
+  type WireReply,
+  type WireRequest,
+  type WireValue,
+} from './protocol.ts'
+import {
+  asId,
+  asOpaque,
+  buildAuthorityPlan,
+  buildExecutionDocument,
+  encodeExecutionDocument,
+  grantKeyId,
+  parseExecutionDocument,
+  nextU64,
+  normalizeSelection,
+  scopeDigestOf,
+  ZERO_HASH,
+  ZERO_U64,
+  type CanonicalPlanPayload,
+  type CanonicalRestoreSelection,
+  type ExecutionDocument,
+  type ExecutionGrantEffect,
+  type ParsedExecutionDocument,
+} from './plans.ts'
+import {
+  bindConnectionOrigin,
+  consumeInteraction,
+  createConnectionState,
+  dropPlan,
+  registerInteraction,
+  rememberReference,
+  resolveConnectionReference,
+  resolveLiveOrigin,
+  resolveSingleLiveOrigin,
+  unbindConnectionOrigin,
+  type ConnectionState,
+  type PlanRecord,
+  type PlannedAnchor,
+  type PlannedChange,
+} from './references.ts'
+import {
+  createAuthorityState,
+  decorateAggregates,
+  noteAvailability,
+  recordCommitEffects,
+  validateRestoreSelection,
+  type AuthorityState,
+} from './restore.ts'
+import {
+  acceptBarrier,
+  activeBarriersFor,
+  admittedHostRun,
+  createBarrierRegistry,
+  evaluateAdmission,
+  markBarrierCommitted,
+  planRegistration,
+  planRetirement,
+  recordBlocked,
+  resumeBarrier,
+  verifyClosingForCommit,
+  type BarrierRegistry,
+} from './admission.ts'
+import { createStoreQueue, QueueClosedError, QueueReentrancyError, type QueueScope, type StoreQueue } from './queue.ts'
+
+/** Default maximum number of additional roots per workspace. */
+export const DEFAULT_OWNER_MAX_ADDITIONAL_ROOTS = DEFAULT_MAX_ADDITIONAL_ROOTS
+
+/** Store-wide in-flight and queued request cap. */
+export const MAX_STORE_REQUESTS = 256
+
+/**
+ * Bound on the in-memory committed plan cache used for "already-committed"
+ * checks. Older entries are evicted first; receipts and consumption stay in
+ * SQLite, so a repeat submission falls back to capability/receipt lookups.
+ */
+export const MAX_COMMITTED_PLANS = 4096
+
+/** Options for {@link createAuthorityOwner}. */
+export type AuthorityOwnerOptions = {
+  profile: Profile
+  leaseProvider: AuthorityLease
+  openStore: (resolveProof: (proof: Opaque) => PlanExecution | undefined) => Promise<Result<AuthorityStore>>
+  proofs: LocalReferenceTableType<PlanExecution>
+  transport: AuthorityTransport
+  physical: PhysicalIdentity
+  candidates?: LocalReferenceTableType<string>
+  edits?: LocalReferenceTableType<RootEdit>
+  selections?: LocalReferenceTableType<BoundSelection>
+  now?: () => number
+  newId?: () => Id
+  maxAdditionalRoots?: number
+  protectedPaths?: readonly ProtectedBoundary[]
+  planTtlMs?: number
+  platform?: Platform
+  onGeneration?: (generation: U64) => void
+}
+
+/** Running Authority Owner handle. */
+export type AuthorityOwner = Owned & {
+  readonly facade: AuthorityControlFacade
+  readonly generation: U64
+  start(b: Budget): Task<{ gen: U64 }>
+}
+
+type OwnerRuntime = {
+  readonly profile: Profile
+  readonly proofs: LocalReferenceTableType<PlanExecution>
+  readonly candidates: LocalReferenceTableType<string>
+  readonly edits: LocalReferenceTableType<RootEdit>
+  readonly selections: LocalReferenceTableType<BoundSelection>
+  readonly now: () => number
+  readonly newId: () => Id
+  readonly planTtlMs: number
+  readonly protectedPaths: readonly ProtectedBoundary[]
+  readonly physical: PhysicalIdentity
+  readonly platform: Platform
+  readonly queue: StoreQueue
+  readonly committedPlans: Map<Id, { request: Id; receipt: Receipt }>
+  readonly channels: Map<Channel, ConnectionState>
+  readonly channelList: Set<Channel>
+  readonly connections: Set<ConnectionState>
+  barriers: BarrierRegistry
+  runtimes: Map<Id, HostRuntime>
+  lease: Lease | null
+  store: AuthorityStore | null
+  listener: Owned | null
+  generation: U64
+  reconstruction: AuthorityState | null
+  selfConnection: ConnectionState
+  started: boolean
+  startPromise: Promise<Result<{ gen: U64 }>> | null
+  disposing: boolean
+  disposePromise: Promise<void> | null
+  inFlight: number
+  configError: Denial | null
+  limit: number
+}
+
+type BuiltPlan = {
+  readonly plan: Plan
+  readonly canonical: CanonicalPlanPayload
+  readonly planned: PlannedChange
+  readonly target: Opaque
+  readonly version: Stamp
+  readonly beforeAccess: Access | null
+  readonly afterAccess: Access | null
+  readonly anchor: Hash | null
+  readonly selectionBoundary: Hash | null
+  readonly summary: readonly string[]
+  readonly consequences: readonly string[]
+  readonly observations: ReadonlyMap<Id, RootObservation>
+}
+
+type DraftOutcome = {
+  readonly planned: PlannedChange
+  readonly target: Opaque
+  readonly beforeAccess: Access | null
+  readonly afterAccess: Access | null
+  readonly anchor: Hash | null
+  readonly selectionBoundary: Hash | null
+  readonly summary: readonly string[]
+  readonly consequences: readonly string[]
+  readonly observations: ReadonlyMap<Id, RootObservation>
+}
+
+type MutationPlan =
+  | {
+    readonly kind: 'add'
+    readonly reviveMemberId: Id | null
+    readonly memberId: Id
+    readonly rootId: Id
+    readonly incarnation: Id
+    readonly grantEpoch: U64
+    readonly availabilityEpoch: U64
+    readonly access: Access
+    readonly candidatePath: string
+    readonly anchor: PlannedAnchor
+    readonly addedAt: string
+  }
+  | {
+    readonly kind: 'access'
+    readonly memberId: Id
+    readonly incarnation: Id
+    readonly grantEpoch: U64
+    readonly availabilityEpoch: U64
+    readonly access: Access
+  }
+  | { readonly kind: 'remove' | 'revoke'; readonly memberId: Id }
+  | { readonly kind: 'alias' | 'alias-id' | 'skills' | 'order'; readonly edit: RootEdit }
+  | {
+    readonly kind: 'restore'
+    readonly selection: CanonicalRestoreSelection
+    readonly targets: readonly {
+      readonly memberId: Id
+      readonly access: Access
+      readonly incarnation: Id
+      readonly grantEpoch: U64
+      readonly availabilityEpoch: U64
+    }[]
+  }
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function safeDispose(owned: Owned | null): Promise<void> {
+  if (owned === null) return
+  try {
+    await owned.dispose()
+  } catch (error) {
+    void messageOf(error)
+  }
+}
+
+function sameOriginRef(left: OriginRef, right: OriginRef): boolean {
+  return left.session === right.session && left.epoch === right.epoch && left.hostRun === right.hostRun
+}
+
+function sameOrigin(left: Origin, right: Origin): boolean {
+  return sameOriginRef(left, right)
+    && left.key.store === right.key.store
+    && left.key.primarySpelling === right.key.primarySpelling
+    && left.agent === right.agent
+    && left.cwd === right.cwd
+    && left.policy === right.policy
+}
+
+function originRefOf(origin: Origin): OriginRef {
+  return { session: origin.session, epoch: origin.epoch, hostRun: origin.hostRun }
+}
+
+function keyOfOrigin(origin: Origin): Key {
+  return { store: origin.key.store, primarySpelling: origin.key.primarySpelling }
+}
+
+function cloneOriginValue(origin: Origin): Origin {
+  return {
+    session: origin.session,
+    epoch: origin.epoch,
+    hostRun: origin.hostRun,
+    key: { store: origin.key.store, primarySpelling: origin.key.primarySpelling },
+    agent: origin.agent,
+    cwd: origin.cwd,
+    policy: origin.policy,
+  }
+}
+
+function accessRank(access: Access): number {
+  if (access === 'read-only') return 0
+  if (access === 'inherit') return 1
+  return 2
+}
+
+function isTighteningChange(change: Change, aggregates: readonly RootAggregate[]): boolean {
+  if (change.kind === 'remove' || change.kind === 'revoke') return true
+  if (change.kind !== 'access') return false
+  const aggregate = aggregates.find(candidate => candidate.membership.memberId === change.member)
+  if (aggregate === undefined) return false
+  return accessRank(change.access) < accessRank(aggregate.grant.access)
+}
+
+function aggregateAnchorHash(aggregate: RootAggregate): Hash {
+  return sha256Hex(canonicalJson({
+    canonical: aggregate.grant.canonical,
+    incarnation: aggregate.grant.incarnation,
+    access: aggregate.grant.access,
+  }))
+}
+
+function verifiedRootAnchor(anchor: PlannedAnchor): RootAnchor {
+  return {
+    kind: 'verified',
+    canonical: anchor.canonical,
+    volume: anchor.volume,
+    object: anchor.object,
+    reuse: anchor.reuse,
+  }
+}
+
+function plannedAnchorOf(anchored: {
+  canonical: string
+  volume: Hash
+  object: Hash
+  reuse: Hash
+  anchor: PlannedAnchor['anchor']
+}): PlannedAnchor {
+  return {
+    canonical: anchored.canonical,
+    volume: anchored.volume,
+    object: anchored.object,
+    reuse: anchored.reuse,
+    anchor: anchored.anchor,
+  }
+}
+
+function observationRecord(observations: ReadonlyMap<Id, RootObservation>): Record<string, RootObservation> {
+  const record: Record<string, RootObservation> = {}
+  for (const [member, observation] of observations) record[member] = observation
+  return record
+}
+
+function toParsedDocument(document: ExecutionDocument): ParsedExecutionDocument {
+  return {
+    v: 1,
+    planId: document.plan.id,
+    planDigest: document.plan.digest,
+    key: { store: document.payload.key.store, primarySpelling: document.payload.key.primarySpelling },
+    operation: document.payload.operation,
+    target: document.payload.target,
+    ...(document.selection === undefined ? {} : { selection: document.selection }),
+    effects: document.effects,
+  }
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function defaultPlatform(): Platform {
+  if (process.platform === 'darwin') return 'darwin'
+  if (process.platform === 'win32') return 'win32'
+  return 'linux'
+}
+
+function clonePlanValue(plan: Plan): Plan {
+  return {
+    id: plan.id,
+    digest: plan.digest,
+    version: {
+      hostRun: plan.version.hostRun,
+      composition: plan.version.composition,
+      compositionEpoch: plan.version.compositionEpoch,
+      capabilityEpoch: plan.version.capabilityEpoch,
+      registration: plan.version.registration,
+      gen: plan.version.gen,
+      rev: plan.version.rev,
+      incarnations: [...plan.version.incarnations],
+    },
+    summary: [...plan.summary],
+  }
+}
+
+function membershipWithoutAlias(membership: Membership, keepAliasId = true): Membership {
+  return {
+    key: membership.key,
+    memberId: membership.memberId,
+    rootRef: membership.rootRef,
+    spelling: membership.spelling,
+    ...(keepAliasId && membership.aliasId !== undefined ? { aliasId: membership.aliasId } : {}),
+    addedAt: membership.addedAt,
+    position: membership.position,
+    skillsEnabled: membership.skillsEnabled,
+  }
+}
+
+/**
+ * Create the Authority Owner for one Profile and Store.
+ * @param options profile, lease provider, store opener, proof table, transport, physical identity and tuning.
+ * @returns the Owner handle exposing the bound facade, generation, start and dispose.
+ */
+export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityOwner {
+  const now = options.now ?? (() => Date.now())
+  const newId = options.newId ?? (() => randomUUID() as Id)
+  const planTtlMs = options.planTtlMs ?? 60_000
+  const protectedPaths = options.protectedPaths ?? []
+  const platform = options.platform ?? defaultPlatform()
+  const parsedLimit = parseRootLimit(options.maxAdditionalRoots)
+  let configError: Denial | null = null
+  if (!parsedLimit.ok) configError = parsedLimit.error
+  if (!Number.isInteger(planTtlMs) || planTtlMs <= 0) {
+    configError = denial('config-invalid', 'planTtlMs must be a positive integer')
+  }
+  const profile: Profile = {
+    id: options.profile.id,
+    store: options.profile.store,
+    bindingEpoch: options.profile.bindingEpoch,
+    anchor: options.profile.anchor,
+    run: options.profile.run,
+  }
+  const candidates = options.candidates ?? new LocalReferenceTable<string>()
+  const edits = options.edits ?? new LocalReferenceTable<RootEdit>()
+  const selections = options.selections ?? new LocalReferenceTable<BoundSelection>()
+  const selfConnection = createConnectionState({
+    id: asId('owner-self:' + profile.id + ':' + profile.run),
+    role: 'owner',
+    profile,
+    hostRun: profile.run,
+  })
+  const o: OwnerRuntime = {
+    profile,
+    proofs: options.proofs,
+    candidates,
+    edits,
+    selections,
+    now,
+    newId,
+    planTtlMs,
+    protectedPaths,
+    physical: options.physical,
+    platform,
+    queue: createStoreQueue(),
+    committedPlans: new Map<Id, { request: Id; receipt: Receipt }>(),
+    channels: new Map<Channel, ConnectionState>(),
+    channelList: new Set<Channel>(),
+    connections: new Set<ConnectionState>(),
+    barriers: createBarrierRegistry(),
+    runtimes: new Map<Id, HostRuntime>(),
+    lease: null,
+    store: null,
+    listener: null,
+    generation: ZERO_U64,
+    reconstruction: null,
+    selfConnection,
+    started: false,
+    startPromise: null,
+    disposing: false,
+    disposePromise: null,
+    inFlight: 0,
+    configError,
+    limit: parsedLimit.ok ? parsedLimit.value : DEFAULT_MAX_ADDITIONAL_ROOTS,
+  }
+
+  function ready(): Result<true> {
+    if (o.disposing) return fail('authority-unavailable', 'the Authority Owner is shutting down')
+    if (!o.started || o.store === null || o.lease === null || o.reconstruction === null) {
+      return fail('authority-unavailable', 'the Authority Owner is not started')
+    }
+    return ok(true)
+  }
+
+  function fetchSnapshot(): Result<{ meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
+    const store = o.store
+    const lease = o.lease
+    if (store === null || lease === null || o.reconstruction === null) {
+      return fail('authority-unavailable', 'the Authority Owner is not started')
+    }
+    const snapshot = store.snapshot(lease)
+    if (!snapshot.ok) return snapshot
+    const meta = snapshot.value.meta
+    if (meta.store !== o.profile.store) return fail('store-mismatch', 'the opened Store does not match this Profile')
+    if (meta.gen !== o.generation) return fail('authority-changed', 'the Store generation changed')
+    if (meta.bindingEpoch !== o.profile.bindingEpoch) return fail('binding-stale', 'the Store binding epoch does not match this Profile')
+    if (meta.phase !== 'live') return fail('store-unavailable', 'the Store is not live')
+    return ok({ meta, aggregates: snapshot.value.aggregates, hostRuns: snapshot.value.hostRuns })
+  }
+
+  function currentRevision(): U64 {
+    if (o.store === null || o.lease === null) return ZERO_U64
+    const info = o.store.info(o.lease)
+    return info.ok ? info.value.rev : ZERO_U64
+  }
+
+  async function observeAggregates(
+    aggregates: readonly RegistryAggregate[],
+    b: Budget,
+  ): Promise<Result<Map<Id, RootObservation>>> {
+    const observations = new Map<Id, RootObservation>()
+    for (const aggregate of aggregates) {
+      const { membership, grant } = aggregate.aggregate
+      const spelling = membership.spelling
+      const recorded = aggregate.physical
+      const fallbackCanonical = recorded?.canonical ?? grant.canonical ?? spelling
+      const candidate = o.candidates.bind(spelling, 'observe')
+      try {
+        const pinned = await o.physical.pin(candidate, b)
+        if (!pinned.ok) {
+          const code = pinned.error.code
+          if (code === 'cancelled' || code === 'timeout' || code === 'lease-lost' || code === 'authority-changed'
+            || code === 'store-corrupt' || code === 'store-quarantined' || code === 'store-unavailable') {
+            return fail(code, pinned.error.message)
+          }
+          if (code === 'root-missing' || code === 'missing') {
+            observations.set(membership.memberId, { canonical: fallbackCanonical, status: 'missing', identity: 'missing' })
+            continue
+          }
+          if (code === 'not-a-directory') {
+            observations.set(membership.memberId, { canonical: fallbackCanonical, status: 'present', identity: 'same', isDirectory: false })
+            continue
+          }
+          observations.set(membership.memberId, { canonical: fallbackCanonical, status: 'unprovable', identity: 'unprovable' })
+          continue
+        }
+        const anchored = pinned.value
+        try {
+          if (recorded === null) {
+            observations.set(membership.memberId, { canonical: anchored.canonical, status: 'present', identity: 'pending', isDirectory: true })
+            continue
+          }
+          const compared = o.physical.compareAnchor !== undefined
+            ? o.physical.compareAnchor(anchored, recorded)
+            : o.physical.compare(anchored, physicalAnchorDigest(recorded))
+          const samePath = anchored.canonical === recorded.canonical
+          if (!compared.ok) {
+            observations.set(membership.memberId, { canonical: anchored.canonical, status: 'unprovable', identity: 'unprovable' })
+            continue
+          }
+          if (compared.value === 'missing') {
+            observations.set(membership.memberId, { canonical: anchored.canonical, status: 'missing', identity: 'missing' })
+          } else if (compared.value === 'unprovable') {
+            observations.set(membership.memberId, { canonical: anchored.canonical, status: 'unprovable', identity: 'unprovable' })
+          } else if (compared.value === 'same' && samePath) {
+            observations.set(membership.memberId, { canonical: anchored.canonical, status: 'present', identity: 'same', isDirectory: true })
+          } else {
+            observations.set(membership.memberId, { canonical: anchored.canonical, status: 'changed', identity: 'changed', isDirectory: true })
+          }
+        } finally {
+          await safeDispose(anchored)
+        }
+      } finally {
+        o.candidates.release(candidate)
+      }
+    }
+    return ok(observations)
+  }
+
+  function classifyFor(
+    aggregates: readonly RegistryAggregate[],
+    key: Key,
+    observations: ReadonlyMap<Id, RootObservation>,
+  ): readonly ClassifiedRoot[] {
+    const domainAggregates = aggregates
+      .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
+      .map(aggregate => aggregate.aggregate)
+    return classifyRoots({
+      key,
+      observations: observationRecord(observations),
+      primaryRoot: key.primarySpelling,
+      protectedPaths: o.protectedPaths,
+      platform: o.platform,
+      aggregates: domainAggregates,
+    })
+  }
+
+  function validateAddAgainstState(
+    key: Key,
+    canonical: string,
+    aggregates: readonly RootAggregate[],
+    classified: readonly ClassifiedRoot[],
+  ): Result<{ revive: RootAggregate | null }> {
+    const sorted = [...classified].sort((left, right) => left.position - right.position)
+    let reviveRow: ClassifiedRoot | undefined
+    for (const row of sorted) {
+      if (row.state === 'available') continue
+      const recorded = row.recordedPath
+      const rowCanonical = row.canonical
+      const matches = (recorded !== undefined && isSamePath(recorded, canonical, o.platform))
+        || (rowCanonical !== undefined && isSamePath(rowCanonical, canonical, o.platform))
+      if (matches) {
+        reviveRow = row
+        break
+      }
+    }
+    const reviveAggregate = reviveRow === undefined
+      ? null
+      : (aggregates.find(aggregate => aggregate.membership.memberId === reviveRow!.id) ?? null)
+    if (reviveRow !== undefined) {
+      const revived = validateRevive(reviveRow, canonical, o.platform)
+      if (!revived.ok) return fail('revive-target-changed', revived.error.message)
+    }
+    const existingBoundaries: string[] = []
+    for (const row of sorted) {
+      if (reviveRow !== undefined && row.id === reviveRow.id) continue
+      const boundary = reservedRootBoundary(row)
+      if (boundary !== undefined) existingBoundaries.push(boundary)
+    }
+    const geometry = validateRootGeometry({
+      candidate: { canonical, exists: true, isDirectory: true },
+      primaryRoot: key.primarySpelling,
+      existingBoundaries,
+      protectedPaths: o.protectedPaths,
+      platform: o.platform,
+    })
+    if (!geometry.ok) return fail(geometry.error.code, geometry.error.message)
+    const limit = validateRootLimitForAdd({ count: aggregates.length, limit: o.limit, revive: reviveRow !== undefined })
+    if (!limit.ok) return fail(limit.error.code, limit.error.message)
+    return ok({ revive: reviveAggregate })
+  }
+
+  function validateEditAgainstState(edit: RootEdit, aggregates: readonly RootAggregate[]): Result<RootEdit> {
+    const takenAliasIds: string[] = []
+    for (const aggregate of aggregates) {
+      if (aggregate.membership.memberId === edit.member) continue
+      if (aggregate.membership.aliasId !== undefined) takenAliasIds.push(aggregate.membership.aliasId)
+    }
+    return validateRootEdit(edit, { takenAliasIds })
+  }
+
+  async function buildPlanFromChange(input: {
+    connection: ConnectionState
+    origin: Origin
+    change: Change
+    planId: Id
+    budget: Budget
+    nowMs: number
+    expected?: { gen: U64; rev: U64 }
+  }): Promise<Result<BuiltPlan>> {
+    const { connection, change, origin, planId, budget } = input
+    const within = checkBudget(budget)
+    if (!within.ok) return within
+    const snapshot = fetchSnapshot()
+    if (!snapshot.ok) return snapshot
+    const { meta, hostRuns } = snapshot.value
+    if (input.expected !== undefined) {
+      if (input.expected.gen !== o.generation || meta.gen !== input.expected.gen) {
+        return fail('authority-changed', 'the Authority generation changed after the plan was proposed')
+      }
+      if (meta.rev !== input.expected.rev) {
+        return fail('plan-mismatch', 'the Store revision changed after the plan was proposed')
+      }
+    }
+    const key = keyOfOrigin(origin)
+    if (key.store !== o.profile.store) return fail('store-mismatch', 'the origin key belongs to another Store')
+    if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the origin belongs to another Host run')
+    const hostRun = hostRuns.find(run => run.run === origin.hostRun)
+    const runtime = o.runtimes.get(origin.hostRun)
+    if (hostRun === undefined || runtime === undefined || hostRun.version === ZERO_U64
+      || hostRun.lastGen !== o.generation || hostRun.bindingEpoch !== o.profile.bindingEpoch
+      || (hostRun.phase !== 'held' && hostRun.phase !== 'admitted')) {
+      return fail('registration-required', 'the host run must be registered in the current Authority generation before proposing')
+    }
+    const reconstruction = o.reconstruction
+    if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const decorated = decorateAggregates(snapshot.value.aggregates, reconstruction)
+    const keyAggregatesDecorated = decorated
+      .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
+      .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
+    const aggregates = keyAggregatesDecorated.map(aggregate => aggregate.aggregate)
+    const observationsResult = await observeAggregates(keyAggregatesDecorated, budget)
+    if (!observationsResult.ok) return observationsResult
+    const observations = observationsResult.value
+    const classified = classifyFor(keyAggregatesDecorated, key, observations)
+    const incarnations = aggregates.map(aggregate => aggregate.grant.incarnation)
+    const version: Stamp = {
+      hostRun: origin.hostRun,
+      composition: runtime.composition,
+      compositionEpoch: runtime.compositionEpoch,
+      capabilityEpoch: runtime.capabilityEpoch,
+      registration: hostRun.version,
+      gen: meta.gen,
+      rev: meta.rev,
+      incarnations,
+    }
+    const draft = await resolvePlanDraft({
+      connection,
+      origin,
+      change,
+      key,
+      aggregates,
+      classified,
+      observations,
+      budget,
+    })
+    if (!draft.ok) return draft
+    const target = draft.value.target
+    const plan = buildAuthorityPlan({
+      planId,
+      operation: change.kind,
+      target,
+      profile: connection.profile,
+      actor: origin.agent,
+      origin: originRefOf(origin),
+      key,
+      beforeAccess: draft.value.beforeAccess,
+      afterAccess: draft.value.afterAccess,
+      anchor: draft.value.anchor,
+      version,
+      selectionBoundary: draft.value.selectionBoundary,
+      consequences: draft.value.consequences,
+      summary: draft.value.summary,
+    })
+    if (!plan.ok) return plan
+    const built: BuiltPlan = {
+      plan: plan.value.plan,
+      canonical: plan.value.canonical,
+      planned: draft.value.planned,
+      target,
+      version,
+      beforeAccess: draft.value.beforeAccess,
+      afterAccess: draft.value.afterAccess,
+      anchor: draft.value.anchor,
+      selectionBoundary: draft.value.selectionBoundary,
+      summary: draft.value.summary,
+      consequences: draft.value.consequences,
+      observations,
+    }
+    const check = checkBudget(budget)
+    if (!check.ok) return check
+    return ok(built)
+  }
+
+  async function resolvePlanDraft(input: {
+    connection: ConnectionState
+    origin: Origin
+    change: Change
+    key: Key
+    aggregates: readonly RootAggregate[]
+    classified: readonly ClassifiedRoot[]
+    observations: ReadonlyMap<Id, RootObservation>
+    budget: Budget
+  }): Promise<Result<DraftOutcome>> {
+    const { connection, change, key, aggregates, classified, observations, budget } = input
+    switch (change.kind) {
+      case 'add': {
+        const candidatePath = resolveConnectionReference(connection, 'candidate', o.candidates, change.candidate)
+        if (!candidatePath.ok) return candidatePath
+        const access = validateAccessValue(change.access)
+        if (!access.ok) return access
+        const pinned = await o.physical.pin(change.candidate, budget)
+        if (!pinned.ok) return mapCandidatePinFailure(pinned.error)
+        const anchored = pinned.value
+        try {
+          const anchor = plannedAnchorOf(anchored)
+          const checked = validateAddAgainstState(key, anchor.canonical, aggregates, classified)
+          if (!checked.ok) return checked
+          const revive = checked.value.revive
+          const beforeAccess = revive?.grant.access ?? null
+          const anchorHash = sha256Hex(canonicalJson({ candidate: anchor.anchor, canonical: anchor.canonical }))
+          const summary = ['add', anchor.canonical, key.primarySpelling, beforeAccess ?? 'none', access.value]
+          const consequences = [
+            revive === null
+              ? 'grants ' + access.value + ' access to ' + anchor.canonical
+              : 'revives ' + revive.membership.memberId + ' with ' + access.value + ' access for ' + anchor.canonical,
+          ]
+          return ok({
+            planned: {
+              kind: 'add',
+              candidatePath: candidatePath.value,
+              access: access.value,
+              anchor,
+              revive: revive === null ? null : revive.membership.memberId,
+            },
+            target: change.candidate,
+            beforeAccess,
+            afterAccess: access.value,
+            anchor: anchorHash,
+            selectionBoundary: null,
+            summary,
+            consequences,
+            observations,
+          })
+        } finally {
+          await safeDispose(anchored)
+        }
+      }
+      case 'remove':
+      case 'revoke': {
+        const aggregate = aggregates.find(candidate => candidate.membership.memberId === change.member)
+        if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + change.member + '"')
+        const summary = [change.kind, change.member, key.primarySpelling, aggregate.grant.access, 'none']
+        const consequences = ['removes member ' + change.member + ' and its grant from ' + key.primarySpelling]
+        return ok({
+          planned: { kind: change.kind, member: change.member },
+          target: change.member as string as Opaque,
+          beforeAccess: aggregate.grant.access,
+          afterAccess: null,
+          anchor: aggregateAnchorHash(aggregate),
+          selectionBoundary: null,
+          summary,
+          consequences,
+          observations,
+        })
+      }
+      case 'access': {
+        const aggregate = aggregates.find(candidate => candidate.membership.memberId === change.member)
+        if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + change.member + '"')
+        const access = validateAccessValue(change.access)
+        if (!access.ok) return access
+        if (aggregate.grant.access === access.value) {
+          return fail('no-change', 'the member already has ' + access.value + ' access')
+        }
+        const row = classified.find(candidate => candidate.id === change.member)
+        if (row === undefined) return fail('unknown-member', 'no classified root matches id "' + change.member + '"')
+        const validated = validateAccessChange(row, access.value)
+        if (!validated.ok) return fail(validated.error.code, validated.error.message, { missing: [change.member] })
+        const summary = ['access', change.member, key.primarySpelling, aggregate.grant.access, access.value]
+        const consequences = ['changes access for ' + change.member + ' from ' + aggregate.grant.access + ' to ' + access.value]
+        return ok({
+          planned: { kind: 'access', member: change.member, access: access.value },
+          target: change.member as string as Opaque,
+          beforeAccess: aggregate.grant.access,
+          afterAccess: access.value,
+          anchor: aggregateAnchorHash(aggregate),
+          selectionBoundary: null,
+          summary,
+          consequences,
+          observations,
+        })
+      }
+      case 'alias':
+      case 'alias-id':
+      case 'skills':
+      case 'order': {
+        const rawEdit = resolveConnectionReference(connection, 'edit', o.edits, change.edit)
+        if (!rawEdit.ok) return rawEdit
+        if (rawEdit.value.kind !== change.kind) {
+          return fail('invalid-ref', 'the edit payload does not match the change kind')
+        }
+        const validated = validateEditAgainstState(rawEdit.value, aggregates)
+        if (!validated.ok) return validated
+        const edit = validated.value
+        const aggregate = aggregates.find(candidate => candidate.membership.memberId === edit.member)
+        if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + edit.member + '"')
+        if (edit.kind === 'order' && edit.before !== null
+          && !aggregates.some(candidate => candidate.membership.memberId === edit.before)) {
+          return fail('not-found', 'the order anchor is not a registered member')
+        }
+        const summary = [edit.kind, edit.member, key.primarySpelling, aggregate.grant.access, aggregate.grant.access]
+        const consequences = ['updates ' + edit.kind + ' metadata for ' + edit.member + ' in ' + key.primarySpelling]
+        return ok({
+          planned: { kind: edit.kind, edit },
+          target: change.edit,
+          beforeAccess: aggregate.grant.access,
+          afterAccess: aggregate.grant.access,
+          anchor: aggregateAnchorHash(aggregate),
+          selectionBoundary: null,
+          summary,
+          consequences,
+          observations,
+        })
+      }
+      case 'restore': {
+        const rawSelection = resolveConnectionReference(connection, 'selection', o.selections, change.selection)
+        if (!rawSelection.ok) return rawSelection
+        const normalized = normalizeSelection(rawSelection.value)
+        if (!normalized.ok) return normalized
+        if (normalized.value.kind !== 'restore') {
+          return fail('capability-unsupported', 'migrate selections are not implemented in the S6-2 Authority')
+        }
+        const reconstruction = o.reconstruction
+        if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+        const selection = normalized.value.canonical
+        const validated = validateRestoreSelection({
+          state: reconstruction,
+          key,
+          selection,
+          aggregates,
+          classified,
+        })
+        if (!validated.ok) return validated
+        const boundary = normalized.value.boundary
+        const memberList = selection.members.map(item => item.member).join(',')
+        const summary = ['restore', key.primarySpelling, 'selected=' + memberList, 'none', 'none']
+        const consequences = ['restores write eligibility for ' + String(selection.members.length) + ' selected grant(s)']
+        return ok({
+          planned: { kind: 'restore', selection, boundary },
+          target: change.selection,
+          beforeAccess: null,
+          afterAccess: null,
+          anchor: boundary,
+          selectionBoundary: boundary,
+          summary,
+          consequences,
+          observations,
+        })
+      }
+      case 'fork':
+      case 'rebind':
+      case 'migrate':
+      case 'remote-bind': {
+        return fail(
+          'capability-unsupported',
+          'change kind "' + change.kind + '" is not implemented in the S6-2 Authority; S6-2 supports add, remove, revoke, access, alias, alias-id, skills, order and restore',
+        )
+      }
+    }
+  }
+
+  function mapCandidatePinFailure(error: Denial): Result<never> {
+    switch (error.code) {
+      case 'root-missing':
+      case 'missing':
+        return fail('missing', 'the candidate directory does not exist: ' + error.message)
+      case 'not-a-directory':
+        return fail('not-a-directory', error.message)
+      case 'identity-unverified':
+        return fail('identity-unverified', error.message)
+      case 'capability-missing':
+        return fail('capability-unsupported', error.message)
+      default:
+        return fail(error.code, error.message)
+    }
+  }
+
+  function isLosslessString(value: string): boolean {
+    for (let index = 0; index < value.length; index += 1) {
+      const code = value.charCodeAt(index)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = value.charCodeAt(index + 1)
+        if (!(next >= 0xdc00 && next <= 0xdfff)) return false
+        index += 1
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        return false
+      }
+    }
+    return true
+  }
+
+  function cloneRuntime(runtime: HostRuntime): HostRuntime {
+    return {
+      run: runtime.run,
+      processInstance: runtime.processInstance,
+      install: runtime.install,
+      bindingEpoch: runtime.bindingEpoch,
+      composition: runtime.composition,
+      compositionEpoch: runtime.compositionEpoch,
+      capabilityEpoch: runtime.capabilityEpoch,
+      mode: runtime.mode,
+      capabilities: runtime.capabilities,
+    }
+  }
+
+  function liveBoundOrigin(connection: ConnectionState, origin: Origin): Result<Origin> {
+    const bound = resolveLiveOrigin(connection, originRefOf(origin))
+    if (!bound.ok) return bound
+    if (!sameOrigin(bound.value, origin)) return fail('session-stale', 'the origin no longer matches the live binding')
+    if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the origin belongs to another Host run')
+    if (origin.key.store !== o.profile.store) return fail('store-mismatch', 'the origin key belongs to another Store')
+    return ok(bound.value)
+  }
+
+  async function runQueued<T>(keys: QueueScope, body: () => Promise<Result<T>>): Promise<Result<T>> {
+    if (o.queue.pending() + o.queue.active() >= MAX_STORE_REQUESTS) {
+      return fail('queue-overflow', 'the Store request budget is exhausted')
+    }
+    try {
+      return await o.queue.run(keys, body)
+    } catch (error) {
+      if (error instanceof QueueClosedError) return fail('authority-unavailable', 'the Authority Owner is shutting down')
+      if (error instanceof QueueReentrancyError) return fail('internal-error', 're-entrant Store queue use was refused')
+      return fail('authority-unavailable', 'the Store queue failed: ' + messageOf(error))
+    }
+  }
+
+  function doBindOrigin(connection: ConnectionState, origin: Origin, b: Budget): Result<U64> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    return bindConnectionOrigin(connection, origin)
+  }
+
+  function doUnbindOrigin(connection: ConnectionState, ref: OriginRef, b: Budget): Result<'unbound'> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const result = unbindConnectionOrigin(connection, ref)
+    if (!result.ok) return result
+    for (const record of [...connection.plans.values()]) {
+      if (record.origin.session === ref.session) dropPlan(connection, record.plan.id)
+    }
+    return result
+  }
+
+  function doBindCandidate(connection: ConnectionState, path: string, b: Budget): Result<Opaque> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (typeof path !== 'string' || path.length === 0 || path.length > 4096 || !isLosslessString(path)) {
+      return fail('invalid-ref', 'a candidate path must be a non-empty lossless path')
+    }
+    const ref = o.candidates.bind(path, 'candidate')
+    rememberReference(connection, 'candidate', ref)
+    return ok(ref)
+  }
+
+  function doBindEdit(connection: ConnectionState, edit: RootEdit, b: Budget): Result<Opaque> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const validated = validateRootEdit(edit)
+    if (!validated.ok) return validated
+    const ref = o.edits.bind(validated.value, 'edit')
+    rememberReference(connection, 'edit', ref)
+    return ok(ref)
+  }
+
+  function doBindSelection(connection: ConnectionState, selection: BoundSelection, b: Budget): Result<Opaque> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const normalized = normalizeSelection(selection)
+    if (!normalized.ok) return normalized
+    const bound: BoundSelection = normalized.value.kind === 'restore'
+      ? { kind: 'restore', members: normalized.value.canonical.members.map(item => ({ member: item.member, access: item.access })) }
+      : { kind: 'migrate', op: normalized.value.op, sourceDigest: normalized.value.sourceDigest }
+    const ref = o.selections.bind(bound, 'selection')
+    rememberReference(connection, 'selection', ref)
+    return ok(ref)
+  }
+
+  function doBindInteraction(connection: ConnectionState, planId: Id, b: Budget): Result<Opaque> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (typeof planId !== 'string' || planId.length === 0) return fail('invalid-ref', 'bindInteraction requires a plan id')
+    const record = connection.plans.get(planId)
+    if (record === undefined) {
+      if (o.committedPlans.has(planId)) return fail('already-committed', 'the plan was already committed')
+      return fail('plan-not-found', 'the plan is not known on this connection')
+    }
+    const nowMs = o.now()
+    if (nowMs >= record.expiresAtMs) {
+      dropPlan(connection, planId)
+      return fail('plan-expired', 'the plan has expired')
+    }
+    if (record.binding !== null || record.token !== null) {
+      return fail('capability-used', 'the plan has already been approved')
+    }
+    const interaction = asOpaque('interaction:' + planId + ':' + o.newId())
+    registerInteraction(connection, interaction, planId, record.plan.digest, record.expiresAtMs, nowMs)
+    record.interaction = interaction
+    return ok(interaction)
+  }
+
+  async function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>> {
+    const started = ready()
+    if (!started.ok) return started
+    const bound = liveBoundOrigin(connection, origin)
+    if (!bound.ok) return bound
+    const key = keyOfOrigin(origin)
+    return runQueued([key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) return snapshot
+      const { meta, hostRuns } = snapshot.value
+      const reconstruction = o.reconstruction
+      if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      const decorated = decorateAggregates(snapshot.value.aggregates, reconstruction)
+      const keyAggregates = decorated
+        .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
+        .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
+      const observationsResult = await observeAggregates(keyAggregates, b)
+      if (!observationsResult.ok) return observationsResult
+      const observations = observationsResult.value
+      const classified = classifyFor(keyAggregates, key, observations)
+      for (const row of classified) {
+        noteAvailability(reconstruction, key, row.id, row.state === 'available')
+      }
+      const hostRun = hostRuns.find(run => run.run === origin.hostRun)
+      const runtime = o.runtimes.get(origin.hostRun)
+      const stamp: Stamp = {
+        hostRun: origin.hostRun,
+        composition: runtime?.composition ?? ZERO_HASH,
+        compositionEpoch: runtime?.compositionEpoch ?? ZERO_U64,
+        capabilityEpoch: runtime?.capabilityEpoch ?? ZERO_U64,
+        registration: hostRun?.version ?? ZERO_U64,
+        gen: meta.gen,
+        rev: meta.rev,
+        incarnations: keyAggregates.map(aggregate => aggregate.aggregate.grant.incarnation),
+      }
+      return ok(createView(key, stamp, classified))
+    })
+  }
+
+  async function doPropose(
+    connection: ConnectionState,
+    change: Change,
+    originHint: OriginRef | null,
+    b: Budget,
+  ): Promise<Result<Plan>> {
+    const started = ready()
+    if (!started.ok) return started
+    let originResult: Result<Origin>
+    if ('origin' in change) {
+      if (originHint !== null && !sameOriginRef(originHint, change.origin)) {
+        return fail('session-stale', 'the plan origin hint does not match the change origin')
+      }
+      originResult = resolveLiveOrigin(connection, change.origin)
+    } else if (originHint !== null) {
+      originResult = resolveLiveOrigin(connection, originHint)
+    } else {
+      originResult = resolveSingleLiveOrigin(connection)
+    }
+    if (!originResult.ok) return originResult
+    const origin = originResult.value
+    if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the origin belongs to another Host run')
+    if (origin.key.store !== o.profile.store) return fail('store-mismatch', 'the origin key belongs to another Store')
+    const key = keyOfOrigin(origin)
+    return runQueued([key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const planId = o.newId()
+      const nowMs = o.now()
+      const cloned = structuredClone(change)
+      const built = await buildPlanFromChange({ connection, origin, change: cloned, planId, budget: b, nowMs })
+      if (!built.ok) return built
+      const record: PlanRecord = {
+        plan: built.value.plan,
+        canonical: built.value.canonical,
+        change: cloned,
+        planned: built.value.planned,
+        origin: cloneOriginValue(origin),
+        key,
+        actor: origin.agent,
+        target: built.value.target,
+        version: built.value.version,
+        expiresAtMs: nowMs + o.planTtlMs,
+        binding: null,
+        token: null,
+        interaction: null,
+        approvedAtMs: null,
+        committed: false,
+      }
+      connection.plans.set(record.plan.id, record)
+      return ok(clonePlanValue(record.plan))
+    })
+  }
+
+  async function doApprove(
+    connection: ConnectionState,
+    planId: Id,
+    interaction: Opaque,
+    b: Budget,
+  ): Promise<Result<Opaque>> {
+    const started = ready()
+    if (!started.ok) return started
+    if (typeof planId !== 'string' || planId.length === 0 || typeof interaction !== 'string' || interaction.length === 0) {
+      return fail('invalid-ref', 'approve requires a plan id and a bound interaction')
+    }
+    const initial = connection.plans.get(planId)
+    if (initial === undefined) {
+      return o.committedPlans.has(planId)
+        ? fail('already-committed', 'the plan was already committed')
+        : fail('plan-not-found', 'the plan is not known on this connection')
+    }
+    return runQueued([initial.key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const record = connection.plans.get(planId)
+      if (record === undefined) {
+        return o.committedPlans.has(planId)
+          ? fail('already-committed', 'the plan was already committed')
+          : fail('plan-not-found', 'the plan is not known on this connection')
+      }
+      const nowMs = o.now()
+      if (record.binding !== null || record.token !== null) {
+        return fail('capability-used', 'the plan has already been approved')
+      }
+      const bound = resolveLiveOrigin(connection, originRefOf(record.origin))
+      if (!bound.ok || !sameOrigin(bound.value, record.origin)) {
+        dropPlan(connection, planId)
+        return fail('session-stale', 'the plan origin is no longer live on this connection')
+      }
+      const consumed = consumeInteraction(connection, interaction, planId, record.plan.digest, nowMs)
+      if (!consumed.ok) return consumed
+      if (nowMs >= record.expiresAtMs) {
+        dropPlan(connection, planId)
+        return fail('plan-expired', 'the confirmed plan has expired')
+      }
+      if (record.version.gen !== o.generation) {
+        dropPlan(connection, planId)
+        return fail('authority-changed', 'the plan belongs to an older Authority generation')
+      }
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) {
+        if (snapshot.error.code === 'authority-changed') dropPlan(connection, planId)
+        return snapshot
+      }
+      if (snapshot.value.meta.rev !== record.version.rev) {
+        dropPlan(connection, planId)
+        return fail('plan-mismatch', 'the Store revision changed after the plan was proposed')
+      }
+      const rebuilt = await buildPlanFromChange({
+        connection,
+        origin: record.origin,
+        change: record.change,
+        planId: record.plan.id,
+        budget: b,
+        nowMs,
+        expected: { gen: record.version.gen, rev: record.version.rev },
+      })
+      if (!rebuilt.ok) {
+        if (rebuilt.error.code === 'plan-mismatch' || rebuilt.error.code === 'authority-changed') dropPlan(connection, planId)
+        return rebuilt
+      }
+      if (canonicalJson(rebuilt.value.canonical) !== canonicalJson(record.canonical)
+        || canonicalJson(rebuilt.value.planned) !== canonicalJson(record.planned)
+        || !verifyPlanDigest(record.plan, rebuilt.value.canonical)) {
+        dropPlan(connection, planId)
+        return fail('plan-mismatch', 'the plan drifted from the current state')
+      }
+      const expiresAt = new Date(record.expiresAtMs).toISOString()
+      const nonce = o.newId()
+      const binding = createConfirmationBinding({
+        plan: record.plan,
+        canonical: record.canonical,
+        profile: connection.profile,
+        generation: o.generation,
+        operation: record.change.kind,
+        target: record.target,
+        expiresAt,
+        nonce,
+      })
+      if (!binding.ok) return binding
+      const token = asOpaque('token:' + record.plan.id + ':' + o.newId())
+      record.binding = binding.value
+      record.token = token
+      record.approvedAtMs = nowMs
+      connection.tokens.set(token, record.plan.id)
+      return ok(token)
+    })
+  }
+
+  async function missingPlanSubmit(
+    connection: ConnectionState,
+    planId: Id,
+    token: Opaque,
+    request: Id,
+    b: Budget,
+  ): Promise<Result<Receipt>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const committedPlan = o.committedPlans.get(planId)
+    if (committedPlan !== undefined) {
+      return fail('capability-used', 'the confirmation for plan ' + planId + ' has already been consumed; query the receipt by request id instead')
+    }
+    const store = o.store
+    const lease = o.lease
+    if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const previous = store.commitRecord(lease, request)
+    if (!previous.ok) return previous
+    if (previous.value !== null) {
+      if (previous.value.gen !== o.generation) return fail('authority-changed', 'the request belongs to an older Authority generation')
+      const doc = parseExecutionDocument(previous.value.planCanonical)
+      if (!doc.ok) return doc
+      if (doc.value.planId !== planId) return fail('request-conflict', 'this request was already used for another plan')
+      return fail('capability-used', 'the request was already committed with this plan; query the receipt by request id instead')
+    }
+    const tokenPlan = connection.tokens.get(token)
+    if (connection.plans.has(planId)) {
+      return fail('capability-invalid', 'the confirmation token is not recognized on this connection')
+    }
+    if (tokenPlan !== undefined && tokenPlan !== planId) {
+      return fail('capability-mismatch', 'the confirmation token belongs to a different plan')
+    }
+    if (tokenPlan !== undefined) {
+      return fail('plan-not-found', 'the plan is not known on this connection')
+    }
+    if (token.startsWith('token:' + planId + ':')) {
+      return fail('authority-changed', 'the confirmation token belongs to an earlier Authority generation or connection')
+    }
+    return fail('capability-invalid', 'the confirmation token is not recognized on this connection')
+  }
+
+  function planMutation(built: BuiltPlan, key: Key, newRev: U64, nowMs: number): Result<MutationPlan> {
+    const reconstruction = o.reconstruction
+    if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const availabilityOf = (memberId: Id): U64 => reconstruction.availability.get(grantKeyId(key, memberId)) ?? ZERO_U64
+    const planned = built.planned
+    switch (planned.kind) {
+      case 'add': {
+        const memberId = planned.revive ?? o.newId()
+        return ok({
+          kind: 'add',
+          reviveMemberId: planned.revive,
+          memberId,
+          rootId: o.newId(),
+          incarnation: o.newId(),
+          grantEpoch: newRev,
+          availabilityEpoch: availabilityOf(memberId),
+          access: planned.access,
+          candidatePath: planned.candidatePath,
+          anchor: planned.anchor,
+          addedAt: new Date(nowMs).toISOString(),
+        })
+      }
+      case 'access':
+        return ok({
+          kind: 'access',
+          memberId: planned.member,
+          incarnation: o.newId(),
+          grantEpoch: newRev,
+          availabilityEpoch: availabilityOf(planned.member),
+          access: planned.access,
+        })
+      case 'remove':
+      case 'revoke':
+        return ok({ kind: planned.kind, memberId: planned.member })
+      case 'alias':
+      case 'alias-id':
+      case 'skills':
+      case 'order':
+        return ok({ kind: planned.kind, edit: planned.edit })
+      case 'restore': {
+        const targets: { memberId: Id; access: Access; incarnation: Id; grantEpoch: U64; availabilityEpoch: U64 }[] = []
+        for (const item of planned.selection.members) {
+          const currentAvailability = availabilityOf(item.member)
+          const bumped = nextU64(currentAvailability)
+          if (!bumped.ok) return bumped
+          targets.push({
+            memberId: item.member,
+            access: item.access,
+            incarnation: o.newId(),
+            grantEpoch: newRev,
+            availabilityEpoch: bumped.value,
+          })
+        }
+        return ok({ kind: 'restore', selection: planned.selection, targets })
+      }
+    }
+  }
+
+  function mutationEffects(mutation: MutationPlan, key: Key): ExecutionGrantEffect[] {
+    switch (mutation.kind) {
+      case 'add':
+      case 'access':
+        return [{
+          key,
+          member: mutation.memberId,
+          incarnation: mutation.incarnation,
+          grantEpoch: mutation.grantEpoch,
+          availabilityEpoch: mutation.availabilityEpoch,
+        }]
+      case 'restore':
+        return mutation.targets.map(target => ({
+          key,
+          member: target.memberId,
+          incarnation: target.incarnation,
+          grantEpoch: target.grantEpoch,
+          availabilityEpoch: target.availabilityEpoch,
+        }))
+      default:
+        return []
+    }
+  }
+
+  function executeMutation(
+    tx: RegistryTransaction,
+    ctx: { mutation: MutationPlan; record: PlanRecord; key: Key; observations: ReadonlyMap<Id, RootObservation> },
+  ): Result<{ summary: readonly string[] }> {
+    const { mutation, record, key, observations } = ctx
+    if (tx.meta.gen !== o.generation) return fail('authority-changed', 'the Authority generation changed inside the commit transaction')
+    if (tx.meta.rev !== record.version.rev) return fail('plan-mismatch', 'the Store revision changed inside the commit transaction')
+    if (tx.meta.store !== o.profile.store || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
+      return fail('authority-changed', 'the Store header is no longer live for this Authority term')
+    }
+    const reconstruction = o.reconstruction
+    if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const rawAggregates = tx.readAggregates(key)
+    const decorated = decorateAggregates(rawAggregates, reconstruction)
+    const aggregates = [...decorated]
+      .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
+      .map(aggregate => aggregate.aggregate)
+    const classified = classifyFor(decorated, key, observations)
+    switch (mutation.kind) {
+      case 'add': {
+        const checked = validateAddAgainstState(key, mutation.anchor.canonical, aggregates, classified)
+        if (!checked.ok) return checked
+        const reviveMember = checked.value.revive?.membership.memberId ?? null
+        if (reviveMember !== mutation.reviveMemberId) {
+          return fail('plan-mismatch', 'the revive target changed inside the commit transaction')
+        }
+        const anchor = mutation.anchor
+        const verified = verifiedRootAnchor(anchor)
+        tx.ensureWorkspace(key)
+        if (checked.value.revive !== null) {
+          const old = checked.value.revive
+          const root: Root = { ref: old.root.ref, anchor: verified }
+          tx.putRoot({ root, proofKind: anchor.anchor.proofKind, physical: anchor.anchor })
+          const membership: Membership = {
+            key,
+            memberId: old.membership.memberId,
+            rootRef: old.root.ref,
+            spelling: mutation.candidatePath,
+            ...(old.membership.alias === undefined ? {} : { alias: old.membership.alias }),
+            ...(old.membership.aliasId === undefined ? {} : { aliasId: old.membership.aliasId }),
+            addedAt: mutation.addedAt,
+            position: old.membership.position,
+            skillsEnabled: mutation.access !== 'read-only',
+          }
+          const grant: Grant = {
+            key,
+            memberId: old.membership.memberId,
+            rootRef: old.root.ref,
+            access: mutation.access,
+            canonical: anchor.canonical,
+            anchor: verified,
+            grantEpoch: mutation.grantEpoch,
+            availabilityEpoch: mutation.availabilityEpoch,
+            incarnation: mutation.incarnation,
+          }
+          tx.putMembership(membership)
+          tx.putGrant(grant)
+          return ok({ summary: ['revived ' + mutation.candidatePath, 'access=' + mutation.access] })
+        }
+        const root: Root = { ref: mutation.rootId, anchor: verified }
+        tx.putRoot({ root, proofKind: anchor.anchor.proofKind, physical: anchor.anchor })
+        const membership: Membership = {
+          key,
+          memberId: mutation.memberId,
+          rootRef: mutation.rootId,
+          spelling: mutation.candidatePath,
+          addedAt: mutation.addedAt,
+          position: aggregates.length,
+          skillsEnabled: mutation.access !== 'read-only',
+        }
+        const grant: Grant = {
+          key,
+          memberId: mutation.memberId,
+          rootRef: mutation.rootId,
+          access: mutation.access,
+          canonical: anchor.canonical,
+          anchor: verified,
+          grantEpoch: mutation.grantEpoch,
+          availabilityEpoch: mutation.availabilityEpoch,
+          incarnation: mutation.incarnation,
+        }
+        tx.putMembership(membership)
+        tx.putGrant(grant)
+        return ok({ summary: ['added ' + mutation.candidatePath, 'access=' + mutation.access] })
+      }
+      case 'access': {
+        const aggregate = aggregates.find(candidate => candidate.membership.memberId === mutation.memberId)
+        if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + mutation.memberId + '"')
+        const row = classified.find(candidate => candidate.id === mutation.memberId)
+        if (row === undefined) return fail('unknown-member', 'no classified root matches id "' + mutation.memberId + '"')
+        if (aggregate.grant.access === mutation.access) return fail('no-change', 'the member already has ' + mutation.access + ' access')
+        const validated = validateAccessChange(row, mutation.access)
+        if (!validated.ok) return fail(validated.error.code, validated.error.message, { missing: [mutation.memberId] })
+        const membership: Membership = { ...aggregate.membership, skillsEnabled: mutation.access !== 'read-only' }
+        const grant: Grant = {
+          ...aggregate.grant,
+          access: mutation.access,
+          grantEpoch: mutation.grantEpoch,
+          availabilityEpoch: mutation.availabilityEpoch,
+          incarnation: mutation.incarnation,
+        }
+        tx.putMembership(membership)
+        tx.putGrant(grant)
+        return ok({ summary: ['access ' + mutation.memberId, 'access=' + mutation.access] })
+      }
+      case 'remove':
+      case 'revoke': {
+        const aggregate = aggregates.find(candidate => candidate.membership.memberId === mutation.memberId)
+        if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + mutation.memberId + '"')
+        tx.removeMember(key, mutation.memberId)
+        return ok({ summary: [mutation.kind + ' ' + mutation.memberId] })
+      }
+      case 'alias':
+      case 'alias-id':
+      case 'skills':
+      case 'order': {
+        const editRaw = mutation.edit
+        const aggregate = aggregates.find(candidate => candidate.membership.memberId === editRaw.member)
+        if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + editRaw.member + '"')
+        const validated = validateEditAgainstState(editRaw, aggregates)
+        if (!validated.ok) return validated
+        const edit = validated.value
+        const old = aggregate.membership
+        if (edit.kind === 'alias') {
+          const base = membershipWithoutAlias(old)
+          const next: Membership = edit.alias === '' ? base : { ...base, alias: edit.alias }
+          tx.putMembership(next)
+          return ok({ summary: ['alias ' + edit.member] })
+        }
+        if (edit.kind === 'alias-id') {
+          const base = membershipWithoutAlias(old, false)
+          tx.putMembership({ ...base, aliasId: edit.aliasId })
+          return ok({ summary: ['alias-id ' + edit.member] })
+        }
+        if (edit.kind === 'skills') {
+          tx.putMembership({ ...old, skillsEnabled: edit.skillsEnabled })
+          return ok({ summary: ['skills ' + edit.member] })
+        }
+        if (edit.before !== null && !aggregates.some(candidate => candidate.membership.memberId === edit.before)) {
+          return fail('not-found', 'the order anchor is not a registered member')
+        }
+        const ordered = [...aggregates]
+          .sort((left, right) => left.membership.position - right.membership.position)
+          .map(candidate => candidate.membership)
+        const movingIndex = ordered.findIndex(membership => membership.memberId === edit.member)
+        if (movingIndex === -1) return fail('unknown-member', 'no registered root matches id "' + edit.member + '"')
+        const moving = ordered[movingIndex]!
+        const rest = ordered.filter((_, index) => index !== movingIndex)
+        let insertAt = rest.length
+        if (edit.before !== null) {
+          insertAt = rest.findIndex(membership => membership.memberId === edit.before)
+          if (insertAt === -1) return fail('not-found', 'the order anchor is not a registered member')
+        }
+        rest.splice(insertAt, 0, moving)
+        for (let index = 0; index < rest.length; index += 1) {
+          const current = rest[index]!
+          if (current.position !== index) tx.putMembership({ ...current, position: index })
+        }
+        return ok({ summary: ['order ' + edit.member] })
+      }
+      case 'restore': {
+        const validated = validateRestoreSelection({
+          state: reconstruction,
+          key,
+          selection: mutation.selection,
+          aggregates,
+          classified,
+        })
+        if (!validated.ok) return validated
+        const targets = [...validated.value].sort((left, right) => (left.member < right.member ? -1 : left.member > right.member ? 1 : 0))
+        if (targets.length !== mutation.targets.length) {
+          return fail('plan-mismatch', 'the restore target set changed inside the commit transaction')
+        }
+        for (const target of targets) {
+          const planned = mutation.targets.find(item => item.memberId === target.member)
+          if (planned === undefined || planned.access !== target.access) {
+            return fail('plan-mismatch', 'the restore target set changed inside the commit transaction')
+          }
+          const grant: Grant = {
+            ...target.aggregate.grant,
+            access: target.access,
+            grantEpoch: planned.grantEpoch,
+            availabilityEpoch: planned.availabilityEpoch,
+            incarnation: planned.incarnation,
+          }
+          tx.putGrant(grant)
+        }
+        return ok({ summary: ['restored ' + String(targets.length) + ' grant(s)'] })
+      }
+    }
+  }
+
+  async function submitRecord(
+    connection: ConnectionState,
+    record: PlanRecord,
+    planId: Id,
+    token: Opaque,
+    request: Id,
+    b: Budget,
+  ): Promise<Result<Receipt>> {
+    const tokenPlan = connection.tokens.get(token)
+    if (tokenPlan === undefined) {
+      return missingPlanSubmit(connection, planId, token, request, b)
+    }
+    if (tokenPlan !== planId || record.token !== token) {
+      return fail('capability-mismatch', 'the confirmation token belongs to a different plan')
+    }
+    const nowMs = o.now()
+    const bound = resolveLiveOrigin(connection, originRefOf(record.origin))
+    if (!bound.ok || !sameOrigin(bound.value, record.origin)) {
+      dropPlan(connection, planId)
+      return fail('session-stale', 'the plan origin is no longer live on this connection')
+    }
+    if (record.version.gen !== o.generation) {
+      dropPlan(connection, planId)
+      return fail('authority-changed', 'the plan belongs to an older Authority generation')
+    }
+    if (record.binding === null) return fail('capability-invalid', 'the plan has not been approved')
+    const snapshot = fetchSnapshot()
+    if (!snapshot.ok) {
+      if (snapshot.error.code === 'authority-changed') dropPlan(connection, planId)
+      return snapshot
+    }
+    if (snapshot.value.meta.rev !== record.version.rev) {
+      dropPlan(connection, planId)
+      return fail('plan-mismatch', 'the Store revision changed after the plan was proposed')
+    }
+    const validation = validateConfirmationSubmission({
+      binding: record.binding,
+      plan: record.plan,
+      canonical: record.canonical,
+      profile: connection.profile,
+      store: o.profile.store,
+      generation: o.generation,
+      operation: record.change.kind,
+      target: record.target,
+      now: new Date(nowMs).toISOString(),
+      consumed: false,
+    })
+    if (!validation.ok) {
+      if (validation.error.code === 'plan-expired' || validation.error.code === 'plan-mismatch'
+        || validation.error.code === 'capability-scope-mismatch') {
+        dropPlan(connection, planId)
+      }
+      return fail(validation.error.code, validation.error.message)
+    }
+    const rebuilt = await buildPlanFromChange({
+      connection,
+      origin: record.origin,
+      change: record.change,
+      planId: record.plan.id,
+      budget: b,
+      nowMs,
+      expected: { gen: record.version.gen, rev: record.version.rev },
+    })
+    if (!rebuilt.ok) {
+      if (rebuilt.error.code === 'plan-mismatch' || rebuilt.error.code === 'authority-changed') dropPlan(connection, planId)
+      return rebuilt
+    }
+    if (canonicalJson(rebuilt.value.canonical) !== canonicalJson(record.canonical)
+      || canonicalJson(rebuilt.value.planned) !== canonicalJson(record.planned)
+      || !verifyPlanDigest(record.plan, rebuilt.value.canonical)) {
+      dropPlan(connection, planId)
+      return fail('plan-mismatch', 'the plan drifted from the current state')
+    }
+    const built = rebuilt.value
+    const key = record.key
+    const barriers = activeBarriersFor(o.barriers, [key])
+    const conflicting = barriers.filter(state => state.barrier.change !== record.plan.id)
+    if (conflicting.length > 0) {
+      return fail('closing-required', 'another closing barrier holds this workspace key', {
+        missing: conflicting.map(state => state.barrier.change),
+      })
+    }
+    const reconstruction = o.reconstruction
+    if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const keyAggregates = decorateAggregates(snapshot.value.aggregates, reconstruction)
+      .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
+      .map(aggregate => aggregate.aggregate)
+    if (isTighteningChange(record.change, keyAggregates)) {
+      const closing = verifyClosingForCommit({
+        registry: o.barriers,
+        generation: o.generation,
+        planId: record.plan.id,
+        planDigest: record.plan.digest,
+        baseRev: record.version.rev,
+        keys: [key],
+        hostRuns: snapshot.value.hostRuns,
+      })
+      if (!closing.ok) return closing
+    }
+    const newRevResult = nextU64(record.version.rev)
+    if (!newRevResult.ok) return newRevResult
+    const newRev = newRevResult.value
+    const mutationResult = planMutation(built, key, newRev, nowMs)
+    if (!mutationResult.ok) return mutationResult
+    const mutation = mutationResult.value
+    const effects = mutationEffects(mutation, key)
+    const document = buildExecutionDocument({
+      plan: record.plan,
+      payload: record.canonical,
+      ...(mutation.kind === 'restore' ? { selection: mutation.selection } : {}),
+      effects: { grants: effects },
+    })
+    const planCanonical = encodeExecutionDocument(document)
+    const receiptId = o.newId()
+    const capabilityDigest = sha256Hex(canonicalJson(record.binding))
+    const execution: PlanExecution = {
+      actor: record.origin.agent,
+      kind: record.change.kind,
+      plan: record.plan,
+      planCanonical,
+      scopeDigest: scopeDigestOf(record.canonical),
+      receiptId,
+      consumption: { nonce: record.binding.nonce, capabilityDigest },
+      execute: (tx: RegistryTransaction) => executeMutation(tx, {
+        mutation,
+        record,
+        key,
+        observations: built.observations,
+      }),
+    }
+    const store = o.store
+    const lease = o.lease
+    if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const proof = o.proofs.bind(execution, 'proof')
+    let committed: Result<Receipt>
+    try {
+      committed = store.commit(lease, o.generation, request, record.plan, proof)
+    } finally {
+      o.proofs.release(proof)
+    }
+    if (!committed.ok) {
+      if (committed.error.code === 'capability-used' || committed.error.code === 'plan-mismatch'
+        || (committed.error.code === 'authority-changed' && record.version.gen !== o.generation)) {
+        dropPlan(connection, planId)
+      }
+      return committed
+    }
+    const receipt = committed.value
+    recordCommitEffects(reconstruction, { gen: o.generation, kind: record.change.kind, document: toParsedDocument(document) })
+    markBarrierCommitted(o.barriers, record.plan.id, request, receipt.rev)
+    o.committedPlans.set(record.plan.id, { request, receipt })
+    while (o.committedPlans.size > MAX_COMMITTED_PLANS) {
+      const oldest = o.committedPlans.keys().next()
+      if (oldest.done) break
+      o.committedPlans.delete(oldest.value)
+    }
+    dropPlan(connection, planId)
+    const highWater = store.identity.advanceHighWater({
+      store: o.profile.store,
+      gen: o.generation,
+      rev: receipt.rev,
+      receiptDigest: receipt.digest,
+    })
+    if (!highWater.ok) {
+      return fail('outcome-unknown', 'the commit succeeded but the rollback high-water mark could not be advanced; query the receipt', { correlation: request })
+    }
+    return ok(receipt)
+  }
+
+  async function doSubmit(
+    connection: ConnectionState,
+    planId: Id,
+    token: Opaque,
+    request: Id,
+    b: Budget,
+  ): Promise<Result<Receipt>> {
+    const started = ready()
+    if (!started.ok) return started
+    if (typeof planId !== 'string' || planId.length === 0 || typeof token !== 'string' || token.length === 0
+      || typeof request !== 'string' || request.length === 0) {
+      return fail('invalid-ref', 'submit requires a plan id, confirmation token and request id')
+    }
+    const initial = connection.plans.get(planId)
+    if (initial === undefined) {
+      return runQueued([], () => missingPlanSubmit(connection, planId, token, request, b))
+    }
+    return runQueued([initial.key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const record = connection.plans.get(planId)
+      if (record === undefined) return missingPlanSubmit(connection, planId, token, request, b)
+      return submitRecord(connection, record, planId, token, request, b)
+    })
+  }
+
+  async function doReceipt(
+    connection: ConnectionState,
+    origin: Origin,
+    request: Id,
+    b: Budget,
+  ): Promise<Result<Receipt | null>> {
+    const started = ready()
+    if (!started.ok) return started
+    if (typeof request !== 'string' || request.length === 0) return fail('invalid-ref', 'a receipt query requires a request id')
+    const bound = liveBoundOrigin(connection, origin)
+    if (!bound.ok) return bound
+    const key = keyOfOrigin(origin)
+    return runQueued([key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const store = o.store
+      const lease = o.lease
+      if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      let result = store.receipt(lease, origin.agent, request)
+      if (!result.ok && result.error.code === 'request-conflict') {
+        // Receipts are request-scoped inside one Store; a Host sharing the Profile may
+        // query a request made by another connection of the same Authority. The stored
+        // commit keeps the original actor binding.
+        const commit = store.commitRecord(lease, request)
+        if (commit.ok && commit.value !== null) result = store.receipt(lease, commit.value.actor, request)
+      }
+      if (!result.ok) return result
+      return ok(result.value)
+    })
+  }
+
+  async function doRegister(
+    connection: ConnectionState,
+    registration: HostRegistration,
+    b: Budget,
+  ): Promise<Result<U64>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (registration.runtime.run !== connection.hostRun || registration.runtime.run !== connection.profile.run) {
+      return fail('profile-mismatch', 'the registration run does not belong to this connection profile')
+    }
+    if (registration.runtime.bindingEpoch !== o.profile.bindingEpoch) {
+      return fail('binding-stale', 'the registration binding epoch does not match the Profile binding epoch')
+    }
+    const keys = registration.domains.map(domain => domain.key)
+    const scope: QueueScope = keys.length > 0 ? keys : 'all'
+    return runQueued(scope, async () => {
+      const running = checkBudget(b)
+      if (!running.ok) return running
+      const barrier = activeBarriersFor(o.barriers, keys)
+      if (barrier.length > 0) {
+        return fail('closing-required', 'a closing barrier holds an affected workspace key; registration cannot proceed', {
+          missing: barrier.map(state => state.barrier.change),
+        })
+      }
+      const store = o.store
+      const lease = o.lease
+      if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      const result = await store.mutate(lease, o.generation, tx => {
+        if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store
+          || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
+          return fail('authority-changed', 'the Store header is no longer live for this Authority term')
+        }
+        const existing = tx.readHostRun(registration.runtime.run)
+        const planned = planRegistration({
+          registration,
+          connectionHostRun: connection.hostRun,
+          profile: connection.profile,
+          meta: tx.meta,
+          existing,
+        })
+        if (!planned.ok) return planned
+        tx.putHostRun(planned.value.record)
+        return ok(planned.value.record.version)
+      }, b)
+      if (!result.ok) return result
+      o.runtimes.set(registration.runtime.run, cloneRuntime(registration.runtime))
+      return ok(result.value)
+    })
+  }
+
+  async function doRetire(
+    connection: ConnectionState,
+    retirement: HostRetirement,
+    b: Budget,
+  ): Promise<Result<U64>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const store = o.store
+    const lease = o.lease
+    if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const preview = store.snapshot(lease)
+    if (!preview.ok) return preview
+    const existingPreview = preview.value.hostRuns.find(run => run.run === connection.hostRun) ?? null
+    if (existingPreview === null) return fail('registration-required', 'the host run is not registered and cannot be retired')
+    const keys = existingPreview.domains.map(domain => domain.key)
+    const scope: QueueScope = keys.length > 0 ? keys : 'all'
+    return runQueued(scope, async () => {
+      const running = checkBudget(b)
+      if (!running.ok) return running
+      const barrier = activeBarriersFor(o.barriers, keys)
+      if (barrier.length > 0) {
+        return fail('closing-required', 'a closing barrier holds an affected workspace key; retirement cannot proceed', {
+          missing: barrier.map(state => state.barrier.change),
+        })
+      }
+      const result = await store.mutate(lease, o.generation, tx => {
+        if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.phase !== 'live') {
+          return fail('authority-changed', 'the Store header is no longer live for this Authority term')
+        }
+        const existing = tx.readHostRun(connection.hostRun)
+        const planned = planRetirement({ retirement, connectionHostRun: connection.hostRun, existing })
+        if (!planned.ok) return planned
+        tx.putHostRun(planned.value)
+        return ok(planned.value.version)
+      }, b)
+      if (!result.ok) return result
+      o.runtimes.delete(connection.hostRun)
+      return ok(result.value)
+    })
+  }
+
+  async function doBarrier(
+    connection: ConnectionState,
+    request: BarrierRequest,
+    b: Budget,
+  ): Promise<Result<'barrier-accepted'>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (request.keys.length === 0) return fail('invalid-ref', 'a barrier must reserve at least one workspace key')
+    return runQueued(request.keys, async () => {
+      const running = checkBudget(b)
+      if (!running.ok) return running
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) return snapshot
+      return acceptBarrier(o.barriers, {
+        request,
+        gen: o.generation,
+        meta: snapshot.value.meta,
+        hostRuns: snapshot.value.hostRuns,
+        connectionHostRun: connection.hostRun,
+        channelId: connection.id,
+      })
+    })
+  }
+
+  async function doBlocked(
+    connection: ConnectionState,
+    request: BlockedRequest,
+    b: Budget,
+  ): Promise<Result<'block-recorded'>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const existing = o.barriers.states.find(state =>
+      state.barrier.change === request.change && state.barrier.binding === request.binding)
+    const scope: QueueScope = existing !== undefined && existing.keys.length > 0 ? existing.keys : 'all'
+    return runQueued(scope, async () => {
+      const running = checkBudget(b)
+      if (!running.ok) return running
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) return snapshot
+      return recordBlocked(o.barriers, {
+        request,
+        gen: o.generation,
+        hostRuns: snapshot.value.hostRuns,
+        connectionHostRun: connection.hostRun,
+      })
+    })
+  }
+
+  async function doResume(
+    connection: ConnectionState,
+    request: ResumeRequest,
+    b: Budget,
+  ): Promise<Result<U64>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const existing = o.barriers.states.find(state =>
+      state.barrier.change === request.change && state.barrier.binding === request.binding)
+    const scope: QueueScope = existing !== undefined && existing.keys.length > 0 ? existing.keys : 'all'
+    return runQueued(scope, async () => {
+      const running = checkBudget(b)
+      if (!running.ok) return running
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) return snapshot
+      const store = o.store
+      const lease = o.lease
+      if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      return resumeBarrier(o.barriers, {
+        request,
+        gen: o.generation,
+        meta: snapshot.value.meta,
+        hostRuns: snapshot.value.hostRuns,
+        channelId: connection.id,
+        commitRecord: (requestId: Id) => store.commitRecord(lease, requestId),
+      })
+    })
+  }
+
+  async function doCancel(connection: ConnectionState, original: Id, b: Budget): Promise<Result<'cancelled'>> {
+    const started = ready()
+    if (!started.ok) return started
+    if (typeof original !== 'string' || original.length === 0) return fail('invalid-ref', 'cancel requires a plan id')
+    const initial = connection.plans.get(original)
+    if (initial === undefined) {
+      if (o.committedPlans.has(original)) return fail('already-committed', 'the plan was already committed')
+      const store = o.store
+      const lease = o.lease
+      if (store !== null && lease !== null) {
+        const committed = store.commitRecord(lease, original)
+        if (committed.ok && committed.value !== null) return fail('already-committed', 'the request was already committed')
+      }
+      return fail('not-found', 'no pending plan matches the cancel reference')
+    }
+    return runQueued([initial.key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const record = connection.plans.get(original)
+      if (record === undefined) {
+        if (o.committedPlans.has(original)) return fail('already-committed', 'the plan was already committed')
+        return fail('not-found', 'no pending plan matches the cancel reference')
+      }
+      dropPlan(connection, original)
+      return ok('cancelled')
+    })
+  }
+
+  async function doAdmit(connection: ConnectionState, invocation: Invocation, b: Budget): Promise<Result<Admission>> {
+    const started = ready()
+    if (!started.ok) return started
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    const originResult = resolveLiveOrigin(connection, invocation.origin)
+    if (!originResult.ok) return originResult
+    const origin = originResult.value
+    if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the invocation origin belongs to another Host run')
+    if (origin.key.store !== o.profile.store) return fail('store-mismatch', 'the invocation origin belongs to another Store')
+    const key = keyOfOrigin(origin)
+    return runQueued([key], async () => {
+      const running = checkBudget(b)
+      if (!running.ok) return running
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) return snapshot
+      const { meta, hostRuns } = snapshot.value
+      const reconstruction = o.reconstruction
+      if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      const decorated = decorateAggregates(snapshot.value.aggregates, reconstruction)
+      const keyAggregates = decorated
+        .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
+        .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
+      const observationsResult = await observeAggregates(keyAggregates, b)
+      if (!observationsResult.ok) return observationsResult
+      const classified = classifyFor(keyAggregates, key, observationsResult.value)
+      const hostRun = hostRuns.find(run => run.run === origin.hostRun)
+      const runtime = o.runtimes.get(origin.hostRun)
+      if (hostRun === undefined || runtime === undefined) {
+        return fail('registration-required', 'the host run must be registered in the current Authority generation before admission')
+      }
+      const barriers = activeBarriersFor(o.barriers, [key])
+      const admission = evaluateAdmission({
+        invocation,
+        origin,
+        key,
+        meta,
+        hostRun,
+        hostRuns,
+        runtime,
+        declaredRuntimes: o.runtimes,
+        aggregates: keyAggregates.map(aggregate => aggregate.aggregate),
+        classified,
+        state: reconstruction,
+        barriers,
+        gen: o.generation,
+      })
+      if (!admission.ok) return admission
+      if (hostRun.phase === 'held') {
+        const store = o.store
+        const lease = o.lease
+        if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+        const flipped = await store.mutate(lease, o.generation, tx => {
+          if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.phase !== 'live') {
+            return fail('authority-changed', 'the Store header is no longer live for this Authority term')
+          }
+          const current = tx.readHostRun(hostRun.run)
+          if (current === null || current.version !== hostRun.version || current.phase !== 'held' || current.bindingDigest === null) {
+            return fail('registration-changed', 'the host run registration changed during admission; retry the invocation')
+          }
+          tx.putHostRun(admittedHostRun(current))
+          return ok(true)
+        }, b)
+        if (!flipped.ok) return flipped
+      }
+      return ok(admission.value)
+    })
+  }
+
+  type Dispatched = { ok: true; value: WireValue } | { ok: false; error: Denial; outcome: WireOutcome }
+
+  function dispatched<T>(result: Result<T>, map: (value: T) => WireValue): Dispatched {
+    if (!result.ok) {
+      return { ok: false, error: result.error, outcome: result.error.code === 'outcome-unknown' ? 'unknown' : 'none' }
+    }
+    return { ok: true, value: map(result.value) }
+  }
+
+  async function dispatchRequest(connection: ConnectionState, request: WireRequest, b: Budget): Promise<Dispatched> {
+    switch (request.op) {
+      case 'refresh': {
+        const origin = resolveLiveOrigin(connection, request.origin)
+        if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
+        return dispatched(await doReadView(connection, origin.value, b), value => value)
+      }
+      case 'list': {
+        const origin = resolveLiveOrigin(connection, request.origin)
+        if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
+        return dispatched(await doReadView(connection, origin.value, b), value => value)
+      }
+      case 'plan':
+        return dispatched(await doPropose(connection, request.change, request.origin, b), value => value)
+      case 'confirm':
+        return dispatched(await doApprove(connection, request.plan, request.interaction, b), value => value)
+      case 'commit':
+        return dispatched(await doSubmit(connection, request.plan, request.token, request.request, b), value => value)
+      case 'receipt': {
+        const origin = resolveLiveOrigin(connection, request.origin)
+        if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
+        return dispatched(await doReceipt(connection, origin.value, request.request, b), value => value)
+      }
+      case 'admit':
+        return dispatched(await doAdmit(connection, request.invocation, b), value => value)
+      case 'register':
+        return dispatched(await doRegister(connection, request.registration, b), value => value)
+      case 'retire':
+        return dispatched(await doRetire(connection, request.retirement, b), value => value)
+      case 'barrier':
+        return dispatched(await doBarrier(connection, request.barrier, b), value => value)
+      case 'blocked':
+        return dispatched(await doBlocked(connection, request.blocked, b), value => value)
+      case 'resume':
+        return dispatched(await doResume(connection, request.resume, b), value => value)
+      case 'cancel':
+        return dispatched(await doCancel(connection, request.original, b), value => value)
+      case 'bind-origin':
+        return dispatched(doBindOrigin(connection, request.origin, b), value => value)
+      case 'unbind-origin':
+        return dispatched(doUnbindOrigin(connection, request.origin, b), value => value)
+      case 'bind-candidate':
+        return dispatched(doBindCandidate(connection, request.path, b), value => value)
+      case 'bind-edit':
+        return dispatched(doBindEdit(connection, request.edit, b), value => value)
+      case 'bind-selection':
+        return dispatched(doBindSelection(connection, request.selection, b), value => value)
+      case 'bind-interaction':
+        return dispatched(doBindInteraction(connection, request.plan, b), value => value)
+    }
+  }
+
+  function nextReplySequence(connection: ConnectionState): U64 {
+    const current = connection.nextReplySeq
+    const next = nextU64(current)
+    if (next.ok) connection.nextReplySeq = next.value
+    return current
+  }
+
+  function replyRemainingMs(handlerBudget: Budget, requestRemainingMs: number): number {
+    const effective = narrowBudget(handlerBudget, requestRemainingMs)
+    const remaining = Math.floor(effective.deadlineMonoMs - performance.now())
+    if (!Number.isFinite(remaining)) return requestRemainingMs
+    return Math.max(0, Math.min(MAX_CONTROL_REMAINING_MS, remaining))
+  }
+
+  function encodeReply(
+    connection: ConnectionState | null,
+    request: WireRequest,
+    seq: U64,
+    remainingMs: number,
+    body: { ok: true; revision: U64; value: WireValue } | { ok: false; revision: U64; error: Denial; outcome: WireOutcome },
+  ): Reply {
+    const base: WireEnvelope = {
+      v: 2,
+      channel: connection !== null ? connection.id : request.channel,
+      seq,
+      requestId: request.requestId,
+      op: request.op,
+      profile: o.profile.id,
+      store: o.profile.store,
+      bindingEpoch: o.profile.bindingEpoch,
+      gen: o.generation,
+      hostRun: connection !== null ? connection.hostRun : request.hostRun,
+      remainingMs,
+    }
+    const reply: WireReply = body.ok
+      ? { ...base, ok: true, revision: body.revision, value: body.value }
+      : { ...base, ok: false, revision: body.revision, error: body.error, outcome: body.outcome }
+    return encodeWireReply(reply)
+  }
+
+  function okReply(connection: ConnectionState, request: WireRequest, value: WireValue, handlerBudget: Budget): Reply {
+    const seq = nextReplySequence(connection)
+    return encodeReply(connection, request, seq, replyRemainingMs(handlerBudget, request.remainingMs), {
+      ok: true,
+      revision: currentRevision(),
+      value,
+    })
+  }
+
+  function errorReply(
+    connection: ConnectionState | null,
+    request: WireRequest,
+    error: Denial,
+    outcome: WireOutcome,
+    handlerBudget: Budget,
+  ): Reply {
+    const seq = connection === null ? ('1' as U64) : nextReplySequence(connection)
+    return encodeReply(connection, request, seq, replyRemainingMs(handlerBudget, request.remainingMs), {
+      ok: false,
+      revision: currentRevision(),
+      error,
+      outcome,
+    })
+  }
+
+  function fallbackReply(channel: Channel, connection: ConnectionState | null, msg: Request, error: Denial): Reply {
+    const raw: unknown = msg.body
+    let op: AuthorityOp = 'refresh'
+    let channelId: Id = connection?.id ?? ('unknown-channel' as Id)
+    let requestId: Id = msg.id
+    let hostRun: Id = connection?.hostRun ?? o.profile.run
+    let seq: U64 = '1' as U64
+    if (connection !== null) seq = nextReplySequence(connection)
+    if (isRecordValue(raw)) {
+      if (typeof raw.op === 'string' && isAuthorityOp(raw.op)) op = raw.op
+      if (connection === null && typeof raw.channel === 'string' && raw.channel.length > 0) channelId = raw.channel as Id
+      if (typeof raw.requestId === 'string' && raw.requestId.length > 0) requestId = raw.requestId as Id
+      if (connection === null && typeof raw.hostRun === 'string' && raw.hostRun.length > 0) hostRun = raw.hostRun as Id
+    }
+    const reply: WireReply = {
+      v: WIRE_VERSION,
+      channel: channelId,
+      seq,
+      requestId,
+      op,
+      profile: o.profile.id,
+      store: o.profile.store,
+      bindingEpoch: o.profile.bindingEpoch,
+      gen: o.generation,
+      hostRun,
+      remainingMs: 0,
+      ok: false,
+      revision: currentRevision(),
+      error,
+      outcome: 'none',
+    }
+    return encodeWireReply(reply)
+  }
+
+  async function handleWireRequest(channel: Channel, msg: Request, handlerBudget: Budget): Promise<Reply> {
+    if (o.disposing || !o.started) {
+      return fallbackReply(channel, o.channels.get(channel) ?? null, msg, denial('authority-unavailable', 'the Authority Owner is shutting down'))
+    }
+    if (o.inFlight >= MAX_STORE_REQUESTS) {
+      return fallbackReply(channel, o.channels.get(channel) ?? null, msg, denial('queue-overflow', 'the Store request budget is exhausted'))
+    }
+    o.inFlight += 1
+    try {
+      let connection = o.channels.get(channel) ?? null
+      const parsed = parseWireRequest(msg.body)
+      if (!parsed.ok) return fallbackReply(channel, connection, msg, parsed.error)
+      const request = parsed.value
+      if (msg.id !== request.requestId || msg.kind !== request.op) {
+        return fallbackReply(channel, connection, msg, denial('peer-rejected', 'the transport request id/kind does not match the wire envelope'))
+      }
+      if (request.profile !== o.profile.id) {
+        return errorReply(connection, request, denial('profile-mismatch', 'the request profile does not match this Authority'), 'none', handlerBudget)
+      }
+      if (request.store !== o.profile.store) {
+        return errorReply(connection, request, denial('store-mismatch', 'the request Store does not match this Authority'), 'none', handlerBudget)
+      }
+      if (request.bindingEpoch !== o.profile.bindingEpoch) {
+        return errorReply(connection, request, denial('binding-stale', 'the request binding epoch does not match this Authority'), 'none', handlerBudget)
+      }
+      if (request.gen !== o.generation) {
+        return errorReply(connection, request, denial('authority-changed', 'the request belongs to an older Authority generation'), 'none', handlerBudget)
+      }
+      if (connection === null) {
+        const peer = channel.peer
+        if (peer !== undefined) {
+          if (peer.profile.id !== o.profile.id || peer.profile.store !== o.profile.store
+            || peer.profile.bindingEpoch !== o.profile.bindingEpoch || peer.profile.anchor !== o.profile.anchor) {
+            return errorReply(null, request, denial('profile-mismatch', 'the authenticated peer profile does not match this Authority'), 'none', handlerBudget)
+          }
+          if (peer.profile.run !== request.hostRun) {
+            return errorReply(null, request, denial('session-stale', 'the request host run does not match the authenticated peer'), 'none', handlerBudget)
+          }
+        }
+        connection = createConnectionState({
+          id: request.channel,
+          role: 'follower',
+          profile: { ...o.profile, run: request.hostRun },
+          hostRun: request.hostRun,
+        })
+        o.connections.add(connection)
+        o.channels.set(channel, connection)
+      } else {
+        if (request.channel !== connection.id) {
+          return errorReply(connection, request, denial('peer-rejected', 'the request channel does not match the connection'), 'none', handlerBudget)
+        }
+        if (request.hostRun !== connection.hostRun) {
+          return errorReply(connection, request, denial('session-stale', 'the request host run does not match the connection'), 'none', handlerBudget)
+        }
+      }
+      const expectedSeq = connection.nextRequestSeq
+      if (request.seq !== expectedSeq) {
+        const older = BigInt(request.seq) < BigInt(expectedSeq)
+        const reply = errorReply(
+          connection,
+          request,
+          denial('replay-rejected', older ? 'a duplicate or older request sequence was replayed' : 'a request sequence gap was detected'),
+          'none',
+          handlerBudget,
+        )
+        if (!older) void channel.dispose()
+        return reply
+      }
+      const advanced = nextU64(expectedSeq)
+      if (advanced.ok) connection.nextRequestSeq = advanced.value
+      if (connection.seenRequests.has(request.requestId)) {
+        return errorReply(connection, request, denial('replay-rejected', 'a duplicate request id was replayed on this connection'), 'none', handlerBudget)
+      }
+      connection.seenRequests.add(request.requestId)
+      const effective = narrowBudget(handlerBudget, request.remainingMs)
+      const result = await dispatchRequest(connection, request, effective)
+      if (result.ok) return okReply(connection, request, result.value, handlerBudget)
+      return errorReply(connection, request, result.error, result.outcome, handlerBudget)
+    } finally {
+      o.inFlight -= 1
+    }
+  }
+
+  function cleanupChannel(channel: Channel): void {
+    o.channelList.delete(channel)
+    const connection = o.channels.get(channel)
+    if (connection === undefined) return
+    connection.closed = true
+    for (const planId of [...connection.plans.keys()]) dropPlan(connection, planId)
+    connection.tokens.clear()
+    connection.interactions.clear()
+    connection.candidateRefs.clear()
+    connection.editRefs.clear()
+    connection.selectionRefs.clear()
+    connection.origins.clear()
+    connection.tombstones.clear()
+    o.connections.delete(connection)
+    o.channels.delete(channel)
+  }
+
+  function handleAcceptedChannel(channel: Channel): void {
+    o.channelList.add(channel)
+    const handler = async (msg: Request, budget: Budget) => {
+      try {
+        return ok(await handleWireRequest(channel, msg, budget))
+      } catch (error) {
+        return fail('authority-unavailable', 'the request handler failed: ' + messageOf(error))
+      }
+    }
+    if (typeof channel.serve !== 'function') {
+      void channel.dispose()
+      return
+    }
+    try {
+      channel.serve(handler)
+    } catch (error) {
+      void messageOf(error)
+      void channel.dispose()
+      return
+    }
+    void channel.closed.then(
+      () => {
+        cleanupChannel(channel)
+      },
+      () => {
+        cleanupChannel(channel)
+      },
+    )
+  }
+
+  function matchesCachedPlan(connection: ConnectionState, plan: Plan): Result<true> {
+    if (typeof plan !== 'object' || plan === null || typeof plan.id !== 'string' || plan.id.length === 0) {
+      return fail('capability-invalid', 'the plan must carry a non-empty plan id')
+    }
+    const record = connection.plans.get(plan.id)
+    if (record === undefined) {
+      if (o.committedPlans.has(plan.id)) return fail('already-committed', 'the plan was already committed')
+      return fail('plan-not-found', 'the plan is not known on this connection')
+    }
+    if (record.plan.digest !== plan.digest || !sameStamp(record.plan.version, plan.version)
+      || record.plan.summary.length !== plan.summary.length
+      || !record.plan.summary.every((line, index) => line === plan.summary[index])) {
+      return fail('plan-mismatch', 'the presented plan differs from the proposed plan')
+    }
+    return ok(true)
+  }
+
+  function resetSelfConnection(): void {
+    const current = o.selfConnection
+    for (const planId of [...current.plans.keys()]) dropPlan(current, planId)
+    current.tokens.clear()
+    current.interactions.clear()
+    current.candidateRefs.clear()
+    current.editRefs.clear()
+    current.selectionRefs.clear()
+    current.origins.clear()
+    current.tombstones.clear()
+    current.closed = true
+    o.selfConnection = createConnectionState({
+      id: asId('owner-self:' + profile.id + ':' + profile.run),
+      role: 'owner',
+      profile,
+      hostRun: profile.run,
+    })
+  }
+
+  const facade: AuthorityControlFacade = {
+    role: 'owner',
+    get generation(): U64 {
+      return o.generation
+    },
+    propose: (change: Change, b: Budget) => doPropose(o.selfConnection, change, null, b),
+    approve: (planId: Id, interaction: Opaque, b: Budget) => doApprove(o.selfConnection, planId, interaction, b),
+    submit: (planId: Id, token: Opaque, request: Id, b: Budget) => doSubmit(o.selfConnection, planId, token, request, b),
+    list: (origin: Origin, b: Budget) => doReadView(o.selfConnection, origin, b),
+    refresh: (origin: Origin, b: Budget) => doReadView(o.selfConnection, origin, b),
+    receipt: (origin: Origin, request: Id, b: Budget) => doReceipt(o.selfConnection, origin, request, b),
+    matchesPlan: (plan: Plan) => matchesCachedPlan(o.selfConnection, plan),
+    admit: (invocation: Invocation, b: Budget) => doAdmit(o.selfConnection, invocation, b),
+    register: (registration: HostRegistration, b: Budget) => doRegister(o.selfConnection, registration, b),
+    retire: (retirement: HostRetirement, b: Budget) => doRetire(o.selfConnection, retirement, b),
+    barrier: (request: BarrierRequest, b: Budget) => doBarrier(o.selfConnection, request, b),
+    blocked: (request: BlockedRequest, b: Budget) => doBlocked(o.selfConnection, request, b),
+    resume: (request: ResumeRequest, b: Budget) => doResume(o.selfConnection, request, b),
+    cancel: (original: Id, b: Budget) => doCancel(o.selfConnection, original, b),
+    bindCandidate: (path: string, b: Budget) => Promise.resolve(doBindCandidate(o.selfConnection, path, b)),
+    bindEdit: (edit: RootEdit, b: Budget) => Promise.resolve(doBindEdit(o.selfConnection, edit, b)),
+    bindSelection: (selection: BoundSelection, b: Budget) => Promise.resolve(doBindSelection(o.selfConnection, selection, b)),
+    bindInteraction: (planId: Id, b: Budget) => Promise.resolve(doBindInteraction(o.selfConnection, planId, b)),
+    bindOrigin: (origin: Origin, b: Budget) => Promise.resolve(doBindOrigin(o.selfConnection, origin, b)),
+    unbindOrigin: (originRef: OriginRef, b: Budget) => Promise.resolve(doUnbindOrigin(o.selfConnection, originRef, b)),
+    disconnect: async (): Promise<void> => {
+      resetSelfConnection()
+    },
+  }
+
+  async function doStart(b: Budget): Promise<Result<{ gen: U64 }>> {
+    const config = configCheck()
+    if (config !== null) return { ok: false, error: config }
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    let lease: Lease | null = null
+    let store: AuthorityStore | null = null
+    try {
+      const acquired = await options.leaseProvider.acquire(profile, b)
+      if (!acquired.ok) return acquired
+      lease = acquired.value
+      if (lease.store !== profile.store) return fail('store-mismatch', 'the acquired lease belongs to another Store')
+      let opened: Result<AuthorityStore>
+      try {
+        opened = await options.openStore(proof => options.proofs.resolve(proof))
+      } catch (error) {
+        return fail('store-unavailable', 'opening the Store failed: ' + messageOf(error))
+      }
+      if (!opened.ok) return opened
+      store = opened.value
+      if (store.store !== profile.store) return fail('store-mismatch', 'the opened Store does not match the Profile Store')
+      const recovered = await store.recover(lease, b)
+      if (!recovered.ok) return recovered
+      const gen = recovered.value.gen
+      const info = store.info(lease)
+      if (!info.ok) return info
+      if (info.value.store !== profile.store) return fail('store-mismatch', 'the Store header belongs to another Store')
+      if (info.value.bindingEpoch !== profile.bindingEpoch) return fail('binding-stale', 'the Store binding epoch does not match the Profile')
+      if (info.value.gen !== gen) return fail('authority-changed', 'the recovered generation does not match the Store header')
+      if (info.value.phase !== 'live') return fail('store-unavailable', 'the Store is not live after recovery')
+      if (lease.ownerInstance !== undefined && info.value.ownerInstance !== lease.ownerInstance) {
+        return fail('lease-lost', 'the Store header is owned by another instance')
+      }
+      if (lease.leaseNonce !== undefined && info.value.leaseNonce !== lease.leaseNonce) {
+        return fail('lease-lost', 'the Store header carries another lease nonce')
+      }
+      const snapshot = store.snapshot(lease)
+      if (!snapshot.ok) return snapshot
+      const commits = store.commitsForGen(lease)
+      if (!commits.ok) return commits
+      const reconstruction = createAuthorityState({
+        commits: commits.value,
+        gen,
+        aggregates: snapshot.value.aggregates,
+        recoveredGen: gen,
+      })
+      if (!reconstruction.ok) return reconstruction
+      // High-water verification runs on every Owner takeover before the Store
+      // is served or any new commit can be made. A restored/rolled-back
+      // registry database whose identity high-water mark is ahead, whose
+      // same-revision digest conflicts, or whose chain has a gap is
+      // quarantined here instead of being allowed to authorize or overwrite.
+      const highWater = await verifyHighWater({ store, lease })
+      if (!highWater.ok) {
+        if (highWater.error.code === 'high-water-write-failed') {
+          return fail('outcome-unknown', highWater.error.message)
+        }
+        return highWater
+      }
+      const marked = await store.mutate(lease, gen, tx => {
+        if (tx.meta.gen !== gen || tx.meta.store !== profile.store
+          || tx.meta.bindingEpoch !== profile.bindingEpoch || tx.meta.phase !== 'live') {
+          return fail('authority-changed', 'the Store header changed during recovery')
+        }
+        for (const run of snapshot.value.hostRuns) {
+          if (run.phase === 'retired') continue
+          const current = tx.readHostRun(run.run)
+          if (current === null || current.phase === 'retired') continue
+          tx.putHostRun({ ...current, phase: 'uncertain', lastGen: gen })
+        }
+        return ok(true)
+      }, b)
+      if (!marked.ok) return marked
+      const listener = await options.transport.listen(lease, (channel) => {
+        handleAcceptedChannel(channel)
+      }, b)
+      if (!listener.ok) return listener
+      o.listener = listener.value
+      if (o.disposing) return fail('authority-unavailable', 'the Authority Owner is shutting down')
+      o.lease = lease
+      o.store = store
+      o.generation = gen
+      o.reconstruction = reconstruction.value
+      o.barriers = createBarrierRegistry()
+      o.runtimes = new Map<Id, HostRuntime>()
+      o.started = true
+      try {
+        options.onGeneration?.(gen)
+      } catch (error) {
+        void messageOf(error)
+      }
+      return ok({ gen })
+    } catch (error) {
+      return fail('authority-unavailable', 'starting the Authority Owner failed: ' + messageOf(error))
+    } finally {
+      if (!o.started) {
+        if (o.listener !== null) {
+          const listenerOwned = o.listener
+          o.listener = null
+          await safeDispose(listenerOwned)
+        }
+        if (store !== null && o.store !== store) await safeDispose(store)
+        if (lease !== null && o.lease !== lease) await safeDispose(lease)
+        o.store = null
+        o.lease = null
+        o.generation = ZERO_U64
+        o.reconstruction = null
+      }
+    }
+  }
+
+  function configCheck(): Denial | null {
+    if (o.configError !== null) return o.configError
+    return null
+  }
+
+  async function start(b: Budget): Promise<Result<{ gen: U64 }>> {
+    if (o.started && o.store !== null) return ok({ gen: o.generation })
+    if (o.disposePromise !== null) return fail('authority-unavailable', 'the Authority Owner is disposed')
+    if (o.disposing) return fail('authority-unavailable', 'the Authority Owner is shutting down')
+    if (o.startPromise !== null) return o.startPromise
+    const promise = doStart(b)
+    o.startPromise = promise
+    try {
+      return await promise
+    } finally {
+      if (o.startPromise === promise) o.startPromise = null
+    }
+  }
+
+  function dispose(): Promise<void> {
+    if (o.disposePromise !== null) return o.disposePromise
+    o.disposing = true
+    const promise = (async (): Promise<void> => {
+      // A start in flight may still be awaiting the lease, storage recovery or
+      // listener creation; finish it before tearing down so no handle can be
+      // installed after dispose() resolves.
+      if (o.startPromise !== null) {
+        try { await o.startPromise } catch { /* start resolves Result; be defensive */ }
+      }
+      const listener = o.listener
+      o.listener = null
+      if (listener !== null) await safeDispose(listener)
+      o.queue.close()
+      await o.queue.drain()
+      for (const connection of [...o.connections]) {
+        connection.closed = true
+        for (const planId of [...connection.plans.keys()]) dropPlan(connection, planId)
+      }
+      for (const channel of [...o.channelList]) await safeDispose(channel)
+      o.channelList.clear()
+      o.channels.clear()
+      o.connections.clear()
+      const store = o.store
+      o.store = null
+      if (store !== null) await safeDispose(store)
+      const lease = o.lease
+      o.lease = null
+      if (lease !== null) await safeDispose(lease)
+      o.started = false
+      o.disposing = false
+      o.reconstruction = null
+      o.committedPlans.clear()
+      o.runtimes = new Map<Id, HostRuntime>()
+      o.barriers = createBarrierRegistry()
+    })()
+    o.disposePromise = promise
+    return promise
+  }
+
+  return {
+    facade,
+    get generation(): U64 {
+      return o.generation
+    },
+    start,
+    dispose,
+  }
+}
+
+export * from './legacy-json.ts'
+export * from './migration.ts'
+export * from './profile.ts'
