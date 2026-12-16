@@ -182,7 +182,7 @@ export type FixtureCommitSpec = PlanExecutionOverrides & {
 export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteFixture {
   const root = mkdtempSync(join(tmpdir(), 'mrw-sqlite-'))
   const storeId = options.store ?? asStoreId('store-fixture-1')
-  const platform = options.platform ?? 'darwin'
+  const platform = options.platform ?? (process.platform as Platform)
   const directory = options.directory ?? join(root, 'store')
   const identityDirectory = options.identityDirectory ?? join(root, 'identity')
   mkdirSync(directory, { recursive: true, mode: 0o700 })

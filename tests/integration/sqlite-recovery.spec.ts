@@ -109,13 +109,13 @@ function childOutputLine(result: SqliteChildResult, prefix: string): string {
   return line.slice(prefix.length + 1)
 }
 
-describe('SQLite crash points and quarantine', () => {
+describe.skipIf(process.platform === 'win32')('SQLite crash points and quarantine', () => {
   it('rolls back a child crash before commit without committing or consuming', async () => {
     const fixture = makeFixture()
     const initial = unwrap(await fixture.open())
     await initial.dispose()
     const script = childScript(`
-const opened = await openSqliteStore({ ...${openOptions(fixture)}, resolveProof: () => undefined, platform: 'darwin', id: () => fixture.nextUuid(), now: () => performance.now() })
+const opened = await openSqliteStore({ ...${openOptions(fixture)}, resolveProof: () => undefined, platform: process.platform, id: () => fixture.nextUuid(), now: () => performance.now() })
 if (!opened.ok) { console.error('OPEN_FAIL ' + opened.error.code); process.exit(2) }
 const store = opened.value
 const lease = ${leaseLiteral({ owner: '00000000-0000-4000-8000-00000000aa01', nonce: 'a'.repeat(64) })}
@@ -225,7 +225,7 @@ const execution = {
   consumption: null,
   execute(tx) { fixture.seedAggregate(tx, key, { canonical: '/workspace/extra' }); process.kill(process.pid, 'SIGKILL'); return { ok: true, value: { summary: ['never'] } } },
 }
-const opened = await openSqliteStore({ ...${openOptions(fixture)}, resolveProof: () => execution, platform: 'darwin', id: () => fixture.nextUuid(), now: () => performance.now() })
+const opened = await openSqliteStore({ ...${openOptions(fixture)}, resolveProof: () => execution, platform: process.platform, id: () => fixture.nextUuid(), now: () => performance.now() })
 if (!opened.ok) { console.error('OPEN_FAIL ' + opened.error.code); process.exit(2) }
 const store = opened.value
 const lease = ${leaseLiteral()}
@@ -280,7 +280,7 @@ const execution = {
   consumption: { nonce: ${JSON.stringify(nonce)}, capabilityDigest: ${JSON.stringify(capabilityDigest)} },
   execute(tx) { fixture.seedAggregate(tx, key, { canonical: '/workspace/extra' }); return { ok: true, value: { summary: ['durable effect'] } } },
 }
-const opened = await openSqliteStore({ ...${openOptions(fixture)}, resolveProof: (value) => value === ${JSON.stringify(proof)} ? execution : undefined, platform: 'darwin', id: () => fixture.nextUuid(), now: () => performance.now() })
+const opened = await openSqliteStore({ ...${openOptions(fixture)}, resolveProof: (value) => value === ${JSON.stringify(proof)} ? execution : undefined, platform: process.platform, id: () => fixture.nextUuid(), now: () => performance.now() })
 if (!opened.ok) { console.error('OPEN_FAIL ' + opened.error.code); process.exit(2) }
 const store = opened.value
 const lease = ${leaseLiteral()}
@@ -481,7 +481,7 @@ const opened = await openSqliteStore({
   directory: process.env.MRW_DIR,
   identityDirectory: process.env.MRW_IDENTITY,
   resolveProof: value => value === ${JSON.stringify(proof)} ? execution : undefined,
-  platform: 'darwin',
+  platform: process.platform,
   id: () => fixture.nextUuid(),
   now: () => performance.now(),
 })
@@ -535,7 +535,7 @@ process.exit(0)`
   })
 })
 
-describe('SQLite lease fencing, high-water and budgets', () => {
+describe.skipIf(process.platform === 'win32')('SQLite lease fencing, high-water and budgets', () => {
   it('rejects stale owner terms and leases that no longer hold the kernel lock', async () => {
     const fixture = makeFixture()
     const store = unwrap(await fixture.open())

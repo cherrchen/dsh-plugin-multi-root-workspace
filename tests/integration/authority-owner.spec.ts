@@ -127,7 +127,7 @@ function readRows(database: string) {
   }
 }
 
-describe('S6-2 Authority Owner over real adapters', () => {
+describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real adapters', () => {
   it('applies add, access, alias, order, skills, alias-id and removal mutations in order', async () => {
     const primary = directory('primary')
     const rootA = directory('root-a')
@@ -602,3 +602,8 @@ function hostDirectory(host: AuthorityTestHost): string {
   void host
   return join(base, 'endpoints')
 }
+
+it.runIf(process.platform !== 'darwin')('rejects a Darwin Authority on a foreign host before creating the Store', async () => {
+  await expect(ownerHost(directory('primary'))).rejects.toThrow(/^capability-missing:/)
+  expect(existsSync(layout().root)).toBe(false)
+})

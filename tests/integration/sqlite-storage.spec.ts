@@ -189,7 +189,7 @@ function remoteGrantRecord(overrides: Partial<RemoteGrantRecord> = {}): RemoteGr
   }
 }
 
-describe('SQLite schema, privacy and open checks', () => {
+describe.skipIf(process.platform === 'win32')('SQLite schema, privacy and open checks', () => {
   it('creates private databases with frozen ids, DDL, compatibility vector and pragmas', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
@@ -551,7 +551,7 @@ describe('strict codecs', () => {
   })
 })
 
-describe('commit, consumption, receipts and fencing', () => {
+describe.skipIf(process.platform === 'win32')('commit, consumption, receipts and fencing', () => {
   it('commits a plan atomically across commits, consumption, receipt and rev CAS', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
@@ -1034,7 +1034,7 @@ describe('commit, consumption, receipts and fencing', () => {
   })
 })
 
-describe('invariants, rows and fail-closed reads', () => {
+describe.skipIf(process.platform === 'win32')('invariants, rows and fail-closed reads', () => {
   it('enforces host_run, remote_grant and membership invariants before commit', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
@@ -1315,4 +1315,11 @@ describe('invariants, rows and fail-closed reads', () => {
     }, fixture.budget()), 'store-invariant')
     await store.dispose()
   })
+})
+
+it.runIf(process.platform === 'win32')('refuses native Windows storage before creating SQLite files', async () => {
+  const fixture = makeFixture()
+  expectFailure(await fixture.open(), 'capability-missing')
+  expect(existsSync(fixture.registryPath)).toBe(false)
+  expect(existsSync(fixture.identityPath)).toBe(false)
 })

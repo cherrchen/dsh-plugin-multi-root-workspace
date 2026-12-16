@@ -291,7 +291,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     const requestId = f.newId()
     const seq = f.nextSeq
     const advanced = nextU64(seq)
-    if (advanced.ok) f.nextSeq = advanced.value
+    if (!advanced.ok) return advanced
     const envelope: WireEnvelope = {
       v: 2,
       channel: f.connectionId,
@@ -309,6 +309,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     const parsed = parseWireRequest(raw)
     if (!parsed.ok) return parsed
     const request: Request = encodeWireRequest(parsed.value)
+    // The Owner consumes only transmitted sequences. Local validation may fail.
+    f.nextSeq = advanced.value
     const replyResult: Result<Reply> = await channel.request(request, b)
     if (f.channel !== channel) {
       return lossFailure(op, mutation)
@@ -364,7 +366,13 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   async function ensureOriginBound(origin: Origin, b: Budget): Promise<Result<true>> {
     const key = originKeyOf(originRefOf(origin))
-    if (f.ownerOriginVersions.has(key)) return ok(true)
+    if (f.ownerOriginVersions.has(key)) {
+      const existing = f.origins.get(origin.session)
+      if (existing === undefined || !sameOrigin(existing, origin)) {
+        return fail('session-stale', 'the origin no longer matches the live binding')
+      }
+      return ok(true)
+    }
     const bound = await send<U64>('bind-origin', { origin }, b, false)
     if (!bound.ok) return bound
     f.origins.set(origin.session, cloneOrigin(origin))

@@ -36,6 +36,7 @@ import {
   verifyClosingForCommit,
   type BarrierRegistry,
 } from '../../packages/authority/src/admission.ts'
+import { createAuthorityFollower } from '../../packages/authority/src/follower.ts'
 import { createAuthorityOwner, type AuthorityOwner } from '../../packages/authority/src/owner.ts'
 import {
   buildExecutionDocument,
@@ -1430,3 +1431,88 @@ async function protoAccess(harness: Harness, member: Id, access: Access): Promis
   if (!token.ok) return token
   return harness.owner.facade.submit(plan.value.id, token.value, asId(randomUUID()), harness.budget())
 }
+
+describe('Follower over the Owner request dispatcher', () => {
+  async function pair() {
+    const h = await startHarness({ prepare: false })
+    const profile = { ...h.profile, run: asId(randomUUID()) }
+    const origin = originOf(profile, h.key)
+    const follower = createAuthorityFollower({ profile, transport: h.transport, health: fakeHash('health') })
+    const b = h.budget()
+    const api = follower.facade
+    return { h, profile, origin, follower, b, api }
+  }
+
+  it('keeps the next wire sequence after a locally rejected request', async () => {
+    const { h, follower, api, b, origin } = await pair()
+    try {
+      expect((await follower.connect(b)).ok).toBe(true)
+      expect((await api.bindOrigin(origin, b)).ok).toBe(true)
+      expect((await api.cancel(asId(''), b)).ok).toBe(false)
+      expect(await api.bindOrigin({ ...origin, cwd: '/next' }, b)).toEqual(ok(asU64('2')))
+    } finally {
+      await follower.dispose()
+      await h.owner.dispose()
+    }
+  })
+
+  it('rejects drift under the same origin reference until explicitly rebound', async () => {
+    const { h, follower, api, b, origin, profile } = await pair()
+    try {
+      expect((await follower.connect(b)).ok).toBe(true)
+      expect((await api.register(registrationOf(profile, []), b)).ok).toBe(true)
+      expect((await api.list(origin, b)).ok).toBe(true)
+      const changed = { ...origin, key: keyOf('/other'), cwd: '/other' }
+      for (const result of [await api.list(changed, b), await api.refresh(changed, b), await api.receipt(changed, asId('req'), b)]) {
+        expect(result).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+      }
+      expect(await api.bindOrigin(changed, b)).toEqual(ok(asU64('2')))
+      expect((await api.refresh(changed, b)).ok).toBe(true)
+      expect((await api.unbindOrigin(originRef(changed), b)).ok).toBe(true)
+      expect(await api.list(changed, b)).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+    } finally {
+      await follower.dispose()
+      await h.owner.dispose()
+    }
+  })
+  it('translates local references, verifies plan copies and forgets consumed and cancelled plans', async () => {
+    const { h, follower, api, b, origin, profile } = await pair()
+    function value<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+      return result.value
+    }
+    try {
+      h.physical.add('/root')
+      const ref = originRef(origin)
+      const candidate = value(await api.bindCandidate('/root', b))
+      const change: Change = { kind: 'add', candidate, access: 'read-only', origin: ref }
+      expect(await api.propose(change, b)).toMatchObject({ error: { code: 'authority-unavailable' } })
+      value(await follower.connect(b))
+      value(await api.register(registrationOf(profile, []), b))
+      value(await api.bindOrigin(origin, b))
+      const plan = value(await api.propose(change, b))
+      expect(api.matchesPlan(plan)).toEqual(ok(true))
+      expect(api.matchesPlan({ ...plan, summary: ['changed'] })).toMatchObject({ error: { code: 'plan-mismatch' } })
+      const interaction = value(await api.bindInteraction(plan.id, b))
+      const token = value(await api.approve(plan.id, interaction, b))
+      const receipt = value(await api.submit(plan.id, token, asId(randomUUID()), b))
+      expect(api.matchesPlan(plan)).toMatchObject({ error: { code: 'plan-not-found' } })
+      expect(value(await api.receipt(origin, receipt.request, b))).toEqual(receipt)
+      const member = value(await api.list(origin, b)).rows[0]!.id
+      const edit = value(await api.bindEdit({ kind: 'alias', alias: 'extra', member }, b))
+      // Reuse the same local edit after cancelling its first plan.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const pending = value(await api.propose({ kind: 'alias', origin: ref, edit }, b))
+        expect(value(await api.cancel(pending.id, b))).toBe('cancelled')
+        expect(api.matchesPlan(pending)).toMatchObject({ error: { code: 'plan-not-found' } })
+      }
+      const selection = value(await api.bindSelection({ kind: 'restore', members: [{ member, access: 'read-only' }] }, b))
+      expect((await api.propose({ kind: 'restore', selection }, b)).ok).toBe(false)
+      await api.disconnect()
+      expect(await api.list(origin, b)).toMatchObject({ error: { code: 'authority-changed' } })
+    } finally {
+      await follower.dispose()
+      await h.owner.dispose()
+    }
+  })
+})
