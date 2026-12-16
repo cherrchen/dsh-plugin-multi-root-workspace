@@ -40,9 +40,6 @@ const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 /** The dialects the plugin widens, in the order the probes report them. */
 const DIALECTS = ['seatbelt', 'bwrap', 'landlock', ...(process.platform === 'win32' ? ['windows-acl'] : [])]
 
-/** Where a Linux Landlock launcher is commonly installed. */
-const LANDLOCK_CANDIDATES = ['landlock-exec', 'landlock-run']
-
 /**
  * The Seatbelt profile the plugin's own probe uses: allow the reads a shell
  * needs to start, and nothing else. If `sandbox-exec` can apply this here, a
@@ -100,20 +97,14 @@ async function probeFor(dialect) {
         argv: ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--', 'bash', '-c', 'true'],
       }
     case 'landlock': {
-      // DSH ships this launcher through its public addon entry point. Looking
-      // only on PATH misses the actual runner the provider uses on Linux.
-      if (process.platform === 'linux') {
-        const { launcherPath } = await import('@deepseek-ai/node-addon-system/landlock-run')
-        return { program: launcherPath(), argv: ['--ro', '/', '--rw', '/tmp', '--', 'bash', '-c', 'true'] }
+      // Landlock is a Linux-only kernel feature and DSH ships its launcher
+      // through the public addon entry; probing via `sh` elsewhere only
+      // creates throwaway child processes on hosts that cannot use it.
+      if (process.platform !== 'linux') {
+        return { program: undefined, missing: 'landlock is only available on Linux' }
       }
-      for (const candidate of LANDLOCK_CANDIDATES) {
-        const found = await captureCommand('sh', ['-c', `command -v ${candidate}`], { resourceProfile: 'probe', timeoutMs: 10_000 })
-        const path = found.stdout.trim()
-        if (found.code === 0 && path !== '') {
-          return { program: path, argv: ['--ro', '/', '--rw', '/tmp', '--', 'bash', '-c', 'true'] }
-        }
-      }
-      return { program: undefined, missing: `none of ${LANDLOCK_CANDIDATES.join(', ')} is installed` }
+      const { launcherPath } = await import('@deepseek-ai/node-addon-system/landlock-run')
+      return { program: launcherPath(), argv: ['--ro', '/', '--rw', '/tmp', '--', 'bash', '-c', 'true'] }
     }
     case 'windows-acl':
       // Answered by probeWindowsAcl(): the verdict needs TWO confined spawns —

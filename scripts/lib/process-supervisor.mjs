@@ -24,21 +24,41 @@ export function processSurvivor(pid, state) {
 }
 
 function processRows(text, windows = false) {
-  return text.split(/\r?\n/u).map(line => line.trim().split(/\s+/u)).filter(columns => columns.length === (windows ? 3 : 4)).map(columns => ({
+  return text.split(/\r?\n/u).map(line => line.trim().split(/\s+/u)).filter(columns => columns.length === 4 || (windows && columns.length === 3)).map(columns => ({
     pid: Number(columns[0]), ppid: Number(columns[1]),
     pgid: windows ? 0 : Number(columns[2]),
     rssBytes: windows ? Number(columns[2]) : 0,
+    createdAtMs: windows && columns.length >= 4 ? Number(columns[3]) : 0,
     state: windows ? '' : columns[3],
-  })).filter(row => Number.isInteger(row.pid) && row.pid > 0 && Number.isInteger(row.ppid) && Number.isInteger(row.pgid) && (windows ? Number.isFinite(row.rssBytes) : row.state.length > 0))
+  })).filter(row => Number.isInteger(row.pid) && row.pid > 0 && Number.isInteger(row.ppid) && Number.isInteger(row.pgid) && (windows ? Number.isFinite(row.rssBytes) && Number.isFinite(row.createdAtMs) : row.state.length > 0))
 }
 
-/** Return descendants currently owned by this supervisor, never an unrelated pid. */
-export async function ownedDescendants(rootPid) {
+/**
+ * Return descendants currently owned by this supervisor, never an unrelated pid.
+ *
+ * Windows exposes no process-group id, and a dead parent's PID can be reused by
+ * an unrelated process while older children keep the same ParentProcessId. The
+ * optional `notBeforeMs` bound filters rows created before this owner started;
+ * rows whose creation time cannot be read stay eligible so cleanup fails safe.
+ */
+export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
   if (WINDOWS) {
-    const script = `$root=${rootPid}; $all=Get-CimInstance Win32_Process; $ids=@($root); $changed=$true; while($changed){$changed=$false; foreach($p in $all){if($ids -contains $p.ParentProcessId -and $ids -notcontains $p.ProcessId){$ids+=$p.ProcessId; $changed=$true}}}; $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize)" }`
-    const encoded = Buffer.from(script, 'utf16le').toString('base64')
-    const output = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])
-    return processRows(output, true)
+    const query = `$ErrorActionPreference='Stop'; $root=${rootPid}; $all=Get-CimInstance Win32_Process; $ids=@($root); $changed=$true; while($changed){$changed=$false; foreach($p in $all){if($ids -contains $p.ParentProcessId -and $ids -notcontains $p.ProcessId){$ids+=$p.ProcessId; $changed=$true}}}; $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { $created=0; if ($_.CreationDate -ne $null) { $created=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }; "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $created" }`
+    const encoded = Buffer.from(query, 'utf16le').toString('base64')
+    let output
+    try {
+      output = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded])
+    } catch {
+      // A host whose PowerShell cannot evaluate CreationDate keeps the original
+      // query rather than failing every later cleanup.
+      const legacy = `$root=${rootPid}; $all=Get-CimInstance Win32_Process; $ids=@($root); $changed=$true; while($changed){$changed=$false; foreach($p in $all){if($ids -contains $p.ParentProcessId -and $ids -notcontains $p.ProcessId){$ids+=$p.ProcessId; $changed=$true}}}; $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize)" }`
+      const legacyEncoded = Buffer.from(legacy, 'utf16le').toString('base64')
+      output = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', legacyEncoded])
+    }
+    const rows = processRows(output, true)
+    if (notBeforeMs <= 0) return rows
+    const lowerBound = notBeforeMs - 1000
+    return rows.filter(row => row.pid === rootPid || row.createdAtMs === 0 || row.createdAtMs >= lowerBound)
   }
   const { stdout } = await new Promise((resolveResult, reject) => execFile('ps', ['-axo', 'pid=,ppid=,pgid=,stat='], { maxBuffer: 8 * 1024 * 1024 }, (error, output) => error ? reject(error) : resolveResult({ stdout: output })))
   const rows = processRows(stdout)
@@ -68,10 +88,10 @@ export async function ownedDescendants(rootPid) {
  * uses a checked `taskkill /t /f` fallback.
  *
  * @param rootPid - owned root process id (process-group id on POSIX).
- * @param options - `{ graceMs, platform, descendants }`.
+ * @param options - `{ graceMs, platform, descendants, notBeforeMs }`.
  * @returns `{ ok, survivors, reason? }`; zombies are not survivors.
  */
-export async function superviseTermination(rootPid, { graceMs = resolveResourcePolicy().cleanupGraceMs, platform = process.platform, descendants = [] } = {}) {
+export async function superviseTermination(rootPid, { graceMs = resolveResourcePolicy().cleanupGraceMs, platform = process.platform, descendants = [], notBeforeMs = 0 } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 0) return { ok: false, reason: 'invalid-pid', survivors: [] }
   if (!Number.isFinite(graceMs) || graceMs < 0) return { ok: false, reason: 'invalid-grace', survivors: [] }
   if (platform !== 'win32') {
@@ -169,21 +189,39 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
     const reason = failures[0]?.message
     return { ok: survivors.length === 0 && !groupLive() && !readFailed, survivors, ...(reason ? { reason } : {}) }
   }
-  const owned = await ownedDescendants(rootPid)
-  if (owned.length === 0) return { ok: true, survivors: [] }
-  const survivors = []
-  // A Windows job assignment must happen at spawn; this fallback verifies that
-  // taskkill actually removed every pid observed in the owned tree.
-  try {
-    await exec('taskkill.exe', ['/pid', String(rootPid), '/t', '/f'])
-  } catch (error) {
-    return { ok: false, reason: error.message, survivors: owned.map(row => row.pid) }
+  const observed = new Map()
+  for (const row of descendants) {
+    if (!Number.isInteger(row?.pid) || row.pid <= 0) continue
+    if (notBeforeMs > 0 && Number.isFinite(row.createdAtMs) && row.createdAtMs > 0 && row.createdAtMs < notBeforeMs - 1000) continue
+    observed.set(row.pid, row)
   }
+  for (const row of await ownedDescendants(rootPid, { notBeforeMs })) observed.set(row.pid, row)
+  const owned = [...observed.values()]
+  if (owned.length === 0) return { ok: true, survivors: [] }
+  // A Windows Job Object is only available for shell commands. For direct
+  // children, kill the owned tree from the root while it is live and then any
+  // remaining owned pid directly: taskkill on an already-exited root fails
+  // even when its descendants are still alive and addressable by their own PID.
+  const targetSet = new Set(owned.map(row => row.pid))
+  const targets = [
+    ...(targetSet.has(rootPid) ? [rootPid] : []),
+    ...[...targetSet].filter(pid => pid !== rootPid),
+  ]
+  for (const pid of targets) {
+    if (!processSurvivor(pid)) continue
+    try {
+      await exec('taskkill.exe', ['/pid', String(pid), '/t', '/f'])
+    } catch {
+      // The pid may exit between the check and taskkill; survivors decide below.
+    }
+  }
+  const survivors = []
   const deadline = Date.now() + graceMs
   do {
-    survivors.push(...owned.filter(row => processSurvivor(row.pid)).map(row => row.pid))
+    survivors.length = 0
+    for (const pid of targets) if (processSurvivor(pid)) survivors.push(pid)
     if (survivors.length === 0) break
     await new Promise(resolve => setTimeout(resolve, 50))
   } while (Date.now() < deadline)
-  return { ok: survivors.length === 0, survivors: [...new Set(survivors)] }
+  return { ok: survivors.length === 0, survivors }
 }

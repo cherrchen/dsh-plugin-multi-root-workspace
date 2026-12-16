@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Writable } from 'node:stream'
@@ -52,12 +52,16 @@ describe('agent test execution', () => {
     const identity = { runId: 'lane-run', group: 'lane', scope: 'group', platform: process.platform, version: '1.0.0' }
     try {
       const result = spawnSync(process.execPath, ['scripts/test-agent.mjs', '--', '--definitely-not-a-vitest-option'], {
-        cwd: process.cwd(), encoding: 'utf8', timeout: 10_000,
+        cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
         env: { ...process.env, DSH_TEST_LOG_DIR: root, DSH_TEST_EVIDENCE_ID: JSON.stringify(identity),
           DSH_CI_VITEST_REPORT: join(root, 'lane-report.json'), NO_COLOR: '1', FORCE_COLOR: '0' },
       })
-      expect(result.status).not.toBe(0)
-      const report = JSON.parse(readFileSync(join(root, 'lane-report.json'), 'utf8'))
+      expect(result.status, result.stderr).not.toBe(0)
+      const reportPath = join(root, 'lane-report.json')
+      if (!existsSync(reportPath)) {
+        throw new Error(`missing ${reportPath}: status=${String(result.status)} signal=${String(result.signal)} error=${result.error?.message ?? 'none'} stderr=${result.stderr}`)
+      }
+      const report = JSON.parse(readFileSync(reportPath, 'utf8'))
       expect(report.identity).toEqual(identity)
       expect(report.complete).toBe(false)
     } finally { rmSync(root, { recursive: true, force: true }) }

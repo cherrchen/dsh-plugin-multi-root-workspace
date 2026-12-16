@@ -40,9 +40,11 @@ export function cleanupEnabled() {
  * Terminate a spawned child's process group.
  * @param pid - the child's pid (its process-group id on POSIX).
  * @param graceMs - time between SIGTERM and SIGKILL.
+ * @param descendants - previously observed descendants.
+ * @param notBeforeMs - when ownership started; Windows filters older rows.
  */
-export async function terminateGroup(pid, graceMs = resolveResourcePolicy().cleanupGraceMs, descendants = []) {
-  const result = await superviseTermination(pid, { graceMs, descendants })
+export async function terminateGroup(pid, graceMs = resolveResourcePolicy().cleanupGraceMs, descendants = [], notBeforeMs = 0) {
+  const result = await superviseTermination(pid, { graceMs, descendants, notBeforeMs })
   if (!result.ok) throw new Error(`[process] cleanup failed for pid ${pid}: ${result.survivors.join(', ') || result.reason}`)
   return result
 }
@@ -78,6 +80,7 @@ export async function runCommand(command, args, options = {}) {
   const trackingFile = trackingDirectory === undefined ? undefined : join(trackingDirectory, 'children')
   const effectiveTracking = inheritedTracking ?? trackingFile
   const trackingHook = effectiveTracking === undefined ? undefined : TRACKING_HOOK
+  const startedAt = Date.now()
   const child = spawn(command, args, {
     cwd,
     env: effectiveTracking === undefined ? env : { ...env, DSH_PROCESS_TRACKING_FILE: effectiveTracking, NODE_OPTIONS: nodeOptionsWith(env, trackingHook) },
@@ -95,7 +98,7 @@ export async function runCommand(command, args, options = {}) {
   let samplingError
   let cleanupPromise
   const cleanupObserved = () => {
-    cleanupPromise ??= terminateGroup(child.pid, undefined, [...observed.values()])
+    cleanupPromise ??= terminateGroup(child.pid, undefined, [...observed.values()], startedAt)
     return cleanupPromise
   }
   const recordDescendants = () => {

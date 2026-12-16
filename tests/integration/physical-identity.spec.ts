@@ -15,6 +15,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -233,7 +234,9 @@ describe('physical identity', () => {
     const linkedLeft = unwrap(await world.identity.pin(world.bind(link), budget))
     expect(linkedLeft.canonical).toBe(left)
     symlinkSync(right, join(world.fixture.base, 'link-new'))
-    rmSync(link)
+    // Node 24.9's rmSync rejects a symlink to a directory with EISDIR; unlink
+    // removes the link itself on every supported Node line.
+    unlinkSync(link)
     renameSync(join(world.fixture.base, 'link-new'), link)
     const linkedRight = unwrap(await world.identity.pin(world.bind(link), budget))
     expect(linkedRight.canonical).toBe(right)
