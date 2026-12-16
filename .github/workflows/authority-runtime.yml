@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  DSH_NATIVE_AUTHORITY: '1'
+
 jobs:
   posix:
     runs-on: ${{ matrix.os }}
@@ -35,7 +38,22 @@ jobs:
           mkdir -p runtime-results
           git rev-parse HEAD HEAD^{tree} > runtime-results/identity.txt
           node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
-          pnpm exec vitest run tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Hosted images can expose a cloned root UUID. Keep the ambiguity
+            # denial and use a new, independently identifiable ext4 filesystem.
+            image=$(mktemp)
+            volume=$(mktemp -d /tmp/m.XXXXXX)
+            truncate -s 512M "$image"
+            mkfs.ext4 -q "$image"
+            sudo mount -o loop,nodev,nosuid "$image" "$volume"
+            trap 'sudo umount "$volume" && rmdir "$volume" && unlink "$image"' EXIT
+            device=$(findmnt -n -o SOURCE --target "$volume")
+            sudo udevadm trigger --action=change "$(udevadm info -q path -n "$device" | sed 's|^|/sys|')"
+            sudo udevadm settle
+            sudo chown "$(id -u):$(id -g)" "$volume"
+            export TMPDIR="$volume"
+          fi
+          pnpm exec vitest run tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
           node scripts/ci/check-authority-runtime.mjs
       - name: Execute the explicit S6-2 stage suite
         if: runner.os == 'macOS'
@@ -67,7 +85,7 @@ jobs:
           mkdir -p runtime-results
           git rev-parse HEAD HEAD^{tree} > runtime-results/identity.txt
           node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
-          pnpm exec vitest run tests/integration/windows-authority.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/windows.json
+          pnpm exec vitest run tests/e2e/authority-process.e2e.ts tests/integration/windows-authority.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/windows.json
           node scripts/ci/check-authority-runtime.mjs
       - uses: actions/upload-artifact@v4
         if: always()

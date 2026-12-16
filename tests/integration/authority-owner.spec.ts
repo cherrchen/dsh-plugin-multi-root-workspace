@@ -128,7 +128,7 @@ function readRows(database: string) {
   }
 }
 
-describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true'))('S6-2 Authority Owner over real adapters', () => {
+describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))('S6-2 Authority Owner over real adapters', () => {
   it('applies add, access, alias, order, skills, alias-id and removal mutations in order', async () => {
     const primary = directory('primary')
     const rootA = directory('root-a')

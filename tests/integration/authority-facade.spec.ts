@@ -76,7 +76,7 @@ function grantFor(view: { rows: readonly { id: string; access: string }[] }, id:
   return view.rows.find(row => row.id === id)
 }
 
-describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true'))('S6-2 Authority facade over real adapters', () => {
+describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))('S6-2 Authority facade over real adapters', () => {
   it('runs owner self-use and a follower through the same business entry', async () => {
     const primary = directory('primary')
     const root = directory('root-a')

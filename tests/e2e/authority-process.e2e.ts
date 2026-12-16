@@ -11,17 +11,10 @@ import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
 
 /**
  * S6-2 real multi-process evidence: independent Owner and Follower processes over
- * a real Unix-socket transport, real SQLite store, real platform kernel lease
- * and real Darwin physical identity.
- *
- * The agent harness process is Seatbelt-restricted here, so the functional
- * process tests use the explicit allowRestricted session mode (the strict
- * positive peer path runs in unrestricted CI/terminal hosts); the restricted
- * refusal is covered by ipc-peer-auth.spec.ts. Windows/Linux real-platform paths
- * remain NOT_RUN for S6-2.
+ * native transport, SQLite, kernel lease and physical identity. The dedicated
+ * platform jobs use strict peers. Local Darwin fixtures can run under Seatbelt.
  */
-
-const darwinOnly = it.skipIf(process.platform !== 'darwin')
+const nativeHost = it.runIf(process.platform === 'darwin' || process.env.DSH_NATIVE_AUTHORITY === '1')
 const FIXTURE = fileURLToPath(new URL('../support/authority-host-child.ts', import.meta.url))
 
 type HostConfig = {
@@ -33,7 +26,7 @@ type HostConfig = {
   run: string
   anchor: string
   bindingEpoch: string
-  platform: 'darwin'
+  platform: NodeJS.Platform
   allowRestricted: boolean
   budgetMs: number
 }
@@ -153,8 +146,8 @@ function configFor(identityValue: ReturnType<typeof identity>, run = randomUUID(
     run,
     anchor: identityValue.anchor,
     bindingEpoch: identityValue.bindingEpoch,
-    platform: 'darwin',
-    allowRestricted: true,
+    platform: process.platform,
+    allowRestricted: process.env.DSH_NATIVE_AUTHORITY !== '1',
     budgetMs: 60_000,
   }
 }
@@ -193,7 +186,7 @@ function rowsOf(result: JsonResult): Row[] {
 }
 
 describe('S6-2 Authority multi-process', () => {
-  darwinOnly('serves a follower process through the authenticated transport with one Authority', async () => {
+  nativeHost('serves a follower process through the authenticated transport with one Authority', async () => {
     const primary = directory('primary')
     const ident = identity(primary)
     const rootA = directory('root-a')
@@ -221,7 +214,7 @@ describe('S6-2 Authority multi-process', () => {
     expect(followerAfter.every(row => row.state === 'available')).toBe(true)
   })
 
-  darwinOnly('takes over after the owner dies and fences the stale follower connection', async () => {
+  nativeHost('takes over after the owner dies and fences the stale follower connection', async () => {
     const primary = directory('primary')
     const ident = identity(primary)
     const rootA = directory('root-a')
@@ -268,7 +261,7 @@ describe('S6-2 Authority multi-process', () => {
     expect(finalRows.every(row => row.state === 'available')).toBe(true)
   })
 
-  darwinOnly('refuses a process whose Profile is not bound to the Store', async () => {
+  nativeHost('refuses a process whose Profile is not bound to the Store', async () => {
     const primary = directory('primary')
     const ident = identity(primary)
     const owner = await startReady(configFor(ident, randomUUID()), 'owner')

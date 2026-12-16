@@ -29,8 +29,14 @@ const required = process.platform === 'win32' ? [
   ['migration', 'seals an imported Store through Owner confirmation, consumption and receipt lookup'],
   ['profile-identity', 'consumes confirmed fork and rebind plans in the receiving Store transaction'],
 ]
+for (const title of [
+  'serves a follower process through the authenticated transport with one Authority',
+  'takes over after the owner dies and fences the stale follower connection',
+  'refuses a process whose Profile is not bound to the Store',
+]) required.push(['authority-process', title])
 for (const [file, title] of required) {
-  const suites = report.testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/tests/integration/' + file + '.spec.ts'))
+  const suffix = file === 'authority-process' ? '/tests/e2e/authority-process.e2e.ts' : '/tests/integration/' + file + '.spec.ts'
+  const suites = report.testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith(suffix))
   assert.equal(suites.length, 1, file)
   const results = suites[0].assertionResults.filter(test => test.title === title)
   assert.deepEqual(results.map(test => test.status), ['passed'], title)
