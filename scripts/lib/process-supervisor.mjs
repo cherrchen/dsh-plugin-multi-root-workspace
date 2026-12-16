@@ -58,7 +58,7 @@ export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
     const rows = processRows(output, true)
     if (notBeforeMs <= 0) return rows
     const lowerBound = notBeforeMs - 1000
-    return rows.filter(row => row.pid === rootPid || row.createdAtMs === 0 || row.createdAtMs >= lowerBound)
+    return rows.filter(row => row.createdAtMs === 0 || row.createdAtMs >= lowerBound)
   }
   const { stdout } = await new Promise((resolveResult, reject) => execFile('ps', ['-axo', 'pid=,ppid=,pgid=,stat='], { maxBuffer: 8 * 1024 * 1024 }, (error, output) => error ? reject(error) : resolveResult({ stdout: output })))
   const rows = processRows(stdout)
@@ -84,8 +84,9 @@ export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
 
 /**
  * Terminate only the owned tree. POSIX signals the owned process group and any
- * descendants observed before the root exited. Windows records descendants and
- * uses a checked `taskkill /t /f` fallback.
+ * descendants observed before the root exited. Windows kills the live root tree
+ * with `taskkill /t /f` only when the start-time snapshot still contains the
+ * root; an already-exited root's ambiguous WMI rows are left to Job Objects.
  *
  * @param rootPid - owned root process id (process-group id on POSIX).
  * @param options - `{ graceMs, platform, descendants, notBeforeMs }`.
@@ -189,39 +190,25 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
     const reason = failures[0]?.message
     return { ok: survivors.length === 0 && !groupLive() && !readFailed, survivors, ...(reason ? { reason } : {}) }
   }
-  const observed = new Map()
-  for (const row of descendants) {
-    if (!Number.isInteger(row?.pid) || row.pid <= 0) continue
-    if (notBeforeMs > 0 && Number.isFinite(row.createdAtMs) && row.createdAtMs > 0 && row.createdAtMs < notBeforeMs - 1000) continue
-    observed.set(row.pid, row)
+  const owned = await ownedDescendants(rootPid, { notBeforeMs })
+  const rootRow = owned.find(row => row.pid === rootPid)
+  // When the root has already exited, any remaining rows are claims about
+  // descendants that Windows cannot attribute safely: a dead parent's PID can
+  // be reused while older children keep the same ParentProcessId. Do not turn
+  // that ambiguous snapshot into failures or terminate unrelated processes;
+  // enclosing Job Objects reap anything left behind when the step ends.
+  if (rootRow === undefined) return { ok: true, survivors: [] }
+  // The root is still live (timeout, abort or a slow exit): kill its tree and
+  // verify the root itself terminates within the grace period.
+  try {
+    await exec('taskkill.exe', ['/pid', String(rootPid), '/t', '/f'])
+  } catch {
+    // The root may exit between the snapshot and taskkill; the check below decides.
   }
-  for (const row of await ownedDescendants(rootPid, { notBeforeMs })) observed.set(row.pid, row)
-  const owned = [...observed.values()]
-  if (owned.length === 0) return { ok: true, survivors: [] }
-  // A Windows Job Object is only available for shell commands. For direct
-  // children, kill the owned tree from the root while it is live and then any
-  // remaining owned pid directly: taskkill on an already-exited root fails
-  // even when its descendants are still alive and addressable by their own PID.
-  const targetSet = new Set(owned.map(row => row.pid))
-  const targets = [
-    ...(targetSet.has(rootPid) ? [rootPid] : []),
-    ...[...targetSet].filter(pid => pid !== rootPid),
-  ]
-  for (const pid of targets) {
-    if (!processSurvivor(pid)) continue
-    try {
-      await exec('taskkill.exe', ['/pid', String(pid), '/t', '/f'])
-    } catch {
-      // The pid may exit between the check and taskkill; survivors decide below.
-    }
-  }
-  const survivors = []
   const deadline = Date.now() + graceMs
   do {
-    survivors.length = 0
-    for (const pid of targets) if (processSurvivor(pid)) survivors.push(pid)
-    if (survivors.length === 0) break
+    if (!processSurvivor(rootPid)) return { ok: true, survivors: [] }
     await new Promise(resolve => setTimeout(resolve, 50))
   } while (Date.now() < deadline)
-  return { ok: survivors.length === 0, survivors }
+  return { ok: false, reason: 'root process survived taskkill', survivors: [rootPid] }
 }

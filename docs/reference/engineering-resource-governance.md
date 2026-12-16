@@ -59,7 +59,7 @@ Coverage 原始数据是 Istanbul JSON，不是原始 V8 执行数据。处理�
 
 ### Process、Artifact 与缓存生命周期
 
-`spawn-child.mjs` 是统一 Supervisor 入口；`process-supervisor.mjs` 拥有进程树。POSIX 使用独立 process group，正常/失败/取消/超时/SIGINT/SIGTERM 均检查回收；Windows 在子进程启动前创建 Job Object，以 suspended 启动并先分配 job 再 resume，关闭 job 时 kill-on-close，并检查实际残留；直接子进程的回收快照限定为本次启动后创建的进程，先对仍在的根执行 `taskkill /t /f`，根已退出时再按快照中仍存活的已归属 PID 逐个终止，最后按存活检查判定结果。未在 Windows 实跑前只能标为未验证。`runMeasured` 只回收其观察到的后代，不能代替 Supervisor。
+`spawn-child.mjs` 是统一 Supervisor 入口；`process-supervisor.mjs` 拥有进程树。POSIX 使用独立 process group，正常/失败/取消/超时/SIGINT/SIGTERM 均检查回收；Windows 在子进程启动前创建 Job Object，以 suspended 启动并先分配 job 再 resume，关闭 job 时 kill-on-close，并检查实际残留；直接子进程的回收以本次启动后创建的根进程为准：根仍存活时对其执行 `taskkill /t /f` 并验证根在宽限期内退出；根已退出时不再用无法可靠归属的 WMI 残留清单判定失败或逐个终止 PID，残余由外层 Job Object 回收。未在 Windows 实跑前只能标为未验证。`runMeasured` 只回收其观察到的后代，不能代替 Supervisor。
 
 Artifact Store 流式 SHA-256 并复用当前验证流程的 input snapshot；同 key 的 build/pack 共享 in-flight future。复用校验输入摘要、平台/架构/Node、`lib/` 摘要和 tarball SHA-256，不依赖 mtime。容量清理按 LRU 并保护活动 key；写 manifest 使用临时文件原子替换。
 
