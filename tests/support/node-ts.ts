@@ -12,7 +12,7 @@
  *
  * @module tests/support/node-ts
  */
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const major = Number.parseInt(process.versions.node.split('.')[0] ?? '0', 10)
 
@@ -37,5 +37,5 @@ export const NODE_TS_ARGS: readonly string[] = major >= 26 ? ['--import', 'tsx']
 export const NODE_SOURCE_ARGS: readonly string[] = [
   ...NODE_CHILD_WARNING_ARGS,
   ...NODE_TS_ARGS,
-  '--import', SOURCE_LOADER_PATH,
+  '--import', pathToFileURL(SOURCE_LOADER_PATH).href,
 ]

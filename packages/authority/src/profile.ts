@@ -479,7 +479,7 @@ function mapIdentityError(error: Readonly<{ code: string; message: string }>, co
  * @param input - source and target Stores, identities, availability attestation and optional confirmation.
  * @returns the copied selection, binding and verified state digest, or a denial.
  */
-export async function copyProfile(input: ProfileCopyInput): Promise<Result<ProfileCopyOutcome>> {
+export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStore['mutate']): Promise<Result<ProfileCopyOutcome>> {
   if (!isNonEmptyText(input.op)) return fail('invalid-profile-operation', 'a copy needs a non-empty lossless operation id')
   if (!isNonEmptyText(input.profile)) return fail('invalid-profile-operation', 'a copy needs a non-empty source profile id')
   if (!isNonEmptyText(input.targetProfile)) return fail('invalid-profile-operation', 'a copy needs a non-empty target profile id')
@@ -748,7 +748,7 @@ export async function copyProfile(input: ProfileCopyInput): Promise<Result<Profi
       return fail('profile-copy-conflict', `the target Store already holds different rows: ${existingCheck.message}`, { scope: 'operation' })
     }
   } else {
-    const written = await input.targetStore.mutate<null>(input.targetLease, targetMeta.value.gen, (tx) => {
+    const written = await (write ?? input.targetStore.mutate.bind(input.targetStore))<null>(input.targetLease, targetMeta.value.gen, (tx) => {
       const differing = plans.find(plan => tx.readAggregates(plan.key).length > 0 || tx.readRemoteGrants(plan.key).length > 0)
       if (differing !== undefined) {
         return fail('profile-copy-conflict', `workspace ${JSON.stringify(differing.primarySpelling)} already holds rows in the copy target`)
@@ -1092,7 +1092,7 @@ function validateContinuityPlan(plan: ProfileContinuityPlan): Result<Readonly<{ 
   return ok({ tokenDigest: sha256Hex(plan.token) })
 }
 
-async function transitionProfileBinding(
+export async function transitionProfileBinding(
   input: Readonly<{
     kind: 'rename' | 'rebind'
     profile: Id
@@ -1104,6 +1104,7 @@ async function transitionProfileBinding(
     newAnchor?: Hash
     plan: ProfileContinuityPlan
   }>,
+  write?: AuthorityStore['mutate'],
 ): Promise<Result<ProfileTransitionOutcome>> {
   if (!isNonEmptyText(input.profile)) return fail('invalid-profile-operation', 'a rename or rebind needs a non-empty profile id')
   if (!isNonEmptyText(input.op)) return fail('invalid-profile-operation', 'a rename or rebind needs a non-empty lossless operation id')
@@ -1232,7 +1233,7 @@ async function transitionProfileBinding(
   // Step 2: advance the Store binding epoch (retiring every old-epoch request).
   let storeEpoch = metaEpoch
   if (metaEpoch === binding.epoch) {
-    const bumped = await input.store.mutate<U64>(input.lease, meta.value.gen, (tx) => {
+    const bumped = await (write ?? input.store.mutate.bind(input.store))<U64>(input.lease, meta.value.gen, (tx) => {
       tx.setBindingEpoch(expectedNewEpoch)
       return ok(expectedNewEpoch)
     }, input.budget)

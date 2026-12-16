@@ -35,7 +35,7 @@ jobs:
           mkdir -p runtime-results
           git rev-parse HEAD HEAD^{tree} > runtime-results/identity.txt
           node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
-          pnpm exec vitest run tests/integration/{platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration}.spec.ts --reporter=json --outputFile=runtime-results/posix.json
+          pnpm exec vitest run tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
           node scripts/ci/check-authority-runtime.mjs
       - name: Execute the explicit S6-2 stage suite
         if: runner.os == 'macOS'

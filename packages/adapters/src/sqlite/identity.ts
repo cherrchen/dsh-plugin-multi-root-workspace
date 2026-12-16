@@ -482,7 +482,7 @@ export async function openPrivateDatabase(
   options: OpenPrivateDatabaseOptions,
 ): Promise<Result<OpenedPrivateDatabase>> {
   if (options.platform !== process.platform) {
-    return fail('capability-missing', 'private SQLite file verification is not implemented for win32 in this adapter')
+    return fail('capability-missing', 'cross-platform SQLite verification unavailable')
   }
   const directoryCheck = ensurePrivateDirectory(dirname(options.path), options.platform)
   if (!directoryCheck.ok) return directoryCheck
@@ -732,7 +732,7 @@ export class SqliteIdentityIndex implements IdentityIndex {
   static async open(options: OpenSqliteIdentityIndexOptions): Promise<Result<SqliteIdentityIndex>> {
     const platform = resolveAdapterPlatform(options.platform)
     if (platform !== process.platform) {
-      return fail('capability-missing', 'private identity index files are not supported on win32 in this adapter')
+      return fail('capability-missing', 'cross-platform identity index unavailable')
     }
     const directory = ensurePrivateDirectory(options.identityDirectory, platform)
     if (!directory.ok) return directory

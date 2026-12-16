@@ -77,6 +77,7 @@ function hash(label: string): Hash {
 
 /** Options for one Authority test host. */
 export type AuthorityTestHostOptions = {
+  readonly profileOperation?: Parameters<typeof startAuthorityHost>[0]['profileOperation']
   readonly migrationSource?: Parameters<typeof startAuthorityHost>[0]['migrationSource']
   readonly root: string
   readonly endpointDirectory: string
@@ -165,6 +166,7 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   })
   const started = await startAuthorityHost({
+    ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
     profile,
     root: options.root,

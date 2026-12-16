@@ -165,6 +165,7 @@ import {
   verifyClosingForCommit,
   type BarrierRegistry,
 } from './admission.ts'
+import { prepareProfileOperation, type ProfileOperation, type PreparedProfile } from './profile-plan.ts'
 import { createStoreQueue, QueueClosedError, QueueReentrancyError, type QueueScope, type StoreQueue } from './queue.ts'
 
 /** Default maximum number of additional roots per workspace. */
@@ -182,6 +183,7 @@ export const MAX_COMMITTED_PLANS = 4096
 
 /** Options for {@link createAuthorityOwner}. */
 export type AuthorityOwnerOptions = {
+  profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
   profile: Profile
   leaseProvider: AuthorityLease
@@ -243,6 +245,7 @@ type OwnerRuntime = {
 }
 
 type BuiltPlan = {
+  readonly profileOperation?: PreparedProfile
   readonly plan: Plan
   readonly canonical: CanonicalPlanPayload
   readonly planned: PlannedChange
@@ -258,6 +261,7 @@ type BuiltPlan = {
 }
 
 type DraftOutcome = {
+  readonly profileOperation?: PreparedProfile
   readonly planned: PlannedChange
   readonly target: Opaque
   readonly beforeAccess: Access | null
@@ -777,6 +781,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
     if (!plan.ok) return plan
     const built: BuiltPlan = {
+      ...(draft.value.profileOperation && { profileOperation: draft.value.profileOperation }),
       plan: plan.value.plan,
       canonical: plan.value.canonical,
       planned: draft.value.planned,
@@ -978,11 +983,25 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         })
       }
       case 'fork':
-      case 'rebind':
+      case 'rebind': {
+        const operation = connection === o.selfConnection && options.profileOperation?.(change.selection)
+        if (!operation || (operation.kind === 'fork' ? 'fork' : 'rebind') !== change.kind || !o.store || !o.lease) {
+          return fail('invalid-ref', 'a local controlled Profile selection is required')
+        }
+        const prepared = prepareProfileOperation(operation, o.profile, o.store, o.lease, o.proofs, budget)
+        if (!prepared.ok) return prepared
+        const { boundary, summary } = prepared.value
+        return ok({
+          planned: { kind: change.kind, op: operation.op, boundary }, profileOperation: prepared.value,
+          target: change.selection, beforeAccess: null, afterAccess: null, anchor: boundary,
+          selectionBoundary: boundary, observations, summary,
+          consequences: [operation.kind === 'fork' ? 'copy selected access into a new Store' : 'retire the previous Profile epoch'],
+        })
+      }
       case 'remote-bind': {
         return fail(
           'capability-unsupported',
-          'change kind "' + change.kind + '" is not implemented in the S6-2 Authority; S6-2 supports add, remove, revoke, access, alias, alias-id, skills, order and restore',
+          'remote binding is not implemented in the S6-2 Authority',
         )
       }
     }
@@ -1181,6 +1200,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
+  function storeWide(change: Change): boolean {
+    return change.kind === 'migrate' || change.kind === 'fork' || change.kind === 'rebind'
+  }
+
   async function doPropose(
     connection: ConnectionState,
     change: Change,
@@ -1205,7 +1228,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the origin belongs to another Host run')
     if (origin.key.store !== o.profile.store) return fail('store-mismatch', 'the origin key belongs to another Store')
     const key = keyOfOrigin(origin)
-    return runQueued(change.kind === 'migrate' ? 'all' : [key], async () => {
+    return runQueued(storeWide(change) ? 'all' : [key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const planId = o.newId()
@@ -1252,7 +1275,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         ? fail('already-committed', 'the plan was already committed')
         : fail('plan-not-found', 'the plan is not known on this connection')
     }
-    return runQueued(initial.change.kind === 'migrate' ? 'all' : [initial.key], async () => {
+    return runQueued(storeWide(initial.change) ? 'all' : [initial.key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const record = connection.plans.get(planId)
@@ -1379,6 +1402,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const availabilityOf = (memberId: Id): U64 => reconstruction.availability.get(grantKeyId(key, memberId)) ?? ZERO_U64
     const planned = built.planned
     switch (planned.kind) {
+      case 'fork':
+      case 'rebind':
+        return fail('plan-mismatch', 'Profile operation lost its transaction context')
       case 'migrate': {
         const source = options.migrationSource?.(planned.op)
         if (!source || !o.store || !o.lease) return fail('migration-absent', 'migration context unavailable')
@@ -1761,6 +1787,26 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const newRevResult = nextU64(record.version.rev)
     if (!newRevResult.ok) return newRevResult
     const newRev = newRevResult.value
+    const common = {
+      actor: record.origin.agent,
+      kind: record.change.kind,
+      plan: record.plan,
+      scopeDigest: scopeDigestOf(record.canonical),
+      receiptId: o.newId(),
+      consumption: { nonce: record.binding.nonce, capabilityDigest: sha256Hex(canonicalJson(record.binding)) },
+    }
+    if (built.profileOperation) {
+      const planCanonical = encodeExecutionDocument(buildExecutionDocument({
+        plan: record.plan, payload: record.canonical, effects: { grants: [] },
+      }))
+      const outcome = await built.profileOperation.commit({ ...common, planCanonical }, token, request)
+      dropPlan(connection, planId)
+      if (outcome.ok) {
+        o.committedPlans.set(planId, { request, receipt: outcome.value })
+        if (o.committedPlans.size > MAX_COMMITTED_PLANS) o.committedPlans.delete(o.committedPlans.keys().next().value!)
+      }
+      return outcome
+    }
     const mutationResult = planMutation(b, built, key, newRev, nowMs)
     if (!mutationResult.ok) return mutationResult
     const mutation = mutationResult.value
@@ -1772,16 +1818,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       effects: { grants: effects },
     })
     const planCanonical = encodeExecutionDocument(document)
-    const receiptId = o.newId()
-    const capabilityDigest = sha256Hex(canonicalJson(record.binding))
     const execution: PlanExecution = {
-      actor: record.origin.agent,
-      kind: record.change.kind,
-      plan: record.plan,
+      ...common,
       planCanonical,
-      scopeDigest: scopeDigestOf(record.canonical),
-      receiptId,
-      consumption: { nonce: record.binding.nonce, capabilityDigest },
       execute: (tx: RegistryTransaction) => executeMutation(tx, {
         mutation,
         record,
@@ -1845,7 +1884,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (initial === undefined) {
       return runQueued([], () => missingPlanSubmit(connection, planId, token, request, b))
     }
-    return runQueued(initial.change.kind === 'migrate' ? 'all' : [initial.key], async () => {
+    return runQueued(storeWide(initial.change) ? 'all' : [initial.key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const record = connection.plans.get(planId)
@@ -2079,7 +2118,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       return fail('not-found', 'no pending plan matches the cancel reference')
     }
-    return runQueued(initial.change.kind === 'migrate' ? 'all' : [initial.key], async () => {
+    return runQueued(storeWide(initial.change) ? 'all' : [initial.key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const record = connection.plans.get(original)

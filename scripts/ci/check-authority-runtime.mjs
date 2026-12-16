@@ -27,6 +27,7 @@ const required = process.platform === 'win32' ? [
   ['ipc-peer-auth', 'accepts a same-uid unrestricted child under the strict default peer policy'],
   ['ipc-protocol', 'completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint'],
   ['migration', 'seals an imported Store through Owner confirmation, consumption and receipt lookup'],
+  ['profile-identity', 'consumes confirmed fork and rebind plans in the receiving Store transaction'],
 ]
 for (const [file, title] of required) {
   const suites = report.testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/tests/integration/' + file + '.spec.ts'))

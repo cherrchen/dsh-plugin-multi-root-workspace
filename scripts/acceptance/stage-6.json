@@ -616,6 +616,7 @@
             "description": "Real Identity Index and Store profile copy/rename/rebind continuity and old-binding rejection.",
             "testFile": "tests/integration/profile-identity.spec.ts",
             "testNames": [
+              "consumes confirmed fork and rebind plans in the receiving Store transaction",
               "copies only eligible local grants with least privilege and carries no remote or runtime authority",
               "refuses a duplicate Profile, Store, locator or anchor reservation and copies never share a Store",
               "requires a confirmation bound to the source revision and selection to preserve write access",

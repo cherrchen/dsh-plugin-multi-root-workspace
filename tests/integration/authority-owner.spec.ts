@@ -59,7 +59,7 @@ async function ownerHost(primary: string, overrides: Partial<Parameters<typeof s
   const host = await startAuthorityTestHost({
     ...paths,
     primaryRoot: primary,
-    platform: 'darwin',
+    platform: process.platform === 'linux' ? 'linux' : 'darwin',
     allowRestricted: true,
     ...overrides,
   })
@@ -72,7 +72,7 @@ async function followerHost(owner: AuthorityTestHost, primary: string, overrides
   const host = await startAuthorityTestHost({
     ...paths,
     primaryRoot: primary,
-    platform: 'darwin',
+    platform: process.platform === 'linux' ? 'linux' : 'darwin',
     allowRestricted: true,
     store: owner.profile.store,
     profileId: owner.profile.id,
@@ -128,7 +128,7 @@ function readRows(database: string) {
   }
 }
 
-describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real adapters', () => {
+describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true'))('S6-2 Authority Owner over real adapters', () => {
   it('applies add, access, alias, order, skills, alias-id and removal mutations in order', async () => {
     const primary = directory('primary')
     const rootA = directory('root-a')
@@ -315,7 +315,7 @@ describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real ad
       root,
       endpointDirectory,
       primaryRoot: primary,
-      platform: 'darwin',
+      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store: first.profile.store,
       profileId: first.profile.id,
@@ -542,7 +542,7 @@ describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real ad
       root,
       endpointDirectory,
       primaryRoot: primary,
-      platform: 'darwin',
+      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store: first.profile.store,
       profileId: first.profile.id,
@@ -585,7 +585,7 @@ describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real ad
     const second = await startAuthorityTestHost({
       ...shared,
       primaryRoot: primary,
-      platform: 'darwin',
+      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store,
       profileId,
@@ -606,7 +606,7 @@ describe.runIf(process.platform === 'darwin')('S6-2 Authority Owner over real ad
     await expect(startAuthorityTestHost({
       ...shared,
       primaryRoot: primary,
-      platform: 'darwin',
+      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store,
       profileId,
@@ -633,6 +633,6 @@ function hostDirectory(host: AuthorityTestHost): string {
 }
 
 it.runIf(process.platform !== 'darwin')('rejects a Darwin Authority on a foreign host before creating the Store', async () => {
-  await expect(ownerHost(directory('primary'))).rejects.toThrow(/^capability-missing:/)
+  await expect(ownerHost(directory('primary'), { platform: 'darwin' })).rejects.toThrow(/^capability-missing:/)
   expect(existsSync(layout().root)).toBe(false)
 })

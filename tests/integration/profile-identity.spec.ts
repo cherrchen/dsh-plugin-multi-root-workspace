@@ -10,7 +10,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Budget, Lease, RegistryAggregate, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { startAuthorityTestHost } from '../support/authority-host.ts'
+import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { LocalReferenceTable, type PlanExecution, type Result, type Opaque, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Access, Hash, Id, Platform, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { openSqliteStore, type SqliteRegistryStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import {
@@ -70,12 +72,12 @@ afterEach(async () => {
   rmSync(base, { recursive: true, force: true })
 })
 
-async function openStore(storeId: string, directory: string, identityDirectory: string): Promise<StoreHandle> {
+async function openStore(storeId: string, directory: string, identityDirectory: string, proofs?: LocalReferenceTable<PlanExecution>): Promise<StoreHandle> {
   const opened = await openSqliteStore({
     store: storeId as StoreId,
     directory,
     identityDirectory,
-    resolveProof: () => undefined,
+    resolveProof: ref => proofs?.resolve(ref),
   })
   if (!opened.ok) throw new Error(`openSqliteStore failed: ${opened.error.code}: ${opened.error.message}`)
   const lease = new TestLease(storeId as StoreId)
@@ -230,6 +232,58 @@ function renamePlan(over: Partial<ProfileContinuityPlan> & Pick<ProfileContinuit
 }
 
 describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sqlite and Store', () => {
+  it('consumes confirmed fork and rebind plans in the receiving Store transaction', async () => {
+    const root = join(base, 'owner')
+    const agent = 'agent-management' as Id
+    const proofs = new LocalReferenceTable<PlanExecution>()
+    const paths = take(await prepareProtectedStore({ root, store: 'store-new' as StoreId }))
+    const target = await openStore('store-new', paths.directory, paths.identityDirectory, proofs)
+    let destination = CONFIRMED_LOCATOR
+    const host = await startAuthorityTestHost({
+      root, store: SOURCE_STORE, profileId: PROFILE_A, agent, anchor: ANCHOR_A,
+      primaryRoot: join(base, 'primary'), endpointDirectory: join(base, 'ipc'),
+      profileOperation: selection => selection === 'copy' ? {
+        kind: 'fork', op: 'op-copy' as Id, targetStore: target.store, targetLease: target.lease, targetProofs: proofs,
+        targetProfile: 'new-profile' as Id, targetLocator: destination, targetAnchor: CONFIRMED_ANCHOR,
+        targetRun: 'new-run' as Id, targetEpoch: '1' as U64,
+      } : selection === 'move' ? {
+        kind: 'rebind', op: 'op-move' as Id,
+        continuity: {
+          fromEpoch: '1' as U64, oldLocator: ANCHOR_A, oldAnchor: ANCHOR_A, newLocator: LOCATOR_A,
+          newAnchor: sha256('new-anchor'), oldLocatorExited: true, exitProof: sha256('exit'), continuityProof: sha256('proof'),
+        },
+      } : undefined,
+    })
+    function take<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)
+      return result.value
+    }
+    try {
+      take(await host.register())
+      take(await host.bindOrigin())
+      const { facade, budget: b } = host
+      const change = { kind: 'fork' as const, selection: 'copy' as Opaque }
+      const stale = take(await facade.propose(change, b))
+      const interaction = take(await facade.bindInteraction(stale.id, b))
+      destination = sha256('changed')
+      expect((await facade.approve(stale.id, interaction, b)).ok).toBe(false)
+      for (const item of [change, { kind: 'rebind' as const, selection: 'move' as Opaque }]) {
+        const plan = take(await facade.propose(item, b))
+        const token = take(await facade.approve(plan.id, take(await facade.bindInteraction(plan.id, b)), b))
+        const request = ('request-' + item.kind) as Id
+        const receipt = take(await facade.submit(plan.id, token, request, b))
+        if (item.kind === 'fork') {
+          expect(take(target.store.receipt(target.lease, agent, request))).toEqual(receipt)
+          expect(take(target.store.identity.binding('new-profile' as Id))).toMatchObject({ phase: 'active', locator: destination })
+          expect(proofs.size).toBe(0)
+        } else {
+          expect(take(target.store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'active', epoch: '2', locator: LOCATOR_A })
+        }
+        expect((await facade.submit(plan.id, token, 'replay' as Id, b)).ok).toBe(false)
+      }
+    } finally { await host.dispose() }
+  })
+
   it('copies only eligible local grants with least privilege and carries no remote or runtime authority', async () => {
     const { identityDirectory, source, availability } = await setupSource()
     const target = await openStore('store-copy', join(base, 'copy'), identityDirectory)
