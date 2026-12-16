@@ -243,10 +243,8 @@ describe('platform lease', () => {
 
   it('returns capability-missing for Windows or cross-platform lease requests without creating a lock file', withFixture('lease-capability', async (fixture) => {
     const directory = leaseDirectory(fixture)
-    const requested: Platform = process.platform === 'win32' ? 'win32' : 'win32'
-    const options: PlatformLeaseOptions = process.platform === 'win32'
-      ? { directory, store: fixture.store }
-      : { directory, store: fixture.store, platform: requested }
+    const requested: Platform = process.platform === 'win32' ? 'linux' : 'win32'
+    const options: PlatformLeaseOptions = { directory, store: fixture.store, platform: requested }
     const result = await createPlatformLeaseProvider(options).acquire(fixture.profile, fixture.budget)
     expect(result.ok).toBe(false)
     if (result.ok) throw new Error('expected capability-missing')

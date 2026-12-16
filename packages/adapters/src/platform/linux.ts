@@ -29,19 +29,20 @@ function volumeFor(mount: number): string {
   if (!device || !/^\d+:\d+$/u.test(device)) throw new Error('unknown mount device')
   const base = '/run/udev/data'
   for (const dir of ['/run', '/run/udev', base]) trusted(dir)
-  const uuids = new Map<string, string>()
+  const counts = new Map<string, number>()
+  let uuid: string | undefined
   for (const entry of readdirSync(base)) {
     if (!/^b\d+:\d+$/u.test(entry)) continue
     const file = join(base, entry)
     trusted(file)
     const data = readFileSync(file, 'utf8')
-    const uuid = /^E:ID_FS_UUID=([\da-f-]+)$/mu.exec(data)?.[1]
-    if (!uuid) continue
-    if (uuids.has(uuid)) throw new Error('duplicate filesystem UUID')
-    uuids.set(uuid, entry.slice(1))
+    const observed = /^E:ID_FS_UUID=([\da-f-]+)$/mu.exec(data)?.[1]
+    if (!observed) continue
+    counts.set(observed, (counts.get(observed) ?? 0) + 1)
+    if (entry.slice(1) === device) uuid = observed
   }
-  const uuid = [...uuids].find(([, id]) => id === device)?.[0]
   if (!uuid || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(uuid) || !/[1-9a-f]/u.test(uuid)) throw new Error('unknown filesystem UUID')
+  if (counts.get(uuid) !== 1) throw new Error('duplicate filesystem UUID')
   const block = statSync('/dev/disk/by-uuid/' + uuid, { bigint: true })
   const major = (block.rdev >> 8n & 4095n) | (block.rdev >> 32n & ~4095n)
   const minor = (block.rdev & 255n) | (block.rdev >> 12n & ~255n)

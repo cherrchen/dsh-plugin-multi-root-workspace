@@ -5,7 +5,7 @@ import { createPhysicalIdentity, createPlatformLeaseProvider, prepareProtectedSt
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { createNativeTransport } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
 import { LocalReferenceTable, ok, type Id, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { createPlatformFixture } from '../support/platform-fixture.ts'
+import { attemptLeaseInChild, createPlatformFixture, startLeaseHolder } from '../support/platform-fixture.ts'
 
 function value<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
@@ -67,6 +67,22 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
           } finally { await client.dispose() }
         } finally { await listener.dispose() }
       } finally { await lease.dispose() }
+    } finally { f.dispose() }
+  })
+
+  it('keeps an exclusive lease until the holding process exits', async () => {
+    const f = createPlatformFixture('win-child')
+    try {
+      value(await prepareProtectedStore(f))
+      const holder = await startLeaseHolder(f)
+      try {
+        expect(holder.state).toMatchObject({ status: 'ready', hold: true })
+        expect(await attemptLeaseInChild(f)).toMatchObject({ status: 'refused', code: 'registry-contended' })
+      } finally {
+        holder.child.kill('SIGKILL')
+        await holder.wait()
+      }
+      expect(await attemptLeaseInChild(f)).toMatchObject({ status: 'acquired' })
     } finally { f.dispose() }
   })
 
