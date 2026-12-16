@@ -45,7 +45,7 @@ import {
   verifyHandshakeProof,
   type SessionKeys,
 } from '../../packages/adapters/src/ipc/crypto.ts'
-import { NODE_TS_ARGS } from './node-ts.ts'
+import { NODE_SOURCE_ARGS } from './node-ts.ts'
 
 function success<T>(value: T): Result<T> {
   return { ok: true, value }
@@ -752,7 +752,7 @@ export function spawnIpcChild(
   options: { readonly sandboxed?: boolean } = {},
 ): IpcChildHandle {
   const childPath = fileURLToPath(new URL('./ipc-peer-child.ts', import.meta.url))
-  const nodeArgs = [process.execPath, ...NODE_TS_ARGS, childPath, JSON.stringify(config)]
+  const nodeArgs = [process.execPath, ...NODE_SOURCE_ARGS, childPath, JSON.stringify(config)]
   const command = options.sandboxed === true && process.platform === 'darwin'
     ? '/usr/bin/sandbox-exec'
     : process.execPath

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import type { Budget } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Hash, Id, Profile, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import type { ProtectedStorePaths } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { NODE_TS_ARGS } from './node-ts.ts'
+import { NODE_SOURCE_ARGS } from './node-ts.ts'
 
 /** Absolute path of the production platform entry loaded by child fixtures. */
 export const PLATFORM_MODULE_PATH = fileURLToPath(new URL('../../packages/adapters/src/platform.ts', import.meta.url))
@@ -171,9 +171,11 @@ export interface LeaseChild {
 }
 
 function spawnLeaseChild(fixture: PlatformFixture, config: ChildConfig): LeaseChild {
-  const scriptPath = join(fixture.base, 'lease-child.ts')
+  // The generated child lives outside the repository's `"type": "module"`
+  // package scope; `.mts` makes top-level await ESM under Node 26's tsx loader.
+  const scriptPath = join(fixture.base, 'lease-child.mts')
   writeFileSync(scriptPath, LEASE_CHILD_SOURCE, { mode: 0o600 })
-  const child = spawn(process.execPath, [...NODE_TS_ARGS, scriptPath, JSON.stringify(config)], {
+  const child = spawn(process.execPath, [...NODE_SOURCE_ARGS, scriptPath, JSON.stringify(config)], {
     cwd: process.cwd(),
     stdio: ['pipe', 'pipe', 'pipe'],
   })

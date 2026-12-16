@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { NODE_TS_ARGS } from '../support/node-ts.ts'
+import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
 
 /**
  * S6-2 real multi-process evidence: independent Owner and Follower processes over
@@ -23,7 +23,6 @@ import { NODE_TS_ARGS } from '../support/node-ts.ts'
 
 const darwinOnly = it.skipIf(process.platform !== 'darwin')
 const FIXTURE = fileURLToPath(new URL('../support/authority-host-child.ts', import.meta.url))
-const LOADER = fileURLToPath(new URL('../support/source-loader.mjs', import.meta.url))
 
 type HostConfig = {
   root: string
@@ -51,7 +50,7 @@ class ChildHost {
   private exited: Promise<number | null>
 
   constructor(configPath: string) {
-    this.child = spawn(process.execPath, [...NODE_TS_ARGS, '--import', LOADER, FIXTURE, configPath], {
+    this.child = spawn(process.execPath, [...NODE_SOURCE_ARGS, FIXTURE, configPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, DSH_KOFFI_PATH: process.env.DSH_KOFFI_PATH ?? '' },
     })

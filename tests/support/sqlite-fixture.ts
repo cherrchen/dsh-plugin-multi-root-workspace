@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { performance } from 'node:perf_hooks'
+import { NODE_CHILD_WARNING_ARGS, SOURCE_LOADER_PATH } from './node-ts.ts'
 import type {
   Access,
   Change,
@@ -514,6 +515,22 @@ export function sqliteChildPrelude(): string {
   ].join('\n')
 }
 
+/**
+ * Preload tsx for the child script plus the workspace-source resolver.
+ * `--disable-warning` keeps expected engine warnings (Node 22's SQLite and
+ * transform notices) out of the empty-stderr assertions; real errors still
+ * reach stderr.
+ */
+const CHILD_IMPORT_ARGS: readonly string[] = [
+  ...NODE_CHILD_WARNING_ARGS,
+  '--import', 'tsx/esm',
+  '--import', SOURCE_LOADER_PATH,
+]
+
+function shellQuote(value: string): string {
+  return "'" + value.replace(/'/gu, "'\\''") + "'"
+}
+
 /** Outcome of a real child-process run. */
 export type SqliteChildResult = {
   status: number | null
@@ -530,7 +547,7 @@ export function runSqliteChild(script: string, options: { timeoutMs?: number } =
   return new Promise((resolvePromise, reject) => {
     const child = spawn(
       process.execPath,
-      ['--import', 'tsx/esm', '--input-type=module', '-e', script],
+      [...CHILD_IMPORT_ARGS, '--input-type=module', '-e', script],
       { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } },
     )
     let stdout = ''
@@ -573,9 +590,10 @@ export async function runSqliteChildFile(
       const command = options.ulimitBlocks === undefined
         ? process.execPath
         : 'bash'
+      const importArgs = CHILD_IMPORT_ARGS.map(shellQuote).join(' ')
       const args = options.ulimitBlocks === undefined
-        ? ['--import', 'tsx/esm', scriptPath]
-        : ['-c', `ulimit -f ${options.ulimitBlocks}; exec "${process.execPath}" --import tsx/esm "${scriptPath}"`]
+        ? [...CHILD_IMPORT_ARGS, scriptPath]
+        : ['-c', `ulimit -f ${options.ulimitBlocks}; exec ${shellQuote(process.execPath)} ${importArgs} ${shellQuote(scriptPath)}`]
       const child = spawn(command, args, {
         cwd: REPO_ROOT,
         stdio: ['ignore', 'pipe', 'pipe'],
