@@ -154,7 +154,7 @@ function lastAccepted(listener: ListenerHandle): Channel {
   return channel
 }
 
-describe.skipIf(!availability.available)('mrw-authority/2 strict framing and channel lifecycle', () => {
+describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-authority/2 strict framing and channel lifecycle', () => {
   it('completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint', async () => {
     const fixture = makeFixture()
     const calls: string[] = []

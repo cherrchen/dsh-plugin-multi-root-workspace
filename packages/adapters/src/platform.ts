@@ -2,11 +2,8 @@
  * Platform and physical identity adapters for the S6-2 Authority.
  *
  * Exports the Store kernel lease provider, protected Store path derivation,
- * creation and verification, installation key access, Darwin physical identity
- * evidence and honest per-platform capability reporting. Only POSIX
- * lease/creation and Darwin physical identity are implemented for real;
- * Windows and non-Darwin physical anchors return capability-missing and are
- * reported as NOT_RUN.
+ * creation and verification, installation key access, physical identity and
+ * per-platform capability reporting.
  *
  * @module @dsh-plugin-multi-root-workspace/adapters/platform
  */

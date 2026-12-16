@@ -7,11 +7,10 @@
  * transcript with directional HMAC-SHA256, and all post-handshake frames are
  * sequence-checked and MACed under directional session keys.
  *
- * Only Darwin and Linux POSIX hosts are implemented. Windows returns an honest
- * `native-unavailable` denial; no fallback protocol is offered and legacy v1
- * endpoints never share the mrw-authority/2 endpoint.
+ * Windows uses a local named pipe with the same authenticated frame protocol.
  */
 
+import { windowsKey } from '../platform/windows.ts'
 import { createHash } from 'node:crypto'
 import {
   closeSync,
@@ -298,6 +297,7 @@ function resolveConfig(config: NativeTransportConfig): ResolvedConfig {
 }
 
 function ownUidOrThrow(): number {
+  if (process.platform === 'win32') return -1
   const uid = process.getuid?.()
   if (uid === undefined) throw new NativeUnavailableError('the host does not expose a POSIX uid for peer attestation')
   return uid
@@ -334,6 +334,9 @@ export function nativeTransportEndpoint(config: Pick<NativeTransportConfig, 'sto
   }
   if (typeof directory !== 'string' || directory.length === 0 || directory.includes('\0') || !isAbsolute(directory)) {
     throw new TypeError('nativeTransportEndpoint requires an absolute endpointDirectory')
+  }
+  if (process.platform === 'win32') {
+    return '\\\\.\\pipe\\mrw-authority-2-' + createHash('sha256').update(JSON.stringify([directory, store])).digest('hex')
   }
   return join(directory, endpointFileName(store))
 }
@@ -433,6 +436,11 @@ function resolveInstallKey(source: InstallKeySource, ownUid: number): Buffer {
   if (source.kind === 'bytes') {
     if (source.bytes.length === 0) throw new ProtocolError('install-key-unavailable', 'the install key is empty')
     return Buffer.from(source.bytes)
+  }
+  if (process.platform === 'win32') {
+    const key = windowsKey(source.path)
+    if (!key.ok) throw new ProtocolError('install-key-unavailable', key.error.message)
+    return key.value
   }
   const path = source.path
   const info = lstatBigInt(path)
@@ -537,6 +545,13 @@ class NativeTransport implements AuthorityTransport {
       const installKey = resolveInstallKey(config.installKey, ownUid)
       const native = await loadNativeIpc(config.platform, peerPolicy(config, ownUid))
       const endpoint = nativeTransportEndpoint(config)
+      if (process.platform === 'win32') {
+        const listenerFd = native.open()
+        try {
+          if (!native.listen(listenerFd, endpoint, config.maxPeers)) throw new Error('pipe listener unavailable')
+          return ok(this.startListening({ listenerFd, endpoint, native, installKey, accept }))
+        } catch (error) { native.closeFd(listenerFd); throw error }
+      }
       ensurePrivateDirectory(config.endpointDirectory, ownUid)
       const existing = inspectEndpoint(endpoint, ownUid)
       if (existing !== undefined) {
@@ -573,7 +588,7 @@ class NativeTransport implements AuthorityTransport {
   private startListening(args: {
     readonly listenerFd: number
     readonly endpoint: string
-    readonly identity: EndpointIdentity
+    readonly identity?: EndpointIdentity
     readonly native: NativeIpc
     readonly installKey: Buffer
     readonly accept: (peer: Channel) => void
@@ -622,7 +637,7 @@ class NativeTransport implements AuthorityTransport {
           /* the listener descriptor is already closed */
         }
         try {
-          unlinkOwnEndpoint(args.endpoint, args.identity)
+          if (args.identity) unlinkOwnEndpoint(args.endpoint, args.identity)
         } catch {
           /* a replaced endpoint is never unlinked */
         }

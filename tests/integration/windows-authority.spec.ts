@@ -2,7 +2,8 @@ import { linkSync, unlinkSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { createPlatformLeaseProvider, prepareProtectedStore, readInstallKey, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
-import type { Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { createNativeTransport } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
+import { ok, type Id, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createPlatformFixture } from '../support/platform-fixture.ts'
 
 function value<T>(result: Result<T>): T {
@@ -22,6 +23,29 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
       const other = paths.database + '.alias'
       linkSync(paths.database, other)
       try { expect(verifyProtectedStore(paths).ok).toBe(false) } finally { unlinkSync(other) }
+    } finally { f.dispose() }
+  })
+
+  it('attests both Windows pipe peers before an authenticated exchange', async () => {
+    const f = createPlatformFixture('win-pipe')
+    try {
+      const paths = value(await prepareProtectedStore(f))
+      const provider = createPlatformLeaseProvider({ store: f.store, directory: paths.directory })
+      const lease = value(await provider.acquire(f.profile, f.budget))
+      try {
+        const b = { ...f.budget, deadlineMonoMs: performance.now() + 5000 }
+        const transport = createNativeTransport({ store: f.store, endpointDirectory: f.root, installKey: paths.installKey,
+          generation: () => f.profile.bindingEpoch, bindingEpoch: () => f.profile.bindingEpoch, hostRun: () => f.profile.run })
+        const listener = value(await transport.listen(lease, peer => {
+          peer.serve!(async msg => ok({ request: msg.id, body: msg.body }))
+        }, b))
+        try {
+          const client = value(await transport.attach(f.profile, f.profile.anchor, b))
+          try {
+            expect(value(await client.request({ id: 'ping' as Id, kind: 'echo', body: 'roundtrip' }, b)).body).toBe('roundtrip')
+          } finally { await client.dispose() }
+        } finally { await listener.dispose() }
+      } finally { await lease.dispose() }
     } finally { f.dispose() }
   })
 

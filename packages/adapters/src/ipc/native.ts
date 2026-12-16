@@ -13,6 +13,7 @@
 
 import { closeSync, readFileSync, readlinkSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { windowsIpc } from './windows.ts'
 import { Socket } from 'node:net'
 import type { Hash, Platform } from '@dsh-plugin-multi-root-workspace/domain'
 import { loadHostKoffi, type KoffiCallable, type KoffiLibrary } from './koffi.ts'
@@ -372,6 +373,10 @@ function socketPairProbe(bindings: RawBindings): { fd: number; peer: number } {
  * @returns bound native operations
  */
 export async function loadNativeIpc(requestedPlatform: Platform | undefined, policy: PeerPolicy): Promise<NativeIpc> {
+  if (process.platform === 'win32' && (requestedPlatform ?? 'win32') === 'win32') {
+    if (policy.expectedUid !== -1) throw new NativeUnavailableError('Windows peers require SID matching')
+    return windowsIpc()
+  }
   const platform = posixPlatform(requestedPlatform)
   const api = await loadRawBindings(platform)
   const probe = socketPairProbe(api)
@@ -454,6 +459,14 @@ export async function loadNativeIpc(requestedPlatform: Platform | undefined, pol
  * @returns availability diagnostic with a bounded reason when unavailable
  */
 export async function nativeTransportAvailability(options: { readonly platform?: Platform } = {}): Promise<TransportAvailability> {
+  if (process.platform === 'win32' && (options.platform ?? 'win32') === 'win32') {
+    try {
+      windowsIpc().selfProcessInstance()
+      return { available: true, hostRestricted: false }
+    } catch (error) {
+      return { available: false, hostRestricted: true, reason: String(error) }
+    }
+  }
   let platform: PosixPlatform
   try {
     platform = posixPlatform(options.platform)

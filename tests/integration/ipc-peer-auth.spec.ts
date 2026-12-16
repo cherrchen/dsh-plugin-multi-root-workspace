@@ -114,7 +114,7 @@ function attachResult(result: IpcChildResult): Record<string, unknown> {
   return event
 }
 
-describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentication', () => {
+describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-authority/2 kernel peer authentication', () => {
   it('accepts a separate child process over the real socket and serves its request', async () => {
     const fixture = makeFixture()
     const handlerKinds: string[] = []

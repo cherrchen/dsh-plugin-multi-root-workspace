@@ -13,6 +13,7 @@ assert.ok(['linux', 'darwin', 'win32'].includes(process.platform))
 const report = JSON.parse(readFileSync(process.platform === 'win32' ? 'runtime-results/windows.json' : 'runtime-results/posix.json', 'utf8'))
 assert.equal(report.success, true)
 const required = process.platform === 'win32' ? [
+  ['windows-authority', 'attests both Windows pipe peers before an authenticated exchange'],
   ['windows-authority', 'creates private media and detects an added hard link'],
   ['windows-authority', 'excludes concurrent holders and verifies SQLite sidecars through recovery and reopen'],
 ] : [

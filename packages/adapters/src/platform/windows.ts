@@ -48,6 +48,16 @@ export function windowsNative() {
     if (restricted(token)) throw new Error('restricted token')
     required(info(token, 29, data, data.length, size), 'app container')
     if (data.readUInt32LE()) throw new Error('app container token')
+    required(info(token, 25, data, data.length, size), 'token integrity')
+    required(sidText(ptr(data), result), 'integrity SID')
+    if (!/^S-1-16-(?:8192|8448|12288|16384)$/u.test(text(result))) throw new Error('unsupported integrity level')
+    required(info(token, 2, data, data.length, size), 'token groups')
+    const groups = data.readUInt32LE()
+    if (groups > 2048) throw new Error('unverified token groups')
+    for (let i = 0; i < groups; i++) {
+      required(sidText(ptr(data.subarray(8 + 16 * i)), result), 'group SID')
+      if (/^S-1-4-(?:\d+-){4}3$/u.test(text(result))) throw new Error('ambient restricted token')
+    }
     required(info(token, 1, data, data.length, size), 'token user')
     required(sidText(ptr(data), result), 'token SID')
     return text(result)
@@ -81,12 +91,12 @@ export function windowsNative() {
       if (getSecurity(handle, 1, 5, null, null, null, null, sd)) throw new Error('Windows owner/DACL unavailable')
       try {
         required(toText(ptr(sd), 1, 5, out, null), 'DACL inspection')
-        const acl = text(out)
+        const acl = text(out).replace('D:PAI(', 'D:P(')
         const prefix = 'O:' + sid + 'D:'
         const expected = dir ? 'P(A;OICI;FA;;;' + sid + ')' : 'P(A;;FA;;;' + sid + ')'
         const inherited = '(A;ID;FA;;;' + sid + ')'
         if (acl !== prefix + expected && !(sidecar && (acl === prefix + 'AI' + inherited || acl === prefix + inherited))) {
-          throw new Error('unexpected Windows owner or DACL')
+          throw new Error('unexpected Windows owner or DACL ' + acl.replaceAll(sid, 'SELF').replace(/S-1-[0-9-]+/gu, 'OTHER'))
         }
       } finally { free(ptr(sd)) }
     }
