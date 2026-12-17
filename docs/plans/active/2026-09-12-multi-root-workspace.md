@@ -2606,6 +2606,18 @@ CI 现场（run `45035571607`，`9788acb`）：`releases`/`windows` 通过；20 
 
 **边界**：本批只扩展精确支持合同与文档；不改授权模型、不新增能力、不扩展 OPS 版本范围、不做版本号/tag/CHANGELOG 动作。
 
+## DSH 0.3.0-rc.3 兼容提升（2026-12-17）
+
+上游 tag：`dsh-v0.3.0-rc.3` → `181d6850adc0aee018af2e4d66def7f42f23e3be`（发布提交 `1f07cdf5ed`，npm `next`/`latest`）。逐接缝源码对照与安静陷阱见[接口审查](../../reference/dsh-0.3.0-migration.md#030rc3-增量审查2026-12-17)。
+
+**发布边界**：`rc.2 → rc.3` 共 98 个提交、713 个文件，主体是 Computer Use 默认化（`enabled`/`offerSkill` 默认 `true`）、approval timeout/首次使用提示、chat preset 的可选 working-directory-context 与受限 web-only native registry、user-questions timeout API，以及 app-cast/CUA 收尾修复；`packages/**/src` 只有 46 个文件变化。插件消费的包中只有 3 棵 `src` 树变化：`dsh-working-directory-context` 新增可选 `Config.required`（缺省仍为 `true`）、`dsh-tool-registry-native` 新增可选 `Config.allow`（省略时仍是全量 root）、`dsh-working-directory` 仅注释。两条新配置都只有 chat preset 使用；插件 patch 不引用这些行、不配置这些字段，默认路径与 rc.2 行为相同。其余被消费服务端接缝、四个被 fork 的 client 树、SSH 四包与 Auto Review reviewer `src` 均逐字节不变。因此本批**不新增适配分支**，也不改 `cordis.patch.yml`、授权模型或默认行为；CUA 默认进入模型可见 skill catalog 是上游产品行为，不按插件回归处理。
+
+**工具链**：dev pin 与全部 DSH peers 前移到 `0.3.0-rc.3`；allowlist 32→**33**；SSH floor 11→**12**（四包 `src` 与 rc.2 逐字节相同）；Auto Review 联合集合 17→**18**、编译 pin `0.3.0-rc.3`（不重冻、不改 `fork.patch`）；vendor patch 线随上游前移到 cordis `4.2.1` / schemastery `3.20.1`（loader `1.2.1`、timer `1.3.1`、cosmokit `1.10.1`），Node `24.22.3` 分桶不变。`minimumReleaseAgeExclude` 在既有 union 行追加这些新稳定 patch；`upgrade-dsh` 留在 `pnpm-workspace.yaml` 的 workspace-only probe overrides 已删除并重装，lockfile 为无 override 的解析。OPS 维持 `0.2.*`，SSH 仍实验性、默认关闭。
+
+**验证（本机 Linux x86_64 / Node 24.22.3 / 全局 pnpm 12.21.0，开发 pin `0.3.0-rc.3`）**：`compat:check`（33 个精确版本、SSH floor 12 个、Auto Review 联合 18 个；allowlist / 全部 DSH peer / 开发 pin / 安装树一致，installed tree `0.3.0-rc.3`）、`lint` 0 错误（2 条既有 `require-yield` 警告，位于未改动文件）、双端 `typecheck`（Auto Review current 实现在新编译 pin 下执行）、`build`、`docs:check` 0 错误 0 警告、`licenses:update` 后 `licenses:check` current、`auto-review:fork`（基线/哈希/差分/策略/身份/角色/协议/teardown 全部通过）、`pack:check` 通过、`kernel:probe` 报告 bwrap 与 Landlock 均可用。完整 `test`：**195 文件通过 / 27 跳过，3228 通过 / 500 跳过 / 0 失败**。冒烟：compose **58/0/0**、behavior **137/0/0**、journey **98/0/0**、`smoke:packed` 通过（packed behavior **136/0/0**）、`smoke:auto-review` source+packed × web/headless × 两种 bundle 顺序全部通过、`test:panel-browser` **3/3**。本机 initially 缺 `bwrap` 与 Playwright Chromium；安装后首轮缺失环境失败消失，最终上述结果均为安装后的真实执行，不靠 skip 通过。完整 33 版本矩阵、三 OS、旧版回归车道与原生 Windows/ACL 车道由 PR 的 CI 判定，本节不预支其结论。
+
+**边界**：本批只扩展精确支持合同、开发 pin 与文档；不改授权模型、不新增能力、不扩展 OPS 版本范围、不改变 SSH 实验状态、不做版本号/tag/CHANGELOG 动作。
+
 ## Windows WSL 直接接入（2026-12-06）
 
 从 `feat/win-wsl-init` 合入 `main`（PR [#91](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/91)，`a570c0a6`，基线 `v0.1.26-beta.2`）。范围是最小的「选择面 + 初始化面」：Settings 只读枚举已安装用户发行版（过滤 `docker-desktop` 等系统发行版）并与受信 `wslRuntimePaths` 行合并，选择面改为「后端类型 → 发行版」两级；新增 Host 端 `sshInitiatorInitialize`，经固定 `wsl.exe --distribution … --exec` 部署包内锁定 Bridge，receipt 通过后把 Host 生成的 `{id, treeSha256, node, ssh}` 写入受保护 `personal.json.bridges.json`；解析期以部署记录为底、受信行按字段覆盖。客户端提交的运行时路径只决定执行哪个二进制，pin/摘要/ready 仍只由 Host 证据链产生；失败保留旧代次、不回退到 Windows OpenSSH、不改拨发行版。ADR-0056 修订、SSH 参考、双语用户指南、八语言词典与计划回填同批更新。
