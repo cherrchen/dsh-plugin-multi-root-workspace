@@ -7,6 +7,7 @@
 | `dsh-v0.3.0-alpha.1` | `741a7ae1a55f760398cf93ae3fd9dbd97cb07e90` | `8d5a8f0d76` | `alpha` |
 | `dsh-v0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | `b0b57bb6ac` | `next` / `latest` |
 | `dsh-v0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | `694d792285` | `next` / `latest` |
+| `dsh-v0.3.0-rc.3` | `181d6850adc0aee018af2e4d66def7f42f23e3be` | `1f07cdf5ed` | `next` / `latest` |
 
 ## 发布边界
 
@@ -128,3 +129,33 @@ root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0
 - **release-age 是逐发布清单**：rc.2 在数小时前发布，其全部 388 个已解析 `@deepseek-ai/*` 包都落在发布年龄窗口内；`upgrade-dsh` 只重写既有条目，因此 15 个新解析的传递包（`dsh-app-cast`、`dsh-client-ui-device-info`、`dsh-client-ui-exec-host`、`dsh-client-ui-slot-inspector`、`dsh-cua-animations`、`dsh-device-hub`、`dsh-exec-host`、`dsh-exec-host-ssh`、`dsh-exec-host-ssh-config`、`dsh-fs-exec-host`、`dsh-host-environment`、`dsh-latest-reminder`、`dsh-sdk-preset`、`dsh-tool-exec-host`、`dsh-working-directory-context`）必须手动补进 `minimumReleaseAgeExclude`，否则此后每个 `pnpm run` 的依赖自检都会失败。CUA 转正把 `dsh-app-cast` / `dsh-cua-animations` 等带进 web-app 依赖图，是其中多数的来源。
 - **upgrade 脚本留下的 probe overrides 不能提交**：`upgrade-dsh` 会把 workspace-only 的 `# BEGIN DSH probe overrides` 块写进 `pnpm-workspace.yaml` 供探测安装使用；提升到合同前必须删除该块并重装，让 lockfile 回到无 override 的解析。
 - **`dsh-agent-loop` 的旧配置从“拒绝”变“警告”**：仍带声明式 `agents` 的 profile 在 rc.2 上不再启动失败，只记一条 warning；任何“配置会被拒绝”的旧断言都不再成立，插件侧没有这类配置。
+
+## `0.3.0-rc.3` 增量审查（2026-12-17）
+
+上游 tag `dsh-v0.3.0-rc.3` → `181d6850adc0aee018af2e4d66def7f42f23e3be`（发布提交 `1f07cdf5ed`，npm `next` / `latest`）。`rc.2 → rc.3` 共 98 个提交、713 个文件，其中 443 个 `package.json` 主要是版本号与依赖重排；`packages/**/src` 只有 **46 个文件**变化。发布主体是 Computer Use 默认化与收尾修复：
+
+- `dsh-cua` 的 `enabled` 与 `offerSkill` 默认值转为 `true`，新增应用/系统输入 approval 的可配置超时（Web/Desktop 默认 30 秒，未挂 `ui-cua` 的组合仍无限等待）与首次使用提示；
+- `chat` preset 在 web-app 与 sdk-preset 中新增 `optional-working-directory-context`（`required: false`）和受限 `tool-registry-native`（只允许 `web_search` / `web_fetch`）；
+- `user-questions` 把 blocking timeout 从 timed wait 中拆出并新增 watch/hold 端点，支撑上述 approval timeout；
+- 其余主要是 app-cast / cua-animations / cua-windows 的预览、指针、输入释放与 macOS 窗口父子关系修复。
+
+**逐树核对（`git rev-parse <tag>:<path>/src`，`rc.2` → `rc.3`）**：插件消费的服务端包中只有 3 棵 `src` 树变化。
+
+| 包 | 变化 | 分类与插件处理 |
+|---|---|---|
+| `dsh-working-directory-context` | 新增可选 `Config.required`（默认 `true`）；`required: false` 时 context 条目可选，且在 scoped mount 中不安装验证 listener。chat preset 以 `required: false` 挂载它 | **无适配**：未传配置时 `required` 仍为 `true`，注册顺序、验证 listener 与文案保持 rc.2 行为；插件 patch 不引用该行、不配置该字段，也不消费 Chat preset 的可选化语义 |
+| `dsh-tool-registry-native` | 新增可选 `Config.allow`；省略时仍安装原始 `NativeToolRegistry`，传入数组时包装 `get`/`getAll` 按名称过滤。chat preset 用它收窄到 `web_search` / `web_fetch` | **无适配**：省略与传入空数组被明确区分，默认路径逐字节保持原 root；插件运行时不配置 root registry，测试 mounting helper 也不传 `allow` |
+| `dsh-working-directory` | `ensure()` 的一处 JSDoc 改述，不再点名 context 包 | 注释 |
+
+其余插件消费的 `src` 树逐字节相同：`dsh-fs`、`dsh-fs-local`、`dsh-fs-sandbox`、`dsh-fs-patch`、`dsh-sandbox`、`dsh-sandbox-local`、`dsh-sandbox-policy`、`dsh-tools`、`dsh-tool-registry-ptc`、`dsh-agent`、`dsh-agent-loop`、`dsh-session`、`dsh-session-projection`、`dsh-session-data`、`dsh-session-store`、`dsh-api-workspace-files`、`dsh-skill`、`dsh-skill-filesystem`、`dsh-settings`、`dsh-system-prompt`、`dsh-agent-instructions`、`dsh-session-query`、`dsh-api-session-controller`、`dsh-util-values` 与四个 SSH 包。四个被 fork 的 client 树（`ui-sidebar-files`、`ui-open-in-app`、`host-open-in-app`、`ui-workspace`）不变；`dsh-experimental-auto-review` 的 reviewer `src` 仍为 `1975d8c6`（与 `0.2.3-alpha.4` 起的各版相同）。root `engines` 仍为 `^24.22.3 || >=26.13.1`；vendor patch 线前移为 cordis `4.2.1`、schemastery `3.20.1`、loader `1.2.1`、cosmokit `1.10.1`，React 19.3.1 / TypeScript `^6.0.3` 不变。
+
+**不相关但值得记录的发布变化**：`user-questions` 的 timeout API 与 CUA approval UI 变化较大，但插件既不 import 也不挂载该服务；Computer Use 默认开启会让模型可见的 skill catalog 多一个 `computer-use` 条目，这属于上游产品行为变化，不是多根授权面变化。chat preset 的“只允许 web 工具”由上游新 native-root 配置完成，插件不应把自己的行塞进该 preset。
+
+**结论**：`rc.3` 不引入需要适配分支的接缝。插件把 allowlist 扩到 **33 个精确发布**，SSH floor 扩到 **12 个**（四包 `src` 与 rc.2 逐字节相同），Auto Review 联合集合扩到 **18 个**、编译 pin 前移到 `0.3.0-rc.3`（reviewer 源码不变，不重冻、不改 `fork.patch`），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.3`。安全不变量、授权模型、插件默认行为与 OPS `0.2.*` 限定均不变；SSH 仍为实验性、默认关闭。
+
+**安静陷阱（rc.3 开发树）**：
+
+- **vendor patch 也要进 release-age**：`upgrade-dsh` 只重指 DSH 精确条目和 cordis 行；rc.3 同时发布了 cordis `4.2.1`、schemastery `3.20.1`、cordis-plugin-group/include/loader `1.2.1`、timer `1.3.1`、cosmokit `1.10.1`。这些新稳定 patch 必须追加到既有 union 豁免行（不能替换旧 alpha 拼写，旧车道仍需要它们），否则删除 probe overrides 后的普通 `pnpm install` 会被发布年龄门禁拒绝。
+- **`required: false` 不是缺失验证的回归**：该配置只由 chat preset 传入；默认组合仍走 `required: true` 并在 assembly 前验证 Session 目录。不要把 chat preset 的可选行复制进插件 patch，也不要把“scoped mount 不注册验证 listener”误判为插件围栏失效。
+- **`allow` 省略与空数组语义相反**：`undefined` 是全量原生 root，`[]` 是一个工具都不提供。测试 helper 与 profile patch 若将来传配置，必须保留这一区分；本批二者都不传。
+- **CUA 默认化会改变 smoke 的模型可见上下文**：`computer-use` skill 默认进入 catalog 是上游行为；journey/behavior 断言应关注多根事实是否仍送达，不要把新增上游 skill 当作插件回归，也不要在插件侧禁用它。
