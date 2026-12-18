@@ -78,8 +78,11 @@ export interface WorkspaceFoldersActionProps {
   readonly subscribeRemoteSettings?: ((listener: () => void) => () => void) | undefined
   /** Whether the remote-tools settings switch is on — the `+` control's two forms ride on it. */
   readonly remoteEnabled?: (() => boolean) | undefined
-  /** Opens the composed directory picker, when one is composed. */
-  readonly pickDirectory: (() => Promise<string | null>) | undefined
+  /**
+   * Opens the composed directory picker, when one is composed.
+   * @returns the picked path, `null` on cancel, or `undefined` when the picker service is not composed.
+   */
+  readonly pickDirectory: (() => Promise<string | null | undefined>) | undefined
   /**
    * Renders the upstream root-scope `directory.browser` Factory when the slot
    * runtime supplies `renderFactorySlot`. The Factory routes to the Host's
@@ -756,15 +759,22 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    */
   const addViaPicker = useCallback(async () => {
     if (props.pickDirectory === undefined) {
-      openManualAdd()
+      openManualAdd(t('panel.addManualNoPicker'))
       return
     }
+    let picked: string | null | undefined
     try {
-      stagePicked(await props.pickDirectory())
+      picked = await props.pickDirectory()
     } catch (error: unknown) {
       openManualAdd(error instanceof Error ? error.message : String(error))
+      return
     }
-  }, [props, stagePicked, openManualAdd])
+    if (picked === undefined) {
+      openManualAdd(t('panel.addManualNoPicker'))
+      return
+    }
+    stagePicked(picked)
+  }, [props, stagePicked, openManualAdd, t])
 
   /** Render the upstream Factory when present; a missing Factory presses the legacy path once. */
   const factoryMissingFallback = useCallback(() => {

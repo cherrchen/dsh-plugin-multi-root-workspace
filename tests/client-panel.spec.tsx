@@ -115,6 +115,10 @@ interface MountOptions {
   readonly heroOptions?: boolean
   /** A `multi-root-remote-tools` config form exists, so the panel reads the switch. */
   readonly remoteForm?: boolean
+  /** Compose the optional `uiWorkspace` service; false simulates its absence. */
+  readonly uiWorkspace?: boolean
+  /** What the legacy picker returns; defaults to a picked path. */
+  readonly pickerResult?: string | null
   /**
    * Make `slots.inject` fire the callback even when the hero slot was not
    * declared. Proves the explicit `spec` guard, not just inject's own
@@ -147,7 +151,7 @@ function mount(options: MountOptions = {}): Harness {
   let gate: Promise<void> | undefined
   let releaseGate: (() => void) | undefined
   let holdFor: string | undefined
-  const picked: string | null = '/repos/picked'
+  const picked: string | null = options.pickerResult === undefined ? '/repos/picked' : options.pickerResult
   let remoteEnabledFlag = false
   const remoteListeners = new Set<() => void>()
   const remoteForm = {
@@ -277,7 +281,7 @@ function mount(options: MountOptions = {}): Harness {
     },
     get: (name: string) => {
       if (name === 'connection') return connection
-      if (name === 'uiWorkspace') return { pickDirectory: async () => picked }
+      if (name === 'uiWorkspace') return options.uiWorkspace === false ? undefined : { pickDirectory: async () => picked }
       if (name === 'configForms') return options.remoteForm === true
         ? { get: (entryId: string) => entryId === 'multi-root-remote-tools' ? remoteForm : undefined }
         : undefined
@@ -861,6 +865,38 @@ describe('the panel dialog', () => {
     expect(within(trust).getByText('/repos/manual')).toBeTruthy()
     fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
     await waitFor(() => { expect(calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
+  })
+
+  it('stays quiet when the legacy picker is cancelled', async () => {
+    const harness = mount({ pickerResult: null })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    })
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+  })
+
+  it('opens manual path entry when the legacy picker service is absent', async () => {
+    const harness = mount({ uiWorkspace: false })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
+      target: { value: '/repos/manual' },
+    })
+    fireEvent.click(within(manual).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/manual')).toBeTruthy()
+    fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
   })
 
   it('shows No active session and does not call the host when there is no current session', async () => {

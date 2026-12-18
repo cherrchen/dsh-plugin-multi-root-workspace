@@ -243,10 +243,10 @@ DSH `0.2.0`（复现于 `0.2.0-rc.2`）上插件报 `gateway/service-unavailable
 ## 修订（2026-12-18）：支持地板升至 0.2.0，移除 0.1.* 声明
 
 - **矩阵收缩**：`SUPPORTED_DSH_RELEASES` 与全部 DSH `peerDependencies` 移除 `0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`；保留 `0.2.0-rc.1` 至 `0.3.0-rc.3` 的 26 个精确版本，八语 README 支持表、CI 分组计数、需求与兼容性笔记同步。结构探针里的旧版兼容分支可以保留给低于地板的安装，但不再声明支持，也不再把 0.1.* 的文字当作当前行为说明。
-- **面板目录选择**：Workspace Folders 面板通过 slot 渲染器的 `renderFactorySlot` 渲染上游 root-scope `directory.browser` Component Factory（DSH `0.2.3-alpha.4` 起提供），由 Factory 统一处理 native/browse、Desktop 预加载桥与访问门控，不再自行读取 `__DSH_DIRECTORY_PICKER__`。没有该 Factory 的受支持 0.2.x 组合退回 `ctx.uiWorkspace.pickDirectory()`；选择器失败或不可用时提供手输绝对路径弹窗。
+- **面板目录选择**：Workspace Folders 面板通过 slot 渲染器的 `renderFactorySlot` 渲染上游 root-scope `directory.browser` Component Factory（DSH `0.2.3-alpha.4` 起提供），由 Factory 统一处理 native/browse、Desktop 预加载桥与访问门控，不再自行读取 `__DSH_DIRECTORY_PICKER__`。没有该 Factory 的受支持 0.2.x 组合退回 `ctx.uiWorkspace.pickDirectory()`；选择器失败或不可用时提供手输绝对路径弹窗（旧选择器返回 `undefined` 表示服务未装配，与返回 `null` 的取消区分）。
 - **兼容性含义**：支持地板不等于 Factory 地板——`0.2.0-rc.1` 至 `0.2.3-alpha.3` 没有可复用 Factory，仍走旧选择器/手输兜底；这一点记入 [Agent Note](../../.agent/note/dsh-compat-contract.md) 第 29 节。
 
-验证：`pnpm compat:check`、`pnpm typecheck`、`pnpm lint`、`pnpm docs:check`、聚焦 client/compat 测试与 `tests/client-panel.spec.tsx`（97 项）通过。全量 Vitest 仍有 24 项 Registry multi-Host IPC 环境失败（follower 被判定为 contended）；在干净 `main` 的单独 worktree 上定向复跑 `tests/registry.spec.ts` 同样出现这三项失败，故与本改动无关。
+验证：`pnpm compat:check`、`pnpm typecheck`、`pnpm lint`、`pnpm docs:check`、聚焦 client/compat 测试与 `tests/client-panel.spec.tsx`（99 项）通过。全量 Vitest 仍有 24 项 Registry multi-Host IPC 环境失败（follower 被判定为 contended）；在干净 `main` 的单独 worktree 上定向复跑 `tests/registry.spec.ts` 同样出现这三项失败，故与本改动无关。
 
 ## Related Documents
 

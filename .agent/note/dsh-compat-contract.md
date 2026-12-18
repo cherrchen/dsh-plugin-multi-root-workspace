@@ -430,3 +430,4 @@ rc.1 相对 alpha.3 的 patch 只改包版本。沿用既有适配器，保留�
 - **旧宿主兜底**：没有该 Factory 的受支持 0.2.x 组合，以及渲染器自身缺席的场景，仍走旧的 `ctx.uiWorkspace.pickDirectory()`；旧选择器失败、没有可用选择器或 Factory 报错时，面板打开手输绝对路径弹窗，Host 仍负责路径校验与信任确认。
 - **不能混淆的上游事实**：`ctx.uiWorkspace.pickDirectory()` 只接受 `native` 能力；`browse` 组合必然以 `directory-picker/unavailable` 拒绝。Host 在默认的 macOS/Windows 本地 Desktop 组合解析为 `native`，并不是固定 `browse`。
 - **安静陷阱**：可复用 Factory 只在 `0.2.3-alpha.4` 之后存在；更早的 0.2.x 仍会落入旧选择器/手输兜底，不能把“支持 0.2.0+”理解成“所有 0.2.x 都有应用内 browse UI”。
+- **不可用不等于取消**：旧路径的 `pickDirectory` 返回 `null` 表示用户取消；返回 `undefined` 表示 `uiWorkspace` 服务未装配，面板按不可用进入手输弹窗。

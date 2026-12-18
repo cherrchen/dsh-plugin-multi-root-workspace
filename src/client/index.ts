@@ -176,9 +176,9 @@ export function apply(ctx: ClientContext): void {
   // its dialog, and the menu entry is disabled while no footer owner exists
   // (ADR-0038). RootSwitcher deliberately keeps its own local dialog.
   const dialogController = createWorkspaceFoldersDialogController()
-  const pickDirectory = async (): Promise<string | null> => {
+  const pickDirectory = async (): Promise<string | null | undefined> => {
     const workspace = readService<UiWorkspaceClient>(ctx, 'uiWorkspace')
-    if (workspace?.pickDirectory === undefined) return null
+    if (workspace?.pickDirectory === undefined) return undefined
     return await workspace.pickDirectory()
   }
   // The selection field moved between supported releases; the probe lives in

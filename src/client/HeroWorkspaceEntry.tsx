@@ -30,8 +30,11 @@ import { WorkspaceFoldersDialog, type Translate } from './WorkspaceFoldersAction
 export interface HeroWorkspaceEntryProps {
   /** The channel client; absent when this composition has no host Connection. */
   readonly panel: PanelClient | undefined
-  /** Opens the composed directory picker, when one is composed. */
-  readonly pickDirectory: (() => Promise<string | null>) | undefined
+  /**
+   * Opens the composed directory picker, when one is composed.
+   * @returns the picked path, `null` on cancel, or `undefined` when the picker service is not composed.
+   */
+  readonly pickDirectory: (() => Promise<string | null | undefined>) | undefined
   /** Renders the upstream `directory.browser` Factory when the slot runtime supplies it. */
   readonly renderDirectoryBrowser?: DirectoryFlowRenderer | undefined
   /**

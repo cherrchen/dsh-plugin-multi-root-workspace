@@ -34,7 +34,7 @@
 
 - 面板通过 slot 渲染器提供的 `renderFactorySlot` 渲染上游 root-scope `directory.browser` Factory（`src/client/directory-browser.ts` 与 `WorkspaceFoldersAction.tsx`），并把 `open` / `busy` / `onPicked` / `onCancel` / `onError` 对话交给它。Factory 内部负责选择当前后端、桌面壳桥与访问门控。
 - 渲染器不存在或该 host 没有 `directory.browser` 定义（例如 `0.2.3-alpha.4` 之前的受支持版本）时，以一个不可见的 fallback 触发旧的 `ctx.uiWorkspace.pickDirectory()` 路径；没有可用选择器时进入手输路径。
-- 选择器不可用、未提供或失败时，面板打开“输入目录路径”弹窗：展示失败原因，接收 Host 上的绝对路径，再进入既有的信任确认与 `add` 请求。Host 仍会完成完整路径校验。
+- 选择器不可用、未提供或失败时，面板打开“输入目录路径”弹窗：展示失败原因，接收 Host 上的绝对路径，再进入既有的信任确认与 `add` 请求。Host 仍会完成完整路径校验。旧 `pickDirectory` 返回 `null` 表示用户取消；返回 `undefined` 表示 `uiWorkspace` 服务未装配，按“不可用”进入手输路径，不再与取消混为一谈。
 - 没有可用选择器时添加按钮不再消失或静默无反应；用户总能进入路径输入。
 
 ## 回归防护
@@ -43,5 +43,7 @@
   - `renders the upstream directory.browser Factory and uses its picked path`：注入 `renderFactorySlot`，断言 Factory 以 `open: true` 渲染，`onPicked` 的路径进入信任确认并最终发送到 `add`；
   - `falls back to the legacy picker once when the upstream Factory is absent`：Factory 定义缺席时只触发一次旧选择器；
   - `prefers manual path entry after a picker failure instead of a silent dead end`：Factory 报错后进入手输路径，并在确认后完成 `add`；
-  - `offers manual path entry when no picker is composed at all`：没有渲染器、没有 `pickDirectory` 时仍可通过手输路径完成 `add`。
+  - `offers manual path entry when no picker is composed at all`：没有渲染器、没有 `pickDirectory` 时仍可通过手输路径完成 `add`；
+  - `opens manual path entry when the legacy picker service is absent`：`uiWorkspace` 未装配（旧选择器返回 `undefined`）时进入手输路径并完成 `add`；
+  - `stays quiet when the legacy picker is cancelled`：旧选择器返回 `null` 时既不打开信任确认，也不把取消误判成不可用。
 - 旧版本和“没有可用选择器”的路径不再依赖版本字符串，而是由 Factory 是否存在、`renderFactorySlot` 是否可用和实际错误共同决定。
