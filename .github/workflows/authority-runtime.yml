@@ -46,12 +46,35 @@ jobs:
             truncate -s 512M "$image"
             mkfs.ext4 -q "$image"
             sudo mount -o loop,nodev,nosuid "$image" "$volume"
-            trap 'sudo umount "$volume" && rmdir "$volume" && unlink "$image"' EXIT
+            scratch=$(mktemp -d)
+            cleanup() {
+              for dir in "$scratch/a" "$scratch/b" "$volume"; do
+                if mountpoint -q "$dir"; then sudo umount "$dir" || return 1; fi
+                if [[ -d "$dir" ]]; then rmdir "$dir"; fi
+              done
+              for file in "$scratch/a.img" "$scratch/b.img" "$image"; do
+                if [[ -f "$file" ]]; then unlink "$file"; fi
+              done
+              rmdir "$scratch"
+            }
+            trap cleanup EXIT
             device=$(findmnt -n -o SOURCE --target "$volume")
             sudo udevadm trigger --action=change "$(udevadm info -q path -n "$device" | sed 's|^|/sys|')"
             sudo udevadm settle
             sudo chown "$(id -u):$(id -g)" "$volume"
             export TMPDIR="$volume"
+            # Only these two throwaway images share this fresh UUID.
+            pair=$(cat /proc/sys/kernel/random/uuid)
+            for dir in "$scratch/a" "$scratch/b"; do
+              mkdir "$dir"
+              truncate -s 64M "$dir.img"
+              mkfs.ext4 -q -U "$pair" "$dir.img"
+              sudo mount -o loop,nodev,nosuid "$dir.img" "$dir"
+              loop=$(findmnt -n -o SOURCE --target "$dir")
+              sudo udevadm trigger --action=change "$(udevadm info -q path -n "$loop" | sed 's|^|/sys|')"
+            done
+            sudo udevadm settle
+            export DSH_DUPLICATE_EXT4="$scratch/a"
           fi
           pnpm exec vitest run tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
           node scripts/ci/check-authority-runtime.mjs

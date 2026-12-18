@@ -6,7 +6,9 @@
  * resolution and honest non-Darwin capability reports.
  */
 
+import { execFileSync } from 'node:child_process'
 import {
+  readlinkSync,
   chmodSync,
   fstatSync,
   mkdirSync,
@@ -31,6 +33,7 @@ import {
   PLATFORM_ERROR_CODES,
   type PhysicalIdentityAdapter,
 } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
 import { createPlatformFixture, IS_DARWIN, type PlatformFixture } from '../support/platform-fixture.ts'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
@@ -401,6 +404,54 @@ describe('physical identity', () => {
       finally { await fresh.dispose() }
     } finally { await held.dispose() }
   }))
+
+  it.runIf(process.platform === 'linux' && !!process.env.DSH_DUPLICATE_EXT4)(
+    'revalidates ext4 after a remount in a private namespace and rejects a duplicate UUID',
+    withHarness('remount', async world => {
+      const duplicate = world.bind(process.env.DSH_DUPLICATE_EXT4!)
+      expect(expectFailure(await world.identity.pin(duplicate, budget), 'identity-unverified')).toContain('duplicate filesystem UUID')
+      const target = world.dir('stable')
+      const held = unwrap(await world.identity.pin(world.bind(target), budget))
+      try {
+        const volume = process.env.TMPDIR!
+        expect(process.env.GITHUB_ACTIONS).toBe('true')
+        expect(volume).toMatch(/^\/tmp\/m\.[a-zA-Z0-9]{6}$/u)
+        const mountId = () => execFileSync('findmnt', ['-n', '-o', 'ID', '--target', target], { encoding: 'utf8' }).trim()
+        const original = mountId()
+        const namespace = readlinkSync('/proc/self/ns/mnt')
+        // Mount a second view of the same device privately. Drop privileges
+        // before loading any project code. The parent mount remains live.
+        const child = `
+          import { readlinkSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+          import { LocalReferenceTable } from '@dsh-plugin-multi-root-workspace/application/ports'
+          import { createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+          const refs = new LocalReferenceTable()
+          const physical = createPhysicalIdentity({ resolveCandidate: refs })
+          const path = process.argv[1]
+          const result = await physical.pin(refs.bind(path), { deadlineMonoMs: Infinity, signal: new AbortController().signal })
+          if (!result.ok) throw new Error(result.error.message)
+          const mount = execFileSync('findmnt', ['-n', '-o', 'ID', '--target', path], { encoding: 'utf8' }).trim()
+          const ns = readlinkSync('/proc/self/ns/mnt')
+          console.log(JSON.stringify({ mount, ns, anchor: result.value.anchor }))
+          await result.value.dispose()
+        `
+        const output = execFileSync('sudo', [
+          '-n', 'unshare', '--mount', '--propagation', 'private', '--', '/bin/bash', '-ec',
+          'device=$(findmnt -n -o SOURCE --mountpoint "$1"); [[ "$device" =~ ^/dev/loop[0-9]+$ ]]; umount "$1"; mount -t ext4 -o nodev,nosuid "$device" "$1"; shift; exec "$@"',
+          'remount', volume, 'setpriv', '--reuid', String(process.getuid!()), '--regid', String(process.getgid!()), '--clear-groups',
+          process.execPath, ...NODE_SOURCE_ARGS, '--input-type=module', '-e', child, target,
+        ], { encoding: 'utf8', timeout: 15000 })
+        const observed = JSON.parse(output) as { mount: string; ns: string; anchor: unknown }
+        expect(observed.mount).toMatch(/^\d+$/u)
+        expect(observed.mount).not.toBe(original)
+        expect(observed.ns).not.toBe(namespace)
+        expect(observed.anchor).toEqual(held.anchor)
+        expect(mountId()).toBe(original)
+        expect(unwrap(world.identity.compareAnchor(held, held.anchor))).toBe('same')
+      } finally { await held.dispose() }
+    }), 20000,
+  )
 
   it('reports unrun non-Darwin platforms honestly without simulated evidence', async () => {
     const host: Platform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'win32'

@@ -92,6 +92,7 @@ export function linuxIdentity(resolve: CandidateResolver, components: (relative:
     const held = handles.get(anchor)
     if (!held || !/^[0-9a-f]{64}$/u.test(digest)) return ok('unprovable')
     try {
+      if (ns !== namespace()) return ok('unprovable')
       if (realpathSync.native(held.original) !== anchor.canonical) return ok('changed')
       const named = lstatSync(anchor.canonical, { bigint: true })
       const prior = fstatSync(held.fd, { bigint: true })
@@ -116,7 +117,10 @@ export function linuxIdentity(resolve: CandidateResolver, components: (relative:
       const original = refs.get(candidate) ?? resolve(candidate)
       if (!original || !isAbsolute(original)) return fail('identity-unverified', 'absolute directory required')
       let fd: number
-      try { fd = openSync(realpathSync.native(original), flags) } catch (error) {
+      try {
+        if (ns !== namespace()) return fail('identity-unverified', 'mount namespace changed')
+        fd = openSync(realpathSync.native(original), flags)
+      } catch (error) {
         return fail(errorCodeOf(error) === 'ENOENT' ? 'root-missing' : 'identity-unverified', describeError(error))
       }
       try {

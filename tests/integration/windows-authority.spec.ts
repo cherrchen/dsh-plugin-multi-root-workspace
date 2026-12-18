@@ -1,5 +1,6 @@
 import { join } from 'node:path'
-import { linkSync, unlinkSync, mkdirSync, renameSync } from 'node:fs'
+import { linkSync, unlinkSync, mkdirSync, renameSync, symlinkSync } from 'node:fs'
+import { windowsNative } from '../../packages/adapters/src/platform/windows.ts'
 import { describe, expect, it } from 'vitest'
 import { createPhysicalIdentity, createPlatformLeaseProvider, prepareProtectedStore, readInstallKey, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
@@ -13,6 +14,82 @@ function value<T>(result: Result<T>): T {
 }
 
 describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => {
+  it('rejects a restricted Windows token and denies its write access to private media', async () => {
+    const f = createPlatformFixture('win-restricted')
+    const win = windowsNative()
+    const source = Buffer.alloc(8)
+    const result = Buffer.alloc(8)
+    const sid = Buffer.alloc(8)
+    try {
+      const paths = value(await prepareProtectedStore(f))
+      expect(win.a('int OpenProcessToken(intptr, uint, void *)')(-1, 10, source)).toBeTruthy()
+      // Restricted Code SID. The second access check cannot use the owner's ACE.
+      expect(win.a('int ConvertStringSidToSidW(void *, void *)')(Buffer.from('S-1-5-12\0', 'utf16le'), sid)).toBeTruthy()
+      const restrict = win.a('int CreateRestrictedToken(intptr, uint, uint, void *, uint, void *, uint, void *, void *)')
+      const entry = Buffer.alloc(16)
+      sid.copy(entry)
+      expect(restrict(Number(source.readBigUInt64LE()), 1, 0, null, 0, null, 1, entry, result)).toBeTruthy()
+      const token = Number(result.readBigUInt64LE())
+      expect(() => win.tokenSid(token)).toThrow('restricted token')
+      const revert = win.a('int RevertToSelf()')
+      const impersonate = win.a('int ImpersonateLoggedOnUser(intptr)')
+      const path = Buffer.from(paths.database + '\0', 'utf16le')
+      const openForWrite = () => win.create(path, 0x40000000, 3, null, 3, 0x200000, 0)
+      const control = openForWrite()
+      expect(control).not.toBe(-1)
+      win.close(control)
+      if (!impersonate(token)) throw new Error('restricted impersonation failed')
+      let handle: number
+      let error: number
+      try {
+        handle = openForWrite()
+        error = win.error()
+      } finally { if (!revert()) process.abort() }
+      if (handle !== -1) win.close(handle)
+      expect(handle).toBe(-1)
+      expect(error).toBe(5)
+    } finally {
+      if (sid.readBigUInt64LE()) win.k('intptr LocalFree(intptr)')(Number(sid.readBigUInt64LE()))
+      for (const out of [result, source]) if (out.readBigUInt64LE()) win.close(Number(out.readBigUInt64LE()))
+      f.dispose()
+    }
+  })
+
+  it('rejects NTFS junctions and stale case spellings and withholds changed USN evidence', async () => {
+    const f = createPlatformFixture('win-renamed')
+    try {
+      const refs = new LocalReferenceTable<string>()
+      const physical = createPhysicalIdentity({ resolveCandidate: refs })
+      const path = join(f.base, 'Original')
+      const changed = join(f.base, 'original')
+      const link = join(f.base, 'junction')
+      mkdirSync(path)
+      mkdirSync(join(path, 'nested'))
+      symlinkSync(path, link, 'junction')
+      for (const candidate of [link, join(link, 'nested')]) {
+        expect(await physical.pin(refs.bind(candidate), f.budget)).toMatchObject({ error: { code: 'identity-unverified' } })
+      }
+      const ref = refs.bind(path)
+      const held = value(await physical.pin(ref, f.budget))
+      const prior = held.anchor
+      await held.dispose()
+      renameSync(path, path + '-moved')
+      renameSync(path + '-moved', changed)
+      expect(await physical.pin(ref, f.budget)).toMatchObject({ error: { code: 'identity-unverified' } })
+      const current = value(await physical.pin(refs.bind(changed), f.budget))
+      try { expect(value(physical.compareAnchor(current, prior))).toBe('changed') }
+      finally { await current.dispose() }
+      renameSync(changed, path + '-moved')
+      renameSync(path + '-moved', path)
+      const restored = value(await physical.pin(ref, f.budget))
+      try {
+        expect(restored.anchor.object).toBe(prior.object)
+        expect(restored.anchor.reuse).not.toBe(prior.reuse)
+        expect(value(physical.compareAnchor(restored, prior))).toBe('unprovable')
+      } finally { await restored.dispose() }
+    } finally { f.dispose() }
+  })
+
   it('binds NTFS volume, full FileIdInfo and USN evidence and detects replacement', async () => {
     const f = createPlatformFixture('win-id')
     try {
