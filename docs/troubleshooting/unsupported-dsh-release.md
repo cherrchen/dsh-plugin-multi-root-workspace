@@ -86,7 +86,7 @@ provider 为什么必须继续服务：patch 在组合时**无条件**禁用了�
   1. 在插件仓库里把 pin 指向候选版本并安装：
 
      ```bash
-     node scripts/upgrade-dsh.mjs 0.1.7-alpha.1
+     node scripts/upgrade-dsh.mjs 0.2.0-rc.1
      pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0
      ```
 
@@ -96,7 +96,7 @@ provider 为什么必须继续服务：patch 在组合时**无条件**禁用了�
      DSH_MULTI_ROOT_COMPAT=warn pnpm verify:all
      ```
 
-  3. **全绿之后**才把该版本加入 `SUPPORTED_DSH_RELEASES`，并把每个 `@deepseek-ai/dsh*` 的 `peerDependencies` 改成新的 allowlist 逐项或（例如 `"0.1.5-rc.2 || 0.1.7-alpha.1"`）。
+  3. **全绿之后**才把该版本加入 `SUPPORTED_DSH_RELEASES`，并把每个 `@deepseek-ai/dsh*` 的 `peerDependencies` 改成新的 allowlist 逐项或（例如 `"0.2.0-rc.1 || 0.2.0-rc.2"`）。
   4. `pnpm compat:check` 通过后，恢复开发 pin 到基线版本并作为一次受评审的改动提交。
 
   失败项落在哪里决定要不要写适配器：如果是上游 API 改了形状，改 `src/compat/`（[ADR-0009](../decisions/ADR-0009-dsh-compat-contract.md) 第 4 条），不要在业务代码里加版本判断。

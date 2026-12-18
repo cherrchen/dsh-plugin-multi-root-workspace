@@ -19,6 +19,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { IconWorkspaceTree } from '../compat/client-icons.ts'
 import { heroEntryForm, heroRowOf, heroRowWidthTargets, measureHeroEntryRoom } from './hero-entry-room.ts'
+import type { DirectoryFlowRenderer } from './directory-browser.ts'
 import type { PanelClient } from './panel-client.ts'
 import type { RemotesClient } from './remotes-client.ts'
 import type { SshClient } from './ssh-client.ts'
@@ -31,6 +32,8 @@ export interface HeroWorkspaceEntryProps {
   readonly panel: PanelClient | undefined
   /** Opens the composed directory picker, when one is composed. */
   readonly pickDirectory: (() => Promise<string | null>) | undefined
+  /** Renders the upstream `directory.browser` Factory when the slot runtime supplies it. */
+  readonly renderDirectoryBrowser?: DirectoryFlowRenderer | undefined
   /**
    * The session id the cluster was composed for. A stable callback rather than
    * a value: the dialog's list effect keys on its identity, and a function

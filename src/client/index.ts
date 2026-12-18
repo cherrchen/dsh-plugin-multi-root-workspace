@@ -31,6 +31,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { currentSessionIdOf, subscribeSessions, subscribeCurrentSession } from '../compat/client-session.ts'
 import { nativeTreeRenderer } from '../compat/files-tree.ts'
+import { directoryFlowRenderer } from './directory-browser.ts'
 import { createPanelClient, type PanelClient } from './panel-client.ts'
 import { createWorktreeClient } from './worktree-client.ts'
 import { WorktreePrompt } from './WorktreePrompt.tsx'
@@ -176,12 +177,6 @@ export function apply(ctx: ClientContext): void {
   // (ADR-0038). RootSwitcher deliberately keeps its own local dialog.
   const dialogController = createWorkspaceFoldersDialogController()
   const pickDirectory = async (): Promise<string | null> => {
-    // The desktop shell's own chooser comes first; the picker Remote is the
-    // fallback for a page without it (see `desktopDirectoryChooser`). Read per
-    // call, as before: the picker belongs to the surface and may be composed
-    // or replaced independently of this apply lifetime.
-    const chooser = desktopDirectoryChooser()
-    if (chooser !== undefined) return await chooser.pick()
     const workspace = readService<UiWorkspaceClient>(ctx, 'uiWorkspace')
     if (workspace?.pickDirectory === undefined) return null
     return await workspace.pickDirectory()
@@ -314,12 +309,16 @@ export function apply(ctx: ClientContext): void {
     // lets the trigger render its rail form when the sidebar collapses.
   }, owner => {
     const wide = (owner as { readonly wide?: boolean } | undefined)?.wide
+    const renderDirectoryBrowser = directoryFlowRenderer(
+      (owner as { readonly renderFactorySlot?: unknown } | undefined)?.renderFactorySlot,
+    )
     return createElement(WorkspaceFoldersAction, {
       ...dialogDeps,
       sessionId,
       dialogController,
       dialogOwner: true,
       ...(wide === undefined ? {} : { wide }),
+      ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
     })
   }))
   // Optional and purely additive: the New Session hero row's options slot
@@ -341,12 +340,14 @@ export function apply(ctx: ClientContext): void {
       id: HERO_SLOT_ID,
       order: HERO_ORDER,
       locale: NS,
-    }, function HeroOptionsOccupant(props: { readonly sessionId: string }) {
+    }, function HeroOptionsOccupant(props: { readonly sessionId: string; readonly renderFactorySlot?: unknown }) {
       const composedSessionId = props.sessionId
       const readSession = useCallback(() => composedSessionId, [composedSessionId])
+      const renderDirectoryBrowser = directoryFlowRenderer(props.renderFactorySlot)
       return createElement(HeroWorkspaceEntry, {
         ...dialogDeps,
         sessionId: readSession,
+        ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
       })
     })
   })
@@ -385,9 +386,24 @@ export function apply(ctx: ClientContext): void {
     // takeover effect — which keys on the selection, not the wrapper —
     // never restarts because of it. `undefined` means the fork cannot mount.
     const filesTree = createFilesTreeSurface(props, filesTreeT, filesTreeDeps)
+    const renderFactorySlot = (props as { readonly renderFactorySlot?: unknown } | undefined)?.renderFactorySlot
+    const renderDirectoryBrowser = directoryFlowRenderer(renderFactorySlot)
     return absolutePath === undefined
-      ? createElement(WorkspaceFoldersAction, { ...dialogDeps, sessionId: paneSessionId, compact: true })
-      : createElement(RootSwitcher, { ...dialogDeps, primaryPath: absolutePath, sessionId: paneSessionId, openInApp: openInApp?.adapter, filesTree, nativeTree: nativeTreeRenderer((props as { renderFactorySlot?: unknown }).renderFactorySlot) })
+      ? createElement(WorkspaceFoldersAction, {
+        ...dialogDeps,
+        sessionId: paneSessionId,
+        compact: true,
+        ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
+      })
+      : createElement(RootSwitcher, {
+        ...dialogDeps,
+        primaryPath: absolutePath,
+        sessionId: paneSessionId,
+        openInApp: openInApp?.adapter,
+        filesTree,
+        nativeTree: nativeTreeRenderer(renderFactorySlot),
+        ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
+      })
   }))
   // Optional: the document preview's navigator seat exists only on runtimes
   // whose `ui-sidebar-files` draws the Folder-toggle tree (0.2.2-alpha.3+);
@@ -466,41 +482,6 @@ function readBrowserStorage(): Storage | undefined {
 function readService<T>(ctx: ClientContext, name: string): T | undefined {
   const reader = ctx as unknown as { get(key: string): unknown }
   return reader.get(name) as T | undefined
-}
-
-/**
- * The desktop shell's own directory chooser, when this page runs inside it.
- *
- * DSH Desktop's main window preloads this bridge (one `ipcRenderer.invoke` of
- * Electron's `dialog.showOpenDialog` with `openDirectory`), and upstream's own
- * native directory flow prefers it over the picker Remote for the reasons this
- * plugin needs it too: the bridge asks the window's parent process, so it needs
- * no chooser binary on the host, and it is the only seam that works under a
- * composition whose picker backend serves only the `browse` primitives —
- * `ctx.uiWorkspace.pickDirectory()` is a `directoryPicker.pick` Remote that
- * requires the `native` capability and rejects with
- * `directory-picker/unavailable` there. That rejection reaches the panel as a
- * plain `Error`, so the alert could only say "operation failed" without naming
- * the cause.
- */
-interface DesktopDirectoryChooser {
-  /**
-   * Open the shell's directory chooser.
-   * @returns the chosen absolute path, or `null` when the operator cancels.
-   */
-  pick(): Promise<string | null>
-}
-
-/**
- * Read the desktop shell's directory-chooser bridge from the page.
- * @returns the bridge, or `undefined` on a page that has none (a plain browser
- *   or a non-desktop host), where the composed picker Remote is the only seam.
- */
-function desktopDirectoryChooser(): DesktopDirectoryChooser | undefined {
-  const bridge = (globalThis as typeof globalThis & { __DSH_DIRECTORY_PICKER__?: { pick?: unknown } })
-    .__DSH_DIRECTORY_PICKER__
-  if (bridge === undefined || typeof bridge.pick !== 'function') return undefined
-  return bridge as DesktopDirectoryChooser
 }
 
 export type { PanelClient, Translate }

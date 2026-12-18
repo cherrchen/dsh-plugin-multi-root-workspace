@@ -53,11 +53,11 @@ describe('classifySshCapability', () => {
   })
 
   it('is host-below-floor on a supported-but-older host — and the local verdict stays supported', () => {
-    expect(gate({ local: report('supported', '0.1.5-rc.2') })).toMatchObject({ status: 'absent', reason: 'host-below-floor' })
+    expect(gate({ local: report('supported', '0.2.0-rc.1') })).toMatchObject({ status: 'absent', reason: 'host-below-floor' })
     // The floor check is silent: it never touches the ordinary verdict.
-    expect(report('supported', '0.1.5-rc.2').verdict).toBe('supported')
-    expect(SUPPORTED_DSH_RELEASES).toContain('0.1.5-rc.2')
-    expect(SUPPORTED_SSH_RELEASES).not.toContain('0.1.5-rc.2')
+    expect(report('supported', '0.2.0-rc.1').verdict).toBe('supported')
+    expect(SUPPORTED_DSH_RELEASES).toContain('0.2.0-rc.1')
+    expect(SUPPORTED_SSH_RELEASES).not.toContain('0.2.0-rc.1')
   })
 
   it('reports each SSH package and absents on missing, mixed, or private copies', () => {

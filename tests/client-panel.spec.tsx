@@ -12,13 +12,14 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createElement, StrictMode } from 'react'
+import { createElement, StrictMode, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PANEL_CHANNEL, type PanelRequest, type RevealedView, type RootView, type RootsView } from '../src/contract.ts'
 import type { RemoteEndpointView, RemotesView } from '../src/remote/panel-contract.ts'
 import type { SshStateView } from '../src/remote/personal-contract.ts'
 import * as client from '../src/client/index.ts'
+import type { DirectoryFlowOwnerProps } from '../src/client/directory-browser.ts'
 import { WorkspaceFoldersAction } from '../src/client/WorkspaceFoldersAction.tsx'
 import { createWorkspaceFoldersDialogController } from '../src/client/workspace-folders-dialog.ts'
 import { en, NS, zh } from '../src/client/locales.ts'
@@ -329,16 +330,16 @@ function mount(options: MountOptions = {}): Harness {
  * bare function as a child.
  * @param harness - the mounted harness whose registration to render.
  */
-function renderPanel(harness: Harness, strictMode = false): void {
+function renderPanel(harness: Harness, strictMode = false, props: Record<string, unknown> = {}): void {
   const registration = harness.registrations.find(item => item.options.name === 'sidebar.footer.action')!
-  const panel = createElement(registration.component as never)
+  const panel = createElement(registration.component as never, props)
   render(strictMode ? createElement(StrictMode, null, panel) : panel)
 }
 
 /** Render the hero-row occupant the plugin registered. */
 function renderHero(
   harness: Harness,
-  props: { readonly sessionId?: string } = { sessionId: 'session-1' },
+  props: { readonly sessionId?: string; readonly renderFactorySlot?: unknown } = { sessionId: 'session-1' },
   strictMode = false,
 ): ReturnType<typeof render> {
   const registration = harness.registrations.find(item => item.options.name === 'conversation.hero.options')!
@@ -506,6 +507,24 @@ describe('the New Session hero entry', () => {
     expect(harness.calls.find(call => call.endpoint === 'list'))
       .toEqual({ channel: PANEL_CHANNEL, endpoint: 'list', payload: { sessionId: 'session-9' } })
     expect(harness.calls.find(call => call.endpoint === 'remotes')?.payload).toEqual({ sessionId: 'session-9' })
+  })
+
+  it('forwards the slot Factory renderer through the hero entry', async () => {
+    const harness = mount({ heroOptions: true })
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return createElement('div')
+    })
+    renderHero(harness, { sessionId: 'session-1', renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.action.label` }))
+    fireEvent.click(await screen.findByRole('button', { name: `${NS}.panel.add` }))
+    expect(renderFactorySlot).toHaveBeenCalledWith(
+      'directory.browser',
+      expect.objectContaining({ open: true, busy: false }),
+      expect.anything(),
+    )
+    expect(owner).toBeDefined()
   })
 
   it('renders an icon and the visible label but no chevron', () => {
@@ -762,26 +781,86 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/picked' } }) })
   })
 
-  it('opens the desktop shell chooser when the page carries its bridge', async () => {
-    // The desktop composition can serve only the `browse` picker backend, and
-    // `uiWorkspace.pickDirectory()` needs the `native` capability; the shell's
-    // own preload bridge is the seam that keeps working there.
-    const bridge = { pick: vi.fn(async () => '/repos/from-bridge') }
-    ;(globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__ = bridge
-    try {
-      const harness = mount()
-      renderPanel(harness)
-      fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
-      await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+  it('renders the upstream directory.browser Factory and uses its picked path', async () => {
+    const harness = mount()
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return createElement('div', { 'data-factory': name })
+    })
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
 
-      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
-      const dialog = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
-      expect(bridge.pick).toHaveBeenCalledTimes(1)
-      fireEvent.click(within(dialog).getByRole('button', { name: `${NS}.panel.addConfirm` }))
-      await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/from-bridge' } }) })
-    } finally {
-      delete (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__
-    }
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    expect(renderFactorySlot).toHaveBeenCalledWith(
+      'directory.browser',
+      expect.objectContaining({ open: true, busy: false }),
+      expect.anything(),
+    )
+    expect(owner).toBeDefined()
+    act(() => { owner!.onPicked('/repos/from-factory') })
+
+    const dialog = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(dialog).getByText('/repos/from-factory')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/from-factory' } }) })
+  })
+
+  it('falls back to the legacy picker once when the upstream Factory is absent', async () => {
+    const harness = mount()
+    const renderFactorySlot = vi.fn(
+      (_name: string, _props: DirectoryFlowOwnerProps, options: { readonly fallback: ReactNode }) => options.fallback,
+    )
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    const dialog = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(renderFactorySlot).toHaveBeenCalledTimes(1)
+    expect(within(dialog).getByText('/repos/picked')).toBeTruthy()
+  })
+
+  it('prefers manual path entry after a picker failure instead of a silent dead end', async () => {
+    const harness = mount()
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return createElement('div')
+    })
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    act(() => { owner!.onError('directoryPicker.pick needs the native capability') })
+    const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
+      target: { value: '/repos/manual' },
+    })
+    fireEvent.click(within(manual).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/manual')).toBeTruthy()
+    fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
+  })
+
+  it('offers manual path entry when no picker is composed at all', async () => {
+    const { calls } = renderFoldersAction({ owner: true })
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.action.label` }))
+    fireEvent.click(await screen.findByRole('button', { name: `${NS}.panel.add` }))
+    const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
+      target: { value: '/repos/manual' },
+    })
+    fireEvent.click(within(manual).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/manual')).toBeTruthy()
+    fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await waitFor(() => { expect(calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
   })
 
   it('shows No active session and does not call the host when there is no current session', async () => {

@@ -9,9 +9,9 @@
  *
  * Why a footer action and its own dialog, instead of a first-class panel: the
  * slots that can host a full panel (`sidebar.panellist` + the keyed `main`
- * panel) exist only in the pinned 0.1.5 surface, while `sidebar.footer.action`
- * exists in both supported runtimes — and `sidebar.workspaces` is a single slot
- * already owned by the workspace browser, so it cannot be extended in place.
+ * panel) are not offered by every supported host, while `sidebar.footer.action`
+ * is — and `sidebar.workspaces` is a single slot already owned by the workspace
+ * browser, so it cannot be extended in place.
  *
  * Styling is the host's, not this file's: the elements carry `mrfw-*` classes
  * resolved by the stylesheet the client entry injects (`styles.ts`), and every
@@ -29,7 +29,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { sshLocation } from '../remote/ssh-location.ts'
-import { Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   IconAccessInherit,
   IconAccessReadOnly,
@@ -44,6 +44,7 @@ import {
   IconWorkspaceTree,
 } from '../compat/client-icons.ts'
 import { errorKeyOf, PanelError, type PanelClient } from './panel-client.ts'
+import type { DirectoryFlowRenderer } from './directory-browser.ts'
 import type { WorkspaceFoldersDialogController } from './workspace-folders-dialog.ts'
 import type { RemotesClient } from './remotes-client.ts'
 import type { SshClient } from './ssh-client.ts'
@@ -79,6 +80,13 @@ export interface WorkspaceFoldersActionProps {
   readonly remoteEnabled?: (() => boolean) | undefined
   /** Opens the composed directory picker, when one is composed. */
   readonly pickDirectory: (() => Promise<string | null>) | undefined
+  /**
+   * Renders the upstream root-scope `directory.browser` Factory when the slot
+   * runtime supplies `renderFactorySlot`. The Factory routes to the Host's
+   * selected native or in-app chooser; the legacy `pickDirectory` above is the
+   * fallback for releases without that Factory.
+   */
+  readonly renderDirectoryBrowser?: DirectoryFlowRenderer | undefined
   /** Bound translator for this plugin's namespace. */
   readonly t: Translate
   /**
@@ -344,6 +352,15 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   })
   /** The picked path waiting on the trust dialog's confirmation. */
   const [addCandidate, setAddCandidate] = useState<string | undefined>(undefined)
+  /**
+   * Set while the upstream `directory.browser` Factory is open. The Factory
+   * owns the native or in-app interaction; the panel only observes its
+   * picked/cancelled/error conversation.
+   */
+  const [pickerOpen, setPickerOpen] = useState(false)
+  /** Manual absolute-path entry, opened when no usable picker is composed. */
+  const [manualAdd, setManualAdd] = useState<{ readonly reason?: string } | undefined>(undefined)
+  const [manualPath, setManualPath] = useState('')
   /** The `+` control's dropdown, only ever opened while the remote feature is on. */
   const [addMenuOpen, setAddMenuOpen] = useState(false)
   /** The add-remote guided flow's open state. */
@@ -382,6 +399,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const rootListRef = useRef<HTMLDivElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const requestEpoch = useRef(0)
+  /** Prevents a missing Factory's fallback effect from firing more than once per request. */
+  const factoryMissing = useRef(false)
   /** Fences remote-section answers independently of roots answers. */
   const remoteEpoch = useRef(0)
   const mounted = useRef(true)
@@ -429,7 +448,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       // listener closes just that layer, and this handler must not close the
       // dialog underneath it — the portaled dropdown and Modal bubble their
       // events through this dialog's React tree too.
-      if (menuFor !== undefined || addMenuOpen || addCandidate !== undefined || remoteWizard
+      if (menuFor !== undefined || addMenuOpen || addCandidate !== undefined || remoteWizard || pickerOpen || manualAdd !== undefined
         || upgradeFor !== undefined || cleanupFor !== undefined || sshDialog !== undefined || sshBindingsOpen) return
       event.stopPropagation()
       props.onClose()
@@ -441,7 +460,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     // React tree (like Escape above), and trapping here would yank focus to a
     // control behind the active confirmation.
     if (upgradeFor !== undefined || cleanupFor !== undefined || sshDialog !== undefined || sshBindingsOpen
-      || addCandidate !== undefined || remoteWizard) return
+      || addCandidate !== undefined || remoteWizard || pickerOpen || manualAdd !== undefined) return
     const dialog = dialogRef.current
     if (dialog === null) return
     const focusable = Array.from(
@@ -705,23 +724,71 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     }
   }, [props.worktrees, props.sessionId, requestBase, clearCleanupIfCurrent])
 
-  /**
-   * Open the composed picker and stage whatever it returns for the trust
-   * dialog — the grant is named there, together with the access level, so a
-   * dismissed picker or an uncomposed one stages nothing.
-   */
-  const addViaPicker = useCallback(async () => {
-    if (props.pickDirectory === undefined) return
-    let picked: string | null = null
-    try {
-      picked = await props.pickDirectory()
-    } catch (error: unknown) {
-      setState(previous => ({ ...previous, error: asPanelError(error) }))
-      return
-    }
+  /** Close the manual-path dialog without staging anything. */
+  const closeManualAdd = useCallback(() => {
+    setManualAdd(undefined)
+    setManualPath('')
+  }, [])
+
+  /** Stage one confirmed path for the trust dialog; an empty or cancelled pick stages nothing. */
+  const stagePicked = useCallback((picked: string | null): void => {
+    setPickerOpen(false)
     if (picked === null || picked.trim() === '') return
     setAddCandidate(picked)
-  }, [props])
+  }, [])
+
+  /**
+   * Open the absolute-path entry. Used when no composed picker can answer
+   * (no Factory, no legacy picker, or a picker failure), so the operator is not
+   * left with a click that silently does nothing. The Host still validates the
+   * path in the add request.
+   */
+  const openManualAdd = useCallback((reason?: string): void => {
+    setPickerOpen(false)
+    setManualPath('')
+    setManualAdd(reason === undefined ? {} : { reason })
+  }, [])
+
+  /**
+   * Legacy picker path for hosts without the reusable `directory.browser`
+   * Factory. A failure falls through to absolute-path entry instead of a
+   * generic toast.
+   */
+  const addViaPicker = useCallback(async () => {
+    if (props.pickDirectory === undefined) {
+      openManualAdd()
+      return
+    }
+    try {
+      stagePicked(await props.pickDirectory())
+    } catch (error: unknown) {
+      openManualAdd(error instanceof Error ? error.message : String(error))
+    }
+  }, [props, stagePicked, openManualAdd])
+
+  /** Render the upstream Factory when present; a missing Factory presses the legacy path once. */
+  const factoryMissingFallback = useCallback(() => {
+    if (factoryMissing.current) return
+    factoryMissing.current = true
+    setPickerOpen(false)
+    void addViaPicker()
+  }, [addViaPicker])
+
+  const startAdd = useCallback(() => {
+    if (props.renderDirectoryBrowser === undefined) {
+      void addViaPicker()
+      return
+    }
+    factoryMissing.current = false
+    setPickerOpen(true)
+  }, [props.renderDirectoryBrowser, addViaPicker])
+
+  const submitManualPath = useCallback(() => {
+    const path = manualPath.trim()
+    if (path === '') return
+    setAddCandidate(path)
+    closeManualAdd()
+  }, [manualPath, closeManualAdd])
 
   /**
    * Re-register one MISSING root in place. The request carries the stored
@@ -1174,7 +1241,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                 pins right, but the hover-open zone is the trigger alone: the
                 wrap's dead space neither opens the menu nor sits outside the
                 close region the Menu watches. */}
-            {state.noSession || (props.pickDirectory === undefined && !remoteAddPossible) ? null : remoteFeatureOn ? (
+            {state.noSession ? null : remoteFeatureOn ? (
               <span className="mrfw-addWrap">
                 <Menu
                   open={addMenuOpen}
@@ -1189,18 +1256,18 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                       id: 'local',
                       label: t('panel.addLocal'),
                       icon: <IconFolderOpen />,
-                      disabled: state.busy || atLimit || props.pickDirectory === undefined,
+                      disabled: state.busy || atLimit || pickerOpen,
                     },
                     {
                       id: 'remote',
                       label: t('panel.addRemote'),
                       icon: <IconLink />,
-                      disabled: state.busy || !remoteAddPossible,
+                      disabled: state.busy || pickerOpen || !remoteAddPossible,
                     },
                   ]}
                   onSelect={id => {
                     setAddMenuOpen(false)
-                    if (id === 'local') void addViaPicker()
+                    if (id === 'local') startAdd()
                     else if (id === 'remote') setRemoteWizard(true)
                   }}
                   anchor={(
@@ -1211,8 +1278,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                       aria-haspopup="menu"
                       aria-expanded={addMenuOpen}
                       aria-busy={state.busy || undefined}
-                      onPointerEnter={() => { if (!state.busy) setAddMenuOpen(true) }}
-                      onClick={() => { if (!state.busy) setAddMenuOpen(open => !open) }}
+                      disabled={pickerOpen}
+                      onPointerEnter={() => { if (!state.busy && !pickerOpen) setAddMenuOpen(true) }}
+                      onClick={() => { if (!state.busy && !pickerOpen) setAddMenuOpen(open => !open) }}
                     >
                       <IconPlus />
                     </button>
@@ -1225,8 +1293,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                 className="mrfw-btn mrfw-btnOutline mrfw-addBtn"
                 aria-label={atLimit ? t('panel.limitReached') : t('panel.add')}
                 aria-busy={state.busy || undefined}
-                disabled={state.busy || atLimit || props.pickDirectory === undefined}
-                onClick={() => { void addViaPicker() }}
+                disabled={state.busy || atLimit || pickerOpen}
+                onClick={() => { startAdd() }}
               >
                 <IconPlus />
               </button>
@@ -1251,6 +1319,48 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     </div>,
     document.body,
     )}
+    {/* The Host-selected directory picker, rendered through the upstream
+        `directory.browser` Factory. A missing Factory (pre-0.2.3-alpha.4
+        releases) or a non-slot test harness takes the fallback once. */}
+    {pickerOpen && props.renderDirectoryBrowser !== undefined
+      ? props.renderDirectoryBrowser(
+        'directory.browser',
+        {
+          open: true,
+          busy: false,
+          onPicked: stagePicked,
+          onCancel: () => { setPickerOpen(false) },
+          onError: openManualAdd,
+        },
+        { fallback: <DirectoryFactoryFallback onMissing={factoryMissingFallback} /> },
+      )
+      : null}
+    {/* Manual absolute-path entry when no usable picker is composed or the
+        picker itself fails. The Host still validates the path at add. */}
+    <Modal
+      open={manualAdd !== undefined}
+      onClose={closeManualAdd}
+      title={t('panel.addManualTitle')}
+      description={t('panel.addManualDescription')}
+      closeLabel={t('panel.close')}
+      className="mrfw-trustDialog"
+      footer={<div className="mrfw-sshRowActions">
+        <Action onClick={closeManualAdd}>{t('panel.aliasCancel')}</Action>
+        <Action variant="primary" disabled={manualPath.trim() === ''} onClick={submitManualPath}>{t('panel.addConfirm')}</Action>
+      </div>}
+    >
+      {manualAdd?.reason === undefined ? null : (
+        <p className="mrfw-note">{t('panel.addManualReason', { message: manualAdd.reason })}</p>
+      )}
+      <Input
+        autoFocus
+        className="mrfw-input"
+        aria-label={t('panel.addManualLabel')}
+        placeholder={t('panel.addManualPlaceholder')}
+        value={manualPath}
+        onChange={event => { setManualPath(event.currentTarget.value) }}
+      />
+    </Modal>
     {/* The picked path's trust step: the grant is named here together with
         its access level, so only an explicit selection travels in the add. */}
     {addCandidate === undefined ? null : (
@@ -1344,6 +1454,23 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     </Modal>
     </>
   )
+}
+
+/**
+ * Invisible fallback handed to `renderFactorySlot`. It fires once when the
+ * composition has no `directory.browser` definition, taking the legacy picker
+ * path without treating a missing Factory as a picker failure.
+ * @param props - callback invoked once after the fallback mounts.
+ * @returns nothing.
+ */
+function DirectoryFactoryFallback({ onMissing }: { readonly onMissing: () => void }): ReactNode {
+  const fired = useRef(false)
+  useEffect(() => {
+    if (fired.current) return
+    fired.current = true
+    onMissing()
+  }, [onMissing])
+  return null
 }
 
 /** Normalize any thrown value into a `PanelError` the dialog can render. */
