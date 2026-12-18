@@ -45,7 +45,7 @@ beforeAll(() => {
   git('init', '-q')
   git('add', 'scripts/engineering', 'pnpm-lock.yaml')
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'Initialize evidence fixture')
-})
+}, 30_000) // Match the suite's test budget for the cold Windows Git fixture only.
 
 function evidenceFixture(overrides = {}) {
   const source = sourceIdentity(evidenceRoot)

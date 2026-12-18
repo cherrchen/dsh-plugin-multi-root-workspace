@@ -134,6 +134,11 @@ async function verify(version) {
     // Version lanes multiply inside the test runner as well as across CI
     // groups. Divide the unit cap so the process tree stays within policy.
     const testEnv = { ...env, DSH_TEST_MAX_WORKERS: String(versionLanePolicy(policy, versions.length).testMaxWorkers) }
+    if (coverage) {
+      if (!process.env.DSH_CI_AUTHORITY_VOLUME) throw new Error('coverage requires the isolated ext4 Authority volume')
+      testEnv.DSH_EXT4_ACCEPTANCE = '1'
+      testEnv.DSH_AUTHORITY_FIXTURE_ROOT = process.env.DSH_CI_AUTHORITY_VOLUME
+    }
     await step('vitest', 'pnpm', [
       coverage ? 'test:coverage' : 'test',
       '--reporter=default',

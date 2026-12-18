@@ -28,7 +28,7 @@ export const IS_DARWIN = process.platform === 'darwin'
  * @returns the canonical temporary directory.
  */
 export function canonicalTmpdir(): string {
-  return realpathSync.native(tmpdir())
+  return realpathSync.native(process.env.DSH_AUTHORITY_FIXTURE_ROOT ?? tmpdir())
 }
 
 let fixtureSequence = 0

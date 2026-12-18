@@ -148,7 +148,33 @@ jobs:
         run: ./scripts/windows-broker/install.ps1
 
       - name: Verify exact releases in isolated checkouts
+        if: matrix.os != 'ubuntu-latest'
         run: node scripts/ci/run-group.mjs
+
+      - name: Verify exact releases with native ext4 for the coverage lane
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node -e 'process.exit(JSON.parse(process.env.CI_GROUP).versions.includes(require("./package.json").devDependencies["@deepseek-ai/dsh"]) ? 0 : 1)'; then
+            image=$(mktemp)
+            volume=$(mktemp -d /tmp/m.XXXXXX)
+            cleanup() {
+              if mountpoint -q "$volume"; then sudo umount "$volume"; fi
+              rmdir "$volume"
+              unlink "$image"
+            }
+            trap cleanup EXIT
+            truncate -s 512M "$image"
+            mkfs.ext4 -q "$image"
+            sudo mount -o loop,nodev,nosuid "$image" "$volume"
+            device=$(findmnt -n -o SOURCE --target "$volume")
+            sudo udevadm trigger --action=change "$(udevadm info -q path -n "$device" | sed 's|^|/sys|')"
+            sudo udevadm settle
+            sudo chown "$(id -u):$(id -g)" "$volume"
+            export DSH_CI_AUTHORITY_VOLUME="$volume"
+          fi
+          node scripts/ci/run-group.mjs
 
       - if: always() && runner.os == 'Windows'
         name: Uninstall the B9 broker and revoke installation rights

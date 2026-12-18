@@ -171,9 +171,33 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
   })
 
   it('excludes concurrent holders and verifies SQLite sidecars through recovery and reopen', async () => {
+    // An elevated broker lane may default new objects to the Administrators
+    // group. Exercise refusal first, then use the actual user as default owner
+    // in this isolated Vitest worker. Never change an existing file's ACL.
+    const win = windowsNative()
+    const tokenOut = Buffer.alloc(8)
+    expect(win.a('int OpenProcessToken(intptr, uint, void *)')(-1, 0x88, tokenOut)).toBeTruthy()
+    const token = Number(tokenOut.readBigUInt64LE())
+    const owner = Buffer.alloc(1024)
+    const user = Buffer.alloc(1024)
+    const size = Buffer.alloc(4)
+    const get = win.a('int GetTokenInformation(intptr, int, void *, uint, void *)')
+    const set = win.a('int SetTokenInformation(intptr, int, void *, uint)')
+    const equal = win.a('int EqualSid(intptr, intptr)')
+    let changed = false
     const f = createPlatformFixture('win-lease')
     try {
       const paths = value(await prepareProtectedStore(f))
+      expect(get(token, 4, owner, owner.length, size)).toBeTruthy()
+      expect(get(token, 1, user, user.length, size)).toBeTruthy()
+      if (!equal(Number(owner.readBigUInt64LE()), Number(user.readBigUInt64LE()))) {
+        const refused = await openSqliteStore({ ...paths, store: f.store, resolveProof: () => undefined })
+        expect(refused).toMatchObject({ ok: false, error: { code: 'store-path-unsafe' } })
+        expect(lstatSync(paths.database).size).toBe(0)
+        expect(lstatSync(paths.identityDatabase).size).toBe(0)
+        expect(set(token, 4, user, 8)).toBeTruthy()
+        changed = true
+      }
       const provider = createPlatformLeaseProvider({ store: f.store, directory: paths.directory })
       for (const gen of ['1', '2']) {
         const lease = value(await provider.acquire(f.profile, f.budget))
@@ -197,6 +221,13 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
         } finally { await lease.dispose() }
         expect(lease.assertHeld().ok).toBe(false)
       }
-    } finally { f.dispose() }
+    } finally {
+      try {
+        if (changed) expect(set(token, 4, owner, 8)).toBeTruthy()
+      } finally {
+        win.close(token)
+        f.dispose()
+      }
+    }
   })
 })

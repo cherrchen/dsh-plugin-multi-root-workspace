@@ -1317,9 +1317,9 @@ describe.skipIf(process.platform === 'win32')('invariants, rows and fail-closed 
   })
 })
 
-it.runIf(process.platform === 'win32')('refuses native Windows storage before creating SQLite files', async () => {
+it.runIf(process.platform === 'win32')('refuses unprotected Windows directories before creating SQLite files', async () => {
   const fixture = makeFixture()
-  expectFailure(await fixture.open(), 'capability-missing')
+  expectFailure(await fixture.open(), 'store-path-unsafe')
   expect(existsSync(fixture.registryPath)).toBe(false)
   expect(existsSync(fixture.identityPath)).toBe(false)
 })

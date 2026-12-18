@@ -27,7 +27,7 @@ const hosts: AuthorityTestHost[] = []
 const cleanups: Array<() => void> = []
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-owner-')))
+  base = realpathSync(mkdtempSync(join(process.env.DSH_AUTHORITY_FIXTURE_ROOT ?? tmpdir(), 'mrw-owner-')))
   cleanups.push(() => rmSync(base, { recursive: true, force: true }))
 })
 
