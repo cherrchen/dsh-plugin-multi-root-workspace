@@ -28,6 +28,20 @@ describe('owned process lifecycle', () => {
     } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
   })
 
+  it('acknowledges cancellation during startup without leaving an owned process', async () => {
+    const fixture = descendantFixture()
+    try {
+      const controller = new AbortController()
+      const running = runCommand(process.execPath, ['-e', fixture.source], {
+        cleanup: true, signal: controller.signal, onSpawn: () => controller.abort(),
+      })
+      await expect(running).rejects.toThrow('interrupted')
+      if (existsSync(fixture.record)) {
+        expect(() => process.kill(Number(readFileSync(fixture.record, 'utf8')), 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+      }
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
+  })
+
   it('reaps nested descendants after cancellation', { timeout: 10_000 }, async () => {
     const fixture = descendantFixture()
     try {

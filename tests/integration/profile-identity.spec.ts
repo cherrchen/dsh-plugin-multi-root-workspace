@@ -336,13 +336,14 @@ describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sql
     const agent = 'agent-management' as Id
     const proofs = new LocalReferenceTable<PlanExecution>()
     const paths = take(await prepareProtectedStore({ root, store: 'store-new' as StoreId }))
-    const target = await openStore('store-new', paths.directory, paths.identityDirectory, proofs)
+    let abandoned: ProfileCommit | undefined
+    let target = await openStore('store-new', paths.directory, paths.identityDirectory, proofs)
     let destination = CONFIRMED_LOCATOR
     const host = await startAuthorityTestHost({
       root, store: SOURCE_STORE, profileId: PROFILE_A, agent, anchor: ANCHOR_A,
       primaryRoot: join(base, 'primary'), endpointDirectory: join(base, 'ipc'),
       profileOperation: selection => selection === 'copy' ? {
-        kind: 'fork', op: 'op-copy' as Id, targetStore: target.store, targetLease: target.lease, targetProofs: proofs,
+        kind: 'fork', op: 'op-copy' as Id, ...(abandoned && { abandoned }), targetStore: target.store, targetLease: target.lease, targetProofs: proofs,
         targetProfile: 'new-profile' as Id, targetLocator: destination, targetAnchor: CONFIRMED_ANCHOR,
         targetRun: 'new-run' as Id, targetEpoch: '1' as U64,
       } : selection === 'move' ? {
@@ -366,6 +367,27 @@ describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sql
       const interaction = take(await facade.bindInteraction(stale.id, b))
       destination = sha256('changed')
       expect((await facade.approve(stale.id, interaction, b)).ok).toBe(false)
+      const first = take(await facade.propose(change, b))
+      const firstToken = take(await facade.approve(first.id, take(await facade.bindInteraction(first.id, b)), b))
+      const failedRequest = 'fork-interrupted' as Id
+      const db = new DatabaseSync(paths.database)
+      try {
+        db.exec("CREATE TRIGGER pause BEFORE INSERT ON commits BEGIN SELECT RAISE(ABORT,'pause'); END")
+        expect((await facade.submit(first.id, firstToken, failedRequest, b)).ok).toBe(false)
+      } finally { db.exec('DROP TRIGGER IF EXISTS pause'); db.close() }
+      const reserved = take(target.store.identity.binding('new-profile' as Id))
+      expect(reserved?.phase).toBe('reserved')
+      await target.store.dispose()
+      target = await openStore('store-new', paths.directory, paths.identityDirectory, proofs)
+      expect(take(target.store.receipt(target.lease, agent, failedRequest))).toBeNull()
+      expect(take(target.store.commitRecord(target.lease, failedRequest))).toBeNull()
+      expect((await facade.submit(first.id, firstToken, failedRequest, b)).ok).toBe(false)
+      abandoned = { actor: agent, request: failedRequest, digest: sha256('unrelated') }
+      const wrong = take(await facade.propose(change, b))
+      const wrongToken = take(await facade.approve(wrong.id, take(await facade.bindInteraction(wrong.id, b)), b))
+      expect(await facade.submit(wrong.id, wrongToken, 'wrong' as Id, b)).toMatchObject({ error: { code: 'profile-copy-conflict' } })
+      expect(take(target.store.identity.binding('new-profile' as Id))).toEqual(reserved)
+      abandoned = { ...abandoned, digest: first.digest }
       for (const item of [change, { kind: 'rebind' as const, selection: 'move' as Opaque }]) {
         const plan = take(await facade.propose(item, b))
         const token = take(await facade.approve(plan.id, take(await facade.bindInteraction(plan.id, b)), b))

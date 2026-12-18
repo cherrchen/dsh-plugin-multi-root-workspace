@@ -12,6 +12,7 @@ import { resolveResourcePolicy } from './resource-policy.mjs'
 const runner = fileURLToPath(new URL('./windows-job-runner.ps1', import.meta.url))
 
 export async function runWindowsJob(command, args, options = {}) {
+  if (options.signal?.aborted) throw new Error(command + ' interrupted by cancelled')
   const directory = mkdtempSync(join(tmpdir(), 'dsh-job-'))
   const request = join(directory, 'request.json')
   const resultPath = join(directory, 'result.json')
@@ -26,11 +27,20 @@ export async function runWindowsJob(command, args, options = {}) {
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runner, request], { stdio: options.stdio ?? 'inherit', windowsHide: true })
   options.onSpawn?.(child)
   let interrupted
-  const onAbort = () => { interrupted = 'cancelled'; void child.kill('SIGTERM') }
+  // Keep the supervisor alive across CreateProcess -> Assign -> Resume. Killing
+  // it here could strand a suspended process outside the Job.
+  let cancelError
+  const interrupt = reason => {
+    if (interrupted) return
+    interrupted = reason
+    try { writeFileSync(resultPath + '.cancel', reason, { flag: 'wx' }) }
+    catch (error) { cancelError = error }
+  }
+  const onAbort = () => interrupt('cancelled')
   if (options.signal?.aborted) onAbort()
   options.signal?.addEventListener('abort', onAbort, { once: true })
-  const onSigint = () => { interrupted = 'SIGINT'; void child.kill('SIGTERM') }
-  const onSigterm = () => { interrupted = 'SIGTERM'; void child.kill('SIGTERM') }
+  const onSigint = () => interrupt('SIGINT')
+  const onSigterm = () => interrupt('SIGTERM')
   process.once('SIGINT', onSigint)
   process.once('SIGTERM', onSigterm)
   let spawnError
@@ -40,7 +50,8 @@ export async function runWindowsJob(command, args, options = {}) {
     if (spawnError !== undefined) throw spawnError
     let runnerResult = {}
     try { runnerResult = JSON.parse(readFileSync(resultPath, 'utf8')) } catch { /* A missing structured result is a failed start below. */ }
-    if (interrupted) throw new Error(command + ' interrupted by ' + interrupted)
+    if (cancelError) throw cancelError
+    if (interrupted && runnerResult.cleanupVerified === true) throw new Error(command + ' interrupted by ' + interrupted)
     if (runnerResult.started !== true || !Number.isInteger(runnerResult.ownedPid) || runnerResult.ownedPid <= 0) {
       const error = new Error(runnerResult.startError ?? 'Windows child did not start')
       error.startFailure = true

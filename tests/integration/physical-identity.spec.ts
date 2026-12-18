@@ -395,6 +395,16 @@ describe('physical identity', () => {
       expect(unwrap(world.identity.compareAnchor(held, held.anchor))).toBe('same')
       mkdirSync(join(path, 'child'))
       expect(world.identity.resolve(unwrap(world.identity.beneath(held, relative('child'))))).toBe(join(path, 'child'))
+      const child = world.bind(join(path, 'child'))
+      const pinnedChild = unwrap(await world.identity.pin(child, budget))
+      try {
+        chmodSync(path, 0o000)
+        expect(await world.identity.pin(child, budget)).toMatchObject({ error: { code: 'identity-unverified' } })
+        expect(unwrap(world.identity.compareAnchor(pinnedChild, pinnedChild.anchor))).toBe('unprovable')
+      } finally {
+        chmodSync(path, 0o700)
+        await pinnedChild.dispose()
+      }
       renameSync(path, path + '-old')
       expect(unwrap(world.identity.compareAnchor(held, held.anchor))).toBe('missing')
       mkdirSync(path)

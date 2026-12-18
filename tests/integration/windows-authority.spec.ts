@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { linkSync, unlinkSync, mkdirSync, renameSync, symlinkSync } from 'node:fs'
+import { lstatSync, rmdirSync, linkSync, unlinkSync, mkdirSync, renameSync, symlinkSync } from 'node:fs'
 import { windowsNative } from '../../packages/adapters/src/platform/windows.ts'
 import { describe, expect, it } from 'vitest'
 import { createPhysicalIdentity, createPlatformLeaseProvider, prepareProtectedStore, readInstallKey, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
@@ -107,6 +107,13 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
       const other = value(await physical.pin(ref, f.budget))
       try { expect(value(physical.compareAnchor(other, recorded))).toBe('changed') }
       finally { await other.dispose() }
+      const removed = other.anchor
+      rmdirSync(path)
+      expect((await physical.pin(ref, f.budget)).ok).toBe(false)
+      mkdirSync(path)
+      const recreated = value(await physical.pin(ref, f.budget))
+      try { expect(value(physical.compareAnchor(recreated, removed))).toBe('changed') }
+      finally { await recreated.dispose() }
     } finally { f.dispose() }
   })
 
@@ -177,6 +184,14 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
           const db = value(await openSqliteStore({ ...paths, store: f.store, resolveProof: () => undefined }))
           try {
             expect(value(await db.recover(lease, f.budget)).gen).toBe(gen)
+            value(db.identity.highWater(f.store))
+            for (const file of [paths.identityDatabase, paths.database]) {
+              for (const suffix of ['-wal', '-shm']) {
+                const sidecar = lstatSync(file + suffix)
+                expect(sidecar.isFile()).toBe(true)
+                expect(sidecar.nlink).toBe(1)
+              }
+            }
             expect(value(verifyProtectedStore(paths))).toBe(true)
           } finally { await db.dispose() }
         } finally { await lease.dispose() }

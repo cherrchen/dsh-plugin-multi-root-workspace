@@ -168,6 +168,16 @@ export function runStageExit(root = process.cwd(), options = {}) {
     entries: runtime.obligations,
   }
 
+  // Registrations constrain the named jobs. Only the corresponding native
+  // runner can produce observations for its platform.
+  const native = plan?.stages?.[stage]?.nativeObservations
+  if (Array.isArray(native)) {
+    result.nativeRegistration = {
+      certification: false,
+      required: Object.fromEntries(['linux', 'darwin', 'win32'].map(platform =>
+        [platform, native.filter(row => Array.isArray(row?.platforms) && row.platforms.includes(platform)).length])),
+    }
+  }
   const evidence = evidenceStatus(root)
   for (const error of evidence.errors) issue('acceptance evidence: ' + error)
   result.acceptanceEvidence = { ...evidence, cases: evidence.cases ?? result.migration.cases }

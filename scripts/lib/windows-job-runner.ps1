@@ -286,10 +286,17 @@ $survivors = @()
 $started = $false
 $cleanupVerified = $false
 $exited = $false
+$cancelPath = $request.resultPath + '.cancel'
 function Write-RunnerResult {
-  $json = @{ started = $started; cleanupVerified = $cleanupVerified; timedOut = ($started -and -not $exited); startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress
+  $json = @{ started = $started; cleanupVerified = $cleanupVerified; timedOut = ($started -and -not $exited -and ![IO.File]::Exists($cancelPath)); startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress
   # Windows PowerShell's Set-Content -Encoding UTF8 prefixes a BOM that JSON.parse rejects.
   [IO.File]::WriteAllText($request.resultPath, $json)
+}
+if ([IO.File]::Exists($cancelPath)) {
+  # No child was created. Acknowledge only after deciding never to start it.
+  $cleanupVerified = $true
+  Write-RunnerResult
+  exit 1
 }
 try {
   # The job exists before any child code can execute. Assignment precedes resume.
@@ -299,8 +306,10 @@ try {
   $threadHandle = $info.Thread
   [DshJob]::Assign($job, $processHandle)
   $owned.Add($processHandle, $info.ProcessId)
-  [DshJob]::Resume($threadHandle)
-  $started = $true
+  if (![IO.File]::Exists($cancelPath)) {
+    [DshJob]::Resume($threadHandle)
+    $started = $true
+  }
   Write-RunnerResult
   [DshJob]::CloseThread($threadHandle)
   $threadHandle = [IntPtr]::Zero
@@ -309,6 +318,7 @@ try {
   $exited = $false
   do {
     $owned.Refresh($job)
+    if (!$started -or [IO.File]::Exists($cancelPath)) { break }
     $remaining = [int]($deadline - [DateTime]::UtcNow).TotalMilliseconds
     if ($remaining -le 0) { break }
     if ([DshJob]::Wait($processHandle, [Math]::Min(250, $remaining))) { $exited = $true; break }

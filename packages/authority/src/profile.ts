@@ -483,7 +483,7 @@ function mapIdentityError(error: Readonly<{ code: string; message: string }>, co
  * @param input - source and target Stores, identities, availability attestation and optional confirmation.
  * @returns the copied selection, binding and verified state digest, or a denial.
  */
-export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStore['mutate'], commit?: ProfileCommit): Promise<Result<ProfileCopyOutcome>> {
+export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStore['mutate'], commit?: ProfileCommit, abandoned?: ProfileCommit): Promise<Result<ProfileCopyOutcome>> {
   if (!isNonEmptyText(input.op)) return fail('invalid-profile-operation', 'a copy needs a non-empty lossless operation id')
   if (!isNonEmptyText(input.profile)) return fail('invalid-profile-operation', 'a copy needs a non-empty source profile id')
   if (!isNonEmptyText(input.targetProfile)) return fail('invalid-profile-operation', 'a copy needs a non-empty target profile id')
@@ -704,8 +704,25 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
   const accessDowngraded = !confirmed && copied.some(member => member.sourceAccess !== 'read-only')
 
   const reservation = copyReservation(input.op, input.targetEpoch, selectionDigest, expectedDigest, commit)
-  if (targetMeta.value.rev !== '0' || (reservedBinding && reservedBinding.operation !== reservation)) {
+  const expectedReservation = abandoned
+    ? copyReservation(input.op, input.targetEpoch, selectionDigest, expectedDigest, abandoned)
+    : reservation
+  if (targetMeta.value.rev !== '0' || (reservedBinding && reservedBinding.operation !== expectedReservation)) {
     return fail('profile-copy-conflict', 'a committed copy requires receipt recovery; a changed reservation cannot be reused')
+  }
+
+  if (abandoned) {
+    if (!reservedBinding || !confirmed || !commit || !write || commit.actor !== abandoned.actor ||
+      commit.request === abandoned.request || commit.digest === abandoned.digest) {
+      return fail('profile-copy-conflict', 'replacing a fork reservation requires a fresh confirmation from the same actor')
+    }
+    const ledger = input.targetStore.commitRecord(input.targetLease, abandoned.request)
+    if (!ledger.ok) return ledger
+    const receipt = input.targetStore.receipt(input.targetLease, abandoned.actor, abandoned.request)
+    if (!receipt.ok) return receipt
+    if (ledger.value || receipt.value) return fail('profile-copy-conflict', 'a committed fork requires receipt recovery')
+    const water = await verifyHighWater({ store: input.targetStore, lease: input.targetLease })
+    if (!water.ok) return water
   }
 
   // Reserve the new Profile identity before writing any row.
@@ -758,6 +775,13 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
       return fail('profile-copy-conflict', `the target Store already holds different rows: ${existingCheck.message}`, { scope: 'operation' })
     }
   } else {
+    // Only an unchanged, empty target may exchange the old reservation. Recheck
+    // the exact Index row after all reads, including the high-water check.
+    if (abandoned) {
+      const updated = identity.update({ ...reservedBinding, operation: reservation }, reservedBinding)
+      if (!updated.ok) return updated
+      reservedBinding = updated.value
+    }
     const written = await (write ?? input.targetStore.mutate.bind(input.targetStore))<null>(input.targetLease, targetMeta.value.gen, (tx) => {
       const differing = plans.find(plan => tx.readAggregates(plan.key).length > 0 || tx.readRemoteGrants(plan.key).length > 0)
       if (differing !== undefined) {

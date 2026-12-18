@@ -13,8 +13,12 @@ assert.ok(['linux', 'darwin', 'win32'].includes(process.platform))
 const report = JSON.parse(readFileSync(process.platform === 'win32' ? 'runtime-results/windows.json' : 'runtime-results/posix.json', 'utf8'))
 assert.equal(report.success, true)
 const lifecycle = report.testResults.find(suite => suite.name.replaceAll('\\', '/').endsWith('/tests/engineering/process-lifecycle.spec.ts'))
-for (const outcome of [0, 7, 124, 'timeout']) {
-  const title = 'independently observes descendant cleanup after ' + outcome
+const lifecycleTitles = [
+  ...[0, 7, 124, 'timeout'].map(outcome => 'independently observes descendant cleanup after ' + outcome),
+  'acknowledges cancellation during startup without leaving an owned process',
+  'reaps nested descendants after cancellation',
+]
+for (const title of lifecycleTitles) {
   assert.deepEqual(lifecycle?.assertionResults.filter(test => test.title === title).map(test => test.status), ['passed'], title)
 }
 const registry = JSON.parse(readFileSync('scripts/acceptance/stage-6.json', 'utf8'))
@@ -33,5 +37,5 @@ for (const { obligation, testFile, title } of required) {
 // An observation can support one clause without satisfying the full case.
 writeFileSync('runtime-results/native-observations.json', JSON.stringify({
   commit, tree, runtime: JSON.parse(runtime), run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
-  observedAt: new Date().toISOString(), certification: false, observations: required,
+  observedAt: new Date().toISOString(), certification: false, observations: required, lifecycleTitles,
 }, null, 2))

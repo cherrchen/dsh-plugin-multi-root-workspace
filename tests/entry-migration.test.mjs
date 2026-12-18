@@ -370,6 +370,7 @@ test('explicit S6-2 stage exit passes only with due work, runtime obligations an
   assert.equal(result.runtimeObligations.failed, 0)
   assert.equal(result.runtimeObligations.tests, 1)
   assert.equal(result.runtimeObligations.passedTests, 1)
+  assert.deepEqual(result.nativeRegistration, { certification: false, required: { linux: 17, darwin: 16, win32: 10 } })
   assert.equal(result.runtimeObligations.entries[0].id, 'RT-PROCESS-01')
   assert.equal(result.runtimeObligations.entries[0].status, 'passed')
   assert.equal(result.due.mappings.pending, 0)

@@ -47,7 +47,7 @@ Lead 负责公共端口、数据模型、事务与协议合同、工作包依赖
 
 1. **adapters 外部依赖声明**：POSIX Store 写 Lease 必须使用内核 `flock`。私有 `adapters` 包需要引用仓库既有固定版本 `@deepseek-ai/node-addon-system@0.1.2`（根包已有 optional peer 与开发 pin，`src/registry-lease.ts` 已在使用），仅用于 `packages/adapters/src/platform/`。这是依赖声明对齐，不引入新外部依赖、不改变公共 exports 或发布面：`workspace-boundaries.json` 为 adapters 增加 `externalDependencies` 字段，`check-workspace` 校验其精确等于根 pin，`pnpm-lock.yaml` 同步 importer。Koffi 仍遵循“宿主提供、不进入包依赖”的既有规则，由 adapters 内部按宿主路径惰性加载。
 2. **distribution 环境分类**：S6-0 将空边界 `distribution` 标为 `universal`；S6-2 的 `bootstrap`/`launcher` 组合根实际引入 node-only 的 adapters/authority，故 `workspace-boundaries.json` 将其环境修正为 `node`（`check-workspace`/测试同步）。`client` 仍为空边界；S6-4/6 实现浏览器入口时按“按环境分图”重新拆分，不在本阶段提前实现。
-3. **本机测试环境限制**：本次实施会话的进程受 Seatbelt 限制（`sandbox_check(self)≠0`），子进程继承受限状态，嵌套 `sandbox-exec` 被拒绝。因此严格 peer 认证的正向同用户非受限进程路径在本会话只能标记 `NOT_RUN`，负向的受限进程拒绝路径可真实执行；跨进程功能测试使用显式 `allowRestricted: true` 的非严格模式并单独标注，不构成平台支持或严格认证声明。真实严格正路径在未受限的 CI/终端环境中执行。
+3. **本机测试环境限制**：原候选实施会话的进程受 Seatbelt 限制（`sandbox_check(self)≠0`），子进程继承受限状态，嵌套 `sandbox-exec` 被拒绝。因此严格 peer 认证的正向同用户非受限进程路径在原会话标记 `NOT_RUN`，负向的受限进程拒绝路径可真实执行；跨进程功能测试使用显式 `allowRestricted: true` 的非严格模式并单独标注，不构成平台支持或严格认证声明。接续阶段由专用 CI 在对应平台执行严格正例。
 
 ### S6-2-PRE
 
@@ -62,7 +62,7 @@ Lead 负责公共端口、数据模型、事务与协议合同、工作包依赖
 
 ### S6-2B Authority Core
 
-实现 Owner：争用 Store 内核 Lease、恢复并推进 gen/rev、单写者打开 SQLite、Store 顺序器与 Workspace FIFO、多键有序预订、计划生成与摘要、绑定确认凭证、一次性消费、commit/receipt、重放与请求冲突、旧代 `authority-changed`、结果未知查回执。刷新只重算分类与发布、不写库；变更在 Owner 事务内重读最新成员与拒绝边界、重分类、复核确认与限制后提交。实现 Root/Membership/Grant/RemoteGrant 的实际读写与三态授权语义；保留 `WorkspaceKey` 原始拼写与同物理根跨 Workspace 的独立 grant/incarnation。实现 host_run 登记、退役、风险域与 barrier/blocked/resume 的 Authority 侧顺序，以及 `admit` 准入判定、代际与配额校验；随交付提供执行层所需端口，不实现执行入口。当前风险域支持整域登记、变更与整域退役：任何缩域/移除路由/缩小使用范围以 `retirement-required` 要求整域退役封印，尚不支持部分缩域/部分退役与已退役域版本高水位保留（S6-2 限制）；ordered-only 域无本地受限路由，退役不要求本地路由封印，仅受调用/barrier 顺序约束。实现接管后的恢复：以接管时仍在库的 grant incarnation 标识待恢复范围（含 `inherit`），restore 计划保存规范选择清单并绑定新 gen/最新 rev，确认消费后才允许重新准入；不复活已撤销授权，不转移旧 PTY 归属。严格遵循 ADR-0081 admission-based revocation：不恢复逐步骤准入、单槽执行锁或等待已准入 I/O。
+实现 Owner：争用 Store 内核 Lease、恢复并推进 gen/rev、单写者打开 SQLite、Store 顺序器与 Workspace FIFO、多键有序预订、计划生成与摘要、绑定确认凭证、一次性消费、commit/receipt、重放与请求冲突、旧代 `authority-changed`、结果未知查回执。刷新只重算分类与发布、不写库；变更在 Owner 事务内重读最新成员与拒绝边界、重分类、复核确认与限制后提交。实现 Root/Membership/Grant/RemoteGrant 的实际读写与三态授权语义；保留 `WorkspaceKey` 原始拼写与同物理根跨 Workspace 的独立 grant/incarnation。实现 host_run 登记、退役、风险域与 barrier/blocked/resume 的 Authority 侧顺序，以及 `admit` 准入判定、代际与配额校验；随交付提供执行层所需端口，不实现执行入口。风险域已支持部分缩域与退役，逐项核对撤销封印、隔离剩余域并保留版本高水位。ordered-only 域无本地受限路由，退役不要求本地路由封印，仅受调用/barrier 顺序约束。实现接管后的恢复：以接管时仍在库的 grant incarnation 标识待恢复范围（含 `inherit`），restore 计划保存规范选择清单并绑定新 gen/最新 rev，确认消费后才允许重新准入；不复活已撤销授权，不转移旧 PTY 归属。严格遵循 ADR-0081 admission-based revocation：不恢复逐步骤准入、单槽执行锁或等待已准入 I/O。
 
 ### S6-2C IPC & Follower
 
@@ -115,7 +115,7 @@ POSIX 以受信目录 fd 和专用子进程固定 `umask 077`，逐段创建和�
 ## 风险与回滚
 
 - **2026-12-18 接续。** 上述执行记录描述原候选。交接点为 `034c64b3`，专用运行 49782503939 三平台通过。后续运行 50245273138 验证了 `7aa636a8` 的 Windows 受限令牌、junction、大小写和 USN 变化，以及 Linux 独立命名空间重挂与重复 UUID 拒绝。支持范围见[架构说明](../../architecture/authority-storage.md)。
-- **本轮复核。** 独立 Lease、SQLite 与 Index 共用保护创建，按平台检查实际驱动的 sidecar。部分缩域、部分退役和重加版本需跨重启验证。Profile 预留、接收库确认消费、回执和 Index 发布分步恢复。反迁移单独确认，写出旧格式的外部动作不能由 Store 回执代证。
+- **本轮复核。** 独立 Lease、SQLite 与 Index 共用保护创建，按平台检查实际驱动的 sidecar。已验证部分退役后的剩余域隔离、重启与旧版本拒绝。Profile 预留、接收库确认消费、回执和 Index 发布分步恢复。Fork 提交前中断需在原预留下重新确认。Windows 受监督子进程在恢复执行前加入 Job，取消由监督进程负责清理。反迁移单独确认，写出旧格式的外部动作不能由 Store 回执代证。
 - **退出。** 复核共享核心授权分组随迁、完整四组覆盖率、显式阶段退出、原生附件与同提交 CI。维持原门槛、基线和后续阶段映射。独立断言观察与正式认证分开登记。
 - **回滚。** 不切换生产入口，不以数据库旧副本回退。限当前 feature 分支，待维护者审查，不关闭 S6-2、不启动 S6-3、不发布。
 

@@ -10,7 +10,7 @@ import { copyProfile, planProfileCopy, profileReservation, transitionProfileBind
 
 /** Supplied by the local management port. Neither handles nor evidence come from IPC. */
 export type ProfileOperation =
-  | ({ kind: 'fork'; targetProofs: LocalReferenceTable<PlanExecution> } &
+  | ({ kind: 'fork'; abandoned?: ProfileCommit; targetProofs: LocalReferenceTable<PlanExecution> } &
     Omit<ProfileCopyInput, 'profile' | 'sourceStore' | 'sourceLease' | 'sourceBudget' | 'targetBudget' | 'confirmation'>)
   | { kind: 'rename' | 'rebind'; op: Id; continuity: Omit<ProfileContinuityPlan, 'token' | 'plan'> }
 
@@ -41,12 +41,14 @@ export function prepareProfileOperation(
     const selected = planProfileCopy({ ...operation, ...common, targetStore: store.store })
     if (!selected.ok) return selected
     const { sourceRevision, selectionDigest } = selected.value
-    evidence = { sourceRevision, selectionDigest, targetRun: operation.targetRun, targetEpoch: operation.targetEpoch }
+    const abandoned = operation.abandoned ? { ...operation.abandoned } : undefined
+    evidence = { sourceRevision, selectionDigest, targetRun: operation.targetRun, targetEpoch: operation.targetEpoch,
+      ...(abandoned && { abandoned }) }
     summary.push(operation.targetProfile, selectionDigest, String(selected.value.selected.length), sourceRevision)
     run = (plan, token, write, commit) => copyProfile({
       ...operation, ...common, sourceBudget: budget, targetBudget: budget,
       confirmation: { plan, token, sourceRev: sourceRevision, selectionDigest },
-    }, write, commit)
+    }, write, commit, abandoned)
   } else {
     const continuity = { ...operation.continuity }
     evidence = previous ? { continuity, previous } : continuity
