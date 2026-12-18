@@ -31,6 +31,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { currentSessionIdOf, subscribeSessions, subscribeCurrentSession } from '../compat/client-session.ts'
 import { nativeTreeRenderer } from '../compat/files-tree.ts'
+import { directoryFlowRenderer } from '../compat/directory-browser.ts'
 import { createPanelClient, type PanelClient } from './panel-client.ts'
 import { createWorktreeClient } from './worktree-client.ts'
 import { WorktreePrompt } from './WorktreePrompt.tsx'
@@ -175,11 +176,9 @@ export function apply(ctx: ClientContext): void {
   // its dialog, and the menu entry is disabled while no footer owner exists
   // (ADR-0038). RootSwitcher deliberately keeps its own local dialog.
   const dialogController = createWorkspaceFoldersDialogController()
-  const pickDirectory = async (): Promise<string | null> => {
-    // Read per call, as before: the picker belongs to the surface and may be
-    // composed or replaced independently of this apply lifetime.
+  const pickDirectory = async (): Promise<string | null | undefined> => {
     const workspace = readService<UiWorkspaceClient>(ctx, 'uiWorkspace')
-    if (workspace?.pickDirectory === undefined) return null
+    if (workspace?.pickDirectory === undefined) return undefined
     return await workspace.pickDirectory()
   }
   // The selection field moved between supported releases; the probe lives in
@@ -310,12 +309,16 @@ export function apply(ctx: ClientContext): void {
     // lets the trigger render its rail form when the sidebar collapses.
   }, owner => {
     const wide = (owner as { readonly wide?: boolean } | undefined)?.wide
+    const renderDirectoryBrowser = directoryFlowRenderer(
+      (owner as { readonly renderFactorySlot?: unknown } | undefined)?.renderFactorySlot,
+    )
     return createElement(WorkspaceFoldersAction, {
       ...dialogDeps,
       sessionId,
       dialogController,
       dialogOwner: true,
       ...(wide === undefined ? {} : { wide }),
+      ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
     })
   }))
   // Optional and purely additive: the New Session hero row's options slot
@@ -337,12 +340,14 @@ export function apply(ctx: ClientContext): void {
       id: HERO_SLOT_ID,
       order: HERO_ORDER,
       locale: NS,
-    }, function HeroOptionsOccupant(props: { readonly sessionId: string }) {
+    }, function HeroOptionsOccupant(props: { readonly sessionId: string; readonly renderFactorySlot?: unknown }) {
       const composedSessionId = props.sessionId
       const readSession = useCallback(() => composedSessionId, [composedSessionId])
+      const renderDirectoryBrowser = directoryFlowRenderer(props.renderFactorySlot)
       return createElement(HeroWorkspaceEntry, {
         ...dialogDeps,
         sessionId: readSession,
+        ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
       })
     })
   })
@@ -381,9 +386,24 @@ export function apply(ctx: ClientContext): void {
     // takeover effect — which keys on the selection, not the wrapper —
     // never restarts because of it. `undefined` means the fork cannot mount.
     const filesTree = createFilesTreeSurface(props, filesTreeT, filesTreeDeps)
+    const renderFactorySlot = (props as { readonly renderFactorySlot?: unknown } | undefined)?.renderFactorySlot
+    const renderDirectoryBrowser = directoryFlowRenderer(renderFactorySlot)
     return absolutePath === undefined
-      ? createElement(WorkspaceFoldersAction, { ...dialogDeps, sessionId: paneSessionId, compact: true })
-      : createElement(RootSwitcher, { ...dialogDeps, primaryPath: absolutePath, sessionId: paneSessionId, openInApp: openInApp?.adapter, filesTree, nativeTree: nativeTreeRenderer((props as { renderFactorySlot?: unknown }).renderFactorySlot) })
+      ? createElement(WorkspaceFoldersAction, {
+        ...dialogDeps,
+        sessionId: paneSessionId,
+        compact: true,
+        ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
+      })
+      : createElement(RootSwitcher, {
+        ...dialogDeps,
+        primaryPath: absolutePath,
+        sessionId: paneSessionId,
+        openInApp: openInApp?.adapter,
+        filesTree,
+        nativeTree: nativeTreeRenderer(renderFactorySlot),
+        ...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser }),
+      })
   }))
   // Optional: the document preview's navigator seat exists only on runtimes
   // whose `ui-sidebar-files` draws the Folder-toggle tree (0.2.2-alpha.3+);
