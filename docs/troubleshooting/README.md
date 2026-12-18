@@ -23,6 +23,7 @@ English: [README.en.md](./README.en.md)
 - [面板报"无法连接到 dsh 主进程"（HTTP 405）](./panel-channel-http-405.md) — 通道注册被 cordis 服务解析静默吞掉的根因与修复。
 - [登记远端目录报 `NO_CIPHER_MATCH`](./ssh-stream-cipher-boringssl.md) — Electron/BoringSSL 不实现上游固定的 GCM-PSK 套件，Host 在本地创建 TLS 上下文时失败；插件在两端追加 ChaCha20-PSK fallback。
 - [面板 SSH 区块只显示“操作失败。”](./ssh-panel-operation-failed.md) — Schemastery volatile 字段泄漏成 `custodyMode` 对象，导致整个远端视图解析失败。
+- [面板「添加附属工作区」只报“操作失败。”](./folder-add-operation-failed.md) — 宿主组合只装了 `browse` 目录选择后端，`uiWorkspace.pickDirectory()` 必然以 `directory-picker/unavailable` 拒绝；添加流程改为桌面壳桥优先。
 - [根目录登记被另一个 DSH 进程占用](./registry-owned-by-another-process.md) — 两进程共用 `$DSH_HOME` 时的 fail-closed lease 与接管方式。
 - [DSH 版本不在支持矩阵上](./unsupported-dsh-release.md) — `unsupported` / `mixed` / `incomplete` 三种判定、provider 不启动的原因，以及人工提升新版本的流程。
 - [安装停在构建授权](./install-stops-at-build-approval.md) — GitHub 源码安装（或 `0.1.20` 及更早版本的 npm / tarball 安装）因构建脚本被 pnpm 拦下而失败，以及那一次 `allowBuilds` 表态怎么回；`0.1.21` 起 npm / tarball 不再需要。

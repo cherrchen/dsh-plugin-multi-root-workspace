@@ -762,6 +762,28 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/picked' } }) })
   })
 
+  it('opens the desktop shell chooser when the page carries its bridge', async () => {
+    // The desktop composition can serve only the `browse` picker backend, and
+    // `uiWorkspace.pickDirectory()` needs the `native` capability; the shell's
+    // own preload bridge is the seam that keeps working there.
+    const bridge = { pick: vi.fn(async () => '/repos/from-bridge') }
+    ;(globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__ = bridge
+    try {
+      const harness = mount()
+      renderPanel(harness)
+      fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+      await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+      const dialog = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+      expect(bridge.pick).toHaveBeenCalledTimes(1)
+      fireEvent.click(within(dialog).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+      await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/from-bridge' } }) })
+    } finally {
+      delete (globalThis as unknown as { __DSH_DIRECTORY_PICKER__?: unknown }).__DSH_DIRECTORY_PICKER__
+    }
+  })
+
   it('shows No active session and does not call the host when there is no current session', async () => {
     const harness = mount()
     harness.setSession(undefined)

@@ -176,8 +176,12 @@ export function apply(ctx: ClientContext): void {
   // (ADR-0038). RootSwitcher deliberately keeps its own local dialog.
   const dialogController = createWorkspaceFoldersDialogController()
   const pickDirectory = async (): Promise<string | null> => {
-    // Read per call, as before: the picker belongs to the surface and may be
-    // composed or replaced independently of this apply lifetime.
+    // The desktop shell's own chooser comes first; the picker Remote is the
+    // fallback for a page without it (see `desktopDirectoryChooser`). Read per
+    // call, as before: the picker belongs to the surface and may be composed
+    // or replaced independently of this apply lifetime.
+    const chooser = desktopDirectoryChooser()
+    if (chooser !== undefined) return await chooser.pick()
     const workspace = readService<UiWorkspaceClient>(ctx, 'uiWorkspace')
     if (workspace?.pickDirectory === undefined) return null
     return await workspace.pickDirectory()
@@ -462,6 +466,41 @@ function readBrowserStorage(): Storage | undefined {
 function readService<T>(ctx: ClientContext, name: string): T | undefined {
   const reader = ctx as unknown as { get(key: string): unknown }
   return reader.get(name) as T | undefined
+}
+
+/**
+ * The desktop shell's own directory chooser, when this page runs inside it.
+ *
+ * DSH Desktop's main window preloads this bridge (one `ipcRenderer.invoke` of
+ * Electron's `dialog.showOpenDialog` with `openDirectory`), and upstream's own
+ * native directory flow prefers it over the picker Remote for the reasons this
+ * plugin needs it too: the bridge asks the window's parent process, so it needs
+ * no chooser binary on the host, and it is the only seam that works under a
+ * composition whose picker backend serves only the `browse` primitives —
+ * `ctx.uiWorkspace.pickDirectory()` is a `directoryPicker.pick` Remote that
+ * requires the `native` capability and rejects with
+ * `directory-picker/unavailable` there. That rejection reaches the panel as a
+ * plain `Error`, so the alert could only say "operation failed" without naming
+ * the cause.
+ */
+interface DesktopDirectoryChooser {
+  /**
+   * Open the shell's directory chooser.
+   * @returns the chosen absolute path, or `null` when the operator cancels.
+   */
+  pick(): Promise<string | null>
+}
+
+/**
+ * Read the desktop shell's directory-chooser bridge from the page.
+ * @returns the bridge, or `undefined` on a page that has none (a plain browser
+ *   or a non-desktop host), where the composed picker Remote is the only seam.
+ */
+function desktopDirectoryChooser(): DesktopDirectoryChooser | undefined {
+  const bridge = (globalThis as typeof globalThis & { __DSH_DIRECTORY_PICKER__?: { pick?: unknown } })
+    .__DSH_DIRECTORY_PICKER__
+  if (bridge === undefined || typeof bridge.pick !== 'function') return undefined
+  return bridge as DesktopDirectoryChooser
 }
 
 export type { PanelClient, Translate }
