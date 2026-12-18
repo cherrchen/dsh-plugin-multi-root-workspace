@@ -1499,6 +1499,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
   }
 
+  function persistOrder(tx: RegistryTransaction, ordered: readonly Membership[]): void {
+    ordered.forEach((member, position) => {
+      if (member.position !== position) tx.putMembership({ ...member, position })
+    })
+  }
+
   function executeMutation(
     tx: RegistryTransaction,
     ctx: { mutation: MutationPlan; record: PlanRecord; key: Key; observations: ReadonlyMap<Id, RootObservation> },
@@ -1562,6 +1568,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           tx.putGrant(grant)
           return ok({ summary: ['revived ' + mutation.candidatePath, 'access=' + mutation.access] })
         }
+        // Earlier removals can leave gaps, so length alone is not a free position.
+        persistOrder(tx, aggregates.map(aggregate => aggregate.membership))
         const root: Root = { ref: mutation.rootId, anchor: verified }
         tx.putRoot({ root, proofKind: anchor.anchor.proofKind, physical: anchor.anchor })
         const membership: Membership = {
@@ -1644,9 +1652,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (edit.before !== null && !aggregates.some(candidate => candidate.membership.memberId === edit.before)) {
           return fail('not-found', 'the order anchor is not a registered member')
         }
-        const ordered = [...aggregates]
-          .sort((left, right) => left.membership.position - right.membership.position)
-          .map(candidate => candidate.membership)
+        const ordered = aggregates.map(candidate => candidate.membership)
         const movingIndex = ordered.findIndex(membership => membership.memberId === edit.member)
         if (movingIndex === -1) return fail('unknown-member', 'no registered root matches id "' + edit.member + '"')
         const moving = ordered[movingIndex]!
@@ -1657,10 +1663,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           if (insertAt === -1) return fail('not-found', 'the order anchor is not a registered member')
         }
         rest.splice(insertAt, 0, moving)
-        for (let index = 0; index < rest.length; index += 1) {
-          const current = rest[index]!
-          if (current.position !== index) tx.putMembership({ ...current, position: index })
-        }
+        persistOrder(tx, rest)
         return ok({ summary: ['order ' + edit.member] })
       }
       case 'restore': {

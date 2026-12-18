@@ -174,6 +174,26 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(view.rows).toEqual([])
   })
 
+  it.each(['removeRoot', 'revokeRoot'] as const)('appends after %s without changing surviving grants or order', async operation => {
+    const owner = await ownerHost(directory('primary'))
+    expectOk(await owner.register())
+    expectOk(await owner.bindOrigin())
+    const database = authorityStorePaths(hostRoot(owner), owner.profile.store).database
+    for (const name of ['a', 'b', 'c']) expectOk(await owner.addRoot(directory(name), 'read-write'))
+    const before = readRows(database)
+    const removed = before.members[operation === 'removeRoot' ? 0 : 1]!.m
+    expectOk(await owner[operation](removed))
+    expectOk(await owner.addRoot(directory('d'), 'read-only'))
+
+    const after = readRows(database)
+    const survivors = before.members.filter(row => row.m !== removed)
+    expect(after.members.slice(0, 2).map(row => row.m)).toEqual(survivors.map(row => row.m))
+    expect(after.members.map(row => row.position)).toEqual([0, 1, 2])
+    expect(after.grants.filter(row => row.m !== after.members[2]!.m)).toEqual(before.grants.filter(row => row.m !== removed))
+    expect(after.meta.rev).toBe(before.meta.rev + 2)
+    expect(after.commits).toBe(before.commits + 2)
+  })
+
   it('keeps independent grants for the same physical root across two WorkspaceKeys (VOR-04)', async () => {
     const primaryA = directory('primary-a')
     const primaryB = directory('primary-b')

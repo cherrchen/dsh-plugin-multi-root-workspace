@@ -46,6 +46,8 @@ date: 2026-12-16
 
 **写入与幂等。** 每个变更在 Store 顺序器中运行：读取最新快照与观察、在事务外固定物理锚、在事务内重新分类与复核限制、确认目标、生成规范计划与摘要；确认 token 一次性消费并与计划/Profile/Store/代际/操作/目标绑定。提交在同一 BEGIN IMMEDIATE 事务内重读并复核版本、授权、几何、受保护边界与风险域，写 `commits`、`consumption`、`receipt` 并 CAS 推进 rev；回执只存脱敏摘要与主体绑定。Owner 路径提交后再次提交同一已消费 token/请求返回 `capability-used`，按 request id 查询回执返回原回执；直接存储层请求幂等要求规范计划字节一致（含同一 incarnation），带新 incarnation 的再次提交返回 `request-conflict`。旧 generation、旧 lease 主体或旧 nonce 的请求返回 `authority-changed`/`lease-lost`，不写入。`refresh` 只重算分类与发布，不写数据库。
 
+**成员顺序。** 删除或撤销成员后，位置可能不连续。Owner 追加新成员时，在同一事务中按当前工作区的既有顺序依次编号，只更新位置发生变化的成员，再将新成员放到末尾。显式排序复用 `persistOrder`，保留原成员身份与授权代次。
+
 **恢复与越权防护。** 接管时新 Owner 恢复 Store 并在新 gen 下继续；未退役的旧 host_run 标为 `uncertain`，旧连接与旧确认凭证失效。旧代已授予而本代尚未恢复的授权不能直接写：restore 计划以接管时仍在库的 grant incarnation 作为待恢复范围（含可产生附加写的 `inherit`），把规范选择清单写入执行文档，经新一次确认消费后才重新准入；未选项保持锁定，已撤销或目标已变化返回 `revive-target-changed`。风险域登记以 CAS 推进版本；缩域或部分退役按实际移除的路由、版本和绑定校验封印，保留未退役域语义及已结束版本的高水位；ordered-only 域无本地受限路由，退役不要求本地路由封印。收紧提交需要匹配的 barrier 与 blocked 封印，生效期间影响键的准入被阻断，`resume` 依已记录提交或中止基线解除。本层只输出准入权利与拒绝边界，不执行具体 I/O。
 
 **迁移与 Profile。** 旧 JSON 以严格只读解码进入 `pending` 记录；导入前须有绑定源摘要的旧写者停止与受控安装证据，`mutate` 事务内导入本地/远端登记并复核摘要，损坏/重复项按索引与源摘要隔离且不部分导入；相同确认只在原摘要下幂等，旧 canonical-key 导入到原拼写并留空墓碑，已撤销授权不被旧副本复活；组合根经 `migrationSource` 提供受控来源。Owner 对 `migrate` 预留整个 Store，在提案、批准与提交时核对源和隔离证明，事务内重读导入行并复算摘要，同步封存、消费与写入回执。高水位以 `identity.sqlite` 中的 Store 绑定与 receipt 链判定，离群/冲突/quarantine 不被当作可回滚。Profile Copy/Rename/Rebind 提供绑定保留、最低权限筛选、连续性计划与旧 epoch 拒绝，由测试与后续 Host 装配调用。
