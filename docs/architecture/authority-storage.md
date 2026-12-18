@@ -15,7 +15,7 @@ date: 2026-12-16
 
 边界：
 
-- 本页记录已经实现且被真实 SQLite、内核 `flock`、Unix 域套接字与 Darwin 文件系统测试验证的结构；尚未接入现有生产入口。`src/` 现有运行时、根包发布 `exports`、DSH 兼容范围与默认关闭状态保持不变，直到 S6-3–S6-5 各自实现并验收。
+- 本页记录已经实现且被真实 SQLite、内核 `flock`、Unix 域套接字及 Darwin/Linux/Windows 平台原生测试验证的结构；尚未接入现有生产入口。`src/` 现有运行时、根包发布 `exports`、DSH 兼容范围与默认关闭状态保持不变，直到 S6-3–S6-5 各自实现并验收。
 - 实现遵循 ADR-0061（单写者代际 fencing）、ADR-0068（撤销）、ADR-0069（物理身份）、ADR-0071（迁移与回滚）、ADR-0081（准入式撤销，无逐步骤准入、单槽执行锁或等待全部已准入 I/O）与 ADR-0082（路径授权）；不修改冻结目标或历史 ADR 正文。
 - 本层不实现 DSH 执行入口、文件效果适配、PTY/进程围栏、Host 生命周期装配、远端业务或发布制品；这些义务保持未到期 `NOT_RUN`，见[阶段报告](../reports/2026-12-16-stage-6-authority-storage-acceptance.md)。
 - 内存端口与共享逻辑合同测试只证明判定与顺序，不构成 Authority、IPC 或平台运行证据；本页不产生 `SUPPORTED`、平台认证或 `certification: false` 以外的结论。
@@ -74,16 +74,16 @@ date: 2026-12-16
 - **幂等与证据保留限制。** Owner 提交后重复提交返回 `capability-used`，回执经 request id 查询获得；直接存储层幂等比较规范计划字节，含新 incarnation 的再次提交返回 `request-conflict`。Quarantine 保留采用关闭前后 DB/WAL/SHM 快照恢复，恢复写非原子，部分写失败可能损坏保留证据；测试覆盖正常隔离路径，未注入恢复写失败。
 - **回执查询范围。** 回执按 Store/Profile 内 request id 查询，同 Profile 的其他 Host 可在知道 request id 时查询同一 Store 的脱敏回执；回执不存凭证原文，提交 actor 仍记录在 commit 中。该范围需在 S6-4 Host 装配与后续认证中复核是否满足最小可见性。
 - **覆盖率分组。** Registry 与 Lease 对应源码按[验证门禁](../development/verification-gates.md)归入 core-auth，保留原生产文件与阈值。
-- **测试环境说明。** 组合根与集成测试在受限宿主使用显式 `allowRestricted: true` 模式与临时目录，只证明真实 SQLite/进程/Lease/IPC 行为，不构成严格认证或平台支持声明；测试支撑文件不是正式运行登记。
+- **测试环境说明。** 组合根与集成测试在本机受限宿主使用显式 `allowRestricted: true` 模式与临时目录，只证明真实 SQLite/进程/Lease/IPC 行为；专用 CI 在三平台以严格同用户模式运行并保留运行记录，两者都不构成产品认证。测试支撑文件不是正式运行登记。
 - **依赖对齐。** `adapters` 声明 `@deepseek-ai/node-addon-system@0.1.2` 仅用于平台 Lease；`distribution` 环境分类为 `node`。两者为有限工程 ALIGN，见[实施计划](../plans/active/2026-12-16-stage-6-authority-storage-plan.md)。
-- **已接受阶段与后续。** S6-2 候选实现需经独立复核与维护者验收后，才可能更新 `stage-6.json` 的已接受阶段并固定同提交 CI 证据；CI 结论以对应候选报告为准。运行证据登记 `acceptance:evidence`/`acceptance:matrix` 保持 `NOT_RUN` 与 `certification: false`。
+- **已接受阶段与后续。** 最终整改候选 `2276a1c6670396890003f09a47713aada4597e77` 的同提交 CI `50321420647` 与三平台 Authority Runtime `50321403758` 通过，证据见[最终整改验收补充报告](../reports/2026-12-18-stage-6-authority-final-remediation.md)。S6-2 仍待独立复核与维护者验收，`stage-6.json` 的 accepted 未改；运行证据登记 `acceptance:evidence`/`acceptance:matrix` 保持 `NOT_RUN` 与 `certification: false`。
 
 ## 代码与验证入口
 
 - 端口：[`packages/application/src/ports.ts`](../../packages/application/src/ports.ts)。
 - 存储：[`packages/adapters/src/sqlite.ts`](../../packages/adapters/src/sqlite.ts)；测试 [`tests/integration/sqlite-storage.spec.ts`](../../tests/integration/sqlite-storage.spec.ts)与 [`sqlite-recovery.spec.ts`](../../tests/integration/sqlite-recovery.spec.ts)。
 - 平台：[`packages/adapters/src/platform.ts`](../../packages/adapters/src/platform.ts)；测试 [`platform-lease.spec.ts`](../../tests/integration/platform-lease.spec.ts)、[`platform-creation.spec.ts`](../../tests/integration/platform-creation.spec.ts)、[`physical-identity.spec.ts`](../../tests/integration/physical-identity.spec.ts)。
-- IPC：[`packages/adapters/src/ipc.ts`](../../packages/adapters/src/ipc.ts)；测试 [`ipc-protocol.spec.ts`](../../tests/integration/ipc-protocol.spec.ts)与 [`ipc-peer-auth.spec.ts`](../../tests/integration/ipc-peer-auth.spec.ts)（12 条，其中严格正例 1 条在本机 `NOT_RUN`）。
+- IPC：[`packages/adapters/src/ipc.ts`](../../packages/adapters/src/ipc.ts)；测试 [`ipc-protocol.spec.ts`](../../tests/integration/ipc-protocol.spec.ts)与 [`ipc-peer-auth.spec.ts`](../../tests/integration/ipc-peer-auth.spec.ts)（12 条；严格正例 1 条在本机受限宿主 `NOT_RUN`，专用 CI 三平台通过）。
 - Authority：[`packages/authority/src/owner.ts`](../../packages/authority/src/owner.ts)、[`follower.ts`](../../packages/authority/src/follower.ts)；共享合同 [`tests/contracts/authority.spec.ts`](../../tests/contracts/authority.spec.ts)、真实适配集成 [`tests/integration/authority-owner.spec.ts`](../../tests/integration/authority-owner.spec.ts)、独立进程 [`tests/e2e/authority-process.e2e.ts`](../../tests/e2e/authority-process.e2e.ts)。
 - 迁移与 Profile：[`legacy-json.ts`](../../packages/authority/src/legacy-json.ts)、[`migration.ts`](../../packages/authority/src/migration.ts)、[`profile.ts`](../../packages/authority/src/profile.ts)；测试 [`tests/contracts/migration.spec.ts`](../../tests/contracts/migration.spec.ts)、[`tests/integration/migration.spec.ts`](../../tests/integration/migration.spec.ts)、[`profile-identity.spec.ts`](../../tests/integration/profile-identity.spec.ts)。
 - 组合根：[`packages/distribution/src/bootstrap.ts`](../../packages/distribution/src/bootstrap.ts)；测试 [`tests/integration/authority-facade.spec.ts`](../../tests/integration/authority-facade.spec.ts)。
