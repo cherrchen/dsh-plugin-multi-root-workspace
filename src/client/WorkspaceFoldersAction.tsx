@@ -346,7 +346,7 @@ function remoteCapabilityList(capabilities: RemoteCapabilitiesView, t: Translate
  * contract mismatch this split removes.
  */
 export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { onClose: () => void }): ReactNode {
-  const { panel, t } = props
+  const { panel, t, pickDirectory, renderDirectoryBrowser } = props
   const [state, setState] = useState<DialogState>({
     view: undefined,
     error: undefined,
@@ -361,6 +361,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    * picked/cancelled/error conversation.
    */
   const [pickerOpen, setPickerOpen] = useState(false)
+  /** Set while an async legacy `pickDirectory()` call is in flight. */
+  const [legacyPicking, setLegacyPicking] = useState(false)
   /** Manual absolute-path entry, opened when no usable picker is composed. */
   const [manualAdd, setManualAdd] = useState<{ readonly reason?: string } | undefined>(undefined)
   const [manualPath, setManualPath] = useState('')
@@ -402,6 +404,10 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const rootListRef = useRef<HTMLDivElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const requestEpoch = useRef(0)
+  /** Prevents concurrent legacy `pickDirectory()` invocations before React re-renders. */
+  const legacyPickingRef = useRef(false)
+  const sessionIdRef = useRef(props.sessionId)
+  sessionIdRef.current = props.sessionId
   /** Prevents a missing Factory's fallback effect from firing more than once per request. */
   const factoryMissing = useRef(false)
   /** Fences remote-section answers independently of roots answers. */
@@ -445,13 +451,14 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       list.style.removeProperty('--mrfw-root-row-height')
     }
   }, [state.view?.roots])
+  const picking = pickerOpen || legacyPicking
   const onDialogKeyDown = (event: ReactKeyboardEvent): void => {
     if (event.key === 'Escape') {
       // An open menu or the upgrade confirmation owns Escape: its own
       // listener closes just that layer, and this handler must not close the
       // dialog underneath it — the portaled dropdown and Modal bubble their
       // events through this dialog's React tree too.
-      if (menuFor !== undefined || addMenuOpen || addCandidate !== undefined || remoteWizard || pickerOpen || manualAdd !== undefined
+      if (menuFor !== undefined || addMenuOpen || addCandidate !== undefined || remoteWizard || picking || manualAdd !== undefined
         || upgradeFor !== undefined || cleanupFor !== undefined || sshDialog !== undefined || sshBindingsOpen) return
       event.stopPropagation()
       props.onClose()
@@ -463,7 +470,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     // React tree (like Escape above), and trapping here would yank focus to a
     // control behind the active confirmation.
     if (upgradeFor !== undefined || cleanupFor !== undefined || sshDialog !== undefined || sshBindingsOpen
-      || addCandidate !== undefined || remoteWizard || pickerOpen || manualAdd !== undefined) return
+      || addCandidate !== undefined || remoteWizard || picking || manualAdd !== undefined) return
     const dialog = dialogRef.current
     if (dialog === null) return
     const focusable = Array.from(
@@ -614,6 +621,12 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       remoteEpoch.current += 1
       setState({ view: undefined, error: undefined, busy: false, noSession: current === undefined })
       setMenuFor(undefined)
+      setAddMenuOpen(false)
+      setPickerOpen(false)
+      setManualAdd(undefined)
+      setManualPath('')
+      setAddCandidate(undefined)
+      setUpgradeFor(undefined)
       setAliasFor(undefined)
       cleanupForRef.current = undefined
       setCleanupFor(undefined)
@@ -749,7 +762,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const openManualAdd = useCallback((reason?: string): void => {
     setPickerOpen(false)
     setManualPath('')
-    setManualAdd(reason === undefined ? {} : { reason })
+    const trimmed = reason?.trim()
+    setManualAdd(trimmed === undefined || trimmed === '' ? {} : { reason: trimmed })
   }, [])
 
   /**
@@ -758,23 +772,31 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    * generic toast.
    */
   const addViaPicker = useCallback(async () => {
-    if (props.pickDirectory === undefined) {
+    if (pickDirectory === undefined) {
       openManualAdd(t('panel.addManualNoPicker'))
       return
     }
-    let picked: string | null | undefined
+    if (legacyPickingRef.current) return
+    legacyPickingRef.current = true
+    setLegacyPicking(true)
+    const epoch = requestEpoch.current
+    const session = sessionIdRef.current?.()
     try {
-      picked = await props.pickDirectory()
+      const picked = await pickDirectory()
+      if (!mounted.current || epoch !== requestEpoch.current || sessionIdRef.current?.() !== session) return
+      if (picked === undefined) {
+        openManualAdd(t('panel.addManualNoPicker'))
+        return
+      }
+      stagePicked(picked)
     } catch (error: unknown) {
+      if (!mounted.current || epoch !== requestEpoch.current || sessionIdRef.current?.() !== session) return
       openManualAdd(error instanceof Error ? error.message : String(error))
-      return
+    } finally {
+      legacyPickingRef.current = false
+      if (mounted.current) setLegacyPicking(false)
     }
-    if (picked === undefined) {
-      openManualAdd(t('panel.addManualNoPicker'))
-      return
-    }
-    stagePicked(picked)
-  }, [props, stagePicked, openManualAdd, t])
+  }, [pickDirectory, stagePicked, openManualAdd, t])
 
   /** Render the upstream Factory when present; a missing Factory presses the legacy path once. */
   const factoryMissingFallback = useCallback(() => {
@@ -785,13 +807,13 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   }, [addViaPicker])
 
   const startAdd = useCallback(() => {
-    if (props.renderDirectoryBrowser === undefined) {
+    if (renderDirectoryBrowser === undefined) {
       void addViaPicker()
       return
     }
     factoryMissing.current = false
     setPickerOpen(true)
-  }, [props.renderDirectoryBrowser, addViaPicker])
+  }, [renderDirectoryBrowser, addViaPicker])
 
   const submitManualPath = useCallback(() => {
     const path = manualPath.trim()
@@ -1266,13 +1288,13 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                       id: 'local',
                       label: t('panel.addLocal'),
                       icon: <IconFolderOpen />,
-                      disabled: state.busy || atLimit || pickerOpen,
+                      disabled: state.busy || atLimit || picking,
                     },
                     {
                       id: 'remote',
                       label: t('panel.addRemote'),
                       icon: <IconLink />,
-                      disabled: state.busy || pickerOpen || !remoteAddPossible,
+                      disabled: state.busy || picking || !remoteAddPossible,
                     },
                   ]}
                   onSelect={id => {
@@ -1288,9 +1310,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                       aria-haspopup="menu"
                       aria-expanded={addMenuOpen}
                       aria-busy={state.busy || undefined}
-                      disabled={pickerOpen}
-                      onPointerEnter={() => { if (!state.busy && !pickerOpen) setAddMenuOpen(true) }}
-                      onClick={() => { if (!state.busy && !pickerOpen) setAddMenuOpen(open => !open) }}
+                      disabled={picking}
+                      onPointerEnter={() => { if (!state.busy && !picking) setAddMenuOpen(true) }}
+                      onClick={() => { if (!state.busy && !picking) setAddMenuOpen(open => !open) }}
                     >
                       <IconPlus />
                     </button>
@@ -1303,7 +1325,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                 className="mrfw-btn mrfw-btnOutline mrfw-addBtn"
                 aria-label={atLimit ? t('panel.limitReached') : t('panel.add')}
                 aria-busy={state.busy || undefined}
-                disabled={state.busy || atLimit || pickerOpen}
+                disabled={state.busy || atLimit || picking}
                 onClick={() => { startAdd() }}
               >
                 <IconPlus />
@@ -1332,8 +1354,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     {/* The Host-selected directory picker, rendered through the upstream
         `directory.browser` Factory. A missing Factory (pre-0.2.3-alpha.4
         releases) or a non-slot test harness takes the fallback once. */}
-    {pickerOpen && props.renderDirectoryBrowser !== undefined
-      ? props.renderDirectoryBrowser(
+    {pickerOpen && renderDirectoryBrowser !== undefined
+      ? renderDirectoryBrowser(
         'directory.browser',
         {
           open: true,
@@ -1354,21 +1376,28 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       description={t('panel.addManualDescription')}
       closeLabel={t('panel.close')}
       className="mrfw-trustDialog"
-      footer={<div className="mrfw-sshRowActions">
-        <Action onClick={closeManualAdd}>{t('panel.aliasCancel')}</Action>
-        <Action variant="primary" disabled={manualPath.trim() === ''} onClick={submitManualPath}>{t('panel.addConfirm')}</Action>
-      </div>}
+      footer={(
+        <>
+          <Action onClick={closeManualAdd}>{t('panel.aliasCancel')}</Action>
+          <Action variant="primary" disabled={manualPath.trim() === ''} onClick={submitManualPath}>{t('panel.addConfirm')}</Action>
+        </>
+      )}
     >
       {manualAdd?.reason === undefined ? null : (
-        <p className="mrfw-note">{t('panel.addManualReason', { message: manualAdd.reason })}</p>
+        <p className="mrfw-note mrfw-manualReason">{t('panel.addManualReason', { message: manualAdd.reason })}</p>
       )}
       <Input
-        autoFocus
-        className="mrfw-input"
+        data-modal-autofocus=""
+        className="mrfw-manualInput"
         aria-label={t('panel.addManualLabel')}
         placeholder={t('panel.addManualPlaceholder')}
         value={manualPath}
         onChange={event => { setManualPath(event.currentTarget.value) }}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || manualPath.trim() === '') return
+          event.preventDefault()
+          submitManualPath()
+        }}
       />
     </Modal>
     {/* The picked path's trust step: the grant is named here together with

@@ -119,6 +119,8 @@ interface MountOptions {
   readonly uiWorkspace?: boolean
   /** What the legacy picker returns; defaults to a picked path. */
   readonly pickerResult?: string | null
+  /** Custom legacy picker implementation for rejection/concurrency tests. */
+  readonly pickDirectory?: () => Promise<string | null>
   /**
    * Make `slots.inject` fire the callback even when the hero slot was not
    * declared. Proves the explicit `spec` guard, not just inject's own
@@ -281,7 +283,9 @@ function mount(options: MountOptions = {}): Harness {
     },
     get: (name: string) => {
       if (name === 'connection') return connection
-      if (name === 'uiWorkspace') return options.uiWorkspace === false ? undefined : { pickDirectory: async () => picked }
+      if (name === 'uiWorkspace') return options.uiWorkspace === false
+        ? undefined
+        : { pickDirectory: options.pickDirectory ?? (async () => picked) }
       if (name === 'configForms') return options.remoteForm === true
         ? { get: (entryId: string) => entryId === 'multi-root-remote-tools' ? remoteForm : undefined }
         : undefined
@@ -378,6 +382,27 @@ describe('the client entry', () => {
     fireEvent.click(launcher)
     await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
     expect(harness.calls[0]).toEqual({ channel: PANEL_CHANNEL, endpoint: 'list', payload: { sessionId: 'session-1' } })
+  })
+
+  it('forwards the slot Factory renderer through the compact Files actions launcher', async () => {
+    const harness = mount({ filesActions: true })
+    const registration = harness.registrations.find(item => item.options.name === 'sidebar.right.tab.files.actions')!
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return createElement('div')
+    })
+    render(createElement(registration.component as never, { renderFactorySlot }))
+    fireEvent.click(screen.getByRole('button', { name: /action.title/ }))
+    fireEvent.click(await screen.findByRole('button', { name: `${NS}.panel.add` }))
+    expect(renderFactorySlot).toHaveBeenCalledWith(
+      'directory.browser',
+      expect.objectContaining({ open: true, busy: false }),
+      expect.anything(),
+    )
+    act(() => { owner!.onPicked('/repos/compact-picked') })
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/compact-picked')).toBeTruthy()
   })
 
   it('declares the services it needs', () => {
@@ -897,6 +922,101 @@ describe('the panel dialog', () => {
     expect(within(trust).getByText('/repos/manual')).toBeTruthy()
     fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
     await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
+  })
+
+  it('closes cleanly when the directory.browser Factory cancels', async () => {
+    const harness = mount()
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return createElement('div', { 'data-factory': name })
+    })
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+    fireEvent.click(addButton)
+    expect(addButton.disabled).toBe(true)
+    act(() => { owner!.onCancel() })
+    expect(addButton.disabled).toBe(false)
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+  })
+
+  it('omits the reason line when a picker error message is blank and submits manual entry on Enter', async () => {
+    const harness = mount()
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return createElement('div')
+    })
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    act(() => { owner!.onError('   ') })
+    const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    expect(within(manual).queryByText(/panel\.addManualReason/)).toBeNull()
+
+    const input = within(manual).getByLabelText(`${NS}.panel.addManualLabel`) as HTMLInputElement
+    expect(input.hasAttribute('data-modal-autofocus')).toBe(true)
+    expect(input.parentElement?.className).toContain('mrfw-manualInput')
+    expect(input.parentElement?.className).not.toContain('mrfw-input')
+    fireEvent.change(input, { target: { value: '  /repos/enter-manual  ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/enter-manual')).toBeTruthy()
+  })
+
+  it('opens manual path entry with the host reason when the legacy picker rejects', async () => {
+    const harness = mount({
+      pickDirectory: async () => { throw new Error('directoryPicker.pick needs the native capability') },
+    })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    expect(within(manual).getByText(`${NS}.panel.addManualReason`)).toBeTruthy()
+    fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
+      target: { value: '/repos/rejected-fallback' },
+    })
+    fireEvent.click(within(manual).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/rejected-fallback')).toBeTruthy()
+    fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await waitFor(() => {
+      expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/rejected-fallback' } })
+    })
+  })
+
+  it('disables repeat clicks while the legacy picker is in flight and ignores stale picks after a session switch', async () => {
+    let resolvePick!: (value: string | null) => void
+    const pickDirectory = vi.fn(() => new Promise<string | null>(resolve => { resolvePick = resolve }))
+    const harness = mount({ pickDirectory })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+    fireEvent.click(addButton)
+    expect(addButton.disabled).toBe(true)
+    fireEvent.click(addButton)
+    expect(pickDirectory).toHaveBeenCalledTimes(1)
+
+    act(() => { harness.setSession('session-2') })
+    await waitFor(() => {
+      expect(harness.calls.some(call => call.endpoint === 'list' && call.payload.sessionId === 'session-2')).toBe(true)
+    })
+
+    await act(async () => { resolvePick('/repos/stale-pick') })
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+    expect(addButton.disabled).toBe(false)
   })
 
   it('shows No active session and does not call the host when there is no current session', async () => {

@@ -19,7 +19,7 @@
  */
 
 import type { ReactElement } from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OPEN_IN_APP_APPS_ROUTE, OPEN_IN_APP_OPEN_ROUTE } from '@deepseek-ai/dsh-host-open-in-app/shared'
 import { PANEL_CHANNEL, type RootView } from '../src/contract.ts'
@@ -267,6 +267,29 @@ describe('the Files-tab root switcher', () => {
     await waitFor(() => { expect(screen.getByRole('dialog')).toBeTruthy() })
     // The dialog is the same manager: it reads the roots view for the session.
     expect(harness.calls.every(call => call.payload.sessionId === 'session-1')).toBe(true)
+  })
+
+  it('forwards the slot Factory renderer to the Workspace Folders dialog opened from the switcher', async () => {
+    const harness = mount()
+    let browserOwner: { open: boolean; onPicked: (path: string) => void } | undefined
+    const renderFactorySlot = vi.fn((name: string, props: unknown) => {
+      if (name === 'directory.browser') browserOwner = props as typeof browserOwner
+      return null
+    })
+    renderInPane(harness, { absolutePath: '/repos/primary', renderFactorySlot })
+    await waitFor(() => { expect(harness.calls.length).toBeGreaterThanOrEqual(1) })
+
+    await openMenu()
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.switcher.manage` }))
+    fireEvent.click(await screen.findByRole('button', { name: `${NS}.panel.add` }))
+    expect(renderFactorySlot).toHaveBeenCalledWith(
+      'directory.browser',
+      expect.objectContaining({ open: true, busy: false }),
+      expect.anything(),
+    )
+    act(() => { browserOwner!.onPicked('/repos/switcher-picked') })
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/switcher-picked')).toBeTruthy()
   })
 
   it('keeps the remote-enabled add menu in the dialog opened from the trailing manage item', async () => {
