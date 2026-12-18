@@ -130,3 +130,11 @@
 处理：冻结副本不重冻，`AUTO_REVIEW_CURRENT_RELEASES` 追加 `0.3.0-rc.3`，编译 pin 前移到 `0.3.0-rc.3`；联合集合扩到 **18 个精确发布**。差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言不变；编译 pin 前移只改变类型检查车道采用的 cordis 4.2.1 声明。
 
 **证据边界**：继续满足「reviewer 源码逐字节相同」条件；本机跑差分门禁、实现类型检查与联合冒烟，完整 33 版本矩阵由 PR CI 覆盖。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+
+## 0.3.0-rc.4 审查（2026-12-18）
+
+`0.3.0-rc.4` 的 reviewer `src` 与 `0.3.0-rc.3` 逐字节相同（`git rev-parse dsh-v0.3.0-rc.4:packages/experimental/auto-review/src` = `1975d8c6…`，也与 `0.2.3-alpha.4` / `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2` 相同），`locales.ts` 不变；该发布仅把 bash 工具 `description` 入参改为执行时可选，reviewer 包不在改动范围。
+
+处理：冻结副本不重冻，`AUTO_REVIEW_CURRENT_RELEASES` 追加 `0.3.0-rc.4`，编译 pin 前移到 `0.3.0-rc.4`；联合集合扩到 **19 个精确发布**。差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言不变；编译 pin 前移只改变类型检查车道采用的 cordis 4.2.1 声明。
+
+**证据边界**：继续满足「reviewer 源码逐字节相同」条件；本机跑差分门禁、实现类型检查与联合冒烟，完整 34 版本矩阵由 PR CI 覆盖。证据只记[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。

@@ -113,3 +113,9 @@ DSH `0.3.0-rc.2` 加入联合支持集合（current 基线的第 13 个发布，
 DSH `0.3.0-rc.3` 加入联合支持集合（current 基线的第 14 个发布，联合集合共 **18 个精确发布**），编译 pin 前移到 `0.3.0-rc.3`。该发布的 reviewer `src` 与 `0.3.0-rc.2` 逐字节相同（tree `1975d8c6…`，也与 `0.2.3-alpha.4` 相同）：它是 Computer Use 默认化、approval timeout 与 chat preset 调整发布，reviewer 包不在改动范围，`locales.ts` 同样不变。
 
 因此本次不重冻、不修改 `fork.patch`，差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言保持不变；编译 pin 前移只把类型检查车道切到 cordis 4.2.1 的声明。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#030rc3-审查2026-12-17)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
+
+## 修订十（2026-12-18，DSH 0.3.0-rc.4）
+
+DSH `0.3.0-rc.4` 加入联合支持集合（current 基线的第 15 个发布，联合集合共 **19 个精确发布**），编译 pin 前移到 `0.3.0-rc.4`。该发布的 reviewer `src` 与 `0.3.0-rc.3` 逐字节相同（tree `1975d8c6…`，也与 `0.2.3-alpha.4` 相同）：它是 bash 工具 `description` 执行期可选的补丁发布，reviewer 包不在改动范围，`locales.ts` 同样不变。
+
+因此本次不重冻、不修改 `fork.patch`，差分门禁的 upstream 哈希、tail 归一化与第 9 项根探测断言保持不变；编译 pin 前移只把类型检查车道切到 cordis 4.2.1 的声明。证据见[接口审查](../reference/auto-review-0.2.2-migration.md#030rc4-审查2026-12-18)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md)。
