@@ -240,6 +240,12 @@ DSH `0.2.0`（复现于 `0.2.0-rc.2`）上插件报 `gateway/service-unavailable
 
 附注：同期观测到的 `job/registered` 未知事件报错与本插件无关——那是 `0.2.1` 线 harness 写入的 session 日志被 `0.2.0` reader 读到，属历史会话污染/版本混用，不是本修复的对象。
 
+## 修订（2026-12-18）：支持地板升至 0.2.0，移除 0.1.* 声明
+
+- **矩阵收缩**：`SUPPORTED_DSH_RELEASES` 与全部 DSH `peerDependencies` 移除 `0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`；保留 `0.2.0-rc.1` 至 `0.3.0-rc.3` 的 26 个精确版本，八语 README 支持表、CI 分组计数、需求与兼容性笔记同步。结构探针里的旧版兼容分支可以保留给低于地板的安装，但不再声明支持，也不再把 0.1.* 的文字当作当前行为说明。
+- **面板目录选择**：Workspace Folders 面板通过 slot 渲染器的 `renderFactorySlot` 渲染上游 root-scope `directory.browser` Component Factory（DSH `0.2.3-alpha.4` 起提供），由 Factory 统一处理 native/browse、Desktop 预加载桥与访问门控，不再自行读取 `__DSH_DIRECTORY_PICKER__`。没有该 Factory 的受支持 0.2.x 组合退回 `ctx.uiWorkspace.pickDirectory()`；选择器失败或不可用时提供手输绝对路径弹窗（旧选择器返回 `undefined` 表示服务未装配，与返回 `null` 的取消区分）。
+- **兼容性含义**：支持地板不等于 Factory 地板——`0.2.0-rc.1` 至 `0.2.3-alpha.3` 没有可复用 Factory，仍走旧选择器/手输兜底；这一点记入 [Agent Note](../../.agent/note/dsh-compat-contract.md) 第 29 节。
+
 ## Related Documents
 
 - [ADR-0002：上游耦合策略](./ADR-0002-upstream-coupling-policy.md)（本 ADR 收紧了其中第 4 条关于 `peerDependencies` 范围的部分）

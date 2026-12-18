@@ -1845,6 +1845,19 @@ aside[data-mrfw-navigator] > [data-files-search-settings] {
   color: var(--dsw-alias-label-secondary);
 }
 
+/* The manual absolute-path fallback modal: optional reason note above one
+   full-width host Input atom (avoids .mrfw-input's column flex-basis). */
+.mrfw-manualReason {
+  margin: 0 0 10px;
+}
+
+.mrfw-manualInput {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  height: 32px;
+}
+
 /* The guided-flow shell: a wide card with a step rail on the left. */
 .mrfw-wizCard {
   position: relative;
