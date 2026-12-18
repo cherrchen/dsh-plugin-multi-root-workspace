@@ -20,7 +20,7 @@ for (const outcome of [0, 7, 124, 'timeout']) {
 const registry = JSON.parse(readFileSync('scripts/acceptance/stage-6.json', 'utf8'))
 const stage = registry.stagePlan.stages['S6-2']
 const required = stage.nativeObservations.filter(row => row.platforms.includes(process.platform))
-assert.ok(required.length >= ({ win32: 10, linux: 13, darwin: 12 })[process.platform])
+assert.ok(required.length >= ({ win32: 10, linux: 17, darwin: 16 })[process.platform])
 for (const { obligation, testFile, title } of required) {
   assert.ok(stage.runtimeObligations.some(row => row.id === obligation), obligation)
   const suffix = '/' + testFile

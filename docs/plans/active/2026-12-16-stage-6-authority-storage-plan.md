@@ -66,7 +66,7 @@ Lead 负责公共端口、数据模型、事务与协议合同、工作包依赖
 
 ### S6-2C IPC & Follower
 
-实现 `mrw-authority/2`：4 字节大端长度、严格 UTF-8 规范 JSON（拒绝重复键/未知字段/非规范整数/重复 ID）、32 字节方向 MAC、逐帧 seq 与长度校验、每方向 seq 递增与缺口断开；端点由 Store locator 派生；请求/响应按封闭操作表与严格结构校验，绑定 Profile、Store、gen、Session 与真实连接；错误分别映射 `peer-rejected`/`profile-mismatch`/`store-mismatch`/`authority-changed`/`session-stale`/`capability-unsupported-on-host`。POSIX 内核 peer 认证：Darwin audit token + `sandbox_check_by_audit_token` 实际运行；Linux `SO_PEERCRED`+`SO_PEERPIDFD`、NoNewPrivs 与受限状态路径已实现但未运行；双方 32 字节 nonce、方向标记与规范 transcript 的 HMAC-SHA256 双向认证，密钥来自受保护安装域、HKDF 域分离，不经环境变量/命令行/UI。Windows named pipe 本阶段未实现，返回 `native-unavailable`（不降级）。Follower 经认证 IPC 使用同一 `AuthorityFacade`，不打开/写入数据库；处理重连、旧代请求、迟到响应、断连、取消、订阅与连接退役；内存 Transport 只作共享合同测试。
+实现 `mrw-authority/2`：4 字节大端长度、严格 UTF-8 规范 JSON（拒绝重复键/未知字段/非规范整数/重复 ID）、32 字节方向 MAC、逐帧 seq 与长度校验、每方向 seq 递增与缺口断开；端点由 Store locator 派生；请求/响应按封闭操作表与严格结构校验，绑定 Profile、Store、gen、Session 与真实连接；错误分别映射 `peer-rejected`/`profile-mismatch`/`store-mismatch`/`authority-changed`/`session-stale`/`capability-unsupported-on-host`。POSIX 内核 peer 认证：Darwin audit token + `sandbox_check_by_audit_token` 实际运行；Linux `SO_PEERCRED`+`SO_PEERPIDFD`、NoNewPrivs 与受限状态路径已实现，按运行环境分别取证；双方 32 字节 nonce、方向标记与规范 transcript 的 HMAC-SHA256 双向认证，密钥来自受保护安装域、HKDF 域分离，不经环境变量/命令行/UI。Windows named pipe 在握手前验证双方进程与令牌。Follower 经认证 IPC 使用同一 `AuthorityFacade`，不打开/写入数据库；处理重连、旧代请求、迟到响应、断连、取消、订阅与连接退役；内存 Transport 只作共享合同测试。
 
 ### S6-2D Migration & Profile
 
@@ -74,7 +74,7 @@ Lead 负责公共端口、数据模型、事务与协议合同、工作包依赖
 
 ### S6-2E Platform & Physical Identity
 
-POSIX 在专用子进程固定 `umask 077` 后独占创建 DB/lease/identity/install.key，父进程在创建前逐段检查路径（canonical/owner/mode/无链接）、对最终文件以 `O_NOFOLLOW`/独占创建并复核 inode/mode/owner/nlink，拒绝外部 owner、宽 ACL、符号链接、nlink>1、默认 ACL 扩权与无法证明私有 sidecar 的驱动；禁止事后 chmod 补救。**S6-2 限制**：创建/校验尚未实现基于受信目录 fd 的逐段 `mkdirat/openat` 无竞争遍历（当前为私有根路径校验 + 最终文件 O_NOFOLLOW + 子进程 umask），保留了冻结合同要求关闭的祖先目录替换 TOCTOU 窗口；该残余风险在阶段报告登记，须在 S6-3/S6-4 切换生产入口前补齐或由维护者明确接受。POSIX 写 Lease 使用内核 `flock`（复用仓库既有 `@deepseek-ai/node-addon-system/flock`），Lease 与选主进程同寿命，不按超时抢锁、不删除锁文件；Windows 与跨平台请求返回 `capability-missing`（不创建锁文件，未实现 Win32 锁）。**物理身份本阶段仅实现 Darwin**（真实 APFS 卷 UUID、完整 FileID、canonical、挂载归属与 `PATH_FROM_ID` 能力位；缺失/替换/重命名/不可证明映射 `missing`/`redirected`/`unprovable`）；Linux（mount namespace/fs UUID/export handle）与 Windows（Volume GUID/FileIdInfo/reparse/大小写）物理身份未实现，返回 `capability-missing` 并登记 `NOT_RUN`。只读刷新换 `availabilityEpoch`、不造新 grant、不跨越接管恢复确认；提供创建期保护、双进程竞争、Owner 异常退出、接管与崩溃恢复的正负路径，本机 Darwin 执行真实证据。
+POSIX 以受信目录 fd 和专用子进程固定 `umask 077`，逐段创建和复核私有布局，Lease 由内核 `flock` 持有。Windows 采用受保护 DACL、独占句柄和 NTFS 介质检查。开库前后核验驱动和实际文件组。物理锚按 APFS、ext4、NTFS 各自能力判断。缺失、重定向和无法证明均不授予新权限。能力和证据限制见[架构说明](../../architecture/authority-storage.md)。
 
 ### S6-2F Integration & Acceptance
 
@@ -86,11 +86,11 @@ POSIX 在专用子进程固定 `umask 077` 后独占创建 DB/lease/identity/ins
 | --- | --- | --- | --- |
 | VOR-04 / ACC-CORE-002 | 同物理根跨 WorkspaceKey 授权独立 | 存储与 Owner 事务、独立 grant/incarnation、降权/撤权/换链互不影响 | 真实 SQLite + Owner/Follower 集成；S6-2 运行义务 |
 | VOR-11 / ACC-CORE-070–073 | 完整事务故障时序 | BEGIN 前/中、消费未提交、WAL 已提交/通知丢失/损坏 quarantine、持锁不抢 | 真实 SQLite/WAL 崩溃点与进程测试；S6-2 运行义务 |
-| VOR-12 / ACC-CORE-014/019/020 | 创建期保护 | Darwin 真实创建、危险旧文件拒绝、Lease 私有；Linux/Windows 实现与真实平台未运行如实记录 | Darwin 实际运行；Linux/Windows 实现 + NOT_RUN 限制 |
+| VOR-12 / ACC-CORE-014/019/020 | 创建期保护 | 私有介质、危险旧文件拒绝、Lease 与实际驱动 sidecar | 三平台专用作业，按驱动与卷限定 |
 | VOR-14 / ACC-CORE-005/063/064/066 | 迁移与兼容回滚 | 旧 JSON 只读导入状态机、旧 Writer 隔离、四维兼容存储与协议基础、高水位隔离 | 真实旧 JSON 迁移测试；完整旧 Host 旅程留待 S6-6 |
 | VOR-15 / ACC-CORE-007/025/033 | 跨 Profile/Store 拒绝、恢复写权限 | Owner 会话/连接绑定、跨 Store/旧代拒绝、restore 计划与消费 | 真实双进程 IPC + SQLite；S6-2 运行义务 |
-| VOR-18 / ACC-CORE-050–055 | 物理身份与重验 | 物理锚 pin/compare/重挂载/替换/缺失/不可证明分类与目录授权锚重验 | Darwin 真实文件系统样本；卷重挂/Windows reparse 等未运行项登记 NOT_RUN |
-| VOR-21 / ACC-PLAT-007–009 | strict peer 与平台认证 | 内核 peer 认证、双向 transcript、受限拒绝；Darwin 实际运行，Linux/Windows 未运行登记 | Darwin 实际进程测试；Linux/Windows NOT_RUN |
+| VOR-18 / ACC-CORE-050–055 | 物理身份与重验 | 物理锚 pin/compare/重挂载/替换/缺失/不可证明分类与目录授权锚重验 | APFS、ext4 重挂、NTFS reparse 等实测，未覆盖的卷能力保持 NOT_RUN |
+| VOR-21 / ACC-PLAT-007–009 | strict peer 与平台认证 | 内核 peer 认证、双向 transcript、受限拒绝 | 三平台专用进程样本，完整认证保持 NOT_RUN |
 | ACC-CORE-001/004/006/010–026/030–032/061/065/080/081 | Authority、存储、确认、队列、风险域、诊断 | 除后续执行/装配/业务部分外的 Authority 与存储实现 | 共享逻辑断言 + Authority 运行义务；依赖 S6-3/S6-4 部分保持 NOT_RUN |
 | ACC-CORE-018/021/022/023/024 | 预算、单写者、唯一 Authority、协议、认证 | 实现与测试 | 真实 IPC/进程 + 共享逻辑 |
 | ACC-EXEC-*、ACC-LIFE-*、ACC-HOST-*、ACC-WORKTREE-* | 执行、生命周期、Host、业务 | 仅迁移来源 `src/registry.ts` 等至 Authority 目标；用例本身执行/装配/业务责任留待 S6-3–S6-5 | 映射在本阶段解决，用例运行证据保持 NOT_RUN |

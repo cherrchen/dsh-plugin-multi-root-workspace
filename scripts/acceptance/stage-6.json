@@ -457,7 +457,8 @@
               "derives the same protected paths read-only before creation and across a symlinked ancestor",
               "tolerates private SQLite sidecars and rejects widened or unexpected ones",
               "returns capability-missing for Windows or cross-platform creation without creating paths",
-              "reports protected-store availability and NOT_RUN limits per platform"
+              "reports protected-store availability and NOT_RUN limits per platform",
+              "observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks"
             ],
             "requires": [
               "platform-fs"
@@ -625,7 +626,10 @@
               "requires an explicit exit and continuity plan before renaming",
               "rebinds the anchor, retires the old epoch and converges an interrupted rebinding",
               "refuses a rebind to a locator already bound to another Profile and stays fail-closed",
-              "recovers a confirmed rename after Index publication fails without replaying the Store commit"
+              "recovers a confirmed rename after Index publication fails without replaying the Store commit",
+              "reconfirms an interrupted reservation without reactivating the exited locator",
+              "recovers an empty fork after publication failure without replay",
+              "recovers a populated fork after publication failure without replay"
             ],
             "requires": [
               "sqlite"
@@ -974,6 +978,74 @@
               "caseId": "ACC-CORE-019",
               "ordinal": 1,
               "sha256": "c7d9813e583c87d992d736544bfe95f761deae908f5e95be89a1a3f85c5d86b7"
+            }
+          },
+          {
+            "obligation": "RT-CREATE-01",
+            "platforms": [
+              "darwin"
+            ],
+            "testFile": "tests/integration/platform-creation.spec.ts",
+            "title": "observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-014",
+              "ordinal": 2,
+              "sha256": "a1216ca53410eb63671aaa5f9fc12ecaf8bdf02e455379c0ba2a5eaf5dca87fc"
+            }
+          },
+          {
+            "obligation": "RT-CREATE-01",
+            "platforms": [
+              "linux"
+            ],
+            "testFile": "tests/integration/platform-creation.spec.ts",
+            "title": "observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-019",
+              "ordinal": 2,
+              "sha256": "d4292c64a9ed427095e995b0e4fd5b696e0e1dbd2ab6d1ced93f4302a45f4dd7"
+            }
+          },
+          {
+            "obligation": "RT-PROFILE-01",
+            "platforms": [
+              "linux",
+              "darwin"
+            ],
+            "testFile": "tests/integration/profile-identity.spec.ts",
+            "title": "reconfirms an interrupted reservation without reactivating the exited locator",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-005",
+              "ordinal": 4,
+              "sha256": "54f3f95cbf18e4229d2c8bdbaab023f1f667fd501254e7ce25149075afe1c5b3"
+            }
+          },
+          {
+            "obligation": "RT-PROFILE-01",
+            "platforms": [
+              "linux",
+              "darwin"
+            ],
+            "testFile": "tests/integration/profile-identity.spec.ts",
+            "title": "recovers an empty fork after publication failure without replay",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-005",
+              "ordinal": 1,
+              "sha256": "b8c58c64feaa22444e4bf57f8010b847d3956c2ab6fc218ca9033c475469b6a7"
+            }
+          },
+          {
+            "obligation": "RT-PROFILE-01",
+            "platforms": [
+              "linux",
+              "darwin"
+            ],
+            "testFile": "tests/integration/profile-identity.spec.ts",
+            "title": "recovers a populated fork after publication failure without replay",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-005",
+              "ordinal": 1,
+              "sha256": "b8c58c64feaa22444e4bf57f8010b847d3956c2ab6fc218ca9033c475469b6a7"
             }
           }
         ]

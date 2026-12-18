@@ -32,6 +32,9 @@ const stageExitFixture = ({ completeMappings = true } = {}) => {
     prerequisites: ['S6-1'],
     requiredEntries: [['packages/authority/src/owner.ts', runtimeTestFile]],
     dueAssertions: [{ caseId: domainDueAssertion.caseId, ordinal: domainDueAssertion.ordinal, assertionSha256: domainDueAssertion.assertionSha256, scope: 'shared-logic', entry: 'packages/authority/src/follower.ts', testName: fixtureSharedTitle }],
+    // The synthetic plan has one obligation. Keep the actual platform observations
+    // for schema validation, with the fixture's single obligation as their parent.
+    nativeObservations: plan.stages['S6-2'].nativeObservations.map(row => ({ ...row, obligation: 'RT-PROCESS-01' })),
     runtimeObligations: [{ id: 'RT-PROCESS-01', area: 'authority-process', description: 'fixture real authority process test', testFile: runtimeTestFile, testNames: [fixtureRuntimeTitle], requires: ['real-process'] }],
     evidenceRequirements: { verificationClasses: ['shared-logic', 'authority-runtime'], requires: ['real-process'], requiredEvidence: ['identity', 'environment', 'observation', 'negative-path', 'retention', 'reproduction'], outputStatus: 'NOT_RUN', certification: false },
   }
@@ -529,6 +532,7 @@ test('daily migration gate stays on the latest accepted stage and never claims c
 
 test('rejects detached native observations, skipped platforms and frozen assertion drift', () => {
   for (const mutate of [
+    rows => { rows.push(rows[0]) },
     rows => { rows[0].obligation = 'missing' },
     rows => { rows[0].platforms = [] },
     rows => { rows[0].relatedAssertion.sha256 = '0'.repeat(64) },

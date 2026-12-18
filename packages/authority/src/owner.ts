@@ -2752,3 +2752,5 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 export * from './legacy-json.ts'
 export * from './migration.ts'
 export * from './profile.ts'
+export { prepareProfileReconfirmation, recoverProfilePublication } from './profile-plan.ts'
+export { rollbackDraft, commitRollbackExport } from './rollback.ts'

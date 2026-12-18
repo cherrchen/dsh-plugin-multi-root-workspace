@@ -1,8 +1,7 @@
 /**
  * Real-SQLite + real identity.sqlite integration of Profile copy, rename and
  * rebind. Each test creates a fresh Store registry group and Identity Index in
- * temp directories; no database, lease or identity check is mocked. Windows is
- * not supported by the SQLite adapter and the suite is skipped there.
+ * temp directories; no database, lease or identity check is mocked. These POSIX fixtures skip Windows, which uses dedicated native tests.
  */
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -11,14 +10,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Budget, Lease, RegistryAggregate, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { recoverProfilePublication } from '../../packages/authority/src/profile-plan.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { makePlan, makePlanExecution } from '../support/sqlite-fixture.ts'
+import { createConfirmationBinding, type ConfirmationBinding } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { prepareProfileReconfirmation, prepareProfileOperation, recoverProfilePublication } from '../../packages/authority/src/profile-plan.ts'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { LocalReferenceTable, type PlanExecution, type Result, type Opaque, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Access, Hash, Id, Platform, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { openSqliteStore, type SqliteRegistryStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import {
-  copyProfile,
+  copyProfile, recoverProfileCopy, type ProfileCommit,
   planProfileCopy,
   rebindProfile,
   renameProfile,
@@ -233,7 +235,102 @@ function renamePlan(over: Partial<ProfileContinuityPlan> & Pick<ProfileContinuit
   }
 }
 
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)
+  return result.value
+}
+
 describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sqlite and Store', () => {
+  async function interruptedFork(empty: boolean) {
+    const { source, identityDirectory, availability } = await setupSource()
+    const proofs = new LocalReferenceTable<PlanExecution>()
+    const directory = join(base, 'fork')
+    const target = await openStore('fork', directory, identityDirectory, proofs)
+    const profile = { id: PROFILE_A, store: SOURCE_STORE, run: 'source-run' as Id, anchor: ANCHOR_A, bindingEpoch: '1' as U64 }
+    const operation = {
+      kind: 'fork' as const, op: 'op-fork' as Id, targetStore: target.store, targetLease: target.lease, targetProofs: proofs,
+      targetProfile: 'new-profile' as Id, targetLocator: CONFIRMED_LOCATOR, targetAnchor: CONFIRMED_ANCHOR,
+      targetRun: 'new-run' as Id, targetEpoch: '1' as U64, availability: empty ? () => 'missing' as const : availability,
+    }
+    const prepare = () => prepareProfileOperation(operation, profile, source.store, source.lease, proofs, budget())
+    const prepared = must(prepare())
+    const selection = prepared.summary[4] as Hash
+    expect(prepared.summary[5]).toBe(empty ? '0' : '3')
+    const actor = 'manager' as Id
+    const request = 'fork-request' as Id
+    const execution = makePlanExecution(makePlan({ summary: prepared.summary }), {
+      actor, kind: 'fork', consumption: { nonce: 'fork-nonce' as Id, capabilityDigest: prepared.boundary },
+    })
+    const index = new DatabaseSync(join(identityDirectory, 'identity.sqlite'))
+    try {
+      index.exec("CREATE TRIGGER pause BEFORE UPDATE ON binding WHEN NEW.phase='active' BEGIN SELECT RAISE(ABORT,'pause'); END")
+      expect(await prepared.commit(execution, 'confirmed' as Opaque, request)).toMatchObject({ error: { code: 'outcome-unknown' } })
+      expect(must(target.store.identity.binding(operation.targetProfile))?.phase).toBe('reserved')
+      expect(prepare()).toMatchObject({ error: { code: 'profile-copy-conflict' } })
+    } finally { index.exec('DROP TRIGGER IF EXISTS pause'); index.close() }
+    await target.store.dispose()
+    const { store, lease } = await openStore('fork', directory, identityDirectory, proofs)
+    const recover = (digest = selection) => recoverProfileCopy(store, lease, operation.targetProfile, operation.op, actor, request, digest, '0' as U64)
+    expect((await recover(sha256('other'))).ok).toBe(false)
+    const receipt = must(store.receipt(lease, actor, request))
+    expect(must(await recover())).toEqual(receipt)
+    expect(must(await recover())).toEqual(receipt)
+    expect(must(store.commitsForGen(lease))).toHaveLength(1)
+    expect(must(store.identity.binding(operation.targetProfile))?.phase).toBe('active')
+  }
+  it('recovers an empty fork after publication failure without replay', () => interruptedFork(true))
+  it('recovers a populated fork after publication failure without replay', () => interruptedFork(false))
+
+  it('reconfirms an interrupted reservation without reactivating the exited locator', async () => {
+    const { source, identityDirectory } = await setupSource()
+    await source.store.dispose()
+    const proofs = new LocalReferenceTable<PlanExecution>()
+    const { store, lease } = await openStore(SOURCE_STORE, join(base, 'source'), identityDirectory, proofs)
+    const profile = { id: PROFILE_A, store: SOURCE_STORE, run: 'manager-run' as Id, anchor: ANCHOR_A, bindingEpoch: '1' as U64 }
+    const operation = { kind: 'rename' as const, op: 'rename' as Id, continuity: {
+      fromEpoch: profile.bindingEpoch, oldLocator: LOCATOR_A, oldAnchor: ANCHOR_A, newLocator: CONFIRMED_LOCATOR,
+      newAnchor: ANCHOR_A, oldLocatorExited: true as const, exitProof: sha256('exit'), continuityProof: sha256('proof'),
+    } }
+    const actor = 'manager' as Id
+    const prepare = (previous?: ProfileCommit) => must(prepareProfileOperation(operation, profile, store, lease, proofs, budget(), previous))
+    const original = prepare()
+    const initial = makePlanExecution(makePlan({ summary: original.summary }), {
+      kind: 'rebind', actor, consumption: { nonce: 'first' as Id, capabilityDigest: original.boundary },
+    })
+    const previous = { request: 'abandoned' as Id, actor, digest: initial.plan.digest }
+    const db = new DatabaseSync(join(base, 'source', 'registry.sqlite'))
+    try {
+      db.exec("CREATE TRIGGER pause BEFORE INSERT ON commits BEGIN SELECT RAISE(ABORT,'pause'); END")
+      expect((await original.commit(initial, 'first' as Opaque, previous.request)).ok).toBe(false)
+    } finally { db.exec('DROP TRIGGER IF EXISTS pause'); db.close() }
+    expect(must(store.identity.binding(PROFILE_A))?.phase).toBe('rebinding')
+    expect(must(store.commitRecord(lease, previous.request))).toBeNull()
+    expect(must(store.receipt(lease, actor, previous.request))).toBeNull()
+    const again = prepare(previous)
+    expect((await again.commit(initial, 'first' as Opaque, previous.request)).ok).toBe(false)
+    const approvals = new LocalReferenceTable<ConfirmationBinding>()
+    const meta = must(store.info(lease))
+    const context = { actor, profile, target: 'management' as Opaque, planId: 'replacement' as Id,
+      key: { store: store.store, primarySpelling: PRIMARY },
+      origin: { hostRun: profile.run, session: 'manager' as Id, epoch: 'manager-epoch' as Id },
+      version: { hostRun: profile.run, gen: meta.gen, rev: meta.rev, registration: '0' as U64, incarnations: [],
+        composition: sha256('offline'), compositionEpoch: '1' as U64, capabilityEpoch: '1' as U64 } }
+    const retry = (request: Id) => prepareProfileReconfirmation(operation, previous, context, store, lease, proofs, approvals, budget(), request)
+    expect(retry(previous.request).ok).toBe(false)
+    const draft = must(retry('new-request' as Id))
+    const receipt = 'new-receipt' as Id
+    expect((await draft.commit('unknown' as Opaque, receipt)).ok).toBe(false)
+    const token = approvals.bind(must(createConfirmationBinding({ ...draft, profile, generation: meta.gen, operation: 'rebind',
+      nonce: 'new-nonce' as Id, target: context.target, expiresAt: new Date(Date.now() + 60_000).toISOString() })))
+    expect((await must(retry('other' as Id)).commit(token, receipt)).ok).toBe(false)
+    expect(must(store.identity.binding(PROFILE_A))?.phase).toBe('rebinding')
+    must(await draft.commit(token, receipt))
+    expect((await draft.commit(token, receipt)).ok).toBe(false)
+    expect(retry('another' as Id).ok).toBe(false)
+    expect(must(store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'active', epoch: '2', locator: CONFIRMED_LOCATOR })
+    expect(must(store.commitsForGen(lease))).toHaveLength(1)
+  })
+
   it('consumes confirmed fork and rebind plans in the receiving Store transaction', async () => {
     const root = join(base, 'owner')
     const agent = 'agent-management' as Id
@@ -393,6 +490,13 @@ describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sql
       availability,
       ...over,
     })
+    for (const invalid of [
+      { op: '' as Id }, { profile: '' as Id }, { targetProfile: '' as Id }, { targetRun: '' as Id },
+      { targetLocator: 'short' as Hash }, { targetAnchor: 'short' as Hash }, { targetEpoch: '0' as U64 },
+    ]) expect(await copyOnce(invalid)).toMatchObject({ error: { code: 'invalid-profile-operation' } })
+    expect(await copyOnce({ targetProfile: PROFILE_A })).toMatchObject({ error: { code: 'profile-copy-conflict' } })
+    expect(must(target.store.identity.bindingsForStore(target.store.store))).toEqual([])
+    expect(must(target.store.info(target.lease)).rev).toBe('0')
     expect((await copyOnce()).ok).toBe(true)
 
     // Same target Profile already active: refused without touching the rows.
@@ -690,6 +794,21 @@ describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real
       oldAnchor: ANCHOR_A,
       newAnchor: ANCHOR_A,
     })
+    const attempt = { profile: PROFILE_A, op: 'rename-invalid' as Id, store: source.store,
+      lease: source.lease, budget: budget(), newLocator, plan: basePlan }
+    for (const invalid of [{ profile: '' as Id }, { op: '' as Id }, { newLocator: 'short' as Hash }]) {
+      expect(await renameProfile({ ...attempt, ...invalid })).toMatchObject({ error: { code: 'invalid-profile-operation' } })
+    }
+    expect(await renameProfile({ ...attempt, profile: 'missing' as Id })).toMatchObject({ error: { code: 'profile-not-found' } })
+    const unchanged = { ...attempt, newLocator: LOCATOR_A, plan: { ...basePlan, newLocator: LOCATOR_A } }
+    for (const invalid of [unchanged, { ...attempt, newLocator: LOCATOR_A }]) {
+      expect(await renameProfile(invalid)).toMatchObject({ error: { code: 'profile-rebind-plan-invalid' } })
+    }
+    expect(await rebindProfile({ ...attempt, newAnchor: '' as Hash })).toMatchObject({ error: { code: 'invalid-profile-operation' } })
+    for (const invalid of [{ ...attempt, newAnchor: CONFIRMED_ANCHOR }, { ...unchanged, newAnchor: ANCHOR_A }]) {
+      expect(await rebindProfile(invalid)).toMatchObject({ error: { code: 'profile-rebind-plan-invalid' } })
+    }
+    expect(must(source.store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'active', epoch: '1', locator: LOCATOR_A })
     const exitless = { ...basePlan }
     const mutableExit = exitless as { oldLocatorExited: boolean }
     mutableExit.oldLocatorExited = false

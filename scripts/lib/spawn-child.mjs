@@ -7,8 +7,8 @@
  * helpers, watchers). That is what keeps a long verification flow from
  * accumulating children.
  *
- * The process-group trick is POSIX-only (`detached: true`); Windows uses
- * `taskkill /t /f`. `DSH_PROCESS_CLEANUP=0` opts out for debugging.
+ * The process-group trick is POSIX-only (`detached: true`); Windows assigns supervised
+ * processes to a Job Object before resuming their primary thread. `DSH_PROCESS_CLEANUP=0` opts out for debugging.
  *
  * @module scripts/lib/spawn-child
  */
@@ -70,7 +70,7 @@ export async function runCommand(command, args, options = {}) {
     signal,
   } = options
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[process] invalid timeout ${timeoutMs}`)
-  if (IS_WINDOWS && shell) {
+  if (IS_WINDOWS && (shell || cleanup)) {
     const result = await runWindowsJob(command, args, { cwd, env, stdio, timeoutMs, onSpawn, signal, shell })
     if (result.timedOut && !result.interrupted) throw new Error(`${command} timed out after ${timeoutMs} ms`)
     if (result.interrupted !== undefined) throw new Error(`${command} interrupted by ${result.interrupted}`)

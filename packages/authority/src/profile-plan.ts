@@ -2,8 +2,9 @@ import type {
   AuthorityStore, Budget, Lease, LocalReferenceTable, Opaque, PlanExecution, Receipt, RegistryTransaction, Result,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { buildPlanDraft, canonicalJson, sha256Hex, validateConfirmationSubmission, type ConfirmationBinding, type PlanDraftInput } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { verifyHighWater } from './migration.ts'
+import { buildExecutionDocument, encodeExecutionDocument, scopeDigestOf } from './plans.ts'
 import type { Hash, Id, Profile, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { copyProfile, planProfileCopy, profileReservation, transitionProfileBinding, type ProfileContinuityPlan, type ProfileCopyInput, type ProfileCommit } from './profile.ts'
 
@@ -134,4 +135,50 @@ export async function recoverProfilePublication(
   const published = store.identity.update({ ...binding, locator: newLocator, anchor: newAnchor,
     epoch: meta.value.bindingEpoch, phase: 'active', operation: op }, binding)
   return published.ok ? ok({ id, rev, digest, request }) : published
+}
+
+/** Offline management while the Index is reserved and regular Owner attach is closed. */
+export function prepareProfileReconfirmation(
+  operation: Exclude<ProfileOperation, { kind: 'fork' }>, previous: ProfileCommit,
+  context: Pick<PlanDraftInput, 'actor' | 'profile' | 'version' | 'origin' | 'key' | 'target' | 'planId'>,
+  store: AuthorityStore, lease: Lease, proofs: LocalReferenceTable<PlanExecution>,
+  approvals: LocalReferenceTable<ConfirmationBinding>, budget: Budget, request: Id,
+) {
+  const { actor, profile, version, target } = context
+  const meta = store.info(lease)
+  if (!meta.ok) return meta
+  if (actor !== previous.actor || request === previous.request || profile.store !== store.store ||
+    profile.anchor !== operation.continuity.oldAnchor || profile.bindingEpoch !== operation.continuity.fromEpoch ||
+    version.rev !== meta.value.rev || version.gen !== meta.value.gen || profile.bindingEpoch !== meta.value.bindingEpoch) {
+    return fail('binding-stale', 'the interrupted Profile context is stale')
+  }
+  const reserved = store.identity.binding(profile.id)
+  if (!reserved.ok) return reserved
+  const expected = profileReservation(operation.kind, profile.id, store.store, operation.op, operation.continuity, previous)
+  if (reserved.value?.phase !== 'rebinding' || reserved.value.operation !== expected) {
+    return fail('profile-rebind-conflict', 'no matching interrupted reservation')
+  }
+  const prepared = prepareProfileOperation(operation, profile, store, lease, proofs, budget, previous)
+  if (!prepared.ok) return prepared
+  const draft = buildPlanDraft({ ...context, operation: 'rebind', summary: prepared.value.summary,
+    selectionBoundary: sha256Hex(canonicalJson({ request, boundary: prepared.value.boundary })),
+    consequences: ['replace the interrupted reservation and retire the old binding epoch'] })
+  if (!draft.ok) return draft
+  const { plan, canonical } = draft.value
+  return ok({
+    ...draft.value,
+    async commit(token: Opaque, receiptId: Id): Promise<Result<Receipt>> {
+      const binding = approvals.resolve(token)
+      if (!binding) return fail('capability-invalid', 'fresh local confirmation required')
+      const checked = validateConfirmationSubmission({ binding, plan, canonical, profile, store: store.store,
+        generation: version.gen, operation: 'rebind', target, now: new Date().toISOString(), consumed: false })
+      if (!checked.ok) return checked
+      approvals.release(token)
+      return prepared.value.commit({
+        plan, receiptId, actor, kind: 'rebind', scopeDigest: scopeDigestOf(canonical),
+        planCanonical: encodeExecutionDocument(buildExecutionDocument({ plan, payload: canonical, effects: { grants: [] } })),
+        consumption: { nonce: binding.nonce, capabilityDigest: sha256Hex(canonicalJson(binding)) },
+      }, token, request)
+    },
+  })
 }

@@ -469,11 +469,13 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
       issue(label + ' requires must be a non-empty unique array from: ' + RUNTIME_REQUIRES.join(', '))
     }
   }
-  if (stage === 'S6-2' && stageEntry.nativeObservations !== undefined) {
+  if (stage === 'S6-2') {
     const rows = stageEntry.nativeObservations
-    if (!Array.isArray(rows)) return issue('nativeObservations must be an array')
-    for (const [platform, minimum] of Object.entries({ linux: 13, darwin: 12, win32: 10 })) {
-      const titles = new Set(rows.filter(row => row?.platforms?.includes?.(platform)).map(row => row.title))
+    if (!Array.isArray(rows)) return issue('S6-2 native observations must be an array')
+    for (const [platform, minimum] of Object.entries({ linux: 17, darwin: 16, win32: 10 })) {
+      const applicable = rows.filter(row => Array.isArray(row?.platforms) && row.platforms.includes(platform))
+      const titles = new Set(applicable.map(row => row.title))
+      if (titles.size !== applicable.length) issue('duplicate native observation for ' + platform)
       if (titles.size < minimum) issue('incomplete S6-2 native observations for ' + platform)
     }
     const cases = new Map(caseEntries(root).map(item => [item.id, item]))
@@ -485,7 +487,7 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
         !row.platforms?.every?.(platform => item.applicability.platforms.includes(platform))) {
         issue('invalid frozen assertion for native observation ' + row?.title)
       }
-      if (!ids.has(row?.obligation) || !Array.isArray(row.platforms) || !row.platforms.length ||
+      if (!object(row) || !ids.has(row.obligation) || !Array.isArray(row.platforms) || !row.platforms.length ||
         !row.platforms.every(platform => ['linux', 'darwin', 'win32'].includes(platform)) ||
         !text(row.title) || !/^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u.test(row.testFile) ||
         !existsSync(join(root, row.testFile)) || !readFileSync(join(root, row.testFile), 'utf8').includes(row.title)) {

@@ -40,12 +40,13 @@ export async function runWindowsJob(command, args, options = {}) {
     if (spawnError !== undefined) throw spawnError
     let runnerResult = {}
     try { runnerResult = JSON.parse(readFileSync(resultPath, 'utf8')) } catch { /* A missing structured result is a failed start below. */ }
+    if (interrupted) throw new Error(command + ' interrupted by ' + interrupted)
     if (runnerResult.started !== true || !Number.isInteger(runnerResult.ownedPid) || runnerResult.ownedPid <= 0) {
       const error = new Error(runnerResult.startError ?? 'Windows child did not start')
       error.startFailure = true
       throw error
     }
-    if (!interrupted && runnerResult.cleanupVerified !== true) {
+    if (runnerResult.cleanupVerified !== true) {
       throw new Error(runnerResult.startError ?? 'Windows Job cleanup was not verified')
     }
     options.onOwnedPid?.(runnerResult.ownedPid)

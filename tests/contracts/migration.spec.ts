@@ -862,3 +862,73 @@ describe('high-water rollback classification', () => {
     expect(wrongStore).toMatchObject({ status: 'quarantine', code: 'high-water-store-mismatch' })
   })
 })
+
+describe('legacy migration source integrity', () => {
+  it.each([
+    '', '[]', '{"x":0}extra', '[0 1]', '{"a":0 "b":1}', '{x:1}', '{"__proto__":1}',
+    '{"x" 1}', '-', '1e500', '9007199254740992', '"unterminated', '"\\q"', '"\\u00X0"',
+    '"\t"', '{"unit":true,"\\u0075nit":false}', '['.repeat(256) + ']'.repeat(256),
+  ])('rejects ambiguous or malformed bytes at row %# before decoding any grant', (source) => {
+    const raw = Buffer.from(source)
+    expect(decodeLegacyLocalRegistry({ raw, platform: PLATFORM })).toMatchObject({
+      ok: false, sourceDigest: sha256(raw), partial: null, error: { code: 'invalid-legacy-json' },
+    })
+  })
+
+  it('retains the raw digest across UTF-8 decoding and rejects malformed bytes in either domain', () => {
+    const malformed = Uint8Array.of(0x22, 0xc0, 0xaf, 0x22)
+    for (const decode of [decodeLegacyLocalRegistry, decodeLegacyRemoteRegistry]) {
+      expect(decode({ raw: malformed, platform: PLATFORM })).toMatchObject({
+        ok: false, sourceDigest: sha256(malformed), partial: null, error: { code: 'invalid-legacy-json' },
+      })
+    }
+    const raw = Buffer.from(' \t\n' + localDoc({ [PRIMARY]: { roots: [root()] } }).replace('/work', '\\/work') + '\r')
+    expect(decodeLegacyLocalRegistry({ raw, platform: PLATFORM })).toMatchObject({
+      ok: true, sourceDigest: sha256(raw), value: { workspaces: [{ primarySpelling: PRIMARY }] },
+    })
+  })
+
+  it('rejects changed domain descriptors and foreign tables before processing records', () => {
+    const unit = { name: 'multi_root_workspace_remote', version: 1 }
+    for (const doc of [{}, { unit: {} }, { unit: { ...unit, extra: true } }, { unit, tables: { roots: {} } }]) {
+      expect(decodeLegacyRemoteRegistry({ raw: JSON.stringify(doc), platform: PLATFORM }))
+        .toMatchObject({ ok: false, partial: null, error: { code: 'legacy-domain-mismatch' } })
+    }
+    for (const doc of [{ unit, global: {} }, { unit }, { unit, unknown: null }, { unit, tables: { grants: [] } }]) {
+      expect(decodeLegacyRemoteRegistry({ raw: JSON.stringify(doc), platform: PLATFORM }))
+        .toMatchObject({ ok: false, partial: null, error: { code: 'invalid-legacy-json' } })
+    }
+  })
+
+  it('preserves the original positions of invalid local records and claims', () => {
+    const raw = localDoc({ [PRIMARY]: { roots: [null, root({ id: '' }), root({ id: 'p', path: '' }), root({ id: 'a', addedAt: '' })] }, [REAL]: null })
+    const result = decodeLegacyLocalRegistry({ raw, platform: PLATFORM, claims: [
+      { primarySpelling: '', legacyKey: REAL }, { primarySpelling: LINK, legacyKey: '' },
+    ] })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.isolated.filter(row => row.kind === 'claim').map(row => row.index)).toEqual([0, 1])
+    expect(result.isolated.filter(row => row.kind === 'root').map(row => [row.index, row.code])).toEqual([
+      [0, 'invalid-legacy-record'], [1, 'invalid-id'], [2, 'invalid-path'], [3, 'invalid-added-at'],
+    ])
+  })
+
+  it.each([
+    { environmentId: '' }, { rootId: null }, { displayPath: 1 }, { configVersion: 'a'.repeat(129) },
+    { addedAt: '' }, { verifiedTarget: null }, { verifiedTarget: { kind: 'path', value: '/a', extra: true } },
+    { verifiedTarget: { kind: 'unknown', value: '/a' } }, { verifiedTarget: { kind: 'object', value: '' } },
+  ])('isolates malformed remote proof %# with its exact source record', (over) => {
+    const grant = remoteGrant(over)
+    const raw = remoteDoc({ [PRIMARY]: { grants: [grant] } })
+    const decoded = decodeLegacyRemoteRegistry({ raw, platform: PLATFORM })
+    expect(decoded).toMatchObject({ ok: false, isolated: [{ index: 0, workspaceKey: PRIMARY }] })
+    if (!decoded.ok) expect(JSON.parse(decoded.isolated[0]!.raw!)).toEqual(grant)
+  })
+
+  it('isolates each malformed remote workspace without inheriting a neighbouring grant', () => {
+    const raw = remoteDoc({ relative: {}, '/a': null, '/b': {}, '/c': { grants: null }, '/d': { grants: [false] } })
+    const result = decodeLegacyRemoteRegistry({ raw, platform: PLATFORM })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.isolated.map(row => row.workspaceKey).sort()).toEqual(['/a', '/b', '/c', '/d', 'relative'])
+  })
+})

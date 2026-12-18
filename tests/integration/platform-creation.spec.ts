@@ -5,6 +5,8 @@
  * Darwin ACL rejection, read-only path derivation and honest platform limits.
  */
 
+import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { createPlatformLeaseProvider } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
@@ -94,6 +96,44 @@ function addAcl(path: string, entry: string): void {
 }
 
 describe('protected Store creation', () => {
+  posixIt('observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks', async () => {
+    for (const mask of [0o000, 0o022, 0o077]) {
+      const f = createPlatformFixture('sidecars-' + mask)
+      try {
+        const observed = await withParentUmask(mask, async () => {
+          const paths = unwrap(await prepareProtectedStore(f))
+          const provider = createPlatformLeaseProvider({ store: f.store, directory: paths.directory })
+          for (const generation of ['1', '2']) {
+            const lease = unwrap(await provider.acquire(f.profile, f.budget))
+            try {
+              const db = unwrap(await openSqliteStore({ ...paths, store: f.store, resolveProof: () => undefined }))
+              try {
+                expect(unwrap(await db.recover(lease, f.budget)).gen).toBe(generation)
+                unwrap(db.identity.highWater(f.store))
+                for (const file of [paths.database, paths.identityDatabase]) {
+                  for (const suffix of ['', '-wal', '-shm']) {
+                    const stat = lstatSync(file + suffix)
+                    expect(stat.isFile()).toBe(true)
+                    expect(stat.uid).toBe(process.getuid!())
+                    expect(stat.mode & 0o777).toBe(0o600)
+                    expect(stat.nlink).toBe(1)
+                    if (IS_DARWIN) expect(aclLines(file + suffix)).toEqual([])
+                  }
+                }
+              } finally { await db.dispose() }
+            } finally { await lease.dispose() }
+            for (const file of [paths.database, paths.identityDatabase]) {
+              expect(existsSync(file + '-wal')).toBe(false)
+              expect(existsSync(file + '-shm')).toBe(false)
+            }
+          }
+        })
+        expect(observed.after).toBe(mask)
+        expect(process.umask()).toBe(observed.before)
+      } finally { f.dispose() }
+    }
+  })
+
   posixIt('creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask', async () => {
     for (const umask of [0o000, 0o022, 0o077]) {
       const fixture = createPlatformFixture('create-umask-' + umask.toString(8))

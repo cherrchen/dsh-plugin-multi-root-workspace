@@ -18,7 +18,6 @@ function descendantFixture() {
 
 describe('owned process lifecycle', () => {
   it('reaps nested descendants after normal parent exit', { timeout: 10_000 }, async () => {
-    if (process.platform === 'win32') return
     const fixture = descendantFixture()
     try {
       const source = `const {spawn}=require('node:child_process');const fs=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(fixture.record)},String(child.pid));process.exit(0)`
@@ -30,7 +29,6 @@ describe('owned process lifecycle', () => {
   })
 
   it('reaps nested descendants after cancellation', { timeout: 10_000 }, async () => {
-    if (process.platform === 'win32') return
     const fixture = descendantFixture()
     try {
       const controller = new AbortController()
@@ -48,7 +46,7 @@ describe('owned process lifecycle', () => {
     try {
       const source = outcome === 'timeout' ? fixture.source : fixture.source.replace(/;setInterval.*$/u, ';process.exit(' + outcome + ')')
       const task = runCommand(process.execPath, ['-e', source], {
-        cleanup: true, shell: process.platform === 'win32', timeoutMs: outcome === 'timeout' ? 1500 : 10_000,
+        cleanup: true, shell: process.platform === 'win32' && outcome !== 7, timeoutMs: outcome === 'timeout' ? 1500 : 10_000,
       })
       if (outcome === 'timeout') await expect(task).rejects.toThrow('timed out')
       else expect(await task).toMatchObject({ code: outcome, ...(process.platform === 'win32' && { cleanupVerified: true }) })
@@ -65,7 +63,6 @@ describe('owned process lifecycle', () => {
   })
 
   it('does not leave timed-out descendants alive', async () => {
-    if (process.platform === 'win32') return
     const fixture = descendantFixture()
     try {
       await expect(runCommand(process.execPath, ['-e', fixture.source], { cleanup: true, timeoutMs: 150 })).rejects.toThrow('timed out')

@@ -5,8 +5,8 @@
  * Every test opens a real `registry.sqlite` + `identity.sqlite` group through
  * `@dsh-plugin-multi-root-workspace/adapters/sqlite` in a fresh temp directory
  * and writes real legacy JSON files. No database, lease or process behavior is
- * mocked. Windows is not exercised by this SQLite adapter and is reported as
- * NOT_RUN by skipping the suite there.
+ * mocked. Windows uses dedicated native SQLite tests.
+ * This POSIX migration suite remains NOT_RUN there.
  */
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
@@ -1050,6 +1050,14 @@ describe.skipIf(process.platform === 'win32')('anti-migration export on real SQL
       if (!result.ok) throw new Error(result.error.message)
       return result.value
     }
+    for (const [source, code] of [
+      [{ ...input, budget: { ...input.budget, signal: AbortSignal.abort() } }, 'cancelled'],
+      [{ ...input, op: '' as Id }, 'invalid-migration-operation'],
+      [{ ...input, request: '' as Id }, 'invalid-rollback-request'],
+      [{ ...input, destination: '' as StoreId }, 'invalid-rollback-destination'],
+      [{ ...input, confirmation: { ...confirmation, plan: '' as Id } }, 'confirmation-required'],
+    ] as const) expect(await exportForRollback(source)).toMatchObject({ error: { code } })
+    expect(take(store.receipt(lease, actor, request))).toBeNull()
     const preview = take(await exportForRollback(input))
     const draft = take(rollbackDraft(input, context, preview))
     const submit = (source = input) => commitRollbackExport(source, context, approvals, proofs, 'export-receipt' as Id)
