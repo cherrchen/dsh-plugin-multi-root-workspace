@@ -8,6 +8,7 @@
 | `dsh-v0.3.0-rc.1` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | `b0b57bb6ac` | `next` / `latest` |
 | `dsh-v0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | `694d792285` | `next` / `latest` |
 | `dsh-v0.3.0-rc.3` | `181d6850adc0aee018af2e4d66def7f42f23e3be` | `1f07cdf5ed` | `next` / `latest` |
+| `dsh-v0.3.0-rc.4` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` | `8039a8d2a7` | `next` / `latest` |
 
 ## 发布边界
 
@@ -159,3 +160,16 @@ root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0
 - **`required: false` 不是缺失验证的回归**：该配置只由 chat preset 传入；默认组合仍走 `required: true` 并在 assembly 前验证 Session 目录。不要把 chat preset 的可选行复制进插件 patch，也不要把“scoped mount 不注册验证 listener”误判为插件围栏失效。
 - **`allow` 省略与空数组语义相反**：`undefined` 是全量原生 root，`[]` 是一个工具都不提供。测试 helper 与 profile patch 若将来传配置，必须保留这一区分；本批二者都不传。
 - **CUA 默认化会改变 smoke 的模型可见上下文**：`computer-use` skill 默认进入 catalog 是上游行为；journey/behavior 断言应关注多根事实是否仍送达，不要把新增上游 skill 当作插件回归，也不要在插件侧禁用它。
+
+## `0.3.0-rc.4` 增量审查（2026-12-18）
+
+上游 tag `dsh-v0.3.0-rc.4` → `22a53e17f6b4c38096bfa655da76c46f2f9887b3`（发布提交 `8039a8d2a7`，npm `next` / `latest`，2026-12-17 18:45:39 +0800）。`rc.3 → rc.4` 共 4 个提交（2 个 merge）、462 个文件，其中 450 个 `package.json` 只有版本号变化（`version` 字段；不新增或删除任何包）；`packages/**/src` 只有 **2 个文件**变化，其余 10 个非 `package.json` 改动是 `packages/shell/tool-bash` 与 `packages/client/ui-tool` 的 README、`i18n.yaml`、测试以及一份 `snapshots/session/bash-tool-turn/session.v4.jsonl`。
+
+- `packages/shell/tool-bash/src/index.ts`：`description` 入参从必填变为**执行时可选**（`description?: string`；模型 schema 仍要求 `required: ['description', 'command']`，只是 `presentBashCall` / 结果内容在缺省时不再产出该字段）；
+- `packages/client/ui-tool/src/client/tool/models/terminal-card-model.ts`：终端调用卡片模型接收整块 `ToolCallBlock` 与已解析调用，只对缺省 `description` 的 bash 记录按 `cwd` 区分 one-shot 与持久 shell。
+
+**逐树核对（`git rev-parse <tag>:<path>/src`，`rc.3` → `rc.4`）**：本插件消费的包（`dsh-fs*`、`dsh-sandbox*`、`dsh-tools*`、`dsh-agent*`、`dsh-session*`、`dsh-skill*`、`dsh-lsp*`、`dsh-subprocess*`、`dsh-terminal*`、`dsh-storage*`、`experimental/auto-review`）的 `src` 树全部逐字节相同；`packages/experimental/auto-review/src` 为 `1975d8c6…`，与 `rc.2`、`rc.3` 一致（`locales.ts` 也一致）。五个 SSH 可选包（`dsh-ssh`、`dsh-fs-ssh`、`dsh-sandbox-ssh`、`dsh-subprocess-ssh`、`dsh-ssh-helper-runtime`）的 `src` 树与 `rc.3` 逐字节相同。`engines` 仍为 `^24.22.3 || >=26.13.1`，cordis `4.2.1` / schemastery `3.20.1` / koffi `3.1.1` 均不变。
+
+**分类与插件处理**：`tool-bash` 的 `description` 只在执行入参上放宽，模型可见 schema 与工具结果结构保持原有要求可满足；本插件既不 subclass 该工具也不构造 bash 工具参数，故**无适配分支**。终端卡片模型变化属客户端展示层，插件不消费其内部模型。**结论**：`rc.4` 不引入需要适配的接缝；插件把 allowlist 扩到 **27 个精确发布**（支持地板为 `0.2.0`，`0.1.*` 不在矩阵内），SSH floor 扩到 **13 个**，Auto Review 联合集合扩到 **19 个**、编译 pin 前移到 `0.3.0-rc.4`（冻结副本不重冻、`fork.patch` 不改），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.4`。
+
+**边界**：本发布是补齐 `bash` 工具 `description` 可选行为的补丁发布；不改变授权、沙箱、进程围栏或 SSH 语义。

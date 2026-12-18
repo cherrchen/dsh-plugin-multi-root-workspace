@@ -59,11 +59,11 @@ tarball、GitHub、本地源码等其他安装方式见[安装](#安装)。
 | `0.2.1` | `0.2.1-alpha.1`、`0.2.1-alpha.2`、`0.2.1-alpha.3`、`0.2.1-alpha.4`、`0.2.1-alpha.5`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5` |
 | `0.2.2` | `0.2.2-alpha.2`、`0.2.2-alpha.3`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5` |
 | `0.2.3` | `0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.2.3-alpha.4` |
-| `0.3.0` | `0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` |
+| `0.3.0` | `0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4` |
 
 DSH 版本不在表内、或 `@deepseek-ai/dsh-*` 各包版本不一致时，插件不会启动，行为等同没装。
 
-**从源码构建 / 贡献**：Node.js `^22.19.0 || >=24`，pnpm `11.25.0`（建议经 corepack 启用）；开发 pin 的 DSH 为 `0.3.0-rc.3`（Node ≥24.22.3）。
+**从源码构建 / 贡献**：Node.js `^22.19.0 || >=24`，pnpm `11.25.0`（建议经 corepack 启用）；开发 pin 的 DSH 为 `0.3.0-rc.4`（Node ≥24.22.3）。
 
 **运行平台**：macOS（Seatbelt）、Linux（bwrap / Landlock）、Windows（root-set ACL runner）。
 
@@ -363,7 +363,7 @@ Issue #32 目前仅开放个人 SSH。插件详情设置卡里的 **SSH 远端�
 - 附加根文件树由 **Files 页签的根选择器**承载：头部入口列出主根与全部附加根，旁边仍显示选中根的完整路径；选中附加根时逐字节复刻的上游 Files 树体接管树区（懒加载目录、原生行式与图标、watch 自动刷新、文件点击进宿主 viewer、header 原位提供手动刷新），header 右侧「在应用中打开」按钮同时由逐字节复刻的上游控件顶替、对选中根而非主根发起打开；切回主根即恢复原生视图；对话框回归纯管理。附加根行另提供与主根一致的行右键菜单（文件行、目录行；文件预览的 Folder 导航树同样生效），并按选中根提供工作区搜索（页头搜索钮、搜索栏、命中高亮结果树、偏好浮层与隐藏项过滤）；两者只在宿主暴露对应结构时出现——行右键要求 `useContextMenu`（`0.2.2-alpha.3` 起），搜索要求 `workspaceFiles.search`（`0.2.2-rc.2` 起），更早宿主上不绑定行菜单、不渲染搜索入口，视图保持不变。该接管依赖上游 `data-*` DOM 钩子，钩子失效时静默退化为原生观感（[ADR-0015](./docs/decisions/ADR-0015-files-tab-plugin-owned-browsing.md)、[ADR-0016](./docs/decisions/ADR-0016-files-tab-native-tree-fork.md)）。LSP 按附加文件所在根初始化独立 workspace；需要宿主配置对应语言服务器（[ADR-0011](./docs/decisions/ADR-0011-multi-root-workspace-consumers.md)）。已知边界：原生 Files 快捷键 **Cmd+P** 仍聚焦被接管隐藏的原生搜索框，因此不把原生快捷键当作附加根搜索入口——Files 页与预览导航树的搜索面都不响应它（[ADR-0041](./docs/decisions/ADR-0041-additional-root-workspace-search.md)、[ADR-0043](./docs/decisions/ADR-0043-additional-root-preview-navigator-search.md)）；预览导航树的搜索记录按 `(pane, root)` 保存，与 Files 页的 `(tab, root)` 分开，因此同一 pane 的 Files 页查询不会带进预览；结果当前行只标记、不自动滚动；关闭 Folder 或同一 pane 换根会丢弃未保存的设置草稿（[ADR-0043](./docs/decisions/ADR-0043-additional-root-preview-navigator-search.md)）。
 - 第三方插件接管整个 Files 页签（以 `priority: "extension"` 注册 `files` kind）时，根切换器与附加根浏览不可用；插件弹一次官方 info 级瞬时提示，接管解除后可再次提示，根管理仍可从侧栏「工作区目录」与 `/workspace-folders` 完成（[Issue #47](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/issues/47)）。
 - 命令的输出文案为英文（host 侧没有活动语言信息），面板文案跟随界面语言，覆盖 DSH 内置的 8 种语言。
-- Workspace Folders 面板是「侧栏底部动作 + 对话框」，不是独立全屏面板：`sidebar.footer.action` 是所有受支持版本都提供的插槽，而 `sidebar.panellist`/`main` 不是。DSH `0.2.1-alpha.3` 起额外在新会话页的 `conversation.hero.options` 槽挂一个增量入口：它与相邻的工作区/模式选择器同几何、无 chevron，按工作区行内实测的可用余量收缩，余量不足 88px 时退化为 28×28 图标按钮（上游 options 容器是 `flex: none`，插件不改 DSH，只测余量并夹住自己；探针认不出行结构时回落到 560px 视口兜底）；该槽在旧运行时缺席时注册静默不触发，侧栏入口不受影响（[ADR-0037](./docs/decisions/ADR-0037-conversation-hero-workspace-folders-entry.md)）。侧栏入口的 rail（折叠态）圆角在全部 26 个受支持版本与宿主同为 12px 圆角方；`@media (hover: hover)` 包装只在 14 个新几何版本存在，插件保持不包装，触屏上与这些版本有 hover 反馈差异（[ADR-0044](./docs/decisions/ADR-0044-sidebar-footer-row-alignment-and-coexistence.md)）。侧栏入口的高度跟随同一列设置行的 occupant，依赖账号 launcher 的 `data-signed-out` 结构标记（CSS `:has()` 依赖，不是槽位契约）：全部 26 个受支持版本未登录 32px / 已登录 44px，rail 固定 36px；标记改名或消失时回退 42px（不会误设尺寸），只影响高度（[ADR-0044](./docs/decisions/ADR-0044-sidebar-footer-row-alignment-and-coexistence.md)）。
+- Workspace Folders 面板是「侧栏底部动作 + 对话框」，不是独立全屏面板：`sidebar.footer.action` 是所有受支持版本都提供的插槽，而 `sidebar.panellist`/`main` 不是。DSH `0.2.1-alpha.3` 起额外在新会话页的 `conversation.hero.options` 槽挂一个增量入口：它与相邻的工作区/模式选择器同几何、无 chevron，按工作区行内实测的可用余量收缩，余量不足 88px 时退化为 28×28 图标按钮（上游 options 容器是 `flex: none`，插件不改 DSH，只测余量并夹住自己；探针认不出行结构时回落到 560px 视口兜底）；该槽在旧运行时缺席时注册静默不触发，侧栏入口不受影响（[ADR-0037](./docs/decisions/ADR-0037-conversation-hero-workspace-folders-entry.md)）。侧栏入口的 rail（折叠态）圆角在全部 27 个受支持版本与宿主同为 12px 圆角方；`@media (hover: hover)` 包装只在 15 个新几何版本存在，插件保持不包装，触屏上与这些版本有 hover 反馈差异（[ADR-0044](./docs/decisions/ADR-0044-sidebar-footer-row-alignment-and-coexistence.md)）。侧栏入口的高度跟随同一列设置行的 occupant，依赖账号 launcher 的 `data-signed-out` 结构标记（CSS `:has()` 依赖，不是槽位契约）：全部 27 个受支持版本未登录 32px / 已登录 44px，rail 固定 36px；标记改名或消失时回退 42px（不会误设尺寸），只影响高度（[ADR-0044](./docs/decisions/ADR-0044-sidebar-footer-row-alignment-and-coexistence.md)）。
 
 ### OPS 适配
 
