@@ -603,7 +603,8 @@
               "refuses to initialize an empty Store under an existing high-water StoreId",
               "evaluates four-dimension rollback compatibility from the live Store vector",
               "exports the latest legacy-lossless subset only with explicit confirmation and preserves tombstones",
-              "refuses anti-migration when migration state or deny semantics cannot be represented"
+              "refuses anti-migration when migration state or deny semantics cannot be represented",
+              "commits a separate rollback approval and recovers its decision and receipt after reopen"
             ],
             "requires": [
               "sqlite",
@@ -623,7 +624,8 @@
               "renames the locator by advancing the binding epoch and rejects the retired epoch",
               "requires an explicit exit and continuity plan before renaming",
               "rebinds the anchor, retires the old epoch and converges an interrupted rebinding",
-              "refuses a rebind to a locator already bound to another Profile and stays fail-closed"
+              "refuses a rebind to a locator already bound to another Profile and stays fail-closed",
+              "recovers a confirmed rename after Index publication fails without replaying the Store commit"
             ],
             "requires": [
               "sqlite"
@@ -681,7 +683,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "attests both Windows pipe peers before an authenticated exchange"
+            "title": "attests both Windows pipe peers before an authenticated exchange",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-024",
+              "ordinal": 2,
+              "sha256": "9e85942b3a0a76d6b8db2db0d77a25adff7ce97fc661038efc8b1cd56d38e20a"
+            }
           },
           {
             "obligation": "RT-PHYS-01",
@@ -689,7 +696,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "binds NTFS volume, full FileIdInfo and USN evidence and detects replacement"
+            "title": "binds NTFS volume, full FileIdInfo and USN evidence and detects replacement",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-053",
+              "ordinal": 1,
+              "sha256": "d9ddf87a3006153e4c8260b5b8dad50894d410a18b6b53d8c4bb88c75e8f748f"
+            }
           },
           {
             "obligation": "RT-CREATE-01",
@@ -697,7 +709,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "creates private media and detects an added hard link"
+            "title": "creates private media and detects an added hard link",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-020",
+              "ordinal": 2,
+              "sha256": "25d53d0eefee8a9a305783d5f91b3701846be4dfa5656395d2d4164e6a323942"
+            }
           },
           {
             "obligation": "RT-LEASE-01",
@@ -705,7 +722,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "keeps an exclusive lease until the holding process exits"
+            "title": "keeps an exclusive lease until the holding process exits",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-021",
+              "ordinal": 1,
+              "sha256": "f611079dcfae8c4d10ff0caf4fd6b8062a26593291a829e3732401f9e0f3f20d"
+            }
           },
           {
             "obligation": "RT-CREATE-01",
@@ -713,7 +735,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "excludes concurrent holders and verifies SQLite sidecars through recovery and reopen"
+            "title": "excludes concurrent holders and verifies SQLite sidecars through recovery and reopen",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-020",
+              "ordinal": 3,
+              "sha256": "8ff1d2e7886878962e471af4994a46db67201182d5060fb6e3fd3c085182cee1"
+            }
           },
           {
             "obligation": "RT-LEASE-01",
@@ -722,16 +749,25 @@
               "darwin"
             ],
             "testFile": "tests/integration/platform-lease.spec.ts",
-            "title": "elects one holder across real OS processes and refuses a child blocker"
+            "title": "elects one holder across real OS processes and refuses a child blocker",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-021",
+              "ordinal": 1,
+              "sha256": "f611079dcfae8c4d10ff0caf4fd6b8062a26593291a829e3732401f9e0f3f20d"
+            }
           },
           {
             "obligation": "RT-CREATE-01",
             "platforms": [
-              "linux",
               "darwin"
             ],
             "testFile": "tests/integration/platform-creation.spec.ts",
-            "title": "creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask"
+            "title": "creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-014",
+              "ordinal": 1,
+              "sha256": "bfdd6ce88013be416bc18ccb207d8f69e332c61c6a3859984c66c667af8e3233"
+            }
           },
           {
             "obligation": "RT-IPC-02",
@@ -740,7 +776,12 @@
               "darwin"
             ],
             "testFile": "tests/integration/ipc-peer-auth.spec.ts",
-            "title": "accepts a same-uid unrestricted child under the strict default peer policy"
+            "title": "accepts a same-uid unrestricted child under the strict default peer policy",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-024",
+              "ordinal": 1,
+              "sha256": "a4787eb0f5fad3e47b268d099692a0002ff203bbd7766e7b2aa75f21a458888a"
+            }
           },
           {
             "obligation": "RT-IPC-01",
@@ -749,7 +790,12 @@
               "darwin"
             ],
             "testFile": "tests/integration/ipc-protocol.spec.ts",
-            "title": "completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint"
+            "title": "completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-023",
+              "ordinal": 1,
+              "sha256": "2874c27874e6e2d4cafd6f288540c11186a9bae856411b4e417fb38baccf5afb"
+            }
           },
           {
             "obligation": "RT-MIGRATE-01",
@@ -758,7 +804,12 @@
               "darwin"
             ],
             "testFile": "tests/integration/migration.spec.ts",
-            "title": "seals an imported Store through Owner confirmation, consumption and receipt lookup"
+            "title": "seals an imported Store through Owner confirmation, consumption and receipt lookup",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-063",
+              "ordinal": 1,
+              "sha256": "a5f35e5cb7b9f37071e75e03788bee5bf440f05cfcf9ef9e0d2c37f05587ae07"
+            }
           },
           {
             "obligation": "RT-PROFILE-01",
@@ -767,7 +818,12 @@
               "darwin"
             ],
             "testFile": "tests/integration/profile-identity.spec.ts",
-            "title": "consumes confirmed fork and rebind plans in the receiving Store transaction"
+            "title": "consumes confirmed fork and rebind plans in the receiving Store transaction",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-004",
+              "ordinal": 3,
+              "sha256": "0a71d72c522f1c6844943da2df2b971c7b02409be055d58e8e1292d948ce6699"
+            }
           },
           {
             "obligation": "RT-CREATE-01",
@@ -775,7 +831,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "rejects a restricted Windows token and denies its write access to private media"
+            "title": "rejects a restricted Windows token and denies its write access to private media",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-020",
+              "ordinal": 1,
+              "sha256": "7c9fcb4e39bf13b0a5a865d70084cb117098b15a4330e80140da2fa8a89fc610"
+            }
           },
           {
             "obligation": "RT-PHYS-01",
@@ -783,7 +844,12 @@
               "win32"
             ],
             "testFile": "tests/integration/windows-authority.spec.ts",
-            "title": "rejects NTFS junctions and stale case spellings and withholds changed USN evidence"
+            "title": "rejects NTFS junctions and stale case spellings and withholds changed USN evidence",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-053",
+              "ordinal": 3,
+              "sha256": "c0538dc769a71f5121693b93fe6ccc97c165ea3baedeb8aa227f77e61c2c7f90"
+            }
           },
           {
             "obligation": "RT-PHYS-01",
@@ -791,7 +857,12 @@
               "darwin"
             ],
             "testFile": "tests/integration/physical-identity.spec.ts",
-            "title": "pins a real APFS directory with canonical path, volume UUID, FileID and capability evidence"
+            "title": "pins a real APFS directory with canonical path, volume UUID, FileID and capability evidence",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-051",
+              "ordinal": 1,
+              "sha256": "493da52ff1412d82bae490250b53ed38a7ec6fd7e85e4a044e449b5abf7dc675"
+            }
           },
           {
             "obligation": "RT-PHYS-01",
@@ -799,7 +870,12 @@
               "linux"
             ],
             "testFile": "tests/integration/physical-identity.spec.ts",
-            "title": "pins ext4 export handles and detects directory replacement"
+            "title": "pins ext4 export handles and detects directory replacement",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-052",
+              "ordinal": 1,
+              "sha256": "22d7196284da28651f55774bab7b14b4b2304cca15d7419d694ae44eba564293"
+            }
           },
           {
             "obligation": "RT-PROCESS-01",
@@ -809,7 +885,12 @@
               "win32"
             ],
             "testFile": "tests/e2e/authority-process.e2e.ts",
-            "title": "serves a follower process through the authenticated transport with one Authority"
+            "title": "serves a follower process through the authenticated transport with one Authority",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-021",
+              "ordinal": 1,
+              "sha256": "f611079dcfae8c4d10ff0caf4fd6b8062a26593291a829e3732401f9e0f3f20d"
+            }
           },
           {
             "obligation": "RT-PROCESS-01",
@@ -819,7 +900,12 @@
               "win32"
             ],
             "testFile": "tests/e2e/authority-process.e2e.ts",
-            "title": "takes over after the owner dies and fences the stale follower connection"
+            "title": "takes over after the owner dies and fences the stale follower connection",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-021",
+              "ordinal": 2,
+              "sha256": "063bb22dd0507f24f27a64c09af4392c9b99771d8b585d9c92c34c319d219fa7"
+            }
           },
           {
             "obligation": "RT-PROCESS-01",
@@ -829,7 +915,12 @@
               "win32"
             ],
             "testFile": "tests/e2e/authority-process.e2e.ts",
-            "title": "refuses a process whose Profile is not bound to the Store"
+            "title": "refuses a process whose Profile is not bound to the Store",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-004",
+              "ordinal": 2,
+              "sha256": "c7a5126376cd0df9e1c7e795d0fb56c8286bf54a33758031909d2aef3914bf86"
+            }
           },
           {
             "obligation": "RT-PHYS-01",
@@ -837,7 +928,53 @@
               "linux"
             ],
             "testFile": "tests/integration/physical-identity.spec.ts",
-            "title": "revalidates ext4 after a remount in a private namespace and rejects a duplicate UUID"
+            "title": "revalidates ext4 after a remount in a private namespace and rejects a duplicate UUID",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-052",
+              "ordinal": 2,
+              "sha256": "f646a9b1cde5443f863fa248fd663afce36210a60ea80f19e9980112fd4a0aba"
+            }
+          },
+          {
+            "obligation": "RT-PROFILE-01",
+            "platforms": [
+              "linux",
+              "darwin"
+            ],
+            "testFile": "tests/integration/profile-identity.spec.ts",
+            "title": "recovers a confirmed rename after Index publication fails without replaying the Store commit",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-005",
+              "ordinal": 4,
+              "sha256": "54f3f95cbf18e4229d2c8bdbaab023f1f667fd501254e7ce25149075afe1c5b3"
+            }
+          },
+          {
+            "obligation": "RT-MIGRATE-01",
+            "platforms": [
+              "linux",
+              "darwin"
+            ],
+            "testFile": "tests/integration/migration.spec.ts",
+            "title": "commits a separate rollback approval and recovers its decision and receipt after reopen",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-063",
+              "ordinal": 3,
+              "sha256": "497e4f855f7391aa1d20ba6aaf24a04c9785bf05b77c670e11996e27f18996b2"
+            }
+          },
+          {
+            "obligation": "RT-CREATE-01",
+            "platforms": [
+              "linux"
+            ],
+            "testFile": "tests/integration/platform-creation.spec.ts",
+            "title": "creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask",
+            "relatedAssertion": {
+              "caseId": "ACC-CORE-019",
+              "ordinal": 1,
+              "sha256": "c7d9813e583c87d992d736544bfe95f761deae908f5e95be89a1a3f85c5d86b7"
+            }
           }
         ]
       },

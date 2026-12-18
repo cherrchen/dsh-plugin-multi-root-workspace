@@ -59,8 +59,8 @@ export async function runHarnessChild(command, args, { timeoutMs = 5_000, cwd, s
       ? await runWindowsJob(command, args, options)
       : await runCommand(command, args, options)
     if (result.ownedPid !== undefined) rootPid = result.ownedPid
-    const timedOut = result.code === 124
-    const cleanup = rootPid === undefined ? null : !(await processSurvivor(rootPid))
+    const timedOut = result.timedOut === true
+    const cleanup = rootPid === undefined ? null : (process.platform !== 'win32' || result.cleanupVerified === true) && !(await processSurvivor(rootPid))
     return {
       ...result, code: timedOut ? null : result.code, timedOut, spawned: rootPid !== undefined,
       cleanup, elapsedMs: Date.now() - started, stdout: stdout.result(), stderr: stderr.result(), supervisor,

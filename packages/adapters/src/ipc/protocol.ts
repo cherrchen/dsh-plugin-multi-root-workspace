@@ -520,7 +520,7 @@ export class FrameReader {
       if (first === undefined) break
       if (this.headOffset >= first.length) {
         this.parts.shift()
-        this.headOffset = 0
+        this.headOffset -= first.length
       } else {
         break
       }

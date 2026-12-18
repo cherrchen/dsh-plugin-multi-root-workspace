@@ -173,6 +173,17 @@ function exists(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false }) !== undefined
 }
 
+/** Create one private DB or quarantine sidecar without inheriting a caller handle. */
+export function createWindowsPrivateFile(path: string): Result<true> {
+  return scoped((win, handles) => {
+    win.pin(dirname(path), handles, dirname(path))
+    const file = win.descriptor(false, sa => required(win.create(wide(path), 0xc0000000, 0, sa, 1, 0x200000, 0), 'exclusive file creation'))
+    handles.push(file)
+    win.inspect(file, false, true)
+    return true as const
+  })
+}
+
 /** Create or verify the fixed Store and identity layout on local NTFS. */
 export function windowsLayout(paths: ProtectedStorePaths, create: boolean): Result<true> {
   return scoped((win, handles) => {

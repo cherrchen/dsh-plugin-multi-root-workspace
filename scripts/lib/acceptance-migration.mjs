@@ -472,11 +472,19 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
   if (stage === 'S6-2' && stageEntry.nativeObservations !== undefined) {
     const rows = stageEntry.nativeObservations
     if (!Array.isArray(rows)) return issue('nativeObservations must be an array')
-    for (const [platform, minimum] of Object.entries({ linux: 11, darwin: 10, win32: 10 })) {
+    for (const [platform, minimum] of Object.entries({ linux: 13, darwin: 12, win32: 10 })) {
       const titles = new Set(rows.filter(row => row?.platforms?.includes?.(platform)).map(row => row.title))
       if (titles.size < minimum) issue('incomplete S6-2 native observations for ' + platform)
     }
+    const cases = new Map(caseEntries(root).map(item => [item.id, item]))
     for (const row of rows) {
+      const ref = row?.relatedAssertion
+      const item = cases.get(ref?.caseId)
+      const assertion = item?.verification?.assertions?.[ref?.ordinal - 1]
+      if (!assertion || digest(JSON.stringify(assertion)) !== ref.sha256 ||
+        !row.platforms?.every?.(platform => item.applicability.platforms.includes(platform))) {
+        issue('invalid frozen assertion for native observation ' + row?.title)
+      }
       if (!ids.has(row?.obligation) || !Array.isArray(row.platforms) || !row.platforms.length ||
         !row.platforms.every(platform => ['linux', 'darwin', 'win32'].includes(platform)) ||
         !text(row.title) || !/^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u.test(row.testFile) ||

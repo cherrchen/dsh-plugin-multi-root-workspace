@@ -11,11 +11,12 @@
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Budget, Lease, Plan, PlanExecution, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { LocalReferenceTable, fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Hash, Id, Opaque, Platform, StoreId, U64, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import { createHash } from 'node:crypto'
 import {
@@ -29,7 +30,8 @@ import {
   openSqliteStore,
   type SqliteRegistryStore,
 } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
-import { canonicalJson } from '../../packages/application/src/use-cases.ts'
+import { commitRollbackExport, rollbackDraft } from '../../packages/authority/src/rollback.ts'
+import { canonicalJson, createConfirmationBinding, type ConfirmationBinding } from '../../packages/application/src/use-cases.ts'
 import {
   decodeLegacyLocalRegistry,
   decodeLegacyRemoteRegistry,
@@ -93,7 +95,7 @@ let handles: StoreHandle[]
 const executions = new Map<Opaque, PlanExecution>()
 
 beforeEach(() => {
-  base = mkdtempSync(join(tmpdir(), 'mrw-migration-'))
+  base = mkdtempSync(join(realpathSync.native(tmpdir()), 'mrw-migration-'))
   handles = []
   executions.clear()
 })
@@ -986,8 +988,8 @@ describe.skipIf(process.platform === 'win32')('high-water rollback detection on 
 })
 
 describe.skipIf(process.platform === 'win32')('anti-migration export on real SQLite', () => {
-  async function migratedStore() {
-    const handle = await openStore('store-export')
+  async function migratedStore(proofs?: LocalReferenceTable<PlanExecution>) {
+    const handle = await openStore('store-export', proofs ? { resolveProof: proof => proofs.resolve(proof) } : {})
     const local = localDocument({
       '/work/primary': {
         roots: [
@@ -1023,6 +1025,52 @@ describe.skipIf(process.platform === 'win32')('anti-migration export on real SQL
       ...over,
     }
   }
+
+  it('commits a separate rollback approval and recovers its decision and receipt after reopen', async () => {
+    const proofs = new LocalReferenceTable<PlanExecution>()
+    const approvals = new LocalReferenceTable<ConfirmationBinding>()
+    const { handle, migration, meta } = await migratedStore(proofs)
+    const { store, lease } = handle
+    const actor = 'operator' as Id
+    const request = 'rollback-request' as Id
+    const profile = { id: 'export-profile' as Id, anchor: sha256('export-anchor'), bindingEpoch: meta.bindingEpoch,
+      store: store.store, run: 'offline-manager' as Id }
+    expect(store.identity.bind({ profile: profile.id, locator: profile.anchor, anchor: profile.anchor,
+      store: profile.store, epoch: profile.bindingEpoch, phase: 'active', operation: null, sourceStore: null }).ok).toBe(true)
+    const context = {
+      actor, profile, target: 'isolated-export' as Opaque, key: keyOf(handle, '/work/primary'),
+      origin: { hostRun: profile.run, session: 'session' as Id, epoch: 'session-epoch' as Id },
+      version: { hostRun: profile.run, gen: meta.gen, rev: meta.rev, registration: '0' as U64, incarnations: [],
+        composition: sha256('offline'), compositionEpoch: '1' as U64, capabilityEpoch: '1' as U64 },
+    }
+    const confirmation = exportConfirmation({ sourceRev: meta.rev })
+    const input = { store, lease, migration, request, budget: budget(), platform: PLATFORM,
+      op: confirmation.op, destination: confirmation.destination, confirmation }
+    function take<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.message)
+      return result.value
+    }
+    const preview = take(await exportForRollback(input))
+    const draft = take(rollbackDraft(input, context, preview))
+    const submit = (source = input) => commitRollbackExport(source, context, approvals, proofs, 'export-receipt' as Id)
+    expect(await submit()).toMatchObject({ error: { code: 'capability-invalid' } })
+    const approval = take(createConfirmationBinding({ ...draft, profile, generation: meta.gen, operation: 'migrate',
+      nonce: 'export-nonce' as Id, target: context.target, expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+    input.confirmation.token = approvals.bind(approval)
+    expect((await submit({ ...input, request: 'changed' as Id })).ok).toBe(false)
+    expect(take(store.receipt(lease, actor, request))).toBeNull()
+    const committed = take(await submit())
+    expect(committed.payload.payloadDigest).toBe(preview.payloadDigest)
+    expect(approvals.size).toBe(0)
+    expect(proofs.size).toBe(0)
+    expect((await submit()).ok).toBe(false)
+    await closeHandle(handle)
+    const reopened = await openStore(profile.store)
+    expect(take(reopened.store.receipt(reopened.lease, actor, request))).toEqual(committed.receipt)
+    expect(take(await reopened.store.mutate(reopened.lease, reopened.gen,
+      tx => ok(tx.readExportDecision(input.op)), budget()))).toEqual(committed.payload.decision)
+    expect(take(await verifyHighWater(reopened)).quarantined).toBe(false)
+  })
 
   it('exports the latest legacy-lossless subset only with explicit confirmation and preserves tombstones', async () => {
     const { handle, migration, meta } = await migratedStore()

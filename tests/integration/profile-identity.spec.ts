@@ -6,10 +6,12 @@
  */
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Budget, Lease, RegistryAggregate, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { recoverProfilePublication } from '../../packages/authority/src/profile-plan.ts'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { LocalReferenceTable, type PlanExecution, type Result, type Opaque, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -63,7 +65,7 @@ let base: string
 let handles: StoreHandle[]
 
 beforeEach(() => {
-  base = mkdtempSync(join(tmpdir(), 'mrw-profile-'))
+  base = mkdtempSync(join(realpathSync.native(tmpdir()), 'mrw-profile-'))
   handles = []
 })
 
@@ -540,6 +542,62 @@ describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sql
 })
 
 describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real identity.sqlite and Store', () => {
+  it('recovers a confirmed rename after Index publication fails without replaying the Store commit', async () => {
+    function take<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)
+      return result.value
+    }
+    const root = join(base, 'owner')
+    const agent = 'agent-management' as Id
+    const request = 'rename-request' as Id
+    const other = 'other-profile' as Id
+    const paths = take(await prepareProtectedStore({ root, store: SOURCE_STORE }))
+    const extra = take(await prepareProtectedStore({ root, store: 'other-store' as StoreId }))
+    const target = await openStore('other-store', extra.directory, extra.identityDirectory)
+    const occupied = take(target.store.identity.bind({
+      profile: other, store: target.store.store, epoch: '1' as U64, operation: null, phase: 'active',
+      sourceStore: null, locator: LOCATOR_A, anchor: CONFIRMED_ANCHOR,
+    }))
+    const continuity = {
+      fromEpoch: '1' as U64, oldLocator: ANCHOR_A, oldAnchor: ANCHOR_A, newLocator: LOCATOR_A, newAnchor: ANCHOR_A,
+      oldLocatorExited: true as const, exitProof: sha256('exit'), continuityProof: sha256('continuous'),
+    }
+    const operation = { kind: 'rename' as const, op: 'rename-operation' as Id, continuity }
+    const host = await startAuthorityTestHost({
+      root, store: SOURCE_STORE, profileId: PROFILE_A, agent, anchor: ANCHOR_A, primaryRoot: join(base, 'primary'),
+      endpointDirectory: join(base, 'ipc'), profileOperation: () => operation,
+    })
+    try {
+      take(await host.register())
+      take(await host.bindOrigin())
+      const { facade, budget: b } = host
+      const plan = take(await facade.propose({ kind: 'rebind', selection: 'rename' as Opaque }, b))
+      const token = take(await facade.approve(plan.id, take(await facade.bindInteraction(plan.id, b)), b))
+      expect(await facade.submit(plan.id, token, request, b)).toMatchObject({ ok: false, error: { code: 'outcome-unknown' } })
+      expect(take(target.store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'rebinding', epoch: '1' })
+    } finally { await host.dispose() }
+    take(target.store.identity.update({ ...occupied, locator: sha256('released') }))
+    await target.store.dispose()
+    const { store, lease } = await openStore(SOURCE_STORE, paths.directory, paths.identityDirectory)
+    const original = take(store.receipt(lease, agent, request))
+    expect(original).not.toBeNull()
+    const resume = (op = operation, id = request) => recoverProfilePublication(op, PROFILE_A, store, lease, agent, id)
+    expect((await resume(operation, 'unknown-request' as Id)).ok).toBe(false)
+    for (const altered of [{ newLocator: CONFIRMED_LOCATOR }, { exitProof: sha256('other') }, { continuityProof: sha256('other') }]) {
+      expect((await resume({ ...operation, continuity: { ...continuity, ...altered } })).ok).toBe(false)
+      expect(take(store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'rebinding', epoch: '1' })
+    }
+    const reserved = take(store.identity.binding(PROFILE_A))
+    if (!reserved) throw new Error('missing reservation')
+    expect(take(await resume())).toEqual(original)
+    expect(take(store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'active', epoch: '2', locator: LOCATOR_A, operation: operation.op })
+    expect(take(await resume())).toEqual(original)
+    expect((await resume({ ...operation, continuity: { ...continuity, exitProof: sha256('other') } })).ok).toBe(false)
+    expect(store.identity.update({ ...reserved, phase: 'active', epoch: '2' as U64 }, reserved))
+      .toMatchObject({ ok: false, error: { code: 'identity-conflict' } })
+    expect(take(store.commitsForGen(lease))).toHaveLength(1)
+  })
+
   it('renames the locator by advancing the binding epoch and rejects the retired epoch', async () => {
     const { source } = await setupSource()
     const newLocator = sha256('/profiles/source-renamed')
@@ -714,17 +772,6 @@ describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real
     const secondLocator = sha256('/profiles/moved-2')
     const secondAnchor = sha256('/anchors/moved-2')
     const op2 = 'op-rebind-resume' as Id
-    const reserved = source.store.identity.update({
-      ...rebound.value.binding,
-      phase: 'rebinding',
-      operation: op2,
-    })
-    expect(reserved.ok).toBe(true)
-    const reservedBinding = reserved.ok ? reserved.value : rebound.value.binding
-    const interrupted = verifyProfileBinding({ binding: reservedBinding, profile: PROFILE_A, store: SOURCE_STORE, epoch: '2' as U64 })
-    expect(interrupted.ok).toBe(false)
-    if (!interrupted.ok) expect(interrupted.error.code).toBe('binding-stale')
-
     const secondPlan = renamePlan({
       plan: 'plan-rebind-2' as Id,
       fromEpoch: '2' as U64,
@@ -733,6 +780,21 @@ describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real
       oldAnchor: movedAnchor,
       newAnchor: secondAnchor,
     })
+    const attempt = {
+      profile: PROFILE_A, op: op2, store: source.store, lease: source.lease,
+      newLocator: secondLocator, newAnchor: secondAnchor, plan: secondPlan,
+    }
+    const stopped = await rebindProfile({ ...attempt, budget: { ...budget(), deadlineMonoMs: 0 } })
+    expect(stopped.ok).toBe(false)
+    const reserved = source.store.identity.binding(PROFILE_A)
+    expect(reserved).toMatchObject({ ok: true, value: { phase: 'rebinding' } })
+    if (!reserved.ok || !reserved.value) throw new Error('missing reservation')
+    const interrupted = verifyProfileBinding({ binding: reserved.value, profile: PROFILE_A, store: SOURCE_STORE, epoch: '2' as U64 })
+    expect(interrupted.ok).toBe(false)
+    if (!interrupted.ok) expect(interrupted.error.code).toBe('binding-stale')
+    expect(await rebindProfile({ ...attempt, budget: budget(), plan: { ...secondPlan, exitProof: sha256('other') } }))
+      .toMatchObject({ ok: false, error: { code: 'profile-rebind-in-progress' } })
+
     const otherOperation = await rebindProfile({
       profile: PROFILE_A,
       op: 'op-rebind-other' as Id,
@@ -815,7 +877,7 @@ describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real
     if (!conflict.ok) expect(conflict.error.code).toBe('profile-rebind-conflict')
     // The binding remains rebinding (old connections retired) and the new epoch is not published.
     const binding = source.store.identity.binding(PROFILE_A)
-    expect(binding).toMatchObject({ ok: true, value: { phase: 'rebinding', operation: 'op-rebind-conflict', locator: LOCATOR_A, epoch: '1' } })
+    expect(binding).toMatchObject({ ok: true, value: { phase: 'rebinding', operation: expect.stringMatching(/^[a-f0-9]{64}$/u), locator: LOCATOR_A, epoch: '1' } })
     if (binding.ok && binding.value !== null) {
       const old = verifyProfileBinding({ binding: binding.value, profile: PROFILE_A, store: SOURCE_STORE, epoch: '1' as U64 })
       expect(old.ok).toBe(false)

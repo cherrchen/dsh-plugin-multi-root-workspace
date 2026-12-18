@@ -114,15 +114,10 @@ POSIX 在专用子进程固定 `umask 077` 后独占创建 DB/lease/identity/ins
 
 ## 风险与回滚
 
-- **平台与依赖**：本机仅 Darwin；Linux/Windows 未运行项保持 NOT_RUN，不以代码存在或 POSIX 结果认证。`flock` 复用根包既有 `@deepseek-ai/node-addon-system` 0.1.2，经有限 ALIGN 声明，不新增外部依赖或公共入口。`shared-logic`、内存端口与静态检查不得写成运行证据。
-- **阶段限制（候选验收登记，完整清单见阶段报告）**：
-  - 风险域仅支持整域退役；部分缩域/部分退役与已退役域版本高水位未实现，缩域返回 `retirement-required`；ordered-only 域退役无本地路由封印。
-  - 创建/校验未实现 dirfd 逐段 `mkdirat/openat`，祖先替换 TOCTOU 残余风险须在生产接入前补齐或由维护者接受。
-  - 物理身份仅 Darwin；Linux POSIX Lease/创建与 `SO_PEERCRED/PIDFD` IPC 已实现未运行；Linux/Windows 物理身份与 Windows Lease/创建/命名管道未实现（`capability-missing`/`native-unavailable`）。
-  - Owner 对 `fork/rebind/migrate/remote-bind` 与 SSH `Env` 返回 `capability-unsupported`；Profile/迁移为模块级 API，未接入 Owner 可信交互/token 消费与 Host 生命周期。
-  - 回执按 Store/Profile 内 request id 可查；Owner 重复提交返回 `capability-used`、查回执返原回执；直接存储层幂等需规范计划字节一致，否则 `request-conflict`。quarantine 快照恢复非原子；`committedPlans` 上限 4096。
-  - 新私有包仅入全局覆盖率分母，未加入既有安全专项分组；专项 branches 62.92% 低于全局 64%（follower/protocol/references 最低），未降阈值；全量合并覆盖率因环境未完成（NOT_RUN）。
-- **回滚**：新 Authority 不替换生产入口；阶段候选仅本地提交，未经授权不推送、不关闭 S6-2、不启动 S6-3、不发布。
+- **2026-12-18 接续。** 上述执行记录描述原候选。交接点为 `034c64b3`，专用运行 49782503939 三平台通过。后续运行 50245273138 验证了 `7aa636a8` 的 Windows 受限令牌、junction、大小写和 USN 变化，以及 Linux 独立命名空间重挂与重复 UUID 拒绝。支持范围见[架构说明](../../architecture/authority-storage.md)。
+- **本轮复核。** 独立 Lease、SQLite 与 Index 共用保护创建，按平台检查实际驱动的 sidecar。部分缩域、部分退役和重加版本需跨重启验证。Profile 预留、接收库确认消费、回执和 Index 发布分步恢复。反迁移单独确认，写出旧格式的外部动作不能由 Store 回执代证。
+- **退出。** 复核共享核心授权分组随迁、完整四组覆盖率、显式阶段退出、原生附件与同提交 CI。维持原门槛、基线和后续阶段映射。独立断言观察与正式认证分开登记。
+- **回滚。** 不切换生产入口，不以数据库旧副本回退。限当前 feature 分支，待维护者审查，不关闭 S6-2、不启动 S6-3、不发布。
 
 ## 文档影响
 

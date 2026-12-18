@@ -39,7 +39,7 @@ describe('workspace coverage map', () => {
     expect(COVERAGE_THRESHOLDS['src/{workspace-files,files-search,contract,command}.ts']).toEqual({ lines: 88, statements: 86, functions: 93, branches: 78 })
     expect(COVERAGE_THRESHOLDS['src/remote/{files-service,files-contract,transfer,exec,tools,manifest,protocol,plane,records}.ts']).toEqual({ lines: 75, statements: 73, functions: 72, branches: 60 })
     expect(COVERAGE_THRESHOLDS['src/client/**/*.{ts,tsx}']).toEqual({ lines: 85, statements: 82, functions: 78, branches: 72 })
-    expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/{owner,admission,plans,queue,restore,references}.ts,packages/adapters/src/platform/lease.ts}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
+    expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
   })
 
   it('classifies migrated domain and application sources in the core-auth group', () => {
@@ -55,7 +55,7 @@ describe('workspace coverage map', () => {
     const analysis = analyzeCoverageMap({ root })
     expect(analysis.issues).toEqual([])
     const core = analysis.groups.find(group => group.name === 'core-auth')
-    expect(core.glob).toBe('{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/{owner,admission,plans,queue,restore,references}.ts,packages/adapters/src/platform/lease.ts}')
+    expect(core.glob).toBe('{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts}')
     expect(core.files).toEqual(['packages/application/src/ports.ts', 'packages/domain/src/index.ts', 'src/roots.ts'])
     expect(analysis.classified).toHaveLength(analysis.files.length)
   })
@@ -83,7 +83,9 @@ describe('workspace coverage map', () => {
     expect(readFileSync('vitest.config.ts', 'utf8')).toContain("include: ['src/**/*.ts', 'src/**/*.tsx', 'packages/*/src/**/*.{ts,tsx}']")
     expect(analysis.groups.map(group => group.name)).toEqual(['global', 'inherited', 'core-auth', 'context', 'workspace-files', 'remote-core', 'client'])
     const core = analysis.groups.find(group => group.name === 'core-auth')
-    for (const file of ['packages/authority/src/owner.ts', 'packages/authority/src/admission.ts', 'packages/adapters/src/platform/lease.ts', 'src/roots.ts', 'src/scope.ts', 'src/fs.ts', 'src/sandbox.ts', 'src/dialects.ts', 'src/providers.ts', 'src/registry.ts', 'src/registry-operation.ts', 'src/registry-lease.ts', 'src/process-fence.ts']) {
+    for (const file of ['packages/authority/src/owner.ts', 'packages/authority/src/follower.ts',
+      'packages/authority/src/protocol.ts', 'packages/adapters/src/sqlite/store.ts', 'packages/adapters/src/sqlite/identity.ts',
+      'packages/adapters/src/ipc/transport.ts', 'packages/adapters/src/platform/protected-store.ts', 'packages/authority/src/admission.ts', 'packages/adapters/src/platform/lease.ts', 'src/roots.ts', 'src/scope.ts', 'src/fs.ts', 'src/sandbox.ts', 'src/dialects.ts', 'src/providers.ts', 'src/registry.ts', 'src/registry-operation.ts', 'src/registry-lease.ts', 'src/process-fence.ts']) {
       expect(core.files).toContain(file)
     }
   })

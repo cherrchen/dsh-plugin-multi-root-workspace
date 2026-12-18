@@ -536,6 +536,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!o.started || o.store === null || o.lease === null || o.reconstruction === null) {
       return fail('authority-unavailable', 'the Authority Owner is not started')
     }
+    const bound = o.store.identity.binding(o.profile.id)
+    if (!bound.ok) return bound
+    const binding = bound.value
+    if (!binding || binding.phase !== 'active' || binding.epoch !== o.profile.bindingEpoch ||
+      binding.store !== o.profile.store || binding.anchor !== o.profile.anchor) {
+      return fail('binding-stale', 'the Profile no longer owns this active Index binding')
+    }
     return ok(true)
   }
 
@@ -1065,7 +1072,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       return fail('queue-overflow', 'the Store request budget is exhausted')
     }
     try {
-      return await o.queue.run(keys, body)
+      return await o.queue.run<Result<T>>(keys, async () => {
+        const live = ready()
+        return live.ok ? body() : live
+      })
     } catch (error) {
       if (error instanceof QueueClosedError) return fail('authority-unavailable', 'the Authority Owner is shutting down')
       if (error instanceof QueueReentrancyError) return fail('internal-error', 're-entrant Store queue use was refused')
@@ -2004,7 +2014,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         })
       }
       const result = await store.mutate(lease, o.generation, tx => {
-        if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.phase !== 'live') {
+        if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
           return fail('authority-changed', 'the Store header is no longer live for this Authority term')
         }
         const existing = tx.readHostRun(connection.hostRun)
@@ -2156,6 +2166,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
       const observationsResult = await observeAggregates(keyAggregates, b)
       if (!observationsResult.ok) return observationsResult
+      const currentOrigin = resolveLiveOrigin(connection, invocation.origin)
+      if (!currentOrigin.ok) return currentOrigin
+      if (currentOrigin.value !== origin) return fail('session-stale', 'the queued origin changed during admission')
       const classified = classifyFor(keyAggregates, key, observationsResult.value)
       const hostRun = hostRuns.find(run => run.run === origin.hostRun)
       const runtime = o.runtimes.get(origin.hostRun)
@@ -2184,7 +2197,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const lease = o.lease
         if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
         const flipped = await store.mutate(lease, o.generation, tx => {
-          if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.phase !== 'live') {
+          if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
             return fail('authority-changed', 'the Store header is no longer live for this Authority term')
           }
           const current = tx.readHostRun(hostRun.run)

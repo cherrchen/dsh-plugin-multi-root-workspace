@@ -8,6 +8,7 @@
 
 import { spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -181,7 +182,7 @@ export type FixtureCommitSpec = PlanExecutionOverrides & {
  * `process.umask(0o077)` before opening files.
  */
 export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteFixture {
-  const root = mkdtempSync(join(tmpdir(), 'mrw-sqlite-'))
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'mrw-sqlite-'))
   const storeId = options.store ?? asStoreId('store-fixture-1')
   const platform = options.platform ?? (process.platform as Platform)
   const directory = options.directory ?? join(root, 'store')
@@ -582,7 +583,7 @@ export async function runSqliteChildFile(
   script: string,
   options: { ulimitBlocks?: number; env?: Record<string, string>; timeoutMs?: number } = {},
 ): Promise<SqliteChildResult> {
-  const directory = mkdtempSync(join(tmpdir(), 'mrw-child-'))
+  const directory = mkdtempSync(join(realpathSync.native(tmpdir()), 'mrw-child-'))
   const scriptPath = join(directory, 'child.mts')
   writeFileSync(scriptPath, script, { mode: 0o600 })
   try {

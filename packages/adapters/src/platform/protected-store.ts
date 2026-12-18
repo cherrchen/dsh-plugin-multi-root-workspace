@@ -13,7 +13,7 @@
 
 import { createRequire } from 'node:module'
 import { windowsKey, windowsLayout } from './windows.ts'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   closeSync,
@@ -723,6 +723,40 @@ function fsyncDir(target) {
   fs.fsyncSync(anchor(target));
 }
 try {
+  if (payload.single) {
+    ensureRootChain();
+    checkPrivateDir(root, 'private directory', false);
+    if (payload.file) {
+      if (payload.create) ensureFile(payload.file, 'private file', false);
+      for (const suffix of payload.suffixes) {
+        const target = payload.file + suffix;
+        if (!checkPrivateFile(target, 'private file', undefined, suffix !== '')) continue;
+        const fd = openAt(anchor(root), path.basename(target), FLAGS.O_RDONLY | FLAGS.O_NOFOLLOW | CLOEXEC);
+        if (fd < 0) deny('store-file-unsafe', 'cannot pin private file');
+        try { assertSame(fd, target); } finally { fs.closeSync(fd); }
+      }
+    }
+    if (payload.probe) {
+      const target = path.join(root, '.sqlite-probe-' + randomBytes(16).toString('hex'));
+      const fd = openAt(anchor(root), path.basename(target),
+        FLAGS.O_WRONLY | FLAGS.O_CREAT | FLAGS.O_EXCL | FLAGS.O_NOFOLLOW | CLOEXEC, 'int', 0o600);
+      if (fd < 0) deny('store-create-failed', 'cannot create SQLite probe');
+      fs.closeSync(fd);
+      let probe;
+      try {
+        checkPrivateFile(target, 'probe', undefined, false);
+        probe = new (require('node:sqlite').DatabaseSync)(target);
+        probe.exec('PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; CREATE TABLE probe(x)');
+        checkPrivateFile(target + '-journal', 'rollback journal', undefined, false);
+        probe.exec('COMMIT; PRAGMA journal_mode=WAL; INSERT INTO probe VALUES (1)');
+        for (const suffix of ['-wal', '-shm']) checkPrivateFile(target + suffix, suffix, undefined, false);
+      } finally {
+        if (probe) probe.close();
+        fs.unlinkSync(target);
+      }
+    }
+    fsyncDir(root);
+  } else {
   preflight();
   ensureRootChain();
   ensureDir(stores, 'stores directory');
@@ -743,6 +777,7 @@ try {
     const parent = path.dirname(root);
     if (parent !== root) fsyncDir(parent);
   }
+  }
   process.stdout.write(JSON.stringify({ ok: true }));
 } catch (error) {
   const code = error instanceof Denied ? error.code : 'store-create-failed';
@@ -750,6 +785,31 @@ try {
   process.exitCode = 1;
 }
 `;
+
+/** Run descriptor checks in a separate process so closing a verification
+ * descriptor cannot release SQLite's process-associated POSIX locks.
+ * @param root Private parent directory.
+ * @param file Optional absolute child path.
+ * @param create Allow exclusive creation.
+ * @param suffixes Related files to inspect if present.
+ * @returns A denial when any component cannot be proved private.
+ */
+export function preparePrivateEntry(root: string, file?: string, create = true, suffixes: readonly string[] = []): Result<true> {
+  if (!isAbsolute(root) || root !== resolve(root) || (file && (dirname(file) !== root || resolve(file) !== file))) {
+    return fail('store-path-unsafe', 'private entry requires an absolute direct child')
+  }
+  try {
+    const native = createRequire(import.meta.url).resolve(process.env.DSH_KOFFI_PATH?.trim() || 'koffi')
+    const payload = JSON.stringify({ native, root, single: true, file, create, probe: suffixes.length > 0, suffixes: ['', ...suffixes] })
+    const child = spawnSync(process.execPath, ['-e', CREATE_SCRIPT, payload], { env: {}, encoding: 'utf8', timeout: 30_000 })
+    const result = JSON.parse(child.stdout) as ChildFailure
+    if (child.status === 0 && result.ok === true) return ok(true)
+    return fail(typeof result.code === 'string' ? result.code : 'store-create-failed',
+      typeof result.message === 'string' ? result.message : 'private entry check failed')
+  } catch (error) {
+    return fail('store-create-failed', describeError(error))
+  }
+}
 
 interface ChildFailure {
   readonly ok?: unknown

@@ -36,6 +36,7 @@ import type {
   MigrationRecord,
   PhysicalAnchor,
   Profile,
+  Receipt,
   RegistryAggregate,
   RegistrySnapshot,
   Result,
@@ -44,7 +45,7 @@ import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Access, Hash, Id, RootAnchor, RootId, StoreId, U64, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import { createWorkspaceKey, isLosslessText, isSha256Hex } from '@dsh-plugin-multi-root-workspace/domain'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { migrationAllowsOpen } from './migration.ts'
+import { migrationAllowsOpen, verifyHighWater } from './migration.ts'
 
 /** First grant epoch of a copied grant. */
 const COPIED_GRANT_EPOCH: U64 = '1' as U64
@@ -295,6 +296,7 @@ type CopyFingerprintMember = Readonly<{
   anchorKind: string
   anchorCanonical: string
   proofKind: string
+  physical: PhysicalAnchor | null
   grantEpoch: string
   availabilityEpoch: string
   incarnation: string
@@ -334,6 +336,7 @@ function expectedCopyFingerprints(plans: readonly PlannedCopyMember[]): readonly
           anchorKind: member.anchor.kind,
           anchorCanonical: member.anchor.canonical,
           proofKind: member.proofKind,
+          physical: member.physical,
           grantEpoch: COPIED_GRANT_EPOCH,
           availabilityEpoch: COPIED_AVAILABILITY_EPOCH,
           incarnation: member.incarnation,
@@ -357,17 +360,17 @@ function copyMemberFingerprint(aggregate: RegistryAggregate): CopyFingerprintMem
     anchorKind: root.anchor.kind,
     anchorCanonical: root.anchor.canonical,
     proofKind: aggregate.proofKind,
+    physical: aggregate.physical,
     grantEpoch: grant.grantEpoch,
     availabilityEpoch: grant.availabilityEpoch,
     incarnation: grant.incarnation,
   }
 }
 
-function observedCopyFingerprints(snapshot: RegistrySnapshot, plans: readonly PlannedCopyMember[]): readonly CopyFingerprint[] {
+function observedCopyFingerprints(snapshot: RegistrySnapshot): readonly CopyFingerprint[] {
   const groups = new Map<string, { primarySpelling: string; members: CopyFingerprintMember[] }>()
-  for (const plan of plans) {
-    const id = keyId(plan.key)
-    if (!groups.has(id)) groups.set(id, { primarySpelling: plan.primarySpelling, members: [] })
+  for (const { key } of snapshot.workspaces) {
+    groups.set(keyId(key), { primarySpelling: key.primarySpelling, members: [] })
   }
   for (const aggregate of snapshot.aggregates) {
     const group = groups.get(keyId(aggregate.aggregate.membership.key))
@@ -406,6 +409,7 @@ function copyStateDigest(op: Id, sourceStore: StoreId, sourceRev: U64, targetSto
         anchorKind: member.anchorKind,
         anchorCanonical: member.anchorCanonical,
         proofKind: member.proofKind,
+        physical: member.physical,
         grantEpoch: member.grantEpoch,
         availabilityEpoch: member.availabilityEpoch,
         incarnation: member.incarnation,
@@ -446,7 +450,7 @@ function verifyCopySnapshot(
       return { ok: false, message: 'the copy target holds a member for an unexpected workspace' }
     }
   }
-  const observedDigest = copyStateDigest(op, sourceStore, sourceRev, targetStore, observedCopyFingerprints(snapshot, plans))
+  const observedDigest = copyStateDigest(op, sourceStore, sourceRev, targetStore, observedCopyFingerprints(snapshot))
   if (observedDigest !== expectedDigest) {
     return { ok: false, message: 'the copied rows do not match the planned selection' }
   }
@@ -479,7 +483,7 @@ function mapIdentityError(error: Readonly<{ code: string; message: string }>, co
  * @param input - source and target Stores, identities, availability attestation and optional confirmation.
  * @returns the copied selection, binding and verified state digest, or a denial.
  */
-export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStore['mutate']): Promise<Result<ProfileCopyOutcome>> {
+export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStore['mutate'], commit?: ProfileCommit): Promise<Result<ProfileCopyOutcome>> {
   if (!isNonEmptyText(input.op)) return fail('invalid-profile-operation', 'a copy needs a non-empty lossless operation id')
   if (!isNonEmptyText(input.profile)) return fail('invalid-profile-operation', 'a copy needs a non-empty source profile id')
   if (!isNonEmptyText(input.targetProfile)) return fail('invalid-profile-operation', 'a copy needs a non-empty target profile id')
@@ -538,7 +542,7 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
   if (!existingTarget.ok) return fail(existingTarget.error.code, existingTarget.error.message)
   if (existingTarget.value !== null) {
     const existing = existingTarget.value
-    const resumable = existing.phase === 'reserved' && existing.operation === input.op
+    const resumable = existing.phase === 'reserved'
       && existing.locator === input.targetLocator && existing.anchor === input.targetAnchor
       && existing.store === input.targetStore.store && existing.epoch === input.targetEpoch
       && existing.sourceStore === input.sourceStore.store
@@ -699,6 +703,11 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
   const expectedDigest = copyStateDigest(input.op, input.sourceStore.store, sourceRev, input.targetStore.store, expectedCopyFingerprints(plans))
   const accessDowngraded = !confirmed && copied.some(member => member.sourceAccess !== 'read-only')
 
+  const reservation = copyReservation(input.op, input.targetEpoch, selectionDigest, expectedDigest, commit)
+  if (targetMeta.value.rev !== '0' || (reservedBinding && reservedBinding.operation !== reservation)) {
+    return fail('profile-copy-conflict', 'a committed copy requires receipt recovery; a changed reservation cannot be reused')
+  }
+
   // Reserve the new Profile identity before writing any row.
   if (reservedBinding === null) {
     const draft: IdentityBinding = {
@@ -709,7 +718,7 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
       epoch: input.targetEpoch,
       phase: 'reserved',
       sourceStore: input.sourceStore.store,
-      operation: input.op,
+      operation: reservation,
     }
     const bound = identity.bind(draft)
     if (!bound.ok) {
@@ -727,7 +736,8 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
     && targetSnapshot.value.remoteGrants.length === 0
     && targetSnapshot.value.hostRuns.length === 0
   if (!targetIsEmpty) {
-    // Rows already present mean an earlier attempt committed them together with this binding epoch.
+    if (commit) return fail('profile-copy-conflict', 'a confirmed copy needs an empty, uncommitted Store')
+    // Standalone copies can resume after a non-revision mutation.
     if (targetMeta.value.bindingEpoch !== input.targetEpoch) {
       return fail(
         'binding-stale',
@@ -827,7 +837,14 @@ export async function copyProfile(input: ProfileCopyInput, write?: AuthorityStor
     return fail('binding-stale', `the target Store binding epoch is ${targetInfo.value.bindingEpoch}, not ${input.targetEpoch}`, { scope: 'session' })
   }
   // Activate only after the copied rows are verified.
-  const activated = identity.update({ ...reservedBinding, phase: 'active' })
+  if (commit) {
+    const receipt = input.targetStore.receipt(input.targetLease, commit.actor, commit.request)
+    if (!receipt.ok) return receipt
+    if (receipt.value?.digest !== commit.digest || receipt.value.rev !== targetInfo.value.rev) {
+      return fail('profile-copy-conflict', 'the target copy receipt is missing')
+    }
+  }
+  const activated = identity.update({ ...reservedBinding, phase: 'active', operation: input.op }, reservedBinding)
   if (!activated.ok) {
     const mapped = mapIdentityError(activated.error, 'profile-copy-conflict', 'the copy target binding could not be activated')
     return fail(mapped.code, mapped.message, { scope: 'session' })
@@ -1092,6 +1109,62 @@ function validateContinuityPlan(plan: ProfileContinuityPlan): Result<Readonly<{ 
   return ok({ tokenDigest: sha256Hex(plan.token) })
 }
 
+export type ProfileCommit = { actor: Id; request: Id; digest: Hash }
+
+function copyReservation(op: Id, epoch: U64, selection: Hash, state: Hash, commit?: ProfileCommit): Id {
+  return asId(hashOf({ kind: 'fork', op, epoch, selection, state, commit: commit ?? null }))
+}
+
+/** Reconcile a committed fork solely from the receiving Store, without replaying a grant. */
+export async function recoverProfileCopy(
+  store: AuthorityStore, lease: Lease, profile: Id, op: Id, actor: Id, request: Id, selection: Hash, sourceRev: U64,
+): Promise<Result<Receipt>> {
+  const water = await verifyHighWater({ store, lease })
+  if (!water.ok) return water
+  const current = store.identity.binding(profile)
+  if (!current.ok) return current
+  const binding = current.value
+  const snapshot = store.snapshot(lease)
+  if (!snapshot.ok) return snapshot
+  const { meta, workspaces, aggregates, remoteGrants, hostRuns } = snapshot.value
+  const receipt = store.receiptRecord(lease, actor, request)
+  if (!receipt.ok) return receipt
+  const record = receipt.value
+  if (!binding || binding.store !== store.store || !binding.sourceStore || binding.epoch !== meta.bindingEpoch ||
+      !record || record.rev !== '1' || meta.rev !== record.rev || !isU64Text(sourceRev) ||
+      record.summary !== canonicalJson(['fork', op, store.store, profile, selection, String(aggregates.length), sourceRev])) {
+    return fail('profile-copy-conflict', 'no matching fork receipt at the target revision')
+  }
+  const { id, rev, digest } = record
+  if (binding.phase === 'active' && binding.operation === op) return ok({ id, request, rev, digest })
+  const state = copyStateDigest(op, binding.sourceStore, sourceRev, store.store, observedCopyFingerprints(snapshot.value))
+  const expected = copyReservation(op, binding.epoch, selection, state, { actor, request, digest })
+  const actual = copySelectionDigest({
+    sourceStore: binding.sourceStore, sourceRev, targetProfile: profile, targetLocator: binding.locator, targetAnchor: binding.anchor,
+    members: aggregates.map(({ aggregate: { membership, grant } }) => ({
+      primarySpelling: membership.key.primarySpelling, memberId: membership.memberId, rootRef: membership.rootRef,
+      spelling: membership.spelling, access: grant.access,
+    })),
+  })
+  if (binding.phase !== 'reserved' || binding.operation !== expected || actual !== selection ||
+    remoteGrants.length || hostRuns.length || workspaces.some(row => !row.legacyChecked)) {
+    return fail('profile-copy-conflict', 'the target state does not match the confirmed fork reservation')
+  }
+  const published = store.identity.update({ ...binding, phase: 'active', operation: op }, binding)
+  return published.ok ? ok({ id, request, rev, digest }) : published
+}
+
+/** The transient Index operation binds the full transition without storing the confirmation token. */
+export function profileReservation(
+  kind: 'rename' | 'rebind', profile: Id, store: StoreId, op: Id,
+  plan: Omit<ProfileContinuityPlan, 'plan' | 'token'>,
+  proof: ProfileCommit | { plan: Id; tokenDigest: Hash },
+): Id {
+  const { fromEpoch, oldLocator, newLocator, oldAnchor, newAnchor, oldLocatorExited, exitProof, continuityProof } = plan
+  return hashOf({ kind, profile, store, op, fromEpoch, oldLocator, newLocator, oldAnchor, newAnchor,
+    oldLocatorExited, exitProof, continuityProof, proof }) as string as Id
+}
+
 export async function transitionProfileBinding(
   input: Readonly<{
     kind: 'rename' | 'rebind'
@@ -1105,6 +1178,8 @@ export async function transitionProfileBinding(
     plan: ProfileContinuityPlan
   }>,
   write?: AuthorityStore['mutate'],
+  commit?: ProfileCommit,
+  previous?: ProfileCommit,
 ): Promise<Result<ProfileTransitionOutcome>> {
   if (!isNonEmptyText(input.profile)) return fail('invalid-profile-operation', 'a rename or rebind needs a non-empty profile id')
   if (!isNonEmptyText(input.op)) return fail('invalid-profile-operation', 'a rename or rebind needs a non-empty lossless operation id')
@@ -1166,6 +1241,9 @@ export async function transitionProfileBinding(
     continuityProof: plan.continuityProof,
   }
 
+  const reservation = profileReservation(input.kind, input.profile, input.store.store, input.op, plan,
+    commit ?? { plan: plan.plan, tokenDigest: checkedPlan.value.tokenDigest })
+
   // Idempotent replay: the same operation already completed with this target.
   if (binding.phase === 'active' && binding.operation === input.op) {
     const matches = binding.locator === plan.newLocator && binding.anchor === targetAnchor
@@ -1194,8 +1272,27 @@ export async function transitionProfileBinding(
       { scope: 'session' },
     )
   }
+  let replacement: IdentityBinding | undefined
+  if (previous) {
+    // Offline reconfirmation replaces the abandoned reservation without ever
+    // publishing the exited locator. The missing receipt alone is insufficient.
+    const prior = profileReservation(input.kind, input.profile, input.store.store, input.op, plan, previous)
+    if (!commit || !write || binding.phase !== 'rebinding' || binding.operation !== prior ||
+        metaEpoch !== binding.epoch || commit.actor !== previous.actor ||
+        commit.request === previous.request || commit.digest === previous.digest) {
+      return fail('profile-rebind-conflict', 'the abandoned reservation needs a fresh confirmation')
+    }
+    const ledger = input.store.commitRecord(input.lease, previous.request)
+    if (!ledger.ok) return ledger
+    const receipt = input.store.receipt(input.lease, previous.actor, previous.request)
+    if (!receipt.ok) return receipt
+    if (ledger.value || receipt.value) return fail('profile-rebind-conflict', 'committed transitions require receipt recovery')
+    const changed = identity.update({ ...binding, operation: reservation }, binding)
+    if (!changed.ok) return changed
+    replacement = changed.value
+  }
   if (binding.phase === 'rebinding') {
-    if (binding.operation !== input.op) {
+    if ((replacement ?? binding).operation !== reservation) {
       return fail(
         'profile-rebind-in-progress',
         `profile ${JSON.stringify(input.profile)} is being rebound by another operation; retry that operation`,
@@ -1220,9 +1317,9 @@ export async function transitionProfileBinding(
   }
 
   // Step 1: stop the old entry by moving the Index binding to rebinding.
-  let currentBinding = binding
+  let currentBinding = replacement ?? binding
   if (binding.phase === 'active') {
-    const reserved = identity.update({ ...binding, phase: 'rebinding', operation: input.op })
+    const reserved = identity.update({ ...binding, phase: 'rebinding', operation: reservation }, binding)
     if (!reserved.ok) {
       const mapped = mapIdentityError(reserved.error, 'profile-rebind-conflict', 'the rebind could not reserve the binding')
       return fail(mapped.code, mapped.message, { scope: 'session' })
@@ -1249,6 +1346,11 @@ export async function transitionProfileBinding(
     return fail('profile-rebind-conflict', `the Store binding epoch is ${storeEpoch}, not ${expectedNewEpoch}`, { scope: 'session' })
   }
 
+  if (commit) {
+    const receipt = input.store.receipt(input.lease, commit.actor, commit.request)
+    if (!receipt.ok) return receipt
+    if (receipt.value?.digest !== commit.digest) return fail('profile-rebind-conflict', 'confirmed Store receipt missing')
+  }
   // Step 3: publish the new locator/anchor with the advanced epoch.
   const activated = identity.update({
     ...currentBinding,
@@ -1257,7 +1359,7 @@ export async function transitionProfileBinding(
     epoch: expectedNewEpoch,
     phase: 'active',
     operation: input.op,
-  })
+  }, currentBinding)
   if (!activated.ok) {
     const mapped = mapIdentityError(activated.error, 'profile-rebind-conflict', 'the new locator or anchor is already bound to another Profile')
     return fail(mapped.code, mapped.message, {

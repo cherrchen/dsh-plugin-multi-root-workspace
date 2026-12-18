@@ -43,6 +43,21 @@ describe('owned process lifecycle', () => {
     } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
   })
 
+  it.each([0, 7, 124, 'timeout'] as const)('independently observes descendant cleanup after %s', async outcome => {
+    const fixture = descendantFixture()
+    try {
+      const source = outcome === 'timeout' ? fixture.source : fixture.source.replace(/;setInterval.*$/u, ';process.exit(' + outcome + ')')
+      const task = runCommand(process.execPath, ['-e', source], {
+        cleanup: true, shell: process.platform === 'win32', timeoutMs: outcome === 'timeout' ? 1500 : 10_000,
+      })
+      if (outcome === 'timeout') await expect(task).rejects.toThrow('timed out')
+      else expect(await task).toMatchObject({ code: outcome, ...(process.platform === 'win32' && { cleanupVerified: true }) })
+      const pid = Number(readFileSync(fixture.record, 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
+  })
+
   it('returns nonzero for child failure and rejects spawn failure', async () => {
     const failure = await runCommand(process.execPath, ['-e', 'process.exit(7)'], { cleanup: true })
     expect(failure.code).toBe(7)

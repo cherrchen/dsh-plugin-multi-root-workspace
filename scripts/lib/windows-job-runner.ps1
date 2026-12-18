@@ -284,8 +284,10 @@ $exitCode = 1
 $cleanupError = $null
 $survivors = @()
 $started = $false
+$cleanupVerified = $false
+$exited = $false
 function Write-RunnerResult {
-  $json = @{ started = $started; startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress
+  $json = @{ started = $started; cleanupVerified = $cleanupVerified; timedOut = ($started -and -not $exited); startError = $cleanupError; ownedPid = $(if ($started) { [int]$info.ProcessId } else { $null }) } | ConvertTo-Json -Compress
   # Windows PowerShell's Set-Content -Encoding UTF8 prefixes a BOM that JSON.parse rejects.
   [IO.File]::WriteAllText($request.resultPath, $json)
 }
@@ -372,4 +374,6 @@ if ($cleanupError) {
   [Console]::Error.WriteLine($cleanupError)
   exit 1
 }
+$cleanupVerified = $true
+Write-RunnerResult
 exit $exitCode

@@ -155,6 +155,10 @@ export function planRegistration(input: {
   if (existing !== null && existing.phase === 'retired') {
     return fail('host-run-retired', 'a retired host run cannot be registered again; a new run binding is required')
   }
+  if (existing && (existing.processInstance !== registration.runtime.processInstance ||
+    existing.install !== registration.runtime.install || existing.bindingEpoch !== registration.runtime.bindingEpoch)) {
+    return fail('profile-mismatch', 'the registered process, installation or binding changed for this run')
+  }
   if (existing && existing.domains.some(domain => BigInt(domain.version) > BigInt(existing.version))) {
     return fail('domain-version-mismatch', 'domain exceeds the durable host version')
   }

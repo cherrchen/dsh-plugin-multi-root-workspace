@@ -13,13 +13,14 @@
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs'
 import type { BigIntStats } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
 import type { AuthorityLease, Budget, Lease, Result, Task } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Hash, Id, Platform, Profile, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import { preparePrivateEntry } from './protected-store.ts'
 import { windowsLease } from './windows.ts'
 import { darwinAclWidening } from './acl.ts'
 import {
@@ -33,7 +34,6 @@ import {
 
 const CLOEXEC = process.platform === 'darwin' ? 0x1000000 : 0x80000
 const OPEN_EXISTING_FLAGS = constants.O_RDWR | constants.O_NOFOLLOW | CLOEXEC
-const OPEN_CREATE_FLAGS = OPEN_EXISTING_FLAGS | constants.O_CREAT | constants.O_EXCL
 const DEFAULT_MAX_ATTEMPTS = 4
 
 /** Oversized or control-bearing paths are rejected before any file operation. */
@@ -188,21 +188,7 @@ function ensureLeaseDirectory(directory: string, expectedUid: number): Result<tr
   try {
     info = lstatSync(directory, { bigint: true })
   } catch (error) {
-    if (errorCodeOf(error) !== 'ENOENT') {
-      return fail(PLATFORM_ERROR_CODES.storeDirUnsafe, 'cannot inspect the lease directory: ' + describeError(error))
-    }
-    try {
-      mkdirSync(directory, { mode: 0o700 })
-    } catch (createError) {
-      if (errorCodeOf(createError) !== 'EEXIST') {
-        return fail(PLATFORM_ERROR_CODES.storeDirUnsafe, 'cannot create the lease directory: ' + describeError(createError))
-      }
-    }
-    try {
-      info = lstatSync(directory, { bigint: true })
-    } catch (statError) {
-      return fail(PLATFORM_ERROR_CODES.storeDirUnsafe, 'cannot inspect the lease directory: ' + describeError(statError))
-    }
+    return fail(PLATFORM_ERROR_CODES.storeDirUnsafe, 'cannot inspect the lease directory: ' + describeError(error))
   }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     return fail(PLATFORM_ERROR_CODES.storeDirUnsafe, 'the lease directory is not a real directory: ' + directory)
@@ -243,31 +229,12 @@ function verifyOpenLeaseFd(fd: number, leaseFile: string, expectedUid: number): 
 }
 
 function openPrivateLeaseFile(leaseFile: string, expectedUid: number): Result<number> {
-  let fd: number | undefined
-  for (let attempt = 0; attempt < 4 && fd === undefined; attempt += 1) {
-    try {
-      fd = openSync(leaseFile, OPEN_EXISTING_FLAGS)
-    } catch (error) {
-      const code = errorCodeOf(error)
-      if (code === 'ENOENT') {
-        try {
-          fd = openSync(leaseFile, OPEN_CREATE_FLAGS, 0o600)
-        } catch (createError) {
-          const createCode = errorCodeOf(createError)
-          if (createCode === 'EEXIST') continue
-          return fail(PLATFORM_ERROR_CODES.storeFileUnsafe, 'cannot create the lease file: ' + describeError(createError))
-        }
-      } else if (code === 'ELOOP') {
-        return fail(PLATFORM_ERROR_CODES.storeFileUnsafe, 'the lease path is a symbolic link: ' + leaseFile)
-      } else {
-        return fail(PLATFORM_ERROR_CODES.storeFileUnsafe, 'cannot open the lease file: ' + describeError(error))
-      }
-    }
+  let opened: number
+  try {
+    opened = openSync(leaseFile, OPEN_EXISTING_FLAGS)
+  } catch (error) {
+    return fail(PLATFORM_ERROR_CODES.storeFileUnsafe, describeError(error))
   }
-  if (fd === undefined) {
-    return fail(PLATFORM_ERROR_CODES.storeFileUnsafe, 'the lease file could not be opened consistently: ' + leaseFile)
-  }
-  const opened = fd
   const verified = verifyOpenLeaseFd(opened, leaseFile, expectedUid)
   if (!verified.ok) {
     closeSync(opened)
@@ -317,6 +284,11 @@ export async function acquirePosixLease(
   expectedUid: number,
   hooks: PosixLeaseHooks = {},
 ): Promise<Result<number>> {
+  const parent = dirname(leaseFile)
+  const prepared = preparePrivateEntry(parent, leaseFile)
+  if (!prepared.ok) return prepared
+  const directory = ensureLeaseDirectory(parent, expectedUid)
+  if (!directory.ok) return directory
   const maxAttempts = hooks.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const opened = openPrivateLeaseFile(leaseFile, expectedUid)
@@ -448,8 +420,6 @@ export class PlatformLeaseProvider implements AuthorityLease {
     if (expectedUid === undefined) {
       return fail(PLATFORM_ERROR_CODES.capabilityMissing, 'POSIX uid is unavailable in this process')
     }
-    const directory = ensureLeaseDirectory(this.directory, expectedUid)
-    if (!directory.ok) return directory
     const acquired = await acquirePosixLease(this.leaseFile, expectedUid)
     if (!acquired.ok) return acquired
     const ownerInstance = this.fixedOwnerInstance ?? (this.id !== undefined ? this.id() : randomOwnerInstance())

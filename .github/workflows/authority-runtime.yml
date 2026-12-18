@@ -76,7 +76,7 @@ jobs:
             sudo udevadm settle
             export DSH_DUPLICATE_EXT4="$scratch/a"
           fi
-          pnpm exec vitest run tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
+          pnpm exec vitest run tests/engineering/process-lifecycle.spec.ts tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
           node scripts/ci/check-authority-runtime.mjs
       - name: Execute the explicit S6-2 stage suite
         if: runner.os == 'macOS'
@@ -108,7 +108,7 @@ jobs:
           mkdir -p runtime-results
           git rev-parse HEAD HEAD^{tree} > runtime-results/identity.txt
           node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
-          pnpm exec vitest run tests/e2e/authority-process.e2e.ts tests/integration/windows-authority.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/windows.json
+          pnpm exec vitest run tests/engineering/process-lifecycle.spec.ts tests/e2e/authority-process.e2e.ts tests/integration/windows-authority.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/windows.json
           node scripts/ci/check-authority-runtime.mjs
       - uses: actions/upload-artifact@v4
         if: always()

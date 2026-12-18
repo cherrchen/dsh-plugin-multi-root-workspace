@@ -465,20 +465,38 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expectOk(await owner.addRoot(directory('extra'), 'read-write'))
     const member = expectOk(await owner.list()).rows[0]!.id
     const read = () => owner.facade.admit({ ...owner.invocation([{ member, components: [] }]), kind: 'read' }, owner.budget)
-    expectOk(await read())
+    const before = expectOk(await read())
+    expect(before.stamps[0]?.registration).toBe(version)
     const retirement = {
       version, keys: [first.key], retirement: sha256Hex('closed'),
       sealed: [{ scope: first.scope, version, routes: [], binding: sha256Hex('binding:' + owner.profile.run),
         entryClosed: sha256Hex('entry'), copiesInvalidated: sha256Hex('copies'), queueDisposition: sha256Hex('queue') }],
     }
-    const next = expectOk(await owner.facade.retire(retirement, owner.budget))
+    const [retired, queued] = await Promise.all([owner.facade.retire(retirement, owner.budget), read()])
+    const next = expectOk(retired)
+    expect(queued).toMatchObject({ ok: false, error: { code: 'registration-required' } })
     expect(await read()).toMatchObject({ ok: false, error: { code: 'registration-required' } })
     const latest = expectOk(await owner.register([first, { ...second, version }], next))
     expect(latest).toBe('3')
     expect(await owner.facade.retire({ ...retirement, version: latest }, owner.budget)).toMatchObject({
       ok: false, error: { code: 'seal-invalid' },
     })
-    expectOk(await read())
+    const after = expectOk(await read())
+    expect(after.stamps[0]?.registration).toBe(latest)
+    expect(after.snapshot).not.toBe(before.snapshot)
+
+    const { store, id, run, anchor } = owner.profile
+    await owner.dispose()
+    hosts.splice(hosts.indexOf(owner), 1)
+    const restarted = await ownerHost(first.key.primarySpelling, { store, profileId: id, run, anchor })
+    expectOk(await restarted.bindOrigin())
+    expect(await restarted.register([first, second], version)).toMatchObject({ error: { code: 'stale-registration' } })
+    expect(await restarted.register([{ ...first, version }, { ...second, version }], latest))
+      .toMatchObject({ error: { code: 'domain-version-mismatch' } })
+    expectOk(await restarted.register([{ ...first, version: latest }, { ...second, version }], latest))
+    const fresh = expectOk(await restarted.facade.admit({ ...restarted.invocation([]), kind: 'read' }, restarted.budget))
+    expect(fresh.stamps[0]?.registration).toBe(latest)
+    expect(fresh.stamps[0]?.gen).not.toBe(after.stamps[0]?.gen)
   })
 
   it('evaluates admission rights and deny boundaries from current grants and restore state', async () => {

@@ -2046,6 +2046,18 @@ export class SqliteRegistryStore implements AuthorityStore {
         'INSERT INTO commits(rev, gen, request, actor, plan, kind, scope_digest) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [newRev, BigInt(meta.gen), request, exec.actor, exec.planBytes, exec.kind, exec.scopeBytes],
       )
+      // The decision references commits(request). Insert it after the parent
+      // row, still inside the same IMMEDIATE transaction as nonce and receipt.
+      const decision = effect.value.exportDecision
+      if (decision !== undefined) {
+        if (exec.kind !== 'migrate' || exec.consumption === null || decision.request !== request ||
+          decision.sourceRev !== meta.rev || tx.readExportDecision(decision.op) ||
+          oneRow(db, "SELECT run FROM host_run WHERE phase <> 'retired' LIMIT 1") ||
+          oneRow(db, "SELECT op FROM migration WHERE stage <> 'sealed' LIMIT 1")) {
+          invariant('export decision requires a drained Store and a fresh confirmed migration')
+        }
+        tx.putExportDecision(decision)
+      }
       if (exec.consumption !== null) {
         try {
           db.prepare('INSERT INTO consumption(nonce, request, capability_digest) VALUES (?, ?, ?)')

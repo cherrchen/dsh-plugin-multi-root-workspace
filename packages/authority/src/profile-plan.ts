@@ -3,8 +3,9 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { verifyHighWater } from './migration.ts'
 import type { Hash, Id, Profile, U64 } from '@dsh-plugin-multi-root-workspace/domain'
-import { copyProfile, planProfileCopy, transitionProfileBinding, type ProfileContinuityPlan, type ProfileCopyInput } from './profile.ts'
+import { copyProfile, planProfileCopy, profileReservation, transitionProfileBinding, type ProfileContinuityPlan, type ProfileCopyInput, type ProfileCommit } from './profile.ts'
 
 /** Supplied by the local management port. Neither handles nor evidence come from IPC. */
 export type ProfileOperation =
@@ -22,6 +23,7 @@ export type PreparedProfile = {
 export function prepareProfileOperation(
   operation: ProfileOperation, profile: Profile, sourceStore: AuthorityStore, sourceLease: Lease,
   sourceProofs: LocalReferenceTable<PlanExecution>, budget: Budget,
+  previous?: ProfileCommit,
 ): Result<PreparedProfile> {
   const store = operation.kind === 'fork' ? operation.targetStore : sourceStore
   const lease = operation.kind === 'fork' ? operation.targetLease : sourceLease
@@ -32,30 +34,37 @@ export function prepareProfileOperation(
   const common = { profile: profile.id, sourceStore, sourceLease }
   const summary: string[] = [operation.kind, operation.op, store.store]
   let evidence
-  let run: (plan: Id, token: Opaque, write: AuthorityStore['mutate']) => Promise<Result<unknown>>
+  let run: (plan: Id, token: Opaque, write: AuthorityStore['mutate'], commit: { actor: Id; request: Id; digest: Hash }) => Promise<Result<unknown>>
   if (operation.kind === 'fork') {
+    if (previous || rev !== '0') return fail('profile-copy-conflict', 'a fork needs a fresh target; recover a committed copy by receipt')
     const selected = planProfileCopy({ ...operation, ...common, targetStore: store.store })
     if (!selected.ok) return selected
     const { sourceRevision, selectionDigest } = selected.value
     evidence = { sourceRevision, selectionDigest, targetRun: operation.targetRun, targetEpoch: operation.targetEpoch }
-    summary.push(operation.targetProfile, selectionDigest, String(selected.value.selected.length))
-    run = (plan, token, write) => copyProfile({
+    summary.push(operation.targetProfile, selectionDigest, String(selected.value.selected.length), sourceRevision)
+    run = (plan, token, write, commit) => copyProfile({
       ...operation, ...common, sourceBudget: budget, targetBudget: budget,
       confirmation: { plan, token, sourceRev: sourceRevision, selectionDigest },
-    }, write)
+    }, write, commit)
   } else {
-    evidence = { ...operation.continuity }
-    const { newLocator, newAnchor } = evidence
-    summary.push(newLocator, newAnchor)
-    run = (plan, token, write) => transitionProfileBinding({
+    const continuity = { ...operation.continuity }
+    evidence = previous ? { continuity, previous } : continuity
+    const { newLocator, newAnchor } = continuity
+    summary.push(newLocator, newAnchor, sha256Hex(canonicalJson(continuity)))
+    run = (plan, token, write, commit) => transitionProfileBinding({
       kind: operation.kind, op: operation.op, profile: profile.id, store, lease, budget,
-      newLocator, newAnchor, plan: { ...operation.continuity, plan, token },
-    }, write)
+      newLocator, newAnchor, plan: { ...continuity, plan, token },
+    }, write, commit, previous)
   }
   const boundary = sha256Hex(canonicalJson({ summary, evidence, gen, rev, bindingEpoch }))
   return ok({
     boundary, summary,
     async commit(execution, token, request) {
+      if (previous) {
+        if (!execution.consumption || execution.kind !== 'rebind') return fail('confirmation-required', 'fresh rebind confirmation required')
+        const water = await verifyHighWater({ store, lease })
+        if (!water.ok) return water
+      }
       const committed: Receipt[] = []
       const write = async <T>(held: Lease, generation: U64, body: (tx: RegistryTransaction) => Result<T>): Promise<Result<T>> => {
         if (held !== lease || generation !== gen || committed.length) return fail('authority-changed', 'Profile term changed')
@@ -76,7 +85,7 @@ export function prepareProfileOperation(
           return result
         } finally { proofs.release(proof) }
       }
-      const outcome = await run(execution.plan.id, token, write)
+      const outcome = await run(execution.plan.id, token, write, { actor: execution.actor, request, digest: execution.plan.digest })
       const receipt = committed[0]
       if (!receipt) return outcome.ok ? fail('plan-mismatch', 'Profile operation did not consume this confirmation') : outcome
       const water = store.identity.advanceHighWater({ store: store.store, gen, rev: receipt.rev, receiptDigest: receipt.digest })
@@ -84,4 +93,45 @@ export function prepareProfileOperation(
         : fail('outcome-unknown', 'query the receiving Store receipt and reconcile the Profile binding', { correlation: request })
     },
   })
+}
+
+/**
+ * Finish only Index publication after a confirmed Store commit. Called under
+ * the recovered Store lease before serving any Profile requests. No token,
+ * new approval or second Store mutation is needed for this reconciliation.
+ */
+export async function recoverProfilePublication(
+  operation: Exclude<ProfileOperation, { kind: 'fork' }>, profile: Id, store: AuthorityStore,
+  lease: Lease, actor: Id, request: Id,
+): Promise<Result<Receipt>> {
+  const { kind, op } = operation
+  const continuity = { ...operation.continuity }
+  const { fromEpoch, oldLocator, oldAnchor, newLocator, newAnchor } = continuity
+  const water = await verifyHighWater({ store, lease })
+  if (!water.ok) return water
+  const meta = store.info(lease)
+  if (!meta.ok) return meta
+  const current = store.identity.binding(profile)
+  if (!current.ok) return current
+  const binding = current.value
+  const receipt = store.receiptRecord(lease, actor, request)
+  if (!receipt.ok) return receipt
+  const record = receipt.value
+  const summary = [kind, op, store.store, newLocator, newAnchor, sha256Hex(canonicalJson(continuity))]
+  if (!binding || binding.store !== store.store || !record || record.rev !== meta.value.rev ||
+    record.summary !== canonicalJson(summary) ||
+    !/^(?:0|[1-9][0-9]*)$/u.test(fromEpoch) || BigInt(meta.value.bindingEpoch) !== BigInt(fromEpoch) + 1n) {
+    return fail('profile-rebind-conflict', 'no matching transition receipt at the current Store epoch')
+  }
+  const { id, rev, digest } = record
+  if (binding.phase === 'active' && binding.operation === op && binding.epoch === meta.value.bindingEpoch &&
+    binding.locator === newLocator && binding.anchor === newAnchor) return ok({ id, rev, digest, request })
+  const expected = profileReservation(kind, profile, store.store, op, continuity, { actor, request, digest })
+  if (binding.phase !== 'rebinding' || binding.operation !== expected || binding.epoch !== fromEpoch ||
+    binding.locator !== oldLocator || binding.anchor !== oldAnchor) {
+    return fail('profile-rebind-conflict', 'the Index reservation does not match this confirmation')
+  }
+  const published = store.identity.update({ ...binding, locator: newLocator, anchor: newAnchor,
+    epoch: meta.value.bindingEpoch, phase: 'active', operation: op }, binding)
+  return published.ok ? ok({ id, rev, digest, request }) : published
 }

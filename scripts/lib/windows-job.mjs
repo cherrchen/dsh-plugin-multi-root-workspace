@@ -45,8 +45,11 @@ export async function runWindowsJob(command, args, options = {}) {
       error.startFailure = true
       throw error
     }
+    if (!interrupted && runnerResult.cleanupVerified !== true) {
+      throw new Error(runnerResult.startError ?? 'Windows Job cleanup was not verified')
+    }
     options.onOwnedPid?.(runnerResult.ownedPid)
-    return { code: code ?? (signal === null ? 0 : 1), signal, interrupted, ownedPid: runnerResult.ownedPid }
+    return { code: code ?? (signal === null ? 0 : 1), signal, interrupted, timedOut: runnerResult.timedOut === true, cleanupVerified: runnerResult.cleanupVerified === true, ownedPid: runnerResult.ownedPid }
   } finally {
     process.removeListener('SIGINT', onSigint)
     process.removeListener('SIGTERM', onSigterm)

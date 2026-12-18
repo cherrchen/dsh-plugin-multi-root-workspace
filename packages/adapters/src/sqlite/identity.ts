@@ -7,19 +7,23 @@
  * header/schema verification shared with the per-Store registry database.
  */
 
-import { verifyWindowsObject } from '../platform/windows.ts'
+import { preparePrivateEntry } from '../platform/protected-store.ts'
+import { randomUUID } from 'node:crypto'
+import { createWindowsPrivateFile, verifyWindowsObject } from '../platform/windows.ts'
 import {
   closeSync,
   constants,
   fsyncSync,
   lstatSync,
-  mkdirSync,
+  fstatSync,
+  ftruncateSync,
   openSync,
   readFileSync,
   writeSync,
+  unlinkSync,
   type Stats,
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { Hash, Id, Platform, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
@@ -239,13 +243,9 @@ export function ensurePrivateDirectory(directory: string, platform: Platform): R
     if (!pathExists(directory)) return fail('capability-missing', 'Windows requires pre-created protected media')
     return verifyPrivateDirectory(directory)
   }
-  const exists = pathExists(directory)
-  if (!exists) {
-    try {
-      mkdirSync(directory, { recursive: true, mode: 0o700 })
-    } catch (error) {
-      return fail('store-dir-unsafe', `cannot create directory ${directory}: ${sqliteErrorText(error)}`)
-    }
+  if (!pathExists(directory)) {
+    const prepared = preparePrivateEntry(directory)
+    if (!prepared.ok) return prepared
   }
   return verifyPrivateDirectory(directory)
 }
@@ -309,20 +309,8 @@ export function verifyDatabaseGroup(databasePath: string, allowMissingDatabase: 
  * @returns True when the file is present and private.
  */
 export function ensurePrivateDatabaseFile(path: string): Result<true> {
-  const existing = verifyPrivateFile(path, true)
-  if (!existing.ok) return existing
-  if (existing.value === 'present') return ok(true)
-  try {
-    const fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600)
-    closeSync(fd)
-  } catch (error) {
-    if (!isErrno(error, 'EEXIST')) {
-      return fail('store-file-unsafe', `cannot create private database file ${path}: ${sqliteErrorText(error)}`)
-    }
-  }
-  const verified = verifyPrivateFile(path, false)
-  if (!verified.ok) return verified
-  return ok(true)
+  if (process.platform === 'win32') return fail('capability-missing', 'Windows requires pre-created protected media')
+  return preparePrivateEntry(dirname(path), path, true, SIDECAR_SUFFIXES)
 }
 
 /**
@@ -336,12 +324,18 @@ export function ensurePrivateDatabaseFile(path: string): Result<true> {
  * @returns Nothing; the connection is closed after the file group is restored.
  */
 export function closeDatabasePreservingGroup(db: DatabaseSync, databasePath: string): void {
+  // The Index is shared by multiple Stores. Replaying an earlier snapshot
+  // here could overwrite another Store's newer binding or high-water mark.
+  if (basename(databasePath) === SQLITE_IDENTITY_FILE) {
+    try { db.close() } catch { /* no writes to the shared Index on quarantine */ }
+    return
+  }
   const groupPaths = [databasePath, ...SIDECAR_SUFFIXES.map(suffix => databasePath + suffix)]
   const snapshots: Array<{ path: string; bytes: Buffer }> = []
   for (const path of groupPaths) {
     try {
       const stats = lstatSync(path)
-      if (stats.isFile()) snapshots.push({ path, bytes: readFileSync(path) })
+      if (stats.isFile() && verifyPrivateFile(path, false).ok) snapshots.push({ path, bytes: readFileSync(path) })
     } catch (error) {
       if (isErrno(error, 'ENOENT')) continue
       void error // unreadable evidence cannot be snapshotted; the group stays untouched
@@ -354,9 +348,22 @@ export function closeDatabasePreservingGroup(db: DatabaseSync, databasePath: str
   }
   for (const snapshot of snapshots) {
     try {
-      const fd = openSync(snapshot.path, constants.O_CREAT | constants.O_WRONLY | constants.O_TRUNC, 0o600)
+      if (process.platform === 'win32') {
+        if (!pathExists(snapshot.path) && !createWindowsPrivateFile(snapshot.path).ok) continue
+      } else if (!preparePrivateEntry(dirname(snapshot.path), snapshot.path).ok) continue
+      if (!verifyPrivateFile(snapshot.path, false).ok) continue
+      const named = lstatSync(snapshot.path, { bigint: true })
+      const fd = openSync(snapshot.path, constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0))
       try {
-        writeSync(fd, snapshot.bytes)
+        const held = fstatSync(fd, { bigint: true })
+        if (held.dev !== named.dev || held.ino !== named.ino || held.nlink !== 1n || !held.isFile()) continue
+        ftruncateSync(fd)
+        let offset = 0
+        while (offset < snapshot.bytes.length) {
+          const written = writeSync(fd, snapshot.bytes, offset)
+          if (!written) throw new Error('short quarantine write')
+          offset += written
+        }
         fsyncSync(fd)
       } finally {
         closeSync(fd)
@@ -471,6 +478,30 @@ function classifyDatabaseError(error: unknown, label: string): Result<never> {
   return fail('store-failed', `${label}: ${sqliteErrorText(error)}`)
 }
 
+// Exercise the actual driver in the protected directory before it can
+// create sidecars on the real Store. Only a freshly created probe is removed.
+function proveWindowsSidecars(directory: string): Result<true> {
+  const path = join(directory, '.sqlite-probe-' + randomUUID())
+  const created = createWindowsPrivateFile(path)
+  if (!created.ok) return created
+  try {
+    const probe = new DatabaseSync(path)
+    try {
+      probe.exec('PRAGMA temp_store=MEMORY; PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; CREATE TABLE probe(x)')
+      const journal = verifyWindowsObject(path + '-journal', false)
+      if (!journal.ok) return journal
+      probe.exec('COMMIT; PRAGMA journal_mode=WAL; INSERT INTO probe VALUES (1)')
+      for (const suffix of ['-wal', '-shm']) {
+        const checked = verifyWindowsObject(path + suffix, false)
+        if (!checked.ok) return checked
+      }
+    } finally { probe.close() }
+    return ok(true)
+  } catch (error) {
+    return fail('store-file-unsafe', sqliteErrorText(error))
+  } finally { unlinkSync(path) }
+}
+
 /**
  * Open (and, for an uninitialized file, initialize) one private SQLite
  * database after verifying privacy, pragmas, BigInt support, application id,
@@ -492,9 +523,14 @@ export async function openPrivateDatabase(
   if (!existed && !options.createIfMissing) {
     return fail(options.missingCode, options.missingMessage)
   }
-  if (!existed && process.platform === 'win32') return fail('capability-missing', 'protected database missing')
-  if (!existed) {
-    const created = ensurePrivateDatabaseFile(options.path)
+  if (process.platform === 'win32') {
+    if (!existed) return fail('capability-missing', 'protected database missing')
+    try {
+      const proven = proveWindowsSidecars(dirname(options.path))
+      if (!proven.ok) return proven
+    } catch (error) { return fail('store-file-unsafe', sqliteErrorText(error)) }
+  } else {
+    const created = existed ? preparePrivateEntry(dirname(options.path), options.path, false, SIDECAR_SUFFIXES) : ensurePrivateDatabaseFile(options.path)
     if (!created.ok) return created
   }
   let db: DatabaseSync
@@ -917,7 +953,7 @@ export class SqliteIdentityIndex implements IdentityIndex {
   }
 
   /** Update an existing Profile binding; epoch may not regress. */
-  update(binding: IdentityBinding): Result<IdentityBinding> {
+  update(binding: IdentityBinding, expected?: IdentityBinding): Result<IdentityBinding> {
     const dbResult = this.guard()
     if (!dbResult.ok) return dbResult
     const db = dbResult.value
@@ -935,6 +971,13 @@ export class SqliteIdentityIndex implements IdentityIndex {
       if (existing.value === null) {
         rollbackQuietly(db)
         return fail('identity-not-found', `binding for profile ${write.profile} does not exist`)
+      }
+      const current = existing.value
+      if (expected && (current.profile !== expected.profile || current.locator !== expected.locator ||
+        current.anchor !== expected.anchor || current.store !== expected.store || current.epoch !== expected.epoch ||
+        current.phase !== expected.phase || current.operation !== expected.operation || current.sourceStore !== expected.sourceStore)) {
+        rollbackQuietly(db)
+        return fail('identity-conflict', 'the reserved binding changed before publication')
       }
       if (BigInt(write.epoch) < BigInt(existing.value.epoch)) {
         rollbackQuietly(db)

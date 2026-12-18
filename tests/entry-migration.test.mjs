@@ -28,7 +28,6 @@ const stageExitFixture = ({ completeMappings = true } = {}) => {
   const plan = structuredClone(stage.stagePlan)
   plan.current = 'S6-2'
   plan.stages['S6-2'] = {
-    ...plan.stages['S6-2'],
     title: plan.stages['S6-2']?.title ?? 'Authority 与存储',
     prerequisites: ['S6-1'],
     requiredEntries: [['packages/authority/src/owner.ts', runtimeTestFile]],
@@ -526,4 +525,17 @@ test('daily migration gate stays on the latest accepted stage and never claims c
   const rejected = spawnSync(process.execPath, [migrationScript, '--stage', 'S6-2'], { cwd: process.cwd(), encoding: 'utf8' })
   assert.equal(rejected.status, 1)
   assert.match(rejected.stderr, /acceptance:stage-exit/)
+})
+
+test('rejects detached native observations, skipped platforms and frozen assertion drift', () => {
+  for (const mutate of [
+    rows => { rows[0].obligation = 'missing' },
+    rows => { rows[0].platforms = [] },
+    rows => { rows[0].relatedAssertion.sha256 = '0'.repeat(64) },
+    rows => { rows[0].title = 'nonexistent native observation' },
+  ]) {
+    const plan = structuredClone(stage.stagePlan)
+    mutate(plan.stages['S6-2'].nativeObservations)
+    assert.ok(validateStageExit({ stagePlan: plan, stage: 'S6-2' }).errors.some(message => message.includes('native observation')))
+  }
 })

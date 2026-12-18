@@ -72,6 +72,7 @@ export async function runCommand(command, args, options = {}) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[process] invalid timeout ${timeoutMs}`)
   if (IS_WINDOWS && shell) {
     const result = await runWindowsJob(command, args, { cwd, env, stdio, timeoutMs, onSpawn, signal, shell })
+    if (result.timedOut && !result.interrupted) throw new Error(`${command} timed out after ${timeoutMs} ms`)
     if (result.interrupted !== undefined) throw new Error(`${command} interrupted by ${result.interrupted}`)
     return result
   }

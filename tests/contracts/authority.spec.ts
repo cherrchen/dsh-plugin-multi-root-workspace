@@ -156,6 +156,8 @@ async function startHarness(options: {
     resolveProof: proof => proofs.resolve(proof),
     ...(options.seed === undefined ? {} : { seed: options.seed }),
   })
+  store.identity.bind({ profile: profile.id, locator: profile.anchor, anchor: profile.anchor, store: profile.store,
+    epoch: profile.bindingEpoch, phase: 'active', operation: null, sourceStore: null })
   const leaseProvider = new FakeLeaseProvider(STORE)
   const clock = { ms: Date.parse('2026-12-16T00:00:00.000Z') }
   const holder: { owner: AuthorityOwner | null } = { owner: null }
@@ -986,6 +988,10 @@ describe('S6-2 Authority shared logic', () => {
       ]) expect(register(invalid).ok).toBe(false)
       expect(register([domain()], row).ok).toBe(false)
       expect(register([{ ...old, scope: fakeHash('other') }], row).ok).toBe(false)
+      for (const field of ['install', 'processInstance']) {
+        expect(register([old], { ...row, phase: 'uncertain', [field]: fakeHash('different') }))
+          .toMatchObject({ error: { code: 'profile-mismatch' } })
+      }
       expect(register([old], { ...row, phase: 'retired' }).ok).toBe(false)
       expect(register([old], { ...row, version: ZERO_U64 }).ok).toBe(false)
       const full = { ...row, version: asU64('9223372036854775807') }

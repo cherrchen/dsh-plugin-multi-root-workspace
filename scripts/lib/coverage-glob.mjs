@@ -14,11 +14,25 @@
  * @returns every expanded alternative.
  */
 export function expandBraces(pattern) {
-  const match = /\{([^{}]+)\}/u.exec(pattern)
-  if (match === null) return [pattern]
-  const start = match.index
-  const end = start + match[0].length
-  return match[1].split(',').flatMap(part => expandBraces(`${pattern.slice(0, start)}${part}${pattern.slice(end)}`))
+  // Split the outer alternatives first. Expanding siblings first produces
+  // a Cartesian product of duplicate paths for independent package groups.
+  const start = pattern.indexOf('{')
+  if (start < 0) return [pattern]
+  const parts = []
+  let depth = 0
+  let left = start + 1
+  for (let i = left; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (depth === 0 && (ch === ',' || ch === '}')) {
+      parts.push(pattern.slice(left, i))
+      if (ch === '}') {
+        return parts.flatMap(part => expandBraces(pattern.slice(0, start) + part + pattern.slice(i + 1)))
+      }
+      left = i + 1
+    } else if (ch === '{') depth++
+    else if (ch === '}') depth--
+  }
+  return [pattern]
 }
 
 /**

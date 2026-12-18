@@ -627,6 +627,7 @@ export type ExportDecisionRecord = {
  * semantics and returns the human-readable receipt summary.
  */
 export type PlanEffect = {
+  exportDecision?: ExportDecisionRecord
   summary: readonly string[]
 }
 
@@ -710,7 +711,7 @@ export interface IdentityIndex extends Owned {
   binding(profile: Id): Result<IdentityBinding | null>
   bindingsForStore(store: StoreId): Result<readonly IdentityBinding[]>
   bind(binding: IdentityBinding): Result<IdentityBinding>
-  update(binding: IdentityBinding): Result<IdentityBinding>
+  update(binding: IdentityBinding, expected?: IdentityBinding): Result<IdentityBinding>
   highWater(store: StoreId): Result<HighWaterMark | null>
   advanceHighWater(mark: HighWaterMark): Result<HighWaterMark>
 }

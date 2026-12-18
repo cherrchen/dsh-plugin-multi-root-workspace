@@ -1,5 +1,5 @@
 /** Positive native observations, independent of the aggregate Vitest exit code. */
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
@@ -12,10 +12,15 @@ assert.deepEqual(JSON.parse(runtime), [process.platform, process.arch, process.v
 assert.ok(['linux', 'darwin', 'win32'].includes(process.platform))
 const report = JSON.parse(readFileSync(process.platform === 'win32' ? 'runtime-results/windows.json' : 'runtime-results/posix.json', 'utf8'))
 assert.equal(report.success, true)
+const lifecycle = report.testResults.find(suite => suite.name.replaceAll('\\', '/').endsWith('/tests/engineering/process-lifecycle.spec.ts'))
+for (const outcome of [0, 7, 124, 'timeout']) {
+  const title = 'independently observes descendant cleanup after ' + outcome
+  assert.deepEqual(lifecycle?.assertionResults.filter(test => test.title === title).map(test => test.status), ['passed'], title)
+}
 const registry = JSON.parse(readFileSync('scripts/acceptance/stage-6.json', 'utf8'))
 const stage = registry.stagePlan.stages['S6-2']
 const required = stage.nativeObservations.filter(row => row.platforms.includes(process.platform))
-assert.ok(required.length >= ({ win32: 10, linux: 11, darwin: 10 })[process.platform])
+assert.ok(required.length >= ({ win32: 10, linux: 13, darwin: 12 })[process.platform])
 for (const { obligation, testFile, title } of required) {
   assert.ok(stage.runtimeObligations.some(row => row.id === obligation), obligation)
   const suffix = '/' + testFile
@@ -24,3 +29,9 @@ for (const { obligation, testFile, title } of required) {
   const results = suites[0].assertionResults.filter(test => test.title === title)
   assert.deepEqual(results.map(test => test.status), ['passed'], title)
 }
+
+// An observation can support one clause without satisfying the full case.
+writeFileSync('runtime-results/native-observations.json', JSON.stringify({
+  commit, tree, runtime: JSON.parse(runtime), run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
+  observedAt: new Date().toISOString(), certification: false, observations: required,
+}, null, 2))
