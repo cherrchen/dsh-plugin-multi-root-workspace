@@ -17,6 +17,7 @@ date: 2026-12-18
 
 ## 文档索引
 
+- [S6-2 Authority 与存储复核及关闭](./2026-12-19-stage-6-authority-closure.md)
 - [S6-2 最终整改验收补充报告](./2026-12-18-stage-6-authority-final-remediation.md)
 - [S6-2 整改交接与剩余门禁](./2026-12-16-stage-6-authority-remediation.md)
 - [S6-2 Authority 与存储阶段验收（候选）](./2026-12-16-stage-6-authority-storage-acceptance.md)

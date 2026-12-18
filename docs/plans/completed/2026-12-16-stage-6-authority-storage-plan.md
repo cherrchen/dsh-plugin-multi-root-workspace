@@ -2,10 +2,11 @@
 schema: 1
 id: plan-2026-12-16-stage-6-authority-storage-plan
 type: plan
-status: planned
+status: completed
 lang: zh
 date: 2026-12-16
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-19-stage-6-authority-closure
 ---
 
 # S6-2 Authority 与存储实施计划
@@ -118,7 +119,7 @@ POSIX 以受信目录 fd 和专用子进程固定 `umask 077`，逐段创建和�
 - **本轮复核。** 独立 Lease、SQLite 与 Index 共用保护创建，按平台检查实际驱动的 sidecar。已验证部分退役后的剩余域隔离、重启与旧版本拒绝。Profile 预留、接收库确认消费、回执和 Index 发布分步恢复。Fork 提交前中断需在原预留下重新确认。Windows 受监督子进程在恢复执行前加入 Job，取消由监督进程负责清理。反迁移单独确认，写出旧格式的外部动作不能由 Store 回执代证。
 - **退出。** 复核共享核心授权分组随迁、完整四组覆盖率、显式阶段退出、原生附件与同提交 CI。维持原门槛、基线和后续阶段映射。独立断言观察与正式认证分开登记。
 - **完整 CI 失败收尾。** 运行 `50295072227`（`f1a0f902`）在 Linux 覆盖率车道因未挂载 ext4 使 Authority 用例跳过，Core Auth 语句覆盖降至 87.61%；Windows 各版本车道因进程默认组所有者生成 sidecar 被私有性检查拒绝，以及冷启动 Git 夹具超过 10 秒钩子预算而失败。现行覆盖率车道挂载临时 ext4，测试前保留默认所有者拒绝，再核验当前用户所有的新 sidecar；夹具预算调整为 30 秒。阈值、断言与路径/身份/Peer 拒绝规则不变。
-- **最终候选。** 最终整改候选 `2276a1c6670396890003f09a47713aada4597e77` 的专用运行 `50321403758` 三平台通过（Linux 126/10、macOS 133/3、Windows 20/0）；完整 CI `50321420647` 的 41 个作业与 `gate` 全部成功。显式阶段退出 156 项运行测试全通过；Linux 覆盖率车道 Global 80.88/76.52/79.54/71.72、Core Auth 92.65/88.45/95.56/83.43，四组真实 hit counts 合并，原阈值与 Accepted Budget 未变。证据见[最终整改验收补充报告](../../reports/2026-12-18-stage-6-authority-final-remediation.md)。S6-2 待维护者验收，S6-3 未启动。
+- **最终候选。** 最终整改候选 `2276a1c6670396890003f09a47713aada4597e77` 的专用运行 `50321403758` 三平台通过（Linux 126/10、macOS 133/3、Windows 20/0）；完整 CI `50321420647` 的 41 个作业与 `gate` 全部成功。显式阶段退出 156 项运行测试全通过；Linux 覆盖率车道 Global 80.88/76.52/79.54/71.72、Core Auth 92.65/88.45/95.56/83.43，四组真实 hit counts 合并，原阈值与 Accepted Budget 未变。证据见[最终整改验收补充报告](../../reports/2026-12-18-stage-6-authority-final-remediation.md)。该候选之后的排序修复与验收见收尾。
 
 - **回滚。** 不切换生产入口，不以数据库旧副本回退。限当前 feature 分支，待维护者审查，不关闭 S6-2、不启动 S6-3、不发布。
 
@@ -128,4 +129,4 @@ POSIX 以受信目录 fd 和专用子进程固定 `umask 077`，逐段创建和�
 
 ## 收尾
 
-维护者授权推送 feature 分支并运行 CI。[整改交接](../../reports/2026-12-16-stage-6-authority-remediation.md)记录后续进展。S6-2 未关闭，不启动 S6-3。
+S6-2 经追加排序修复和同提交复核后以 PASS WITH LIMITATIONS 关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。S6-3 未启动。

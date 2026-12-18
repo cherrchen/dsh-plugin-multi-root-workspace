@@ -12,9 +12,9 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 与 S6-1 已验收关闭；S6-2 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-2 已验收关闭；S6-3 及后续阶段仍须分别验收，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
-5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-1 已关闭，S6-2 未启动。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
+5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-2 已关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
 ## 基线与非目标
 
@@ -76,11 +76,11 @@ S6-1 在维护者授权下完成，范围与证据见[领域与应用阶段报�
 1. S6-1-PRE 完成四项工程衔接：覆盖率 `core-auth` 分组随 Domain/Application 迁移且阈值/分母不降；独立运行证据按精确认证目标与轴组合关联并保留失败历史；建立 S6-x 阶段计划、到期与退出检查；删除私有包无效 `main`/`types` 并保持冻结根 exports。
 2. S6-1A–D 实现纯 Domain（身份、路径几何、根/成员/授权、分类、三态访问、工具上限、范围投影、能力规则）与纯 Application（端口、配置约束、根命令/计划/绑定确认、Authority Facade 用例、视图），不触 I/O、DSH、Cordis、SQLite 或 Host UI。
 3. S6-1E 交付 `tests/contracts/domain.spec.ts`、`tests/contracts/application.spec.ts`、内存端口测试支撑、入口迁移 additions 与阶段退出检查；本地合同、构建、类型、lint、验收门禁与专项覆盖率通过。
-4. S6-1 主体提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233` 与最终整改候选 `297a9d99da0cc2caa03e295a3e721a48c7216aa2` 经维护者验收（PASS WITH LIMITATIONS），结果见[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。关闭提交 `30325321104978135583b4d66024e04bf389832b` 将 `stage-6.json` 的 `current` 更新为 `S6-2`、`accepted` 固化为 S6-0/S6-1，并把 4 条 S6-1 additions 的 `migrationCommit` 固定为 `297a9d99`；S6-1 已关闭，S6-2 尚未启动。
+4. S6-1 主体提交 `3cfc003e9575ea4bfa4db4df68f1feea906d5233` 与最终整改候选 `297a9d99da0cc2caa03e295a3e721a48c7216aa2` 经维护者验收（PASS WITH LIMITATIONS），结果见[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。关闭提交 `30325321104978135583b4d66024e04bf389832b` 将 `stage-6.json` 的 `current` 更新为 `S6-2`、`accepted` 固化为 S6-0/S6-1，并把 4 条 S6-1 additions 的 `migrationCommit` 固定为 `297a9d99`；此为 S6-2 的进入基线。
 
 ### S6-2 进入与前置检查（S6-2-PRE）
 
-S6-2 尚未启动，须维护者另行授权。入口基线固定为 S6-1 正式关闭提交 `develop@30325321104978135583b4d66024e04bf389832b`；范围仍限定为冻结目标的 Authority 与存储，不扩大 S6-1 语义、不改写冻结目标或 ADR 正文。启动后先完成 S6-2-PRE，再进入实现与运行取证：
+S6-2 已完成以下前置检查。入口基线固定为 S6-1 正式关闭提交 `develop@30325321104978135583b4d66024e04bf389832b`；范围仍限定为冻结目标的 Authority 与存储，不扩大 S6-1 语义、不改写冻结目标或 ADR 正文。进入实现与运行取证前的要求如下：
 
 1. **`testedCommit` 实际身份校验**：S6-1 证据校验只要求 `testedCommit` 为 40 位小写 SHA 并与证据包/事件内身份一致；S6-2-PRE 须扩展为实际 Git 身份校验（提交存在、无歧义且与实际受测树或制品身份一致），并补充伪造、缺失、错树与跨提交拼接拒绝用例；`specCommit` 的验收规格绑定规则保持不变。
 2. **共享逻辑断言与真实 Authority 验收责任分离**：S6-2 的 `shared-logic` 到期断言只证明纯 Domain/Application 与端口逻辑，不能替代或升级为 Authority 运行验收；真实 Authority 验收必须由实际 SQLite schema/事务/回执/消费、单写 Lease、双向认证 IPC、代际 fencing、旧 JSON 迁移状态机和物理锚的真实运行证据承担。阶段退出与证据登记须区分两类责任，禁止以共享逻辑测试或内存端口结果冒充 Authority 验收。
@@ -136,4 +136,4 @@ S6-2 尚未启动，须维护者另行授权。入口基线固定为 S6-1 正式
 
 ## 收尾
 
-S6-0 与 S6-1 已通过验收并关闭；S6-2 尚未启动，入口基线为 `develop@30325321104978135583b4d66024e04bf389832b`，启动后先执行 S6-2-PRE。本计划与验收登记、Host/平台矩阵、工程门禁规格一起构成发布前验收路径；进入 S6-2 及后续阶段须分别获得授权。
+S6-0 至 S6-2 已通过验收并关闭。S6-3 与后续阶段须分别获得授权。

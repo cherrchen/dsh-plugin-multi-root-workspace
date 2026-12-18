@@ -77,8 +77,8 @@ date: 2026-12-16
 - **回执查询范围。** 回执按 Store/Profile 内 request id 查询，同 Profile 的其他 Host 可在知道 request id 时查询同一 Store 的脱敏回执；回执不存凭证原文，提交 actor 仍记录在 commit 中。该范围需在 S6-4 Host 装配与后续认证中复核是否满足最小可见性。
 - **覆盖率分组。** Registry 与 Lease 对应源码按[验证门禁](../development/verification-gates.md)归入 core-auth，保留原生产文件与阈值。
 - **测试环境说明。** 组合根与集成测试在本机受限宿主使用显式 `allowRestricted: true` 模式与临时目录，只证明真实 SQLite/进程/Lease/IPC 行为；专用 CI 在三平台以严格同用户模式运行并保留运行记录，两者都不构成产品认证。测试支撑文件不是正式运行登记。
-- **依赖对齐。** `adapters` 声明 `@deepseek-ai/node-addon-system@0.1.2` 仅用于平台 Lease；`distribution` 环境分类为 `node`。两者为有限工程 ALIGN，见[实施计划](../plans/active/2026-12-16-stage-6-authority-storage-plan.md)。
-- **已接受阶段与后续。** 最终整改候选 `2276a1c6670396890003f09a47713aada4597e77` 的同提交 CI `50321420647` 与三平台 Authority Runtime `50321403758` 通过，证据见[最终整改验收补充报告](../reports/2026-12-18-stage-6-authority-final-remediation.md)。S6-2 仍待独立复核与维护者验收，`stage-6.json` 的 accepted 未改；运行证据登记 `acceptance:evidence`/`acceptance:matrix` 保持 `NOT_RUN` 与 `certification: false`。
+- **依赖对齐。** `adapters` 声明 `@deepseek-ai/node-addon-system@0.1.2` 仅用于平台 Lease；`distribution` 环境分类为 `node`。两者为有限工程 ALIGN，见[实施计划](../plans/completed/2026-12-16-stage-6-authority-storage-plan.md)。
+- **已接受阶段与后续。** S6-2 已关闭，见[复核及关闭报告](../reports/2026-12-19-stage-6-authority-closure.md)。正式运行认证仍为 NOT_RUN。
 
 ## 代码与验证入口
 
@@ -89,5 +89,5 @@ date: 2026-12-16
 - Authority：[`packages/authority/src/owner.ts`](../../packages/authority/src/owner.ts)、[`follower.ts`](../../packages/authority/src/follower.ts)；共享合同 [`tests/contracts/authority.spec.ts`](../../tests/contracts/authority.spec.ts)、真实适配集成 [`tests/integration/authority-owner.spec.ts`](../../tests/integration/authority-owner.spec.ts)、独立进程 [`tests/e2e/authority-process.e2e.ts`](../../tests/e2e/authority-process.e2e.ts)。
 - 迁移与 Profile：[`legacy-json.ts`](../../packages/authority/src/legacy-json.ts)、[`migration.ts`](../../packages/authority/src/migration.ts)、[`profile.ts`](../../packages/authority/src/profile.ts)；测试 [`tests/contracts/migration.spec.ts`](../../tests/contracts/migration.spec.ts)、[`tests/integration/migration.spec.ts`](../../tests/integration/migration.spec.ts)、[`profile-identity.spec.ts`](../../tests/integration/profile-identity.spec.ts)。
 - 组合根：[`packages/distribution/src/bootstrap.ts`](../../packages/distribution/src/bootstrap.ts)；测试 [`tests/integration/authority-facade.spec.ts`](../../tests/integration/authority-facade.spec.ts)。
-- 显式阶段退出运行 `node scripts/check-stage-exit.mjs --stage S6-2`。CI 的 [Authority 车道](../../.github/workflows/authority-runtime.yml)逐项核对三平台正例及跨进程接管并保留运行记录。
+- 在 S6-2 受测提交上复现阶段退出时运行 `node scripts/check-stage-exit.mjs --stage S6-2`。CI 的 [Authority 车道](../../.github/workflows/authority-runtime.yml)逐项核对三平台正例及跨进程接管并保留运行记录。
 - 覆盖率按 [coverage-thresholds.mjs](../../scripts/lib/coverage-thresholds.mjs) 核验。

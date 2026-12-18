@@ -11,6 +11,8 @@ import { runStageExit } from '../scripts/check-stage-exit.mjs'
 const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
 const stagePlan = () => {
   const plan = structuredClone(stage.stagePlan)
+  // Reproduce the S6-1 exit with the generated, pre-S6-2 migration map.
+  delete plan.accepted['S6-2']
   plan.stages['S6-1'].requiredEntries = []
   return plan
 }
@@ -27,6 +29,7 @@ const domainDueAssertion = stage.stagePlan.stages['S6-1'].dueAssertions[0]
 const stageExitFixture = ({ completeMappings = true } = {}) => {
   const plan = structuredClone(stage.stagePlan)
   plan.current = 'S6-2'
+  delete plan.accepted['S6-2']
   plan.stages['S6-2'] = {
     title: plan.stages['S6-2']?.title ?? 'Authority 与存储',
     prerequisites: ['S6-1'],
@@ -158,7 +161,7 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
   assert.equal(migration.additions.length, 10)
-  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[2-6]$/u.test(row.dueStage)))
+  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[3-6]$/u.test(row.dueStage)))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
@@ -168,8 +171,8 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.ok(s61.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-1'] && row.targetTestNames.length > 0))
   const s62 = migration.additions.filter(row => row.dueStage === 'S6-2')
   assert.equal(s62.length, 6)
-  assert.ok(s62.every(row => row.status === 'migrated' && row.migrationCommit === null && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
-  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-2' && row.status === 'migrated').length, 96)
+  assert.ok(s62.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-2'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-2' && row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-2']).length, 96)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-2').length, 0)
 })
 
@@ -275,9 +278,10 @@ test('stage exit validates due assertions structurally and against migrated addi
   assert.ok(row)
 })
 
-test('checkDueContracts requires exactly one passed report result per due assertion', () => {
+function checkReport(stageId, expectedFiles, options) {
+  const check = args => checkDueContracts(process.cwd(), { ...options, ...args })
   const migration = migrationFile()
-  const due = stage.stagePlan.stages['S6-1'].dueAssertions
+  const due = stage.stagePlan.stages[stageId].dueAssertions
   const additions = new Map(migration.additions.map(item => [item.targetEntry, item]))
   const buildReport = () => {
     const files = new Map()
@@ -289,24 +293,29 @@ test('checkDueContracts requires exactly one passed report result per due assert
     return { testResults: [...files.values()] }
   }
   const report = buildReport()
-  assert.deepEqual(checkDueContracts(process.cwd(), { report }), [])
-  assert.deepEqual(checkDueContracts(process.cwd(), { runTests: ({ files }) => {
-    assert.deepEqual(files.sort(), ['tests/contracts/application.spec.ts', 'tests/contracts/domain.spec.ts'])
+  assert.deepEqual(check({ report }), [])
+  assert.deepEqual(check({ runTests: ({ files }) => {
+    assert.deepEqual(files.sort(), expectedFiles)
     return report
   } }), [])
   const failed = structuredClone(report)
   failed.testResults[0].assertionResults[0].status = 'failed'
-  assert.ok(checkDueContracts(process.cwd(), { report: failed }).some(message => /due test did not pass/u.test(message)))
+  assert.ok(check({ report: failed }).some(message => /due test did not pass/u.test(message)))
   const skipped = structuredClone(report)
   skipped.testResults[0].assertionResults[0].status = 'skipped'
-  assert.ok(checkDueContracts(process.cwd(), { report: skipped }).some(message => /due test did not pass.*skipped/u.test(message)))
+  assert.ok(check({ report: skipped }).some(message => /due test did not pass.*skipped/u.test(message)))
   const missing = structuredClone(report)
   missing.testResults[0].assertionResults.pop()
-  assert.ok(checkDueContracts(process.cwd(), { report: missing }).some(message => /missing due test result/u.test(message)))
+  assert.ok(check({ report: missing }).some(message => /missing due test result/u.test(message)))
   const duplicated = structuredClone(report)
   duplicated.testResults[0].assertionResults.push({ ...duplicated.testResults[0].assertionResults[0] })
-  assert.ok(checkDueContracts(process.cwd(), { report: duplicated }).some(message => /duplicate due test result/u.test(message)))
-  assert.ok(checkDueContracts(process.cwd(), { report: { testResults: [] } }).some(message => /missing due test result/u.test(message)))
+  assert.ok(check({ report: duplicated }).some(message => /duplicate due test result/u.test(message)))
+  assert.ok(check({ report: { testResults: [] } }).some(message => /missing due test result/u.test(message)))
+}
+
+test('checkDueContracts requires exactly one passed report result per due assertion', () => {
+  checkReport('S6-1', ['tests/contracts/application.spec.ts', 'tests/contracts/domain.spec.ts'], { stage: 'S6-1' })
+  checkReport('S6-2', ['tests/contracts/authority.spec.ts'], {})
 })
 
 test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappings', () => {

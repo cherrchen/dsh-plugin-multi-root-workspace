@@ -13,7 +13,7 @@ date: 2026-12-16
 
 本文拥有 S6-0 建立并由 S6-1-PRE 与 S6-2-PRE 修正的 workspace 工程契约、依赖图、验收证据登记、历史树追踪、阶段退出检查与精确矩阵操作入口。适用于 Stage 6 重构分支；行为基线固定为 DSH `0.2.2-rc.5`。产品行为、授权语义与发布支持范围不变。
 
-目标设计见[装配图](../target/architecture/integration-v1.md)与[发行设计](../target/architecture/distribution-v1.md)；阶段边界见[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)与 [S6-2 Authority 与存储实施计划](../plans/active/2026-12-16-stage-6-authority-storage-plan.md)。本文描述已实现的工程设施；S6-1 的 Domain/Application 实现见[领域与应用核心](../architecture/domain-application-core.md)，已通过验收并由关闭提交 `30325321` 固化；S6-2 已进入 Authority 与存储实施，S6-2-PRE 建立证据身份、责任分离与阶段退出门禁，不代表 Authority、存储、执行或 Host 层已通过验收，S6-2 尚未关闭。
+目标设计见[装配图](../target/architecture/integration-v1.md)与[发行设计](../target/architecture/distribution-v1.md)；阶段边界见[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)与 [S6-2 Authority 与存储实施计划](../plans/completed/2026-12-16-stage-6-authority-storage-plan.md)。本文描述已实现的工程设施；S6-1 的 Domain/Application 实现见[领域与应用核心](../architecture/domain-application-core.md)，已通过验收并由关闭提交 `30325321` 固化；S6-2 已关闭，见[复核及关闭报告](../reports/2026-12-19-stage-6-authority-closure.md)。
 
 ## 技术参考
 
@@ -63,7 +63,7 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 映射允许拆分与合并，但每个历史来源与义务关联必须保留。未到期入口显式 pending 并登记 `dueStage`；S6-1 的 4 条 additions 已将 `migrationCommit` 固定为 `297a9d99da0cc2caa03e295a3e721a48c7216aa2`。S6-2 到期责任修正：`src/registry-operation.ts` 与 `src/profile-isolation.ts` 的 pending 映射归 S6-3，`src/remote/{plane,manifest,capabilities,ssh-environment}.ts` 归 S6-5；`src/registry.ts`、`src/registry-lease*.ts`、`src/authority/*` 与 `src/compat/authority-storage.ts` 保留 S6-2；S6-2 登记了 96 条到期映射（全部迁移至 Authority/Storage 目标入口）、6 条新增入口、18 条 shared-logic due 断言与 12 项 runtime 义务，全部 1218 条历史映射、用例与义务不减少。S6-2 阶段计划必须声明 `requiredEntries`、`dueAssertions`、`runtimeObligations` 与 `evidenceRequirements`：`dueAssertions` 仅允许 `shared-logic`；`runtimeObligations` 列为 `{id, area, description, testFile, testNames[], requires[]}`，测试文件必须真实存在且不得是 shared-logic 到期断言的测试文件，`requires` 非空且取自 `sqlite`、`real-process`、`ipc`、`flock`、`platform-fs`、`legacy-json`、`physical-identity`，其测试由阶段退出实际执行并逐个核对通过结果；`evidenceRequirements` 声明 `verificationClasses`、与 runtime 义务并集一致的 `requires`、`requiredEvidence`（须含六类基础证据）、`outputStatus: NOT_RUN` 与 `certification: false`。到期目标必须存在于受测提交且测试可发现；新增入口必须说明无历史来源、声明目标包导出并关联目标测试。CI 获取签认树，不得用浅克隆缺失或当前文件存在替代历史校验。
 
-`acceptance:migration` 是日常回归门禁：默认检查最近已验收阶段（当前为 S6-1），输出 `mode=daily-regression`、`current=S6-2`、`candidate-stage-exit=NOT_RUN`，并拒绝 `--stage`，不得用于宣告当前阶段完成。候选阶段退出必须显式运行 `acceptance:stage-exit --stage S6-2`；该命令没有默认阶段，目标阶段必须等于 `stagePlan.current`，校验迁移与阶段退出后分别执行 shared-logic `dueAssertions` 与真实 `runtimeObligations` 测试，并分别输出共享逻辑断言（执行数/通过数）、运行义务（总数/通过数/测试数）、未到期 pending（`NOT_RUN`）与运行证据登记（`NOT_RUN`、`certification: false`）。阶段退出只读，不写 `.engineering/acceptance/`，不生成 `SUPPORTED` 或平台认证；任一失败测试或缺失义务均阻断。实现或测试未落地时，显式 S6-2 退出检查必然失败并阻止阶段退出；日常 S6-1 回归独立保持通过。
+`acceptance:migration` 是日常回归门禁：默认检查最近已验收阶段（当前为 S6-2），输出 `mode=daily-regression`、`current=S6-3`、`candidate-stage-exit=NOT_RUN`，并拒绝 `--stage`，不得用于宣告当前阶段完成。候选阶段退出必须显式运行 `acceptance:stage-exit --stage <S6-x>`；该命令没有默认阶段，目标阶段必须等于 `stagePlan.current`，校验迁移与阶段退出后分别执行 shared-logic `dueAssertions` 与真实 `runtimeObligations` 测试，并分别输出共享逻辑断言（执行数/通过数）、运行义务（总数/通过数/测试数）、未到期 pending（`NOT_RUN`）与运行证据登记（`NOT_RUN`、`certification: false`）。阶段退出只读，不写 `.engineering/acceptance/`，不生成 `SUPPORTED` 或平台认证；任一失败测试或缺失义务均阻断。候选阶段实现或测试未落地时，显式退出检查会失败。
 
 ### 精确矩阵与平台车道
 
@@ -80,8 +80,8 @@ Darwin、Linux、Windows 车道独立计划、执行与归档。平台 harness �
 - CI 与设施：`scripts/ci/check-foundation.mjs`、`scripts/ci/platform-lanes.mjs`、`tests/support/` 与 `tests/engineering/` 的 S6-0 harness 测试。
 - 领域与应用实现：`docs/architecture/domain-application-core.md`、`packages/domain/src/`、`packages/application/src/`、`tests/contracts/`。
 - 点时间结果：`docs/reports/2026-12-14-stage-6-foundation-acceptance.md`、`docs/reports/2026-12-15-stage-6-domain-application-acceptance.md`、`docs/reports/2026-12-15-stage-6-remediation.md`。
-- S6-2 前置与责任边界：`docs/plans/active/2026-12-16-stage-6-authority-storage-plan.md`。
+- S6-2 前置与责任边界：`docs/plans/completed/2026-12-16-stage-6-authority-storage-plan.md`。
 
 ## 限制
 
-S6-1 只实现纯 Domain 与 Application 及内存端口合同测试，已通过验收并关闭；S6-2 进入 Authority 与存储实施但尚未关闭，S6-2-PRE 建立证据身份绑定、`verificationClass` 责任分离、显式阶段退出与到期责任修正，并登记 S6-2 的 96 条到期映射、6 条新增入口、18 条 shared-logic due 断言与 12 项 runtime 义务；显式 `acceptance:stage-exit --stage S6-2` 执行并通过这些义务，不代表 S6-2 已验收关闭或生成运行认证。受限宿主下的 strict-peer 正例等未列入 `runtimeObligations` 的项按 `NOT_RUN` 单列，不计入运行义务通过数。执行适配、生命周期装配、业务 Host 与双制品仍未实现，其余私有包的空入口不是能力实现。`acceptance:evidence` 与 `acceptance:matrix` 的登记继续为 `NOT_RUN` 与 `certification: false`，共享逻辑、内存端口与阶段退出通过不得作为平台认证或支持声明。本地单平台结果不代表 Darwin/Linux/Windows 全矩阵通过；CI 绿灯只证明其实际执行的同提交车道，不补造未运行证据。资源静态门禁不等同动态预算验收。`packages/adapters` 的 `@deepseek-ai/node-addon-system` 声明是根 pin 的有限依赖对齐，不表示 Windows/Linux 平台验收完成。
+S6-1 只实现纯 Domain 与 Application 及内存端口合同测试，已通过验收并关闭；S6-2 Authority 与存储已验收关闭，S6-2-PRE 建立证据身份绑定、`verificationClass` 责任分离、显式阶段退出与到期责任修正，并登记 S6-2 的 96 条到期映射、6 条新增入口、18 条 shared-logic due 断言与 12 项 runtime 义务；在受测提交上显式执行 `acceptance:stage-exit --stage S6-2` 已通过这些义务，未生成运行认证。受限宿主下的 strict-peer 正例等未列入 `runtimeObligations` 的项按 `NOT_RUN` 单列，不计入运行义务通过数。执行适配、生命周期装配、业务 Host 与双制品仍未实现，其余私有包的空入口不是能力实现。`acceptance:evidence` 与 `acceptance:matrix` 的登记继续为 `NOT_RUN` 与 `certification: false`，共享逻辑、内存端口与阶段退出通过不得作为平台认证或支持声明。本地单平台结果不代表 Darwin/Linux/Windows 全矩阵通过；CI 绿灯只证明其实际执行的同提交车道，不补造未运行证据。资源静态门禁不等同动态预算验收。`packages/adapters` 的 `@deepseek-ai/node-addon-system` 声明是根 pin 的有限依赖对齐，不表示 Windows/Linux 平台验收完成。

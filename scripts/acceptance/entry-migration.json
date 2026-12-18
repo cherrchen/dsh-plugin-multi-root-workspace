@@ -525,7 +525,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -573,7 +573,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -701,7 +701,7 @@
       "targetTestPath": "tests/integration/profile-identity.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -765,7 +765,7 @@
       "targetTestPath": "tests/integration/profile-identity.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -845,7 +845,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -893,7 +893,7 @@
       "targetTestPath": "tests/integration/ipc-peer-auth.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -909,7 +909,7 @@
       "targetTestPath": "tests/integration/ipc-peer-auth.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -957,7 +957,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1037,7 +1037,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1085,7 +1085,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1149,7 +1149,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1245,7 +1245,7 @@
       "targetTestPath": "tests/integration/platform-creation.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1261,7 +1261,7 @@
       "targetTestPath": "tests/integration/platform-creation.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1309,7 +1309,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1389,7 +1389,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1437,7 +1437,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1469,7 +1469,7 @@
       "targetTestPath": "tests/integration/ipc-protocol.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1485,7 +1485,7 @@
       "targetTestPath": "tests/integration/ipc-protocol.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1533,7 +1533,7 @@
       "targetTestPath": "tests/integration/platform-creation.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1549,7 +1549,7 @@
       "targetTestPath": "tests/integration/platform-creation.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1597,7 +1597,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1661,7 +1661,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1677,7 +1677,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1693,7 +1693,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1741,7 +1741,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1757,7 +1757,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1773,7 +1773,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1837,7 +1837,7 @@
       "targetTestPath": "tests/integration/ipc-protocol.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1853,7 +1853,7 @@
       "targetTestPath": "tests/integration/ipc-protocol.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1869,7 +1869,7 @@
       "targetTestPath": "tests/integration/ipc-protocol.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1917,7 +1917,7 @@
       "targetTestPath": "tests/integration/ipc-peer-auth.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1933,7 +1933,7 @@
       "targetTestPath": "tests/integration/ipc-peer-auth.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -1981,7 +1981,7 @@
       "targetTestPath": "tests/contracts/authority.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2045,7 +2045,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2061,7 +2061,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2125,7 +2125,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2205,7 +2205,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2269,7 +2269,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2333,7 +2333,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2349,7 +2349,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2589,7 +2589,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2701,7 +2701,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2765,7 +2765,7 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2813,7 +2813,7 @@
       "targetTestPath": "tests/contracts/application.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -2989,7 +2989,7 @@
       "targetTestPath": "tests/integration/physical-identity.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3149,7 +3149,7 @@
       "targetTestPath": "tests/integration/physical-identity.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3213,7 +3213,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3341,7 +3341,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3437,7 +3437,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3453,7 +3453,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3501,7 +3501,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3549,7 +3549,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3597,7 +3597,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3613,7 +3613,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3661,7 +3661,7 @@
       "targetTestPath": "tests/integration/sqlite-recovery.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3725,7 +3725,7 @@
       "targetTestPath": "tests/integration/sqlite-recovery.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3741,7 +3741,7 @@
       "targetTestPath": "tests/integration/sqlite-recovery.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3789,7 +3789,7 @@
       "targetTestPath": "tests/integration/sqlite-recovery.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3805,7 +3805,7 @@
       "targetTestPath": "tests/integration/sqlite-recovery.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3853,7 +3853,7 @@
       "targetTestPath": "tests/integration/platform-lease.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3869,7 +3869,7 @@
       "targetTestPath": "tests/integration/platform-lease.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -3933,7 +3933,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -4029,7 +4029,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -6861,7 +6861,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7053,7 +7053,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7197,7 +7197,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7469,7 +7469,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7581,7 +7581,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7645,7 +7645,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7709,7 +7709,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7837,7 +7837,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -7853,7 +7853,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -12205,7 +12205,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -12397,7 +12397,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -14445,7 +14445,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -14637,7 +14637,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -14765,7 +14765,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -15213,7 +15213,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -15261,7 +15261,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -15309,7 +15309,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16205,7 +16205,7 @@
       "targetTestPath": "tests/integration/platform-lease.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16221,7 +16221,7 @@
       "targetTestPath": "tests/integration/platform-lease.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16237,7 +16237,7 @@
       "targetTestPath": "tests/integration/platform-lease.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16573,7 +16573,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16589,7 +16589,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16605,7 +16605,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16669,7 +16669,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16685,7 +16685,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16749,7 +16749,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16765,7 +16765,7 @@
       "targetTestPath": null,
       "targetTestName": null,
       "testNameStatus": "not-applicable",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16813,7 +16813,7 @@
       "targetTestPath": "tests/integration/ipc-peer-auth.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -16829,7 +16829,7 @@
       "targetTestPath": "tests/integration/ipc-peer-auth.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -18925,7 +18925,7 @@
       "targetTestPath": "tests/integration/sqlite-storage.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -18941,7 +18941,7 @@
       "targetTestPath": "tests/integration/sqlite-storage.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -19021,7 +19021,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -19037,7 +19037,7 @@
       "targetTestPath": "tests/integration/migration.spec.ts",
       "targetTestName": null,
       "testNameStatus": "unresolved",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "status": "migrated",
       "dueStage": "S6-2",
       "relation": "identity"
@@ -19652,7 +19652,7 @@
       "targetTestPath": "tests/contracts/authority.spec.ts",
       "status": "migrated",
       "dueStage": "S6-2",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "targetTestNames": [
         "serializes overlapping workspace keys in FIFO order while disjoint keys proceed",
         "reserves all keys of a multi-key task before later overlapping tasks",
@@ -19745,7 +19745,7 @@
       "targetTestPath": "tests/e2e/authority-process.e2e.ts",
       "status": "migrated",
       "dueStage": "S6-2",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "targetTestNames": [
         "serves a follower process through the authenticated transport with one Authority",
         "takes over after the owner dies and fences the stale follower connection",
@@ -19770,7 +19770,7 @@
       "targetTestPath": "tests/integration/sqlite-storage.spec.ts",
       "status": "migrated",
       "dueStage": "S6-2",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "targetTestNames": [
         "creates private databases with frozen ids, DDL, compatibility vector and pragmas",
         "rejects unsafe file permissions, symlinks, hardlinks and orphan sidecars before opening",
@@ -19815,7 +19815,7 @@
       "targetTestPath": "tests/integration/platform-lease.spec.ts",
       "status": "migrated",
       "dueStage": "S6-2",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "targetTestNames": [
         "elects one holder in-process and reports registry-contended to a second acquirer",
         "keeps the lease file inode 0600 across acquire, release and re-acquire without unlinking it",
@@ -19855,7 +19855,7 @@
       "targetTestPath": "tests/integration/ipc-protocol.spec.ts",
       "status": "migrated",
       "dueStage": "S6-2",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "targetTestNames": [
         "completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint",
         "rejects a legacy v1 NDJSON frame on the v2 endpoint without dispatch",
@@ -19905,7 +19905,7 @@
       "targetTestPath": "tests/integration/authority-facade.spec.ts",
       "status": "migrated",
       "dueStage": "S6-2",
-      "migrationCommit": null,
+      "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
       "targetTestNames": [
         "runs owner self-use and a follower through the same business entry",
         "keeps independent grants for the same physical root across two WorkspaceKeys",
