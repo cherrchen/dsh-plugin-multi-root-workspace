@@ -1,7 +1,9 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
+import { useState, type ComponentPropsWithoutRef } from 'react'
 import { beforeEach, expect, it } from 'vitest'
 import { commands, page, userEvent } from 'vitest/browser'
 import { WorkspaceFoldersDialog } from '../src/client/WorkspaceFoldersAction.tsx'
+import { DIRECTORY_BROWSER_SURFACE_GRACE_MS } from '../src/compat/directory-browser.ts'
 import type { DirectoryFlowOwnerProps, DirectoryFlowRenderer } from '../src/compat/directory-browser.ts'
 import { en } from '../src/client/locales.ts'
 import type { PanelClient } from '../src/client/panel-client.ts'
@@ -10,6 +12,14 @@ import { createSshClient } from '../src/client/ssh-client.ts'
 import { STYLES } from '../src/client/styles.ts'
 import type { PanelResponseMap } from '../src/contract.ts'
 import type { RemotesView } from '../src/remote/panel-contract.ts'
+
+type CloseableDialogProps = Omit<ComponentPropsWithoutRef<typeof WorkspaceFoldersDialog>, 'onClose'>
+
+function CloseableWorkspaceFoldersDialog(props: CloseableDialogProps) {
+  const [open, setOpen] = useState(true)
+  if (!open) return null
+  return <WorkspaceFoldersDialog {...props} onClose={() => { setOpen(false) }} />
+}
 
 declare module 'vitest/browser' {
   interface BrowserCommands {
@@ -57,7 +67,7 @@ async function renderRoot(
       return response
     },
   }
-  render(<WorkspaceFoldersDialog
+  render(<CloseableWorkspaceFoldersDialog
     panel={panel}
     remotes={remotes}
     ssh={remotes === undefined ? undefined : createSshClient({ rpc: { async call() {
@@ -68,7 +78,6 @@ async function renderRoot(
     {...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser })}
     sessionId={() => 'layout-test'}
     t={key => en[key]}
-    onClose={() => {}}
   />)
 
   const alias = await screen.findByText('Deep checkout')
@@ -196,17 +205,50 @@ it('restores keyboard focus to Add after a renderless Factory cancellation', asy
   addButton.focus()
   expect(document.activeElement).toBe(addButton)
   await userEvent.keyboard('{Enter}')
-  await expect.poll(() => addButton.disabled).toBe(true)
+  await expect.poll(() => addButton.getAttribute('aria-disabled')).toBe('true')
+  expect(addButton.disabled).toBe(false)
   expect(owner).toBeDefined()
-  // Chromium evicts focus when the activated button becomes disabled; the
-  // assertion documents the browser behavior this regression depends on.
-  await expect.poll(() => document.activeElement !== addButton).toBe(true)
+  expect(document.activeElement).toBe(addButton)
 
+  // A host-native chooser can hand focus back somewhere other than the
+  // trigger. Park focus on the dialog to prove cancellation still restores it.
+  dialog.focus()
+  expect(document.activeElement).not.toBe(addButton)
   await act(async () => { owner!.onCancel() })
-  await expect.poll(() => addButton.disabled).toBe(false)
+  await expect.poll(() => addButton.getAttribute('aria-disabled')).toBeNull()
   await expect.poll(() => document.activeElement === addButton).toBe(true)
 
   await userEvent.tab()
   expect(document.activeElement).toBe(manualButton)
   expect(dialog.contains(document.activeElement)).toBe(true)
+})
+
+it('keeps keyboard Escape available while an empty Factory starts', async () => {
+  await page.viewport(400, 640)
+  let legacyCalls = 0
+  const renderDirectoryBrowser: DirectoryFlowRenderer = name => <span data-slot-factory={name} />
+  const { addButton } = await renderRoot(
+    '/workspaces/escape-startup',
+    undefined,
+    async () => {
+      legacyCalls += 1
+      return null
+    },
+    renderDirectoryBrowser,
+  )
+
+  addButton.focus()
+  expect(document.activeElement).toBe(addButton)
+  await userEvent.keyboard('{Enter}')
+  await expect.poll(() => addButton.getAttribute('aria-disabled')).toBe('true')
+  expect(addButton.disabled).toBe(false)
+  expect(document.activeElement).toBe(addButton)
+
+  await userEvent.keyboard('{Escape}')
+  await expect.poll(() => screen.queryByRole('dialog', { name: en['panel.title'] })).toBeNull()
+  await new Promise<void>(resolve => {
+    window.setTimeout(resolve, DIRECTORY_BROWSER_SURFACE_GRACE_MS + 100)
+  })
+  expect(legacyCalls).toBe(0)
+  expect(screen.queryByRole('dialog', { name: en['panel.addManualTitle'] })).toBeNull()
 })

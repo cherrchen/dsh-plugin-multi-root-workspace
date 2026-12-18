@@ -351,7 +351,6 @@ describe('the real directory Factory integration', () => {
     }
   })
 
-
   it.skipIf(!factoryBearing)('restores focus and keeps manual entry available after a real provider cancellation', async () => {
     let resolveNative!: (value: string | null) => void
     const nativePick = vi.fn(() => new Promise<string | null>(resolve => { resolveNative = resolve }))
@@ -368,12 +367,14 @@ describe('the real directory Factory integration', () => {
       addButton.focus()
       fireEvent.click(addButton)
       expect(nativePick).toHaveBeenCalledTimes(1)
-      expect(addButton.disabled).toBe(true)
-      screen.getByRole('button', { name: `${NS}.panel.close` }).focus()
+      expect(addButton.disabled).toBe(false)
+      expect(addButton.getAttribute('aria-disabled')).toBe('true')
+      screen.getByRole('dialog', { name: `${NS}.panel.title` }).focus()
       expect(document.activeElement).not.toBe(addButton)
 
       await act(async () => { resolveNative(null) })
       expect(addButton.disabled).toBe(false)
+      expect(addButton.getAttribute('aria-disabled')).toBeNull()
       expect(document.activeElement).toBe(addButton)
 
       // A browse provider's listing failures never reach `onError`; the manual

@@ -865,13 +865,17 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   }, [addViaPicker])
 
   const startAdd = useCallback(() => {
+    // The trigger stays keyboard-focusable while a renderless picker runs so
+    // Escape still bubbles through the dialog; repeat activation is blocked
+    // here rather than by the native disabled state that evicts DOM focus.
+    if (pickerOpen || legacyPickingRef.current !== undefined) return
     if (renderDirectoryBrowser === undefined) {
       void addViaPicker()
       return
     }
     factoryMissing.current = false
     setPickerOpen(true)
-  }, [renderDirectoryBrowser, addViaPicker])
+  }, [pickerOpen, renderDirectoryBrowser, addViaPicker])
 
   // The unified Factory renders literally nothing when its selected provider
   // is absent and, by upstream design, never calls back in that state. Give a
@@ -1383,8 +1387,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                       aria-label={t('panel.add')}
                       aria-haspopup="menu"
                       aria-expanded={addMenuOpen}
-                      aria-busy={state.busy || undefined}
-                      disabled={picking}
+                      aria-busy={state.busy || picking || undefined}
+                      aria-disabled={state.busy || picking || undefined}
                       onPointerEnter={() => { if (!state.busy && !picking) setAddMenuOpen(true) }}
                       onClick={() => { if (!state.busy && !picking) setAddMenuOpen(open => !open) }}
                     >
@@ -1399,8 +1403,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                 type="button"
                 className="mrfw-btn mrfw-btnOutline mrfw-addBtn"
                 aria-label={atLimit ? t('panel.limitReached') : t('panel.add')}
-                aria-busy={state.busy || undefined}
-                disabled={state.busy || atLimit || picking}
+                aria-busy={state.busy || picking || undefined}
+                aria-disabled={state.busy || atLimit || picking || undefined}
+                disabled={state.busy || atLimit}
                 onClick={() => { startAdd() }}
               >
                 <IconPlus />

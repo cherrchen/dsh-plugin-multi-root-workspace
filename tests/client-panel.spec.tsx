@@ -878,7 +878,8 @@ describe('the panel dialog', () => {
       const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
       fireEvent.click(addButton)
       expect(owner).toBeDefined()
-      expect(addButton.disabled).toBe(true)
+      expect(addButton.disabled).toBe(false)
+      expect(addButton.getAttribute('aria-disabled')).toBe('true')
       expect(pickDirectory).not.toHaveBeenCalled()
 
       act(() => { vi.advanceTimersByTime(DIRECTORY_BROWSER_SURFACE_GRACE_MS) })
@@ -902,9 +903,10 @@ describe('the panel dialog', () => {
 
     vi.useFakeTimers()
     try {
-      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
-      const dialog = screen.getByRole('dialog', { name: `${NS}.panel.title` })
-      fireEvent.keyDown(dialog, { key: 'Escape' })
+      const addButton = screen.getByRole('button', { name: `${NS}.panel.add` })
+      addButton.focus()
+      fireEvent.click(addButton)
+      fireEvent.keyDown(addButton, { key: 'Escape' })
       expect(screen.queryByRole('dialog', { name: `${NS}.panel.title` })).toBeNull()
 
       act(() => { vi.advanceTimersByTime(DIRECTORY_BROWSER_SURFACE_GRACE_MS * 2) })
@@ -967,15 +969,16 @@ describe('the panel dialog', () => {
     const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
     addButton.focus()
     fireEvent.click(addButton)
-    expect(addButton.disabled).toBe(true)
-    // The real browser drops focus when the trigger becomes disabled. jsdom
-    // reproduces neither that eviction nor blur() on a disabled button, so
-    // the regression starts from focus explicitly parked elsewhere.
-    screen.getByRole('button', { name: `${NS}.panel.close` }).focus()
+    expect(addButton.disabled).toBe(false)
+    expect(addButton.getAttribute('aria-disabled')).toBe('true')
+    // A native chooser can return focus to the dialog shell rather than the
+    // trigger; park it there explicitly to prove cancellation restores it.
+    screen.getByRole('dialog', { name: `${NS}.panel.title` }).focus()
     expect(document.activeElement).not.toBe(addButton)
 
     await act(async () => { resolvePick(null) })
     expect(addButton.disabled).toBe(false)
+    expect(addButton.getAttribute('aria-disabled')).toBeNull()
     expect(document.activeElement).toBe(addButton)
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
@@ -1016,11 +1019,13 @@ describe('the panel dialog', () => {
     const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
     addButton.focus()
     fireEvent.click(addButton)
-    expect(addButton.disabled).toBe(true)
-    screen.getByRole('button', { name: `${NS}.panel.close` }).focus()
+    expect(addButton.disabled).toBe(false)
+    expect(addButton.getAttribute('aria-disabled')).toBe('true')
+    screen.getByRole('dialog', { name: `${NS}.panel.title` }).focus()
     expect(document.activeElement).not.toBe(addButton)
     act(() => { owner!.onCancel() })
     expect(addButton.disabled).toBe(false)
+    expect(addButton.getAttribute('aria-disabled')).toBeNull()
     expect(document.activeElement).toBe(addButton)
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
@@ -1126,7 +1131,8 @@ describe('the panel dialog', () => {
 
     const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
     fireEvent.click(addButton)
-    expect(addButton.disabled).toBe(true)
+    expect(addButton.disabled).toBe(false)
+    expect(addButton.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(addButton)
     expect(pickDirectory).toHaveBeenCalledTimes(1)
 
@@ -1134,18 +1140,21 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
     const switchedAddButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
     expect(switchedAddButton.disabled).toBe(false)
+    expect(switchedAddButton.getAttribute('aria-disabled')).toBeNull()
 
     fireEvent.click(switchedAddButton)
     expect(pickDirectory).toHaveBeenCalledTimes(2)
-    expect(switchedAddButton.disabled).toBe(true)
+    expect(switchedAddButton.disabled).toBe(false)
+    expect(switchedAddButton.getAttribute('aria-disabled')).toBe('true')
 
     await act(async () => { resolvePick[0]!('/repos/stale-pick') })
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
-    expect(switchedAddButton.disabled).toBe(true)
+    expect(switchedAddButton.getAttribute('aria-disabled')).toBe('true')
 
     await act(async () => { resolvePick[1]!(null) })
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
     expect(switchedAddButton.disabled).toBe(false)
+    expect(switchedAddButton.getAttribute('aria-disabled')).toBeNull()
   })
 
   it('shows No active session and does not call the host when there is no current session', async () => {
