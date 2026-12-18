@@ -19,7 +19,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { IconWorkspaceTree } from '../compat/client-icons.ts'
 import { heroEntryForm, heroRowOf, heroRowWidthTargets, measureHeroEntryRoom } from './hero-entry-room.ts'
-import type { DirectoryFlowRenderer } from './directory-browser.ts'
+import type { DirectoryFlowRenderer } from '../compat/directory-browser.ts'
 import type { PanelClient } from './panel-client.ts'
 import type { RemotesClient } from './remotes-client.ts'
 import type { SshClient } from './ssh-client.ts'

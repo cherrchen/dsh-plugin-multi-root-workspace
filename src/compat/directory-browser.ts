@@ -12,7 +12,7 @@
  * Factory does not exist in every supported release and an out-of-tree client
  * bundle must not import it.
  *
- * @module @dsh-electron/dsh-plugin-multi-root-workspace/client/directory-browser
+ * @module @dsh-electron/dsh-plugin-multi-root-workspace/compat/directory-browser
  */
 
 import type { ReactNode } from 'react'
@@ -50,4 +50,31 @@ export type DirectoryFlowRenderer = (
  */
 export function directoryFlowRenderer(value: unknown): DirectoryFlowRenderer | undefined {
   return typeof value === 'function' ? value as DirectoryFlowRenderer : undefined
+}
+
+/**
+ * Grace period for a freshly rendered `directory.browser` occurrence to route
+ * into its provider Factory. Registration notifications are normally quick,
+ * but the provider may itself be installed by a dynamically loading plugin;
+ * this is not a timeout on the operator's picking interaction.
+ */
+export const DIRECTORY_BROWSER_SURFACE_GRACE_MS = 500
+
+/**
+ * Whether the rendered unified Factory produced a picking surface.
+ *
+ * The upstream Factory deliberately renders `null` when its selected provider
+ * (`directory.browser.native` or `.web`) is absent and never calls the owner
+ * back in that state. The renderer still emits the unified Factory's own
+ * anchor, so presence of that anchor is not enough: a routed provider — even
+ * the native one, whose component itself is renderless — appears as content
+ * inside it through the provider Factory's nested anchor.
+ * @param frame - subtree containing the unified Factory occurrence.
+ * @returns true once any surface output exists inside the unified anchor.
+ */
+export function directoryBrowserSurfaceRendered(frame: { querySelector(selector: string): unknown } | null): boolean {
+  const outlet = frame?.querySelector('[data-slot-factory="directory.browser"]')
+  if (outlet === null || typeof outlet !== 'object') return false
+  const children = (outlet as { readonly childElementCount?: unknown }).childElementCount
+  return typeof children === 'number' && children > 0
 }

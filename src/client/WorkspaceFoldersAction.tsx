@@ -44,7 +44,11 @@ import {
   IconWorkspaceTree,
 } from '../compat/client-icons.ts'
 import { errorKeyOf, PanelError, type PanelClient } from './panel-client.ts'
-import type { DirectoryFlowRenderer } from './directory-browser.ts'
+import {
+  DIRECTORY_BROWSER_SURFACE_GRACE_MS,
+  directoryBrowserSurfaceRendered,
+  type DirectoryFlowRenderer,
+} from '../compat/directory-browser.ts'
 import type { WorkspaceFoldersDialogController } from './workspace-folders-dialog.ts'
 import type { RemotesClient } from './remotes-client.ts'
 import type { SshClient } from './ssh-client.ts'
@@ -364,7 +368,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   /** Set while an async legacy `pickDirectory()` call is in flight. */
   const [legacyPicking, setLegacyPicking] = useState(false)
   /** Manual absolute-path entry, opened when no usable picker is composed. */
-  const [manualAdd, setManualAdd] = useState<{ readonly reason?: string } | undefined>(undefined)
+  const [manualAdd, setManualAdd] = useState<{ readonly reason?: string; readonly noPicker?: true } | undefined>(undefined)
   const [manualPath, setManualPath] = useState('')
   /** The `+` control's dropdown, only ever opened while the remote feature is on. */
   const [addMenuOpen, setAddMenuOpen] = useState(false)
@@ -404,12 +408,19 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const rootListRef = useRef<HTMLDivElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const requestEpoch = useRef(0)
-  /** Prevents concurrent legacy `pickDirectory()` invocations before React re-renders. */
-  const legacyPickingRef = useRef(false)
+  /**
+   * Identity of the current legacy `pickDirectory()` invocation. Besides
+   * preventing concurrent invocations before React re-renders, it keeps a
+   * superseded invocation's settlement from clearing a newer invocation's
+   * busy state after a session reset.
+   */
+  const legacyPickingRef = useRef<object | undefined>(undefined)
   const sessionIdRef = useRef(props.sessionId)
   sessionIdRef.current = props.sessionId
   /** Prevents a missing Factory's fallback effect from firing more than once per request. */
   const factoryMissing = useRef(false)
+  /** Subtree in which the upstream directory Factory occurrence mounts. */
+  const factoryFrameRef = useRef<HTMLSpanElement | null>(null)
   /** Fences remote-section answers independently of roots answers. */
   const remoteEpoch = useRef(0)
   const mounted = useRef(true)
@@ -458,7 +469,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       // listener closes just that layer, and this handler must not close the
       // dialog underneath it — the portaled dropdown and Modal bubble their
       // events through this dialog's React tree too.
-      if (menuFor !== undefined || addMenuOpen || addCandidate !== undefined || remoteWizard || picking || manualAdd !== undefined
+      if (menuFor !== undefined || addMenuOpen || addCandidate !== undefined || remoteWizard || legacyPicking || manualAdd !== undefined
         || upgradeFor !== undefined || cleanupFor !== undefined || sshDialog !== undefined || sshBindingsOpen) return
       event.stopPropagation()
       props.onClose()
@@ -470,7 +481,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     // React tree (like Escape above), and trapping here would yank focus to a
     // control behind the active confirmation.
     if (upgradeFor !== undefined || cleanupFor !== undefined || sshDialog !== undefined || sshBindingsOpen
-      || addCandidate !== undefined || remoteWizard || picking || manualAdd !== undefined) return
+      || addCandidate !== undefined || remoteWizard || legacyPicking || manualAdd !== undefined) return
     const dialog = dialogRef.current
     if (dialog === null) return
     const focusable = Array.from(
@@ -623,6 +634,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       setMenuFor(undefined)
       setAddMenuOpen(false)
       setPickerOpen(false)
+      legacyPickingRef.current = undefined
+      setLegacyPicking(false)
       setManualAdd(undefined)
       setManualPath('')
       setAddCandidate(undefined)
@@ -766,6 +779,13 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     setManualAdd(trimmed === undefined || trimmed === '' ? {} : { reason: trimmed })
   }, [])
 
+  /** Open manual entry with the dedicated no-picker copy, not as a nested failure reason. */
+  const openManualAddNoPicker = useCallback((): void => {
+    setPickerOpen(false)
+    setManualPath('')
+    setManualAdd({ noPicker: true })
+  }, [])
+
   /**
    * Legacy picker path for hosts without the reusable `directory.browser`
    * Factory. A failure falls through to absolute-path entry instead of a
@@ -773,11 +793,12 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    */
   const addViaPicker = useCallback(async () => {
     if (pickDirectory === undefined) {
-      openManualAdd(t('panel.addManualNoPicker'))
+      openManualAddNoPicker()
       return
     }
-    if (legacyPickingRef.current) return
-    legacyPickingRef.current = true
+    if (legacyPickingRef.current !== undefined) return
+    const invocation = {}
+    legacyPickingRef.current = invocation
     setLegacyPicking(true)
     const epoch = requestEpoch.current
     const session = sessionIdRef.current?.()
@@ -785,7 +806,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       const picked = await pickDirectory()
       if (!mounted.current || epoch !== requestEpoch.current || sessionIdRef.current?.() !== session) return
       if (picked === undefined) {
-        openManualAdd(t('panel.addManualNoPicker'))
+        openManualAddNoPicker()
         return
       }
       stagePicked(picked)
@@ -793,10 +814,12 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || sessionIdRef.current?.() !== session) return
       openManualAdd(error instanceof Error ? error.message : String(error))
     } finally {
-      legacyPickingRef.current = false
-      if (mounted.current) setLegacyPicking(false)
+      if (legacyPickingRef.current === invocation) {
+        legacyPickingRef.current = undefined
+        if (mounted.current) setLegacyPicking(false)
+      }
     }
-  }, [pickDirectory, stagePicked, openManualAdd, t])
+  }, [pickDirectory, stagePicked, openManualAdd, openManualAddNoPicker])
 
   /** Render the upstream Factory when present; a missing Factory presses the legacy path once. */
   const factoryMissingFallback = useCallback(() => {
@@ -814,6 +837,21 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     factoryMissing.current = false
     setPickerOpen(true)
   }, [renderDirectoryBrowser, addViaPicker])
+
+  // The unified Factory renders literally nothing when its selected provider
+  // is absent and, by upstream design, never calls back in that state. Give a
+  // dynamically loading provider one short grace period, then take the same
+  // legacy-picker chain as a missing Factory instead of leaving the dialog
+  // with an invisible dead end.
+  useEffect(() => {
+    if (!pickerOpen || renderDirectoryBrowser === undefined) return undefined
+    const timer = window.setTimeout(() => {
+      if (!mounted.current || directoryBrowserSurfaceRendered(factoryFrameRef.current)) return
+      setPickerOpen(false)
+      void addViaPicker()
+    }, DIRECTORY_BROWSER_SURFACE_GRACE_MS)
+    return () => { window.clearTimeout(timer) }
+  }, [pickerOpen, renderDirectoryBrowser, addViaPicker])
 
   const submitManualPath = useCallback(() => {
     const path = manualPath.trim()
@@ -1355,16 +1393,20 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         `directory.browser` Factory. A missing Factory (pre-0.2.3-alpha.4
         releases) or a non-slot test harness takes the fallback once. */}
     {pickerOpen && renderDirectoryBrowser !== undefined
-      ? renderDirectoryBrowser(
-        'directory.browser',
-        {
-          open: true,
-          busy: false,
-          onPicked: stagePicked,
-          onCancel: () => { setPickerOpen(false) },
-          onError: openManualAdd,
-        },
-        { fallback: <DirectoryFactoryFallback onMissing={factoryMissingFallback} /> },
+      ? (
+        <span ref={factoryFrameRef} style={{ display: 'contents' }}>
+          {renderDirectoryBrowser(
+            'directory.browser',
+            {
+              open: true,
+              busy: false,
+              onPicked: stagePicked,
+              onCancel: () => { setPickerOpen(false) },
+              onError: openManualAdd,
+            },
+            { fallback: <DirectoryFactoryFallback onMissing={factoryMissingFallback} /> },
+          )}
+        </span>
       )
       : null}
     {/* Manual absolute-path entry when no usable picker is composed or the
@@ -1383,7 +1425,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         </>
       )}
     >
-      {manualAdd?.reason === undefined ? null : (
+      {manualAdd?.noPicker === true ? (
+        <p className="mrfw-note mrfw-manualReason">{t('panel.addManualNoPicker')}</p>
+      ) : manualAdd?.reason === undefined ? null : (
         <p className="mrfw-note mrfw-manualReason">{t('panel.addManualReason', { message: manualAdd.reason })}</p>
       )}
       <Input

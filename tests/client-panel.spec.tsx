@@ -19,7 +19,7 @@ import { PANEL_CHANNEL, type PanelRequest, type RevealedView, type RootView, typ
 import type { RemoteEndpointView, RemotesView } from '../src/remote/panel-contract.ts'
 import type { SshStateView } from '../src/remote/personal-contract.ts'
 import * as client from '../src/client/index.ts'
-import type { DirectoryFlowOwnerProps } from '../src/client/directory-browser.ts'
+import { DIRECTORY_BROWSER_SURFACE_GRACE_MS, type DirectoryFlowOwnerProps } from '../src/compat/directory-browser.ts'
 import { WorkspaceFoldersAction } from '../src/client/WorkspaceFoldersAction.tsx'
 import { createWorkspaceFoldersDialogController } from '../src/client/workspace-folders-dialog.ts'
 import { en, NS, zh } from '../src/client/locales.ts'
@@ -344,6 +344,15 @@ function renderPanel(harness: Harness, strictMode = false, props: Record<string,
   render(strictMode ? createElement(StrictMode, null, panel) : panel)
 }
 
+/** The real renderer's nested Factory anchors, with a routed provider surface by default. */
+function factoryOutlet(name: string, routed = true): ReactNode {
+  return createElement(
+    'div',
+    { 'data-slot-factory': name },
+    routed && name === 'directory.browser' ? createElement('div', { 'data-slot-factory': 'directory.browser.native' }) : null,
+  )
+}
+
 /** Render the hero-row occupant the plugin registered. */
 function renderHero(
   harness: Harness,
@@ -390,7 +399,7 @@ describe('the client entry', () => {
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
       if (name === 'directory.browser') owner = props
-      return createElement('div')
+      return factoryOutlet(name)
     })
     render(createElement(registration.component as never, { renderFactorySlot }))
     fireEvent.click(screen.getByRole('button', { name: /action.title/ }))
@@ -543,7 +552,7 @@ describe('the New Session hero entry', () => {
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
       if (name === 'directory.browser') owner = props
-      return createElement('div')
+      return factoryOutlet(name)
     })
     renderHero(harness, { sessionId: 'session-1', renderFactorySlot })
     fireEvent.click(screen.getByRole('button', { name: `${NS}.action.label` }))
@@ -815,7 +824,7 @@ describe('the panel dialog', () => {
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
       if (name === 'directory.browser') owner = props
-      return createElement('div', { 'data-factory': name })
+      return factoryOutlet(name)
     })
     renderPanel(harness, false, { renderFactorySlot })
     fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
@@ -851,12 +860,67 @@ describe('the panel dialog', () => {
     expect(within(dialog).getByText('/repos/picked')).toBeTruthy()
   })
 
+  it('takes the legacy picker when the Factory never routes to a provider', async () => {
+    let resolvePick!: (value: string | null) => void
+    const pickDirectory = vi.fn(() => new Promise<string | null>(resolve => { resolvePick = resolve }))
+    const harness = mount({ pickDirectory })
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return factoryOutlet(name, false)
+    })
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    vi.useFakeTimers()
+    try {
+      const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+      fireEvent.click(addButton)
+      expect(owner).toBeDefined()
+      expect(addButton.disabled).toBe(true)
+      expect(pickDirectory).not.toHaveBeenCalled()
+
+      act(() => { vi.advanceTimersByTime(DIRECTORY_BROWSER_SURFACE_GRACE_MS) })
+      expect(pickDirectory).toHaveBeenCalledTimes(1)
+      await act(async () => { resolvePick('/repos/inert-factory') })
+
+      const trust = screen.getByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+      expect(within(trust).getByText('/repos/inert-factory')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps Escape available while the Factory has not produced a surface', async () => {
+    const pickDirectory = vi.fn(async () => '/repos/unused')
+    const harness = mount({ pickDirectory })
+    const renderFactorySlot = vi.fn((name: string) => factoryOutlet(name, false))
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+      const dialog = screen.getByRole('dialog', { name: `${NS}.panel.title` })
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: `${NS}.panel.title` })).toBeNull()
+
+      act(() => { vi.advanceTimersByTime(DIRECTORY_BROWSER_SURFACE_GRACE_MS * 2) })
+      expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
+      expect(pickDirectory).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('prefers manual path entry after a picker failure instead of a silent dead end', async () => {
     const harness = mount()
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
       if (name === 'directory.browser') owner = props
-      return createElement('div')
+      return factoryOutlet(name)
     })
     renderPanel(harness, false, { renderFactorySlot })
     fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
@@ -913,6 +977,8 @@ describe('the panel dialog', () => {
 
     fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
     const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    expect(within(manual).getByText(`${NS}.panel.addManualNoPicker`)).toBeTruthy()
+    expect(within(manual).queryByText(`${NS}.panel.addManualReason`)).toBeNull()
     fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
       target: { value: '/repos/manual' },
     })
@@ -929,7 +995,7 @@ describe('the panel dialog', () => {
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
       if (name === 'directory.browser') owner = props
-      return createElement('div', { 'data-factory': name })
+      return factoryOutlet(name)
     })
     renderPanel(harness, false, { renderFactorySlot })
     fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
@@ -949,7 +1015,7 @@ describe('the panel dialog', () => {
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
       if (name === 'directory.browser') owner = props
-      return createElement('div')
+      return factoryOutlet(name)
     })
     renderPanel(harness, false, { renderFactorySlot })
     fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
@@ -995,9 +1061,9 @@ describe('the panel dialog', () => {
     })
   })
 
-  it('disables repeat clicks while the legacy picker is in flight and ignores stale picks after a session switch', async () => {
-    let resolvePick!: (value: string | null) => void
-    const pickDirectory = vi.fn(() => new Promise<string | null>(resolve => { resolvePick = resolve }))
+  it('resets legacy picking on a session switch and isolates it from a newer pick', async () => {
+    const resolvePick: ((value: string | null) => void)[] = []
+    const pickDirectory = vi.fn(() => new Promise<string | null>(resolve => { resolvePick.push(resolve) }))
     const harness = mount({ pickDirectory })
     renderPanel(harness)
     fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
@@ -1010,13 +1076,21 @@ describe('the panel dialog', () => {
     expect(pickDirectory).toHaveBeenCalledTimes(1)
 
     act(() => { harness.setSession('session-2') })
-    await waitFor(() => {
-      expect(harness.calls.some(call => call.endpoint === 'list' && call.payload.sessionId === 'session-2')).toBe(true)
-    })
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+    const switchedAddButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+    expect(switchedAddButton.disabled).toBe(false)
 
-    await act(async () => { resolvePick('/repos/stale-pick') })
+    fireEvent.click(switchedAddButton)
+    expect(pickDirectory).toHaveBeenCalledTimes(2)
+    expect(switchedAddButton.disabled).toBe(true)
+
+    await act(async () => { resolvePick[0]!('/repos/stale-pick') })
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
-    expect(addButton.disabled).toBe(false)
+    expect(switchedAddButton.disabled).toBe(true)
+
+    await act(async () => { resolvePick[1]!(null) })
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+    expect(switchedAddButton.disabled).toBe(false)
   })
 
   it('shows No active session and does not call the host when there is no current session', async () => {
