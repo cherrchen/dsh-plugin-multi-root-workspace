@@ -170,6 +170,6 @@ root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0
 
 **逐树核对（`git rev-parse <tag>:<path>/src`，`rc.3` → `rc.4`）**：本插件消费的包（`dsh-fs*`、`dsh-sandbox*`、`dsh-tools*`、`dsh-agent*`、`dsh-session*`、`dsh-skill*`、`dsh-lsp*`、`dsh-subprocess*`、`dsh-terminal*`、`dsh-storage*`、`experimental/auto-review`）的 `src` 树全部逐字节相同；`packages/experimental/auto-review/src` 为 `1975d8c6…`，与 `rc.2`、`rc.3` 一致（`locales.ts` 也一致）。五个 SSH 可选包（`dsh-ssh`、`dsh-fs-ssh`、`dsh-sandbox-ssh`、`dsh-subprocess-ssh`、`dsh-ssh-helper-runtime`）的 `src` 树与 `rc.3` 逐字节相同。`engines` 仍为 `^24.22.3 || >=26.13.1`，cordis `4.2.1` / schemastery `3.20.1` / koffi `3.1.1` 均不变。
 
-**分类与插件处理**：`tool-bash` 的 `description` 只在执行入参上放宽，模型可见 schema 与工具结果结构保持原有要求可满足；本插件既不 subclass 该工具也不构造 bash 工具参数，故**无适配分支**。终端卡片模型变化属客户端展示层，插件不消费其内部模型。**结论**：`rc.4` 不引入需要适配的接缝；插件把 allowlist 扩到 **34 个精确发布**，SSH floor 扩到 **13 个**，Auto Review 联合集合扩到 **19 个**、编译 pin 前移到 `0.3.0-rc.4`（冻结副本不重冻、`fork.patch` 不改），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.4`。
+**分类与插件处理**：`tool-bash` 的 `description` 只在执行入参上放宽，模型可见 schema 与工具结果结构保持原有要求可满足；本插件既不 subclass 该工具也不构造 bash 工具参数，故**无适配分支**。终端卡片模型变化属客户端展示层，插件不消费其内部模型。**结论**：`rc.4` 不引入需要适配的接缝；插件把 allowlist 扩到 **27 个精确发布**（支持地板为 `0.2.0`，`0.1.*` 不在矩阵内），SSH floor 扩到 **13 个**，Auto Review 联合集合扩到 **19 个**、编译 pin 前移到 `0.3.0-rc.4`（冻结副本不重冻、`fork.patch` 不改），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.4`。
 
 **边界**：本发布是补齐 `bash` 工具 `description` 可选行为的补丁发布；不改变授权、沙箱、进程围栏或 SSH 语义。

@@ -2632,6 +2632,8 @@ CI 现场（run `45035571607`，`9788acb`）：`releases`/`windows` 通过；20 
 
 **边界**：本批只扩展精确支持合同、开发 pin 与文档；不改授权模型、不新增能力、不扩展 OPS 版本范围、不改变 SSH 实验状态、不做版本号/tag/CHANGELOG 动作。
 
+**合并 `main` 后（2026-12-18）**：主线 PR #99 把支持地板升至 `0.2.0` 并移除全部 `0.1.*` 声明（`0.2.0-rc.1` 至 `0.3.0-rc.3` 为 26 个精确发布，并加入可复用 `directory.browser` Factory）；本分支以 merge 合入，最终精确支持矩阵为 `0.2.0-rc.1` 至 `0.3.0-rc.4` 的 **27 个精确发布**，SSH 地板 13 个，Auto Review 联合集合 19 个。本机 macOS arm64 / Node `24.22.3` / pnpm `11.25.0` 验证（开发 pin `0.3.0-rc.4`）：`pnpm install --frozen-lockfile`、`pnpm compat:check`（allowlist / 32 个 DSH peer / dev pin / installed tree `0.3.0-rc.4` 一致；SSH floor 13；Auto Review 联合 19）、`pnpm docs:check`（0 错误 0 警告）、`pnpm typecheck`、`pnpm auto-review:fork`、`compat` / `ssh-compat` / `workflows` / `check-docs` 定向测试 **88 passed / 1 skipped**、`pnpm lint`（0 错误，2 条既有 `require-yield` 警告）与 `pnpm build` 均通过；完整 27 版本跨平台矩阵与原生 OS 车道由合入后的 CI 判定。
+
 ## Windows WSL 直接接入（2026-12-06）
 
 从 `feat/win-wsl-init` 合入 `main`（PR [#91](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/pull/91)，`a570c0a6`，基线 `v0.1.26-beta.2`）。范围是最小的「选择面 + 初始化面」：Settings 只读枚举已安装用户发行版（过滤 `docker-desktop` 等系统发行版）并与受信 `wslRuntimePaths` 行合并，选择面改为「后端类型 → 发行版」两级；新增 Host 端 `sshInitiatorInitialize`，经固定 `wsl.exe --distribution … --exec` 部署包内锁定 Bridge，receipt 通过后把 Host 生成的 `{id, treeSha256, node, ssh}` 写入受保护 `personal.json.bridges.json`；解析期以部署记录为底、受信行按字段覆盖。客户端提交的运行时路径只决定执行哪个二进制，pin/摘要/ready 仍只由 Host 证据链产生；失败保留旧代次、不回退到 Windows OpenSSH、不改拨发行版。ADR-0056 修订、SSH 参考、双语用户指南、八语言词典与计划回填同批更新。

@@ -246,6 +246,11 @@ DSH `0.2.0`（复现于 `0.2.0-rc.2`）上插件报 `gateway/service-unavailable
 - **面板目录选择**：Workspace Folders 面板通过 slot 渲染器的 `renderFactorySlot` 渲染上游 root-scope `directory.browser` Component Factory（DSH `0.2.3-alpha.4` 起提供），由 Factory 统一处理 native/browse、Desktop 预加载桥与访问门控，不再自行读取 `__DSH_DIRECTORY_PICKER__`。没有该 Factory 的受支持 0.2.x 组合退回 `ctx.uiWorkspace.pickDirectory()`；选择器失败或不可用时提供手输绝对路径弹窗（旧选择器返回 `undefined` 表示服务未装配，与返回 `null` 的取消区分）。
 - **兼容性含义**：支持地板不等于 Factory 地板——`0.2.0-rc.1` 至 `0.2.3-alpha.3` 没有可复用 Factory，仍走旧选择器/手输兜底；这一点记入 [Agent Note](../../.agent/note/dsh-compat-contract.md) 第 29 节。
 
+## 修订（2026-12-18）：纳入 `0.3.0-rc.4`
+
+- **矩阵扩展**：支持地板仍为 `0.2.0`（不声明 `0.1.*`）；`SUPPORTED_DSH_RELEASES` 与全部 DSH `peerDependencies` 追加 `0.3.0-rc.4`，当前精确矩阵为 `0.2.0-rc.1` 至 `0.3.0-rc.4` 的 **27 个精确版本**。Auto Review current 集合同步追加该发布（联合集合 19 个，编译 pin `0.3.0-rc.4`）。
+- **上游差异**：`rc.3 → rc.4` 仅把 `tool-bash` 的 `description` 入参改为执行期可选并调整终端卡片模型；本插件消费的服务端 `src` 树（含 `experimental/auto-review` 与五个 SSH 可选包）逐字节未变，无适配分支。证据见[接口审查](../reference/dsh-0.3.0-migration.md#030rc4-增量审查2026-12-18)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md#dsh-030-rc4-兼容提升2026-12-18)。
+
 ## Related Documents
 
 - [ADR-0002：上游耦合策略](./ADR-0002-upstream-coupling-policy.md)（本 ADR 收紧了其中第 4 条关于 `peerDependencies` 范围的部分）
