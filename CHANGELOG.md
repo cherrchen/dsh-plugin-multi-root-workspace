@@ -8,6 +8,22 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.29] - 2026-12-18
+
+### 升级注意（不兼容变更）
+
+- **DSH 支持地板升至 `0.2.0`，移除全部 `0.1.*` 声明**：`SUPPORTED_DSH_RELEASES`、全部 DSH `peerDependencies` 与八语 README 支持表移除 `0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`；当前受支持集合为 `0.2.0-rc.1` 至 `0.3.0-rc.4` 的 27 个精确发布。仍固定在使用 DSH `0.1.*` 的 profile 需先升级到 `0.2.0` 或更新的受支持版本；这些宿主上本版本要么在 `dsh plugin add` 的精确 peer 门禁被拒绝，要么在启动时判定为 `unsupported`（插件功能缺席，行为等同未安装）。`src/compat/` 中面向旧版本的兼容分支保留，但不再声明支持，也不再作为当前行为说明。
+
+### Changed
+
+- **精确支持 DSH `0.3.0-rc.3` 与 `0.3.0-rc.4`**：精确支持矩阵为 `0.2.0-rc.1` 至 `0.3.0-rc.4` 的 27 个发布；开发 pin 与全部 DSH peer 前移到 `0.3.0-rc.4`（cordis `4.2.1`、schemastery `3.20.1`）。SSH 支持矩阵扩至 13 个精确发布（`0.2.2-rc.1`–`0.3.0-rc.4`），Auto Review 联合集合扩至 19 个精确发布、current 编译 pin 前移到 `0.3.0-rc.4`，reviewer 源码未变、不重新冻结。`rc.3` 的上游变化是 Computer Use 默认化、approval timeout 与 chat preset 调整，插件消费的服务端接缝只有两个缺省保持旧行为的可选配置与一处注释；`rc.4` 只把 bash 工具 `description` 入参改为执行期可选并对齐终端卡片模型，插件消费的 `src` 树全部与 `rc.3` 逐字节相同。两个版本都不新增适配分支，也不改 `cordis.patch.yml`、授权模型或默认行为；OPS 仍只覆盖 `0.2.*`，SSH 仍为实验性、默认关闭。
+
+- **附加根目录选择改用上游 `directory.browser` Factory**：Workspace Folders 面板的「添加附属工作区」现在经槽渲染器 `renderFactorySlot` 渲染上游 root-scope `directory.browser` Component Factory（DSH `0.2.3-alpha.4` 起提供），由 Factory 按 Host 选定的 `native` / `browse` 交互、Desktop 预加载桥与访问门控完成选择；没有该 Factory 的较早受支持 `0.2.x` 组合退回旧的 `ctx.uiWorkspace.pickDirectory()`。面板不再自行读取 `__DSH_DIRECTORY_PICKER__` 或自行判定选择器后端。添加行同时提供始终可见的「输入绝对路径」动作：选择器不可用或失败时弹出手输路径窗口，输入后仍走同一信任确认与 Host `add` 校验；picker 运行期间 Add 以 `aria-disabled` 保持可聚焦，Escape 仍能关闭对话框；picker 取消且没有后续弹窗时把焦点还给 Add，触发钮不可用时回退到对话框。
+
+### Fixed
+
+- **只装配 `browse` 目录选择后端的宿主（例如 DSH Desktop 的 `browse` 组合）点添加只报“操作失败。”**：旧的 `ctx.uiWorkspace.pickDirectory()` 是要求 `native` 能力的 `directoryPicker.pick` Remote，`browse` 组合必然以 `directory-picker/unavailable` 拒绝，客户端又将该拒绝归一成 `fallback` 通用错误。现在面板优先使用上游目录选择 Factory；Factory 定义缺席，或定义存在但所选 provider 经短宽限仍未出现时，按同一链退回旧选择器与手输路径。旧选择器返回 `null` 视为取消，返回 `undefined` 视为 `uiWorkspace` 未装配并进入手输路径；切换 Session 会重置旧的 busy 状态，并以 invocation identity 隔离迟到的选择结算。
+
 ## [0.1.28] - 2026-12-14
 
 ### Changed
@@ -600,7 +616,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26

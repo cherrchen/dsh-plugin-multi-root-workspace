@@ -8,6 +8,22 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
+## [0.1.29] - 2026-12-18
+
+### Upgrade Notes (Breaking Changes)
+
+- **The DSH support floor rises to `0.2.0`, and all `0.1.*` declarations are removed**: `SUPPORTED_DSH_RELEASES`, every DSH `peerDependencies` range, and the eight-language README support tables drop `0.1.5-rc.2`, `0.1.6-alpha.1`, `0.1.6-alpha.2`, `0.1.7-alpha.1`, `0.1.7-alpha.2`, `0.1.7-rc.1`, and `0.1.7-rc.2`; the supported set is now the 27 exact releases from `0.2.0-rc.1` through `0.3.0-rc.4`. A profile still pinned to DSH `0.1.*` must upgrade to `0.2.0` or a newer supported release first: on those hosts this version is either refused by the exact-peer gate in `dsh plugin add` or classified as `unsupported` at boot (plugin features absent, behavior identical to an uninstalled plugin). Legacy compatibility branches in `src/compat/` stay, but they are no longer declared supported or described as current behavior.
+
+### Changed
+
+- **Exact support for DSH `0.3.0-rc.3` and `0.3.0-rc.4`**: the exact support matrix is the 27 releases from `0.2.0-rc.1` through `0.3.0-rc.4`, and the development pin and every DSH peer move to `0.3.0-rc.4` (cordis `4.2.1`, schemastery `3.20.1`). The SSH support matrix grows to 13 exact releases (`0.2.2-rc.1`–`0.3.0-rc.4`), and the Auto Review joint set grows to 19 exact releases with the current compile pin at `0.3.0-rc.4`; the reviewer source is unchanged, so it is not re-frozen. Upstream `rc.3` defaults Computer Use on and adjusts approval timeouts and chat presets; the consumed server seams change only through two optional configs that keep their old defaults plus a comment. Upstream `rc.4` only makes the bash tool's `description` argument optional at execution time and aligns the terminal card model; every consumed `src` tree is byte-identical to `rc.3`. Neither version adds an adapter branch, and neither changes `cordis.patch.yml`, the authorization model, or default behavior; OPS stays `0.2.*`-only and SSH remains experimental and off by default.
+
+- **Additional-root picking now renders the upstream `directory.browser` Factory**: the Workspace Folders panel's **Add additional workspace** flow now renders the upstream root-scope `directory.browser` Component Factory (available since DSH `0.2.3-alpha.4`) through the slot renderer's `renderFactorySlot`, so the Factory handles the Host-selected `native` / `browse` interaction, the Desktop preload bridge, and its access gate. Earlier supported `0.2.x` hosts without that Factory fall back to the old `ctx.uiWorkspace.pickDirectory()`; the panel no longer reads `__DSH_DIRECTORY_PICKER__` or decides the picker backend itself. The add row also offers an always-visible **Enter absolute path** action: an unavailable or failed picker opens the manual path dialog, and the submitted path still goes through the same trust confirmation and Host `add` validation. While a picker runs, Add stays focusable through `aria-disabled`, so Escape still closes the dialog; a cancellation without a follow-up surface returns focus to Add, or to the dialog when the trigger is unavailable.
+
+### Fixed
+
+- **Adding an additional root on a host that composes only the `browse` directory picker (for example a DSH Desktop `browse` composition) reported only "The operation failed."**: the old `ctx.uiWorkspace.pickDirectory()` is the `directoryPicker.pick` Remote, which requires the `native` capability, so a `browse` composition always rejects with `directory-picker/unavailable` and the client normalizes that rejection into the generic `fallback` error. The panel now prefers the upstream directory-picker Factory; when the Factory definition is absent, or exists but the selected provider does not appear after a short grace period, it falls back along the same chain to the legacy picker and manual path entry. A legacy picker result of `null` means cancellation, while `undefined` means `uiWorkspace` is not composed and enters manual path entry; switching the Session resets the old busy state and isolates late picker settlements by invocation identity.
+
 ## [0.1.28] - 2026-12-14
 
 ### Changed
@@ -600,7 +616,8 @@ This file records the user-visible changes of every **released** version.
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.25...v0.1.26
