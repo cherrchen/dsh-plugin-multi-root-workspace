@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { beforeEach, expect, it } from 'vitest'
-import { commands, page } from 'vitest/browser'
+import { commands, page, userEvent } from 'vitest/browser'
 import { WorkspaceFoldersDialog } from '../src/client/WorkspaceFoldersAction.tsx'
+import type { DirectoryFlowOwnerProps, DirectoryFlowRenderer } from '../src/compat/directory-browser.ts'
 import { en } from '../src/client/locales.ts'
 import type { PanelClient } from '../src/client/panel-client.ts'
 import type { RemotesClient } from '../src/client/remotes-client.ts'
@@ -26,7 +27,12 @@ beforeEach(() => {
   }
 })
 
-async function renderRoot(path: string, remotes?: RemotesClient) {
+async function renderRoot(
+  path: string,
+  remotes?: RemotesClient,
+  pickDirectory: () => Promise<string | null> = async () => null,
+  renderDirectoryBrowser?: DirectoryFlowRenderer,
+) {
   const responses: Partial<PanelResponseMap> = {
     list: {
       primaryRoot: '/workspaces/main',
@@ -58,7 +64,8 @@ async function renderRoot(path: string, remotes?: RemotesClient) {
       throw new Error('Unexpected SSH request')
     } } })}
     remoteEnabled={() => remotes !== undefined}
-    pickDirectory={async () => null}
+    pickDirectory={pickDirectory}
+    {...(renderDirectoryBrowser === undefined ? {} : { renderDirectoryBrowser })}
     sessionId={() => 'layout-test'}
     t={key => en[key]}
     onClose={() => {}}
@@ -68,8 +75,9 @@ async function renderRoot(path: string, remotes?: RemotesClient) {
   const row = alias.closest<HTMLElement>('.mrfw-row')!
   const list = row.closest<HTMLElement>('.mrfw-rootList')!
   const body = list.closest<HTMLElement>('.mrfw-body')!
-  const addButton = screen.getByRole('button', { name: en['panel.add'] })
-  return { row, list, body, addButton }
+  const addButton = screen.getByRole('button', { name: en['panel.add'] }) as HTMLButtonElement
+  const manualButton = screen.getByRole('button', { name: en['panel.addManual'] }) as HTMLButtonElement
+  return { row, list, body, addButton, manualButton }
 }
 
 function controlsFit(body: HTMLElement, controls: readonly HTMLElement[]): boolean {
@@ -82,7 +90,7 @@ function controlsFit(body: HTMLElement, controls: readonly HTMLElement[]): boole
 
 it('caps an oversized root row and chains wheel scrolling to the add controls', async () => {
   await page.viewport(320, 300)
-  const { row, list, body, addButton } = await renderRoot(
+  const { row, list, body, addButton, manualButton } = await renderRoot(
     '/workspaces/' + 'nested-workspace-segment/'.repeat(16) + 'checkout',
   )
   const cap = window.innerHeight * 0.6
@@ -105,12 +113,12 @@ it('caps an oversized root row and chains wheel scrolling to the add controls', 
   // Keep the pointer over the list at its end so this wheel exercises chaining.
   await commands.wheelOverRootList(body.scrollHeight)
   await expect.poll(() => body.scrollTop).toBeGreaterThan(bodyStart)
-  await expect.poll(() => controlsFit(body, [addButton])).toBe(true)
+  await expect.poll(() => controlsFit(body, [addButton, manualButton])).toBe(true)
 })
 
 it('fits a wrapped row below the cap and keeps the add controls visible without scrolling', async () => {
   await page.viewport(400, 640)
-  const { row, list, body, addButton } = await renderRoot(
+  const { row, list, body, addButton, manualButton } = await renderRoot(
     '/workspaces/' + 'nested-workspace-segment/'.repeat(3) + 'checkout',
   )
   const cap = window.innerHeight * 0.6
@@ -121,7 +129,7 @@ it('fits a wrapped row below the cap and keeps the add controls visible without 
   expect(listHeight).toBeGreaterThanOrEqual(rowHeight)
   expect(listHeight - rowHeight).toBeLessThan(1)
   expect(body.scrollHeight).toBe(body.clientHeight)
-  expect(controlsFit(body, [addButton])).toBe(true)
+  expect(controlsFit(body, [addButton, manualButton])).toBe(true)
 })
 
 it('keeps the SSH section and split add menu reachable after scrolling the local list', async () => {
@@ -143,7 +151,7 @@ it('keeps the SSH section and split add menu reachable after scrolling the local
     }],
   }
   const readRemotes = async (): Promise<RemotesView> => view
-  const { list, body, addButton } = await renderRoot(
+  const { list, body, addButton, manualButton } = await renderRoot(
     '/workspaces/' + 'nested-workspace-segment/'.repeat(30) + 'checkout',
     { list: readRemotes, add: readRemotes, remove: readRemotes },
   )
@@ -160,8 +168,45 @@ it('keeps the SSH section and split add menu reachable after scrolling the local
   expect(body.scrollTop).toBe(bodyStart)
 
   await commands.wheelOverRootList(body.scrollHeight)
-  await expect.poll(() => controlsFit(body, [remoteRow, manage, addButton])).toBe(true)
+  await expect.poll(() => controlsFit(body, [remoteRow, manage, addButton, manualButton])).toBe(true)
   await page.getByRole('button', { name: en['panel.add'], exact: true }).hover()
   await expect.element(page.getByRole('button', { name: en['panel.addLocal'] })).toBeEnabled()
   await expect.element(page.getByRole('button', { name: en['panel.addRemote'] })).toBeEnabled()
+})
+
+it('restores keyboard focus to Add after a renderless Factory cancellation', async () => {
+  await page.viewport(400, 640)
+  let owner: DirectoryFlowOwnerProps | undefined
+  const renderDirectoryBrowser: DirectoryFlowRenderer = (name, props) => {
+    if (name === 'directory.browser') owner = props
+    return (
+      <span data-slot-factory={name}>
+        <span data-slot-factory="directory.browser.native" />
+      </span>
+    )
+  }
+  const { addButton, manualButton } = await renderRoot(
+    '/workspaces/keyboard-focus',
+    undefined,
+    async () => null,
+    renderDirectoryBrowser,
+  )
+  const dialog = addButton.closest<HTMLElement>('[role="dialog"]')!
+
+  addButton.focus()
+  expect(document.activeElement).toBe(addButton)
+  await userEvent.keyboard('{Enter}')
+  await expect.poll(() => addButton.disabled).toBe(true)
+  expect(owner).toBeDefined()
+  // Chromium evicts focus when the activated button becomes disabled; the
+  // assertion documents the browser behavior this regression depends on.
+  await expect.poll(() => document.activeElement !== addButton).toBe(true)
+
+  await act(async () => { owner!.onCancel() })
+  await expect.poll(() => addButton.disabled).toBe(false)
+  await expect.poll(() => document.activeElement === addButton).toBe(true)
+
+  await userEvent.tab()
+  expect(document.activeElement).toBe(manualButton)
+  expect(dialog.contains(document.activeElement)).toBe(true)
 })

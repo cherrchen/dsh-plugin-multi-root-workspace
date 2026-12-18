@@ -36,6 +36,8 @@
 - 渲染器不存在或该 host 没有 `directory.browser` 定义（例如 `0.2.3-alpha.4` 之前的受支持版本）时，以一个不可见的 fallback 触发旧的 `ctx.uiWorkspace.pickDirectory()` 路径；没有可用选择器时进入手输路径。
 - 上游的统一 Factory 在所选 provider（`directory.browser.native` / `.web`）缺席时会按设计渲染 `null`，不会调用 `onError` 或 `onCancel`。面板不再把“Factory 定义存在”误认为选择器一定可用：它用渲染器 nested Factory anchor 做结构探针，给动态加载中的 provider 一段短宽限；宽限后仍无 provider occurrence 时关闭这次 Factory 请求并走同一条旧选择器/手输兜底链。此期间 Escape 与对话框关闭仍可用，不会留下只能重开窗口的隐形死路。
 - 选择器不可用、未提供或失败时，面板打开“输入目录路径”弹窗：展示失败原因，接收 Host 上的绝对路径，再进入既有的信任确认与 `add` 请求。Host 仍会完成完整路径校验。旧 `pickDirectory` 返回 `null` 表示用户取消；返回 `undefined` 表示 `uiWorkspace` 服务未装配，按“不可用”进入手输路径，不再与取消混为一谈。
+- 手输路径同时是添加行上的独立动作，而不是只在 picker 缺席或报错后才出现的隐藏兜底。上游 browse picker 可能能打开、却把“目录不可枚举”的 listing failure 留在自己的 dialog 里且不调用 `onError`；此时取消 picker 后可直接选择「输入绝对路径」。登记仍走同一个信任确认和 Host `add` 校验——Host 只 `stat` 候选是否为目录，不要求该目录可被枚举。
+- picker 取消且没有后续弹窗时，面板在 Add 触发钮重新启用后把焦点还给它；触发钮不存在或仍不可用时聚焦对话框本身。这样键盘用户不会在 native picker 关闭后落到 Workspace Folders 对话框背后的页面。
 - 没有可用选择器时添加按钮不再消失或静默无反应；用户总能进入路径输入。
 
 ## 回归防护
@@ -49,6 +51,9 @@
   - `prefers manual path entry after a picker failure instead of a silent dead end`：Factory 报错后进入手输路径，并在确认后完成 `add`；
   - `offers manual path entry when no picker is composed at all`：没有渲染器、没有 `pickDirectory` 时仍可通过手输路径完成 `add`；
   - `opens manual path entry when the legacy picker service is absent`：`uiWorkspace` 未装配（旧选择器返回 `undefined`）时进入手输路径并完成 `add`；
-  - `stays quiet when the legacy picker is cancelled`：旧选择器返回 `null` 时既不打开信任确认，也不把取消误判成不可用。
-- `tests/client-slot-probe.spec.ts` 的 `the real directory Factory integration`：经真实 `SlotRegistry` / `ui-renderer` 挂载面板，验证 nested Factory anchor 的实际解析、renderless native provider 不误触兜底、provider 缺席时恢复，以及叠加 Modal 的文档顺序与 Tab 焦点不被父对话框夺走。
+  - `stays quiet when the legacy picker is cancelled and restores focus to Add`：旧选择器返回 `null` 时既不打开信任确认，也不把取消误判成不可用，并把焦点还给 Add；
+  - `closes cleanly when the directory.browser Factory cancels and restores focus to Add`：Factory 取消同样恢复焦点，且不误开手输/信任弹窗；
+  - `offers manual path entry alongside a composed picker that never reports listing failures`：browse renderer 存在但 listing failure 永不进入 `onError` 时，取消后仍可选择独立手输动作，并经信任确认完成 `add`；
+- `tests/client-slot-probe.spec.ts` 的 `the real directory Factory integration`：经真实 `SlotRegistry` / `ui-renderer` 挂载面板，验证 nested Factory anchor 的实际解析、renderless native provider 不误触兜底、provider 缺席时恢复、取消后的焦点恢复与并行手输入口，以及叠加 Modal 的文档顺序与 Tab 焦点不被父对话框夺走。
+- `tests/client-panel.browser.tsx` 在真实 Chromium 中用键盘 Enter 激活 Add、让 renderless Factory 以取消结案，断言禁用期间焦点确实离开触发钮、取消后焦点回到 Add，下一次 Tab 落在对话框内的手输动作而不是背景页。
 - 旧版本和“没有可用选择器”的路径不再依赖版本字符串，而是由 Factory 是否存在、`renderFactorySlot` 是否可用、provider occurrence 是否真实出现和实际错误共同决定。

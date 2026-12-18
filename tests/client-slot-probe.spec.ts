@@ -120,6 +120,11 @@ function NativeDirectoryFlow(props: NativeDirectoryFlowProps): ReactNode {
   const armed = useRef(false)
   const latest = useRef(props)
   latest.current = props
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
   useEffect(() => {
     if (!props.open) {
       armed.current = false
@@ -128,8 +133,14 @@ function NativeDirectoryFlow(props: NativeDirectoryFlowProps): ReactNode {
     if (armed.current || props.pick === undefined) return
     armed.current = true
     void props.pick().then(
-      path => { if (path === null) latest.current.onCancel(); else latest.current.onPicked(path) },
-      error => { latest.current.onError(error instanceof Error ? error.message : String(error)) },
+      path => {
+        if (!alive.current) return
+        if (path === null) latest.current.onCancel(); else latest.current.onPicked(path)
+      },
+      error => {
+        if (!alive.current) return
+        latest.current.onError(error instanceof Error ? error.message : String(error))
+      },
     )
   }, [props.open, props.pick])
   return null
@@ -336,6 +347,48 @@ describe('the real directory Factory integration', () => {
       expect(trust.contains(document.activeElement)).toBe(true)
     } finally {
       vi.useRealTimers()
+      composition.unmount()
+    }
+  })
+
+
+  it.skipIf(!factoryBearing)('restores focus and keeps manual entry available after a real provider cancellation', async () => {
+    let resolveNative!: (value: string | null) => void
+    const nativePick = vi.fn(() => new Promise<string | null>(resolve => { resolveNative = resolve }))
+    const legacyPick = vi.fn(async () => '/repos/legacy-unexpected')
+    const composition = await mountRealFactoryComposition({ provider: true, nativePick, legacyPick })
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: `${NS}.action.label` }))
+      await screen.findByRole('dialog', { name: `${NS}.panel.title` })
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: `${NS}.panel.add` })).toHaveProperty('disabled', false)
+      })
+
+      const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+      addButton.focus()
+      fireEvent.click(addButton)
+      expect(nativePick).toHaveBeenCalledTimes(1)
+      expect(addButton.disabled).toBe(true)
+      screen.getByRole('button', { name: `${NS}.panel.close` }).focus()
+      expect(document.activeElement).not.toBe(addButton)
+
+      await act(async () => { resolveNative(null) })
+      expect(addButton.disabled).toBe(false)
+      expect(document.activeElement).toBe(addButton)
+
+      // A browse provider's listing failures never reach `onError`; the manual
+      // path is therefore a parallel add route rather than an error-only arm.
+      const manualAction = screen.getByRole('button', { name: `${NS}.panel.addManual` })
+      expect(manualAction).toHaveProperty('disabled', false)
+      fireEvent.click(manualAction)
+      const manual = screen.getByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+      fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
+        target: { value: '/repos/known-unlistable' },
+      })
+      fireEvent.click(within(manual).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+      const trust = screen.getByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+      expect(within(trust).getByText('/repos/known-unlistable')).toBeTruthy()
+    } finally {
       composition.unmount()
     }
   })

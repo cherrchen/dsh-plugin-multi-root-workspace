@@ -956,15 +956,27 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
   })
 
-  it('stays quiet when the legacy picker is cancelled', async () => {
-    const harness = mount({ pickerResult: null })
+  it('stays quiet when the legacy picker is cancelled and restores focus to Add', async () => {
+    let resolvePick!: (value: string | null) => void
+    const pickDirectory = vi.fn(() => new Promise<string | null>(resolve => { resolvePick = resolve }))
+    const harness = mount({ pickDirectory })
     renderPanel(harness)
     fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
     await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
-    })
+    const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+    addButton.focus()
+    fireEvent.click(addButton)
+    expect(addButton.disabled).toBe(true)
+    // The real browser drops focus when the trigger becomes disabled. jsdom
+    // reproduces neither that eviction nor blur() on a disabled button, so
+    // the regression starts from focus explicitly parked elsewhere.
+    screen.getByRole('button', { name: `${NS}.panel.close` }).focus()
+    expect(document.activeElement).not.toBe(addButton)
+
+    await act(async () => { resolvePick(null) })
+    expect(addButton.disabled).toBe(false)
+    expect(document.activeElement).toBe(addButton)
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
   })
@@ -990,7 +1002,7 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/manual' } }) })
   })
 
-  it('closes cleanly when the directory.browser Factory cancels', async () => {
+  it('closes cleanly when the directory.browser Factory cancels and restores focus to Add', async () => {
     const harness = mount()
     let owner: DirectoryFlowOwnerProps | undefined
     const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
@@ -1002,12 +1014,55 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
 
     const addButton = screen.getByRole('button', { name: `${NS}.panel.add` }) as HTMLButtonElement
+    addButton.focus()
     fireEvent.click(addButton)
     expect(addButton.disabled).toBe(true)
+    screen.getByRole('button', { name: `${NS}.panel.close` }).focus()
+    expect(document.activeElement).not.toBe(addButton)
     act(() => { owner!.onCancel() })
     expect(addButton.disabled).toBe(false)
+    expect(document.activeElement).toBe(addButton)
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addManualTitle` })).toBeNull()
     expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+  })
+
+  it('offers manual path entry alongside a composed picker that never reports listing failures', async () => {
+    const harness = mount()
+    let owner: DirectoryFlowOwnerProps | undefined
+    const renderFactorySlot = vi.fn((name: string, props: DirectoryFlowOwnerProps) => {
+      if (name === 'directory.browser') owner = props
+      return factoryOutlet(name)
+    })
+    renderPanel(harness, false, { renderFactorySlot })
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await waitFor(() => { expect(screen.getByText('/repos/payments')).toBeTruthy() })
+
+    // Upstream browse listing failures stay inside the picker and never reach
+    // `onError`. Cancellation must therefore not leave the picker as the only
+    // route: the parallel manual action becomes available again and uses the
+    // same trust-confirmed Host validation path.
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    expect(owner).toBeDefined()
+    expect(screen.getByRole('button', { name: `${NS}.panel.addManual` })).toHaveProperty('disabled', true)
+    act(() => { owner!.onCancel() })
+
+    const manualAction = screen.getByRole('button', { name: `${NS}.panel.addManual` })
+    expect(manualAction).toHaveProperty('disabled', false)
+    fireEvent.click(manualAction)
+    const manual = await screen.findByRole('dialog', { name: `${NS}.panel.addManualTitle` })
+    expect(within(manual).queryByText(`${NS}.panel.addManualNoPicker`)).toBeNull()
+    expect(within(manual).queryByText(`${NS}.panel.addManualReason`)).toBeNull()
+    fireEvent.change(within(manual).getByLabelText(`${NS}.panel.addManualLabel`), {
+      target: { value: '/repos/known-unlistable' },
+    })
+    fireEvent.click(within(manual).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+
+    const trust = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    expect(within(trust).getByText('/repos/known-unlistable')).toBeTruthy()
+    fireEvent.click(within(trust).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await waitFor(() => {
+      expect(harness.calls.at(-1)).toMatchObject({ endpoint: 'add', payload: { path: '/repos/known-unlistable' } })
+    })
   })
 
   it('omits the reason line when a picker error message is blank and submits manual entry on Enter', async () => {

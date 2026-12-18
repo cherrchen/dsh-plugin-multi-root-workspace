@@ -421,6 +421,10 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const factoryMissing = useRef(false)
   /** Subtree in which the upstream directory Factory occurrence mounts. */
   const factoryFrameRef = useRef<HTMLSpanElement | null>(null)
+  /** The local-add trigger a picker was launched from, for focus restoration after cancellation. */
+  const addButtonRef = useRef<HTMLButtonElement | null>(null)
+  /** Set when a picker ends without a candidate; consumed only after the trigger is enabled again. */
+  const restoreAddFocus = useRef(false)
   /** Fences remote-section answers independently of roots answers. */
   const remoteEpoch = useRef(0)
   const mounted = useRef(true)
@@ -463,6 +467,22 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     }
   }, [state.view?.roots])
   const picking = pickerOpen || legacyPicking
+
+  // Disabling the Add trigger while a renderless native picker runs drops its
+  // DOM focus. Cancellation produces no follow-up modal, so once React has
+  // enabled the trigger again put focus back there; if the trigger itself is
+  // unavailable, the dialog is the safe in-modal fallback.
+  useEffect(() => {
+    if (!restoreAddFocus.current || picking) return
+    restoreAddFocus.current = false
+    const trigger = addButtonRef.current
+    if (trigger?.isConnected === true && !trigger.disabled) {
+      trigger.focus()
+      return
+    }
+    dialogRef.current?.focus()
+  }, [picking])
+
   const onDialogKeyDown = (event: ReactKeyboardEvent): void => {
     if (event.key === 'Escape') {
       // An open menu or the upgrade confirmation owns Escape: its own
@@ -636,6 +656,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       setPickerOpen(false)
       legacyPickingRef.current = undefined
       setLegacyPicking(false)
+      restoreAddFocus.current = false
       setManualAdd(undefined)
       setManualPath('')
       setAddCandidate(undefined)
@@ -762,8 +783,18 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   /** Stage one confirmed path for the trust dialog; an empty or cancelled pick stages nothing. */
   const stagePicked = useCallback((picked: string | null): void => {
     setPickerOpen(false)
-    if (picked === null || picked.trim() === '') return
+    if (picked === null || picked.trim() === '') {
+      restoreAddFocus.current = true
+      return
+    }
+    restoreAddFocus.current = false
     setAddCandidate(picked)
+  }, [])
+
+  /** A picker dismissal has no follow-up surface; return focus once the trigger is enabled. */
+  const cancelPicker = useCallback((): void => {
+    restoreAddFocus.current = true
+    setPickerOpen(false)
   }, [])
 
   /**
@@ -773,7 +804,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    * path in the add request.
    */
   const openManualAdd = useCallback((reason?: string): void => {
+    restoreAddFocus.current = false
     setPickerOpen(false)
+    setAddMenuOpen(false)
     setManualPath('')
     const trimmed = reason?.trim()
     setManualAdd(trimmed === undefined || trimmed === '' ? {} : { reason: trimmed })
@@ -781,7 +814,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
 
   /** Open manual entry with the dedicated no-picker copy, not as a nested failure reason. */
   const openManualAddNoPicker = useCallback((): void => {
+    restoreAddFocus.current = false
     setPickerOpen(false)
+    setAddMenuOpen(false)
     setManualPath('')
     setManualAdd({ noPicker: true })
   }, [])
@@ -1342,6 +1377,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                   }}
                   anchor={(
                     <button
+                      ref={addButtonRef}
                       type="button"
                       className="mrfw-btn mrfw-btnOutline mrfw-addBtn"
                       aria-label={t('panel.add')}
@@ -1359,6 +1395,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
               </span>
             ) : (
               <button
+                ref={addButtonRef}
                 type="button"
                 className="mrfw-btn mrfw-btnOutline mrfw-addBtn"
                 aria-label={atLimit ? t('panel.limitReached') : t('panel.add')}
@@ -1368,6 +1405,15 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
               >
                 <IconPlus />
               </button>
+            )}
+            {state.noSession ? null : (
+              <Action
+                variant="outline"
+                disabled={state.busy || atLimit || picking}
+                onClick={() => { openManualAdd() }}
+              >
+                {t('panel.addManual')}
+              </Action>
             )}
             {props.worktrees !== undefined && !state.noSession
               && (props.worktreePromptEnabled === undefined || props.worktreePromptEnabled())
@@ -1401,7 +1447,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
               open: true,
               busy: false,
               onPicked: stagePicked,
-              onCancel: () => { setPickerOpen(false) },
+              onCancel: cancelPicker,
               onError: openManualAdd,
             },
             { fallback: <DirectoryFactoryFallback onMissing={factoryMissingFallback} /> },
