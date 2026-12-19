@@ -83,7 +83,7 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
       resolveInvocation: context => invocationFor(fixture, context.entry, context.kind),
     })
     const restore = fence.wrapShell(host.shell, 'execute')
-    const echo = await host.shell.execute({ command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('hello')"` })
+    const echo = await host.shell.execute({ argv: [process.execPath, '-e', "process.stdout.write('hello')"] })
     expect(echo.stdout).toBe('hello')
     expect(echo.exitCode).toBe(0)
     expect(fixture.authority.state.calls).toHaveLength(1)
@@ -91,14 +91,14 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
     fixture.authority.state.revoked = true
     const marker = join(fixture.extra, 'should-not-exist.txt')
     const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`
-    await expect(host.shell.execute({ command: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`, timeoutMs: 5_000 }))
+    await expect(host.shell.execute({ argv: [process.execPath, '-e', script], timeoutMs: 5_000 }))
       .rejects.toMatchObject({ code: 'admission-denied' })
     expect(existsSync(marker)).toBe(false)
     expect(fixture.authority.state.calls).toHaveLength(2)
 
     fixture.authority.state.revoked = false
     restore()
-    const afterRestore = await host.shell.execute({ command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('raw')"` })
+    const afterRestore = await host.shell.execute({ argv: [process.execPath, '-e', "process.stdout.write('raw')"] })
     expect(afterRestore.stdout).toBe('raw')
     expect(fixture.authority.state.calls).toHaveLength(2)
   })
@@ -276,13 +276,13 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
       resolvePolicy: () => workspacePolicy(fixture.primary),
       resolveInvocation: context => invocationFor(fixture, context.entry, context.kind),
     })
-    const result = await host.shell.run({ command: `${JSON.stringify(process.execPath)} -e "process.stderr.write('ok')"` })
+    const result = await host.shell.run({ argv: [process.execPath, '-e', "process.stderr.write('ok')"] })
     expect(result.stderr).toBe('ok')
     expect(fixture.authority.state.calls).toHaveLength(1)
     expect(typeof fence.spawnWithFence).toBe('function')
     restore()
     fixture.authority.state.revoked = true
-    const after = await host.shell.run({ command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('unwrapped')"` })
+    const after = await host.shell.run({ argv: [process.execPath, '-e', "process.stdout.write('unwrapped')"] })
     expect(after.stdout).toBe('unwrapped')
     expect(fixture.authority.state.calls).toHaveLength(1)
   })

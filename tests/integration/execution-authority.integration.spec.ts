@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -80,10 +80,8 @@ type Harness = {
 
 async function startHarness(): Promise<Harness> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-exec-authority-')))
-  const primary = join(base, 'primary')
-  const extra = join(base, 'extra')
-  mkdirSync(primary)
-  mkdirSync(extra)
+  const primary = '/primary'
+  const extra = '/root-rw'
   const profile: Profile = {
     id: asId(randomUUID()),
     store: STORE,
@@ -184,6 +182,7 @@ async function startHarness(): Promise<Harness> {
     roots: [{ id: membershipId, path: extra, access: 'read-write' }],
     mode: 'enhanced',
     sessionMode: 'workspace-write',
+    platform: 'darwin',
     tempRoots: [],
   })
   return {
