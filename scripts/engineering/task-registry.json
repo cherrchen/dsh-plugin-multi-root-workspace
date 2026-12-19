@@ -1938,6 +1938,26 @@
       ]
     },
     {
+      "id": "ci:execution-no-broker",
+      "script": "ci/check-execution-no-broker.mjs",
+      "class": "ci",
+      "level": "lightweight",
+      "dependsOn": [
+        "workspace:build"
+      ],
+      "outputs": [
+        "Windows Full missing broker exit and marker diagnostics"
+      ],
+      "sideEffects": [
+        "temporary fixture and one bounded Windows runner process"
+      ],
+      "measurement": "ci-execution-no-broker",
+      "defaultAcceptance": true,
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
       "id": "ci:plan",
       "command": "ci:plan",
       "class": "ci",
