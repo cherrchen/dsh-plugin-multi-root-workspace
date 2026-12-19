@@ -652,7 +652,7 @@ describe('S6-4 real Host surfaces and capability gates', () => {
       name: 'managed-host-dispatch', inject: ['tools', 'fs', 'sandbox'],
       apply(scoped: Context) {
         const mounted = mountManagedDispatch(f.managed, {
-          ctx: scoped as unknown as DispatchPort,
+          hostContext: ctx as unknown as DispatchPort,
           services: () => ({ fs: unwrap(scoped.fs), sandbox: unwrap(scoped.sandbox), tools: unwrap(scoped.tools) }),
           installation: () => ({
             required: ['fs', 'tools', 'sandbox'], allowlist: [providerVersion!],
@@ -701,7 +701,9 @@ describe('S6-4 real Host surfaces and capability gates', () => {
       const restore = ctx.provide('fs', replacement)
       try {
         expect(f.managed.lifecycleView().health).toBe('invalid-composition')
-        expect((await write('replaced')).isError).toBe(true)
+        const rejected = await write('replaced')
+        expect(rejected.isError).toBe(true)
+        expect(readFileSync(path, 'utf8')).toBe('native')
       } finally { restore() }
       expect(f.managed.precheck().ok).toBe(false)
       expect(readFileSync(path, 'utf8')).toBe('native')

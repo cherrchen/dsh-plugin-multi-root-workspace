@@ -1119,7 +1119,8 @@ export type DispatchPort = {
   on(name: 'tools/execute', callback: (exec: DispatchExecution, next: () => Promise<unknown>) => Promise<unknown>, options: { global: true }): () => void
 }
 export type DispatchBinding = {
-  ctx: DispatchPort
+  /** HostRun-owned context independent of the replaceable provider graph. */
+  hostContext: DispatchPort
   installation: () => InstallationInput
   /** Return the current unwrapped services, not a cached registration snapshot. */
   services(): { fs: unknown; sandbox: unknown; tools: object }
@@ -1136,7 +1137,7 @@ export type DispatchBinding = {
 
 /** Install before publishing the contribution. No tool definition is registered here. */
 export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): Result<() => void> {
-  const { ctx } = port
+  const { hostContext: ctx } = port
   const initial = port.services()
   const release = classifyInstallationVersions(port.installation())
   if (release.verdict !== 'supported' || typeof ctx.tools.guard !== 'function') {
@@ -1198,7 +1199,9 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
       return result.value
     }, { global: true }))
     host.ownDispatch(close)
-    return ok(close)
+    // Provider scope withdrawal invalidates the run but must not remove the
+    // refusal hooks while upstream tools can still dispatch on this Host.
+    return ok(bound.value)
   } catch {
     close()
     return fail('invalid-composition', 'could not install both tool dispatch hooks')

@@ -46,7 +46,7 @@ date: 2026-12-19
 
 **受控冷启。** [启动器](../../packages/distribution/src/internal/supervisor.ts)在独立的受保护 activation-v1 目录使用 SQLite 串行登记运行实例、意图、代际及卸载记录。只有同时收到清理回执并观测到所持子进程正常关闭，前驱才可交接。按 Profile、Store、绑定代际、Host、安装快照、版本、有效期和前驱状态原子消费 Enhanced 意图。文件协调器的独立 claim 不能装配 Enhanced。卸载先确认并登记 closing、取消待办，再停止实例。清理失败或仍有未确认实例时不签发回执。重装重新核验安装并一次性消费独立确认，不恢复授权。
 
-**受管派发。** `mountManagedDispatch` 校验加载版本、原生构造器或 Enhanced 配对与当前服务引用，挂接 DSH 的 `tools.guard` 和 `tools/execute`。由 Host 根据实际执行请求提供操作需求与事实，在准入前和调用下游前重读，操作身份变化即拒绝。解绑使旧组合失效。
+**受管派发。** `mountManagedDispatch` 校验加载版本、原生构造器或 Enhanced 配对与当前服务引用，挂接 DSH 的 `tools.guard` 和 `tools/execute`。由 Host 根据实际执行请求提供操作需求与事实，在准入前和调用下游前重读，操作身份变化即拒绝。工具拒绝入口挂在独立于 Provider 依赖图的 HostRun 上。依赖解绑使旧组合失效，拒绝入口留到 Host 释放，避免撤换期间工具恢复执行。
 
 **退役、恢复与重装。** `classifyRetirementEvent` 映射窗口退出、服务 dispose、HMR、禁用、显式结束、卸载、强制撤除、进程崩溃、安装替换、重装回滚与安装连续性未知；`planRetirement` 给出所有权与依赖顺序，`evaluateRetirement` 只在清理与安装事实齐备时产出 `retired` 证明。`retire` 停止新准入，清理事实由调用方提供；清理失败或安装连续性未知保持 incomplete/uncertain 并保留残域。`evaluateOfflineRemoval` 不伪造退休证明；`reinstallInert` 默认 inert，不恢复旧 grant、终端、代理、overlay 或旧 Provider；`evaluateColdRecovery` 只接受显式健康冷恢复的评估输入，不能自行创建或恢复 HostRun。
 
