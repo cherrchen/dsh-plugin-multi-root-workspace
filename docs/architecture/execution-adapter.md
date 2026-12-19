@@ -72,4 +72,4 @@ date: 2026-12-19
 - 文件效果：真实效果与并发/恢复路径 [`tests/integration/execution-fs.integration.spec.ts`](../../tests/integration/execution-fs.integration.spec.ts)。
 - 操作帧与进程/PTY/PTC：[`tests/contracts/execution-runtime.spec.ts`](../../tests/contracts/execution-runtime.spec.ts)、[`tests/integration/execution-runtime.integration.spec.ts`](../../tests/integration/execution-runtime.integration.spec.ts)、[`tests/integration/execution-authority.integration.spec.ts`](../../tests/integration/execution-authority.integration.spec.ts)。
 - 平台原生边界：[`tests/integration/execution-platform.integration.spec.ts`](../../tests/integration/execution-platform.integration.spec.ts)；平台条件用例按实际运行平台执行。
-- 阶段退出：`pnpm acceptance:stage-exit --stage S6-3`；阶段证据与限制见[复核结论](../reviews/2026-12-19-stage-6-execution-adapter-review.md)与[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。
+- S6-3 已关闭，证据与限制见[关闭报告](../reports/2026-12-19-stage-6-execution-adapter-closure.md)。日常回归使用 `pnpm acceptance:migration`，macOS CI 另执行运行义务。

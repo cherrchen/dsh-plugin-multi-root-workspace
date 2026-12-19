@@ -78,9 +78,19 @@ jobs:
           fi
           pnpm exec vitest run tests/engineering/process-lifecycle.spec.ts tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
           node scripts/ci/check-authority-runtime.mjs
-      - name: Execute the explicit S6-3 stage suite
+      - name: Regress the accepted S6-3 execution suite
         if: runner.os == 'macOS'
-        run: node scripts/check-stage-exit.mjs --stage S6-3 --json > runtime-results/stage-exit.json
+        run: |
+          node scripts/check-entry-migration.mjs --json > runtime-results/migration.json
+          node --input-type=module > runtime-results/execution-runtime.json <<'NODE'
+          import { executeRuntimeObligations } from './scripts/lib/acceptance-migration.mjs'
+          const result = executeRuntimeObligations(process.cwd(), { stage: 'S6-3' })
+          console.log(JSON.stringify(result, null, 2))
+          if (!result.executed || result.errors.length || result.passed !== result.total || result.passedTests !== result.tests) {
+            console.error(result.errors)
+            process.exitCode = 1
+          }
+          NODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:

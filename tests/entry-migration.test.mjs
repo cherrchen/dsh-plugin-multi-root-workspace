@@ -12,6 +12,7 @@ const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.jso
 const stagePlan = () => {
   const plan = structuredClone(stage.stagePlan)
   // Reproduce the S6-1 exit with the generated, pre-S6-2 migration map.
+  delete plan.accepted['S6-3']
   delete plan.accepted['S6-2']
   plan.stages['S6-1'].requiredEntries = []
   return plan
@@ -29,6 +30,7 @@ const domainDueAssertion = stage.stagePlan.stages['S6-1'].dueAssertions[0]
 const stageExitFixture = ({ completeMappings = true } = {}) => {
   const plan = structuredClone(stage.stagePlan)
   plan.current = 'S6-2'
+  delete plan.accepted['S6-3']
   delete plan.accepted['S6-2']
   plan.stages['S6-2'] = {
     title: plan.stages['S6-2']?.title ?? 'Authority 与存储',
@@ -176,8 +178,8 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-2').length, 0)
   const s63 = migration.additions.filter(row => row.dueStage === 'S6-3')
   assert.equal(s63.length, 4)
-  assert.ok(s63.every(row => row.status === 'migrated' && row.migrationCommit === null && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
-  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-3' && row.status === 'migrated').length, 118)
+  assert.ok(s63.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-3'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-3' && row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-3']).length, 118)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-3').length, 0)
 })
 
@@ -293,7 +295,9 @@ function checkReport(stageId, expectedFiles, options) {
     for (const row of due) {
       const path = additions.get(row.entry).targetTestPath
       if (!files.has(path)) files.set(path, { name: join(process.cwd(), path), assertionResults: [] })
-      files.get(path).assertionResults.push({ title: row.testName, status: 'passed' })
+      // Multiple entries can reference one Vitest case in the same file.
+      const results = files.get(path).assertionResults
+      if (!results.some(result => result.title === row.testName)) results.push({ title: row.testName, status: 'passed' })
     }
     return { testResults: [...files.values()] }
   }
@@ -320,7 +324,12 @@ function checkReport(stageId, expectedFiles, options) {
 
 test('checkDueContracts requires exactly one passed report result per due assertion', () => {
   checkReport('S6-1', ['tests/contracts/application.spec.ts', 'tests/contracts/domain.spec.ts'], { stage: 'S6-1' })
-  checkReport('S6-2', ['tests/contracts/authority.spec.ts'], {})
+  checkReport('S6-2', ['tests/contracts/authority.spec.ts'], { stage: 'S6-2' })
+  checkReport('S6-3', [
+    'tests/contracts/execution-enhanced.spec.ts',
+    'tests/contracts/execution-native.spec.ts',
+    'tests/contracts/execution-runtime.spec.ts',
+  ], {})
 })
 
 test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappings', () => {

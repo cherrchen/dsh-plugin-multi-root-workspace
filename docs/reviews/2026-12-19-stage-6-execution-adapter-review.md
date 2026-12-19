@@ -13,7 +13,7 @@ result: blocked
 
 ## 范围与结论
 
-**BLOCKED。S6-3 保持开放，S6-4 未就绪。** 从 `develop@21ee18ee` 对照候选 `0c93d0df`，复核[阶段计划](../plans/active/2026-12-19-stage-6-execution-adapter-plan.md)、[冻结执行合同](../target/architecture/operations-v1.md)、[平台登记](../../scripts/acceptance/cases/5f-d-host.json)与[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。下列整改证据属于本次工作树。旧报告中的方法清单、真实 PTY/PTC 描述和阶段通过结论不能用于签认修订版。
+**BLOCKED。S6-3 保持开放，S6-4 未就绪。** 从 `develop@21ee18ee` 对照候选 `0c93d0df`，复核[阶段计划](../plans/completed/2026-12-19-stage-6-execution-adapter-plan.md)、[冻结执行合同](../target/architecture/operations-v1.md)、[平台登记](../../scripts/acceptance/cases/5f-d-host.json)与[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。下列整改证据属于本次工作树。旧报告中的方法清单、真实 PTY/PTC 描述和阶段通过结论不能用于签认修订版。
 
 ## 发现
 

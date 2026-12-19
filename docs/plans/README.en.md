@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-19
-source_sha256: 42b7a330cdc2f4277645ad84edae1dc672ff35ecd6a7b9fe24723c2ba15fa2bd
+source_sha256: e4e73ebfa2c3c27b4a815de8367a975c2356ad5ac0af1a3c13654e8899607b9f
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-2 are closed. See the [S6-1](../reports/2026-12-15-stage-6-remediation.md) and [S6-2](../reports/2026-12-19-stage-6-authority-closure.md) closure reports. The S6-3 execution adapter candidate implementation and stage report are waiting for maintainer review; see the [candidate acceptance report](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md). S6-4 has not started and requires separate authorization.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-3 are closed. See the [S6-3 closure report](../reports/2026-12-19-stage-6-execution-adapter-closure.md). S6-4 requires separate authorization and has not started.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -30,7 +30,6 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
-- [S6-3 execution adapter implementation plan](./active/2026-12-19-stage-6-execution-adapter-plan.md)
 
 active:
 
@@ -66,6 +65,7 @@ A body's top status may predate the closure record; current lifecycle is owned o
 completed:
 
 - [Stage 6 S6-2 Authority and storage implementation plan](./completed/2026-12-16-stage-6-authority-storage-plan.md)
+- [S6-3 execution adapter implementation plan](./completed/2026-12-19-stage-6-execution-adapter-plan.md)
 - [Rebaseline closure and legacy cleanup (Stage 4.5)](./completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [AGENTS.md rebaseline and ADR schema governance](./completed/2026-12-08-agents-adr-governance-consolidation.md)
 - [Documentation rebaseline external audit: scope and execution plan](./completed/2026-12-08-documentation-rebaseline-external-audit.md)

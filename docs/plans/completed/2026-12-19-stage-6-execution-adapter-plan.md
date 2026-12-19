@@ -2,10 +2,11 @@
 schema: 1
 id: plan-2026-12-19-stage-6-execution-adapter-plan
 type: plan
-status: active
+status: completed
 lang: zh
 date: 2026-12-19
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-19-stage-6-execution-adapter-closure
 ---
 
 # S6-3 执行适配实施计划
@@ -14,7 +15,7 @@ acceptance: pending
 
 把冻结目标中的执行适配条款实现为私有包生产代码，并完成 S6-3 到期迁移映射、运行义务与阶段退出检查。入口基线为 `develop@21ee18ee93c36c6242cbfd3dafb4b80c9534ab76`（S6-2 正式关闭提交）；冻结目标为 `b8b6cc95108d5e6431540e040065c4886e457d2d`，历史签认树为 `eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e`；DSH 重构对照保持 `0.2.2-rc.5`，开发 pin 保持 `0.2.3-alpha.4`。
 
-本阶段交付 `packages/execution` 的 Native 方案 A（X02）、Enhanced 双 Provider 与内核方言（X03–X08 文件效果、X09–X13 进程/Agent PTY/PTC 围栏）以及 `withOperation`/CD-A09 时序。现有 `src/` 生产入口、根包 `exports`、兼容矩阵与默认关闭状态保持不变；本阶段完成候选实现与本地阶段验证，不关闭 S6-3、不启动 S6-4、不合并 main 或发布。
+本阶段交付 `packages/execution` 的 Native 方案 A（X02）、Enhanced 双 Provider 与内核方言（X03–X08 文件效果、X09–X13 进程/Agent PTY/PTC 围栏）以及 `withOperation`/CD-A09 时序。现有 `src/` 生产入口、根包 `exports`、兼容矩阵与默认关闭状态保持不变；本阶段已通过复核并关闭、不启动 S6-4、不合并 main 或发布。
 
 ## 基线与非目标
 
@@ -84,4 +85,4 @@ acceptance: pending
 
 ## 收尾
 
-候选实现与本地阶段退出已完成，等待维护者复核；本计划不自行标记 `completed`，不关闭 S6-3，不启动 S6-4。维护者接受并固化候选提交后再更新阶段状态、验收登记与关闭报告。
+整改提交 `0c023a57` 通过三平台验证与完整 CI，S6-3 以 PASS WITH LIMITATIONS 关闭。证据与 S6-4 边界见[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)。S6-4 尚未启动。

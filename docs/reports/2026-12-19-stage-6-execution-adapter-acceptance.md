@@ -31,7 +31,7 @@ result: pass-with-limitations
 ### S6-3-PRE 与治理
 
 - **冻结目标与 ADR 链**：核对 `docs/target/architecture/` 13 份与 `docs/target/contracts/` 2 份冻结目标及 ADR-0057–0083 状态；有效链以 ADR-0077/0079/0081/0082/0083 等 accepted 决定为准，ADR-0078/0080 作为 superseded 历史保留，未修改任何冻结目标或历史 ADR 正文。
-- **阶段计划与过期状态**：新增 [S6-3 实施计划](../plans/active/2026-12-19-stage-6-execution-adapter-plan.md)，更新 [Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md) 与[当前路线图](../roadmap/current.md)，修正 RM-0021 仍写“S6-2 尚未启动”的遗漏；S6-2 关闭提交固定为 `21ee18ee`。
+- **阶段计划与过期状态**：新增 [S6-3 实施计划](../plans/completed/2026-12-19-stage-6-execution-adapter-plan.md)，更新 [Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md) 与[当前路线图](../roadmap/current.md)，修正 RM-0021 仍写“S6-2 尚未启动”的遗漏；S6-2 关闭提交固定为 `21ee18ee`。
 - **迁移与新增入口**：[`scripts/acceptance/entry-migration.json`](../../scripts/acceptance/entry-migration.json) 保留 1,218 条历史映射与 14 条 additions（S6-1 4 + S6-2 6 + S6-3 4）；118 条 S6-3 pending 映射全部迁移到 `packages/execution` 目标入口与测试路径，覆盖 `src/fs.ts`、`src/registry-operation.ts`、`src/sandbox.ts`、`src/dialects.ts`、`src/process-fence.ts`、`src/compat/process-entrypoints.ts`、`src/compat/tool-context.ts`、`src/profile-isolation.ts` 及 Windows 相关来源。
 - **阶段退出登记**：[`scripts/acceptance/stage-6.json`](../../scripts/acceptance/stage-6.json) 的 S6-3 声明 7 对必需入口/测试、28 条 shared-logic due 断言、4 项运行义务（26 条测试）、4 条平台原生观察与 `execution-runtime`/`platform-fs`/`real-process` 证据要求。`tests/entry-migration.test.mjs` 同步阶段计数与职责断言，`pnpm acceptance:test` 28 项通过。
 - **责任边界**：S6-3 只实现适配器、文件效果、围栏与操作帧；Host 生命周期、组合健康、按入口拒绝、冷恢复、生产装配与 DSH provider 行门禁仍归 S6-4，不在本阶段声明保护生效。
@@ -89,7 +89,7 @@ result: pass-with-limitations
 
 - 代码与测试入口：`packages/execution/src/{native,enhanced,runtime,windows-runner}.ts`、`packages/execution/src/internal/`、`tests/contracts/execution-{native,enhanced,runtime}.spec.ts`、`tests/integration/execution-{fs,native,runtime,authority,platform}.integration.spec.ts`、`tests/support/execution-fixtures.ts`。
 - 阶段登记：`scripts/acceptance/stage-6.json`（S6-3 requiredEntries/dueAssertions/runtimeObligations/nativeObservations/evidenceRequirements）、`scripts/acceptance/entry-migration.json`（1218 mappings 中 118 条 S6-3 migrated、4 条 S6-3 additions）、`tests/entry-migration.test.mjs`。
-- 设计与边界：[执行适配架构](../architecture/execution-adapter.md)、[S6-3 实施计划](../plans/active/2026-12-19-stage-6-execution-adapter-plan.md)、[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)。
+- 设计与边界：[执行适配架构](../architecture/execution-adapter.md)、[S6-3 实施计划](../plans/completed/2026-12-19-stage-6-execution-adapter-plan.md)、[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)。
 - 本地命令日志：阶段退出与专项测试日志保留在工作会话输出；全量覆盖率日志位于 `.engineering/tmp/coverage-s6-3.log`（运行产物，不进入提交）。CI 运行与制品证据由对应 GitHub Actions run 链接记录，不写伪认证。
 
 ## 限制与未验证项

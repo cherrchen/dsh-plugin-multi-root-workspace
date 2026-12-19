@@ -12,7 +12,7 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-2 已验收关闭；S6-3 [复核阻塞](../../reviews/2026-12-19-stage-6-execution-adapter-review.md)，仍在整改；S6-4 及后续阶段尚未启动，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-3 已验收关闭；S6-4 及后续阶段尚未启动，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
 5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-2 已关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
@@ -89,15 +89,15 @@ S6-2 已完成以下前置检查。入口基线固定为 S6-1 正式关闭提交
 
 ### S6-3 执行适配实施、阶段边界与候选验证
 
-S6-3 已在维护者授权下启动并完成候选实现，入口基线为 S6-2 正式关闭提交 `develop@21ee18ee93c36c6242cbfd3dafb4b80c9534ab76`。本阶段交付 `packages/execution` 的 Native 方案 A（X02）、Enhanced 双 Provider 与内核方言、文件效果 X03-X08、进程/Agent PTY/PTC 围栏 X09-X13 及 `withOperation`/CD-A09 时序；详细工作包、风险与逐项验证见 [S6-3 实施计划](./2026-12-19-stage-6-execution-adapter-plan.md)与[候选验收报告](../../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。
+S6-3 已完成整改并通过验收，入口基线为 S6-2 正式关闭提交 `develop@21ee18ee93c36c6242cbfd3dafb4b80c9534ab76`。本阶段交付 `packages/execution` 的 Native 方案 A（X02）、Enhanced 双 Provider 与内核方言、文件效果 X03-X08、进程/Agent PTY/PTC 围栏 X09-X13 及 `withOperation`/CD-A09 时序；详细工作包、风险与逐项验证见 [S6-3 实施计划](../completed/2026-12-19-stage-6-execution-adapter-plan.md)与[候选验收报告](../../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。
 
-**S6-3-PRE 核对结果。** 15 份冻结目标（13 份架构 + 2 份合同）与 ADR-0057–0083 修订链保持冻结；ADR-0078/0080 保留 superseded 历史，有效链以 ADR-0077/0079/0081/0082/0083 等 accepted 决定为准。Stage 5F 登记保持 287 用例、228 义务、19 认证目标、25 VOR 与 X01–X13；DSH 重构对照 `0.2.2-rc.5` 与开发 pin `0.2.3-alpha.4` 未变。`stage-6.json` 的 S6-3 登记 7 对必需入口/测试、28 条 shared-logic 到期断言、4 项运行义务（26 条运行测试）、4 条平台原生观察与 `execution-runtime`/`platform-fs`/`real-process` 证据要求；`entry-migration.json` 将 118 条到期 S6-3 pending 映射迁移至 `packages/execution` 入口与测试路径，新增 4 条无历史来源入口（`native.ts`、`enhanced.ts`、`runtime.ts`、`windows-runner.ts`），保留 1,218 条历史映射、14 条 additions 与全部用例关联。路线图 `RM-0021` 同步 S6-2 关闭与 S6-3 候选状态。
+**S6-3-PRE 核对结果。** 15 份冻结目标（13 份架构 + 2 份合同）与 ADR-0057–0083 修订链保持冻结；ADR-0078/0080 保留 superseded 历史，有效链以 ADR-0077/0079/0081/0082/0083 等 accepted 决定为准。Stage 5F 登记保持 287 用例、228 义务、19 认证目标、25 VOR 与 X01–X13；DSH 重构对照 `0.2.2-rc.5` 与开发 pin `0.2.3-alpha.4` 未变。`stage-6.json` 的 S6-3 登记 7 对必需入口/测试、28 条 shared-logic 到期断言、4 项运行义务（31 条运行测试）、8 条平台原生观察与 `execution-runtime`/`platform-fs`/`real-process` 证据要求；`entry-migration.json` 将 118 条到期 S6-3 pending 映射迁移至 `packages/execution` 入口与测试路径，新增 4 条无历史来源入口（`native.ts`、`enhanced.ts`、`runtime.ts`、`windows-runner.ts`），保留 1,218 条历史映射、14 条 additions 与全部用例关联。路线图 `RM-0021` 同步 S6-2 关闭与 S6-3 关闭状态。
 
-**S6-3 与 S6-4 责任边界。** S6-3 拥有每入口执行适配、操作帧、文件效果、进程/Agent PTY/PTC 围栏及适配器自身的失败闭合；S6-4 拥有真实 DSH Host/Session/dispatch 接线、provider 行门禁、组合健康与 Ready 状态、显式冷恢复与生产装配。S6-3 不声明保护生效、不替换 `src/` 生产入口、不加入 `accepted`；S6-4 只能在 S6-3 经维护者复核并接受后启动。
+**S6-3 与 S6-4 责任边界。** S6-3 拥有每入口执行适配、操作帧、文件效果、进程/Agent PTY/PTC 围栏及适配器自身的失败闭合；S6-4 拥有真实 DSH Host/Session/dispatch 接线、provider 行门禁、组合健康与 Ready 状态、显式冷恢复与生产装配。S6-3 不声明保护生效、不替换 `src/` 生产入口；S6-4 须另行授权。
 
 **原候选验证（修订版见[复核记录](../../reviews/2026-12-19-stage-6-execution-adapter-review.md)）。** `pnpm acceptance:stage-exit --stage S6-3` 本地通过：shared-logic 28/28；运行义务 4/4、26/26 条测试通过；118/118 到期映射与 4/4 新增入口；下游 330 条 pending 映射保持 `NOT_RUN`（S6-4 114、S6-5 175、S6-6 41）。`acceptance:check`、`acceptance:test`（91/91）、`acceptance:evidence`、`acceptance:matrix`、`acceptance:migration`、`typecheck`、`lint`、`workspace:check`、`workspace:build`、`imports:check`、`compat:check`、`resources:check`、`coverage:check`、`test:coverage`（4/4 组，阈值未变）与 `docs:check` 通过。VOR-01/03/05/06/07/23 的本阶段责任按共享逻辑、真实本地文件与进程执行、PTY/PTC 夹具与平台条件观察分别记录；Darwin Seatbelt 正负路径本机通过，Linux bwrap 与 Windows ACL runner 平台测试在本机按平台跳过而在候选提交 `b167b9e9` 的 [同提交 CI run 50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153)（attempt 2，41/41 作业与 `gate` 成功）对应平台车道实际通过。正式运行证据仍为 NOT_RUN（0/287）、`certification: false`。
 
-**S6-4 Readiness（有条件）。** Application/Domain 端口、S6-2 Authority 与存储、S6-3 执行适配包与阶段退出登记已提供可复用边界；S6-4 可在维护者接受 S6-3 后启动，负责真实 Host 生命周期、组合健康/Ready、按入口拒绝与生产装配。启动前须由维护者复核本阶段限制：execution 未加入 core-auth 专项覆盖率组、平台原生 CI 结果、Native rc.5 仅限已证方法、Enhanced 自管暂存/锁与 S6-4 接线责任；不得把本候选状态写成阶段关闭或正式认证。
+**S6-4 Readiness（有条件）。** S6-3 已通过整改复验。平台证据、覆盖率边界与装配前提见[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)。S6-4 尚未启动。
 
 ### 模块职责与并行边界
 
@@ -148,4 +148,4 @@ S6-3 已在维护者授权下启动并完成候选实现，入口基线为 S6-2 
 
 ## 收尾
 
-S6-0 至 S6-2 已通过验收并关闭。S6-3 候选实现、118 条到期映射、运行义务、平台观察与验收报告已提交维护者复核,本计划不自行关闭 S6-3、不启动 S6-4、不合并 main 或发布;S6-4 至 S6-6 须分别获得授权。
+S6-0 至 S6-3 已验收关闭。S6-4 至 S6-6 须分别获得授权。
