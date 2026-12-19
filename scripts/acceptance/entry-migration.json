@@ -653,7 +653,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -1165,7 +1165,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -1181,7 +1181,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -1325,7 +1325,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2157,7 +2157,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2397,7 +2397,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2477,7 +2477,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2525,7 +2525,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2573,7 +2573,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2749,7 +2749,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "preserves unrelated domains while overlapping risk domains remain uncertain",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2829,7 +2829,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "serializes cancellation and expiry against a launch that already read pending",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -2877,7 +2877,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "preserves unrelated domains while overlapping risk domains remain uncertain",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3261,7 +3261,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3277,7 +3277,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3325,7 +3325,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "defaults to Native without preference and preserves existing choices through rollback",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3389,7 +3389,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "reports migration limits once and keeps them queryable after dismissal",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3405,7 +3405,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "reports migration limits once and keeps them queryable after dismissal",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3533,7 +3533,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3917,7 +3917,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -3997,7 +3997,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -4013,7 +4013,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -4109,7 +4109,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "reuses the released write tool and rechecks the live DSH guard and final dispatch",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -4205,7 +4205,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "reuses the released write tool and rechecks the live DSH guard and final dispatch",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -4285,7 +4285,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "wires Native Plan A through the managed composition root and real dispatch seam",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -4397,7 +4397,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -4509,7 +4509,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -5821,7 +5821,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -5901,7 +5901,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "reuses the released write tool and rechecks the live DSH guard and final dispatch",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -5981,7 +5981,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6029,7 +6029,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6445,7 +6445,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6541,7 +6541,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "reuses the released write tool and rechecks the live DSH guard and final dispatch",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6605,7 +6605,7 @@
       "targetTestPath": "tests/integration/lifecycle-retirement.integration.spec.ts",
       "targetTestName": "blocks new calls through controlled handoff and preserves obligations after forced removal",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6717,7 +6717,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "rejects new admissions during closing and discards late acknowledgements after takeover",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6797,7 +6797,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6813,7 +6813,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6877,7 +6877,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6925,7 +6925,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6941,7 +6941,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -6989,7 +6989,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7005,7 +7005,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7069,7 +7069,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7213,7 +7213,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7277,7 +7277,7 @@
       "targetTestPath": "tests/integration/lifecycle-retirement.integration.spec.ts",
       "targetTestName": "blocks new calls through controlled handoff and preserves obligations after forced removal",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7325,7 +7325,7 @@
       "targetTestPath": "tests/integration/lifecycle-retirement.integration.spec.ts",
       "targetTestName": "blocks new calls through controlled handoff and preserves obligations after forced removal",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7389,7 +7389,7 @@
       "targetTestPath": "tests/integration/lifecycle-retirement.integration.spec.ts",
       "targetTestName": "reinstalls inertly without prior grants, proxies, overlays or terminal ownership",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7453,7 +7453,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7517,7 +7517,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "checks six capability gates and the final dispatch policy for direct nested queued and background calls",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7597,7 +7597,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "preserves unrelated domains while overlapping risk domains remain uncertain",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7661,7 +7661,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7725,7 +7725,7 @@
       "targetTestPath": "tests/integration/lifecycle-retirement.integration.spec.ts",
       "targetTestName": "reinstalls inertly without prior grants, proxies, overlays or terminal ownership",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7773,7 +7773,7 @@
       "targetTestPath": "tests/integration/lifecycle-retirement.integration.spec.ts",
       "targetTestName": "separates window exit and HMR from explicit uninstall and verifies reverse cleanup",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7901,7 +7901,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -7981,7 +7981,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -8461,7 +8461,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -8717,7 +8717,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -9853,7 +9853,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -10765,7 +10765,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -11853,7 +11853,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -12333,7 +12333,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -12541,7 +12541,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "checks six capability gates and the final dispatch policy for direct nested queued and background calls",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -12861,7 +12861,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -13517,7 +13517,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "rejects new admissions during closing and discards late acknowledgements after takeover",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -13629,7 +13629,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -13773,7 +13773,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14045,7 +14045,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "rejects new admissions during closing and discards late acknowledgements after takeover",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14413,7 +14413,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14429,7 +14429,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14509,7 +14509,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14525,7 +14525,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14605,7 +14605,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14621,7 +14621,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14685,7 +14685,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14701,7 +14701,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14749,7 +14749,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14829,7 +14829,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14845,7 +14845,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14909,7 +14909,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14925,7 +14925,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -14989,7 +14989,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15005,7 +15005,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15037,7 +15037,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15597,7 +15597,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15645,7 +15645,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15661,7 +15661,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15773,7 +15773,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15853,7 +15853,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15885,7 +15885,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15933,7 +15933,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "correlates Web Desktop and TUI state with live Session identity and effective protection",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15949,7 +15949,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "defaults to Native without preference and preserves existing choices through rollback",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15965,7 +15965,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "rejects stale projections after revocation and restores access only through a healthy explicit cold start",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -15981,7 +15981,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "rejects stale projections after revocation and restores access only through a healthy explicit cold start",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -16029,7 +16029,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "allows only one concurrent cold start to consume a matching pending intent",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -16045,7 +16045,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -16061,7 +16061,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -16141,7 +16141,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "preserves unrelated domains while overlapping risk domains remain uncertain",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -16893,7 +16893,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -16989,7 +16989,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17085,7 +17085,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17149,7 +17149,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "evaluates all six capability gates and fails closed",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17165,7 +17165,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "keeps independent enforcement bindings across two live Hosts sharing one profile",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17213,7 +17213,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17293,7 +17293,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17309,7 +17309,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "preserves unrelated domains while overlapping risk domains remain uncertain",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17325,7 +17325,7 @@
       "targetTestPath": "tests/integration/lifecycle-activation.integration.spec.ts",
       "targetTestName": "defaults to Native without preference and preserves existing choices through rollback",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17373,7 +17373,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "reuses the released write tool and rechecks the live DSH guard and final dispatch",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17389,7 +17389,7 @@
       "targetTestPath": "tests/integration/lifecycle-hosts.integration.spec.ts",
       "targetTestName": "reuses the released write tool and rechecks the live DSH guard and final dispatch",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -17549,7 +17549,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -18477,7 +18477,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -18557,7 +18557,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -18845,7 +18845,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -18861,7 +18861,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -18957,7 +18957,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -19005,7 +19005,7 @@
       "targetTestPath": "tests/contracts/lifecycle-composition.spec.ts",
       "targetTestName": "classifies installations, continuity, rollback and platform dialects honestly",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8",
       "status": "migrated",
       "dueStage": "S6-4",
       "relation": "identity"
@@ -20123,7 +20123,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-4",
-      "migrationCommit": null
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8"
     },
     {
       "caseIds": [
@@ -20155,7 +20155,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-4",
-      "migrationCommit": null
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8"
     },
     {
       "caseIds": [
@@ -20180,7 +20180,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-4",
-      "migrationCommit": null
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8"
     },
     {
       "caseIds": [
@@ -20205,7 +20205,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-4",
-      "migrationCommit": null
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8"
     },
     {
       "caseIds": [
@@ -20230,7 +20230,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-4",
-      "migrationCommit": null
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8"
     },
     {
       "caseIds": [
@@ -20258,7 +20258,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-4",
-      "migrationCommit": null
+      "migrationCommit": "9b7818727ce50b56c65dae78eb882889725c87e8"
     }
   ]
 }

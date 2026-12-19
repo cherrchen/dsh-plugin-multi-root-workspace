@@ -13,6 +13,7 @@ const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.jso
 const stagePlan = () => {
   const plan = structuredClone(stage.stagePlan)
   // Reproduce the S6-1 exit with the generated, pre-S6-2 migration map.
+  delete plan.accepted['S6-4']
   delete plan.accepted['S6-3']
   delete plan.accepted['S6-2']
   plan.stages['S6-1'].requiredEntries = []
@@ -31,6 +32,7 @@ const domainDueAssertion = stage.stagePlan.stages['S6-1'].dueAssertions[0]
 const stageExitFixture = ({ completeMappings = true } = {}) => {
   const plan = structuredClone(stage.stagePlan)
   plan.current = 'S6-2'
+  delete plan.accepted['S6-4']
   delete plan.accepted['S6-3']
   delete plan.accepted['S6-2']
   plan.stages['S6-2'] = {
@@ -164,7 +166,7 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
   assert.equal(migration.additions.length, 20)
-  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[4-6]$/u.test(row.dueStage)))
+  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[5-6]$/u.test(row.dueStage)))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
@@ -184,8 +186,8 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-3').length, 0)
   const s64 = migration.additions.filter(row => row.dueStage === 'S6-4')
   assert.equal(s64.length, 6)
-  assert.ok(s64.every(row => row.status === 'migrated' && row.migrationCommit === null && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
-  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-4' && row.status === 'migrated').length, 114)
+  assert.ok(s64.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-4'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-4' && row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-4']).length, 114)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-4').length, 0)
 })
 
@@ -335,6 +337,10 @@ test('checkDueContracts requires exactly one passed report result per due assert
     'tests/contracts/execution-enhanced.spec.ts',
     'tests/contracts/execution-native.spec.ts',
     'tests/contracts/execution-runtime.spec.ts',
+  ], { stage: 'S6-3' })
+  checkReport('S6-4', [
+    'tests/contracts/lifecycle-activation.spec.ts',
+    'tests/contracts/lifecycle-composition.spec.ts',
   ], {})
 })
 

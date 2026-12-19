@@ -25,12 +25,13 @@
       "S6-5",
       "S6-6"
     ],
-    "current": "S6-4",
+    "current": "S6-5",
     "accepted": {
       "S6-0": "70deb15613bb99bc056c6fd5be50ede4a7e04422",
       "S6-1": "297a9d99da0cc2caa03e295a3e721a48c7216aa2",
       "S6-2": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
-      "S6-3": "0c023a574e4e3e8dcf0fb139e53a14b193ac1572"
+      "S6-3": "0c023a574e4e3e8dcf0fb139e53a14b193ac1572",
+      "S6-4": "9b7818727ce50b56c65dae78eb882889725c87e8"
     },
     "stages": {
       "S6-0": {

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-19
-source_sha256: 6c860d5ba8815571cbef804854a955fa4522e0ac54f4ec2b3059cda00ad39b15
+source_sha256: 3fb0ea1a704edd91ee58543afaf61228dbd8d9d791647f854dd7366adadae2dd
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-3 are closed. See the [S6-3 closure report](../reports/2026-12-19-stage-6-execution-adapter-closure.md). S6-4 is undergoing remediation and review.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-4 are closed. See the [S6-4 closure report](../reports/2026-12-20-stage-6-lifecycle-closure.md). S6-5 has not started.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -30,7 +30,6 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
-- [S6-4 lifecycle and composition plan (under remediation)](./active/2026-12-19-stage-6-lifecycle-plan.md)
 
 active:
 
@@ -67,6 +66,7 @@ completed:
 
 - [Stage 6 S6-2 Authority and storage implementation plan](./completed/2026-12-16-stage-6-authority-storage-plan.md)
 - [S6-3 execution adapter implementation plan](./completed/2026-12-19-stage-6-execution-adapter-plan.md)
+- [S6-4 lifecycle and composition plan](./completed/2026-12-19-stage-6-lifecycle-plan.md)
 - [Rebaseline closure and legacy cleanup (Stage 4.5)](./completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [AGENTS.md rebaseline and ADR schema governance](./completed/2026-12-08-agents-adr-governance-consolidation.md)
 - [Documentation rebaseline external audit: scope and execution plan](./completed/2026-12-08-documentation-rebaseline-external-audit.md)

@@ -17,7 +17,7 @@ date: 2026-12-19
 
 - 所有实现仍在 `packages/*` 私有包中，通过冻结 `exports` 暴露；根包 `src/`、发布公共面、DSH 兼容范围与默认关闭状态未替换，不修改 upstream `deepseek-harness`。
 - 组合健康、能力判定与激活协调只计算结构化决定，不创建第二授权数据源。每次受管调用仍由 `withOperation` 向 Authority 申请一次准入并取得冻结 scope；`Ready`、`health`、`pendingRestart` 与兼容分类均不能充当授权票。
-- 本阶段验证以共享逻辑合同测试、真实 SQLite/文件系统/进程/IPC 集成测试与三平台 CI 为准；`acceptance:evidence`、`acceptance:matrix` 与正式产品认证保持 `NOT_RUN` / `certification: false`。S6-4 的阶段验收仍由维护者独立复核决定。
+- 本阶段验证以共享逻辑合同测试、真实 SQLite/文件系统/进程/IPC 集成测试与三平台 CI 为准；`acceptance:evidence`、`acceptance:matrix` 与正式产品认证保持 `NOT_RUN` / `certification: false`。S6-4 已通过[阶段复核](../reports/2026-12-20-stage-6-lifecycle-closure.md)。
 - 远端业务域、制品、发布认证与完整产品迁移不属于本阶段；`packages/features` 仍为 S6-5 空边界。
 
 ## 组件与依赖
@@ -72,5 +72,5 @@ date: 2026-12-19
 
 - 共享逻辑合同：[`tests/contracts/lifecycle-composition.spec.ts`](../../tests/contracts/lifecycle-composition.spec.ts)、[`tests/contracts/lifecycle-activation.spec.ts`](../../tests/contracts/lifecycle-activation.spec.ts)，覆盖组合健康、Provider 事实、六关、运行绑定、迁移/激活与退役分类。
 - 真实 Host 与生命周期集成：[`tests/integration/lifecycle-composition.integration.spec.ts`](../../tests/integration/lifecycle-composition.integration.spec.ts)、[`lifecycle-activation.integration.spec.ts`](../../tests/integration/lifecycle-activation.integration.spec.ts)、[`lifecycle-hosts.integration.spec.ts`](../../tests/integration/lifecycle-hosts.integration.spec.ts)、[`lifecycle-retirement.integration.spec.ts`](../../tests/integration/lifecycle-retirement.integration.spec.ts)。
-- 阶段退出与 CI：[`scripts/check-stage-exit.mjs`](../../scripts/check-stage-exit.mjs) 的 `pnpm acceptance:stage-exit --stage S6-4`；[`.github/workflows/authority-runtime.yml`](../../.github/workflows/authority-runtime.yml) 在 macOS、Linux、Windows 车道执行同一阶段退出；覆盖率专项归属见 [`scripts/lib/coverage-thresholds.mjs`](../../scripts/lib/coverage-thresholds.mjs)。
-- 阶段输入与实施结果：[S6-4 实施计划](../plans/active/2026-12-19-stage-6-lifecycle-plan.md)、[S6-4 候选实施与验证报告](../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)。
+- 阶段退出与 CI：[`scripts/check-stage-exit.mjs`](../../scripts/check-stage-exit.mjs) 的 `pnpm acceptance:stage-exit --stage S6-4`；[`.github/workflows/authority-runtime.yml`](../../.github/workflows/authority-runtime.yml) 在候选提交执行阶段退出，关闭后在 macOS、Linux、Windows 保留共享逻辑与真实 Host 回归；覆盖率专项归属见 [`scripts/lib/coverage-thresholds.mjs`](../../scripts/lib/coverage-thresholds.mjs)。
+- 阶段输入与实施结果：[S6-4 实施计划](../plans/completed/2026-12-19-stage-6-lifecycle-plan.md)、[S6-4 候选实施与验证报告](../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)。

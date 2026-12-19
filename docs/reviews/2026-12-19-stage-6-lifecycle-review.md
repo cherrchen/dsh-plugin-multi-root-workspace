@@ -13,7 +13,7 @@ result: blocked
 
 ## 范围与结论
 
-**BLOCKED，保留 S6-4。** 以 develop 的 `53202fff` 为分支起点，对照[实施计划](../plans/active/2026-12-19-stage-6-lifecycle-plan.md)、[组合与恢复](../target/architecture/lifecycle-v1.md)、[冷启与拒绝点](../target/architecture/activation-v1.md)和[Host 合同](../target/architecture/hosts-v1.md)。复核对象为上述 baseline，整改结果属于本地工作树。原[候选报告](../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)的证据不覆盖这些改动。
+**BLOCKED，保留 S6-4。** 以 develop 的 `53202fff` 为分支起点，对照[实施计划](../plans/completed/2026-12-19-stage-6-lifecycle-plan.md)、[组合与恢复](../target/architecture/lifecycle-v1.md)、[冷启与拒绝点](../target/architecture/activation-v1.md)和[Host 合同](../target/architecture/hosts-v1.md)。复核对象为上述 baseline，整改结果属于本地工作树。原[候选报告](../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)的证据不覆盖这些改动。
 
 ## 发现
 
