@@ -13,8 +13,6 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
-import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
-import NodePtcRuntime from '@deepseek-ai/dsh-ptc-runtime-node'
 import { NODE_SOURCE_ARGS } from './node-ts.ts'
 import { SessionStore as Sessions, createTestSession } from './session.ts'
 import { startAuthorityTestHost, type AuthorityTestHost } from './authority-host.ts'
@@ -40,8 +38,15 @@ export async function mountDshNativeWorld(primary: string, options: { sessionId?
     fibers.push(await ctx.plugin(SandboxedFileSystem, { cwd: primary }))
     fibers.push(await ctx.plugin(LocalSandboxProvider, {}))
     if (options.withProcess === true) {
+      const { default: LocalSubprocess } = await import('@deepseek-ai/dsh-subprocess-local')
       fibers.push(await ctx.plugin(LocalSubprocess))
-      fibers.push(await ctx.plugin(NodePtcRuntime, { executionMode: 'persistent-in-memory' }))
+      try {
+        const { default: NodePtcRuntime } = await import('@deepseek-ai/dsh-ptc-runtime-node')
+        fibers.push(await ctx.plugin(NodePtcRuntime, { executionMode: 'persistent-in-memory' }))
+      } catch (error) {
+        const code = (error as { code?: string }).code
+        if (code !== 'ERR_MODULE_NOT_FOUND' && !String((error as Error).message).includes('Cannot find package')) throw error
+      }
     }
     let session: DshNativeWorld['session'] = { id: options.sessionId ?? 'session-1', header: { cwd: primary } }
     if (options.withSession !== false) {

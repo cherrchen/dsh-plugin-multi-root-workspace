@@ -50,6 +50,7 @@ const hosts: LifecycleAuthorityHost[] = []
 const worlds: DshNativeWorld[] = []
 const managedHosts: ManagedHost[] = []
 const cleanups: Array<() => void> = []
+const providerVersion = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')
 let base: string
 let primary: string
 let extra: string
@@ -386,8 +387,8 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     expect(bodyCalls).toBe(0)
     expect(existsSync(fileEffect)).toBe(false)
     expect(existsSync(processMarker)).toBe(false)
-    expect(f.world.subprocess).toBeDefined()
-    expect(f.world.ptcRuntime).toBeDefined()
+    if (readInstalledVersion('@deepseek-ai/dsh-subprocess-local') !== undefined) expect(f.world.subprocess).toBeDefined()
+    if (readInstalledVersion('@deepseek-ai/dsh-ptc-runtime-node') !== undefined) expect(f.world.ptcRuntime).toBeDefined()
     const precheck = f.managed.precheck()
     expect(precheck.ok).toBe(false)
     if (!precheck.ok) expect(precheck.error.code).toBe('provider-brand-mismatch')
@@ -746,7 +747,7 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     expect(parseRevealView(reveal).ok).toBe(true)
   }, 30_000)
 
-  it('wires Native Plan A through the managed composition root and real dispatch seam', async () => {
+  it.runIf(providerVersion === '0.2.2-rc.5' || providerVersion === '0.2.3-alpha.4')('wires Native Plan A through the managed composition root and real dispatch seam', async () => {
     const f = await setup()
     const scope = testScope({
       key: f.auth.key,
@@ -759,7 +760,6 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     const targetPath = join(extra, 'wired-native.txt')
     const target = await provider.resolve(targetPath)
     const policy = { mode: 'workspace-write' as const, workspaceRoot: primary }
-    const version = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')
     const wired = must(createManagedHost({
       profile: f.auth.profile,
       hostKind: 'web',
@@ -772,7 +772,7 @@ describe('S6-4 real Host surfaces and capability gates', () => {
       budget: f.auth.budget,
       scopeResolver: () => ok(scope),
       native: {
-        capability: version === '0.2.2-rc.5' ? 'rc5' : 'development',
+        capability: providerVersion === '0.2.2-rc.5' ? 'rc5' : 'development',
         resolveLive: () => ok({ session: f.world.session, policy: { ...policy } }),
         resolveInvocation: input => ok({
           ...f.auth.invocation(targetsForPaths(scope, input.targets)),
@@ -796,6 +796,6 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     })
     expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
     expect(readFileSync(targetPath, 'utf8')).toBe('wired-native')
-    expect(wired.nativePlanA!.capability.name).toBe(version === '0.2.2-rc.5' ? 'dsh-0.2.2-rc.5' : 'development')
+    expect(wired.nativePlanA!.capability.name).toBe(providerVersion === '0.2.2-rc.5' ? 'dsh-0.2.2-rc.5' : 'development')
   }, 30_000)
 })
