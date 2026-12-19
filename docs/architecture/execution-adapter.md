@@ -55,7 +55,7 @@ date: 2026-12-19
 - **路径与来源。** 每次实际动作从有效根重验；发现 symlink/重解析点、被替换根、越界目标或不一致只读边界时在写入前停止；暂存/清理按本次 dev/ino 记录归属，不跟随替换路径、不递归删除。
 - **结果与重放。** `createIfAbsent` 抢占不覆盖；版本冲突不刷新；移动删源结果未知不报告完整成功、不自动重放/回滚；PRC 启动未知或启动上界收紧返回 `ptc-rebind-required`；`release` 失败保留关联。
 - **品牌与隔离。** Enhanced fs/sandbox 必须同代配对，partial/mismatched 组合返回品牌/配对错误；持久 PTC 外部 owner 不能命中内部 owner，缺少私有 owner 隔离时返回 `variant-unsupported`。
-- **Windows。** root-set ACL 只授交集并拒绝网络/设备路径与嵌套 deny；Full ambient deny 缺少独立 deny runner 时在创建子进程前拒绝；`windows-runner` 在任何未受限 spawn 前失败闭合。
+- **Windows。** root-set ACL 只授交集并拒绝网络/设备路径与嵌套 deny；Full ambient deny 缺少独立 deny runner 时在创建子进程前拒绝；`windows-runner` 在任何未受限 spawn 前失败闭合。[无 broker 检查](../../scripts/ci/check-execution-no-broker.mjs)在独立 Windows 作业传入合法 Full 配置，断言 broker 缺失诊断、退出码 127 与无子进程标记。
 
 ## 兼容性与限制
 

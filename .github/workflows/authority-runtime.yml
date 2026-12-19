@@ -110,6 +110,11 @@ jobs:
           node -p 'JSON.stringify([process.platform,process.arch,process.version])' >> runtime-results/identity.txt
           pnpm exec vitest run tests/engineering/process-lifecycle.spec.ts tests/e2e/authority-process.e2e.ts tests/integration/windows-authority.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/windows.json
           node scripts/ci/check-authority-runtime.mjs
+      - name: Check Windows Full refusal on a clean host without the broker
+        shell: bash
+        run: |
+          pnpm workspace:build
+          node scripts/ci/check-execution-no-broker.mjs | tee runtime-results/no-broker.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
