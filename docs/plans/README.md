@@ -29,6 +29,7 @@ date: 2026-12-19
 - [Stage 5F-D Host & Platform 认证矩阵](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E 工程与制品质量门禁验收规格](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 实施与运行取证计划（5F-F）](./active/2026-12-14-stage-6-implementation-plan.md) · [分支增量登记](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
+- [S6-4 生命周期与装配实施计划（仅 PRE）](./active/2026-12-19-stage-6-lifecycle-plan.md)
 
 active：
 

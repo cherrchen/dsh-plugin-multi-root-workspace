@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-19
-source_sha256: e4e73ebfa2c3c27b4a815de8367a975c2356ad5ac0af1a3c13654e8899607b9f
+source_sha256: 8e1520cb0cecab4bfdcf73e9950074ca31cf627f8edc3581c31358b11335fd2e
 ---
 
 # Plans
@@ -30,6 +30,7 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
+- [S6-4 lifecycle and composition plan (PRE only)](./active/2026-12-19-stage-6-lifecycle-plan.md)
 
 active:
 

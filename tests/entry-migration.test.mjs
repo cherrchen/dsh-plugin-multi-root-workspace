@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -578,4 +579,81 @@ test('rejects detached native observations, skipped platforms and frozen asserti
       assert.ok(validateStageExit({ stagePlan: plan, stage: target }).errors.some(message => message.includes('native observation')))
     }
   }
+})
+
+test('S6-4 plans every lifecycle source against an exported entry and a required test pair', () => {
+  const migration = migrationFile()
+  const plan = stage.stagePlan.stages['S6-4']
+  const rows = migration.mappings.filter(row => row.dueStage === 'S6-4')
+  assert.equal(rows.length, 114)
+  const sources = new Map([
+    ['src/scope.ts', [38, 'distribution', 'bootstrap']],
+    ['src/command.ts', [16, 'hosts', 'commands']],
+    ['src/contract.ts', [14, 'application', 'views']],
+    ['src/compat.ts', [15, 'adapters', 'dsh']],
+    ['src/compat/dsh-version.ts', [11, 'adapters', 'dsh']],
+    ['src/index.ts', [10, 'distribution', 'bootstrap']],
+    ['src/providers.ts', [10, 'distribution', 'bootstrap']],
+  ])
+  for (const [source, [count, pkg, entry]] of sources) {
+    const manifest = JSON.parse(readFileSync(join('packages', pkg, 'package.json'), 'utf8'))
+    const matches = rows.filter(row => row.sourcePath === source)
+    assert.equal(matches.length, count, source)
+    for (const row of matches) {
+      assert.equal(row.targetPackage, manifest.name)
+      assert.equal(row.targetExport, './' + entry)
+      assert.equal(manifest.exports[row.targetExport].import, './lib/' + entry + '.js')
+      assert.equal(row.targetEntry, 'packages/' + pkg + '/src/' + entry + '.ts')
+      assert.ok(plan.requiredEntries.some(([path, file]) => path === row.targetEntry && file === row.targetTestPath))
+      if (row.status === 'pending') {
+        assert.equal(row.migrationCommit, null)
+        assert.equal(row.testNameStatus, 'unresolved')
+      } else assert.equal(row.status, 'migrated')
+    }
+  }
+})
+
+test('S6-4 registration binds frozen assertions and separates live Host obligations before implementation', () => {
+  const plan = stage.stagePlan.stages['S6-4']
+  assert.deepEqual(plan.prerequisites, ['S6-3'])
+  const cases = new Map(caseEntries().map(item => [item.id, item]))
+  const contracts = new Set(plan.requiredEntries.filter(([, file]) => file.startsWith('tests/contracts/')).map(([entry]) => entry))
+  assert.ok(plan.dueAssertions.length >= 14)
+  const associations = new Set()
+  for (const row of plan.dueAssertions) {
+    assert.equal(row.scope, 'shared-logic')
+    assert.ok(contracts.has(row.entry))
+    const assertion = cases.get(row.caseId).verification.assertions[row.ordinal - 1]
+    assert.equal(row.assertionSha256, createHash('sha256').update(JSON.stringify(assertion)).digest('hex'))
+    assert.ok(row.testName.trim())
+    associations.add(row.entry + '\0' + row.testName)
+  }
+  assert.equal(associations.size, plan.dueAssertions.length)
+  const obligations = plan.runtimeObligations
+  for (const id of ['VOR-02', 'VOR-20', 'VOR-22', 'VOR-24']) assert.ok(obligations.some(row => row.id === id))
+  const runtimeNames = new Set()
+  for (const row of obligations) {
+    assert.ok(row.testFile.startsWith('tests/integration/'))
+    assert.ok(plan.requiredEntries.some(([, file]) => row.testFile === file))
+    assert.ok(row.requires.includes('real-process'))
+    assert.ok(row.testNames.length)
+    for (const name of row.testNames) {
+      assert.ok(name.trim())
+      assert.ok(!runtimeNames.has(name))
+      runtimeNames.add(name)
+    }
+  }
+  assert.ok(runtimeNames.size >= 15)
+  const evidence = plan.evidenceRequirements
+  assert.deepEqual(evidence.verificationClasses, ['shared-logic', 'host-runtime'])
+  assert.deepEqual(new Set(evidence.requires), new Set(obligations.flatMap(row => row.requires)))
+  assert.equal(evidence.outputStatus, 'NOT_RUN')
+  assert.equal(evidence.certification, false)
+})
+
+test('S6-4 exit rejects execution-only evidence in place of real Host verification', () => {
+  const plan = structuredClone(stage.stagePlan)
+  plan.stages['S6-4'].evidenceRequirements.verificationClasses = ['shared-logic', 'execution-runtime']
+  const { errors } = validateStageExit({ stagePlan: plan, stage: 'S6-4' })
+  assert.ok(errors.includes('stage S6-4 evidenceRequirements must include host-runtime'))
 })

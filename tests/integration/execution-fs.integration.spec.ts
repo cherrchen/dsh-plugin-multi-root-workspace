@@ -611,3 +611,37 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     expect(readFileSync(second, 'utf8')).toBe('two')
   })
 })
+
+describe('Enhanced primary and stale file guards', () => {
+  it('writes only the primary target under an unavailable registry', async () => {
+    const { provider, primary, extra, fixture, scope } = active!
+    fixture.setScope({ ...scope, authority: 'unavailable' })
+    const target = join(primary, 'created')
+    expect(await provider.writeText({ displayPath: target, content: 'allowed' })).toMatchObject({ ok: true })
+    expect(readFileSync(target, 'utf8')).toBe('allowed')
+    const other = join(extra, 'denied')
+    expect(await provider.writeText({ displayPath: other, content: 'denied' })).toMatchObject({ ok: false })
+    expect(existsSync(other)).toBe(false)
+  })
+
+  it('rejects same-path, missing, non-file and stale moves before publication', async () => {
+    const { provider, primary } = active!
+    const source = join(primary, 'source')
+    const destination = join(primary, 'destination')
+    const directory = join(primary, 'directory')
+    mkdirSync(directory)
+    writeFileSync(source, 'original')
+    for (const [from, to, code] of [
+      [source, source, 'FS_SAME_TARGET'],
+      [destination, source, 'FS_STALE_VERSION'],
+      [directory, destination, 'FS_NOT_REGULAR_FILE'],
+      [source, directory, 'FS_NOT_REGULAR_FILE'],
+    ] as const) {
+      expect(await provider.moveFile({ source: from, destination: to })).toMatchObject({ error: { code } })
+    }
+    expect(await provider.moveFile({ source, destination, options: { expectedSourceVersion: 'stale' } }))
+      .toMatchObject({ error: { code: 'FS_STALE_VERSION' } })
+    expect(readFileSync(source, 'utf8')).toBe('original')
+    expect(existsSync(destination)).toBe(false)
+  })
+})

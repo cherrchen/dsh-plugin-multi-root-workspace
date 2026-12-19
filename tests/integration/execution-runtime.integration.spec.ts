@@ -345,3 +345,49 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
     expect(fixture.authority.state.calls).toHaveLength(0)
   })
 })
+
+describe('Node process host lifecycle', () => {
+  it('preserves direct command arguments, bounds both output streams and reports missing commands', async () => {
+    const session = {}
+    const host = createNodeProcessHost({ maxOutputBytes: 4, sessions: new Map([['live', session]]) })
+    expect(host.sessions.get('live')).toBe(session)
+    expect(host.sandboxPolicy.resolve().workspaceRoot).toBe(process.cwd())
+    const outcome = await host.shell.run({
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write(process.argv[1]);process.stderr.write("error")', 'a b c'],
+    })
+    expect(outcome).toMatchObject({ exitCode: 0, stdout: 'a b ', stderr: 'erro' })
+    expect(() => host.subprocess.spawn({})).toThrow(/argv or command/)
+    const absent = host.subprocess.spawn({ argv: [join(process.cwd(), 'nonexistent-execution-test-command')] })
+    expect((await absent.done).exitCode).toBeNull()
+  })
+
+  it('distinguishes deadline, cancellation and a pre-cancelled terminal', async () => {
+    const host = createNodeProcessHost()
+    const argv = [process.execPath, '-e', 'setTimeout(() => {}, 30000)']
+    const early = host.subprocess.spawnTerminal({ argv, signal: AbortSignal.abort() })
+    expect(early.pid).toBeUndefined()
+    expect(await early.done).toMatchObject({ cancelled: true, exitCode: null })
+    const controller = new AbortController()
+    const child = host.subprocess.spawn({ argv, signal: controller.signal })
+    controller.abort()
+    expect(await child.done).toMatchObject({ cancelled: true })
+    const late = await host.shell.execute({ argv, timeoutMs: 80 })
+    expect(late.timedOut).toBe(true)
+    expect(late.cancelled).toBeUndefined()
+  })
+
+  it('delivers terminal input and collects stdout and stderr until exit', async () => {
+    const host = createNodeProcessHost()
+    const terminal = host.subprocess.spawnTerminal({
+      argv: [process.execPath, '-e', 'process.stdin.once("data", data => { process.stdout.write(data); process.stderr.write("done"); process.stdin.destroy() })'],
+      id: 'test', timeoutMs: 5000,
+    })
+    terminal.write!('value')
+    expect(await terminal.done).toMatchObject({ exitCode: 0, stdout: 'value', stderr: 'done' })
+    expect(terminal.output!()).toBe('valuedone')
+    const streams = terminal.collected as Record<string, { readFrom(): { text: string } }>
+    expect(streams.stdout!.readFrom().text).toBe('value')
+    expect(streams.stderr!.readFrom().text).toBe('done')
+  })
+})

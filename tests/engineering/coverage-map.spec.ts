@@ -39,7 +39,7 @@ describe('workspace coverage map', () => {
     expect(COVERAGE_THRESHOLDS['src/{workspace-files,files-search,contract,command}.ts']).toEqual({ lines: 88, statements: 86, functions: 93, branches: 78 })
     expect(COVERAGE_THRESHOLDS['src/remote/{files-service,files-contract,transfer,exec,tools,manifest,protocol,plane,records}.ts']).toEqual({ lines: 75, statements: 73, functions: 72, branches: 60 })
     expect(COVERAGE_THRESHOLDS['src/client/**/*.{ts,tsx}']).toEqual({ lines: 85, statements: 82, functions: 78, branches: 72 })
-    expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
+    expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts,packages/execution/src/{native,enhanced,runtime,internal/{brand,dialects,errors,file-effects,frame,path,scope,windows-profile}}.ts}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
   })
 
   it('classifies migrated domain and application sources in the core-auth group', () => {
@@ -55,7 +55,7 @@ describe('workspace coverage map', () => {
     const analysis = analyzeCoverageMap({ root })
     expect(analysis.issues).toEqual([])
     const core = analysis.groups.find(group => group.name === 'core-auth')
-    expect(core.glob).toBe('{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts}')
+    expect(core.glob).toBe('{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts,packages/execution/src/{native,enhanced,runtime,internal/{brand,dialects,errors,file-effects,frame,path,scope,windows-profile}}.ts}')
     expect(core.files).toEqual(['packages/application/src/ports.ts', 'packages/domain/src/index.ts', 'src/roots.ts'])
     expect(analysis.classified).toHaveLength(analysis.files.length)
   })
@@ -89,4 +89,19 @@ describe('workspace coverage map', () => {
       expect(core.files).toContain(file)
     }
   })
+})
+
+it('keeps every shared execution module in core-auth and tracks Windows-only runners separately', () => {
+  const map = analyzeCoverageMap()
+  const files = map.files.filter(file => file.startsWith('packages/execution/src/'))
+  const dedicated = [
+    'windows-runner.ts', 'internal/windows-broker.ts', 'internal/windows-deny-preflight.ts',
+    'internal/windows-deny.ts', 'internal/windows-native.ts', 'internal/windows-path-guard.ts',
+  ].map(file => 'packages/execution/src/' + file)
+  const shared = files.filter(file => !dedicated.includes(file))
+  expect(files).toEqual(expect.arrayContaining(dedicated))
+  expect(shared).toContain('packages/execution/src/internal/windows-profile.ts')
+  expect(map.groups.find(group => group.name === 'core-auth').files.filter(file =>
+    file.startsWith('packages/execution/src/'))).toEqual(shared)
+  expect(map.groups.find(group => group.name === 'global').files).toEqual(expect.arrayContaining(files))
 })

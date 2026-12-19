@@ -1525,7 +1525,266 @@
         "title": "生命周期与装配",
         "prerequisites": [
           "S6-3"
-        ]
+        ],
+        "requiredEntries": [
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/lifecycle-composition.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/commands.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "packages/application/src/views.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "packages/adapters/src/dsh.ts",
+            "tests/contracts/lifecycle-composition.spec.ts"
+          ],
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/lifecycle-activation.integration.spec.ts"
+          ],
+          [
+            "packages/distribution/src/launcher.ts",
+            "tests/contracts/lifecycle-activation.spec.ts"
+          ],
+          [
+            "packages/distribution/src/launcher.ts",
+            "tests/integration/lifecycle-activation.integration.spec.ts"
+          ],
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/lifecycle-retirement.integration.spec.ts"
+          ],
+          [
+            "packages/adapters/src/dsh.ts",
+            "tests/integration/lifecycle-composition.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/web.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/desktop.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/tui.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/settings.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ]
+        ],
+        "dueAssertions": [
+          {
+            "caseId": "ACC-LIFE-001",
+            "ordinal": 1,
+            "assertionSha256": "260f97f9423e3a2f81b572b12a115309fdcfc93ce2183690deae5bb3088941a6",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "derives composition health from the live provider pair and generation"
+          },
+          {
+            "caseId": "ACC-LIFE-001",
+            "ordinal": 2,
+            "assertionSha256": "8500db6dac2ce3725aad4e2d2917a56fa076f0c37de59d4a7c2bbd95f94ee14d",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "rejects a foreign filesystem or sandbox before publishing managed entries"
+          },
+          {
+            "caseId": "ACC-LIFE-002",
+            "ordinal": 1,
+            "assertionSha256": "f4d8cce2e25e83532dc7bc01448178c920e887d79f2c9df7b0a82823beece01f",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "keeps requested activation separate from current protection and health"
+          },
+          {
+            "caseId": "ACC-LIFE-002",
+            "ordinal": 3,
+            "assertionSha256": "13db8804d31cd75fe4f45a682e1f983b70c5506b939cdbb645ff5539ee41a255",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "never authorizes a call from cached Ready state"
+          },
+          {
+            "caseId": "ACC-LIFE-003",
+            "ordinal": 1,
+            "assertionSha256": "93448a4a51e794cfa869f187bcfa3dd472f9dff8b7f5b2499797dcbafdcedf95",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "classifies a partial SG-03 pair as invalid even during a pending restart"
+          },
+          {
+            "caseId": "ACC-LIFE-004",
+            "ordinal": 1,
+            "assertionSha256": "3434cc52b7ff79bfae274cf8769582a49baa2871cd9d1e034ff2506f41fa67da",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "preserves clean Native operation without claiming active protection"
+          },
+          {
+            "caseId": "ACC-LIFE-005",
+            "ordinal": 2,
+            "assertionSha256": "52cf1a77128b6707db4f42cbdb56e3266aaa34146a712e9c5aa4c3b5b4490e58",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "distinguishes optional degradation from missing mandatory capabilities"
+          },
+          {
+            "caseId": "ACC-LIFE-021",
+            "ordinal": 1,
+            "assertionSha256": "b6867d803fddd97d560e8316b2515d235526ce9246b1f17521effc2908d3181b",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "invalidates capability evidence on binding and configuration changes"
+          },
+          {
+            "caseId": "ACC-LIFE-021",
+            "ordinal": 2,
+            "assertionSha256": "af811897081722f85afbe88c93c4119a903d3b0cd5e6b07524681cce8414d081",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/dsh.ts",
+            "testName": "rejects previous composition stamps on new calls"
+          },
+          {
+            "caseId": "ACC-CORE-046",
+            "ordinal": 1,
+            "assertionSha256": "5629ca0014a03ddef3e115aa57db5f436657b43d3e79aa5232ee1d175b48571b",
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/launcher.ts",
+            "testName": "cancels only the selected activation intent"
+          },
+          {
+            "caseId": "ACC-CORE-046",
+            "ordinal": 2,
+            "assertionSha256": "2a8dff75c57fe94cb817242a9df6bf964bfd547e056de6f45df46df99fb1a1ef",
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/launcher.ts",
+            "testName": "never returns a consumed startup claim to pending after a crash"
+          },
+          {
+            "caseId": "ACC-CORE-046",
+            "ordinal": 3,
+            "assertionSha256": "c9234f0f4da57756caee8b38e8a4540765618567298370a35e0631ab2abdf3b6",
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/launcher.ts",
+            "testName": "refuses expired activation intents"
+          },
+          {
+            "caseId": "ACC-CORE-062",
+            "ordinal": 2,
+            "assertionSha256": "37bfa52b1a5e61c37a3ac7531155b00a1f414ce2eb76c304d52a4e4199086c84",
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/launcher.ts",
+            "testName": "keeps migration limitations visible after notice dismissal"
+          },
+          {
+            "caseId": "ACC-LIFE-031",
+            "ordinal": 3,
+            "assertionSha256": "6da49ef75f41554d1d925ce459cc5ef16a24c947b1a31c41cf5a1d2d0cefa5ad",
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/launcher.ts",
+            "testName": "requires explicit confirmation when installation continuity is unknown"
+          }
+        ],
+        "runtimeObligations": [
+          {
+            "id": "VOR-02",
+            "area": "运行绑定",
+            "description": "异构 Host、风险域封闭与迟到确认",
+            "testFile": "tests/integration/lifecycle-composition.integration.spec.ts",
+            "testNames": [
+              "keeps independent enforcement bindings across two live Hosts sharing one profile",
+              "rejects new admissions during closing and discards late acknowledgements after takeover",
+              "preserves unrelated domains while overlapping risk domains remain uncertain"
+            ],
+            "requires": [
+              "real-process",
+              "ipc",
+              "sqlite"
+            ]
+          },
+          {
+            "id": "VOR-20",
+            "area": "安装连续性",
+            "description": "区分 LC-1 至 LC-4，卸载重装、清理失败与遗权",
+            "testFile": "tests/integration/lifecycle-retirement.integration.spec.ts",
+            "testNames": [
+              "separates window exit and HMR from explicit uninstall and verifies reverse cleanup",
+              "blocks new calls through controlled handoff and preserves obligations after forced removal",
+              "keeps failed cleanup visible and refuses restoration without a verified uninstall record",
+              "reinstalls inertly without prior grants, proxies, overlays or terminal ownership"
+            ],
+            "requires": [
+              "real-process",
+              "platform-fs",
+              "sqlite"
+            ]
+          },
+          {
+            "id": "VOR-22",
+            "area": "组合健康",
+            "description": "三 Host 状态与真实效果、SG-03 反例及显式冷恢复",
+            "testFile": "tests/integration/lifecycle-hosts.integration.spec.ts",
+            "testNames": [
+              "correlates Web Desktop and TUI state with live Session identity and effective protection",
+              "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
+              "rejects stale projections after revocation and restores access only through a healthy explicit cold start",
+              "checks six capability gates and the final dispatch policy for direct nested queued and background calls"
+            ],
+            "requires": [
+              "real-process",
+              "platform-fs",
+              "ipc"
+            ]
+          },
+          {
+            "id": "VOR-24",
+            "area": "冷启迁移",
+            "description": "单次 claim、旧偏好、一次通知与中断恢复",
+            "testFile": "tests/integration/lifecycle-activation.integration.spec.ts",
+            "testNames": [
+              "allows only one concurrent cold start to consume a matching pending intent",
+              "rejects stale or interrupted claims without replay or success markers",
+              "defaults to Native without preference and preserves existing choices through rollback",
+              "reports migration limits once and keeps them queryable after dismissal"
+            ],
+            "requires": [
+              "real-process",
+              "platform-fs",
+              "sqlite"
+            ]
+          }
+        ],
+        "evidenceRequirements": {
+          "verificationClasses": [
+            "shared-logic",
+            "host-runtime"
+          ],
+          "requires": [
+            "real-process",
+            "ipc",
+            "sqlite",
+            "platform-fs"
+          ],
+          "requiredEvidence": [
+            "identity",
+            "environment",
+            "observation",
+            "negative-path",
+            "retention",
+            "reproduction"
+          ],
+          "outputStatus": "NOT_RUN",
+          "certification": false
+        }
       },
       "S6-5": {
         "title": "业务与远端",

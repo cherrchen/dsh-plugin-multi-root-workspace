@@ -520,6 +520,7 @@ function validateEvidenceRequirements({ plan, stage, targetStageRank, issue }) {
     if (!classes.includes('shared-logic')) issue('stage ' + stage + ' evidenceRequirements must declare shared-logic responsibility')
     if (!classes.some(value => value !== 'shared-logic')) issue('stage ' + stage + ' evidenceRequirements must declare runtime verification classes')
     if (stage === 'S6-2' && !classes.includes('authority-runtime')) issue('stage S6-2 evidenceRequirements must include authority-runtime')
+    if (stage === 'S6-4' && !classes.includes('host-runtime')) issue('stage S6-4 evidenceRequirements must include host-runtime')
   }
   const requires = announced.requires
   if (!uniqueTexts(requires) || requires.some(value => !RUNTIME_REQUIRES.includes(value))) issue('stage ' + stage + ' evidenceRequirements.requires must be unique values from: ' + RUNTIME_REQUIRES.join(', '))

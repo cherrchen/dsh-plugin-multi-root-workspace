@@ -323,3 +323,53 @@ describe('Native Plan A single-call file increment', () => {
     expect(nativeVariantVerdict('some.future.variant').status).toBe('UNVERIFIED')
   })
 })
+
+describe('Native operation argument and denial boundaries', () => {
+  it('delegates approved development methods with their original arguments and a private policy', async () => {
+    const { adapter, provider, basePolicy } = setup()
+    const { target, targetPath } = writeRequest()
+    const signal = new AbortController().signal
+    const common = { target, targetPath, signal, expected: 'basis' }
+    const data = new Uint8Array([1, 2])
+    const edit = { old: 'x', new: 'y' }
+    const hunks = [{ lines: ['-x', '+y'] }]
+    for (const request of [
+      { ...common, method: 'writeBytes', data, tool: 'write' },
+      { ...common, method: 'editText', edit },
+      { ...common, method: 'patchText', hunks },
+    ] as const) {
+      const result = await adapter.mutate(request)
+      expect(result.ok, JSON.stringify(result)).toBe(true)
+    }
+    expect(provider.calls.map(call => call.method)).toEqual(['writeBytes', 'editText', 'patchText'])
+    for (const [index, call] of provider.calls.entries()) {
+      expect(call.args.slice(0, 4)).toEqual([target, [data, edit, hunks][index], 'basis', signal])
+      expect(call.args[4]).not.toBe(basePolicy)
+      expect(call.args[4]).toMatchObject({ additionalWritableRoots: [fixturePaths().extra] })
+    }
+  })
+
+  it('declines unavailable policy and move capabilities before admission', async () => {
+    const provider = fakeNative()
+    const capability = developmentNativeProfile(provider)
+    const unsupported = setup({ provider, capability: { ...capability, supportsPerCallPolicy: false } })
+    expect(await unsupported.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'native-contract-unsupported' } })
+    const move = setup({ provider, capability: { ...capability, supportedMethods: ['moveFile'] } })
+    expect(await move.adapter.mutate({
+      method: 'moveFile', source: {}, destination: {}, sourcePath: 'a', destinationPath: 'b',
+    })).toMatchObject({ error: { code: 'native-contract-unsupported' } })
+    expect(nativeVariantVerdict('grant.deny.full', { sessionMode: 'danger-full-access' }).status).toBe('UNSUPPORTED')
+    expect(unsupported.authority.state.calls).toHaveLength(0)
+    expect(move.authority.state.calls).toHaveLength(0)
+    expect(provider.calls).toHaveLength(0)
+  })
+
+  it('preserves cancellation and session failure without invoking the provider', async () => {
+    const cancelled = setup()
+    expect(await cancelled.adapter.mutate(writeRequest({ signal: AbortSignal.abort() })))
+      .toMatchObject({ error: { code: 'cancelled' } })
+    const stale = setup({ liveOverride: () => fail('session-stale', 'gone') })
+    expect(await stale.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'session-stale' } })
+    expect([...cancelled.provider.calls, ...stale.provider.calls]).toEqual([])
+  })
+})

@@ -97,7 +97,7 @@ S6-3 已完成整改并通过验收，入口基线为 S6-2 正式关闭提交 `d
 
 **原候选验证（修订版见[复核记录](../../reviews/2026-12-19-stage-6-execution-adapter-review.md)）。** `pnpm acceptance:stage-exit --stage S6-3` 本地通过：shared-logic 28/28；运行义务 4/4、26/26 条测试通过；118/118 到期映射与 4/4 新增入口；下游 330 条 pending 映射保持 `NOT_RUN`（S6-4 114、S6-5 175、S6-6 41）。`acceptance:check`、`acceptance:test`（91/91）、`acceptance:evidence`、`acceptance:matrix`、`acceptance:migration`、`typecheck`、`lint`、`workspace:check`、`workspace:build`、`imports:check`、`compat:check`、`resources:check`、`coverage:check`、`test:coverage`（4/4 组，阈值未变）与 `docs:check` 通过。VOR-01/03/05/06/07/23 的本阶段责任按共享逻辑、真实本地文件与进程执行、PTY/PTC 夹具与平台条件观察分别记录；Darwin Seatbelt 正负路径本机通过，Linux bwrap 与 Windows ACL runner 平台测试在本机按平台跳过而在候选提交 `b167b9e9` 的 [同提交 CI run 50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153)（attempt 2，41/41 作业与 `gate` 成功）对应平台车道实际通过。正式运行证据仍为 NOT_RUN（0/287）、`certification: false`。
 
-**S6-4 Readiness（有条件）。** S6-3 已通过整改复验。平台证据、覆盖率边界与装配前提见[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)。S6-4 尚未启动。
+**S6-4 Readiness（有条件）。** S6-3 已通过整改复验。平台证据、覆盖率边界与装配前提见[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)。[S6-4 实施计划](./2026-12-19-stage-6-lifecycle-plan.md)登记了 PRE 整改和退出要求，正式实施尚未启动。
 
 ### 模块职责与并行边界
 
