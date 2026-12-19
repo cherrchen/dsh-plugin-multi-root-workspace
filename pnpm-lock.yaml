@@ -652,6 +652,9 @@ importers:
       clsx:
         specifier: ^2.0.0
         version: 2.1.1
+      execution-patch-reference:
+        specifier: npm:@deepseek-ai/dsh-fs-patch@0.2.3-alpha.4
+        version: '@deepseek-ai/dsh-fs-patch@0.2.3-alpha.4(@deepseek-ai/cordis@4.2.0-alpha.3)'
       fontkit:
         specifier: 2.0.4
         version: 2.0.4

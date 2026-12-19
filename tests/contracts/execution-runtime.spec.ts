@@ -179,10 +179,12 @@ describe('persistent PTC launch bounds and private owner isolation', () => {
       stateLost(owner: object) { stateLost.push(owner) },
       ...hostOverrides,
     }
+    const origin = testInvocation().origin
     const fence = createPtcFence({
       enforcement: fixtureEnforcement.enforcement,
       host,
       resolveInvocation: input => ok(testInvocation({
+        origin,
         tool: input.tool,
         kind: 'write',
         targets: input.spec.stateOwner === undefined ? [] : [{ member: asId('root-a'), components: [] }],
@@ -257,6 +259,8 @@ describe('persistent PTC launch bounds and private owner isolation', () => {
     const gate = deferred<void>()
     const failedHost = {
       runtime: {},
+      supportsPrivateOwnerIsolation: true,
+      async release() {},
       async run(): Promise<never> { throw new Error('start unknown') },
     }
     const authority = createTestAuthority()
@@ -279,6 +283,8 @@ describe('persistent PTC launch bounds and private owner isolation', () => {
       enforcement: pendingEnforcement.enforcement,
       host: {
         runtime: {},
+        supportsPrivateOwnerIsolation: true,
+        async release() {},
         async run() { await gate.promise; return ok('done') },
       },
       resolveInvocation: () => ok(testInvocation()),

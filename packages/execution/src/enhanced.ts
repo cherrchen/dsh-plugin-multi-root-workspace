@@ -52,6 +52,7 @@ import {
 } from './internal/path.ts'
 import {
   createFileEffectEngine,
+  type ApplyHunks,
   type FileEffectEngine,
   type DeleteOutcome,
   type EditOutcome,
@@ -127,6 +128,7 @@ export type FileMutationControl = {
 }
 
 export type EnhancedFileSystemOptions = {
+  readonly applyHunks?: ApplyHunks
   readonly enforcement: ExecutionEnforcement
   readonly resolveInvocation: (input: FileMutationRequest) => Result<Invocation>
   readonly hooks?: FileEffectHooks
@@ -336,6 +338,8 @@ async function runMutation<T>(
     const guard = targetGuard(view.scope, view.admission, platform)
     const engine = createFileEffectEngine({
       guard,
+      signal: budget.signal,
+      ...(options.applyHunks === undefined ? {} : { applyHunks: options.applyHunks }),
       ...(options.hooks === undefined ? {} : { hooks: options.hooks }),
       platform,
       ...(options.maxBasisBytes === undefined ? {} : { maxBasisBytes: options.maxBasisBytes }),

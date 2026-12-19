@@ -6,10 +6,10 @@
  * from the `--upstream-runner` location only.
  *
  * Ambient Full-access deny profiles require the privileged deny-token broker
- * and remain host-supplied; this runner refuses that mode loudly before a
- * child is created rather than spawning unconfined.
+ * and use the independent deny path. No fallback to ambient spawn.
  */
 
+import { runWindowsDenied } from './internal/windows-deny.ts'
 import { closeSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -28,7 +28,7 @@ export async function runWindowsRunner(input: readonly string[]): Promise<number
   if (separator < 0 || raw[separator + 1] === undefined) throw new Error('missing command after --')
   const profile = parseWindowsProfile(raw.slice(0, separator), true)
   if (profile.mode === 'danger-full-access') {
-    throw new Error('Windows ambient deny-token runner is not available in this build; refusing to spawn unconfined')
+    return await runWindowsDenied(profile.upstreamRunner!, profile.deniedRoots, raw.slice(separator + 1), profile.protectedHome)
   }
   const roots = profile.mode === 'read-only'
     ? [...new Set(profile.additionalRoots)]

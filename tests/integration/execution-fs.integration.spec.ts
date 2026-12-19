@@ -1,3 +1,4 @@
+import { applyHunks } from 'execution-patch-reference'
 import {
   existsSync,
   mkdirSync,
@@ -57,7 +58,7 @@ function absentIntent(): FileIntent {
   return { unit: 'absent', anchor: 'a'.repeat(64) as Hash, guard: { kind: 'createIfAbsent' } }
 }
 
-function makeFixture(options: { hooks?: FileEffectHooks; protectedHome?: boolean; authorityUnavailable?: boolean } = {}): Fixture {
+function makeFixture(options: { maxBasisBytes?: number; hooks?: FileEffectHooks; protectedHome?: boolean; authorityUnavailable?: boolean } = {}): Fixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-exec-fs-')))
   const primary = join(base, 'primary')
   const extra = join(base, 'extra')
@@ -83,6 +84,8 @@ function makeFixture(options: { hooks?: FileEffectHooks; protectedHome?: boolean
   const authority = createTestAuthority()
   const fixture = createFixtureEnforcement(authority, scope)
   const provider = createEnhancedFileSystem({
+    applyHunks,
+    ...(options.maxBasisBytes === undefined ? {} : { maxBasisBytes: options.maxBasisBytes }),
     enforcement: fixture.enforcement,
     resolveInvocation: (request: FileMutationRequest) => {
       const readOnlyTool = ['read', 'list', 'stat', 'metadata'].includes(request.tool)
@@ -121,7 +124,7 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     expect(result.value.before).toBeNull()
     expect(result.value.residue).toEqual([])
     expect(readFileSync(target, 'utf8')).toBe('fresh content')
-    expect(readdirSync(join(fixture.extra, 'nested', 'deep')).filter(name => name.includes('.stage'))).toEqual([])
+    expect(readdirSync(join(fixture.extra, 'nested', 'deep')).filter(name => name.endsWith('.mrw-stage'))).toEqual([])
   })
 
   it('rejects createIfAbsent conflicts without overwriting and preserves FS_NOT_OBSERVED', async () => {
@@ -171,6 +174,56 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     })
     expect(stalePatch.ok).toBe(false)
     if (!stalePatch.ok) expect(stalePatch.error.code).toBe('FS_STALE_VERSION')
+  })
+
+  it('honors patch anchors and EOF on moves and preserves the source basis', async () => {
+    const { provider, extra } = active!
+    const source = join(extra, 'original.txt')
+    const destination = join(extra, 'updated.txt')
+    const original = 'same\ncontext\nsame\n'
+    writeFileSync(source, original)
+    const hunk = { lineNumber: 1, context: 'context', oldLines: ['same'], newLines: ['last'], isEndOfFile: true }
+    const mismatch = await provider.patchText({ displayPath: source, hunks: [{ ...hunk, context: 'missing' }] })
+    expect(mismatch).toMatchObject({ ok: false, error: { code: 'FS_PATCH_MISMATCH' } })
+    expect(readFileSync(source, 'utf8')).toBe(original)
+    const moved = await provider.moveFile({ source, destination, options: { hunks: [hunk] } })
+    expect(moved).toMatchObject({ ok: true, value: { sourceBefore: original, sourceDeleted: true } })
+    expect(readFileSync(destination, 'utf8')).toBe('same\ncontext\nlast\n')
+  })
+
+  it('honors the caller signal until move publication', async () => {
+    const controller = new AbortController()
+    const fixture = makeFixture({ hooks: { beforePublish: () => controller.abort() } })
+    try {
+      const source = join(fixture.extra, 'source.txt')
+      const destination = join(fixture.extra, 'destination.txt')
+      writeFileSync(source, 'keep')
+      const result = await fixture.provider.moveFile({ source, destination }, { signal: controller.signal })
+      expect(result.ok).toBe(false)
+      expect(readFileSync(source, 'utf8')).toBe('keep')
+      expect(readdirSync(fixture.extra)).toEqual(['source.txt'])
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('bounds diff presentation without rejecting a larger move or binary overwrite', async () => {
+    const fixture = makeFixture({ maxBasisBytes: 4 })
+    try {
+      const source = join(fixture.extra, 'source.txt')
+      const destination = join(fixture.extra, 'destination.txt')
+      writeFileSync(source, '12345')
+      const moved = await fixture.provider.moveFile({ source, destination })
+      expect(moved).toMatchObject({ ok: true, value: { sourceBefore: null, sourceDeleted: true } })
+      expect(readFileSync(destination, 'utf8')).toBe('12345')
+      for (const before of ['1234', 'a\0b', 'ab']) {
+        writeFileSync(destination, before)
+        const write = await fixture.provider.writeText({ displayPath: destination, content: 'x' })
+        expect(write).toMatchObject({ ok: true, value: { before: before === 'ab' ? 'ab' : null } })
+      }
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
   })
 
   it('publishes a move destination and revalidates the source before deletion', async () => {
@@ -403,7 +456,6 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     const controller = new AbortController()
     const fixture = makeFixture({
       hooks: {
-        signal: controller.signal,
         beforePublish() {
           controller.abort()
         },
@@ -411,11 +463,11 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     })
     try {
       const target = join(fixture.extra, 'cancelled.txt')
-      const result = await fixture.provider.writeText({ displayPath: target, content: 'never', intent: absentIntent() })
+      const result = await fixture.provider.writeText({ displayPath: target, content: 'never', intent: absentIntent() }, { signal: controller.signal })
       expect(result.ok).toBe(false)
       if (!result.ok) expect(result.error.code).toBe('FS_ABORTED')
       expect(existsSync(target)).toBe(false)
-      expect(readdirSync(fixture.extra).filter(name => name.includes('.stage'))).toEqual([])
+      expect(readdirSync(fixture.extra).filter(name => name.endsWith('.mrw-stage'))).toEqual([])
     } finally {
       rmSync(fixture.base, { recursive: true, force: true })
     }

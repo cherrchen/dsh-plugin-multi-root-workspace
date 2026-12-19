@@ -8,6 +8,7 @@
  * call enters again. Detached continuations inherit only an expired frame.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
@@ -290,6 +291,13 @@ export type PtcRunSpec = {
 }
 
 export type PtcLaunchBound = Readonly<{
+  readonly origin: Invocation['origin']
+  readonly env: Invocation['env']
+  readonly stamps: Admission['stamps']
+  readonly policy: Invocation['policy']
+  readonly limits: Invocation['limits']
+  readonly tool: string
+  readonly tempRoots: readonly string[]
   readonly key: ExecutionScope['key']
   readonly primaryRoot: string
   readonly sessionMode: ExecutionScope['sessionMode']
@@ -336,11 +344,17 @@ export type PtcReleaseResult = Readonly<{
   stateLost?: boolean
 }>
 
+type PtcBinding = Readonly<Pick<PtcRecord, 'externalOwner' | 'pending' | 'uncertain'>>
+
+function bindingView({ externalOwner, pending, uncertain }: PtcRecord): PtcBinding {
+  return { externalOwner, pending, uncertain }
+}
+
 export interface PtcFence {
   run(spec: PtcRunSpec, run?: PtcHost['run']): Promise<Result<unknown>>
   release(externalOwner: object): Promise<Result<PtcReleaseResult>>
-  binding(externalOwner: object): PtcRecord | undefined
-  list(): readonly PtcRecord[]
+  binding(externalOwner: object): PtcBinding | undefined
+  list(): readonly PtcBinding[]
 }
 
 export type ProcessFenceOptions = {
@@ -539,7 +553,21 @@ function createPtyFence(options: ProcessFenceOptions): { fence: PtyFence; open: 
       exited: false,
     }
     records.set(input.id, record)
-    if (input.result !== null && typeof input.result === 'object') resultIds.set(input.result, input.id)
+    if (input.result !== null && typeof input.result === 'object') {
+      const handle = input.result
+      resultIds.set(handle, input.id)
+      const done = (handle as { done?: Promise<unknown> }).done
+      if (done !== undefined && typeof done.then === 'function') {
+        const detach = () => {
+          if (records.get(input.id) === record) {
+            record.exited = true
+            records.delete(input.id)
+          }
+          if (resultIds.get(handle) === input.id) resultIds.delete(handle)
+        }
+        void done.then(detach, detach)
+      }
+    }
   }
 
   const fence: PtyFence = {
@@ -588,8 +616,15 @@ function createPtyFence(options: ProcessFenceOptions): { fence: PtyFence; open: 
   return { fence, open }
 }
 
-function launchBound(scope: ExecutionScope, invocation: Invocation): PtcLaunchBound {
-  return {
+function launchBound(scope: ExecutionScope, invocation: Invocation, admission: Admission): PtcLaunchBound {
+  return structuredClone({
+    origin: invocation.origin,
+    env: invocation.env,
+    stamps: admission.stamps,
+    policy: invocation.policy,
+    limits: invocation.limits,
+    tool: invocation.tool,
+    tempRoots: [...(scope.tempRoots ?? [])].sort(),
     key: scope.key,
     primaryRoot: scope.primaryRoot,
     sessionMode: scope.sessionMode,
@@ -600,27 +635,7 @@ function launchBound(scope: ExecutionScope, invocation: Invocation): PtcLaunchBo
     ...(scope.protectedHome === undefined ? {} : { protectedHome: scope.protectedHome }),
     platform: scope.platform,
     ...(invocation.approval === undefined ? {} : { approval: invocation.approval }),
-  }
-}
-
-function sameBound(left: PtcLaunchBound, right: PtcLaunchBound): boolean {
-  return left.key.store === right.key.store
-    && left.key.primarySpelling === right.key.primarySpelling
-    && left.primaryRoot === right.primaryRoot
-    && left.sessionMode === right.sessionMode
-    && left.mode === right.mode
-    && left.platform === right.platform
-    && left.protectedHome === right.protectedHome
-    && left.approval === right.approval
-    && left.writableRoots.length === right.writableRoots.length
-    && left.writableRoots.every((root, index) => root === right.writableRoots[index])
-    && left.deniedRoots.length === right.deniedRoots.length
-    && left.deniedRoots.every((root, index) => root === right.deniedRoots[index])
-    && left.roots.length === right.roots.length
-    && left.roots.every((root, index) => {
-      const other = right.roots[index]
-      return other !== undefined && root.id === other.id && root.path === other.path && root.access === other.access
-    })
+  })
 }
 
 function buildPtcFence(options: PtcFenceOptions): PtcFence {
@@ -645,7 +660,10 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       return ok(result)
     }
     const externalOwner = spec.stateOwner as object
-    if (host.supportsPrivateOwnerIsolation === false) {
+    if (view.invocation.approval !== undefined || view.scope.escalation !== undefined) {
+      return fail('ptc-rebind-required', 'a persistent PTC environment cannot be launched under a one-shot approval')
+    }
+    if (host.supportsPrivateOwnerIsolation !== true || typeof host.release !== 'function') {
       return fail('variant-unsupported', 'persistent PTC requires a runtime that accepts a private internal owner object')
     }
     let map = bindings.get(host.runtime)
@@ -654,7 +672,7 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       bindings.set(host.runtime, map)
     }
     const existing = map.get(externalOwner)
-    const bound = launchBound(view.scope, view.invocation)
+    const bound = launchBound(view.scope, view.invocation, view.admission)
     if (existing !== undefined) {
       if (existing.pending > 0) {
         return fail('ptc-rebind-required', 'persistent PTC environment has an unfinished run; wait for it or release it explicitly')
@@ -662,12 +680,12 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       if (existing.uncertain) {
         return fail('ptc-rebind-required', 'persistent PTC environment has unknown cached state; release and rebuild it explicitly')
       }
-      if (!sameBound(existing.bound, bound)) {
+      if (!isDeepStrictEqual(existing.bound, bound)) {
         return fail('ptc-rebind-required', 'the new run exceeds or narrows the persistent PTC launch bound; release and rebuild explicitly')
       }
       existing.pending += 1
       try {
-        const result = await runImpl(spec, existing.internalOwner, {
+        const result = await runImpl({ ...spec, stateOwner: existing.internalOwner }, existing.internalOwner, {
           invocation: view.invocation,
           admission: view.admission,
           scope: view.scope,
@@ -680,9 +698,6 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       } finally {
         existing.pending -= 1
       }
-    }
-    if (view.invocation.approval !== undefined) {
-      return fail('ptc-rebind-required', 'a persistent PTC environment cannot be launched under a one-shot approval')
     }
     const internalOwner = {}
     const record: PtcRecord = {
@@ -697,7 +712,7 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
     map.set(externalOwner, record)
     all.add(record)
     try {
-      const result = await runImpl(spec, internalOwner, {
+      const result = await runImpl({ ...spec, stateOwner: internalOwner }, internalOwner, {
         invocation: view.invocation,
         admission: view.admission,
         scope: view.scope,
@@ -734,11 +749,15 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       if (record.pending > 0) {
         return fail('ptc-rebind-required', 'cannot release a persistent PTC environment while a run is still in flight')
       }
+      if (host.release === undefined) return fail('ptc-release-failed', 'runtime release is unavailable')
+      record.pending += 1
       try {
-        await host.release?.(record.internalOwner)
+        await host.release(record.internalOwner)
       } catch (error) {
         record.uncertain = true
         return fail('ptc-release-failed', errorMessage(error))
+      } finally {
+        record.pending -= 1
       }
       map?.delete(externalOwner)
       all.delete(record)
@@ -755,11 +774,11 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
     },
     binding(externalOwner) {
       for (const record of all) {
-        if (record.externalOwner === externalOwner && record.runtime === options.host.runtime) return record
+        if (record.externalOwner === externalOwner && record.runtime === options.host.runtime) return bindingView(record)
       }
       return undefined
     },
-    list: () => [...all],
+    list: () => [...all].map(bindingView),
   }
 }
 
@@ -952,15 +971,30 @@ export function createProcessFence(options: ProcessFenceOptions): ProcessFence {
 
   const wrapPtcRuntime = (target: Record<string, unknown>, key: string): () => void => {
     if (typeof target[key] !== 'function') return () => undefined
-    return wrapMethod(target, key, originalFn => async function (this: unknown, ...args: unknown[]) {
+    const restoreRun = wrapMethod(target, key, originalFn => async function (this: unknown, ...args: unknown[]) {
       const spec = (args[0] ?? {}) as PtcRunSpec
-      const result = await ptc.run(spec, async (runSpec, internalOwner, context) => {
-        const input = internalOwner === undefined ? runSpec : { ...runSpec, internalOwner }
-        return await originalFn.call(this, input, context)
-      })
+      if (spec.stateOwner !== undefined && (target !== options.ptcHost?.runtime || this !== target)) {
+        throw new ExecutionError('ptc-rebind-required', 'persistent PTC runtime identity changed')
+      }
+      const result = await ptc.run(spec, async runSpec => await originalFn.call(this, runSpec, ...args.slice(1)))
       if (!result.ok) throwDenial(result.error)
       return result.value
     })
+    if (target !== options.ptcHost?.runtime || typeof target.release !== 'function') return restoreRun
+    try {
+      const restoreRelease = wrapMethod(target, 'release', original => async function (this: unknown, ...args: unknown[]) {
+        const owner = args[0]
+        if (this !== target || !owner || typeof owner !== 'object' || ptc.binding(owner) === undefined) {
+          return await original.apply(this, args)
+        }
+        const result = await ptc.release(owner)
+        if (!result.ok) throwDenial(result.error)
+      })
+      return () => { restoreRelease(); restoreRun() }
+    } catch (error) {
+      restoreRun()
+      throw error
+    }
   }
 
   return {

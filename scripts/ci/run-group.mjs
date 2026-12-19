@@ -115,6 +115,8 @@ async function verify(version) {
     if (full) await step('typecheck', 'pnpm', ['typecheck'])
     if (full && jointRelease) await step('auto-review-fork', 'pnpm', ['auto-review:fork'])
     await step('build', 'pnpm', ['build'])
+    const executionTarget = version === pin || version === '0.2.2-rc.5'
+    if (windows && executionTarget) await step('execution-build', 'pnpm', ['workspace:build'])
     // The license inventory describes the published tarball, which is built
     // from the development pin. Other supported releases bundle different DSH
     // package versions and are not release inputs.
@@ -154,6 +156,19 @@ async function verify(version) {
     aggregateTestReports([report])
     if (report.complete !== true) throw new Error('Vitest report is incomplete')
     if (report.cases.some(item => item.state === 'failed' || item.state === 'pending')) throw new Error('Vitest reported failed or pending cases')
+    if (executionTarget && (process.platform !== 'linux' || os === 'ubuntu-22.04' || record.dialects.includes('bwrap'))) {
+      const registry = JSON.parse(readFileSync(join(cwd, 'scripts/acceptance/stage-6.json'), 'utf8'))
+      const observations = registry.stagePlan.stages['S6-3'].nativeObservations
+        .filter(item => item.platforms.includes(process.platform))
+      for (const observation of observations) {
+        const matches = report.cases.filter(item =>
+          item.file.replaceAll('\\', '/') === observation.testFile && item.name.endsWith(observation.title))
+        if (matches.length !== 1 || matches[0].state !== 'passed') {
+          throw new Error('Missing or unsuccessful native execution observation: ' + observation.title)
+        }
+        console.log(`[${prefix}] execution observation passed: ${observation.title}`)
+      }
+    }
     await step('smoke-compose', 'pnpm', ['smoke:compose'])
     await step('smoke-behavior', 'pnpm', ['smoke:behavior'])
     await step('smoke-journey', 'pnpm', ['smoke:journey'])

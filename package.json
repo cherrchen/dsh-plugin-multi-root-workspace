@@ -314,6 +314,7 @@
     }
   },
   "devDependencies": {
+    "execution-patch-reference": "npm:@deepseek-ai/dsh-fs-patch@0.2.3-alpha.4",
     "@deepseek-ai/cordis": "4.2.0-alpha.3",
     "@deepseek-ai/dsh": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",

@@ -67,7 +67,13 @@ export type TargetGuard = (displayPath: string, action: 'write' | 'source' | 'de
   readonly root?: string
 }>
 
+export type ApplyHunks = (content: string, hunks: readonly PatchHunkLike[]) =>
+  | { ok: true; after: string }
+  | { ok: false; failure: { hunkLineNumber: number; stage: 'context' | 'oldLines' } }
+
 export type FileEffectContext = Readonly<{
+  readonly applyHunks?: ApplyHunks
+  readonly signal?: AbortSignal
   readonly guard: TargetGuard
   readonly hooks?: FileEffectHooks
   readonly platform?: Platform
@@ -103,6 +109,7 @@ export type MoveOutcome = {
   readonly version: string
   readonly before: string | null
   readonly path: string
+  readonly sourceBefore: string | null
   readonly sourceDeleted: boolean
   readonly status: MoveStatus
   readonly sourceFailure?: Readonly<{ code: string; message: string }>
@@ -182,7 +189,7 @@ function detectCrlf(text: string): boolean {
 }
 
 function decodeText(bytes: Buffer, verb: string, path: string): string {
-  if (bytes.subarray(0, 8192).includes(0)) {
+  if (bytes.includes(0)) {
     throw new FsExecutionError('FS_NOT_TEXT', `cannot ${verb} "${path}": binary content`)
   }
   try {
@@ -208,30 +215,12 @@ function literalEdit(content: string, edit: FsEditRequest, displayPath: string):
   return content.split(oldString).join(normalizeText(edit.newString))
 }
 
-function applyHunks(content: string, hunks: readonly PatchHunkLike[], displayPath: string): string {
-  let text = content
-  for (const hunk of hunks) {
-    const oldLines = hunk.oldLines.map(line => normalizeText(line))
-    const newLines = hunk.newLines.map(line => normalizeText(line))
-    if (oldLines.length === 0) {
-      // Pure insertion anchored by context or at the start.
-      const anchor = hunk.context === undefined ? '' : normalizeText(hunk.context)
-      const at = anchor.length === 0 ? 0 : text.indexOf(anchor)
-      if (anchor.length > 0 && at < 0) {
-        throw new FsExecutionError('FS_PATCH_MISMATCH', `cannot patch "${displayPath}": hunk at patch line ${hunk.lineNumber} (context) does not match`, { hunkLineNumber: hunk.lineNumber, stage: 'context' })
-      }
-      const insertAt = at < 0 ? 0 : at + anchor.length
-      text = text.slice(0, insertAt) + newLines.join('\n') + (newLines.length > 0 && insertAt < text.length && !text.slice(insertAt).startsWith('\n') ? '\n' : '') + text.slice(insertAt)
-      continue
-    }
-    const oldBlock = oldLines.join('\n')
-    const next = text.indexOf(oldBlock)
-    if (next < 0) {
-      throw new FsExecutionError('FS_PATCH_MISMATCH', `cannot patch "${displayPath}": hunk at patch line ${hunk.lineNumber} (oldLines) does not match`, { hunkLineNumber: hunk.lineNumber, stage: 'oldLines' })
-    }
-    text = text.slice(0, next) + newLines.join('\n') + text.slice(next + oldBlock.length)
-  }
-  return text
+function patchedText(apply: ApplyHunks | undefined, content: string, hunks: readonly PatchHunkLike[], displayPath: string): string {
+  if (apply === undefined) throw new FsExecutionError('native-contract-unsupported', 'the public DSH patch algorithm is unavailable')
+  const result = apply(content, hunks)
+  if (result.ok) return result.after
+  const { hunkLineNumber, stage } = result.failure
+  throw new FsExecutionError('FS_PATCH_MISMATCH', `cannot patch "${displayPath}": hunk at patch line ${hunkLineNumber} (${stage}) does not match`, { hunkLineNumber, stage })
 }
 
 async function syncDirectory(path: string): Promise<void> {
@@ -261,8 +250,8 @@ async function writeStagedFile(
     const dirInfo = await lstatOrNull(stagingDir)
     if (dirInfo !== null) ledger.created.push({ path: stagingDir, dev: dirInfo.dev, ino: dirInfo.ino, directory: true })
     handle = await open(tempPath, 'wx', 0o600)
-    const tempInfo = await lstatOrNull(tempPath)
-    if (tempInfo !== null) ledger.created.push({ path: tempPath, dev: tempInfo.dev, ino: tempInfo.ino, directory: false })
+    const tempInfo = await handle.stat({ bigint: true })
+    ledger.created.push({ path: tempPath, dev: tempInfo.dev, ino: tempInfo.ino, directory: false })
     await handle.chmod(0o600)
     await handle.writeFile(content, typeof content === 'string' ? { encoding: 'utf8' } : {})
     await handle.sync()
@@ -334,6 +323,7 @@ export class FileEffectEngine {
   }
 
   private abort(verb: string): void {
+    abortIfNeeded(this.context.signal, verb)
     abortIfNeeded(this.hooks()?.signal, verb)
   }
 
@@ -378,10 +368,9 @@ export class FileEffectEngine {
     displayPath: string,
     content: string | Uint8Array,
     mode: number | undefined,
-    options: { createIfAbsent?: boolean; existingDestination?: boolean; cancellable?: boolean } = {},
+    options: { createIfAbsent?: boolean; existingDestination?: boolean; kind?: 'write' | 'move' } = {},
   ): Promise<void> {
-    const cancellable = options.cancellable ?? true
-    const check = (): void => { if (cancellable) this.abort('write') }
+    const check = (): void => this.abort(options.kind ?? 'write')
     check()
     await this.ensureParents(path)
     const checked = await this.context.guard(displayPath, 'write')
@@ -393,9 +382,20 @@ export class FileEffectEngine {
     try {
       await writeStagedFile(stagingDir, tempPath, content, mode ?? 0o644, this.ledger)
       await this.hooks()?.inspectTemp?.({ stagingDir, tempPath })
-      if (mode !== undefined) await chmod(tempPath, mode)
       check()
-      await this.hooks()?.beforePublish?.(canonical, 'write')
+      await this.hooks()?.beforePublish?.(canonical, options.kind ?? 'write')
+      const finalTarget = await this.context.guard(displayPath, 'write')
+      if (finalTarget.canonical !== canonical || canonical !== path) {
+        throw new FsExecutionError('FS_STALE_VERSION', 'publication target changed during staging')
+      }
+      for (const entry of [stagingDir, tempPath]) {
+        const owned = this.ledger.created.find(record => record.path === entry)
+        const info = await lstatOrNull(entry)
+        if (!owned || !info || owned.dev !== info.dev || owned.ino !== info.ino
+          || (owned.directory ? !info.isDirectory() : !info.isFile())) {
+          throw new FsExecutionError('FS_STALE_VERSION', 'staging identity changed before publication')
+        }
+      }
       // Last cancellable checkpoint before publication.
       check()
       if (options.createIfAbsent === true) {
@@ -460,6 +460,36 @@ export class FileEffectEngine {
     }
   }
 
+  // Diff presentation is optional. Bound the read on the opened file, even
+  // when the path has changed since the original observation.
+  private async diffBasis(path: string): Promise<string | null> {
+    const limit = this.context.maxBasisBytes ?? 10 * 1024 * 1024
+    this.abort('read')
+    try {
+      const handle = await open(path, 'r')
+      try {
+        const info = await handle.stat()
+        if (!info.isFile() || info.size >= limit) return null
+        const bytes = Buffer.alloc(info.size + 1)
+        let offset = 0
+        while (offset < bytes.length) {
+          this.abort('read')
+          const count = Math.min(65536, bytes.length - offset)
+          const result = await handle.read(bytes, offset, count, offset)
+          if (result.bytesRead === 0) break
+          offset += result.bytesRead
+        }
+        if (offset !== info.size) return null
+        return normalizeText(decodeText(bytes.subarray(0, offset), 'read', path))
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      this.abort('read')
+      return null
+    }
+  }
+
   private async readForEdit(path: string, displayPath: string, verb: string): Promise<{ content: string; crlf: boolean }> {
     let bytes: Buffer
     try {
@@ -467,9 +497,7 @@ export class FileEffectEngine {
     } catch (error) {
       throw classifyFsError(verb, displayPath, error)
     }
-    if (bytes.length > (this.context.maxBasisBytes ?? 10 * 1024 * 1024)) {
-      throw new FsExecutionError('FS_TOO_LARGE', `cannot ${verb} "${displayPath}": file is too large`)
-    }
+    this.abort(verb)
     const text = decodeText(bytes, verb, displayPath)
     const crlf = detectCrlf(text)
     return { content: normalizeText(text), crlf }
@@ -508,7 +536,7 @@ export class FileEffectEngine {
       this.checkExpectedVersion(existing, expected, displayPath, 'write', true)
     }
     const before = existing !== null && typeof content === 'string' && Buffer.byteLength(content, 'utf8') < (this.context.maxBasisBytes ?? 10 * 1024 * 1024)
-      ? normalizeText(decodeText(await readFile(checked.canonical), 'write', displayPath))
+      ? await this.diffBasis(checked.canonical)
       : null
     await this.publish(checked.canonical, displayPath, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
       createIfAbsent: expected?.guard.kind === 'createIfAbsent',
@@ -547,7 +575,7 @@ export class FileEffectEngine {
       throw new FsExecutionError('FS_STALE_VERSION', `cannot patch "${displayPath}": file changed since it was read`)
     }
     const { content, crlf } = await this.readForEdit(path, displayPath, 'patch')
-    const after = hunks === undefined ? content : applyHunks(content, hunks, displayPath)
+    const after = hunks === undefined ? content : patchedText(this.context.applyHunks, content, hunks, displayPath)
     const stored = restoreCrlf(after, crlf)
     await this.publish(path, displayPath, stored, Number(info.mode & 0o777n))
     const written = await lstatOrNull(path)
@@ -561,9 +589,7 @@ export class FileEffectEngine {
     if (expectedVersion !== undefined && versionOf(info) !== expectedVersion) {
       throw new FsExecutionError('FS_STALE_VERSION', `cannot delete "${displayPath}": file changed since it was read`)
     }
-    const before = info.size < BigInt(this.context.maxBasisBytes ?? 10 * 1024 * 1024)
-      ? (() => { try { return decodeText(readFileSync(path), 'delete', displayPath) } catch { return null } })()
-      : null
+    const before = await this.diffBasis(path)
     await this.hooks()?.inspectBeforeMutation?.(path)
     this.abort('delete')
     const checked = await this.context.guard(displayPath, 'source')
@@ -610,23 +636,24 @@ export class FileEffectEngine {
       this.checkExpectedVersion(destInfo, options.expectedDestination, destinationDisplay, 'move', true)
     }
     const loaded = await this.readForEdit(sourceChecked.canonical, sourceDisplay, 'move')
-    const patched = options.hunks === undefined ? loaded.content : applyHunks(loaded.content, options.hunks, sourceDisplay)
+    const sourceBefore = Buffer.byteLength(loaded.content, 'utf8') < (this.context.maxBasisBytes ?? 10 * 1024 * 1024) ? loaded.content : null
+    const patched = options.hunks === undefined ? loaded.content : patchedText(this.context.applyHunks, loaded.content, options.hunks, sourceDisplay)
     const stored = restoreCrlf(patched, loaded.crlf)
     const before = destInfo !== null && Buffer.byteLength(stored, 'utf8') < (this.context.maxBasisBytes ?? 10 * 1024 * 1024)
-      ? (() => { try { return normalizeText(decodeText(readFileSync(destChecked.canonical), 'move', destinationDisplay)) } catch { return null } })()
+      ? await this.diffBasis(destChecked.canonical)
       : null
     await this.hooks()?.inspectBeforeMutation?.(sourceChecked.canonical)
     this.abort('move')
-    // After this checkpoint both effects complete and are reported; a source
-    // conflict leaves the published destination and keeps the source.
+    // Publication owns the last cancellation check. Finish source handling once published.
     await this.publish(destChecked.canonical, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
       createIfAbsent: options.expectedDestination?.guard.kind === 'createIfAbsent',
       existingDestination: destInfo !== null,
-      cancellable: false,
+      kind: 'move',
     })
     const published = await lstatOrNull(destChecked.canonical)
     if (published === null) {
       return {
+        sourceBefore,
         operation: destInfo === null ? 'create' : 'update',
         version: '',
         before,
@@ -644,6 +671,7 @@ export class FileEffectEngine {
       const current = await statOrNull(rechecked)
       if (current === null || current.dev !== sourceInfo.dev || current.ino !== sourceInfo.ino || versionOf(current) !== versionOf(sourceInfo)) {
         return {
+          sourceBefore,
           operation: destInfo === null ? 'create' : 'update',
           version: versionOf(published),
           before,
@@ -656,6 +684,7 @@ export class FileEffectEngine {
       }
     } catch (error) {
       return {
+        sourceBefore,
         operation: destInfo === null ? 'create' : 'update',
         version: versionOf(published),
         before,
@@ -668,6 +697,7 @@ export class FileEffectEngine {
     }
     if (rechecked !== sourceChecked.canonical) {
       return {
+        sourceBefore,
         operation: destInfo === null ? 'create' : 'update',
         version: versionOf(published),
         before,
@@ -684,6 +714,7 @@ export class FileEffectEngine {
       const stillThere = await lstatOrNull(rechecked)
       if (stillThere !== null) {
         return {
+          sourceBefore,
           operation: destInfo === null ? 'create' : 'update',
           version: versionOf(published),
           before,
@@ -696,6 +727,7 @@ export class FileEffectEngine {
       }
       await syncDirectory(dirname(rechecked))
       return {
+        sourceBefore,
         operation: destInfo === null ? 'create' : 'update',
         version: versionOf(published),
         before,
@@ -708,6 +740,7 @@ export class FileEffectEngine {
       const code = (error as NodeJS.ErrnoException).code
       if (code === 'UNKNOWN' || code === 'EUNKNOWN' || error instanceof ExecutionError && error.code === 'outcome-unknown') {
         return {
+          sourceBefore,
           operation: destInfo === null ? 'create' : 'update',
           version: versionOf(published),
           before,
@@ -719,6 +752,7 @@ export class FileEffectEngine {
         }
       }
       return {
+        sourceBefore,
         operation: destInfo === null ? 'create' : 'update',
         version: versionOf(published),
         before,

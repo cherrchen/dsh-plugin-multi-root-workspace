@@ -9,10 +9,16 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { Context, symbols } from '@deepseek-ai/cordis'
+import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
+import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
+import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Platform } from '@dsh-plugin-multi-root-workspace/domain'
 import {
   createNativePlanA,
@@ -38,7 +44,7 @@ const platform: Platform = process.platform === 'win32' ? 'win32' : process.plat
 
 type NativeCall = { method: string; args: readonly unknown[]; policy: SandboxPolicy }
 
-class RealNativeProvider {
+class FixtureNativeProvider {
   readonly calls: NativeCall[] = []
   readonly registrations: string[] = []
   readonly nestedTargets: string[] = []
@@ -152,7 +158,7 @@ type Fixture = {
   origin: ReturnType<typeof testOrigin>
   authority: TestAuthority
   fixture: FixtureEnforcement
-  provider: RealNativeProvider
+  provider: FixtureNativeProvider
   basePolicy: SandboxPolicy
   adapter: ReturnType<typeof createNativePlanA>
   liveSession: { id: string }
@@ -175,7 +181,7 @@ function makeFixture(options: { rc5?: boolean; withNested?: boolean } = {}): Fix
   })
   const authority = createTestAuthority()
   const fixture = createFixtureEnforcement(authority, scope)
-  const provider = new RealNativeProvider()
+  const provider = new FixtureNativeProvider()
   const basePolicy: SandboxPolicy = {
     mode: 'workspace-write',
     workspaceRoot: primary,
@@ -193,6 +199,12 @@ function makeFixture(options: { rc5?: boolean; withNested?: boolean } = {}): Fix
       kind: 'write',
       targets: targetsForPaths(scope, input.targets),
     })),
+    verifyDispatch: ({ request, targetPaths }) => {
+      if (request.method !== 'moveFile' && (request.target as { displayPath?: string }).displayPath !== targetPaths[0]) {
+        return fail('native-contract-unsupported', 'dispatch target mismatch')
+      }
+      return ok(true as const)
+    },
     verifyProvider: candidate => candidate === provider,
     platform,
     nowMonoMs: () => performance.now(),
@@ -223,6 +235,48 @@ afterEach(() => {
 })
 
 describe('S6-3 Native Plan A real delegation', () => {
+  const version = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')
+  it.runIf(version === '0.2.2-rc.5' || version === '0.2.3-alpha.4')('limits a mounted DSH provider write to the admitted call outside temp grants', async () => {
+    const tree = createFixtureWorkspace('execution-native')
+    const ctx = new Context()
+    const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
+    try {
+      const primary = realpathSync(tree.workspace)
+      const extra = realpathSync(tree.outside)
+      const policy = { mode: 'workspace-write' as const, workspaceRoot: primary }
+      fibers.push(await ctx.plugin(SessionProjectionRegistry))
+      fibers.push(await ctx.plugin(SandboxPolicyService, policy))
+      fibers.push(await ctx.plugin(SandboxedFileSystem, { cwd: primary }))
+      const currentProvider = () => Reflect.get(ctx.fs, symbols.original) as typeof ctx.fs
+      const provider = currentProvider()
+      const path = join(extra, 'approved.txt')
+      const target = await provider.resolve(path)
+      const session = {}
+      const scope = testScope({ primary, roots: [{ id: 'extra', path: extra, access: 'read-write' }], mode: 'native' })
+      const authority = createTestAuthority()
+      const { enforcement } = createFixtureEnforcement(authority, scope)
+      const adapter = createNativePlanA({
+        enforcement,
+        capability: version === '0.2.2-rc.5' ? rc5NativeProfile(provider) : developmentNativeProfile(provider),
+        resolveLive: () => ok({ session, policy }),
+        resolveInvocation: input => ok(testInvocation({ tool: input.tool, targets: targetsForPaths(scope, input.targets) })),
+        verifyProvider: candidate => candidate === currentProvider() && candidate instanceof SandboxedFileSystem,
+        verifyDispatch: ({ request, targetPaths }) => request.method === 'writeText' && request.target === target && targetPaths[0] === path
+          ? ok(true as const) : fail('native-contract-unsupported', 'unexpected mutation'),
+      })
+      const independent = async () => await ctx.fs.writeText(target, 'independent', undefined, undefined, policy)
+      await expect(independent()).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      const result = await adapter.mutate(writeRequest(path, { target }))
+      expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+      await expect(independent()).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+      expect(readFileSync(path, 'utf8')).toBe('native payload')
+      expect(authority.state.calls).toHaveLength(1)
+    } finally {
+      while (fibers.length > 0) await fibers.pop()?.dispose()
+      tree.dispose()
+    }
+  })
+
   it('delegates one verified native write with a private policy copy and preserves base permissions', async () => {
     const fixture = active!
     const target = join(fixture.extra, 'file.txt')
@@ -244,7 +298,7 @@ describe('S6-3 Native Plan A real delegation', () => {
     writeFileSync(target, 'before')
     fixture.provider.calls.length = 0
     const original = fixture.provider.writeText.bind(fixture.provider)
-    const wrapped = async (...args: Parameters<RealNativeProvider['writeText']>) => await original(...args)
+    const wrapped = async (...args: Parameters<FixtureNativeProvider['writeText']>) => await original(...args)
     ;(fixture.provider as unknown as { writeText: typeof wrapped }).writeText = wrapped
     const wrappedResult = await fixture.adapter.mutate(writeRequest(target, { content: 'after' }))
     expect(wrappedResult.ok).toBe(false)

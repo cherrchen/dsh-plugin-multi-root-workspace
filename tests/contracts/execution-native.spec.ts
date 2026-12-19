@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import {
   createNativePlanA,
   developmentNativeProfile,
@@ -133,6 +133,12 @@ function setup(options: {
       ...(input.approval === undefined ? {} : { approval: input.approval }),
       ...(input.parentCallId === undefined ? {} : { parent: input.parentCallId as never }),
     })),
+    verifyDispatch: ({ request, targetPaths }) => {
+      if (request.method !== 'moveFile' && (request.target as { displayPath?: string }).displayPath !== targetPaths[0]) {
+        return fail('native-contract-unsupported', 'dispatch target mismatch')
+      }
+      return ok(true as const)
+    },
     verifyProvider: candidate => candidate === provider,
   })
   return { adapter, provider, authority, fixture, scope, basePolicy, liveCall: () => liveCall, paths }
@@ -150,6 +156,21 @@ function writeRequest(overrides: Partial<Extract<NativeMutationRequest, { method
 }
 
 describe('Native Plan A single-call file increment', () => {
+  it('requires matching dispatch arguments and an unchanged live policy', async () => {
+    const provider = fakeNative()
+    const { adapter } = setup({ provider })
+    const mismatch = await adapter.mutate(writeRequest({ target: {} }))
+    expect(mismatch).toMatchObject({ ok: false, error: { code: 'native-contract-unsupported' } })
+    let checks = 0
+    const changing = setup({
+      provider,
+      liveOverride: () => ok(live(provider, policy(++checks === 1 ? 'workspace-write' : 'read-only'))),
+    })
+    const changed = await changing.adapter.mutate(writeRequest())
+    expect(changed).toMatchObject({ ok: false, error: { code: 'stale-authorization' } })
+    expect(provider.calls).toHaveLength(0)
+  })
+
   it('delegates one verified native write with a private policy copy and preserves independent base roots', async () => {
     const basePolicy = policy('workspace-write', { additionalWritableRoots: ['/base-extra'] })
     const provider = fakeNative()
@@ -172,6 +193,8 @@ describe('Native Plan A single-call file increment', () => {
   it('requires workspace-write and rejects unsupported rc.5 methods or split moves before invoking', async () => {
     const provider = fakeNative()
     const rc5 = setup({ provider, capability: rc5NativeProfile(provider) })
+    const bytes = await rc5.adapter.mutate({ method: 'writeBytes', target: {}, targetPath: join(fixturePaths().extra, 'bytes'), data: new Uint8Array([1]) })
+    expect(bytes).toMatchObject({ ok: false, error: { code: 'native-contract-unsupported' } })
     const edit = await rc5.adapter.mutate({ method: 'editText', target: {}, targetPath: join(fixturePaths().extra, 'file.txt'), edit: { oldString: 'a', newString: 'b' } })
     expect(edit.ok).toBe(false)
     if (!edit.ok) expect(edit.error.code).toBe('native-contract-unsupported')

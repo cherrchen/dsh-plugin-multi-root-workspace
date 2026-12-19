@@ -469,14 +469,18 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
       issue(label + ' requires must be a non-empty unique array from: ' + RUNTIME_REQUIRES.join(', '))
     }
   }
-  if (stage === 'S6-2') {
+  if (stage === 'S6-2' || stage === 'S6-3') {
     const rows = stageEntry.nativeObservations
-    if (!Array.isArray(rows)) return issue('S6-2 native observations must be an array')
-    for (const [platform, minimum] of Object.entries({ linux: 17, darwin: 16, win32: 10 })) {
+    if (!Array.isArray(rows)) return issue(stage + ' native observations must be an array')
+    const minimums = stage === 'S6-2' ? { linux: 17, darwin: 16, win32: 10 } : { linux: 4, darwin: 3, win32: 3 }
+    const nativeFile = stage === 'S6-2'
+      ? /^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u
+      : /^tests\/integration\/execution-platform\.integration\.spec\.ts$/u
+    for (const [platform, minimum] of Object.entries(minimums)) {
       const applicable = rows.filter(row => Array.isArray(row?.platforms) && row.platforms.includes(platform))
       const titles = new Set(applicable.map(row => row.title))
       if (titles.size !== applicable.length) issue('duplicate native observation for ' + platform)
-      if (titles.size < minimum) issue('incomplete S6-2 native observations for ' + platform)
+      if (titles.size < minimum) issue('incomplete ' + stage + ' native observations for ' + platform)
     }
     const cases = new Map(caseEntries(root).map(item => [item.id, item]))
     for (const row of rows) {
@@ -489,9 +493,9 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
       }
       if (!object(row) || !ids.has(row.obligation) || !Array.isArray(row.platforms) || !row.platforms.length ||
         !row.platforms.every(platform => ['linux', 'darwin', 'win32'].includes(platform)) ||
-        !text(row.title) || !/^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u.test(row.testFile) ||
+        !text(row.title) || !nativeFile.test(row.testFile) ||
         !existsSync(join(root, row.testFile)) || !readFileSync(join(root, row.testFile), 'utf8').includes(row.title)) {
-        issue('unbound S6-2 native observation ' + row?.title)
+        issue('unbound ' + stage + ' native observation ' + row?.title)
       }
     }
   }

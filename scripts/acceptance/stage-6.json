@@ -1323,6 +1323,9 @@
               "creates missing parents with private staging, exclusive publish and synced content",
               "rejects createIfAbsent conflicts without overwriting and preserves FS_NOT_OBSERVED",
               "enforces expected version edits and patches without retrying stale content",
+              "honors patch anchors and EOF on moves and preserves the source basis",
+              "honors the caller signal until move publication",
+              "bounds diff presentation without rejecting a larger move or binary overwrite",
               "publishes a move destination and revalidates the source before deletion",
               "reports a kept source or unknown deletion result without replaying",
               "cleans only owned staging residue and preserves extra entries",
@@ -1341,9 +1344,10 @@
           {
             "id": "RT-EXEC-02",
             "area": "native-plan-a",
-            "description": "Real Native Plan A delegation: per-call private policy copy, provider identity checks, re-admission on every call, no Session root registration and preserved native errors.",
+            "description": "Native Plan A with mounted DSH and fixture providers, real filesystem effects and fixture dispatch: per-call private policy copy, provider identity checks, re-admission on every call, no Session root registration and preserved native errors.",
             "testFile": "tests/integration/execution-native.integration.spec.ts",
             "testNames": [
+              "limits a mounted DSH provider write to the admitted call outside temp grants",
               "delegates one verified native write with a private policy copy and preserves base permissions",
               "rejects wrapped provider methods and rc.5 unsupported variants",
               "re-admits every later, parallel or nested call and never registers session roots",
@@ -1356,12 +1360,13 @@
           {
             "id": "RT-EXEC-03",
             "area": "process-pty-ptc-fence",
-            "description": "Real process spawn, Agent PTY ownership and persistent PTC fences: X09-X13 admission, user-terminal passthrough, session-bound PTY input, private internal owner, launch bound, release and state-lost.",
+            "description": "Real process spawn with fixture Agent PTY and PTC hosts: X09-X13 admission, user-terminal passthrough, session-bound PTY input, private internal owner, launch bound, release and state-lost.",
             "testFile": "tests/integration/execution-runtime.integration.spec.ts",
             "testNames": [
               "confined process spawn is wrapped once and reports denial as a structured failure",
               "agent PTY launch is admitted once and subsequent input stays bound to its session owner",
               "persistent PTC reuses one isolated owner under the same launch bound and requires explicit release",
+              "binds the public PTC stateOwner to the launch epoch and serializes release",
               "installs and restores public process entry points without bypassing admission",
               "uses a budget deadline and never admits a cancelled or expired call"
             ],
@@ -1457,6 +1462,60 @@
               "caseId": "ACC-EXEC-052",
               "ordinal": 2,
               "sha256": "ed536a42c71a66fe8a826d488fd2d7f72915f50b4b3d8dcd3262a3b7e2e545f4"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "darwin",
+              "linux"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "confines a live DSH agent PTY, accepts owned input and detaches on exit",
+            "relatedAssertion": {
+              "caseId": "ACC-EXEC-022",
+              "ordinal": 4,
+              "sha256": "272ed50f29a2de02cfa30e224bdae0f234522d43b13fb907f6e35764f8adcaf7"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "darwin",
+              "linux"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "reuses a confined DSH PTC worker, denies a revoked call and releases retained state",
+            "relatedAssertion": {
+              "caseId": "ACC-EXEC-024",
+              "ordinal": 4,
+              "sha256": "dc1cf0bc41b2dacaf36cf792c00c7950d3b8b18d4fa6a31dbb1c8e3d4ff1ee00"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "win32"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "confines Windows Full writes and drains the Job after failure, cancellation and timeout",
+            "relatedAssertion": {
+              "caseId": "ACC-PLAT-005",
+              "ordinal": 1,
+              "sha256": "ac2099c41a458c13260dd1ce9c7e874e8c905ead863867bd2bbb56d73bbebf3e"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "linux"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "runs admitted bash inside the live fence and rejects cancellation and revocation before spawn",
+            "relatedAssertion": {
+              "caseId": "ACC-PLAT-003",
+              "ordinal": 1,
+              "sha256": "b27ddf12591c775d2cf9a4e5ce0f3c6872582285ddbf8e236953d1d09f3835d2"
             }
           }
         ]

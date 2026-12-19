@@ -206,7 +206,8 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
     expect(observedInternal).toHaveLength(2)
     expect(observedInternal[0]).toBe(observedInternal[1])
     expect(observedInternal[0]).not.toBe(externalOwner)
-    expect(observedExternal).toEqual([externalOwner, externalOwner])
+    expect(observedExternal[0]).toBe(observedInternal[0])
+    expect(observedExternal[1]).toBe(observedInternal[0])
     expect(fixture.authority.state.calls).toHaveLength(2)
     expect(ptc.binding(externalOwner)?.pending).toBe(0)
 
@@ -265,6 +266,44 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
     const unsupported = await isolated.run({ stateOwner: { name: 'no-isolation' }, mode: { persistent: true } })
     expect(unsupported.ok).toBe(false)
     if (!unsupported.ok) expect(unsupported.error.code).toBe('variant-unsupported')
+  })
+
+  it('binds the public PTC stateOwner to the launch epoch and serializes release', async () => {
+    const fixture = active!
+    let origin = fixture.origin
+    const seen: object[] = []
+    const releasing = Promise.withResolvers<void>()
+    const runtime = {
+      async run(spec: { stateOwner: object }) { seen.push(spec.stateOwner) },
+      async release(owner: object) { seen.push(owner); await releasing.promise },
+    }
+    const fence = createProcessFence({
+      enforcement: fixture.fixture.enforcement,
+      sandbox: recordingSandbox(),
+      resolvePolicy: () => workspacePolicy(fixture.primary),
+      resolveInvocation: context => invocationFor(fixture, context.entry, context.kind),
+      resolvePtcInvocation: () => ok(testInvocation({ origin, tool: 'run_code', kind: 'ptc' })),
+      ptcHost: { runtime, supportsPrivateOwnerIsolation: true, run: async () => undefined, release: runtime.release },
+    })
+    const restore = fence.wrapPtcRuntime(runtime, 'run')
+    const stateOwner = {}
+    try {
+      await runtime.run({ stateOwner })
+      await runtime.run({ stateOwner })
+      expect(seen[0]).not.toBe(stateOwner)
+      expect(seen[1]).toBe(seen[0])
+      origin = { ...origin, epoch: testOrigin().epoch }
+      await expect(runtime.run({ stateOwner })).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+      const release = runtime.release(stateOwner)
+      expect((await fence.ptc.release(stateOwner)).ok).toBe(false)
+      releasing.resolve()
+      await release
+      expect(seen).toHaveLength(3)
+      expect(seen[2]).toBe(seen[0])
+    } finally {
+      releasing.resolve()
+      restore()
+    }
   })
 
   it('installs and restores public process entry points without bypassing admission', async () => {

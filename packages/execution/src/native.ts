@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import { statSync } from 'node:fs'
 import type {
   Admission,
@@ -122,7 +123,7 @@ export type NativeCapabilityProfile = {
 export function rc5NativeProfile(provider: object): NativeCapabilityProfile {
   return {
     name: 'dsh-0.2.2-rc.5',
-    supportedMethods: ['writeText', 'writeBytes'],
+    supportedMethods: ['writeText'],
     supportsPerCallPolicy: true,
     supportsSingleCallMove: false,
     provider,
@@ -164,14 +165,15 @@ export type NativePlanAOptions = {
     readonly approval?: Id
     readonly parentCallId?: string
   }) => Result<Invocation>
-  readonly verifyDispatch?: (input: {
+  readonly verifyDispatch: (input: {
+    readonly request: NativeMutationRequest
     readonly callId: string
     readonly method: NativeMutationMethod
     readonly tool: string
     readonly targetPaths: readonly string[]
     readonly policy: NativeLiveBinding['policy']
   }) => Result<true>
-  readonly verifyProvider?: (provider: object) => boolean
+  readonly verifyProvider: (provider: object) => boolean
   readonly nowMonoMs?: () => number
   readonly newCallId?: () => string
   readonly platform?: Platform
@@ -351,7 +353,7 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
     if (isRecord(provider) && (isEnhancedProvider(provider, 'fs') || isEnhancedProvider(provider, 'sandbox'))) {
       throw new ExecutionError('provider-brand-mismatch', 'Native Plan A cannot wrap an Enhanced branded provider')
     }
-    if (options.verifyProvider !== undefined && !options.verifyProvider(provider)) {
+    if (typeof options.verifyProvider !== 'function' || !options.verifyProvider(provider)) {
       throw new ExecutionError('native-contract-unsupported', 'the native provider identity could not be verified')
     }
     if (Object.getPrototypeOf(provider) !== snapshotPrototype) {
@@ -388,7 +390,16 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
     const targetPaths = targetPathsOf(request)
     const live = options.resolveLive({ callId, tool, method: request.method, targetPaths })
     if (!live.ok) return live
-    const liveBinding = live.value
+    const { session, policy } = live.value
+    const liveBinding = {
+      session,
+      policy: Object.freeze({
+        ...policy,
+        ...(policy.additionalWritableRoots === undefined ? {} : {
+          additionalWritableRoots: Object.freeze([...policy.additionalWritableRoots]),
+        }),
+      }),
+    }
     if (liveBinding.policy.mode !== 'workspace-write') {
       return fail('native-contract-unsupported', `Native Plan A requires a workspace-write policy, got ${liveBinding.policy.mode}`, {
         contract: 'TGT-LOCAL-AUTH',
@@ -396,14 +407,14 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
         scope: 'root',
       })
     }
-    const dispatch = options.verifyDispatch?.({
-      callId,
-      method: request.method,
-      tool,
-      targetPaths,
-      policy: liveBinding.policy,
+    if (typeof options.verifyDispatch !== 'function') {
+      return fail('native-contract-unsupported', 'Native Plan A requires a verified dispatch')
+    }
+    const verify = () => options.verifyDispatch({
+      request, callId, method: request.method, tool, targetPaths, policy: liveBinding.policy,
     })
-    if (dispatch !== undefined && !dispatch.ok) return dispatch
+    const dispatch = verify()
+    if (!dispatch.ok) return dispatch
     const invocation = options.resolveInvocation({
       method: request.method,
       callId,
@@ -432,12 +443,6 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
         })
       }
       try {
-        assertProviderIdentity()
-        const rechecked = options.resolveLive({ callId, tool, method: request.method, targetPaths })
-        if (!rechecked.ok) return rechecked
-        if (rechecked.value.session !== liveBinding.session) {
-          return fail('stale-authorization', 'the live Session changed before the native delegation')
-        }
         const canonicalTargets: string[] = []
         for (const path of targetPaths) canonicalTargets.push(await freshTargetPath(path))
         const planned = planRoots(view.scope, view.admission, canonicalTargets, liveBinding.policy, platform)
@@ -455,6 +460,17 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
             return fail('stale-authorization', `additional root was redirected: ${root}`)
           }
         }
+        assertProviderIdentity()
+        const rechecked = options.resolveLive({ callId, tool, method: request.method, targetPaths })
+        if (!rechecked.ok) return rechecked
+        if (rechecked.value.session !== liveBinding.session) {
+          return fail('stale-authorization', 'the live Session changed before the native delegation')
+        }
+        if (!isDeepStrictEqual(rechecked.value.policy, liveBinding.policy)) {
+          return fail('stale-authorization', 'the native policy changed before delegation')
+        }
+        const finalDispatch = verify()
+        if (!finalDispatch.ok) return finalDispatch
         // Preserve independent native permissions; add only this call's own roots.
         const baseRoots = [...(liveBinding.policy.additionalWritableRoots ?? [])]
         const additionalWritableRoots = Object.freeze([...new Set([...baseRoots, ...ownRoots])])

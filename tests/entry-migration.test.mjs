@@ -563,8 +563,10 @@ test('rejects detached native observations, skipped platforms and frozen asserti
     rows => { rows[0].relatedAssertion.sha256 = '0'.repeat(64) },
     rows => { rows[0].title = 'nonexistent native observation' },
   ]) {
-    const plan = structuredClone(stage.stagePlan)
-    mutate(plan.stages['S6-2'].nativeObservations)
-    assert.ok(validateStageExit({ stagePlan: plan, stage: 'S6-2' }).errors.some(message => message.includes('native observation')))
+    for (const target of ['S6-2', 'S6-3']) {
+      const plan = structuredClone(stage.stagePlan)
+      mutate(plan.stages[target].nativeObservations)
+      assert.ok(validateStageExit({ stagePlan: plan, stage: target }).errors.some(message => message.includes('native observation')))
+    }
   }
 })

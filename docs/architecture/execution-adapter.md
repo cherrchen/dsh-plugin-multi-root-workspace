@@ -18,7 +18,7 @@ date: 2026-12-19
 - 本包只消费 Application 的端口与 Domain 的访问判定，不创建第二授权数据源；每次公开调用经 Authority Admission 取得一次冻结 scope。
 - 尚未接入 DSH Host、生产入口、组合健康与生命周期装配；这些属于 S6-4。本包也不实现 Authority/SQLite、远端业务、制品或正式认证。
 - 根包 `exports`、`src/` 运行时、兼容范围与默认关闭状态保持不变。测试支撑不是产品证据；`acceptance:evidence` 与 `acceptance:matrix` 保持 `NOT_RUN`、`certification: false`。
-- Native Plan A 只支持公开可核实的 workspace-write mutation；rc.5 仅登记 `writeText`/`writeBytes`，需要分步复核的移动与未证明方法明确拒绝，不用 Session 登记、临时根或模式替换补齐。
+- Native Plan A 只支持公开可核实的 workspace-write mutation；rc.5 仅登记 `writeText`，需要分步复核的移动与未证明方法明确拒绝，不用 Session 登记、临时根或模式替换补齐。
 
 ## 组件与依赖
 
@@ -33,20 +33,20 @@ date: 2026-12-19
 | 路径与 scope 守卫 | [`packages/execution/src/internal/path.ts`](../../packages/execution/src/internal/path.ts)、[`scope.ts`](../../packages/execution/src/internal/scope.ts) | fresh 路径解析、稳定根与可信父链检查、deny/protectedHome/tool cap/admission 目标匹配与最小拒绝码 |
 | Enhanced 方言 | [`packages/execution/src/internal/dialects.ts`](../../packages/execution/src/internal/dialects.ts)、[`windows-profile.ts`](../../packages/execution/src/internal/windows-profile.ts) | Seatbelt/bwrap/Landlock/Windows root-set 的结构识别、widen/graft/deny/restrict 参数改写与 Windows capability SID/路径校验 |
 | 进程/PTY/PTC 围栏 | [`packages/execution/src/runtime.ts`](../../packages/execution/src/runtime.ts) | `wrapShell`/`wrapPtcRuntime`/`wrapSubprocess`/`installProcessFence`；进程 profile 记忆与复核；Agent PTY 归属记录；持久 PTC 私有 owner 与启动上界 |
-| Windows runner | [`packages/execution/src/windows-runner.ts`](../../packages/execution/src/windows-runner.ts) | Windows root-set ACL 独立入口；只接受 workspace-write/read-only，Full ambient deny 在 spawn 前拒绝；通过 `--upstream-runner` 解析宿主已提供的 ACL 包 |
+| Windows runner | [`packages/execution/src/windows-runner.ts`](../../packages/execution/src/windows-runner.ts) | Windows root-set ACL 独立入口；workspace-write/read-only 走 root-set，Full ambient deny 经[独立 deny runner](../../packages/execution/src/internal/windows-deny.ts)、broker 与 Job 执行，预检失败时拒绝；通过 `--upstream-runner` 解析宿主已提供的 ACL 包 |
 | 内部品牌与错误 | [`packages/execution/src/internal/brand.ts`](../../packages/execution/src/internal/brand.ts)、[`errors.ts`](../../packages/execution/src/internal/errors.ts)、[`frame.ts`](../../packages/execution/src/internal/frame.ts) | 同代 fs/sandbox 配对校验、结构化拒绝码与 AsyncLocalStorage 操作帧 |
 
 ## 数据流与生命周期
 
 **操作准入。** `createEnforcement.withOperation(invocation,budget,body)` 先检查取消与截止时间，再向 Authority 调用一次 `admit`；收到结果后核对 invocation call 身份与预算，解析并冻结 ExecutionScope，随后建立操作帧运行 body，finally 移除帧。`operation(handle)` 仅在 body 同步/异步上下文存续期间返回视图；脱离回调、迟到任务、并行/嵌套调用不能复用旧帧，嵌套或后续调用重新进入准入。
 
-**Native 方案 A。** `createNativePlanA` 在调用前读取活 Session 与当前基础策略，要求 workspace-write、Authority 可用；在操作帧内再次核对 Session 身份、Provider 原型与方法引用、拒绝 Enhanced branded provider、重新解析目标并按 admission/scope 授权；将本次所需附加根并入冻结的 policy 副本并只调用已保存的原生方法引用。后续调用、并行调用和嵌套调用重新准入，策略副本和额外根不缓存、不注册到 Session；原生错误码原样保留。
+**Native 方案 A。** `createNativePlanA` 在调用前读取活 Session 与当前基础策略，要求 workspace-write、Authority 可用；要求可信的 `verifyProvider` 和 `verifyDispatch`。准入前与委派前均向 dispatch 校验器传入本次 mutation 实参，在操作帧内再次核对基础策略、Session 身份、Provider 原型与方法引用、拒绝 Enhanced branded provider、重新解析目标并按 admission/scope 授权；将本次所需附加根并入冻结的 policy 副本并只调用已保存的原生方法引用。后续调用、并行调用和嵌套调用重新准入，策略副本和额外根不缓存、不注册到 Session；原生错误码原样保留。
 
-**Enhanced 文件效果。** 公开 mutation 先取得实例级目标键锁（源与目的排序去重，持锁至结果确定），再进入一次 `withOperation`；`applyPatch` 对每个底层动作独立走公开 mutation 与独立准入。帧内每个实际动作从 displayPath 重新解析 fresh 目标，核验可信父链、稳定根、deny/protectedHome、写集合和 admission 目标（建父目录允许由同一 admission 的已准入后代覆盖）。写入使用私有暂存目录排他打开、同步并按名发布；`createIfAbsent` 用排他链接保留已有目标，冲突返回 `FS_NOT_OBSERVED`；版本/编辑/补丁不符返回 `FS_STALE_VERSION` 或原生匹配错误且不重试。移动在同一操作内先发布目的，再在删源接缝重验源路径/设备/inode/版本；源冲突保留并返回 `sourceDeleted=false` 与 `sourceFailure`，删除结果不可观察时报告 `status: unknown`，不重放或回滚。清理只删除本次创建的暂存记录，发现额外条目或归属不符时保留并列入 `residue`。
+**Enhanced 文件效果。** 公开 mutation 先取得实例级目标键锁（源与目的排序去重，持锁至结果确定），再进入一次 `withOperation`；`applyPatch` 对每个底层动作独立走公开 mutation 与独立准入。帧内每个实际动作从 displayPath 重新解析 fresh 目标，核验可信父链、稳定根、deny/protectedHome、写集合和 admission 目标（建父目录允许由同一 admission 的已准入后代覆盖）。补丁和带编辑的移动由装配端注入公开的 `@deepseek-ai/dsh-fs-patch` 的 `applyHunks`，缺失时拒绝该变体。移动按基准大小上限保留 `sourceBefore`。差异基准从已打开的文件限量读取，过大、二进制或不可解码的旧内容返回 null，不据此拒绝移动或覆盖。写入使用私有暂存目录排他打开、同步，按名发布前复核目标、暂存身份与调用信号；`createIfAbsent` 用排他链接保留已有目标，冲突返回 `FS_NOT_OBSERVED`；版本/编辑/补丁不符返回 `FS_STALE_VERSION` 或原生匹配错误且不重试。移动在同一操作内先发布目的，再在删源接缝重验源路径/设备/inode/版本；源冲突保留并返回 `sourceDeleted=false` 与 `sourceFailure`，删除结果不可观察时报告 `status: unknown`，不重放或回滚。清理只删除本次创建的暂存记录，发现额外条目或归属不符时保留并列入 `residue`。
 
 **方言与进程围栏。** Enhanced sandbox Provider 在原 Host `base` 之上按当前帧 scope 的同一 `writableRoots`、`deniedRoots` 与 `protectedHome` 改写真名（Seatbelt/bwrap/Landlock/Windows），原方言无法识别或无法减法时返回 `SandboxUnavailable`/`sandbox-unavailable`，不静默放宽。`wrapShell`/`wrapPtcRuntime` 在真实异步入口前走 `withOperation`，同步 confine/spawn 在有效帧内核对本次 profile；Full 分支也进入 fence 并调用受限/收窄前缀。`wrapSubprocess` 与 `installProcessFence` 包装公开入口并可逆恢复。
 
-**Agent PTY 与 PTC。** `spawnTerminalWithFence` 对无 `DSH_PTY_SESSION_ID` 的用户终端原样直通；带标记的 Agent 终端按 `DSH_SESSION_ID` 解析活 Session 并核对标记，启动时准入并重新生成受限 profile，登记终端 ID、session、启动快照与句柄。后续 `pty.send` 校验会话归属与存活对象，拒绝跨 Session、失效会话或已退出终端，不自动 kill。PTC 每次 `run` 独立准入；持久运行的 `stateOwner` 在真实 runtime 上绑定一个私有内部 owner 与启动上界（key、primary、sessionMode、mode、writable/denied roots、protectedHome、platform、approval），仅在上界不变且无在途/未知状态时复用；`release` 拒绝在途释放、调用真实 release 并向原 owner 传达一次 state-lost。
+**Agent PTY 与 PTC。** `spawnTerminalWithFence` 对无 `DSH_PTY_SESSION_ID` 的用户终端原样直通；带标记的 Agent 终端按 `DSH_SESSION_ID` 解析活 Session 并核对标记，启动时准入并重新生成受限 profile，登记终端 ID、session、启动快照与句柄。句柄的 `done` 成功或失败均按记录身份解除关联。后续 `pty.send` 校验会话归属与存活对象，拒绝跨 Session、失效会话或已退出终端，不自动 kill。PTC 每次 `run` 独立准入；持久运行的 `stateOwner` 在真实 runtime 上绑定一个私有内部 owner 与启动上界（来源、环境、授权版本、策略、工具上限、工作区与根集合），仅在上界不变且无在途/未知状态时复用。要求显式私有 owner 隔离能力和 release 接缝，真实 runtime 的 `stateOwner` 使用私有对象；`release` 拒绝在途释放、调用真实 release 并向原 owner 传达一次 state-lost。
 
 ## 失败与安全边界
 
@@ -60,9 +60,9 @@ date: 2026-12-19
 ## 兼容性与限制
 
 - 本阶段的实现位于私有包，尚未接入 DSH Host 入口或替换 `src/`；真实产品保护与生命周期装配在 S6-4 验收前不作为当前生产行为。
-- Native 方案 A 在 DSH `0.2.2-rc.5` 能力表只开放 `writeText`/`writeBytes`；开发版开放 write/edit/patch/delete；移动和未验证方法返回 `native-contract-unsupported`，不假定上游私有 seam。
+- Native 方案 A 在 DSH `0.2.2-rc.5` 能力表只开放 `writeText`；开发版开放 write/edit/patch/delete；移动和未验证方法返回 `native-contract-unsupported`，不假定上游私有 seam。
 - Enhanced 文件 Provider 自管暂存/发布/移动分步路径；未直接包装 DSH rc.5 私有 `withLocks`，不宣称与上游逐调用锁实现完全等价；Windows DACL/权限传播的完整平台认证与卷/后端矩阵保持 `NOT_RUN`。
-- Linux bwrap 真实执行依赖 Linux 平台提供的 bwrap 与命名空间能力；Windows ACL runner 的真实执行依赖 Windows ACL 上游包与 Windows CI；本地 Darwin 只对真实 Seatbelt 路径取证，不以跨平台结果外推。
+- Linux bwrap 真实执行依赖 Linux 平台提供的 bwrap 与命名空间能力；Windows ACL runner 的真实执行依赖 Windows ACL 上游包与 Windows CI；本地 Darwin 在 Seatbelt 下另验证真实 DSH PTY 与持久 PTC，不以跨平台结果外推。
 - 当前阶段不修改 `src/`、根包 `exports`、`package.json` 发布依赖或 DSH 兼容矩阵；`packages/execution` 的完整正式认证仍为 `NOT_RUN`。
 
 ## 代码与验证入口
@@ -72,4 +72,4 @@ date: 2026-12-19
 - 文件效果：真实效果与并发/恢复路径 [`tests/integration/execution-fs.integration.spec.ts`](../../tests/integration/execution-fs.integration.spec.ts)。
 - 操作帧与进程/PTY/PTC：[`tests/contracts/execution-runtime.spec.ts`](../../tests/contracts/execution-runtime.spec.ts)、[`tests/integration/execution-runtime.integration.spec.ts`](../../tests/integration/execution-runtime.integration.spec.ts)、[`tests/integration/execution-authority.integration.spec.ts`](../../tests/integration/execution-authority.integration.spec.ts)。
 - 平台原生边界：[`tests/integration/execution-platform.integration.spec.ts`](../../tests/integration/execution-platform.integration.spec.ts)；平台条件用例按实际运行平台执行。
-- 阶段退出：`pnpm acceptance:stage-exit --stage S6-3`；阶段证据与限制见[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。
+- 阶段退出：`pnpm acceptance:stage-exit --stage S6-3`；阶段证据与限制见[复核结论](../reviews/2026-12-19-stage-6-execution-adapter-review.md)与[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。
