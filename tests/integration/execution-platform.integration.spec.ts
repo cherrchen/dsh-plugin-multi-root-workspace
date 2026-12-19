@@ -103,7 +103,8 @@ const darwinSeatbelt = process.platform === 'darwin'
   && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '--', '/usr/bin/true'], { encoding: 'utf8' }).status === 0
 
 const linuxBwrap = process.platform === 'linux'
-  && spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--', 'bash', '-c', 'true'], { encoding: 'utf8' }).status === 0
+  && ((process.env.DSH_PROBE_VERIFIED_DIALECTS ?? '').split(',').includes('bwrap')
+    || spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--', 'bash', '-c', 'true'], { encoding: 'utf8' }).status === 0)
 
 describe.runIf(darwinSeatbelt)('Darwin native execution boundaries', () => {
   it('applies Seatbelt write widening to the additional root and denies read-only boundaries', async () => {

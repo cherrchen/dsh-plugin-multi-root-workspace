@@ -220,12 +220,13 @@ afterEach(async () => {
 })
 
 function writeInvocation(harness: Harness, targetPath: string, callId = asId(randomUUID())): Invocation {
+  const normalized = targetPath.replaceAll('\\', '/')
   return testInvocation({
     origin: harness.originRef,
     call: callId,
     tool: 'write',
     kind: 'write',
-    targets: targetsForPaths(harness.scope, [targetPath]),
+    targets: targetsForPaths(harness.scope, [normalized]),
   })
 }
 
