@@ -30,8 +30,8 @@ result: pass-with-limitations
 - 本机：macOS arm64（Darwin 24.x）、Node `v24.22.3`、pnpm `11.25.0`；分支 `feat/refactor-lifecycle-composition`，入口基线 `53202fff7084a678eef3d1bdb3ab0b324e84d6f6`。
 - 授权与冻结输入：Stage 6 总计划、S6-4 实施计划、S6-3 关闭报告与冻结目标（lifecycle/activation/capabilities/operation-capabilities/hosts/integration/execution/ports/core/storage/distribution 与 contracts）。ADR-0057–0083 有效修订链保持；ADR-0078/0080 保持 superseded，未当作当前合同。
 - 版本对照：DSH `0.2.2-rc.5` 为重构对照；现有开发 pin 为 `0.2.3-alpha.4`；未修改兼容矩阵或根包公开面。
-- 运行环境分层：本机只代表 macOS；Linux 与 Windows 的真实路径须由同一候选提交的 CI 平台车道补充。共享逻辑合同、真实 SQLite/文件系统/进程集成与平台原生运行分开记录，见下文验证类别与限制。
-- 同提交完整 CI 与三平台作业结果：待候选提交推送触发后回填（本报告只接受同一候选提交的绿灯，不拼接跨提交结果）。
+- 运行环境分层：本机只代表 macOS；Linux/Windows 真实路径由同一候选提交 CI 覆盖；共享逻辑、真实集成与原生运行分类记录如下。
+- 同提交完整 CI：最终候选 `e1dd6a536d2a9089bb06d599f7e851ca3d635286` 的 [CI run 50514140308](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308) attempt 1 全部 41/41 作业成功，`gate` 成功；正式证据登记仍为 `NOT_RUN`。
 
 ## 结果与证据
 
@@ -94,7 +94,13 @@ result: pass-with-limitations
 | `packages/hosts/src/tui.ts` | `hosts` `./tui` | 同上 |
 | `packages/hosts/src/settings.ts` | `hosts` `./settings` | 同上 |
 
-补充测试（不在预登记最低数量内）：`tests/contracts/lifecycle-hosts.spec.ts`（面板请求/Session 身份/命令解析/设置 CAS/可信内核拒绝，4 项）、`tests/integration/lifecycle-hosts.integration.spec.ts` 的 Native Plan A 真实 DSH 派发接线测试（第 5 项），以及 `tests/contracts/lifecycle-composition.spec.ts` 的失败分类补充断言测试。所有新增入口无空导出或占位实现；`features` 空边界未伪造能力。
+补充测试（不计入最低数量）：`tests/contracts/lifecycle-hosts.spec.ts`（面板/Session/命令/设置/CAS，4 项）、`lifecycle-hosts.integration.spec.ts` 的 Native Plan A 真实 DSH 派发接线（第 5 项）及合同失败分类断言。所有新增入口无空导出或占位实现；`features` 保持空边界。
+
+### CI 验证、三平台证据与失败重试
+
+- 最终候选 `e1dd6a536d2a9089bb06d599f7e851ca3d635286`（`feat/refactor-lifecycle-composition`）的 [CI run 50514140308](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308) attempt 1：41/41 作业成功，含 Node 26、platform safety、Linux/macOS/Windows authority、全部 verify 版本车道与 `gate`。
+- 三平台 authority 产物的 `s6-4-stage-exit.json` 均为 PASS（14/14、4/4、15/15、114/114、6/6、216 `NOT_RUN`、certification=false）：[Linux](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17319724974)、[macOS](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17320132900)、[Windows](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17320431068)；基础记录见 [ci-foundation-checks](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17320296454)。
+- 失败轨迹：`4a7c1102` run 50508556505（取消）因 Windows 缺完整历史与旧版本静态 PTC 导入失败；`3b7cb887` run 50510716745（取消）因 Windows 高位 token 对象 owner 触发 `store-path-unsafe`。修复仅涉及 `fetch-depth:0`、PTC 动态导入/版本化测试与测试夹具 owner，未放宽生产 ACL；验收仅以 `e1dd6a53` 绿灯为准。
 
 ### VOR-02 / VOR-20 / VOR-22 / VOR-24
 
@@ -146,19 +152,19 @@ VOR-01/03/05/06/07/23 的 S6-3 既有原生回归保留并继续由 CI 平台车
 
 | 平台 | 本地/CI 原生路径 | 证据位置与判定 |
 | --- | --- | --- |
-| macOS（darwin arm64） | S6-4 生命周期/激活/退役/双 Host 集成与真实子进程、SQLite、临时文件系统；保留 S6-3 Seatbelt/真实 Agent PTY/PTC 原生回归 | 本机运行记录与 `.test-logs/`；同提交 CI macOS `authority-runtime` 作业将执行 `s6-4-stage-exit.json` 与新测试；**待同提交 CI 链接回填** |
-| Linux（ubuntu） | S6-4 同一阶段退出与集成测试；保留 S6-3 bwrap/真实 shell/Agent PTY/PTC 原生平台回归 | 待同一候选提交 GitHub Actions Linux 车道执行并归档；**待回填** |
-| Windows（win32） | S6-4 同一阶段退出与集成测试（含 Windows 临时 NTFS、真实子进程、SQLite Authority）；保留 S6-3 Windows ACL/Full ambient deny、broker 正向执行、无 broker 拒绝与 Job 回收 | 待同一候选提交 Windows 车道执行；**待回填** |
+| macOS（darwin arm64） | S6-4 双 Host/生命周期真实进程、SQLite、平台文件系统；保留 S6-3 Seatbelt/PTY/PTC 回归 | 本机与 `e1dd6a53` CI `authority-runtime`（PASS）、verify 车道及 [artifact](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17320132900) |
+| Linux（ubuntu） | S6-4 同一阶段退出；保留 S6-3 bwrap/shell/PTY/PTC 回归 | `e1dd6a53` CI `authority-runtime`（PASS）、verify 车道及 [artifact](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17319724974) |
+| Windows（win32） | S6-4 同一阶段退出（NTFS/SQLite/进程）；保留 S6-3 ACL/Full/无 broker/Job 回归 | `e1dd6a53` CI `authority-runtime`（PASS）及 [artifact](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50514140308/artifacts/17320431068) |
 
 证据类别分离：本报告共享逻辑合同与内存端口证据仅归 `shared-logic`；真实 Authority/SQLite 进程/文件系统集成归 host/authority-runtime；S6-3 平台原生套件归 execution-runtime；尚无制品运行与正式产品认证（`artifact-runtime`/正式认证 `NOT_RUN`）。CI 绿灯只证明实际执行的同提交车道，不外推为平台全矩阵或产品认证。
 
 ## 限制与未验证项
 
 - **未正式验收**：`scripts/acceptance/stage-6.json` 保持 `current=S6-4`，`accepted` 不写入 S6-4；未合并 develop/main、未发布、未启动 S6-5；正式认证 `NOT_RUN` / `certification: false`，`acceptance:evidence` 0/287。
-- **CI 待运行**：Linux/Windows 的 S6-4 阶段退出、三平台白盒集成与制品级 CI gate 必须由同一候选提交完成；本地 macOS 结果不替代。若任一平台失败，须修复并在同一最终候选提交重新取得完整绿灯。
-- **覆盖范围**：`bootstrap.ts`、`hosts/commands.ts`、`hosts/settings.ts` 等 I/O/装配面仍计入全局覆盖率，其自身覆盖率低于 core-auth；已把本阶段安全关键判定/激活/退役共享模块（`adapters/dsh.ts`、`distribution/launcher.ts`）归入 core-auth，未通过新增排除、阈值降低或分母缩减通过。`packages/application/src/views.ts` 既有 statements 低于单项阈值但组聚合门禁通过，如实记录。
-- **真实上游集成边界**：S6-4 的 Native Plan A 真实 DSH 写入补充测试按开发 pin/rc.5 版本选择 profile；v1 双登记切换防护、持久 PTC 真实原生输入/恢复、Windows DACL 权限传播与严格 peer 人工路径沿用 S6-3 及冻结设计限制，不因本阶段共享测试宣称完全认证。
-- **清理与凭证**：退休证明与 uninstalled marker 是评估输出，不替代真实 Authority 记录；本阶段不写新 grant、不放宽默认关闭状态、不创建第二授权来源；离线卸载不能伪造已完成证明。
+- **CI 范围**：三平台阶段退出与同提交 41/41 CI `gate` 已通过；正式 `acceptance:evidence`/`acceptance:matrix` 与制品认证仍为 `NOT_RUN`，CI 结果不外推为正式认证。
+- **覆盖范围**：`bootstrap.ts`、`hosts/commands.ts`、`hosts/settings.ts` 等 I/O/装配面计入全局覆盖率；安全关键判定/激活/退役共享模块（`adapters/dsh.ts`、`distribution/launcher.ts`）归入 core-auth，未新增排除、降阈值或缩分母。`views.ts` 既有 statements 低于单项阈值但组聚合门禁通过，如实记录。
+- **真实上游集成边界**：Native Plan A 真实 DSH 写入补充测试按开发 pin/rc.5 选择 profile；v1 双登记切换、持久 PTC 原生输入/恢复、Windows DACL 传播与严格 peer 人工路径沿用 S6-3 及冻结设计限制，不宣称完全认证。
+- **清理与凭证**：退休证明与 uninstalled marker 是评估输出，不替代真实 Authority 记录；不写新 grant、不放宽默认关闭状态、不创建第二授权来源，离线卸载不伪造已完成证明。
 - **平台测试夹具**：VOR-20 进程围栏恢复使用结构 sandbox 桩验证所有权/恢复顺序；真实平台方言执行由 S6-3 execution-platform 原生套件与 CI 提供。VOR-22/VOR-24 的本地进程/SQLite/文件系统结果为 macOS 证据，不外推到 Linux/Windows。
 - **未纳入本阶段**：`packages/features` 业务域、远端工作流、双完整制品、MSI/ZIP/TUI 制品认证、TUI/Desktop 真实交互制品、Auto Review/OPS/SSH 产品功能均保持后续阶段责任；S6-5 175 条与 S6-6 41 条仍为 pending/NOT_RUN。
 - **无未决 ALIGN 请求**：本阶段未修改冻结目标/ADR/兼容范围；若维护者在独立复核中发现宿主强撤除、持久 PTC 复用或 Native 直调线存在不可兑现义务，应按冻结流程提交 ALIGN，不在实现中自行放宽。
@@ -166,5 +172,5 @@ VOR-01/03/05/06/07/23 的 S6-3 既有原生回归保留并继续由 CI 平台车
 ## 后续事项
 
 1. 维护者独立 Code Review 与 S6-4 阶段验收；确认本候选的 114 条映射、6 条 additions、14 条共享断言与 4 项 host-runtime 运行义务后，再按流程决定是否关闭 S6-4、固化 `migrationCommit`、更新 accepted/current 与正式证据登记。
-2. S6-5 Readiness：**有条件就绪（待维护者复核与三平台 CI 证据）**。S6-4 为业务/远端阶段提供组合健康、能力六关、Host 命令/设置/视图协议、运行绑定与生命周期服务，但 S6-5 不得消费未验收的 S6-4 状态；S6-5 的 Files/Preview/Context/Skills/LSP/Worktree/Auto Review/OPS/SSH 责任、175 条映射与正式认证仍为 `NOT_RUN`，须另行授权启动。
-3. 同一候选提交的 CI 作业、失败尝试、重跑原因与最终 gate 结果回填本报告的“同提交完整 CI”与平台索引；不同提交的绿灯不得拼接。
+2. S6-5 Readiness：**有条件就绪（待维护者复核）**。S6-4 为业务/远端阶段提供组合健康、能力六关、Host 命令/设置/视图协议、运行绑定与生命周期服务，但 S6-5 不得消费未验收的 S6-4 状态；S6-5 责任、175 条映射与正式认证仍为 `NOT_RUN`，须另行授权启动。
+3. 同提交 CI 记录、失败尝试与重跑原因见本报告；不同提交绿灯不得拼接。
