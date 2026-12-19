@@ -78,9 +78,9 @@ jobs:
           fi
           pnpm exec vitest run tests/engineering/process-lifecycle.spec.ts tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
           node scripts/ci/check-authority-runtime.mjs
-      - name: Execute the explicit S6-2 stage suite
+      - name: Execute the explicit S6-3 stage suite
         if: runner.os == 'macOS'
-        run: node scripts/check-stage-exit.mjs --stage S6-2 --json > runtime-results/stage-exit.json
+        run: node scripts/check-stage-exit.mjs --stage S6-3 --json > runtime-results/stage-exit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
