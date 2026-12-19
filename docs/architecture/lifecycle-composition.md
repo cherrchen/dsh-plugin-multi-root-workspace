@@ -42,7 +42,7 @@ date: 2026-12-19
 
 **Host 装配与公开入口。** `createManagedHost` 在唯一组合根核验或组装同代 Enhanced 双 Provider，或接线 Native Plan A；建立 `RunBinding`、Authority-backed Enforcement、可选 CapabilityResolver、Host 贡献与生命周期视图。`runManaged` 先通过 `gateManagedCall`，再进入 `withOperation` 操作帧并在 body 内复核当前活状态；文件 mutation、shell、Agent PTY、PTC 与公开进程围栏按 S6-3 合同逐入口准入。`applyChange` 在安装、配置、连接、Provider、Authority 或 epoch 变化后重建 binding 并废止旧 stamp/缓存；`host()` 的 Web/Desktop/TUI 入口通过 `host/internal` 管理请求与活 Session 路由，保持服务端状态为唯一事实来源；`precheck` 仅做拒绝，不产生授权。
 
-**激活与迁移。** 文件存储的取消、过期与 claim 按 intent 独占转换，取得锁后重读 pending；独占 claim 文件保留防重事实，generation 只在编号冲突时重试。异常退出残留的锁不自动抢占，需另建意图。同进程的[启动引用表](../../packages/distribution/src/internal/boot.ts)只接受由受控子进程继承的私有 IPC 在本次启动登记的对象，按 Profile、epoch、Host、run、安装、Core 摘要和代际只装配一次；磁盘状态重读仅用于查询。启动失败不写成功 marker 或不变量。迁移状态默认无偏好为 Native，保留旧模式偏好，对无法等价迁移的项只通知一次且继续可查询；回滚兼容按四维检查并要求冷启动。
+**激活与迁移。** 文件存储的取消、过期与 claim 按 intent 独占转换，取得锁后重读 pending；独占 claim 文件和对应的转换锁永久保留防重事实，竞争者在读取意图前后均检查 claim，generation 只在编号冲突时重试。异常退出残留的锁不自动抢占，需另建意图。同进程的[启动引用表](../../packages/distribution/src/internal/boot.ts)只接受由受控子进程继承的私有 IPC 在本次启动登记的对象，按 Profile、epoch、Host、run、安装、Core 摘要和代际只装配一次；磁盘状态重读仅用于查询。启动失败不写成功 marker 或不变量。迁移状态默认无偏好为 Native，保留旧模式偏好，对无法等价迁移的项只通知一次且继续可查询；回滚兼容按四维检查并要求冷启动。
 
 **受控冷启。** [启动器](../../packages/distribution/src/internal/supervisor.ts)在独立的受保护 activation-v1 目录使用 SQLite 串行登记运行实例、意图、代际及卸载记录。只有同时收到清理回执并观测到所持子进程正常关闭，前驱才可交接。按 Profile、Store、绑定代际、Host、安装快照、版本、有效期和前驱状态原子消费 Enhanced 意图。文件协调器的独立 claim 不能装配 Enhanced。卸载先确认并登记 closing、取消待办，再停止实例。清理失败或仍有未确认实例时不签发回执。重装重新核验安装并一次性消费独立确认，不恢复授权。
 

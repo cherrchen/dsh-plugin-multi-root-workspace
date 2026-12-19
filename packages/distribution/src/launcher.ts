@@ -235,7 +235,11 @@ export function createFileActivationStore(directory: string): ActivationStore {
       }
       return action()
     } finally {
-      try { rmdirSync(lock) } catch { /* an abandoned lock keeps this intent closed */ }
+      // A claim is terminal. Keep its reservation so Windows contenders never
+      // race a delete-pending directory while the winner publishes its intent.
+      if (!existsSync(claimPath(id))) {
+        try { rmdirSync(lock) } catch { /* an abandoned lock keeps this intent closed */ }
+      }
     }
   }
   return {
@@ -420,11 +424,14 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
       if (!request.cleanExitObserved) {
         return fail('clean-exit-unverified', 'the previous instance did not report a verified clean exit')
       }
+      // Avoid opening the replaceable intent during publication. A claim
+      // reserved while the read was in progress also takes precedence.
+      if (store.hasClaim(request.intentId)) return fail('claim-consumed', 'this activation intent was already claimed')
       const raw = store.readIntent(request.intentId)
-      if (raw === undefined) return fail('intent-missing', 'the activation intent does not exist')
       if (store.hasClaim(request.intentId)) {
         return fail('claim-consumed', 'this activation intent was already claimed and cannot be replayed')
       }
+      if (raw === undefined) return fail('intent-missing', 'the activation intent does not exist')
       const record = reconciled(raw)
       const denyState = (): Result<StartupClaim> => {
         if (record.state === 'claimed' || record.state === 'failed') return fail('claim-consumed', 'the activation intent is no longer pending')

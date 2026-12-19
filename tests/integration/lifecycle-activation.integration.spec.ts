@@ -126,7 +126,7 @@ function runClaimChild(script: string, config: unknown): Promise<{ child: Return
   })
   child.stderr?.on('data', chunk => { stderr += String(chunk) })
   child.once('error', error => { if (!settled) { settled = true; parsed.reject(error) } })
-  child.once('exit', code => {
+  child.once('close', code => {
     if (settled) return
     settled = true
     parsed.reject(new Error(`claim child exited ${String(code)}: ${stderr.slice(-400)}`))
@@ -276,10 +276,13 @@ describe('S6-4 real activation and migration', () => {
       now,
       request: request(intentId, now),
     }))
+    const closed = children.map(({ child }) => new Promise<number | null>(resolve => child.once('close', resolve)))
     const results = await Promise.all(children.map(child => child.output))
+    expect(await Promise.all(closed)).toEqual([0, 0, 0, 0, 0])
     const winners = results.filter(result => result.ok)
     const losers = results.filter(result => !result.ok)
-    expect(winners).toHaveLength(1)
+    expect(winners, JSON.stringify(losers)).toHaveLength(1)
+    expect(existsSync(join(directory, `transition-${intentId}.lock`))).toBe(true)
     expect(losers).toHaveLength(4)
     for (const loser of losers) expect(loser.error?.code).toBe('claim-consumed')
     const winner = winners[0]!
