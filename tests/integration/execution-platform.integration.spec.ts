@@ -119,7 +119,7 @@ describe.runIf(linuxBwrap)('Linux native execution boundaries', () => {
   it('applies bwrap writable mounts to the additional root and denies read-only boundaries', async () => {
     await runConfinedWrite('linux', (argv, policy) => {
       const primary = canonicalPath(policy.workspaceRoot)
-      return ['bwrap', '--ro-bind', '/', '/', '--bind', primary, primary, '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent', '--', ...argv]
+      return ['bwrap', '--ro-bind', '/', '/', '--bind', primary, primary, '--dev', '/dev', '--proc', '/proc', '--die-with-parent', '--', ...argv]
     })
   })
 })
