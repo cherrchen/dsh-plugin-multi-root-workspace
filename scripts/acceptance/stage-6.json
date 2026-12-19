@@ -1056,6 +1056,409 @@
         "prerequisites": [
           "S6-1",
           "S6-2"
+        ],
+        "requiredEntries": [
+          [
+            "packages/execution/src/native.ts",
+            "tests/contracts/execution-native.spec.ts"
+          ],
+          [
+            "packages/execution/src/enhanced.ts",
+            "tests/contracts/execution-enhanced.spec.ts"
+          ],
+          [
+            "packages/execution/src/runtime.ts",
+            "tests/contracts/execution-runtime.spec.ts"
+          ],
+          [
+            "packages/execution/src/internal/file-effects.ts",
+            "tests/integration/execution-fs.integration.spec.ts"
+          ],
+          [
+            "packages/execution/src/internal/dialects.ts",
+            "tests/contracts/execution-enhanced.spec.ts"
+          ],
+          [
+            "packages/execution/src/internal/windows-profile.ts",
+            "tests/contracts/execution-enhanced.spec.ts"
+          ],
+          [
+            "packages/execution/src/windows-runner.ts",
+            "tests/integration/execution-platform.integration.spec.ts"
+          ]
+        ],
+        "dueAssertions": [
+          {
+            "caseId": "ACC-EXEC-034",
+            "ordinal": 1,
+            "assertionSha256": "e17fa94e823073a261e37d499db56b95075f3e4e78a4eef4b1d7a8cff2fe1280",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "delegates one verified native write with a private policy copy and preserves independent base roots"
+          },
+          {
+            "caseId": "ACC-EXEC-034",
+            "ordinal": 5,
+            "assertionSha256": "0f030f8ffcdbd5ab11faf9b00e667d7307c423daf74bc6f36191ce66eebdb1d4",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "requires workspace-write and rejects unsupported rc.5 methods or split moves before invoking"
+          },
+          {
+            "caseId": "ACC-EXEC-034",
+            "ordinal": 3,
+            "assertionSha256": "d63ed55bfb7950d505daede1eb196d8e64a70754aa2ca3c0f9740b878732e765",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "rejects a wrapped or replaced provider method and never registers Session roots"
+          },
+          {
+            "caseId": "ACC-EXEC-034",
+            "ordinal": 4,
+            "assertionSha256": "46b929f8b1e1bbe41ec352edc014ecfb9371d5391d88fc7da973173537c8c0f8",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "re-admits every later, parallel or nested call and never reuses a private policy copy"
+          },
+          {
+            "caseId": "ACC-EXEC-016",
+            "ordinal": 2,
+            "assertionSha256": "52af773fa5f826b903938d7771be640dbd7b7b6ef7f534d948f5ccc23ead3af6",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "preserves native FS_STALE_VERSION and FS_NOT_OBSERVED failures without rewriting"
+          },
+          {
+            "caseId": "ACC-EXEC-034",
+            "ordinal": 2,
+            "assertionSha256": "b21d4688f3a43602e74b1da1924f2db900528638d194c89151150d07f28cbc3e",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "rejects a stale live session after admission before delegating"
+          },
+          {
+            "caseId": "ACC-EXEC-041",
+            "ordinal": 1,
+            "assertionSha256": "38282bf7f718e81717db2c8692b9a391ccaeecdc8a1c1303d600eaf2e21451f4",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/native.ts",
+            "testName": "reports Native variant verdicts without promoting unknown or unsupported paths"
+          },
+          {
+            "caseId": "ACC-EXEC-050",
+            "ordinal": 1,
+            "assertionSha256": "db7398c0c495c864e2e71e7e069434fb3765a70bae2bce4253c506b7a51a6497",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "widenProfileArgs extends each dialect from the observed grant spelling without duplicates"
+          },
+          {
+            "caseId": "ACC-CORE-040",
+            "ordinal": 2,
+            "assertionSha256": "f2604b0edede7ef389e5a8d9a28a6ade1caeaebd278b9a794a6760fd22303b8a",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "graftProfileArgs keeps fixed read-write roots in read-only sessions through each dialect"
+          },
+          {
+            "caseId": "ACC-EXEC-051",
+            "ordinal": 2,
+            "assertionSha256": "c4d3c0e096e8e6f4f9f80b62c15ce779e46e63cf2297bcc7c7262a1a428470e6",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "denyProfileArgs denies read-only boundaries and fails closed when the dialect cannot subtract"
+          },
+          {
+            "caseId": "ACC-EXEC-053",
+            "ordinal": 1,
+            "assertionSha256": "1b096c132cbc34130ddd95d4dedf5d5ce234605c38504bba14a952586756019e",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "restrictProfileArgs expresses Full-access minus denies or selects bwrap for landlock"
+          },
+          {
+            "caseId": "ACC-EXEC-052",
+            "ordinal": 2,
+            "assertionSha256": "ed536a42c71a66fe8a826d488fd2d7f72915f50b4b3d8dcd3262a3b7e2e545f4",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "recognizes the Windows root-set profile and refuses network paths, nested denies and bad flags"
+          },
+          {
+            "caseId": "ACC-CORE-040",
+            "ordinal": 1,
+            "assertionSha256": "f280ca66a33a91ea0577104624554d7effe8a5ae9e26210cd1f71454dcfbbbe0",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "authorizes paths by deny precedence, fixed roots, temp roots and admission rights"
+          },
+          {
+            "caseId": "ACC-EXEC-016",
+            "ordinal": 1,
+            "assertionSha256": "d61b9fde15eaf926f40b2e6807412c30bd511953ccf60f11665f4c6e7d49ce78",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "rejects non-absent createIfAbsent intent and version guards without versionDigest"
+          },
+          {
+            "caseId": "ACC-EXEC-060",
+            "ordinal": 3,
+            "assertionSha256": "1474bfefd6aed13186668287bc31f829e28275fe856691ae14da1348d04b7aff",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "creates one paired enhanced generation and refuses partial or mismatched replacement"
+          },
+          {
+            "caseId": "ACC-EXEC-020",
+            "ordinal": 2,
+            "assertionSha256": "68c72c141364419a9a07391f8f6fca29f7c1ce5e0b126ea3bd000cda7ab8e7b5",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "confines paired providers only inside a live operation admission"
+          },
+          {
+            "caseId": "ACC-EXEC-050",
+            "ordinal": 2,
+            "assertionSha256": "768ab4a2129c89eaf1b26e2c90d45f4f495b2a662b04ddf527e1f0170d9aa91f",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/enhanced.ts",
+            "testName": "fails closed for an unrecognized dialect instead of returning an unconfined argv"
+          },
+          {
+            "caseId": "ACC-EXEC-052",
+            "ordinal": 2,
+            "assertionSha256": "ed536a42c71a66fe8a826d488fd2d7f72915f50b4b3d8dcd3262a3b7e2e545f4",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/windows-runner.ts",
+            "testName": "recognizes the Windows root-set profile and refuses network paths, nested denies and bad flags"
+          },
+          {
+            "caseId": "ACC-EXEC-035",
+            "ordinal": 1,
+            "assertionSha256": "df9220f8de714aaf89d8a1a28a4ea90f421de4b54227fa2e17a428f0542040cf",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "admits the invocation once before the body and expires the handle afterwards"
+          },
+          {
+            "caseId": "ACC-EXEC-020",
+            "ordinal": 2,
+            "assertionSha256": "68c72c141364419a9a07391f8f6fca29f7c1ce5e0b126ea3bd000cda7ab8e7b5",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "does not start the body when admission is denied"
+          },
+          {
+            "caseId": "ACC-EXEC-030",
+            "ordinal": 4,
+            "assertionSha256": "102fcdfabe8298a7a77388a95776a67bcdb859b9e14b54855af78b09c0774552",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "honours the deadline before admission and between admission and body"
+          },
+          {
+            "caseId": "ACC-EXEC-031",
+            "ordinal": 1,
+            "assertionSha256": "114bdedc679737799d2444709d0b8787bfbaef087ee60076c89d0be51fae6318",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "lets an admitted original operation finish after revocation while new admissions fail"
+          },
+          {
+            "caseId": "ACC-EXEC-031",
+            "ordinal": 3,
+            "assertionSha256": "bc2a3cdb0ae825b3272c9276bca783c62eb7bd98391c42dd4a75e0ca3816dfd5",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "never replays an outcome-unknown admission and discards cancelled requests"
+          },
+          {
+            "caseId": "ACC-EXEC-030",
+            "ordinal": 3,
+            "assertionSha256": "5ae9f9a7fedf6c61f53fcc3cf9e33c0f1c2bfc24a38530442aa2ed976a013f2a",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "fails closed when scope resolution rejects the admitted call"
+          },
+          {
+            "caseId": "ACC-EXEC-024",
+            "ordinal": 1,
+            "assertionSha256": "d1f915b050581615b271427942b3e6d642f5e85fb6d3c0bf8d1c2a482de3f541",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "binds a persistent run to its launch bound, isolates the internal owner and releases once"
+          },
+          {
+            "caseId": "ACC-EXEC-024",
+            "ordinal": 2,
+            "assertionSha256": "51e88c19924811346538fa74bc48debeaf84de03b8fa9f469c67f2a65a306b24",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "rejects a changed launch bound, a missing isolation seam and one-shot approvals"
+          },
+          {
+            "caseId": "ACC-EXEC-025",
+            "ordinal": 3,
+            "assertionSha256": "95f5272f8b3db9a46c1799db43c372c2a35333ed4667fd71f20cddc09682f22d",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "keeps an uncertain start conservative and refuses release while a run is pending"
+          },
+          {
+            "caseId": "ACC-EXEC-030",
+            "ordinal": 4,
+            "assertionSha256": "102fcdfabe8298a7a77388a95776a67bcdb859b9e14b54855af78b09c0774552",
+            "scope": "shared-logic",
+            "entry": "packages/execution/src/runtime.ts",
+            "testName": "rejects a pre-cancelled operation before calling the authority"
+          }
+        ],
+        "runtimeObligations": [
+          {
+            "id": "RT-EXEC-01",
+            "area": "file-effects",
+            "description": "Real Enhanced filesystem effects X03-X08: parents, staging, exclusive publish, version guards, edits/patches, move revalidation, residue ownership and per-instance target-key serialization.",
+            "testFile": "tests/integration/execution-fs.integration.spec.ts",
+            "testNames": [
+              "creates missing parents with private staging, exclusive publish and synced content",
+              "rejects createIfAbsent conflicts without overwriting and preserves FS_NOT_OBSERVED",
+              "enforces expected version edits and patches without retrying stale content",
+              "publishes a move destination and revalidates the source before deletion",
+              "reports a kept source or unknown deletion result without replaying",
+              "cleans only owned staging residue and preserves extra entries",
+              "rejects denied roots, redirected parents and symlink escapes before writes",
+              "writes bytes, deletes with version guards and preserves existing permissions",
+              "rejects an aborted operation before publication and leaves no target or residue",
+              "keeps a pre-existing target when a createIfAbsent name is taken before publish",
+              "apply_patch admits each mutation separately and preserves completed, skipped and unknown results",
+              "serializes overlapping mutations on the same provider and sorted target keys",
+              "shares one admission snapshot and never inherits another call incremental roots"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-EXEC-02",
+            "area": "native-plan-a",
+            "description": "Real Native Plan A delegation: per-call private policy copy, provider identity checks, re-admission on every call, no Session root registration and preserved native errors.",
+            "testFile": "tests/integration/execution-native.integration.spec.ts",
+            "testNames": [
+              "delegates one verified native write with a private policy copy and preserves base permissions",
+              "rejects wrapped provider methods and rc.5 unsupported variants",
+              "re-admits every later, parallel or nested call and never registers session roots",
+              "preserves native FS_STALE_VERSION and FS_NOT_OBSERVED failures without rewriting"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-EXEC-03",
+            "area": "process-pty-ptc-fence",
+            "description": "Real process spawn, Agent PTY ownership and persistent PTC fences: X09-X13 admission, user-terminal passthrough, session-bound PTY input, private internal owner, launch bound, release and state-lost.",
+            "testFile": "tests/integration/execution-runtime.integration.spec.ts",
+            "testNames": [
+              "confined process spawn is wrapped once and reports denial as a structured failure",
+              "agent PTY launch is admitted once and subsequent input stays bound to its session owner",
+              "persistent PTC reuses one isolated owner under the same launch bound and requires explicit release",
+              "installs and restores public process entry points without bypassing admission",
+              "uses a budget deadline and never admits a cancelled or expired call"
+            ],
+            "requires": [
+              "real-process",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "RT-EXEC-04",
+            "area": "operation-admission-timing",
+            "description": "withOperation and CD-A09 timing over the real S6-2 Authority facade: one ordered snapshot before the body, finally invalidation, admitted original completion after revocation, deadline/cancellation checks and nested/parallel re-admission.",
+            "testFile": "tests/integration/execution-authority.integration.spec.ts",
+            "testNames": [
+              "admits one ordered snapshot before the body and releases it in finally",
+              "lets an admitted original operation finish after revocation while new admissions fail",
+              "checks deadlines and cancellation before admission and between admission and the body",
+              "re-admits nested, parallel and later calls without inheriting the parent snapshot"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          }
+        ],
+        "evidenceRequirements": {
+          "verificationClasses": [
+            "shared-logic",
+            "execution-runtime"
+          ],
+          "requires": [
+            "platform-fs",
+            "real-process"
+          ],
+          "requiredEvidence": [
+            "identity",
+            "environment",
+            "observation",
+            "negative-path",
+            "retention",
+            "reproduction"
+          ],
+          "outputStatus": "NOT_RUN",
+          "certification": false
+        },
+        "nativeObservations": [
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "darwin"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "applies Seatbelt write widening to the additional root and denies read-only boundaries",
+            "relatedAssertion": {
+              "caseId": "ACC-EXEC-050",
+              "ordinal": 1,
+              "sha256": "db7398c0c495c864e2e71e7e069434fb3765a70bae2bce4253c506b7a51a6497"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "linux"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "applies bwrap writable mounts to the additional root and denies read-only boundaries",
+            "relatedAssertion": {
+              "caseId": "ACC-EXEC-051",
+              "ordinal": 1,
+              "sha256": "be8754e02487815427214b6ab72dea73f3e6fdf8b0f07933f13040399015a823"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "win32"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "runs a workspace-write Windows ACL process that writes granted roots and denies other roots",
+            "relatedAssertion": {
+              "caseId": "ACC-EXEC-052",
+              "ordinal": 1,
+              "sha256": "7d39a82f8be0201f44b59d165287d9f5c6f81d8003f5f7ca7a93b9f198a3b890"
+            }
+          },
+          {
+            "obligation": "RT-EXEC-03",
+            "platforms": [
+              "win32"
+            ],
+            "testFile": "tests/integration/execution-platform.integration.spec.ts",
+            "title": "refuses ambient deny Full profiles before spawning an unconfined child",
+            "relatedAssertion": {
+              "caseId": "ACC-EXEC-052",
+              "ordinal": 2,
+              "sha256": "ed536a42c71a66fe8a826d488fd2d7f72915f50b4b3d8dcd3262a3b7e2e545f4"
+            }
+          }
         ]
       },
       "S6-4": {

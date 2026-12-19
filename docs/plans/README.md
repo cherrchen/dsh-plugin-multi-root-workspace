@@ -4,7 +4,7 @@ id: index-docs-plans
 type: index
 status: current
 lang: zh
-date: 2026-12-16
+date: 2026-12-19
 ---
 
 # 开发计划（Plans）
@@ -19,7 +19,7 @@ date: 2026-12-16
 
 ## 文档索引
 
-[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-2 已关闭。见 [S6-1 关闭报告](../reports/2026-12-15-stage-6-remediation.md)与 [S6-2 关闭报告](../reports/2026-12-19-stage-6-authority-closure.md)。S6-3 尚未启动，须另行授权。
+[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-2 已关闭。见 [S6-1 关闭报告](../reports/2026-12-15-stage-6-remediation.md)与 [S6-2 关闭报告](../reports/2026-12-19-stage-6-authority-closure.md)。S6-3 执行适配已提交候选实现与阶段报告，等待维护者复核，见[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)；S6-4 尚未启动，须另行授权。
 
 - [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -29,6 +29,7 @@ date: 2026-12-16
 - [Stage 5F-D Host & Platform 认证矩阵](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E 工程与制品质量门禁验收规格](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 实施与运行取证计划（5F-F）](./active/2026-12-14-stage-6-implementation-plan.md) · [分支增量登记](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
+- [S6-3 执行适配实施计划](./active/2026-12-19-stage-6-execution-adapter-plan.md)
 
 active：
 

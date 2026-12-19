@@ -1,1 +1,481 @@
-export {}
+/**
+ * Native Plan A: one verified public native mutation receives a private
+ * per-call policy copy whose `additionalWritableRoots` contains only the
+ * currently admitted additional roots needed for this call.
+ *
+ * The provider instance, its method identity and the original policy are
+ * never replaced or mutated. No Session-wide writable-root registration is
+ * performed; a later, concurrent or nested call must enter admission again.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
+import { statSync } from 'node:fs'
+import type {
+  Admission,
+  Budget,
+  Invocation,
+  Result,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { Id, Mode, Platform, SessionMode } from '@dsh-plugin-multi-root-workspace/domain'
+import { canonicalPath, freshTargetPath, lstatOrNull } from './internal/path.ts'
+import { authorizeWritePath, type ExecutionScope } from './internal/scope.ts'
+import { isEnhancedProvider } from './internal/brand.ts'
+import type { SandboxPolicy } from './internal/dialects.ts'
+import type { ExecutionEnforcement } from './runtime.ts'
+import { ExecutionError, errorMessage } from './internal/errors.ts'
+
+export type NativeMutationMethod = 'writeText' | 'writeBytes' | 'editText' | 'patchText' | 'deleteFile' | 'moveFile'
+
+export type NativeMutationRequest =
+  | {
+    readonly method: 'writeText'
+    readonly target: unknown
+    readonly targetPath: string
+    readonly content: string
+    readonly expected?: unknown
+    readonly signal?: AbortSignal
+    readonly callId?: string
+    readonly tool?: string
+    readonly approval?: Id
+    readonly parentCallId?: string
+    readonly budget?: Budget
+  }
+  | {
+    readonly method: 'writeBytes'
+    readonly target: unknown
+    readonly targetPath: string
+    readonly data: Uint8Array
+    readonly expected?: unknown
+    readonly signal?: AbortSignal
+    readonly callId?: string
+    readonly tool?: string
+    readonly approval?: Id
+    readonly parentCallId?: string
+    readonly budget?: Budget
+  }
+  | {
+    readonly method: 'editText'
+    readonly target: unknown
+    readonly targetPath: string
+    readonly edit: unknown
+    readonly expected?: unknown
+    readonly signal?: AbortSignal
+    readonly callId?: string
+    readonly tool?: string
+    readonly approval?: Id
+    readonly parentCallId?: string
+    readonly budget?: Budget
+  }
+  | {
+    readonly method: 'patchText'
+    readonly target: unknown
+    readonly targetPath: string
+    readonly hunks: unknown
+    readonly expected?: unknown
+    readonly signal?: AbortSignal
+    readonly callId?: string
+    readonly tool?: string
+    readonly approval?: Id
+    readonly parentCallId?: string
+    readonly budget?: Budget
+  }
+  | {
+    readonly method: 'deleteFile'
+    readonly target: unknown
+    readonly targetPath: string
+    readonly expected?: unknown
+    readonly signal?: AbortSignal
+    readonly callId?: string
+    readonly tool?: string
+    readonly approval?: Id
+    readonly parentCallId?: string
+    readonly budget?: Budget
+  }
+  | {
+    readonly method: 'moveFile'
+    readonly source: unknown
+    readonly destination: unknown
+    readonly sourcePath: string
+    readonly destinationPath: string
+    readonly options?: unknown
+    readonly signal?: AbortSignal
+    readonly callId?: string
+    readonly tool?: string
+    readonly approval?: Id
+    readonly parentCallId?: string
+    readonly budget?: Budget
+  }
+
+export type NativeCapabilityProfile = {
+  readonly name: string
+  readonly supportedMethods: readonly NativeMutationMethod[]
+  /** Whether the provider's public methods accept the per-call policy as final arg. */
+  readonly supportsPerCallPolicy: boolean
+  /** Whether one outer moveFile can revalidate the source before deletion. */
+  readonly supportsSingleCallMove: boolean
+  readonly provider: object
+}
+
+/** Conservative rc.5 native profile: only write is verified, no split-move seam. */
+export function rc5NativeProfile(provider: object): NativeCapabilityProfile {
+  return {
+    name: 'dsh-0.2.2-rc.5',
+    supportedMethods: ['writeText', 'writeBytes'],
+    supportsPerCallPolicy: true,
+    supportsSingleCallMove: false,
+    provider,
+  }
+}
+
+/** Development-pin profile covering the verified write/edit/patch/delete methods. */
+export function developmentNativeProfile(provider: object): NativeCapabilityProfile {
+  return {
+    name: 'development',
+    supportedMethods: ['writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile'],
+    supportsPerCallPolicy: true,
+    supportsSingleCallMove: false,
+    provider,
+  }
+}
+
+export type NativeLiveBinding = Readonly<{
+  readonly session: unknown
+  readonly policy: SandboxPolicy & Readonly<Record<string, unknown>>
+  readonly origin?: { readonly session: Id; readonly epoch: Id; readonly hostRun: Id }
+}>
+
+export type NativePlanAOptions = {
+  readonly enforcement: ExecutionEnforcement
+  readonly capability: NativeCapabilityProfile
+  readonly resolveLive: (input: {
+    readonly callId: string
+    readonly tool: string
+    readonly method: NativeMutationMethod
+    readonly targetPaths: readonly string[]
+  }) => Result<NativeLiveBinding>
+  readonly resolveInvocation: (input: {
+    readonly method: NativeMutationMethod
+    readonly callId: string
+    readonly tool: string
+    readonly targets: readonly string[]
+    readonly policy: NativeLiveBinding['policy']
+    readonly approval?: Id
+    readonly parentCallId?: string
+  }) => Result<Invocation>
+  readonly verifyDispatch?: (input: {
+    readonly callId: string
+    readonly method: NativeMutationMethod
+    readonly tool: string
+    readonly targetPaths: readonly string[]
+    readonly policy: NativeLiveBinding['policy']
+  }) => Result<true>
+  readonly verifyProvider?: (provider: object) => boolean
+  readonly nowMonoMs?: () => number
+  readonly newCallId?: () => string
+  readonly platform?: Platform
+  readonly operationTimeoutMs?: number
+}
+
+export interface NativePlanA {
+  readonly capability: NativeCapabilityProfile
+  mutate<T = unknown>(request: NativeMutationRequest): Promise<Result<T>>
+}
+
+export type NativeVariantStatus = 'SUPPORTED' | 'CONDITIONAL' | 'UNSUPPORTED' | 'UNVERIFIED'
+
+export type NativeVariantVerdict = Readonly<{
+  status: NativeVariantStatus
+  basis: string
+}>
+
+export type NativeVariantContext = Readonly<{
+  version?: string
+  platform?: Platform
+  sessionMode?: SessionMode
+  operation?: string
+}>
+
+const RC5_VARIANTS: Readonly<Record<string, NativeVariantVerdict>> = {
+  'grant.fixed.readonly': { status: 'UNSUPPORTED', basis: 'rc.5 sandbox/src/roots.ts workspaceWritableRoots returns [] for read-only sessions' },
+  'session.full.veto': { status: 'UNVERIFIED', basis: 'V3 covers two live-session transitions only' },
+  'grant.deny.full': { status: 'UNSUPPORTED', basis: 'rc.5 fs-sandbox checkedTarget Full branch and bash-sandbox skip confine' },
+  'grant.cap.unbound': { status: 'UNSUPPORTED', basis: 'rc.5 Session registration cannot distinguish concurrent dispatch' },
+  'home.protect.full': { status: 'UNSUPPORTED', basis: 'rc.5 Full has no home-minus entry' },
+  'grant.scoped': { status: 'UNSUPPORTED', basis: 'rc.5 registerWritableRoot + disposer path is not a single-call increment' },
+  'grant.native.call': { status: 'UNVERIFIED', basis: 'single-call consumption point isolation is not certified' },
+  'admission.ordered.native': { status: 'UNVERIFIED', basis: 'new workspace-write root path requires real dispatch proof' },
+  'ptc.snapshot': { status: 'UNVERIFIED', basis: 'persistent PTC environment coverage not certified' },
+  'process.confine.extra': { status: 'UNSUPPORTED', basis: 'rc.5 native Windows process ignores additional roots' },
+  'pty.owner': { status: 'UNVERIFIED', basis: 'subsequent PTY input ownership not certified' },
+}
+
+export type NativeVariantVerdictResult = Result<NativeVariantVerdict>
+
+/**
+ * Return the frozen initial variant verdict for one capability in a Native
+ * context. No variant is silently promoted to SUPPORTED; unknown variants
+ * fail closed as UNVERIFIED.
+ */
+export function nativeVariantVerdict(variant: string, context: NativeVariantContext = {}): NativeVariantVerdict {
+  if (context.version === '0.2.2-rc.5') {
+    const known = RC5_VARIANTS[variant]
+    if (known !== undefined) return known
+  }
+  if (variant === 'process.confine.extra' && context.platform === 'win32') {
+    return { status: 'UNSUPPORTED', basis: 'Windows native process confinement ignores additional roots' }
+  }
+  if (variant === 'grant.deny.full' && context.sessionMode === 'danger-full-access') {
+    return { status: 'UNSUPPORTED', basis: 'native Full has no subtract-deny entry' }
+  }
+  return { status: 'UNVERIFIED', basis: `no certified Native evidence for ${variant}` }
+}
+
+function defaultPlatform(platform: Platform | undefined): Platform {
+  if (platform !== undefined) return platform
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function argsFor(request: NativeMutationRequest, policyCopy: SandboxPolicy): unknown[] {
+  switch (request.method) {
+    case 'writeText':
+      return [request.target, request.content, request.expected, request.signal, policyCopy]
+    case 'writeBytes':
+      return [request.target, request.data, request.expected, request.signal, policyCopy]
+    case 'editText':
+      return [request.target, request.edit, request.expected, request.signal, policyCopy]
+    case 'patchText':
+      return [request.target, request.hunks, request.expected, request.signal, policyCopy]
+    case 'deleteFile':
+      return [request.target, request.expected, request.signal, policyCopy]
+    case 'moveFile':
+      return [request.source, request.destination, request.options, request.signal, policyCopy]
+  }
+}
+
+function targetPathsOf(request: NativeMutationRequest): readonly string[] {
+  return request.method === 'moveFile'
+    ? [request.sourcePath, request.destinationPath]
+    : [request.targetPath]
+}
+
+function toolOf(request: NativeMutationRequest): string {
+  if (request.tool !== undefined && request.tool.length > 0) return request.tool
+  switch (request.method) {
+    case 'writeText':
+    case 'writeBytes': return 'write'
+    case 'editText':
+    case 'patchText': return 'edit'
+    case 'deleteFile': return 'delete'
+    case 'moveFile': return 'move'
+  }
+}
+
+function budgetOf(
+  options: NativePlanAOptions,
+  request: NativeMutationRequest,
+): Budget {
+  if (request.budget !== undefined) return request.budget
+  const now = options.nowMonoMs ?? (() => performance.now())
+  const controller = new AbortController()
+  if (request.signal?.aborted === true) controller.abort(request.signal.reason)
+  else if (request.signal !== undefined) request.signal.addEventListener('abort', () => controller.abort(request.signal?.reason), { once: true })
+  return { signal: controller.signal, deadlineMonoMs: now() + (options.operationTimeoutMs ?? 300_000) }
+}
+
+function denialToError(denial: { code: string; message: string }): ExecutionError {
+  return new ExecutionError(denial.code, denial.message)
+}
+
+function underRoot(target: string, root: string, platform: Platform): boolean {
+  if (target === root) return true
+  const separator = platform === 'win32' ? '\\' : '/'
+  return target.startsWith(root.endsWith(separator) ? root : root + separator)
+}
+
+function planRoots(
+  scope: ExecutionScope,
+  admission: Admission,
+  canonicalTargets: readonly string[],
+  policy: SandboxPolicy,
+  platform: Platform,
+): { roots: readonly string[]; checked: readonly string[] } {
+  const roots = new Set<string>()
+  const checked: string[] = []
+  const policyRoot = canonicalPath(policy.workspaceRoot)
+  const existing = new Set((policy.additionalWritableRoots ?? []).map(canonicalPath))
+  for (const target of canonicalTargets) {
+    const authorized = authorizeWritePath({ scope, canonicalTarget: target, admission })
+    if (!authorized.ok) throw denialToError(authorized.error)
+    checked.push(target)
+    const location = authorized.value.location
+    if (location.kind === 'member') {
+      const root = canonicalPath(location.root.path)
+      if (!existing.has(root) && !underRoot(target, policyRoot, platform)) roots.add(root)
+    } else if (location.kind === 'primary') {
+      const root = canonicalPath(scope.primaryRoot)
+      const covered = underRoot(target, policyRoot, platform)
+      if (!covered && !existing.has(root)) roots.add(root)
+    }
+    // Denied boundaries already failed above; outside/temp need no added root.
+  }
+  return { roots: [...roots], checked }
+}
+
+/**
+ * Create the Native Plan A adapter. Every call re-verifies the live Session,
+ * dispatch, native provider identity and current policy, builds a private
+ * policy copy and delegates once to the original method reference.
+ */
+export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
+  const provider = options.capability.provider
+  const platform = defaultPlatform(options.platform)
+  const originalMethods = new Map<NativeMutationMethod, unknown>()
+  for (const method of ['writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile', 'moveFile'] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(provider, method)
+    if (descriptor?.get !== undefined) {
+      originalMethods.set(method, undefined)
+      continue
+    }
+    const value = (provider as Record<string, unknown>)[method]
+    if (typeof value === 'function') originalMethods.set(method, value)
+  }
+  const snapshotPrototype = Object.getPrototypeOf(provider)
+
+  const assertProviderIdentity = (): void => {
+    if (isRecord(provider) && (isEnhancedProvider(provider, 'fs') || isEnhancedProvider(provider, 'sandbox'))) {
+      throw new ExecutionError('provider-brand-mismatch', 'Native Plan A cannot wrap an Enhanced branded provider')
+    }
+    if (options.verifyProvider !== undefined && !options.verifyProvider(provider)) {
+      throw new ExecutionError('native-contract-unsupported', 'the native provider identity could not be verified')
+    }
+    if (Object.getPrototypeOf(provider) !== snapshotPrototype) {
+      throw new ExecutionError('invalid-composition', 'the native provider prototype changed after verification')
+    }
+    for (const [method, original] of originalMethods) {
+      const current = (provider as Record<string, unknown>)[method]
+      if (current !== original) {
+        throw new ExecutionError('native-contract-unsupported', `native method ${method} was replaced or wrapped after verification`)
+      }
+    }
+  }
+
+  const invokeOriginal = (method: NativeMutationMethod, args: readonly unknown[]): unknown => {
+    const original = originalMethods.get(method)
+    if (typeof original !== 'function') {
+      throw new ExecutionError('native-contract-unsupported', `native provider does not expose ${method}`)
+    }
+    return Reflect.apply(original, provider, args)
+  }
+
+  const mutate = async <T = unknown>(request: NativeMutationRequest): Promise<Result<T>> => {
+    if (!options.capability.supportedMethods.includes(request.method)) {
+      return fail('native-contract-unsupported', `Native Plan A is not verified for ${request.method} on ${options.capability.name}`)
+    }
+    if (!options.capability.supportsPerCallPolicy) {
+      return fail('native-contract-unsupported', 'the native provider does not accept a per-call policy argument')
+    }
+    if (request.method === 'moveFile' && !options.capability.supportsSingleCallMove) {
+      return fail('native-contract-unsupported', 'rc.5 Native moves only wrap the outer moveFile and cannot revalidate before deletion')
+    }
+    const callId = request.callId ?? options.newCallId?.() ?? randomUUID()
+    const tool = toolOf(request)
+    const targetPaths = targetPathsOf(request)
+    const live = options.resolveLive({ callId, tool, method: request.method, targetPaths })
+    if (!live.ok) return live
+    const liveBinding = live.value
+    if (liveBinding.policy.mode !== 'workspace-write') {
+      return fail('native-contract-unsupported', `Native Plan A requires a workspace-write policy, got ${liveBinding.policy.mode}`, {
+        contract: 'TGT-LOCAL-AUTH',
+        missing: liveBinding.policy.mode === 'danger-full-access' ? ['grant.deny'] : ['grant.fixed'],
+        scope: 'root',
+      })
+    }
+    const dispatch = options.verifyDispatch?.({
+      callId,
+      method: request.method,
+      tool,
+      targetPaths,
+      policy: liveBinding.policy,
+    })
+    if (dispatch !== undefined && !dispatch.ok) return dispatch
+    const invocation = options.resolveInvocation({
+      method: request.method,
+      callId,
+      tool,
+      targets: targetPaths,
+      policy: liveBinding.policy,
+      ...(request.approval === undefined ? {} : { approval: request.approval }),
+      ...(request.parentCallId === undefined ? {} : { parentCallId: request.parentCallId }),
+    })
+    if (!invocation.ok) return invocation
+    const budget = budgetOf(options, request)
+    return await options.enforcement.withOperation(invocation.value, budget, async context => {
+      const view = options.enforcement.assertActive(context)
+      if (view.scope.sessionMode !== 'workspace-write') {
+        return fail('native-contract-unsupported', `Native Plan A requires workspace-write, got ${view.scope.sessionMode}`, {
+          contract: 'TGT-LOCAL-AUTH',
+          missing: ['grant.deny'],
+          scope: 'root',
+        })
+      }
+      if (view.scope.authority === 'unavailable') {
+        return fail('authority-unavailable', 'Native Plan A cannot add roots while the Authority is unavailable', {
+          contract: 'TGT-AUTHORITY',
+          missing: ['authority.live'],
+          scope: 'host',
+        })
+      }
+      try {
+        assertProviderIdentity()
+        const rechecked = options.resolveLive({ callId, tool, method: request.method, targetPaths })
+        if (!rechecked.ok) return rechecked
+        if (rechecked.value.session !== liveBinding.session) {
+          return fail('stale-authorization', 'the live Session changed before the native delegation')
+        }
+        const canonicalTargets: string[] = []
+        for (const path of targetPaths) canonicalTargets.push(await freshTargetPath(path))
+        const planned = planRoots(view.scope, view.admission, canonicalTargets, liveBinding.policy, platform)
+        if (request.method === 'moveFile') {
+          // Both endpoints share one snapshot and admission; no outer wrapper.
+          if (planned.checked.length !== 2) return fail('native-contract-unsupported', 'moveFile must verify both endpoints')
+        }
+        const ownRoots = planned.roots
+        for (const root of ownRoots) {
+          const stat = statSync(root)
+          if (!stat.isDirectory()) {
+            return fail('stale-authorization', `additional root is no longer a directory: ${root}`)
+          }
+          if (canonicalPath(root) !== root) {
+            return fail('stale-authorization', `additional root was redirected: ${root}`)
+          }
+        }
+        // Preserve independent native permissions; add only this call's own roots.
+        const baseRoots = [...(liveBinding.policy.additionalWritableRoots ?? [])]
+        const additionalWritableRoots = Object.freeze([...new Set([...baseRoots, ...ownRoots])])
+        const policyCopy: SandboxPolicy = Object.freeze({
+          ...liveBinding.policy,
+          additionalWritableRoots,
+        })
+        const args = argsFor(request, policyCopy)
+        const value = await invokeOriginal(request.method, args)
+        return ok(value as T)
+      } catch (error) {
+        if (error instanceof ExecutionError) return fail(error.code, error.message)
+        const code = (error as { code?: unknown } | null | undefined)?.code
+        if (typeof code === 'string') return fail(code, errorMessage(error))
+        return fail('native-error', errorMessage(error))
+      }
+    }) as Result<T>
+  }
+
+  return { capability: options.capability, mutate }
+}
+
+export { lstatOrNull }
+export type { Mode }

@@ -47,6 +47,9 @@ export default defineConfig({
       '@dsh-plugin-multi-root-workspace/adapters/platform': resolve(import.meta.dirname, 'packages/adapters/src/platform.ts'),
       '@dsh-plugin-multi-root-workspace/adapters/ipc': resolve(import.meta.dirname, 'packages/adapters/src/ipc.ts'),
       '@dsh-plugin-multi-root-workspace/distribution/bootstrap': resolve(import.meta.dirname, 'packages/distribution/src/bootstrap.ts'),
+      '@dsh-plugin-multi-root-workspace/execution/native': resolve(import.meta.dirname, 'packages/execution/src/native.ts'),
+      '@dsh-plugin-multi-root-workspace/execution/enhanced': resolve(import.meta.dirname, 'packages/execution/src/enhanced.ts'),
+      '@dsh-plugin-multi-root-workspace/execution/runtime': resolve(import.meta.dirname, 'packages/execution/src/runtime.ts'),
       // The host's published primitives barrel carries bare `.module.css`
       // imports and host-side dependencies the jsdom suite cannot resolve; the
       // stand-in keeps the same DOM shape (see tests/stubs/ui-primitives.tsx).

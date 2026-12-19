@@ -4,8 +4,8 @@ id: index-docs-architecture
 type: index
 status: current
 lang: en
-date: 2026-12-16
-source_sha256: 36a655bf68031bcfd2de5d4e8707f23a4f72e047e7e7239728f67ed8d3b45a00
+date: 2026-12-19
+source_sha256: cb5fe98ae6a00852f81b1ad3ed9761902c15ad56fd4d9c9685018c3d2b74fde2
 ---
 
 # Architecture
@@ -21,6 +21,7 @@ This directory describes the responsibilities, components, data flow, lifecycle,
 - [Local multi-root workspace](./local-workspace.md): provider replacement, scope, registry, consumers, and failure boundaries.
 - [Domain and application core (S6-1)](./domain-application-core.md): pure domain identity/geometry/access/capability rules, application ports, root-management use cases, and view projection.
 - [Authority and storage (S6-2)](./authority-storage.md): SQLite transactions/receipts/recovery, platform lease and physical identity, authenticated IPC, Owner/Follower, and migration/Profile foundations in private packages; not yet wired into production entry points.
+- [Execution adapter (S6-3)](./execution-adapter.md): Native Plan A, Enhanced dual providers and kernel dialects, X03–X08 file effects, X09–X13 process/Agent PTY/PTC fences, and `withOperation`/CD-A09 timing in a private package; not yet wired into production entry points.
 - [Registry authority service](./registry-authority-service.md): shared storage across hosts, IPC, takeover, and failure handling.
 - [Files browsing providers](./file-browsing-providers.md): local additional-root and SSH remote file trees, preview, search, and download.
 - [SSH remote environments](./remote-environments.md): remote control plane, connections/bindings, tools, Files, and the Windows initiator.

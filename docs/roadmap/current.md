@@ -4,15 +4,14 @@ id: roadmap-current
 type: roadmap
 status: current
 lang: zh
-date: 2026-12-15
-as_of: 2026-12-15
+date: 2026-12-19
+as_of: 2026-12-19
 ---
-
 # 当前路线图
 
 ## 目标与范围
 
-本路线图描述 DSH Multi-root Workspace 在 2026-12-15 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
+本路线图描述 DSH Multi-root Workspace 在 2026-12-19 的当前方向。产品身份与能力分层以 [产品定义](../requirements/product-definition.md) 为准；本地多根工作区是核心稳定承诺，SSH 远端环境是可选、实验性能力，目标是未来稳定发布。
 
 “当前里程碑”保留已完成里程碑作为上下文，避免读者只看到未完成项；“后续路线”只列尚未开始或尚未形成计划的方向。发布状态与历史证据仍以进度账本和 `CHANGELOG.md` 为准。
 
@@ -42,9 +41,9 @@ as_of: 2026-12-15
 | RM-0016 | D | active | P0 | [Stage 5D 架构决策收口](../plans/active/2026-12-12-stage-5d-architecture-decision-closure.md) | 已验收 PASS WITH LIMITATIONS（`a83a7cd9`）；19 accepted ADR、77 INV（64/12/1）、21 项增量、25 条义务；归档与 5E Entry Baseline 见 [验收报告](../reports/2026-12-12-stage-5d-acceptance.md) |
 | RM-0017 | D | active | P0 | [Stage 5E 目标架构详细设计](../plans/active/2026-12-12-stage-5e-design.md) | 已关闭，PASS WITH LIMITATIONS，11/11，E-G10 PASS。[15 份正式冻结](../reports/2026-12-14-stage-5e-freeze.md)于 b8b6cc95 |
 | RM-0018 | D | active | P0 | [Stage 5E 原签认 S01–08](../plans/active/2026-12-13-stage-5e-scope.md) | 已关闭。保留 develop@acc24e137 的原签认，差异已纳入全量验收 |
-| RM-0019 | D | active | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | 设计追踪已关闭。X01 撤除失败保留，X02 限定样本，X13 仅静态。13 项执行依赖仍须分证 |
+| RM-0019 | D | active | P0 | [Stage 5E 执行依赖 X01–13](../plans/active/2026-12-13-stage-5e-scope.md#执行依赖矩阵) | 设计追踪已关闭。X01 撤除失败保留，X02 限定样本，X13 仅静态。S6-3 候选已实现 X02–X13 执行适配与阶段义务（本地验证，平台 CI 待复核），正式运行证据与分项认证仍为 `NOT_RUN` |
 | RM-0020 | D | active | P0 | [Stage 5F 验收设计](../plans/active/2026-12-14-stage-5f-design.md) | 已签认关闭，PASS WITH LIMITATIONS。[关闭与交接](../reports/2026-12-14-stage-5f-closeout.md) |
-| RM-0021 | D | active | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 工程基础已[通过验收](../reports/2026-12-14-stage-6-foundation-acceptance.md)并合入 `develop`（`70deb156`）。S6-1 领域与应用已通过验收（PASS WITH LIMITATIONS，整改候选 `297a9d99`），见[最终整改及阶段关闭报告](../reports/2026-12-15-stage-6-remediation.md)；正式关闭提交与 S6-2 Entry Baseline 为 `30325321`。S6-2 尚未启动，须维护者另行授权；全部未完成运行义务保持 `NOT_RUN`。 |
+| RM-0021 | D | active | P0 | [Stage 6 实施与取证](../plans/active/2026-12-14-stage-6-implementation-plan.md) | S6-0 已通过验收（`70deb156`）；S6-1 已通过验收并关闭（整改候选 `297a9d99`），见[最终整改及阶段关闭报告](../reports/2026-12-15-stage-6-remediation.md)；S6-2 Authority 与存储已以 PASS WITH LIMITATIONS 关闭（候选 `0b97afcc`，关闭提交 `21ee18ee`），见[关闭报告](../reports/2026-12-19-stage-6-authority-closure.md)。S6-3 执行适配已完成候选实现、118 条到期映射与本地阶段验证，等待维护者复核，见[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)；S6-4 尚未启动，全部未完成运行义务保持 `NOT_RUN`。 |
 | RM-0009 | D | completed | P0 | [Rebaseline 收尾与 Legacy 清理](../plans/completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md) | 维护者已验收（2026-12-08）；阶段 4.5 关闭三份计划，AGENTS Policy Ratchet、审计复核与最终门禁完成；AS-IS 收口提交 `2bca40ecc37eb48478d568f5e5027207caa7256f`；证据 [最终收尾与 Readiness](../reports/2026-12-08-stage-4-5-final-closure-and-readiness.md)、[阶段验收报告](../reports/2026-12-08-rebaseline-closure-acceptance.md)、[审计记录](../reviews/2026-12-08-documentation-rebaseline-external-audit.md)、[整改记录](../reports/2026-12-08-documentation-rebaseline-audit-remediation.md) |
 
 ## 后续路线

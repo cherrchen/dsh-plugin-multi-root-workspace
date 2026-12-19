@@ -20,7 +20,7 @@
   "files": [
     "lib"
   ],
-  "packageDocumentation": "Scaffold boundary package for execution adapters; product implementation begins in S6-3.",
+  "packageDocumentation": "Execution adapters: Native Plan A, Enhanced dual providers, file effects, process/PTY/PTC fences and CD-A09 operation frames.",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit --incremental false",
     "build": "tsc -p tsconfig.json"

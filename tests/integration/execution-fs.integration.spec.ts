@@ -1,0 +1,561 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Hash, Platform } from '@dsh-plugin-multi-root-workspace/domain'
+import { ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import {
+  createEnhancedFileSystem,
+  type EnhancedFileSystem,
+  type FileEffectHooks,
+  type FileIntent,
+  type FileMutationRequest,
+} from '@dsh-plugin-multi-root-workspace/execution/enhanced'
+import {
+  createFixtureEnforcement,
+  createTestAuthority,
+  targetsForPaths,
+  testInvocation,
+  testOrigin,
+  testScope,
+  type FixtureEnforcement,
+  type TestAuthority,
+} from '../support/execution-fixtures.ts'
+import type { ExecutionScope } from '../../packages/execution/src/internal/scope.ts'
+
+const platform: Platform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+
+type Fixture = {
+  base: string
+  primary: string
+  extra: string
+  extra2: string
+  readOnly: string
+  home: string
+  outside: string
+  scope: ExecutionScope
+  authority: TestAuthority
+  fixture: FixtureEnforcement
+  origin: ReturnType<typeof testOrigin>
+  provider: EnhancedFileSystem
+}
+
+let active: Fixture | null = null
+
+function absentIntent(): FileIntent {
+  return { unit: 'absent', anchor: 'a'.repeat(64) as Hash, guard: { kind: 'createIfAbsent' } }
+}
+
+function makeFixture(options: { hooks?: FileEffectHooks; protectedHome?: boolean; authorityUnavailable?: boolean } = {}): Fixture {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-exec-fs-')))
+  const primary = join(base, 'primary')
+  const extra = join(base, 'extra')
+  const extra2 = join(base, 'extra2')
+  const readOnly = join(base, 'read-only')
+  const home = join(base, 'home')
+  const outside = join(base, 'outside')
+  for (const directory of [primary, extra, extra2, readOnly, home, outside]) mkdirSync(directory)
+  const origin = testOrigin()
+  const scope = testScope({
+    primary,
+    roots: [
+      { id: 'extra', path: extra, access: 'read-write' },
+      { id: 'extra2', path: extra2, access: 'read-write' },
+      { id: 'read-only', path: readOnly, access: 'read-only' },
+    ],
+    mode: 'enhanced',
+    sessionMode: 'workspace-write',
+    authority: options.authorityUnavailable === true ? 'unavailable' : 'available',
+    ...(options.protectedHome === true ? { protectedHome: home } : {}),
+    tempRoots: [],
+  })
+  const authority = createTestAuthority()
+  const fixture = createFixtureEnforcement(authority, scope)
+  const provider = createEnhancedFileSystem({
+    enforcement: fixture.enforcement,
+    resolveInvocation: (request: FileMutationRequest) => {
+      const readOnlyTool = ['read', 'list', 'stat', 'metadata'].includes(request.tool)
+      const targets = targetsForPaths(scope, request.paths.map(path => path.displayPath))
+      return ok(testInvocation({
+        origin,
+        tool: request.tool,
+        kind: readOnlyTool ? 'read' : 'write',
+        targets,
+      }))
+    },
+    platform,
+    ...(options.hooks === undefined ? {} : { hooks: { platform, ...options.hooks } }),
+    nowMonoMs: () => performance.now(),
+  })
+  return { base, primary, extra, extra2, readOnly, home, outside, scope, authority, fixture, origin, provider }
+}
+
+beforeEach(() => {
+  active = makeFixture()
+})
+
+afterEach(() => {
+  if (active !== null) rmSync(active.base, { recursive: true, force: true })
+  active = null
+})
+
+describe('S6-3 Enhanced filesystem real effects', () => {
+  it('creates missing parents with private staging, exclusive publish and synced content', async () => {
+    const fixture = active!
+    const target = join(fixture.extra, 'nested', 'deep', 'file.txt')
+    const result = await fixture.provider.writeText({ displayPath: target, content: 'fresh content', intent: absentIntent() })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    if (!result.ok) return
+    expect(result.value.operation).toBe('create')
+    expect(result.value.before).toBeNull()
+    expect(result.value.residue).toEqual([])
+    expect(readFileSync(target, 'utf8')).toBe('fresh content')
+    expect(readdirSync(join(fixture.extra, 'nested', 'deep')).filter(name => name.includes('.stage'))).toEqual([])
+  })
+
+  it('rejects createIfAbsent conflicts without overwriting and preserves FS_NOT_OBSERVED', async () => {
+    const fixture = active!
+    const target = join(fixture.extra, 'existing.txt')
+    writeFileSync(target, 'original')
+    const result = await fixture.provider.writeText({ displayPath: target, content: 'replacement', intent: absentIntent() })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('FS_NOT_OBSERVED')
+    expect(readFileSync(target, 'utf8')).toBe('original')
+  })
+
+  it('enforces expected version edits and patches without retrying stale content', async () => {
+    const fixture = active!
+    const target = join(fixture.extra, 'edit.txt')
+    writeFileSync(target, 'line one\nline two\n')
+    const observed = await fixture.provider.observeVersion(target)
+    expect(observed?.type).toBe('file')
+    const edited = await fixture.provider.editText({
+      displayPath: target,
+      edit: { oldString: 'line two', newString: 'line 2' },
+      expectedVersion: observed!.version,
+    })
+    expect(edited.ok).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe('line one\nline 2\n')
+    const stale = await fixture.provider.editText({
+      displayPath: target,
+      edit: { oldString: 'line one', newString: 'LINE ONE' },
+      expectedVersion: observed!.version,
+    })
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.error.code).toBe('FS_STALE_VERSION')
+    expect(readFileSync(target, 'utf8')).toBe('line one\nline 2\n')
+
+    const fresh = (await fixture.provider.observeVersion(target))!
+    const patched = await fixture.provider.patchText({
+      displayPath: target,
+      hunks: [{ lineNumber: 1, oldLines: ['line 2'], newLines: ['line two'], isEndOfFile: true }],
+      expectedVersion: fresh.version,
+    })
+    expect(patched.ok).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe('line one\nline two\n')
+    const stalePatch = await fixture.provider.patchText({
+      displayPath: target,
+      hunks: [{ lineNumber: 1, oldLines: ['line two'], newLines: ['other'], isEndOfFile: true }],
+      expectedVersion: fresh.version,
+    })
+    expect(stalePatch.ok).toBe(false)
+    if (!stalePatch.ok) expect(stalePatch.error.code).toBe('FS_STALE_VERSION')
+  })
+
+  it('publishes a move destination and revalidates the source before deletion', async () => {
+    const fixture = active!
+    const source = join(fixture.extra, 'source.txt')
+    const destination = join(fixture.extra, 'destination.txt')
+    writeFileSync(source, 'move payload')
+    const moved = await fixture.provider.moveFile({ source, destination })
+    expect(moved.ok).toBe(true)
+    if (moved.ok) {
+      expect(moved.value.status).toBe('complete')
+      expect(moved.value.sourceDeleted).toBe(true)
+    }
+    expect(existsSync(source)).toBe(false)
+    expect(readFileSync(destination, 'utf8')).toBe('move payload')
+
+    writeFileSync(source, 'next')
+    const conflict = await fixture.provider.moveFile({
+      source,
+      destination,
+      options: { expectedDestination: absentIntent() },
+    })
+    expect(conflict.ok).toBe(false)
+    if (!conflict.ok) expect(conflict.error.code).toBe('FS_NOT_OBSERVED')
+    expect(readFileSync(source, 'utf8')).toBe('next')
+    expect(readFileSync(destination, 'utf8')).toBe('move payload')
+  })
+
+  it('reports a kept source or unknown deletion result without replaying', async () => {
+    const fixture = makeFixture({
+      hooks: {
+        inspectBeforeMutation(path) {
+          if (path.endsWith('source.txt') && existsSync(path)) {
+            writeFileSync(path, 'changed externally')
+          }
+        },
+      },
+    })
+    try {
+      const source = join(fixture.extra, 'source.txt')
+      const destination = join(fixture.extra, 'destination.txt')
+      writeFileSync(source, 'original payload')
+      const kept = await fixture.provider.moveFile({ source, destination })
+      expect(kept.ok).toBe(true)
+      if (kept.ok) {
+        expect(kept.value.status).toBe('source-kept')
+        expect(kept.value.sourceDeleted).toBe(false)
+        expect(kept.value.sourceFailure?.code).toBe('FS_STALE_VERSION')
+      }
+      expect(readFileSync(source, 'utf8')).toBe('changed externally')
+      expect(readFileSync(destination, 'utf8')).toBe('original payload')
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+
+    let removes = 0
+    const unknownFixture = makeFixture({
+      hooks: {
+        async removeFile() {
+          removes += 1
+          throw Object.assign(new Error('deletion outcome unknown'), { code: 'UNKNOWN' })
+        },
+      },
+    })
+    try {
+      const source = join(unknownFixture.extra, 'unknown-source.txt')
+      const destination = join(unknownFixture.extra, 'unknown-destination.txt')
+      writeFileSync(source, 'unknown payload')
+      const outcome = await unknownFixture.provider.moveFile({ source, destination })
+      expect(outcome.ok).toBe(true)
+      if (outcome.ok) {
+        expect(outcome.value.status).toBe('unknown')
+        expect(outcome.value.sourceDeleted).toBe(false)
+      }
+      expect(removes).toBe(1)
+      expect(readFileSync(destination, 'utf8')).toBe('unknown payload')
+    } finally {
+      rmSync(unknownFixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('cleans only owned staging residue and preserves extra entries', async () => {
+    let stagingDirSeen: string | undefined
+    const fixture = makeFixture({
+      hooks: {
+        inspectTemp({ stagingDir }) {
+          stagingDirSeen = stagingDir
+          writeFileSync(join(stagingDir, 'foreign-entry.txt'), 'foreign')
+        },
+      },
+    })
+    try {
+      const target = join(fixture.extra, 'residue.txt')
+      const result = await fixture.provider.writeText({ displayPath: target, content: 'published', intent: absentIntent() })
+      expect(result.ok).toBe(true)
+      if (result.ok) expect(result.value.residue).toEqual([stagingDirSeen])
+      expect(readFileSync(target, 'utf8')).toBe('published')
+      expect(existsSync(stagingDirSeen!)).toBe(true)
+      expect(readFileSync(join(stagingDirSeen!, 'foreign-entry.txt'), 'utf8')).toBe('foreign')
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects denied roots, redirected parents and symlink escapes before writes', async () => {
+    const fixture = makeFixture({ protectedHome: true })
+    try {
+      const denied = await fixture.provider.writeText({ displayPath: join(fixture.readOnly, 'denied.txt'), content: 'no' })
+      expect(denied.ok).toBe(false)
+      if (!denied.ok) expect(denied.error.code).toBe('read-only-root')
+      expect(existsSync(join(fixture.readOnly, 'denied.txt'))).toBe(false)
+
+      const outside = await fixture.provider.writeText({ displayPath: join(fixture.outside, 'outside.txt'), content: 'no' })
+      expect(outside.ok).toBe(false)
+      if (!outside.ok) expect(outside.error.code).toBe('FS_SANDBOX_DENIED')
+      expect(existsSync(join(fixture.outside, 'outside.txt'))).toBe(false)
+
+      const protectedFile = await fixture.provider.writeText({ displayPath: join(fixture.home, 'secret.txt'), content: 'no' })
+      expect(protectedFile.ok).toBe(false)
+      if (!protectedFile.ok) expect(protectedFile.error.code).toBe('FS_SANDBOX_DENIED')
+      expect(existsSync(join(fixture.home, 'secret.txt'))).toBe(false)
+
+      const fullScope = testScope({
+        primary: fixture.primary,
+        roots: [
+          { id: 'extra', path: fixture.extra, access: 'read-write' },
+          { id: 'read-only', path: fixture.readOnly, access: 'read-only' },
+        ],
+        mode: 'enhanced',
+        sessionMode: 'danger-full-access',
+        protectedHome: fixture.home,
+        tempRoots: [],
+      })
+      const fullFixture = createFixtureEnforcement(createTestAuthority(), fullScope)
+      const fullProvider = createEnhancedFileSystem({
+        enforcement: fullFixture.enforcement,
+        resolveInvocation: request => ok(testInvocation({
+          origin: fixture.origin,
+          tool: request.tool,
+          kind: 'write',
+          targets: targetsForPaths(fullScope, request.paths.map(path => path.displayPath)),
+        })),
+        platform,
+      })
+      const fullProtected = await fullProvider.writeText({ displayPath: join(fixture.home, 'secret.txt'), content: 'no' })
+      expect(fullProtected.ok).toBe(false)
+      if (!fullProtected.ok) expect(fullProtected.error.code).toBe('protected-home')
+      expect(existsSync(join(fixture.home, 'secret.txt'))).toBe(false)
+      const fullOutside = await fullProvider.writeText({ displayPath: join(fixture.outside, 'full.txt'), content: 'full' })
+      expect(fullOutside.ok).toBe(true)
+      expect(readFileSync(join(fixture.outside, 'full.txt'), 'utf8')).toBe('full')
+
+      const cappedScope = testScope({
+        primary: fixture.primary,
+        roots: [{ id: 'extra', path: fixture.extra, access: 'read-write' }],
+        mode: 'enhanced',
+        sessionMode: 'workspace-write',
+        toolAccess: { write: 'read-only' },
+        activeTool: 'write',
+      })
+      const cappedFixture = createFixtureEnforcement(createTestAuthority(), cappedScope)
+      const capped = createEnhancedFileSystem({
+        enforcement: cappedFixture.enforcement,
+        resolveInvocation: request => ok(testInvocation({
+          origin: fixture.origin,
+          tool: request.tool,
+          kind: 'write',
+          targets: targetsForPaths(cappedScope, request.paths.map(path => path.displayPath)),
+        })),
+        platform,
+      })
+      const cappedResult = await capped.writeText({ displayPath: join(fixture.extra, 'capped.txt'), content: 'no' })
+      expect(cappedResult.ok).toBe(false)
+      if (!cappedResult.ok) expect(cappedResult.error.code).toBe('tool-access-capped')
+      expect(existsSync(join(fixture.extra, 'capped.txt'))).toBe(false)
+
+      if (platform !== 'win32') {
+        const escape = join(fixture.extra, 'escape')
+        symlinkSync(fixture.outside, escape, 'dir')
+        const escaped = await fixture.provider.writeText({ displayPath: join(escape, 'via-link.txt'), content: 'no' })
+        expect(escaped.ok).toBe(false)
+        expect(existsSync(join(fixture.outside, 'via-link.txt'))).toBe(false)
+
+        const redirectedParent = join(fixture.extra, 'redirected')
+        mkdirSync(redirectedParent)
+        const saved = join(fixture.extra, 'redirected-real')
+        renameSync(redirectedParent, saved)
+        symlinkSync(fixture.outside, redirectedParent, 'dir')
+        const throughParent = await fixture.provider.writeText({ displayPath: join(redirectedParent, 'child.txt'), content: 'no' })
+        expect(throughParent.ok).toBe(false)
+        expect(existsSync(join(fixture.outside, 'child.txt'))).toBe(false)
+      }
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('writes bytes, deletes with version guards and preserves existing permissions', async () => {
+    const fixture = active!
+    const binary = join(fixture.extra, 'bytes.bin')
+    const bytes = new Uint8Array([0, 1, 2, 253, 254, 255])
+    const written = await fixture.provider.writeBytes({ displayPath: binary, data: bytes, intent: absentIntent() })
+    expect(written.ok).toBe(true)
+    expect(Buffer.from(readFileSync(binary))).toEqual(Buffer.from(bytes))
+    const observed = (await fixture.provider.observeVersion(binary))!
+    const staleDelete = await fixture.provider.deleteFile({ displayPath: binary, expectedVersion: `${observed.version}-stale` })
+    expect(staleDelete.ok).toBe(false)
+    if (!staleDelete.ok) expect(staleDelete.error.code).toBe('FS_STALE_VERSION')
+    expect(existsSync(binary)).toBe(true)
+    const deleted = await fixture.provider.deleteFile({ displayPath: binary, expectedVersion: observed.version })
+    expect(deleted.ok).toBe(true)
+    expect(existsSync(binary)).toBe(false)
+
+    const text = join(fixture.extra, 'edit.txt')
+    writeFileSync(text, 'before')
+    const updated = await fixture.provider.writeText({ displayPath: text, content: 'after' })
+    expect(updated.ok).toBe(true)
+    expect(readFileSync(text, 'utf8')).toBe('after')
+    const observedText = (await fixture.provider.observeVersion(text))!
+    const edit = await fixture.provider.editText({
+      displayPath: text,
+      edit: { oldString: 'after', newString: 'edited' },
+      expectedVersion: observedText.version,
+    })
+    expect(edit.ok).toBe(true)
+    expect(readFileSync(text, 'utf8')).toBe('edited')
+  })
+
+  it('rejects an aborted operation before publication and leaves no target or residue', async () => {
+    const controller = new AbortController()
+    const fixture = makeFixture({
+      hooks: {
+        signal: controller.signal,
+        beforePublish() {
+          controller.abort()
+        },
+      },
+    })
+    try {
+      const target = join(fixture.extra, 'cancelled.txt')
+      const result = await fixture.provider.writeText({ displayPath: target, content: 'never', intent: absentIntent() })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('FS_ABORTED')
+      expect(existsSync(target)).toBe(false)
+      expect(readdirSync(fixture.extra).filter(name => name.includes('.stage'))).toEqual([])
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a pre-existing target when a createIfAbsent name is taken before publish', async () => {
+    let targetPath = ''
+    const fixture = makeFixture({
+      hooks: {
+        beforePublish(path) {
+          if (path === targetPath && !existsSync(path)) writeFileSync(path, 'raced')
+        },
+      },
+    })
+    try {
+      targetPath = join(fixture.extra, 'raced.txt')
+      const result = await fixture.provider.writeText({ displayPath: targetPath, content: 'mine', intent: absentIntent() })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('FS_NOT_OBSERVED')
+      expect(readFileSync(targetPath, 'utf8')).toBe('raced')
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('apply_patch admits each mutation separately and preserves completed, skipped and unknown results', async () => {
+    const fixture = active!
+    const first = join(fixture.extra, 'patch-first.txt')
+    const second = join(fixture.extra, 'patch-second.txt')
+    const third = join(fixture.extra, 'patch-third.txt')
+    writeFileSync(first, 'one\ntwo\n')
+    const added = await fixture.provider.applyPatch([
+      { kind: 'add', path: second, content: 'created' },
+      { kind: 'update', path: first, hunks: [{ lineNumber: 1, oldLines: ['two'], newLines: ['two-updated'], isEndOfFile: true }] },
+      { kind: 'delete', path: join(fixture.extra, 'missing.txt') },
+      { kind: 'add', path: third, content: 'must-not-run' },
+    ])
+    expect(added.ok).toBe(true)
+    if (!added.ok) return
+    expect(added.value.completed).toHaveLength(2)
+    expect(added.value.skipped).toHaveLength(2)
+    expect(added.value.results[2]?.code).toBe('FS_STALE_VERSION')
+    expect(added.value.results[3]?.code).toBe('not-attempted')
+    expect(readFileSync(second, 'utf8')).toBe('created')
+    expect(readFileSync(first, 'utf8')).toBe('one\ntwo-updated\n')
+    expect(existsSync(third)).toBe(false)
+    expect(fixture.authority.state.calls).toHaveLength(3)
+
+    const unknownFixture = makeFixture({
+      hooks: {
+        async removeFile() {
+          throw Object.assign(new Error('unknown deletion'), { code: 'UNKNOWN' })
+        },
+      },
+    })
+    try {
+      const source = join(unknownFixture.extra, 'unknown-source.txt')
+      const destination = join(unknownFixture.extra, 'unknown-destination.txt')
+      const untouched = join(unknownFixture.extra, 'after-unknown.txt')
+      writeFileSync(source, 'unknown')
+      const result = await unknownFixture.provider.applyPatch([
+        { kind: 'update', path: source, moveTo: destination },
+        { kind: 'add', path: untouched, content: 'skip' },
+      ])
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.value.unknown).toHaveLength(1)
+        expect(result.value.skipped).toHaveLength(1)
+        expect(result.value.skipped[0]?.code).toBe('not-attempted')
+      }
+      expect(readFileSync(destination, 'utf8')).toBe('unknown')
+      expect(existsSync(untouched)).toBe(false)
+    } finally {
+      rmSync(unknownFixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('serializes overlapping mutations on the same provider and sorted target keys', async () => {
+    let target = ''
+    let entered!: () => void
+    const firstStarted = new Promise<void>(resolve => { entered = resolve })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let calls = 0
+    const fixture = makeFixture({
+      hooks: {
+        async beforePublish(path) {
+          if (path === target) {
+            calls += 1
+            if (calls === 1) {
+              entered()
+              await gate
+            }
+          }
+        },
+      },
+    })
+    target = join(fixture.extra, 'locked.txt')
+    try {
+      const first = fixture.provider.writeText({ displayPath: target, content: 'first' })
+      await firstStarted
+      const second = fixture.provider.writeText({ displayPath: target, content: 'second' })
+      await new Promise(resolve => setTimeout(resolve, 5))
+      expect(fixture.authority.state.calls).toHaveLength(1)
+      release()
+      const [one, two] = await Promise.all([first, second])
+      expect(one.ok && two.ok).toBe(true)
+      expect(fixture.authority.state.calls).toHaveLength(2)
+      expect(readFileSync(target, 'utf8')).toBe('second')
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
+  })
+
+  it('shares one admission snapshot and never inherits another call incremental roots', async () => {
+    const fixture = active!
+    const source = join(fixture.extra, 'multi-source.txt')
+    const destination = join(fixture.extra2, 'multi-destination.txt')
+    writeFileSync(source, 'shared admission')
+    const moved = await fixture.provider.moveFile({ source, destination })
+    expect(moved.ok).toBe(true)
+    expect(fixture.authority.state.calls).toHaveLength(1)
+    expect(readFileSync(destination, 'utf8')).toBe('shared admission')
+
+    fixture.authority.state.revoked = true
+    const denied = await fixture.provider.writeText({ displayPath: join(fixture.extra, 'after-revoke.txt'), content: 'denied' })
+    expect(denied.ok).toBe(false)
+    if (!denied.ok) expect(denied.error.code).toBe('admission-denied')
+    expect(existsSync(join(fixture.extra, 'after-revoke.txt'))).toBe(false)
+
+    fixture.authority.state.revoked = false
+    const first = join(fixture.extra, 'parallel-1.txt')
+    const second = join(fixture.extra2, 'parallel-2.txt')
+    const results = await Promise.all([
+      fixture.provider.writeText({ displayPath: first, content: 'one' }),
+      fixture.provider.writeText({ displayPath: second, content: 'two' }),
+    ])
+    expect(results.every(result => result.ok)).toBe(true)
+    expect(fixture.authority.state.calls).toHaveLength(4)
+    expect(readFileSync(first, 'utf8')).toBe('one')
+    expect(readFileSync(second, 'utf8')).toBe('two')
+  })
+})

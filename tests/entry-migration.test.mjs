@@ -160,8 +160,8 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   const migration = migrationFile()
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
-  assert.equal(migration.additions.length, 10)
-  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[3-6]$/u.test(row.dueStage)))
+  assert.equal(migration.additions.length, 14)
+  assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[4-6]$/u.test(row.dueStage)))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
@@ -174,6 +174,11 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.ok(s62.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-2'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
   assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-2' && row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-2']).length, 96)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-2').length, 0)
+  const s63 = migration.additions.filter(row => row.dueStage === 'S6-3')
+  assert.equal(s63.length, 4)
+  assert.ok(s63.every(row => row.status === 'migrated' && row.migrationCommit === null && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-3' && row.status === 'migrated').length, 118)
+  assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-3').length, 0)
 })
 
 test('stage exit checks the latest accepted stage and allows future due work', () => {
@@ -325,11 +330,12 @@ test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappin
   for (const path of ['src/registry.ts', 'src/registry-lease.ts', 'src/registry-lease-win32.ts', 'src/authority/native.ts', 'src/authority/protocol.ts', 'src/compat/authority-storage.ts']) assert.equal(defaultDueStageForSource(path), 'S6-2', path)
   const migration = migrationFile()
   assert.equal(migration.mappings.length, 1218)
-  const expectations = new Map([['src/registry-operation.ts', 'S6-3'], ['src/profile-isolation.ts', 'S6-3'], ['src/remote/plane.ts', 'S6-5'], ['src/remote/manifest.ts', 'S6-5'], ['src/remote/capabilities.ts', 'S6-5'], ['src/remote/ssh-environment.ts', 'S6-5']])
-  for (const [source, due] of expectations) {
+  const nativeDue = new Map([['src/registry-operation.ts', 'S6-3'], ['src/profile-isolation.ts', 'S6-3'], ['src/remote/plane.ts', 'S6-5'], ['src/remote/manifest.ts', 'S6-5'], ['src/remote/capabilities.ts', 'S6-5'], ['src/remote/ssh-environment.ts', 'S6-5']])
+  for (const [source, due] of nativeDue) {
     const rows = migration.mappings.filter(row => row.sourcePath === source)
     assert.ok(rows.length > 0, source)
-    assert.ok(rows.every(row => row.status === 'pending' && row.dueStage === due), source)
+    if (due === 'S6-3') assert.ok(rows.every(row => row.status === 'migrated' && row.dueStage === due), source)
+    else assert.ok(rows.every(row => row.status === 'pending' && row.dueStage === due), source)
   }
   const dueS62 = migration.mappings.filter(row => normalizeDueStage(row.dueStage) === 'S6-2')
   assert.equal(dueS62.length, 96)
@@ -337,6 +343,15 @@ test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappin
   assert.deepEqual([...new Set(dueS62.map(row => row.sourcePath))].sort(), [
     'src/authority/native-win32.ts', 'src/authority/native.ts', 'src/authority/protocol.ts', 'src/authority/recovery.ts',
     'src/compat/authority-storage.ts', 'src/registry-lease-win32.ts', 'src/registry-lease.ts', 'src/registry.ts',
+  ])
+  const dueS63 = migration.mappings.filter(row => normalizeDueStage(row.dueStage) === 'S6-3')
+  assert.equal(dueS63.length, 118)
+  assert.ok(dueS63.every(row => row.status === 'migrated'))
+  assert.deepEqual([...new Set(dueS63.map(row => row.sourcePath))].sort(), [
+    'src/compat/process-entrypoints.ts', 'src/compat/tool-context.ts', 'src/compat/windows-deny-preflight.ts',
+    'src/compat/windows-path-guard.ts', 'src/compat/windows-private-file-security.ts', 'src/dialects.ts', 'src/fs.ts',
+    'src/process-fence.ts', 'src/profile-isolation.ts', 'src/registry-operation.ts', 'src/sandbox.ts',
+    'src/windows-broker.ts', 'src/windows-deny.ts', 'src/windows-profile.ts', 'src/windows-runner-contract.ts', 'src/windows-runner.ts',
   ])
 })
 

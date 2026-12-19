@@ -141,7 +141,14 @@ describe('test groups', () => {
       .map(file => relative('.', file).split(sep).join('/'))
       .filter(file => /\.(?:spec\.tsx?|e2e\.ts)$/u.test(file))
     for (const file of files) expect(classifyTestFile(file), file).toBeDefined()
-    expect(files.filter(file => classifyTestFile(file) === 'integration')).toEqual(['tests/remote-profile-guard.integration.spec.ts'])
+    expect(files.filter(file => classifyTestFile(file) === 'integration')).toEqual([
+      'tests/integration/execution-authority.integration.spec.ts',
+      'tests/integration/execution-fs.integration.spec.ts',
+      'tests/integration/execution-native.integration.spec.ts',
+      'tests/integration/execution-platform.integration.spec.ts',
+      'tests/integration/execution-runtime.integration.spec.ts',
+      'tests/remote-profile-guard.integration.spec.ts',
+    ])
     expect(files.some(file => classifyTestFile(file) === 'runtime')).toBe(true)
     expect(files.some(file => classifyTestFile(file) === 'e2e')).toBe(true)
   })

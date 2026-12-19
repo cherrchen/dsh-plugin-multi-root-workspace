@@ -80,7 +80,7 @@ date: 2026-12-08
 | INV-LOCAL-010 | 受保护路径拒绝新增；超限只拒新增 | [src/roots.ts](../../src/roots.ts)、[src/registry.ts](../../src/registry.ts) | [tests/roots.spec.ts](../../tests/roots.spec.ts)、[tests/registry.spec.ts](../../tests/registry.spec.ts) | verified |
 | INV-LOCAL-011 | 同拼写跨 Session/Host 共享记录；不同拼写分离；改名或换链不迁移 | [src/roots.ts](../../src/roots.ts)、[src/registry.ts](../../src/registry.ts)、[src/scope.ts](../../src/scope.ts) | [tests/scope.spec.ts](../../tests/scope.spec.ts)、[tests/registry.spec.ts](../../tests/registry.spec.ts)、[tests/shared-registry.spec.ts](../../tests/shared-registry.spec.ts) | verified |
 
-证据状态说明：`verified` 表示存在针对该不变量的直接断言入口；`partial` 表示覆盖依赖平台、运行环境或仅覆盖部分路径。INV-LOCAL-004 在本机以真实 macOS Seatbelt 执行验证，Windows/Linux 内核 lane 未在本机运行；INV-LOCAL-006 的 macOS 真实围栏用例已执行，Windows/Linux 平台矩阵缺失；INV-LOCAL-009 的 macOS 跨进程 e2e 已执行，Windows lease/authority lane 未运行。本表记录测试入口，不把一次历史通过升级为所有平台与版本的永久证据。
+证据状态说明：`verified` 表示存在针对该不变量的直接断言入口；`partial` 表示覆盖依赖平台、运行环境或仅覆盖部分路径。INV-LOCAL-004 在本机以真实 macOS Seatbelt 执行验证，Windows/Linux 内核 lane 未在本机运行；INV-LOCAL-006 的 macOS 真实围栏用例已执行，Windows/Linux 平台矩阵缺失；INV-LOCAL-009 的 macOS 跨进程 e2e 已执行，Windows lease/authority lane 未运行。本表记录生产 `src/` 入口的验证；S6-3 的私有执行适配实现与测试见[执行适配架构](../architecture/execution-adapter.md)与[候选验收报告](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)，在 S6-4 装配前不改变这些生产入口的证据状态，也不把一次历史通过升级为所有平台与版本的永久证据。
 
 ## 相关文档
 

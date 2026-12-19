@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-16
-source_sha256: 17612c497aa62417ad3cf8e5310e3e9afe77f58705c3a955f1167847f204b7e9
+date: 2026-12-19
+source_sha256: 42b7a330cdc2f4277645ad84edae1dc672ff35ecd6a7b9fe24723c2ba15fa2bd
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-2 are closed. See the [S6-1](../reports/2026-12-15-stage-6-remediation.md) and [S6-2](../reports/2026-12-19-stage-6-authority-closure.md) closure reports. S6-3 requires separate authorization and has not started.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-2 are closed. See the [S6-1](../reports/2026-12-15-stage-6-remediation.md) and [S6-2](../reports/2026-12-19-stage-6-authority-closure.md) closure reports. The S6-3 execution adapter candidate implementation and stage report are waiting for maintainer review; see the [candidate acceptance report](../reports/2026-12-19-stage-6-execution-adapter-acceptance.md). S6-4 has not started and requires separate authorization.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -30,6 +30,7 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
+- [S6-3 execution adapter implementation plan](./active/2026-12-19-stage-6-execution-adapter-plan.md)
 
 active:
 
