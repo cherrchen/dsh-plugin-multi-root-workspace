@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-19
-source_sha256: 8e1520cb0cecab4bfdcf73e9950074ca31cf627f8edc3581c31358b11335fd2e
+source_sha256: 6c860d5ba8815571cbef804854a955fa4522e0ac54f4ec2b3059cda00ad39b15
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-3 are closed. See the [S6-3 closure report](../reports/2026-12-19-stage-6-execution-adapter-closure.md). S6-4 requires separate authorization and has not started.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-3 are closed. See the [S6-3 closure report](../reports/2026-12-19-stage-6-execution-adapter-closure.md). S6-4 is undergoing remediation and review.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -30,7 +30,7 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
-- [S6-4 lifecycle and composition plan (PRE only)](./active/2026-12-19-stage-6-lifecycle-plan.md)
+- [S6-4 lifecycle and composition plan (under remediation)](./active/2026-12-19-stage-6-lifecycle-plan.md)
 
 active:
 

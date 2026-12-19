@@ -76,20 +76,20 @@ type Fixture = {
   install: ReturnType<typeof sha256Hex>
 }
 
-async function setup(): Promise<Fixture> {
+async function setup(previous?: Fixture): Promise<Fixture> {
   const auth = await startLifecycleAuthority({
     root: join(base, 'authority'),
     endpointDirectory: join(base, 'endpoints'),
     primaryRoot: primary,
     platform: platform(),
-    store: shortStore(),
+    store: previous?.auth.profile.store ?? shortStore(),
+    ...(previous === undefined ? {} : { profileId: previous.auth.profile.id }),
     fakePhysicalPaths: [primary, extra],
   })
   hosts.push(auth)
   must(await auth.bindOrigin())
   must(await auth.register())
-  const added = await auth.addRoot(extra, 'read-write')
-  if (!added.ok) throw new Error(added.error.code + ': ' + added.error.message)
+  if (!previous) must(await auth.addRoot(extra, 'read-write'))
   const view = must(await auth.list())
   const member = view.rows[0]!.id
   const world = await mountDshNativeWorld(primary)
@@ -484,8 +484,10 @@ describe('S6-4 real retirement and recovery', () => {
     rmSync(overlay, { recursive: true, force: true })
     expect(existsSync(overlay)).toBe(false)
 
+    let current = f
     for (let iteration = 0; iteration < 3; iteration += 1) {
-      const record = evaluateRetirement({
+      const old = current
+      const record = old.managed.retire({
         event: 'uninstall',
         domains: ['files', 'terminals'],
         trustedManagementEntry: true,
@@ -493,10 +495,17 @@ describe('S6-4 real retirement and recovery', () => {
         cleanup: cleanupComplete(),
         oldRefsClosed: true,
         nativeCompositionClean: true,
-        processExited: true,
-        handoffProven: false,
-        uninstalledMarker: uninstallMarker(f.install),
+        processExited: false,
+        handoffProven: true,
+        uninstalledMarker: {
+          profileId: old.auth.profile.id, storeId: asId(old.auth.profile.store),
+          install: old.install, epoch: old.auth.profile.bindingEpoch,
+        },
       })
+      expect(old.managed.precheck().ok).toBe(false)
+      await old.managed.dispose()
+      await old.world.dispose()
+      await old.auth.dispose()
       const cycle = reinstallInert({
         previousUninstalled: record,
         priorGrants: before.rows.map(row => row.id),
@@ -509,8 +518,19 @@ describe('S6-4 real retirement and recovery', () => {
       expect(cycle.restoredGrants).toEqual([])
       expect(cycle.restoredTerminals).toEqual([])
       expect(cycle.restoredProxies).toEqual([])
+      current = await setup(old)
+      expect(current.auth.profile.run).not.toBe(old.auth.profile.run)
+      expect(current.member).toBe(f.member)
+      const invocation: Invocation = { ...current.auth.invocation([{ member: current.member, components: [] }]), kind: 'write' }
+      const marker = join(extra, 'prior-grant-' + iteration)
+      const attempt = await current.managed.runManaged(invocation, current.auth.budget, async () => {
+        writeFileSync(marker, 'unexpected')
+        return ok('unexpected')
+      })
+      expect(attempt).toMatchObject({ ok: false, error: { code: 'restore-required' } })
+      expect(existsSync(marker)).toBe(false)
     }
-    const after = must(await f.auth.list())
+    const after = must(await current.auth.list())
     expect(after.version.rev).toBe(before.version.rev)
     expect(after.rows).toEqual(before.rows)
     const files = readdirSync(base)

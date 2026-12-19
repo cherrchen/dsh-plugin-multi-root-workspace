@@ -1,0 +1,314 @@
+/** Private launcher state, separate from both Registry and identity databases. */
+import { fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import type { Hash, Id, Profile, U64 } from '@dsh-plugin-multi-root-workspace/domain'
+import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { HostKind, StartupClaim } from '../launcher.ts'
+import type { ManagedHost } from '../bootstrap.ts'
+import { liveBoots } from './boot.ts'
+
+type Installation = Readonly<{ install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
+type Launch = Installation & {
+  profile: Profile
+  host: HostKind
+  mode: 'native' | 'enhanced'
+  claim?: StartupClaim
+}
+type Receipt = { run: Id; pid: number; phase: 'ready' | 'clean' | 'failed' }
+type Session = {
+  run: Id
+  ready: Promise<boolean>
+  exited: Promise<boolean>
+  stop(): Promise<boolean>
+}
+
+export type SupervisorOptions = {
+  /** Private parent, outside the shared Authority layout. */
+  root: string
+  profile: Profile
+  host: HostKind
+  entry: string
+  args?: readonly string[]
+  execArgv?: readonly string[]
+  /** Resolve exactly one compatible installation and validate the actual patch. */
+  inspect(): Installation | undefined
+  /** A trusted management callback, never the panel's confirmation flag. */
+  confirm(action: 'uninstall' | 'reinstall', plan: Id): Promise<boolean>
+}
+
+let received = false
+
+/** The fork's inherited IPC endpoint is the only source of a supervised boot. */
+export async function serveManagedChild(
+  assemble: (input: Launch & { boot?: object; generation?: U64; activation?: Id }) =>
+    Promise<{ host: ManagedHost; release(): Promise<void> }>,
+): Promise<void> {
+  if (received || !process.send || !process.connected) throw new Error('private-launch-required')
+  received = true
+  const launch = await new Promise<Launch>((resolve, reject) => {
+    const lost = () => reject(new Error('launcher-disconnected'))
+    process.once('disconnect', lost)
+    process.once('message', (message: Launch) => {
+      process.off('disconnect', lost)
+      resolve(message)
+    })
+  })
+  const run = launch.profile.run
+  const report = (phase: Receipt['phase']) => new Promise<void>((resolve, reject) => {
+    process.send!({ phase, run, pid: process.pid }, (error: Error | null) => error ? reject(error) : resolve())
+  })
+  const stop = Promise.withResolvers<void>()
+  const onStop = (message: { stop?: Id }) => { if (message?.stop === run) stop.resolve() }
+  const lost = () => stop.resolve()
+  process.on('message', onStop)
+  process.once('disconnect', lost)
+  if (!process.connected) stop.resolve()
+  try {
+    const claim = launch.claim
+    if (claim) {
+      const boot = Object.freeze(claim.boot)
+      liveBoots.set(boot, {
+        claim: Object.freeze(claim), artifact: launch.artifact, store: launch.profile.store,
+        profile: launch.profile.id, epoch: launch.profile.bindingEpoch, host: launch.host, consumed: false,
+      })
+    }
+    const instance = await assemble({
+      ...launch,
+      ...(claim ? { boot: claim.boot, generation: claim.generation, activation: claim.activation } : {}),
+    })
+    try {
+      const state = instance.host.currentState()
+      if (instance.host.binding.hostRun !== run || instance.host.hostKind !== launch.host
+        || !state.ready || state.effective !== launch.mode) throw new Error('assembly-mismatch')
+      await report('ready')
+      await stop.promise
+    } finally {
+      try { await instance.host.dispose() } finally { await instance.release() }
+    }
+    if (process.connected) await report('clean')
+  } catch {
+    process.exitCode = 1
+    if (process.connected) await report('failed')
+  } finally {
+    process.off('message', onStop)
+    process.off('disconnect', lost)
+    if (launch.claim) liveBoots.delete(launch.claim.boot)
+    if (process.connected) process.disconnect()
+  }
+}
+
+/** Owns the actual child handles. A recorded PID alone never proves exit. */
+export async function openLaunchSupervisor(options: SupervisorOptions) {
+  const { host } = options
+  const profile = Object.freeze({ ...options.profile })
+  const paths = await prepareProtectedStore({ root: join(options.root, 'activation-v1'), store: profile.store })
+  if (!paths.ok) throw new Error(paths.error.code)
+  const db = new DatabaseSync(paths.value.database)
+  db.exec(`
+    PRAGMA busy_timeout=5000;
+    PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS runs (
+      run TEXT PRIMARY KEY, owner TEXT NOT NULL, host TEXT NOT NULL,
+      installation TEXT NOT NULL, phase TEXT NOT NULL, pid INTEGER, successor TEXT UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS intents (
+      generation INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+      predecessor TEXT NOT NULL, version TEXT NOT NULL, expires INTEGER NOT NULL,
+      installation TEXT NOT NULL, state TEXT NOT NULL, claimedBy TEXT UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS removal (
+      owner TEXT PRIMARY KEY, plan TEXT UNIQUE NOT NULL, installation TEXT NOT NULL,
+      phase TEXT NOT NULL, receipt TEXT, restorePlan TEXT UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS consumed (plan TEXT PRIMARY KEY);
+  `)
+  // Removal remains in force across binding epoch changes.
+  const owner = JSON.stringify([profile.id, profile.store])
+  const transaction = <T>(body: () => T): T => {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = body()
+      db.exec('COMMIT')
+      return result
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }
+  const inspect = () => {
+    const current = options.inspect()
+    if (!current) throw new Error('installation-continuity-unknown')
+    const { install, coreDigest, overlayDigest, artifact } = current
+    return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch }
+  }
+  const removal = () => db.prepare('SELECT * FROM removal WHERE owner=?').get(owner)
+  const checkActive = (installation: string) => {
+    const row = removal()
+    if (!row) {
+      const previous = db.prepare('SELECT installation FROM runs WHERE owner=? ORDER BY rowid DESC LIMIT 1').get(owner)
+      if (previous && previous.installation !== installation) throw new Error('installation-continuity-unknown')
+    }
+    if (row && (row.phase !== 'confirmed' || row.installation !== installation)) throw new Error('installation-inert')
+  }
+  const sessions = new Map<Id, Session>()
+  const start = (intent?: { id: Id; version: U64 }): Session => {
+    const installation = inspect()
+    const snapshot = JSON.stringify(installation)
+    const run = randomUUID() as Id
+    const launch: Launch = { ...installation, profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
+    transaction(() => {
+      checkActive(snapshot)
+      if (!intent && db.prepare(`SELECT id FROM intents WHERE state='pending' AND expires>?
+        AND predecessor IN (SELECT run FROM runs WHERE owner=? AND host=?)`).get(Date.now(), owner, host)) {
+        throw new Error('pending-activation')
+      }
+      if (intent) {
+        const now = Date.now()
+        const row = db.prepare(`UPDATE intents SET state='claimed', claimedBy=?
+          WHERE id=? AND version=? AND state='pending' AND expires>? AND installation=?
+          AND predecessor IN (SELECT run FROM runs WHERE owner=? AND host=? AND phase='clean' AND successor IS NULL)
+          RETURNING generation,predecessor`).get(run, intent.id, intent.version, now, snapshot, owner, host)
+        if (!row) throw new Error('intent-not-claimable')
+        db.prepare('UPDATE runs SET successor=? WHERE run=?').run(run, row.predecessor!)
+        const claimId = randomUUID() as Id
+        const bootNonce = sha256Hex(randomUUID())
+        const generation = String(row.generation) as U64
+        launch.claim = {
+          ...installation, claimId, intentId: intent.id, run, generation, bootNonce,
+          activation: randomUUID() as Id, boot: { claimId, bootNonce, generation },
+          targetMode: 'enhanced', profileId: profile.id, claimedAtMs: now,
+        }
+      }
+      db.prepare("INSERT INTO runs(run,owner,host,installation,phase) VALUES(?,?,?,?,'starting')")
+        .run(run, owner, host, snapshot)
+    })
+    let child
+    try {
+      child = fork(options.entry, [...(options.args ?? [])], {
+        execArgv: [...(options.execArgv ?? [])], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      })
+    } catch (error) {
+      db.prepare("UPDATE runs SET phase='uncertain' WHERE run=?").run(run)
+      throw error
+    }
+    const ready = Promise.withResolvers<boolean>()
+    const exited = Promise.withResolvers<boolean>()
+    let stopping = false
+    let active = false
+    let failed = false
+    let cleaned = false
+    const session: Session = {
+      run, ready: ready.promise, exited: exited.promise,
+      stop() {
+        if (!stopping && child.connected) {
+          stopping = true
+          child.send({ stop: run }, error => { if (error) ready.resolve(false) })
+        }
+        return exited.promise
+      },
+    }
+    sessions.set(run, session)
+    child.on('message', (message: Receipt) => {
+      if (message?.run !== run || message.pid !== child.pid) return
+      if (message.phase === 'ready' && !active && !failed) {
+        try {
+          if (JSON.stringify(inspect()) !== snapshot) throw new Error('installation-changed')
+          checkActive(snapshot)
+          db.prepare("UPDATE runs SET phase='active' WHERE run=?").run(run)
+        } catch {
+          failed = true
+          ready.resolve(false)
+          void session.stop()
+          return
+        }
+        active = true
+        ready.resolve(true)
+      }
+      if (message.phase === 'clean' && active && stopping) cleaned = true
+      if (message.phase === 'failed') failed = true
+    })
+    child.on('error', () => { failed = true; ready.resolve(false) })
+    child.once('close', (code, signal) => {
+      let clean = !failed && cleaned && code === 0 && signal === null
+      try {
+        db.prepare('UPDATE runs SET phase=? WHERE run=?').run(clean ? 'clean' : 'uncertain', run)
+      } catch {
+        clean = false
+      }
+      sessions.delete(run)
+      ready.resolve(false)
+      exited.resolve(clean)
+    })
+    if (child.pid) {
+      db.prepare('UPDATE runs SET pid=? WHERE run=?').run(child.pid, run)
+      child.send(launch)
+    }
+    return session
+  }
+  return {
+    start,
+    request(run: Id, version: U64, expires: number) {
+      const id = randomUUID() as Id
+      const snapshot = JSON.stringify(inspect())
+      transaction(() => {
+        checkActive(snapshot)
+        const row = db.prepare("SELECT run FROM runs WHERE run=? AND owner=? AND host=? AND phase='active' AND installation=?")
+          .get(run, owner, host, snapshot)
+        if (!row || !sessions.has(run) || !Number.isSafeInteger(expires) || expires <= Date.now()) throw new Error('invalid-intent')
+        db.prepare("UPDATE intents SET state='cancelled' WHERE predecessor=? AND state='pending'").run(run)
+        db.prepare("INSERT INTO intents(id,predecessor,version,expires,installation,state) VALUES(?,?,?,?,?,'pending')")
+          .run(id, run, version, expires, snapshot)
+      })
+      return { id, version }
+    },
+    cancel(id: Id) {
+      return db.prepare(`UPDATE intents SET state='cancelled' WHERE id=? AND state='pending'
+        AND predecessor IN (SELECT run FROM runs WHERE owner=? AND host=?)`).run(id, owner, host).changes === 1
+    },
+    removal,
+    async uninstall(plan: Id) {
+      const snapshot = JSON.stringify(inspect())
+      if (!await options.confirm('uninstall', plan)) throw new Error('confirmation-required')
+      if (!sessions.size || JSON.stringify(inspect()) !== snapshot) throw new Error('retirement-incomplete')
+      transaction(() => {
+        checkActive(snapshot)
+        db.prepare('INSERT INTO consumed VALUES(?)').run(plan)
+        db.prepare(`INSERT INTO removal(owner,plan,installation,phase) VALUES(?,?,?,'closing')
+          ON CONFLICT(owner) DO UPDATE SET plan=excluded.plan,installation=excluded.installation,
+          phase='closing',receipt=NULL,restorePlan=NULL`).run(owner, plan, snapshot)
+        db.prepare("UPDATE intents SET state='cancelled' WHERE state='pending' AND predecessor IN (SELECT run FROM runs WHERE owner=?)").run(owner)
+      })
+      const owned = [...sessions.values()]
+      const results = await Promise.all(owned.map(session => session.stop()))
+      return transaction(() => {
+        const unresolved = db.prepare("SELECT run FROM runs WHERE owner=? AND phase!='clean'").get(owner)
+        if (!owned.length || unresolved || !results.every(Boolean) || JSON.stringify(inspect()) !== snapshot) {
+          throw new Error('retirement-incomplete')
+        }
+        const receipt = JSON.stringify({ plan, runs: owned.map(session => session.run), at: Date.now() })
+        db.prepare("UPDATE removal SET phase='uninstalled',receipt=? WHERE owner=? AND plan=?").run(receipt, owner, plan)
+        return receipt
+      })
+    },
+    async reinstall(plan: Id) {
+      const prior = removal()
+      if (prior?.phase !== 'uninstalled' || !prior.receipt) throw new Error('retirement-incomplete')
+      const expected = JSON.stringify(inspect())
+      if (!await options.confirm('reinstall', plan)) throw new Error('confirmation-required')
+      transaction(() => {
+        if (expected !== JSON.stringify(inspect())) throw new Error('installation-continuity-unknown')
+        db.prepare('INSERT INTO consumed VALUES(?)').run(plan)
+        const updated = db.prepare(`UPDATE removal SET phase='confirmed',restorePlan=?,installation=?
+          WHERE owner=? AND plan=? AND phase='uninstalled'`).run(plan, expected, owner, prior.plan!)
+        if (updated.changes !== 1) throw new Error('confirmation-consumed')
+      })
+    },
+    async close() {
+      await Promise.all([...sessions.values()].map(session => session.stop()))
+      db.close()
+    },
+  }
+}

@@ -275,6 +275,8 @@ export type LifecycleInput = Readonly<{
   expectedArtifact?: Hash
   expectedGeneration?: U64
   expectedActivation?: Id
+  guardIntact?: boolean
+  expectedRun?: Id
   expectedBoot?: object
   compositionEpoch?: U64
   lastObserved?: ObservedFact
@@ -371,9 +373,14 @@ export function deriveCompositionState(input: LifecycleInput): CompositionState 
     intact = true
   }
 
+  if (intact && input.guardIntact === false) {
+    invalidate('invalid-composition', 'the running composition lost its entry guard')
+  }
   const running = input.running
   if (intact && running !== null) {
-    if (running.exited === true) {
+    if (input.expectedRun !== undefined && input.expectedRun !== running.run) {
+      invalidate('stale-running-instance', 'the running instance belongs to another HostRun')
+    } else if (running.exited === true) {
       invalidate('stale-running-instance', 'the running host instance has exited')
     } else if (input.expectedGeneration !== undefined && running.generation !== input.expectedGeneration) {
       invalidate('invalid-composition', 'the running generation does not match the expected boot generation')
@@ -394,6 +401,10 @@ export function deriveCompositionState(input: LifecycleInput): CompositionState 
   }
 
   let activation = input.activation
+  if (input.installContinuous === false) {
+    activation = 'inert'
+    diagnostics.push({ code: 'installation-continuity-unknown', message: 'installation continuity could not be verified', contract: 'TGT-DISTRIBUTION', scope: 'host' })
+  }
   let verified: VerifiedState = {
     ...input.verified,
     enabled: [...input.verified.enabled],
@@ -436,14 +447,7 @@ export function deriveCompositionState(input: LifecycleInput): CompositionState 
         health = 'starting'
       }
     } else if (activation === 'active') {
-      if (running !== null && !running.exited && pair.ok) {
-        health = 'ready'
-        if (effective === null) effective = input.desired.mode
-      } else {
-        health = 'starting'
-      }
-    } else if (activation === 'assembling' || activation === 'absent') {
-      if (running !== null && !running.exited && input.managed === true && input.desired.explicit && pair.ok) {
+      if (running !== null && !running.exited && pair.ok && effective !== null) {
         health = 'ready'
       } else {
         health = 'starting'
@@ -454,7 +458,7 @@ export function deriveCompositionState(input: LifecycleInput): CompositionState 
   if (health !== 'ready') intact = !invalid ? intact && pair.ok : false
   else intact = true
 
-  if (health === 'degraded') {
+  if (health === 'degraded' || activation === 'inert' || activation === 'assembling') {
     verified = {
       ...verified,
       context: null,
@@ -486,11 +490,6 @@ export function deriveCompositionState(input: LifecycleInput): CompositionState 
     canProtect,
     health === 'invalid-composition' ? 'composition-invalid' : cleanNative ? 'not-activated' : 'composition-not-ready',
   )
-
-  if (input.installContinuous === false) {
-    activation = 'inert'
-    diagnostics.push({ code: 'installation-continuity-unknown', message: 'installation continuity could not be verified', contract: 'TGT-DISTRIBUTION', scope: 'host' })
-  }
 
   return {
     desired: input.desired,
@@ -1452,10 +1451,11 @@ export function createHostLifecycle(options: {
           scope: 'host',
         })
       }
-      const pair = validateProviderPair(options.providers().fs, options.providers().sandbox)
+      const providers = options.providers()
+      const pair = validateProviderPair(providers.fs, providers.sandbox)
       const facts = pair.ok ? pair.value.facts : {
-        fs: inspectProvider(options.providers().fs, 'fs'),
-        sandbox: inspectProvider(options.providers().sandbox, 'sandbox'),
+        fs: inspectProvider(providers.fs, 'fs'),
+        sandbox: inspectProvider(providers.sandbox, 'sandbox'),
       }
       return ok({
         profile: options.profile,

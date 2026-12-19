@@ -155,6 +155,13 @@ describe('S6-4 real composition across two live Hosts', () => {
       scopeResolver: () => ({ ok: true as const, value: scope }),
       budget: (hostA.budget as Budget),
     }
+    const inert = must(createManagedHost({
+      ...sharedOptions, managed: false, profile: hostA.profile, providers: worldA,
+      authority: hostA.facade, authorityGeneration: hostA.authorityHost.generation,
+    }))
+    expect(inert.currentState()).toMatchObject({ ready: false, activation: 'absent', effective: 'native' })
+    expect(inert.precheck().ok).toBe(false)
+    await inert.dispose()
     const managedA = must(createManagedHost({
       ...sharedOptions,
       profile: hostA.profile,
@@ -183,6 +190,16 @@ describe('S6-4 real composition across two live Hosts', () => {
     expect(managedA.binding.providers.fs.implementation).toBe('native')
     expect(managedB.binding.providers.sandbox.implementation).toBe('native')
 
+    const running = managedA.currentState().running
+    must(managedA.applyChange({
+      desired: { mode: 'enhanced', version: asU64('2'), explicit: true },
+      activationState: 'pending',
+      capabilities: { context: null, capabilityEpoch: asU64('1'), enabled: ['optional'], missingOptional: ['optional'] },
+    }))
+    expect(managedA.currentState()).toMatchObject({
+      ready: true, running, effective: 'native', pendingRestart: true, verified: { enabled: [] },
+    })
+    expect(managedA.gateCall()).toMatchObject({ ok: false, error: { code: 'admission-required' } })
     const invocationA: Invocation = { ...hostA.invocation([{ member: memberId, components: [] }]), kind: 'read' }
     const invocationB: Invocation = { ...hostB.invocation([{ member: memberId, components: [] }]), kind: 'read' }
     const resultA = await managedA.runManaged(invocationA, hostA.budget, async () => ({ ok: true as const, value: 'host-a' }))

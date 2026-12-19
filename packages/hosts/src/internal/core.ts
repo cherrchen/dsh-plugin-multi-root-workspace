@@ -301,21 +301,21 @@ export function createHostCore(options: HostContributionOptions): HostContributi
     }
   }
 
-  const readStatus = async (sessionId: Id): Promise<Result<LifecycleStatusView>> => {
-    const context = contextFor(sessionId, requestSeq)
+  const readView = async <T>(
+    sessionId: Id,
+    load: (context: HostRequestContext) => Promise<Result<T>>,
+    parse?: (value: T) => Result<T>,
+  ): Promise<Result<T>> => {
+    const context = contextFor(sessionId, ++requestSeq)
     if (!context.ok) return context
-    const result = await options.port.lifecycleView(context.value)
-    if (!result.ok) return result
-    const parsed = parseLifecycleStatusView(result.value)
-    return parsed.ok ? parsed : parsed
-  }
-
-  const readRoots = async (sessionId: Id): Promise<Result<RootsView>> => {
-    const context = contextFor(sessionId, requestSeq)
-    if (!context.ok) return context
-    const result = await options.port.rootsView(context.value)
-    if (!result.ok) return result
-    return parseRootsView(result.value)
+    try {
+      const result = await load(context.value)
+      const verified = verifyDelivery(context.value)
+      if (!verified.ok) return verified
+      return result.ok && parse ? parse(result.value) : result
+    } catch {
+      return fail('host-request-failed', 'the Host could not read the requested view')
+    }
   }
 
   return {
@@ -323,25 +323,10 @@ export function createHostCore(options: HostContributionOptions): HostContributi
     get available() { return available && !disposed },
     handles,
     request,
-    status: readStatus,
-    roots: readRoots,
-    async settings(sessionId) {
-      const context = contextFor(sessionId, requestSeq)
-      if (!context.ok) return context
-      return await options.port.settingsView(context.value)
-    },
-    async refresh(sessionId) {
-      const context = contextFor(sessionId, requestSeq)
-      if (!context.ok) return context
-      if (options.port.refresh === undefined) {
-        const result = await options.port.rootsView(context.value)
-        if (!result.ok) return result
-        return parseRootsView(result.value)
-      }
-      const result = await options.port.refresh(context.value)
-      if (!result.ok) return result
-      return parseRootsView(result.value)
-    },
+    status: id => readView(id, ctx => options.port.lifecycleView(ctx), parseLifecycleStatusView),
+    roots: id => readView(id, ctx => options.port.rootsView(ctx), parseRootsView),
+    settings: id => readView(id, ctx => options.port.settingsView(ctx)),
+    refresh: id => readView(id, ctx => options.port.refresh?.(ctx) ?? options.port.rootsView(ctx), parseRootsView),
     subscribe(listener) {
       if (disposed) return () => undefined
       listeners.add(listener)

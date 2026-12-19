@@ -20,6 +20,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -145,7 +146,7 @@ export function createMemoryActivationStore(initialGeneration = 0): ActivationSt
     hasClaim(intentId) { return claims.has(intentId) },
     readClaim(intentId) { return claims.get(intentId) },
     createClaim(intentId, make) {
-      if (claims.has(intentId)) return fail('claim-consumed', 'this activation intent was already claimed')
+      if (intents.get(intentId)?.state !== 'pending' || claims.has(intentId)) return fail('claim-consumed', 'this activation intent was already claimed')
       generation += 1
       const claim = make(`${generation}` as U64)
       claims.set(intentId, claim)
@@ -171,13 +172,12 @@ function atomicWriteJson(path: string, value: unknown, exclusive: boolean): Resu
     fd = undefined
     return ok(true)
   } catch (error) {
-    if (fd !== undefined) closeSync(fd)
     const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : String(error)
     if (code === 'EEXIST') return fail('claim-consumed', 'the activation record already exists')
     return fail('activation-store-failed', `could not persist activation record: ${String(code ?? error)}`)
   } finally {
     if (fd !== undefined) {
-      try { closeSync(fd) } catch { /* descriptor already closed on failure */ }
+      try { closeSync(fd) } catch { /* preserve the original write error */ }
     }
   }
 }
@@ -215,11 +215,37 @@ export function createFileActivationStore(directory: string): ActivationStore {
   const scan = (prefix: string): string[] => {
     try { return readdirSync(directory).filter(name => name.startsWith(prefix)) } catch { return [] }
   }
+  // A cancelled or expired intent and a successful claim must never both win.
+  // Never steal an abandoned lock. After a crash the user can issue a new intent.
+  const transition = <T>(id: Id, action: () => Result<T>): Result<T> => {
+    const lock = join(directory, `transition-${id}.lock`)
+    try {
+      mkdirSync(lock, { mode: 0o700 })
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'EEXIST'
+        ? fail('claim-consumed', 'another transition reserved this intent')
+        : fail('activation-store-failed', 'could not reserve the activation transition')
+    }
+    try {
+      const current = readJson<ActivationIntentRecord>(intentPath(id))
+      if (current?.state === 'cancelled') return fail('intent-cancelled', 'the activation intent was cancelled')
+      if (current?.state === 'expired') return fail('intent-expired', 'the activation intent expired')
+      if (current?.state !== 'pending' || existsSync(claimPath(id))) {
+        return fail('claim-consumed', 'the activation intent is no longer pending')
+      }
+      return action()
+    } finally {
+      try { rmdirSync(lock) } catch { /* an abandoned lock keeps this intent closed */ }
+    }
+  }
   return {
     readIntent(id) {
       return readJson<ActivationIntentRecord>(intentPath(id))
     },
     writeIntent(record, mode) {
+      if (mode === 'replace' && (record.state === 'cancelled' || record.state === 'expired')) {
+        return transition(record.id, () => writeIntentFile(record, mode))
+      }
       const claim = existsSync(claimPath(record.id))
       if (claim && record.state !== 'claimed') {
         return fail('claim-consumed', 'the activation intent already has a claim')
@@ -244,29 +270,41 @@ export function createFileActivationStore(directory: string): ActivationStore {
       return loaded
     },
     createClaim(intentId, make) {
-      let fd: number
-      try {
-        fd = openSync(claimPath(intentId), 'wx', 0o600)
-      } catch (error) {
-        const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : String(error)
-        return code === 'EEXIST'
-          ? fail('claim-consumed', 'another concurrent launch consumed this activation intent')
-          : fail('activation-store-failed', 'could not reserve the activation claim: ' + code)
-      }
-      try {
-        const existing = scan('generation-').map(name => Number.parseInt(name.slice('generation-'.length), 10)).filter(Number.isFinite)
-        let next = (existing.length === 0 ? 0 : Math.max(...existing)) + 1
-        while (!atomicWriteJson(generationPath(next), { generation: next }, true).ok) next += 1
-        const claim = make(`${next}` as U64)
-        writeFileSync(fd, JSON.stringify(claim) + '\n')
-        fsyncSync(fd)
-        closeSync(fd)
-        claimCache.set(intentId, claim)
-        return ok(claim)
-      } catch {
-        try { closeSync(fd) } catch { /* descriptor already closed */ }
-        return fail('activation-store-failed', 'the activation claim was reserved but not completed')
-      }
+      return transition<StartupClaim>(intentId, () => {
+        let fd: number
+        try {
+          fd = openSync(claimPath(intentId), 'wx', 0o600)
+        } catch (error) {
+          const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : String(error)
+          return code === 'EEXIST'
+            ? fail('claim-consumed', 'another concurrent launch consumed this activation intent')
+            : fail('activation-store-failed', 'could not reserve the activation claim: ' + code)
+        }
+        try {
+          let next = 1
+          for (const name of readdirSync(directory)) {
+            if (/^generation-[0-9]{20}\.mark$/u.test(name)) {
+              next = Math.max(next, Number.parseInt(name.slice('generation-'.length), 10) + 1)
+            }
+          }
+          for (;;) {
+            if (!Number.isSafeInteger(next)) throw new Error('generation exhausted')
+            const reserved = atomicWriteJson(generationPath(next), { generation: next }, true)
+            if (reserved.ok) break
+            if (reserved.error.code !== 'claim-consumed') throw new Error(reserved.error.code)
+            next += 1
+          }
+          const claim = make(`${next}` as U64)
+          writeFileSync(fd, JSON.stringify(claim) + '\n')
+          fsyncSync(fd)
+          closeSync(fd)
+          claimCache.set(intentId, claim)
+          return ok(claim)
+        } catch {
+          try { closeSync(fd) } catch { /* descriptor already closed */ }
+          return fail('activation-store-failed', 'the activation claim was reserved but not completed')
+        }
+      })
     },
     writeFailure(intentId, failure) {
       atomicWriteJson(failurePath(intentId), { intentId, failure }, false)
@@ -315,9 +353,10 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
     }
   }
 
+  const issued = new WeakSet<StartupClaim>()
   const coordinator: ActivationCoordinator = {
     registerIntent(input) {
-      if (input.schema !== 1 || input.targetHost === undefined || input.expiresAtMs <= now()) {
+      if (input.schema !== 1 || input.targetHost === undefined || !Number.isSafeInteger(input.expiresAtMs) || input.expiresAtMs <= now()) {
         return fail('invalid-intent', 'the activation intent is malformed or already expired')
       }
       const id = input.id ?? newId()
@@ -345,7 +384,8 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
         const record = reconciled(raw)
         if (record.state !== 'pending' || nowMs < record.expiresAtMs) continue
         const expired: ActivationIntentRecord = { ...record, state: 'expired' }
-        store.writeIntent(expired, 'replace')
+        const written = store.writeIntent(expired, 'replace')
+        if (!written.ok) return written
         changes.push(expired)
       }
       return ok(changes)
@@ -365,7 +405,7 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
       return ok({ intents })
     },
     claim(request) {
-      const requestNow = request.nowMs ?? now()
+      const requestNow = now()
       if (request.installationContinuity === 'unknown' || request.installationContinuity === 'unverified') {
         if (request.explicitConfirmation !== true) {
           return fail('installation-continuity-unknown', 'explicit confirmation is required when installation continuity is unknown')
@@ -374,7 +414,7 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
       if (request.installationContinuity === 'replaced' && request.explicitConfirmation !== true) {
         return fail('installation-continuity-unknown', 'a replaced installation requires explicit confirmation before claim')
       }
-      if (request.uniqueInstallation === false) {
+      if (request.uniqueInstallation !== true) {
         return fail('installation-continuity-unknown', 'the installed copy is not unique')
       }
       if (!request.cleanExitObserved) {
@@ -393,9 +433,10 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
         return fail('intent-mismatch', 'the activation intent does not match this launch')
       }
       if (record.state !== 'pending') return denyState()
-      if (requestNow >= record.expiresAtMs) {
+      if (!Number.isSafeInteger(record.expiresAtMs) || requestNow >= record.expiresAtMs) {
         const expired: ActivationIntentRecord = { ...record, state: 'expired' }
-        store.writeIntent(expired, 'replace')
+        const written = store.writeIntent(expired, 'replace')
+        if (!written.ok) return written
         return fail('intent-expired', 'the activation intent has expired')
       }
       if (!intentMatches(record, request)) return denyState()
@@ -416,8 +457,8 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
         overlayDigest: record.overlayDigest,
         claimedAtMs: requestNow,
       }))
-      if (!created.ok) return fail('claim-consumed', 'another concurrent launch consumed this activation intent')
-      const claim = created.value
+      if (!created.ok) return created
+      const claim = Object.freeze(created.value)
       const claimed: ActivationIntentRecord = {
         ...record,
         state: 'claimed',
@@ -425,13 +466,21 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
         generation: claim.generation,
         bootNonce,
       }
-      store.writeIntent(claimed, 'replace')
+      const written = store.writeIntent(claimed, 'replace')
+      if (!written.ok) return written
+      issued.add(claim)
       return ok(claim)
     },
     failStartup(claim, reason) {
       const record = store.readIntent(claim.intentId)
       if (record === undefined) return fail('intent-missing', 'the activation intent does not exist')
+      const persisted = store.readClaim(claim.intentId)
+      if (persisted?.claimId !== claim.claimId || persisted.bootNonce !== claim.bootNonce || reconciled(record).state !== 'claimed') {
+        return fail('claim-consumed', 'the startup claim is no longer current')
+      }
+      issued.delete(claim)
       store.writeFailure(claim.intentId, reason)
+      if (store.readIntent(claim.intentId)?.state !== 'failed') return fail('activation-store-failed', 'could not record startup failure')
       return ok({ ...record, state: 'failed', failure: reason })
     },
     bootReference(claim) {
@@ -439,9 +488,14 @@ export function createActivationCoordinator(options: ActivationCoordinatorOption
         return fail('invalid-intent', 'only an Enhanced launch reads the shared boot reference')
       }
       const persisted = store.readClaim(claim.intentId)
-      if (persisted === undefined || persisted.bootNonce !== claim.bootNonce) {
+      if (!issued.has(claim)
+        || persisted === undefined || persisted.boot !== claim.boot || persisted.bootNonce !== claim.bootNonce) {
         return fail('claim-consumed', 'the boot reference does not belong to the persisted claim')
       }
+      const intent = store.readIntent(claim.intentId)
+      if (intent?.state !== 'claimed') return fail('claim-consumed', 'the launch is no longer active')
+      // Local coordination can inspect this reference but cannot publish a
+      // supervised HostRun. Only the launcher's inherited channel can do that.
       return ok({ boot: persisted.boot, activation: persisted.activation, generation: persisted.generation })
     },
   }
@@ -770,7 +824,9 @@ export type ReinstallState = Readonly<{
  * Only a new explicit confirmation can clear the retired state for assembly.
  */
 export function reinstallInert(input: ReinstallInput): ReinstallState {
-  const verifiedUninstall = input.previousUninstalled?.status === 'retired'
+  const previous = input.previousUninstalled
+  const verifiedUninstall = previous?.event === 'uninstall' && previous.status === 'retired'
+    && previous.proof !== undefined && previous.uninstalledMarker !== undefined
   const confirmed = verifiedUninstall && input.confirmation !== undefined && input.confirmation.consumed
   return {
     activation: confirmed ? 'pending' : 'inert',
@@ -809,3 +865,5 @@ export function evaluateColdRecovery(input: ColdRecoveryInput): Result<Readonly<
   }
   return ok({ accepted: true, explicit: true })
 }
+
+export { openLaunchSupervisor, serveManagedChild, type SupervisorOptions } from './internal/supervisor.ts'

@@ -21,6 +21,7 @@ import type { Hash, Id, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 export type DshNativeWorld = {
   readonly ctx: Context
   readonly fs: unknown
+  withdrawFs(): Promise<void>
   readonly sandbox: unknown
   readonly session: { readonly id: string; readonly header: { readonly cwd: string } }
   readonly subprocess?: { spawn(spec: unknown): unknown; spawnTerminal(spec: unknown): unknown }
@@ -35,7 +36,8 @@ export async function mountDshNativeWorld(primary: string, options: { sessionId?
   try {
     fibers.push(await ctx.plugin(SessionProjectionRegistry))
     fibers.push(await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary }))
-    fibers.push(await ctx.plugin(SandboxedFileSystem, { cwd: primary }))
+    const nativeFs = await ctx.plugin(SandboxedFileSystem, { cwd: primary })
+    fibers.push(nativeFs)
     fibers.push(await ctx.plugin(LocalSandboxProvider, {}))
     if (options.withProcess === true) {
       const { default: LocalSubprocess } = await import('@deepseek-ai/dsh-subprocess-local')
@@ -59,6 +61,7 @@ export async function mountDshNativeWorld(primary: string, options: { sessionId?
     const sandbox = Reflect.get(ctx.sandbox as object, symbols.original) ?? ctx.sandbox
     return {
       ctx,
+      async withdrawFs() { await nativeFs.dispose() },
       fs,
       sandbox,
       session,

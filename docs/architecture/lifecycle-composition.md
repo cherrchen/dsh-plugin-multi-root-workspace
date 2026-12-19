@@ -42,19 +42,26 @@ date: 2026-12-19
 
 **Host 装配与公开入口。** `createManagedHost` 在唯一组合根核验或组装同代 Enhanced 双 Provider，或接线 Native Plan A；建立 `RunBinding`、Authority-backed Enforcement、可选 CapabilityResolver、Host 贡献与生命周期视图。`runManaged` 先通过 `gateManagedCall`，再进入 `withOperation` 操作帧并在 body 内复核当前活状态；文件 mutation、shell、Agent PTY、PTC 与公开进程围栏按 S6-3 合同逐入口准入。`applyChange` 在安装、配置、连接、Provider、Authority 或 epoch 变化后重建 binding 并废止旧 stamp/缓存；`host()` 的 Web/Desktop/TUI 入口通过 `host/internal` 管理请求与活 Session 路由，保持服务端状态为唯一事实来源；`precheck` 仅做拒绝，不产生授权。
 
-**激活与迁移。** `createActivationCoordinator` 序列化意图登记与取消，冷启 claim 在同一原子 CAS 中核对 intent 全字段并将状态从 `pending` 改为 `claimed`，分配唯一 boot nonce 与 generation；并发启动只有一方成功，已 claimed 的崩溃不回退为 pending。启动失败不写成功 marker 或不变量。迁移状态默认无偏好为 Native，保留旧模式偏好，对无法等价迁移的项只通知一次且继续可查询；回滚兼容按四维检查并要求冷启动。
+**激活与迁移。** 文件存储的取消、过期与 claim 按 intent 独占转换，取得锁后重读 pending；独占 claim 文件保留防重事实，generation 只在编号冲突时重试。异常退出残留的锁不自动抢占，需另建意图。同进程的[启动引用表](../../packages/distribution/src/internal/boot.ts)只接受由受控子进程继承的私有 IPC 在本次启动登记的对象，按 Profile、epoch、Host、run、安装、Core 摘要和代际只装配一次；磁盘状态重读仅用于查询。启动失败不写成功 marker 或不变量。迁移状态默认无偏好为 Native，保留旧模式偏好，对无法等价迁移的项只通知一次且继续可查询；回滚兼容按四维检查并要求冷启动。
 
-**退役、恢复与重装。** `classifyRetirementEvent` 映射窗口退出、服务 dispose、HMR、禁用、显式结束、卸载、强制撤除、进程崩溃、安装替换、重装回滚与安装连续性未知；`planRetirement` 给出所有权与依赖顺序，`evaluateRetirement` 只在清理与安装事实齐备时产出 `retired` 证明。受控退役先停新准入再清理注册/守卫/订阅/服务；清理失败或安装连续性未知保持 incomplete/uncertain 并保留残域。`evaluateOfflineRemoval` 不伪造退休证明；`reinstallInert` 默认 inert，不恢复旧 grant、终端、代理、overlay 或旧 Provider；`evaluateColdRecovery` 只接受显式健康冷恢复且要求活组合校验与安装连续性。
+**受控冷启。** [启动器](../../packages/distribution/src/internal/supervisor.ts)在独立的受保护 activation-v1 目录使用 SQLite 串行登记运行实例、意图、代际及卸载记录。只有同时收到清理回执并观测到所持子进程正常关闭，前驱才可交接。按 Profile、Store、绑定代际、Host、安装快照、版本、有效期和前驱状态原子消费 Enhanced 意图。文件协调器的独立 claim 不能装配 Enhanced。卸载先确认并登记 closing、取消待办，再停止实例。清理失败或仍有未确认实例时不签发回执。重装重新核验安装并一次性消费独立确认，不恢复授权。
+
+**受管派发。** `mountManagedDispatch` 校验加载版本、原生构造器或 Enhanced 配对与当前服务引用，挂接 DSH 的 `tools.guard` 和 `tools/execute`。由 Host 根据实际执行请求提供操作需求与事实，在准入前和调用下游前重读，操作身份变化即拒绝。解绑使旧组合失效。
+
+**退役、恢复与重装。** `classifyRetirementEvent` 映射窗口退出、服务 dispose、HMR、禁用、显式结束、卸载、强制撤除、进程崩溃、安装替换、重装回滚与安装连续性未知；`planRetirement` 给出所有权与依赖顺序，`evaluateRetirement` 只在清理与安装事实齐备时产出 `retired` 证明。`retire` 停止新准入，清理事实由调用方提供；清理失败或安装连续性未知保持 incomplete/uncertain 并保留残域。`evaluateOfflineRemoval` 不伪造退休证明；`reinstallInert` 默认 inert，不恢复旧 grant、终端、代理、overlay 或旧 Provider；`evaluateColdRecovery` 只接受显式健康冷恢复的评估输入，不能自行创建或恢复 HostRun。
 
 ## 失败与安全边界
 
 - **拒绝优先于状态展示。** `invalid-composition`、`degraded`、`unavailable`、`starting` 与过期投影都拒绝受管入口；状态读取和实际调用使用同一重算路径，迟到回调与后台任务重新判定，不能凭旧视图或 Ready 字段绕过准入。
+- **实例失效。** 组装中、安装连续性未知、运行身份不符、guard 失效或缺少实际生效模式时均不发布 Ready。Native 委派、组合根构造的 Enhanced 文件服务与进程围栏在共享操作帧入口及异步准入返回后检查生命周期。旧实例不能通过替换 Provider 或回填字段修复。Host 贡献只在 kernel 明确可信时提供，直接视图与面板响应交付前均复核 Session。
 - **组合异常不自动恢复。** 混合、局部替换、外来或未知 Provider、失效实例、epoch 不匹配、无法验证的必要能力以及 SG-03 混合组合均失败闭合；仅显式健康冷启动或受控切换后重新验证，禁止热修复、自动回退或静默重启。
 - **授权边界单一。** 激活协调器不持有 grant，Host 不自行计算或发布授权 scope，视图不授权。准入失败保留已知事实但不产生授权、文件或进程副作用。
 - **退役边界。** LC-3 非受控移除不免除接管域的拒绝责任；无法确认清理、安装连续性或撤权时不得报告退役成功或恢复成功。正常卸载与离线移除区分，重装先确认身份与用户恢复意图。
 - **入口与平台。** 无 Agent 标记的用户终端保持非 Agent PTY 透传；Agent PTY、PTC 与 shell 的失效、释放和会话归属按 S6-3 执行合同。平台专有语义按 `classifyDialect` 与 S6-3 原生 runner 区分，未知方言与缺失能力不提升为支持。
 
 ## 兼容性与限制
+
+- [初次复核](../reviews/2026-12-19-stage-6-lifecycle-review.md)针对原候选。整改后，私有启动器依赖可信安装探针、子进程入口及管理确认端口。测试使用受控 CLI 入口和临时安装事实，未验证系统安装器或完整发行制品。
 
 - 保持 DSH 重构对照 `0.2.2-rc.5` 与开发 pin `0.2.3-alpha.4`，不修改兼容矩阵、根包导出或默认关闭策略；所有业务代码仍为 out-of-tree 私有包。
 - Host 装配验证使用真实 Provider 引用、SQLite Authority、真实临时文件系统与子进程，以及上游 DSH 公开接缝；未替换的 `src/` 产品入口与正式 `acceptance:evidence`/`acceptance:matrix` 登记保持 `NOT_RUN`。当前报告中的三平台结果只证明受测提交与 CI 组合，不构成正式产品认证。

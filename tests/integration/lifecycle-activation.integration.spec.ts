@@ -1,11 +1,16 @@
+import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { classifyInstallationContinuity, evaluateRollbackCompatibility } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
+import { createManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
+  openLaunchSupervisor,
   applyMigration,
   checkNativeEquivalence,
   checkRollbackCompatibility,
@@ -131,6 +136,133 @@ function runClaimChild(script: string, config: unknown): Promise<{ child: Return
 }
 
 describe('S6-4 real activation and migration', () => {
+  it('supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall', async () => {
+    const { host } = await realAuthority()
+    mkdirSync(join(base, 'ipc'), { mode: 0o700 })
+    let allow = false
+    let installed = true
+    let overlay = overlayDigest
+    const options = {
+      root: base, profile: host.profile, host: 'cli' as const,
+      entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
+      args: [base], execArgv: NODE_SOURCE_ARGS,
+      inspect: () => installed ? { install, coreDigest, overlayDigest: overlay, artifact: sha256Hex('cli') } : undefined,
+      confirm: async () => allow,
+    }
+    let supervisor = await openLaunchSupervisor(options)
+    try {
+      const first = supervisor.start()
+      expect(await first.ready).toBe(true)
+      expect(readFileSync(join(base, first.run + '.cli'), 'utf8')).toContain('/add-dirs')
+      const version = asU64('3')
+      const expiry = Date.now() + 60_000
+      expect(() => supervisor.request(first.run, version, 0)).toThrow('invalid-intent')
+      const cancelled = supervisor.request(first.run, version, expiry)
+      expect(supervisor.cancel(cancelled.id)).toBe(true)
+      expect(supervisor.cancel(cancelled.id)).toBe(false)
+      const pending = supervisor.request(first.run, version, expiry)
+      expect(() => supervisor.start(pending)).toThrow('intent-not-claimable')
+      expect(() => supervisor.start()).toThrow('pending-activation')
+      expect(await first.stop()).toBe(true)
+      overlay = sha256Hex('other-overlay')
+      expect(() => supervisor.start(pending)).toThrow('installation-continuity-unknown')
+      expect(() => supervisor.start()).toThrow('installation-continuity-unknown')
+      overlay = overlayDigest
+      expect(() => supervisor.start()).toThrow('pending-activation')
+      expect(() => supervisor.start(cancelled)).toThrow('intent-not-claimable')
+      expect(() => supervisor.start({ ...pending, version: asU64('4') })).toThrow('intent-not-claimable')
+      const second = supervisor.start(pending)
+      expect(await second.ready).toBe(true)
+      expect(second.run).not.toBe(first.run)
+      expect(() => supervisor.start(pending)).toThrow('intent-not-claimable')
+      const plan = asId(randomUUID())
+      await expect(supervisor.uninstall(plan)).rejects.toThrow('confirmation-required')
+      allow = true
+      const receipt = await supervisor.uninstall(plan)
+      expect(JSON.parse(receipt).runs).toEqual([second.run])
+      await supervisor.close()
+      supervisor = await openLaunchSupervisor(options)
+      expect(supervisor.removal()?.receipt).toBe(receipt)
+      expect(() => supervisor.start()).toThrow('installation-inert')
+      installed = false
+      await expect(supervisor.reinstall(asId(randomUUID()))).rejects.toThrow('installation-continuity-unknown')
+      installed = true
+      await expect(supervisor.reinstall(plan)).rejects.toThrow()
+      const restorePlan = asId(randomUUID())
+      await supervisor.reinstall(restorePlan)
+      await expect(supervisor.reinstall(restorePlan)).rejects.toThrow('retirement-incomplete')
+      const third = supervisor.start()
+      expect(await third.ready).toBe(true)
+      writeFileSync(join(base, 'fail-cleanup'), '')
+      await expect(supervisor.uninstall(asId(randomUUID()))).rejects.toThrow('retirement-incomplete')
+      expect(supervisor.removal()?.phase).toBe('closing')
+      expect(supervisor.removal()?.receipt).toBeNull()
+      expect(() => supervisor.start()).toThrow('installation-inert')
+    } finally {
+      await supervisor.close()
+    }
+  }, 60_000)
+
+  it('rejects local claim objects outside the inherited launch channel', async () => {
+    const now = 1000
+    const directory = join(base, 'boot')
+    const coordinator = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
+    const id = randomUUID()
+    must(coordinator.registerIntent(intent(id, now)))
+    const claim = must(coordinator.claim(request(id, now)))
+    const reference = must(coordinator.bootReference(claim))
+    const primaryRoot = join(base, 'boot-primary')
+    mkdirSync(primaryRoot)
+    const auth = await startLifecycleAuthority({
+      root: join(base, 'authority'), endpointDirectory: join(base, 'endpoints'),
+      primaryRoot, profileId, run: claim.run, fakePhysicalPaths: [primaryRoot],
+      store: 'store-la-' + randomUUID().slice(0, 8),
+    })
+    hosts.push(auth)
+    must(await auth.bindOrigin())
+    must(await auth.register())
+    const options = {
+      ...reference, install, coreDigest, artifact: sha256Hex('artifact'),
+      profile: auth.profile, hostKind: 'web' as const, mode: 'enhanced' as const,
+      authority: auth.facade, budget: auth.budget,
+      enhanced: {
+        sandboxBase: (argv: readonly string[]) => ({ argv }),
+        resolveInvocation: () => fail<never>('invalid-ref', 'no tool dispatched'),
+      },
+    }
+    expect(createManagedHost({ ...options, boot: {} }).ok).toBe(false)
+    expect(createManagedHost({ ...options, coreDigest: overlayDigest }).ok).toBe(false)
+    expect(createManagedHost({ ...options, hostKind: 'desktop' }).ok).toBe(false)
+    expect(createManagedHost(options).ok).toBe(false)
+    must(coordinator.failStartup(claim, 'startup interrupted'))
+    expect(coordinator.bootReference(claim).ok).toBe(false)
+  })
+
+  it('serializes cancellation and expiry against a launch that already read pending', () => {
+    for (const state of ['cancelled', 'expired'] as const) {
+      const directory = join(base, state)
+      const now = 1000
+      const id = randomUUID()
+      const store = createFileActivationStore(directory)
+      const other = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
+      const registered = must(other.registerIntent(intent(id, now)))
+      const launch = createActivationCoordinator({
+        now: () => now,
+        store: {
+          ...store,
+          createClaim(intentId, make) {
+            if (state === 'cancelled') must(other.cancelIntent(intentId))
+            else must(other.expireIntents(registered.expiresAtMs))
+            return store.createClaim(intentId, make)
+          },
+        },
+      })
+      expect(launch.claim(request(id, now))).toMatchObject({ ok: false, error: { code: 'intent-' + state } })
+      expect(store.hasClaim(registered.id)).toBe(false)
+      expect(store.readIntent(registered.id)?.state).toBe(state)
+    }
+  })
+
   it('allows only one concurrent cold start to consume a matching pending intent', async () => {
     const directory = join(base, 'activation')
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -158,11 +290,17 @@ describe('S6-4 real activation and migration', () => {
     expect(status.intents[0]?.state).toBe('claimed')
     expect(status.claim?.claimId).toBe(winner.value?.claimId)
     expect(must(reopened.status(asId(intentId))).claim?.boot).toBe(status.claim?.boot)
-    const bootA = must(reopened.bootReference(status.claim!))
-    const bootB = must(reopened.bootReference(status.claim!))
+    expect(reopened.bootReference(status.claim!).ok).toBe(false)
+    const localId = randomUUID()
+    must(reopened.registerIntent(intent(localId, now)))
+    const local = must(reopened.claim(request(localId, now)))
+    const bootA = must(reopened.bootReference(local))
+    const bootB = must(reopened.bootReference(local))
     expect(bootA.boot).toBe(bootB.boot)
     expect(bootA.activation).toBe(bootB.activation)
-    expect(bootA.generation).toBe(winner.value?.generation)
+    expect(bootA.generation).toBe(local.generation)
+    must(reopened.failStartup(local, 'assembly failed'))
+    expect(reopened.bootReference(local).ok).toBe(false)
     const replay = reopened.claim(request(intentId, now))
     expect(replay.ok).toBe(false)
     if (!replay.ok) expect(replay.error.code).toBe('claim-consumed')
@@ -269,6 +407,9 @@ describe('S6-4 real activation and migration', () => {
     })
     expect(migrated.desiredMode).toBe('enhanced')
     expect(migrated.desiredExplicit).toBe(true)
+    expect(evaluateRollbackCompatibility({
+      storage: 'compatible', authSemantics: 'compatible', protocol: 'compatible', activation: 'unknown',
+    }).ok).toBe(false)
     expect(migrated.desiredVersion).toBe(asU64('4'))
 
     expect(checkRollbackCompatibility({
@@ -313,6 +454,9 @@ describe('S6-4 real activation and migration', () => {
     expect(migrationLimitations(dismissed).map(limit => limit.id)).toEqual(['legacy-settings-imported', 'remote-actions-deferred'])
     expect(migrationLimitations(dismissed).every(limit => limit.active)).toBe(true)
 
+    expect(classifyInstallationContinuity({
+      expectedInstall: install, observedInstall: null, uniqueInstallation: false, uninstalledMarker: false,
+    })).toBe('unknown')
     const secondNotice = notifyMigrationLimit(dismissed, 'legacy-settings-imported')
     expect(secondNotice.notified).toBe(false)
     expect(secondNotice.diagnostic).toBe('notice-already-sent')

@@ -12,6 +12,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { liveBoots } from './internal/boot.ts'
 import type {
   AuthorityControlFacade,
   AuthorityStore,
@@ -31,7 +32,7 @@ import type {
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, LocalReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Platform, ProtectedBoundary, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import { createAuthorityFollower } from '@dsh-plugin-multi-root-workspace/authority/follower'
 import { createAuthorityOwner } from '@dsh-plugin-multi-root-workspace/authority/owner'
@@ -47,6 +48,8 @@ import {
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import {
   createRunBinding,
+  classifyInstallationVersions,
+  type InstallationInput,
   createCapabilityResolver,
   deriveCompositionState,
   gateManagedCall,
@@ -72,6 +75,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import {
   createEnhancedProviders,
+  validateEnhancedPair,
   type ConfinedArgvLike,
   type EnhancedFileSystemOptions,
   type EnhancedProviders,
@@ -461,6 +465,8 @@ export type ManagedHostOptions = Readonly<{
   profile: Profile
   hostKind: HostKind
   mode: Mode
+  coreDigest?: Hash
+  overlayDigest?: Hash
   desired?: Readonly<{ mode: Mode; version: U64; explicit: boolean }>
   providers?: Readonly<{ fs: unknown; sandbox: unknown }>
   enhanced?: ManagedEnhancedOptions
@@ -540,6 +546,8 @@ export type ManagedHost = Readonly<{
   gateCall(options?: ManagedHostCallOptions): Result<CompositionState>
   precheck(options?: ManagedHostCallOptions): Result<CompositionState>
   runManaged<T>(invocation: Invocation, budget: Budget, body: (handle: Opaque) => Task<T>, options?: ManagedHostCallOptions): Task<T>
+  bindDispatch(check: () => boolean): Result<() => void>
+  ownDispatch(close: () => void): void
   setAuthorityConnected(connected: boolean): void
   applyChange(change: ManagedHostChange): Result<RunBinding>
   host(kind?: HostKind, bridge?: ManagedHostBridge): HostContribution
@@ -630,14 +638,44 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       return fail<never>('authority-unavailable', 'the Authority is not connected for this Host')
     },
   }
-  const enforcement = createEnforcement({
+  const frames = createEnforcement({
     authority: authority ?? unavailableAuthority,
     resolveScope: options.scopeResolver ?? (() => fail('authority-unavailable', 'scope resolution is not attached to this Host')),
   })
+  // All adapters enter through the same lifecycle check, including direct
+  // Native mutations and process fences that do not call runManaged.
+  const enforcement: ExecutionEnforcement = {
+    ...frames,
+    async withOperation<T>(invocation: Invocation, budget: Budget, body: (handle: Opaque) => Task<T>): Task<T> {
+      const before = precheck()
+      if (!before.ok) return before
+      const admittedBinding = binding
+      return await frames.withOperation(invocation, budget, async handle => {
+        const after = precheck()
+        if (!after.ok) return after
+        if (admittedBinding !== binding) return fail('stale-composition', 'the binding changed during admission')
+        return await body(handle)
+      })
+    },
+  }
   let providers: { fs: unknown; sandbox: unknown }
   let enhancedProviders: EnhancedProviders | undefined
   let meta: { boot?: object; activation?: Id; generation?: U64; artifact: Hash } = { artifact: options.artifact }
   if (options.mode === 'enhanced') {
+    const boot = options.enhanced?.boot ?? options.boot
+    const activation = options.enhanced?.activation ?? options.activation
+    const generation = options.enhanced?.generation ?? options.generation
+    const launch = boot && liveBoots.get(boot)
+    if (!boot || !launch || launch.consumed || launch.host !== options.hostKind
+      || launch.store !== options.profile.store || launch.artifact !== options.artifact
+      || launch.profile !== options.profile.id || launch.epoch !== options.profile.bindingEpoch
+      || launch.claim.run !== options.profile.run || launch.claim.install !== options.install
+      || launch.claim.coreDigest !== options.coreDigest || launch.claim.overlayDigest !== options.overlayDigest
+      || launch.claim.activation !== activation
+      || launch.claim.generation !== generation) {
+      return fail('invalid-composition', 'Enhanced assembly requires a fresh matching coordinator boot reference')
+    }
+    launch.consumed = true
     if (options.enhanced !== undefined && options.providers === undefined) {
       const built = createEnhancedProviders({
         file: {
@@ -651,9 +689,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
           base: options.enhanced.sandboxBase,
           ...(options.enhanced.platform === undefined ? {} : { platform: options.enhanced.platform }),
         },
-        boot: options.enhanced.boot ?? options.boot ?? {},
-        activation: options.enhanced.activation ?? options.activation ?? randomUUID() as Id,
-        generation: options.enhanced.generation ?? options.generation ?? ('1' as U64),
+        boot,
+        activation,
+        generation,
         artifact: options.artifact,
       })
       if (!built.ok) return built
@@ -667,20 +705,13 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       }
     } else if (options.providers !== undefined) {
       providers = { fs: options.providers.fs, sandbox: options.providers.sandbox }
-      const checked = validateProviderPair(providers.fs, providers.sandbox, {
-        requireEnhanced: true,
-        artifact: options.artifact,
-        ...(options.boot === undefined ? {} : { boot: options.boot }),
-        ...(options.activation === undefined ? {} : { activation: options.activation }),
-        ...(options.generation === undefined ? {} : { generation: options.generation }),
-      })
+      const checked = validateEnhancedPair(providers.fs, providers.sandbox)
       if (!checked.ok) return checked
-      meta = {
-        ...(options.boot === undefined ? {} : { boot: options.boot }),
-        ...(options.activation === undefined ? {} : { activation: options.activation }),
-        ...(options.generation === undefined ? {} : { generation: options.generation }),
-        artifact: options.artifact,
+      if (checked.value.boot !== boot || checked.value.activation !== activation
+        || checked.value.generation !== generation || checked.value.artifact !== options.artifact) {
+        return fail('provider-brand-mismatch', 'the Enhanced pair belongs to a different launch')
       }
+      meta = { boot, activation, generation, artifact: options.artifact }
     } else {
       return fail('invalid-composition', 'Enhanced mode requires either assembled providers or provider options', {
         contract: 'TGT-LOCAL-AUTH',
@@ -697,6 +728,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     providers = { fs: options.providers.fs, sandbox: options.providers.sandbox }
     const checked = validateProviderPair(providers.fs, providers.sandbox)
     if (!checked.ok) return checked
+    if (checked.value.kind !== 'native') return fail('invalid-composition', 'Native assembly requires native providers')
   }
 
   const role = authority?.role ?? options.role ?? 'none'
@@ -769,17 +801,25 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       })
   let lastObserved = options.lastObserved
   let disposed = false
+  let invalidated = false
+  let dispatchCheck: (() => boolean) | undefined
   const hostContributions: HostContribution[] = []
   const fenceRestores: Array<() => void> = []
   const retirements: RetirementRecord[] = []
   let nativePlanA: NativePlanA | undefined
 
   const live = (): LifecycleInput => {
+    if (dispatchCheck && !invalidated) {
+      try { invalidated = !dispatchCheck() } catch { invalidated = true }
+    }
     const liveRole = authority?.role ?? options.role ?? 'none'
     const liveGeneration = authority?.generation ?? authorityGeneration
     return {
       desired,
       effective,
+      guardIntact: binding.guardIntact && !invalidated
+        && (meta.boot === undefined || liveBoots.has(meta.boot)),
+      expectedRun: binding.hostRun,
       activation: activationState,
       running,
       providers: { fs: providers.fs, sandbox: providers.sandbox },
@@ -803,6 +843,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
 
   const currentState = (): CompositionState => {
     const derived = deriveCompositionState(live())
+    if (derived.health === 'invalid-composition') invalidated = true
     if (derived.effective === null && derived.lastObserved === undefined && effective !== null) {
       lastObserved = { effective, health: derived.health }
     }
@@ -858,7 +899,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
 
   const settingsState = (bridge?: ManagedHostBridge): SettingsState => bridge?.settingsState?.() ?? createInitialSettings({
     desiredMode: desired.mode,
-    effectiveMode: effective,
+    effectiveMode: currentState().effective,
   })
 
   const makeBridge = (bridge: ManagedHostBridge = {}): HostControlPort => ({
@@ -882,7 +923,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   const createContribution = (kind: HostKind, bridge: ManagedHostBridge = {}): HostContribution => {
     const merged: ManagedHostBridge = { ...(options.bridge ?? {}), ...bridge }
     const base = {
-      kernelTrusted: merged.kernelTrusted ?? true,
+      kernelTrusted: merged.kernelTrusted === true && !disposed && retirements.length === 0,
       run: options.profile.run,
       sessions: merged.sessions ?? (() => []),
       port: makeBridge(merged),
@@ -938,10 +979,23 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         return await body(handle)
       })
     },
+    bindDispatch(check) {
+      if (dispatchCheck || disposed || invalidated) return fail('invalid-composition', 'dispatch cannot be rebound')
+      dispatchCheck = check
+      return ok(() => {
+        invalidated = true
+        dispatchCheck = undefined
+      })
+    },
+    ownDispatch(close) { fenceRestores.push(close) },
     setAuthorityConnected(next) {
       connected = next
     },
     applyChange(change) {
+      if (disposed || retirements.length > 0) return fail('host-disposed', 'the HostRun has ended')
+      if (currentState().health === 'invalid-composition') {
+        return fail('invalid-composition', 'recovery requires a new HostRun')
+      }
       const previousBinding = binding
       const previousExpected = expected
       const nextProviders = change.providers === undefined ? providers : { fs: change.providers.fs, sandbox: change.providers.sandbox }
@@ -968,6 +1022,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         ...(nextExpected.generation === undefined ? {} : { generation: nextExpected.generation }),
       }, previousBinding)
       if (!next.ok) return next
+      if (providers.fs !== nextProviders.fs || providers.sandbox !== nextProviders.sandbox) invalidated = true
       providers = nextProviders
       expected = nextExpected
       authorityGeneration = nextAuthorityGeneration
@@ -990,6 +1045,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
           ...(options.approvedCapabilities === undefined ? {} : { approvedChanges: options.approvedCapabilities }),
         })
       }
+      currentState()
       return ok(binding)
     },
     host(kind = options.hostKind, bridge = {}) {
@@ -1025,11 +1081,15 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       return record
     },
     coldRecover(input) {
-      return evaluateColdRecovery(input)
+      return evaluateColdRecovery({ ...input, healthyAssembly: input.healthyAssembly && currentState().ready })
     },
     async dispose() {
       if (disposed) return
       disposed = true
+      activationState = 'inert'
+      effective = null
+      running = null
+      capabilityResolver?.invalidate('binding-change')
       for (const restore of fenceRestores.splice(0).reverse()) restore()
       for (const host of hostContributions.splice(0).reverse()) await host.dispose()
     },
@@ -1050,4 +1110,97 @@ export function editManagedSettings(state: SettingsState, key: string, value: un
     values: { [key]: validated.value },
   })
   return applied.ok ? ok(applied.value.state) : applied
+}
+
+/** Structural subset shared by both supported DSH dispatch generations. */
+export type DispatchExecution = Readonly<{ name: string; callId: string; environment?: unknown; agent?: unknown; arguments?: unknown }>
+export type DispatchPort = {
+  tools: { guard(callback: (exec: DispatchExecution) => string | undefined): () => void }
+  on(name: 'tools/execute', callback: (exec: DispatchExecution, next: () => Promise<unknown>) => Promise<unknown>, options: { global: true }): () => void
+}
+export type DispatchBinding = {
+  ctx: DispatchPort
+  installation: () => InstallationInput
+  /** Return the current unwrapped services, not a cached registration snapshot. */
+  services(): { fs: unknown; sandbox: unknown; tools: object }
+  native: { fs: Function; sandbox: Function }
+  catalog: CapabilityCatalog
+  context: Id
+  resolve(exec: DispatchExecution): Result<{
+    invocation: Invocation
+    budget: Budget
+    need: CapabilityNeed
+    facts: NonNullable<ManagedHostCallOptions['facts']>
+  }>
+}
+
+/** Install before publishing the contribution. No tool definition is registered here. */
+export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): Result<() => void> {
+  const { ctx } = port
+  const initial = port.services()
+  const release = classifyInstallationVersions(port.installation())
+  if (release.verdict !== 'supported' || typeof ctx.tools.guard !== 'function') {
+    return fail('native-contract-unsupported', 'the loaded tool runtime lacks a verified guard')
+  }
+  const verify = () => {
+    const live = port.services()
+    const current = classifyInstallationVersions(port.installation())
+    if (current.verdict !== 'supported' || current.release !== release.release
+      || live.tools !== initial.tools || live.fs !== host.providers.fs || live.sandbox !== host.providers.sandbox) return false
+    return host.enhanced !== undefined || host.binding.providers.fs.branded === true
+      ? validateEnhancedPair(live.fs, live.sandbox).ok
+      : live.fs instanceof port.native.fs && live.sandbox instanceof port.native.sandbox
+  }
+  if (!verify()) return fail('invalid-composition', 'live services do not match the expected installation')
+  const bound = host.bindDispatch(verify)
+  if (!bound.ok) return bound
+  const resolve = (exec: DispatchExecution) => {
+    const before = host.precheck()
+    if (!before.ok) return before
+    if (exec.environment !== undefined) return fail<never>('native-contract-unsupported', 'non-local tool dispatch')
+    const call = port.resolve(exec)
+    if (!call.ok) return call
+    const { invocation, need, facts } = call.value
+    if (invocation.tool !== exec.name || invocation.origin.hostRun !== host.binding.hostRun
+      || !need.all.length || need.operation !== exec.name) {
+      return fail<never>('invalid-composition', 'the live operation has no matching capability requirement')
+    }
+    const check = { catalog: port.catalog, context: port.context, need, facts }
+    const verified = host.precheck(check)
+    if (!verified.ok) return verified
+    return ok({ ...call.value, check })
+  }
+  const removers: Array<() => void> = []
+  const close = () => {
+    bound.value()
+    for (const remove of removers.splice(0).reverse()) remove()
+  }
+  try {
+    removers.push(ctx.tools.guard(exec => {
+      try {
+        const checked = resolve(exec)
+        return checked.ok ? undefined : checked.error.code
+      } catch { return 'invalid-composition' }
+    }))
+    removers.push(ctx.on('tools/execute', async (exec, next) => {
+      const prepared = resolve(exec)
+      if (!prepared.ok) throw new Error(prepared.error.code)
+      const { invocation, budget, check } = prepared.value
+      const result = await host.runManaged(invocation, budget, async () => {
+        const final = resolve(exec)
+        if (!final.ok) return final
+        if (canonicalJson(final.value.invocation) !== canonicalJson(invocation)) {
+          return fail('stale-authorization', 'the tool policy changed while awaiting admission')
+        }
+        return ok(await next())
+      }, check)
+      if (!result.ok) throw new Error(result.error.code)
+      return result.value
+    }, { global: true }))
+    host.ownDispatch(close)
+    return ok(close)
+  } catch {
+    close()
+    return fail('invalid-composition', 'could not install both tool dispatch hooks')
+  }
 }

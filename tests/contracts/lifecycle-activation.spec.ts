@@ -1,7 +1,8 @@
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   applyMigration,
   checkNativeEquivalence,
@@ -145,7 +146,7 @@ describe('activation coordinator shared contract', () => {
     register(coordinator, intent('00000000-0000-4000-8000-000000000231', now, { expiresAtMs: now + 10 }))
     expect(coordinator.registerIntent(intent('00000000-0000-4000-8000-000000000232', now, { expiresAtMs: now })).ok).toBe(false)
     now += 20
-    const expired = coordinator.claim(claimRequest('00000000-0000-4000-8000-000000000231', now))
+    const expired = coordinator.claim(claimRequest('00000000-0000-4000-8000-000000000231', now - 20))
     expect(expired.ok).toBe(false)
     if (!expired.ok) expect(expired.error.code).toBe('intent-expired')
     const status = coordinator.status(asId('00000000-0000-4000-8000-000000000231'))
@@ -412,6 +413,15 @@ describe('migration and lifecycle shared contract', () => {
     expect(inert.limitations).toContain('prior-grants-are-not-restored')
     expect(inert.limitations).toContain('terminal-ownership-is-not-restored')
     expect(inert.limitations).toContain('installation-continuity-unknown')
+    const { uninstalledMarker, ...withoutMarker } = trusted
+    expect(uninstalledMarker).toBeDefined()
+    for (const previousUninstalled of [withoutMarker, { ...trusted, event: 'window-exit' as const }]) {
+      expect(reinstallInert({
+        previousUninstalled,
+        priorGrants: [], priorTerminals: [], priorProxies: [], overlays: [],
+        confirmation: { planId: asId('00000000-0000-4000-8000-000000000302'), consumed: true },
+      }).activation).toBe('inert')
+    }
     const confirmed = reinstallInert({
       previousUninstalled: trusted,
       priorGrants: ['member-1'],
@@ -447,5 +457,56 @@ describe('migration and lifecycle shared contract', () => {
       oldReferencesClosed: true,
     })
     expect(unhealthy.ok).toBe(false)
+  })
+})
+
+
+describe('private child protocol', () => {
+  it.each([true, false])('reports clean only after disposal and release (cleanup succeeds: %s)', async success => {
+    vi.resetModules()
+    const { serveManagedChild } = await import('@dsh-plugin-multi-root-workspace/distribution/launcher')
+    const events: string[] = []
+    const channel = Object.assign(new EventEmitter(), {
+      connected: true, pid: 42, exitCode: 0,
+      send(message: { phase: string; pid: number }, done: () => void) {
+        events.push(message.phase)
+        done()
+        if (message.phase === 'ready') {
+          channel.emit('message', { stop: profileId })
+          channel.emit('message', { stop: predecessorRun })
+        }
+      },
+      disconnect() { channel.connected = false },
+    })
+    const assemble: Parameters<typeof serveManagedChild>[0] = async input => {
+      if (!input.boot || !Object.isFrozen(input.boot)) throw new Error('expected immutable boot')
+      return {
+        host: {
+          binding: { hostRun: predecessorRun }, hostKind: 'cli',
+          currentState: () => ({ ready: true, effective: 'enhanced' }),
+          dispose: async () => { events.push('dispose') },
+        } as unknown as import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').ManagedHost,
+        async release() {
+          events.push('release')
+          if (!success) throw new Error('incomplete')
+        },
+      }
+    }
+    vi.stubGlobal('process', channel)
+    try {
+      const serving = serveManagedChild(assemble)
+      channel.emit('message', {
+        profile: { run: predecessorRun, id: profileId }, host: 'cli', mode: 'enhanced',
+        claim: { boot: {}, activation: profileId, generation: '1' },
+      })
+      await serving
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(events).toEqual(['ready', 'dispose', 'release', success ? 'clean' : 'failed'])
+    expect(channel.connected).toBe(false)
+    expect(channel.exitCode).toBe(success ? 0 : 1)
+    expect(channel.listenerCount('message')).toBe(0)
+    await expect(serveManagedChild(assemble)).rejects.toThrow('private-launch-required')
   })
 })

@@ -1,3 +1,4 @@
+import { createWebHost } from '@dsh-plugin-multi-root-workspace/hosts/web'
 import { describe, expect, it } from 'vitest'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { HostContributionOptions, HostRequestContext, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
@@ -41,6 +42,20 @@ function port(overrides: Partial<HostContributionOptions['port']> = {}): HostCon
 }
 
 describe('hosts panel and commands', () => {
+  it('discards direct view responses after Session replacement or disposal', async () => {
+    let session = liveSession
+    const host = createWebHost({
+      run: asId('run-1'), kernelTrusted: true, sessions: () => [session],
+      port: port({ settingsView: async () => ok(createSettingsView(createInitialSettings())) }),
+    })
+    const reads = [host.status(session.id), host.settings(session.id), host.refresh(session.id), host.roots(session.id)]
+    session = { ...session, epoch: asId('epoch-2') }
+    for (const result of await Promise.all(reads)) expect(result).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+    const late = host.settings(session.id)
+    await host.dispose()
+    expect(await late).toMatchObject({ ok: false, error: { code: 'host-disposed' } })
+  })
+
   it('parses panel calls and resolves only one live Session identity', () => {
     const parsed = parsePanelCall({ endpoint: 'list', sessionId: 'session-1', requestSeq: 2 })
     expect(parsed).toEqual(ok({ endpoint: 'list', sessionId: 'session-1', requestSeq: 2 }))

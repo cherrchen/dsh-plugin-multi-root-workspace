@@ -1576,7 +1576,27 @@
             "tests/integration/lifecycle-hosts.integration.spec.ts"
           ],
           [
+            "packages/adapters/src/dsh.ts",
+            "tests/integration/lifecycle-activation.integration.spec.ts"
+          ],
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
             "packages/hosts/src/settings.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "packages/adapters/src/dsh.ts",
+            "tests/integration/lifecycle-retirement.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/commands.ts",
+            "tests/integration/lifecycle-activation.integration.spec.ts"
+          ],
+          [
+            "packages/adapters/src/dsh.ts",
             "tests/integration/lifecycle-hosts.integration.spec.ts"
           ]
         ],
@@ -1737,7 +1757,9 @@
               "correlates Web Desktop and TUI state with live Session identity and effective protection",
               "denies mixed providers before file process PTY and PTC effects and reports invalid composition",
               "rejects stale projections after revocation and restores access only through a healthy explicit cold start",
-              "checks six capability gates and the final dispatch policy for direct nested queued and background calls"
+              "checks six capability gates and the final dispatch policy for direct nested queued and background calls",
+              "reuses the released write tool and rechecks the live DSH guard and final dispatch",
+              "wires Native Plan A through the managed composition root and real dispatch seam"
             ],
             "requires": [
               "real-process",
@@ -1754,7 +1776,10 @@
               "allows only one concurrent cold start to consume a matching pending intent",
               "rejects stale or interrupted claims without replay or success markers",
               "defaults to Native without preference and preserves existing choices through rollback",
-              "reports migration limits once and keeps them queryable after dismissal"
+              "reports migration limits once and keeps them queryable after dismissal",
+              "supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall",
+              "rejects local claim objects outside the inherited launch channel",
+              "serializes cancellation and expiry against a launch that already read pending"
             ],
             "requires": [
               "real-process",

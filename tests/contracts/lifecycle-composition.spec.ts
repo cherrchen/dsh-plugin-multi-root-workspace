@@ -810,10 +810,16 @@ describe('capability gates, resolver and host integration', () => {
     const activeNoRun = deriveCompositionState(baseInput(providers, { running: null }))
     expect(activeNoRun.health).toBe('starting')
     const assembling = deriveCompositionState(baseInput(providers, { activation: 'assembling', managed: true }))
-    expect(assembling.health).toBe('ready')
+    expect(assembling.health).toBe('starting')
+    expect(assembling.ready).toBe(false)
+    expect(deriveCompositionState(baseInput(providers, { effective: null })).ready).toBe(false)
+    expect(deriveCompositionState(baseInput(providers, { guardIntact: false })).ready).toBe(false)
+    expect(deriveCompositionState(baseInput(providers, { expectedRun: asId('another-run') })).ready).toBe(false)
     const absent = deriveCompositionState(baseInput(providers, { activation: 'absent', managed: false }))
     expect(absent.health).toBe('starting')
-    expect(deriveCompositionState(baseInput(providers, { installContinuous: false })).activation).toBe('inert')
+    expect(deriveCompositionState(baseInput(providers, { installContinuous: false }))).toMatchObject({
+      activation: 'inert', ready: false, effective: null, verified: { enabled: [] },
+    })
 
     const binding = mustOk(createRunBinding(bindingInput()))
     const noRegistration = validateRunStamp(stampOf(binding), binding, { registration: asU64('2') })
