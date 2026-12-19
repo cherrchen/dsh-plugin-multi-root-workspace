@@ -19,7 +19,7 @@ export const COVERAGE_THRESHOLDS = Object.freeze({
   statements: 70,
   functions: 73,
   branches: 64,
-  '{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared}.ts,packages/execution/src/{native,enhanced,runtime,internal/{brand,dialects,errors,file-effects,frame,path,scope,windows-profile}}.ts}': Object.freeze({
+  '{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared,dsh}.ts,packages/distribution/src/launcher.ts,packages/execution/src/{native,enhanced,runtime,internal/{brand,dialects,errors,file-effects,frame,path,scope,windows-profile}}.ts}': Object.freeze({
     lines: 90,
     statements: 88,
     functions: 90,

@@ -16,7 +16,7 @@ date: 2026-12-19
 边界：
 
 - 本包只消费 Application 的端口与 Domain 的访问判定，不创建第二授权数据源；每次公开调用经 Authority Admission 取得一次冻结 scope。
-- 尚未接入 DSH Host、生产入口、组合健康与生命周期装配；这些属于 S6-4。本包也不实现 Authority/SQLite、远端业务、制品或正式认证。
+- S6-4 已在私有包中通过[组合根](./lifecycle-composition.md)把本包接入受管 Host、真实 Session/Provider、组合健康、能力六关与生命周期；本包自身仍不实现 Authority/SQLite、远端业务、制品或正式认证，根包 `src/` 生产入口尚未替换。
 - 根包 `exports`、`src/` 运行时、兼容范围与默认关闭状态保持不变。测试支撑不是产品证据；`acceptance:evidence` 与 `acceptance:matrix` 保持 `NOT_RUN`、`certification: false`。
 - Native Plan A 只支持公开可核实的 workspace-write mutation；rc.5 仅登记 `writeText`，需要分步复核的移动与未证明方法明确拒绝，不用 Session 登记、临时根或模式替换补齐。
 
@@ -59,11 +59,11 @@ date: 2026-12-19
 
 ## 兼容性与限制
 
-- 本阶段的实现位于私有包，尚未接入 DSH Host 入口或替换 `src/`；真实产品保护与生命周期装配在 S6-4 验收前不作为当前生产行为。
+- 本阶段的实现位于私有包，已由 S6-4 的 `createManagedHost` 组合根在私有包范围内接线真实 Host 入口、组合健康与生命周期；根包 `src/` 生产入口、正式 `acceptance:evidence`/`acceptance:matrix` 与正式产品认证仍保持未替换/`NOT_RUN`。
 - Native 方案 A 在 DSH `0.2.2-rc.5` 能力表只开放 `writeText`；开发版开放 write/edit/patch/delete；移动和未验证方法返回 `native-contract-unsupported`，不假定上游私有 seam。
 - Enhanced 文件 Provider 自管暂存/发布/移动分步路径；未直接包装 DSH rc.5 私有 `withLocks`，不宣称与上游逐调用锁实现完全等价；Windows DACL/权限传播的完整平台认证与卷/后端矩阵保持 `NOT_RUN`。
 - Linux bwrap 真实执行依赖 Linux 平台提供的 bwrap 与命名空间能力；Windows ACL runner 的真实执行依赖 Windows ACL 上游包与 Windows CI；本地 Darwin 在 Seatbelt 下另验证真实 DSH PTY 与持久 PTC，不以跨平台结果外推。
-- 当前阶段不修改 `src/`、根包 `exports`、`package.json` 发布依赖或 DSH 兼容矩阵；`packages/execution` 的完整正式认证仍为 `NOT_RUN`。
+- 当前阶段不修改 `src/`、根包 `exports`、`package.json` 发布依赖或 DSH 兼容矩阵；`packages/execution` 的完整正式认证仍为 `NOT_RUN`；Host 装配与生命周期契约见[生命周期与组合架构](./lifecycle-composition.md)。
 
 ## 代码与验证入口
 

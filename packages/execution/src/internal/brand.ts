@@ -9,6 +9,8 @@ import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/applicat
 import type { U64 } from '@dsh-plugin-multi-root-workspace/domain'
 
 export const MULTI_ROOT_PROVIDER_BRAND = Symbol.for('@dsh-electron/dsh-plugin-multi-root-workspace/provider')
+/** Non-enumerable metadata for composition validation outside this module. */
+export const MULTI_ROOT_PROVIDER_META = Symbol.for('@dsh-electron/dsh-plugin-multi-root-workspace/provider-meta')
 
 export type ProviderKind = 'fs' | 'sandbox'
 
@@ -30,6 +32,18 @@ export function brandEnhancedProvider<T extends object>(value: T, meta: BrandMet
   metadata.set(value, meta)
   Object.defineProperty(value, MULTI_ROOT_PROVIDER_BRAND, {
     value: meta.kind,
+    enumerable: false,
+    writable: false,
+    configurable: true,
+  })
+  Object.defineProperty(value, MULTI_ROOT_PROVIDER_META, {
+    value: Object.freeze({
+      kind: meta.kind,
+      boot: meta.boot,
+      activation: meta.activation,
+      generation: meta.generation,
+      artifact: meta.artifact,
+    }),
     enumerable: false,
     writable: false,
     configurable: true,

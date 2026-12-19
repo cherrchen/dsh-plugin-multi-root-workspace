@@ -12,15 +12,15 @@ acceptance: pending
 
 ## 目标与范围
 
-当前仅执行 S6-4-PRE，核对专项覆盖、验证上一阶段的日常回归、登记后续实施与验收责任。S6-4 正式实施须另行授权。阶段目标及先后关系见[总计划](./2026-12-14-stage-6-implementation-plan.md)，责任来源见[5E 运行义务](./2026-12-12-stage-5e-obligations.md)。
+S6-4-PRE 已完成预登记；维护者已另行授权在 `feat/refactor-lifecycle-composition` 实施 S6-4。当前候选在私有包中实现组合健康、运行绑定、能力六关、激活协调、真实 Host 装配、逐入口拒绝及 LC-1 至 LC-4 退役/恢复，并完成三平台 CI 接线与验收登记；本计划保持 `planned`/`acceptance: pending`，等待维护者独立 Code Review 与阶段验收。阶段目标及先后关系见[总计划](./2026-12-14-stage-6-implementation-plan.md)，责任来源见[5E 运行义务](./2026-12-12-stage-5e-obligations.md)。
 
 ## 基线与非目标
 
-从 `develop@41ed9cd1f167bd55837242ad01005627e500e4a8` 开始，沿用[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)的限制、冻结目标与有效 ADR 修订链。DSH 对照为 `0.2.2-rc.5`，开发 pin 为 `0.2.3-alpha.4`。不修改上游、公开导出、默认模式或认证范围。PRE 不加入新的授权来源、不替换现有运行入口、不装配 Host，不将未实现的空导出或计划测试计为通过。
+S6-4-PRE 从 `develop@41ed9cd1f167bd55837242ad01005627e500e4a8` 开始；S6-4 实施从授权基线 `feat/refactor-lifecycle-composition@53202fff7084a678eef3d1bdb3ab0b324e84d6f6` 开始，沿用[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)的限制、冻结目标与有效 ADR 修订链。DSH 对照为 `0.2.2-rc.5`，开发 pin 为 `0.2.3-alpha.4`。不修改上游、根包公开导出、默认模式或认证范围，不将空导出、占位测试或共享逻辑证据计为真实 Host 通过。
 
 ## 任务与依赖
 
-[迁移登记](../../../scripts/acceptance/entry-migration.json)按历史用例与来源逐条指定目标和计划测试。表中为首要落点，跨包接线遵循[装配图](../../target/architecture/integration-v1.md)。保留 114 条 pending，测试尚未落地时名称为 unresolved、迁移提交为空。各项验收后再按实测目标回填。其余 216 条分属 S6-5 和 S6-6。
+[迁移登记](../../../scripts/acceptance/entry-migration.json)按历史用例与来源逐条指定目标和计划测试。表中为首要落点，跨包接线遵循[装配图](../../target/architecture/integration-v1.md)。候选已把 114 条 S6-4 到期映射全部关联到实际导出的目标入口、已执行测试路径与真实测试名称，并登记 6 条 additions（`packages/adapters/src/dsh.ts`、`packages/distribution/src/launcher.ts`、`packages/hosts/src/{web,desktop,tui,settings}.ts`）；正式验收前 `migrationCommit` 保持为空。其余 216 条分属 S6-5 和 S6-6，继续保持 pending / NOT_RUN。各项验收后再按实测目标回填。
 
 | 历史来源 | 数量 | 目标包与导出 | 后续实施责任 |
 | --- | ---: | --- | --- |
@@ -39,15 +39,16 @@ acceptance: pending
 
 ## 验收与验证
 
-[阶段退出登记](../../../scripts/acceptance/stage-6.json)列出 requiredEntries、14 条冻结共享断言、4 项 host-runtime 义务及 15 个计划测试。共享断言仅验证判定逻辑。正式实施时为新增入口登记 additions、实测名称与测试文件，核实每个入口的目标导出，执行真实进程、IPC、SQLite 和平台文件系统验证。保留身份、环境、观察、负向路径、留存及复现材料。
+[阶段退出登记](../../../scripts/acceptance/stage-6.json)列出 requiredEntries、14 条冻结共享断言、4 项 host-runtime 义务及 15 个计划测试。共享断言仅验证判定逻辑。候选已登记全部 6 条新增入口、实测测试名称与测试文件，核实目标导出，并在真实 SQLite/Authority、真实临时文件系统与子进程上执行进程、IPC、SQLite 与平台文件系统路径；真实 Host 接线覆盖 Web/Desktop/TUI 视图、管理请求、活 Session 与 SG-03 混合组合零副作用。
 
-- PRE 以 `pnpm acceptance:check`、`pnpm acceptance:test`、`pnpm acceptance:migration` 和[覆盖率门禁](../../development/verification-gates.md)核对登记与既有回归。S6-4 退出仍应因未完成映射与测试而失败，不为预登记创建空测试。
-- 正式退出要求 `pnpm acceptance:stage-exit --stage S6-4` 实际执行通过、114 条到期映射清零、三平台证据和同提交完整 CI。保留全部分母与资源治理，核对 `acceptance:evidence` 和 `acceptance:matrix`，不得将阶段结果外推到产品认证。
+- `pnpm acceptance:check`、`pnpm acceptance:test`、`pnpm acceptance:migration`、`pnpm acceptance:evidence`、`pnpm acceptance:matrix` 与[覆盖率门禁](../../development/verification-gates.md)已验证登记和既有回归；`acceptance:evidence`/`acceptance:matrix` 保持 `NOT_RUN`、`certification: false`。
+- 本地 `pnpm acceptance:stage-exit --stage S6-4` 通过：shared-logic 14/14、运行义务 4/4（15/15 测试）、到期映射 114/114、additions 6/6；下游 216 条保持 pending/NOT_RUN。
+- `.github/workflows/authority-runtime.yml` 在 macOS、Linux、Windows 车道显式执行 `pnpm acceptance:stage-exit --stage S6-4` 并将结果 JSON 收入同提交制品，保留既有 S6-3 回归与 Authority 原生回归。正式关闭仍要求同一候选提交的完整绿色 CI 与维护者验收；保留全部分母与资源治理，不将阶段结果外推到产品认证。
 
 ## 风险与回滚
 
-若装配失败或旧绑定无法核验，按冻结生命周期合同拒绝受影响入口，保留已确认事实，记录清理和失效结果。不得以自动回退、静默重启或删除授权记录替代受控恢复。
+若装配失败或旧绑定无法核验，按冻结生命周期合同拒绝受影响入口，保留已确认事实，记录清理和失效结果。不得以自动回退、静默重启或删除授权记录替代受控恢复。实现细节见[生命周期、组合健康与 Host 装配架构](../../architecture/lifecycle-composition.md)，候选验证与限制见[实施与验证报告](../../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)。
 
 ## 收尾
 
-PRE 核对了 S6-3 关闭提交的[完整 CI](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50480035392)与 [macOS 回归产物](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50480035392/artifacts/17306507750)。提交与 Git 树匹配，日常迁移指向 S6-3，运行义务 4/4、31/31。首次 Ubuntu 第 6 组进程清理失败，同提交重跑后 41/41 通过。该证据只覆盖关闭提交。S6-4 保持 planned，正式认证为 NOT_RUN。
+PRE 已核对 S6-3 关闭提交的[完整 CI](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50480035392)与 [macOS 回归产物](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50480035392/artifacts/17306507750)；该证据只覆盖关闭提交。S6-4 候选实现、阶段退出与三平台证据记录在[实施与验证报告](../../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)；`scripts/acceptance/stage-6.json` 的 `current` 保持 S6-4、`accepted` 不写入 S6-4，正式认证为 NOT_RUN，待维护者独立复核与阶段验收。

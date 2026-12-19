@@ -23,6 +23,7 @@ import type {
   Plan,
   Platform,
   Profile,
+  PhysicalIdentity,
   Receipt,
   Result,
   Stamp,
@@ -30,6 +31,7 @@ import type {
   View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { FakePhysical } from './authority-owner-fakes.ts'
 import {
   addRootCommand,
   approveRootPlan,
@@ -97,6 +99,8 @@ export type AuthorityTestHostOptions = {
   readonly cwd?: string
   readonly ownerOptions?: Pick<AuthorityHostOptions, 'maxAdditionalRoots' | 'protectedPaths' | 'planTtlMs'>
   readonly health?: Hash
+  readonly physicalFactory?: (references: AuthorityReferences) => PhysicalIdentity
+  readonly fakePhysicalPaths?: readonly string[]
 }
 
 /** One started Authority test host plus its application-level helpers. */
@@ -151,6 +155,14 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     run: options.run ?? asId(randomUUID()),
   }
   const references = createAuthorityReferences()
+  const physical = options.physicalFactory?.(references)
+    ?? (options.fakePhysicalPaths === undefined
+      ? undefined
+      : (() => {
+          const fake = new FakePhysical(references.candidates)
+          for (const path of options.fakePhysicalPaths!) fake.add(path)
+          return fake
+        })())
   const budgetMs = options.budgetMs ?? 60_000
   const controller = new AbortController()
   const budget: Budget = { signal: controller.signal, deadlineMonoMs: performance.now() + budgetMs }
@@ -175,6 +187,7 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     ...(options.platform === undefined ? {} : { platform: options.platform }),
     allowRestricted: options.allowRestricted !== false,
     references,
+    ...(physical === undefined ? {} : { physical }),
     health: options.health ?? profile.anchor,
     newId: () => asId(randomUUID()),
     now: () => Date.now(),

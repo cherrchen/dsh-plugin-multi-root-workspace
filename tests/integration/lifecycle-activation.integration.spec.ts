@@ -1,0 +1,330 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import {
+  applyMigration,
+  checkNativeEquivalence,
+  checkRollbackCompatibility,
+  createActivationCoordinator,
+  createFileActivationStore,
+  createMigrationState,
+  dismissMigrationNotice,
+  migrationLimitations,
+  notifyMigrationLimit,
+  type ActivationIntentInput,
+  type StartupClaimRequest,
+} from '@dsh-plugin-multi-root-workspace/distribution/launcher'
+import { asHash, asId, asU64 } from '../support/application-memory.ts'
+import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
+import { startLifecycleAuthority, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
+
+const hosts: LifecycleAuthorityHost[] = []
+const cleanups: Array<() => void> = []
+let base: string
+
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-la-')))
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+})
+
+afterEach(async () => {
+  for (const host of hosts.splice(0).reverse()) await host.dispose().catch(() => undefined)
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+})
+
+function must<T>(result: { ok: true; value: T } | { ok: false; error: { code: string; message: string } }): T {
+  if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+  return result.value
+}
+
+const install = asHash('1'.repeat(64))
+const coreDigest = asHash('2'.repeat(64))
+const overlayDigest = asHash('3'.repeat(64))
+const profileId = asId('00000000-0000-4000-8000-000000000c01')
+const predecessorRun = asId('00000000-0000-4000-8000-000000000c02')
+
+function intent(id: string, now: number, overrides: Partial<ActivationIntentInput> = {}): ActivationIntentInput {
+  return {
+    id: asId(id),
+    profileId,
+    bindingEpoch: asU64('1'),
+    targetMode: 'enhanced',
+    desiredVersion: asU64('2'),
+    targetHost: 'web',
+    predecessorRun,
+    install,
+    coreDigest,
+    overlayDigest,
+    schema: 1,
+    expiresAtMs: now + 600_000,
+    ...overrides,
+  }
+}
+
+function request(id: string, now: number, overrides: Partial<StartupClaimRequest> = {}): StartupClaimRequest {
+  return {
+    intentId: asId(id),
+    profileId,
+    bindingEpoch: asU64('1'),
+    targetMode: 'enhanced',
+    desiredVersion: asU64('2'),
+    targetHost: 'web',
+    predecessorRun,
+    install,
+    coreDigest,
+    overlayDigest,
+    schema: 1,
+    cleanExitObserved: true,
+    installationContinuity: 'continuous',
+    uniqueInstallation: true,
+    nowMs: now,
+    ...overrides,
+  }
+}
+
+type ClaimChildOutput = { ok: boolean; value?: { claimId: string; generation: string; bootNonce: string; activation: string }; error?: { code: string } }
+
+function writeClaimScript(): string {
+  const path = join(base, 'claim-child.mts')
+  writeFileSync(path, [
+    `import { createActivationCoordinator, createFileActivationStore } from '@dsh-plugin-multi-root-workspace/distribution/launcher'`,
+    `const config = JSON.parse(process.argv[2] ?? '{}')`,
+    `const coordinator = createActivationCoordinator({ store: createFileActivationStore(config.directory), now: () => config.now })`,
+    `const result = coordinator.claim(config.request)`,
+    `process.stdout.write(JSON.stringify(result) + '\\n')`,
+    `if (config.hangAfterClaim === true && result.ok) { setInterval(() => {}, 1000); await new Promise(() => {}) }`,
+  ].join('\n'))
+  return path
+}
+
+function runClaimChild(script: string, config: unknown): Promise<{ child: ReturnType<typeof spawn>; output: Promise<ClaimChildOutput> }> {
+  const child = spawn(process.execPath, [...NODE_SOURCE_ARGS, script, JSON.stringify(config)], {
+    cwd: process.cwd(),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  cleanups.push(() => { try { child.kill('SIGKILL') } catch { /* already exited */ } })
+  const parsed = Promise.withResolvers<ClaimChildOutput>()
+  let stdout = ''
+  let stderr = ''
+  let settled = false
+  child.stdout?.on('data', chunk => {
+    stdout += String(chunk)
+    if (settled) return
+    const newline = stdout.indexOf('\n')
+    if (newline === -1) return
+    settled = true
+    try { parsed.resolve(JSON.parse(stdout.slice(0, newline)) as ClaimChildOutput) } catch (error) { parsed.reject(error) }
+  })
+  child.stderr?.on('data', chunk => { stderr += String(chunk) })
+  child.once('error', error => { if (!settled) { settled = true; parsed.reject(error) } })
+  child.once('exit', code => {
+    if (settled) return
+    settled = true
+    parsed.reject(new Error(`claim child exited ${String(code)}: ${stderr.slice(-400)}`))
+  })
+  const output = parsed.promise
+  return { child, output }
+}
+
+describe('S6-4 real activation and migration', () => {
+  it('allows only one concurrent cold start to consume a matching pending intent', async () => {
+    const directory = join(base, 'activation')
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const now = Date.parse('2026-12-19T00:00:00.000Z')
+    const coordinator = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
+    const intentId = '00000000-0000-4000-8000-000000000c11'
+    must(coordinator.registerIntent(intent(intentId, now)))
+    const script = writeClaimScript()
+    const children = Array.from({ length: 5 }, () => runClaimChild(script, {
+      directory,
+      now,
+      request: request(intentId, now),
+    }))
+    const results = await Promise.all(children.map(child => child.output))
+    const winners = results.filter(result => result.ok)
+    const losers = results.filter(result => !result.ok)
+    expect(winners).toHaveLength(1)
+    expect(losers).toHaveLength(4)
+    for (const loser of losers) expect(loser.error?.code).toBe('claim-consumed')
+    const winner = winners[0]!
+    expect(winner.value?.generation).toBe(asU64('1'))
+
+    const reopened = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
+    const status = must(reopened.status(asId(intentId)))
+    expect(status.intents[0]?.state).toBe('claimed')
+    expect(status.claim?.claimId).toBe(winner.value?.claimId)
+    expect(must(reopened.status(asId(intentId))).claim?.boot).toBe(status.claim?.boot)
+    const bootA = must(reopened.bootReference(status.claim!))
+    const bootB = must(reopened.bootReference(status.claim!))
+    expect(bootA.boot).toBe(bootB.boot)
+    expect(bootA.activation).toBe(bootB.activation)
+    expect(bootA.generation).toBe(winner.value?.generation)
+    const replay = reopened.claim(request(intentId, now))
+    expect(replay.ok).toBe(false)
+    if (!replay.ok) expect(replay.error.code).toBe('claim-consumed')
+    expect(existsSync(join(directory, `claim-${intentId}.json`))).toBe(true)
+    const files = readdirSync(directory)
+    expect(files.filter(name => /success|grant|ready|marker/u.test(name))).toEqual([])
+  }, 30_000)
+
+  it('rejects stale or interrupted claims without replay or success markers', async () => {
+    const directory = join(base, 'activation-crash')
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const now = Date.parse('2026-12-19T00:00:00.000Z')
+    const coordinator = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
+    const intentId = '00000000-0000-4000-8000-000000000c21'
+    must(coordinator.registerIntent(intent(intentId, now)))
+    const stale = coordinator.claim(request(intentId, now, { targetHost: 'tui' }))
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.error.code).toBe('intent-mismatch')
+    expect(must(coordinator.status(asId(intentId))).intents[0]?.state).toBe('pending')
+
+    const script = writeClaimScript()
+    const child = runClaimChild(script, { directory, now, request: request(intentId, now), hangAfterClaim: true })
+    const claimed = await child.output
+    expect(claimed.ok).toBe(true)
+    expect(claimed.value?.claimId).toBeDefined()
+    child.child.kill('SIGKILL')
+    await new Promise<void>(resolve => { child.child.once('exit', () => resolve()); if (child.child.exitCode !== null) resolve() })
+
+    const afterCrash = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
+    const status = must(afterCrash.status(asId(intentId)))
+    expect(status.intents[0]?.state).toBe('claimed')
+    expect(status.intents[0]?.state).not.toBe('pending')
+    const replay = afterCrash.claim(request(intentId, now))
+    expect(replay.ok).toBe(false)
+    if (!replay.ok) expect(replay.error.code).toBe('claim-consumed')
+    const failed = afterCrash.failStartup(status.claim!, 'assembly interrupted')
+    expect(failed.ok).toBe(true)
+    if (failed.ok) {
+      expect(failed.value.state).toBe('failed')
+      expect(failed.value.state).not.toBe('pending')
+    }
+    const afterFailure = must(afterCrash.status(asId(intentId)))
+    expect(afterFailure.intents[0]?.state).toBe('failed')
+    expect(failed.ok && 'proof' in failed.value).toBe(false)
+    const files = readdirSync(directory)
+    expect(files.filter(name => /success|grant|ready|marker/u.test(name))).toEqual([])
+    expect(files.some(name => name.startsWith('claim-'))).toBe(true)
+    expect(files.some(name => name.startsWith('failure-'))).toBe(true)
+
+    const freshId = '00000000-0000-4000-8000-000000000c22'
+    must(afterCrash.registerIntent(intent(freshId, now)))
+    const freshClaim = afterCrash.claim(request(freshId, now))
+    expect(freshClaim.ok).toBe(true)
+    if (freshClaim.ok) expect(BigInt(freshClaim.value.generation)).toBeGreaterThan(1n)
+    expect(readFileSync(join(directory, `intent-${intentId}.json`), 'utf8')).toContain('"state":"failed"')
+  }, 30_000)
+
+  async function realAuthority(): Promise<{ host: LifecycleAuthorityHost; primary: string; extra: string }> {
+    const primary = join(base, 'primary')
+    const extra = join(base, 'extra')
+    mkdirSync(primary, { recursive: true, mode: 0o700 })
+    mkdirSync(extra, { recursive: true, mode: 0o700 })
+    mkdirSync(join(base, 'endpoints'), { recursive: true, mode: 0o700 })
+    const store = 'store-la-' + randomUUID().slice(0, 8)
+    const host = await startLifecycleAuthority({
+      root: join(base, 'authority'),
+      endpointDirectory: join(base, 'endpoints'),
+      primaryRoot: primary,
+      platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+      store: store as never,
+      fakePhysicalPaths: [primary, extra],
+    })
+    hosts.push(host)
+    must(await host.bindOrigin())
+    must(await host.register())
+    const added = await host.addRoot(extra, 'read-write')
+    expect(added.ok).toBe(true)
+    return { host, primary, extra }
+  }
+
+  it('defaults to Native without preference and preserves existing choices through rollback', async () => {
+    const { host } = await realAuthority()
+    const before = must(await host.list())
+    const dbRoot = join(base, 'authority', 'stores')
+    const directory = readdirSync(dbRoot)[0]!
+    const dbBefore = readFileSync(join(dbRoot, directory, 'registry.sqlite'))
+
+    const initial = createMigrationState()
+    expect(initial.desiredMode).toBe('native')
+    expect(initial.desiredExplicit).toBe(false)
+    const freshInstall = applyMigration({ state: initial, limitations: [], nativeEquivalent: true })
+    expect(freshInstall.desiredMode).toBe('native')
+
+    const explicit = createMigrationState({
+      desiredMode: 'enhanced',
+      desiredVersion: asU64('4'),
+      desiredExplicit: true,
+    })
+    const migrated = applyMigration({
+      state: explicit,
+      existingPreference: { mode: 'enhanced', version: asU64('4'), explicit: true },
+      limitations: ['old-preference-retained'],
+      nativeEquivalent: true,
+    })
+    expect(migrated.desiredMode).toBe('enhanced')
+    expect(migrated.desiredExplicit).toBe(true)
+    expect(migrated.desiredVersion).toBe(asU64('4'))
+
+    expect(checkRollbackCompatibility({
+      storage: 'compatible',
+      authSemantics: 'compatible',
+      protocol: 'compatible',
+      activation: 'compatible',
+    })).toEqual({ ok: true, value: { coldStartRequired: true } })
+    const blocked = checkRollbackCompatibility({
+      storage: 'compatible',
+      authSemantics: 'compatible',
+      protocol: 'compatible',
+      activation: 'unknown',
+    })
+    expect(blocked.ok).toBe(false)
+    if (!blocked.ok) expect(blocked.error.code).toBe('rollback-incompatible')
+
+    const after = must(await host.list())
+    expect(after.version.rev).toBe(before.version.rev)
+    expect(after.version.gen).toBe(before.version.gen)
+    expect(readFileSync(join(dbRoot, directory, 'registry.sqlite')).equals(dbBefore)).toBe(true)
+    expect(checkNativeEquivalence({ mode: 'native', roots: 1 }, { mode: 'native', roots: 1 }).ok).toBe(true)
+    expect(checkNativeEquivalence({ mode: 'native' }, { mode: 'enhanced' }).ok).toBe(false)
+  }, 30_000)
+
+  it('reports migration limits once and keeps them queryable after dismissal', async () => {
+    const { host } = await realAuthority()
+    const before = must(await host.list())
+    const stateFile = join(base, 'migration-state.json')
+    const initial = createMigrationState()
+    const migrated = applyMigration({
+      state: initial,
+      limitations: ['legacy-settings-imported', 'remote-actions-deferred'],
+      nativeEquivalent: true,
+    })
+    writeFileSync(stateFile, JSON.stringify(migrated))
+    const reloaded = JSON.parse(readFileSync(stateFile, 'utf8')) as typeof migrated
+    expect(reloaded.notices).toEqual(['legacy-settings-imported', 'remote-actions-deferred'])
+    const dismissed = dismissMigrationNotice(reloaded)
+    writeFileSync(stateFile, JSON.stringify(dismissed))
+    expect(JSON.parse(readFileSync(stateFile, 'utf8')).dismissed).toBe(true)
+    expect(migrationLimitations(dismissed).map(limit => limit.id)).toEqual(['legacy-settings-imported', 'remote-actions-deferred'])
+    expect(migrationLimitations(dismissed).every(limit => limit.active)).toBe(true)
+
+    const secondNotice = notifyMigrationLimit(dismissed, 'legacy-settings-imported')
+    expect(secondNotice.notified).toBe(false)
+    expect(secondNotice.diagnostic).toBe('notice-already-sent')
+    expect(secondNotice.state.notices).toEqual(dismissed.notices)
+    expect(secondNotice.state.diagnosticFailures).toContain('notice-already-sent:legacy-settings-imported')
+    const firstNotice = notifyMigrationLimit(createMigrationState(), 'new-limit')
+    expect(firstNotice.notified).toBe(true)
+    expect(firstNotice.state.notices).toEqual(['new-limit'])
+
+    const after = must(await host.list())
+    expect(after.version.rev).toBe(before.version.rev)
+    expect(after.rows.map(row => row.id)).toEqual(before.rows.map(row => row.id))
+    expect(sha256Hex(JSON.stringify(dismissed.limitations))).toHaveLength(64)
+  }, 30_000)
+})

@@ -1,0 +1,801 @@
+import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Id, Invocation, Protection, Result, Stamp } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { createStoreId, type ClassifiedRoot, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import {
+  createLifecycleStatusView,
+  createRootsView,
+  parseLifecycleStatusView,
+  parseRevealView,
+  parseRootsView,
+  type RevealView,
+  type RootsView,
+} from '@dsh-plugin-multi-root-workspace/application/views'
+import { createManagedHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { createEnforcement, type ExecutionEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { createEnhancedProviders } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
+import {
+  createCapabilityResolver,
+  deriveCompositionState,
+  validateProviderPair,
+  validateRunStamp,
+  type CapabilityCatalog,
+  type CapabilityDefinition,
+  type CapabilityEvidenceRecord,
+} from '@dsh-plugin-multi-root-workspace/adapters/dsh'
+import { parseWorkspaceCommand } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import { createInitialSettings, parseSettingsView } from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import {
+  asId,
+  asOpaque,
+  asU64,
+  memoryOrigin,
+} from '../support/application-memory.ts'
+import {
+  mountDshNativeWorld,
+  startLifecycleAuthority,
+  type DshNativeWorld,
+  type LifecycleAuthorityHost,
+} from '../support/lifecycle-fixtures.ts'
+import { createTestAuthority, directScope, targetsForPaths, testScope } from '../support/execution-fixtures.ts'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
+
+const hosts: LifecycleAuthorityHost[] = []
+const worlds: DshNativeWorld[] = []
+const managedHosts: ManagedHost[] = []
+const cleanups: Array<() => void> = []
+let base: string
+let primary: string
+let extra: string
+
+beforeEach(() => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-lh-')))
+  primary = join(base, 'primary')
+  extra = join(base, 'extra')
+  mkdirSync(primary, { recursive: true, mode: 0o700 })
+  mkdirSync(extra, { recursive: true, mode: 0o700 })
+  mkdirSync(join(base, 'endpoints'), { recursive: true, mode: 0o700 })
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+})
+
+afterEach(async () => {
+  for (const managed of managedHosts.splice(0).reverse()) await managed.dispose().catch(() => undefined)
+  for (const world of worlds.splice(0).reverse()) await world.dispose().catch(() => undefined)
+  for (const host of hosts.splice(0).reverse()) await host.dispose().catch(() => undefined)
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+})
+
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+  return result.value
+}
+
+function platform(): 'darwin' | 'linux' | 'win32' {
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+}
+
+function shortStore(): StoreId {
+  const created = createStoreId('store-lh-' + randomUUID().slice(0, 8))
+  if (!created.ok) throw new Error(created.error.message)
+  return created.value
+}
+
+type Fixture = {
+  auth: LifecycleAuthorityHost
+  member: string
+  world: DshNativeWorld
+  managed: ManagedHost
+  artifact: ReturnType<typeof sha256Hex>
+  install: ReturnType<typeof sha256Hex>
+}
+
+async function setup(options: { withProcess?: boolean; capabilityCatalog?: CapabilityCatalog; capabilityContext?: Id } = {}): Promise<Fixture> {
+  const auth = await startLifecycleAuthority({
+    root: join(base, 'authority'),
+    endpointDirectory: join(base, 'endpoints'),
+    primaryRoot: primary,
+    platform: platform(),
+    store: shortStore(),
+    fakePhysicalPaths: [primary, extra],
+  })
+  hosts.push(auth)
+  must(await auth.bindOrigin())
+  must(await auth.register())
+  const added = await auth.addRoot(extra, 'read-write')
+  if (!added.ok) throw new Error(added.error.code + ': ' + added.error.message)
+  const view = must(await auth.list())
+  const member = view.rows[0]!.id
+  const world = await mountDshNativeWorld(primary, { withProcess: options.withProcess === true })
+  worlds.push(world)
+  const artifact = sha256Hex('artifact:' + member)
+  const install = sha256Hex('install:' + member)
+  const scope = testScope({
+    key: auth.key,
+    primary,
+    roots: [{ id: member, path: extra, access: 'read-write' }],
+    mode: 'native',
+    platform: platform(),
+  })
+  const protection: Protection[] = [{
+    origin: { session: asId(String(world.session.id)), epoch: asId(randomUUID()), hostRun: auth.profile.run },
+    key: auth.key,
+    restriction: sha256Hex('restriction'),
+    version: null,
+    state: 'effective',
+  }]
+  const managed = must(createManagedHost({
+    profile: auth.profile,
+    hostKind: 'web',
+    mode: 'native',
+    providers: { fs: world.fs, sandbox: world.sandbox },
+    artifact: artifact as never,
+    install: install as never,
+    authority: auth.facade,
+    authorityGeneration: auth.authorityHost.generation,
+    budget: auth.budget,
+    scopeResolver: () => ok(scope),
+    protection,
+    ...(options.capabilityCatalog === undefined ? {} : { capabilityCatalog: options.capabilityCatalog }),
+    ...(options.capabilityContext === undefined ? {} : { capabilityContext: options.capabilityContext }),
+  }))
+  managedHosts.push(managed)
+  return { auth, member, world, managed, artifact, install }
+}
+
+async function rootView(auth: LifecycleAuthorityHost, member: string, mode: 'native' | 'enhanced', primaryRoot?: string): Promise<Result<RootsView>> {
+  const list = await auth.facade.list(auth.origin, auth.budget)
+  if (!list.ok) return list
+  const rows: ClassifiedRoot[] = list.value.rows.map((row, index) => ({
+    key: auth.key,
+    rootRef: asId(row.id),
+    id: asId(row.id),
+    access: row.access,
+    recordedPath: extra,
+    canonical: extra,
+    state: row.state,
+    ...(row.reason === undefined ? {} : { reason: row.reason }),
+    denyBoundary: extra,
+    addedAt: '2026-01-01T00:00:00.000Z',
+    skillsEnabled: false,
+    position: index,
+  }))
+  const active = list.value.rows.filter(row => row.id === member && row.state === 'available')
+  const scope = testScope({
+    key: auth.key,
+    primary,
+    roots: active.map(row => ({ id: member, path: extra, access: row.access })),
+    mode,
+    platform: platform(),
+  })
+  return ok(createRootsView({
+    key: auth.key,
+    version: list.value.version,
+    primaryRoot: primaryRoot ?? primary,
+    sessionMode: 'workspace-write',
+    mode,
+    scope,
+    rows,
+    limit: 16,
+    count: rows.length,
+  }))
+}
+
+function stampOf(binding: ManagedHost['binding'], overrides: Partial<Stamp> = {}): Stamp {
+  return {
+    hostRun: binding.hostRun,
+    composition: binding.compositionHash,
+    compositionEpoch: binding.compositionEpoch,
+    capabilityEpoch: binding.capabilityEpoch,
+    registration: asU64('1'),
+    gen: asU64('1'),
+    rev: asU64('0'),
+    incarnations: [],
+    ...overrides,
+  }
+}
+
+describe('S6-4 real Host surfaces and capability gates', () => {
+  it('correlates Web Desktop and TUI state with live Session identity and effective protection', async () => {
+    const f = await setup()
+    const liveId = asId(String(f.world.session.id))
+    const liveEpoch = asId(randomUUID())
+    const liveSession = {
+      id: liveId,
+      epoch: liveEpoch,
+      header: { cwd: f.world.session.header.cwd },
+      live: true,
+    }
+    let sessions = [liveSession]
+    const initial = await rootView(f.auth, f.member, 'native')
+    expect(initial.ok).toBe(true)
+    const baseView = must(initial)
+    const bridge = (hostId: string) => ({
+      sessions: () => sessions,
+      kernelTrusted: true,
+      rootsView: async (context: { primaryRoot: string }) => await rootView(f.auth, f.member, 'native', context.primaryRoot),
+      reveal: async () => ok({ kind: 'reveal' as const, path: extra, opened: true }),
+      chooseDirectory: async () => ok({ path: extra, reference: asOpaque('candidate:' + hostId) }),
+      interactionProvider: () => asOpaque('trusted-interaction'),
+      settingsState: () => createInitialSettings({ desiredMode: 'native', effectiveMode: 'native' }),
+    })
+    const web = f.managed.host('web', bridge('web'))
+    const desktop = f.managed.host('desktop', { ...bridge('desktop'), windowId: 'window-1' })
+    const tui = f.managed.host('tui', { ...bridge('tui'), execute: async () => ok(['root-listed']) })
+    expect(web.handles).toContain('list')
+    expect(desktop.handles).toContain('choose-directory')
+    expect(web.handles).not.toContain('choose-directory')
+    expect(tui.handles).toContain('status')
+
+    const results = await Promise.all([web, desktop, tui].map(host => host.request({ endpoint: 'list', sessionId: liveId })))
+    for (const result of results) {
+      expect(result.ok).toBe(true)
+      if (!result.ok) continue
+      const parsed = parseRootsView(result.value.value)
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok) {
+        expect(parsed.value.primaryRoot).toBe(liveSession.header.cwd)
+        expect(parsed.value.rows).toHaveLength(1)
+        expect(parsed.value.rows[0]?.ordinal).toBe(1)
+        expect(parsed.value.rows[0]?.state).toBe('available')
+        expect(parsed.value.writableRoots).toContain(extra)
+      }
+    }
+    const statuses = await Promise.all([web, desktop, tui].map(host => host.status(liveId)))
+    for (const status of statuses) {
+      expect(status.ok).toBe(true)
+      if (!status.ok) continue
+      const parsed = parseLifecycleStatusView(status.value)
+      expect(parsed.ok).toBe(true)
+      expect(status.value.health).toBe('ready')
+      expect(status.value.ready).toBe(true)
+      expect(status.value.protection[0]).toMatchObject({ state: 'effective' })
+      expect(status.value.providers.fs.implementation).toBe('native')
+      expect(status.value.desired.mode).toBe('native')
+      expect(status.value.effective).toBe('native')
+      expect(baseView.primaryRoot).toBe(primary)
+    }
+    expect(statuses[0].ok && statuses[1].ok && statuses[2].ok).toBe(true)
+    if (statuses[0].ok && statuses[1].ok && statuses[2].ok) {
+      expect(statuses[0].value).toEqual(statuses[1].value)
+      expect(statuses[1].value).toEqual(statuses[2].value)
+    }
+
+    const settingsViews = await Promise.all([web, desktop, tui].map(host => host.settings(liveId)))
+    for (const settings of settingsViews) {
+      expect(settings.ok).toBe(true)
+      if (!settings.ok) continue
+      const parsed = parseSettingsView(settings.value)
+      expect(parsed.ok).toBe(true)
+      expect(settings.value.desiredMode).toBe('native')
+      expect(settings.value.fields.find(field => field.key === 'mode')).toMatchObject({ value: 'native', editable: true, requiresRestart: true })
+      expect(settings.value.fields.find(field => field.key === 'effectiveMode')).toMatchObject({ value: 'native', editable: false })
+    }
+
+    const reveal = await desktop.request({ endpoint: 'reveal', sessionId: liveId, body: { member: f.member } })
+    expect(reveal.ok).toBe(true)
+    if (reveal.ok) expect(parseRevealView(reveal.value.value).ok).toBe(true)
+    const revealAsRoots = reveal.ok ? parseRootsView(reveal.value.value) : undefined
+    expect(revealAsRoots?.ok).toBe(false)
+
+    const forged = await web.request({ endpoint: 'list', sessionId: liveId, primaryRoot: '/elsewhere' })
+    expect(forged.ok).toBe(false)
+    if (!forged.ok) expect(forged.error.code).toBe('invalid-arguments')
+    const noSession = await web.request({ endpoint: 'list', sessionId: asId('missing-session') })
+    expect(noSession.ok).toBe(false)
+    if (!noSession.ok) expect(noSession.error.code).toBe('invalid-session')
+    const modelConfirm = parseWorkspaceCommand({ name: '/workspace-folders', subcommand: 'confirm', args: ['plan-1'], confirm: true })
+    expect(modelConfirm.ok).toBe(false)
+    if (!modelConfirm.ok) expect(modelConfirm.error.code).toBe('confirmation-required')
+
+    const directory = await desktop.request({ endpoint: 'choose-directory', sessionId: liveId })
+    expect(directory.ok).toBe(true)
+    if (directory.ok) {
+      expect(directory.value.value).toMatchObject({ path: extra })
+      expect(typeof (directory.value.value as { reference?: unknown }).reference).toBe('string')
+    }
+    const webDirectory = await web.request({ endpoint: 'choose-directory', sessionId: liveId })
+    expect(webDirectory.ok).toBe(false)
+
+    const command = await (tui as typeof tui & { execute(raw: unknown): Promise<Result<{ output: string }>> })
+      .execute({ sessionId: liveId, name: '/workspace-folders', subcommand: 'list', args: [] })
+    expect(command.ok).toBe(true)
+    if (command.ok) expect(command.value.output).toContain('root-listed')
+
+    // A delayed response loses its Session binding when the live epoch changes.
+    const gate = Promise.withResolvers<void>()
+    let release: () => void = () => undefined
+    const delayed = f.managed.host('web', {
+      sessions: () => sessions,
+      kernelTrusted: true,
+      rootsView: async () => {
+        gate.resolve()
+        await new Promise<void>(resolve => { release = resolve })
+        return ok(baseView)
+      },
+    })
+    const pending = delayed.request({ endpoint: 'list', sessionId: liveId })
+    await gate.promise
+    sessions = [{ ...liveSession, epoch: asId(randomUUID()) }]
+    release()
+    const late = await pending
+    expect(late.ok).toBe(false)
+    if (!late.ok) expect(late.error.code).toBe('session-stale')
+    expect(await (tui as unknown as { dispose(): Promise<void> }).dispose()).toBeUndefined()
+    expect((desktop as unknown as { isDisposed(): boolean }).isDisposed()).toBe(false)
+    await web.dispose()
+    expect((desktop as unknown as { isDisposed(): boolean }).isDisposed()).toBe(false)
+
+    // A non-DSH kernel receives no surfaces.
+    const untrusted = f.managed.host('tui', { sessions: () => sessions, kernelTrusted: false })
+    expect(untrusted.available).toBe(false)
+    expect(untrusted.handles).toEqual([])
+    const untrustedRequest = await untrusted.request({ endpoint: 'list', sessionId: liveId })
+    expect(untrustedRequest.ok).toBe(false)
+    if (!untrustedRequest.ok) expect(untrustedRequest.error.code).toBe('kernel-untrusted')
+  }, 30_000)
+
+  it('denies mixed providers before file process PTY and PTC effects and reports invalid composition', async () => {
+    const f = await setup({ withProcess: true })
+    expect(f.managed.currentState().health).toBe('ready')
+    const dummyEnforcement: ExecutionEnforcement = createEnforcement({
+      authority: createTestAuthority().authority,
+      resolveScope: () => ok(directScope({ primary })),
+    })
+    const enhanced = createEnhancedProviders({
+      file: { enforcement: dummyEnforcement, resolveInvocation: () => fail('invalid-ref', 'not called') },
+      sandbox: { base: argv => ({ argv }) },
+      boot: {},
+      activation: asId(randomUUID()),
+      generation: asU64('9'),
+      artifact: f.artifact,
+    })
+    expect(enhanced.ok).toBe(true)
+    if (!enhanced.ok) return
+    const mixed = enhanced.value
+    const changed = f.managed.applyChange({ providers: { fs: mixed.fs, sandbox: f.world.sandbox } })
+    expect(changed.ok).toBe(true)
+    const state = f.managed.currentState()
+    expect(state.health).toBe('invalid-composition')
+    expect(state.ready).toBe(false)
+    expect(state.effective).toBeNull()
+    expect(state.refusal?.code).toBe('provider-brand-mismatch')
+    expect(state.providers.fs).toMatchObject({ implementation: 'enhanced', branded: true })
+    expect(state.providers.sandbox).toMatchObject({ implementation: 'native', branded: false })
+    expect(state.protection.every(row => row.state !== 'effective')).toBe(true)
+    expect(f.managed.lifecycleView().health).toBe('invalid-composition')
+    expect(f.managed.lifecycleView().ready).toBe(false)
+
+    const fileEffect = join(extra, 'sg03-file.txt')
+    const processMarker = join(extra, 'sg03-process.txt')
+    let bodyCalls = 0
+    const invocation: Invocation = { ...f.auth.invocation([{ member: f.member, components: [] }]), kind: 'write' }
+    const attempt = await f.managed.runManaged(invocation, f.auth.budget, async () => {
+      bodyCalls += 1
+      writeFileSync(fileEffect, 'effect')
+      spawnSync(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(processMarker)}, 'child')`], { timeout: 5_000 })
+      return ok('never')
+    })
+    expect(attempt.ok).toBe(false)
+    if (!attempt.ok) expect(attempt.error.code).toBe('provider-brand-mismatch')
+    expect(bodyCalls).toBe(0)
+    expect(existsSync(fileEffect)).toBe(false)
+    expect(existsSync(processMarker)).toBe(false)
+    expect(f.world.subprocess).toBeDefined()
+    expect(f.world.ptcRuntime).toBeDefined()
+    const precheck = f.managed.precheck()
+    expect(precheck.ok).toBe(false)
+    if (!precheck.ok) expect(precheck.error.code).toBe('provider-brand-mismatch')
+
+    const beforeRev = must(await f.auth.list()).version.rev
+    expect(f.managed.gateCall().ok).toBe(false)
+    expect(must(await f.auth.list()).version.rev).toBe(beforeRev)
+
+    const implicit = f.managed.coldRecover({
+      health: 'invalid-composition',
+      explicit: false,
+      healthyAssembly: true,
+      freshPair: true,
+      oldReferencesClosed: true,
+    })
+    expect(implicit.ok).toBe(false)
+    const incomplete = f.managed.coldRecover({
+      health: 'invalid-composition',
+      explicit: true,
+      healthyAssembly: true,
+      freshPair: false,
+      oldReferencesClosed: true,
+    })
+    expect(incomplete.ok).toBe(false)
+    const recovery = f.managed.coldRecover({
+      health: 'invalid-composition',
+      explicit: true,
+      healthyAssembly: true,
+      freshPair: true,
+      oldReferencesClosed: true,
+    })
+    expect(recovery.ok).toBe(true)
+
+    const oldBinding = f.managed.binding
+    const oldStamp = stampOf(oldBinding)
+    const boot = {}
+    const activation = asId(randomUUID())
+    const generation = asU64('11')
+    const fresh = createEnhancedProviders({
+      file: { enforcement: dummyEnforcement, resolveInvocation: () => fail('invalid-ref', 'not called') },
+      sandbox: { base: argv => ({ argv }) },
+      boot,
+      activation,
+      generation,
+      artifact: f.artifact,
+    })
+    expect(fresh.ok).toBe(true)
+    if (!fresh.ok) return
+    const replaced = f.managed.applyChange({
+      providers: { fs: fresh.value.fs, sandbox: fresh.value.sandbox },
+      boot,
+      activation,
+      generation,
+      artifact: f.artifact,
+      effective: 'enhanced',
+      activationState: 'active',
+    })
+    expect(replaced.ok).toBe(true)
+    if (!replaced.ok) return
+    f.managed.applyChange({
+      running: {
+        run: f.auth.profile.run,
+        generation,
+        activation,
+        artifact: f.artifact,
+        compositionEpoch: replaced.value.compositionEpoch,
+      },
+    })
+    expect(f.managed.currentState().health).toBe('ready')
+    expect(f.managed.currentState().ready).toBe(true)
+    const stale = validateRunStamp(oldStamp, f.managed.binding)
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.error.code).toBe('stale-composition')
+
+    const recoveredFile = join(extra, 'recovered-file.txt')
+    const recoveredChild = join(extra, 'recovered-child.txt')
+    const recovered = await f.managed.runManaged(invocation, f.auth.budget, async () => {
+      writeFileSync(recoveredFile, 'recovered')
+      spawnSync(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(recoveredChild)}, 'child')`], { timeout: 5_000 })
+      return ok('recovered')
+    })
+    expect(recovered).toEqual(ok('recovered'))
+    expect(readFileSync(recoveredFile, 'utf8')).toBe('recovered')
+    expect(readFileSync(recoveredChild, 'utf8')).toBe('child')
+  }, 30_000)
+
+  it('rejects stale projections after revocation and restores access only through a healthy explicit cold start', async () => {
+    const f = await setup()
+    const liveId = asId(String(f.world.session.id))
+    const liveEpoch = asId(randomUUID())
+    const sessions = [{
+      id: liveId,
+      epoch: liveEpoch,
+      header: { cwd: f.world.session.header.cwd },
+      live: true,
+    }]
+    const web = f.managed.host('web', {
+      sessions: () => sessions,
+      kernelTrusted: true,
+      rootsView: async (context: { primaryRoot: string }) => await rootView(f.auth, f.member, 'native', context.primaryRoot),
+    })
+    const initialView = await web.request({ endpoint: 'list', sessionId: liveId })
+    expect(initialView.ok).toBe(true)
+    if (!initialView.ok) return
+    const parsedInitial = parseRootsView(initialView.value.value)
+    expect(parsedInitial.ok).toBe(true)
+    const initialStatus = await web.status(liveId)
+    expect(initialStatus.ok).toBe(true)
+    if (initialStatus.ok) expect(initialStatus.value.ready).toBe(true)
+
+    const revoked = await f.auth.revokeRoot(f.member)
+    expect(revoked.ok, revoked.ok ? '' : revoked.error.message).toBe(true)
+    const afterRevoke = await web.request({ endpoint: 'list', sessionId: liveId })
+    expect(afterRevoke.ok).toBe(true)
+    if (afterRevoke.ok) {
+      const parsed = parseRootsView(afterRevoke.value.value)
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok && parsedInitial.ok) {
+        expect(BigInt(parsed.value.version.rev)).toBeGreaterThan(BigInt(parsedInitial.value.version.rev))
+        expect(parsed.value.rows[0]?.state).not.toBe('available')
+      }
+    }
+    const revokedInvocation: Invocation = { ...f.auth.invocation([{ member: f.member, components: [] }]), kind: 'write' }
+    const revokedMarker = join(extra, 'revoked-write.txt')
+    const revokedAttempt = await f.managed.runManaged(revokedInvocation, f.auth.budget, async () => {
+      writeFileSync(revokedMarker, 'should not happen')
+      return ok('never')
+    })
+    expect(revokedAttempt.ok).toBe(false)
+    expect(existsSync(revokedMarker)).toBe(false)
+
+    const staleReady = initialStatus.ok ? initialStatus.value : undefined
+    f.managed.setAuthorityConnected(false)
+    const afterDisconnect = await web.status(liveId)
+    expect(afterDisconnect.ok).toBe(true)
+    if (afterDisconnect.ok) {
+      expect(afterDisconnect.value.ready).toBe(false)
+      expect(afterDisconnect.value.health).toBe('degraded')
+      expect(afterDisconnect.value.ready).not.toBe(staleReady?.ready)
+    }
+    const noRecovery = f.managed.coldRecover({
+      health: 'degraded',
+      explicit: false,
+      healthyAssembly: true,
+      freshPair: true,
+      oldReferencesClosed: true,
+    })
+    expect(noRecovery.ok).toBe(false)
+    f.managed.setAuthorityConnected(true)
+    const dummyEnforcement = createEnforcement({
+      authority: createTestAuthority().authority,
+      resolveScope: () => ok(directScope({ primary })),
+    })
+    const boot = {}
+    const activation = asId(randomUUID())
+    const generation = asU64('21')
+    const fresh = createEnhancedProviders({
+      file: { enforcement: dummyEnforcement, resolveInvocation: () => fail('invalid-ref', 'not called') },
+      sandbox: { base: argv => ({ argv }) },
+      boot,
+      activation,
+      generation,
+      artifact: f.artifact,
+    })
+    if (!fresh.ok) throw new Error(fresh.error.message)
+    const updated = f.managed.applyChange({
+      providers: { fs: fresh.value.fs, sandbox: fresh.value.sandbox },
+      boot,
+      activation,
+      generation,
+      artifact: f.artifact,
+      effective: 'enhanced',
+      activationState: 'active',
+    })
+    if (!updated.ok) throw new Error(updated.error.message)
+    f.managed.applyChange({
+      running: {
+        run: f.auth.profile.run,
+        generation,
+        activation,
+        artifact: f.artifact,
+        compositionEpoch: updated.value.compositionEpoch,
+      },
+    })
+    const recovered = f.managed.coldRecover({
+      health: 'degraded',
+      explicit: true,
+      healthyAssembly: true,
+      freshPair: true,
+      oldReferencesClosed: true,
+    })
+    expect(recovered.ok).toBe(true)
+    expect(f.managed.currentState().health).toBe('ready')
+    expect(f.managed.currentState().ready).toBe(true)
+    const restored = await web.status(liveId)
+    expect(restored.ok).toBe(true)
+    if (restored.ok) expect(restored.value.ready).toBe(true)
+  }, 30_000)
+
+  it('checks six capability gates and the final dispatch policy for direct nested queued and background calls', async () => {
+    const ctx = asId('00000000-0000-4000-8000-0000000000c1')
+    const evidenceId = asId('00000000-0000-4000-8000-0000000000e1')
+    const definitions: CapabilityDefinition[] = [{
+      id: 'composition.guard' as never,
+      guarantee: 'complete composition',
+      owner: 'architecture',
+      kind: 'mandatory',
+      platforms: ['darwin', 'linux', 'win32'],
+      nativeProof: true,
+    }]
+    const evidence: CapabilityEvidenceRecord[] = [{
+      id: evidenceId,
+      report: sha256Hex('report'),
+      revision: 'r1',
+      contexts: [ctx],
+      caps: ['composition.guard' as never],
+      scope: 'portable',
+      cases: [asId('00000000-0000-4000-8000-0000000000e2')],
+      negative: [asId('00000000-0000-4000-8000-0000000000e3')],
+      result: 'pass',
+    }]
+    const capabilityCatalog: CapabilityCatalog = {
+      schema: 1,
+      contexts: [ctx],
+      definitions,
+      evidence,
+      rules: [{
+        id: asId('00000000-0000-4000-8000-0000000000f1'),
+        contexts: [ctx],
+        cap: 'composition.guard' as never,
+        verdict: {
+          status: 'CONDITIONAL',
+          evidence: [evidenceId],
+          when: { fact: 'dispatch.known', equals: true },
+          otherwise: 'dispatch identity was not established',
+        },
+      }],
+    }
+    const f = await setup({ capabilityCatalog, capabilityContext: ctx })
+    const need = {
+      operation: 'write',
+      contract: 'TGT-LOCAL-AUTH',
+      all: ['composition.guard' as never],
+      extra: [],
+      denialScope: 'operation' as const,
+    }
+    const callOptions = {
+      catalog: capabilityCatalog,
+      need,
+      context: ctx,
+      correlation: asId('00000000-0000-4000-8000-0000000000f2'),
+    }
+    let admits = 0
+    const originalAdmit = f.auth.facade.admit.bind(f.auth.facade)
+    f.auth.facade.admit = async (invocation, budget) => {
+      admits += 1
+      return await originalAdmit(invocation, budget)
+    }
+    const invocation = (): Invocation => ({
+      ...f.auth.invocation([{ member: f.member, components: [] }]),
+      kind: 'write',
+    })
+    const denied = await f.managed.runManaged(invocation(), f.auth.budget, async () => ok('never'), {
+      ...callOptions,
+      facts: {},
+    })
+    expect(denied.ok).toBe(false)
+    if (!denied.ok) expect(denied.error.code).toBe('capability-condition-unavailable')
+    expect(admits).toBe(0)
+
+    const direct = await f.managed.runManaged(invocation(), f.auth.budget, async () => ok('direct'), {
+      ...callOptions,
+      facts: { 'dispatch.known': true },
+    })
+    expect(direct).toEqual(ok('direct'))
+    expect(admits).toBe(1)
+
+    const nested = await f.managed.runManaged(invocation(), f.auth.budget, async () => {
+      const inner = await f.managed.runManaged(invocation(), f.auth.budget, async () => ok('nested-inner'), {
+        ...callOptions,
+        facts: { 'dispatch.known': true },
+      })
+      return inner
+    }, { ...callOptions, facts: { 'dispatch.known': true } })
+    expect(nested).toEqual(ok('nested-inner'))
+    expect(admits).toBe(3)
+
+    const queued = await new Promise<Result<string>>(resolve => {
+      setTimeout(() => {
+        void f.managed.runManaged(invocation(), f.auth.budget, async () => ok('queued'), {
+          ...callOptions,
+          facts: { 'dispatch.known': true },
+        }).then(resolve)
+      }, 5)
+    })
+    expect(queued).toEqual(ok('queued'))
+
+    const oldStamp = stampOf(f.managed.binding)
+    const changed = f.managed.applyChange({ config: sha256Hex('final-dispatch-policy') })
+    expect(changed.ok).toBe(true)
+    const staleCheck = f.managed.precheck({ ...callOptions, facts: { 'dispatch.known': true }, stamp: oldStamp })
+    expect(staleCheck.ok).toBe(false)
+    if (!staleCheck.ok) expect(staleCheck.error.code).toBe('stale-authorization')
+
+    const background = f.managed.runManaged(invocation(), f.auth.budget, async () => ok('background'), {
+      ...callOptions,
+      facts: { 'dispatch.known': true },
+      stamp: oldStamp,
+    })
+    const backgroundResult = await background
+    expect(backgroundResult.ok).toBe(false)
+    if (!backgroundResult.ok) expect(backgroundResult.error.code).toBe('stale-authorization')
+
+    const fresh = await f.managed.runManaged(invocation(), f.auth.budget, async () => ok('after-change'), {
+      ...callOptions,
+      facts: { 'dispatch.known': true },
+    })
+    expect(fresh).toEqual(ok('after-change'))
+    expect(admits).toBe(5)
+
+    const resolver = createCapabilityResolver({ catalog: capabilityCatalog, binding: f.managed.binding, context: ctx })
+    expect(resolver.narrow({ facts: { 'dispatch.known': true } }).ok).toBe(true)
+    const providerCheck = validateProviderPair(f.managed.providers.fs, f.managed.providers.sandbox)
+    expect(providerCheck.ok).toBe(true)
+    const derived = deriveCompositionState({
+      desired: { mode: 'native', version: asU64('1'), explicit: true },
+      effective: 'native',
+      activation: 'active',
+      running: null,
+      providers: f.managed.providers,
+      verified: { context: sha256Hex('ctx'), capabilityEpoch: asU64('1'), enabled: ['composition.guard'] },
+      authority: { role: 'owner', gen: asU64('1'), connected: true },
+    })
+    expect(derived.health).toBe('starting')
+    const view = createLifecycleStatusView({
+      desired: { mode: 'native', version: asU64('1'), explicit: false },
+      effective: 'native',
+      activation: 'active',
+      health: 'starting',
+      pendingRestart: false,
+      running: null,
+      providers: {
+        fs: { kind: 'fs', implementation: 'native', branded: false, generation: null, intact: true },
+        sandbox: { kind: 'sandbox', implementation: 'native', branded: false, generation: null, intact: true },
+      },
+      protection: [],
+      verified: { context: null, capabilityEpoch: asU64('1'), enabled: [] },
+      authority: { role: 'owner', connected: true },
+      ready: false,
+      diagnostics: [],
+    })
+    expect(view.ready).toBe(false)
+    expect(parseLifecycleStatusView(view).ok).toBe(true)
+    expect(memoryOrigin().key.primarySpelling.length).toBeGreaterThan(0)
+    const reveal: RevealView = { kind: 'reveal', path: extra, opened: true }
+    expect(parseRevealView(reveal).ok).toBe(true)
+  }, 30_000)
+
+  it('wires Native Plan A through the managed composition root and real dispatch seam', async () => {
+    const f = await setup()
+    const scope = testScope({
+      key: f.auth.key,
+      primary,
+      roots: [{ id: f.member, path: extra, access: 'read-write' }],
+      mode: 'native',
+      platform: platform(),
+    })
+    const provider = f.world.fs as { resolve(path: string): Promise<unknown> }
+    const targetPath = join(extra, 'wired-native.txt')
+    const target = await provider.resolve(targetPath)
+    const policy = { mode: 'workspace-write' as const, workspaceRoot: primary }
+    const version = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')
+    const wired = must(createManagedHost({
+      profile: f.auth.profile,
+      hostKind: 'web',
+      mode: 'native',
+      providers: { fs: f.world.fs, sandbox: f.world.sandbox },
+      artifact: f.artifact,
+      install: f.install,
+      authority: f.auth.facade,
+      authorityGeneration: f.auth.authorityHost.generation,
+      budget: f.auth.budget,
+      scopeResolver: () => ok(scope),
+      native: {
+        capability: version === '0.2.2-rc.5' ? 'rc5' : 'development',
+        resolveLive: () => ok({ session: f.world.session, policy: { ...policy } }),
+        resolveInvocation: input => ok({
+          ...f.auth.invocation(targetsForPaths(scope, input.targets)),
+          tool: input.tool,
+        }),
+        verifyDispatch: ({ request, targetPaths }) => (
+          request.method === 'writeText' && request.target === target && targetPaths[0] === targetPath
+            ? ok(true as const)
+            : fail('native-contract-unsupported', 'unexpected native dispatch')
+        ),
+        verifyProvider: candidate => candidate === f.world.fs,
+      },
+    }))
+    managedHosts.push(wired)
+    expect(wired.nativePlanA).toBeDefined()
+    const result = await wired.nativePlanA!.mutate({
+      method: 'writeText',
+      target,
+      targetPath,
+      content: 'wired-native',
+    })
+    expect(result.ok, result.ok ? '' : result.error.message).toBe(true)
+    expect(readFileSync(targetPath, 'utf8')).toBe('wired-native')
+    expect(wired.nativePlanA!.capability.name).toBe(version === '0.2.2-rc.5' ? 'dsh-0.2.2-rc.5' : 'development')
+  }, 30_000)
+})

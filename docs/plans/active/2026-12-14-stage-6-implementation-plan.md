@@ -12,7 +12,7 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-3 已验收关闭；S6-4 及后续阶段尚未启动，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-3 已验收关闭；S6-4 候选已实现并提交维护者复核，尚未关闭；S6-5 与 S6-6 尚未启动，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
 5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-2 已关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
@@ -97,7 +97,7 @@ S6-3 已完成整改并通过验收，入口基线为 S6-2 正式关闭提交 `d
 
 **原候选验证（修订版见[复核记录](../../reviews/2026-12-19-stage-6-execution-adapter-review.md)）。** `pnpm acceptance:stage-exit --stage S6-3` 本地通过：shared-logic 28/28；运行义务 4/4、26/26 条测试通过；118/118 到期映射与 4/4 新增入口；下游 330 条 pending 映射保持 `NOT_RUN`（S6-4 114、S6-5 175、S6-6 41）。`acceptance:check`、`acceptance:test`（91/91）、`acceptance:evidence`、`acceptance:matrix`、`acceptance:migration`、`typecheck`、`lint`、`workspace:check`、`workspace:build`、`imports:check`、`compat:check`、`resources:check`、`coverage:check`、`test:coverage`（4/4 组，阈值未变）与 `docs:check` 通过。VOR-01/03/05/06/07/23 的本阶段责任按共享逻辑、真实本地文件与进程执行、PTY/PTC 夹具与平台条件观察分别记录；Darwin Seatbelt 正负路径本机通过，Linux bwrap 与 Windows ACL runner 平台测试在本机按平台跳过而在候选提交 `b167b9e9` 的 [同提交 CI run 50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153)（attempt 2，41/41 作业与 `gate` 成功）对应平台车道实际通过。正式运行证据仍为 NOT_RUN（0/287）、`certification: false`。
 
-**S6-4 Readiness（有条件）。** S6-3 已通过整改复验。平台证据、覆盖率边界与装配前提见[关闭报告](../../reports/2026-12-19-stage-6-execution-adapter-closure.md)。[S6-4 实施计划](./2026-12-19-stage-6-lifecycle-plan.md)登记了 PRE 整改和退出要求，正式实施尚未启动。
+**S6-4 实施候选（待维护者验收）。** S6-4 在授权基线 `feat/refactor-lifecycle-composition@53202fff7084a678eef3d1bdb3ab0b324e84d6f6` 上实现组合健康、运行绑定、能力六关、激活协调、真实 Host 装配、逐入口拒绝与 LC-1 至 LC-4 退役/恢复，并完成 114 条映射、6 条 additions、14 条 shared-logic 断言、4 项 host-runtime 运行义务与三平台 CI 阶段退出接线。结果与限制见[实施与验证报告](../../reports/2026-12-19-stage-6-lifecycle-composition-implementation.md)与[S6-4 实施计划](./2026-12-19-stage-6-lifecycle-plan.md)；`stage-6.json` 保持 `current=S6-4` 且不写入 accepted，待维护者 Code Review 与阶段验收。
 
 ### 模块职责与并行边界
 
@@ -148,4 +148,4 @@ S6-3 已完成整改并通过验收，入口基线为 S6-2 正式关闭提交 `d
 
 ## 收尾
 
-S6-0 至 S6-3 已验收关闭。S6-4 至 S6-6 须分别获得授权。
+S6-0 至 S6-3 已验收关闭。S6-4 已按授权实施候选并等待维护者复核与阶段验收；S6-5 与 S6-6 尚未启动，须分别获得授权。

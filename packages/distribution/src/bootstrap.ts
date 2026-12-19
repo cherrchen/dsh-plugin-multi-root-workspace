@@ -19,11 +19,15 @@ import type {
   Budget,
   Hash,
   Id,
+  Invocation,
   Opaque,
   PlanExecution,
   Profile,
+  PhysicalIdentity,
+  Protection,
   Result,
   RootEdit,
+  Task,
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, LocalReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -41,6 +45,76 @@ import {
   type ProtectedStorePaths,
 } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import {
+  createRunBinding,
+  createCapabilityResolver,
+  deriveCompositionState,
+  gateManagedCall,
+  validateProviderPair,
+  type CapabilityCatalog,
+  type CapabilityResolver,
+  type CompositionState,
+  type LifecycleInput,
+  type ManagedCallInput,
+  type RunBinding,
+  type StampExpectation,
+} from '@dsh-plugin-multi-root-workspace/adapters/dsh'
+import {
+  createEnforcement,
+  createProcessFence,
+  installProcessFence,
+  type ExecutionEnforcement,
+  type HostServiceBag,
+  type InstalledProcessFence,
+  type ProcessFence,
+  type ProcessFenceOptions,
+  type ScopeResolver,
+} from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import {
+  createEnhancedProviders,
+  type ConfinedArgvLike,
+  type EnhancedFileSystemOptions,
+  type EnhancedProviders,
+  type SandboxPolicy,
+} from '@dsh-plugin-multi-root-workspace/execution/enhanced'
+import {
+  createNativePlanA,
+  developmentNativeProfile,
+  rc5NativeProfile,
+  type NativeCapabilityProfile,
+  type NativePlanA,
+  type NativePlanAOptions,
+} from '@dsh-plugin-multi-root-workspace/execution/native'
+import type {
+  HostSession,
+  HostContribution,
+  HostControlPort,
+  HostRequestContext,
+  HostSettingsView,
+  HostKind,
+  PanelEndpoint,
+} from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import { createWebHost } from '@dsh-plugin-multi-root-workspace/hosts/web'
+import { createDesktopHost } from '@dsh-plugin-multi-root-workspace/hosts/desktop'
+import { createTuiHost } from '@dsh-plugin-multi-root-workspace/hosts/tui'
+import { createCommandsHost, type CommandRequest } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import {
+  applySettingsPatch,
+  createInitialSettings,
+  createSettingsView,
+  validateSettingsField,
+  type SettingsState,
+} from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import { createLifecycleStatusView, type LifecycleStatusView, type RevealView, type RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
+import type { Fact, Mode } from '@dsh-plugin-multi-root-workspace/domain'
+import type { CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
+import {
+  evaluateColdRecovery,
+  evaluateRetirement,
+  type ColdRecoveryInput,
+  type RetirementRecord,
+  type RetirementRequest,
+} from './launcher.ts'
 
 /** Host-local reference tables shared by the management plane and the Authority. */
 export type AuthorityReferences = {
@@ -69,6 +143,8 @@ export type AuthorityHostOptions = {
   readonly endpointDirectory: string
   readonly budget: Budget
   readonly platform?: Platform
+  /** Optional physical identity adapter; production uses the platform implementation. */
+  readonly physical?: PhysicalIdentity
   readonly references?: AuthorityReferences
   /** Non-strict local test mode; never enable for a support claim in production. */
   readonly allowRestricted?: boolean
@@ -223,7 +299,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
   const paths = prepared.value
   const leaseProvider = createPlatformLeaseProvider({ directory: paths.directory, store: profile.store, platform })
   const proofs = new LocalReferenceTable<PlanExecution>()
-  const physical = createPhysicalIdentity({
+  const physical = options.physical ?? createPhysicalIdentity({
     resolveCandidate: (reference: Opaque) => references.candidates.resolve(reference),
     platform,
   })
@@ -331,3 +407,647 @@ export { PLATFORM_ERROR_CODES }
 
 /** Convenience typing alias for a WorkspaceKey used by composition callers. */
 export type { WorkspaceKey }
+
+/* -------------------------------------------------------------------------- */
+/* S6-4 Managed Host composition                                              */
+/* -------------------------------------------------------------------------- */
+
+/** Host context bridges supplied by the concrete DSH Host integration. */
+export type ManagedHostBridge = Readonly<{
+  sessions?: () => readonly HostSession[]
+  kernelTrusted?: boolean
+  rootsView?: (context: HostRequestContext) => Promise<Result<RootsView>>
+  refresh?: (context: HostRequestContext) => Promise<Result<RootsView>>
+  action?: (input: HostRequestContext & { endpoint: PanelEndpoint; body: unknown; interaction?: Opaque }) => Promise<Result<unknown>>
+  reveal?: (input: HostRequestContext & { member: Id }) => Promise<Result<RevealView>>
+  chooseDirectory?: () => Promise<Result<{ path: string; reference: Opaque }>>
+  requestRestart?: (input: HostRequestContext & { interaction: Opaque }) => Promise<Result<{ accepted: true; intent: Id }>>
+  interactionProvider?: (planId: Id) => Opaque | undefined
+  execute?: (context: HostRequestContext, command: CommandRequest) => Promise<Result<unknown>>
+  settingsState?: () => SettingsState
+}>
+
+export type ManagedEnhancedOptions = Readonly<{
+  sandboxBase: (argv: readonly string[], policy: SandboxPolicy, signal?: AbortSignal) => ConfinedArgvLike | Promise<ConfinedArgvLike>
+  resolveInvocation: EnhancedFileSystemOptions['resolveInvocation']
+  applyHunks?: EnhancedFileSystemOptions['applyHunks']
+  hooks?: EnhancedFileSystemOptions['hooks']
+  platform?: Platform
+  boot?: object
+  activation?: Id
+  generation?: U64
+}>
+
+export type ManagedNativeOptions = Readonly<{
+  capability?: 'development' | 'rc5' | NativeCapabilityProfile
+  resolveLive: NativePlanAOptions['resolveLive']
+  resolveInvocation: NativePlanAOptions['resolveInvocation']
+  verifyDispatch: NativePlanAOptions['verifyDispatch']
+  verifyProvider?: NativePlanAOptions['verifyProvider']
+  platform?: Platform
+  nowMonoMs?: () => number
+}>
+
+export type ManagedCapabilityState = Readonly<{
+  context: Hash | null
+  capabilityEpoch: U64
+  enabled: readonly string[]
+  missingMandatory?: readonly string[]
+  missingOptional?: readonly string[]
+}>
+
+/** Inputs for the frozen composition root of one real Host Run. */
+export type ManagedHostOptions = Readonly<{
+  profile: Profile
+  hostKind: HostKind
+  mode: Mode
+  desired?: Readonly<{ mode: Mode; version: U64; explicit: boolean }>
+  providers?: Readonly<{ fs: unknown; sandbox: unknown }>
+  enhanced?: ManagedEnhancedOptions
+  native?: ManagedNativeOptions
+  artifact: Hash
+  install: Hash
+  config?: Hash
+  connection?: Hash
+  authority?: AuthorityControlFacade
+  authorityGeneration?: U64
+  authorityConnected?: boolean
+  role?: 'owner' | 'follower' | 'none'
+  scopeResolver?: ScopeResolver
+  budget: Budget
+  boot?: object
+  activation?: Id
+  generation?: U64
+  managed?: boolean
+  pendingRestart?: boolean
+  effective?: Mode | null
+  running?: LifecycleInput['running']
+  protection?: readonly Protection[]
+  capabilities?: ManagedCapabilityState
+  capabilityCatalog?: CapabilityCatalog
+  capabilityContext?: Id
+  capabilityBaseline?: Readonly<Record<string, string>>
+  approvedCapabilities?: readonly string[]
+  lastObserved?: LifecycleInput['lastObserved']
+  bridge?: ManagedHostBridge
+}>
+
+export type ManagedHostCallOptions = Readonly<{
+  stamp?: ManagedCallInput['stamp']
+  expectation?: StampExpectation
+  need?: CapabilityNeed
+  catalog?: CapabilityCatalog
+  context?: Id
+  facts?: Readonly<Partial<Record<Fact, boolean>>>
+  probes?: ManagedCallInput['probes']
+  correlation?: Id
+}>
+
+export type ManagedHostChange = Readonly<{
+  install?: Hash
+  artifact?: Hash
+  config?: Hash
+  connection?: Hash
+  authorityGeneration?: U64
+  providers?: Readonly<{ fs: unknown; sandbox: unknown }>
+  guardIntact?: boolean
+  activation?: Id
+  generation?: U64
+  boot?: object
+  desired?: Readonly<{ mode: Mode; version: U64; explicit: boolean }>
+  effective?: Mode | null
+  activationState?: 'absent' | 'pending' | 'assembling' | 'active' | 'refused' | 'inert'
+  running?: LifecycleInput['running']
+  protection?: readonly Protection[]
+  capabilities?: ManagedCapabilityState
+  authorityConnected?: boolean
+  managed?: boolean
+  pendingRestart?: boolean
+}>
+
+export type ManagedHost = Readonly<{
+  readonly profile: Profile
+  readonly hostKind: HostKind
+  readonly binding: RunBinding
+  readonly enforcement: ExecutionEnforcement
+  readonly providers: Readonly<{ fs: unknown; sandbox: unknown }>
+  readonly enhanced?: EnhancedProviders
+  readonly nativePlanA?: NativePlanA
+  readonly capabilityResolver: CapabilityResolver | undefined
+  currentState(): CompositionState
+  lifecycleView(): LifecycleStatusView
+  settingsView(): HostSettingsView
+  gateCall(options?: ManagedHostCallOptions): Result<CompositionState>
+  precheck(options?: ManagedHostCallOptions): Result<CompositionState>
+  runManaged<T>(invocation: Invocation, budget: Budget, body: (handle: Opaque) => Task<T>, options?: ManagedHostCallOptions): Task<T>
+  setAuthorityConnected(connected: boolean): void
+  applyChange(change: ManagedHostChange): Result<RunBinding>
+  host(kind?: HostKind, bridge?: ManagedHostBridge): HostContribution
+  createProcessFence(options: Omit<ProcessFenceOptions, 'enforcement'>): ProcessFence
+  installProcessFence(host: HostServiceBag, options: Omit<ProcessFenceOptions, 'enforcement'>): InstalledProcessFence
+  retire(request: RetirementRequest): RetirementRecord
+  coldRecover(input: ColdRecoveryInput): Result<Readonly<{ accepted: true; explicit: true }>>
+  dispose(): Promise<void>
+}>
+
+function composeLifecycleView(state: CompositionState): LifecycleStatusView {
+  return createLifecycleStatusView({
+    desired: { mode: state.desired.mode, version: state.desired.version, explicit: state.desired.explicit },
+    effective: state.effective,
+    activation: state.activation,
+    health: state.health,
+    pendingRestart: state.pendingRestart,
+    running: state.running === null
+      ? null
+      : {
+        run: state.running.run,
+        generation: state.running.generation,
+        ...(state.running.activation === undefined ? {} : { activation: state.running.activation }),
+        artifact: state.running.artifact,
+        compositionEpoch: state.running.compositionEpoch,
+      },
+    providers: {
+      fs: {
+        kind: 'fs',
+        implementation: state.providers.fs.implementation,
+        branded: state.providers.fs.branded,
+        generation: state.providers.fs.generation,
+        intact: state.providers.fs.intact,
+        ...(state.providers.fs.reason === undefined ? {} : { reason: state.providers.fs.reason }),
+      },
+      sandbox: {
+        kind: 'sandbox',
+        implementation: state.providers.sandbox.implementation,
+        branded: state.providers.sandbox.branded,
+        generation: state.providers.sandbox.generation,
+        intact: state.providers.sandbox.intact,
+        ...(state.providers.sandbox.reason === undefined ? {} : { reason: state.providers.sandbox.reason }),
+      },
+    },
+    protection: state.protection.map(row => ({
+      key: `${row.key.store}:${row.key.primarySpelling}`,
+      state: row.state,
+      restriction: row.restriction,
+      ...(row.reason === undefined ? {} : { reason: row.reason }),
+    })),
+    verified: {
+      context: state.verified.context,
+      capabilityEpoch: state.verified.capabilityEpoch,
+      enabled: [...state.verified.enabled],
+    },
+    authority: {
+      role: state.authority.role,
+      connected: state.authority.connected,
+      ...(state.authority.gen === undefined ? {} : { gen: state.authority.gen }),
+    },
+    ready: state.ready,
+    diagnostics: state.diagnostics.map(row => ({ code: row.code, message: row.message })),
+    ...(state.refusal === undefined
+      ? {}
+      : {
+        refusal: {
+          code: state.refusal.code,
+          message: state.refusal.message,
+          ...(state.refusal.missing === undefined ? {} : { missing: state.refusal.missing }),
+          ...(state.refusal.scope === undefined ? {} : { scope: state.refusal.scope }),
+          ...(state.refusal.remedy === undefined ? {} : { remedy: state.refusal.remedy }),
+        },
+      }),
+    ...(state.health === 'unavailable' ? { unavailable: state.health } : {}),
+  })
+}
+
+/**
+ * Create the S6-4 composition root for one Host Run. It verifies the live
+ * provider pair, assembles the Enhanced pair or wire Native Plan A, creates
+ * the Authority-backed enforcement frame and Host contributions, and exposes
+ * retirement/recovery hooks without owning grants.
+ */
+export function createManagedHost(options: ManagedHostOptions): Result<ManagedHost> {
+  const authority = options.authority
+  const unavailableAuthority = {
+    async admit() {
+      return fail<never>('authority-unavailable', 'the Authority is not connected for this Host')
+    },
+  }
+  const enforcement = createEnforcement({
+    authority: authority ?? unavailableAuthority,
+    resolveScope: options.scopeResolver ?? (() => fail('authority-unavailable', 'scope resolution is not attached to this Host')),
+  })
+  let providers: { fs: unknown; sandbox: unknown }
+  let enhancedProviders: EnhancedProviders | undefined
+  let meta: { boot?: object; activation?: Id; generation?: U64; artifact: Hash } = { artifact: options.artifact }
+  if (options.mode === 'enhanced') {
+    if (options.enhanced !== undefined && options.providers === undefined) {
+      const built = createEnhancedProviders({
+        file: {
+          enforcement,
+          resolveInvocation: options.enhanced.resolveInvocation,
+          ...(options.enhanced.applyHunks === undefined ? {} : { applyHunks: options.enhanced.applyHunks }),
+          ...(options.enhanced.hooks === undefined ? {} : { hooks: options.enhanced.hooks }),
+          ...(options.enhanced.platform === undefined ? {} : { platform: options.enhanced.platform }),
+        },
+        sandbox: {
+          base: options.enhanced.sandboxBase,
+          ...(options.enhanced.platform === undefined ? {} : { platform: options.enhanced.platform }),
+        },
+        boot: options.enhanced.boot ?? options.boot ?? {},
+        activation: options.enhanced.activation ?? options.activation ?? randomUUID() as Id,
+        generation: options.enhanced.generation ?? options.generation ?? ('1' as U64),
+        artifact: options.artifact,
+      })
+      if (!built.ok) return built
+      enhancedProviders = built.value
+      providers = { fs: built.value.fs, sandbox: built.value.sandbox }
+      meta = {
+        boot: built.value.pair.boot,
+        activation: built.value.pair.activation,
+        generation: built.value.pair.generation,
+        artifact: built.value.pair.artifact,
+      }
+    } else if (options.providers !== undefined) {
+      providers = { fs: options.providers.fs, sandbox: options.providers.sandbox }
+      const checked = validateProviderPair(providers.fs, providers.sandbox, {
+        requireEnhanced: true,
+        artifact: options.artifact,
+        ...(options.boot === undefined ? {} : { boot: options.boot }),
+        ...(options.activation === undefined ? {} : { activation: options.activation }),
+        ...(options.generation === undefined ? {} : { generation: options.generation }),
+      })
+      if (!checked.ok) return checked
+      meta = {
+        ...(options.boot === undefined ? {} : { boot: options.boot }),
+        ...(options.activation === undefined ? {} : { activation: options.activation }),
+        ...(options.generation === undefined ? {} : { generation: options.generation }),
+        artifact: options.artifact,
+      }
+    } else {
+      return fail('invalid-composition', 'Enhanced mode requires either assembled providers or provider options', {
+        contract: 'TGT-LOCAL-AUTH',
+        scope: 'host',
+      })
+    }
+  } else {
+    if (options.providers === undefined) {
+      return fail('invalid-composition', 'Native mode requires real native provider references', {
+        contract: 'TGT-LOCAL-AUTH',
+        scope: 'host',
+      })
+    }
+    providers = { fs: options.providers.fs, sandbox: options.providers.sandbox }
+    const checked = validateProviderPair(providers.fs, providers.sandbox)
+    if (!checked.ok) return checked
+  }
+
+  const role = authority?.role ?? options.role ?? 'none'
+  let connected = options.authorityConnected ?? authority !== undefined
+  let authorityGeneration = options.authorityGeneration ?? authority?.generation ?? ('1' as U64)
+  let bindingResult = createRunBinding({
+    profile: options.profile,
+    hostRun: options.profile.run,
+    role,
+    install: options.install,
+    artifact: options.artifact,
+    config: options.config ?? sha256Hex('config:' + options.profile.id),
+    connection: options.connection ?? sha256Hex('connection:' + options.profile.id),
+    authorityGeneration,
+    providers,
+    guardIntact: true,
+    ...(meta.activation === undefined ? {} : { activation: meta.activation }),
+    ...(meta.generation === undefined ? {} : { generation: meta.generation }),
+  })
+  if (!bindingResult.ok) return bindingResult
+  let binding: RunBinding = bindingResult.value
+  let expected = { ...meta }
+  let desired = options.desired ?? {
+    mode: options.mode,
+    version: '1' as U64,
+    explicit: options.mode === 'enhanced' || options.managed === true,
+  }
+  let managed = options.managed ?? true
+  let activationState: NonNullable<ManagedHostChange['activationState']> = options.activation !== undefined
+    ? (options.effective === undefined && options.running === undefined && options.managed === false ? 'absent' : 'active')
+    : options.mode === 'enhanced' ? 'active' : managed ? 'active' : 'absent'
+  let effective: Mode | null = options.effective === undefined ? options.mode : options.effective
+  const defaultRunning = (): LifecycleInput['running'] => {
+    if (options.running !== undefined) return options.running
+    if (options.mode === 'enhanced') {
+      return {
+        run: options.profile.run,
+        generation: meta.generation ?? ('1' as U64),
+        ...(meta.activation === undefined ? {} : { activation: meta.activation }),
+        artifact: meta.artifact,
+        compositionEpoch: binding.compositionEpoch,
+      }
+    }
+    if (managed && activationState !== 'absent') {
+      return {
+        run: options.profile.run,
+        generation: options.generation ?? ('1' as U64),
+        artifact: options.artifact,
+        compositionEpoch: binding.compositionEpoch,
+        install: options.install,
+      }
+    }
+    return null
+  }
+  let running: LifecycleInput['running'] = defaultRunning()
+  let protection: readonly Protection[] = options.protection ?? []
+  let verified: ManagedCapabilityState = options.capabilities ?? {
+    context: null,
+    capabilityEpoch: binding.capabilityEpoch,
+    enabled: [],
+  }
+  let capabilityResolver: CapabilityResolver | undefined = options.capabilityCatalog === undefined
+    ? undefined
+      : createCapabilityResolver({
+        catalog: options.capabilityCatalog,
+        binding,
+        ...(options.capabilityContext === undefined ? {} : { context: options.capabilityContext }),
+        ...(options.capabilityBaseline === undefined ? {} : { baseline: options.capabilityBaseline }),
+        ...(options.approvedCapabilities === undefined ? {} : { approvedChanges: options.approvedCapabilities }),
+      })
+  let lastObserved = options.lastObserved
+  let disposed = false
+  const hostContributions: HostContribution[] = []
+  const fenceRestores: Array<() => void> = []
+  const retirements: RetirementRecord[] = []
+  let nativePlanA: NativePlanA | undefined
+
+  const live = (): LifecycleInput => {
+    const liveRole = authority?.role ?? options.role ?? 'none'
+    const liveGeneration = authority?.generation ?? authorityGeneration
+    return {
+      desired,
+      effective,
+      activation: activationState,
+      running,
+      providers: { fs: providers.fs, sandbox: providers.sandbox },
+      protection,
+      verified: { ...verified, capabilityEpoch: verified.capabilityEpoch ?? binding.capabilityEpoch },
+      authority: {
+        role: liveRole,
+        gen: liveGeneration,
+        connected,
+      },
+      managed,
+      ...(activationState === 'pending' ? { pendingRestart: true } : {}),
+      ...(expected.boot === undefined ? {} : { expectedBoot: expected.boot }),
+      ...(expected.activation === undefined ? {} : { expectedActivation: expected.activation }),
+      ...(expected.generation === undefined ? {} : { expectedGeneration: expected.generation }),
+      expectedArtifact: expected.artifact,
+      compositionEpoch: binding.compositionEpoch,
+      ...(lastObserved === undefined ? {} : { lastObserved }),
+    }
+  }
+
+  const currentState = (): CompositionState => {
+    const derived = deriveCompositionState(live())
+    if (derived.effective === null && derived.lastObserved === undefined && effective !== null) {
+      lastObserved = { effective, health: derived.health }
+    }
+    return { ...derived, compositionEpoch: binding.compositionEpoch }
+  }
+
+  const callInput = (callOptions: ManagedHostCallOptions = {}, authorization?: ManagedCallInput['authorization'], invocationCall?: Id): ManagedCallInput => ({
+    live: live(),
+    binding,
+    ...(callOptions.stamp === undefined ? {} : { stamp: callOptions.stamp }),
+    ...(callOptions.expectation === undefined ? {} : { expectation: callOptions.expectation }),
+    ...(callOptions.need === undefined ? {} : { need: callOptions.need }),
+    ...(callOptions.catalog === undefined ? {} : { catalog: callOptions.catalog }),
+    ...(callOptions.context === undefined ? {} : { context: callOptions.context }),
+    ...(callOptions.facts === undefined ? {} : { facts: callOptions.facts }),
+    ...(callOptions.probes === undefined ? {} : { probes: callOptions.probes }),
+    ...(callOptions.correlation === undefined ? {} : { correlation: callOptions.correlation }),
+    ...(authorization === undefined ? {} : { authorization }),
+    ...(invocationCall === undefined ? {} : { invocationCall }),
+  })
+
+  const gateCall = (callOptions: ManagedHostCallOptions = {}): Result<CompositionState> => {
+    const result = gateManagedCall(callInput(callOptions))
+    return result.ok ? ok(result.value.state) : result
+  }
+
+  const precheck = (callOptions: ManagedHostCallOptions = {}): Result<CompositionState> => {
+    if (disposed) return fail('host-disposed', 'the managed host composition is disposed')
+    const result = gateManagedCall(callInput(callOptions))
+    if (result.ok) return ok(result.value.state)
+    if (result.error.code === 'admission-required') return ok(currentState())
+    return result
+  }
+
+  if (options.mode === 'native' && options.native !== undefined) {
+    const nativeFs = providers.fs
+    const capability = options.native.capability === 'rc5'
+      ? rc5NativeProfile(nativeFs as object)
+      : options.native.capability === 'development' || options.native.capability === undefined
+        ? developmentNativeProfile(nativeFs as object)
+        : options.native.capability
+    nativePlanA = createNativePlanA({
+      enforcement,
+      capability,
+      resolveLive: options.native.resolveLive,
+      resolveInvocation: options.native.resolveInvocation,
+      verifyDispatch: options.native.verifyDispatch,
+      verifyProvider: options.native.verifyProvider ?? (candidate => candidate === nativeFs),
+      ...(options.native.platform === undefined ? {} : { platform: options.native.platform }),
+      ...(options.native.nowMonoMs === undefined ? {} : { nowMonoMs: options.native.nowMonoMs }),
+    })
+  }
+
+  const settingsState = (bridge?: ManagedHostBridge): SettingsState => bridge?.settingsState?.() ?? createInitialSettings({
+    desiredMode: desired.mode,
+    effectiveMode: effective,
+  })
+
+  const makeBridge = (bridge: ManagedHostBridge = {}): HostControlPort => ({
+    async rootsView(context) {
+      if (bridge.rootsView === undefined) return fail('authority-unavailable', 'the Host has no Registry view provider attached')
+      return await bridge.rootsView(context)
+    },
+    async lifecycleView() {
+      return ok(composeLifecycleView(currentState()))
+    },
+    async settingsView() {
+      return ok(createSettingsView(settingsState(bridge)))
+    },
+    ...(bridge.refresh === undefined ? {} : { refresh: bridge.refresh }),
+    ...(bridge.action === undefined ? {} : { action: bridge.action }),
+    ...(bridge.reveal === undefined ? {} : { reveal: bridge.reveal }),
+    ...(bridge.chooseDirectory === undefined ? {} : { chooseDirectory: bridge.chooseDirectory }),
+    ...(bridge.requestRestart === undefined ? {} : { requestRestart: bridge.requestRestart }),
+  })
+
+  const createContribution = (kind: HostKind, bridge: ManagedHostBridge = {}): HostContribution => {
+    const merged: ManagedHostBridge = { ...(options.bridge ?? {}), ...bridge }
+    const base = {
+      kernelTrusted: merged.kernelTrusted ?? true,
+      run: options.profile.run,
+      sessions: merged.sessions ?? (() => []),
+      port: makeBridge(merged),
+      ...(merged.interactionProvider === undefined ? {} : { interactionProvider: merged.interactionProvider }),
+    }
+    const contribution = kind === 'web'
+      ? createWebHost(base)
+      : kind === 'desktop'
+        ? createDesktopHost(base)
+        : kind === 'tui'
+          ? createTuiHost({
+              ...base,
+              execute: merged.execute ?? (async () => fail('invalid-arguments', 'no TUI command executor is attached')),
+            })
+          : createCommandsHost({
+              ...base,
+              execute: merged.execute ?? (async () => fail('invalid-arguments', 'no command executor is attached')),
+            })
+    hostContributions.push(contribution)
+    return contribution
+  }
+
+  const hostObject: ManagedHost = {
+    profile: options.profile,
+    hostKind: options.hostKind,
+    get binding() { return binding },
+    enforcement,
+    get providers() { return providers },
+    ...(enhancedProviders === undefined ? {} : {
+      get enhanced() { return enhancedProviders },
+    }),
+    ...(nativePlanA === undefined ? {} : {
+      get nativePlanA() { return nativePlanA },
+    }),
+    get capabilityResolver() { return capabilityResolver },
+    currentState,
+    lifecycleView: () => composeLifecycleView(currentState()),
+    settingsView: () => createSettingsView(settingsState(options.bridge)),
+    gateCall,
+    precheck,
+    async runManaged<T>(
+      invocation: Invocation,
+      budget: Budget,
+      body: (handle: Opaque) => Task<T>,
+      callOptions: ManagedHostCallOptions = {},
+    ): Task<T> {
+      const preview = precheck(callOptions)
+      if (!preview.ok) return fail(preview.error.code, preview.error.message, preview.error) as Result<T>
+      return await enforcement.withOperation(invocation, budget, async handle => {
+        const view = enforcement.assertActive(handle)
+        const post = gateManagedCall(callInput(callOptions, view.admission, invocation.call))
+        if (!post.ok) return fail(post.error.code, post.error.message, post.error) as Result<T>
+        return await body(handle)
+      })
+    },
+    setAuthorityConnected(next) {
+      connected = next
+    },
+    applyChange(change) {
+      const previousBinding = binding
+      const previousExpected = expected
+      const nextProviders = change.providers === undefined ? providers : { fs: change.providers.fs, sandbox: change.providers.sandbox }
+      const nextExpected: typeof expected = {
+        ...previousExpected,
+        ...(change.boot === undefined ? {} : { boot: change.boot }),
+        ...(change.activation === undefined ? {} : { activation: change.activation }),
+        ...(change.generation === undefined ? {} : { generation: change.generation }),
+        ...(change.artifact === undefined ? {} : { artifact: change.artifact }),
+      }
+      const nextAuthorityGeneration = change.authorityGeneration ?? authorityGeneration
+      const next = createRunBinding({
+        profile: options.profile,
+        hostRun: options.profile.run,
+        role: authority?.role ?? options.role ?? 'none',
+        install: change.install ?? previousBinding.install,
+        artifact: nextExpected.artifact,
+        config: change.config ?? previousBinding.config,
+        connection: change.connection ?? previousBinding.connection,
+        authorityGeneration: authority?.generation ?? nextAuthorityGeneration,
+        providers: nextProviders,
+        guardIntact: change.guardIntact ?? previousBinding.guardIntact,
+        ...(nextExpected.activation === undefined ? {} : { activation: nextExpected.activation }),
+        ...(nextExpected.generation === undefined ? {} : { generation: nextExpected.generation }),
+      }, previousBinding)
+      if (!next.ok) return next
+      providers = nextProviders
+      expected = nextExpected
+      authorityGeneration = nextAuthorityGeneration
+      if (change.authorityConnected !== undefined) connected = change.authorityConnected
+      if (change.desired !== undefined) desired = change.desired
+      if (change.effective !== undefined) effective = change.effective
+      if (change.activationState !== undefined) activationState = change.activationState
+      if (change.running !== undefined) running = change.running
+      if (change.protection !== undefined) protection = change.protection
+      if (change.capabilities !== undefined) verified = change.capabilities
+      if (change.managed !== undefined) managed = change.managed
+      capabilityResolver?.invalidate('binding-change')
+      binding = next.value
+      if (options.capabilityCatalog !== undefined) {
+        capabilityResolver = createCapabilityResolver({
+          catalog: options.capabilityCatalog,
+          binding,
+          ...(options.capabilityContext === undefined ? {} : { context: options.capabilityContext }),
+          ...(options.capabilityBaseline === undefined ? {} : { baseline: options.capabilityBaseline }),
+          ...(options.approvedCapabilities === undefined ? {} : { approvedChanges: options.approvedCapabilities }),
+        })
+      }
+      return ok(binding)
+    },
+    host(kind = options.hostKind, bridge = {}) {
+      return createContribution(kind, bridge)
+    },
+    createProcessFence(fenceOptions) {
+      return createProcessFence({ ...fenceOptions, enforcement })
+    },
+    installProcessFence(host, fenceOptions) {
+      const installed = installProcessFence(host, { ...fenceOptions, enforcement })
+      const restore = installed.restore
+      fenceRestores.push(restore)
+      return {
+        fence: installed.fence,
+        restore() {
+          restore()
+          const index = fenceRestores.indexOf(restore)
+          if (index !== -1) fenceRestores.splice(index, 1)
+        },
+      }
+    },
+    retire(request) {
+      const record = evaluateRetirement(request)
+      retirements.push(record)
+      activationState = 'inert'
+      effective = null
+      running = null
+      protection = protection.map(row => ({
+        ...row,
+        state: record.status === 'retired' ? 'inactive' as const : 'unknown' as const,
+        ...(record.status === 'retired' ? {} : { reason: 'retirement-incomplete' }),
+      }))
+      return record
+    },
+    coldRecover(input) {
+      return evaluateColdRecovery(input)
+    },
+    async dispose() {
+      if (disposed) return
+      disposed = true
+      for (const restore of fenceRestores.splice(0).reverse()) restore()
+      for (const host of hostContributions.splice(0).reverse()) await host.dispose()
+    },
+  }
+  return ok(hostObject)
+}
+
+/** Parse a settings field through the shared Host settings validation. */
+export function editManagedSettings(state: SettingsState, key: string, value: unknown, rawPatch?: unknown): Result<SettingsState> {
+  if (rawPatch !== undefined) {
+    const applied = applySettingsPatch(state, rawPatch)
+    return applied.ok ? ok(applied.value.state) : applied
+  }
+  const validated = validateSettingsField(key, value)
+  if (!validated.ok) return validated
+  const applied = applySettingsPatch(state, {
+    baseVersion: state.version,
+    values: { [key]: validated.value },
+  })
+  return applied.ok ? ok(applied.value.state) : applied
+}

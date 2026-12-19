@@ -163,7 +163,7 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   const migration = migrationFile()
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
-  assert.equal(migration.additions.length, 14)
+  assert.equal(migration.additions.length, 20)
   assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[4-6]$/u.test(row.dueStage)))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
@@ -182,6 +182,11 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.ok(s63.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-3'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
   assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-3' && row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-3']).length, 118)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-3').length, 0)
+  const s64 = migration.additions.filter(row => row.dueStage === 'S6-4')
+  assert.equal(s64.length, 6)
+  assert.ok(s64.every(row => row.status === 'migrated' && row.migrationCommit === null && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-4' && row.status === 'migrated').length, 114)
+  assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-4').length, 0)
 })
 
 test('stage exit checks the latest accepted stage and allows future due work', () => {

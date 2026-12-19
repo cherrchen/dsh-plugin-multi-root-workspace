@@ -91,6 +91,9 @@ jobs:
             process.exitCode = 1
           }
           NODE
+      - name: Execute the S6-4 lifecycle stage exit on this runner
+        run: |
+          node scripts/check-stage-exit.mjs --stage S6-4 --json > runtime-results/s6-4-stage-exit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -125,6 +128,11 @@ jobs:
         run: |
           pnpm workspace:build
           node scripts/ci/check-execution-no-broker.mjs | tee runtime-results/no-broker.json
+      - name: Execute the S6-4 lifecycle stage exit on this runner
+        shell: bash
+        run: |
+          mkdir -p runtime-results
+          node scripts/check-stage-exit.mjs --stage S6-4 --json > runtime-results/s6-4-stage-exit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
