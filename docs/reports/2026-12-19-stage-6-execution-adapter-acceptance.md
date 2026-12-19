@@ -17,14 +17,14 @@ result: pass-with-limitations
 
 本阶段交付 `packages/execution`：Native 方案 A（X02）、Enhanced 双 Provider 与内核方言（X03–X08 文件效果、X09–X13 进程/Agent PTY/PTC 围栏）以及 `withOperation`/CD-A09 时序。S6-3-PRE 完成冻结目标与 ADR-0057–0083 有效链核对、118 条 S6-3 到期迁移映射、4 条新增入口、28 条 shared-logic 到期断言、4 项运行义务（26 条运行测试）、证据要求与路线图同步；S6-3 与 S6-4 的边界明确为“每入口执行适配”与“Host 生命周期/组合装配/生产接线”的职责分离。现有 `src/` 生产入口、根包发布面、兼容矩阵与默认关闭状态未被替换。
 
-本地显式阶段退出 `pnpm acceptance:stage-exit --stage S6-3` 通过：shared-logic 28/28；运行义务 4/4、26/26 条测试通过；到期映射 118/118、新增入口 4/4；下游 330 条 pending 映射保持 `NOT_RUN`（S6-4 114、S6-5 175、S6-6 41）。`acceptance:evidence` 与 `acceptance:matrix` 保持 `NOT_RUN`、`certification: false`、覆盖 0/287。**同提交完整 CI 结果见下方“结果与证据”与后续维护者复核记录**；本地通过不替代 CI `gate` 与维护者验收。
+本地显式阶段退出 `pnpm acceptance:stage-exit --stage S6-3` 通过：shared-logic 28/28；运行义务 4/4、26/26 条测试通过；到期映射 118/118、新增入口 4/4；下游 330 条 pending 映射保持 `NOT_RUN`（S6-4 114、S6-5 175、S6-6 41）。`acceptance:evidence` 与 `acceptance:matrix` 保持 `NOT_RUN`、`certification: false`、覆盖 0/287。同提交完整 CI `gate` 在候选提交 `b167b9e9a9b0e95e168a9633f2c11b21f2e8ee59` 的 [GitHub Actions run 50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153) 通过（attempt 2，41 个作业全部成功，含 Node 26、三平台 platform safety、Authority runtime 与 `gate`）；本地通过不替代维护者验收。
 
 ## 验证环境
 
-- 本机：Darwin arm64（macOS 15.x）、Node `v24.22.3`、pnpm `11.25.0`；工作分支 `feat/refactor-execution-adapter`。入口基线 `21ee18ee93c36c6242cbfd3dafb4b80c9534ab76`；候选提交由 Git 记录，报告不自引用候选 SHA。
+- 本机：Darwin arm64（macOS 15.x）、Node `v24.22.3`、pnpm `11.25.0`；工作分支 `feat/refactor-execution-adapter`。入口基线 `21ee18ee93c36c6242cbfd3dafb4b80c9534ab76`；受测候选提交 `b167b9e9a9b0e95e168a9633f2c11b21f2e8ee59`，同提交 CI run [50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153) attempt 2。
 - 冻结输入：15 份 `docs/target` 冻结目标、ADR-0057–0083 有效修订链（ADR-0078/0080 保持 superseded）、Stage 5F 验收登记（287/228/19/25）与 Stage 5E 冻结范围。
 - 目标版本对照：DSH `0.2.2-rc.5`（重构对照，未修改开发 pin `0.2.3-alpha.4`）；根包与兼容矩阵未修改。
-- 平台观察：本机 macOS 真实 Seatbelt 路径已执行；Linux bwrap 与 Windows ACL 平台条件用例在对应平台 CI 车道执行，本机保持未运行/跳过，不以外推替代。
+- 平台观察：本机 macOS 真实 Seatbelt 路径已执行；Linux bwrap 与 Windows ACL 平台条件用例由同一候选提交的 Linux/Windows CI 车道实际执行并通过；本机因平台条件跳过，不以本机结果外推。
 
 ## 结果与证据
 
@@ -64,24 +64,24 @@ result: pass-with-limitations
 | VOR-01 | 撤权/断连/接管后的在途调用与进程/PTY 负路径 | Runtime 合同 10 项、Authority 时序 4 项、进程/PTY 集成通过；不自动 kill 与后续输入隔离已测 |
 | VOR-03 | 不完整 Provider 组合/未准入入口拒绝与零副作用 | Enhanced 配对/品牌合同、进程与 PTC 缺准入/取消测试通过 |
 | VOR-05 | 逐根逐工具权限矩阵与 mutation 工具 | 文件效果集成 13 项、Native 集成 4 项、Enhanced 授权合同通过（共享逻辑与真实本地文件执行） |
-| VOR-06 | Linux 原生安全适配 | 方言参数合同通过；本机 macOS 上 Linux bwrap 平台测试为 NOT_RUN，依赖 Linux CI 车道提供真实 bwrap 证据 |
-| VOR-07 | Windows 原生安全适配 | 方言 profile/SID 合同通过；本机 macOS 上 Windows ACL runner 正负平台测试为 NOT_RUN，依赖 Windows CI 车道提供真实 ACL 证据 |
+| VOR-06 | Linux 原生安全适配 | 方言参数合同通过；同一候选提交的 Linux CI 车道真实 bwrap 用例通过（`execution-platform.integration.spec.ts` 在 ubuntu-22.04 执行 1 passed / 3 平台条件 skipped） |
+| VOR-07 | Windows 原生安全适配 | 方言 profile/SID 合同通过；同一候选提交的 Windows CI 车道真实 ACL runner 正负路径通过（`execution-platform.integration.spec.ts` 2 passed / 2 平台条件 skipped） |
 | VOR-23 | Native 能力矩阵与拒绝呈现 | Native 变体 verdict 合同、rc.5 限制与 provider 包装拒绝通过；未把未知提升为 SUPPORTED |
 
-本机平台观察：`tests/integration/execution-platform.integration.spec.ts` 的 macOS 真实 `sandbox-exec` 用例通过（正向写附加根、负向拒绝只读根）；Linux bwrap 与 Windows ACL 两条平台条件用例在本机跳过并明确保持 `NOT_RUN`，4 条平台观察登记在 `stage-6.json` 的 `nativeObservations`。不把共享逻辑或 Darwin 结果外推为 Linux/Windows 认证。
+平台原生观察：`tests/integration/execution-platform.integration.spec.ts` 的 macOS 真实 `sandbox-exec` 用例在本机与 macOS CI 车道通过（正向写附加根、负向拒绝只读根）；候选提交 `b167b9e9` 的 CI 中，Linux 车道的 bwrap 用例实际运行并通过（1 passed / 3 skipped），Windows 车道的 ACL runner 正负路径与 Full 拒绝用例通过（2 passed / 2 skipped），日志见 [CI run 50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153)。4 条平台观察登记在 `stage-6.json` 的 `nativeObservations`；它们只证明该受测提交与 CI 组合，不把结果外推为正式平台认证。
 
 ### 验证门禁
 
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
 | 显式 S6-3 阶段退出 | `pnpm acceptance:stage-exit --stage S6-3` | **PASS**：shared 28/28；runtime 4/4 obligations、26/26 tests；mappings 118/118；additions 4/4；downstream 330 pending NOT_RUN；certification=false |
-| 验收登记/自检 | `pnpm acceptance:check`、`pnpm acceptance:test` | PASS：287 cases / 228 obligations / 25 VOR；`acceptance:test` 28/28 |
+| 验收登记/自检 | `pnpm acceptance:check`、`pnpm acceptance:test` | PASS：287 cases / 228 obligations / 25 VOR；`acceptance:test` 91/91 |
 | 证据/矩阵/日常迁移 | `pnpm acceptance:evidence`、`acceptance:matrix`、`acceptance:migration` | PASS（保持 NOT_RUN）：evidence 0/287、certification=false；matrix 6150 expansions；migration mappings 1218/additions 14、stage=S6-2 daily |
 | 专项测试 | `pnpm exec vitest run tests/contracts/execution-*.spec.ts tests/integration/execution-{fs,native,runtime,authority,platform}.integration.spec.ts` | 8 files、54 passed、3 skipped（平台条件未运行）、0 failed（本地 Darwin） |
 | 全量测试与合并覆盖率 | `pnpm test:coverage` | **PASS**：unit/integration/e2e/runtime 4/4 组通过；global 368 文件 79.78/75.49/78.39/70.40；core-auth 46 文件 92.65/88.49/95.41/83.49；context 92.13/86.70/94.00/77.89；workspace-files 90.74/87.40/97.25/80.84；remote-core 78.75/74.00/77.14/63.92；client 87.47/83.35/80.70/76.66（lines/statements/functions/branches，均不低于既有阈值） |
 | 静态门禁 | `pnpm typecheck`、`pnpm lint`、`pnpm workspace:check`、`pnpm workspace:build`、`pnpm imports:check`、`pnpm compat:check`、`pnpm resources:check`、`pnpm coverage:check` | PASS；8 私有包构建与类型检查通过；375 源文件图无新增环；96 tasks 0 error；兼容允许清单一致 |
-| 文档 | `pnpm docs:check` | PASS（本报告定稿后复跑） |
-| 同提交完整 CI `gate` | GitHub Actions（候选提交） | 见维护者复核记录；本地结果不替代 CI |
+| 文档 | `pnpm docs:check` | PASS |
+| 同提交完整 CI `gate` | GitHub Actions run [50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153)（候选提交 `b167b9e9`） | **PASS**：attempt 2，41/41 作业成功，含 `releases`、`verify`（29 精确版本 × Linux/macOS/Windows 车道）、`node26`、3 个 platform safety、3 个 Authority runtime 与 `gate`；attempt 1 在 `macos-latest group 2 / 0.1.7-rc.2` 上出现 1 条既有 S6-2 IPC peer-auth 偶发失败（`native-unavailable`），未改代码而以 `gh run rerun --failed` 在同提交重跑通过，其余作业 attempt 1 已通过。 |
 
 聚焦执行覆盖率诊断（仅 `packages/execution/src`，未纳入专项组）为 lines 77.30%、statements 72.56%、functions 76.09%、branches 60.02%；全量合并覆盖率与既有分组均通过，未降低或豁免任何阈值。首次全量运行因 `tests/engineering/engineering-resource-policy.spec.ts` 的集成测试文件枚举未包含新增 5 个 `execution-*.integration.spec.ts` 失败；更新该枚举断言后同组与全量四组均通过，未改变测试分组或资源策略。
 
@@ -96,7 +96,7 @@ result: pass-with-limitations
 
 - **未关闭/未产品化**：S6-3 仅为候选，`stage-6.json` 的 `current` 仍为 S6-3、`accepted` 不加入 S6-3；未合并 main、未发布、未启动 S6-4。`src/` 生产入口与根发布 exports 未替换，实际 DSH 工具入口尚未接线，保护生效与完整 Host 旅程保持 `NOT_RUN`。
 - **Native 限制**：DSH `0.2.2-rc.5` 只登记 `writeText`/`writeBytes`；移动与未核实方法明确 `native-contract-unsupported`；Native Plan A 的调用者/dispatch 绑定由 S6-4 Host 适配器提供，本阶段以真实文件委派与 fake dispatch 断言验证逻辑，不声称完整 DSH rc.5 工具接入已认证。
-- **平台覆盖**：本机仅实测 Darwin Seatbelt 平台条件用例与本地文件/进程/PTY/PTC 真实执行；Linux bwrap 与 Windows ACL runner 用例已登记但本机跳过（3 skipped），需 Linux/Windows CI 车道补充真实运行证据。Windows runner 依赖宿主上游 ACL 包与 Windows PowerShell/进程环境；本阶段未在本地验证其原生 ACL 正路径。
+- **平台覆盖**：本机仅实测 Darwin Seatbelt 平台条件用例与本地文件/进程/PTY/PTC 真实执行；Linux bwrap 与 Windows ACL runner 平台条件用例在候选提交的 Linux/Windows CI 车道实际通过（本机对应 3 条平台条件测试跳过）。Windows runner 依赖宿主上游 ACL 包与 Windows PowerShell/进程环境；CI 只证明其执行的精确版本/镜像组合，正式平台认证矩阵仍为 `NOT_RUN`。
 - **文件效果**：Enhanced 文件 Provider 自管暂存/发布/移动分步与实例级目标锁，未直接复用 rc.5 私有 `withLocks`；Windows DACL/权限传播、卷/后端矩阵未正式认证；跨卷/异常磁盘 I/O 与汇报式 DACL 组合保持 `NOT_RUN`。
 - **覆盖率**：`packages/execution` 当前只进入全局覆盖率分母（`scripts/lib/coverage-thresholds.mjs` 既有 core-auth 组未加入 execution）；聚焦实测 lines 77.30/statements 72.56/functions 76.09/branches 60.02，低于 core-auth 组 90/88/90/78。全量合并门槛仍通过（global 79.78/75.49/78.39/70.40；core-auth 92.65/88.49/95.41/83.49），未降低既有阈值或豁免文件；若维护者要求纳入 core-auth 专项组，须补齐分支覆盖后再扩组。
 - **正式证据**：`acceptance:evidence` 0 runs、0/287 covered、`acceptance:matrix` 全量 `NOT_RUN`、`certification: false`；本地阶段退出只证明登记测试与本地平台条件测试通过，不生成 SUPPORTED 或正式产品认证。同提交 CI 的结果按实际运行链接另行记录，未运行矩阵不伪报。
@@ -105,6 +105,6 @@ result: pass-with-limitations
 ## 后续事项
 
 1. 维护者复核本候选实现、118 条映射、28 条共享断言、4 项运行义务、平台观察与限制；接受后固化候选提交并更新 `stage-6.json` 的 `current`/`accepted`，再决定是否进入 S6-4。
-2. 在 Linux 与 Windows CI 车道获取并记录 bwrap、Windows ACL runner 的真实正负平台证据；若要求 execution 纳入 core-auth 覆盖率组，先补齐执行包分支/函数覆盖并单独记录治理变更，不降低既有阈值。
+2. 记录本次同提交 CI 的 Linux bwrap 与 Windows ACL runner 原生正负证据并保留精确版本/镜像限制；若要求 execution 纳入 core-auth 覆盖率组，先补齐执行包分支/函数覆盖并单独记录治理变更，不降低既有阈值。
 3. 由 S6-4 接入真实 DSH Host/Session/dispatch、工具入口包装、组合健康与生命周期/冷恢复；在此之前不把本候选的本地测试写成生产保护生效。
 4. 保持 287/228/19/25 验收分母、冻结目标、ADR 正文与 `NOT_RUN` 认证状态；S6-4/S6-5/S6-6 的到期迁移继续 pending，不自动启动或发布。

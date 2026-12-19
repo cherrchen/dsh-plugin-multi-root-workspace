@@ -65,8 +65,9 @@ acceptance: pending
 
 - 显式阶段退出：`pnpm acceptance:stage-exit --stage S6-3`，校验 118/118 到期映射、4/4 新增入口、28 条 shared-logic 断言与 4 项运行义务 26 条测试实际执行通过；下游 330 条 pending 映射保持 `NOT_RUN`。
 - 专项测试：`tests/contracts/execution-{native,enhanced,runtime}.spec.ts`、`tests/integration/execution-{fs,native,runtime,authority,platform}.integration.spec.ts`。
-- 工程门禁：`pnpm typecheck`、`pnpm lint`、`pnpm workspace:check`、`pnpm workspace:build`、`pnpm imports:check`、`pnpm compat:check`、`pnpm resources:check`、`pnpm coverage:check`、`pnpm acceptance:check`、`pnpm acceptance:test`、`pnpm acceptance:evidence`、`pnpm acceptance:migration`、`pnpm acceptance:matrix`、`pnpm docs:check`。
+- 工程门禁：`pnpm typecheck`、`pnpm lint`、`pnpm workspace:check`、`pnpm workspace:build`、`pnpm imports:check`、`pnpm compat:check`、`pnpm resources:check`、`pnpm coverage:check`、`pnpm acceptance:check`、`pnpm acceptance:test`、`pnpm acceptance:evidence`、`pnpm acceptance:migration`、`pnpm acceptance:matrix`、`pnpm docs:check`、`pnpm test:coverage`。
 - 运行证据与正式认证分离：`acceptance:evidence` 与 `acceptance:matrix` 保持 `NOT_RUN`、`certification: false`、`0/287`；平台真实路径按 macOS、Linux、Windows 分别观察，不以共享逻辑或跨平台结果替代。
+- 候选执行记录（2026-12-19）：本地通过上述阶段退出与门禁（含 `pnpm test:coverage` 4/4 组、`global` 79.78/75.49/78.39/70.40、`core-auth` 92.65/88.49/95.41/83.49，未降低阈值）；修改 `authority-runtime.yml` 的 macOS 显式阶段检查为当前 S6-3 后，候选提交 `b167b9e9a9b0e95e168a9633f2c11b21f2e8ee59` 的 [CI run 50455693153](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50455693153) attempt 2 通过 41/41 作业与 `gate`；attempt 1 的既有 S6-2 macOS IPC 偶发失败以 `gh run rerun --failed` 同提交重跑通过。macOS Seatbelt、Linux bwrap 与 Windows ACL runner 条件用例在对应 CI 车道执行通过；详见[候选验收报告](../../reports/2026-12-19-stage-6-execution-adapter-acceptance.md)。
 
 ## 风险与回滚
 
