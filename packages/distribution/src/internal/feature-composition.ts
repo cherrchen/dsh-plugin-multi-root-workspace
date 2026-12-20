@@ -9,6 +9,7 @@
  * and route a strict panel endpoint to this composition.
  */
 
+import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { join } from 'node:path'
 import type {
@@ -17,6 +18,8 @@ import type {
   HostContext,
   Id,
   OriginRef,
+  Plan,
+  RemoteGrantRecord,
   Result,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -177,6 +180,8 @@ export type FeatureRemoteOptions = Readonly<{
   hostKeys?: RemoteHostKeyPort
   localIo?: RemoteRemoteLocalIoPort
   toolRegistry?: RemoteToolRegistry
+  confirmBinding?: (origin: OriginRef, plan: Plan, record: RemoteGrantRecord, budget: Budget) => Promise<boolean>
+  openHelper?: import('./feature-adapters.ts').OpenSshTransportOptions['openHelper']
   openSsh?: OpenSshPort
   openSshOptions?: OpenSshPortOptions
   resolveConnection?: (environmentId: string) => Promise<RemoteConnectionRecord | undefined> | RemoteConnectionRecord | undefined
@@ -186,6 +191,7 @@ export type FeatureRemoteOptions = Readonly<{
   windows?: Readonly<{
     manager?: WindowsInitiatorManager
     ports?: WindowsInitiatorPorts
+    artifacts?: Pick<import('@dsh-plugin-multi-root-workspace/adapters/ssh').WindowsInitiatorPortsOptions, 'helper' | 'verifyWslDeployment'>
     directory?: string
     options?: Omit<WindowsInitiatorOptions, 'ports'>
   }>
@@ -407,7 +413,12 @@ export async function createFeatureComposition(
       : createUnavailableRemoteStore()
   const remoteTransport: RemoteTransportPort = remoteOptions.transport ?? createOpenSshTransportPort({
     ssh: openSsh,
-    ...(remoteOptions.resolveConnection === undefined ? {} : { resolveConnection: remoteOptions.resolveConnection }),
+    ...(remoteOptions.openHelper === undefined ? {} : { openHelper: remoteOptions.openHelper }),
+    resolveConnection: remoteOptions.resolveConnection ?? (async environmentId => {
+      const metadata = await remoteStore.load()
+      if (!metadata.ok) return undefined
+      return metadata.value.connections.find(connection => connection.environmentId === environmentId)
+    }),
     ...(remoteOptions.identityFileFor === undefined ? {} : { identityFileFor: remoteOptions.identityFileFor }),
   })
   const remoteHostKeys: RemoteHostKeyPort = remoteOptions.hostKeys ?? createOpenSshHostKeyPort(openSsh)
@@ -426,6 +437,32 @@ export async function createFeatureComposition(
   const remoteLocalIo = remoteOptions.localIo ?? createNodeRemoteLocalIo()
   const remoteFeature = createRemoteFeature({
     store: remoteStore,
+    liveSettings: () => remoteSettingsFrom(currentSettings, remoteOptions.environment),
+    grants: {
+      async read(origin, budget) {
+        const authority = options.host.authority
+        if (!authority?.readRemoteGrants) return fail('authority-unavailable', 'remote grants require a live Authority')
+        return authority.readRemoteGrants(origin, budget)
+      },
+      async replace(origin, record, expected, budget) {
+        const authority = options.host.authority
+        if (!authority?.readRemoteGrants) return fail('authority-unavailable', 'remote grants require a live Authority')
+        const selection = await authority.bindSelection({ kind: 'remote-bind', origin, record, expected }, budget)
+        if (!selection.ok) return selection
+        const plan = await authority.propose({ kind: 'remote-bind', selection: selection.value }, budget)
+        if (!plan.ok) return plan
+        if (record.state === 'registered') {
+          const confirmed = await remoteOptions.confirmBinding?.(structuredClone(origin), structuredClone(plan.value), structuredClone(record), budget)
+          if (confirmed !== true) return fail('admission-denied', 'remote binding requires a trusted confirmation')
+        }
+        const interaction = await authority.bindInteraction(plan.value.id, budget)
+        if (!interaction.ok) return interaction
+        const token = await authority.approve(plan.value.id, interaction.value, budget)
+        if (!token.ok) return token
+        const receipt = await authority.submit(plan.value.id, token.value, randomUUID() as Id, budget)
+        return receipt.ok ? ok(true) : receipt
+      },
+    },
     transport: remoteTransport,
     hostKeys: remoteHostKeys,
     gate,
@@ -544,14 +581,14 @@ export async function createFeatureComposition(
   /* Windows initiator manager over the real OS ports and protected store. */
   const windowsStoreDirectory = remoteOptions.windows?.directory
     ?? (dataDirectory === undefined ? undefined : join(dataDirectory, 'windows-initiator'))
-  const windowsPorts = remoteOptions.windows?.ports ?? createWindowsInitiatorPorts()
+  const windowsPorts = remoteOptions.windows?.ports ?? createWindowsInitiatorPorts(remoteOptions.windows?.artifacts)
   const windowsInitiator: WindowsInitiatorManager = remoteOptions.windows?.manager
     ?? createWindowsInitiatorManager({
       ...(remoteOptions.windows?.options ?? {}),
       ports: windowsPorts,
       platform: remoteOptions.windows?.options?.platform ?? platform,
       arch: remoteOptions.windows?.options?.arch ?? process.arch,
-      ...(windowsStoreDirectory === undefined ? {} : { store: createFileWindowsInitiatorStore(windowsStoreDirectory) }),
+      ...(windowsStoreDirectory === undefined ? {} : { store: createFileWindowsInitiatorStore(windowsStoreDirectory, options.host.profile) }),
     })
 
   const disposedFeatures = async (): Promise<void> => {
@@ -599,8 +636,8 @@ export async function createFeatureComposition(
           ...existing,
           settings: remoteSettingsFrom(state, remoteOptions.environment),
         }))
-      } catch (error) {
-        return fail('storage-failed', error instanceof Error ? error.message : 'the remote metadata update failed')
+      } catch {
+        return fail('storage-failed', 'the remote metadata update failed')
       }
       if (!updated.ok) return fail(updated.error.code, updated.error.message)
       const refreshed = await remoteFeature.refresh()

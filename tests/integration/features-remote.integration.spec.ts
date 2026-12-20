@@ -91,9 +91,9 @@ const ENV_A = {
   account: 'alice',
   hostKey: HOST_KEY,
   namespace: 'ns-a',
-  transport: 'sftp',
-  helper: null,
-  connection: { host: 'host-a.example', port: 22 },
+  transport: 'helper',
+  helper: { sha256: 'a'.repeat(64), protocol: 1 },
+  connection: { host: 'host-a.example', port: 22, nodePath: '/bin/node', helperPath: '/srv/helper.js' },
   exec: {
     shell: ['/bin/sh', '-c'],
     env: {},
@@ -111,7 +111,7 @@ const ENV_B = {
   environmentId: 'env-b',
   account: 'bob',
   namespace: 'ns-b',
-  connection: { host: 'host-b.example', port: 22 },
+  connection: { host: 'host-b.example', port: 22, nodePath: '/bin/node', helperPath: '/srv/helper.js' },
 }
 
 function bindingA(overrides: Record<string, unknown> = {}) {
@@ -331,7 +331,7 @@ function createFsTransport(remoteDirs: Record<string, string>) {
       const owner = handles.get(String(handle))
       if (owner === undefined) return fail('connection-failed', 'unknown handle')
       await mkdir(owner.base, { recursive: true })
-      return ok({ kind: 'path', value: path })
+      return ok({ kind: 'object', value: 'fixture:' + path })
     },
     async stat(handle, relativePath) {
       const owner = handles.get(String(handle))
@@ -593,7 +593,7 @@ async function integrationSetup(options: {
     transport: transport.port,
     hostKeys: hostKeys.port,
     gate,
-    manifest: manifest(),
+    manifest: { ...manifest(), bindings: manifest().bindings.map(binding => ({ ...binding, primary: scope.key.primarySpelling })) },
     localIo: localIo.port,
   })
   const refreshed = await feature.refresh()

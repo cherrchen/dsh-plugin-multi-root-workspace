@@ -55,6 +55,7 @@ const changes = [
 const examples: Record<AuthorityOp, [object[], unknown[]]> = {
   refresh: [[{ origin }], [view]],
   list: [[{ origin }], [view]],
+  'remote-grants': [[{ origin }], [[{ key, environmentId: 'env', rootId: 'root', digest: hash, incarnation: 'inc', target: '/srv', actions: ['read'], state: 'registered' }]]],
   plan: [changes.map(change => ({ origin: 'selection' in change ? null : origin, change })),
     [{ id: 'plan', version, digest: hash, summary: ['confirm'] }]],
   confirm: [[{ plan: 'plan', interaction: 'interaction' }], ['approval']],

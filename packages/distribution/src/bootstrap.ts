@@ -534,6 +534,7 @@ export type ManagedHostChange = Readonly<{
 }>
 
 export type ManagedHost = Readonly<{
+  readonly authority?: AuthorityControlFacade
   readonly profile: Profile
   readonly hostKind: HostKind
   readonly binding: RunBinding
@@ -950,6 +951,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   }
 
   const hostObject: ManagedHost = {
+    ...(authority === undefined ? {} : { authority }),
     profile: options.profile,
     hostKind: options.hostKind,
     get binding() { return binding },

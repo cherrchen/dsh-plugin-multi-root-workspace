@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { createFileWindowsInitiatorStore } from '../../packages/distribution/src/internal/feature-adapters.ts'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -15,9 +16,9 @@ import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-roo
 import type { HostContribution, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import { mountDshNativeWorld, startLifecycleAuthority, type DshNativeWorld, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
 import { testScope } from '../support/execution-fixtures.ts'
-import { asId } from '../support/application-memory.ts'
+import { asId, memoryProfile } from '../support/application-memory.ts'
 
-const cleanup: string[] = []
+const cleanup: Array<() => void> = []
 const hosts: LifecycleAuthorityHost[] = []
 const worlds: DshNativeWorld[] = []
 const managedHosts: ManagedHost[] = []
@@ -44,6 +45,20 @@ function storeId(): StoreId {
 }
 
 describe('S6-5 unified composition over a real ManagedHost', () => {
+  it.skipIf(process.platform === 'win32')('serializes selection CAS across stores with a POSIX lease and reloads the winner', async () => {
+    const remoteStoreDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-cas-')))
+    cleanup.push(() => rmSync(remoteStoreDir, { recursive: true, force: true }))
+    const profile = memoryProfile()
+    const first = createFileWindowsInitiatorStore(remoteStoreDir, profile)
+    const second = createFileWindowsInitiatorStore(remoteStoreDir, profile)
+    const empty = must(await first.load())
+    const writes = await Promise.all([first.compareAndSwap(0, empty), second.compareAndSwap(0, empty)])
+    expect(writes.filter(result => result.ok)).toHaveLength(1)
+    expect(must(await first.load()).version).toBe(1)
+    expect(must(await second.load()).version).toBe(1)
+    expect(await first.compareAndSwap(0, empty)).toMatchObject({ ok: false, error: { code: 'revision-conflict' } })
+  })
+
   it('routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state', async () => {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
     cleanup.push(() => rmSync(base, { recursive: true, force: true }))
@@ -458,7 +473,6 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const env = {
       environmentId: 'env-a', platform: 'linux', account: 'alice', hostKey: HOST_KEY, namespace: 'ns-a',
       transport: 'sftp', helper: null, connection: { host: 'host-a.example', port: 22 },
-      exec: { shell: ['/bin/sh', '-c'], env: {}, maxTimeoutMs: 60_000, stdoutLimit: 256 * 1024, stderrLimit: 256 * 1024, terminateGraceMs: 500 },
       transfer: { maxBytes: 8 * 1024 * 1024, timeoutMs: 15_000 }, credentialIsolation: 'unattested',
     }
     const manifest = {
@@ -467,7 +481,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       environments: [env],
       bindings: [{
         primary: primary, environmentId: 'env-a', rootId: 'root-a', path: '/srv/root',
-        actions: ['read', 'write', 'exec'],
+        actions: ['read', 'write'],
         directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
         transfers: [{ direction: 'export', peer: { environmentId: 'local', rootId: 'primary' } }],
       }],
@@ -587,6 +601,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       desiredMode: 'native', effectiveMode: 'native',
       values: { remoteEnvironments: true, remoteRiskConfirmed: true, remoteMode: 'personal' },
     })
+    let confirmed = false
     const created = await createFeatureComposition({
       host: managed,
       sessions: () => [liveSession],
@@ -595,6 +610,8 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       release: '0.2.3-alpha.4',
       dataDirectory: featureData,
       remote: {
+        confirmBinding: async (origin, plan, record) => confirmed && origin.session === liveId
+          && plan.summary.includes('remote-bind') && record.rootId === 'root-a',
         manifest,
         transport,
         hostKeys,
@@ -622,12 +639,22 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const status = await call('remote', 'remote.status')
     expect(status.ok).toBe(true)
     if (status.ok) expect((status.value as { decision: { mounted: boolean; tools: readonly string[] } }).decision.mounted).toBe(true)
+    expect((await call('remote', 'remote.bind', {
+      environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
+    })).ok).toBe(false)
+    expect(must(await auth.facade.readRemoteGrants!(auth.origin, auth.budget))).toEqual([])
+    confirmed = true
     const bound = await call('remote', 'remote.bind', {
       environmentId: 'env-a', rootId: 'root-a', path: '/srv/root',
-      actions: ['read', 'write', 'exec'],
+      actions: ['read', 'write'],
       optIns: { directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path' },
     })
     expect(bound.ok, bound.ok ? '' : bound.error.message).toBe(true)
+    const origin = { session: liveId, epoch: liveEpoch, hostRun: auth.origin.hostRun }
+    const persisted = must(await auth.facade.readRemoteGrants!(origin, auth.budget))
+    expect(persisted).toMatchObject([{ key: auth.key, environmentId: 'env-a', rootId: 'root-a', state: 'registered' }])
+    const metadata = JSON.parse(readFileSync(join(remoteStoreDir, 'remote-settings.json'), 'utf8'))
+    expect(metadata.grants).toEqual([])
     const listing = await call('files', 'files.remote.list', { environmentId: 'env-a', rootId: 'root-a' })
     expect(listing.ok, listing.ok ? '' : listing.error.message).toBe(true)
     if (listing.ok) {
@@ -651,6 +678,11 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
         expect(new TextDecoder().decode(content.bytes)).toBe('remote content')
       }
     }
+    must(await call('remote', 'remote.revoke', { environmentId: 'env-a', rootId: 'root-a' }))
+    expect(must(await auth.facade.readRemoteGrants!(origin, auth.budget))).toMatchObject([{ state: 'revoked' }])
+    writeFileSync(join(remoteStoreDir, 'remote-settings.json'), JSON.stringify({ ...metadata, grants: [must(bound)] }))
+    expect((await call('files', 'files.remote.list', { environmentId: 'env-a', rootId: 'root-a' })).ok).toBe(false)
+    expect(must(await call('remote', 'remote.list'))).toMatchObject([{ state: 'revoked' }])
     await composition.dispose()
   }, 45_000)
 })

@@ -23,6 +23,7 @@ import type {
   Id,
   Opaque,
   OriginRef,
+  Profile,
   Result,
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -60,7 +61,7 @@ import type {
   RemoteHostKeyPort,
   RemoteLocalIoPort,
   RemoteLocalRootContext,
-  RemoteProcessExit,
+  RemoteSpawnRequest,
   RemoteSettingsStore,
   RemoteTransportCapabilities,
   RemoteSpawnHandle,
@@ -218,7 +219,7 @@ export function createUnavailableRemoteStore(): FeatureRemoteStore {
   }
 }
 
-/** Serialized atomic JSON store for remote connections, host keys and grants. */
+/** Non-authoritative metadata only. Never import grants from the candidate JSON store. */
 export function createFileRemoteStore(directory: string | undefined): FeatureRemoteStore {
   if (directory === undefined || directory.length === 0) return createUnavailableRemoteStore()
   const store: NodeAtomicJsonStore<unknown> = createNodeAtomicJsonStore<unknown>({
@@ -238,7 +239,7 @@ export function createFileRemoteStore(directory: string | undefined): FeatureRem
     if (!read.ok) return fail('storage-failed', `the remote metadata store could not be read: ${read.error.message}`)
     if (read.value === null) return ok(EMPTY_REMOTE_STATE)
     if (!isRemoteStateRecord(read.value)) return fail('storage-failed', 'the remote metadata store has an invalid shape')
-    return ok(read.value)
+    return ok({ ...read.value, grants: [] })
   }
   return {
     load: readState,
@@ -254,7 +255,8 @@ export function createFileRemoteStore(directory: string | undefined): FeatureRem
         }
         if (!mutated.ok) return mutated
         if (!isRemoteStateRecord(mutated.value)) return fail('storage-failed', 'the remote metadata mutation returned an invalid shape')
-        const written = await store.write(mutated.value)
+        if (mutated.value.grants.length !== 0) return fail('storage-failed', 'remote grants require Authority')
+        const written = await store.write({ ...mutated.value, grants: [] })
         if (!written.ok) return fail('storage-failed', `the remote metadata store could not be written: ${written.error.message}`)
         return ok(mutated.value)
       })
@@ -293,7 +295,21 @@ export function createOpenSshHostKeyPort(ssh: OpenSshPort): RemoteHostKeyPort {
   }
 }
 
+// Supplied only by the Host that owns the live, pinned DSH helper.
+// No second SSH process may be started from the SFTP connection.
+export type BoundHelper = Readonly<{
+  generation: string
+  currentGeneration(): string
+  digest: Hash
+  protocol: number
+  probe(path: string, budget: Budget): Promise<Result<{ kind: 'object'; value: string }>>
+  confine(argv: readonly string[], policy: { mode: 'workspace-write'; workspaceRoot: string; sessionId: string }, signal: AbortSignal): Promise<{ enforcement: string; argv: readonly string[] }>
+  spawn(request: RemoteSpawnRequest, budget: Budget): Result<RemoteSpawnHandle>
+  dispose(): Promise<void>
+}>
+
 export type OpenSshTransportOptions = Readonly<{
+  openHelper?: (endpoint: RemoteTransportEndpoint, budget: Budget) => Promise<Result<BoundHelper>>
   ssh: OpenSshPort
   resolveConnection?: (environmentId: string) => Promise<RemoteConnectionRecord | undefined> | RemoteConnectionRecord | undefined
   identityFileFor?: (connection: RemoteConnectionRecord) => string | undefined
@@ -305,6 +321,12 @@ type PendingStage = { chunks: Uint8Array[] }
 export function createOpenSshTransportPort(options: OpenSshTransportOptions): RemoteTransportPort & Readonly<{ dispose(): Promise<void> }> {
   const { ssh } = options
   const handles = new Map<Opaque, OpenSshHandle>()
+  const helpers = new Map<Opaque, { session: BoundHelper; endpoint: RemoteTransportEndpoint }>()
+  const release = async (raw: OpenSshHandle): Promise<void> => {
+    const helper = helpers.get(raw.handle)
+    helpers.delete(raw.handle)
+    try { await helper?.session.dispose() } finally { await raw.dispose() }
+  }
   const stages = new Map<string, PendingStage>()
 
   const lookup = (handle: Opaque): OpenSshHandle | undefined => handles.get(handle)
@@ -314,7 +336,12 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     try {
       connection = options.resolveConnection === undefined ? undefined : await options.resolveConnection(endpoint.environmentId)
     } catch {
-      connection = undefined
+      return fail('connection-failed', 'the SSH connection could not be resolved')
+    }
+    if (options.resolveConnection && (!connection || connection.connectionId !== endpoint.connectionId
+      || connection.environmentId !== endpoint.environmentId || connection.host !== endpoint.host
+      || connection.port !== endpoint.port || connection.hostKeyFingerprint !== endpoint.hostKey)) {
+      return fail('endpoint-withheld', 'the SSH connection identity changed')
     }
     const identityFile = connection === undefined || options.identityFileFor === undefined
       ? undefined
@@ -338,31 +365,53 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     async capabilities() {
       const raw = await ssh.capabilities()
       if (!raw.ok) return raw
-      return ok({ ...raw.value } as unknown as RemoteTransportCapabilities)
+      return ok({ ...raw.value, exec: options.openHelper !== undefined } as RemoteTransportCapabilities)
     },
     async pinHost(request, budget) {
       const result = await ssh.pinHost({ host: request.host, port: request.port }, budget)
       return result.ok ? ok(result.value.map(hostKeyCandidate)) : result
     },
     async open(endpoint, budget) {
+      if (endpoint.helper && !options.openHelper) return fail('capability-missing', 'the protected SSH helper is unavailable')
       const opened = await mapOpen(endpoint, budget)
       if (!opened.ok) return opened
       const raw = opened.value
+      if (endpoint.helper) {
+        try {
+          const result = await options.openHelper!(endpoint, budget)
+          if (!result.ok || result.value.digest !== endpoint.helper.sha256 || result.value.protocol !== endpoint.helper.protocol
+            || !result.value.generation || result.value.generation !== result.value.currentGeneration()) {
+            if (result.ok) await result.value.dispose()
+            await raw.dispose()
+            return fail('endpoint-withheld', 'the SSH helper identity is unavailable')
+          }
+          helpers.set(raw.handle, { session: result.value, endpoint })
+        } catch {
+          await raw.dispose()
+          return fail('connection-failed', 'the SSH helper could not be opened')
+        }
+      }
       handles.set(raw.handle, raw)
       return ok({
         handle: raw.handle,
+        canPublishNew: raw.canPublishNew === true,
         async dispose(): Promise<void> {
           const current = handles.get(raw.handle)
           if (current === undefined) return
           handles.delete(raw.handle)
-          await current.dispose()
+          await release(current)
         },
       })
     },
     async probe(handle, path, budget) {
       const raw = lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const bound = helpers.get(handle)
+      if (bound && (bound.endpoint.path !== path || bound.session.generation !== bound.session.currentGeneration())) {
+        return fail('endpoint-withheld', 'the SSH helper generation changed')
+      }
       const result = await ssh.probe(raw.handle, path, budget)
+      if (bound && result.ok) return bound.session.probe(path, budget)
       return result.ok && (result.value.kind === 'object' || result.value.kind === 'path')
         ? ok({ kind: result.value.kind, value: result.value.value })
         : result.ok ? fail('connection-failed', 'the SSH probe returned an invalid target') : result
@@ -455,69 +504,26 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     async spawnBound(handle, request, budget) {
       const raw = lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
-      const listeners = new Set<(stream: 'stdout' | 'stderr', chunk: Uint8Array) => void>()
-      const backlog: Array<{ stream: 'stdout' | 'stderr'; chunk: Uint8Array }> = []
-      let closed = false
-      const onOutput = (stream: 'stdout' | 'stderr', chunk: Uint8Array): void => {
-        if (listeners.size === 0) {
-          if (backlog.length < 128) backlog.push({ stream, chunk: new Uint8Array(chunk) })
-          return
-        }
-        for (const listener of [...listeners]) {
-          try { listener(stream, chunk) } catch { /* listener isolated */ }
-        }
+      const bound = helpers.get(handle)
+      if (!bound) return fail('capability-missing', 'remote execution requires a confined helper')
+      const { endpoint, session } = bound
+      const valid = () => helpers.get(handle) === bound && session.currentGeneration() === session.generation
+        && endpoint.environmentId === request.environmentId && endpoint.rootId === request.rootId
+        && endpoint.configVersion === request.configVersion
+      if (!valid()) return fail('admission-changed', 'the SSH helper generation changed')
+      const confined = await session.confine(request.argv, {
+        mode: 'workspace-write', workspaceRoot: endpoint.path, sessionId: endpoint.origin.session,
+      }, budget.signal)
+      if (confined.enforcement !== 'full' || !confined.argv.length) return fail('capability-missing', 'full remote confinement is required')
+      if (request.cwdRelative) {
+        const cwd = await ssh.probe(handle, request.cwdRelative, budget)
+        const expected = (endpoint.path === '/' ? '' : endpoint.path) + '/' + request.cwdRelative
+        if (!cwd.ok || cwd.value.value !== expected) return fail('invalid-path', 'the command directory is unavailable')
       }
-      const spawned = await ssh.spawnBound(raw.handle, {
-        argv: request.argv,
-        limits: { timeoutMs: request.timeoutMs },
-        ...(request.cwdRelative.length > 0 ? { cwdRelative: request.cwdRelative } : {}),
-        onOutput,
-      }, budget)
-      if (!spawned.ok) return spawned
-      const processId = spawned.value
-      const exited = (async (): Promise<Result<RemoteProcessExit>> => {
-        const result = await ssh.waitBound(processId)
-        if (!result.ok) return result
-        return ok({ exitCode: result.value.exitCode, signal: result.value.signal })
-      })()
-      const handleOut: RemoteSpawnHandle = {
-        callId: request.callId,
-        reconcileId: randomUUID() as Id,
-        started: Promise.resolve(ok(true)),
-        exited,
-        onOutput(listener) {
-          listeners.add(listener)
-          while (backlog.length > 0) {
-            const item = backlog.shift()!
-            try { listener(item.stream, item.chunk) } catch { /* listener isolated */ }
-          }
-          return () => { listeners.delete(listener) }
-        },
-        terminate() {
-          void ssh.terminateBound(processId).catch(() => undefined)
-        },
-        async waitForExit(timeoutMs: number): Promise<boolean> {
-          if (closed) return true
-          return await new Promise<boolean>(resolve => {
-            let settled = false
-            const done = (value: boolean): void => {
-              if (settled) return
-              settled = true
-              clearTimeout(timer)
-              resolve(value)
-            }
-            const timer = setTimeout(() => done(false), Math.max(0, timeoutMs))
-            timer.unref?.()
-            exited.then(() => { closed = true; done(true) }, () => done(false))
-          })
-        },
-        async dispose(): Promise<void> {
-          if (!closed) {
-            await ssh.terminateBound(processId).catch(() => undefined)
-          }
-        },
-      }
-      return ok(handleOut)
+      if (!valid()) return fail('admission-changed', 'the SSH helper generation changed')
+      if (budget.signal.aborted) return fail('cancelled', 'the command was cancelled')
+      if (!(performance.now() < budget.deadlineMonoMs)) return fail('timeout', 'the command deadline elapsed')
+      return session.spawn({ ...request, argv: confined.argv }, budget)
     },
     async close(handle) {
       const raw = handles.get(handle)
@@ -526,12 +532,12 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       for (const key of [...stages.keys()]) {
         if (key.startsWith(`${raw.handle}\u0000`)) stages.delete(key)
       }
-      await raw.dispose()
+      await release(raw)
     },
     async dispose(): Promise<void> {
       for (const key of [...stages.keys()]) stages.delete(key)
       for (const raw of [...handles.values()]) {
-        try { await raw.dispose() } catch { /* fixed cleanup */ }
+        try { await release(raw) } catch { /* fixed cleanup */ }
       }
       handles.clear()
       await ssh.dispose()
@@ -1345,12 +1351,11 @@ function isWindowsInitiatorState(value: unknown): value is WindowsInitiatorState
 }
 
 /** Atomic, serialized compare-and-swap store for the Windows initiator selection. */
-export function createFileWindowsInitiatorStore(directory: string | undefined): WindowsInitiatorStore {
+export function createFileWindowsInitiatorStore(directory: string | undefined, profile: Profile): WindowsInitiatorStore {
   const store = directory === undefined || directory.length === 0
     ? undefined
     : createNodeAtomicJsonStore<unknown>({ directory, name: 'windows-initiator.json', mode: 0o600, maxBytes: 512 * 1024 })
   let state: WindowsInitiatorState = initialWindowsInitiatorState()
-  let loaded = false
   let tail: Promise<void> = Promise.resolve()
   const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
     const run = tail.then(task, task)
@@ -1359,7 +1364,6 @@ export function createFileWindowsInitiatorStore(directory: string | undefined): 
   }
   const loadState = async (): Promise<Result<WindowsInitiatorState>> => {
     if (store === undefined) return ok(state)
-    if (loaded) return ok(state)
     const read = await store.read()
     if (!read.ok) return fail('storage-failed', `the Windows initiator store could not be read: ${read.error.message}`)
     if (read.value === null) {
@@ -1369,7 +1373,6 @@ export function createFileWindowsInitiatorStore(directory: string | undefined): 
     } else {
       state = read.value
     }
-    loaded = true
     return ok(state)
   }
   return {
@@ -1377,7 +1380,7 @@ export function createFileWindowsInitiatorStore(directory: string | undefined): 
       return await enqueue(async () => await loadState())
     },
     async compareAndSwap(expectedVersion, next) {
-      return await enqueue(async () => {
+      const update = async (): Promise<Result<WindowsInitiatorState>> => {
         const current = await loadState()
         if (!current.ok) return current
         if (current.value.version !== expectedVersion) return fail('revision-conflict', 'the Windows initiator selection changed')
@@ -1389,7 +1392,8 @@ export function createFileWindowsInitiatorStore(directory: string | undefined): 
         }
         state = stored
         return ok(stored)
-      })
+      }
+      return enqueue(() => store ? store.withExclusiveLock(profile, update) : update())
     },
   }
 }

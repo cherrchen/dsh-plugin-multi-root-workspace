@@ -404,6 +404,7 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
     const noHardlinkOpen = await noHardlinkPort.open({ host: '127.0.0.1', port: 2223 })
     expect(noHardlinkOpen.ok).toBe(true)
     if (!noHardlinkOpen.ok) return
+    expect(noHardlinkOpen.value.canPublishNew).toBe(false)
     try {
       const target = join(noHardlinkRoot, 'unsupported.txt')
       const stage = await noHardlinkPort.writeStage(noHardlinkOpen.value, target, Buffer.from('nope'))
@@ -461,6 +462,7 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
         })
       }
       if (process.platform !== 'win32') {
+        expect(await port.probe(handle, 'inside.txt')).toMatchObject({ ok: false, error: { code: 'invalid-content' } })
         expect((await port.list(handle, '')).ok).toBe(true)
         expect((await port.list(handle, '/')).ok).toBe(true)
         expect((await port.list(handle, 'nested')).ok).toBe(true)
@@ -472,6 +474,12 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
         expect(await port.stat(handle, bad), bad).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
       }
       if (symlinkAvailable && process.platform !== 'win32') {
+        const redirected = await port.open({ host: '127.0.0.1', port: 2226, remoteRoot: join(fsRoot, 'escape') })
+        expect(redirected.ok).toBe(true)
+        if (redirected.ok) {
+          expect(await port.probe(redirected.value, '')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
+          await redirected.value.dispose()
+        }
         expect(await port.stat(handle, 'escape/secret.txt')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
         expect(await port.stat(handle, 'escape/missing.txt')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
         expect(await port.readStream(handle, 'escape/secret.txt', 1024)).toMatchObject({ ok: false, error: { code: 'invalid-path' } })

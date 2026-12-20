@@ -11,6 +11,7 @@
 
 import {
   reservedRootBoundary,
+  workspaceKeyEquals,
   validateRelativeComponents,
   type ClassifiedRoot,
   type RootState,
@@ -35,6 +36,7 @@ import type {
   Origin,
   Profile,
   RegistryTransaction,
+  RemoteGrantRecord,
   Relative,
   Result,
   ResumeRequest,
@@ -738,6 +740,7 @@ export function admissionSnapshotDigest(input: AdmissionSnapshotInput): Hash {
 
 /** Input for one ordered admission decision. */
 export type AdmitEvaluation = {
+  remoteGrants?: readonly RemoteGrantRecord[]
   invocation: Invocation
   origin: Origin
   key: Key
@@ -768,7 +771,24 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
   if (invocation.kind === '') return fail('invalid-ref', 'the invocation kind must be non-empty')
   if (invocation.tool === '') return fail('invalid-ref', 'the invocation tool must be non-empty')
   if (invocation.env.kind === 'ssh') {
-    return fail('capability-unsupported', 'remote SSH execution environments are not available in the S6-2 Authority')
+    const env = invocation.env
+    const action = invocation.tool === 'remote_bash' && invocation.kind === 'execute' ? 'exec'
+      : invocation.tool === 'remote_copy' && invocation.kind === 'transfer' ? 'write'
+        : invocation.tool === 'remote_copy' && invocation.kind === 'read' ? 'read' : undefined
+    if (action === undefined || invocation.targets.length || !input.remoteGrants) {
+      return fail('capability-unsupported', 'unsupported SSH invocation')
+    }
+    const row = input.remoteGrants.find(item => workspaceKeyEquals(item.key, key) && item.environmentId === env.environment
+      && item.digest === env.binding && item.state === 'registered' && item.actions.includes(action))
+    if (!row || !row.target.startsWith('binding-v1:')) return fail('admission-denied', 'the remote grant is unavailable')
+    try {
+      const target: unknown = JSON.parse(row.target.slice('binding-v1:'.length))
+      if (typeof target !== 'object' || target === null || !('deployment' in target) || target.deployment !== env.deployment) {
+        return fail('admission-denied', 'the remote deployment changed')
+      }
+    } catch {
+      return fail('admission-denied', 'invalid remote grant')
+    }
   }
   for (let index = 0; index < invocation.targets.length; index += 1) {
     const target = invocation.targets[index]!

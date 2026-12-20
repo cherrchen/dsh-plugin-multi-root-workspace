@@ -274,6 +274,7 @@ type DraftOutcome = {
 }
 
 type MutationPlan =
+  | import('@dsh-plugin-multi-root-workspace/application/ports').RemoteSelection
   | { kind: 'migrate'; seal: (tx: RegistryTransaction, plan: Id, digest: Hash) => Result<{ summary: readonly string[] }> }
   | {
     readonly kind: 'add'
@@ -546,7 +547,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return ok(true)
   }
 
-  function fetchSnapshot(): Result<{ meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
+  function fetchSnapshot(): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
     const store = o.store
     const lease = o.lease
     if (store === null || lease === null || o.reconstruction === null) {
@@ -559,7 +560,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (meta.gen !== o.generation) return fail('authority-changed', 'the Store generation changed')
     if (meta.bindingEpoch !== o.profile.bindingEpoch) return fail('binding-stale', 'the Store binding epoch does not match this Profile')
     if (meta.phase !== 'live') return fail('store-unavailable', 'the Store is not live')
-    return ok({ meta, aggregates: snapshot.value.aggregates, hostRuns: snapshot.value.hostRuns })
+    return ok({ meta, remoteGrants: snapshot.value.remoteGrants, aggregates: snapshot.value.aggregates, hostRuns: snapshot.value.hostRuns })
   }
 
   function currentRevision(): U64 {
@@ -1006,10 +1007,19 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         })
       }
       case 'remote-bind': {
-        return fail(
-          'capability-unsupported',
-          'remote binding is not implemented in the S6-2 Authority',
-        )
+        const selected = resolveConnectionReference(connection, 'selection', o.selections, change.selection)
+        if (!selected.ok) return selected
+        const planned = selected.value
+        if (planned.kind !== 'remote-bind' || !sameOriginRef(planned.origin, input.origin)
+          || !workspaceKeyEquals(planned.record.key, key)) return fail('invalid-ref', 'remote binding belongs to another origin')
+        const boundary = sha256Hex(canonicalJson(planned))
+        const { environmentId, rootId, state, actions } = planned.record
+        return ok({
+          planned, target: change.selection, beforeAccess: null, afterAccess: null,
+          anchor: boundary, selectionBoundary: boundary, observations,
+          summary: ['remote-bind', key.primarySpelling, environmentId, rootId, state, ...actions],
+          consequences: ['replace the selected remote binding for this workspace'],
+        })
       }
     }
   }
@@ -1138,7 +1148,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!normalized.ok) return normalized
     const bound: BoundSelection = normalized.value.kind === 'restore'
       ? { kind: 'restore', members: normalized.value.canonical.members.map(item => ({ member: item.member, access: item.access })) }
-      : { kind: 'migrate', op: normalized.value.op, sourceDigest: normalized.value.sourceDigest }
+      : normalized.value
     const ref = o.selections.bind(bound, 'selection')
     rememberReference(connection, 'selection', ref)
     return ok(ref)
@@ -1167,6 +1177,21 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     registerInteraction(connection, interaction, planId, record.plan.digest, record.expiresAtMs, nowMs)
     record.interaction = interaction
     return ok(interaction)
+  }
+
+  async function readRemoteGrants(connection: ConnectionState, ref: OriginRef, b: Budget): Promise<Result<readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]>> {
+    const live = resolveLiveOrigin(connection, ref)
+    if (!live.ok) return live
+    const key = keyOfOrigin(live.value)
+    return runQueued([key], async () => {
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      const current = resolveLiveOrigin(connection, ref)
+      if (!current.ok || current.value !== live.value) return fail('session-stale', 'remote origin changed')
+      const snapshot = fetchSnapshot()
+      if (!snapshot.ok) return snapshot
+      return ok(snapshot.value.remoteGrants.filter(row => workspaceKeyEquals(row.key, key)))
+    })
   }
 
   async function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>> {
@@ -1228,6 +1253,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return fail('session-stale', 'the plan origin hint does not match the change origin')
       }
       originResult = resolveLiveOrigin(connection, change.origin)
+    } else if (change.kind === 'remote-bind') {
+      const selected = resolveConnectionReference(connection, 'selection', o.selections, change.selection)
+      if (!selected.ok) return selected
+      if (selected.value.kind !== 'remote-bind' || (originHint !== null && !sameOriginRef(originHint, selected.value.origin))) {
+        return fail('invalid-ref', 'remote binding requires its live session')
+      }
+      originResult = resolveLiveOrigin(connection, selected.value.origin)
     } else if (originHint !== null) {
       originResult = resolveLiveOrigin(connection, originHint)
     } else {
@@ -1412,6 +1444,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const availabilityOf = (memberId: Id): U64 => reconstruction.availability.get(grantKeyId(key, memberId)) ?? ZERO_U64
     const planned = built.planned
     switch (planned.kind) {
+      case 'remote-bind': return ok(planned)
       case 'fork':
       case 'rebind':
         return fail('plan-mismatch', 'Profile operation lost its transaction context')
@@ -1528,6 +1561,19 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       .map(aggregate => aggregate.aggregate)
     const classified = classifyFor(decorated, key, observations)
     switch (mutation.kind) {
+      case 'remote-bind': {
+        const next = mutation.record
+        const current = tx.readRemoteGrants(key).find(row => row.environmentId === next.environmentId && row.rootId === next.rootId)
+        if ((current?.digest ?? null) !== mutation.expected || !workspaceKeyEquals(next.key, key)) {
+          return fail('plan-mismatch', 'the remote binding changed before commit')
+        }
+        if (current?.incarnation === next.incarnation && next.state === 'registered') {
+          return fail('plan-mismatch', 'a new remote authorization needs a new incarnation')
+        }
+        tx.ensureWorkspace(key)
+        tx.putRemoteGrant(next)
+        return ok({ summary: ['remote-bind', next.environmentId, next.rootId, next.state] })
+      }
       case 'add': {
         const checked = validateAddAgainstState(key, mutation.anchor.canonical, aggregates, classified)
         if (!checked.ok) return checked
@@ -2180,6 +2226,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       const barriers = activeBarriersFor(o.barriers, [key])
       const admission = evaluateAdmission({
+        remoteGrants: snapshot.value.remoteGrants,
         invocation,
         origin,
         key,
@@ -2232,6 +2279,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
         return dispatched(await doReadView(connection, origin.value, b), value => value)
       }
+      case 'remote-grants': return dispatched(await readRemoteGrants(connection, request.origin, b), value => value)
       case 'list': {
         const origin = resolveLiveOrigin(connection, request.origin)
         if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
@@ -2563,6 +2611,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     cancel: (original: Id, b: Budget) => doCancel(o.selfConnection, original, b),
     bindCandidate: (path: string, b: Budget) => Promise.resolve(doBindCandidate(o.selfConnection, path, b)),
     bindEdit: (edit: RootEdit, b: Budget) => Promise.resolve(doBindEdit(o.selfConnection, edit, b)),
+    readRemoteGrants: (origin, b) => readRemoteGrants(o.selfConnection, origin, b),
     bindSelection: (selection: BoundSelection, b: Budget) => Promise.resolve(doBindSelection(o.selfConnection, selection, b)),
     bindInteraction: (planId: Id, b: Budget) => Promise.resolve(doBindInteraction(o.selfConnection, planId, b)),
     bindOrigin: (origin: Origin, b: Budget) => Promise.resolve(doBindOrigin(o.selfConnection, origin, b)),

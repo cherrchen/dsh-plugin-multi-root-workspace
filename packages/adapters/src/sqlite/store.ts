@@ -1318,7 +1318,7 @@ class RegistryTransactionImpl implements RegistryTransaction {
     )
     if (existingRemote !== null
       && (existingRemote['s'] !== this.store
-        || existingRemote['p'] !== encoded.p
+        || decodedPath(existingRemote['p'], 'remote grant workspace spelling') !== encoded.key.primarySpelling
         || existingRemote['env'] !== encoded.environmentId
         || existingRemote['rid'] !== encoded.rootId)) {
       invariant(`remote grant incarnation ${encoded.incarnation} is already used by another remote grant`)

@@ -197,6 +197,7 @@ export interface OpenSshHandle extends Owned {
   readonly handle: Opaque
   readonly host: string
   readonly port: number
+  readonly canPublishNew: boolean
   readonly remoteRoot?: string
 }
 
@@ -545,6 +546,9 @@ async function canonicalRemoteRoot(internal: InternalHandle, budget?: Budget): P
     const resolved = await internal.session.realpath(internal.remoteRoot, budget)
     const canonical = normalizeCanonicalServerPath(resolved)
     if (!canonical.ok) return canonical
+    if (canonical.value !== internal.remoteRoot) {
+      return fail('invalid-path', 'the registered remote root has been redirected')
+    }
     return ok(canonical.value)
   } catch (error) {
     return failureFrom(error, 'io-error', 'the remote root could not be resolved')
@@ -676,6 +680,7 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
 
   const makeHandle = (internal: InternalHandle): OpenSshHandle => ({
     handle: internal.id,
+    canPublishNew: internal.session.hasHardlink(),
     host: internal.config.host,
     port: internal.config.port,
     ...(internal.remoteRoot === undefined ? {} : { remoteRoot: internal.remoteRoot }),
@@ -814,11 +819,8 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
       if (!resolved.ok) return resolved
       try {
         const attrs = await internal.session.lstat(resolved.value, budget)
-        if (!attrsIsRegularFile(attrs) && !attrsIsDirectory(attrs)) {
-          return fail('invalid-content', 'the SFTP probe target is not a regular file or directory')
-        }
-        const value = typeof path === 'string' ? path : resolved.value
-        return ok({ kind: 'path', value })
+        if (!attrsIsDirectory(attrs)) return fail('invalid-content', 'the SFTP probe target is not a directory')
+        return ok({ kind: 'path', value: resolved.value })
       } catch (error) {
         return failureFrom(error, 'connection-failed', 'the SFTP probe failed')
       }
@@ -1113,6 +1115,9 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
       }
       const command = buildRemoteCommand(checkedArgv.value, commandRoot)
       if (!command.ok) return command
+      const finalDenial = budgetDenial(budget, 'SSH spawn')
+      if (finalDenial !== undefined) return finalDenial
+      if (!internal.open) return fail('connection-lost', 'the SSH handle is not open')
       const args = [...(options.sshPrefixArgs ?? []), ...internal.config.baseArgs, internal.config.destination, command.value]
       let child: ChildProcessByStdio<null, Readable, Readable>
       try {
@@ -1271,7 +1276,7 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
           host,
           port: portNumber,
           ...(options.commandRunner === undefined ? {} : { runner: options.commandRunner }),
-          ...(options.sshKeyscanBinary === undefined ? {} : { sshkeyscanBinary: options.sshKeyscanBinary }),
+          ...(options.sshKeyscanBinary === undefined ? {} : { sshKeyscanBinary: options.sshKeyscanBinary }),
           ...(fourth === undefined ? {} : { signal: fourth.signal }),
         })
         if (!scanned.ok) return scanned

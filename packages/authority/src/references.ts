@@ -50,6 +50,7 @@ export type PlannedAnchor = {
 
 /** Concrete mutation plan resolved from a change and its bound references. */
 export type PlannedChange =
+  | import('@dsh-plugin-multi-root-workspace/application/ports').RemoteSelection
   | { readonly kind: 'migrate'; readonly op: Id; readonly sourceDigest: Hash; readonly boundary: Hash }
   | { readonly kind: 'fork' | 'rebind'; readonly op: Id; readonly boundary: Hash }
   | { readonly kind: 'add'; readonly candidatePath: string; readonly access: Access; readonly anchor: PlannedAnchor; readonly revive: Id | null }
@@ -468,6 +469,9 @@ export function clonePlan(plan: Plan): Plan {
 export function cloneBoundSelection(selection: BoundSelection): BoundSelection {
   if (selection.kind === 'restore') {
     return { kind: 'restore', members: selection.members.map(item => ({ member: item.member, access: item.access })) }
+  }
+  if (selection.kind === 'remote-bind') {
+    return { ...selection, origin: { ...selection.origin }, record: { ...selection.record, key: { ...selection.record.key }, actions: [...selection.record.actions] } }
   }
   return { kind: 'migrate', op: selection.op, sourceDigest: selection.sourceDigest }
 }

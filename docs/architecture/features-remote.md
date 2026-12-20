@@ -11,7 +11,7 @@ date: 2026-12-20
 
 ## 职责与边界
 
-本页描述 S6-5 在私有包中实现的六个业务入口及其真实装配：Files/Search/Preview、Agent Context/Instructions/Skills/LSP、Worktree、Auto Review、OPS Compatibility、SSH 个人模式与 Windows 发起端。设计输入为冻结目标 [`features-v1`](../target/architecture/features-v1.md)、[`integration-v1`](../target/architecture/integration-v1.md)、[`ports-v1`](../target/architecture/ports-v1.md)、[`operations-v1`](../target/architecture/operations-v1.md)、[`operation-capabilities-v1`](../target/architecture/operation-capabilities-v1.md)、[`capabilities-v1`](../target/architecture/capabilities-v1.md)、[`lifecycle-v1`](../target/architecture/lifecycle-v1.md)、[`activation-v1`](../target/architecture/activation-v1.md)、[`hosts-v1`](../target/architecture/hosts-v1.md)、[`execution-v1`](../target/architecture/execution-v1.md) 与 [`core-v1`](../target/architecture/core-v1.md)。
+本页描述 S6-5 在私有包中实现的六个业务入口及其当前装配边界：Files/Search/Preview、Agent Context/Instructions/Skills/LSP、Worktree、Auto Review、OPS Compatibility、SSH 个人模式与 Windows 发起端。设计输入为冻结目标 [`features-v1`](../target/architecture/features-v1.md)、[`integration-v1`](../target/architecture/integration-v1.md)、[`ports-v1`](../target/architecture/ports-v1.md)、[`operations-v1`](../target/architecture/operations-v1.md)、[`operation-capabilities-v1`](../target/architecture/operation-capabilities-v1.md)、[`capabilities-v1`](../target/architecture/capabilities-v1.md)、[`lifecycle-v1`](../target/architecture/lifecycle-v1.md)、[`activation-v1`](../target/architecture/activation-v1.md)、[`hosts-v1`](../target/architecture/hosts-v1.md)、[`execution-v1`](../target/architecture/execution-v1.md) 与 [`core-v1`](../target/architecture/core-v1.md)。
 
 - 六个功能入口位于 `packages/features/src/`，只通过冻结的 `./files`、`./context`、`./worktrees`、`./review`、`./ops`、`./remote` exports 暴露；features 子域不互相导入实现，只依赖 `application`/`domain` 公共面与注入端口。
 - 真实 Node I/O 留在 `packages/adapters`：`platform/feature-fs.ts`、`git.ts`、`ssh.ts`、`internal/ssh-*.ts`、`internal/git-layout.ts`、`internal/windows-initiator-ports.ts`。`packages/distribution` 是唯一生产组合根，Host 只做活 Session 绑定、协议转换和视图贡献。
@@ -55,14 +55,16 @@ Host panel feature request (feature, endpoint, sessionId, body)
 - Files 使用注入的 `LocalFilesPort`、`RemoteFilesIoPort`、`RemoteFilesAuthorizationPort` 与 `ViewerCandidatesPort`；远端 Files 授权由 Remote feature 的 grant/opt-ins/端能力独立确认，并通过组合根桥接器把授权令牌、grant 元数据和 SSH transport 接线，不建立第二授权数据源。下载传输按 `transferId` 与完整会话/根/授权/相对路径绑定，逐块重新校验当前 `filesEndpoint`；取消经 `gate.run`，完成或取消即清理流句柄和定时器。预览资源是不可伪造的随机 opaque resource id，只读、独立于 read/directoryListing 权限，不转换为本地路径，也不建立第二套 viewer；撤权、换根、incarnation 改变、关闭或超时后旧资源永久过期，`disposePreview` 必须携带具体资源并仅清理当前会话拥有的记录。
 - 远端到本地/本地到远端复制在 feature 层校验 `sessionMode`、工具只读上限、`deniedRoots` 与 `protectedHome` 的目标边界，并向真实本地适配器传递根上下文；适配器再做 canonical 根约束、符号链接逃逸拒绝与边界复核。SSH 适配器对带 `remoteRoot` 的句柄强制词法及 SFTP `realpath` 包含检查，下载默认上限为 16 MiB，能力标志由适配器显式声明，组合根不合成。Windows 发起端把待确认选择绑定到 `{session, epoch, hostRun}`，只向所属 live origin 显示和确认；所有 Windows Host 路由经 `gate.run`。
 - Worktree 侧车仅保存插件拥有的跟踪记录；Registry 变更经 Application 根管理用例、Authority 提议/信任交互/提交单一写路径；非插件拥有、A 类、路径身份变化或缺失不可证明的状态拒绝清理。`confirmMissing` 适配器校验清理身份格式并把 canonical 路径与 proof 传给 Git 适配器；真实 Git 元数据适配器不启动 Git 子进程，测试仅在夹具构建阶段使用 Git。
-- Remote 挂载要求 `enabled`、风险确认、精确 SSH/DSH 版本后缀、平台/包、provider brand、控制面就绪、部署验证全部满足；Windows 发起端从真实 System32 OpenSSH 与 WSL 分布探测（拒绝符号链接伪装的固定路径），服务端端口生成 pins/treeDigest/proof，客户端不能提交 pins。WSL 能力在未确认/不支持/非 Windows 时显式 deferred，不回退到另一后端。面板 `remote.manage` 路由始终拒绝，Settings 受保护通道的管理解析只由宿主侧适配器调用，面板会话不能自行伪造 `channel/protected` 标记。
+- 生产组合根通过 Authority 读取活 origin 所属工作区的 SQLite `remote_grant`。注册操作须由受信 Host 对具体计划和绑定返回确认，缺失或拒绝确认不能新增授权。提交经 `remote-bind` 计划、一次性批准和事务内摘要比较，撤销与暂扣也经同一写路径。表结构见[冻结存储设计](../target/architecture/storage-v1.md)。`binding-v1:` 目标包含路径、端点证明、独立动作选项、连接摘要和部署版本。旧候选 JSON 的 grants 不参与授权，缺少绑定证明的旧目标须重新确认。连接与主机密钥元数据仍走受保护设置，普通面板不能调用 `remote.manage`。
+- Remote 挂载先检查启用、风险确认、精确版本、平台、包、品牌、控制面和部署声明。实际执行另需 Host 提供受保护的 Helper 会话，核验协议、摘要、工作目录、代次和完整沙箱限制后才能在该会话启动。SFTP 不能执行命令。Windows B 检查固定 OpenSSH 与 Helper，C 依赖受信 WSL2 部署验证器。选择文件在独占租约内重读版本再更新。缺少证明时拒绝相应路径。
+- 当前私有包缺少上述确认、Helper 和 WSL2 验证端口的完整生产实现，Windows 活动代次与实际传输的绑定仍待验证。挂载决策或测试注入成功不能证明真实部署、切换或执行成功。详见[独立复审](../reviews/2026-12-20-stage-6-features-remote-acceptance.md)。
 - Auto Review 默认关闭、仅精确联合发布与 fork gate/loader 满足时启用；关闭或失败释放 owner，不改写 OPS/Worktree/Remote 状态或设置。OPS 仅显式 `opsCompatibility=true` 且 `0.2.*` + 现代 Settings 时启用，其守卫不改写 S6-3/S6-4 原生围栏。
 
 ## 失败与安全边界
 
 - 会话替换、Host 销毁、Provider 撤换、Registry 撤权/换根、远端 grant 撤权/租约变化、OPS 代次变化或异步等待期间 incarnation 变化时，迟到结果丢弃或资源过期；拒绝路径不产生文件、网络或工具副作用。本地原子/无覆盖写入在取消或错误后关闭句柄并清理临时/部分文件。Worktree 与 Review 的迟到回调在交付前复核当前 scope；Remote 授权列表/撤销与 Windows 选择确认均要求活 origin 准入。
 - 所有外部错误映射到固定词表，不泄漏原始 SSH stderr、凭据、路径凭据或内部诊断；错误分类区分权限/撤销终止类与连接/超时/取消等非终止类。
-- Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 阶段退出与证据登记保持 `NOT_RUN` / `certification: false`；S6-6 的 41 条后续映射继续 pending。
+- Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 本地阶段退出结果与正式验收分开记录，保持 `certification: false`；S6-6 的 41 条后续映射继续 pending。
 
 ## 兼容性与限制
 

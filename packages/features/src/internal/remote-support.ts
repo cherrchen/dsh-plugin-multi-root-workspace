@@ -902,6 +902,12 @@ function parseEnvironment(raw: unknown): Result<RemoteEnvironment> {
   if (!connection.ok) return manifestFail('environment connection is invalid')
   const exec = raw.exec === undefined ? ok(undefined) : parseExecSpec(raw.exec)
   if (!exec.ok) return exec
+  if (raw.transport === 'helper') {
+    if (!helper.value || !connection.value.nodePath || !connection.value.helperPath) return manifestFail('the helper identity and paths are required')
+    if (exec.value && !exec.value.shell[0]?.startsWith('/')) return manifestFail('the remote shell must be absolute')
+  } else if (helper.value !== null || exec.value !== undefined) {
+    return manifestFail('SFTP cannot provide a helper or execute commands')
+  }
   const transfer = raw.transfer === undefined ? ok(undefined) : parseTransferSpec(raw.transfer)
   if (!transfer.ok) return transfer
   const quotas = raw.quotas === undefined ? ok(undefined) : parseQuota(raw.quotas)
@@ -1091,7 +1097,10 @@ export function parseRemoteManifest(raw: unknown): Result<RemoteManifest> {
     const parsed = parseBinding(entry)
     if (!parsed.ok) return parsed
     if (!envIds.has(parsed.value.environmentId)) return manifestFail('binding references an unknown environment')
-    const key = `${parsed.value.environmentId}/${parsed.value.rootId}`
+    const key = JSON.stringify([parsed.value.primary, parsed.value.environmentId, parsed.value.rootId])
+    if (parsed.value.actions.includes('exec') && !environments.find(item => item.environmentId === parsed.value.environmentId)?.exec) {
+      return manifestFail('exec requires a configured helper deployment')
+    }
     if (bindingKeys.has(key)) return manifestFail('duplicate binding for an environment root')
     bindingKeys.add(key)
     if (parsed.value.transfers !== undefined) {

@@ -7,6 +7,7 @@
  * `commits.plan`, and the target extraction used by confirmations.
  */
 
+import { parseSelection } from './protocol.ts'
 import { isLosslessText, isSha256Hex, parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   CanonicalPlanPayload,
@@ -137,6 +138,7 @@ export type CanonicalRestoreSelection = {
 
 /** Normalized selection bound to one connection. */
 export type NormalizedSelection =
+  | Extract<BoundSelection, { kind: 'remote-bind' }>
   | { readonly kind: 'restore'; readonly canonical: CanonicalRestoreSelection; readonly boundary: Hash }
   | { readonly kind: 'migrate'; readonly op: Id; readonly sourceDigest: Hash }
 
@@ -156,6 +158,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function normalizeSelection(selection: BoundSelection): Result<NormalizedSelection> {
   if (selection === null || typeof selection !== 'object') {
     return fail('invalid-ref', 'a selection must be an object')
+  }
+  if (selection.kind === 'remote-bind') {
+    const checked = parseSelection(selection, 'selection')
+    if (!checked.ok || checked.value.kind !== 'remote-bind') return fail('invalid-ref', 'invalid remote binding selection')
+    return ok(checked.value)
   }
   if (selection.kind === 'migrate') {
     if (typeof selection.op !== 'string' || selection.op.length === 0 || !isLosslessText(selection.op)) {

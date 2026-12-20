@@ -1701,6 +1701,40 @@ describe('Follower over the Owner request dispatcher', () => {
     return { h, profile, origin, follower, b, api }
   }
 
+  it('commits remote grants through the Owner and rejects stale replacements and foreign keys', async () => {
+    const { h, follower, api, b, origin, profile } = await pair()
+    function value<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+      return result.value
+    }
+    try {
+      value(await follower.connect(b))
+      value(await api.register(registrationOf(profile, []), b))
+      value(await api.bindOrigin(origin, b))
+      const ref = originRef(origin)
+      const record = { key: h.key, environmentId: asId('env'), rootId: asId('root'), digest: fakeHash('binding'),
+        incarnation: asId(randomUUID()), target: '/srv', actions: ['read'], state: 'registered' } as const
+      const selection = value(await api.bindSelection({ kind: 'remote-bind', origin: ref, record, expected: null }, b))
+      const submit = async () => {
+        const plan = value(await api.propose({ kind: 'remote-bind', selection }, b))
+        const interaction = value(await api.bindInteraction(plan.id, b))
+        const token = value(await api.approve(plan.id, interaction, b))
+        return api.submit(plan.id, token, asId(randomUUID()), b)
+      }
+      const receipt = value(await submit())
+      expect(value(await api.receipt(origin, receipt.request, b))).toEqual(receipt)
+      expect(value(await api.readRemoteGrants!(ref, b))).toEqual([record])
+      expect(await submit()).toMatchObject({ ok: false, error: { code: 'plan-mismatch' } })
+      const foreign = value(await api.bindSelection({ kind: 'remote-bind', origin: ref, record: { ...record, key: keyOf('/foreign') }, expected: null }, b))
+      expect((await api.propose({ kind: 'remote-bind', selection: foreign }, b)).ok).toBe(false)
+      value(await api.unbindOrigin(ref, b))
+      expect((await api.readRemoteGrants!(ref, b)).ok).toBe(false)
+    } finally {
+      await follower.dispose()
+      await h.owner.dispose()
+    }
+  })
+
   it('keeps the next wire sequence after a locally rejected request', async () => {
     const { h, follower, api, b, origin } = await pair()
     try {

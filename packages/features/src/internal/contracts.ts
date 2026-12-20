@@ -100,6 +100,7 @@ export function checkBudget(budget: Budget, nowMonoMs: () => number): Result<tru
 
 /** One feature invocation request handed to the Host execution gate. */
 export type FeatureAdmissionRequest = Readonly<{
+  ssh?: Readonly<{ environment: Id; binding: Hash; deployment: Id }>
   origin: OriginRef
   operation: string
   kind?: string

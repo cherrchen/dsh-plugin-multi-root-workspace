@@ -3,7 +3,7 @@ import { performance } from 'node:perf_hooks'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fail, ok, type OriginRef, type Result } from '../../packages/application/src/ports.ts'
 import type { Budget, Hash } from '../../packages/application/src/ports.ts'
-import { createRemoteFilesBridge } from '../../packages/distribution/src/internal/feature-adapters.ts'
+import { createRemoteFilesBridge, createOpenSshTransportPort } from '../../packages/distribution/src/internal/feature-adapters.ts'
 import { featureOrigin } from '../support/feature-fixtures.ts'
 
 const ORIGIN: OriginRef = featureOrigin()
@@ -135,6 +135,55 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
   const bridge = createRemoteFilesBridge(remote as never, transport as never)
   return { bridge, remote }
 }
+
+describe('protected SSH helper bridge', () => {
+  it('uses only the bound helper, rechecks generation and cancellation after confinement, and refuses partial enforcement', async () => {
+    const endpoint = { origin: ORIGIN, environmentId: 'env', rootId: 'root', connectionId: 'conn' as never,
+      host: 'example.invalid', port: 22, path: '/srv', hostKey: 'pinned', configVersion: 'v1',
+      helper: { sha256: AUTH, protocol: 1 } }
+    const request = { callId: 'call' as never, environmentId: 'env', rootId: 'root', argv: ['echo'],
+      cwdRelative: '', timeoutMs: 500, policy: AUTH, configVersion: 'v1' }
+    const raw = { handle: 'opaque' as never, dispose: vi.fn(async () => {}) }
+    const ssh = { open: vi.fn(async () => ok(raw)), spawnBound: vi.fn(), dispose: async () => {} } as never
+    expect((await createOpenSshTransportPort({ ssh }).open(endpoint, budget())).ok).toBe(false)
+    const controller = new AbortController()
+    const b = { ...budget(), signal: controller.signal }
+    let generation = 'one'
+    let effect = 'partial'
+    const spawn = vi.fn(() => fail('operation-failed', 'test stop'))
+    const transport = createOpenSshTransportPort({
+      ssh,
+      openHelper: async () => ok({
+        generation, digest: AUTH, protocol: 1, currentGeneration: () => generation,
+        async confine() {
+          if (effect === 'cancel') controller.abort()
+          if (effect === 'retire') generation = 'two'
+          return { enforcement: effect === 'partial' ? 'partial' : 'full', argv: ['confined'] }
+        },
+        probe: async () => ok({ kind: 'object' as const, value: 'device:inode' }),
+        spawn, dispose: async () => {},
+      }),
+    })
+    const opened = await transport.open(endpoint, b)
+    if (!opened.ok) throw new Error(opened.error.code)
+    try {
+      expect(await transport.spawnBound(raw.handle, request, b)).toMatchObject({ error: { code: 'capability-missing' } })
+      effect = 'cancel'
+      expect(await transport.spawnBound(raw.handle, request, b)).toMatchObject({ error: { code: 'cancelled' } })
+      expect(spawn).not.toHaveBeenCalled()
+      effect = 'allow'
+      await transport.spawnBound(raw.handle, request, budget())
+      expect(spawn).toHaveBeenCalledWith({ ...request, argv: ['confined'] }, expect.anything())
+      effect = 'retire'
+      expect(await transport.spawnBound(raw.handle, request, budget())).toMatchObject({ error: { code: 'admission-changed' } })
+      expect(spawn).toHaveBeenCalledTimes(1)
+    } finally {
+      await opened.value.dispose()
+      await transport.dispose()
+    }
+    expect(raw.dispose).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('remote Files bridge transfer identity contract', () => {
   afterEach(() => {

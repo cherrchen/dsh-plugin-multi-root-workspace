@@ -768,6 +768,7 @@ export interface AuthorityControlFacade extends AuthorityFacade {
   bindCandidate(path: string, b: Budget): Task<Opaque>
   /** Bind a concrete root edit payload to this connection and return its local reference. */
   bindEdit(edit: RootEdit, b: Budget): Task<Opaque>
+  readRemoteGrants?(origin: OriginRef, b: Budget): Task<readonly RemoteGrantRecord[]>
   /** Bind a typed selection (restore/migrate) to this connection and return its local reference. */
   bindSelection(selection: BoundSelection, b: Budget): Task<Opaque>
   /**
@@ -781,6 +782,14 @@ export interface AuthorityControlFacade extends AuthorityFacade {
 }
 
 /** Concrete selections resolved from an opaque reference inside a plan. */
+export type RemoteSelection = {
+  kind: 'remote-bind'
+  origin: OriginRef
+  expected: Hash | null
+  record: RemoteGrantRecord
+}
+
 export type BoundSelection =
+  | RemoteSelection
   | { kind: 'restore'; members: readonly { member: Id; access: Access }[] }
   | { kind: 'migrate'; op: Id; sourceDigest: Hash }

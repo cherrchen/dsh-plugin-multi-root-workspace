@@ -58,6 +58,11 @@ export type WindowsInitiatorPortsSpec = Readonly<{
 export type WindowsInitiatorPortsOptions = Readonly<{
   platform?: string
   systemRoot?: string
+  // Host-only inputs, never populated from a panel selection.
+  helper?: Readonly<{ path: string; sha256: Hash }>
+  verifyWslDeployment?: (distribution: string) => Promise<Result<Readonly<{
+    distribution: string; version: 2; id: string; treeSha256: Hash; nodeSha256: Hash; sshSha256: Hash
+  }>>>
   timeoutMs?: number
   runCommand?: (file: string, args: readonly string[], timeoutMs: number) => Promise<Result<Readonly<{ stdout: string; stderr: string; exitCode: number | null }>>>
 }>
@@ -190,8 +195,8 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
     if (platformOf(request.platform) !== 'win32') {
       return ok({ windowsOpenssh: false, wsl: false, trusted: [] })
     }
-    const openssh = openSshPaths().every(existsFile)
-    const distributions = await listWsl()
+    const openssh = options.helper !== undefined && existsFile(options.helper.path) && openSshPaths().every(existsFile)
+    const distributions = options.verifyWslDeployment ? await listWsl() : ok([])
     const distros = distributions.ok ? distributions.value : []
     const wsl = distros.length > 0
     const trusted: WindowsInitiatorSelectionSpec[] = [
@@ -203,7 +208,11 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
 
   const measure = async (selection: WindowsInitiatorSelectionSpec): Promise<Result<readonly string[]>> => {
     if (selection.kind === 'windows-openssh') {
-      const pins: string[] = []
+      const helper = options.helper
+      if (!helper || !win32.isAbsolute(helper.path)) return fail('proof-failed', 'a pinned Windows helper is required')
+      const installed = hashInstalledFile(helper.path)
+      if (!installed.ok || installed.value !== helper.sha256) return fail('proof-failed', 'the Windows helper has changed')
+      const pins: string[] = ['helper:' + installed.value]
       for (const path of openSshPaths()) {
         const digest = hashInstalledFile(path)
         if (!digest.ok) return digest
@@ -220,13 +229,19 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
     if (!distributions.value.includes(selection.distribution)) {
       return fail('windows-initiator-unavailable', 'the selected WSL bridge distribution is unavailable')
     }
-    const probed = await runner(wslExe(), ['-d', selection.distribution, '--', 'sh', '-c', 'printf "%s" "$0"', 'wsl-bridge'], Math.min(timeoutMs, 10_000))
-    if (!probed.ok || probed.value.exitCode !== 0) {
-      return fail('windows-initiator-unavailable', 'the selected WSL bridge distribution could not be reached')
+    if (!options.verifyWslDeployment) return fail('proof-failed', 'a protected WSL deployment verifier is required')
+    try {
+      const verified = await options.verifyWslDeployment(selection.distribution)
+      if (!verified.ok) return fail('proof-failed', 'the WSL bridge deployment could not be verified')
+      const facts = verified.value
+      if (facts.distribution !== selection.distribution || facts.version !== 2 || !/^[a-f0-9]{32}$/u.test(facts.id)
+        || ![facts.treeSha256, facts.nodeSha256, facts.sshSha256].every(hash => /^[a-f0-9]{64}$/u.test(hash))) {
+        return fail('proof-failed', 'the WSL deployment evidence is invalid')
+      }
+      return ok([`wsl-bridge:${facts.distribution}:${facts.id}:${facts.treeSha256}`, 'node:' + facts.nodeSha256, 'ssh:' + facts.sshSha256])
+    } catch {
+      return fail('proof-failed', 'the WSL bridge deployment could not be verified')
     }
-    return ok([
-      `wsl-bridge:${selection.distribution}:${sha256(probed.value.stdout)}`,
-    ])
   }
 
   return {

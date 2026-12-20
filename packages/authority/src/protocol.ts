@@ -36,6 +36,7 @@ import type {
   Plan,
   Platform,
   Receipt,
+  RemoteGrantRecord,
   Relative,
   Reply,
   Request,
@@ -58,6 +59,7 @@ export const WIRE_VERSION = 2
 export const AUTHORITY_OPS = [
   'refresh',
   'list',
+  'remote-grants',
   'plan',
   'confirm',
   'commit',
@@ -117,6 +119,7 @@ export type WireRequest = WireEnvelope &
   (
     | { op: 'refresh'; origin: OriginRef }
     | { op: 'list'; origin: OriginRef }
+    | { op: 'remote-grants'; origin: OriginRef }
     | { op: 'plan'; origin: OriginRef | null; change: Change }
     | { op: 'confirm'; plan: Id; interaction: Opaque }
     | { op: 'commit'; plan: Id; token: Opaque; request: Id }
@@ -148,6 +151,7 @@ export type WireReply = WireEnvelope &
 
 /** Value carried by a successful reply; operation determines its exact type. */
 export type WireValue =
+  | readonly RemoteGrantRecord[]
   | Admission
   | View
   | Plan
@@ -730,8 +734,45 @@ function parseRootEdit(value: unknown, label: string): Result<RootEdit> {
   }
 }
 
-function parseSelection(value: unknown, label: string): Result<BoundSelection> {
+function parseRemoteGrant(value: unknown, label: string): Result<RemoteGrantRecord> {
+  const fields = recordOf(value, label, ['key', 'environmentId', 'rootId', 'digest', 'incarnation', 'target', 'actions', 'state'])
+  if (!fields.ok) return fields
+  const row = fields.value
+  const key = parseKey(row.key, label + '.key')
+  if (!key.ok) return key
+  const environmentId = id(row.environmentId, label + '.environmentId')
+  if (!environmentId.ok) return environmentId
+  const rootId = id(row.rootId, label + '.rootId')
+  if (!rootId.ok) return rootId
+  const incarnation = id(row.incarnation, label + '.incarnation')
+  if (!incarnation.ok) return incarnation
+  const digest = hash(row.digest, label + '.digest')
+  if (!digest.ok) return digest
+  const target = text(row.target, label + '.target')
+  if (!target.ok) return target
+  if (!target.value || target.value.length > 16384) return reject('invalid remote target')
+  const state = literal(row.state, ['registered', 'withheld', 'revoked'] as const, label + '.state')
+  if (!state.ok) return state
+  const actions = listOf(row.actions, label + '.actions', (entry, name) => literal(entry, ['read', 'write', 'exec'] as const, name))
+  if (!actions.ok) return actions
+  if (!actions.value.length || new Set(actions.value).size !== actions.value.length) return reject('invalid remote actions')
+  return ok({ key: key.value, environmentId: environmentId.value, rootId: rootId.value, incarnation: incarnation.value,
+    digest: digest.value, target: target.value, state: state.value, actions: actions.value })
+}
+
+export function parseSelection(value: unknown, label: string): Result<BoundSelection> {
   if (!isRecord(value)) return reject(label + ' must be a JSON object')
+  if (value.kind === 'remote-bind') {
+    const fields = recordOf(value, label, ['kind', 'origin', 'expected', 'record'])
+    if (!fields.ok) return fields
+    const origin = parseOriginRef(value.origin, label + '.origin')
+    if (!origin.ok) return origin
+    const record = parseRemoteGrant(value.record, label + '.record')
+    if (!record.ok) return record
+    const expected = value.expected === null ? ok(null) : hash(value.expected, label + '.expected')
+    if (!expected.ok) return expected
+    return ok({ kind: 'remote-bind', origin: origin.value, record: record.value, expected: expected.value })
+  }
   if (value.kind === 'restore') {
     const record = recordOf(value, label, ['kind', 'members'])
     if (!record.ok) return record
@@ -756,7 +797,7 @@ function parseSelection(value: unknown, label: string): Result<BoundSelection> {
     if (!sourceDigest.ok) return sourceDigest
     return ok({ kind: 'migrate', op: op.value, sourceDigest: sourceDigest.value })
   }
-  return reject(label + '.kind must be restore or migrate')
+  return reject(label + '.kind must be restore, remote-bind or migrate')
 }
 
 function parseChange(value: unknown, label: string): Result<Change> {
@@ -948,6 +989,7 @@ function parseDenial(value: unknown, label: string): Result<Denial> {
 const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   refresh: ['origin'],
   list: ['origin'],
+  'remote-grants': ['origin'],
   plan: ['origin', 'change'],
   confirm: ['plan', 'interaction'],
   commit: ['plan', 'token', 'request'],
@@ -967,9 +1009,10 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   'bind-interaction': ['plan'],
 }
 
-const OP_VALUES: Readonly<Record<AuthorityOp, 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
+const OP_VALUES: Readonly<Record<AuthorityOp, 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
   refresh: 'view',
   list: 'view',
+  'remote-grants': 'remote-grants',
   plan: 'plan',
   confirm: 'opaque',
   commit: 'receipt',
@@ -1037,6 +1080,7 @@ function parseEnvelope(raw: Record<string, unknown>, op: AuthorityOp, reply: boo
 function parseOpFields(raw: Record<string, unknown>, op: AuthorityOp): Result<Omit<WireRequest, keyof WireEnvelope>> {
   switch (op) {
     case 'refresh':
+    case 'remote-grants':
     case 'list': {
       const origin = parseOriginRef(raw.origin, 'origin')
       if (!origin.ok) return origin
@@ -1206,6 +1250,7 @@ export function parseWireReply(raw: unknown): Result<WireReply> {
 
 function parseReplyValue(value: unknown, op: AuthorityOp): Result<WireValue> {
   switch (OP_VALUES[op]) {
+    case 'remote-grants': return listOf(value, 'value', parseRemoteGrant)
     case 'view':
       return parseView(value, 'value')
     case 'plan':

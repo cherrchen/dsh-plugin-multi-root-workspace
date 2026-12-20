@@ -429,7 +429,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (!normalized.ok) return normalized
     const wireSelection: BoundSelection = normalized.value.kind === 'restore'
       ? { kind: 'restore', members: normalized.value.canonical.members.map(item => ({ member: item.member, access: item.access })) }
-      : { kind: 'migrate', op: normalized.value.op, sourceDigest: normalized.value.sourceDigest }
+      : normalized.value
     const bound = await send<Opaque>('bind-selection', { selection: wireSelection }, b, false)
     if (!bound.ok) return bound
     if (typeof bound.value !== 'string' || bound.value.length === 0) {
@@ -458,15 +458,15 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
         if (!edit.ok) return edit
         return ok({ ...change, edit: edit.value })
       }
+      case 'remote-bind':
       case 'restore': {
         const selection = await ownerSelectionRef(change.selection, b)
         if (!selection.ok) return selection
-        return ok({ kind: 'restore', selection: selection.value })
+        return ok({ kind: change.kind, selection: selection.value })
       }
       case 'fork':
       case 'rebind':
       case 'migrate':
-      case 'remote-bind':
         return ok({ ...change })
     }
   }
@@ -479,6 +479,10 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
         if (!bound.ok) return bound
       }
       return ok(change.origin)
+    }
+    if (change.kind === 'remote-bind') {
+      const selection = f.selectionValues.get(change.selection)
+      if (selection?.kind === 'remote-bind') return ok(selection.origin)
     }
     const all = [...f.origins.values()]
     if (all.length === 1) {
@@ -640,7 +644,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (!normalized.ok) return normalized
     const stored: BoundSelection = normalized.value.kind === 'restore'
       ? { kind: 'restore', members: normalized.value.canonical.members.map(item => ({ member: item.member, access: item.access })) }
-      : { kind: 'migrate', op: normalized.value.op, sourceDigest: normalized.value.sourceDigest }
+      : normalized.value
     const ref = asOpaque('follower-selection:' + f.newId())
     f.selectionValues.set(ref, stored)
     return ok(ref)
@@ -780,6 +784,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     cancel: doCancel,
     bindCandidate: doBindCandidate,
     bindEdit: doBindEdit,
+    readRemoteGrants: (origin, b) => send<readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]>('remote-grants', { origin }, b, false),
     bindSelection: doBindSelection,
     bindInteraction: doBindInteraction,
     bindOrigin: doBindOrigin,

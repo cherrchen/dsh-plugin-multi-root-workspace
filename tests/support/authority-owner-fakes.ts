@@ -272,6 +272,7 @@ export class FakeAuthorityStore implements AuthorityStore {
   roots = new Map<string, RegistryRootRecord>()
   members = new Map<string, Membership>()
   grants = new Map<string, Grant>()
+  remoteGrants = new Map<string, RemoteGrantRecord>()
   hostRuns = new Map<Id, HostRunRecord>()
   commits: CommitRecord[] = []
   consumptions = new Map<Id, ConsumptionRecord>()
@@ -331,6 +332,7 @@ export class FakeAuthorityStore implements AuthorityStore {
     const members = new Map(this.members)
     const grants = new Map(this.grants)
     const roots = new Map(this.roots)
+    const remoteGrants = new Map(this.remoteGrants)
     const hostRuns = new Map(this.hostRuns)
     const meta: StoreMeta = { ...this.meta }
     const tx: RegistryTransaction = {
@@ -371,8 +373,8 @@ export class FakeAuthorityStore implements AuthorityStore {
       putHostRun: record => {
         hostRuns.set(record.run, { ...record })
       },
-      readRemoteGrants: (): readonly RemoteGrantRecord[] => [],
-      putRemoteGrant: () => {},
+      readRemoteGrants: key => [...remoteGrants.values()].filter(row => row.key.store === key.store && row.key.primarySpelling === key.primarySpelling),
+      putRemoteGrant: row => { remoteGrants.set(JSON.stringify([row.key.store, row.key.primarySpelling, row.environmentId, row.rootId]), row) },
       readMigration: () => null,
       putMigration: () => {},
       readExportDecision: () => null,
@@ -391,6 +393,7 @@ export class FakeAuthorityStore implements AuthorityStore {
         this.members = members
         this.grants = grants
         this.roots = roots
+        this.remoteGrants = remoteGrants
         this.hostRuns = hostRuns
         this.meta = { ...meta, phase, bindingEpoch }
       },
@@ -436,6 +439,8 @@ export class FakeAuthorityStore implements AuthorityStore {
     return ok({
       meta: { ...this.meta },
       aggregates,
+      remoteGrants: [...this.remoteGrants.values()],
+      workspaces: [],
       hostRuns: [...this.hostRuns.values()].map(run => ({ ...run })),
     })
   }

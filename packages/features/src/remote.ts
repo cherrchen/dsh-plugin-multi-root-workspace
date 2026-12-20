@@ -19,6 +19,7 @@ import type {
   OriginRef,
   Owned,
   RemoteAction,
+  RemoteGrantRecord,
   Result,
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -175,6 +176,7 @@ export interface RemoteSettingsStore {
 }
 
 export type RemoteTransportEndpoint = Readonly<{
+  helper?: RemoteEnvironment['helper']
   origin: OriginRef
   environmentId: string
   rootId: string
@@ -216,6 +218,7 @@ export type RemoteTransportStage = Owned & Readonly<{
 
 export type RemoteTransportHandle = Owned & Readonly<{
   readonly handle: Opaque
+  readonly canPublishNew?: boolean
 }>
 
 export type RemoteProcessExit = Readonly<{
@@ -492,7 +495,14 @@ export interface RemoteFilesAuthorizationPortShape {
   waitForAuthorizationChange(request: RemoteAuthorizationWaitRequest): Promise<Result<RemoteAuthorizationWaitResult>>
 }
 
+export type RemoteGrantPort = Readonly<{
+  read(origin: OriginRef, budget: Budget): Promise<Result<readonly RemoteGrantRecord[]>>
+  replace(origin: OriginRef, record: RemoteGrantRecord, expected: Hash | null, budget: Budget): Promise<Result<true>>
+}>
+
 export type RemoteFeatureOptions = Readonly<{
+  grants?: RemoteGrantPort
+  liveSettings?: () => RemoteSettings
   store: RemoteSettingsStore
   transport: RemoteTransportPort
   hostKeys: RemoteHostKeyPort
@@ -708,7 +718,7 @@ function revalidateEndpointGrant(input: Readonly<{
     return fixedFail('endpoint-revoked')
   }
   const binding = input.manifest.bindings.find(entry =>
-    entry.environmentId === input.environmentId && entry.rootId === input.rootId)
+    entry.primary === grant.key.primarySpelling && entry.environmentId === input.environmentId && entry.rootId === input.rootId)
   if (binding === undefined) return fixedFail('endpoint-not-registered')
   if (grant.state === 'withheld') return fixedFail('endpoint-withheld')
   if (grant.verifiedTarget === null) return fixedFail('endpoint-withheld')
@@ -838,7 +848,7 @@ function validateHostKeyRecord(raw: unknown): Result<RemoteHostKeyRecord> {
   })
 }
 
-function validateGrantRecord(raw: unknown): Result<RemoteAuthorizationGrant> {
+function validateGrantRecord(raw: unknown, fromAuthority = false): Result<RemoteAuthorizationGrant> {
   if (!isRecord(raw)) return fixedFail('storage-failed')
   const allowed = [
     'key', 'origin', 'environmentId', 'rootId', 'bindingId', 'bindingDigest', 'path', 'verifiedTarget',
@@ -851,7 +861,7 @@ function validateGrantRecord(raw: unknown): Result<RemoteAuthorizationGrant> {
   if (!validateOriginValue(raw.origin)) return fixedFail('storage-failed')
   if (!isValidEnvironmentId(raw.environmentId) || !isValidRootId(raw.rootId)) return fixedFail('storage-failed')
   if (!isSafeLabelValue(raw.bindingId) || !isSafeLabelValue(raw.incarnation)) return fixedFail('storage-failed')
-  if (!isHashText(raw.bindingDigest) || !isHashText(raw.digest)) return fixedFail('storage-failed')
+  if (!isHashText(raw.bindingDigest) || (!fromAuthority && !isHashText(raw.digest))) return fixedFail('storage-failed')
   const path = validateRemotePath(raw.path, 'absolute')
   if (!path.ok) return fixedFail('storage-failed')
   let verifiedTarget: RemoteVerifiedTarget | null = null
@@ -889,7 +899,7 @@ function validateGrantRecord(raw: unknown): Result<RemoteAuthorizationGrant> {
     optIns: optIns.value,
     ...(raw.reason === undefined ? {} : { reason: raw.reason }),
   })
-  if (grant.digest !== raw.digest) return fixedFail('storage-failed')
+  if (!fromAuthority && grant.digest !== raw.digest) return fixedFail('storage-failed')
   return ok(grant)
 }
 
@@ -1189,15 +1199,65 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
 
   const fixedFailure = <T = never>(code: RemoteErrorCode): Result<T> => fail(code, REMOTE_ERROR_MESSAGES[code])
 
-  const loadStored = async (): Promise<Result<RemoteStoredState>> => {
-    let loaded: Result<RemoteStoredState>
+  const grantSnapshots = new WeakMap<RemoteStoredState, readonly RemoteGrantRecord[]>()
+  // Production grants are read from the Owner for a live origin. The
+  // connection store never supplies authorization, even after a restart.
+  const loadStored = async (origin?: OriginRef, budget?: Budget): Promise<Result<RemoteStoredState>> => {
     try {
-      loaded = await store.load()
+      const loaded = await store.load()
+      if (!loaded.ok) return fixedFailure('storage-failed')
+      if (!options.grants) return validateStoredState(loaded.value)
+      const metadata = validateStoredState({ ...loaded.value, settings: options.liveSettings?.() ?? loaded.value.settings, grants: [] })
+      if (!metadata.ok || !origin) return metadata
+      const records = await options.grants.read(origin, budget ?? { signal: AbortSignal.timeout(15000), deadlineMonoMs: nowMono() + 15000 })
+      if (!records.ok) return fixedFailure('admission-denied')
+      const grants: RemoteAuthorizationGrant[] = []
+      for (const row of records.value) {
+        // Prior migration targets do not contain a verified S6-5 binding.
+        if (!row.target.startsWith('binding-v1:')) continue
+        const details: unknown = JSON.parse(row.target.slice('binding-v1:'.length))
+        if (!isRecord(details) || typeof details.connection !== 'string') return fixedFailure('storage-failed')
+        const { connection, deployment, ...fields } = details
+        if (typeof deployment !== 'string') return fixedFailure('storage-failed')
+        const { digest, target, ...identity } = row
+        if (digestValue({ ...identity, target }) !== digest) return fixedFailure('storage-failed')
+        const checked = validateGrantRecord({ ...fields, ...identity, origin }, true)
+        if (!checked.ok) return checked
+        const current = metadata.value.connections.find(item => item.environmentId === row.environmentId)
+        grants.push(row.state === 'registered' && (!current || digestValue(current) !== connection || !manifestResult.ok || deployment !== manifestResult.value.configVersion)
+          ? withGrantState(checked.value, 'withheld', 'endpoint-withheld', null) : checked.value)
+      }
+      const snapshot = { ...metadata.value, grants }
+      grantSnapshots.set(snapshot, records.value)
+      return ok(snapshot)
     } catch (error) {
       return failRemote(error, 'storage-failed')
     }
-    if (!loaded.ok) return fixedFailure('storage-failed')
-    return validateStoredState(loaded.value)
+  }
+
+  const sshFrame = (state: RemoteStoredState, grant: RemoteAuthorizationGrant) => {
+    const row = grantSnapshots.get(state)?.find(item => item.incarnation === grant.incarnation)
+    if (!row || !manifestResult.ok) return {}
+    return { ssh: { environment: row.environmentId, binding: row.digest, deployment: manifestResult.value.configVersion as Id } }
+  }
+
+  const saveGrant = async (
+    grant: RemoteAuthorizationGrant, before: RemoteStoredState, budget: Budget,
+    fallback: (state: RemoteStoredState) => Result<RemoteStoredState>,
+  ): Promise<Result<RemoteStoredState>> => {
+    if (!options.grants) return updateStored(fallback)
+    const { origin, key, environmentId, rootId, incarnation, state, actions, bindingId, bindingDigest, path, verifiedTarget, optIns, reason } = grant
+    const same = (row: { environmentId: string; rootId: string }) => row.environmentId === environmentId && row.rootId === rootId
+    const connection = before.connections.find(item => item.environmentId === environmentId)
+    if (!manifestResult.ok) return fixedFailure('deployment-invalid')
+    const target = 'binding-v1:' + JSON.stringify({ deployment: manifestResult.value.configVersion, bindingId, bindingDigest, path, verifiedTarget, optIns, reason, connection: digestValue(connection ?? null) })
+    const record = { key, environmentId: environmentId as Id, rootId: rootId as Id, incarnation, state, actions, target }
+    const snapshot = grantSnapshots.get(before)
+    if (!snapshot) return fixedFailure('admission-denied')
+    const current = snapshot.find(same)
+    const saved = await options.grants.replace(origin, { ...record, digest: digestValue(record) }, current?.digest ?? null, budget)
+    if (!saved.ok) return fixedFailure('admission-denied')
+    return ok({ ...before, grants: [...before.grants.filter(item => !same(item)), grant] })
   }
 
   const updateStored = async (
@@ -1306,9 +1366,12 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     rootId: string,
     reason: RemoteErrorCode,
   ): Promise<void> => {
-    const loaded = await loadStored()
+    const budget = { signal: AbortSignal.timeout(15000), deadlineMonoMs: nowMono() + 15000 }
+    const loaded = await loadStored(origin, budget)
     if (!loaded.ok) return
-    const updated = await updateStored(state => {
+    const previous = loaded.value.grants.find(entry => entry.environmentId === environmentId && entry.rootId === rootId && sameOrigin(entry.origin, origin))
+    if (!previous || previous.state !== 'registered') return
+    const updated = await saveGrant(withGrantState(previous, 'withheld', reason, null), loaded.value, budget, state => {
       const index = state.grants.findIndex(entry =>
         entry.environmentId === environmentId && entry.rootId === rootId && sameOrigin(entry.origin, origin))
       if (index < 0) return ok(state)
@@ -1619,21 +1682,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (manifest.revocations.some(entry => entry.environmentId === request.environmentId)) {
       return fixedFailure('endpoint-revoked')
     }
-    const manifestBinding = manifest.bindings.find(entry =>
+    const candidates = manifest.bindings.filter(entry =>
       entry.environmentId === request.environmentId && entry.rootId === request.rootId)
-    if (manifestBinding === undefined) return fixedFailure('endpoint-not-registered')
-    if (manifestBinding.path !== path.value) return fail('invalid-path', REMOTE_ERROR_MESSAGES['invalid-path'])
-    if (manifestBinding.bindingId !== undefined && request.bindingId !== undefined && manifestBinding.bindingId !== request.bindingId) {
-      return fail('invalid-arguments', 'bindingId differs from the declared binding')
-    }
-    if (!actions.value.every(action => manifestBinding.actions.includes(action))) {
-      return fail('action-not-allowed', REMOTE_ERROR_MESSAGES['action-not-allowed'])
-    }
-    for (const key of REMOTE_OPT_IN_KEYS) {
-      if (optIns.value[key] !== undefined && manifestBinding[key] !== 'stable-path') {
-        return fail('capability-missing', REMOTE_ERROR_MESSAGES['capability-missing'])
-      }
-    }
+    if (!candidates.length) return fixedFailure('endpoint-not-registered')
+    if (!candidates.some(entry => entry.path === path.value)) return fail('invalid-path', REMOTE_ERROR_MESSAGES['invalid-path'])
     const initialLoaded = await loadStored()
     if (!initialLoaded.ok) return initialLoaded
     const settings = initialLoaded.value.settings
@@ -1644,6 +1696,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (settings.mode !== undefined && settings.mode !== 'personal') return fixedFailure('unsupported-mode')
     if (settings.enabled !== true) return fixedFailure('remote-disabled')
     if (settings.riskConfirmed !== true) return fixedFailure('confirmation-required')
+    const mount = evaluateRemoteMount(settings, options.manifest)
+    if (!mount.mounted) return fixedFailure(mount.missingReasons[0] ?? 'remote-disabled')
     const timeoutMs = 30_000
     const budgetHandle = makeBudget(request.budget, undefined, timeoutMs, nowMono)
     try {
@@ -1661,9 +1715,24 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         }),
       }, budgetHandle.budget, async context => {
         if (context.scope.authority !== 'available') return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
-        const loaded = await loadStored()
+        const manifestBinding = candidates.find(entry => entry.primary === context.scope.key.primarySpelling)
+        if (!manifestBinding) return fixedFailure('endpoint-not-registered')
+        if (manifestBinding.path !== path.value) return fixedFailure('invalid-path')
+        if (manifestBinding.bindingId !== undefined && request.bindingId !== undefined && manifestBinding.bindingId !== request.bindingId) {
+          return fail('invalid-arguments', 'bindingId differs from the declared binding')
+        }
+        if (!actions.value.every(action => manifestBinding.actions.includes(action))) {
+          return fail('action-not-allowed', REMOTE_ERROR_MESSAGES['action-not-allowed'])
+        }
+        for (const key of REMOTE_OPT_IN_KEYS) {
+          if (optIns.value[key] !== undefined && manifestBinding[key] !== 'stable-path') {
+            return fail('capability-missing', REMOTE_ERROR_MESSAGES['capability-missing'])
+          }
+        }
+        const loaded = await loadStored(origin.value, budgetHandle.budget)
         if (!loaded.ok) return loaded
         const state = loaded.value
+        if (disposedFlag || !evaluateRemoteMount(state.settings, options.manifest).mounted) return fixedFailure('remote-disabled')
         if (manifest.revocations.some(entry => entry.environmentId === request.environmentId)) {
           return fixedFailure('endpoint-revoked')
         }
@@ -1697,6 +1766,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
               port: connection.port,
               path: path.value,
               hostKey: environment.hostKey,
+              helper: environment.helper,
               configVersion: manifest.configVersion,
             }, budgetHandle.budget)
             if (!openResult.ok) {
@@ -1711,7 +1781,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
                 reason = mapped === 'operation-failed' ? 'connection-failed' : mapped
               } else {
                 const target = parseVerifiedTarget(probeResult.value)
-                if (target !== null) {
+                if (target !== null && (environment.transport === 'helper'
+                  ? target.kind === 'object' : target.kind === 'path' && target.value === path.value)) {
                   verifiedTarget = target
                   grantState = 'registered'
                   reason = undefined
@@ -1758,7 +1829,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
           optIns: optIns.value,
           ...(reason === undefined ? {} : { reason }),
         })
-        const updated = await updateStored(current => {
+        const updated = await saveGrant(grant, state, budgetHandle.budget, current => {
           const grants = current.grants.filter(entry => !(
             entry.environmentId === request.environmentId
             && entry.rootId === request.rootId
@@ -1797,13 +1868,13 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (context.scope.authority !== 'available') {
           return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
         }
-        const loaded = await loadStored()
+        const loaded = await loadStored(origin.value, budgetHandle.budget)
         if (!loaded.ok) return loaded
         const existing = loaded.value.grants.find(entry =>
           entry.environmentId === request.environmentId && entry.rootId === request.rootId && sameOrigin(entry.origin, origin.value))
         if (existing === undefined) return fixedFailure('endpoint-not-registered')
         const revoked = withGrantState(existing, 'revoked', 'endpoint-revoked', null)
-        const updated = await updateStored(state => {
+        const updated = await saveGrant(revoked, loaded.value, budgetHandle.budget, state => {
           const index = state.grants.findIndex(entry =>
             entry.environmentId === request.environmentId && entry.rootId === request.rootId && sameOrigin(entry.origin, origin.value))
           if (index < 0) return fixedFailure('endpoint-not-registered')
@@ -2078,6 +2149,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     baseBudget?: Budget,
     extraSignal?: AbortSignal,
   ): Promise<Result<RemoteCopyResult>> => {
+    const startedGeneration = generation
     const from = parsed.from
     const to = parsed.to
     const fromLabel = safeEndpointLabel(from)
@@ -2110,7 +2182,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (context.scope.authority !== 'available') {
           return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
         }
-        const stateResult = await loadStored()
+        if (!destinationLocal && (context.scope.sessionMode === 'read-only' || localToolWriteCapped(context.scope))) return denied('destination-read-only')
+        const stateResult = await loadStored(origin, budget)
         if (!stateResult.ok) return denied(isRemoteErrorCode(stateResult.error.code) ? stateResult.error.code : 'storage-failed')
         if (!manifestResult.ok) {
           const code = mapRemoteFailure(manifestResult.error.code)
@@ -2302,11 +2375,23 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             port: connection.port,
             path: validated.binding.path,
             hostKey: env.hostKey,
+            helper: env.helper,
             configVersion: manifest.configVersion,
           }, budget)
           if (!opened.ok) return failRemote(opened.error, 'connection-failed')
           hadResources = true
           const trackedHandle = stageSourceHandle(opened.value, environmentId, rootId)
+          try {
+            const target = await transport.probe(opened.value.handle, validated.binding.path, budget)
+            if (!target.ok || !sameVerifiedTarget(parseVerifiedTarget(target.value), validated.grant.verifiedTarget)) {
+              await finishTracked(trackedHandle)
+              if (!target.ok) return failRemote(target.error, 'connection-failed')
+              return fixedFailure('endpoint-withheld')
+            }
+          } catch (error) {
+            await finishTracked(trackedHandle)
+            return failRemote(error, 'connection-failed')
+          }
           return ok({ handle: opened.value.handle, trackedHandle })
         }
         try {
@@ -2356,6 +2441,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             const opened = await openRemote(destinationValidated, to.environmentId, to.rootId)
             if (!opened.ok) return finalize(copyResult('denied', opened.error.code as RemoteErrorCode, fromLabel, toLabel, { message: opened.error.message }))
             destinationTracked = opened.value.trackedHandle
+            if (destinationTracked.handle.canPublishNew === false) {
+              return finalize(copyResult('denied', 'no-overwrite-missing', fromLabel, toLabel))
+            }
             destinationHandle = opened.value.handle
             let destStat: Result<RemoteTransportStat>
             try {
@@ -2549,7 +2637,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
           const publishAdmission = await gate.run({
             origin,
             operation: 'remote_copy.publish',
-            kind: 'transfer',
+            ...sshFrame(state, (destinationValidated ?? sourceValidated)!.grant),
+            kind: destinationLocal ? 'read' : 'transfer',
             tool: 'remote_copy',
             argsHash: digestValue({ from, to, digest: sourceDigest }),
             policyHash: sourceDigest,
@@ -2561,12 +2650,28 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             if (publishContext.scope.authority !== 'available') {
               return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
             }
-            const fresh = await loadStored()
+            const fresh = await loadStored(origin, budget)
             if (!fresh.ok) {
               return ok(copyResult('denied', isRemoteErrorCode(fresh.error.code) ? fresh.error.code : 'storage-failed', fromLabel, toLabel, { bytes: total, sha256: sourceDigest }))
             }
             if (!manifestResult.ok) {
               return ok(copyResult('denied', 'deployment-invalid', fromLabel, toLabel, { bytes: total, sha256: sourceDigest }))
+            }
+            if (!mounted || generation !== startedGeneration || !evaluateRemoteMount(fresh.value.settings, options.manifest).mounted
+              || context.scope.incarnation !== publishContext.scope.incarnation) {
+              return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
+            }
+            if (!destinationLocal && (publishContext.scope.sessionMode === 'read-only' || localToolWriteCapped(publishContext.scope))) {
+              return ok(copyResult('denied', 'destination-read-only', fromLabel, toLabel))
+            }
+            if (destinationLocal) {
+              const current = checkLocalDestinationRoot(publishContext.scope, to.rootId, to.relativePath)
+              if (!current.ok) return ok(copyResult('denied', current.error.code as RemoteErrorCode, fromLabel, toLabel))
+              if (current.value.rootPath !== destinationLocalContext?.rootPath) return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
+            }
+            if (sourceLocal) {
+              const current = checkLocalSourceRoot(publishContext.scope, from.rootId, from.relativePath)
+              if (!current.ok || current.value.rootPath !== sourceLocalContext?.rootPath) return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
             }
             const freshManifest = manifestResult.value
             let freshSource: ValidatedEndpoint | undefined
@@ -2634,6 +2739,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
                 return ok(copyResult('denied', 'endpoint-withheld', fromLabel, toLabel, { bytes: total, sha256: sourceDigest }))
               }
             }
+            if (!mounted || generation !== startedGeneration) return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
             const finalCancel = checkTimed()
             if (finalCancel !== null) {
               return ok(copyResult('denied', finalCancel, fromLabel, toLabel, { bytes: total, sha256: sourceDigest }))
@@ -2709,8 +2815,13 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     baseBudget?: Budget,
     extraSignal?: AbortSignal,
   ): Promise<Result<RemoteExecOutcome>> => {
+    const startedGeneration = generation
     const initialBudget = makeBudget(baseBudget, extraSignal, parsed.timeoutMs, nowMono)
+    const execDenied = (scope: FeatureScope) => scope.sessionMode === 'read-only'
+      || scope.toolAccessInvalid === true || scope.toolAccess?.['remote_bash'] === 'read-only'
+      || (scope.activeTool !== undefined && scope.toolAccess?.[scope.activeTool] === 'read-only')
     let prepared: {
+      frame: ReturnType<typeof sshFrame>
       entry: TrackedHandle
       handle: RemoteTransportHandle
       callId: Id
@@ -2782,7 +2893,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         const early = budgetFailure(budget, nowMono)
         if (early !== null) return fail(early, REMOTE_ERROR_MESSAGES[early])
         if (context.scope.authority !== 'available') return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
-        const loaded = await loadStored()
+        if (execDenied(context.scope)) return fixedFailure('action-not-allowed')
+        const loaded = await loadStored(origin, budget)
         if (!loaded.ok) return loaded
         if (!manifestResult.ok) {
           const code = mapRemoteFailure(manifestResult.error.code)
@@ -2842,6 +2954,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             port: connection.port,
             path: revalidated.value.binding.path,
             hostKey: environment.hostKey,
+            helper: environment.helper,
             configVersion: manifest.configVersion,
           }, budget)
         } catch (error) {
@@ -2882,6 +2995,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
           return fixedFailure('endpoint-withheld')
         }
         prepared = {
+          frame: sshFrame(loaded.value, grant),
           entry,
           handle: opened.value,
           callId,
@@ -2928,6 +3042,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       const spawnAdmission = await gate.run({
         origin,
         operation: 'remote_bash.spawn',
+        ...preparedValue.frame,
         kind: 'execute',
         tool: 'remote_bash',
         argsHash: digestValue({
@@ -2945,7 +3060,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         const early = budgetFailure(spawnBudget, nowMono)
         if (early !== null) return fail(early, REMOTE_ERROR_MESSAGES[early])
         if (context.scope.authority !== 'available') return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
-        const fresh = await loadStored()
+        if (execDenied(context.scope)) return fixedFailure('action-not-allowed')
+        const fresh = await loadStored(origin, spawnBudget)
         if (!fresh.ok) return fresh
         if (!manifestResult.ok) return fixedFailure('deployment-invalid')
         const manifest = manifestResult.value
@@ -2963,9 +3079,12 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
           || connection.port !== preparedValue.port) {
           return fail('admission-changed', REMOTE_ERROR_MESSAGES['admission-changed'])
         }
-        if (preparedValue.entry.closed) return fail('admission-changed', REMOTE_ERROR_MESSAGES['admission-changed'])
+        if (!mounted || generation !== startedGeneration || !evaluateRemoteMount(fresh.value.settings, options.manifest).mounted
+          || preparedValue.entry.closed || preparedValue.entry.closeRequested) return fail('admission-changed', REMOTE_ERROR_MESSAGES['admission-changed'])
         const keyCheck = verifyStoredHostKeyBeforePort(fresh.value, preparedValue.host, preparedValue.port, preparedValue.hostKey)
         if (!keyCheck.ok) return keyCheck
+        const cancelled = budgetFailure(spawnBudget, nowMono)
+        if (cancelled !== null) return fixedFailure(cancelled)
         let spawned: Result<RemoteSpawnHandle>
         try {
           spawned = await transport.spawnBound(preparedValue.handle.handle, {
@@ -3170,7 +3289,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       const code = mountedResult.value.code ?? 'remote-disabled'
       return fixedFailure(code === 'ok' ? 'remote-disabled' : code)
     }
-    const stateResult = await loadStored()
+    const stateResult = await loadStored(origin.value, request.budget)
     if (!stateResult.ok) return stateResult
     if (!manifestResult.ok) {
       const code = mapRemoteFailure(manifestResult.error.code)
@@ -3252,7 +3371,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (context.scope.authority !== 'available') {
           return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
         }
-        const loaded = await loadStored()
+        const loaded = await loadStored(origin.value, budgetHandle.budget)
         if (!loaded.ok) return loaded
         return ok(loaded.value.grants.filter(entry => sameOrigin(entry.origin, origin.value)))
       })
@@ -3273,7 +3392,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const loaded = await loadStored()
+    const loaded = await loadStored(origin.value)
     if (!loaded.ok) return loaded
     const grant = loaded.value.grants.find(entry =>
       entry.environmentId === request.environmentId
@@ -3464,7 +3583,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       const code = mountedResult.value.code ?? 'remote-disabled'
       return fixedFailure(code === 'ok' ? 'remote-disabled' : code)
     }
-    const stateResult = await loadStored()
+    const stateResult = await loadStored(origin.value, request.budget)
     if (!stateResult.ok) return stateResult
     if (!manifestResult.ok) {
       const code = mapRemoteFailure(manifestResult.error.code)
@@ -3495,6 +3614,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         port: connection.port,
         path: binding.path,
         hostKey: environment.hostKey,
+        helper: environment.helper,
         configVersion: manifest.configVersion,
       },
       target: grant.verifiedTarget,

@@ -88,9 +88,9 @@ const ENV_A = {
   account: 'alice',
   hostKey: HOST_KEY,
   namespace: 'ns-a',
-  transport: 'sftp',
-  helper: null,
-  connection: { host: 'host-a.example', port: 22 },
+  transport: 'helper',
+  helper: { sha256: 'a'.repeat(64), protocol: 1 },
+  connection: { host: 'host-a.example', port: 22, nodePath: '/bin/node', helperPath: '/srv/helper.js' },
   exec: {
     shell: ['/bin/sh', '-c'],
     env: {},
@@ -109,7 +109,7 @@ const ENV_B = {
   account: 'bob',
   hostKey: HOST_KEY,
   namespace: 'ns-b',
-  connection: { host: 'host-b.example', port: 22 },
+  connection: { host: 'host-b.example', port: 22, nodePath: '/bin/node', helperPath: '/srv/helper.js' },
 }
 
 function bindingA(overrides: Record<string, unknown> = {}) {
@@ -370,7 +370,7 @@ function createTransport(config: FakeTransportConfig = {}): FakeTransport {
       const environmentId = owner?.environmentId ?? 'env-a'
       const rootId = owner?.rootId ?? 'root-a'
       if (config.probe !== undefined) return await config.probe(environmentId, rootId, path)
-      return ok({ kind: 'path', value: path })
+      return ok({ kind: 'object', value: 'fixture:' + path })
     },
     async stat(handle, path) {
       calls.stat += 1
@@ -1071,6 +1071,39 @@ describe('host key scan and save management', () => {
 })
 
 describe('bindings and independent files authorization', () => {
+  it('checks the primary, provider and deployment before connecting to a declared binding', async () => {
+    const request = { origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a', actions: ['read'] as const, optIns: {} }
+    for (const ctx of [
+      setup({ scope: featureScope({ origin: ORIGIN, primaryRoot: '/another' }) }),
+      setup({ settings: fullSettings({ providerBrand: 'foreign' }) }),
+      setup({ settings: fullSettings({ deploymentVerified: false }) }),
+    ]) {
+      expect((await ctx.feature.bindRoot(request)).ok).toBe(false)
+      expect(ctx.transport.calls.open).toHaveLength(0)
+      expect(ctx.store.updates).toBe(0)
+    }
+    const other = bindingA({ primary: '/another', path: '/elsewhere' })
+    const ctx = await mountedSetup({ manifest: manifestRaw({ bindings: [other, bindingA(), bindingB()] }) })
+    expect((await ctx.feature.bindRoot(request)).ok).toBe(true)
+    expect(parseRemoteManifest(manifestRaw({ environments: [{ ...ENV_A, transport: 'sftp', helper: null }, ENV_B] })).ok).toBe(false)
+  })
+
+  it('denies remote writes and commands for a read-only session before any transport I/O', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx)
+    ctx.baseGate.setScope({ ...ctx.scope, sessionMode: 'read-only' })
+    const count = ctx.transport.calls.open.length
+    expect(await ctx.feature.remoteBash({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['echo'], timeoutMs: 500 }))
+      .toMatchObject({ ok: false, error: { code: 'action-not-allowed' } })
+    expect(await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'local', rootId: 'primary', relativePath: 'src.txt' },
+      to: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'dest.txt' },
+    })).toMatchObject({ ok: true, value: { code: 'destination-read-only' } })
+    expect(ctx.transport.calls.open).toHaveLength(count)
+    expect(ctx.transport.calls.spawn).toHaveLength(0)
+  })
+
   it('rejects out-of-root paths before admission or transport and requires manifest bindings', async () => {
     const ctx = await mountedSetup()
     const wrongPath = await ctx.feature.bindRoot({
@@ -1170,7 +1203,7 @@ describe('bindings and independent files authorization', () => {
     const scopeBefore = JSON.stringify(ctx.scope)
     const grant = await bindA(ctx)
     expect(grant.state).toBe('registered')
-    expect(grant.verifiedTarget).toEqual({ kind: 'path', value: '/srv/a' })
+    expect(grant.verifiedTarget).toEqual({ kind: 'object', value: 'fixture:/srv/a' })
     expect(grant.incarnation).toBeTruthy()
     expect(grant.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(ctx.store.state.grants).toHaveLength(1)
@@ -1631,6 +1664,21 @@ describe('staged no-overwrite copy', () => {
     expect(local.calls.cleanup).toBeGreaterThan(0)
   })
 
+  it('refuses staged publication when the local session becomes read-only', async () => {
+    const local = countingLocalIo()
+    const ctx = await mountedSetup({ localIo: local.port })
+    await bindA(ctx)
+    ctx.baseGate.state.scopeFor = (_, request) => ok(request.operation === 'remote_copy.publish'
+      ? { ...ctx.scope, sessionMode: 'read-only' } : ctx.scope)
+    const result = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(result).toMatchObject({ ok: true, value: { status: 'denied', code: 'destination-read-only', cleanup: 'done' } })
+    expect(local.calls.publish).toBe(0)
+  })
+
   it('rechecks cancellation before publish, cleans staging, and never commits', async () => {
     const controller = new AbortController()
     const transport = createTransport({
@@ -1815,6 +1863,24 @@ describe('bounded remote execution', () => {
     expect(ctx.transport.calls.spawn).toHaveLength(1)
     expect(ctx.transport.disposedHandles).toBe(ctx.transport.calls.open.length)
     expect(ctx.transport.calls.close).toBeGreaterThanOrEqual(1)
+  })
+
+  it('rejects a retired mount generation even after a successful remount before spawn', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx)
+    const run = ctx.baseGate.run
+    ctx.baseGate.run = async (request, budget, body) => {
+      if (request.operation === 'remote_bash.spawn') {
+        ctx.store.setSettings(fullSettings({ enabled: false }))
+        await ctx.feature.refresh()
+        ctx.store.setSettings(fullSettings())
+        await ctx.feature.refresh()
+      }
+      return run(request, budget, body)
+    }
+    const result = await ctx.feature.remoteBash({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['echo'], timeoutMs: 500 })
+    expect(result).toMatchObject({ ok: false, error: { code: 'admission-changed' } })
+    expect(ctx.transport.calls.spawn).toHaveLength(0)
   })
 
   it('never spawns when revocation lands between the two ordered admissions', async () => {

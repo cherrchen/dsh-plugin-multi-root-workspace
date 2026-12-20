@@ -15,7 +15,10 @@ import { chmod, lstat, mkdir, open, readdir, realpath, rename, stat, unlink } fr
 import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { fail, ok, type Budget, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Budget, type Profile, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+
+import { createPlatformLeaseProvider } from './lease.ts'
+import { createWindowsPrivateFile } from './windows.ts'
 
 /** Stable denial codes returned by the local filesystem adapter. */
 export const LOCAL_FS_ERROR_CODES = {
@@ -1309,6 +1312,7 @@ export type NodeAtomicJsonStoreOptions = Readonly<{
 
 export interface NodeAtomicJsonStore<T = unknown> {
   readonly file: string
+  withExclusiveLock<U>(profile: Profile, task: () => Promise<Result<U>>): Promise<Result<U>>
   read(): Promise<Result<T | null>>
   write(value: T): Promise<Result<void>>
   remove(): Promise<Result<void>>
@@ -1347,6 +1351,29 @@ export function createNodeAtomicJsonStore<T = unknown>(options: NodeAtomicJsonSt
 
   return {
     file,
+    async withExclusiveLock<U>(profile: Profile, task: () => Promise<Result<U>>): Promise<Result<U>> {
+      if (!active) return safeFailure<U>('the JSON store path is invalid')
+      const ready = await ensurePrivateDirectory(directory, 0o700)
+      if (!ready.ok) return ready
+      const leaseFile = basename(file) + '.lease'
+      if (process.platform === 'win32') {
+        try {
+          await lstat(join(directory, leaseFile))
+        } catch (error) {
+          if (errorCodeOfFs(error) !== 'ENOENT') return mapFsFailure(error, 'inspect-directory')
+          const created = createWindowsPrivateFile(join(directory, leaseFile))
+          if (!created.ok) return created
+        }
+      }
+      const provider = createPlatformLeaseProvider({ directory, store: profile.store, leaseFile })
+      const lease = await provider.acquire(profile, { signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000 })
+      if (!lease.ok) return lease
+      try {
+        return await task()
+      } finally {
+        await lease.value.dispose()
+      }
+    },
     async read(): Promise<Result<T | null>> {
       if (!active) return safeFailure<T | null>('the JSON store path is invalid')
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {

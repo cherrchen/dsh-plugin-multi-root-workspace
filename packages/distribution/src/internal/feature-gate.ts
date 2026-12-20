@@ -88,6 +88,7 @@ export type FeatureScope = Readonly<{
 }>
 
 export type FeatureAdmissionRequest = Readonly<{
+  ssh?: Readonly<{ environment: Id; binding: Hash; deployment: Id }>
   origin: OriginRef
   operation: string
   kind?: string
@@ -363,7 +364,9 @@ export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGa
       call,
       ...(request.parent === undefined ? {} : { parent: request.parent }),
       origin: request.origin,
-      env: { kind: 'local', namespace: sha256Hex(`feature-env:${operation}`) },
+      env: request.ssh === undefined
+        ? { kind: 'local', namespace: sha256Hex(`feature-env:${operation}`) }
+        : { kind: 'ssh', ...request.ssh },
       tool: request.tool ?? `feature:${operation}`,
       kind: kindFor(operation, request.kind),
       args: request.argsHash ?? sha256Hex(canonicalJson({ operation, targets })),
