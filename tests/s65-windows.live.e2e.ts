@@ -64,7 +64,9 @@ it.runIf(windows && !!process.env.S65_OUTPUT)('installs pinned Helper on the iso
   } finally { await runtime.disposeAll() }
 })
 
-it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections and invalidates live guest operations across switches and proof drift', { timeout: 600000 }, async () => {
+it.runIf(windows && !!process.env.DSH_TEST_S65_WSL).each([
+  'single-byte download', 'active handles across B-C-B', 'post-confirm drift', 'single-use Helper ticket',
+])('persists real selections and verifies %s', { timeout: 600000 }, async scenario => {
   const f = JSON.parse(process.env.DSH_TEST_S65_WSL!)
   const fixture = createPlatformFixture('s65-live')
   const { directory } = must(await prepareProtectedStore({ root: fixture.root, store: fixture.store }))
@@ -74,6 +76,7 @@ it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections an
   const sha256 = createHash('sha256').update(bytes).digest('hex') as Hash
   const budget = () => ({ signal: new AbortController().signal, deadlineMonoMs: performance.now() + 60000 })
   const native = { kind: 'windows-openssh' } as const
+  let injectDrift = false
   function reload() {
     const journal = createFileWindowsInitiatorDeploymentStore(directory, fixture.profile)
     const ports = createWindowsInitiatorPorts({
@@ -81,7 +84,19 @@ it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections an
       wslRuntimePaths: { [f.distribution]: { node: f.node, npmCli: f.npmCli, ssh: f.ssh } },
     })
     const store = createFileWindowsInitiatorStore(directory, fixture.profile)
-    const manager = createWindowsInitiatorManager({ ports, store, wslEnabled: true, wslDeploymentAcked: true, bridgeSupported: true })
+    const manager = createWindowsInitiatorManager({
+      store, wslEnabled: true, wslDeploymentAcked: true, bridgeSupported: true,
+      ports: {
+        ...ports,
+        async prove(request) {
+          if (injectDrift && request.phase === 'confirm') {
+            expect(must(await store.load())).toMatchObject({ stage: 'switching', active: false })
+            writeFileSync(helperPath, 'drift')
+          }
+          return ports.prove(request)
+        },
+      },
+    })
     return { manager, journal, ports, async close() { await manager.dispose(); await journal.dispose() } }
   }
   let host = reload()
@@ -109,6 +124,7 @@ it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections an
       initiator: { backend: 'wsl-bridge' as const, generation: c.generation! },
     }
     let nativeOpens = 0
+    let drifted = false
     transport = createOpenSshTransportPort({
       ssh: { ...ssh, open(...args) { nativeOpens++; return ssh.open(...args) } },
       resolveConnection: () => ({ ...endpoint, user: f.user, hostKeyFingerprint: f.fingerprint, credentialRef: 'fixture' }),
@@ -116,25 +132,71 @@ it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections an
         const state = must(await host.manager.status())
         return state.active && state.generation === e.initiator?.generation && state.backend === e.initiator.backend
       },
-      openGuest: (_, __, limit) => host.ports.openGuest(record, {
+      openGuest: (_, __, limit) => host.ports.openGuest(drifted ? { ...record, proofDigest: sha256 } : record, {
         ...endpoint, alias: f.alias, user: f.user, primary: 'C:\\isolated', namespace: 'isolated',
         actions: ['read', 'write', 'exec'], transfer: { maxBytes: 65536, timeoutMs: 30000 },
       }, limit),
     })
+    if (scenario === 'post-confirm drift') {
+      drifted = true
+      expect(await transport.open(endpoint, budget())).toMatchObject({ ok: false, error: { code: 'endpoint-withheld' } })
+      expect(nativeOpens).toBe(0)
+      drifted = false
+      const pending = must(await host.manager.prepare(native))
+      injectDrift = true
+      const failed = must(await host.manager.confirmSwitch(pending.selectionId, true))
+      expect(failed).toMatchObject({ active: false, stage: 'unavailable', failureCode: 'proof-failed', generation: null })
+      expect(failed.retired).toContain(c.generation)
+      writeFileSync(helperPath, bytes)
+      await host.close()
+      host = reload()
+      expect(must(await host.manager.status())).toEqual(failed)
+      expect((await transport.open(endpoint, budget())).ok).toBe(false)
+      expect(nativeOpens).toBe(0)
+      return
+    }
+    if (scenario === 'single-use Helper ticket') {
+      const { helper, session } = must(await host.ports.openGuest(record, {
+        ...endpoint, alias: f.alias, user: f.user, primary: 'C:\\isolated', namespace: 'isolated',
+        actions: ['read', 'exec'],
+      }, budget()))
+      try {
+        if (!helper) throw new Error('missing-guest-helper')
+        const proof = await helper.confine(['/bin/true'], {
+          workspaceRoot: f.root, sessionId: endpoint.origin.session, mode: 'read-only',
+        }, budget().signal)
+        const invoke = () => helper.spawn({
+          callId: randomUUID() as Id, environmentId: endpoint.environmentId, rootId: endpoint.rootId,
+          configVersion: endpoint.configVersion, argv: proof.argv, cwdRelative: '', timeoutMs: 10000, policy: sha256,
+        }, budget())
+        const child = must(await invoke())
+        try { expect(must(await child.exited).exitCode).toBe(0) } finally { await child.dispose() }
+        expect(await invoke()).toMatchObject({ ok: false, error: { code: 'admission-changed' } })
+      } finally {
+        await helper?.dispose()
+        session.dispose()
+      }
+      return
+    }
     const handle = must(await transport.open(endpoint, budget())).handle
     expect(must(await transport.list(handle, '', budget())).some(entry => entry.name === 'fixture.txt')).toBe(true)
     const guest = execFileSync(join(process.env.SystemRoot!, 'System32', 'wsl.exe'),
       ['-d', f.distribution, '--exec', 'ss', '-Hntp', 'state', 'established', 'dport', '=', String(f.port)], { encoding: 'utf8' })
     expect(guest.includes('"ssh"')).toBe(true)
     const stream = must(await transport.read(handle, 'fixture.txt', 'download', budget()))
-    expect(must(await stream.pull('0' as never, 1, budget())).length).toBe(1)
+    if (scenario === 'single-byte download') {
+      try { expect(must(await stream.pull('0' as never, 1, budget())).length).toBe(1) }
+      finally { await stream.dispose() }
+      return
+    }
+    expect(Buffer.from(must(await stream.pull('0' as never, 3, budget()))).toString()).toBe('s65')
     const stage = must(await transport.stage(handle, 'pending-' + randomUUID(), budget()))
     must(await stage.write(Buffer.from('first'), budget()))
     const back = await activate(native)
     expect(back.retired).toContain(c.generation)
     expect(back.generation).not.toBe(b.generation)
-    expect((await stream.pull('1' as never, 1, budget())).ok).toBe(false)
-    expect((await stage.write(Buffer.from('late'), budget())).ok).toBe(false)
+    expect(await stream.pull('3' as never, 3, budget())).toMatchObject({ ok: false, error: { code: 'admission-changed' } })
+    expect(await stage.write(Buffer.from('late'), budget())).toMatchObject({ ok: false, error: { code: 'admission-changed' } })
     expect((await transport.list(handle, '', budget())).ok).toBe(false)
     expect((await transport.spawnBound(handle, {
       callId: 'late' as Id, environmentId: endpoint.environmentId, rootId: endpoint.rootId, configVersion: 'v1',
@@ -143,16 +205,6 @@ it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections an
     expect((await transport.open(endpoint, budget())).ok).toBe(false)
     await stage.dispose()
     await stream.dispose()
-    const pending = must(await host.manager.prepare(native))
-    writeFileSync(helperPath, 'drift')
-    const failed = must(await host.manager.confirmSwitch(pending.selectionId, true))
-    expect(failed).toMatchObject({ active: false, stage: 'unavailable', failureCode: 'proof-failed', generation: null })
-    expect(failed.retired).toContain(back.generation)
-    writeFileSync(helperPath, bytes)
-    await host.close()
-    host = reload()
-    expect(must(await host.manager.status())).toEqual(failed)
-    expect((await transport.open(endpoint, budget())).ok).toBe(false)
     expect(nativeOpens).toBe(0)
   } finally {
     await transport?.dispose()

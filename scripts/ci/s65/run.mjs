@@ -33,6 +33,9 @@ function suite(name, files, env = {}, minimum = 1, pattern) {
     ...(a.status === 'failed' ? { diagnostic: a.failureMessages.map(m =>
       ({
         reason: m.match(/AssertionError|TimeoutError|Error: (?:prepare |confirm )?(?:wsl-bridge |windows-openssh )?[a-z-]{3,55}\b|timed out|ECONNREFUSED|ETIMEDOUT/)?.[0] ?? 'test failure',
+        ...(name === 'openssh-live' && a.title.includes('binary stdin') ? {
+          relayLength: m.match(/expected (\d{1,8}) to be 65537/)?.[1],
+        } : {}),
         frames: m.match(/[a-z0-9-]+(?:\.integration|\.live)?\.(?:e2e|spec)\.ts:\d+:\d+/gi)?.slice(0, 3),
       })) } : {}),
   })))

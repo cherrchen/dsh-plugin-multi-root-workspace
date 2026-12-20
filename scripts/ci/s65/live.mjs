@@ -237,7 +237,7 @@ ssh fixture test -f /home/fixture/work/fixture.txt
       record('guest-helper', { protocol: 3, release: fixture.release, digestVerified: true })
       const env = { DSH_TEST_S65_WSL: JSON.stringify(fixture) }
       suite('s65-live', ['tests/integration/adapters-windows-initiator.integration.spec.ts'], env, 1, 'deploys the packaged Bridge')
-      suite('switch-live', helperSuite, env, 1, 'persists real selections')
+      suite('switch-live', helperSuite, env, 4, 'persists real selections')
     }
     command('install Debian WSL2', wsl, ['--install', '-d', 'Debian', '--no-launch', '--web-download'])
     created.push('Debian')
