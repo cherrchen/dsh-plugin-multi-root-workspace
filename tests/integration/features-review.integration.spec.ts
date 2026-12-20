@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { fail, ok, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import {
@@ -371,7 +371,7 @@ describe('Auto Review read-only context build', () => {
     expect(texts).toContain('pending target rules')
     expect(texts).toContain('effective cwd rules')
     for (const constraint of built.constraints) {
-      expect(constraint.path.startsWith('/')).toBe(true)
+      expect(isAbsolute(constraint.path)).toBe(true)
       expect(constraint.text).not.toContain('system')
     }
     const chains = new Set(built.constraints.map(item => item.chain))

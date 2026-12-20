@@ -14,7 +14,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  chmodSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -704,8 +703,10 @@ describe('S6-5C Worktree integration (real Git metadata and file sidecar)', () =
     expect(bPrompts).toHaveLength(2)
     const corrupted = bPrompts.find(prompt => prompt.path === workspace.other)!
     const healthy = bPrompts.find(prompt => prompt.path === thirdCanonical)!
-    chmodSync(join(workspace.other, '.git'), 0o600)
-    writeFileSync(join(workspace.other, '.git'), 'gitdir: /definitely/missing/admin\n', 'utf8')
+    const otherDotGit = join(workspace.other, '.git')
+    const pointerText = readFileSync(otherDotGit, 'utf8')
+    const adminDir = resolve(dirname(otherDotGit), pointerText.slice('gitdir:'.length).trim())
+    writeFileSync(join(adminDir, 'gitdir'), '/definitely/missing/admin\n', 'utf8')
 
     const result = must(await harness.feature.resolve({
       ...contextFor(harness),
