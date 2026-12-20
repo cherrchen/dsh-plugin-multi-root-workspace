@@ -21,6 +21,8 @@ date: 2026-12-08
 
 ## 操作流程
 
+[Windows 2025 专项工作流](../../.github/workflows/s65-windows.yml)仅由 `feat/refactor-features-remote` 的 push 触发。原生作业执行完整 test、测量型 test:coverage 和 S6-5 阶段退出。B 作业用独立 QEMU Debian 目标与回环转发，C 作业要求实际启动 WSL2，使用隔离发行版。三个作业各自上传身份、退出状态和脱敏断言。按用例核实执行数，缺失前提或跳过记 NOT_RUN，断言失败记 FAIL。专项测量不改变常规 CI 门禁与认证状态。
+
 ```sh
 pnpm test                 # 四个 Node 分组，默认 2 workers，重分组串行
 pnpm test:coverage        # 分组 Istanbul JSON → 有界合并 → 全局门禁 → 报告

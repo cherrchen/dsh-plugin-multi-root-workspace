@@ -1920,6 +1920,18 @@
       ]
     },
     {
+      "id": "ci:s65-windows",
+      "script": "ci/s65/run.mjs",
+      "class": "ci",
+      "level": "exclusive",
+      "dependsOn": ["workspace:build"],
+      "outputs": ["redacted Windows S6-5 job evidence"],
+      "sideEffects": ["isolated runner volumes, broker, VM, WSL2 and temporary SSH fixtures"],
+      "measurement": "ci-s65-windows",
+      "defaultAcceptance": false,
+      "platforms": ["windows"]
+    },
+    {
       "id": "ci:authority-runtime",
       "script": "ci/check-authority-runtime.mjs",
       "class": "ci",

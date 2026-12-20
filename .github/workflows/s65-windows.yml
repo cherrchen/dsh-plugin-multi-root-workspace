@@ -1,0 +1,89 @@
+name: S6-5 Windows evidence
+on:
+  push:
+    branches: [feat/refactor-features-remote]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/s65-setup
+        id: setup
+      - name: Prepare fixed volume and signed Store alias
+        run: ./scripts/ci/s65/native.ps1
+      - name: Verify B9 broker and kernel
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: |
+          ./scripts/windows-broker/install.ps1
+          ./scripts/windows-broker/verify-install.ps1
+          pnpm kernel:probe
+      - name: Reconstructed fixtures, lease, ACL and process boundaries
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: node scripts/ci/s65/run.mjs native
+      - name: Read denial without backup privilege
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: ./scripts/ci/s65/limited.ps1
+      - name: Full pnpm test
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: node scripts/ci/s65/run.mjs test
+      - name: Measured pnpm test:coverage
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: node scripts/ci/s65/run.mjs coverage
+      - name: Explicit S6-5 stage exit
+        if: "!cancelled() && steps.setup.outcome == 'success'"
+        run: node scripts/ci/s65/run.mjs exit
+      - name: Remove test broker
+        if: always()
+        run: ./scripts/windows-broker/install.ps1 -Uninstall
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
+  openssh:
+    runs-on: windows-2025
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/s65-setup
+      - name: Run isolated openssh fixtures
+        run: node scripts/ci/s65/run.mjs openssh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openssh-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
+  bridge:
+    runs-on: windows-2025
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/s65-setup
+      - name: Run isolated bridge fixtures
+        run: node scripts/ci/s65/run.mjs bridge
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bridge-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14

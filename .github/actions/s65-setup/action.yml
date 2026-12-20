@@ -1,0 +1,32 @@
+name: Prepare isolated S6-5 Windows runner
+description: Record runner identity and install the frozen workspace
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11.25.0
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24.22.3
+    - shell: pwsh
+      run: |
+        $out = New-Item -ItemType Directory "$env:RUNNER_TEMP/evidence"
+        $temp = New-Item -ItemType Directory "$env:RUNNER_TEMP/native-temporary-directory"
+        $parent = New-Item -ItemType Directory "C:/s65-fixtures"
+        "TMP=$temp","TEMP=$temp","DSH_TEST_FIXTURE_PARENT=$parent" >> $env:GITHUB_ENV
+        $sha = git rev-parse HEAD
+        if ($sha -ne $env:GITHUB_SHA) { throw 'Wrong checkout' }
+        @{
+          sha=$sha; tree=(git rev-parse 'HEAD^{tree}'); job=$env:GITHUB_JOB
+          image=$env:ImageOS; version=$env:ImageVersion; os=[Environment]::OSVersion.VersionString
+          node=(node -v); pnpm=(pnpm -v); git=(git --version); pwsh=$PSVersionTable.PSVersion.ToString()
+          ssh=(& "$env:SystemRoot/System32/OpenSSH/ssh.exe" -V 2>&1 | Out-String).Trim()
+          dsh=(Get-Content package.json -Raw | ConvertFrom-Json).devDependencies.'@deepseek-ai/dsh-ssh'
+        } | ConvertTo-Json | Tee-Object "$out/identity.json"
+    - shell: pwsh
+      run: pnpm install --frozen-lockfile
+    - shell: pwsh
+      run: pnpm build
+    - shell: pwsh
+      run: pnpm workspace:build
