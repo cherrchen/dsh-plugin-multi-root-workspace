@@ -46,7 +46,8 @@ describe('node local files port', () => {
     const base = makeBase()
     const root = join(base, 'root')
     mkdirSync(root)
-    for (const name of ['space dir', 'unicode-测试目录', 'literal\\name']) {
+    const literalBackslash = process.platform !== 'win32'
+    for (const name of literalBackslash ? ['space dir', 'unicode-测试目录', 'literal\\name'] : ['space dir', 'unicode-测试目录']) {
       mkdirSync(join(root, name))
     }
     writeFileSync(join(root, 'plain.txt'), 'hello')
@@ -82,7 +83,7 @@ describe('node local files port', () => {
     expect(listed.ok).toBe(true)
     if (listed.ok) {
       const names = listed.value.map(entry => entry.name)
-      expect(names).toEqual(expect.arrayContaining(['space dir', 'unicode-测试目录', 'literal\\name', 'plain.txt']))
+      expect(names).toEqual(expect.arrayContaining([...(literalBackslash ? ['literal\\name'] : []), 'space dir', 'unicode-测试目录', 'plain.txt']))
       expect(names).toEqual([...names].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)))
     }
     if (symlinkAvailable) {

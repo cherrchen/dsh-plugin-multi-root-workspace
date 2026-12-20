@@ -297,7 +297,8 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
     const fsRoot = join(base, 'root')
     mkdirSync(join(fsRoot, 'space dir'), { recursive: true })
     mkdirSync(join(fsRoot, 'unicode-测试目录'))
-    mkdirSync(join(fsRoot, 'literal\\name'))
+    const literalBackslash = process.platform !== 'win32'
+    mkdirSync(literalBackslash ? join(fsRoot, 'literal\\name') : join(fsRoot, 'literal-name'))
     writeFileSync(join(fsRoot, 'space dir', 'a file.txt'), 'space\n')
     writeFileSync(join(fsRoot, 'unicode-测试目录', '深.txt'), 'unicode\n')
     const seed = Buffer.alloc(200_000).map((_, index) => index % 251)
@@ -321,7 +322,7 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
       expect(listed.ok).toBe(true)
       if (listed.ok) {
         const names = listed.value.map(entry => entry.name)
-        expect(names).toEqual(expect.arrayContaining(['space dir', 'unicode-测试目录', 'literal\\name', 'deep.bin']))
+        expect(names).toEqual(expect.arrayContaining([...(literalBackslash ? ['literal\\name'] : ['literal-name']), 'space dir', 'unicode-测试目录', 'deep.bin']))
         expect(listed.value.find(entry => entry.name === 'space dir')?.dir).toBe(true)
         expect(listed.value.find(entry => entry.name === 'deep.bin')?.dir).toBe(false)
       }

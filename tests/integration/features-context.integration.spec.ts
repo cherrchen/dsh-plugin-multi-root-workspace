@@ -169,7 +169,7 @@ function rootSpec(id: string, path: string, overrides: Partial<FeatureRootSpec> 
 function makeScope(fixture: Fixture, roots: readonly FeatureRootSpec[], overrides: FeatureScopeOverrides = {}): FeatureScope {
   return featureScope({
     primaryRoot: fixture.primary,
-    platform: 'darwin',
+    platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
     mode: 'native',
     sessionMode: 'workspace-write',
     roots,

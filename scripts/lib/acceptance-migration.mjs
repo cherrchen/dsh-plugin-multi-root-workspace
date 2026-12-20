@@ -792,13 +792,31 @@ function assertionResultsAt(report, root, targetPath) {
   return results
 }
 
+function reportFailureDiagnostics(report) {
+  if (!report || !Array.isArray(report.testResults)) return
+  const lines = []
+  for (const suite of report.testResults) {
+    for (const test of suite.assertionResults ?? []) {
+      if (test.status !== 'failed') continue
+      const message = Array.isArray(test.failureMessages) ? test.failureMessages.join('\n') : ''
+      const first = String(message).split('\n').find(line => line.trim() !== '') ?? 'failed'
+      lines.push(`${suite.name ?? '?'} :: ${test.fullName ?? test.title ?? '?'}: ${first.slice(0, 800)}`)
+    }
+  }
+  if (lines.length > 0) console.error('[stage-report] failed tests:\n' + lines.slice(0, 24).join('\n'))
+}
+
 function runVitestReport(root, files, label = 'stage contract') {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-stage-report-'))
   const output = join(directory, 'report.json')
   try {
     const result = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', ...files, '--reporter=json', '--outputFile=' + output], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
     if (result.error) throw new Error(label + ' execution failed: ' + result.error.message)
-    if (existsSync(output)) return { report: JSON.parse(readFileSync(output, 'utf8')), status: result.status }
+    if (existsSync(output)) {
+      const report = JSON.parse(readFileSync(output, 'utf8'))
+      if (result.status !== 0) reportFailureDiagnostics(report)
+      return { report, status: result.status }
+    }
     const stdout = result.stdout ?? ''
     const start = stdout.indexOf('{')
     const end = stdout.lastIndexOf('}')
@@ -1097,8 +1115,9 @@ export function validateStageExitReport(report, options = {}) {
   }
   const native = report.nativeRegistration
   const minimum = stage === 'S6-5' ? 4 : 1
-  if (!object(native) || native.certification !== false || !object(native.required) || !(native.required[platform] >= minimum)) {
-    issue(`stage exit report must include at least ${minimum} native ${stage} observations for ${platform}`)
+  if (!object(native) || native.certification !== false || !object(native.required)
+    || !['linux', 'darwin', 'win32'].every(name => typeof native.required[name] === 'number' && native.required[name] >= minimum)) {
+    issue(`stage exit report must include at least ${minimum} native ${stage} observations for every platform`)
   }
   return {
     errors,

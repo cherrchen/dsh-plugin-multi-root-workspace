@@ -84,7 +84,7 @@ describe('node Git metadata inventory', () => {
       })
       expect(candidate.adminDir).toContain(join(main, '.git', 'worktrees'))
       expect(candidate.adminGitdir).toBe(candidate.adminDir)
-      expect(candidate.adminId).toBe(candidate.adminDir!.split('/').at(-1))
+      expect(candidate.adminId).toBe(candidate.adminDir!.split(/[\\/]/u).at(-1))
       expect(candidate.adminHead).toMatch(/^ref: refs\/heads\//u)
       expect(candidate.branch).toBeDefined()
       expect(candidate.proof).toMatch(/^[0-9a-f]{64}$/u)
