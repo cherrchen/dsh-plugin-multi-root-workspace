@@ -225,7 +225,7 @@ describe('ACC-CTX-003 top-level instructions', () => {
     expect(instructions.every(message => !message.content.includes('# primary rules'))).toBe(true)
 
     const topology = must(await feature.systemPromptContext())
-    expect(topology.text).toContain(w.a)
+    expect(topology.text).toContain(JSON.stringify(w.a).slice(1, -1))
     expect(topology.text).not.toContain('# A agents rules')
     expect(topology.text).not.toContain('# B agents rules')
     expect(must(await feature.prepareStep()).messages).toEqual([])
@@ -560,7 +560,7 @@ describe('ACC-CTX-011 topology consistency across cwd and grants', () => {
     ], { origin: scope.origin, key: scope.key, revision: '2', incarnation: 'incarnation-2' })
     gate.setScope(addedScope)
     const afterAdd = must(await feature.systemPromptContext({ origin: scope.origin }))
-    expect(afterAdd.text).toContain(w.b)
+    expect(afterAdd.text).toContain(JSON.stringify(w.b).slice(1, -1))
     expect(afterAdd.snapshot.roots.map(root => root.path)).toEqual([w.a, w.b])
     expect(afterAdd.hash).not.toBe(first.hash)
     expect(feature.publishedSystemPromptContext(scope.session)).toEqual(afterAdd)

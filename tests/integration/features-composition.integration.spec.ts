@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { digestValue } from '../../packages/features/src/internal/contracts.ts'
 import { fail, ok, type Id, type Protection, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -536,7 +536,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const handles = new Map<string, string>()
     const resolvePath = (basePath: string, relativePath: string): string => {
       const target = join(basePath, ...relativePath.split('/').filter(Boolean))
-      if (target !== basePath && !target.startsWith(basePath + '/')) throw new Error('escaped remote root')
+      if (target !== basePath && !target.startsWith(basePath + sep)) throw new Error('escaped remote root')
       return target
     }
     const transport = {
