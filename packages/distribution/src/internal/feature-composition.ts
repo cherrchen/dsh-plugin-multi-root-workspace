@@ -11,7 +11,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import type {
   AuthorityControlFacade,
   Budget,
@@ -98,6 +98,7 @@ import {
 import {
   createOpenSshPort,
   createWindowsInitiatorPorts,
+  defaultSshCommandRunner,
   type OpenSshPort,
   type OpenSshPortOptions,
   type WindowsInitiatorPortsOptions,
@@ -106,6 +107,7 @@ import type { FeatureGate } from './feature-gate.ts'
 import { createManagedFeatureGate } from './feature-gate.ts'
 import {
   createDefaultOpenSshHelper,
+  toTrustedSshHelperEndpoint,
   createFileRemoteStore,
   createNodeFeatureAdapters,
   createOpenSshHostKeyPort,
@@ -206,6 +208,7 @@ export type FeatureRemoteOptions = Readonly<{
   nowMonoMs?: () => number
   newId?: () => Id
   windows?: Readonly<{
+    resolveGuestAlias?: (connection: RemoteConnectionRecord, distribution: string) => string | undefined
     manager?: WindowsInitiatorManager
     ports?: WindowsInitiatorPorts
     artifacts?: Omit<WindowsInitiatorPortsOptions, 'deploymentStore' | 'platform'>
@@ -521,7 +524,31 @@ export async function createFeatureComposition(
 
   /* Remote feature and its transport/store adapters. */
   const remoteOptions = options.remote ?? {}
-  const openSsh = remoteOptions.openSsh ?? createOpenSshPort(remoteOptions.openSshOptions ?? {})
+  const windowsArtifacts = remoteOptions.windows?.artifacts ?? {}
+  const systemRoot = windowsArtifacts.systemRoot ?? process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows'
+  const openSshOptions: OpenSshPortOptions = platform === 'win32'
+    ? {
+        ...remoteOptions.openSshOptions,
+        async commandRunner(command, args, limits) {
+          const active = await activeWindows()
+          if (!active) return fail('windows-initiator-unavailable', 'no verified initiator')
+          if (active.backend === 'windows-openssh') {
+            return (remoteOptions.openSshOptions?.commandRunner ?? defaultSshCommandRunner)(command, args, limits)
+          }
+          const host = args.at(-1)
+          if (!host || args.length !== 5 || args[2] !== '-p') return fail('invalid-input', 'invalid scan target')
+          const result = await nativePorts.scanGuest(active.record, host, Number(args[3]), {
+            signal: limits.signal ?? AbortSignal.timeout(limits.timeoutMs), deadlineMonoMs: performance.now() + limits.timeoutMs,
+          })
+          if (!result.ok) return result
+          if ((await activeWindows())?.generation !== active.generation) return fail('admission-changed', 'initiator retired')
+          return ok({ stdout: result.value, exitCode: 0 })
+        },
+        sshBinary: win32.join(systemRoot, 'System32', 'OpenSSH', 'ssh.exe'),
+        sshKeyscanBinary: win32.join(systemRoot, 'System32', 'OpenSSH', 'ssh-keyscan.exe'),
+      }
+    : remoteOptions.openSshOptions ?? {}
+  const openSsh = remoteOptions.openSsh ?? createOpenSshPort(openSshOptions)
   const remoteStoreAvailable = remoteOptions.store !== undefined || remoteOptions.storeDirectory !== undefined
     || (dataDirectory !== undefined && dataDirectory.length > 0)
   const remoteStore: RemoteSettingsStore = remoteOptions.store
@@ -533,7 +560,6 @@ export async function createFeatureComposition(
     if (!metadata.ok) return undefined
     return metadata.value.connections.find(connection => connection.environmentId === environmentId)
   })
-  const openSshOptions = remoteOptions.openSshOptions ?? {}
   const configuredSshRelease = typeof remoteOptions.environment?.sshRelease === 'string'
     ? remoteOptions.environment.sshRelease
     : release
@@ -563,6 +589,23 @@ export async function createFeatureComposition(
     ssh: openSsh,
     openHelper: remoteOptions.openHelper ?? defaultOpenHelper,
     resolveConnection: resolveRemoteConnection,
+    async current(endpoint) {
+      if (platform !== 'win32') return endpoint.initiator === undefined
+      const active = await activeWindows()
+      return !!active && endpoint.initiator?.backend === active.backend && endpoint.initiator.generation === active.generation
+    },
+    async openGuest(endpoint, connection, budget) {
+      const active = await activeWindows()
+      if (active?.backend !== 'wsl-bridge' || endpoint.initiator?.generation !== active.generation || !endpoint.guest
+        || active.record.selection.kind !== 'wsl-bridge' || connection.platform !== endpoint.platform
+        || connection.initiator?.backend !== active.backend || connection.initiator.generation !== active.generation
+        || connection.user !== endpoint.guest.account || connection.hostKeyFingerprint !== endpoint.hostKey) return fail('endpoint-withheld', 'no verified guest')
+      const alias = remoteOptions.windows?.resolveGuestAlias?.(connection, active.record.selection.distribution)
+      if (!alias) return fail('endpoint-withheld', 'guest alias unavailable')
+      return nativePorts.openGuest(active.record, {
+        ...toTrustedSshHelperEndpoint(endpoint), ...endpoint.guest, alias, user: connection.user,
+      }, budget)
+    },
     ...(remoteOptions.identityFileFor === undefined ? {} : { identityFileFor: remoteOptions.identityFileFor }),
   })
   const remoteHostKeys: RemoteHostKeyPort = remoteOptions.hostKeys ?? createOpenSshHostKeyPort(openSsh)
@@ -586,31 +629,61 @@ export async function createFeatureComposition(
   const windowsDeploymentStore = windowsStoreDirectory === undefined
     ? undefined
     : createFileWindowsInitiatorDeploymentStore(windowsStoreDirectory, options.host.profile)
-  const windowsArtifacts = remoteOptions.windows?.artifacts ?? {}
-  const windowsPorts = remoteOptions.windows?.ports ?? createWindowsInitiatorPorts({
+  const nativePorts = createWindowsInitiatorPorts({
     ...windowsArtifacts,
+    systemRoot,
     ...(windowsArtifacts.expectedRelease === undefined && configuredSshRelease !== undefined ? { expectedRelease: configuredSshRelease } : {}),
     ...(windowsArtifacts.supportedReleases === undefined && configuredSupportedSshReleases !== undefined ? { supportedReleases: configuredSupportedSshReleases } : {}),
     ...(windowsDeploymentStore === undefined ? {} : { deploymentStore: windowsDeploymentStore }),
   })
+  const windowsPorts = remoteOptions.windows?.ports ?? nativePorts
+  const windowsConfig = remoteOptions.windows?.options
+  const guestEnabled = platform === 'win32' && process.arch === 'x64' && windowsConfig?.wslEnabled === true
+    && windowsConfig.wslDeploymentAcked === true && windowsConfig.bridgeSupported === true
+    && !!windowsDeploymentStore && !!remoteOptions.windows?.resolveGuestAlias && !remoteOptions.openSsh && !remoteOptions.transport && !remoteOptions.hostKeys
+    && !remoteOptions.windows?.ports && !remoteOptions.windows?.manager
   const windowsInitiator: WindowsInitiatorManager = remoteOptions.windows?.manager
     ?? createWindowsInitiatorManager({
       ...(remoteOptions.windows?.options ?? {}),
+      bridgeSupported: guestEnabled,
       ports: windowsPorts,
       platform: remoteOptions.windows?.options?.platform ?? platform,
       arch: remoteOptions.windows?.options?.arch ?? process.arch,
       ...(windowsStoreDirectory === undefined ? {} : { store: createFileWindowsInitiatorStore(windowsStoreDirectory, options.host.profile) }),
     })
-  const windowsBinding: RemoteWindowsBindingProvider = async () => {
+  async function activeWindows(verifyGuest = false) {
+    if (platform !== 'win32' || !windowsDeploymentStore) return
     const state = await windowsInitiator.status()
-    if (!state.ok) return fail('windows-initiator-unavailable', 'the Windows initiator state is unavailable')
+    if (!state.ok) return
     const current = state.value
-    if (current.stage === 'unset') return ok(null)
-    if (current.stage === 'active' && current.backend !== null && current.generation !== null) {
-      return ok({ state: 'active', backend: current.backend, generation: current.generation })
+    if (current.stage !== 'active' || !current.active || !current.backend
+      || current.selection?.kind !== current.backend || !current.generation || current.retired.includes(current.generation)
+      || !current.selectionId || !current.evidenceDigest) return
+    const journal = await windowsDeploymentStore.load()
+    if (!journal.ok) return
+    const record = journal.value.records.find(entry => entry.selectionId === current.selectionId
+      && entry.selection.kind === current.backend && entry.evidenceDigest === current.evidenceDigest)
+    if (!record) return
+    if (record.selection.kind === 'wsl-bridge') {
+      // The guest rechecks the immutable tree in the bootstrap on every actual launch.
+      if (!guestEnabled || current.selection.distribution !== record.selection.distribution
+        || current.selection.user !== record.selection.user) return
     }
-    if (current.stage === 'switching') return ok({ state: 'switching' })
-    return ok({ state: 'unavailable' })
+    if (record.selection.kind === 'windows-openssh' || verifyGuest) {
+      const proof = await windowsPorts.prove({
+        selectionId: record.selectionId, selection: record.selection, deployment: record, phase: 'confirm',
+      })
+      if (!proof.ok || !proof.value.proven || proof.value.proofDigest !== record.proofDigest) return
+    }
+    const fresh = await windowsInitiator.status()
+    if (!fresh.ok || fresh.value.version !== current.version || fresh.value.generation !== current.generation
+      || fresh.value.stage !== 'active') return
+    return { backend: current.backend, generation: current.generation, record }
+  }
+  const windowsBinding: RemoteWindowsBindingProvider = async purpose => {
+    if (platform !== 'win32') return ok(null)
+    const active = await activeWindows(purpose === 'mount')
+    return active ? ok({ state: 'active', backend: active.backend, generation: active.generation }) : ok({ state: 'unavailable' })
   }
 
   const remoteFeature = createRemoteFeature({

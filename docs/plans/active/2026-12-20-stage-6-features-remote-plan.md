@@ -107,3 +107,7 @@ S6-5-PRE 完成后进入正式开发，不中途等待重复确认。全部实�
 
 2026-12-20 [独立复审与整改记录](../../reviews/2026-12-20-stage-6-features-remote-acceptance.md)判定 BLOCKED。按维护者确认的冻结设计调整私有授权存储和跨进程接口。当前仍需完成受信 Host 接线、原生后端与迁移证据核对，并对整改后的同一提交重新验证。保持 S6-5 pending。
 2026-12-20 本地整改已补受保护 Host/Settings 通道、生产 Helper 与 WSL 端口接线、Authority 摘要与目标校验、Windows 部署记录 CAS 与活动代次绑定、真实 OPS dispatch 守卫及对应回归；原生 Windows、真实远端资源与三平台 CI 仍为 `NOT_RUN`，需整改后同一 SHA 的独立复审与阶段验收，保持 S6-5 pending。
+
+2026-12-20 [整改候选复审](../../reviews/2026-12-20-stage-6-features-remote-recheck.md)核实了候选的三平台 CI，发现 Windows 后端分流和迁移证据仍有缺口。工作树已修正未选择、证明漂移和跨后端回退风险。WSL2 来宾传输、原生复验和新候选完整 CI 尚未完成，保持 BLOCKED。
+
+2026-12-20 工作树已接入来宾扫描、文件、受限 Helper 和独立 Desktop 能力探测，补上旧代次拒绝与受信行覆盖测试。隔离 Windows 运行入口见[复验记录](../../reviews/2026-12-20-stage-6-features-remote-recheck.md)。等待原生 B/C、真实 SSH 与同提交 CI 证据，维持 S6-5 pending。

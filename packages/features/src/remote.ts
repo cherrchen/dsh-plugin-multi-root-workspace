@@ -67,6 +67,7 @@ import {
   REMOTE_ERROR_MESSAGES,
   type RemoteBinding,
   type RemoteEnvironment,
+  type RemoteTransferSpec,
   type RemoteErrorCode,
   type RemoteFilesPurpose,
   type RemoteHostKeyCandidate,
@@ -144,7 +145,7 @@ export type RemoteWindowsBinding =
   | Readonly<{ state: 'switching' }>
   | Readonly<{ state: 'unavailable' }>
 
-export type RemoteWindowsBindingProvider = () =>
+export type RemoteWindowsBindingProvider = (purpose?: 'mount') =>
   | Promise<Result<RemoteWindowsBinding | null>>
   | Result<RemoteWindowsBinding | null>
 
@@ -187,6 +188,9 @@ export interface RemoteSettingsStore {
 }
 
 export type RemoteTransportEndpoint = Readonly<{
+  /** Supplied only by the admitted connection and manifest, never the panel. */
+  initiator?: NonNullable<RemoteConnectionRecord['initiator']>
+  guest?: Readonly<{ account: string; primary: string; actions: readonly RemoteAction[]; namespace: string; transfer?: RemoteTransferSpec }>
   helper?: RemoteEnvironment['helper']
   origin: OriginRef
   environmentId: string
@@ -202,6 +206,17 @@ export type RemoteTransportEndpoint = Readonly<{
   nodePath?: string
   helperPath?: string
 }>
+
+function initiatorFields(connection: RemoteConnectionRecord, binding: RemoteBinding, environment: RemoteEnvironment) {
+  const { initiator } = connection
+  if (!initiator) return {}
+  if (initiator.backend !== 'wsl-bridge') return { initiator }
+  const { account, namespace, transfer } = environment
+  return {
+    initiator,
+    guest: { primary: binding.primary, actions: binding.actions, account, namespace, ...(transfer ? { transfer } : {}) },
+  }
+}
 
 export type RemoteTransportCapabilities = Readonly<{
   read?: boolean
@@ -1238,10 +1253,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
 
   const grantSnapshots = new WeakMap<RemoteStoredState, readonly RemoteGrantRecord[]>()
 
-  const readWindowsBinding = async (): Promise<Result<RemoteWindowsBinding | null>> => {
+  const readWindowsBinding = async (purpose?: 'mount'): Promise<Result<RemoteWindowsBinding | null>> => {
     if (options.windowsBinding === undefined) return ok(null)
     try {
-      const result = await options.windowsBinding()
+      const result = await options.windowsBinding(purpose)
       if (!result.ok) return fixedFailure('windows-initiator-unavailable')
       const binding = result.value
       if (binding === null) return ok(null)
@@ -1714,6 +1729,16 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       return ok(failed)
     }
     const next = evaluateRemoteMount(loaded.value.settings, options.manifest)
+    if (next.mounted && options.windowsBinding) {
+      const windows = await readWindowsBinding('mount')
+      if (!windows.ok || (windows.value !== null && windows.value.state !== 'active')) {
+        applyDecision({
+          ...next, mounted: false, tools: [], missing: ['deployment-verified'],
+          missingReasons: ['windows-initiator-unavailable'], code: 'windows-initiator-unavailable',
+        })
+        return ok(decision)
+      }
+    }
     applyDecision(next)
     const fingerprint = authFingerprintOf(loaded.value)
     if (lastAuthFingerprint !== undefined && lastAuthFingerprint !== fingerprint) {
@@ -1844,6 +1869,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
               origin: origin.value,
               environmentId: request.environmentId,
               rootId: request.rootId,
+              ...initiatorFields(connection, manifestBinding, environment),
               connectionId: connection.connectionId,
               host: connection.host,
               port: connection.port,
@@ -1995,6 +2021,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!selected.ok) return fixedFailure('host-key-scan-rejected')
     if (request.confirmed !== true) return fixedFailure('confirmation-required')
     if (disposedFlag) return fixedFailure('remote-disabled')
+    const windows = await readWindowsBinding()
+    if (!windows.ok || (windows.value !== null && windows.value.state !== 'active')) {
+      return fixedFailure('windows-initiator-unavailable')
+    }
     const loaded = await loadStored()
     if (!loaded.ok) return loaded
     const state = loaded.value
@@ -2118,6 +2148,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     const port = validateRemotePort(request.port)
     if (!port.ok) return fixedFailure('host-key-scan-rejected')
     if (disposedFlag) return fixedFailure('remote-disabled')
+    const windows = await readWindowsBinding()
+    if (!windows.ok || (windows.value !== null && windows.value.state !== 'active')) {
+      return fixedFailure('windows-initiator-unavailable')
+    }
     const budgetHandle = makeBudget(request.budget, undefined, 15_000, nowMono)
     try {
       let scanned: Result<readonly RemoteHostKeyCandidate[]>
@@ -2465,6 +2499,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             origin,
             environmentId,
             rootId,
+            ...initiatorFields(connection, validated.binding, env),
             connectionId: connection.connectionId,
             host: connection.host,
             port: connection.port,
@@ -3047,6 +3082,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             origin,
             environmentId: parsed.environmentId,
             rootId: parsed.rootId,
+            ...initiatorFields(connection, revalidated.value.binding, environment),
             connectionId: connection.connectionId,
             host: connection.host,
             port: connection.port,
@@ -3714,6 +3750,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         origin: origin.value,
         environmentId: request.environmentId,
         rootId: request.rootId,
+        ...initiatorFields(connection, binding, environment),
         connectionId: connection.connectionId,
         host: connection.host,
         port: connection.port,

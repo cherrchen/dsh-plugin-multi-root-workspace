@@ -129,7 +129,12 @@ export type HostResponse = Readonly<{
   value: unknown
 }>
 
+export type DesktopCapabilities = Readonly<Record<
+  'chooseDirectory' | 'reveal' | 'openInApp' | 'nativeSave' | 'window', 'available' | 'NOT_RUN'
+>>
+
 export interface HostContribution {
+  readonly desktopCapabilities?: DesktopCapabilities
   readonly kind: HostKind
   readonly available: boolean
   readonly handles: readonly PanelEndpoint[]

@@ -329,10 +329,10 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
       return ok(true)
     }
     // WSL2 Bridge (C): independent capability gates; never fall back to B.
-    if (options.wslEnabled === false) return fixed('windows-initiator-deferred')
+    if (options.wslEnabled !== true) return fixed('windows-initiator-deferred')
     if (arch === 'arm64') return fixed('windows-initiator-deferred')
-    if (options.bridgeSupported === false) return fixed('windows-initiator-deferred')
-    if (options.wslDeploymentAcked === false) return fixed('windows-initiator-deferred')
+    if (options.bridgeSupported !== true) return fixed('windows-initiator-deferred')
+    if (options.wslDeploymentAcked !== true) return fixed('windows-initiator-deferred')
     const probe = await options.ports.probe({ platform, ...(arch === undefined ? {} : { arch }) })
     if (!probe.ok) return fixed('windows-initiator-unavailable')
     const probeResult = probe.value

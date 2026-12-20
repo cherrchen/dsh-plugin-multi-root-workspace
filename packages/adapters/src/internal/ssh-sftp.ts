@@ -761,6 +761,7 @@ export class SftpSession {
   }
 
   async openReadStream(
+    this: SftpReader,
     path: string,
     maxBytes: number,
     offset = 0,
@@ -804,6 +805,11 @@ export class SftpSession {
   }
 }
 
+type SftpReader = Pick<SftpSession, 'read' | 'open' | 'fstat' | 'closeHandle' | 'lstat'>
+export type BoundSftpSession = SftpReader & Pick<SftpSession,
+  'realpath' | 'listBound' | 'openReadStream' | 'write' | 'remove' | 'hardlink' | 'fsync' | 'hasHardlink' | 'hasFsync' | 'dispose'
+>
+
 export interface SftpReadStream {
   pull(offset: number | string | bigint, limit: number, budget?: Budget): Promise<Result<Uint8Array>>
   finish(budget?: Budget): Promise<Result<{ readonly size: U64; readonly sha256: Hash }>>
@@ -812,14 +818,14 @@ export interface SftpReadStream {
 
 export class SftpReadStreamImpl implements SftpReadStream {
   private closed = false
-  private readonly session: SftpSession
+  private readonly session: SftpReader
   private readonly handle: Buffer
   private readonly maxBytes: number
   private readonly windowStart: number
   private readonly windowEnd: number
 
   constructor(
-    session: SftpSession,
+    session: SftpReader,
     handle: Buffer,
     maxBytes: number,
     windowStart: number,

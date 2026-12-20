@@ -275,3 +275,43 @@ describe('remote Files bridge transfer identity contract', () => {
     expect(stale).toMatchObject({ ok: false, error: { code: 'invalid-transfer' } })
   })
 })
+
+it('routes only to the selected guest and refuses open handles and streams after retirement', async () => {
+  const initiator = { backend: 'wsl-bridge' as const, generation: 'guest-one' as never }
+  const endpoint = {
+    origin: ORIGIN, environmentId: 'env', rootId: 'root', connectionId: 'conn' as never,
+    host: 'example.invalid', port: 22, path: '/srv', hostKey: 'pinned', configVersion: 'v1', initiator,
+  }
+  const raw = { handle: 'guest' as never, dispose: vi.fn(async () => {}) }
+  const session = { dispose: vi.fn() }
+  const pull = vi.fn(async () => ok(new Uint8Array(1)))
+  const native = vi.fn()
+  const list = vi.fn(async () => ok([]))
+  const ssh = {
+    open: native, list, attachGuest: vi.fn(() => ok(raw)), dispose: async () => {},
+    read: async () => ok({ pull, dispose: async () => {} }),
+  }
+  let active = true
+  const transport = createOpenSshTransportPort({
+    ssh: ssh as never, openHelper: native, current: async () => active,
+    resolveConnection: () => ({ ...endpoint, platform: 'linux', user: 'test', hostKeyFingerprint: 'pinned', credentialRef: 'ref' }),
+    openGuest: async () => ok({ session: session as never }),
+  })
+  try {
+    const opened = await transport.open(endpoint, budget())
+    if (!opened.ok) throw new Error(opened.error.code)
+    expect(ssh.attachGuest).toHaveBeenCalledWith(endpoint.host, 22, endpoint.path, session)
+    const stream = await transport.read(raw.handle, 'file', 'preview', budget())
+    if (!stream.ok) throw new Error(stream.error.code)
+    active = false
+    expect((await stream.value.pull('0' as never, 1, budget())).ok).toBe(false)
+    expect((await transport.list(raw.handle, '', budget())).ok).toBe(false)
+    expect((await transport.open(endpoint, budget())).ok).toBe(false)
+    expect(pull).not.toHaveBeenCalled()
+    expect(list).not.toHaveBeenCalled()
+    expect(native).not.toHaveBeenCalled()
+    await stream.value.dispose()
+    await opened.value.dispose()
+    expect(raw.dispose).toHaveBeenCalledOnce()
+  } finally { await transport.dispose() }
+})

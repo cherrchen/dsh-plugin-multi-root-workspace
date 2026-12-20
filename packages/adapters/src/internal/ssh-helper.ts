@@ -63,7 +63,7 @@ const RELAY_SOURCE = [
   'process.stdin.pipe(socket); socket.pipe(process.stdout)',
 ].join('; ')
 
-const PROBE_SCRIPT = [
+export const PROBE_SCRIPT = [
   "const fs = require('node:fs')",
   'const s = fs.statSync(process.argv[1], { bigint: true })',
   'process.stdout.write(JSON.stringify({ real: fs.realpathSync(process.argv[1]), dev: String(s.dev), ino: String(s.ino), isDirectory: s.isDirectory() }))',

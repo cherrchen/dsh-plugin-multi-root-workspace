@@ -1351,3 +1351,71 @@ describe('WSL Bridge production runtime regressions', () => {
   })
 
 })
+
+it('binds the private adapter to the guest manifest, Files, transfer and single-use confined Helper tickets', async () => {
+  const { bindGuest, guestChannel } = await import('../packages/adapters/src/internal/wsl-channel.ts')
+  const { guestFiles } = await import('../packages/adapters/src/internal/wsl-files.ts')
+  const { guestHelper } = await import('../packages/adapters/src/internal/wsl-helper.ts')
+  const { SFTP_OPEN_FLAGS } = await import('../packages/adapters/src/internal/ssh-sftp.ts')
+  const endpoints = pair()
+  const fixture = fakeManager(JSON.stringify({ real: '/workspace', isDirectory: true, dev: '1', ino: '2' }))
+  const personal = personalFixture()
+  const manager = fixture.manager
+  const helper = await manager.open()
+  Object.assign(helper, { generation: randomUUID(), hello: { workspace: '/workspace', platform: 'linux', protocol: 3 } })
+  Object.assign(fixture.filesSftp, { generation: randomUUID() })
+  Object.assign(await manager.openTransferSftp(), {
+    generation: randomUUID(), version: { version: 3, extensions: { 'hardlink@openssh.com': '1', 'fsync@openssh.com': '1' } },
+  })
+  let expected = ''
+  const server = serveWslBridge(endpoints.server.input, endpoints.server.output, async raw => {
+    const { manifest, digest } = raw as { manifest: string; digest: string }
+    const parsed = parseDeploymentManifest(manifest, '<private>', { personal: true, windowsPrimary: true })
+    expect(parsed.digest).toBe(digest)
+    manager.deployment = parsed.manifest
+    expected = environmentDigest(parsed.manifest.environments[0]!)
+    return manager as never
+  }, personal.management as never)
+  const peer = new SshRpcPeer(endpoints.client.input, endpoints.client.output, BRIDGE_MAX_FRAME, BRIDGE_MAX_REQUESTS)
+  const channel = guestChannel(peer as never, () => true, () => peer.close())
+  const budget = { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 10000 }
+  const endpoint = {
+    environmentId: 'build-01', namespace: 'build-01', rootId: 'root', path: '/workspace', primary: 'C:\\workspace',
+    connectionId: 'conn', configVersion: 'cfg-1', origin: { session: 'session-1' }, alias: 'alpha',
+    host: 'host.example', port: 22, user: 'alice', platform: 'linux' as const, hostKey: personal.identityResult.fingerprint,
+    actions: ['read', 'write'], transfer: { maxBytes: 65536, timeoutMs: 10000 },
+    nodePath: '/usr/bin/node', helperPath: '/opt/helper.js',
+    helper: { protocol: 3, integrity: 2 as const, sha256: 'a'.repeat(64) as never, treeSha256: 'b'.repeat(64) as never },
+  }
+  try {
+    const digest = await bindGuest(channel, identity, budget, endpoint)
+    expect(digest).toBe(expected)
+    const files = await guestFiles(channel, endpoint, digest, budget)
+    expect(await files.listBound('/workspace')).toEqual([{ name: 'entry.txt', dir: false }])
+    const handle = await files.open('/workspace/entry.txt', SFTP_OPEN_FLAGS.READ, 0, budget)
+    expect(await files.read(handle, 0n, 3, budget)).toEqual(Buffer.from('abc'))
+    await files.closeHandle(handle, budget)
+    const stage = await files.open('/workspace/tmp', SFTP_OPEN_FLAGS.WRITE | SFTP_OPEN_FLAGS.CREAT | SFTP_OPEN_FLAGS.EXCL, 0o600, budget)
+    await files.write(stage, 0n, Buffer.from('test'), budget)
+    await files.fsync(stage, budget)
+    await files.closeHandle(stage, budget)
+    expect(fixture.data.get('handle')?.toString()).toBe('test')
+    const session = await guestHelper(channel, endpoint, digest, budget)
+    expect(await session.probe('/workspace', budget)).toMatchObject({ ok: true, value: { value: '1:2' } })
+    const proof = await session.confine(['/bin/true'], policy, budget.signal)
+    const request = { ...endpoint, argv: proof.argv, callId: randomUUID() as never, cwdRelative: '.', timeoutMs: 3000, policy: digest }
+    const child = await session.spawn(request, budget)
+    expect(child.ok).toBe(true)
+    if (child.ok) {
+      expect(await child.value.exited).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      await child.value.dispose()
+    }
+    expect(await session.spawn(request, budget)).toMatchObject({ ok: false })
+    await session.dispose()
+    expect(session.currentGeneration()).toBe('')
+  } finally {
+    channel.close()
+    server.peer.close()
+    endpoints.client.close()
+  }
+})

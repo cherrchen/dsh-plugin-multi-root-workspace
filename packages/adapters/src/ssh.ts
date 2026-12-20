@@ -58,6 +58,7 @@ import {
   SFTP_OPEN_FLAGS,
   SftpFailure,
   SftpSession,
+  type BoundSftpSession,
   type SftpAttrs,
   type SftpListEntry,
   type SftpReadStream,
@@ -202,6 +203,7 @@ export interface OpenSshHandle extends Owned {
 }
 
 export interface OpenSshPort extends Owned {
+  attachGuest?(host: string, port: number, root: string, session: BoundSftpSession): Result<OpenSshHandle>
   open(endpoint: unknown, budget?: Budget): Promise<Result<OpenSshHandle>>
   close(handle: unknown): Promise<Result<void>>
   list(handle: unknown, path: unknown, maxOrBudget?: unknown, budget?: Budget): Promise<Result<readonly SftpListEntry[]>>
@@ -271,8 +273,10 @@ interface StageRecord {
 
 interface InternalHandle {
   readonly id: Opaque
-  readonly config: SshConnectionConfig
-  readonly session: SftpSession
+  readonly config: SshConnectionConfig | undefined
+  readonly host: string
+  readonly port: number
+  readonly session: BoundSftpSession
   readonly remoteRoot: string | undefined
   readonly stages: Map<string, StageRecord>
   open: boolean
@@ -681,8 +685,8 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
   const makeHandle = (internal: InternalHandle): OpenSshHandle => ({
     handle: internal.id,
     canPublishNew: internal.session.hasHardlink(),
-    host: internal.config.host,
-    port: internal.config.port,
+    host: internal.host,
+    port: internal.port,
     ...(internal.remoteRoot === undefined ? {} : { remoteRoot: internal.remoteRoot }),
     async dispose(): Promise<void> {
       await closeInternal(internal)
@@ -690,6 +694,14 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
   })
 
   const port: OpenSshPort = {
+    attachGuest(host, port, root, session) {
+      const normalized = normalizeCanonicalServerPath(root)
+      if (!normalized.ok || normalized.value !== root) return fail('invalid-path', 'invalid guest root')
+      const id = `guest-${randomUUID()}` as Opaque
+      const internal: InternalHandle = { id, host, port, config: undefined, session, remoteRoot: root, stages: new Map(), open: true }
+      handles.set(id, internal)
+      return ok(makeHandle(internal))
+    },
     async open(endpoint, budget): Promise<Result<OpenSshHandle>> {
       const denied = budgetDenial(budget, 'SSH connection')
       if (denied !== undefined) return denied
@@ -756,7 +768,7 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
       const id = initialized.value.id
       const internal: InternalHandle = {
         id,
-        config,
+        config, host: config.host, port: config.port,
         session: initialized.value.session,
         remoteRoot,
         stages: new Map(),
@@ -1080,6 +1092,7 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
     async exec(handle, argv, limits = {}, budget): Promise<Result<BoundExecOutcome>> {
       const internal = lookup(handle)
       if (internal === undefined || !internal.open) return fail('connection-lost', 'the SSH handle is not open')
+      if (!internal.config) return fail('capability-missing', 'guest execution requires the verified Helper')
       const denied = budgetDenial(budget, 'SSH command')
       if (denied !== undefined) return denied
       const checkedArgv = validateRemoteArgv(argv)
@@ -1106,6 +1119,7 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
     async spawnBound(handle, call, _policy, budget): Promise<Result<Id>> {
       const internal = lookup(handle)
       if (internal === undefined || !internal.open) return fail('connection-lost', 'the SSH handle is not open')
+      if (!internal.config) return fail('capability-missing', 'guest execution requires the verified Helper')
       const denied = budgetDenial(budget, 'SSH spawn')
       if (denied !== undefined) return denied
       if (typeof call !== 'object' || call === null) return fail('invalid-input', 'the bound spawn call is invalid')
@@ -1427,6 +1441,7 @@ export type { SaveKnownHostsOptions, ScanHostKeysOptions }
 
 export {
   createWindowsInitiatorPorts,
+  type GuestConnection,
   type WindowsInitiatorDeploymentJournal,
   type WindowsInitiatorDeploymentRecord,
   type WindowsInitiatorDeploymentSpec,
@@ -1452,3 +1467,5 @@ export {
   type TrustedSshHelperSpawnHandle,
   type TrustedSshHelperSpawnRequest,
 } from './internal/ssh-helper.ts'
+
+export { defaultSshCommandRunner } from './internal/ssh-known-hosts.ts'

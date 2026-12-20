@@ -17,8 +17,14 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Hash, Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { Budget, Hash, Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { validateHostTarget } from './ssh-known-hosts.ts'
+import { bindGuest, check, launchGuest, scanGuest, type GuestChannel, type GuestEndpoint } from './wsl-channel.ts'
+import { guestHelper } from './wsl-helper.ts'
+import { guestFiles } from './wsl-files.ts'
+import type { BoundSftpSession } from './ssh-sftp.ts'
+import type { TrustedSshHelperSession } from './ssh-helper.ts'
 import { loadHostSshPackage } from './host-ssh-package.ts'
 
 export type WindowsInitiatorSelectionSpec =
@@ -87,7 +93,10 @@ export type WindowsInitiatorRuntimeFacts = Readonly<{
   sshSha256: Hash
 }>
 
+export type GuestConnection = Readonly<{ session: BoundSftpSession; helper?: TrustedSshHelperSession }>
 export type WindowsInitiatorPortsSpec = Readonly<{
+  openGuest(record: WindowsInitiatorDeploymentRecord, endpoint: GuestEndpoint, budget: Budget): Promise<Result<GuestConnection>>
+  scanGuest(record: WindowsInitiatorDeploymentRecord, host: string, port: number, budget: Budget): Promise<Result<string>>
   probe(request: Readonly<{ platform: string; arch?: string }>): Promise<Result<WindowsInitiatorProbeSpec>>
   deploy(request: Readonly<{ selectionId: Id; selection: WindowsInitiatorSelectionSpec; version: number }>): Promise<Result<WindowsInitiatorDeploymentSpec>>
   prove(request: Readonly<{
@@ -104,6 +113,14 @@ export type WindowsInitiatorPortsSpec = Readonly<{
   }>): Promise<Result<Readonly<{ recorded: true }>>>
 }>
 
+type TrustedWslRow = Readonly<{
+  node?: string
+  ssh?: string
+  npmCli?: string
+  user?: string
+  bridge?: Readonly<{ id: string; treeSha256: string }>
+}>
+
 export type WindowsInitiatorPortsOptions = Readonly<{
   platform?: string
   systemRoot?: string
@@ -118,7 +135,7 @@ export type WindowsInitiatorPortsOptions = Readonly<{
   }>>>
   deploymentStore?: WindowsInitiatorDeploymentStore
   runtimeRoot?: string
-  wslRuntimePaths?: Readonly<Record<string, Readonly<{ node?: string; ssh?: string; npmCli?: string; user?: string }>>>
+  wslRuntimePaths?: Readonly<Record<string, TrustedWslRow>>
   now?: () => number
   timeoutMs?: number
   runCommand?: (
@@ -137,6 +154,28 @@ const DEFAULT_WSL_SSH = '/usr/bin/ssh'
 const DEFAULT_WSL_NPM_CLI = '/usr/share/nodejs/npm/bin/npm-cli.js'
 const WSL_SYSTEM_DISTRIBUTION = /^(?:docker-desktop(?:-data)?|rancher-desktop(?:-data)?|podman-machine(?:-.*)?)$/iu
 const DISTRIBUTION_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
+
+/** Only Host configuration and a checked journal record may supply these fields. */
+export function effectiveGuestRuntime(row?: TrustedWslRow, saved?: Readonly<Record<string, string>>) {
+  if (row !== undefined && (!row || typeof row !== 'object' || Array.isArray(row)
+    || (row.node !== undefined && !linuxPath(row.node)) || (row.ssh !== undefined && !linuxPath(row.ssh)))) {
+    throw new Error('invalid trusted guest paths')
+  }
+  const node = row?.node ?? (saved?.node ? decodeURIComponent(saved.node) : DEFAULT_WSL_NODE)
+  const ssh = row?.ssh ?? (saved?.ssh ? decodeURIComponent(saved.ssh) : DEFAULT_WSL_SSH)
+  const bridge = row?.bridge !== undefined ? row.bridge : saved && { id: saved.generation, treeSha256: saved.tree }
+  if (!linuxPath(node) || !linuxPath(ssh) || (bridge !== undefined && (!bridge
+    || Object.keys(bridge).sort().join(' ') !== 'id treeSha256'
+    || typeof bridge.id !== 'string' || !/^[0-9a-f]{32}$/u.test(bridge.id)
+    || typeof bridge.treeSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(bridge.treeSha256)))) {
+    throw new Error('invalid trusted guest runtime')
+  }
+  return { node, ssh, bridge }
+}
+
+function guestDeploymentId(selectionId: Id, treeDigest: Hash): Id {
+  return ('wsl-' + sha256Text(selectionId + '|' + treeDigest).slice(0, 32)) as Id
+}
 
 function sha256Text(value: string): Hash {
   return createHash('sha256').update(value).digest('hex') as Hash
@@ -250,7 +289,7 @@ function runFile(
     child.once('error', () => finish(fail('connection-failed', 'the Windows initiator command could not start')))
     child.once('close', code => {
       finish(ok({
-        stdout: Buffer.concat(stdout).toString('utf8'),
+        stdout: Buffer.concat(stdout).toString(args[0] === '--list' && stdout.some(chunk => chunk.includes(0)) ? 'utf16le' : 'utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
         exitCode: code,
       }))
@@ -541,7 +580,7 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
     return ok(names)
   }
 
-  const probeFacts = async (distro: string): Promise<Result<WindowsInitiatorRuntimeFacts>> => {
+  const probeFacts = async (distro: string, saved: Readonly<Record<string, string>> | undefined, phase: 'select' | 'verify'): Promise<Result<WindowsInitiatorRuntimeFacts>> => {
     if (!isDistribution(distro)) return fail('invalid-selection', 'the WSL distribution name is invalid')
     if (platformOf() !== 'win32') return fail('windows-initiator-unavailable', 'the WSL runtime probe requires a native Windows host')
     const executable = wslExe()
@@ -550,9 +589,13 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
       return fail('windows-initiator-unavailable', 'wsl.exe is unavailable')
     }
     const configured = options.wslRuntimePaths?.[distro]
-    const node = configured?.node ?? DEFAULT_WSL_NODE
-    const ssh = configured?.ssh ?? DEFAULT_WSL_SSH
-    if (!linuxPath(node) || !linuxPath(ssh)) return fail('proof-failed', 'the trusted WSL runtime paths are invalid')
+    let runtime
+    try { runtime = effectiveGuestRuntime(configured, saved) }
+    catch { return fail('proof-failed', 'the trusted WSL runtime paths are invalid') }
+    if (phase === 'verify' && saved && (runtime.bridge?.id !== saved.generation || runtime.bridge?.treeSha256 !== saved.tree)) {
+      return fail('proof-failed', 'the configured Bridge differs from the confirmed deployment')
+    }
+    const { node, ssh } = runtime
     const installed = await enumerateDistributions()
     if (!installed.ok) return fail('windows-initiator-unavailable', 'the WSL distribution list could not be read')
     if (!installed.value.includes(distro)) return fail('windows-initiator-unavailable', 'the selected WSL distribution is unavailable')
@@ -663,15 +706,33 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
     selection: Extract<WindowsInitiatorSelectionSpec, { kind: 'wsl-bridge' }>,
   ): Promise<Result<WindowsInitiatorDeploymentSpec>> => {
     if (!isDistribution(selection.distribution)) return fail('invalid-selection', 'the WSL distribution name is invalid')
-    const facts = await probeFacts(selection.distribution)
+    const journal = await options.deploymentStore?.load()
+    if (journal && !journal.ok) return fail('deployment-failed', 'the deployment journal is unavailable')
+    const previous = journal?.value.records.findLast(entry => entry.selection.kind === 'wsl-bridge'
+      && entry.selection.distribution === selection.distribution)
+    let saved: Readonly<Record<string, string>> | undefined
+    if (previous) {
+      const checked = validateDeploymentSpec(previous.selectionId, previous.selection, previous)
+      const parsed = pinsOfSelection(previous.selection, previous.pins)
+      if (!checked.ok || !parsed.ok || expectedProofDigest({ ...previous, phase: 'confirm' }) !== previous.proofDigest) {
+        return fail('proof-failed', 'the previous guest record is invalid')
+      }
+      saved = parsed.value
+    }
+    const configured = options.wslRuntimePaths?.[selection.distribution]
+    let runtime
+    try { runtime = effectiveGuestRuntime(configured, saved) }
+    catch { return fail('proof-failed', 'the selected guest runtime is invalid') }
+    const facts = await probeFacts(selection.distribution, saved, 'select')
     if (!facts.ok) return fail('deployment-failed', facts.error.code === 'invalid-selection' ? 'invalid-selection' : 'deployment-failed')
     if (selection.user !== undefined && selection.user !== facts.value.user) {
       return fail('deployment-failed', 'the selected WSL user does not match the probed identity')
     }
-    const configured = options.wslRuntimePaths?.[selection.distribution]
     const npmCli = configured?.npmCli ?? DEFAULT_WSL_NPM_CLI
     if (!linuxPath(npmCli)) return fail('deployment-failed', 'the trusted WSL npm CLI path is invalid')
-    const installed = await installBridgeGeneration(facts.value, selection.distribution, npmCli)
+    const installed = runtime.bridge
+      ? ok(runtime.bridge)
+      : await installBridgeGeneration(facts.value, selection.distribution, npmCli)
     if (!installed.ok) return fail('deployment-failed', 'the WSL Bridge installation failed')
     const pins = [
       'kind=wsl-bridge',
@@ -679,13 +740,16 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
       `user=${facts.value.user}`,
       `generation=${installed.value.id}`,
       `tree=${installed.value.treeSha256}`,
+      `node=${encodeURIComponent(facts.value.node)}`,
+      `ssh=${encodeURIComponent(facts.value.ssh)}`,
       `node-sha256=${facts.value.nodeSha256}`,
       `ssh-sha256=${facts.value.sshSha256}`,
       `node-version=${facts.value.nodeVersion}`,
-      `ssh-version=${facts.value.sshVersion}`,
+      `ssh-version=${encodeURIComponent(facts.value.sshVersion)}`,
+      `runtime=${sha256Json(facts.value)}`,
     ]
     const treeDigest = sha256Text(pins.join('|')) as Hash
-    const deploymentId = `wsl-${installed.value.id}` as Id
+    const deploymentId = guestDeploymentId(selectionId, treeDigest)
     const evidenceDigest = expectedDeploymentEvidence({ selectionId, selection, deploymentId, pins, treeDigest })
     if (options.verifyWslDeployment !== undefined) {
       const extra = await options.verifyWslDeployment(selection.distribution).catch(() => fail('proof-failed', 'the external WSL verification failed'))
@@ -698,6 +762,45 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
       }
     }
     return ok({ selectionId, deploymentId, pins, treeDigest, evidenceDigest })
+  }
+
+  const connect = async (
+    facts: WindowsInitiatorRuntimeFacts, generation: string, tree: string, budget: Budget, endpoint?: GuestEndpoint,
+  ) => {
+    const root = runtimeRoot()
+    const exe = wslExe()
+    check(root.ok && exe.ok && platformOf() === 'win32')
+    const bootstrap = readFileSync(join(root.value, 'runtime', 'wsl-bridge', 'bootstrap.cjs'), 'utf8')
+    const payload = {
+      id: generation, treeSha256: tree, distribution: facts.distribution, user: facts.user,
+      arch: facts.arch, uid: facts.uid, home: facts.home, node: facts.node, version: facts.nodeVersion, ssh: facts.ssh,
+    }
+    const channel = await launchGuest(exe.value, [
+      '--distribution', facts.distribution, '--exec', '/usr/bin/env', '-u', 'NODE_OPTIONS', '-u', 'NODE_PATH',
+      facts.node, '-e', bootstrap, '--', 'launch', JSON.stringify(payload),
+    ], options, budget)
+    try {
+      const digest = await bindGuest(channel, { distribution: facts.distribution, user: facts.user }, budget, endpoint)
+      return { channel, digest }
+    } catch (error) { channel.close(); throw error }
+  }
+
+  const openRecorded = async (record: WindowsInitiatorDeploymentRecord, budget: Budget, endpoint?: GuestEndpoint) => {
+    const { selectionId, selection } = record
+    check(selection.kind === 'wsl-bridge' && options.deploymentStore)
+    const journal = await options.deploymentStore.load()
+    check(journal.ok && journal.value.records.some(saved => saved.selectionId === selectionId && saved.proofDigest === record.proofDigest))
+    const checked = validateDeploymentSpec(selectionId, selection, record)
+    check(checked.ok && expectedProofDigest({ ...record, phase: 'confirm' }) === record.proofDigest)
+    const pins = pinsOfSelection(selection, checked.value.pins)
+    check(pins.ok)
+    const facts = await probeFacts(selection.distribution, pins.value, 'verify')
+    check(facts.ok && pins.value.runtime === sha256Json(facts.value))
+    const { generation, tree } = pins.value
+    check(generation && tree && /^[0-9a-f]{32}$/u.test(generation) && /^[0-9a-f]{64}$/u.test(tree)
+      && record.deploymentId === guestDeploymentId(selectionId, record.treeDigest) && pins.value.user === facts.value.user)
+    // The bootstrap checks the private tree and all runtime facts in the actual launch process.
+    return connect(facts.value, generation, tree, budget, endpoint)
   }
 
   const proveInternal = async (
@@ -727,7 +830,7 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
       if (generation === undefined || tree === undefined || !/^[0-9a-f]{32}$/u.test(generation) || !/^[0-9a-f]{64}$/u.test(tree)) {
         return fail('proof-failed', 'the WSL Bridge pins are incomplete')
       }
-      const facts = await probeFacts(selection.distribution)
+      const facts = await probeFacts(selection.distribution, parsed.value, 'verify')
       if (!facts.ok) return fail('proof-failed', 'the WSL runtime could not be verified')
       if (selection.user !== undefined && selection.user !== facts.value.user) {
         return fail('proof-failed', 'the WSL runtime identity does not match the selection')
@@ -736,14 +839,20 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
         || parsed.value['node-sha256'] !== facts.value.nodeSha256
         || parsed.value['ssh-sha256'] !== facts.value.sshSha256
         || parsed.value['node-version'] !== facts.value.nodeVersion
-        || parsed.value['ssh-version'] !== facts.value.sshVersion
-        || checked.value.deploymentId !== (`wsl-${generation}` as Id)) {
+        || parsed.value['ssh-version'] !== encodeURIComponent(facts.value.sshVersion)
+        || parsed.value['runtime'] !== sha256Json(facts.value)
+        || checked.value.deploymentId !== guestDeploymentId(selectionId, checked.value.treeDigest)) {
         return fail('proof-failed', 'the installed WSL runtime facts differ from the deployment')
       }
       const liveTree = await treeDigestOf(facts.value, generation)
       if (!liveTree.ok || liveTree.value !== tree) {
         return fail('proof-failed', 'the installed WSL Bridge tree differs from the recorded deployment')
       }
+      try {
+        const budget = { signal: AbortSignal.timeout(30000), deadlineMonoMs: performance.now() + 30000 }
+        const { channel } = await connect(facts.value, generation, tree, budget)
+        channel.close()
+      } catch { return fail('proof-failed', 'the installed Bridge did not acknowledge its manifest') }
       expectedKindPins = []
       if (options.verifyWslDeployment !== undefined) {
         const extra = await options.verifyWslDeployment(selection.distribution).catch(() => fail('proof-failed', 'the external WSL verification failed'))
@@ -779,6 +888,28 @@ export function createWindowsInitiatorPorts(options: WindowsInitiatorPortsOption
   }
 
   return {
+    async openGuest(record, endpoint, budget) {
+      let channel: GuestChannel | undefined
+      try {
+        const binding = await openRecorded(record, budget, endpoint)
+        channel = binding.channel
+        const session = await guestFiles(channel, endpoint, binding.digest, budget)
+        const helper = endpoint.helper ? await guestHelper(channel, endpoint, binding.digest, budget) : undefined
+        return ok({ session, ...(helper ? { helper } : {}) })
+      } catch {
+        channel?.close()
+        return fail('endpoint-withheld', 'the guest transport could not be verified')
+      }
+    },
+    async scanGuest(record, host, port, budget) {
+      let channel: GuestChannel | undefined
+      try {
+        check(validateHostTarget(host, port).ok)
+        channel = (await openRecorded(record, budget)).channel
+        return ok(await scanGuest(channel, host, port, budget))
+      } catch { return fail('host-key-scan-failed', 'the verified guest scan failed') }
+      finally { channel?.close() }
+    },
     async probe(request) {
       if (platformOf(request.platform) !== 'win32') {
         return ok({ windowsOpenssh: false, wsl: false, trusted: [] })

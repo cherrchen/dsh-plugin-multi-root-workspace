@@ -254,6 +254,38 @@ function dispatchCatalog() {
 }
 
 describe('S6-4 real Host surfaces and capability gates', () => {
+  it('probes Desktop native capabilities independently and refuses unverified external paths', async () => {
+    const f = await setup()
+    const sessionId = asId(String(f.world.session.id))
+    const sessions = () => [{ id: sessionId, epoch: asId('epoch'), header: { cwd: f.world.session.header.cwd }, live: true }]
+    let actions = 0
+    const desktop = f.managed.host('desktop', {
+      sessions, kernelTrusted: true, windowId: 'presentation-only',
+      chooseDirectory: async () => ok({ path: extra, reference: asOpaque('candidate') }),
+      nativeProbes: { openInApp: () => true, nativeSave: () => { throw new Error('missing') } },
+      action: async () => { actions++; return ok({}) },
+    })
+    expect(desktop.desktopCapabilities).toEqual({
+      chooseDirectory: 'available', reveal: 'NOT_RUN', openInApp: 'available', nativeSave: 'NOT_RUN', window: 'NOT_RUN',
+    })
+    for (const endpoint of ['open-in-app', 'native-save']) {
+      expect((await desktop.request({ endpoint, sessionId, body: { path: extra, windowId: 'forged' } })).ok).toBe(false)
+    }
+    expect(actions).toBe(0)
+    const second = f.managed.host('desktop', {
+      sessions, kernelTrusted: true, reveal: async () => ok({ kind: 'reveal', path: extra, opened: true }),
+      nativeProbes: { nativeSave: () => true, window: () => true },
+    })
+    expect(second.desktopCapabilities).toEqual({
+      chooseDirectory: 'NOT_RUN', reveal: 'available', openInApp: 'NOT_RUN', nativeSave: 'available', window: 'available',
+    })
+    expect(f.managed.host('web', { sessions, kernelTrusted: true }).desktopCapabilities).toBeUndefined()
+    await desktop.dispose()
+    expect(desktop.available).toBe(false)
+    expect(Object.values(desktop.desktopCapabilities!).every(value => value === 'NOT_RUN')).toBe(true)
+    await second.dispose()
+  })
+
   it('correlates Web Desktop and TUI state with live Session identity and effective protection', async () => {
     const f = await setup()
     const liveId = asId(String(f.world.session.id))

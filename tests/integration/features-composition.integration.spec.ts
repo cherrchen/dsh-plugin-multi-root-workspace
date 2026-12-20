@@ -8,6 +8,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createWindowsInitiatorPorts } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
+import { createWindowsInitiatorManager } from '@dsh-plugin-multi-root-workspace/features/remote'
 import { digestValue } from '../../packages/features/src/internal/contracts.ts'
 import { fail, ok, type Id, type Protection, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createStoreId, type ClassifiedRoot, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
@@ -601,6 +603,27 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     }
     const connectionId = asId('conn-1') as Id
     const hostKeyDigest = digestValue({ host: 'host-a.example', port: 22, type: 'ssh-ed25519', fingerprint: HOST_KEY })
+    const helperPath = join(base, 'helper-fixture')
+    const helper = { path: helperPath, sha256: sha256Hex('fixture') }
+    let windowsDirectory: string | undefined
+    let generation: Id | null = null
+    if (process.platform === 'win32') {
+      const fixture = createPlatformFixture('composition-b')
+      cleanup.push(() => fixture.dispose())
+      windowsDirectory = must(await prepareProtectedStore({ root: fixture.root, store: fixture.store })).directory
+      writeFileSync(helperPath, 'fixture')
+      const journal = createFileWindowsInitiatorDeploymentStore(windowsDirectory, fixture.profile)
+      const manager = createWindowsInitiatorManager({
+        platform: 'win32',
+        store: createFileWindowsInitiatorStore(windowsDirectory, fixture.profile),
+        ports: createWindowsInitiatorPorts({ helper, deploymentStore: journal }),
+      })
+      const prepared = must(await manager.prepare({ kind: 'windows-openssh' }))
+      generation = must(await manager.confirmSwitch(prepared.selectionId, true)).generation
+      expect(generation).toBeTruthy()
+      await manager.dispose()
+      await journal.dispose()
+    }
     const seeded = {
       settings: {},
       connections: [{
@@ -612,6 +635,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
         platform: 'linux' as const,
         hostKeyFingerprint: HOST_KEY,
         credentialRef: 'cred-1',
+        ...(generation === null ? {} : { initiator: { backend: 'windows-openssh', generation } }),
       }],
       hostKeys: [{ host: 'host-a.example', port: 22, type: 'ssh-ed25519', fingerprint: HOST_KEY, digest: hostKeyDigest }],
       grants: [],
@@ -726,6 +750,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       release: '0.2.3-alpha.4',
       dataDirectory: featureData,
       remote: {
+        ...(windowsDirectory === undefined ? {} : { windows: { directory: windowsDirectory, artifacts: { helper } } }),
         confirmTtlMs: 100,
         nowMonoMs: () => nowMs,
         confirmBinding: async (origin, plan, record) => {
@@ -853,6 +878,16 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     })
     expect(repeatedBind.ok, repeatedBind.ok ? '' : repeatedBind.error.message).toBe(true)
     expect(must(await auth.facade.readRemoteGrants!(origin, auth.budget))).toMatchObject([{ state: 'registered' }])
+    if (process.platform === 'win32') {
+      writeFileSync(helperPath, 'changed')
+      const before = handleSeq
+      expect((await call('files', 'files.remote.list', { environmentId: 'env-a', rootId: 'root-a' })).ok).toBe(false)
+      expect(handleSeq).toBe(before)
+      expect(await web.protectedRequest({
+        op: 'remote.manage',
+        body: { op: 'hostKey.scan', request: { host: 'host-a.example', port: 22 } },
+      })).toMatchObject({ ok: false, error: { code: 'windows-initiator-unavailable' } })
+    }
     await composition.dispose()
   }, 45_000)
 })

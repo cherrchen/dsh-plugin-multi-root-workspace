@@ -102,7 +102,7 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import type { OpsGuardInput } from '@dsh-plugin-multi-root-workspace/features/ops'
 import { createWebHost } from '@dsh-plugin-multi-root-workspace/hosts/web'
-import { createDesktopHost } from '@dsh-plugin-multi-root-workspace/hosts/desktop'
+import { createDesktopHost, type DesktopHostOptions } from '@dsh-plugin-multi-root-workspace/hosts/desktop'
 import { createTuiHost } from '@dsh-plugin-multi-root-workspace/hosts/tui'
 import { createCommandsHost, type CommandRequest } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import {
@@ -421,6 +421,8 @@ export type { WorkspaceKey }
 
 /** Host context bridges supplied by the concrete DSH Host integration. */
 export type ManagedHostBridge = Readonly<{
+  windowId?: string
+  nativeProbes?: DesktopHostOptions['nativeProbes']
   sessions?: () => readonly HostSession[]
   kernelTrusted?: boolean
   rootsView?: (context: HostRequestContext) => Promise<Result<RootsView>>
@@ -954,7 +956,11 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     const contribution = kind === 'web'
       ? createWebHost(base)
       : kind === 'desktop'
-        ? createDesktopHost(base)
+        ? createDesktopHost({
+            ...base,
+            ...(merged.windowId === undefined ? {} : { windowId: merged.windowId }),
+            ...(merged.nativeProbes === undefined ? {} : { nativeProbes: merged.nativeProbes }),
+          })
         : kind === 'tui'
           ? createTuiHost({
               ...base,

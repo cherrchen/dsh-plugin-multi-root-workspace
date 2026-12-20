@@ -555,6 +555,21 @@ async function bindA(context: Awaited<ReturnType<typeof mountedSetup>>, override
 
 
 describe('remote settings, mount gate and compatibility', () => {
+  it('rejects host key scans and saves before I/O while the Windows backend is unavailable', async () => {
+    const ctx = setup({ windowsBinding: async () => ok({ state: 'unavailable' }) })
+    expect(await ctx.feature.refresh()).toMatchObject({
+      ok: true, value: { mounted: false, tools: [], code: 'windows-initiator-unavailable' },
+    })
+    const target = { host: 'host-a.example', port: 22 }
+    const denied = { ok: false, error: { code: 'windows-initiator-unavailable' } }
+    expect(await ctx.feature.scanHostKeys(target)).toMatchObject(denied)
+    expect(await ctx.feature.saveHostKey({
+      ...target, selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY }, confirmed: true,
+    })).toMatchObject(denied)
+    expect(ctx.hostKeys.calls.scan).toHaveLength(0)
+    expect(ctx.hostKeys.calls.save).toHaveLength(0)
+  })
+
   it('binds saved connections and remote operations to the active Windows backend generation', async () => {
     let binding: RemoteWindowsBinding = {
       state: 'active', backend: 'windows-openssh', generation: asId('windows-gen-1'),
@@ -615,8 +630,8 @@ describe('remote settings, mount gate and compatibility', () => {
       origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'switching'], timeoutMs: 500,
     })
     expect(bashWhileSwitching.ok).toBe(false)
-    if (!bashWhileSwitching.ok) expect(bashWhileSwitching.error.code).toBe('endpoint-withheld')
-    expect(await context.feature.remoteCopy(copyRequest)).toMatchObject({ ok: true, value: { code: 'endpoint-withheld' } })
+    if (!bashWhileSwitching.ok) expect(bashWhileSwitching.error.code).toBe('tool-not-found')
+    expect(await context.feature.remoteCopy(copyRequest)).toMatchObject({ ok: false, error: { code: 'tool-not-found' } })
     expect(context.transport.calls.open.length).toBe(openedWhileSwitching)
     const switchingSave = await connectionSave('cred-a2')
     expect(switchingSave.ok).toBe(false)
@@ -628,8 +643,8 @@ describe('remote settings, mount gate and compatibility', () => {
       origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'unavailable'], timeoutMs: 500,
     })
     expect(bashWhileUnavailable.ok).toBe(false)
-    if (!bashWhileUnavailable.ok) expect(bashWhileUnavailable.error.code).toBe('endpoint-withheld')
-    expect(await context.feature.remoteCopy(copyRequest)).toMatchObject({ ok: true, value: { code: 'endpoint-withheld' } })
+    if (!bashWhileUnavailable.ok) expect(bashWhileUnavailable.error.code).toBe('tool-not-found')
+    expect(await context.feature.remoteCopy(copyRequest)).toMatchObject({ ok: false, error: { code: 'tool-not-found' } })
     expect(context.transport.calls.open.length).toBe(openedWhileUnavailable)
     const unavailableSave = await connectionSave('cred-a2')
     expect(unavailableSave.ok).toBe(false)
@@ -2367,6 +2382,10 @@ describe('Windows initiator manager (B/C independent two-phase switch)', () => {
     expect(wslDisabledPorts.calls.deploy.length).toBe(deploysBefore)
 
     for (const overrides of [
+      {},
+      { wslEnabled: true, bridgeSupported: true },
+      { wslEnabled: true, wslDeploymentAcked: true },
+      { bridgeSupported: true, wslDeploymentAcked: true },
       { arch: 'arm64', wslEnabled: true, wslDeploymentAcked: true, bridgeSupported: true },
       { arch: 'x64', wslEnabled: true, wslDeploymentAcked: true, bridgeSupported: false },
       { arch: 'x64', wslEnabled: true, wslDeploymentAcked: false, bridgeSupported: true },

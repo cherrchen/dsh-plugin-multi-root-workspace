@@ -38,6 +38,8 @@ import {
 import { createNodeGitInventory, type GitWorktreeCandidate, type GitWorktreeInventory } from '@dsh-plugin-multi-root-workspace/adapters/git'
 import {
   createTrustedSshHelperPort,
+  type GuestConnection,
+  type TrustedSshHelperSession,
   type HostKeyCandidate,
   type OpenSshHandle,
   type OpenSshPort,
@@ -320,6 +322,8 @@ export type BoundHelper = Readonly<{
 }>
 
 export type OpenSshTransportOptions = Readonly<{
+  current?: (endpoint: RemoteTransportEndpoint) => Promise<boolean>
+  openGuest?: (endpoint: RemoteTransportEndpoint, connection: RemoteConnectionRecord, budget: Budget) => Promise<Result<GuestConnection>>
   openHelper?: (endpoint: RemoteTransportEndpoint, budget: Budget) => Promise<Result<BoundHelper>>
   ssh: OpenSshPort
   resolveConnection?: (environmentId: string) => Promise<RemoteConnectionRecord | undefined> | RemoteConnectionRecord | undefined
@@ -353,32 +357,35 @@ export function createDefaultOpenSshHelper(
       ...(endpoint.helperPath === undefined ? {} : { helperPath: endpoint.helperPath }),
     }, budget)
     if (!opened.ok) return opened
-    const session = opened.value
-    return ok({
-      generation: session.generation,
-      currentGeneration: () => session.currentGeneration(),
-      digest: session.digest,
-      protocol: session.protocol,
-      probe: (path, probeBudget) => session.probe(path, probeBudget),
-      confine: (argv, policy, signal) => session.confine(argv, policy, signal),
-      async spawn(request, spawnBudget) {
-        const spawned = await session.spawn(request, spawnBudget)
-        if (!spawned.ok) return spawned
-        const handle = spawned.value
-        return ok({
-          callId: request.callId,
-          reconcileId: handle.reconcileId,
-          started: handle.started,
-          exited: handle.exited,
-          onOutput: handle.onOutput,
-          terminate: handle.terminate,
-          waitForExit: handle.waitForExit,
-          dispose: () => handle.dispose(),
-        })
-      },
-      dispose: () => session.dispose(),
-    })
+    return wrapHelper(opened.value)
   }
+}
+
+function wrapHelper(session: TrustedSshHelperSession): Result<BoundHelper> {
+  return ok({
+    generation: session.generation,
+    currentGeneration: () => session.currentGeneration(),
+    digest: session.digest,
+    protocol: session.protocol,
+    probe: (path, probeBudget) => session.probe(path, probeBudget),
+    confine: (argv, policy, signal) => session.confine(argv, policy, signal),
+    async spawn(request, spawnBudget) {
+      const spawned = await session.spawn(request, spawnBudget)
+      if (!spawned.ok) return spawned
+      const handle = spawned.value
+      return ok({
+        callId: request.callId,
+        reconcileId: handle.reconcileId,
+        started: handle.started,
+        exited: handle.exited,
+        onOutput: handle.onOutput,
+        terminate: handle.terminate,
+        waitForExit: handle.waitForExit,
+        dispose: () => handle.dispose(),
+      })
+    },
+    dispose: () => session.dispose(),
+  })
 }
 
 /** Expose the adapter connection shape without leaking feature internals. */
@@ -430,16 +437,22 @@ type PendingStage = {
 export function createOpenSshTransportPort(options: OpenSshTransportOptions): RemoteTransportPort & Readonly<{ dispose(): Promise<void> }> {
   const { ssh } = options
   const handles = new Map<Opaque, OpenSshHandle>()
+  const endpoints = new Map<Opaque, RemoteTransportEndpoint>()
   const helpers = new Map<Opaque, { session: BoundHelper; endpoint: RemoteTransportEndpoint }>()
   const release = async (raw: OpenSshHandle): Promise<void> => {
     const helper = helpers.get(raw.handle)
+    endpoints.delete(raw.handle)
     helpers.delete(raw.handle)
     try { await helper?.session.dispose() } finally { await raw.dispose() }
   }
   const stages = new Map<string, PendingStage>()
   const MAX_STAGE_QUEUE_BYTES = 512 * 1024
 
-  const lookup = (handle: Opaque): OpenSshHandle | undefined => handles.get(handle)
+  const lookup = async (handle: Opaque): Promise<OpenSshHandle | undefined> => {
+    const endpoint = endpoints.get(handle)
+    if (!endpoint || (options.current && !await options.current(endpoint))) return undefined
+    return handles.get(handle)
+  }
 
   const mapOpen = async (endpoint: RemoteTransportEndpoint, budget: Budget): Promise<Result<OpenSshHandle>> => {
     let connection: RemoteConnectionRecord | undefined
@@ -452,6 +465,29 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       || connection.environmentId !== endpoint.environmentId || connection.host !== endpoint.host
       || connection.port !== endpoint.port || connection.hostKeyFingerprint !== endpoint.hostKey)) {
       return fail('endpoint-withheld', 'the SSH connection identity changed')
+    }
+    if (connection?.initiator?.backend !== endpoint.initiator?.backend
+      || connection?.initiator?.generation !== endpoint.initiator?.generation
+      || (options.current && !await options.current(endpoint))) return fail('endpoint-withheld', 'the initiator changed')
+    if (endpoint.initiator?.backend === 'wsl-bridge') {
+      if (!connection || !options.openGuest || !ssh.attachGuest) return fail('capability-missing', 'guest transport unavailable')
+      const guest = await options.openGuest(endpoint, connection, budget)
+      if (!guest.ok) return guest
+      const { session, helper } = guest.value
+      if (budget.signal.aborted || (options.current && !await options.current(endpoint))
+        || (endpoint.helper && (!helper || helper.digest !== endpoint.helper.sha256 || helper.protocol !== endpoint.helper.protocol
+          || !helper.generation || helper.currentGeneration() !== helper.generation))) {
+        session.dispose()
+        return fail('endpoint-withheld', 'the guest session changed')
+      }
+      const attached = ssh.attachGuest(endpoint.host, endpoint.port, endpoint.path, session)
+      if (!attached.ok) { session.dispose(); return attached }
+      if (helper) {
+        const wrapped = wrapHelper(helper)
+        if (!wrapped.ok) { await attached.value.dispose(); return wrapped }
+        helpers.set(attached.value.handle, { session: wrapped.value, endpoint })
+      }
+      return attached
     }
     const identityFile = connection === undefined || options.identityFileFor === undefined
       ? undefined
@@ -482,11 +518,11 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       return result.ok ? ok(result.value.map(hostKeyCandidate)) : result
     },
     async open(endpoint, budget) {
-      if (endpoint.helper && !options.openHelper) return fail('capability-missing', 'the protected SSH helper is unavailable')
+      if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge' && !options.openHelper) return fail('capability-missing', 'the protected SSH helper is unavailable')
       const opened = await mapOpen(endpoint, budget)
       if (!opened.ok) return opened
       const raw = opened.value
-      if (endpoint.helper) {
+      if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge') {
         try {
           const result = await options.openHelper!(endpoint, budget)
           if (!result.ok || result.value.digest !== endpoint.helper.sha256 || result.value.protocol !== endpoint.helper.protocol
@@ -501,6 +537,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
           return fail('connection-failed', 'the SSH helper could not be opened')
         }
       }
+      endpoints.set(raw.handle, endpoint)
       handles.set(raw.handle, raw)
       return ok({
         handle: raw.handle,
@@ -514,7 +551,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       })
     },
     async probe(handle, path, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       const bound = helpers.get(handle)
       if (bound) {
@@ -534,7 +571,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
         : result.ok ? fail('connection-failed', 'the SSH probe returned an invalid target') : result
     },
     async stat(handle, relativePath, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       const result = await ssh.stat(raw.handle, relativePath, budget)
       if (!result.ok) return result
@@ -545,22 +582,24 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       return fail('not-regular-file', 'the remote target is not a regular file or directory')
     },
     async list(handle, relativePath, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       const result = await ssh.list(raw.handle, relativePath, budget)
       return result.ok ? ok(result.value.map(entry => ({ name: entry.name, dir: entry.dir }))) : result
     },
     async read(handle, relativePath, purpose, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       const result = await ssh.read(raw.handle, relativePath, purpose, budget)
       if (!result.ok) return result
       const stream = result.value as SftpReadStream
       const wrapped: RemoteTransportStream = {
         async pull(offset: U64, limit: number, pullBudget: Budget): Promise<Result<Uint8Array>> {
+          if (await lookup(handle) !== raw) return fail('admission-changed', 'the initiator changed')
           return await stream.pull(offset, limit, pullBudget)
         },
         async finish(finishBudget: Budget): Promise<Result<Readonly<{ size: U64; sha256: Hash }>>> {
+          if (await lookup(handle) !== raw) return fail('admission-changed', 'the initiator changed')
           const finished = await stream.finish(finishBudget)
           return finished.ok ? ok({ size: finished.value.size as U64, sha256: finished.value.sha256 as Hash }) : finished
         },
@@ -571,7 +610,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       return ok(wrapped)
     },
     async stage(handle, relativePath, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       if (!validStagePath(relativePath)) return fail('invalid-path', 'the remote stage path is invalid')
       const key = `${raw.handle}\u0000${relativePath}`
@@ -656,6 +695,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
           }
           if (pending.failure !== undefined) return fail('connection-failed', 'the remote stage write failed')
           if (stages.get(key) !== pending || pending.ended) return fail('invalid-transfer', 'the remote stage is no longer active')
+          if (await lookup(handle) !== raw || stages.get(key) !== pending || pending.ended) return fail('admission-changed', 'the initiator changed')
           pending.queue.push(chunk)
           pending.queuedBytes += chunk.byteLength
           wake(pending.waiters)
@@ -666,7 +706,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       })
     },
     async publishNew(handle, stageId, digest, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       if (budget.signal.aborted) return fail('cancelled', 'the remote publish was cancelled')
       if (performance.now() >= budget.deadlineMonoMs) return fail('timeout', 'the remote publish deadline elapsed')
@@ -683,11 +723,13 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       if (staged.value.digest !== digest) return fail('invalid-content', 'the staged bytes do not match the requested digest')
       if (budget.signal.aborted) return fail('cancelled', 'the remote publish was cancelled')
       if (performance.now() >= budget.deadlineMonoMs) return fail('timeout', 'the remote publish deadline elapsed')
+      const active = endpoints.get(handle)
+      if (!active || (options.current && !await options.current(active))) return fail('admission-changed', 'the initiator changed')
       const published = await ssh.publishNew(raw.handle, relativePath, digest, budget)
       return published
     },
     async spawnBound(handle, request, budget) {
-      const raw = lookup(handle)
+      const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       const bound = helpers.get(handle)
       if (!bound) return fail('capability-missing', 'remote execution requires a confined helper')
@@ -728,6 +770,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       if (!valid()) return fail('admission-changed', 'the SSH helper generation changed')
       if (budget.signal.aborted) return fail('cancelled', 'the command was cancelled')
       if (!(performance.now() < budget.deadlineMonoMs)) return fail('timeout', 'the command deadline elapsed')
+      if (options.current && !await options.current(endpoint)) return fail('admission-changed', 'the initiator changed')
       let spawned: Result<RemoteSpawnHandle>
       try {
         spawned = await session.spawn({ ...request, argv: confined.argv }, budget)
