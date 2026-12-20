@@ -145,6 +145,7 @@ describe('test groups', () => {
       'tests/integration/adapters-feature-fs.integration.spec.ts',
       'tests/integration/adapters-git.integration.spec.ts',
       'tests/integration/adapters-ssh.integration.spec.ts',
+      'tests/integration/adapters-windows-initiator.integration.spec.ts',
       'tests/integration/execution-authority.integration.spec.ts',
       'tests/integration/features-composition.integration.spec.ts',
       'tests/integration/features-context.integration.spec.ts',
@@ -161,6 +162,7 @@ describe('test groups', () => {
       'tests/integration/lifecycle-composition.integration.spec.ts',
       'tests/integration/lifecycle-hosts.integration.spec.ts',
       'tests/integration/lifecycle-retirement.integration.spec.ts',
+      'tests/integration/ssh-helper-production.integration.spec.ts',
       'tests/remote-profile-guard.integration.spec.ts',
     ].sort())
     expect(files.some(file => classifyTestFile(file) === 'runtime')).toBe(true)

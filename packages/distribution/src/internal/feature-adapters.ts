@@ -37,10 +37,17 @@ import {
 } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { createNodeGitInventory, type GitWorktreeCandidate, type GitWorktreeInventory } from '@dsh-plugin-multi-root-workspace/adapters/git'
 import {
+  createTrustedSshHelperPort,
   type HostKeyCandidate,
   type OpenSshHandle,
   type OpenSshPort,
   type SftpReadStream,
+  type TrustedSshHelperConnection,
+  type TrustedSshHelperEndpoint,
+  type TrustedSshHelperPortOptions,
+  type WindowsInitiatorDeploymentJournal,
+  type WindowsInitiatorDeploymentRecord,
+  type WindowsInitiatorDeploymentStore,
 } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import type { ContextFsPort } from '@dsh-plugin-multi-root-workspace/features/context'
 import type {
@@ -303,8 +310,12 @@ export type BoundHelper = Readonly<{
   digest: Hash
   protocol: number
   probe(path: string, budget: Budget): Promise<Result<{ kind: 'object'; value: string }>>
-  confine(argv: readonly string[], policy: { mode: 'workspace-write'; workspaceRoot: string; sessionId: string }, signal: AbortSignal): Promise<{ enforcement: string; argv: readonly string[] }>
-  spawn(request: RemoteSpawnRequest, budget: Budget): Result<RemoteSpawnHandle>
+  confine(
+    argv: readonly string[],
+    policy: { mode: 'read-only' | 'workspace-write'; workspaceRoot: string; sessionId: string },
+    signal: AbortSignal,
+  ): Promise<{ enforcement: string; argv: readonly string[] }>
+  spawn(request: RemoteSpawnRequest, budget: Budget): Promise<Result<RemoteSpawnHandle>>
   dispose(): Promise<void>
 }>
 
@@ -315,7 +326,105 @@ export type OpenSshTransportOptions = Readonly<{
   identityFileFor?: (connection: RemoteConnectionRecord) => string | undefined
 }>
 
-type PendingStage = { chunks: Uint8Array[] }
+/**
+ * Translate the production adapters trusted-helper opener into the private
+ * composition's BoundHelper shape. This is the default Host Helper provider
+ * used by the unified composition root; missing protocol/identity evidence
+ * fails closed inside the adapter.
+ */
+export function createDefaultOpenSshHelper(
+  options: TrustedSshHelperPortOptions,
+): NonNullable<OpenSshTransportOptions['openHelper']> {
+  const open = createTrustedSshHelperPort(options)
+  return async (endpoint, budget) => {
+    const opened = await open({
+      origin: { session: endpoint.origin.session },
+      environmentId: endpoint.environmentId,
+      rootId: endpoint.rootId,
+      connectionId: endpoint.connectionId,
+      host: endpoint.host,
+      port: endpoint.port,
+      path: endpoint.path,
+      hostKey: endpoint.hostKey,
+      configVersion: endpoint.configVersion,
+      helper: endpoint.helper ?? null,
+      ...(endpoint.platform === undefined ? {} : { platform: endpoint.platform }),
+      ...(endpoint.nodePath === undefined ? {} : { nodePath: endpoint.nodePath }),
+      ...(endpoint.helperPath === undefined ? {} : { helperPath: endpoint.helperPath }),
+    }, budget)
+    if (!opened.ok) return opened
+    const session = opened.value
+    return ok({
+      generation: session.generation,
+      currentGeneration: () => session.currentGeneration(),
+      digest: session.digest,
+      protocol: session.protocol,
+      probe: (path, probeBudget) => session.probe(path, probeBudget),
+      confine: (argv, policy, signal) => session.confine(argv, policy, signal),
+      async spawn(request, spawnBudget) {
+        const spawned = await session.spawn(request, spawnBudget)
+        if (!spawned.ok) return spawned
+        const handle = spawned.value
+        return ok({
+          callId: request.callId,
+          reconcileId: handle.reconcileId,
+          started: handle.started,
+          exited: handle.exited,
+          onOutput: handle.onOutput,
+          terminate: handle.terminate,
+          waitForExit: handle.waitForExit,
+          dispose: () => handle.dispose(),
+        })
+      },
+      dispose: () => session.dispose(),
+    })
+  }
+}
+
+/** Expose the adapter connection shape without leaking feature internals. */
+export function toTrustedSshHelperConnection(connection: RemoteConnectionRecord): TrustedSshHelperConnection {
+  return {
+    connectionId: connection.connectionId,
+    environmentId: connection.environmentId,
+    host: connection.host,
+    port: connection.port,
+    user: connection.user,
+    platform: connection.platform,
+    hostKeyFingerprint: connection.hostKeyFingerprint,
+  }
+}
+
+/** Expose the adapter endpoint shape for direct adapter tests. */
+export function toTrustedSshHelperEndpoint(endpoint: RemoteTransportEndpoint): TrustedSshHelperEndpoint {
+  return {
+    origin: { session: endpoint.origin.session },
+    environmentId: endpoint.environmentId,
+    rootId: endpoint.rootId,
+    connectionId: endpoint.connectionId,
+    host: endpoint.host,
+    port: endpoint.port,
+    path: endpoint.path,
+    hostKey: endpoint.hostKey,
+    configVersion: endpoint.configVersion,
+    helper: endpoint.helper ?? null,
+    ...(endpoint.platform === undefined ? {} : { platform: endpoint.platform }),
+    ...(endpoint.nodePath === undefined ? {} : { nodePath: endpoint.nodePath }),
+    ...(endpoint.helperPath === undefined ? {} : { helperPath: endpoint.helperPath }),
+  }
+}
+
+type PendingStage = {
+  readonly relativePath: string
+  readonly raw: OpenSshHandle
+  readonly controller: AbortController
+  readonly queue: Uint8Array[]
+  readonly waiters: Array<() => void>
+  readonly drainWaiters: Array<() => void>
+  ended: boolean
+  failure: Error | undefined
+  queuedBytes: number
+  done: Promise<Result<{ readonly stageId: string; readonly stagePath: string; readonly targetPath: string; readonly size: number; readonly digest: Hash }>>
+}
 
 /** Translate the OpenSSH adapter into the Remote feature's transport port. */
 export function createOpenSshTransportPort(options: OpenSshTransportOptions): RemoteTransportPort & Readonly<{ dispose(): Promise<void> }> {
@@ -328,6 +437,7 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     try { await helper?.session.dispose() } finally { await raw.dispose() }
   }
   const stages = new Map<string, PendingStage>()
+  const MAX_STAGE_QUEUE_BYTES = 512 * 1024
 
   const lookup = (handle: Opaque): OpenSshHandle | undefined => handles.get(handle)
 
@@ -407,11 +517,18 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       const raw = lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       const bound = helpers.get(handle)
-      if (bound && (bound.endpoint.path !== path || bound.session.generation !== bound.session.currentGeneration())) {
-        return fail('endpoint-withheld', 'the SSH helper generation changed')
+      if (bound) {
+        if (bound.endpoint.path !== path || bound.session.generation !== bound.session.currentGeneration()) {
+          return fail('endpoint-withheld', 'the SSH helper generation changed')
+        }
+        try {
+          const result = await bound.session.probe(path, budget)
+          return result.ok ? ok({ kind: result.value.kind, value: result.value.value }) : result
+        } catch {
+          return fail('connection-failed', 'the SSH helper endpoint probe failed')
+        }
       }
       const result = await ssh.probe(raw.handle, path, budget)
-      if (bound && result.ok) return bound.session.probe(path, budget)
       return result.ok && (result.value.kind === 'object' || result.value.kind === 'path')
         ? ok({ kind: result.value.kind, value: result.value.value })
         : result.ok ? fail('connection-failed', 'the SSH probe returned an invalid target') : result
@@ -453,51 +570,119 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       }
       return ok(wrapped)
     },
-    async stage(handle, relativePath, _budget) {
+    async stage(handle, relativePath, budget) {
       const raw = lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
       if (!validStagePath(relativePath)) return fail('invalid-path', 'the remote stage path is invalid')
       const key = `${raw.handle}\u0000${relativePath}`
       if (stages.has(key)) return fail('already-exists', 'a remote stage for this path is already pending')
-      const stageId = relativePath as unknown as Id
-      stages.set(key, { chunks: [] })
+      const controller = new AbortController()
+      const stageBudget: Budget = {
+        signal: AbortSignal.any([budget.signal, controller.signal]),
+        deadlineMonoMs: budget.deadlineMonoMs,
+      }
+      const pending: PendingStage = {
+        relativePath,
+        raw,
+        controller,
+        queue: [],
+        waiters: [],
+        drainWaiters: [],
+        ended: false,
+        failure: undefined,
+        queuedBytes: 0,
+        done: Promise.resolve(fail('invalid-transfer', 'the remote stage was not started')),
+      }
+      const wake = (list: Array<() => void>): void => {
+        for (const resolveWait of list.splice(0)) resolveWait()
+      }
+      const queue = (async function* (): AsyncGenerator<Uint8Array> {
+        for (;;) {
+          if (pending.failure !== undefined) throw pending.failure
+          const chunk = pending.queue.shift()
+          if (chunk !== undefined) {
+            pending.queuedBytes -= chunk.byteLength
+            wake(pending.drainWaiters)
+            if (controller.signal.aborted) throw new Error('cancelled')
+            yield chunk
+            continue
+          }
+          if (pending.ended) return
+          await new Promise<void>(resolve => { pending.waiters.push(resolve) })
+        }
+      })()
+      pending.done = (async () => {
+        try {
+          const result = await ssh.writeStage(raw.handle, relativePath, queue, stageBudget)
+          if (!result.ok) return result
+          if (controller.signal.aborted) return fail('cancelled', 'the remote stage was cancelled')
+          return ok(result.value)
+        } catch {
+          return fail('connection-failed', 'the remote stage write failed')
+        }
+      })()
+      stages.set(key, pending)
+      const endStage = (error?: Error): void => {
+        if (!pending.ended) pending.ended = true
+        if (error !== undefined && pending.failure === undefined) pending.failure = error
+        wake(pending.waiters)
+        wake(pending.drainWaiters)
+      }
+      const cleanupStage = async (): Promise<void> => {
+        if (stages.get(key) === pending) stages.delete(key)
+        controller.abort()
+        endStage(new Error('cancelled'))
+        await pending.done.catch(() => undefined)
+      }
       return ok({
-        stageId,
+        stageId: relativePath as unknown as Id,
         async write(chunk: Uint8Array, writeBudget: Budget): Promise<Result<true>> {
           if (!(chunk instanceof Uint8Array)) return fail('invalid-content', 'the remote stage chunk is not bytes')
           if (writeBudget.signal.aborted) return fail('cancelled', 'the remote stage write was cancelled')
-          const pending = stages.get(key)
-          if (pending === undefined) return fail('invalid-transfer', 'the remote stage is no longer active')
-          pending.chunks.push(new Uint8Array(chunk))
+          if (performance.now() >= writeBudget.deadlineMonoMs) return fail('timeout', 'the remote stage write deadline elapsed')
+          if (stages.get(key) !== pending || pending.ended) return fail('invalid-transfer', 'the remote stage is no longer active')
+          if (pending.failure !== undefined) return fail('connection-failed', 'the remote stage write failed')
+          while (pending.queuedBytes >= MAX_STAGE_QUEUE_BYTES && pending.failure === undefined && !pending.ended) {
+            if (writeBudget.signal.aborted) return fail('cancelled', 'the remote stage write was cancelled')
+            if (performance.now() >= writeBudget.deadlineMonoMs) return fail('timeout', 'the remote stage write deadline elapsed')
+            await new Promise<void>(resolve => {
+              const onAbort = (): void => { resolve() }
+              writeBudget.signal.addEventListener('abort', onAbort, { once: true })
+              pending.drainWaiters.push(() => {
+                writeBudget.signal.removeEventListener('abort', onAbort)
+                resolve()
+              })
+            })
+          }
+          if (pending.failure !== undefined) return fail('connection-failed', 'the remote stage write failed')
+          if (stages.get(key) !== pending || pending.ended) return fail('invalid-transfer', 'the remote stage is no longer active')
+          pending.queue.push(chunk)
+          pending.queuedBytes += chunk.byteLength
+          wake(pending.waiters)
           return ok(true)
         },
-        async cleanup(): Promise<void> {
-          stages.delete(key)
-        },
-        async dispose(): Promise<void> {
-          stages.delete(key)
-        },
+        cleanup: cleanupStage,
+        dispose: cleanupStage,
       })
     },
     async publishNew(handle, stageId, digest, budget) {
       const raw = lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      if (budget.signal.aborted) return fail('cancelled', 'the remote publish was cancelled')
+      if (performance.now() >= budget.deadlineMonoMs) return fail('timeout', 'the remote publish deadline elapsed')
       const relativePath = String(stageId)
       if (!validStagePath(relativePath)) return fail('invalid-path', 'the remote stage path is invalid')
       const key = `${raw.handle}\u0000${relativePath}`
       const pending = stages.get(key)
       if (pending === undefined) return fail('invalid-transfer', 'the remote stage is unknown')
-      stages.delete(key)
-      const total = pending.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
-      const bytes = new Uint8Array(total)
-      let offset = 0
-      for (const chunk of pending.chunks) {
-        bytes.set(chunk, offset)
-        offset += chunk.byteLength
-      }
-      const staged = await ssh.writeStage(raw.handle, relativePath, bytes, budget)
+      if (stages.get(key) === pending) stages.delete(key)
+      pending.ended = true
+      for (const resolveWait of pending.waiters.splice(0)) resolveWait()
+      const staged = await pending.done
       if (!staged.ok) return staged
       if (staged.value.digest !== digest) return fail('invalid-content', 'the staged bytes do not match the requested digest')
+      if (budget.signal.aborted) return fail('cancelled', 'the remote publish was cancelled')
+      if (performance.now() >= budget.deadlineMonoMs) return fail('timeout', 'the remote publish deadline elapsed')
       const published = await ssh.publishNew(raw.handle, relativePath, digest, budget)
       return published
     },
@@ -511,31 +696,76 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
         && endpoint.environmentId === request.environmentId && endpoint.rootId === request.rootId
         && endpoint.configVersion === request.configVersion
       if (!valid()) return fail('admission-changed', 'the SSH helper generation changed')
-      const confined = await session.confine(request.argv, {
-        mode: 'workspace-write', workspaceRoot: endpoint.path, sessionId: endpoint.origin.session,
-      }, budget.signal)
+      if (budget.signal.aborted) return fail('cancelled', 'the command was cancelled')
+      if (!(performance.now() < budget.deadlineMonoMs)) return fail('timeout', 'the command deadline elapsed')
+      let confined: { enforcement: string; argv: readonly string[] }
+      try {
+        confined = await session.confine(request.argv, {
+          mode: 'workspace-write', workspaceRoot: endpoint.path, sessionId: endpoint.origin.session,
+        }, budget.signal)
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code
+        if (code === 'cancelled') return fail('cancelled', 'the command was cancelled')
+        if (code === 'timeout') return fail('timeout', 'the command deadline elapsed')
+        if (code === 'capability-missing') return fail('capability-missing', 'full remote confinement is required')
+        return fail('connection-failed', 'the SSH helper confinement failed')
+      }
       if (confined.enforcement !== 'full' || !confined.argv.length) return fail('capability-missing', 'full remote confinement is required')
-      if (request.cwdRelative) {
-        const cwd = await ssh.probe(handle, request.cwdRelative, budget)
-        const expected = (endpoint.path === '/' ? '' : endpoint.path) + '/' + request.cwdRelative
-        if (!cwd.ok || cwd.value.value !== expected) return fail('invalid-path', 'the command directory is unavailable')
+      if (typeof request.cwdRelative === 'string' && request.cwdRelative !== '') {
+        if (request.cwdRelative.startsWith('/') || request.cwdRelative.includes('\\') || request.cwdRelative.includes('\0')
+          || request.cwdRelative.split('/').some(segment => segment === '' || segment === '.' || segment === '..')) {
+          return fail('invalid-path', 'the command directory leaves the granted root')
+        }
+        const cwd = endpoint.path === '/' ? `/${request.cwdRelative}` : `${endpoint.path}/${request.cwdRelative}`
+        let probed: Result<{ kind: 'object'; value: string }>
+        try {
+          probed = await session.probe(cwd, budget)
+        } catch {
+          return fail('connection-failed', 'the SSH helper directory probe failed')
+        }
+        if (!probed.ok) return fail('invalid-path', 'the command directory is unavailable')
       }
       if (!valid()) return fail('admission-changed', 'the SSH helper generation changed')
       if (budget.signal.aborted) return fail('cancelled', 'the command was cancelled')
       if (!(performance.now() < budget.deadlineMonoMs)) return fail('timeout', 'the command deadline elapsed')
-      return session.spawn({ ...request, argv: confined.argv }, budget)
+      let spawned: Result<RemoteSpawnHandle>
+      try {
+        spawned = await session.spawn({ ...request, argv: confined.argv }, budget)
+      } catch {
+        return fail('connection-failed', 'the remote command could not be started')
+      }
+      return spawned
     },
     async close(handle) {
       const raw = handles.get(handle)
       if (raw === undefined) return
       handles.delete(handle)
-      for (const key of [...stages.keys()]) {
-        if (key.startsWith(`${raw.handle}\u0000`)) stages.delete(key)
+      const closing: PendingStage[] = []
+      for (const [key, pending] of [...stages]) {
+        if (!key.startsWith(`${raw.handle}\u0000`)) continue
+        stages.delete(key)
+        pending.controller.abort()
+        pending.ended = true
+        if (pending.failure === undefined) pending.failure = new Error('cancelled')
+        for (const resolveWait of pending.waiters.splice(0)) resolveWait()
+        for (const resolveWait of pending.drainWaiters.splice(0)) resolveWait()
+        closing.push(pending)
       }
+      await Promise.all(closing.map(async pending => { await pending.done.catch(() => undefined) }))
       await release(raw)
     },
     async dispose(): Promise<void> {
-      for (const key of [...stages.keys()]) stages.delete(key)
+      const closing: PendingStage[] = []
+      for (const [key, pending] of [...stages]) {
+        stages.delete(key)
+        pending.controller.abort()
+        pending.ended = true
+        if (pending.failure === undefined) pending.failure = new Error('cancelled')
+        for (const resolveWait of pending.waiters.splice(0)) resolveWait()
+        for (const resolveWait of pending.drainWaiters.splice(0)) resolveWait()
+        closing.push(pending)
+      }
+      await Promise.all(closing.map(async pending => { await pending.done.catch(() => undefined) }))
       for (const raw of [...handles.values()]) {
         try { await release(raw) } catch { /* fixed cleanup */ }
       }
@@ -1394,6 +1624,101 @@ export function createFileWindowsInitiatorStore(directory: string | undefined, p
         return ok(stored)
       }
       return enqueue(() => store ? store.withExclusiveLock(profile, update) : update())
+    },
+  }
+}
+
+function isDeploymentRecord(value: unknown): value is WindowsInitiatorDeploymentRecord {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  const hash = (entry: unknown): boolean => typeof entry === 'string' && /^[0-9a-f]{64}$/u.test(entry)
+  const selection = record.selection
+  if (typeof selection !== 'object' || selection === null || Array.isArray(selection)) return false
+  const selected = selection as Record<string, unknown>
+  const validSelection = selected.kind === 'windows-openssh'
+    || (selected.kind === 'wsl-bridge' && typeof selected.distribution === 'string'
+      && (selected.user === undefined || typeof selected.user === 'string'))
+  return validSelection
+    && typeof record.selectionId === 'string' && record.selectionId.length > 0
+    && typeof record.deploymentId === 'string' && record.deploymentId.length > 0
+    && Array.isArray(record.pins) && record.pins.length > 0 && record.pins.every(pin => typeof pin === 'string')
+    && hash(record.treeDigest) && hash(record.evidenceDigest) && hash(record.proofDigest)
+    && typeof record.recordedAtMonoMs === 'number' && Number.isFinite(record.recordedAtMonoMs)
+}
+
+function parseDeploymentJournal(value: unknown): Result<WindowsInitiatorDeploymentJournal> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return fail('storage-failed', 'the Windows initiator deployment journal has an invalid shape')
+  }
+  const record = value as Record<string, unknown>
+  if (!Number.isInteger(record.version) || (record.version as number) < 0
+    || !Array.isArray(record.records) || record.records.length > 256
+    || !record.records.every(isDeploymentRecord)) {
+    return fail('storage-failed', 'the Windows initiator deployment journal is invalid')
+  }
+  return ok({
+    version: record.version as number,
+    records: record.records as readonly WindowsInitiatorDeploymentRecord[],
+  })
+}
+
+/** Durable, serialized CAS journal for Host-minted Windows deployment records. */
+export function createFileWindowsInitiatorDeploymentStore(
+  directory: string | undefined,
+  profile: Profile,
+): WindowsInitiatorDeploymentStore & Readonly<{ dispose(): Promise<void> }> {
+  const store = directory === undefined || directory.length === 0
+    ? undefined
+    : createNodeAtomicJsonStore<unknown>({ directory, name: 'windows-initiator-deployments.json', mode: 0o600, maxBytes: 1024 * 1024 })
+  let journal: WindowsInitiatorDeploymentJournal = { version: 0, records: [] }
+  let tail: Promise<void> = Promise.resolve()
+  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+  const loadJournal = async (): Promise<Result<WindowsInitiatorDeploymentJournal>> => {
+    if (store === undefined) return ok(journal)
+    const read = await store.read()
+    if (!read.ok) return fail('storage-failed', `the Windows initiator deployment journal could not be read: ${read.error.message}`)
+    if (read.value === null) {
+      journal = { version: 0, records: [] }
+      return ok(journal)
+    }
+    const parsed = parseDeploymentJournal(read.value)
+    if (!parsed.ok) return parsed
+    journal = parsed.value
+    return ok(journal)
+  }
+  return {
+    async load() {
+      return await enqueue(async () => await loadJournal())
+    },
+    async compareAndSwap(expectedVersion, records) {
+      const update = async (): Promise<Result<WindowsInitiatorDeploymentJournal>> => {
+        const current = await loadJournal()
+        if (!current.ok) return current
+        if (current.value.version !== expectedVersion) {
+          return fail('revision-conflict', 'the Windows initiator deployment journal changed')
+        }
+        const next: WindowsInitiatorDeploymentJournal = {
+          version: expectedVersion + 1,
+          records: records.map(record => ({ ...record, pins: [...record.pins] })),
+        }
+        const checked = parseDeploymentJournal(next)
+        if (!checked.ok) return fail('storage-failed', 'the Windows initiator deployment record is invalid')
+        if (store !== undefined) {
+          const written = await store.write({ version: next.version, records: next.records })
+          if (!written.ok) return fail('storage-failed', `the Windows initiator deployment journal could not be written: ${written.error.message}`)
+        }
+        journal = next
+        return ok(next)
+      }
+      return enqueue(() => store ? store.withExclusiveLock(profile, update) : update())
+    },
+    async dispose(): Promise<void> {
+      await tail
+      await store?.dispose?.()
     },
   }
 }

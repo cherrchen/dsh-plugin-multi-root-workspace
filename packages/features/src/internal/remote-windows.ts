@@ -16,11 +16,12 @@ export type { WindowsInitiatorKind }
 
 export type WindowsInitiatorSelection =
   | Readonly<{ kind: 'windows-openssh' }>
-  | Readonly<{ kind: 'wsl-bridge'; distribution: string }>
+  | Readonly<{ kind: 'wsl-bridge'; distribution: string; user?: string }>
 
 export type WindowsInitiatorRecord = Readonly<{
   kind: WindowsInitiatorKind
   distribution?: string
+  user?: string
 }>
 
 export type WindowsInitiatorStage =
@@ -65,6 +66,10 @@ export type WindowsInitiatorProof = Readonly<{
   selectionId: Id
   proofDigest: Hash
   proven: true
+  deploymentId?: Id
+  evidenceDigest?: Hash
+  treeDigest?: Hash
+  phase?: 'prepare' | 'confirm'
 }>
 
 export type WindowsInitiatorPorts = Readonly<{
@@ -102,6 +107,8 @@ export type WindowsInitiatorOptions = Readonly<{
   wslEnabled?: boolean
   wslDeploymentAcked?: boolean
   bridgeSupported?: boolean
+  pendingTtlMs?: number
+  nowMonoMs?: () => number
   newId?: () => Id
 }>
 
@@ -109,17 +116,24 @@ export type WindowsInitiatorControl = Readonly<{ origin?: OriginRef }>
 
 export type WindowsInitiatorPrepared = Readonly<{
   selectionId: Id
+  planId?: Id
   selection: WindowsInitiatorSelection
   backend: WindowsInitiatorKind
   stage: 'prepared'
   deploymentId: Id
   evidenceDigest: Hash
+  pins?: readonly string[]
+  treeDigest?: Hash
+  currentGeneration?: Id | null
+  currentBackend?: WindowsInitiatorKind | null
+  expiresAtMonoMs?: number
 }>
 
 export interface WindowsInitiatorManager {
   resolveSelection(raw: unknown, control?: WindowsInitiatorControl): Promise<Result<WindowsInitiatorSelection>>
   prepare(selection: unknown, request?: unknown, control?: WindowsInitiatorControl): Promise<Result<WindowsInitiatorPrepared>>
   confirmSwitch(selectionId: Id, confirmed: boolean, control?: WindowsInitiatorControl): Promise<Result<WindowsInitiatorState>>
+  cancelSwitch(selectionId: Id, control?: WindowsInitiatorControl): Promise<Result<true>>
   status(control?: WindowsInitiatorControl): Promise<Result<WindowsInitiatorState>>
   dispose(): Promise<void>
 }
@@ -159,13 +173,20 @@ function createMemoryStore(initial: WindowsInitiatorState): WindowsInitiatorStor
 
 function recordOf(selection: WindowsInitiatorSelection): WindowsInitiatorRecord {
   return selection.kind === 'wsl-bridge'
-    ? { kind: selection.kind, distribution: selection.distribution }
+    ? {
+        kind: selection.kind,
+        distribution: selection.distribution,
+        ...(selection.user === undefined ? {} : { user: selection.user }),
+      }
     : { kind: selection.kind }
 }
 
 function sameSelection(left: WindowsInitiatorSelection, right: WindowsInitiatorSelection): boolean {
   if (left.kind !== right.kind) return false
-  if (left.kind === 'wsl-bridge' && right.kind === 'wsl-bridge') return left.distribution === right.distribution
+  if (left.kind === 'wsl-bridge' && right.kind === 'wsl-bridge') {
+    if (left.distribution !== right.distribution) return false
+    return left.user === undefined || right.user === undefined || left.user === right.user
+  }
   return true
 }
 
@@ -176,11 +197,18 @@ function parseSelection(raw: unknown): Result<WindowsInitiatorSelection> {
     return ok({ kind: 'windows-openssh' })
   }
   if (raw.kind === 'wsl-bridge') {
-    if (!hasOnlyKeys(raw, ['kind', 'distribution'])) return fixed('client-authority-rejected')
+    if (!hasOnlyKeys(raw, ['kind', 'distribution', 'user'])) return fixed('client-authority-rejected')
     if (typeof raw.distribution !== 'string' || !SELECTION_DISTRIBUTION.test(raw.distribution)) {
       return fixed('invalid-selection')
     }
-    return ok({ kind: 'wsl-bridge', distribution: raw.distribution })
+    if (raw.user !== undefined && (typeof raw.user !== 'string' || raw.user.length === 0 || raw.user.length > 256 || raw.user.trim() !== raw.user)) {
+      return fixed('invalid-selection')
+    }
+    return ok({
+      kind: 'wsl-bridge',
+      distribution: raw.distribution,
+      ...(raw.user === undefined ? {} : { user: raw.user }),
+    })
   }
   return fixed('invalid-selection')
 }
@@ -231,7 +259,21 @@ function validateProof(selectionId: Id, proof: unknown): Result<WindowsInitiator
   if (proof.selectionId !== selectionId) return fixed('proof-failed')
   if (proof.proven !== true) return fixed('proof-failed')
   if (!isHashText(proof.proofDigest)) return fixed('proof-failed')
-  return ok({ selectionId, proofDigest: proof.proofDigest, proven: true })
+  if (proof.deploymentId !== undefined && (typeof proof.deploymentId !== 'string' || proof.deploymentId.length === 0 || proof.deploymentId.length > 256)) {
+    return fixed('proof-failed')
+  }
+  if (proof.evidenceDigest !== undefined && !isHashText(proof.evidenceDigest)) return fixed('proof-failed')
+  if (proof.treeDigest !== undefined && !isHashText(proof.treeDigest)) return fixed('proof-failed')
+  if (proof.phase !== undefined && proof.phase !== 'prepare' && proof.phase !== 'confirm') return fixed('proof-failed')
+  return ok({
+    selectionId,
+    proofDigest: proof.proofDigest,
+    proven: true,
+    ...(proof.deploymentId === undefined ? {} : { deploymentId: proof.deploymentId as Id }),
+    ...(proof.evidenceDigest === undefined ? {} : { evidenceDigest: proof.evidenceDigest }),
+    ...(proof.treeDigest === undefined ? {} : { treeDigest: proof.treeDigest }),
+    ...(proof.phase === undefined ? {} : { phase: proof.phase }),
+  })
 }
 
 interface PendingPrepare {
@@ -241,6 +283,7 @@ interface PendingPrepare {
   proof: WindowsInitiatorProof
   baseVersion: number
   evidenceDigest: Hash
+  expiresAtMonoMs: number
   owner?: string
 }
 
@@ -262,7 +305,15 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
   const store = options.store ?? createMemoryStore(initialState())
   const trustedOptions = options.trusted ?? []
   const pending = new Map<Id, PendingPrepare>()
+  const nowMono = options.nowMonoMs ?? (() => performance.now())
+  const pendingTtlMs = Math.max(1, options.pendingTtlMs ?? 60_000)
   let disposed = false
+  const pruneExpired = (): void => {
+    const now = nowMono()
+    for (const [id, entry] of [...pending]) {
+      if (now >= entry.expiresAtMonoMs) pending.delete(id)
+    }
+  }
 
   const selectionAllowed = async (
     selection: WindowsInitiatorSelection,
@@ -278,10 +329,10 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
       return ok(true)
     }
     // WSL2 Bridge (C): independent capability gates; never fall back to B.
-    if (options.wslEnabled !== true) return fixed('windows-initiator-deferred')
+    if (options.wslEnabled === false) return fixed('windows-initiator-deferred')
     if (arch === 'arm64') return fixed('windows-initiator-deferred')
     if (options.bridgeSupported === false) return fixed('windows-initiator-deferred')
-    if (options.wslDeploymentAcked !== true) return fixed('windows-initiator-deferred')
+    if (options.wslDeploymentAcked === false) return fixed('windows-initiator-deferred')
     const probe = await options.ports.probe({ platform, ...(arch === undefined ? {} : { arch }) })
     if (!probe.ok) return fixed('windows-initiator-unavailable')
     const probeResult = probe.value
@@ -308,6 +359,8 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
     control?: WindowsInitiatorControl,
   ): Promise<Result<WindowsInitiatorPrepared>> => {
     if (disposed) return fixed('windows-initiator-unavailable')
+    pruneExpired()
+    if (pending.size >= 64) return fixed('resource-budget')
     const requestOk = parsePrepareRequest(request)
     if (!requestOk.ok) return requestOk
     const resolved = await resolveSelection(selectionRaw, control)
@@ -330,6 +383,7 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
     const proof = validateProof(selectionId, proofResult.value)
     if (!proof.ok) return proof
     const owner = controlOwner(control)
+    const expiresAtMonoMs = nowMono() + pendingTtlMs
     pending.set(selectionId, {
       selection,
       selectionId,
@@ -337,15 +391,22 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
       proof: proof.value,
       baseVersion: current.value.version,
       evidenceDigest: deployment.value.evidenceDigest,
+      expiresAtMonoMs,
       ...(owner === undefined ? {} : { owner }),
     })
     return ok({
       selectionId,
+      planId: selectionId,
       selection,
       backend: selection.kind,
       stage: 'prepared',
       deploymentId: deployment.value.deploymentId,
       evidenceDigest: deployment.value.evidenceDigest,
+      pins: [...deployment.value.pins],
+      treeDigest: deployment.value.treeDigest,
+      currentGeneration: current.value.generation,
+      currentBackend: current.value.backend,
+      expiresAtMonoMs,
     })
   }
 
@@ -356,8 +417,13 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
   ): Promise<Result<WindowsInitiatorState>> => {
     if (disposed) return fixed('windows-initiator-unavailable')
     if (confirmed !== true) return fixed('confirmation-required')
+    pruneExpired()
     const prepared = pending.get(selectionId)
     if (prepared === undefined || prepared.owner !== controlOwner(control)) return fixed('selection-stale')
+    if (nowMono() >= prepared.expiresAtMonoMs) {
+      pending.delete(selectionId)
+      return fixed('selection-stale')
+    }
     pending.delete(selectionId)
     const loaded = await store.load()
     if (!loaded.ok) return fixed('storage-failed')
@@ -437,8 +503,18 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
     return ok(state)
   }
 
+  const cancelSwitch = async (selectionId: Id, control?: WindowsInitiatorControl): Promise<Result<true>> => {
+    if (disposed) return fixed('windows-initiator-unavailable')
+    pruneExpired()
+    const prepared = pending.get(selectionId)
+    if (prepared === undefined || prepared.owner !== controlOwner(control)) return fixed('selection-stale')
+    pending.delete(selectionId)
+    return ok(true)
+  }
+
   const status = async (control?: WindowsInitiatorControl): Promise<Result<WindowsInitiatorState>> => {
     if (disposed) return fixed('windows-initiator-unavailable')
+    pruneExpired()
     const loaded = await store.load()
     if (!loaded.ok) return fixed('storage-failed')
     const state = loaded.value
@@ -457,6 +533,7 @@ export function createWindowsInitiatorManager(options: WindowsInitiatorOptions):
     resolveSelection,
     prepare,
     confirmSwitch,
+    cancelSwitch,
     status,
     async dispose() {
       disposed = true

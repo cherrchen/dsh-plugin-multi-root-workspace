@@ -135,7 +135,18 @@ export type RemoteConnectionRecord = Readonly<{
   /** Opaque Host-owned reference; never secret material. */
   credentialRef: string
   helperDigest?: Hash
+  /** Active Windows initiator backend/generation at connection registration. */
+  initiator?: Readonly<{ backend: 'windows-openssh' | 'wsl-bridge'; generation: Id }>
 }>
+
+export type RemoteWindowsBinding =
+  | Readonly<{ state: 'active'; backend: 'windows-openssh' | 'wsl-bridge'; generation: Id }>
+  | Readonly<{ state: 'switching' }>
+  | Readonly<{ state: 'unavailable' }>
+
+export type RemoteWindowsBindingProvider = () =>
+  | Promise<Result<RemoteWindowsBinding | null>>
+  | Result<RemoteWindowsBinding | null>
 
 export type RemoteHostKeyRecord = Readonly<{
   host: string
@@ -186,6 +197,10 @@ export type RemoteTransportEndpoint = Readonly<{
   path: string
   hostKey: string
   configVersion: string
+  /** Host-declared target platform and verified Helper launch coordinates. */
+  platform?: 'linux' | 'darwin'
+  nodePath?: string
+  helperPath?: string
 }>
 
 export type RemoteTransportCapabilities = Readonly<{
@@ -237,6 +252,8 @@ export type RemoteSpawnRequest = Readonly<{
   timeoutMs: number
   policy: Hash
   configVersion: string
+  env?: Readonly<Record<string, string>>
+  graceMs?: number
 }>
 
 export type RemoteSpawnHandle = Owned & Readonly<{
@@ -517,6 +534,7 @@ export type RemoteFeatureOptions = Readonly<{
   leaseTtlMs?: number
   leaseConcurrency?: number
   copyConcurrency?: number
+  windowsBinding?: RemoteWindowsBindingProvider
 }>
 
 export type RemoteFilesEndpointRequest = Readonly<{
@@ -546,6 +564,7 @@ export interface RemoteFeature {
   remoteCopy(input: RemoteCopyInput): Promise<Result<RemoteCopyResult>>
   remoteBash(input: RemoteBashInput): Promise<Result<RemoteExecOutcome>>
   bindRoot(request: RemoteBindingRequest): Promise<Result<RemoteAuthorizationGrant>>
+  invalidateInitiator(): Promise<void>
   revokeBinding(request: RemoteBindingRevokeRequest): Promise<Result<RemoteAuthorizationGrant>>
   listGrants(request?: Readonly<{ origin?: OriginRef }>): Promise<Result<readonly RemoteAuthorizationGrant[]>>
   scanHostKeys(request: RemoteHostKeyScanRequest): Promise<Result<readonly RemoteHostKeyCandidate[]>>
@@ -694,6 +713,16 @@ interface ValidatedEndpoint {
   connection: RemoteConnectionRecord
 }
 
+function connectionMatchesWindows(
+  connection: RemoteConnectionRecord,
+  binding: RemoteWindowsBinding | null,
+): boolean {
+  if (binding === null) return true
+  if (binding.state !== 'active') return false
+  return connection.initiator?.backend === binding.backend
+    && connection.initiator?.generation === binding.generation
+}
+
 function revalidateEndpointGrant(input: Readonly<{
   state: RemoteStoredState
   manifest: RemoteManifest
@@ -797,7 +826,7 @@ function validateOptInsValue(value: unknown): Result<RemoteOptIns> {
 
 function validateConnectionRecord(raw: unknown): Result<RemoteConnectionRecord> {
   if (!isRecord(raw)) return fixedFail('storage-failed')
-  const allowed = ['connectionId', 'environmentId', 'host', 'port', 'user', 'platform', 'hostKeyFingerprint', 'credentialRef', 'helperDigest']
+  const allowed = ['connectionId', 'environmentId', 'host', 'port', 'user', 'platform', 'hostKeyFingerprint', 'credentialRef', 'helperDigest', 'initiator']
   if (!hasOnlyKeys(raw, allowed)) return fixedFail('storage-failed')
   if (!isSafeLabelValue(raw.connectionId) || !isSafeLabelValue(raw.environmentId)) return fixedFail('storage-failed')
   const host = validateRemoteHost(raw.host)
@@ -814,6 +843,13 @@ function validateConnectionRecord(raw: unknown): Result<RemoteConnectionRecord> 
   }
   if (!isSafeLabelValue(raw.credentialRef)) return fixedFail('storage-failed')
   if (raw.helperDigest !== undefined && !isHashText(raw.helperDigest)) return fixedFail('storage-failed')
+  let initiator: RemoteConnectionRecord['initiator']
+  if (raw.initiator !== undefined) {
+    if (!isRecord(raw.initiator) || !hasExactKeys(raw.initiator, ['backend', 'generation'])) return fixedFail('storage-failed')
+    if (raw.initiator.backend !== 'windows-openssh' && raw.initiator.backend !== 'wsl-bridge') return fixedFail('storage-failed')
+    if (!isSafeLabelValue(raw.initiator.generation)) return fixedFail('storage-failed')
+    initiator = { backend: raw.initiator.backend, generation: raw.initiator.generation as Id }
+  }
   return ok({
     connectionId: raw.connectionId as Id,
     environmentId: raw.environmentId,
@@ -824,6 +860,7 @@ function validateConnectionRecord(raw: unknown): Result<RemoteConnectionRecord> 
     hostKeyFingerprint: raw.hostKeyFingerprint,
     credentialRef: raw.credentialRef,
     ...(raw.helperDigest === undefined ? {} : { helperDigest: raw.helperDigest }),
+    ...(initiator === undefined ? {} : { initiator }),
   })
 }
 
@@ -1200,16 +1237,52 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
   const fixedFailure = <T = never>(code: RemoteErrorCode): Result<T> => fail(code, REMOTE_ERROR_MESSAGES[code])
 
   const grantSnapshots = new WeakMap<RemoteStoredState, readonly RemoteGrantRecord[]>()
+
+  const readWindowsBinding = async (): Promise<Result<RemoteWindowsBinding | null>> => {
+    if (options.windowsBinding === undefined) return ok(null)
+    try {
+      const result = await options.windowsBinding()
+      if (!result.ok) return fixedFailure('windows-initiator-unavailable')
+      const binding = result.value
+      if (binding === null) return ok(null)
+      if (binding.state === 'active') {
+        if ((binding.backend !== 'windows-openssh' && binding.backend !== 'wsl-bridge')
+          || !isSafeLabelValue(binding.generation)) {
+          return fixedFailure('windows-initiator-unavailable')
+        }
+      }
+      return ok(binding)
+    } catch {
+      return fixedFailure('windows-initiator-unavailable')
+    }
+  }
+
   // Production grants are read from the Owner for a live origin. The
   // connection store never supplies authorization, even after a restart.
   const loadStored = async (origin?: OriginRef, budget?: Budget): Promise<Result<RemoteStoredState>> => {
     try {
       const loaded = await store.load()
       if (!loaded.ok) return fixedFailure('storage-failed')
-      if (!options.grants) return validateStoredState(loaded.value)
+      if (!options.grants) {
+        const validated = validateStoredState(loaded.value)
+        if (!validated.ok) return validated
+        const windows = await readWindowsBinding()
+        if (!windows.ok) return windows
+        if (windows.value === null) return validated
+        const grants = validated.value.grants.map(grant => {
+          if (grant.state !== 'registered') return grant
+          const current = validated.value.connections.find(item => item.environmentId === grant.environmentId)
+          return current === undefined || !connectionMatchesWindows(current, windows.value)
+            ? withGrantState(grant, 'withheld', 'endpoint-withheld', null)
+            : grant
+        })
+        return ok({ ...validated.value, grants })
+      }
       const metadata = validateStoredState({ ...loaded.value, settings: options.liveSettings?.() ?? loaded.value.settings, grants: [] })
-      if (!metadata.ok || !origin) return metadata
-      const records = await options.grants.read(origin, budget ?? { signal: AbortSignal.timeout(15000), deadlineMonoMs: nowMono() + 15000 })
+       if (!metadata.ok || !origin) return metadata
+       const windows = await readWindowsBinding()
+       if (!windows.ok) return windows
+       const records = await options.grants.read(origin, budget ?? { signal: AbortSignal.timeout(15000), deadlineMonoMs: nowMono() + 15000 })
       if (!records.ok) return fixedFailure('admission-denied')
       const grants: RemoteAuthorizationGrant[] = []
       for (const row of records.value) {
@@ -1223,9 +1296,12 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (digestValue({ ...identity, target }) !== digest) return fixedFailure('storage-failed')
         const checked = validateGrantRecord({ ...fields, ...identity, origin }, true)
         if (!checked.ok) return checked
-        const current = metadata.value.connections.find(item => item.environmentId === row.environmentId)
-        grants.push(row.state === 'registered' && (!current || digestValue(current) !== connection || !manifestResult.ok || deployment !== manifestResult.value.configVersion)
-          ? withGrantState(checked.value, 'withheld', 'endpoint-withheld', null) : checked.value)
+         const current = metadata.value.connections.find(item => item.environmentId === row.environmentId)
+         const connectionAllowed = current !== undefined && connectionMatchesWindows(current, windows.value)
+         const connectionInvalid = !current || digestValue(current) !== connection || !manifestResult.ok
+           || deployment !== manifestResult.value.configVersion || !connectionAllowed
+         grants.push(row.state === 'registered' && connectionInvalid
+           ? withGrantState(checked.value, 'withheld', 'endpoint-withheld', null) : checked.value)
       }
       const snapshot = { ...metadata.value, grants }
       grantSnapshots.set(snapshot, records.value)
@@ -1256,7 +1332,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!snapshot) return fixedFailure('admission-denied')
     const current = snapshot.find(same)
     const saved = await options.grants.replace(origin, { ...record, digest: digestValue(record) }, current?.digest ?? null, budget)
-    if (!saved.ok) return fixedFailure('admission-denied')
+    if (!saved.ok) {
+      return fixedFailure(isRemoteErrorCode(saved.error.code) ? saved.error.code : 'admission-denied')
+    }
     return ok({ ...before, grants: [...before.grants.filter(item => !same(item)), grant] })
   }
 
@@ -1736,9 +1814,14 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (manifest.revocations.some(entry => entry.environmentId === request.environmentId)) {
           return fixedFailure('endpoint-revoked')
         }
-        const connection = state.connections.find(entry => entry.environmentId === request.environmentId)
-        if (connection === undefined) return fixedFailure('endpoint-not-registered')
-        if (connection.hostKeyFingerprint !== environment.hostKey) return fixedFailure('host-key-mismatch')
+         const connection = state.connections.find(entry => entry.environmentId === request.environmentId)
+         if (connection === undefined) return fixedFailure('endpoint-not-registered')
+         const windows = await readWindowsBinding()
+         if (!windows.ok) return windows
+         if (!connectionMatchesWindows(connection, windows.value)) {
+           return fixedFailure(windows.value !== null && windows.value.state !== 'active' ? 'windows-initiator-unavailable' : 'endpoint-withheld')
+         }
+         if (connection.hostKeyFingerprint !== environment.hostKey) return fixedFailure('host-key-mismatch')
         if (connection.host !== environment.connection.host || connection.port !== environment.connection.port) {
           return fixedFailure('endpoint-not-registered')
         }
@@ -1768,6 +1851,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
               hostKey: environment.hostKey,
               helper: environment.helper,
               configVersion: manifest.configVersion,
+              platform: environment.platform,
+              ...(environment.connection.nodePath === undefined ? {} : { nodePath: environment.connection.nodePath }),
+              ...(environment.connection.helperPath === undefined ? {} : { helperPath: environment.connection.helperPath }),
             }, budgetHandle.budget)
             if (!openResult.ok) {
               reason = mapRemoteFailure(openResult.error) === 'operation-failed'
@@ -2086,26 +2172,35 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     const hostKeyRecord = state.hostKeys.find(entry =>
       entry.host === payload.host && entry.port === payload.port && entry.fingerprint === payload.hostKeyFingerprint)
     if (hostKeyRecord === undefined) return fixedFailure('host-identity-unverifiable')
-    const existing = state.connections.find(entry => entry.environmentId === payload.environmentId)
-    const connectionId = payload.connectionId ?? existing?.connectionId ?? newId()
-    if (!isSafeLabelValue(connectionId)) return fail('invalid-request', 'connectionId is invalid')
-    const record: RemoteConnectionRecord = {
-      connectionId,
-      environmentId: payload.environmentId,
-      host: payload.host,
-      port: payload.port,
-      user: payload.user,
-      platform: payload.platform,
-      hostKeyFingerprint: payload.hostKeyFingerprint,
-      credentialRef: payload.credentialRef,
-      ...(payload.helperDigest === undefined ? {} : { helperDigest: payload.helperDigest }),
-    }
-    if (existing !== undefined
-      && existing.host === record.host && existing.port === record.port && existing.user === record.user
-      && existing.platform === record.platform && existing.hostKeyFingerprint === record.hostKeyFingerprint
-      && existing.credentialRef === record.credentialRef && existing.helperDigest === record.helperDigest) {
-      return ok(existing)
-    }
+     const existing = state.connections.find(entry => entry.environmentId === payload.environmentId)
+     const connectionId = payload.connectionId ?? existing?.connectionId ?? newId()
+     if (!isSafeLabelValue(connectionId)) return fail('invalid-request', 'connectionId is invalid')
+     const windows = await readWindowsBinding()
+     if (!windows.ok) return windows
+     if (windows.value !== null && windows.value.state !== 'active') return fixedFailure('windows-initiator-unavailable')
+     const initiator = windows.value === null
+       ? undefined
+       : { backend: windows.value.backend, generation: windows.value.generation }
+     const record: RemoteConnectionRecord = {
+       connectionId,
+       environmentId: payload.environmentId,
+       host: payload.host,
+       port: payload.port,
+       user: payload.user,
+       platform: payload.platform,
+       hostKeyFingerprint: payload.hostKeyFingerprint,
+       credentialRef: payload.credentialRef,
+       ...(payload.helperDigest === undefined ? {} : { helperDigest: payload.helperDigest }),
+       ...(initiator === undefined ? {} : { initiator }),
+     }
+     if (existing !== undefined
+       && existing.host === record.host && existing.port === record.port && existing.user === record.user
+       && existing.platform === record.platform && existing.hostKeyFingerprint === record.hostKeyFingerprint
+       && existing.credentialRef === record.credentialRef && existing.helperDigest === record.helperDigest
+       && existing.initiator?.backend === record.initiator?.backend
+       && existing.initiator?.generation === record.initiator?.generation) {
+       return ok(existing)
+     }
     const updated = await updateStored(current => {
       const connections = current.connections.filter(entry =>
         entry.environmentId !== payload.environmentId && entry.connectionId !== connectionId)
@@ -2377,6 +2472,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             hostKey: env.hostKey,
             helper: env.helper,
             configVersion: manifest.configVersion,
+            platform: env.platform,
+            ...(env.connection.nodePath === undefined ? {} : { nodePath: env.connection.nodePath }),
+            ...(env.connection.helperPath === undefined ? {} : { helperPath: env.connection.helperPath }),
           }, budget)
           if (!opened.ok) return failRemote(opened.error, 'connection-failed')
           hadResources = true
@@ -2956,6 +3054,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             hostKey: environment.hostKey,
             helper: environment.helper,
             configVersion: manifest.configVersion,
+            platform: environment.platform,
+            ...(environment.connection.nodePath === undefined ? {} : { nodePath: environment.connection.nodePath }),
+            ...(environment.connection.helperPath === undefined ? {} : { helperPath: environment.connection.helperPath }),
           }, budget)
         } catch (error) {
           return failRemote(error, 'connection-failed')
@@ -3069,6 +3170,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (!revalidated.ok) return fixedFailure(isRemoteErrorCode(revalidated.error.code) ? revalidated.error.code : 'admission-denied')
         const grant = revalidated.value.grant
         const connection = revalidated.value.connection
+        const execSpec = manifest.environments.find(entry => entry.environmentId === preparedValue.environmentId)?.exec
+        if (execSpec === undefined) return fixedFailure('capability-missing')
         if (grant.incarnation !== preparedValue.incarnation
           || grant.digest !== preparedValue.grantDigest
           || grant.bindingDigest !== preparedValue.bindingDigest
@@ -3096,6 +3199,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             timeoutMs: preparedValue.timeoutMs,
             policy: preparedValue.policyHash,
             configVersion: manifest.configVersion,
+            env: execSpec.env,
+            graceMs: execSpec.terminateGraceMs,
           }, spawnBudget)
         } catch (error) {
           return failRemote(error, 'connection-failed')
@@ -3616,6 +3721,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         hostKey: environment.hostKey,
         helper: environment.helper,
         configVersion: manifest.configVersion,
+        platform: environment.platform,
+        ...(environment.connection.nodePath === undefined ? {} : { nodePath: environment.connection.nodePath }),
+        ...(environment.connection.helperPath === undefined ? {} : { helperPath: environment.connection.helperPath }),
       },
       target: grant.verifiedTarget,
       grantDigest: grant.digest,
@@ -3665,8 +3773,12 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     invokeTool: invokeToolInternal,
     remoteCopy: directRemoteCopy,
     remoteBash: directRemoteBash,
-    bindRoot: runBindRoot,
-    revokeBinding: revokeBindingInternal,
+     bindRoot: runBindRoot,
+     async invalidateInitiator(): Promise<void> {
+       await closeTrackedFor(() => true, true)
+       notifyWaiters()
+     },
+     revokeBinding: revokeBindingInternal,
     listGrants: listFilesBindings,
     scanHostKeys: scanHostKeysInternal,
     saveHostKey: saveHostKeyInternal,

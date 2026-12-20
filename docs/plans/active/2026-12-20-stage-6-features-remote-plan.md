@@ -106,3 +106,4 @@ S6-5 在已验收的 S6-0 至 S6-4 基础上，把 Files/Search/Preview、Agent 
 S6-5-PRE 完成后进入正式开发，不中途等待重复确认。全部实现、测试、登记、文档、自审和同提交完整 CI 验证完成后，停留在 `feat/refactor-features-remote` 等待独立复审及正式关闭授权；不合并 `develop`/`main`，不启动 S6-6，不发布、不打 Tag，不把 S6-5 写入 `accepted`。
 
 2026-12-20 [独立复审与整改记录](../../reviews/2026-12-20-stage-6-features-remote-acceptance.md)判定 BLOCKED。按维护者确认的冻结设计调整私有授权存储和跨进程接口。当前仍需完成受信 Host 接线、原生后端与迁移证据核对，并对整改后的同一提交重新验证。保持 S6-5 pending。
+2026-12-20 本地整改已补受保护 Host/Settings 通道、生产 Helper 与 WSL 端口接线、Authority 摘要与目标校验、Windows 部署记录 CAS 与活动代次绑定、真实 OPS dispatch 守卫及对应回归；原生 Windows、真实远端资源与三平台 CI 仍为 `NOT_RUN`，需整改后同一 SHA 的独立复审与阶段验收，保持 S6-5 pending。

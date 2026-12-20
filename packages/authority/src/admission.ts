@@ -50,6 +50,7 @@ import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { AuthorityState } from './restore.ts'
 import { grantKeyId, ZERO_HASH, ZERO_U64 } from './plans.ts'
+import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
 /** Call kinds that request read rights only; every other kind requires write. */
 export const READ_ONLY_CALL_KINDS: readonly string[] = ['read', 'list', 'stat', 'metadata']
@@ -781,13 +782,10 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
     const row = input.remoteGrants.find(item => workspaceKeyEquals(item.key, key) && item.environmentId === env.environment
       && item.digest === env.binding && item.state === 'registered' && item.actions.includes(action))
     if (!row || !row.target.startsWith('binding-v1:')) return fail('admission-denied', 'the remote grant is unavailable')
-    try {
-      const target: unknown = JSON.parse(row.target.slice('binding-v1:'.length))
-      if (typeof target !== 'object' || target === null || !('deployment' in target) || target.deployment !== env.deployment) {
-        return fail('admission-denied', 'the remote deployment changed')
-      }
-    } catch {
-      return fail('admission-denied', 'invalid remote grant')
+    const verified = verifyRemoteGrantRecord(row)
+    if (!verified.ok) return fail('admission-denied', 'invalid remote grant')
+    if (verified.value.deployment !== env.deployment) {
+      return fail('admission-denied', 'the remote deployment changed')
     }
   }
   for (let index = 0; index < invocation.targets.length; index += 1) {

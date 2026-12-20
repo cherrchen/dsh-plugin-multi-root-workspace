@@ -5,7 +5,7 @@
  */
 
 import type { Id, Mode, U64 } from '@dsh-plugin-multi-root-workspace/domain'
-import { fail, ok, type Opaque, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Hash, type Opaque, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import {
   createLifecycleStatusView,
   parseLifecycleStatusView,
@@ -75,6 +75,27 @@ export type HostSettingsView = Readonly<{
   }[]
 }>
 
+export type HostProtectedSettingsInput = Readonly<{
+  op: string
+  body?: unknown
+  context?: HostRequestContext
+  interaction?: Opaque
+}>
+
+export type HostPlanConfirmationRequest = Readonly<{
+  kind: 'remote-bind' | 'windows-switch'
+  sessionId: Id
+  origin?: OriginRef
+  planId: Id
+  planDigest?: Hash
+  expiresAtMonoMs: number
+  summary: readonly string[]
+  consequences: readonly string[]
+  details: Readonly<Record<string, unknown>>
+}>
+
+export type HostPlanConfirmationOutcome = 'confirmed' | 'rejected' | 'expired'
+
 export type HostControlPort = Readonly<{
   rootsView(context: HostRequestContext): Promise<Result<RootsView>>
   lifecycleView(context: HostRequestContext): Promise<Result<LifecycleStatusView>>
@@ -89,6 +110,8 @@ export type HostControlPort = Readonly<{
   chooseDirectory?(): Promise<Result<{ path: string; reference: Opaque }>>
   requestRestart?(input: HostRequestContext & { interaction: Opaque }): Promise<Result<{ accepted: true; intent: Id }>>
   featureRequest?(input: HostFeatureRequest): Promise<Result<unknown>>
+  /** Trusted Settings-only surface; never reachable through panel envelopes. */
+  protectedRequest?(input: HostProtectedSettingsInput): Promise<Result<unknown>>
 }>
 
 export type HostContributionOptions = Readonly<{
@@ -116,9 +139,32 @@ export interface HostContribution {
   settings(sessionId: Id): Promise<Result<HostSettingsView>>
   refresh(sessionId: Id): Promise<Result<RootsView>>
   feature(raw: unknown): Promise<Result<HostFeatureResponse>>
+  /** Trusted settings channel entry; distinct from ordinary panel RPC. */
+  protectedRequest(raw: unknown): Promise<Result<unknown>>
   subscribe(listener: () => void): () => void
   dispose(): Promise<void>
   isDisposed(): boolean
+}
+
+const PROTECTED_OPS: Readonly<Record<string, true>> = {
+  'settings.apply': true,
+  'remote.manage': true,
+  'remote.bind.confirm': true,
+  'remote.bind.cancel': true,
+  'remote.windows.status': true,
+  'remote.windows.prepare': true,
+  'remote.windows.confirm': true,
+  'remote.windows.cancel': true,
+  'remote.windows.resolve': true,
+}
+
+const LIVE_PROTECTED_OPS: Readonly<Record<string, true>> = {
+  'remote.bind.confirm': true,
+  'remote.bind.cancel': true,
+  'remote.windows.prepare': true,
+  'remote.windows.confirm': true,
+  'remote.windows.cancel': true,
+  'remote.windows.resolve': true,
 }
 
 export const PANEL_FIELDS = ['endpoint', 'sessionId', 'requestSeq', 'body', 'interaction'] as const
@@ -423,6 +469,60 @@ export function createHostCore(options: HostContributionOptions): HostContributi
     }
   }
 
+  const protectedRequest = async (raw: unknown): Promise<Result<unknown>> => {
+    if (!available) return fail('kernel-untrusted', 'the host kernel is not a trusted DSH instance')
+    if (disposed) return fail('host-disposed', 'the Host contribution is disposed')
+    if (!isObject(raw)) return fail('invalid-arguments', 'protected settings request must be an object')
+    const extra = Object.keys(raw).find(key => key !== 'op' && key !== 'sessionId' && key !== 'body')
+    if (extra !== undefined) return fail('invalid-arguments', `protected settings request has unknown field ${extra}`)
+    if (typeof raw.op !== 'string' || PROTECTED_OPS[raw.op] !== true) {
+      return fail('invalid-arguments', 'the protected settings operation is unknown')
+    }
+    if (raw.sessionId !== undefined && (typeof raw.sessionId !== 'string' || raw.sessionId.length === 0)) {
+      return fail('invalid-arguments', 'sessionId must be a non-empty live session reference')
+    }
+    const op = raw.op
+    const body = raw.body
+    let context: HostRequestContext | undefined
+    if (LIVE_PROTECTED_OPS[op] === true || raw.sessionId !== undefined) {
+      if (raw.sessionId === undefined) return fail('invalid-session', 'this protected settings operation requires a live sessionId')
+      const resolved = contextFor(raw.sessionId as Id, ++requestSeq)
+      if (!resolved.ok) return resolved
+      context = resolved.value
+    }
+    let interaction: Opaque | undefined
+    if (op === 'remote.bind.confirm' || op === 'remote.windows.confirm') {
+      if (!isObject(body)) return fail('invalid-arguments', 'confirmation requires a plan reference')
+      const planId = op === 'remote.bind.confirm' ? body.planId : body.selectionId
+      if (typeof planId !== 'string' || planId.length === 0) {
+        return fail('invalid-arguments', 'confirmation requires a plan reference')
+      }
+      const minted = options.interactionProvider?.(planId as Id)
+      if (minted === undefined) {
+        return fail('confirmation-required', 'a trusted user interaction is required to confirm the plan')
+      }
+      interaction = minted
+    }
+    if (options.port.protectedRequest === undefined) {
+      return fail('feature-unavailable', 'this host has no protected settings surface attached')
+    }
+    try {
+      const result = await options.port.protectedRequest({
+        op,
+        ...(body === undefined ? {} : { body }),
+        ...(context === undefined ? {} : { context }),
+        ...(interaction === undefined ? {} : { interaction }),
+      })
+      if (context !== undefined) {
+        const verified = verifyDelivery(context)
+        if (!verified.ok) return verified
+      }
+      return result
+    } catch {
+      return fail('host-request-failed', 'the protected settings request failed without exposing raw diagnostics')
+    }
+  }
+
   return {
     kind: options.kind,
     get available() { return available && !disposed },
@@ -433,6 +533,7 @@ export function createHostCore(options: HostContributionOptions): HostContributi
     settings: id => readView(id, ctx => options.port.settingsView(ctx)),
     refresh: id => readView(id, ctx => options.port.refresh?.(ctx) ?? options.port.rootsView(ctx), parseRootsView),
     feature,
+    protectedRequest,
     subscribe(listener) {
       if (disposed) return () => undefined
       listeners.add(listener)

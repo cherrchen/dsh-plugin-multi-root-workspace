@@ -28,10 +28,13 @@ import type { Platform } from '@dsh-plugin-multi-root-workspace/domain'
 import {
   type HostContribution,
   type HostFeatureRequest,
+  type HostPlanConfirmationOutcome,
+  type HostPlanConfirmationRequest,
+  type HostProtectedSettingsInput,
   type HostRequestContext,
   type HostSession,
 } from '@dsh-plugin-multi-root-workspace/hosts/commands'
-import type { SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import { applySettingsPatch, createSettingsView, type SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
 import {
   createContextFeature,
   createLspRouter,
@@ -61,6 +64,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/features/review'
 import {
   createOpsCompatibilityFeature,
+  opsCompatibilityRelease,
   type OpsFeature,
   type OpsGuardInput,
 } from '@dsh-plugin-multi-root-workspace/features/ops'
@@ -76,6 +80,7 @@ import {
   type RemoteToolDefinition,
   type RemoteToolRegistry,
   type RemoteTransportPort,
+  type RemoteWindowsBindingProvider,
   type WindowsInitiatorManager,
   type WindowsInitiatorOptions,
   type WindowsInitiatorPorts,
@@ -90,20 +95,29 @@ import {
   type WorktreeSettingsSource,
   type WorktreeSidecarStore,
 } from '@dsh-plugin-multi-root-workspace/features/worktrees'
-import { createOpenSshPort, createWindowsInitiatorPorts, type OpenSshPort, type OpenSshPortOptions } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
+import {
+  createOpenSshPort,
+  createWindowsInitiatorPorts,
+  type OpenSshPort,
+  type OpenSshPortOptions,
+  type WindowsInitiatorPortsOptions,
+} from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import type { FeatureGate } from './feature-gate.ts'
 import { createManagedFeatureGate } from './feature-gate.ts'
 import {
+  createDefaultOpenSshHelper,
   createFileRemoteStore,
   createNodeFeatureAdapters,
   createOpenSshHostKeyPort,
   createOpenSshTransportPort,
   createRemoteFilesBridge,
+  createFileWindowsInitiatorDeploymentStore,
   createFileWindowsInitiatorStore,
   createNodeRemoteLocalIo,
   createUnavailableRemoteStore,
   createWorktreeInventoryPort,
   createWorktreeSidecarStore,
+  toTrustedSshHelperConnection,
   type RemoteFilesBridge,
 } from './feature-adapters.ts'
 import type { ManagedHost } from '../bootstrap.ts'
@@ -167,6 +181,8 @@ export type FeatureReviewOptions = Readonly<{
 
 export type FeatureOpsOptions = Readonly<{
   release?: string
+  /** Live modern Settings service availability; absent means closed. */
+  settingsAvailable?: boolean
   newId?: () => string
   newToken?: () => unknown
 }>
@@ -180,7 +196,8 @@ export type FeatureRemoteOptions = Readonly<{
   hostKeys?: RemoteHostKeyPort
   localIo?: RemoteRemoteLocalIoPort
   toolRegistry?: RemoteToolRegistry
-  confirmBinding?: (origin: OriginRef, plan: Plan, record: RemoteGrantRecord, budget: Budget) => Promise<boolean>
+  confirmBinding?: (origin: OriginRef, plan: Plan, record: RemoteGrantRecord, budget: Budget) => Promise<boolean | 'confirmed' | 'rejected' | 'expired'>
+  confirmTtlMs?: number
   openHelper?: import('./feature-adapters.ts').OpenSshTransportOptions['openHelper']
   openSsh?: OpenSshPort
   openSshOptions?: OpenSshPortOptions
@@ -191,7 +208,7 @@ export type FeatureRemoteOptions = Readonly<{
   windows?: Readonly<{
     manager?: WindowsInitiatorManager
     ports?: WindowsInitiatorPorts
-    artifacts?: Pick<import('@dsh-plugin-multi-root-workspace/adapters/ssh').WindowsInitiatorPortsOptions, 'helper' | 'verifyWslDeployment'>
+    artifacts?: Omit<WindowsInitiatorPortsOptions, 'deploymentStore' | 'platform'>
     directory?: string
     options?: Omit<WindowsInitiatorOptions, 'ports'>
   }>
@@ -238,6 +255,7 @@ export type FeatureComposition = Readonly<{
   settings(): SettingsState
   applySettings(state: SettingsState): Promise<Result<SettingsState>>
   runGuardedOps(input: OpsGuardInput, budget: Budget, body: () => Promise<Result<unknown>>): Promise<Result<unknown>>
+  protectedRequest(input: HostProtectedSettingsInput): Promise<Result<unknown>>
   featureRequest(input: HostFeatureRequest): Promise<Result<unknown>>
   host(kind?: import('@dsh-plugin-multi-root-workspace/hosts/commands').HostKind, bridge?: import('../bootstrap.ts').ManagedHostBridge): HostContribution
   dispose(): Promise<void>
@@ -250,6 +268,18 @@ type RouteContext = Readonly<{
   context: HostRequestContext
 }>
 
+type PendingBindConfirmation = Readonly<{
+  planId: Id
+  origin: OriginRef
+  planDigest: string
+  expiresAtMonoMs: number
+  finish: (answer: 'confirmed' | 'rejected' | 'expired' | 'cancelled') => void
+}>
+
+function hasOnlyBodyKeys(value: Readonly<Record<string, unknown>>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every(key => allowed.includes(key))
+}
+
 function plainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -258,6 +288,41 @@ function bodyRecord(value: unknown): Result<Record<string, unknown>> {
   if (value === undefined) return ok({})
   if (!plainRecord(value)) return fail('invalid-arguments', 'the feature request body must be an object')
   return ok(value)
+}
+
+function remoteGrantConfirmationDetails(record: RemoteGrantRecord): Readonly<Record<string, unknown>> {
+  let target: unknown = null
+  if (record.target.startsWith('binding-v1:')) {
+    try { target = JSON.parse(record.target.slice('binding-v1:'.length)) } catch { target = null }
+  }
+  const parsed = plainRecord(target) ? target : {}
+  return {
+    workspace: { store: record.key.store, primarySpelling: record.key.primarySpelling },
+    environmentId: record.environmentId,
+    rootId: record.rootId,
+    state: record.state,
+    actions: [...record.actions],
+    incarnation: record.incarnation,
+    digest: record.digest,
+    ...parsed,
+    record: structuredClone(record),
+  }
+}
+
+function mapRemotePlanFailure(error: Readonly<{ code: string; message: string }>): Result<never> {
+  switch (error.code) {
+    case 'plan-expired':
+      return fail('admission-changed', 'the remote binding confirmation expired')
+    case 'session-stale':
+      return fail('admission-changed', 'the remote binding origin session changed')
+    case 'plan-mismatch':
+    case 'already-committed':
+    case 'capability-used':
+    case 'plan-not-found':
+      return fail('admission-changed', 'the remote binding changed before commit')
+    default:
+      return fail('admission-denied', 'the remote binding could not be committed')
+  }
 }
 
 const RESERVED_BODY_KEYS = new Set([
@@ -337,6 +402,56 @@ export async function createFeatureComposition(
   let disposedPromise: Promise<void> | undefined
   const release = options.release
   const dataDirectory = options.dataDirectory
+  const hostConfirmers: Array<(request: HostPlanConfirmationRequest) => Promise<Result<HostPlanConfirmationOutcome>>> = []
+  const pendingBindConfirmations = new Map<Id, PendingBindConfirmation>()
+  const nowFeatureMono = options.remote?.nowMonoMs ?? (() => performance.now())
+  const originStillLive = (origin: OriginRef): boolean =>
+    origin.hostRun === options.host.binding.hostRun
+    && options.sessions().some(session =>
+      session.id === origin.session && session.epoch === origin.epoch && session.live !== false)
+
+  const waitForProtectedBindConfirmation = async (
+    origin: OriginRef,
+    plan: Plan,
+    expiresAtMonoMs: number,
+    budget: Budget,
+  ): Promise<Result<'confirmed'>> => {
+    if (pendingBindConfirmations.has(plan.id)) {
+      return fail('admission-changed', 'a confirmation for this remote binding plan is already pending')
+    }
+    if (pendingBindConfirmations.size >= 64) {
+      return fail('admission-denied', 'too many remote binding confirmations are pending')
+    }
+    return await new Promise<Result<'confirmed'>>(resolvePromise => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (answer: 'confirmed' | 'rejected' | 'expired' | 'cancelled'): void => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        budget.signal.removeEventListener('abort', onAbort)
+        if (pendingBindConfirmations.get(plan.id) === entry) pendingBindConfirmations.delete(plan.id)
+        if (answer === 'confirmed') resolvePromise(ok('confirmed'))
+        else if (answer === 'expired') resolvePromise(fail('admission-changed', 'the remote binding confirmation expired'))
+        else if (answer === 'cancelled') resolvePromise(fail('cancelled', 'the remote binding confirmation was cancelled'))
+        else resolvePromise(fail('admission-denied', 'remote binding requires a trusted confirmation'))
+      }
+      const entry: PendingBindConfirmation = {
+        planId: plan.id,
+        origin: structuredClone(origin),
+        planDigest: plan.digest,
+        expiresAtMonoMs,
+        finish,
+      }
+      const onAbort = (): void => { finish('cancelled') }
+      pendingBindConfirmations.set(plan.id, entry)
+      const delay = Math.max(0, expiresAtMonoMs - nowFeatureMono())
+      timer = setTimeout(() => { finish('expired') }, delay)
+      timer.unref?.()
+      if (budget.signal.aborted) finish('cancelled')
+      else budget.signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
 
   let opsFeature: OpsFeature | undefined
   const gate = createManagedFeatureGate({
@@ -353,10 +468,12 @@ export async function createFeatureComposition(
   })
 
   const opsOptions = options.ops ?? {}
+  const opsRelease = opsOptions.release ?? release
+  const opsSettingsAvailable = opsOptions.settingsAvailable ?? opsCompatibilityRelease(opsRelease)
   opsFeature = createOpsCompatibilityFeature({
     gate,
-    ...(opsOptions.release ?? release) === undefined ? {} : { release: (opsOptions.release ?? release) as string },
-    settingsAvailable: true,
+    ...(opsRelease === undefined ? {} : { release: opsRelease }),
+    settingsAvailable: opsSettingsAvailable,
     enabled: currentSettings.values.opsCompatibility === true,
     ...(opsOptions.newId === undefined ? {} : { newId: opsOptions.newId }),
     ...(opsOptions.newToken === undefined ? {} : { newToken: opsOptions.newToken }),
@@ -411,14 +528,41 @@ export async function createFeatureComposition(
     ?? (remoteOptions.storeDirectory ?? (dataDirectory === undefined ? undefined : join(dataDirectory, 'remote'))) !== undefined
       ? (remoteOptions.store ?? createFileRemoteStore(remoteOptions.storeDirectory ?? join(dataDirectory!, 'remote')))
       : createUnavailableRemoteStore()
+  const resolveRemoteConnection = remoteOptions.resolveConnection ?? (async (environmentId: string) => {
+    const metadata = await remoteStore.load()
+    if (!metadata.ok) return undefined
+    return metadata.value.connections.find(connection => connection.environmentId === environmentId)
+  })
+  const openSshOptions = remoteOptions.openSshOptions ?? {}
+  const configuredSshRelease = typeof remoteOptions.environment?.sshRelease === 'string'
+    ? remoteOptions.environment.sshRelease
+    : release
+  const configuredSupportedSshReleases = Array.isArray(remoteOptions.environment?.supportedSshReleases)
+    && remoteOptions.environment.supportedSshReleases.every((entry): entry is string => typeof entry === 'string')
+    ? remoteOptions.environment.supportedSshReleases
+    : undefined
+  const defaultOpenHelper = createDefaultOpenSshHelper({
+    ...(openSshOptions.sshBinary === undefined ? {} : { sshBinary: openSshOptions.sshBinary }),
+    ...(openSshOptions.sshPrefixArgs === undefined ? {} : { sshPrefixArgs: openSshOptions.sshPrefixArgs }),
+    ...(openSshOptions.credentialRoot === undefined ? {} : { credentialRoot: openSshOptions.credentialRoot }),
+    ...(openSshOptions.configFile === undefined ? {} : { configFile: openSshOptions.configFile }),
+    ...(openSshOptions.knownHostsFile === undefined ? {} : { knownHostsFile: openSshOptions.knownHostsFile }),
+    ...(openSshOptions.identityFile === undefined ? {} : { identityFile: openSshOptions.identityFile }),
+    ...(openSshOptions.user === undefined ? {} : { user: openSshOptions.user }),
+    ...(configuredSshRelease === undefined ? {} : { expectedRelease: configuredSshRelease }),
+    ...(configuredSupportedSshReleases === undefined ? {} : { supportedReleases: configuredSupportedSshReleases }),
+    resolveConnection: async environmentId => {
+      const connection = await resolveRemoteConnection(environmentId)
+      return connection === undefined ? undefined : toTrustedSshHelperConnection(connection)
+    },
+    ...(remoteOptions.identityFileFor === undefined
+      ? {}
+      : { identityFileFor: connection => remoteOptions.identityFileFor!(connection as RemoteConnectionRecord) }),
+  })
   const remoteTransport: RemoteTransportPort = remoteOptions.transport ?? createOpenSshTransportPort({
     ssh: openSsh,
-    ...(remoteOptions.openHelper === undefined ? {} : { openHelper: remoteOptions.openHelper }),
-    resolveConnection: remoteOptions.resolveConnection ?? (async environmentId => {
-      const metadata = await remoteStore.load()
-      if (!metadata.ok) return undefined
-      return metadata.value.connections.find(connection => connection.environmentId === environmentId)
-    }),
+    openHelper: remoteOptions.openHelper ?? defaultOpenHelper,
+    resolveConnection: resolveRemoteConnection,
     ...(remoteOptions.identityFileFor === undefined ? {} : { identityFileFor: remoteOptions.identityFileFor }),
   })
   const remoteHostKeys: RemoteHostKeyPort = remoteOptions.hostKeys ?? createOpenSshHostKeyPort(openSsh)
@@ -435,6 +579,40 @@ export async function createFeatureComposition(
     },
   }
   const remoteLocalIo = remoteOptions.localIo ?? createNodeRemoteLocalIo()
+
+  /* Windows initiator manager over the real OS ports and protected stores. */
+  const windowsStoreDirectory = remoteOptions.windows?.directory
+    ?? (dataDirectory === undefined ? undefined : join(dataDirectory, 'windows-initiator'))
+  const windowsDeploymentStore = windowsStoreDirectory === undefined
+    ? undefined
+    : createFileWindowsInitiatorDeploymentStore(windowsStoreDirectory, options.host.profile)
+  const windowsArtifacts = remoteOptions.windows?.artifacts ?? {}
+  const windowsPorts = remoteOptions.windows?.ports ?? createWindowsInitiatorPorts({
+    ...windowsArtifacts,
+    ...(windowsArtifacts.expectedRelease === undefined && configuredSshRelease !== undefined ? { expectedRelease: configuredSshRelease } : {}),
+    ...(windowsArtifacts.supportedReleases === undefined && configuredSupportedSshReleases !== undefined ? { supportedReleases: configuredSupportedSshReleases } : {}),
+    ...(windowsDeploymentStore === undefined ? {} : { deploymentStore: windowsDeploymentStore }),
+  })
+  const windowsInitiator: WindowsInitiatorManager = remoteOptions.windows?.manager
+    ?? createWindowsInitiatorManager({
+      ...(remoteOptions.windows?.options ?? {}),
+      ports: windowsPorts,
+      platform: remoteOptions.windows?.options?.platform ?? platform,
+      arch: remoteOptions.windows?.options?.arch ?? process.arch,
+      ...(windowsStoreDirectory === undefined ? {} : { store: createFileWindowsInitiatorStore(windowsStoreDirectory, options.host.profile) }),
+    })
+  const windowsBinding: RemoteWindowsBindingProvider = async () => {
+    const state = await windowsInitiator.status()
+    if (!state.ok) return fail('windows-initiator-unavailable', 'the Windows initiator state is unavailable')
+    const current = state.value
+    if (current.stage === 'unset') return ok(null)
+    if (current.stage === 'active' && current.backend !== null && current.generation !== null) {
+      return ok({ state: 'active', backend: current.backend, generation: current.generation })
+    }
+    if (current.stage === 'switching') return ok({ state: 'switching' })
+    return ok({ state: 'unavailable' })
+  }
+
   const remoteFeature = createRemoteFeature({
     store: remoteStore,
     liveSettings: () => remoteSettingsFrom(currentSettings, remoteOptions.environment),
@@ -447,20 +625,94 @@ export async function createFeatureComposition(
       async replace(origin, record, expected, budget) {
         const authority = options.host.authority
         if (!authority?.readRemoteGrants) return fail('authority-unavailable', 'remote grants require a live Authority')
+        if (!originStillLive(origin)) return fail('admission-changed', 'the remote binding origin session is no longer live')
         const selection = await authority.bindSelection({ kind: 'remote-bind', origin, record, expected }, budget)
-        if (!selection.ok) return selection
+        if (!selection.ok) {
+          return selection.error.code === 'session-stale'
+            ? fail('admission-changed', 'the remote binding origin session changed')
+            : selection
+        }
         const plan = await authority.propose({ kind: 'remote-bind', selection: selection.value }, budget)
-        if (!plan.ok) return plan
+        if (!plan.ok) {
+          return plan.error.code === 'session-stale'
+            ? fail('admission-changed', 'the remote binding origin session changed')
+            : plan
+        }
         if (record.state === 'registered') {
-          const confirmed = await remoteOptions.confirmBinding?.(structuredClone(origin), structuredClone(plan.value), structuredClone(record), budget)
-          if (confirmed !== true) return fail('admission-denied', 'remote binding requires a trusted confirmation')
+          const startedMono = nowFeatureMono()
+          const expiresAtMonoMs = startedMono + Math.max(1, remoteOptions.confirmTtlMs ?? 60_000)
+          if (remoteOptions.confirmBinding !== undefined) {
+            let answer: boolean | 'confirmed' | 'rejected' | 'expired'
+            try {
+              answer = await remoteOptions.confirmBinding(
+                structuredClone(origin),
+                structuredClone(plan.value),
+                structuredClone(record),
+                budget,
+              )
+            } catch {
+              return fail('host-request-failed', 'the remote binding confirmation failed')
+            }
+            if (answer === 'expired' || nowFeatureMono() >= expiresAtMonoMs) {
+              return fail('admission-changed', 'the remote binding confirmation expired')
+            }
+            if (answer !== true && answer !== 'confirmed') {
+              return fail('admission-denied', 'remote binding requires a trusted confirmation')
+            }
+          } else {
+            const provider = hostConfirmers[0]
+              ?? (typeof options.host.confirmFeaturePlan === 'function'
+                ? (request: HostPlanConfirmationRequest) => options.host.confirmFeaturePlan(request)
+                : undefined)
+            if (provider === undefined) {
+              const pending = await waitForProtectedBindConfirmation(origin, plan.value, expiresAtMonoMs, budget)
+              if (!pending.ok) return pending
+            } else {
+              const request: HostPlanConfirmationRequest = {
+                kind: 'remote-bind',
+                sessionId: origin.session,
+                origin: structuredClone(origin),
+                planId: plan.value.id,
+                planDigest: plan.value.digest,
+                expiresAtMonoMs,
+                summary: [...plan.value.summary],
+                consequences: [
+                  'replace the selected remote binding for this workspace',
+                  'grant the listed remote actions only to the live session origin',
+                ],
+                details: remoteGrantConfirmationDetails(record),
+              }
+              let outcome: Result<HostPlanConfirmationOutcome>
+              try {
+                outcome = await provider(request)
+              } catch {
+                return fail('host-request-failed', 'the remote binding confirmation failed')
+              }
+              if (!outcome.ok) return outcome
+              if (outcome.value === 'expired' || nowFeatureMono() >= expiresAtMonoMs) {
+                return fail('admission-changed', 'the remote binding confirmation expired')
+              }
+              if (outcome.value !== 'confirmed') {
+                return fail('admission-denied', 'remote binding requires a trusted confirmation')
+              }
+            }
+          }
+          if (!originStillLive(origin)) {
+            return fail('admission-changed', 'the remote binding origin session changed during confirmation')
+          }
+          if (nowFeatureMono() >= expiresAtMonoMs) {
+            return fail('admission-changed', 'the remote binding confirmation expired')
+          }
         }
         const interaction = await authority.bindInteraction(plan.value.id, budget)
-        if (!interaction.ok) return interaction
+        if (!interaction.ok) return mapRemotePlanFailure(interaction.error)
+        if (!originStillLive(origin)) return fail('admission-changed', 'the remote binding origin session changed')
         const token = await authority.approve(plan.value.id, interaction.value, budget)
-        if (!token.ok) return token
+        if (!token.ok) return mapRemotePlanFailure(token.error)
+        if (!originStillLive(origin)) return fail('admission-changed', 'the remote binding origin session changed')
         const receipt = await authority.submit(plan.value.id, token.value, randomUUID() as Id, budget)
-        return receipt.ok ? ok(true) : receipt
+        if (!receipt.ok) return mapRemotePlanFailure(receipt.error)
+        return ok(true)
       },
     },
     transport: remoteTransport,
@@ -471,6 +723,7 @@ export async function createFeatureComposition(
     ...(remoteOptions.manifest === undefined ? {} : { manifest: remoteOptions.manifest }),
     ...(remoteOptions.nowMonoMs === undefined ? {} : { nowMonoMs: remoteOptions.nowMonoMs }),
     ...(remoteOptions.newId === undefined ? {} : { newId: remoteOptions.newId }),
+    windowsBinding,
   })
 
   /* Files feature. */
@@ -578,21 +831,19 @@ export async function createFeatureComposition(
     ...(reviewOptions.installer === undefined ? {} : { installer: reviewOptions.installer }),
   })
 
-  /* Windows initiator manager over the real OS ports and protected store. */
-  const windowsStoreDirectory = remoteOptions.windows?.directory
-    ?? (dataDirectory === undefined ? undefined : join(dataDirectory, 'windows-initiator'))
-  const windowsPorts = remoteOptions.windows?.ports ?? createWindowsInitiatorPorts(remoteOptions.windows?.artifacts)
-  const windowsInitiator: WindowsInitiatorManager = remoteOptions.windows?.manager
-    ?? createWindowsInitiatorManager({
-      ...(remoteOptions.windows?.options ?? {}),
-      ports: windowsPorts,
-      platform: remoteOptions.windows?.options?.platform ?? platform,
-      arch: remoteOptions.windows?.options?.arch ?? process.arch,
-      ...(windowsStoreDirectory === undefined ? {} : { store: createFileWindowsInitiatorStore(windowsStoreDirectory, options.host.profile) }),
-    })
+  const unbindOpsGuard = options.host.bindOpsGuard(async (input, budget, body) => {
+    if (opsFeature === undefined || !opsFeature.isEnabled()) return await body()
+    const origin = input.origin ?? input.scope?.origin
+    if (origin === undefined) {
+      return fail('invalid-arguments', 'the OPS guarded call requires an admitted origin')
+    }
+    return await opsFeature.runGuarded({ ...input, origin }, budget, body)
+  })
 
   const disposedFeatures = async (): Promise<void> => {
     disposed = true
+    try { unbindOpsGuard() } catch { /* fixed cleanup */ }
+    for (const entry of [...pendingBindConfirmations.values()]) entry.finish('cancelled')
     try { await files.dispose() } catch { /* fixed cleanup */ }
     try { await filesBridge.dispose() } catch { /* fixed cleanup */ }
     try { await worktrees.dispose() } catch { /* fixed cleanup */ }
@@ -600,6 +851,7 @@ export async function createFeatureComposition(
     try { opsFeature?.close() } catch { /* fixed cleanup */ }
     try { await remoteFeature.dispose() } catch { /* fixed cleanup */ }
     try { await windowsInitiator?.dispose() } catch { /* fixed cleanup */ }
+    try { await windowsDeploymentStore?.dispose() } catch { /* fixed cleanup */ }
     try { skills.dispose() } catch { /* fixed cleanup */ }
     try { lsp.dispose() } catch { /* fixed cleanup */ }
     try { context.dispose() } catch { /* fixed cleanup */ }
@@ -615,19 +867,36 @@ export async function createFeatureComposition(
 
   const applySettings = async (state: SettingsState): Promise<Result<SettingsState>> => {
     if (disposed) return fail('host-disposed', 'the feature composition is disposed')
-    currentSettings = state
-    opsFeature!.updateSettings({
-      enabled: state.values.opsCompatibility === true,
-      settingsAvailable: true,
+    if (state.values.remoteEnvironments === true && !remoteStoreAvailable) {
+      return fail('storage-failed', 'remote environments are enabled but no protected remote metadata store is configured')
+    }
+    const previousSettings = currentSettings
+    const previousReview = reviewSettingsFrom(previousSettings, reviewOptions)
+    const opsInput = (settings: SettingsState) => ({
+      enabled: settings.values.opsCompatibility === true,
+      settingsAvailable: opsSettingsAvailable,
       ...((opsOptions.release ?? release) === undefined ? {} : { release: (opsOptions.release ?? release) as string }),
     })
+    const rollback = async (): Promise<void> => {
+      currentSettings = previousSettings
+      opsFeature!.updateSettings(opsInput(previousSettings))
+      try { await review.applySettings(previousReview, reviewRelease) } catch { /* previous failure is surfaced */ }
+      if (remoteStoreAvailable) {
+        try {
+          await remoteStore.update(existing => ok({
+            ...existing,
+            settings: remoteSettingsFrom(previousSettings, remoteOptions.environment),
+          }))
+        } catch { /* previous failure is surfaced */ }
+        try { await remoteFeature.refresh() } catch { /* previous failure is surfaced */ }
+      }
+    }
+    opsFeature!.updateSettings(opsInput(state))
     const reviewSettings = reviewSettingsFrom(state, reviewOptions)
     const reviewResult = await review.applySettings(reviewSettings, reviewRelease)
     if (!reviewResult.ok) {
+      await rollback()
       return fail(reviewResult.error.code, reviewResult.error.message)
-    }
-    if (state.values.remoteEnvironments === true && !remoteStoreAvailable) {
-      return fail('storage-failed', 'remote environments are enabled but no protected remote metadata store is configured')
     }
     if (remoteStoreAvailable) {
       let updated
@@ -637,11 +906,21 @@ export async function createFeatureComposition(
           settings: remoteSettingsFrom(state, remoteOptions.environment),
         }))
       } catch {
+        await rollback()
         return fail('storage-failed', 'the remote metadata update failed')
       }
-      if (!updated.ok) return fail(updated.error.code, updated.error.message)
+      if (!updated.ok) {
+        await rollback()
+        return fail(updated.error.code, updated.error.message)
+      }
+      currentSettings = state
       const refreshed = await remoteFeature.refresh()
-      if (!refreshed.ok) return fail(refreshed.error.code, refreshed.error.message)
+      if (!refreshed.ok) {
+        await rollback()
+        return fail(refreshed.error.code, refreshed.error.message)
+      }
+    } else {
+      currentSettings = state
     }
     worktrees.syncSettings()
     skills.invalidate()
@@ -1157,24 +1436,9 @@ export async function createFeatureComposition(
         return await gate.run({ origin, operation: 'remote.windows.status', kind: 'read' }, budget, async () =>
           await windowsInitiator!.status({ origin }))
       }
-      case 'remote.windows.prepare': {
-        const body = clientBody(rawBody, ['selection', 'request'])
-        if (!body.ok) return body
-        if (windowsInitiator === undefined) return fail('windows-initiator-unavailable', 'the Windows initiator manager is unavailable')
-        return await gate.run({ origin, operation: 'remote.windows.prepare', kind: 'write' }, budget, async () =>
-          await windowsInitiator!.prepare(body.value.selection, body.value.request, { origin }))
-      }
+      case 'remote.windows.prepare':
       case 'remote.windows.confirm': {
-        const body = clientBody(rawBody, ['selectionId', 'confirmed'])
-        if (!body.ok) return body
-        if (windowsInitiator === undefined) return fail('windows-initiator-unavailable', 'the Windows initiator manager is unavailable')
-        const selectionId = body.value.selectionId
-        const confirmed = body.value.confirmed
-        if (typeof selectionId !== 'string' || typeof confirmed !== 'boolean') {
-          return fail('invalid-arguments', 'selectionId and confirmed are required')
-        }
-        return await gate.run({ origin, operation: 'remote.windows.confirm', kind: 'write' }, budget, async () =>
-          await windowsInitiator!.confirmSwitch(selectionId as Id, confirmed, { origin }))
+        return fail('unprotected-channel', 'Windows initiator switches are only available through the protected Settings channel')
       }
       case 'remote.windows.resolve': {
         const body = clientBody(rawBody, ['selection'])
@@ -1182,6 +1446,9 @@ export async function createFeatureComposition(
         if (windowsInitiator === undefined) return fail('windows-initiator-unavailable', 'the Windows initiator manager is unavailable')
         return await gate.run({ origin, operation: 'remote.windows.resolve', kind: 'read' }, budget, async () =>
           await windowsInitiator!.resolveSelection(body.value.selection, { origin }))
+      }
+      case 'remote.windows.cancel': {
+        return fail('unprotected-channel', 'Windows initiator switches are only available through the protected Settings channel')
       }
       default:
         return fail('invalid-request', `unknown remote endpoint "${endpoint}"`)
@@ -1224,16 +1491,204 @@ export async function createFeatureComposition(
     }
   }
 
+  const protectedRoute = (context: HostRequestContext | undefined, budget: Budget): Result<RouteContext> => {
+    if (context === undefined) {
+      return fail('invalid-session', 'this protected settings operation requires a live sessionId')
+    }
+    const route = routeContext(context)
+    return route.ok ? ok({ ...route.value, budget }) : route
+  }
+
+  const protectedRequest = async (input: HostProtectedSettingsInput): Promise<Result<unknown>> => {
+    if (disposed) return fail('host-disposed', 'the feature composition is disposed')
+    if (!plainRecord(input) || typeof input.op !== 'string') {
+      return fail('invalid-arguments', 'protected settings request is invalid')
+    }
+    if (input.op === 'settings.apply') {
+      const applied = applySettingsPatch(currentSettings, input.body)
+      if (!applied.ok) return applied
+      const saved = await applySettings(applied.value.state)
+      if (!saved.ok) return saved
+      return ok({ requiresRestart: applied.value.requiresRestart, view: createSettingsView(saved.value) })
+    }
+    if (input.op === 'remote.manage') {
+      if (!plainRecord(input.body) || !hasOnlyBodyKeys(input.body, ['op', 'request'])) {
+        return fail('invalid-arguments', 'remote.manage requires only op and request')
+      }
+      if (typeof input.body.op !== 'string' || input.body.op.length === 0 || input.body.op.length > 64) {
+        return fail('invalid-arguments', 'remote.manage requires an operation name')
+      }
+      if (!plainRecord(input.body.request)) {
+        return fail('invalid-arguments', 'remote.manage requires a request object')
+      }
+      const request: Record<string, unknown> = {
+        ...input.body.request,
+        channel: '/multi-root-workspace-ssh-settings',
+        protected: true,
+      }
+      return await remoteFeature.manage(input.body.op, request)
+    }
+    const made = makeBudget(options.featureRequestTimeoutMs ?? 30_000)
+    try {
+      switch (input.op) {
+        case 'remote.bind.confirm': {
+          if (!plainRecord(input.body) || !hasOnlyBodyKeys(input.body, ['planId', 'planDigest', 'confirmed'])) {
+            return fail('invalid-arguments', 'remote.bind.confirm accepts planId, optional planDigest and confirmed')
+          }
+          if (typeof input.body.planId !== 'string' || input.body.planId.length === 0) {
+            return fail('invalid-arguments', 'remote.bind.confirm requires a planId')
+          }
+          if (input.body.planDigest !== undefined && typeof input.body.planDigest !== 'string') {
+            return fail('invalid-arguments', 'planDigest must be a string')
+          }
+          if (input.body.confirmed !== undefined && input.body.confirmed !== true) {
+            return fail('confirmation-required', 'remote binding requires an explicit confirmation')
+          }
+          if (input.interaction === undefined) {
+            return fail('confirmation-required', 'a trusted user interaction is required to confirm the remote binding')
+          }
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          const planId = input.body.planId as Id
+          const entry = pendingBindConfirmations.get(planId)
+          if (entry === undefined) {
+            return fail('admission-changed', 'there is no pending remote binding confirmation for this plan')
+          }
+          if (entry.expiresAtMonoMs <= nowFeatureMono()) {
+            entry.finish('expired')
+            return fail('admission-changed', 'the remote binding confirmation expired')
+          }
+          if (entry.origin.session !== route.value.origin.session
+            || entry.origin.epoch !== route.value.origin.epoch
+            || entry.origin.hostRun !== route.value.origin.hostRun) {
+            entry.finish('rejected')
+            return fail('admission-changed', 'the remote binding confirmation belongs to another session')
+          }
+          if (input.context === undefined) return fail('invalid-session', 'this protected settings operation requires a live sessionId')
+          const current = protectedRoute(input.context, made.budget)
+          if (!current.ok) return current
+          if (input.context.session.id !== entry.origin.session
+            || input.context.session.epoch !== entry.origin.epoch
+            || input.context.run !== entry.origin.hostRun) {
+            entry.finish('rejected')
+            return fail('admission-changed', 'the remote binding confirmation belongs to another session')
+          }
+          if (input.body.planDigest !== undefined && input.body.planDigest !== entry.planDigest) {
+            return fail('admission-changed', 'the remote binding plan changed before confirmation')
+          }
+          if (!originStillLive(entry.origin)) {
+            entry.finish('rejected')
+            return fail('admission-changed', 'the remote binding origin session is no longer live')
+          }
+          entry.finish('confirmed')
+          return ok({ planId, outcome: 'confirmed' })
+        }
+        case 'remote.bind.cancel': {
+          if (!plainRecord(input.body) || !hasOnlyBodyKeys(input.body, ['planId'])
+            || typeof input.body.planId !== 'string' || input.body.planId.length === 0) {
+            return fail('invalid-arguments', 'remote.bind.cancel requires a planId')
+          }
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          const planId = input.body.planId as Id
+          const entry = pendingBindConfirmations.get(planId)
+          if (entry === undefined) {
+            return fail('admission-changed', 'there is no pending remote binding confirmation for this plan')
+          }
+          if (entry.origin.session !== route.value.origin.session
+            || entry.origin.epoch !== route.value.origin.epoch
+            || entry.origin.hostRun !== route.value.origin.hostRun) {
+            entry.finish('rejected')
+            return fail('admission-changed', 'the remote binding confirmation belongs to another session')
+          }
+          entry.finish('rejected')
+          return ok({ planId, outcome: 'cancelled' })
+        }
+        case 'remote.windows.status': {
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          return await gate.run({ origin: route.value.origin, operation: 'remote.windows.status', kind: 'read' }, route.value.budget, async () =>
+            await windowsInitiator.status({ origin: route.value.origin }))
+        }
+        case 'remote.windows.resolve': {
+          const body = input.body
+          if (!plainRecord(body) || !hasOnlyBodyKeys(body, ['selection'])) {
+            return fail('invalid-arguments', 'remote.windows.resolve accepts only selection')
+          }
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          return await gate.run({ origin: route.value.origin, operation: 'remote.windows.resolve', kind: 'read' }, route.value.budget, async () =>
+            await windowsInitiator.resolveSelection(body.selection, { origin: route.value.origin }))
+        }
+        case 'remote.windows.prepare': {
+          const body = input.body
+          if (!plainRecord(body) || !hasOnlyBodyKeys(body, ['selection', 'request'])) {
+            return fail('invalid-arguments', 'remote.windows.prepare accepts only selection and request')
+          }
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          return await gate.run({ origin: route.value.origin, operation: 'remote.windows.prepare', kind: 'write' }, route.value.budget, async () =>
+            await windowsInitiator.prepare(body.selection, body.request, { origin: route.value.origin }))
+        }
+        case 'remote.windows.confirm': {
+          const body = input.body
+          if (!plainRecord(body) || !hasOnlyBodyKeys(body, ['selectionId', 'confirmed'])
+            || typeof body.selectionId !== 'string' || body.selectionId.length === 0) {
+            return fail('invalid-arguments', 'remote.windows.confirm requires a selectionId')
+          }
+          if (body.confirmed !== undefined && body.confirmed !== true) {
+            return fail('confirmation-required', 'the Windows switch requires an explicit confirmation')
+          }
+          if (input.interaction === undefined) {
+            return fail('confirmation-required', 'a trusted user interaction is required to confirm the Windows switch')
+          }
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          const switched = await gate.run(
+            { origin: route.value.origin, operation: 'remote.windows.confirm', kind: 'write' },
+            route.value.budget,
+            async () => await windowsInitiator.confirmSwitch(body.selectionId as Id, true, { origin: route.value.origin }),
+          )
+          if (switched.ok) {
+            await remoteFeature.invalidateInitiator()
+            await remoteFeature.refresh()
+          }
+          return switched
+        }
+        case 'remote.windows.cancel': {
+          const body = input.body
+          if (!plainRecord(body) || !hasOnlyBodyKeys(body, ['selectionId'])
+            || typeof body.selectionId !== 'string' || body.selectionId.length === 0) {
+            return fail('invalid-arguments', 'remote.windows.cancel requires a selectionId')
+          }
+          const route = protectedRoute(input.context, made.budget)
+          if (!route.ok) return route
+          return await gate.run(
+            { origin: route.value.origin, operation: 'remote.windows.cancel', kind: 'write' },
+            route.value.budget,
+            async () => await windowsInitiator.cancelSwitch(body.selectionId as Id, { origin: route.value.origin }),
+          )
+        }
+        default:
+          return fail('invalid-arguments', 'the protected settings operation is unknown')
+      }
+    } finally {
+      made.dispose()
+    }
+  }
+
   const host = (
     kind: import('@dsh-plugin-multi-root-workspace/hosts/commands').HostKind = options.host.hostKind,
     bridge: import('../bootstrap.ts').ManagedHostBridge = {},
   ): HostContribution => {
+    if (typeof bridge.confirmFeaturePlan === 'function') hostConfirmers.push(bridge.confirmFeaturePlan)
     const merged = {
       sessions: options.sessions,
       rootsView: options.rootsView,
       settingsState: () => currentSettings,
       ...bridge,
       featureRequest,
+      protectedRequest,
     }
     return options.host.host(kind, merged)
   }
@@ -1255,6 +1710,7 @@ export async function createFeatureComposition(
     settings: () => currentSettings,
     applySettings,
     runGuardedOps: async (input, budget, body) => await opsFeature!.runGuarded(input, budget, body),
+    protectedRequest,
     featureRequest,
     host,
     dispose,

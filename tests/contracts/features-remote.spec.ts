@@ -35,6 +35,7 @@ import {
   type RemoteTransportStat,
   type RemoteTransportStream,
   type RemoteVerifiedTarget,
+  type RemoteWindowsBinding,
 } from '../../packages/features/src/remote.ts'
 import { digestBytes, digestValue, type FeatureGate } from '../../packages/features/src/internal/contracts.ts'
 import { ok } from '../../packages/application/src/ports.ts'
@@ -496,6 +497,7 @@ function setup(options: {
   scope?: ReturnType<typeof featureScope>
   localIo?: RemoteLocalIoPort
   copyConcurrency?: number
+  windowsBinding?: NonNullable<Parameters<typeof createRemoteFeature>[0]['windowsBinding']>
 } = {}) {
   const store = options.store ?? createStore({
     settings: options.settings ?? fullSettings(),
@@ -518,6 +520,7 @@ function setup(options: {
     manifest: options.manifest ?? manifestRaw(),
     ...(options.localIo === undefined ? {} : { localIo: options.localIo }),
     ...(options.copyConcurrency === undefined ? {} : { copyConcurrency: options.copyConcurrency }),
+    ...(options.windowsBinding === undefined ? {} : { windowsBinding: options.windowsBinding }),
   })
   return { feature, store, hostKeys, transport, gate, baseGate, scope: baseScope }
 }
@@ -552,6 +555,101 @@ async function bindA(context: Awaited<ReturnType<typeof mountedSetup>>, override
 
 
 describe('remote settings, mount gate and compatibility', () => {
+  it('binds saved connections and remote operations to the active Windows backend generation', async () => {
+    let binding: RemoteWindowsBinding = {
+      state: 'active', backend: 'windows-openssh', generation: asId('windows-gen-1'),
+    }
+    const context = await mountedSetup({ windowsBinding: async () => ok(binding) })
+    const saved = await context.feature.manage('connection.save', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      connection: {
+        environmentId: 'env-a',
+        host: 'host-a.example',
+        port: 22,
+        user: 'alice',
+        platform: 'linux',
+        hostKeyFingerprint: HOST_KEY,
+        credentialRef: 'cred-a',
+        connectionId: 'conn-env-a',
+      },
+    })
+    expect(saved.ok, saved.ok ? '' : saved.error.message).toBe(true)
+    if (saved.ok) {
+      expect(saved.value).toMatchObject({ initiator: { backend: 'windows-openssh', generation: 'windows-gen-1' } })
+    }
+    await bindA(context)
+    const openedBefore = context.transport.calls.open.length
+    const first = await context.feature.remoteBash({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'first'], timeoutMs: 500,
+    })
+    expect(first.ok, first.ok ? '' : first.error.message).toBe(true)
+    expect(context.transport.calls.open.length).toBeGreaterThan(openedBefore)
+
+    binding = { state: 'active', backend: 'windows-openssh', generation: asId('windows-gen-2') }
+    const openedAfterSwitch = context.transport.calls.open.length
+    const afterSwitch = await context.feature.remoteBash({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'second'], timeoutMs: 500,
+    })
+    expect(afterSwitch.ok).toBe(false)
+    if (!afterSwitch.ok) expect(afterSwitch.error.code).toBe('endpoint-withheld')
+    expect(context.transport.calls.open.length).toBe(openedAfterSwitch)
+
+    const connectionSave = (credentialRef: string) => context.feature.manage('connection.save', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      connection: {
+        environmentId: 'env-a', host: 'host-a.example', port: 22, user: 'alice', platform: 'linux',
+        hostKeyFingerprint: HOST_KEY, credentialRef, connectionId: 'conn-env-a',
+      },
+    })
+    const copyRequest = {
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'a.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'b.txt' },
+    }
+
+    binding = { state: 'switching' }
+    const openedWhileSwitching = context.transport.calls.open.length
+    const bashWhileSwitching = await context.feature.remoteBash({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'switching'], timeoutMs: 500,
+    })
+    expect(bashWhileSwitching.ok).toBe(false)
+    if (!bashWhileSwitching.ok) expect(bashWhileSwitching.error.code).toBe('endpoint-withheld')
+    expect(await context.feature.remoteCopy(copyRequest)).toMatchObject({ ok: true, value: { code: 'endpoint-withheld' } })
+    expect(context.transport.calls.open.length).toBe(openedWhileSwitching)
+    const switchingSave = await connectionSave('cred-a2')
+    expect(switchingSave.ok).toBe(false)
+    if (!switchingSave.ok) expect(switchingSave.error.code).toBe('windows-initiator-unavailable')
+
+    binding = { state: 'unavailable' }
+    const openedWhileUnavailable = context.transport.calls.open.length
+    const bashWhileUnavailable = await context.feature.remoteBash({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'unavailable'], timeoutMs: 500,
+    })
+    expect(bashWhileUnavailable.ok).toBe(false)
+    if (!bashWhileUnavailable.ok) expect(bashWhileUnavailable.error.code).toBe('endpoint-withheld')
+    expect(await context.feature.remoteCopy(copyRequest)).toMatchObject({ ok: true, value: { code: 'endpoint-withheld' } })
+    expect(context.transport.calls.open.length).toBe(openedWhileUnavailable)
+    const unavailableSave = await connectionSave('cred-a2')
+    expect(unavailableSave.ok).toBe(false)
+    if (!unavailableSave.ok) expect(unavailableSave.error.code).toBe('windows-initiator-unavailable')
+
+    binding = { state: 'active', backend: 'windows-openssh', generation: asId('windows-gen-3') }
+    const rebound = await connectionSave('cred-a3')
+    expect(rebound.ok, rebound.ok ? '' : rebound.error.message).toBe(true)
+    if (rebound.ok) {
+      expect(rebound.value).toMatchObject({ initiator: { backend: 'windows-openssh', generation: 'windows-gen-3' } })
+    }
+    const reboundGrant = await bindA(context)
+    expect(reboundGrant.state).toBe('registered')
+    const openedAfterRebind = context.transport.calls.open.length
+    const afterRebind = await context.feature.remoteBash({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', argv: ['/bin/echo', 'third'], timeoutMs: 500,
+    })
+    expect(afterRebind.ok, afterRebind.ok ? '' : afterRebind.error.message).toBe(true)
+    expect(context.transport.calls.open.length).toBeGreaterThan(openedAfterRebind)
+  })
   it('is disabled by default when settings are missing and registers no tools', async () => {
     const store = createStore()
     const transport = createTransport()
@@ -2485,6 +2583,55 @@ describe('Windows initiator manager (B/C independent two-phase switch)', () => {
       expect(recordFailed.value.failureCode).toBe('deployment-failed')
       expect(recordFailed.value.retired).toContain(oldGeneration)
     }
+  })
+
+  it('expires, cancels and owner-binds pending switches while exposing the exact plan', async () => {
+    let nowMs = 1_000
+    const ports = createWindowsPorts()
+    const store = createWindowsStore()
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: store.store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+      nowMonoMs: () => nowMs,
+      pendingTtlMs: 100,
+    })
+    const ownerA = { origin: { session: asId('session-a'), epoch: asId('epoch-a'), hostRun: asId('run-a') } }
+    const ownerB = { origin: { session: asId('session-b'), epoch: asId('epoch-b'), hostRun: asId('run-b') } }
+    const prepared = await manager.prepare({ kind: 'windows-openssh' }, {}, ownerA)
+    expect(prepared.ok).toBe(true)
+    if (!prepared.ok) return
+    expect(prepared.value).toMatchObject({
+      planId: prepared.value.selectionId,
+      stage: 'prepared',
+      backend: 'windows-openssh',
+      expiresAtMonoMs: 1_100,
+    })
+    expect(prepared.value.pins?.length).toBeGreaterThan(0)
+    expect(prepared.value.treeDigest).toMatch(/^[0-9a-f]{64}$/u)
+    const wrongOwner = await manager.confirmSwitch(prepared.value.selectionId, true, ownerB)
+    expect(wrongOwner.ok).toBe(false)
+    if (!wrongOwner.ok) expect(wrongOwner.error.code).toBe('selection-stale')
+    expect(await manager.cancelSwitch(prepared.value.selectionId, ownerB)).toMatchObject({
+      ok: false, error: { code: 'selection-stale' },
+    })
+    expect(await manager.cancelSwitch(prepared.value.selectionId, ownerA)).toEqual(ok(true))
+    expect(await manager.confirmSwitch(prepared.value.selectionId, true, ownerA)).toMatchObject({
+      ok: false, error: { code: 'selection-stale' },
+    })
+
+    const expiring = await manager.prepare({ kind: 'windows-openssh' }, {}, ownerA)
+    expect(expiring.ok).toBe(true)
+    if (!expiring.ok) return
+    nowMs = 1_100
+    const status = await manager.status(ownerA)
+    expect(status.ok).toBe(true)
+    if (status.ok) expect(status.value.pendingSelectionId).toBeUndefined()
+    expect(await manager.confirmSwitch(expiring.value.selectionId, true, ownerA)).toMatchObject({
+      ok: false, error: { code: 'selection-stale' },
+    })
+    expect(store.state.version).toBe(0)
   })
 
   it('rejects stale or raced switches via the store CAS version', async () => {

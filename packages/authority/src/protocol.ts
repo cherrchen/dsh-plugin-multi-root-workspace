@@ -51,6 +51,7 @@ import type {
   View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
 /** Wire protocol version carried by every envelope. */
 export const WIRE_VERSION = 2
@@ -756,8 +757,21 @@ function parseRemoteGrant(value: unknown, label: string): Result<RemoteGrantReco
   const actions = listOf(row.actions, label + '.actions', (entry, name) => literal(entry, ['read', 'write', 'exec'] as const, name))
   if (!actions.ok) return actions
   if (!actions.value.length || new Set(actions.value).size !== actions.value.length) return reject('invalid remote actions')
-  return ok({ key: key.value, environmentId: environmentId.value, rootId: rootId.value, incarnation: incarnation.value,
-    digest: digest.value, target: target.value, state: state.value, actions: actions.value })
+  const record: RemoteGrantRecord = {
+    key: key.value,
+    environmentId: environmentId.value,
+    rootId: rootId.value,
+    incarnation: incarnation.value,
+    digest: digest.value,
+    target: target.value,
+    state: state.value,
+    actions: actions.value,
+  }
+  if (target.value.startsWith('binding-v1:')) {
+    const verified = verifyRemoteGrantRecord(record)
+    if (!verified.ok) return reject(label + ': ' + verified.error.message)
+  }
+  return ok(record)
 }
 
 export function parseSelection(value: unknown, label: string): Result<BoundSelection> {
@@ -769,6 +783,8 @@ export function parseSelection(value: unknown, label: string): Result<BoundSelec
     if (!origin.ok) return origin
     const record = parseRemoteGrant(value.record, label + '.record')
     if (!record.ok) return record
+    const verified = verifyRemoteGrantRecord(record.value)
+    if (!verified.ok) return reject(label + '.record: ' + verified.error.message)
     const expected = value.expected === null ? ok(null) : hash(value.expected, label + '.expected')
     if (!expected.ok) return expected
     return ok({ kind: 'remote-bind', origin: origin.value, record: record.value, expected: expected.value })

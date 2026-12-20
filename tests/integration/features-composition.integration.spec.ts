@@ -1,6 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createFileWindowsInitiatorStore } from '../../packages/distribution/src/internal/feature-adapters.ts'
+import {
+  createFileWindowsInitiatorDeploymentStore,
+  createFileWindowsInitiatorStore,
+} from '../../packages/distribution/src/internal/feature-adapters.ts'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -45,7 +48,45 @@ function storeId(): StoreId {
 }
 
 describe('S6-5 unified composition over a real ManagedHost', () => {
-  it.skipIf(process.platform === 'win32')('serializes selection CAS across stores with a POSIX lease and reloads the winner', async () => {
+  it('serializes deployment record CAS across restarts and preserves immutable proof fields', async () => {
+    const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-deploy-cas-')))
+    cleanup.push(() => rmSync(directory, { recursive: true, force: true }))
+    const profile = memoryProfile()
+    const first = createFileWindowsInitiatorDeploymentStore(directory, profile)
+    const second = createFileWindowsInitiatorDeploymentStore(directory, profile)
+    const empty = must(await first.load())
+    expect(empty).toEqual({ version: 0, records: [] })
+    const selection = { kind: 'windows-openssh' as const }
+    const record = {
+      selectionId: asId('selection-1'),
+      selection,
+      deploymentId: asId('win-deploy-1'),
+      pins: ['kind=windows-openssh', `helper=${'a'.repeat(64)}`],
+      treeDigest: 'b'.repeat(64) as never,
+      evidenceDigest: 'c'.repeat(64) as never,
+      proofDigest: 'd'.repeat(64) as never,
+      recordedAtMonoMs: 1234,
+    }
+    const writes = await Promise.all([
+      first.compareAndSwap(0, [record]),
+      second.compareAndSwap(0, [record]),
+    ])
+    expect(writes.filter(result => result.ok)).toHaveLength(1)
+    await first.dispose()
+    await second.dispose()
+    const reloaded = createFileWindowsInitiatorDeploymentStore(directory, profile)
+    const loaded = must(await reloaded.load())
+    expect(loaded.version).toBe(1)
+    expect(loaded.records).toEqual([record])
+    expect(await reloaded.compareAndSwap(0, [record])).toMatchObject({
+      ok: false, error: { code: 'revision-conflict' },
+    })
+    const invalid = await reloaded.compareAndSwap(1, [{ ...record, proofDigest: 'not-a-digest' as never }])
+    expect(invalid).toMatchObject({ ok: false, error: { code: 'storage-failed' } })
+    await reloaded.dispose()
+  })
+
+  it('serializes selection CAS across stores and reloads the winner', async () => {
     const remoteStoreDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-cas-')))
     cleanup.push(() => rmSync(remoteStoreDir, { recursive: true, force: true }))
     const profile = memoryProfile()
@@ -177,7 +218,10 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       applyInitialSettings: true,
     })
     const composition = must(created)
-    const web: HostContribution = composition.host('web', { kernelTrusted: true })
+    const web: HostContribution = composition.host('web', {
+      kernelTrusted: true,
+      interactionProvider: () => 'trusted-user-interaction' as never,
+    })
     expect(web.available).toBe(true)
 
     const feature = async (name: 'files' | 'context' | 'worktrees' | 'review' | 'ops' | 'remote', endpoint: string, body?: unknown): Promise<Result<unknown>> => {
@@ -237,6 +281,47 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     })
     expect(forgedProtectedManage.ok).toBe(false)
     if (!forgedProtectedManage.ok) expect(forgedProtectedManage.error.code).toBe('unprotected-channel')
+    const panelConfirmDenied = await feature('remote', 'remote.windows.confirm', {
+      selectionId: 'missing-selection',
+      confirmed: true,
+    })
+    expect(panelConfirmDenied.ok).toBe(false)
+    if (!panelConfirmDenied.ok) expect(panelConfirmDenied.error.code).toBe('unprotected-channel')
+    const protectedStatus = await web.protectedRequest({ op: 'remote.windows.status', sessionId: liveId })
+    expect(protectedStatus.ok, protectedStatus.ok ? '' : protectedStatus.error.message).toBe(true)
+    if (protectedStatus.ok) expect((protectedStatus.value as { stage: string }).stage).toBe('unset')
+    const missingInteraction = await composition.protectedRequest({
+      op: 'remote.windows.confirm',
+      body: { selectionId: 'missing-selection' },
+    })
+    expect(missingInteraction.ok).toBe(false)
+    if (!missingInteraction.ok) expect(missingInteraction.error.code).toBe('confirmation-required')
+    const protectedConfirm = await web.protectedRequest({
+      op: 'remote.windows.confirm',
+      sessionId: liveId,
+      body: { selectionId: 'missing-selection' },
+    })
+    expect(protectedConfirm.ok).toBe(false)
+    if (!protectedConfirm.ok) expect(protectedConfirm.error.code).not.toBe('confirmation-required')
+    const protectedSettings = await web.protectedRequest({
+      op: 'settings.apply',
+      body: { baseVersion: '1', values: { instructionsBudget: 0 } },
+    })
+    expect(protectedSettings.ok, protectedSettings.ok ? '' : protectedSettings.error.message).toBe(true)
+    if (protectedSettings.ok) {
+      expect(protectedSettings.value).toMatchObject({
+        requiresRestart: false,
+        view: { kind: 'settings', version: '2' },
+      })
+    }
+    const staleSettings = await web.protectedRequest({
+      op: 'settings.apply',
+      body: { baseVersion: '1', values: { instructionsBudget: 0 } },
+    })
+    expect(staleSettings.ok).toBe(false)
+    if (!staleSettings.ok) expect(staleSettings.error.code).toBe('SETTINGS_CONFLICT')
+    const panelSettings = await feature('remote', 'settings.apply' as never, { baseVersion: '2', values: {} })
+    expect(panelSettings.ok).toBe(false)
     const worktreeDisabled = await feature('worktrees', 'worktreePrompt', {})
     expect(worktreeDisabled.ok).toBe(false)
     if (!worktreeDisabled.ok) expect(worktreeDisabled.error.code).toBe('worktree/not-enabled')
@@ -274,10 +359,33 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     }, auth.budget, async () => { sideEffect += 1; return ok('safe') })
     expect(allowed.ok, allowed.ok ? '' : allowed.error.message).toBe(true)
     expect(sideEffect).toBe(1)
+    const dispatchGuard = managed.opsDispatchGuard()
+    expect(dispatchGuard).toBeDefined()
+    let guardedBodyCalls = 0
+    const guardDenied = await dispatchGuard!({
+      trustedDispatch: true,
+      origin: { session: liveId, epoch: liveEpoch, hostRun: auth.profile.run },
+      operation: 'ops.dispatch',
+      explicitDenyBoundary: true,
+    }, auth.budget, async () => { guardedBodyCalls += 1; return ok('unsafe') })
+    expect(guardDenied.ok).toBe(false)
+    expect(guardedBodyCalls).toBe(0)
+    const guardAllowed = await dispatchGuard!({
+      trustedDispatch: true,
+      origin: { session: liveId, epoch: liveEpoch, hostRun: auth.profile.run },
+      operation: 'ops.dispatch',
+    }, auth.budget, async () => { guardedBodyCalls += 1; return ok('safe') })
+    expect(guardAllowed.ok, guardAllowed.ok ? '' : guardAllowed.error.message).toBe(true)
+    expect(guardedBodyCalls).toBe(1)
 
     const opsRouteDenied = await feature('ops', 'ops.guard', { operation: 'ops.test' })
     expect(opsRouteDenied.ok).toBe(true)
     if (opsRouteDenied.ok) expect((opsRouteDenied.value as { allowed: boolean }).allowed).toBe(false)
+    const directGuard = await composition.protectedRequest({
+      op: 'remote.windows.status',
+      body: {},
+    } as never)
+    expect(directGuard.ok).toBe(false)
 
     // Session replacement and disposal must stale the same Host surface.
     sessions = [{ ...liveSession, epoch: asId('session-stale') }]
@@ -520,6 +628,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const liveId = auth.origin.session
     const liveEpoch = auth.origin.epoch
     const liveSession: HostSession = { id: liveId, epoch: liveEpoch, header: { cwd: primary }, live: true }
+    let liveSessions: HostSession[] = [liveSession]
     const rootsView = async (): Promise<Result<RootsView>> => {
       const current = await auth.facade.list(auth.origin, auth.budget)
       if (!current.ok) return current
@@ -601,17 +710,34 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       desiredMode: 'native', effectiveMode: 'native',
       values: { remoteEnvironments: true, remoteRiskConfirmed: true, remoteMode: 'personal' },
     })
-    let confirmed = false
+    let confirmOutcome: boolean | 'confirmed' | 'rejected' | 'expired' = false
+    let switchSessionDuringConfirm = false
+    let advanceClockDuringConfirm = false
+    let nowMs = 1_000
     const created = await createFeatureComposition({
       host: managed,
-      sessions: () => [liveSession],
+      sessions: () => liveSessions,
       rootsView,
       settings: () => settingsState,
       release: '0.2.3-alpha.4',
       dataDirectory: featureData,
       remote: {
-        confirmBinding: async (origin, plan, record) => confirmed && origin.session === liveId
-          && plan.summary.includes('remote-bind') && record.rootId === 'root-a',
+        confirmTtlMs: 100,
+        nowMonoMs: () => nowMs,
+        confirmBinding: async (origin, plan, record) => {
+          if (origin.session !== liveId || !plan.summary.includes('remote-bind') || record.rootId !== 'root-a') return false
+          if (switchSessionDuringConfirm) {
+            switchSessionDuringConfirm = false
+            liveSessions = [{ ...liveSession, epoch: asId('switched-session') }]
+            return 'confirmed'
+          }
+          if (advanceClockDuringConfirm) {
+            advanceClockDuringConfirm = false
+            nowMs += 1_000
+            return 'confirmed'
+          }
+          return confirmOutcome
+        },
         manifest,
         transport,
         hostKeys,
@@ -636,14 +762,49 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       const result = await web.feature({ feature: featureName, endpoint, sessionId: liveId, ...(body === undefined ? {} : { body }) })
       return result.ok ? ok(result.value.value) : result
     }
+    const managedScan = await web.protectedRequest({
+      op: 'remote.manage',
+      body: { op: 'hostKey.scan', request: { host: 'host-a.example', port: 22 } },
+    })
+    expect(managedScan.ok, managedScan.ok ? '' : managedScan.error.message).toBe(true)
+    if (managedScan.ok) expect(managedScan.value).toEqual([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+    const forgedPanelManage = await call('remote', 'remote.manage', {
+      op: 'hostKey.scan',
+      request: { host: 'host-a.example', port: 22 },
+    })
+    expect(forgedPanelManage.ok).toBe(false)
+    if (!forgedPanelManage.ok) expect(forgedPanelManage.error.code).toBe('unprotected-channel')
     const status = await call('remote', 'remote.status')
     expect(status.ok).toBe(true)
     if (status.ok) expect((status.value as { decision: { mounted: boolean; tools: readonly string[] } }).decision.mounted).toBe(true)
-    expect((await call('remote', 'remote.bind', {
+    const rejectedBind = await call('remote', 'remote.bind', {
       environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
-    })).ok).toBe(false)
+    })
+    expect(rejectedBind.ok).toBe(false)
+    if (!rejectedBind.ok) expect(rejectedBind.error.code).toBe('admission-denied')
+    confirmOutcome = 'expired'
+    const expiredBind = await call('remote', 'remote.bind', {
+      environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
+    })
+    expect(expiredBind.ok).toBe(false)
+    if (!expiredBind.ok) expect(expiredBind.error.code).toBe('admission-changed')
+    confirmOutcome = 'confirmed'
+    nowMs = 1_000
+    advanceClockDuringConfirm = true
+    const deadlineBind = await call('remote', 'remote.bind', {
+      environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
+    })
+    expect(deadlineBind.ok).toBe(false)
+    if (!deadlineBind.ok) expect(deadlineBind.error.code).toBe('admission-changed')
+    nowMs = 1_000
+    switchSessionDuringConfirm = true
+    const switchedBind = await call('remote', 'remote.bind', {
+      environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
+    })
+    expect(switchedBind.ok).toBe(false)
+    if (!switchedBind.ok) expect(['session-stale', 'admission-changed']).toContain(switchedBind.error.code)
     expect(must(await auth.facade.readRemoteGrants!(auth.origin, auth.budget))).toEqual([])
-    confirmed = true
+    liveSessions = [liveSession]
     const bound = await call('remote', 'remote.bind', {
       environmentId: 'env-a', rootId: 'root-a', path: '/srv/root',
       actions: ['read', 'write'],
@@ -683,6 +844,11 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     writeFileSync(join(remoteStoreDir, 'remote-settings.json'), JSON.stringify({ ...metadata, grants: [must(bound)] }))
     expect((await call('files', 'files.remote.list', { environmentId: 'env-a', rootId: 'root-a' })).ok).toBe(false)
     expect(must(await call('remote', 'remote.list'))).toMatchObject([{ state: 'revoked' }])
+    const repeatedBind = await call('remote', 'remote.bind', {
+      environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read', 'write'],
+    })
+    expect(repeatedBind.ok, repeatedBind.ok ? '' : repeatedBind.error.message).toBe(true)
+    expect(must(await auth.facade.readRemoteGrants!(origin, auth.budget))).toMatchObject([{ state: 'registered' }])
     await composition.dispose()
   }, 45_000)
 })

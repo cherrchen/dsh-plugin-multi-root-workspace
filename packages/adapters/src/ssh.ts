@@ -925,22 +925,6 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
       const recordBase = { stageId, targetPath: target.value, stagePath }
       let fileHandle: Buffer | undefined
       try {
-        const chunks: Uint8Array[] = []
-        if (bytes instanceof Uint8Array) {
-          if (bytes.byteLength > maxStageBytes) return fail('resource-budget', 'the staged content exceeds the byte ceiling')
-          chunks.push(bytes)
-          total = bytes.byteLength
-          hasher.update(bytes)
-        } else {
-          for await (const chunk of bytes) {
-            if (!(chunk instanceof Uint8Array)) return fail('invalid-content', 'the staged stream yielded a non-byte chunk')
-            total += chunk.byteLength
-            if (total > maxStageBytes) return fail('resource-budget', 'the staged content exceeds the byte ceiling')
-            hasher.update(chunk)
-            chunks.push(chunk)
-          }
-        }
-        const digest = hasher.digest('hex') as Hash
         fileHandle = await internal.session.open(
           stagePath,
           SFTP_OPEN_FLAGS.WRITE | SFTP_OPEN_FLAGS.CREAT | SFTP_OPEN_FLAGS.EXCL,
@@ -948,17 +932,42 @@ export function createOpenSshPort(options: OpenSshPortOptions = {}): OpenSshPort
           budget,
         )
         let offset = 0
-        for (const chunk of chunks) {
+        const writeChunk = async (chunk: Uint8Array): Promise<Result<void>> => {
+          if (!(chunk instanceof Uint8Array)) return fail('invalid-content', 'the staged stream yielded a non-byte chunk')
+          if (total + chunk.byteLength > maxStageBytes) return fail('resource-budget', 'the staged content exceeds the byte ceiling')
           for (let cursor = 0; cursor < chunk.byteLength; cursor += WRITE_BLOCK) {
             if (budget?.signal.aborted === true) throw new SftpFailure('cancelled', 'the SFTP stage write was cancelled')
             if (budget !== undefined && performance.now() > budget.deadlineMonoMs) {
               throw new SftpFailure('timeout', 'the SFTP stage write deadline elapsed')
             }
             const slice = chunk.subarray(cursor, Math.min(cursor + WRITE_BLOCK, chunk.byteLength))
-            await internal.session.write(fileHandle, offset, slice, budget)
+            await internal.session.write(fileHandle!, offset, slice, budget)
             offset += slice.byteLength
           }
+          total += chunk.byteLength
+          hasher.update(chunk)
+          return ok(undefined)
         }
+        if (bytes instanceof Uint8Array) {
+          const written = await writeChunk(bytes)
+          if (!written.ok) {
+            await internal.session.closeHandle(fileHandle).catch(() => {})
+            fileHandle = undefined
+            await internal.session.remove(stagePath).catch(() => {})
+            return written
+          }
+        } else {
+          for await (const chunk of bytes) {
+            const written = await writeChunk(chunk)
+            if (!written.ok) {
+              await internal.session.closeHandle(fileHandle).catch(() => {})
+              fileHandle = undefined
+              await internal.session.remove(stagePath).catch(() => {})
+              return written
+            }
+          }
+        }
+        const digest = hasher.digest('hex') as Hash
         if (internal.session.hasFsync()) await internal.session.fsync(fileHandle, budget)
         await internal.session.closeHandle(fileHandle, budget)
         fileHandle = undefined
@@ -1416,4 +1425,30 @@ async function runBoundExec(
 
 export type { SaveKnownHostsOptions, ScanHostKeysOptions }
 
-export { createWindowsInitiatorPorts, type WindowsInitiatorPortsOptions, type WindowsInitiatorPortsSpec, type WindowsInitiatorSelectionSpec, type WindowsInitiatorProbeSpec, type WindowsInitiatorDeploymentSpec, type WindowsInitiatorProofSpec } from './internal/windows-initiator-ports.ts'
+export {
+  createWindowsInitiatorPorts,
+  type WindowsInitiatorDeploymentJournal,
+  type WindowsInitiatorDeploymentRecord,
+  type WindowsInitiatorDeploymentSpec,
+  type WindowsInitiatorDeploymentStore,
+  type WindowsInitiatorPortsOptions,
+  type WindowsInitiatorPortsSpec,
+  type WindowsInitiatorProbeSpec,
+  type WindowsInitiatorProofSpec,
+  type WindowsInitiatorRuntimeFacts,
+  type WindowsInitiatorSelectionSpec,
+} from './internal/windows-initiator-ports.ts'
+export {
+  createTrustedSshHelperPort,
+  normalizedAbsolutePath,
+  type OpenTrustedSshHelper,
+  type TrustedSshHelperConfinePolicy,
+  type TrustedSshHelperConnection,
+  type TrustedSshHelperEndpoint,
+  type TrustedSshHelperOutputListener,
+  type TrustedSshHelperPortOptions,
+  type TrustedSshHelperProcessExit,
+  type TrustedSshHelperSession,
+  type TrustedSshHelperSpawnHandle,
+  type TrustedSshHelperSpawnRequest,
+} from './internal/ssh-helper.ts'

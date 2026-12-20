@@ -93,11 +93,14 @@ import type {
   HostSession,
   HostContribution,
   HostControlPort,
+  HostPlanConfirmationOutcome,
+  HostPlanConfirmationRequest,
   HostRequestContext,
   HostSettingsView,
   HostKind,
   PanelEndpoint,
 } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import type { OpsGuardInput } from '@dsh-plugin-multi-root-workspace/features/ops'
 import { createWebHost } from '@dsh-plugin-multi-root-workspace/hosts/web'
 import { createDesktopHost } from '@dsh-plugin-multi-root-workspace/hosts/desktop'
 import { createTuiHost } from '@dsh-plugin-multi-root-workspace/hosts/tui'
@@ -431,7 +434,17 @@ export type ManagedHostBridge = Readonly<{
   settingsState?: () => SettingsState
   /** Feature-owned panel surface routed through the same live Session binding. */
   featureRequest?: HostControlPort['featureRequest']
+  /** Trusted Settings-only surface; never reachable through panel envelopes. */
+  protectedRequest?: HostControlPort['protectedRequest']
+  /** Trusted user plan confirmation channel supplied by the DSH Host UI. */
+  confirmFeaturePlan?: (request: HostPlanConfirmationRequest) => Promise<Result<HostPlanConfirmationOutcome>>
 }>
+
+export type ManagedOpsGuard = (
+  input: OpsGuardInput,
+  budget: Budget,
+  body: () => Promise<Result<unknown>>,
+) => Promise<Result<unknown>>
 
 export type ManagedEnhancedOptions = Readonly<{
   sandboxBase: (argv: readonly string[], policy: SandboxPolicy, signal?: AbortSignal) => ConfinedArgvLike | Promise<ConfinedArgvLike>
@@ -556,6 +569,9 @@ export type ManagedHost = Readonly<{
   host(kind?: HostKind, bridge?: ManagedHostBridge): HostContribution
   createProcessFence(options: Omit<ProcessFenceOptions, 'enforcement'>): ProcessFence
   installProcessFence(host: HostServiceBag, options: Omit<ProcessFenceOptions, 'enforcement'>): InstalledProcessFence
+  confirmFeaturePlan(request: HostPlanConfirmationRequest): Promise<Result<HostPlanConfirmationOutcome>>
+  bindOpsGuard(guard: ManagedOpsGuard): () => void
+  opsDispatchGuard(): ManagedOpsGuard | undefined
   retire(request: RetirementRequest): RetirementRecord
   coldRecover(input: ColdRecoveryInput): Result<Readonly<{ accepted: true; explicit: true }>>
   dispose(): Promise<void>
@@ -810,6 +826,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   const fenceRestores: Array<() => void> = []
   const retirements: RetirementRecord[] = []
   let nativePlanA: NativePlanA | undefined
+  let opsGuard: ManagedOpsGuard | undefined
 
   const live = (): LifecycleInput => {
     if (dispatchCheck && !invalidated) {
@@ -920,9 +937,10 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     ...(bridge.action === undefined ? {} : { action: bridge.action }),
     ...(bridge.reveal === undefined ? {} : { reveal: bridge.reveal }),
     ...(bridge.chooseDirectory === undefined ? {} : { chooseDirectory: bridge.chooseDirectory }),
-    ...(bridge.requestRestart === undefined ? {} : { requestRestart: bridge.requestRestart }),
-    ...(bridge.featureRequest === undefined ? {} : { featureRequest: bridge.featureRequest }),
-  })
+     ...(bridge.requestRestart === undefined ? {} : { requestRestart: bridge.requestRestart }),
+     ...(bridge.featureRequest === undefined ? {} : { featureRequest: bridge.featureRequest }),
+     ...(bridge.protectedRequest === undefined ? {} : { protectedRequest: bridge.protectedRequest }),
+   })
 
   const createContribution = (kind: HostKind, bridge: ManagedHostBridge = {}): HostContribution => {
     const merged: ManagedHostBridge = { ...(options.bridge ?? {}), ...bridge }
@@ -992,10 +1010,28 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         dispatchCheck = undefined
       })
     },
-    ownDispatch(close) { fenceRestores.push(close) },
-    setAuthorityConnected(next) {
-      connected = next
-    },
+     ownDispatch(close) { fenceRestores.push(close) },
+     setAuthorityConnected(next) {
+       connected = next
+     },
+     async confirmFeaturePlan(request) {
+       const provider = options.bridge?.confirmFeaturePlan
+       if (provider === undefined) {
+         return fail('confirmation-required', 'the Host has no trusted plan confirmation provider')
+       }
+       try {
+         return await provider(request)
+       } catch {
+         return fail('host-request-failed', 'the Host plan confirmation failed')
+       }
+     },
+     bindOpsGuard(guard) {
+       opsGuard = guard
+       return () => {
+         if (opsGuard === guard) opsGuard = undefined
+       }
+     },
+     opsDispatchGuard: () => opsGuard,
     applyChange(change) {
       if (disposed || retirements.length > 0) return fail('host-disposed', 'the HostRun has ended')
       if (currentState().health === 'invalid-composition') {
@@ -1188,21 +1224,39 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
         return checked.ok ? undefined : checked.error.code
       } catch { return 'invalid-composition' }
     }))
-    removers.push(ctx.on('tools/execute', async (exec, next) => {
-      const prepared = resolve(exec)
-      if (!prepared.ok) throw new Error(prepared.error.code)
-      const { invocation, budget, check } = prepared.value
+     removers.push(ctx.on('tools/execute', async (exec, next) => {
+       const prepared = resolve(exec)
+       if (!prepared.ok) throw new Error(prepared.error.code)
+       const { invocation, budget, check } = prepared.value
+       const executeBody = async (): Promise<Result<unknown>> => {
+         const final = resolve(exec)
+         if (!final.ok) return final
+         if (canonicalJson(final.value.invocation) !== canonicalJson(invocation)) {
+           return fail('stale-authorization', 'the tool policy changed while awaiting admission')
+         }
+         const rechecked = host.precheck(check)
+         if (!rechecked.ok) return rechecked
+         return ok(await next())
+       }
       const result = await host.runManaged(invocation, budget, async () => {
-        const final = resolve(exec)
-        if (!final.ok) return final
-        if (canonicalJson(final.value.invocation) !== canonicalJson(invocation)) {
-          return fail('stale-authorization', 'the tool policy changed while awaiting admission')
-        }
-        return ok(await next())
+        const guard = host.opsDispatchGuard()
+        if (guard === undefined) return await executeBody()
+        return await guard({
+          trustedDispatch: true,
+          origin: invocation.origin,
+          operation: exec.name,
+          tool: exec.name,
+          kind: invocation.kind,
+          argsHash: invocation.args,
+          targets: invocation.targets,
+          callId: invocation.call,
+          protectionReady: host.precheck(check).ok,
+          capabilityProven: true,
+        }, budget, executeBody)
       }, check)
-      if (!result.ok) throw new Error(result.error.code)
-      return result.value
-    }, { global: true }))
+       if (!result.ok) throw new Error(result.error.code)
+       return result.value
+     }, { global: true }))
     host.ownDispatch(close)
     // Provider scope withdrawal invalidates the run but must not remove the
     // refusal hooks while upstream tools can still dispatch on this Host.

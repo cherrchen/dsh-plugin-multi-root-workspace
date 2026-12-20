@@ -40,6 +40,7 @@ import {
 } from '../../packages/authority/src/admission.ts'
 import { createAuthorityFollower } from '../../packages/authority/src/follower.ts'
 import { createAuthorityOwner, type AuthorityOwner } from '../../packages/authority/src/owner.ts'
+import { remoteGrantDigest } from '../../packages/authority/src/remote-grant.ts'
 import {
   buildExecutionDocument,
   encodeExecutionDocument,
@@ -1710,10 +1711,47 @@ describe('Follower over the Owner request dispatcher', () => {
     try {
       value(await follower.connect(b))
       value(await api.register(registrationOf(profile, []), b))
+      value(await api.register(registrationOf(profile, [{
+        key: h.key,
+        scope: fakeHash('remote-admission-scope'),
+        version: ZERO_U64,
+        use: 'grant',
+        routes: [{ id: asId('route-local'), class: 'local' }],
+      }], asU64('1')), b))
       value(await api.bindOrigin(origin, b))
       const ref = originRef(origin)
-      const record = { key: h.key, environmentId: asId('env'), rootId: asId('root'), digest: fakeHash('binding'),
-        incarnation: asId(randomUUID()), target: '/srv', actions: ['read'], state: 'registered' } as const
+      const bindingTarget = 'binding-v1:' + JSON.stringify({
+        deployment: 'dep-1',
+        bindingId: 'binding-1',
+        bindingDigest: fakeHash('binding-digest'),
+        path: '/srv',
+        verifiedTarget: { kind: 'path', value: '/srv' },
+        optIns: {},
+        reason: null,
+        connection: fakeHash('connection'),
+      })
+      const base = { key: h.key, environmentId: asId('env'), rootId: asId('root'),
+        incarnation: asId(randomUUID()), target: bindingTarget, actions: ['read'] as const, state: 'registered' as const }
+      const record = { ...base, digest: remoteGrantDigest(base) }
+      expect((await api.bindSelection({
+        kind: 'remote-bind', origin: ref, record: { ...record, digest: fakeHash('wrong-digest') }, expected: null,
+      }, b)).ok).toBe(false)
+      expect((await api.bindSelection({
+        kind: 'remote-bind', origin: ref, record: { ...record, target: '/legacy-target' }, expected: null,
+      }, b)).ok).toBe(false)
+      expect((await api.bindSelection({
+        kind: 'remote-bind', origin: ref, record: { ...record, target: bindingTarget.replace('/srv', '/elsewhere') }, expected: null,
+      }, b)).ok).toBe(false)
+      const invalidTarget = 'binding-v1:' + JSON.stringify({
+        deployment: 'dep-1', bindingId: 'binding-1', bindingDigest: fakeHash('binding-digest'), path: '/srv',
+        verifiedTarget: { kind: 'path', value: '/srv' }, optIns: {}, reason: null, connection: fakeHash('connection'),
+        extra: true,
+      })
+      expect((await api.bindSelection({
+        kind: 'remote-bind', origin: ref,
+        record: { ...record, target: invalidTarget, digest: remoteGrantDigest({ ...base, target: invalidTarget }) },
+        expected: null,
+      }, b)).ok).toBe(false)
       const selection = value(await api.bindSelection({ kind: 'remote-bind', origin: ref, record, expected: null }, b))
       const submit = async () => {
         const plan = value(await api.propose({ kind: 'remote-bind', selection }, b))
@@ -1724,8 +1762,35 @@ describe('Follower over the Owner request dispatcher', () => {
       const receipt = value(await submit())
       expect(value(await api.receipt(origin, receipt.request, b))).toEqual(receipt)
       expect(value(await api.readRemoteGrants!(ref, b))).toEqual([record])
+      const sshInvocation = (overrides: Partial<Invocation> = {}): Invocation => ({
+        call: asId(randomUUID()),
+        origin: originRef(origin),
+        env: { kind: 'ssh', environment: asId('env'), binding: record.digest, deployment: asId('dep-1') },
+        tool: 'remote_copy',
+        kind: 'read',
+        args: fakeHash('args'),
+        policy: origin.policy,
+        limits: fakeHash('limits'),
+        targets: [],
+        ...overrides,
+      })
+      const admitted = value(await api.admit(sshInvocation(), b))
+      expect(admitted.rights).toEqual([])
+      expect(admitted.deny).toEqual([])
+      expect(await api.admit(sshInvocation({
+        env: { kind: 'ssh', environment: asId('env'), binding: record.digest, deployment: asId('dep-2') },
+      }), b)).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+      expect(await api.admit(sshInvocation({
+        env: { kind: 'ssh', environment: asId('env'), binding: fakeHash('wrong-binding'), deployment: asId('dep-1') },
+      }), b)).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+      expect(await api.admit(sshInvocation({ tool: 'remote_bash', kind: 'execute' }), b)).toMatchObject({
+        ok: false, error: { code: 'admission-denied' },
+      })
       expect(await submit()).toMatchObject({ ok: false, error: { code: 'plan-mismatch' } })
-      const foreign = value(await api.bindSelection({ kind: 'remote-bind', origin: ref, record: { ...record, key: keyOf('/foreign') }, expected: null }, b))
+      const foreignBase = { ...base, key: keyOf('/foreign') }
+      const foreign = value(await api.bindSelection({
+        kind: 'remote-bind', origin: ref, record: { ...foreignBase, digest: remoteGrantDigest(foreignBase) }, expected: null,
+      }, b))
       expect((await api.propose({ kind: 'remote-bind', selection: foreign }, b)).ok).toBe(false)
       value(await api.unbindOrigin(ref, b))
       expect((await api.readRemoteGrants!(ref, b)).ok).toBe(false)

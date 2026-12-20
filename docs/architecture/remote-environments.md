@@ -44,7 +44,7 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 
 **Files。** 浏览、预览、搜索、下载分别由独立绑定断言控制；Host 在 SSH I/O 前后做有序准入，租约只观察授权元数据。详细时序与预算见[Files 浏览架构](./file-browsing-providers.md)与[远端预览架构](./remote-file-preview.md)。
 
-**Windows 发起端。** 选择 unset / Windows OpenSSH / 一个受信 WSL2 发行版；每个后端独立完成证据链后打开远端授权域。切换分两阶段：部署/证明失败且尚未切换时不写新记录，旧代次继续；用户确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退到旧代次。
+**Windows 发起端。** 选择 unset / Windows OpenSSH / 一个受信 WSL2 发行版；每个后端独立完成证据链后打开远端授权域。切换分两阶段：部署/证明失败且尚未切换时不写新记录，旧代次继续；用户确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退到旧代次。切换只经受保护的 Host/Settings 确认通道，部署证明写入受保护 CAS 日志；活动后端与代次绑定已登记连接，代次变化或不可用使旧连接与授权失效。
 
 **关闭、撤权与清理。** 停用先停止接纳新的 SSH 操作，取消并收束在途传输、连接和 Helper，再按依赖逆序拆除 fiber（sandbox → subprocess → fs → ssh → policy → projections）。`disposeAll()` 幂等，后续与并发重复调用共享同一完成；`open`、`openSftp` 与 `openTransferSftp` 在进入和异步完成后都检查关闭状态，关闭开始后才完成的连接立即释放并拒绝返回。传输先中止并等待收束，随后 Helper 与 SFTP 会话逐项独立清理；单个 Helper、SFTP 会话或 fiber 失败只记录带资源标识的警告，其余资源继续释放。personal 子树等到控制面就绪再挂载；配置保存更新现有管理器；环境授权身份变化只废弃该环境的 SFTP 与 Helper 代次；已无绑定引用的目录 Helper 在撤权复核后回收；其他环境与仍有效目录继续使用已有连接。设置写入走 Host `settings`，行必须通过 `settings.describe()` 读取实时值。
 

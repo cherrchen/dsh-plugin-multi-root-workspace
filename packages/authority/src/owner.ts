@@ -108,6 +108,7 @@ import {
   type WireRequest,
   type WireValue,
 } from './protocol.ts'
+import { verifyRemoteGrantRecord } from './remote-grant.ts'
 import {
   asId,
   asOpaque,
@@ -1563,6 +1564,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     switch (mutation.kind) {
       case 'remote-bind': {
         const next = mutation.record
+        const verified = verifyRemoteGrantRecord(next)
+        if (!verified.ok) return fail('invalid-ref', verified.error.message)
         const current = tx.readRemoteGrants(key).find(row => row.environmentId === next.environmentId && row.rootId === next.rootId)
         if ((current?.digest ?? null) !== mutation.expected || !workspaceKeyEquals(next.key, key)) {
           return fail('plan-mismatch', 'the remote binding changed before commit')
