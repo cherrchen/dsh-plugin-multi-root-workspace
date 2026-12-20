@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-19
-source_sha256: c875e602d7cdd0adc49c77e8ad1f9bb34583fc28d2d11c95908ed9fdc6528d41
+date: 2026-12-20
+source_sha256: 38a8767afdf242a98e0bd34e604f201b8e410bae7ee4ab3746d3258e5a77f5c0
 ---
 
 # Reports
@@ -21,6 +21,7 @@ This directory holds point-in-time verification results and evidence reports: on
 - [S6-2 Authority and storage review and closure](./2026-12-19-stage-6-authority-closure.md)
 - [S6-3 execution adapter stage acceptance report (candidate)](./2026-12-19-stage-6-execution-adapter-acceptance.md)
 - [S6-3 execution adapter review and closure](./2026-12-19-stage-6-execution-adapter-closure.md)
+- [S6-5 features and remote implementation and verification (candidate)](./2026-12-20-stage-6-features-remote-implementation.md)
 - [S6-4 lifecycle and composition implementation and verification (candidate)](./2026-12-19-stage-6-lifecycle-composition-implementation.md)
 - [S6-4 lifecycle and composition review and closure](./2026-12-20-stage-6-lifecycle-closure.md)
 - [S6-2 final remediation acceptance addendum](./2026-12-18-stage-6-authority-final-remediation.md)
