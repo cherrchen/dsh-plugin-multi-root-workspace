@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, open, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import {
   createRemoteFeature,
   type RemoteConnectionRecord,
@@ -201,7 +201,7 @@ function createLocalIo(localDir: string) {
   const resolve = (rootId: string, relativePath: string): string => {
     if (rootId !== 'primary' && rootId !== 'local-root' && rootId !== 'local-ro') throw new Error('unknown local root')
     const target = join(localDir, ...relativePath.split('/'))
-    if (target !== localDir && !target.startsWith(`${localDir}/`)) throw new Error('escaped local root')
+    if (target !== localDir && !target.startsWith(`${localDir}${sep}`)) throw new Error('escaped local root')
     return target
   }
   const port: RemoteLocalIoPort = {
@@ -295,7 +295,7 @@ function createFsTransport(remoteDirs: Record<string, string>) {
   const resolve = (environmentId: string, relativePath: string): string => {
     const base = dirFor(environmentId)
     const target = join(base, ...relativePath.split('/'))
-    if (target !== base && !target.startsWith(`${base}/`)) throw new Error('remote path escaped root')
+    if (target !== base && !target.startsWith(`${base}${sep}`)) throw new Error('remote path escaped root')
     return target
   }
   const port: RemoteTransportPort = {
@@ -580,9 +580,12 @@ async function integrationSetup(options: {
         }
         return { port, calls: { scan: 0, save: 0, currentPin: 0 } }
       })()
+  const platformPrimary = process.platform === 'win32' ? 'C:\\workspace\\primary' : '/workspace/primary'
+  const platformRo = process.platform === 'win32' ? 'C:\\workspace\\ro' : '/workspace/ro'
   const scope = options.scope ?? featureScope({
     origin: ORIGIN,
-    roots: [{ id: 'local-ro', path: '/workspace/ro', access: 'read-only', effective: 'read-only' }],
+    primaryRoot: platformPrimary,
+    roots: [{ id: 'local-ro', path: platformRo, access: 'read-only', effective: 'read-only' }],
   })
   const gate = createTestFeatureGate(scope)
   const feature = createRemoteFeature({
@@ -685,11 +688,14 @@ describe('remote feature integration with real temp filesystems', () => {
   })
 
   it('refuses local copy destinations in deny boundaries, protected home, or with read-only tool caps', async () => {
+    const guardedPrimary = process.platform === 'win32' ? 'C:\\workspace\\primary' : '/workspace/primary'
+    const guardedRo = process.platform === 'win32' ? 'C:\\workspace\\ro' : '/workspace/ro'
     const guardedScope = featureScope({
       origin: ORIGIN,
-      roots: [{ id: 'local-ro', path: '/workspace/ro', access: 'read-only', effective: 'read-only' }],
-      deniedRoots: ['/workspace/primary/denied'],
-      protectedHome: '/workspace/primary/home',
+      primaryRoot: guardedPrimary,
+      roots: [{ id: 'local-ro', path: guardedRo, access: 'read-only', effective: 'read-only' }],
+      deniedRoots: [join(guardedPrimary, 'denied')],
+      protectedHome: join(guardedPrimary, 'home'),
     })
     const ctx = await integrationSetup({ scope: guardedScope })
     await bindRoots(ctx.feature)
@@ -708,7 +714,8 @@ describe('remote feature integration with real temp filesystems', () => {
 
     const cappedScope = featureScope({
       origin: ORIGIN,
-      roots: [{ id: 'local-ro', path: '/workspace/ro', access: 'read-only', effective: 'read-only' }],
+      primaryRoot: guardedPrimary,
+      roots: [{ id: 'local-ro', path: guardedRo, access: 'read-only', effective: 'read-only' }],
       toolAccess: { remote_copy: 'read-only' },
     })
     const capped = await integrationSetup({ scope: cappedScope })

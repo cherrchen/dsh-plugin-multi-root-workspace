@@ -23,7 +23,7 @@ const worlds: DshNativeWorld[] = []
 const managedHosts: ManagedHost[] = []
 
 beforeEach(() => {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
   cleanup.push(() => rmSync(base, { recursive: true, force: true }))
 })
 
@@ -45,7 +45,7 @@ function storeId(): StoreId {
 
 describe('S6-5 unified composition over a real ManagedHost', () => {
   it('routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state', async () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
     cleanup.push(() => rmSync(base, { recursive: true, force: true }))
     const primary = join(base, 'primary')
     const extra = join(base, 'extra')
@@ -277,7 +277,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
 
 
   it('discovers real Git linked worktrees, registers one through the real Authority, and tracks sidecar ownership', async () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-comp-wt-')))
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-comp-wt-')))
     cleanup.push(() => rmSync(base, { recursive: true, force: true }))
     const main = join(base, 'main')
     const linked = join(base, 'linked')
@@ -292,9 +292,9 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     git(main, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'initial'])
     git(main, ['worktree', 'add', '-b', 'linked-branch', linked])
     git(main, ['worktree', 'add', '-b', 'other-branch', other])
-    const canonicalMain = realpathSync(main)
-    const canonicalLinked = realpathSync(linked)
-    const canonicalOther = realpathSync(other)
+    const canonicalMain = realpathSync.native(main)
+    const canonicalLinked = realpathSync.native(linked)
+    const canonicalOther = realpathSync.native(other)
 
     const auth = await startLifecycleAuthority({
       root: join(base, 'authority'),
@@ -440,7 +440,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
 
 
   it('mounts the real remote feature over a seeded file store and serves remote Files through the Host route', async () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-cr-')))
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-cr-')))
     cleanup.push(() => rmSync(base, { recursive: true, force: true }))
     const primary = join(base, 'primary')
     const remoteRoot = join(base, 'remote-root')
@@ -448,7 +448,8 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const endpointDirectory = join(base, 'e')
     const featureData = join(base, 'feature-data')
     const remoteStoreDir = join(featureData, 'remote')
-    for (const dir of [primary, remoteRoot, authorityRoot, endpointDirectory, featureData, remoteStoreDir]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    for (const dir of [primary, remoteRoot, endpointDirectory, featureData, remoteStoreDir]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    void authorityRoot
     writeFileSync(join(remoteRoot, 'remote.txt'), 'remote content')
     writeFileSync(join(primary, 'local.txt'), 'local')
     const HOST_KEY = `SHA256:${'A'.repeat(43)}`

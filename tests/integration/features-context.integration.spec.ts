@@ -134,7 +134,7 @@ interface Fixture {
 }
 
 function createFixture(): Fixture {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-features-context-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-features-context-')))
   const dirs = {
     primary: join(base, 'primary'),
     a: join(base, 'a'),

@@ -36,7 +36,7 @@ afterEach(() => {
 })
 
 function makeBase(): string {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-feature-fs-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-feature-fs-')))
   temporary.push(base)
   return base
 }

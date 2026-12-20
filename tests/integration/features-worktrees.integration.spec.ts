@@ -69,7 +69,7 @@ afterEach(() => {
 })
 
 function makeTempRoot(): string {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-worktree-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-worktree-')))
   tempDirs.push(base)
   return base
 }
@@ -107,9 +107,9 @@ function createLinkedWorkspace(root: string): LinkedWorkspace {
   runGit(main, ['worktree', 'add', '-b', 'linked-branch', linked])
   runGit(main, ['worktree', 'add', '-b', 'other-branch', other])
   return {
-    main: realpathSync(main),
-    linked: realpathSync(linked),
-    other: realpathSync(other),
+    main: realpathSync.native(main),
+    linked: realpathSync.native(linked),
+    other: realpathSync.native(other),
   }
 }
 
@@ -124,10 +124,10 @@ function createSeparateGitWorkspace(root: string): Readonly<{ main: string; stor
   runGit(main, ['worktree', 'add', '-b', 'sep-wt1', wt1])
   runGit(main, ['worktree', 'add', '-b', 'sep-wt2', wt2])
   return {
-    main: realpathSync(main),
-    store: realpathSync(store),
-    wt1: realpathSync(wt1),
-    wt2: realpathSync(wt2),
+    main: realpathSync.native(main),
+    store: realpathSync.native(store),
+    wt1: realpathSync.native(wt1),
+    wt2: realpathSync.native(wt2),
   }
 }
 
@@ -214,7 +214,7 @@ type ResolvedCheckout = Readonly<{
 function resolveCheckout(root: string): Result<ResolvedCheckout> {
   let canonicalRoot: string
   try {
-    canonicalRoot = realpathSync(root)
+    canonicalRoot = realpathSync.native(root)
   } catch {
     return fail(WORKTREE_ERROR_CODES.inactive, 'the checkout root does not exist')
   }
@@ -229,7 +229,7 @@ function resolveCheckout(root: string): Result<ResolvedCheckout> {
   if (stat.isDirectory()) {
     let common: string
     try {
-      common = realpathSync(dotGit)
+      common = realpathSync.native(dotGit)
     } catch {
       return fail(WORKTREE_ERROR_CODES.inactive, 'the common .git directory is unreadable')
     }
@@ -244,10 +244,10 @@ function resolveCheckout(root: string): Result<ResolvedCheckout> {
   let adminDir: string
   let common: string
   try {
-    adminDir = realpathSync(adminTarget)
+    adminDir = realpathSync.native(adminTarget)
     const commondir = readText(join(adminDir, 'commondir'))?.trim()
     if (commondir === undefined || commondir === '') return fail(WORKTREE_ERROR_CODES.inactive, 'admin commondir is missing')
-    common = realpathSync(resolve(adminDir, commondir))
+    common = realpathSync.native(resolve(adminDir, commondir))
   } catch {
     return fail(WORKTREE_ERROR_CODES.inactive, 'admin or common metadata is unreadable')
   }
@@ -258,10 +258,10 @@ function resolveCheckout(root: string): Result<ResolvedCheckout> {
   const backPointer = readAdminGitdirPointer(adminDir)
   if (backPointer === undefined) return fail(WORKTREE_ERROR_CODES.inactive, 'admin gitdir back-pointer is missing')
   try {
-    if (realpathSync(backPointer) !== realpathSync(dotGit)) {
+    if (realpathSync.native(backPointer) !== realpathSync.native(dotGit)) {
       return fail(WORKTREE_ERROR_CODES.inactive, 'admin gitdir does not point back to this checkout')
     }
-    if (realpathSync(dirname(adminDir)) !== realpathSync(join(common, 'worktrees'))) {
+    if (realpathSync.native(dirname(adminDir)) !== realpathSync.native(join(common, 'worktrees'))) {
       return fail(WORKTREE_ERROR_CODES.inactive, 'admin is not under the enumerated common')
     }
   } catch {
@@ -303,14 +303,14 @@ function enumerateCandidates(primaryRoot: string): Result<readonly WorktreeCandi
       if (target === undefined || basename(target) !== '.git') continue
       let checkoutRoot: string
       try {
-        checkoutRoot = realpathSync(dirname(target))
+        checkoutRoot = realpathSync.native(dirname(target))
       } catch {
         continue
       }
       const resolved = resolveCheckout(checkoutRoot)
       if (!resolved.ok || resolved.value.shape !== 'linked') continue
       if (resolved.value.common !== info.common) continue
-      if (resolved.value.adminDir !== realpathSync(adminDir)) continue
+      if (resolved.value.adminDir !== realpathSync.native(adminDir)) continue
       if (resolved.value.adminId !== name) continue
       const adminHead = resolved.value.adminHead ?? ''
       const branch = readText(join(resolved.value.adminDir ?? '', 'HEAD'))?.trim().startsWith('ref:')
@@ -345,7 +345,7 @@ function enumerateCandidates(primaryRoot: string): Result<readonly WorktreeCandi
     try {
       const mainStat = lstatSync(mainDotGit)
       if (mainStat.isDirectory() && !mainStat.isSymbolicLink()
-        && realpathSync(mainDotGit) === info.common) {
+        && realpathSync.native(mainDotGit) === info.common) {
         const mainResolved = resolveCheckout(mainRoot)
         if (mainResolved.ok && mainResolved.value.shape === 'main' && mainResolved.value.common === info.common) {
           candidates.push({
@@ -537,7 +537,7 @@ function createIntegrationHarness(options: Readonly<{
     epoch: options.epoch ?? 'epoch-real',
     hostRun: 'run-real',
   })
-  const primaryRoot = realpathSync(options.primaryRoot)
+  const primaryRoot = realpathSync.native(options.primaryRoot)
   const scope = featureScope({
     origin,
     primaryRoot,
@@ -696,7 +696,7 @@ describe('S6-5C Worktree integration (real Git metadata and file sidecar)', () =
     const workspace = createLinkedWorkspace(root)
     const third = join(root, 'third')
     runGit(workspace.main, ['worktree', 'add', '-b', 'third-branch', third])
-    const thirdCanonical = realpathSync(third)
+    const thirdCanonical = realpathSync.native(third)
     const harness = createIntegrationHarness({ root, primaryRoot: workspace.linked })
     const view = must(await activateReal(harness, { fresh: true }))
     const bPrompts = view.prompts.filter(prompt => prompt.kind === 'B')

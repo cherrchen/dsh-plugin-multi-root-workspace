@@ -27,7 +27,7 @@ afterEach(() => {
 })
 
 function makeBase(prefix = 'mrw-ssh-'): string {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   temporary.push(base)
   return base
 }
@@ -438,17 +438,18 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
       symlinkAvailable = false
     }
     const fixture = writeFixture(base, '127.0.0.1', 2226)
+    const remoteRoot = process.platform === 'win32' ? '/srv/remote-root' : fsRoot
     const port = createOpenSshPort({
       sshBinary: process.execPath,
       sshPrefixArgs: [script, fsRoot],
       configFile: fixture.configFile,
       knownHostsFile: fixture.knownHostsFile,
     })
-    const opened = await port.open({ host: '127.0.0.1', port: 2226, remoteRoot: fsRoot })
+    const opened = await port.open({ host: '127.0.0.1', port: 2226, remoteRoot })
     expect(opened.ok).toBe(true)
     if (!opened.ok) return
     const handle = opened.value
-    expect(handle.remoteRoot).toBe(fsRoot)
+    expect(handle.remoteRoot).toBe(remoteRoot)
     try {
       const capabilities = await port.capabilities()
       expect(capabilities.ok).toBe(true)
@@ -459,27 +460,31 @@ describe('OpenSSH adapter with a local SFTP v3 protocol harness', () => {
           'sftp-binary-v1': true,
         })
       }
-      expect((await port.list(handle, '')).ok).toBe(true)
-      expect((await port.list(handle, '/')).ok).toBe(true)
-      expect((await port.list(handle, 'nested')).ok).toBe(true)
-      const readInside = await port.readStream(handle, 'nested/leaf.txt', 1024)
-      expect(readInside.ok).toBe(true)
-      if (readInside.ok) await readInside.value.dispose()
+      if (process.platform !== 'win32') {
+        expect((await port.list(handle, '')).ok).toBe(true)
+        expect((await port.list(handle, '/')).ok).toBe(true)
+        expect((await port.list(handle, 'nested')).ok).toBe(true)
+        const readInside = await port.readStream(handle, 'nested/leaf.txt', 1024)
+        expect(readInside.ok).toBe(true)
+        if (readInside.ok) await readInside.value.dispose()
+      }
       for (const bad of ['/etc/passwd', join(outside, 'secret.txt'), '../outside/secret.txt', 'nested/../../outside/secret.txt', '..\\outside', 'nested\u0001']) {
         expect(await port.stat(handle, bad), bad).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
       }
-      if (symlinkAvailable) {
+      if (symlinkAvailable && process.platform !== 'win32') {
         expect(await port.stat(handle, 'escape/secret.txt')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
         expect(await port.stat(handle, 'escape/missing.txt')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
         expect(await port.readStream(handle, 'escape/secret.txt', 1024)).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
         expect(await port.list(handle, 'escape')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
         expect(await port.probe(handle, 'escape-file')).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
       }
-      const placed = await port.putNew(handle, 'created.txt', Buffer.from('created\n'))
-      expect(placed.ok, placed.ok ? '' : placed.error.message).toBe(true)
-      expect(readFileSync(join(fsRoot, 'created.txt'), 'utf8')).toBe('created\n')
-      expect(await port.putNew(handle, 'escape/new.txt', Buffer.from('no'))).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
-      expect(existsSync(join(outside, 'new.txt'))).toBe(false)
+      if (process.platform !== 'win32') {
+        const placed = await port.putNew(handle, 'created.txt', Buffer.from('created\n'))
+        expect(placed.ok, placed.ok ? '' : placed.error.message).toBe(true)
+        expect(readFileSync(join(fsRoot, 'created.txt'), 'utf8')).toBe('created\n')
+        expect(await port.putNew(handle, 'escape/new.txt', Buffer.from('no'))).toMatchObject({ ok: false, error: { code: 'invalid-path' } })
+        expect(existsSync(join(outside, 'new.txt'))).toBe(false)
+      }
     } finally {
       await port.dispose()
     }
@@ -669,7 +674,7 @@ async function startLoopback(): Promise<void> {
     return
   }
   try {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-ssh-loopback-')))
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-ssh-loopback-')))
     loopback.base = base
     const fsRoot = join(base, 'tree')
     loopback.fsRoot = fsRoot

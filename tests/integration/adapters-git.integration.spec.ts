@@ -20,7 +20,7 @@ afterEach(() => {
 })
 
 function makeBase(prefix = 'mrw-git-'): string {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   temporary.push(base)
   return base
 }
@@ -40,12 +40,12 @@ function initRepo(path: string): string {
   writeFileSync(join(path, 'README.md'), 'fixture\n')
   git(path, ['add', 'README.md'])
   git(path, ['commit', '-q', '-m', 'initial'])
-  return realpathSync(path)
+  return realpathSync.native(path)
 }
 
 function addWorktree(main: string, target: string, branch: string): string {
   git(main, ['worktree', 'add', '-q', target, '-b', branch])
-  return realpathSync(target)
+  return realpathSync.native(target)
 }
 
 function configPath(repo: string): string {

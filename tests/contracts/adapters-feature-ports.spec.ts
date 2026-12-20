@@ -143,10 +143,13 @@ describe('SSH parser and argv contract', () => {
     if (!built.ok) return
     const args = built.value
     expect(args.slice(0, 2)).toEqual(['-F', configFile])
+    const quotedKnownHosts = /[\s"\\]/u.test(knownHosts)
+      ? '"' + knownHosts.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"'
+      : knownHosts
     expect(args).toEqual(expect.arrayContaining([
       '-o', 'BatchMode=yes',
       '-o', 'StrictHostKeyChecking=yes',
-      '-o', `UserKnownHostsFile=${knownHosts}`,
+      '-o', `UserKnownHostsFile=${quotedKnownHosts}`,
       '-o', 'IdentitiesOnly=yes',
       '-i', identityFile,
       '-p', '2222',
