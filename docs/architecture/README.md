@@ -4,7 +4,7 @@ id: index-docs-architecture
 type: index
 status: current
 lang: zh
-date: 2026-12-19
+date: 2026-12-20
 ---
 
 # 架构（Architecture）
@@ -23,6 +23,7 @@ date: 2026-12-19
 - [Authority 与存储（S6-2）](./authority-storage.md)：私有包中的 SQLite 事务/回执/恢复、平台 Lease 与物理身份、认证 IPC、Owner/Follower 与迁移/Profile 基础；尚未接入生产入口。
 - [执行适配（S6-3）](./execution-adapter.md)：私有包中的 Native 方案 A、Enhanced 双 Provider 与内核方言、X03–X08 文件效果、X09–X13 进程/Agent PTY/PTC 围栏及 `withOperation`/CD-A09 时序。
 - [生命周期、组合健康与 Host 装配（S6-4）](./lifecycle-composition.md)：私有包组合健康、运行绑定、能力六关、激活协调、真实 Host 接线、逐入口拒绝及 LC-1 至 LC-4 退役/恢复；根包生产入口与正式认证保持未替换/NOT_RUN。
+- [业务功能与远端（S6-5）](./features-remote.md)：六个 features 私有入口、真实 Node/Git/SSH/组合根接线、Host 路由、远端 Files/Preview 独立授权与 Windows 发起端。
 - [Registry authority 服务](./registry-authority-service.md)：多 Host 共享存储、IPC、接管与故障处理。
 - [Files 浏览提供方](./file-browsing-providers.md)：本地附加根与 SSH 远端的文件树、预览、搜索与下载。
 - [SSH 远端环境](./remote-environments.md)：远端控制面、连接/绑定、工具、Files 与 Windows 发起端。

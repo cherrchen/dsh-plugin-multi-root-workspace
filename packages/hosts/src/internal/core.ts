@@ -42,6 +42,26 @@ export type HostRequestContext = Readonly<{
   incarnation: Id
 }>
 
+/** Feature-owned panel surfaces routed through the same live Session binding. */
+export const FEATURE_NAMES = ['files', 'context', 'worktrees', 'review', 'ops', 'remote'] as const
+export type FeatureName = typeof FEATURE_NAMES[number]
+
+export type HostFeatureRequest = Readonly<{
+  feature: FeatureName
+  endpoint: string
+  context: HostRequestContext
+  body?: unknown
+  interaction?: Opaque
+}>
+
+export type HostFeatureResponse = Readonly<{
+  kind: 'feature'
+  feature: FeatureName
+  endpoint: string
+  binding: HostRequestContext
+  value: unknown
+}>
+
 export type HostSettingsView = Readonly<{
   kind: 'settings'
   version: U64
@@ -68,6 +88,7 @@ export type HostControlPort = Readonly<{
   reveal?(input: HostRequestContext & { member: Id }): Promise<Result<RevealView>>
   chooseDirectory?(): Promise<Result<{ path: string; reference: Opaque }>>
   requestRestart?(input: HostRequestContext & { interaction: Opaque }): Promise<Result<{ accepted: true; intent: Id }>>
+  featureRequest?(input: HostFeatureRequest): Promise<Result<unknown>>
 }>
 
 export type HostContributionOptions = Readonly<{
@@ -94,6 +115,7 @@ export interface HostContribution {
   roots(sessionId: Id): Promise<Result<RootsView>>
   settings(sessionId: Id): Promise<Result<HostSettingsView>>
   refresh(sessionId: Id): Promise<Result<RootsView>>
+  feature(raw: unknown): Promise<Result<HostFeatureResponse>>
   subscribe(listener: () => void): () => void
   dispose(): Promise<void>
   isDisposed(): boolean
@@ -101,6 +123,11 @@ export interface HostContribution {
 
 export const PANEL_FIELDS = ['endpoint', 'sessionId', 'requestSeq', 'body', 'interaction'] as const
 export const FORBIDDEN_PANEL_FIELDS = ['primaryRoot', 'store', 'effectiveCwd', 'hostRun', 'origin'] as const
+export const FEATURE_PANEL_FIELDS = ['feature', 'endpoint', 'sessionId', 'requestSeq', 'body', 'interaction'] as const
+export const FORBIDDEN_FEATURE_FIELDS = [
+  'primaryRoot', 'store', 'effectiveCwd', 'hostRun', 'origin', 'authorization', 'grant',
+  'hostKey', 'privateKey', 'credential', 'secret', 'pin', 'deployed', 'windowId',
+] as const
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -138,6 +165,50 @@ export function parsePanelCall(raw: unknown): Result<ParsedPanelCall> {
   }
   return ok({
     endpoint: raw.endpoint as PanelEndpoint,
+    sessionId: raw.sessionId as Id,
+    requestSeq: raw.requestSeq === undefined ? 0 : raw.requestSeq as number,
+    ...(raw.body === undefined ? {} : { body: raw.body }),
+    ...(raw.interaction === undefined ? {} : { interaction: raw.interaction as Opaque }),
+  })
+}
+
+export type ParsedFeaturePanelCall = Readonly<{
+  feature: FeatureName
+  endpoint: string
+  sessionId: Id
+  requestSeq: number
+  body?: unknown
+  interaction?: Opaque
+}>
+
+/** Strictly parse a feature panel envelope; authority-bearing fields are refused. */
+export function parseFeaturePanelCall(raw: unknown): Result<ParsedFeaturePanelCall> {
+  if (!isObject(raw)) return fail('invalid-arguments', 'feature panel request must be an object')
+  for (const field of FORBIDDEN_FEATURE_FIELDS) {
+    if (Object.hasOwn(raw, field)) {
+      return fail('invalid-arguments', `feature request must not carry ${field}; the live Session derives authority`)
+    }
+  }
+  const extra = Object.keys(raw).find(key => !(FEATURE_PANEL_FIELDS as readonly string[]).includes(key))
+  if (extra !== undefined) return fail('invalid-arguments', `feature request has unknown field ${extra}`)
+  if (typeof raw.feature !== 'string' || !(FEATURE_NAMES as readonly string[]).includes(raw.feature)) {
+    return fail('invalid-arguments', 'feature request names an unknown feature')
+  }
+  if (typeof raw.endpoint !== 'string' || !/^[a-z][a-zA-Z0-9.-]{0,63}$/u.test(raw.endpoint)) {
+    return fail('invalid-arguments', 'feature request endpoint is invalid')
+  }
+  if (typeof raw.sessionId !== 'string' || raw.sessionId.length === 0) {
+    return fail('invalid-session', 'feature request requires a live sessionId')
+  }
+  if (raw.requestSeq !== undefined && (!Number.isInteger(raw.requestSeq) || (raw.requestSeq as number) < 0)) {
+    return fail('invalid-arguments', 'requestSeq must be a non-negative integer')
+  }
+  if (raw.interaction !== undefined && typeof raw.interaction !== 'string') {
+    return fail('invalid-arguments', 'interaction must be a local trusted reference')
+  }
+  return ok({
+    feature: raw.feature as FeatureName,
+    endpoint: raw.endpoint,
     sessionId: raw.sessionId as Id,
     requestSeq: raw.requestSeq === undefined ? 0 : raw.requestSeq as number,
     ...(raw.body === undefined ? {} : { body: raw.body }),
@@ -301,6 +372,40 @@ export function createHostCore(options: HostContributionOptions): HostContributi
     }
   }
 
+  const feature = async (raw: unknown): Promise<Result<HostFeatureResponse>> => {
+    if (!available) return fail('kernel-untrusted', 'the host kernel is not a trusted DSH instance')
+    if (disposed) return fail('host-disposed', 'the Host contribution is disposed')
+    const parsed = parseFeaturePanelCall(raw)
+    if (!parsed.ok) return parsed
+    const seq = parsed.value.requestSeq === 0 ? ++requestSeq : parsed.value.requestSeq
+    const context = contextFor(parsed.value.sessionId, seq)
+    if (!context.ok) return context
+    if (options.port.featureRequest === undefined) {
+      return fail('feature-unavailable', 'this host has no feature surface attached')
+    }
+    try {
+      const result = await options.port.featureRequest({
+        feature: parsed.value.feature,
+        endpoint: parsed.value.endpoint,
+        context: context.value,
+        ...(parsed.value.body === undefined ? {} : { body: parsed.value.body }),
+        ...(parsed.value.interaction === undefined ? {} : { interaction: parsed.value.interaction }),
+      })
+      const verified = verifyDelivery(context.value)
+      if (!verified.ok) return verified
+      if (!result.ok) return result
+      return ok({
+        kind: 'feature',
+        feature: parsed.value.feature,
+        endpoint: parsed.value.endpoint,
+        binding: context.value,
+        value: result.value,
+      })
+    } catch {
+      return fail('host-request-failed', 'the host feature request failed without exposing raw diagnostics')
+    }
+  }
+
   const readView = async <T>(
     sessionId: Id,
     load: (context: HostRequestContext) => Promise<Result<T>>,
@@ -327,6 +432,7 @@ export function createHostCore(options: HostContributionOptions): HostContributi
     roots: id => readView(id, ctx => options.port.rootsView(ctx), parseRootsView),
     settings: id => readView(id, ctx => options.port.settingsView(ctx)),
     refresh: id => readView(id, ctx => options.port.refresh?.(ctx) ?? options.port.rootsView(ctx), parseRootsView),
+    feature,
     subscribe(listener) {
       if (disposed) return () => undefined
       listeners.add(listener)

@@ -11,7 +11,7 @@ const MAX_COVERAGE_MAP_BYTES = 8 * 1024 * 1024
 
 function defaultRules() {
   const globs = Object.keys(COVERAGE_THRESHOLDS).filter(pattern => !['lines', 'statements', 'functions', 'branches'].includes(pattern))
-  const names = ['core-auth', 'context', 'workspace-files', 'remote-core', 'client']
+  const names = ['core-auth', 'context', 'workspace-files', 'remote-core', 'client', 'features-s65']
   return {
     version: 1,
     thresholds: 'scripts/lib/coverage-thresholds.mjs',

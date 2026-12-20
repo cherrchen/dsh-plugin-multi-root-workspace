@@ -1,0 +1,1395 @@
+/**
+ * Node adapter binding between the private S6-5 feature ports and the
+ * existing adapters package. All real filesystem, Git metadata, SSH and
+ * atomic-store operations stay inside `@dsh-plugin-multi-root-workspace/adapters`;
+ * this file only translates port shapes and serializes the remote metadata
+ * store's single write port.
+ */
+import { createHash, randomUUID } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
+import {
+  addRootCommand,
+  approveRootPlan,
+  proposeRootCommand,
+  removeRootCommand,
+  submitRootPlan,
+  type RootManagementSession,
+} from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type {
+  AuthorityControlFacade,
+  Budget,
+  Hash,
+  HostContext,
+  Id,
+  Opaque,
+  OriginRef,
+  Result,
+  U64,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import {
+  createNodeAtomicJsonStore,
+  createNodeContextFsPort,
+  createNodeLocalFilesPort,
+  createNodeWorktreeSidecarStore,
+  type NodeAtomicJsonStore,
+} from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { createNodeGitInventory, type GitWorktreeCandidate, type GitWorktreeInventory } from '@dsh-plugin-multi-root-workspace/adapters/git'
+import {
+  type HostKeyCandidate,
+  type OpenSshHandle,
+  type OpenSshPort,
+  type SftpReadStream,
+} from '@dsh-plugin-multi-root-workspace/adapters/ssh'
+import type { ContextFsPort } from '@dsh-plugin-multi-root-workspace/features/context'
+import type {
+  LocalFilesPort as FeatureLocalFilesPort,
+  RemoteFilesAuthorizationPort,
+  RemoteFilesIoPort,
+} from '@dsh-plugin-multi-root-workspace/features/files'
+import {
+  REMOTE_FILE_DOWNLOAD_TRANSPORT,
+  REMOTE_FILE_PREVIEW_TRANSPORT,
+  REMOTE_FILES_LIMITS,
+  REMOTE_FILES_SEARCH_TRANSPORT,
+} from '@dsh-plugin-multi-root-workspace/features/files'
+import type {
+  RemoteConnectionRecord,
+  RemoteFilesEndpoint,
+  RemoteHostKeyCandidate,
+  RemoteHostKeyPort,
+  RemoteLocalIoPort,
+  RemoteLocalRootContext,
+  RemoteProcessExit,
+  RemoteSettingsStore,
+  RemoteTransportCapabilities,
+  RemoteSpawnHandle,
+  RemoteStoredState,
+  RemoteTransportEndpoint,
+  WindowsInitiatorState,
+  WindowsInitiatorStore,
+  RemoteTransportPort,
+  RemoteTransportStream,
+} from '@dsh-plugin-multi-root-workspace/features/remote'
+import { createRemoteFeature, type RemoteFeature } from '@dsh-plugin-multi-root-workspace/features/remote'
+import {
+  WORKTREE_ERROR_CODES,
+  type WorktreeCandidate,
+  type WorktreeInventoryPort,
+  type WorktreeRecheckResult,
+  type WorktreeRegistryPort,
+  type WorktreeSidecarState,
+  type WorktreeRegistryMember,
+  type WorktreeSidecarStore,
+} from '@dsh-plugin-multi-root-workspace/features/worktrees'
+
+export type NodeFeatureAdapters = Readonly<{
+  localFiles: FeatureLocalFilesPort
+  contextFs: ContextFsPort
+  git: GitWorktreeInventory
+}>
+
+export function createNodeFeatureAdapters(options: { localFiles?: FeatureLocalFilesPort } = {}): NodeFeatureAdapters {
+  return {
+    localFiles: options.localFiles ?? createNodeLocalFilesPort() as unknown as FeatureLocalFilesPort,
+    contextFs: createNodeContextFsPort() as unknown as ContextFsPort,
+    git: createNodeGitInventory(),
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Worktree port adapters                                                     */
+/* -------------------------------------------------------------------------- */
+
+function worktreeCandidate(candidate: GitWorktreeCandidate): WorktreeCandidate {
+  return {
+    id: String(candidate.id),
+    kind: candidate.kind,
+    path: candidate.path,
+    canonicalPath: candidate.canonicalPath,
+    proof: candidate.proof,
+    common: candidate.commonDir ?? candidate.common,
+    access: candidate.access,
+    ambiguousPath: candidate.ambiguousPath,
+    ...(candidate.adminId === undefined ? {} : { adminId: candidate.adminId }),
+    ...(candidate.adminGitdir === undefined ? {} : { adminGitdir: candidate.adminGitdir }),
+    ...(candidate.adminHead === undefined ? {} : { adminHead: candidate.adminHead }),
+    ...(candidate.commonHead === undefined ? {} : { commonHead: candidate.commonHead }),
+    ...(candidate.branch === undefined ? {} : { branch: candidate.branch }),
+    ...(candidate.ambiguousLabel === undefined ? {} : { ambiguousLabel: candidate.ambiguousLabel }),
+  }
+}
+
+/** Translate the metadata-only Git inventory into the Worktree feature port. */
+export function createWorktreeInventoryPort(git: GitWorktreeInventory = createNodeGitInventory()): WorktreeInventoryPort {
+  return {
+    async discover(primaryRoot: string, budget: Budget): Promise<Result<readonly WorktreeCandidate[]>> {
+      const result = await git.discoverWorktrees(primaryRoot, { budget })
+      return result.ok ? ok(result.value.map(worktreeCandidate)) : result
+    },
+    async recheck(primaryRoot: string, candidate: WorktreeCandidate, _budget: Budget): Promise<Result<WorktreeRecheckResult>> {
+      const result = await git.recheck(primaryRoot, {
+        id: candidate.id,
+        path: candidate.path,
+        canonical: candidate.canonicalPath,
+        canonicalPath: candidate.canonicalPath,
+        proof: candidate.proof,
+        common: candidate.common,
+        commonDir: candidate.common,
+        kind: candidate.kind,
+        access: candidate.access,
+        ambiguousPath: candidate.ambiguousPath,
+        ...(candidate.adminId === undefined ? {} : { adminId: candidate.adminId }),
+        ...(candidate.adminGitdir === undefined ? {} : { adminGitdir: candidate.adminGitdir }),
+        ...(candidate.adminHead === undefined ? {} : { adminHead: candidate.adminHead }),
+        ...(candidate.commonHead === undefined ? {} : { commonHead: candidate.commonHead }),
+        ...(candidate.branch === undefined ? {} : { branch: candidate.branch }),
+        ...(candidate.ambiguousLabel === undefined ? {} : { ambiguousLabel: candidate.ambiguousLabel }),
+      })
+      if (!result.ok) return result
+      return result.value === 'same' || result.value === 'stale' || result.value === 'missing'
+        ? ok(result.value)
+        : fail('worktree/unavailable', 'the Git inventory returned an unknown recheck verdict')
+    },
+    async confirmMissing(path: string, expected, _budget: Budget): Promise<Result<boolean>> {
+      if (typeof expected.memberId !== 'string' || expected.memberId.length === 0
+        || typeof expected.rootAddedAt !== 'string' || expected.rootAddedAt.length === 0
+        || !/^[0-9a-f]{64}$/u.test(expected.proof)) {
+        return fail('invalid-input', 'the worktree cleanup identity is incomplete')
+      }
+      // The sidecar proof is validated by the adapter expectation parser; the
+      // canonical checkout path binds the absent-path check to this identity.
+      const result = await git.confirmMissing(path, { canonical: path, proof: expected.proof })
+      if (!result.ok) return result
+      return result
+    },
+  }
+}
+
+export function createWorktreeSidecarStore(directory: string | undefined): WorktreeSidecarStore | undefined {
+  if (directory === undefined || directory.length === 0) return undefined
+  const raw = createNodeWorktreeSidecarStore(directory)
+  return {
+    async read(primaryKey) {
+      const result = await raw.read(primaryKey)
+      if (!result.ok) return result
+      return ok(result.value === null ? { tracked: [] } : result.value as WorktreeSidecarState)
+    },
+    async write(primaryKey, state) {
+      const result = await raw.write(primaryKey, state)
+      return result.ok ? ok(true) : result
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Remote metadata store                                                      */
+/* -------------------------------------------------------------------------- */
+
+const EMPTY_REMOTE_STATE: RemoteStoredState = Object.freeze({
+  settings: {},
+  connections: [],
+  hostKeys: [],
+  grants: [],
+})
+
+function isRemoteStateRecord(value: unknown): value is RemoteStoredState {
+  return typeof value === 'object' && value !== null
+    && !Array.isArray(value)
+    && typeof (value as { settings?: unknown }).settings === 'object'
+    && (value as { settings?: unknown }).settings !== null
+    && Array.isArray((value as { connections?: unknown }).connections)
+    && Array.isArray((value as { hostKeys?: unknown }).hostKeys)
+    && Array.isArray((value as { grants?: unknown }).grants)
+}
+
+export type FeatureRemoteStore = RemoteSettingsStore & Readonly<{ dispose(): Promise<void> }>
+
+/** Fail-closed store used when no protected data directory was supplied. */
+export function createUnavailableRemoteStore(): FeatureRemoteStore {
+  return {
+    async load(): Promise<Result<RemoteStoredState>> {
+      return fail('storage-failed', 'the protected remote metadata directory is unavailable')
+    },
+    async update(): Promise<Result<RemoteStoredState>> {
+      return fail('storage-failed', 'the protected remote metadata directory is unavailable')
+    },
+    async dispose(): Promise<void> {},
+  }
+}
+
+/** Serialized atomic JSON store for remote connections, host keys and grants. */
+export function createFileRemoteStore(directory: string | undefined): FeatureRemoteStore {
+  if (directory === undefined || directory.length === 0) return createUnavailableRemoteStore()
+  const store: NodeAtomicJsonStore<unknown> = createNodeAtomicJsonStore<unknown>({
+    directory,
+    name: 'remote-settings.json',
+    mode: 0o600,
+    maxBytes: 4 * 1024 * 1024,
+  })
+  let tail: Promise<void> = Promise.resolve()
+  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+  const readState = async (): Promise<Result<RemoteStoredState>> => {
+    const read = await store.read()
+    if (!read.ok) return fail('storage-failed', `the remote metadata store could not be read: ${read.error.message}`)
+    if (read.value === null) return ok(EMPTY_REMOTE_STATE)
+    if (!isRemoteStateRecord(read.value)) return fail('storage-failed', 'the remote metadata store has an invalid shape')
+    return ok(read.value)
+  }
+  return {
+    load: readState,
+    update(mutator) {
+      return enqueue(async () => {
+        const current = await readState()
+        if (!current.ok) return current
+        let mutated: Result<RemoteStoredState>
+        try {
+          mutated = mutator(current.value)
+        } catch (error) {
+          return fail('storage-failed', error instanceof Error ? error.message : 'the remote metadata mutation failed')
+        }
+        if (!mutated.ok) return mutated
+        if (!isRemoteStateRecord(mutated.value)) return fail('storage-failed', 'the remote metadata mutation returned an invalid shape')
+        const written = await store.write(mutated.value)
+        if (!written.ok) return fail('storage-failed', `the remote metadata store could not be written: ${written.error.message}`)
+        return ok(mutated.value)
+      })
+    },
+    async dispose(): Promise<void> {
+      await tail
+      await store.dispose()
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Remote host keys and transport                                             */
+/* -------------------------------------------------------------------------- */
+
+function hostKeyCandidate(candidate: HostKeyCandidate): RemoteHostKeyCandidate {
+  return { type: candidate.type, fingerprint: candidate.fingerprint }
+}
+
+export function createOpenSshHostKeyPort(ssh: OpenSshPort): RemoteHostKeyPort {
+  return {
+    async scanCandidates(host, port, budget) {
+      const result = await ssh.scanCandidates(host, port, budget)
+      return result.ok ? ok(result.value.map(hostKeyCandidate)) : result
+    },
+    parseKnownHosts(pin) {
+      const result = ssh.parseKnownHosts(pin)
+      return result.ok ? ok(result.value.map(hostKeyCandidate)) : result
+    },
+    async saveKnownHosts(host, port, key, budget) {
+      const result = await ssh.saveKnownHosts(host, port, { type: key.type, fingerprint: key.fingerprint }, budget)
+      if (!result.ok) return result
+      return ok(true)
+    },
+    currentPin: (host, port, budget) => ssh.currentPin(host, port, budget),
+  }
+}
+
+export type OpenSshTransportOptions = Readonly<{
+  ssh: OpenSshPort
+  resolveConnection?: (environmentId: string) => Promise<RemoteConnectionRecord | undefined> | RemoteConnectionRecord | undefined
+  identityFileFor?: (connection: RemoteConnectionRecord) => string | undefined
+}>
+
+type PendingStage = { chunks: Uint8Array[] }
+
+/** Translate the OpenSSH adapter into the Remote feature's transport port. */
+export function createOpenSshTransportPort(options: OpenSshTransportOptions): RemoteTransportPort & Readonly<{ dispose(): Promise<void> }> {
+  const { ssh } = options
+  const handles = new Map<Opaque, OpenSshHandle>()
+  const stages = new Map<string, PendingStage>()
+
+  const lookup = (handle: Opaque): OpenSshHandle | undefined => handles.get(handle)
+
+  const mapOpen = async (endpoint: RemoteTransportEndpoint, budget: Budget): Promise<Result<OpenSshHandle>> => {
+    let connection: RemoteConnectionRecord | undefined
+    try {
+      connection = options.resolveConnection === undefined ? undefined : await options.resolveConnection(endpoint.environmentId)
+    } catch {
+      connection = undefined
+    }
+    const identityFile = connection === undefined || options.identityFileFor === undefined
+      ? undefined
+      : options.identityFileFor(connection)
+    return await ssh.open({
+      host: endpoint.host,
+      port: endpoint.port,
+      path: endpoint.path,
+      expectedHostKey: endpoint.hostKey,
+      ...(connection === undefined ? {} : { user: connection.user }),
+      ...(identityFile === undefined ? {} : { identityFile }),
+    }, budget)
+  }
+
+  const validStagePath = (relativePath: string): boolean => {
+    if (relativePath.length === 0 || relativePath.includes('\\') || relativePath.includes('\0') || relativePath.startsWith('/')) return false
+    return relativePath.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..')
+  }
+
+  const transport: RemoteTransportPort & { dispose(): Promise<void> } = {
+    async capabilities() {
+      const raw = await ssh.capabilities()
+      if (!raw.ok) return raw
+      return ok({ ...raw.value } as unknown as RemoteTransportCapabilities)
+    },
+    async pinHost(request, budget) {
+      const result = await ssh.pinHost({ host: request.host, port: request.port }, budget)
+      return result.ok ? ok(result.value.map(hostKeyCandidate)) : result
+    },
+    async open(endpoint, budget) {
+      const opened = await mapOpen(endpoint, budget)
+      if (!opened.ok) return opened
+      const raw = opened.value
+      handles.set(raw.handle, raw)
+      return ok({
+        handle: raw.handle,
+        async dispose(): Promise<void> {
+          const current = handles.get(raw.handle)
+          if (current === undefined) return
+          handles.delete(raw.handle)
+          await current.dispose()
+        },
+      })
+    },
+    async probe(handle, path, budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const result = await ssh.probe(raw.handle, path, budget)
+      return result.ok && (result.value.kind === 'object' || result.value.kind === 'path')
+        ? ok({ kind: result.value.kind, value: result.value.value })
+        : result.ok ? fail('connection-failed', 'the SSH probe returned an invalid target') : result
+    },
+    async stat(handle, relativePath, budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const result = await ssh.stat(raw.handle, relativePath, budget)
+      if (!result.ok) return result
+      if (result.value.kind === 'file' || result.value.kind === 'dir') {
+        return ok({ kind: result.value.kind, size: result.value.size as U64 })
+      }
+      if (result.value.kind === 'absent') return ok({ kind: 'absent', size: '0' as U64 })
+      return fail('not-regular-file', 'the remote target is not a regular file or directory')
+    },
+    async list(handle, relativePath, budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const result = await ssh.list(raw.handle, relativePath, budget)
+      return result.ok ? ok(result.value.map(entry => ({ name: entry.name, dir: entry.dir }))) : result
+    },
+    async read(handle, relativePath, purpose, budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const result = await ssh.read(raw.handle, relativePath, purpose, budget)
+      if (!result.ok) return result
+      const stream = result.value as SftpReadStream
+      const wrapped: RemoteTransportStream = {
+        async pull(offset: U64, limit: number, pullBudget: Budget): Promise<Result<Uint8Array>> {
+          return await stream.pull(offset, limit, pullBudget)
+        },
+        async finish(finishBudget: Budget): Promise<Result<Readonly<{ size: U64; sha256: Hash }>>> {
+          const finished = await stream.finish(finishBudget)
+          return finished.ok ? ok({ size: finished.value.size as U64, sha256: finished.value.sha256 as Hash }) : finished
+        },
+        async dispose(): Promise<void> {
+          await stream.dispose()
+        },
+      }
+      return ok(wrapped)
+    },
+    async stage(handle, relativePath, _budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      if (!validStagePath(relativePath)) return fail('invalid-path', 'the remote stage path is invalid')
+      const key = `${raw.handle}\u0000${relativePath}`
+      if (stages.has(key)) return fail('already-exists', 'a remote stage for this path is already pending')
+      const stageId = relativePath as unknown as Id
+      stages.set(key, { chunks: [] })
+      return ok({
+        stageId,
+        async write(chunk: Uint8Array, writeBudget: Budget): Promise<Result<true>> {
+          if (!(chunk instanceof Uint8Array)) return fail('invalid-content', 'the remote stage chunk is not bytes')
+          if (writeBudget.signal.aborted) return fail('cancelled', 'the remote stage write was cancelled')
+          const pending = stages.get(key)
+          if (pending === undefined) return fail('invalid-transfer', 'the remote stage is no longer active')
+          pending.chunks.push(new Uint8Array(chunk))
+          return ok(true)
+        },
+        async cleanup(): Promise<void> {
+          stages.delete(key)
+        },
+        async dispose(): Promise<void> {
+          stages.delete(key)
+        },
+      })
+    },
+    async publishNew(handle, stageId, digest, budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const relativePath = String(stageId)
+      if (!validStagePath(relativePath)) return fail('invalid-path', 'the remote stage path is invalid')
+      const key = `${raw.handle}\u0000${relativePath}`
+      const pending = stages.get(key)
+      if (pending === undefined) return fail('invalid-transfer', 'the remote stage is unknown')
+      stages.delete(key)
+      const total = pending.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+      const bytes = new Uint8Array(total)
+      let offset = 0
+      for (const chunk of pending.chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      const staged = await ssh.writeStage(raw.handle, relativePath, bytes, budget)
+      if (!staged.ok) return staged
+      if (staged.value.digest !== digest) return fail('invalid-content', 'the staged bytes do not match the requested digest')
+      const published = await ssh.publishNew(raw.handle, relativePath, digest, budget)
+      return published
+    },
+    async spawnBound(handle, request, budget) {
+      const raw = lookup(handle)
+      if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
+      const listeners = new Set<(stream: 'stdout' | 'stderr', chunk: Uint8Array) => void>()
+      const backlog: Array<{ stream: 'stdout' | 'stderr'; chunk: Uint8Array }> = []
+      let closed = false
+      const onOutput = (stream: 'stdout' | 'stderr', chunk: Uint8Array): void => {
+        if (listeners.size === 0) {
+          if (backlog.length < 128) backlog.push({ stream, chunk: new Uint8Array(chunk) })
+          return
+        }
+        for (const listener of [...listeners]) {
+          try { listener(stream, chunk) } catch { /* listener isolated */ }
+        }
+      }
+      const spawned = await ssh.spawnBound(raw.handle, {
+        argv: request.argv,
+        limits: { timeoutMs: request.timeoutMs },
+        ...(request.cwdRelative.length > 0 ? { cwdRelative: request.cwdRelative } : {}),
+        onOutput,
+      }, budget)
+      if (!spawned.ok) return spawned
+      const processId = spawned.value
+      const exited = (async (): Promise<Result<RemoteProcessExit>> => {
+        const result = await ssh.waitBound(processId)
+        if (!result.ok) return result
+        return ok({ exitCode: result.value.exitCode, signal: result.value.signal })
+      })()
+      const handleOut: RemoteSpawnHandle = {
+        callId: request.callId,
+        reconcileId: randomUUID() as Id,
+        started: Promise.resolve(ok(true)),
+        exited,
+        onOutput(listener) {
+          listeners.add(listener)
+          while (backlog.length > 0) {
+            const item = backlog.shift()!
+            try { listener(item.stream, item.chunk) } catch { /* listener isolated */ }
+          }
+          return () => { listeners.delete(listener) }
+        },
+        terminate() {
+          void ssh.terminateBound(processId).catch(() => undefined)
+        },
+        async waitForExit(timeoutMs: number): Promise<boolean> {
+          if (closed) return true
+          return await new Promise<boolean>(resolve => {
+            let settled = false
+            const done = (value: boolean): void => {
+              if (settled) return
+              settled = true
+              clearTimeout(timer)
+              resolve(value)
+            }
+            const timer = setTimeout(() => done(false), Math.max(0, timeoutMs))
+            timer.unref?.()
+            exited.then(() => { closed = true; done(true) }, () => done(false))
+          })
+        },
+        async dispose(): Promise<void> {
+          if (!closed) {
+            await ssh.terminateBound(processId).catch(() => undefined)
+          }
+        },
+      }
+      return ok(handleOut)
+    },
+    async close(handle) {
+      const raw = handles.get(handle)
+      if (raw === undefined) return
+      handles.delete(handle)
+      for (const key of [...stages.keys()]) {
+        if (key.startsWith(`${raw.handle}\u0000`)) stages.delete(key)
+      }
+      await raw.dispose()
+    },
+    async dispose(): Promise<void> {
+      for (const key of [...stages.keys()]) stages.delete(key)
+      for (const raw of [...handles.values()]) {
+        try { await raw.dispose() } catch { /* fixed cleanup */ }
+      }
+      handles.clear()
+      await ssh.dispose()
+    },
+  }
+  return transport
+}
+
+/* -------------------------------------------------------------------------- */
+/* Remote files bridge                                                        */
+/* -------------------------------------------------------------------------- */
+
+const FILES_ERROR_CODES = new Set([
+  'provider-unavailable', 'capability-unsupported', 'session-unavailable', 'permission-denied',
+  'root-unregistered', 'root-identity-changed', 'binding-changed', 'environment-changed',
+  'connection-failed', 'connection-lost', 'directory-not-found', 'not-directory', 'path-escapes-root',
+  'timeout', 'cancelled', 'resource-budget', 'invalid-request', 'invalid-listing', 'preview-not-authorized',
+  'preview-expired', 'file-not-found', 'not-regular-file', 'file-too-large', 'file-changed',
+  'invalid-content', 'search-not-authorized', 'invalid-search', 'download-not-authorized',
+  'invalid-transfer', 'invalid-download', 'download-offset-mismatch', 'download-length-mismatch',
+  'download-sha256-mismatch', 'capability-missing',
+])
+
+function filesFailure<T = never>(code: string): Result<T> {
+  const chosen = FILES_ERROR_CODES.has(code) ? code : 'provider-unavailable'
+  return fail(chosen, `remote files operation failed (${chosen})`)
+}
+
+function mapRemoteAuthFailure(code: string): string {
+  switch (code) {
+    case 'endpoint-not-registered': return 'root-unregistered'
+    case 'endpoint-withheld': return 'binding-changed'
+    case 'endpoint-revoked': return 'root-unregistered'
+    case 'host-key-mismatch': return 'environment-changed'
+    case 'remote-disabled':
+    case 'confirmation-required':
+    case 'unsupported-mode':
+    case 'legacy-broker-rejected': return 'root-unregistered'
+    case 'capability-missing': return 'capability-unsupported'
+    case 'admission-denied':
+    case 'session-stale':
+    case 'admission-changed': return 'binding-changed'
+    case 'storage-failed': return 'provider-unavailable'
+    case 'cancelled':
+    case 'timeout':
+    case 'resource-budget': return code
+    default: return 'provider-unavailable'
+  }
+}
+
+function bindingFromRemote(
+  grant: Readonly<{
+    actions: readonly string[]
+    optIns: Readonly<Record<string, unknown>>
+    path: string
+  }>,
+  capabilities: Readonly<Record<string, boolean>>,
+) {
+  const stable = (key: string): string | null => grant.optIns[key] === 'stable-path' ? 'stable-path' : null
+  return {
+    actions: [...grant.actions],
+    read: grant.actions.includes('read'),
+    directoryListing: stable('directoryListing'),
+    filePreview: stable('filePreview'),
+    fileSearch: stable('fileSearch'),
+    fileDownload: stable('fileDownload'),
+    ...(capabilities['sftp-binary-v1'] === true ? { previewTransport: REMOTE_FILE_PREVIEW_TRANSPORT } : {}),
+    ...(capabilities['sftp-search-v1'] === true ? { searchTransport: REMOTE_FILES_SEARCH_TRANSPORT } : {}),
+    ...(capabilities['sftp-download-v1'] === true ? { downloadTransport: REMOTE_FILE_DOWNLOAD_TRANSPORT } : {}),
+  }
+}
+
+type RemoteTransfer = {
+  transferId: string
+  sessionId: string
+  environmentId: string
+  rootId: string
+  authorization: string
+  relativePath: string
+  endpointPath: string
+  targetKind: string
+  targetValue: string
+  handle: Opaque
+  stream: RemoteTransportStream
+  size: number
+  hasher: ReturnType<typeof createHash>
+  offset: number
+  timer?: ReturnType<typeof setTimeout>
+}
+
+
+export interface RemoteFilesBridge extends Readonly<{
+  authorization: RemoteFilesAuthorizationPort
+  io: RemoteFilesIoPort
+  dispose(): Promise<void>
+}> {}
+
+function remoteLocalFailure(code: string): Result<never> {
+  switch (code) {
+    case 'not-found': return fail('source-unavailable', 'the local copy source is unavailable')
+    case 'already-exists': return fail('destination-exists', 'the local copy destination already exists')
+    case 'permission-denied':
+    case 'not-a-file':
+    case 'not-a-directory': return fail('operation-failed', 'the local copy path is unavailable')
+    case 'invalid-path':
+    case 'store-path-unsafe': return fail('path-escapes-root', 'the local copy path is outside the authorized root')
+    case 'file-too-large':
+    case 'resource-budget': return fail('resource-budget', 'the local copy exceeds its byte budget')
+    case 'cancelled': return fail('cancelled', 'the local copy was cancelled')
+    case 'timeout': return fail('timeout', 'the local copy timed out')
+    default: return fail('operation-failed', 'the local copy operation failed')
+  }
+}
+
+function localBoundaryContains(path: string, root: string, platform: RemoteLocalRootContext['platform']): boolean {
+  const fold = (value: string): string => platform === 'win32' ? value.toLowerCase() : value
+  const separator = platform === 'win32' ? '\\' : '/'
+  const normalize = (value: string): string => {
+    let out = value.replace(/[\\/]+/gu, separator)
+    while (out.length > 1 && out.endsWith(separator)) out = out.slice(0, -1)
+    return out
+  }
+  const target = fold(normalize(path))
+  const base = fold(normalize(root))
+  return target === base || target.startsWith(base.endsWith(separator) ? base : `${base}${separator}`)
+}
+
+/**
+ * Default local-copy adapter backed by the real Node files adapter. It is
+ * only invoked by the Remote feature after that feature has resolved the live
+ * root/authority projection; this layer enforces canonical containment and
+ * deny/protected-home boundaries before any local byte is read or written.
+ */
+export function createNodeRemoteLocalIo(): RemoteLocalIoPort {
+  const local = createNodeLocalFilesPort()
+  const targetOf = (context: RemoteLocalRootContext, relativePath: string): Result<Readonly<{ path: string; canonicalRoot: string }>> => {
+    if (relativePath.length === 0 || relativePath.includes('\\') || relativePath.includes('\0')) {
+      return fail('invalid-path', 'the local copy relative path is invalid')
+    }
+    const segments = relativePath.split('/')
+    if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
+      return fail('invalid-path', 'the local copy relative path is invalid')
+    }
+    const candidate = join(context.rootPath, ...segments)
+    if (!localBoundaryContains(candidate, context.rootPath, context.platform)) {
+      return fail('path-escapes-root', 'the local copy path escapes its root')
+    }
+    return ok({ path: candidate, canonicalRoot: context.rootPath })
+  }
+
+  const secureTarget = async (
+    context: RemoteLocalRootContext,
+    relativePath: string,
+    budget: Budget,
+    write: boolean,
+  ): Promise<Result<Readonly<{ path: string; canonicalRoot: string; canonicalTarget: string; exists: boolean }>>> => {
+    if (write && !context.writable) return fail('destination-read-only', 'the local copy destination is read-only')
+    const lexical = targetOf(context, relativePath)
+    if (!lexical.ok) return lexical
+    const canonicalRoot = await local.canonicalize(context.rootPath, budget)
+    if (!canonicalRoot.ok) return remoteLocalFailure(canonicalRoot.error.code)
+    const rootCanonical = canonicalRoot.value
+    let canonicalTarget: string
+    let exists = true
+    const canonical = await local.canonicalize(lexical.value.path, budget)
+    if (canonical.ok) {
+      canonicalTarget = canonical.value
+    } else {
+      if (canonical.error.code !== 'not-found') return remoteLocalFailure(canonical.error.code)
+      exists = false
+      const parent = dirname(lexical.value.path)
+      const canonicalParent = await local.canonicalize(parent, budget)
+      if (!canonicalParent.ok) {
+        if (canonicalParent.error.code !== 'not-found') return remoteLocalFailure(canonicalParent.error.code)
+        canonicalTarget = join(rootCanonical, ...relativePath.split('/'))
+      } else {
+        canonicalTarget = join(canonicalParent.value, basename(lexical.value.path))
+      }
+    }
+    const withinCanonical = localBoundaryContains(canonicalTarget, rootCanonical, context.platform)
+    if (!withinCanonical) {
+      return fail('path-escapes-root', 'the local copy path resolves outside its root')
+    }
+    // A symlinked final component inside the root is not a regular copy target.
+    if (exists) {
+      const stat = await local.lstat(lexical.value.path, budget.signal)
+      if (stat.ok && stat.value.isSymbolicLink) return fail('path-escapes-root', 'the local copy target must not be a symbolic link')
+    }
+    if (write) {
+      const boundaries = [...context.deniedRoots, ...(context.protectedHome === undefined ? [] : [context.protectedHome])]
+      for (const boundary of boundaries) {
+        if (localBoundaryContains(canonicalTarget, boundary, context.platform)
+          || localBoundaryContains(lexical.value.path, boundary, context.platform)) {
+          return fail('destination-read-only', 'the local copy destination is protected')
+        }
+        const canonicalBoundary = await local.canonicalize(boundary, budget)
+        if (canonicalBoundary.ok && localBoundaryContains(canonicalTarget, canonicalBoundary.value, context.platform)) {
+          return fail('destination-read-only', 'the local copy destination is protected')
+        }
+      }
+    }
+    return ok({ path: lexical.value.path, canonicalRoot: rootCanonical, canonicalTarget, exists })
+  }
+
+  return {
+    async stat(_rootId, relativePath, budget, context) {
+      if (context === undefined) return fail('operation-failed', 'local copy root context is required')
+      const target = await secureTarget(context, relativePath, budget, false)
+      if (!target.ok) return target
+      if (!target.value.exists) return ok({ kind: 'absent', size: '0' as U64 })
+      const stat = await local.lstat(target.value.path, budget.signal)
+      if (!stat.ok) {
+        if (stat.error.code === 'not-found') return ok({ kind: 'absent', size: '0' as U64 })
+        return remoteLocalFailure(stat.error.code)
+      }
+      if (stat.value.isSymbolicLink || stat.value.kind === 'other') return fail('operation-failed', 'the local copy target is not a regular file or directory')
+      return ok({
+        kind: stat.value.isDirectory ? 'dir' : 'file',
+        size: String(stat.value.size) as U64,
+      })
+    },
+    async readStream(_rootId, relativePath, budget, context) {
+      if (context === undefined) return fail('operation-failed', 'local copy root context is required')
+      const target = await secureTarget(context, relativePath, budget, false)
+      if (!target.ok) return target
+      if (!target.value.exists) return fail('source-unavailable', 'the local copy source is unavailable')
+      const stat = await local.lstat(target.value.path, budget.signal)
+      if (!stat.ok) return remoteLocalFailure(stat.error.code)
+      if (!stat.value.isFile || stat.value.isSymbolicLink) return fail('operation-failed', 'the local copy source is not a regular file')
+      const size = stat.value.size
+      return ok({
+        size: String(size) as U64,
+        async pull(offset, limit, pullBudget) {
+          const numericOffset = Number(offset)
+          if (!Number.isSafeInteger(numericOffset) || numericOffset < 0 || numericOffset > size) {
+            return fail('download-offset-mismatch', 'the local copy offset is invalid')
+          }
+          const length = Math.max(0, Math.min(limit, size - numericOffset))
+          if (length === 0) return ok(new Uint8Array(0))
+          const read = await local.readBytes({
+            path: target.value.path,
+            offset: numericOffset,
+            length,
+            maxBytes: length,
+          }, pullBudget)
+          if (!read.ok) return remoteLocalFailure(read.error.code)
+          return ok(read.value.bytes)
+        },
+        async dispose() {},
+      })
+    },
+    async writeNoReplace(_rootId, relativePath, budget, context) {
+      if (context === undefined) return fail('operation-failed', 'local copy root context is required')
+      if (!context.writable) return fail('destination-read-only', 'the local copy destination is read-only')
+      const target = await secureTarget(context, relativePath, budget, true)
+      if (!target.ok) return target
+      if (target.value.exists) return fail('destination-exists', 'the local copy destination already exists')
+      const chunks: Uint8Array[] = []
+      let total = 0
+      const maxBytes = 16 * 1024 * 1024
+      return ok({
+        async write(chunk, writeBudget) {
+          if (writeBudget.signal.aborted) return fail('cancelled', 'the local copy was cancelled')
+          if (!(chunk instanceof Uint8Array)) return fail('invalid-content', 'the local copy chunk is invalid')
+          if (total + chunk.byteLength > maxBytes) return fail('copy-too-large', 'the local copy exceeds its byte budget')
+          chunks.push(new Uint8Array(chunk))
+          total += chunk.byteLength
+          return ok(true)
+        },
+        async publishNew(digest, publishBudget) {
+          if (publishBudget.signal.aborted) return fail('cancelled', 'the local copy was cancelled')
+          const bytes = new Uint8Array(total)
+          let offset = 0
+          for (const chunk of chunks) {
+            bytes.set(chunk, offset)
+            offset += chunk.byteLength
+          }
+          const actual = createHash('sha256').update(bytes).digest('hex')
+          if (actual !== digest) return fail('verification-failed', 'the local copy staged content digest mismatch')
+          const written = await local.writeNoReplace(target.value.path, bytes, { mode: 0o600, signal: publishBudget.signal })
+          if (!written.ok) return remoteLocalFailure(written.error.code)
+          return ok(digest)
+        },
+        async dispose() { chunks.length = 0 },
+      })
+    },
+  }
+}
+
+/**
+ * Compose RemoteFeature's binding verification and SSH transport into the
+ * Files feature's remote authorization and IO ports. No registry, grant or
+ * preview data source is created here.
+ */
+export function createRemoteFilesBridge(
+  remote: Pick<RemoteFeature, 'filesAuthorization' | 'filesEndpoint'>,
+  transport: RemoteTransportPort,
+): RemoteFilesBridge {
+  const transfers = new Map<string, RemoteTransfer>()
+  const endpoints = new Map<string, { origin: import('@dsh-plugin-multi-root-workspace/application/ports').OriginRef; environmentId: string; rootId: string }>()
+  const originsBySession = new Map<string, import('@dsh-plugin-multi-root-workspace/application/ports').OriginRef>()
+  const cacheKey = (sessionId: string, environmentId: string, rootId: string, authorization: string): string =>
+    `${sessionId}\u0000${environmentId}\u0000${rootId}\u0000${authorization}`
+
+  const authorization: RemoteFilesAuthorizationPort = {
+    async authorize(input, budget) {
+      const origin = input.origin ?? originsBySession.get(input.sessionId)
+      if (origin === undefined) return filesFailure('invalid-request')
+      originsBySession.set(input.sessionId, origin)
+      const mappedPurpose = input.purpose === 'read' ? 'preview' : input.purpose ?? 'list'
+      const authorized = await remote.filesAuthorization.authorize({
+        origin,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+        purpose: mappedPurpose,
+        budget,
+      })
+      if (!authorized.ok) return filesFailure(mapRemoteAuthFailure(authorized.error.code))
+      const grant = authorized.value
+      const probe = await remote.filesAuthorization.probe({
+        origin,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+      })
+      if (!probe.ok) return filesFailure(mapRemoteAuthFailure(probe.error.code))
+      const endpoint = await remote.filesEndpoint({
+        origin,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+        authorization: grant.grantDigest,
+        budget,
+      })
+      if (!endpoint.ok) return filesFailure(mapRemoteAuthFailure(endpoint.error.code))
+      const token = grant.grantDigest
+      endpoints.set(cacheKey(input.sessionId, input.environmentId, input.rootId, token), {
+        origin,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+      })
+      const binding = bindingFromRemote(probe.value.grant, grant.capabilities)
+      return ok({
+        sessionId: input.sessionId,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+        path: grant.path,
+        rootPath: grant.path,
+        absolutePath: grant.path,
+        authorization: token,
+        incarnation: grant.incarnation,
+        bindingDigest: grant.bindingDigest,
+        environmentDigest: probe.value.digest,
+        binding,
+      })
+    },
+    async watch(input, listener) {
+      const origin = input.origin ?? originsBySession.get(input.sessionId)
+      if (origin === undefined) return ok(() => undefined)
+      const controller = new AbortController()
+      const deadline = performance.now() + 60_000
+      const timer = setTimeout(() => controller.abort(), 60_000)
+      timer.unref?.()
+      void remote.filesAuthorization.waitForAuthorizationChange({
+        origin,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+        budget: { signal: controller.signal, deadlineMonoMs: deadline },
+        leaseMs: 60_000,
+      }).then(result => {
+        if (!controller.signal.aborted && result.ok && result.value.changed) listener()
+      }, () => undefined).finally(() => clearTimeout(timer))
+      return ok(async () => {
+        controller.abort()
+        clearTimeout(timer)
+      })
+    },
+    async listRemotes(input) {
+      if (input.origin === undefined) return ok({ endpoints: [] })
+      const grants = await remote.filesAuthorization.listBindings({ origin: input.origin })
+      if (!grants.ok) return grants
+      const endpointsView = grants.value.map(grant => {
+        const optIns = grant.optIns
+        const state = grant.state
+        const listed = optIns.directoryListing === 'stable-path'
+        return {
+          environmentId: grant.environmentId,
+          rootId: grant.rootId,
+          path: grant.path,
+          state,
+          actions: [...grant.actions],
+          ...(listed && optIns.filePreview === 'stable-path' ? { preview: REMOTE_FILE_PREVIEW_TRANSPORT } : {}),
+          ...(listed && optIns.fileSearch === 'stable-path' ? { search: REMOTE_FILES_SEARCH_TRANSPORT } : {}),
+          ...(listed && optIns.fileDownload === 'stable-path' ? { download: REMOTE_FILE_DOWNLOAD_TRANSPORT } : {}),
+          ...(listed ? { capabilities: { read: grant.actions.includes('read'), write: grant.actions.includes('write'), exec: grant.actions.includes('exec'), receive: true, send: true } } : {}),
+          ...(state === 'registered' ? { browseAuthorization: grant.digest } : {}),
+          ...(grant.verifiedTarget === null ? { reason: 'endpoint-withheld' } : {}),
+        }
+      })
+      return ok({ endpoints: endpointsView })
+    },
+  }
+
+  const withVerifiedHandle = async <T>(
+    input: Readonly<{ sessionId: string; environmentId: string; rootId: string; authorization: string }>,
+    budget: Budget,
+    body: (handle: Opaque, endpoint: RemoteTransportEndpoint, entry: RemoteFilesEndpoint) => Promise<Result<T>>,
+  ): Promise<Result<T>> => {
+    const context = endpoints.get(cacheKey(input.sessionId, input.environmentId, input.rootId, input.authorization))
+    if (context === undefined) return filesFailure('binding-changed')
+    const validated = await remote.filesEndpoint({
+      origin: context.origin,
+      environmentId: input.environmentId,
+      rootId: input.rootId,
+      authorization: input.authorization,
+      budget,
+    })
+    if (!validated.ok) return filesFailure(mapRemoteAuthFailure(validated.error.code))
+    const opened = await transport.open(validated.value.endpoint, budget)
+    if (!opened.ok) return filesFailure(opened.error.code)
+    try {
+      const probe = await transport.probe(opened.value.handle, validated.value.endpoint.path, budget)
+      if (!probe.ok) return filesFailure(probe.error.code)
+      if (probe.value.kind !== validated.value.target.kind || probe.value.value !== validated.value.target.value) {
+        return filesFailure('root-identity-changed')
+      }
+      return await body(opened.value.handle, validated.value.endpoint, validated.value)
+    } finally {
+      try { await transport.close(opened.value.handle) } catch { /* fixed cleanup */ }
+      try { await opened.value.dispose() } catch { /* fixed cleanup */ }
+    }
+  }
+
+  const readAllBytes = async (
+    stream: RemoteTransportStream,
+    maxBytes: number,
+    budget: Budget,
+  ): Promise<Result<Readonly<{ bytes: Uint8Array; size: number; sha256: Hash }>>> => {
+    const chunks: Uint8Array[] = []
+    let total = 0
+    while (total < maxBytes) {
+      if (budget.signal.aborted) return filesFailure('cancelled')
+      const limit = Math.min(128 * 1024, maxBytes - total)
+      const pulled = await stream.pull(String(total) as U64, limit, budget)
+      if (!pulled.ok) return filesFailure(pulled.error.code)
+      if (pulled.value.byteLength === 0) break
+      total += pulled.value.byteLength
+      if (total > maxBytes) return filesFailure('file-too-large')
+      chunks.push(pulled.value)
+    }
+    const finished = await stream.finish(budget)
+    if (!finished.ok) return filesFailure(finished.error.code)
+    if (Number(finished.value.size) > maxBytes) return filesFailure('file-too-large')
+    if (Number(finished.value.size) !== total) return filesFailure('invalid-content')
+    const bytes = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    if (digest !== finished.value.sha256) return filesFailure('invalid-content')
+    return ok({ bytes, size: total, sha256: finished.value.sha256 })
+  }
+
+  const io: RemoteFilesIoPort = {
+    async list(input, budget) {
+      return await withVerifiedHandle(input, budget, async (handle, _endpoint) => {
+        const listed = await transport.list(handle, input.relativePath, budget)
+        if (!listed.ok) return filesFailure(listed.error.code)
+        return ok({
+          entries: listed.value.map(entry => ({ name: entry.name, type: entry.dir ? 'directory' as const : 'file' as const })),
+          truncated: false,
+        })
+      })
+    },
+    async read(input, budget) {
+      return await withVerifiedHandle(input, budget, async (handle, _endpoint) => {
+        const maxBytes = Math.min(input.maxBytes ?? REMOTE_FILES_LIMITS.previewBytes, REMOTE_FILES_LIMITS.previewBytes)
+        const stats = await transport.stat(handle, input.relativePath, budget)
+        if (!stats.ok) return filesFailure(stats.error.code)
+        if (stats.value.kind === 'absent') return filesFailure('file-not-found')
+        if (stats.value.kind !== 'file') return filesFailure('not-regular-file')
+        if (Number(stats.value.size) > maxBytes) return filesFailure('file-too-large')
+        const opened = await transport.read(handle, input.relativePath, 'preview', budget)
+        if (!opened.ok) return filesFailure(opened.error.code)
+        try {
+          const read = await readAllBytes(opened.value, maxBytes, budget)
+          if (!read.ok) return read
+          return ok({ kind: 'file', size: read.value.size, complete: true, bytes: read.value.bytes })
+        } finally {
+          try { await opened.value.dispose() } catch { /* fixed cleanup */ }
+        }
+      })
+    },
+    async downloadStart(input, budget) {
+      return await withVerifiedHandle(input, budget, async (handle, _endpoint, entry) => {
+        const stats = await transport.stat(handle, input.relativePath, budget)
+        if (!stats.ok) return filesFailure(stats.error.code)
+        if (stats.value.kind === 'absent') return filesFailure('file-not-found')
+        if (stats.value.kind !== 'file') return filesFailure('not-regular-file')
+        const sizeNumber = Number(stats.value.size)
+        if (!Number.isSafeInteger(sizeNumber) || sizeNumber < 0) return filesFailure('file-too-large')
+        if (sizeNumber > REMOTE_FILES_LIMITS.downloadBytes) return filesFailure('file-too-large')
+        const transferId = randomUUID()
+        const hasher = createHash('sha256')
+        // Keep the outer handle open by opening our own reference: withVerifiedHandle closes at
+        // return, so the transfer owns a fresh handle opened for the transfer lifetime.
+        const transferOpened = await transport.open({ ...entry.endpoint }, budget)
+        if (!transferOpened.ok) return filesFailure(transferOpened.error.code)
+        const streamRead = await transport.read(transferOpened.value.handle, input.relativePath, 'download', budget)
+        if (!streamRead.ok) {
+          try { await transport.close(transferOpened.value.handle) } catch { /* fixed cleanup */ }
+          try { await transferOpened.value.dispose() } catch { /* fixed cleanup */ }
+          return filesFailure(streamRead.error.code)
+        }
+        const transfer: RemoteTransfer = {
+          transferId,
+          sessionId: input.sessionId,
+          environmentId: input.environmentId,
+          rootId: input.rootId,
+          authorization: input.authorization,
+          relativePath: input.relativePath,
+          endpointPath: entry.endpoint.path,
+          targetKind: entry.target.kind,
+          targetValue: entry.target.value,
+          handle: transferOpened.value.handle,
+          stream: streamRead.value,
+          size: sizeNumber,
+          hasher,
+          offset: 0,
+        }
+        transfers.set(transferId, transfer)
+        const timer = setTimeout(() => {
+          if (transfers.get(transferId) === transfer) void cleanupTransferByKey(transferId, transfer)
+        }, 60_000)
+        timer.unref?.()
+        transfer.timer = timer
+        return ok({ transferId, size: sizeNumber })
+      })
+    },
+    async downloadNext(input, budget) {
+      const existing = findTransfer(input)
+      if (existing === undefined) return filesFailure('invalid-transfer')
+      const context = endpoints.get(cacheKey(input.sessionId, input.environmentId, input.rootId, input.authorization))
+      if (context === undefined) {
+        await cleanupTransferByKey(existing.transferId, existing)
+        return filesFailure('binding-changed')
+      }
+      const fresh = await remote.filesEndpoint({
+        origin: context.origin,
+        environmentId: input.environmentId,
+        rootId: input.rootId,
+        authorization: input.authorization,
+        budget,
+      })
+      if (!fresh.ok) {
+        await cleanupTransferByKey(existing.transferId, existing)
+        return filesFailure(mapRemoteAuthFailure(fresh.error.code))
+      }
+      if (fresh.value.endpoint.path !== existing.endpointPath
+        || fresh.value.target.kind !== existing.targetKind
+        || fresh.value.target.value !== existing.targetValue) {
+        await cleanupTransferByKey(existing.transferId, existing)
+        return filesFailure('binding-changed')
+      }
+      if (input.offset < 0 || input.offset > existing.size) return filesFailure('download-offset-mismatch')
+      if (input.offset === existing.size) {
+        const verified = await existing.stream.finish(budget)
+        if (!verified.ok) {
+          await cleanupTransferByKey(existing.transferId, existing)
+          return filesFailure(verified.error.code)
+        }
+        if (Number(verified.value.size) !== existing.size) {
+          await cleanupTransferByKey(existing.transferId, existing)
+          return filesFailure('download-length-mismatch')
+        }
+        if (existing.offset !== existing.size) {
+          await cleanupTransferByKey(existing.transferId, existing)
+          return filesFailure('download-length-mismatch')
+        }
+        const digest = existing.hasher.digest('hex') as Hash
+        if (digest !== verified.value.sha256) {
+          await cleanupTransferByKey(existing.transferId, existing)
+          return filesFailure('download-sha256-mismatch')
+        }
+        await cleanupTransferByKey(existing.transferId, existing)
+        return ok({ offset: existing.size, done: true, bytes: new Uint8Array(0), sha256: digest })
+      }
+      if (input.offset !== existing.offset) return filesFailure('download-offset-mismatch')
+      const remaining = existing.size - input.offset
+      const limit = Math.min(REMOTE_FILES_LIMITS.download.blockBytes, remaining)
+      const chunks: Uint8Array[] = []
+      let length = 0
+      while (length < limit) {
+        const part = Math.min(128 * 1024, limit - length)
+        const pulled = await existing.stream.pull(String(existing.offset + length) as U64, part, budget)
+        if (!pulled.ok) {
+          await cleanupTransferByKey(existing.transferId, existing)
+          return filesFailure(pulled.error.code)
+        }
+        if (pulled.value.byteLength === 0) break
+        chunks.push(pulled.value)
+        length += pulled.value.byteLength
+      }
+      if (length === 0) return filesFailure('download-length-mismatch')
+      const bytes = new Uint8Array(length)
+      let cursor = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, cursor)
+        cursor += chunk.byteLength
+      }
+      existing.hasher.update(bytes)
+      existing.offset = input.offset + length
+      return ok({ offset: input.offset, done: false, bytes })
+    },
+    async downloadCancel(input) {
+      const existing = findTransfer(input)
+      if (existing === undefined) return filesFailure('invalid-transfer')
+      await cleanupTransferByKey(existing.transferId, existing)
+      return ok({ cancelled: true })
+    },
+    async remotesList(input, budget) {
+      const list = authorization.listRemotes
+      return list === undefined ? ok({ endpoints: [] }) : await list(input, budget)
+    },
+  }
+
+  const findTransfer = (input: Readonly<{
+    transferId: string
+    sessionId: string
+    environmentId: string
+    rootId: string
+    authorization: string
+    relativePath: string
+  }>): RemoteTransfer | undefined => {
+    const transfer = transfers.get(input.transferId)
+    if (transfer === undefined) return undefined
+    if (transfer.sessionId !== input.sessionId
+      || transfer.environmentId !== input.environmentId
+      || transfer.rootId !== input.rootId
+      || transfer.authorization !== input.authorization
+      || transfer.relativePath !== input.relativePath) return undefined
+    return transfer
+  }
+
+  const cleanupTransferByKey = async (transferId: string, expected?: RemoteTransfer): Promise<void> => {
+    const transfer = transfers.get(transferId)
+    if (transfer === undefined) return
+    if (expected !== undefined && transfer !== expected) return
+    transfers.delete(transferId)
+    if (transfer.timer !== undefined) clearTimeout(transfer.timer)
+    try { await transport.close(transfer.handle) } catch { /* fixed cleanup */ }
+    try { await transfer.stream.dispose() } catch { /* fixed cleanup */ }
+  }
+
+  return {
+    authorization,
+    io,
+    async dispose(): Promise<void> {
+      for (const transferId of [...transfers.keys()]) await cleanupTransferByKey(transferId)
+      endpoints.clear()
+      originsBySession.clear()
+    },
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Local ephemeral store for tests and isolated callers replaced by caller    */
+/* -------------------------------------------------------------------------- */
+
+export function emptyRemoteStoredState(): RemoteStoredState {
+  return EMPTY_REMOTE_STATE
+}
+
+export { createRemoteFeature }
+
+
+/* -------------------------------------------------------------------------- */
+/* Application root-management adapter for Worktree registry mutations        */
+/* -------------------------------------------------------------------------- */
+
+export type ApplicationWorktreeRegistryOptions = Readonly<{
+  authority: AuthorityControlFacade
+  host: HostContext
+  sessionFor: (origin: OriginRef, budget: Budget) => Promise<Result<RootManagementSession>>
+  list: (origin: OriginRef, budget: Budget) => Promise<Result<readonly WorktreeRegistryMember[]>>
+  nowMonoMs?: () => number
+  newRequestId?: () => Id
+}>
+
+/**
+ * Register the Worktree registry port over the S6-2 application commands and
+ * the Authority's single write port. Each mutation proposes a real command,
+ * binds the trusted host interaction, approves and submits with a fresh
+ * request id; no second registry or direct store write exists.
+ */
+export function createApplicationWorktreeRegistryPort(options: ApplicationWorktreeRegistryOptions): WorktreeRegistryPort {
+  const nowMonoMs = options.nowMonoMs ?? (() => performance.now())
+  const newRequestId = options.newRequestId ?? (() => randomUUID() as Id)
+  const deps = {
+    host: options.host,
+    authority: options.authority,
+    nowMonoMs,
+  }
+  const confirmAndSubmit = async (
+    session: RootManagementSession,
+    plan: import('@dsh-plugin-multi-root-workspace/application/ports').Plan,
+    budget: Budget,
+  ): Promise<Result<import('@dsh-plugin-multi-root-workspace/application/ports').Receipt>> => {
+    const interaction = await options.authority.bindInteraction(plan.id, budget)
+    if (!interaction.ok) return interaction
+    const token = await approveRootPlan(deps, { planId: plan.id, interaction: interaction.value, budget })
+    if (!token.ok) return token
+    return await submitRootPlan(deps, { planId: plan.id, token: token.value, request: newRequestId(), budget })
+  }
+  return {
+    list: options.list,
+    async addNew(origin, candidate, budget) {
+      const session = await options.sessionFor(origin, budget)
+      if (!session.ok) return session
+      const bound = await options.authority.bindCandidate(candidate.path, budget)
+      if (!bound.ok) return bound
+      const plan = await proposeRootCommand(deps, {
+        ...session.value,
+        command: addRootCommand(bound.value, candidate.access),
+      })
+      if (!plan.ok) {
+        if (plan.error.code === 'root-limit' || plan.error.code === 'already-registered' || plan.error.code === 'candidate-not-found') {
+          return ok({ status: 'not-eligible', reason: plan.error.message })
+        }
+        return plan
+      }
+      const receipt = await confirmAndSubmit(session.value, plan.value, budget)
+      if (!receipt.ok) {
+        if (receipt.error.code === 'already-committed' || receipt.error.code === 'revision-conflict') {
+          return ok({ status: 'prompt-stale', reason: receipt.error.message })
+        }
+        return receipt
+      }
+      const members = await options.list(origin, budget)
+      if (!members.ok) return members
+      const added = members.value.find(member => member.path === candidate.path)
+      if (added === undefined) {
+        return ok({ status: 'not-eligible', reason: 'the added root did not resolve in the current view' })
+      }
+      return ok({
+        status: 'added',
+        memberId: added.id,
+        ...(added.addedAt === undefined ? {} : { rootAddedAt: added.addedAt }),
+      })
+    },
+    async removeTracked(origin, memberId, expected, budget) {
+      const session = await options.sessionFor(origin, budget)
+      if (!session.ok) return session
+      const members = await options.list(origin, budget)
+      if (!members.ok) return members
+      const current = members.value.find(member => member.id === memberId)
+      if (current === undefined || current.path !== expected.path || current.addedAt !== expected.rootAddedAt) {
+        return ok({ status: 'not-eligible', reason: WORKTREE_ERROR_CODES.promptStale })
+      }
+      const plan = await proposeRootCommand(deps, {
+        ...session.value,
+        command: removeRootCommand(memberId),
+      })
+      if (!plan.ok) {
+        if (plan.error.code === 'root-not-found' || plan.error.code === 'member-not-found') {
+          return ok({ status: 'not-eligible', reason: plan.error.message })
+        }
+        return plan
+      }
+      const receipt = await confirmAndSubmit(session.value, plan.value, budget)
+      if (!receipt.ok) {
+        if (receipt.error.code === 'already-committed' || receipt.error.code === 'revision-conflict') {
+          return ok({ status: 'not-eligible', reason: receipt.error.message })
+        }
+        return receipt
+      }
+      return ok({ status: 'removed' })
+    },
+    refresh(origin, budget) {
+      return options.list(origin, budget)
+    },
+  }
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Windows initiator protected selection store                                */
+/* -------------------------------------------------------------------------- */
+
+function initialWindowsInitiatorState(): WindowsInitiatorState {
+  return {
+    version: 0,
+    selection: null,
+    backend: null,
+    stage: 'unset',
+    active: false,
+    generation: null,
+    selectionId: null,
+    retired: [],
+  }
+}
+
+function isWindowsInitiatorState(value: unknown): value is WindowsInitiatorState {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return Number.isInteger(record.version) && (record.version as number) >= 0
+    && (record.selection === null || typeof record.selection === 'object')
+    && typeof record.stage === 'string'
+    && typeof record.active === 'boolean'
+    && Array.isArray(record.retired)
+}
+
+/** Atomic, serialized compare-and-swap store for the Windows initiator selection. */
+export function createFileWindowsInitiatorStore(directory: string | undefined): WindowsInitiatorStore {
+  const store = directory === undefined || directory.length === 0
+    ? undefined
+    : createNodeAtomicJsonStore<unknown>({ directory, name: 'windows-initiator.json', mode: 0o600, maxBytes: 512 * 1024 })
+  let state: WindowsInitiatorState = initialWindowsInitiatorState()
+  let loaded = false
+  let tail: Promise<void> = Promise.resolve()
+  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = tail.then(task, task)
+    tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+  const loadState = async (): Promise<Result<WindowsInitiatorState>> => {
+    if (store === undefined) return ok(state)
+    if (loaded) return ok(state)
+    const read = await store.read()
+    if (!read.ok) return fail('storage-failed', `the Windows initiator store could not be read: ${read.error.message}`)
+    if (read.value === null) {
+      state = initialWindowsInitiatorState()
+    } else if (!isWindowsInitiatorState(read.value)) {
+      return fail('storage-failed', 'the Windows initiator store has an invalid shape')
+    } else {
+      state = read.value
+    }
+    loaded = true
+    return ok(state)
+  }
+  return {
+    async load() {
+      return await enqueue(async () => await loadState())
+    },
+    async compareAndSwap(expectedVersion, next) {
+      return await enqueue(async () => {
+        const current = await loadState()
+        if (!current.ok) return current
+        if (current.value.version !== expectedVersion) return fail('revision-conflict', 'the Windows initiator selection changed')
+        if (!isWindowsInitiatorState(next)) return fail('storage-failed', 'the Windows initiator selection is invalid')
+        const stored: WindowsInitiatorState = { ...next, version: expectedVersion + 1 }
+        if (store !== undefined) {
+          const written = await store.write(stored)
+          if (!written.ok) return fail('storage-failed', `the Windows initiator store could not be written: ${written.error.message}`)
+        }
+        state = stored
+        return ok(stored)
+      })
+    },
+  }
+}

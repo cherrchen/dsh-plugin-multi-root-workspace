@@ -429,6 +429,8 @@ export type ManagedHostBridge = Readonly<{
   interactionProvider?: (planId: Id) => Opaque | undefined
   execute?: (context: HostRequestContext, command: CommandRequest) => Promise<Result<unknown>>
   settingsState?: () => SettingsState
+  /** Feature-owned panel surface routed through the same live Session binding. */
+  featureRequest?: HostControlPort['featureRequest']
 }>
 
 export type ManagedEnhancedOptions = Readonly<{
@@ -918,6 +920,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     ...(bridge.reveal === undefined ? {} : { reveal: bridge.reveal }),
     ...(bridge.chooseDirectory === undefined ? {} : { chooseDirectory: bridge.chooseDirectory }),
     ...(bridge.requestRestart === undefined ? {} : { requestRestart: bridge.requestRestart }),
+    ...(bridge.featureRequest === undefined ? {} : { featureRequest: bridge.featureRequest }),
   })
 
   const createContribution = (kind: HostKind, bridge: ManagedHostBridge = {}): HostContribution => {
@@ -1207,3 +1210,15 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
     return fail('invalid-composition', 'could not install both tool dispatch hooks')
   }
 }
+
+export {
+  createFeatureComposition,
+  type FeatureComposition,
+  type FeatureCompositionOptions,
+  type FeatureFilesOptions,
+  type FeatureContextOptions,
+  type FeatureWorktreeOptions,
+  type FeatureReviewOptions,
+  type FeatureOpsOptions,
+  type FeatureRemoteOptions,
+} from './internal/feature-composition.ts'

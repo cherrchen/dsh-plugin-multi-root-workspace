@@ -4,8 +4,8 @@ id: index-docs-plans
 type: index
 status: current
 lang: en
-date: 2026-12-19
-source_sha256: 3fb0ea1a704edd91ee58543afaf61228dbd8d9d791647f854dd7366adadae2dd
+date: 2026-12-20
+source_sha256: e4aef985bd916ede71fc9bc4c836f1e3a9b0ba5b2752cecf0b045526125ce966
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-4 are closed. See the [S6-4 closure report](../reports/2026-12-20-stage-6-lifecycle-closure.md). S6-5 has not started.
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-4 are closed. See the [S6-4 closure report](../reports/2026-12-20-stage-6-lifecycle-closure.md). S6-5 is in progress; see the [S6-5 features and remote implementation plan](./active/2026-12-20-stage-6-features-remote-plan.md).
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -33,6 +33,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 active:
 
+- [S6-5 features and remote implementation plan](./active/2026-12-20-stage-6-features-remote-plan.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)

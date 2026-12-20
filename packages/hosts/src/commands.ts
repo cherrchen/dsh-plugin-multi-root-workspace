@@ -22,6 +22,7 @@ import {
 import {
   bindHostRequest,
   createHostCore,
+  parseFeaturePanelCall,
   parsePanelCall,
   resolveLiveSession,
   type HostContribution,
@@ -29,7 +30,7 @@ import {
   type HostRequestContext,
 } from './internal/core.ts'
 
-export { parsePanelCall, resolveLiveSession, bindHostRequest }
+export { parsePanelCall, parseFeaturePanelCall, resolveLiveSession, bindHostRequest }
 export type {
   HostContribution,
   HostContributionOptions,
@@ -37,6 +38,9 @@ export type {
   HostKind,
   HostRequestContext,
   HostSession,
+  FeatureName,
+  HostFeatureRequest,
+  HostFeatureResponse,
   HostSettingsView,
   PanelEndpoint,
 } from './internal/core.ts'

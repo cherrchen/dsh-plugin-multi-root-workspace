@@ -58,7 +58,9 @@ Linux 完整覆盖率车道为 Authority 夹具单独挂载具有唯一 UUID 的
 | workspace-files（workspace-files/files-search/contract/command） | 88 | 86 | 93 | 78 |
 | remote-core（files-service/files-contract/transfer/exec/tools/manifest/protocol/plane/records） | 75 | 73 | 72 | 60 |
 | client（Node 可观测部分） | 85 | 82 | 78 | 72 |
+| features-s65（S6-5 `packages/features/src/**/*.ts` 六域私有实现与内部协议） | 80 | 72 | 85 | 63 |
 
+S6-5 的六个 features 私有入口与内部协议进入 features-s65；真实 Node 文件系统、Git 元数据、OpenSSH/SFTP、Windows 发起端端口与唯一组合根仍计入全局分母，并由对应适配器集成、Host 运行与三平台阶段退出证据覆盖；POSIX 覆盖率车道不把 Windows 端口记为已测。
 execution 的 Native、Enhanced、runtime 及共享内部实现进入 core-auth，包括可跨平台验证的 windows-profile。独立 Windows runner 和专有 broker、deny、预检、原生绑定与路径守卫保留在全局分母，专项执行证据来自 Windows 原生车道及独立无 broker 作业。
 
 阈值是 2026-12-08 基线向下约 1–2 个百分点的下限，不是目标值。平台专有文件（Windows personal/initiator/ACL、`registry-lease-win32`、`wsl-bridge-entry`）与独立进程入口不进入分组阈值；它们由条件 Windows CI、浏览器配置或冒烟覆盖，不能被 Linux 覆盖率 lane 伪造为已测。

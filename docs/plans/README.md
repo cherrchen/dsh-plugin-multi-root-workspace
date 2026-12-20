@@ -4,7 +4,7 @@ id: index-docs-plans
 type: index
 status: current
 lang: zh
-date: 2026-12-19
+date: 2026-12-20
 ---
 
 # 开发计划（Plans）
@@ -19,7 +19,7 @@ date: 2026-12-19
 
 ## 文档索引
 
-[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-4 已关闭。见 S6-4 [关闭报告](../reports/2026-12-20-stage-6-lifecycle-closure.md)。S6-5 尚未启动。
+[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-4 已关闭。见 S6-4 [关闭报告](../reports/2026-12-20-stage-6-lifecycle-closure.md)。S6-5 进行中，见 [S6-5 业务与远端实施计划](./active/2026-12-20-stage-6-features-remote-plan.md)。
 
 - [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -32,6 +32,7 @@ date: 2026-12-19
 
 active：
 
+- [S6-5 业务与远端实施计划](./active/2026-12-20-stage-6-features-remote-plan.md)
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
 - [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 多执行环境实施与验证](./active/2026-11-06-multi-environment-gates.md)

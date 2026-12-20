@@ -49,6 +49,12 @@ export const COVERAGE_THRESHOLDS = Object.freeze({
     functions: 78,
     branches: 72,
   }),
+  'packages/features/src/**/*.ts': Object.freeze({
+    lines: 80,
+    statements: 72,
+    functions: 85,
+    branches: 63,
+  }),
 })
 
 /** The four metric keys every threshold object may carry. */

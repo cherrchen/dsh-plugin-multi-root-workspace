@@ -12,7 +12,7 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-4 已验收关闭；S6-5 与 S6-6 尚未启动，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-4 已验收关闭；S6-5 业务与远端开发进行中（见 [S6-5 实施计划](./2026-12-20-stage-6-features-remote-plan.md)）；S6-6 尚未启动，不自动进入。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
 5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-2 已关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
 
@@ -148,4 +148,4 @@ S6-3 已完成整改并通过验收，入口基线为 S6-2 正式关闭提交 `d
 
 ## 收尾
 
-S6-0 至 S6-4 已验收关闭；S6-5 与 S6-6 尚未启动，须分别获得授权。
+S6-0 至 S6-4 已验收关闭；S6-5 已获授权进行开发但尚未正式关闭；S6-6 尚未启动，须另行获得授权。

@@ -1,0 +1,2625 @@
+import { describe, expect, it } from 'vitest'
+import {
+  createWindowsInitiatorManager,
+  createRemoteFeature,
+  isSshReleaseSupported,
+  isSshSupportSuffix,
+  mapRemoteFailure,
+  parseRemoteManagementRequest,
+  parseRemoteManifest,
+  parseRemoteToolArguments,
+  REMOTE_ERROR_MAP,
+  REMOTE_HOST_KEY_SCAN_LIMIT,
+  REMOTE_LIMITS,
+  REMOTE_TOOL_NAMES,
+  remoteFilesOptInsFor,
+  sanitizeRemoteFailure,
+  validateRemotePath,
+  type RemoteAuthorizationGrant,
+  type RemoteConnectionRecord,
+  type RemoteHostKeyCandidate,
+  type RemoteHostKeyPort,
+  type RemoteHostKeyRecord,
+  type RemoteLocalIoPort,
+  type RemoteProcessExit,
+  type RemoteSettings,
+  type RemoteSettingsStore,
+  type RemoteSpawnHandle,
+  type RemoteSpawnRequest,
+  type RemoteStoredState,
+  type RemoteTransportCapabilities,
+  type RemoteTransportEndpoint,
+  type RemoteTransportHandle,
+  type RemoteTransportPort,
+  type RemoteTransportStage,
+  type RemoteTransportStat,
+  type RemoteTransportStream,
+  type RemoteVerifiedTarget,
+} from '../../packages/features/src/remote.ts'
+import { digestBytes, digestValue, type FeatureGate } from '../../packages/features/src/internal/contracts.ts'
+import { ok } from '../../packages/application/src/ports.ts'
+import {
+  asId,
+  asU64,
+  createTestFeatureGate,
+  denialCode,
+  featureBudget,
+  featureOrigin,
+  featureScope,
+} from '../support/feature-fixtures.ts'
+import { SUPPORTED_DSH_RELEASES, SUPPORTED_SSH_RELEASES } from '../../src/compat/dsh-version.ts'
+
+const ORIGIN = featureOrigin()
+const HOST_KEY = `SHA256:${'A'.repeat(43)}`
+const HOST_KEY_B = `SHA256:${'B'.repeat(43)}`
+const BRAND = 'dsh-plugin-multi-root-workspace'
+const PACKAGES = [
+  '@deepseek-ai/dsh-ssh',
+  '@deepseek-ai/dsh-fs-ssh',
+  '@deepseek-ai/dsh-subprocess-ssh',
+  '@deepseek-ai/dsh-sandbox-ssh',
+]
+const DSH_RELEASES = ['0.2.1-rc.1', '0.2.2-rc.1', '0.2.3-alpha.4']
+const SSH_RELEASES = ['0.2.2-rc.1', '0.2.3-alpha.4']
+const RELEASE = '0.2.3-alpha.4'
+
+function fullSettings(overrides: Record<string, unknown> = {}): RemoteSettings {
+  return {
+    enabled: true,
+    riskConfirmed: true,
+    mode: 'personal',
+    sshRelease: RELEASE,
+    supportedSshReleases: SSH_RELEASES,
+    supportedDshReleases: DSH_RELEASES,
+    packages: PACKAGES,
+    platform: 'linux',
+    supportedPlatforms: ['linux', 'darwin'],
+    providerBrand: BRAND,
+    expectedProviderBrand: BRAND,
+    controlPlaneReady: true,
+    deploymentVerified: true,
+    ...overrides,
+  }
+}
+
+const ENV_A = {
+  environmentId: 'env-a',
+  platform: 'linux',
+  account: 'alice',
+  hostKey: HOST_KEY,
+  namespace: 'ns-a',
+  transport: 'sftp',
+  helper: null,
+  connection: { host: 'host-a.example', port: 22 },
+  exec: {
+    shell: ['/bin/sh', '-c'],
+    env: {},
+    maxTimeoutMs: 60_000,
+    stdoutLimit: 64 * 1024,
+    stderrLimit: 64 * 1024,
+    terminateGraceMs: 500,
+  },
+  transfer: { maxBytes: 1024 * 1024, timeoutMs: 5_000 },
+  credentialIsolation: 'unattested',
+}
+
+const ENV_B = {
+  ...ENV_A,
+  environmentId: 'env-b',
+  account: 'bob',
+  hostKey: HOST_KEY,
+  namespace: 'ns-b',
+  connection: { host: 'host-b.example', port: 22 },
+}
+
+function bindingA(overrides: Record<string, unknown> = {}) {
+  return {
+    primary: '/workspace/primary',
+    environmentId: 'env-a',
+    rootId: 'root-a',
+    path: '/srv/a',
+    directoryListing: 'stable-path',
+    filePreview: 'stable-path',
+    fileSearch: 'stable-path',
+    fileDownload: 'stable-path',
+    actions: ['read', 'write', 'exec'],
+    transfers: [
+      { direction: 'export', peer: { environmentId: 'local', rootId: 'primary' } },
+      { direction: 'import', peer: { environmentId: 'local', rootId: 'primary' } },
+      { direction: 'export', peer: { environmentId: 'env-b', rootId: 'root-b' } },
+      { direction: 'import', peer: { environmentId: 'env-b', rootId: 'root-b' } },
+    ],
+    ...overrides,
+  }
+}
+
+function bindingB(overrides: Record<string, unknown> = {}) {
+  return bindingA({
+    environmentId: 'env-b',
+    rootId: 'root-b',
+    path: '/srv/b',
+    transfers: [
+      { direction: 'export', peer: { environmentId: 'env-a', rootId: 'root-a' } },
+      { direction: 'import', peer: { environmentId: 'env-a', rootId: 'root-a' } },
+    ],
+    ...overrides,
+  })
+}
+
+function manifestRaw(overrides: Record<string, unknown> = {}) {
+  return {
+    schemaVersion: 1,
+    configVersion: 'cfg-1',
+    environments: [ENV_A, ENV_B],
+    bindings: [bindingA(), bindingB()],
+    revocations: [],
+    ...overrides,
+  }
+}
+
+function hostKeyRecord(host: string, port: number, fingerprint: string, type = 'ssh-ed25519'): RemoteHostKeyRecord {
+  return {
+    host,
+    port,
+    type,
+    fingerprint,
+    digest: digestValue({ host, port, type, fingerprint }),
+  }
+}
+
+function connectionRecord(environmentId: string, host: string, key = HOST_KEY): RemoteConnectionRecord {
+  return {
+    connectionId: asId(`conn-${environmentId}`),
+    environmentId,
+    host,
+    port: 22,
+    user: environmentId === 'env-b' ? 'bob' : 'alice',
+    platform: 'linux',
+    hostKeyFingerprint: key,
+    credentialRef: `cred-${environmentId}`,
+  }
+}
+
+type FakeStore = RemoteSettingsStore & {
+  readonly state: RemoteStoredState
+  setSettings(settings: RemoteSettings): void
+  replaceGrants(grants: readonly RemoteAuthorizationGrant[]): void
+  updates: number
+}
+
+function createStore(initial: Partial<RemoteStoredState> = {}): FakeStore {
+  let state: RemoteStoredState = {
+    settings: initial.settings ?? {},
+    connections: initial.connections ?? [],
+    hostKeys: initial.hostKeys ?? [],
+    grants: initial.grants ?? [],
+  }
+  const store: FakeStore = {
+    get state() { return state },
+    updates: 0,
+    setSettings(settings) { state = { ...state, settings } },
+    replaceGrants(grants) { state = { ...state, grants } },
+    async load() { return { ok: true, value: state } },
+    async update(mutator) {
+      store.updates += 1
+      const result = mutator(state)
+      if (!result.ok) return result
+      state = result.value
+      return { ok: true, value: state }
+    },
+  }
+  return store
+}
+
+type FakeHostKeys = {
+  port: RemoteHostKeyPort
+  calls: { scan: Array<{ host: string; port: number }>; currentPin: number; save: RemoteHostKeyCandidate[]; parse: number }
+  setPin(host: string, port: number, pin: string | undefined, parsed?: readonly RemoteHostKeyCandidate[]): void
+  setScanResult(result: () => Promise<ReturnType<typeof ok<readonly RemoteHostKeyCandidate[]>>>): void
+  setCurrentPinResult(result: () => Promise<ReturnType<typeof ok<string | undefined>>>): void
+}
+
+function createHostKeys(): FakeHostKeys {
+  const pins = new Map<string, string | undefined>()
+  const parsed = new Map<string, readonly RemoteHostKeyCandidate[]>()
+  const key = (host: string, port: number) => `${host}:${port}`
+  const calls = { scan: [] as Array<{ host: string; port: number }>, currentPin: 0, save: [] as RemoteHostKeyCandidate[], parse: 0 }
+  let scanResult: (() => Promise<ReturnType<typeof ok<readonly RemoteHostKeyCandidate[]>>>) | undefined
+  let currentPinResult: (() => Promise<ReturnType<typeof ok<string | undefined>>>) | undefined
+  const setPin = (host: string, port: number, pin: string | undefined, candidates?: readonly RemoteHostKeyCandidate[]): void => {
+    pins.set(key(host, port), pin)
+    if (pin !== undefined) parsed.set(pin, candidates ?? [{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+  }
+  setPin('host-a.example', 22, `pin:${HOST_KEY}`, [{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+  setPin('host-b.example', 22, `pin:${HOST_KEY}`, [{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+  const port: RemoteHostKeyPort = {
+    async scanCandidates(host, port) {
+      calls.scan.push({ host, port })
+      if (scanResult !== undefined) return await scanResult()
+      return ok([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+    },
+    parseKnownHosts(pin) {
+      calls.parse += 1
+      const exact = parsed.get(pin)
+      if (exact !== undefined) return ok(exact)
+      if (pin.startsWith('pin:')) return ok([{ type: 'ssh-ed25519', fingerprint: pin.slice(4) }])
+      return ok([])
+    },
+    async saveKnownHosts(host, portNumber, selected) {
+      calls.save.push(selected)
+      setPin(host, portNumber, `pin:${selected.fingerprint}`, [selected])
+      return ok(true)
+    },
+    async currentPin(host, portNumber) {
+      calls.currentPin += 1
+      if (currentPinResult !== undefined) return await currentPinResult()
+      return ok(pins.get(key(host, portNumber)))
+    },
+  }
+  return {
+    port,
+    calls,
+    setPin,
+    setScanResult(result) { scanResult = result },
+    setCurrentPinResult(result) { currentPinResult = result },
+  }
+}
+
+type FakeTransportConfig = {
+  capabilities?: (environmentId: string) => Promise<ReturnType<typeof ok<RemoteTransportCapabilities>>>
+  open?: (endpoint: RemoteTransportEndpoint) => Promise<ReturnType<typeof ok<RemoteTransportHandle>>>
+  probe?: (environmentId: string, rootId: string, path: string) => Promise<ReturnType<typeof ok<RemoteVerifiedTarget>>>
+  stat?: (environmentId: string, path: string) => Promise<ReturnType<typeof ok<RemoteTransportStat>>>
+  read?: (environmentId: string, path: string, purpose: 'preview' | 'download' | 'copy') => Promise<ReturnType<typeof ok<RemoteTransportStream>>>
+  stage?: (environmentId: string, path: string) => Promise<ReturnType<typeof ok<RemoteTransportStage>>>
+  publish?: (environmentId: string, path: string, stageId: ReturnType<typeof asId>, digest: ReturnType<typeof digestValue>) => Promise<ReturnType<typeof ok<ReturnType<typeof digestValue>>>>
+  spawn?: (request: RemoteSpawnRequest, environmentId: string) => Promise<ReturnType<typeof ok<RemoteSpawnHandle>>>
+}
+
+function defaultCapabilities(): RemoteTransportCapabilities {
+  return {
+    read: true,
+    write: true,
+    list: true,
+    publishNew: true,
+    verifyDigest: true,
+    exec: true,
+    'sftp-search-v1': true,
+    'sftp-download-v1': true,
+    'sftp-binary-v1': true,
+  }
+}
+
+function bytesOf(text: string): Uint8Array {
+  return new TextEncoder().encode(text)
+}
+
+function streamFromBytes(bytes: Uint8Array): RemoteTransportStream {
+  let disposed = 0
+  return {
+    async pull(offset, limit) {
+      const start = Number(offset)
+      if (!Number.isFinite(start) || start >= bytes.length) return ok(new Uint8Array(0))
+      return ok(bytes.slice(start, start + Math.max(1, limit)))
+    },
+    async finish() {
+      return ok({ size: asU64(String(bytes.length)), sha256: digestBytes(bytes) })
+    },
+    async dispose() { disposed += 1; void disposed },
+  }
+}
+
+type FakeTransport = {
+  port: RemoteTransportPort
+  calls: {
+    open: RemoteTransportEndpoint[]
+    close: number
+    capabilities: number
+    probe: number
+    stat: number
+    read: number
+    stage: number
+    publish: number
+    spawn: RemoteSpawnRequest[]
+    pinHost: number
+  }
+  opened: number
+  disposedHandles: number
+}
+
+function createTransport(config: FakeTransportConfig = {}): FakeTransport {
+  const calls: FakeTransport['calls'] = {
+    open: [],
+    close: 0,
+    capabilities: 0,
+    probe: 0,
+    stat: 0,
+    read: 0,
+    stage: 0,
+    publish: 0,
+    spawn: [],
+    pinHost: 0,
+  }
+  const owners = new Map<string, { environmentId: string; rootId: string; path: string }>()
+  let handleSeq = 0
+  let disposedHandles = 0
+  const transport: FakeTransport['port'] = {
+    async capabilities() {
+      calls.capabilities += 1
+      if (config.capabilities !== undefined) return await config.capabilities('env-a')
+      return ok(defaultCapabilities())
+    },
+    async pinHost() {
+      calls.pinHost += 1
+      return ok([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+    },
+    async open(endpoint) {
+      calls.open.push(endpoint)
+      if (config.open !== undefined) return await config.open(endpoint)
+      handleSeq += 1
+      const handleId = `handle-${handleSeq}`
+      owners.set(handleId, { environmentId: endpoint.environmentId, rootId: endpoint.rootId, path: endpoint.path })
+      return ok({
+        handle: handleId as never,
+        async dispose() { disposedHandles += 1 },
+      })
+    },
+    async probe(handle, path) {
+      calls.probe += 1
+      const owner = owners.get(String(handle))
+      const environmentId = owner?.environmentId ?? 'env-a'
+      const rootId = owner?.rootId ?? 'root-a'
+      if (config.probe !== undefined) return await config.probe(environmentId, rootId, path)
+      return ok({ kind: 'path', value: path })
+    },
+    async stat(handle, path) {
+      calls.stat += 1
+      const owner = owners.get(String(handle))
+      if (config.stat !== undefined) return await config.stat(owner?.environmentId ?? 'env-a', path)
+      if (path.includes('dest')) return ok({ kind: 'absent', size: asU64('0') })
+      return ok({ kind: 'file', size: asU64('5') })
+    },
+    async list() { return ok([]) },
+    async read(handle, path, purpose) {
+      calls.read += 1
+      const owner = owners.get(String(handle))
+      if (config.read !== undefined) return await config.read(owner?.environmentId ?? 'env-a', path, purpose)
+      return ok(streamFromBytes(bytesOf('hello')))
+    },
+    async stage(handle, path) {
+      calls.stage += 1
+      const owner = owners.get(String(handle))
+      if (config.stage !== undefined) return await config.stage(owner?.environmentId ?? 'env-a', path)
+      const chunks: Uint8Array[] = []
+      let cleaned = 0
+      return ok({
+        stageId: asId(`stage-${calls.stage}`),
+        async write(chunk) { chunks.push(chunk.slice()); return ok(true) },
+        async cleanup() { cleaned += 1; void chunks; void cleaned },
+        async dispose() {},
+      })
+    },
+    async publishNew(handle, stageId, digest) {
+      calls.publish += 1
+      const owner = owners.get(String(handle))
+      if (config.publish !== undefined) return await config.publish(owner?.environmentId ?? 'env-a', '', stageId, digest)
+      return ok(digest)
+    },
+    async spawnBound(_handle, request) {
+      calls.spawn.push(request)
+      if (config.spawn !== undefined) return await config.spawn(request, 'env-a')
+      return ok(immediateSpawnHandle(request.callId))
+    },
+    async close() { calls.close += 1 },
+  }
+  return {
+    port: transport,
+    calls,
+    get opened() { return handleSeq },
+    get disposedHandles() { return disposedHandles },
+  }
+}
+
+type SpawnHandleOptions = {
+  reconcileId?: string
+  exitCode?: number | null
+  signal?: string | null
+  chunks?: readonly { stream: 'stdout' | 'stderr'; chunk: Uint8Array }[]
+  exitResult?: Promise<{ ok: true; value: RemoteProcessExit } | { ok: false; error: { code: string; message: string } }>
+  terminateResolvesExit?: boolean
+  onTerminate?: () => void
+  waitForExitResult?: boolean
+}
+
+function createSpawnHandle(callId: ReturnType<typeof asId>, options: SpawnHandleOptions = {}) {
+  const reconcileId = (options.reconcileId ?? `reconcile-${String(callId)}`) as never
+  let listener: ((stream: 'stdout' | 'stderr', chunk: Uint8Array) => void) | undefined
+  const queue: Array<{ stream: 'stdout' | 'stderr'; chunk: Uint8Array }> = []
+  let exitedResolve!: (result: { ok: true; value: RemoteProcessExit } | { ok: false; error: { code: string; message: string } }) => void
+  const exitedPromise = new Promise<{ ok: true; value: RemoteProcessExit } | { ok: false; error: { code: string; message: string } }>(resolve => { exitedResolve = resolve })
+  let exited = false
+  let terminated = 0
+  let disposed = 0
+  const emit = (stream: 'stdout' | 'stderr', chunk: Uint8Array): void => {
+    if (listener !== undefined) listener(stream, chunk)
+    else queue.push({ stream, chunk })
+  }
+  const complete = (result: { ok: true; value: RemoteProcessExit } | { ok: false; error: { code: string; message: string } }): void => {
+    if (exited) return
+    exited = true
+    exitedResolve(result)
+  }
+  const handle: RemoteSpawnHandle = {
+    callId,
+    reconcileId,
+    started: Promise.resolve(ok(true)),
+    exited: options.exitResult ?? exitedPromise,
+    onOutput(cb) {
+      listener = cb
+      for (const entry of queue.splice(0)) cb(entry.stream, entry.chunk)
+      return () => { listener = undefined }
+    },
+    terminate() {
+      terminated += 1
+      options.onTerminate?.()
+      if (options.terminateResolvesExit === true) {
+        complete({ ok: true, value: { exitCode: null, signal: 'SIGTERM' } })
+      }
+    },
+    async waitForExit() {
+      return options.waitForExitResult ?? (options.terminateResolvesExit === true || (options.exitResult !== undefined))
+    },
+    async dispose() { disposed += 1; void disposed },
+  }
+  if (options.exitResult === undefined) {
+    queueMicrotask(() => {
+      for (const entry of options.chunks ?? []) emit(entry.stream, entry.chunk)
+      if (options.terminateResolvesExit !== true) {
+        complete({ ok: true, value: { exitCode: options.exitCode ?? 0, signal: options.signal ?? null } })
+      }
+    })
+  }
+  return { handle, emit, complete, get terminated() { return terminated }, get disposed() { return disposed } }
+}
+
+function immediateSpawnHandle(callId: ReturnType<typeof asId>): RemoteSpawnHandle {
+  return createSpawnHandle(callId, { exitCode: 0 }).handle
+}
+
+function setup(options: {
+  settings?: RemoteSettings
+  manifest?: unknown
+  store?: FakeStore
+  hostKeys?: FakeHostKeys
+  transport?: FakeTransport
+  gate?: FeatureGate
+  scope?: ReturnType<typeof featureScope>
+  localIo?: RemoteLocalIoPort
+  copyConcurrency?: number
+} = {}) {
+  const store = options.store ?? createStore({
+    settings: options.settings ?? fullSettings(),
+    connections: [connectionRecord('env-a', 'host-a.example'), connectionRecord('env-b', 'host-b.example')],
+    hostKeys: [
+      hostKeyRecord('host-a.example', 22, HOST_KEY),
+      hostKeyRecord('host-b.example', 22, HOST_KEY),
+    ],
+  })
+  const hostKeys = options.hostKeys ?? createHostKeys()
+  const transport = options.transport ?? createTransport()
+  const baseScope = options.scope ?? featureScope({ origin: ORIGIN, roots: [{ id: 'local-ro', path: '/workspace/ro', access: 'read-only', effective: 'read-only' }] })
+  const baseGate = createTestFeatureGate(baseScope)
+  const gate = options.gate ?? baseGate
+  const feature: ReturnType<typeof createRemoteFeature> = createRemoteFeature({
+    store,
+    transport: transport.port,
+    hostKeys: hostKeys.port,
+    gate,
+    manifest: options.manifest ?? manifestRaw(),
+    ...(options.localIo === undefined ? {} : { localIo: options.localIo }),
+    ...(options.copyConcurrency === undefined ? {} : { copyConcurrency: options.copyConcurrency }),
+  })
+  return { feature, store, hostKeys, transport, gate, baseGate, scope: baseScope }
+}
+
+async function mountedSetup(options: Parameters<typeof setup>[0] = {}) {
+  const context = setup(options)
+  const refreshed = await context.feature.refresh()
+  if (!refreshed.ok) throw new Error(`refresh failed: ${refreshed.error.code}`)
+  expect(refreshed.value.mounted).toBe(true)
+  return { ...context, decision: refreshed.value }
+}
+
+
+async function bindA(context: Awaited<ReturnType<typeof mountedSetup>>, overrides: Record<string, unknown> = {}) {
+  const result = await context.feature.bindRoot({
+    origin: ORIGIN,
+    environmentId: 'env-a',
+    rootId: 'root-a',
+    path: '/srv/a',
+    actions: ['read', 'write', 'exec'],
+    optIns: {
+      directoryListing: 'stable-path',
+      filePreview: 'stable-path',
+      fileSearch: 'stable-path',
+      fileDownload: 'stable-path',
+    },
+    ...overrides,
+  } as never)
+  if (!result.ok) throw new Error(`bind failed: ${result.error.code}`)
+  return result.value
+}
+
+
+describe('remote settings, mount gate and compatibility', () => {
+  it('is disabled by default when settings are missing and registers no tools', async () => {
+    const store = createStore()
+    const transport = createTransport()
+    const gate = createTestFeatureGate(featureScope({ origin: ORIGIN }))
+    const feature = createRemoteFeature({
+      store,
+      transport: transport.port,
+      hostKeys: createHostKeys().port,
+      gate,
+      manifest: manifestRaw(),
+    })
+    expect(feature.mountDecision().mounted).toBe(false)
+    expect(feature.mountDecision().mode).toBeNull()
+    expect(feature.registeredTools()).toEqual([])
+    const call = await feature.invokeTool('remote_copy', {}, { origin: ORIGIN })
+    expect(call.ok).toBe(false)
+    if (!call.ok) expect(call.error.code).toBe('tool-not-found')
+    expect(gate.state.bodyCalls).toBe(0)
+    expect(transport.calls.open).toHaveLength(0)
+    const refreshed = await feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(false)
+    expect(feature.registeredTools()).toEqual([])
+  })
+
+  it('requires explicit enabled=true and explicit risk confirmation', async () => {
+    const noConfirm = setup({ settings: fullSettings({ riskConfirmed: false }) })
+    const r1 = await noConfirm.feature.refresh()
+    expect(r1.ok && r1.value.mounted).toBe(false)
+    if (r1.ok) expect(r1.value.missing).toContain('enabled-and-confirmed')
+    const off = setup({ settings: fullSettings({ enabled: false }) })
+    const r2 = await off.feature.refresh()
+    expect(r2.ok && r2.value.mounted).toBe(false)
+    if (r2.ok) expect(r2.value.missingReasons).toContain('remote-disabled')
+  })
+
+  it('rejects team/hardened modes before any personal fallback', async () => {
+    for (const mode of ['team', 'hardened', 'legacy-broker']) {
+      const { feature, transport } = setup({ settings: fullSettings({ mode }) })
+      const result = await feature.refresh()
+      expect(result.ok && result.value.mounted).toBe(false)
+      if (result.ok) {
+        expect(result.value.code).toBe('unsupported-mode')
+        expect(result.value.mode).toBeNull()
+      }
+      expect(feature.registeredTools()).toEqual([])
+      const call = await feature.invokeTool('remote_bash', {}, { origin: ORIGIN })
+      expect(call.ok).toBe(false)
+      if (!call.ok) expect(call.error.code).toBe('tool-not-found')
+      expect(transport.calls.open).toHaveLength(0)
+    }
+  })
+
+  it('rejects legacy team/broker fields without downgrading to personal', async () => {
+    for (const legacy of [{ team: 'x' }, { broker: { path: '/x' } }, { legacyBroker: true }]) {
+      const { feature } = setup({ settings: fullSettings(legacy) })
+      const result = await feature.refresh()
+      expect(result.ok && result.value.mounted).toBe(false)
+      if (result.ok) expect(result.value.code).toBe('legacy-broker-rejected')
+    }
+  })
+
+  it('mounts tools only when all five conditions hold and lists missing conditions', async () => {
+    const full = await mountedSetup()
+    expect(full.decision.tools).toEqual(['remote_copy', 'remote_bash'])
+    expect(full.feature.registeredTools()).toEqual([...REMOTE_TOOL_NAMES])
+    expect(full.feature.generation).toBe(1)
+
+    const missingPackage = setup({ settings: fullSettings({ packages: PACKAGES.slice(1) }) })
+    const rPkg = await missingPackage.feature.refresh()
+    expect(rPkg.ok && rPkg.value.mounted).toBe(false)
+    if (rPkg.ok) {
+      expect(rPkg.value.missing).toContain('ssh-compatibility')
+      expect(rPkg.value.missingReasons).toContain('missing-package')
+    }
+
+    const wrongVersion = setup({ settings: fullSettings({ sshRelease: '0.2.2-rc.9' }) })
+    const rVer = await wrongVersion.feature.refresh()
+    expect(rVer.ok && rVer.value.mounted).toBe(false)
+    if (rVer.ok) expect(rVer.value.missingReasons).toContain('wrong-version')
+
+    const platform = setup({ settings: fullSettings({ platform: 'win32' }) })
+    const rPlat = await platform.feature.refresh()
+    expect(rPlat.ok && rPlat.value.mounted).toBe(false)
+    if (rPlat.ok) expect(rPlat.value.missingReasons).toContain('platform-mismatch')
+
+    const brand = setup({ settings: fullSettings({ providerBrand: 'foreign-provider' }) })
+    const rBrand = await brand.feature.refresh()
+    expect(rBrand.ok && rBrand.value.mounted).toBe(false)
+    if (rBrand.ok) {
+      expect(rBrand.value.missing).toContain('provider-brand')
+      expect(rBrand.value.missingReasons).toContain('provider-brand-mismatch')
+    }
+
+    const control = setup({ settings: fullSettings({ controlPlaneReady: false }) })
+    const rCtrl = await control.feature.refresh()
+    expect(rCtrl.ok && rCtrl.value.mounted).toBe(false)
+    if (rCtrl.ok) expect(rCtrl.value.missing).toContain('control-plane-ready')
+
+    const deploy = setup({ settings: fullSettings({ deploymentVerified: false }) })
+    const rDep = await deploy.feature.refresh()
+    expect(rDep.ok && rDep.value.mounted).toBe(false)
+    if (rDep.ok) expect(rDep.value.missing).toContain('deployment-verified')
+
+    const invalidManifest = setup({ manifest: { schemaVersion: 2 } })
+    const rMan = await invalidManifest.feature.refresh()
+    expect(rMan.ok && rMan.value.mounted).toBe(false)
+    if (rMan.ok) expect(rMan.value.missingReasons).toContain('deployment-invalid')
+  })
+
+  it('uses exact SSH allowlist membership and the allowlist is a suffix of the DSH list', () => {
+    expect(isSshReleaseSupported(RELEASE, SSH_RELEASES)).toBe(true)
+    expect(isSshReleaseSupported('0.2.2-rc.1', SSH_RELEASES)).toBe(true)
+    expect(isSshReleaseSupported('0.2.2-rc.0', SSH_RELEASES)).toBe(false)
+    expect(isSshReleaseSupported('0.2.3', SSH_RELEASES)).toBe(false)
+    expect(isSshReleaseSupported(undefined, SSH_RELEASES)).toBe(false)
+    expect(isSshSupportSuffix(SSH_RELEASES, DSH_RELEASES).ok).toBe(true)
+    expect(isSshSupportSuffix(['0.2.1-rc.1', '0.2.3-alpha.4'], DSH_RELEASES).ok).toBe(false)
+    expect(isSshSupportSuffix(SSH_RELEASES.slice(0, 1), DSH_RELEASES).ok).toBe(false)
+    // Root compat lists must remain a suffix relationship (test-only import).
+    expect(isSshSupportSuffix(SUPPORTED_SSH_RELEASES, SUPPORTED_DSH_RELEASES).ok).toBe(true)
+    expect(isSshReleaseSupported(SUPPORTED_DSH_RELEASES[0], SUPPORTED_SSH_RELEASES)).toBe(false)
+  })
+
+  it('fails closed without altering the local support verdict when SSH is absent', async () => {
+    const localBefore = [...SUPPORTED_DSH_RELEASES]
+    const absent = setup({ settings: fullSettings({ packages: [], sshRelease: 'none' }) })
+    const result = await absent.feature.refresh()
+    expect(result.ok && result.value.mounted).toBe(false)
+    expect(absent.feature.registeredTools()).toEqual([])
+    expect([...SUPPORTED_DSH_RELEASES]).toEqual(localBefore)
+  })
+})
+
+describe('manifest, path and tool argument strictness', () => {
+  it('parses a strict manifest and rejects unknown, client-authority and malformed fields', () => {
+    const valid = parseRemoteManifest(JSON.stringify(manifestRaw()))
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.value.configVersion).toBe('cfg-1')
+      expect(valid.value.environments).toHaveLength(2)
+      expect(valid.value.bindings[0]!.path).toBe('/srv/a')
+    }
+    expect(denialCode(parseRemoteManifest({ ...manifestRaw(), extra: true }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      bindings: [{ ...bindingA(), pin: 'SHA256:client' }],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      environments: [{ ...ENV_A, deployed: true }],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      environments: [{ ...ENV_A, connection: { host: '-oProxyCommand=x', port: 22 } }],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      environments: [{ ...ENV_A, platform: 'win32' }],
+    }))).toBe('windows-target-unsupported')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      environments: [{ ...ENV_A, helper: { sha256: 'nothex', protocol: 1 } }],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      bindings: [bindingA({ path: '/srv/../a' })],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      bindings: [bindingA({ transfers: [{ direction: 'export', peer: { environmentId: 'env-x', rootId: 'root-x' } }] })],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      bindings: [bindingA({ rootId: 'root-a' }), bindingA()],
+    }))).toBe('invalid-manifest')
+  })
+
+  it('rejects opt-ins without directoryListing or read and keeps the four flags independent', () => {
+    const valid = parseRemoteManifest(manifestRaw())
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      const binding = valid.value.bindings[0]!
+      expect(remoteFilesOptInsFor(binding, 'list').satisfied).toBe(true)
+      expect(remoteFilesOptInsFor(binding, 'preview').required).toEqual(['filePreview', 'directoryListing'])
+      expect(remoteFilesOptInsFor(binding, 'search').required).toEqual(['fileSearch', 'directoryListing'])
+      expect(remoteFilesOptInsFor(binding, 'download').required).toEqual(['fileDownload', 'directoryListing'])
+    }
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      bindings: [{ ...bindingA(), directoryListing: undefined, filePreview: 'stable-path' }],
+    }))).toBe('invalid-manifest')
+    expect(denialCode(parseRemoteManifest({
+      ...manifestRaw(),
+      bindings: [bindingA({ actions: ['write', 'exec'] })],
+    }))).toBe('invalid-manifest')
+    // Preview/listing declared but search/download omitted: those purposes are independently unsatisfied.
+    const previewOnly = parseRemoteManifest(manifestRaw({
+      bindings: [bindingA({ fileSearch: undefined, fileDownload: undefined })],
+    }))
+    expect(previewOnly.ok).toBe(true)
+    if (previewOnly.ok) {
+      const binding = previewOnly.value.bindings[0]!
+      expect(remoteFilesOptInsFor(binding, 'preview').satisfied).toBe(true)
+      expect(remoteFilesOptInsFor(binding, 'search').satisfied).toBe(false)
+      expect(remoteFilesOptInsFor(binding, 'download').satisfied).toBe(false)
+      expect(remoteFilesOptInsFor(binding, 'search').missing).toEqual(['fileSearch'])
+      expect(remoteFilesOptInsFor(binding, 'download').missing).toEqual(['fileDownload'])
+    }
+  })
+
+  it('validates normalized remote paths independently of platform paths', () => {
+    expect(validateRemotePath('/srv/app').ok).toBe(true)
+    expect(validateRemotePath('/').ok).toBe(true)
+    expect(validateRemotePath('/srv/app/').ok).toBe(false)
+    expect(validateRemotePath('/srv//app').ok).toBe(false)
+    expect(validateRemotePath('/srv/../app').ok).toBe(false)
+    expect(validateRemotePath('srv/app').ok).toBe(false)
+    expect(validateRemotePath('/srv/app\0x').ok).toBe(false)
+    expect(validateRemotePath('nested/file.txt', 'relative').ok).toBe(true)
+    expect(validateRemotePath('../escape', 'relative').ok).toBe(false)
+    expect(validateRemotePath('/absolute', 'relative').ok).toBe(false)
+    expect(validateRemotePath('nested/', 'relative').ok).toBe(false)
+    expect(validateRemotePath('nested/./file', 'relative').ok).toBe(false)
+    expect(validateRemotePath('', 'relative').ok).toBe(false)
+  })
+
+  it('parses remote_copy and remote_bash arguments strictly', () => {
+    const copy = parseRemoteToolArguments('remote_copy', {
+      from: { rootId: 'primary', relativePath: 'dist/app.tar' },
+      to: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'in/app.tar' },
+    })
+    expect(copy.ok).toBe(true)
+    if (copy.ok && copy.value.tool === 'remote_copy') {
+      expect(copy.value.value.from.environmentId).toBe('local')
+      expect(copy.value.value.to.environmentId).toBe('env-a')
+    }
+    expect(denialCode(parseRemoteToolArguments('remote_copy', {
+      from: { rootId: 'primary', relativePath: 'a' },
+      to: { environmentId: '', rootId: 'root-a', relativePath: 'b' },
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_copy', {
+      from: { rootId: 'primary', relativePath: '../escape' },
+      to: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'b' },
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_copy', {
+      from: { rootId: 'primary', relativePath: 'a' },
+      to: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'b' },
+      extra: true,
+    }))).toBe('invalid-arguments')
+
+    const bash = parseRemoteToolArguments('remote_bash', {
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      command: 'printf hello',
+      timeoutMs: 500,
+    })
+    expect(bash.ok).toBe(true)
+    if (bash.ok && bash.value.tool === 'remote_bash') {
+      expect(bash.value.value.cwdRelative).toBe('')
+      expect(bash.value.value.timeoutMs).toBe(500)
+    }
+    const argv = parseRemoteToolArguments('remote_bash', {
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/echo', 'hi'],
+      cwdRelative: 'sub',
+      timeoutMs: 100,
+      maxOutputBytes: 1024,
+    })
+    expect(argv.ok).toBe(true)
+    expect(denialCode(parseRemoteToolArguments('remote_bash', {
+      environmentId: 'local',
+      rootId: 'primary',
+      command: 'x',
+      timeoutMs: 100,
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_bash', {
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      command: 'x',
+      argv: ['y'],
+      timeoutMs: 100,
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_bash', {
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      command: 'x',
+      timeoutMs: 0,
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_bash', {
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      command: 'x',
+      cwdRelative: '/abs',
+      timeoutMs: 100,
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_bash', {
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      command: 'x',
+      timeoutMs: 100,
+      unknown: 1,
+    }))).toBe('invalid-arguments')
+    expect(denialCode(parseRemoteToolArguments('remote_unknown', {}))).toBe('tool-not-found')
+  })
+
+  it('rejects unprotected and client-authority management requests', () => {
+    const base = { host: 'host-a.example', port: 22 }
+    const scan = parseRemoteManagementRequest('hostKey.scan', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      ...base,
+    })
+    expect(scan.ok).toBe(true)
+    expect(denialCode(parseRemoteManagementRequest('hostKey.scan', { ...base }))).toBe('unprotected-channel')
+    expect(denialCode(parseRemoteManagementRequest('hostKey.scan', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: false,
+      ...base,
+    }))).toBe('unprotected-channel')
+    expect(denialCode(parseRemoteManagementRequest('hostKey.scan', {
+      channel: 'panel',
+      protected: true,
+      ...base,
+    }))).toBe('unprotected-channel')
+    expect(denialCode(parseRemoteManagementRequest('hostKey.scan', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      ...base,
+      hostKey: 'known_hosts raw line',
+    }))).toBe('client-authority-rejected')
+    expect(denialCode(parseRemoteManagementRequest('hostKey.save', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      ...base,
+      confirmed: true,
+      selected: 'ssh-ed25519 AAAA',
+    }))).toBe('client-authority-rejected')
+    expect(denialCode(parseRemoteManagementRequest('hostKey.save', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      ...base,
+      confirmed: true,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY },
+      pin: 'client-pin',
+    }))).toBe('client-authority-rejected')
+    expect(denialCode(parseRemoteManagementRequest('connection.save', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      connection: {
+        environmentId: 'env-a',
+        host: 'host-a.example',
+        port: 22,
+        user: 'alice',
+        platform: 'linux',
+        hostKeyFingerprint: HOST_KEY,
+        credentialRef: 'cred-a',
+        privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----',
+        deployed: true,
+      },
+    }))).toBe('client-authority-rejected')
+    expect(denialCode(parseRemoteManagementRequest('connection.save', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      connection: {
+        environmentId: 'env-a',
+        host: 'host-a.example',
+        port: 22,
+        user: 'alice',
+        platform: 'win32',
+        hostKeyFingerprint: HOST_KEY,
+        credentialRef: 'cred-a',
+      },
+    }))).toBe('windows-target-unsupported')
+    expect(denialCode(parseRemoteManagementRequest('unknown.op', {}))).toBe('invalid-request')
+  })
+})
+
+describe('host key scan and save management', () => {
+  it('validates host and port before calling the scan port and rejects injections', async () => {
+    const ctx = await mountedSetup()
+    for (const badHost of ['-oProxyCommand=id', 'host name', 'host;rm -rf', 'host`id`', '', 'host\n']) {
+      const result = await ctx.feature.scanHostKeys({ host: badHost, port: 22 })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('host-key-scan-rejected')
+    }
+    for (const badPort of [0, 65_536, 22.5, Number.NaN]) {
+      const result = await ctx.feature.scanHostKeys({ host: 'host-a.example', port: badPort as never })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('host-key-scan-rejected')
+    }
+    expect(ctx.hostKeys.calls.scan).toHaveLength(0)
+    const okScan = await ctx.feature.scanHostKeys({ host: 'host-a.example', port: 22 })
+    expect(okScan.ok && okScan.value).toEqual([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+    expect(ctx.hostKeys.calls.scan).toHaveLength(1)
+    expect(ctx.store.updates).toBe(0)
+    expect(ctx.feature.mountDecision().mounted).toBe(true)
+  })
+
+  it('rejects scan lists over 16 as a whole and never returns raw fields', async () => {
+    const ctx = await mountedSetup()
+    ctx.hostKeys.setScanResult(async () => ok(Array.from({ length: REMOTE_HOST_KEY_SCAN_LIMIT + 1 }, (_, index) => ({
+      type: 'ssh-ed25519',
+      fingerprint: `SHA256:${String.fromCharCode(65 + (index % 26)).repeat(43)}`,
+    })) as readonly RemoteHostKeyCandidate[]))
+    const over = await ctx.feature.scanHostKeys({ host: 'host-a.example', port: 22 })
+    expect(over.ok).toBe(false)
+    if (!over.ok) expect(over.error.code).toBe('host-key-scan-limit')
+    expect(over.ok ? over.value : []).toEqual([])
+
+    ctx.hostKeys.setScanResult(async () => ok([
+      { type: 'ssh-ed25519', fingerprint: HOST_KEY, rawLine: 'host ssh-ed25519 AAAA', hostKey: 'secret' } as never,
+    ]))
+    const extra = await ctx.feature.scanHostKeys({ host: 'host-a.example', port: 22 })
+    // Unknown candidate fields are stripped only if they stay parseable? Candidate must be {type,fingerprint} only.
+    expect(extra.ok).toBe(true)
+    if (extra.ok) expect(extra.value).toEqual([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }])
+
+    ctx.hostKeys.setScanResult(async () => ok([]))
+    const empty = await ctx.feature.scanHostKeys({ host: 'host-a.example', port: 22 })
+    expect(empty.ok).toBe(false)
+    if (!empty.ok) expect(empty.error.code).toBe('host-key-scan-rejected')
+
+    ctx.hostKeys.setScanResult(async () => ({ ok: false, error: { code: 'custom-raw', message: 'raw ssh stderr secret' } }))
+    const failed = await ctx.feature.scanHostKeys({ host: 'host-a.example', port: 22 })
+    expect(failed.ok).toBe(false)
+    if (!failed.ok) {
+      expect(failed.error.message).not.toContain('raw ssh')
+      expect(failed.error.message).not.toContain('secret')
+    }
+  })
+
+  it('requires explicit confirmation and one parsed candidate before saving', async () => {
+    const ctx = await mountedSetup()
+    const unconfirmed = await ctx.feature.saveHostKey({
+      host: 'host-a.example',
+      port: 22,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY },
+      confirmed: false,
+    })
+    expect(unconfirmed.ok).toBe(false)
+    if (!unconfirmed.ok) expect(unconfirmed.error.code).toBe('confirmation-required')
+    const rawSelected = await ctx.feature.saveHostKey({
+      host: 'host-a.example',
+      port: 22,
+      selected: 'ssh-ed25519 AAAA raw line' as never,
+      confirmed: true,
+    })
+    expect(rawSelected.ok).toBe(false)
+    if (!rawSelected.ok) expect(rawSelected.error.code).toBe('client-authority-rejected')
+    const extraSelected = await ctx.feature.saveHostKey({
+      host: 'host-a.example',
+      port: 22,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY, rawLine: 'x' } as never,
+      confirmed: true,
+    })
+    expect(extraSelected.ok).toBe(false)
+    expect(ctx.hostKeys.calls.save).toHaveLength(0)
+    expect(ctx.store.updates).toBe(0)
+  })
+
+  it('rejects host-key mismatch before rewrite and is idempotent on re-save', async () => {
+    const ctx = await mountedSetup()
+    // Existing known_hosts pin resolves a different key than the selected candidate.
+    ctx.hostKeys.setPin('host-a.example', 22, `pin:${HOST_KEY_B}`, [{ type: 'ssh-ed25519', fingerprint: HOST_KEY_B }])
+    const before = ctx.store.updates
+    const mismatch = await ctx.feature.saveHostKey({
+      host: 'host-a.example',
+      port: 22,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY },
+      confirmed: true,
+    })
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) expect(mismatch.error.code).toBe('host-key-mismatch')
+    expect(ctx.hostKeys.calls.save).toHaveLength(0)
+    expect(ctx.store.updates).toBe(before)
+
+    // No existing pin: writes once after confirmation, then re-save is idempotent.
+    ctx.hostKeys.setPin('host-a.example', 22, undefined)
+    const saved = await ctx.feature.saveHostKey({
+      host: 'host-a.example',
+      port: 22,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY },
+      confirmed: true,
+    })
+    expect(saved.ok).toBe(true)
+    const savesAfter = ctx.hostKeys.calls.save.length
+    const updatesAfter = ctx.store.updates
+    const again = await ctx.feature.saveHostKey({
+      host: 'host-a.example',
+      port: 22,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY },
+      confirmed: true,
+    })
+    expect(again.ok).toBe(true)
+    if (saved.ok && again.ok) {
+      expect(again.value.digest).toBe(saved.value.digest)
+      expect(again.value.fingerprint).toBe(saved.value.fingerprint)
+    }
+    expect(ctx.hostKeys.calls.save.length).toBe(savesAfter)
+    expect(ctx.store.updates).toBe(updatesAfter)
+  })
+
+  it('manage dispatches protected host key operations and rejects unprotected ones', async () => {
+    const ctx = await mountedSetup()
+    const denied = await ctx.feature.manage('hostKey.scan', { host: 'host-a.example', port: 22 })
+    expect(denied.ok).toBe(false)
+    if (!denied.ok) expect(denied.error.code).toBe('unprotected-channel')
+    const scanned = await ctx.feature.manage('hostKey.scan', {
+      channel: '/multi-root-workspace-ssh-settings',
+      protected: true,
+      host: 'host-a.example',
+      port: 22,
+    })
+    expect(scanned.ok).toBe(true)
+  })
+})
+
+describe('bindings and independent files authorization', () => {
+  it('rejects out-of-root paths before admission or transport and requires manifest bindings', async () => {
+    const ctx = await mountedSetup()
+    const wrongPath = await ctx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      path: '/srv/other',
+      actions: ['read'],
+      optIns: {},
+    })
+    expect(wrongPath.ok).toBe(false)
+    if (!wrongPath.ok) expect(wrongPath.error.code).toBe('invalid-path')
+    expect(ctx.baseGate.state.admissions).toHaveLength(0)
+    expect(ctx.baseGate.state.bodyCalls).toBe(0)
+    expect(ctx.transport.calls.open).toHaveLength(0)
+
+    const traversal = await ctx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      path: '/srv/a/../b',
+      actions: ['read'],
+      optIns: {},
+    })
+    expect(traversal.ok).toBe(false)
+    const unknownRoot = await ctx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-missing',
+      path: '/srv/a',
+      actions: ['read'],
+      optIns: {},
+    })
+    expect(unknownRoot.ok).toBe(false)
+    if (!unknownRoot.ok) expect(unknownRoot.error.code).toBe('endpoint-not-registered')
+    expect(ctx.baseGate.state.admissions).toHaveLength(0)
+
+    const undeclaredOptIn = await ctx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      path: '/srv/a',
+      actions: ['read'],
+      optIns: { filePreview: 'stable-path' },
+    })
+    expect(undeclaredOptIn.ok).toBe(false)
+    if (!undeclaredOptIn.ok) expect(undeclaredOptIn.error.code).toBe('invalid-arguments')
+    expect(ctx.baseGate.state.admissions).toHaveLength(0)
+  })
+
+  it('rejects a host-key mismatch before connect and defaults to withheld when unprovable', async () => {
+    const mismatchCtx = await mountedSetup()
+    mismatchCtx.hostKeys.setPin('host-a.example', 22, `pin:${HOST_KEY_B}`, [{ type: 'ssh-ed25519', fingerprint: HOST_KEY_B }])
+    const mismatch = await mismatchCtx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      path: '/srv/a',
+      actions: ['read'],
+      optIns: {},
+    })
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) expect(mismatch.error.code).toBe('host-key-mismatch')
+    expect(mismatchCtx.transport.calls.open).toHaveLength(0)
+    expect(mismatchCtx.store.state.grants).toHaveLength(0)
+
+    const withheldCtx = await mountedSetup()
+    withheldCtx.hostKeys.setPin('host-a.example', 22, undefined)
+    const withheld = await withheldCtx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      path: '/srv/a',
+      actions: ['read'],
+      optIns: {},
+    })
+    expect(withheld.ok).toBe(true)
+    if (withheld.ok) {
+      expect(withheld.value.state).toBe('withheld')
+      expect(withheld.value.verifiedTarget).toBeNull()
+      expect(withheld.value.reason).toBe('host-identity-unverifiable')
+    }
+    expect(withheldCtx.transport.calls.open).toHaveLength(0)
+    const auth = await withheldCtx.feature.filesAuthorization.authorize({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      purpose: 'list',
+      budget: featureBudget(),
+    })
+    expect(auth.ok).toBe(false)
+    if (!auth.ok) expect(auth.error.code).toBe('endpoint-withheld')
+  })
+
+  it('records a verified binding grant separately without creating local writable roots', async () => {
+    const ctx = await mountedSetup()
+    const scopeBefore = JSON.stringify(ctx.scope)
+    const grant = await bindA(ctx)
+    expect(grant.state).toBe('registered')
+    expect(grant.verifiedTarget).toEqual({ kind: 'path', value: '/srv/a' })
+    expect(grant.incarnation).toBeTruthy()
+    expect(grant.digest).toMatch(/^[0-9a-f]{64}$/)
+    expect(ctx.store.state.grants).toHaveLength(1)
+    expect(ctx.store.state.grants[0]!.digest).toBe(grant.digest)
+    expect(JSON.stringify(ctx.scope)).toBe(scopeBefore)
+    expect(ctx.scope.writableRoots).toEqual([])
+    expect(ctx.transport.calls.open).toHaveLength(1)
+    expect(ctx.transport.calls.close).toBe(1)
+    expect(ctx.transport.disposedHandles).toBe(1)
+
+    const probe = await ctx.feature.filesAuthorization.probe({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+    })
+    expect(probe.ok && probe.value.verified).toBe(true)
+    if (probe.ok) {
+      expect(probe.value.optIns.list.satisfied).toBe(true)
+      expect(probe.value.optIns.preview.required).toEqual(['filePreview', 'directoryListing'])
+    }
+    const listed = await ctx.feature.filesAuthorization.listBindings({ origin: ORIGIN })
+    expect(listed.ok && listed.value).toHaveLength(1)
+    expect(ctx.transport.calls.open).toHaveLength(1)
+
+    const revoked = await ctx.feature.revokeBinding({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a' })
+    expect(revoked.ok && revoked.value.state).toBe('revoked')
+    expect(ctx.store.state.grants[0]!.state).toBe('revoked')
+    const afterRevoke = await ctx.feature.filesAuthorization.authorize({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      purpose: 'list',
+      budget: featureBudget(),
+    })
+    expect(afterRevoke.ok).toBe(false)
+    if (!afterRevoke.ok) expect(afterRevoke.error.code).toBe('endpoint-revoked')
+  })
+
+  it('authorizes each files purpose only with its independent opt-ins and endpoint capability', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx, { optIns: { directoryListing: 'stable-path' } })
+    const auth = (purpose: 'list' | 'preview' | 'search' | 'download', budget = featureBudget()) =>
+      ctx.feature.filesAuthorization.authorize({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', purpose, budget })
+
+    const list = await auth('list')
+    expect(list.ok).toBe(true)
+    const capsBefore = ctx.transport.calls.capabilities
+    const preview = await auth('preview')
+    expect(preview.ok).toBe(false)
+    if (!preview.ok) expect(preview.error.code).toBe('capability-missing')
+    const search = await auth('search')
+    expect(search.ok).toBe(false)
+    if (!search.ok) expect(search.error.code).toBe('capability-missing')
+    const download = await auth('download')
+    expect(download.ok).toBe(false)
+    if (!download.ok) expect(download.error.code).toBe('capability-missing')
+    // Missing opt-ins fail before any transport capability call.
+    expect(ctx.transport.calls.capabilities).toBe(capsBefore)
+
+    // Bind with listing + preview only: search/download remain independent.
+    const previewCtx = await mountedSetup()
+    await bindA(previewCtx, { optIns: { directoryListing: 'stable-path', filePreview: 'stable-path' } })
+    const previewOk = await previewCtx.feature.filesAuthorization.authorize({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', purpose: 'preview', budget: featureBudget(),
+    })
+    expect(previewOk.ok).toBe(true)
+    if (previewOk.ok) expect(previewOk.value.requiredOptIns).toEqual(['filePreview', 'directoryListing'])
+    const searchStill = await previewCtx.feature.filesAuthorization.authorize({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', purpose: 'search', budget: featureBudget(),
+    })
+    expect(searchStill.ok).toBe(false)
+    if (!searchStill.ok) expect(searchStill.error.code).toBe('capability-missing')
+
+    // Full bindings with a transport that omits search/download capabilities.
+    const capCtx = setup({
+      transport: createTransport({
+        capabilities: async () => ok({ ...defaultCapabilities(), 'sftp-search-v1': false, 'sftp-download-v1': false }),
+      }),
+    })
+    const refreshed = await capCtx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    const fullCtx = { ...capCtx }
+    const grant = await fullCtx.feature.bindRoot({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path',
+        filePreview: 'stable-path',
+        fileSearch: 'stable-path',
+        fileDownload: 'stable-path',
+      },
+    })
+    expect(grant.ok).toBe(true)
+    const noSearch = await fullCtx.feature.filesAuthorization.authorize({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', purpose: 'search', budget: featureBudget(),
+    })
+    expect(noSearch.ok).toBe(false)
+    if (!noSearch.ok) expect(noSearch.error.code).toBe('capability-missing')
+    const noDownload = await fullCtx.feature.filesAuthorization.authorize({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', purpose: 'download', budget: featureBudget(),
+    })
+    expect(noDownload.ok).toBe(false)
+    if (!noDownload.ok) expect(noDownload.error.code).toBe('capability-missing')
+  })
+
+  it('rejects files authorization without read action or a registered binding', async () => {
+    const ctx = await mountedSetup()
+    const missing = await ctx.feature.filesAuthorization.authorize({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      purpose: 'list',
+      budget: featureBudget(),
+    })
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.error.code).toBe('endpoint-not-registered')
+    await bindA(ctx, { actions: ['write'], optIns: {} })
+    const noRead = await ctx.feature.filesAuthorization.authorize({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      purpose: 'list',
+      budget: featureBudget(),
+    })
+    expect(noRead.ok).toBe(false)
+    if (!noRead.ok) expect(noRead.error.code).toBe('action-not-allowed')
+    expect(ctx.transport.calls.capabilities).toBe(0)
+  })
+})
+
+describe('authorization metadata leases', () => {
+  it('resolves changed on bind, revoke and host-key updates without transport calls', async () => {
+    const ctx = await mountedSetup()
+    const wait = (environmentId?: string, rootId?: string, leaseMs?: number) =>
+      ctx.feature.waitForAuthorizationChange({
+        origin: ORIGIN,
+        ...(environmentId === undefined ? {} : { environmentId }),
+        ...(rootId === undefined ? {} : { rootId }),
+        budget: featureBudget(2000),
+        ...(leaseMs === undefined ? {} : { leaseMs }),
+      })
+
+    const boundWait = wait('env-a', 'root-a')
+    await bindA(ctx)
+    const bound = await boundWait
+    expect(bound.ok && bound.value.changed).toBe(true)
+    expect(ctx.transport.calls.open).toHaveLength(1)
+    expect(ctx.transport.calls.capabilities).toBe(0)
+
+    const revokeWait = wait('env-a', 'root-a')
+    await ctx.feature.revokeBinding({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a' })
+    const revoked = await revokeWait
+    expect(revoked.ok && revoked.value.changed).toBe(true)
+    expect(ctx.transport.calls.open).toHaveLength(1)
+    expect(ctx.transport.calls.capabilities).toBe(0)
+
+    const hostKeyWait = wait()
+    const callsBeforeHostKeyWait = ctx.transport.calls.open.length + ctx.transport.calls.capabilities
+    const saved = await ctx.feature.saveHostKey({
+      host: 'host-c.example',
+      port: 22,
+      selected: { type: 'ssh-ed25519', fingerprint: HOST_KEY },
+      confirmed: true,
+    })
+    expect(saved.ok).toBe(true)
+    const hostChanged = await hostKeyWait
+    expect(hostChanged.ok && hostChanged.value.changed).toBe(true)
+    expect(ctx.transport.calls.open.length + ctx.transport.calls.capabilities).toBe(callsBeforeHostKeyWait)
+  })
+
+  it('resolves unchanged on lease TTL and cleans cancelled waiters', async () => {
+    const ctx = await mountedSetup()
+    const start = Date.now()
+    const ttl = await ctx.feature.waitForAuthorizationChange({
+      origin: ORIGIN,
+      budget: featureBudget(2000),
+      leaseMs: 15,
+    })
+    expect(ttl.ok && ttl.value.changed).toBe(false)
+    expect(Date.now() - start).toBeGreaterThanOrEqual(10)
+    expect(ctx.transport.calls.open).toHaveLength(0)
+
+    const controller = new AbortController()
+    const cancelledBudget = { signal: controller.signal, deadlineMonoMs: featureBudget(5000).deadlineMonoMs }
+    const cancelledWait = ctx.feature.waitForAuthorizationChange({
+      origin: ORIGIN,
+      budget: cancelledBudget,
+      leaseMs: 10_000,
+    })
+    controller.abort()
+    const cancelled = await cancelledWait
+    expect(cancelled.ok).toBe(false)
+    if (!cancelled.ok) expect(cancelled.error.code).toBe('cancelled')
+  })
+
+  it('bounds concurrent leases at 16 and frees slots on cancellation', async () => {
+    const ctx = await mountedSetup()
+    const baseDeadline = featureBudget(10_000).deadlineMonoMs
+    const controllers: AbortController[] = []
+    const pending: Array<ReturnType<typeof ctx.feature.waitForAuthorizationChange>> = []
+    for (let index = 0; index < REMOTE_LIMITS.authLeaseConcurrent; index += 1) {
+      const controller = new AbortController()
+      controllers.push(controller)
+      pending.push(ctx.feature.waitForAuthorizationChange({
+        origin: ORIGIN,
+        budget: { signal: controller.signal, deadlineMonoMs: baseDeadline },
+        leaseMs: 10_000,
+      }))
+    }
+    const seventeenth = await ctx.feature.waitForAuthorizationChange({
+      origin: ORIGIN,
+      budget: featureBudget(10_000),
+      leaseMs: 10_000,
+    })
+    expect(seventeenth.ok).toBe(false)
+    if (!seventeenth.ok) expect(seventeenth.error.code).toBe('resource-budget')
+
+    controllers[0]!.abort()
+    const first = await pending[0]!
+    expect(first.ok).toBe(false)
+    if (!first.ok) expect(first.error.code).toBe('cancelled')
+    const freedController = new AbortController()
+    const freed = ctx.feature.waitForAuthorizationChange({
+      origin: ORIGIN,
+      budget: { signal: freedController.signal, deadlineMonoMs: baseDeadline },
+      leaseMs: 10_000,
+    })
+    const overflowing = await ctx.feature.waitForAuthorizationChange({
+      origin: ORIGIN,
+      budget: featureBudget(10_000),
+      leaseMs: 10_000,
+    })
+    expect(overflowing.ok).toBe(false)
+    if (!overflowing.ok) expect(overflowing.error.code).toBe('resource-budget')
+    freedController.abort()
+    const freedResult = await freed
+    expect(freedResult.ok).toBe(false)
+    for (const controller of controllers.slice(1)) controller.abort()
+    for (const entry of pending.slice(1)) await entry
+  })
+})
+
+function countingLocalIo(options: {
+  stat?: (rootId: string, relativePath: string) => ReturnType<typeof ok<{ kind: 'file' | 'dir' | 'absent'; size: ReturnType<typeof asU64> }>>
+  readBytes?: Uint8Array
+  publishResult?: (digest: string) => { ok: true; value: never } | { ok: false; error: { code: string; message: string } }
+  onPull?: () => void
+} = {}) {
+  const calls = { stat: 0, readStream: 0, writeNoReplace: 0, write: 0, publish: 0, dispose: 0, cleanup: 0 }
+  const readBytes = options.readBytes ?? bytesOf('hello')
+  const port: RemoteLocalIoPort = {
+    async stat(_rootId, relativePath) {
+      calls.stat += 1
+      if (options.stat !== undefined) return options.stat(_rootId, relativePath)
+      if (relativePath.includes('dest')) return ok({ kind: 'absent', size: asU64('0') })
+      return ok({ kind: 'file', size: asU64(String(readBytes.length)) })
+    },
+    async readStream() {
+      calls.readStream += 1
+      return ok({
+        size: asU64(String(readBytes.length)),
+        async pull(offset, limit) {
+          options.onPull?.()
+          const start = Number(offset)
+          if (start >= readBytes.length) return ok(new Uint8Array(0))
+          return ok(readBytes.slice(start, start + Math.max(1, limit)))
+        },
+        async dispose() { calls.dispose += 1 },
+      })
+    },
+    async writeNoReplace() {
+      calls.writeNoReplace += 1
+      return ok({
+        async write() { calls.write += 1; return ok(true) },
+        async publishNew(digest) {
+          calls.publish += 1
+          if (options.publishResult !== undefined) return options.publishResult(String(digest)) as never
+          return ok(digest)
+        },
+        async dispose() { calls.dispose += 1; calls.cleanup += 1 },
+      })
+    },
+  }
+  return { port, calls }
+}
+
+describe('staged no-overwrite copy', () => {
+  it('rejects local-to-local and read-only destinations before any transport', async () => {
+    const ctx = await mountedSetup()
+    const localLocal = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'local', rootId: 'primary', relativePath: 'a.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'b.txt' },
+    })
+    expect(localLocal.ok && localLocal.value.status).toBe('denied')
+    if (localLocal.ok) expect(localLocal.value.code).toBe('direction-unsupported')
+    expect(ctx.transport.calls.open).toHaveLength(0)
+
+    await bindA(ctx)
+    const opensAfterBind = ctx.transport.calls.open.length
+    const readonly = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'local-ro', relativePath: 'out.txt' },
+    })
+    expect(readonly.ok && readonly.value.status).toBe('denied')
+    if (readonly.ok) expect(readonly.value.code).toBe('destination-read-only')
+    expect(ctx.transport.calls.open).toHaveLength(opensAfterBind)
+    expect(ctx.transport.calls.stage).toBe(0)
+  })
+
+  it('rejects missing no-overwrite capability and destination-exists before content transfer', async () => {
+    const noOverwriteTransport = createTransport({
+      capabilities: async () => ok({ ...defaultCapabilities(), publishNew: false }),
+    })
+    const ctx = setup({ transport: noOverwriteTransport })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    const bindA1 = await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a', actions: ['read', 'write'], optIns: {},
+    })
+    const bindB1 = await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-b', rootId: 'root-b', path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })
+    expect(bindA1.ok && bindB1.ok).toBe(true)
+    const missingCapability = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'dest.txt' },
+    })
+    expect(missingCapability.ok && missingCapability.value.status).toBe('denied')
+    if (missingCapability.ok) expect(missingCapability.value.code).toBe('no-overwrite-missing')
+    expect(noOverwriteTransport.calls.read).toBe(0)
+    expect(noOverwriteTransport.calls.stage).toBe(0)
+
+    const existingTransport = createTransport({
+      stat: async (environmentId, path) => {
+        if (environmentId === 'env-a') return ok({ kind: 'file', size: asU64('5') })
+        if (path.includes('exists')) return ok({ kind: 'file', size: asU64('3') })
+        return ok({ kind: 'absent', size: asU64('0') })
+      },
+    })
+    const existingCtx = setup({ transport: existingTransport })
+    const r2 = await existingCtx.feature.refresh()
+    expect(r2.ok && r2.value.mounted).toBe(true)
+    expect((await existingCtx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a', actions: ['read'], optIns: {},
+    })).ok).toBe(true)
+    expect((await existingCtx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-b', rootId: 'root-b', path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })).ok).toBe(true)
+    const exists = await existingCtx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'exists.txt' },
+    })
+    expect(exists.ok && exists.value.status).toBe('denied')
+    if (exists.ok) expect(exists.value.code).toBe('destination-exists')
+    expect(existingTransport.calls.read).toBe(0)
+    expect(existingTransport.calls.stage).toBe(0)
+    expect(existingTransport.calls.publish).toBe(0)
+  })
+
+  it('rejects a source larger than the transfer budget before reading bytes', async () => {
+    const big = manifestRaw({
+      environments: [{ ...ENV_A, transfer: { maxBytes: 3, timeoutMs: 5_000 } }, ENV_B],
+    })
+    const transport = createTransport({
+      stat: async () => ok({ kind: 'file', size: asU64('5') }),
+    })
+    const ctx = setup({ manifest: big, transport })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    expect((await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a', actions: ['read'], optIns: {},
+    })).ok).toBe(true)
+    expect((await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-b', rootId: 'root-b', path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })).ok).toBe(true)
+    const result = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'big.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'dest.txt' },
+    })
+    expect(result.ok && result.value.status).toBe('denied')
+    if (result.ok) expect(result.value.code).toBe('copy-too-large')
+    expect(transport.calls.read).toBe(0)
+    expect(transport.calls.stage).toBe(0)
+  })
+
+  it('commits a verified remote copy and cleans up both endpoints', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx)
+    expect((await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-b', rootId: 'root-b', path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })).ok).toBe(true)
+    const result = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'dest.txt' },
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value.status).toBe('committed')
+      expect(result.value.code).toBe('ok')
+      expect(result.value.bytes).toBe(5)
+      expect(result.value.sha256).toBe(digestBytes(bytesOf('hello')))
+      expect(result.value.digest).toBe(digestBytes(bytesOf('hello')))
+      expect(result.value.cleanup).toBe('done')
+    }
+    expect(ctx.transport.calls.read).toBe(1)
+    expect(ctx.transport.calls.stage).toBe(1)
+    expect(ctx.transport.calls.publish).toBe(1)
+    expect(ctx.transport.calls.open).toHaveLength(4) // 2 bind probes + 2 copy handles
+    expect(ctx.transport.disposedHandles).toBe(ctx.transport.calls.open.length)
+    expect(ctx.baseGate.state.admissions.map(entry => entry.operation).filter(operation => operation.startsWith('remote_copy'))).toEqual(['remote_copy', 'remote_copy.publish'])
+  })
+
+  it('revalidates the gate before publish and denies without publishing when revoked mid-copy', async () => {
+    const scope = featureScope({ origin: ORIGIN })
+    const baseGate = createTestFeatureGate(scope)
+    let hook: ((request: { operation: string }) => Promise<void>) | undefined
+    const gate: FeatureGate = {
+      probe: origin => baseGate.probe(origin),
+      run: async (request, budget, body) => {
+        if (hook !== undefined) await hook(request)
+        return await baseGate.run(request, budget, body)
+      },
+    }
+    const local = countingLocalIo()
+    const ctx = setup({ gate, scope, localIo: local.port })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    await bindA(ctx)
+    const featureRef = ctx.feature
+    hook = async request => {
+      if (request.operation === 'remote_copy.publish') {
+        hook = undefined
+        await featureRef.revokeBinding({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a' })
+      }
+    }
+    const result = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value.status).toBe('denied')
+      expect(result.value.code).toBe('endpoint-revoked')
+      expect(result.value.cleanup).toBe('done')
+    }
+    expect(ctx.transport.calls.publish).toBe(0)
+    expect(local.calls.publish).toBe(0)
+    expect(local.calls.cleanup).toBeGreaterThan(0)
+  })
+
+  it('rechecks cancellation before publish, cleans staging, and never commits', async () => {
+    const controller = new AbortController()
+    const transport = createTransport({
+      read: async () => ok({
+        async pull() {
+          controller.abort()
+          return ok(bytesOf('hello'))
+        },
+        async finish() { return ok({ size: asU64('5'), sha256: digestBytes(bytesOf('hello')) }) },
+        async dispose() {},
+      }),
+    })
+    const local = countingLocalIo()
+    const ctx = setup({ transport, localIo: local.port })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    await bindA(ctx)
+    const budget = { signal: controller.signal, deadlineMonoMs: performance.now() + 5_000 }
+    const result = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+      budget,
+    })
+    expect(result.ok && result.value.status).toBe('denied')
+    if (result.ok) {
+      expect(result.value.code).toBe('cancelled')
+      expect(result.value.cleanup).toBe('done')
+    }
+    expect(local.calls.publish).toBe(0)
+    expect(local.calls.cleanup).toBeGreaterThan(0)
+  })
+
+  it('distinguishes publish denial from unknown outcome and verifies destination digest', async () => {
+    const deniedIo = countingLocalIo({ publishResult: () => ({ ok: false, error: { code: 'destination-exists', message: 'raw' } }) })
+    const ctx = setup({ localIo: deniedIo.port })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    await bindA(ctx)
+    const denied = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(denied.ok && denied.value.status).toBe('denied')
+    if (denied.ok) {
+      expect(denied.value.code).toBe('destination-exists')
+      expect(denied.value.cleanup).toBe('done')
+    }
+
+    const unknownIo = countingLocalIo({ publishResult: () => ({ ok: false, error: { code: 'connection-lost', message: 'raw ssh failure' } }) })
+    const ctx2 = setup({ localIo: unknownIo.port })
+    await ctx2.feature.refresh()
+    await bindA(ctx2)
+    const unknown = await ctx2.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(unknown.ok && unknown.value.status).toBe('outcome-unknown')
+    if (unknown.ok) {
+      expect(unknown.value.code).toBe('outcome-unknown')
+      expect(unknown.value.reconcileId).toBeTruthy()
+      expect(unknown.value.message).not.toContain('raw ssh')
+    }
+    expect(unknownIo.calls.publish).toBe(1)
+
+    const corruptIo = countingLocalIo({ publishResult: () => ({ ok: true, value: `0${'0'.repeat(63)}` as never }) })
+    const ctx3 = setup({ localIo: corruptIo.port })
+    await ctx3.feature.refresh()
+    await bindA(ctx3)
+    const corrupt = await ctx3.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(corrupt.ok && corrupt.value.status).toBe('outcome-unknown')
+    if (corrupt.ok) {
+      expect(corrupt.value.code).toBe('verification-failed')
+      expect(corrupt.value.reconcileId).toBeTruthy()
+    }
+  })
+
+  it('enforces the copy concurrency bound before admission', async () => {
+    let releasePull: (() => void) | undefined
+    const pullStarted = new Promise<void>(resolve => {
+      releasePull = resolve
+    })
+    const controller = new AbortController()
+    const blockingRead = createTransport({
+      read: async () => ok({
+        async pull(_offset) {
+          releasePull?.()
+          await new Promise<void>(resolve => {
+            const check = () => {
+              if (controller.signal.aborted) resolve()
+              else setTimeout(check, 5)
+            }
+            check()
+          })
+          return ok(new Uint8Array(0))
+        },
+        async finish() { return ok({ size: asU64('0'), sha256: digestBytes(new Uint8Array(0)) }) },
+        async dispose() {},
+      }),
+    })
+    const local = countingLocalIo()
+    const ctx = setup({ transport: blockingRead, localIo: local.port, copyConcurrency: 1 })
+    await ctx.feature.refresh()
+    await bindA(ctx)
+    const firstPromise = ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+      budget: { signal: controller.signal, deadlineMonoMs: performance.now() + 5_000 },
+    })
+    await pullStarted
+    const second = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(second.ok && second.value.status).toBe('denied')
+    if (second.ok) expect(second.value.code).toBe('resource-budget')
+    controller.abort()
+    await firstPromise
+  })
+})
+
+describe('bounded remote execution', () => {
+  it('requires an exec action and a registered verified binding before any connection', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx, { actions: ['read', 'write'], optIns: {} })
+    const opensAfterBind = ctx.transport.calls.open.length
+    const result = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/echo', 'hi'],
+      timeoutMs: 500,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('action-not-allowed')
+    expect(ctx.transport.calls.open).toHaveLength(opensAfterBind)
+    expect(ctx.transport.calls.spawn).toHaveLength(0)
+
+    const withheldCtx = await mountedSetup()
+    withheldCtx.hostKeys.setPin('host-a.example', 22, undefined)
+    const withheld = await bindA(withheldCtx)
+    expect(withheld.state).toBe('withheld')
+    const withheldResult = await withheldCtx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      command: 'echo hi',
+      timeoutMs: 500,
+    })
+    expect(withheldResult.ok).toBe(false)
+    if (!withheldResult.ok) expect(withheldResult.error.code).toBe('endpoint-withheld')
+    expect(withheldCtx.transport.calls.spawn).toHaveLength(0)
+  })
+
+  it('admits exec twice, spawns on the opened connection, and cleans process and channel', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx)
+    const result = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/echo', 'hi'],
+      timeoutMs: 500,
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value.status).toBe('exited')
+      expect(result.value.code).toBe('ok')
+      expect(result.value.exitCode).toBe(0)
+      expect(result.value.cleanup).toBe('done')
+    }
+    expect(ctx.baseGate.state.admissions.map(entry => entry.operation).filter(operation => operation.startsWith('remote_bash'))).toEqual(['remote_bash', 'remote_bash.spawn'])
+    expect(ctx.transport.calls.open).toHaveLength(2) // bind probe + exec connection
+    expect(ctx.transport.calls.spawn).toHaveLength(1)
+    expect(ctx.transport.disposedHandles).toBe(ctx.transport.calls.open.length)
+    expect(ctx.transport.calls.close).toBeGreaterThanOrEqual(1)
+  })
+
+  it('never spawns when revocation lands between the two ordered admissions', async () => {
+    const scope = featureScope({ origin: ORIGIN })
+    const baseGate = createTestFeatureGate(scope)
+    const featureHolder: { current?: ReturnType<typeof createRemoteFeature> } = {}
+    let revoked = false
+    const gate: FeatureGate = {
+      probe: origin => baseGate.probe(origin),
+      run: async (request, budget, body) => {
+        if (!revoked && request.operation === 'remote_bash.spawn' && featureHolder.current !== undefined) {
+          revoked = true
+          await featureHolder.current.revokeBinding({ origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a' })
+        }
+        return await baseGate.run(request, budget, body)
+      },
+    }
+    const transport = createTransport()
+    const ctx = setup({ gate, scope, transport })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    featureHolder.current = ctx.feature
+    await bindA(ctx)
+    const result = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/echo', 'hi'],
+      timeoutMs: 500,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('endpoint-revoked')
+    expect(transport.calls.spawn).toHaveLength(0)
+    expect(transport.calls.open.filter(endpoint => endpoint.environmentId === 'env-a')).toHaveLength(2)
+  })
+
+  it('truncates stdout/stderr previews with explicit flags within the 64 KiB / 128 KiB budget', async () => {
+    const big = new Uint8Array(70_000).fill(97)
+    const bigErr = new Uint8Array(70_000).fill(98)
+    const transport = createTransport({
+      spawn: async request => ok(createSpawnHandle(request.callId, {
+        exitCode: 0,
+        chunks: [
+          { stream: 'stdout', chunk: big },
+          { stream: 'stderr', chunk: bigErr },
+        ],
+      }).handle),
+    })
+    const ctx = setup({ transport })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    await bindA(ctx)
+    const result = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/big'],
+      timeoutMs: 500,
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value.status).toBe('exited')
+      expect(result.value.stdoutBytes).toBe(70_000)
+      expect(result.value.stderrBytes).toBe(70_000)
+      expect(result.value.truncated).toEqual({ stdout: true, stderr: true })
+      expect(new TextEncoder().encode(result.value.stdout).length).toBeLessThanOrEqual(REMOTE_LIMITS.stdoutBytes)
+      expect(new TextEncoder().encode(result.value.stderr).length).toBeLessThanOrEqual(REMOTE_LIMITS.stderrBytes)
+      expect(result.value.stdout.length).toBe(REMOTE_LIMITS.stdoutBytes)
+      expect(result.value.stderr.length).toBe(REMOTE_LIMITS.stderrBytes)
+    }
+
+    // Requested per-stream cap smaller than the default is respected.
+    const smallCtx = setup({
+      transport: createTransport({
+        spawn: async request => ok(createSpawnHandle(request.callId, {
+          exitCode: 0,
+          chunks: [{ stream: 'stdout', chunk: new Uint8Array(2000).fill(97) }],
+        }).handle),
+      }),
+    })
+    await smallCtx.feature.refresh()
+    await bindA(smallCtx)
+    const small = await smallCtx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/big'],
+      timeoutMs: 500,
+      maxOutputBytes: 256,
+    })
+    expect(small.ok && small.value.stdout.length).toBe(256)
+    if (small.ok) expect(small.value.truncated.stdout).toBe(true)
+  })
+
+  it('distinguishes timeout and cancellation with termination and cleanup', async () => {
+    let timedHandle: ReturnType<typeof createSpawnHandle> | undefined
+    const timeoutTransport = createTransport({
+      spawn: async request => {
+        timedHandle = createSpawnHandle(request.callId, { terminateResolvesExit: true })
+        return ok(timedHandle.handle)
+      },
+    })
+    const timeoutCtx = setup({ transport: timeoutTransport })
+    await timeoutCtx.feature.refresh()
+    await bindA(timeoutCtx)
+    const timedOut = await timeoutCtx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/hang'],
+      timeoutMs: 25,
+    })
+    expect(timedOut.ok).toBe(true)
+    if (timedOut.ok) {
+      expect(timedOut.value.status).toBe('timeout')
+      expect(timedOut.value.code).toBe('timeout')
+      expect(timedOut.value.cleanup).toBe('done')
+    }
+    expect(timedHandle?.terminated).toBe(1)
+
+    let cancelledHandle: ReturnType<typeof createSpawnHandle> | undefined
+    const cancelTransport = createTransport({
+      spawn: async request => {
+        cancelledHandle = createSpawnHandle(request.callId, { terminateResolvesExit: true })
+        return ok(cancelledHandle.handle)
+      },
+    })
+    const cancelCtx = setup({ transport: cancelTransport })
+    await cancelCtx.feature.refresh()
+    await bindA(cancelCtx)
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 10)
+    const cancelled = await cancelCtx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/hang'],
+      timeoutMs: 1000,
+      signal: controller.signal,
+    })
+    expect(cancelled.ok).toBe(true)
+    if (cancelled.ok) {
+      expect(cancelled.value.status).toBe('cancelled')
+      expect(cancelled.value.code).toBe('cancelled')
+      expect(cancelled.value.cleanup).toBe('done')
+    }
+    expect(cancelledHandle?.terminated).toBe(1)
+  })
+
+  it('reports outcome-unknown with a reconcile id and never replays the spawn', async () => {
+    const reconcileId = asId('reconcile-fixed-1')
+    const transport = createTransport({
+      spawn: async request => {
+        const handle = createSpawnHandle(request.callId, {
+          reconcileId: 'reconcile-fixed-1',
+          exitResult: Promise.resolve({ ok: false as const, error: { code: 'connection-lost', message: 'raw ssh secret' } }),
+        })
+        return ok(handle.handle)
+      },
+    })
+    const ctx = setup({ transport })
+    await ctx.feature.refresh()
+    await bindA(ctx)
+    const result = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/any'],
+      timeoutMs: 500,
+    })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value.status).toBe('outcome-unknown')
+      expect(result.value.code).toBe('outcome-unknown')
+      expect(result.value.reconcileId).toBe(reconcileId)
+      expect(result.value.message).not.toContain('raw ssh')
+      expect(result.value.message).not.toContain('secret')
+    }
+    expect(transport.calls.spawn).toHaveLength(1)
+
+    let unknownHandle: ReturnType<typeof createSpawnHandle> | undefined
+    const noConfirmTransport = createTransport({
+      spawn: async request => {
+        unknownHandle = createSpawnHandle(request.callId, {
+          reconcileId: 'reconcile-hang',
+          waitForExitResult: false,
+          exitResult: new Promise(() => undefined),
+        })
+        unknownHandle.emit('stdout', bytesOf('partial'))
+        return ok(unknownHandle.handle)
+      },
+    })
+    const ctx2 = setup({ transport: noConfirmTransport })
+    await ctx2.feature.refresh()
+    await bindA(ctx2)
+    const hanging = await ctx2.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/hang'],
+      timeoutMs: 20,
+    })
+    expect(hanging.ok).toBe(true)
+    if (hanging.ok) {
+      expect(hanging.value.status).toBe('outcome-unknown')
+      expect(hanging.value.reconcileId).toBe(asId('reconcile-hang'))
+      expect(hanging.value.stdout).toBe('partial')
+      expect(hanging.value.cleanup).toBe('done')
+    }
+    expect(unknownHandle?.disposed).toBe(1)
+    expect(noConfirmTransport.calls.spawn).toHaveLength(1)
+  })
+})
+
+describe('failure classification and minimisation', () => {
+  it('maps foreign kinds to distinguishable fixed codes', () => {
+    expect(mapRemoteFailure('ssh-wrong-version')).toBe('wrong-version')
+    expect(mapRemoteFailure('missing-ssh-package')).toBe('missing-package')
+    expect(mapRemoteFailure('capability-unavailable')).toBe('capability-missing')
+    expect(mapRemoteFailure('endpoint-unregistered')).toBe('endpoint-not-registered')
+    expect(mapRemoteFailure('endpoint-withdrawn')).toBe('endpoint-revoked')
+    expect(mapRemoteFailure('econnrefused')).toBe('connection-failed')
+    expect(mapRemoteFailure('deadline-exceeded')).toBe('timeout')
+    expect(mapRemoteFailure('aborted')).toBe('cancelled')
+    expect(mapRemoteFailure('uncertain')).toBe('outcome-unknown')
+    expect(REMOTE_ERROR_MAP['connection-lost']).toBe('connection-failed')
+  })
+
+  it('sanitizes raw SSH diagnostics, credentials and paths to fixed messages', () => {
+    const raw = new Error('ssh: connect to host secret.internal port 22: Permission denied (publickey); -----BEGIN OPENSSH PRIVATE KEY-----')
+    const sanitized = sanitizeRemoteFailure(raw)
+    expect(sanitized.code).toBe('operation-failed')
+    expect(sanitized.message).not.toContain('secret.internal')
+    expect(sanitized.message).not.toContain('PRIVATE KEY')
+    expect(sanitized.message).not.toContain('Permission denied')
+
+    const coded = sanitizeRemoteFailure({ code: 'connection-lost', message: 'raw stderr /home/alice/.ssh/id_ed25519' })
+    expect(coded.code).toBe('connection-failed')
+    expect(coded.message).not.toContain('/home/alice')
+    expect(coded.message).not.toContain('raw stderr')
+
+    const fixed = sanitizeRemoteFailure({ ok: false, error: { code: 'host-key-mismatch', message: 'raw secrets' } })
+    expect(fixed.code).toBe('host-key-mismatch')
+    expect(fixed.message).not.toContain('raw secrets')
+  })
+})
+
+type WindowsProbeConfig = {
+  probe?: () => Promise<ReturnType<typeof ok<{
+    windowsOpenssh: boolean
+    wsl: boolean
+    trusted: readonly (
+      | { kind: 'windows-openssh' }
+      | { kind: 'wsl-bridge'; distribution: string }
+    )[]
+  }>>>
+  deploy?: (selectionId: string, version: number) => Promise<ReturnType<typeof ok<{
+    selectionId: string
+    deploymentId: string
+    pins: readonly string[]
+    treeDigest: string
+    evidenceDigest: string
+  }>>>
+  prove?: (phase: 'prepare' | 'confirm', selectionId: string) => Promise<ReturnType<typeof ok<{
+    selectionId: string
+    proofDigest: string
+    proven: true
+  }>>>
+  record?: () => Promise<ReturnType<typeof ok<{ recorded: true }>>>
+}
+
+function createWindowsPorts(config: WindowsProbeConfig = {}) {
+  const calls = {
+    probe: 0,
+    deploy: [] as Array<{ selectionId: string; version: number }>,
+    prove: [] as Array<{ phase: 'prepare' | 'confirm'; selectionId: string }>,
+    record: 0,
+  }
+  let deploySeq = 0
+  let proofSeq = 0
+  const ports = {
+    async probe() {
+      calls.probe += 1
+      if (config.probe !== undefined) return await config.probe() as never
+      return ok({
+        windowsOpenssh: true,
+        wsl: true,
+        trusted: [
+          { kind: 'windows-openssh' as const },
+          { kind: 'wsl-bridge' as const, distribution: 'Ubuntu' },
+        ],
+      }) as never
+    },
+    async deploy(request: { selectionId: string; version: number }) {
+      calls.deploy.push({ selectionId: request.selectionId, version: request.version })
+      if (config.deploy !== undefined) return await config.deploy(request.selectionId, request.version) as never
+      deploySeq += 1
+      return ok({
+        selectionId: request.selectionId,
+        deploymentId: `dep-${deploySeq}`,
+        pins: [`SHA256:${'P'.repeat(43)}`],
+        treeDigest: digestValue({ tree: deploySeq }),
+        evidenceDigest: digestValue({ evidence: deploySeq }),
+      }) as never
+    },
+    async prove(request: { phase: 'prepare' | 'confirm'; selectionId: string }) {
+      calls.prove.push({ phase: request.phase, selectionId: request.selectionId })
+      if (config.prove !== undefined) return await config.prove(request.phase, request.selectionId) as never
+      proofSeq += 1
+      return ok({
+        selectionId: request.selectionId,
+        proofDigest: digestValue({ proof: proofSeq }),
+        proven: true as const,
+      }) as never
+    },
+    async record() {
+      calls.record += 1
+      if (config.record !== undefined) return await config.record() as never
+      return ok({ recorded: true as const }) as never
+    },
+  }
+  return { ports, calls }
+}
+
+function createWindowsStore() {
+  let state: {
+    version: number
+    selection: { kind: 'windows-openssh' } | { kind: 'wsl-bridge'; distribution?: string } | null
+    backend: 'windows-openssh' | 'wsl-bridge' | null
+    stage: 'unset' | 'prepared' | 'switching' | 'active' | 'unavailable' | 'failed'
+    active: boolean
+    generation: string | null
+    selectionId: string | null
+    retired: string[]
+    evidenceDigest?: string
+    failureCode?: string
+  } = {
+    version: 0,
+    selection: null,
+    backend: null,
+    stage: 'unset',
+    active: false,
+    generation: null,
+    selectionId: null,
+    retired: [],
+  }
+  let failNextCas = false
+  const store = {
+    async load() { return ok(state) as never },
+    async compareAndSwap(expectedVersion: number, next: { [key: string]: unknown }) {
+      if (failNextCas) {
+        failNextCas = false
+        return { ok: false as const, error: { code: 'revision-conflict', message: 'cas conflict' } }
+      }
+      if (state.version !== expectedVersion) {
+        return { ok: false as const, error: { code: 'revision-conflict', message: 'cas conflict' } }
+      }
+      state = { ...(next as typeof state), version: expectedVersion + 1 }
+      return ok(state) as never
+    },
+  }
+  return {
+    store,
+    get state() { return state },
+    failNextCas() { failNextCas = true },
+    bumpVersion() { state = { ...state, version: state.version + 1 } },
+  }
+}
+
+describe('Windows initiator manager (B/C independent two-phase switch)', () => {
+  it('allows only trusted installed selections and defers unsupported WSL capabilities without deploy', async () => {
+    const wslDisabledPorts = createWindowsPorts()
+    const disabled = createWindowsInitiatorManager({
+      ports: wslDisabledPorts.ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'windows-openssh' }, { kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+      platform: 'win32',
+      wslEnabled: false,
+    })
+    const openssh = await disabled.prepare({ kind: 'windows-openssh' })
+    expect(openssh.ok).toBe(true)
+    const deploysBefore = wslDisabledPorts.calls.deploy.length
+    const deferredDisabled = await disabled.prepare({ kind: 'wsl-bridge', distribution: 'Ubuntu' })
+    expect(deferredDisabled.ok).toBe(false)
+    if (!deferredDisabled.ok) expect(deferredDisabled.error.code).toBe('windows-initiator-deferred')
+    expect(wslDisabledPorts.calls.deploy.length).toBe(deploysBefore)
+
+    for (const overrides of [
+      { arch: 'arm64', wslEnabled: true, wslDeploymentAcked: true, bridgeSupported: true },
+      { arch: 'x64', wslEnabled: true, wslDeploymentAcked: true, bridgeSupported: false },
+      { arch: 'x64', wslEnabled: true, wslDeploymentAcked: false, bridgeSupported: true },
+    ]) {
+      const ports = createWindowsPorts()
+      const manager = createWindowsInitiatorManager({
+        ports: ports.ports as never,
+        store: createWindowsStore().store as never,
+        trusted: [{ kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+        platform: 'win32',
+        ...overrides,
+      })
+      const result = await manager.prepare({ kind: 'wsl-bridge', distribution: 'Ubuntu' })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('windows-initiator-deferred')
+      expect(ports.calls.deploy).toHaveLength(0)
+    }
+
+    const untrustedPorts = createWindowsPorts()
+    const untrusted = createWindowsInitiatorManager({
+      ports: untrustedPorts.ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+      platform: 'win32',
+      wslEnabled: true,
+      wslDeploymentAcked: true,
+      bridgeSupported: true,
+    })
+    const notInstalled = await untrusted.prepare({ kind: 'wsl-bridge', distribution: 'Debian' })
+    expect(notInstalled.ok).toBe(false)
+    if (!notInstalled.ok) expect(notInstalled.error.code).toBe('initiator-not-installed')
+    expect(untrustedPorts.calls.deploy).toHaveLength(0)
+
+    const invalid = await untrusted.prepare({ kind: 'other' })
+    expect(invalid.ok).toBe(false)
+    if (!invalid.ok) expect(invalid.error.code).toBe('invalid-selection')
+
+    const clientPinsPorts = createWindowsPorts()
+    const clientPins = createWindowsInitiatorManager({
+      ports: clientPinsPorts.ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+    })
+    const pinned = await clientPins.prepare({ kind: 'windows-openssh' }, {
+      pins: ['client-pin'],
+      treeDigest: '0'.repeat(64),
+      deployed: true,
+    })
+    expect(pinned.ok).toBe(false)
+    if (!pinned.ok) expect(pinned.error.code).toBe('client-authority-rejected')
+    expect(clientPinsPorts.calls.deploy).toHaveLength(0)
+
+    const wrongPlatform = createWindowsInitiatorManager({
+      ports: createWindowsPorts().ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'linux',
+    })
+    const unavailable = await wrongPlatform.resolveSelection({ kind: 'windows-openssh' })
+    expect(unavailable.ok).toBe(false)
+    if (!unavailable.ok) expect(unavailable.error.code).toBe('windows-initiator-unavailable')
+  })
+
+  it('leaves the old generation active and writes no record when prepare or prove fails before confirmation', async () => {
+    const config: WindowsProbeConfig = {}
+    const ports = createWindowsPorts(config)
+    const store = createWindowsStore()
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: store.store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+    })
+    const first = await manager.prepare({ kind: 'windows-openssh' })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    const confirmed = await manager.confirmSwitch(first.value.selectionId as never, true)
+    expect(confirmed.ok && confirmed.value.active).toBe(true)
+    if (!confirmed.ok) return
+    const activeState = store.state
+    const oldGeneration = confirmed.value.generation
+    const version = store.state.version
+    expect(store.state.stage).toBe('active')
+
+    config.deploy = async () => ({ ok: false, error: { code: 'deployment-failed', message: 'raw' } })
+    const failedDeploy = await manager.prepare({ kind: 'windows-openssh' })
+    expect(failedDeploy.ok).toBe(false)
+    if (!failedDeploy.ok) expect(failedDeploy.error.code).toBe('deployment-failed')
+    expect(store.state).toEqual(activeState)
+    expect(store.state.version).toBe(version)
+    expect(store.state.active).toBe(true)
+
+    config.deploy = undefined
+    config.prove = async phase => phase === 'prepare'
+      ? { ok: false, error: { code: 'proof-failed', message: 'raw' } }
+      : { ok: true, value: { selectionId: 'x', proofDigest: digestValue('p'), proven: true } }
+    const failedProof = await manager.prepare({ kind: 'windows-openssh' })
+    expect(failedProof.ok).toBe(false)
+    if (!failedProof.ok) expect(failedProof.error.code).toBe('proof-failed')
+    expect(store.state).toEqual(activeState)
+    expect(store.state.version).toBe(version)
+    expect(store.state.active).toBe(true)
+    expect(store.state.generation).toBe(oldGeneration)
+    const status = await manager.status()
+    expect(status.ok && status.value.active).toBe(true)
+  })
+
+  it('retires the old generation on confirm and activates the new one only after proof', async () => {
+    const ports = createWindowsPorts()
+    const store = createWindowsStore()
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: store.store as never,
+      trusted: [{ kind: 'windows-openssh' }, { kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+      platform: 'win32',
+      wslEnabled: true,
+      wslDeploymentAcked: true,
+      bridgeSupported: true,
+    })
+    const prepared = await manager.prepare({ kind: 'windows-openssh' })
+    expect(prepared.ok).toBe(true)
+    if (!prepared.ok) return
+    const pendingStatus = await manager.status()
+    expect(pendingStatus.ok && pendingStatus.value.pendingStage).toBe('prepared')
+    expect(pendingStatus.ok && pendingStatus.value.active).toBe(false)
+    expect(store.state.version).toBe(0)
+
+    const unconfirmed = await manager.confirmSwitch(prepared.value.selectionId as never, false)
+    expect(unconfirmed.ok).toBe(false)
+    if (!unconfirmed.ok) expect(unconfirmed.error.code).toBe('confirmation-required')
+    expect(store.state.version).toBe(0)
+
+    const confirmed = await manager.confirmSwitch(prepared.value.selectionId as never, true)
+    expect(confirmed.ok).toBe(true)
+    if (!confirmed.ok) return
+    expect(confirmed.value.active).toBe(true)
+    expect(confirmed.value.backend).toBe('windows-openssh')
+    expect(confirmed.value.stage).toBe('active')
+    expect(confirmed.value.generation).toBeTruthy()
+    const oldGeneration = confirmed.value.generation!
+    expect(confirmed.value.retired).toEqual([])
+
+    const secondPrepared = await manager.prepare({ kind: 'wsl-bridge', distribution: 'Ubuntu' })
+    expect(secondPrepared.ok).toBe(true)
+    if (!secondPrepared.ok) return
+    const switched = await manager.confirmSwitch(secondPrepared.value.selectionId as never, true)
+    expect(switched.ok).toBe(true)
+    if (!switched.ok) return
+    expect(switched.value.active).toBe(true)
+    expect(switched.value.backend).toBe('wsl-bridge')
+    expect(switched.value.retired).toContain(oldGeneration)
+    expect(switched.value.generation).not.toBe(oldGeneration)
+    expect(ports.calls.record).toBe(2)
+    const finalStatus = await manager.status()
+    expect(finalStatus.ok && finalStatus.value.stage).toBe('active')
+    expect(finalStatus.ok && finalStatus.value.backend).toBe('wsl-bridge')
+  })
+
+  it('keeps the new generation unavailable after confirmation when post-confirm proof or record fails, with no fallback', async () => {
+    const config: WindowsProbeConfig = {}
+    const ports = createWindowsPorts(config)
+    const store = createWindowsStore()
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: store.store as never,
+      trusted: [{ kind: 'windows-openssh' }, { kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+      platform: 'win32',
+      wslEnabled: true,
+      wslDeploymentAcked: true,
+      bridgeSupported: true,
+    })
+    const first = await manager.prepare({ kind: 'windows-openssh' })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    const firstConfirmed = await manager.confirmSwitch(first.value.selectionId as never, true)
+    expect(firstConfirmed.ok && firstConfirmed.value.active).toBe(true)
+    if (!firstConfirmed.ok) return
+    const oldGeneration = firstConfirmed.value.generation!
+
+    config.prove = async (phase, selectionId) => phase === 'prepare'
+      ? { ok: true, value: { selectionId, proofDigest: digestValue('prep'), proven: true } }
+      : { ok: false, error: { code: 'proof-failed', message: 'raw post-confirm' } }
+    const second = await manager.prepare({ kind: 'wsl-bridge', distribution: 'Ubuntu' })
+    expect(second.ok).toBe(true)
+    if (!second.ok) return
+    const recordBefore = ports.calls.record
+    const switched = await manager.confirmSwitch(second.value.selectionId as never, true)
+    expect(switched.ok).toBe(true)
+    if (!switched.ok) return
+    expect(switched.value.active).toBe(false)
+    expect(switched.value.stage).toBe('unavailable')
+    expect(switched.value.failureCode).toBe('proof-failed')
+    expect(switched.value.generation).toBeNull()
+    expect(switched.value.retired).toContain(oldGeneration)
+    expect(ports.calls.record).toBe(recordBefore)
+    const status = await manager.status()
+    expect(status.ok && status.value.active).toBe(false)
+    expect(status.ok && status.value.failureCode).toBe('proof-failed')
+    const replay = await manager.confirmSwitch(second.value.selectionId as never, true)
+    expect(replay.ok).toBe(false)
+    if (!replay.ok) expect(replay.error.code).toBe('selection-stale')
+
+    // Record failure after a successful confirm proof also leaves it unavailable.
+    config.prove = undefined
+    config.record = async () => ({ ok: false, error: { code: 'deployment-failed', message: 'raw' } })
+    const third = await manager.prepare({ kind: 'windows-openssh' })
+    expect(third.ok).toBe(true)
+    if (!third.ok) return
+    const recordFailed = await manager.confirmSwitch(third.value.selectionId as never, true)
+    expect(recordFailed.ok && recordFailed.value.active).toBe(false)
+    if (recordFailed.ok) {
+      expect(recordFailed.value.stage).toBe('unavailable')
+      expect(recordFailed.value.failureCode).toBe('deployment-failed')
+      expect(recordFailed.value.retired).toContain(oldGeneration)
+    }
+  })
+
+  it('rejects stale or raced switches via the store CAS version', async () => {
+    const ports = createWindowsPorts()
+    const store = createWindowsStore()
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: store.store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+    })
+    const first = await manager.prepare({ kind: 'windows-openssh' })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    const confirmed = await manager.confirmSwitch(first.value.selectionId as never, true)
+    expect(confirmed.ok && confirmed.value.active).toBe(true)
+    if (!confirmed.ok) return
+
+    const stale = await manager.prepare({ kind: 'windows-openssh' })
+    expect(stale.ok).toBe(true)
+    if (!stale.ok) return
+    store.bumpVersion()
+    const staleResult = await manager.confirmSwitch(stale.value.selectionId as never, true)
+    expect(staleResult.ok).toBe(false)
+    if (!staleResult.ok) expect(staleResult.error.code).toBe('selection-stale')
+    expect(store.state.active).toBe(true)
+    expect(store.state.generation).toBe(confirmed.value.generation)
+
+    const raced = await manager.prepare({ kind: 'windows-openssh' })
+    expect(raced.ok).toBe(true)
+    if (!raced.ok) return
+    store.failNextCas()
+    const racedResult = await manager.confirmSwitch(raced.value.selectionId as never, true)
+    expect(racedResult.ok).toBe(false)
+    if (!racedResult.ok) expect(racedResult.error.code).toBe('revision-conflict')
+    expect(store.state.active).toBe(true)
+    expect(store.state.generation).toBe(confirmed.value.generation)
+  })
+})
+
+describe('cross-subsystem independence (VOR-17)', () => {
+  it('never mutates local scope, writable roots, or other feature state across remote operations', async () => {
+    const scope = featureScope({
+      origin: ORIGIN,
+      roots: [
+        { id: 'local-root', path: '/workspace/local-root', access: 'read-write', effective: 'read-write' },
+        { id: 'local-ro', path: '/workspace/ro', access: 'read-only', effective: 'read-only' },
+      ],
+    })
+    const snapshot = JSON.stringify(scope)
+    const ctx = setup({ scope })
+    const refreshed = await ctx.feature.refresh()
+    expect(refreshed.ok && refreshed.value.mounted).toBe(true)
+    await bindA(ctx)
+    const exec = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/echo', 'hi'],
+      timeoutMs: 500,
+    })
+    expect(exec.ok).toBe(true)
+    expect(JSON.stringify(scope)).toBe(snapshot)
+    expect(ctx.scope.writableRoots).toEqual(['/workspace/local-root'])
+    expect(ctx.scope.roots).toHaveLength(2)
+    // Streaming/direct operations still leave the local projection untouched.
+    const copy = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'local-root', relativePath: 'dest.txt' },
+    })
+    expect(copy.ok).toBe(true)
+    expect(JSON.stringify(scope)).toBe(snapshot)
+
+    // Disabling remote tools leaves local scope and roots intact.
+    ctx.store.setSettings(fullSettings({ enabled: false }))
+    const disabled = await ctx.feature.refresh()
+    expect(disabled.ok && disabled.value.mounted).toBe(false)
+    expect(ctx.feature.registeredTools()).toEqual([])
+    expect(JSON.stringify(scope)).toBe(snapshot)
+    expect(ctx.store.state.grants).toHaveLength(1)
+    expect(ctx.store.state.grants[0]!.environmentId).toBe('env-a')
+  })
+
+  it('unmounts tools before closing the control plane, lets in-flight work finish, and re-enables with a new generation', async () => {
+    let pullStartedResolve: (() => void) | undefined
+    const pullStarted = new Promise<void>(resolve => { pullStartedResolve = resolve })
+    const controller = new AbortController()
+    const transport = createTransport({
+      read: async () => ok({
+        async pull() {
+          pullStartedResolve?.()
+          await new Promise<void>(resolve => {
+            const check = () => {
+              if (controller.signal.aborted) resolve()
+              else setTimeout(check, 5)
+            }
+            check()
+          })
+          return ok(new Uint8Array(0))
+        },
+        async finish() { return ok({ size: asU64('0'), sha256: digestBytes(new Uint8Array(0)) }) },
+        async dispose() {},
+      }),
+    })
+    const local = countingLocalIo()
+    const ctx = setup({ transport, localIo: local.port })
+    await ctx.feature.refresh()
+    await bindA(ctx)
+    const oldGeneration = ctx.feature.generation
+    const inFlight = ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+      budget: { signal: controller.signal, deadlineMonoMs: performance.now() + 5_000 },
+      signal: controller.signal,
+    })
+    await pullStarted
+    ctx.store.setSettings(fullSettings({ enabled: false }))
+    const disabled = await ctx.feature.refresh()
+    expect(disabled.ok && disabled.value.mounted).toBe(false)
+    expect(ctx.feature.registeredTools()).toEqual([])
+    const newCall = await ctx.feature.invokeTool('remote_copy', {
+      from: { rootId: 'primary', relativePath: 'a' },
+      to: { rootId: 'primary', relativePath: 'b' },
+    }, { origin: ORIGIN })
+    expect(newCall.ok).toBe(false)
+    if (!newCall.ok) expect(newCall.error.code).toBe('tool-not-found')
+    controller.abort()
+    const finished = await inFlight
+    expect(finished.ok).toBe(true)
+    expect(ctx.feature.generation).toBe(oldGeneration)
+
+    ctx.store.setSettings(fullSettings())
+    const reenabled = await ctx.feature.refresh()
+    expect(reenabled.ok && reenabled.value.mounted).toBe(true)
+    expect(ctx.feature.generation).toBe(oldGeneration + 1)
+    const exec = await ctx.feature.remoteBash({
+      origin: ORIGIN,
+      environmentId: 'env-a',
+      rootId: 'root-a',
+      argv: ['/bin/echo', 'again'],
+      timeoutMs: 500,
+    })
+    expect(exec.ok).toBe(true)
+    // The re-enabled generation opens new handles rather than reusing closed ones.
+    const handles = transport.calls.open
+    expect(handles.length).toBeGreaterThanOrEqual(3)
+
+    await ctx.feature.dispose()
+    expect(ctx.feature.disposed).toBe(true)
+    expect(ctx.feature.registeredTools()).toEqual([])
+    await ctx.feature.dispose()
+    expect(ctx.feature.disposed).toBe(true)
+  })
+})
+
+describe('copy capability and chunk budgets', () => {
+  it('rejects missing source verification capability and oversized chunks before writing destination bytes', async () => {
+    const noVerify = createTransport({
+      capabilities: async () => ok({ ...defaultCapabilities(), verifyDigest: false }),
+    })
+    const localA = countingLocalIo()
+    const ctxA = setup({ transport: noVerify, localIo: localA.port })
+    await ctxA.feature.refresh()
+    await bindA(ctxA)
+    const noVerifyResult = await ctxA.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(noVerifyResult.ok && noVerifyResult.value.status).toBe('denied')
+    if (noVerifyResult.ok) expect(noVerifyResult.value.code).toBe('capability-missing')
+    expect(noVerify.calls.read).toBe(0)
+    expect(localA.calls.writeNoReplace).toBe(0)
+
+    const bigChunk = new Uint8Array(REMOTE_LIMITS.copyChunkBytes + 1).fill(120)
+    const oversized = createTransport({
+      stat: async () => ok({ kind: 'file', size: asU64(String(bigChunk.length)) }),
+      read: async () => ok({
+        async pull() { return ok(bigChunk) },
+        async finish() { return ok({ size: asU64(String(bigChunk.length)), sha256: digestBytes(bigChunk) }) },
+        async dispose() {},
+      }),
+    })
+    const localB = countingLocalIo()
+    const ctxB = setup({ transport: oversized, localIo: localB.port })
+    await ctxB.feature.refresh()
+    await bindA(ctxB)
+    const chunkResult = await ctxB.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'dest.txt' },
+    })
+    expect(chunkResult.ok && chunkResult.value.status).toBe('denied')
+    if (chunkResult.ok) {
+      expect(chunkResult.value.code).toBe('budget-exceeded')
+      expect(chunkResult.value.cleanup).toBe('done')
+    }
+    expect(localB.calls.write).toBe(0)
+    expect(localB.calls.publish).toBe(0)
+    expect(localB.calls.cleanup).toBeGreaterThan(0)
+  })
+})

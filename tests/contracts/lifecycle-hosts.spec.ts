@@ -8,6 +8,7 @@ import {
   createCommandsHost,
   formatCommandOutput,
   isAbsoluteCandidate,
+  parseFeaturePanelCall,
   parsePanelCall,
   parseToolAccessField,
   parseWorkspaceCommand,
@@ -282,5 +283,119 @@ describe('hosts panel and commands', () => {
     expect(editManagedSettings(initial, 'mode', 'enhanced').ok).toBe(true)
     expect(editManagedSettings(initial, 'mode', 'invalid').ok).toBe(false)
     expect(editManagedSettings(initial, '', undefined).ok).toBe(false)
+  })
+})
+
+
+describe('S6-5 feature host surface', () => {
+  it('strictly validates feature envelopes and refuses authority-bearing fields before dispatch', async () => {
+    const valid = parseFeaturePanelCall({ feature: 'files', endpoint: 'list', sessionId: 'session-1', requestSeq: 4, body: { rootId: 'r-1' } })
+    expect(valid.ok).toBe(true)
+    for (const raw of [
+      null,
+      [],
+      { feature: 'unknown', endpoint: 'list', sessionId: 'session-1' },
+      { feature: 'files', endpoint: '../escape', sessionId: 'session-1' },
+      { feature: 'files', endpoint: 'list', sessionId: '' },
+      { feature: 'files', endpoint: 'list', sessionId: 'session-1', primaryRoot: '/forged' },
+      { feature: 'files', endpoint: 'list', sessionId: 'session-1', authorization: true },
+      { feature: 'files', endpoint: 'list', sessionId: 'session-1', hostKey: 'forged' },
+      { feature: 'remote', endpoint: 'status', sessionId: 'session-1', windowId: 'w-1' },
+      { feature: 'ops', endpoint: 'status', sessionId: 'session-1', requestSeq: -1 },
+      { feature: 'ops', endpoint: 'status', sessionId: 'session-1', extra: true },
+    ]) expect(parseFeaturePanelCall(raw).ok, JSON.stringify(raw)).toBe(false)
+
+    let calls = 0
+    let captured: HostContributionOptions['port']['featureRequest'] extends undefined ? never : Parameters<NonNullable<HostContributionOptions['port']['featureRequest']>>[0] | undefined
+    let session = liveSession
+    const host = createWebHost({
+      run: asId('run-1'), kernelTrusted: true, sessions: () => [session],
+      port: port({
+        featureRequest: async input => {
+          calls += 1
+          captured = input
+          return ok({ feature: input.feature, visible: true })
+        },
+      }),
+    })
+    const result = await host.feature({ feature: 'files', endpoint: 'list', sessionId: 'session-1', body: { rootId: 'r-1' } })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.value).toMatchObject({ kind: 'feature', feature: 'files', endpoint: 'list' })
+      expect(result.value.binding.primaryRoot).toBe('/workspace')
+    }
+    expect(calls).toBe(1)
+    expect(captured?.context.session.id).toBe(liveSession.id)
+    expect(captured?.context.sessionEpoch).toBe(liveSession.epoch)
+
+    const late = host.feature({ feature: 'files', endpoint: 'list', sessionId: 'session-1' })
+    session = { ...liveSession, epoch: asId('epoch-2') }
+    await expect(late).resolves.toMatchObject({ ok: false, error: { code: 'session-stale' } })
+    expect(calls).toBe(2)
+
+    const missing = await host.feature({ feature: 'files', endpoint: 'list', sessionId: 'missing' })
+    expect(missing).toMatchObject({ ok: false, error: { code: 'invalid-session' } })
+    const noSurface = createWebHost({ run: asId('run-1'), kernelTrusted: true, sessions: () => [session], port: port() })
+    expect(await noSurface.feature({ feature: 'ops', endpoint: 'status', sessionId: session.id }))
+      .toMatchObject({ ok: false, error: { code: 'feature-unavailable' } })
+    const untrusted = createWebHost({ run: asId('run-1'), kernelTrusted: false, sessions: () => [session], port: port() })
+    expect(await untrusted.feature({ feature: 'files', endpoint: 'list', sessionId: session.id }))
+      .toMatchObject({ ok: false, error: { code: 'kernel-untrusted' } })
+    await host.dispose()
+    expect(await host.feature({ feature: 'files', endpoint: 'list', sessionId: session.id }))
+      .toMatchObject({ ok: false, error: { code: 'host-disposed' } })
+  })
+})
+
+
+describe('S6-5 feature settings wiring', () => {
+  it('exposes experimental feature switches default-off with shared validation and CAS updates', () => {
+    expect(SETTINGS_FIELD_KEYS).toEqual(expect.arrayContaining([
+      'skillsGlobal', 'instructionsBudget', 'worktreeSuggestions', 'autoReview', 'opsCompatibility',
+      'remoteEnvironments', 'remoteMode', 'remoteRiskConfirmed',
+    ]))
+    const initial = createInitialSettings()
+    const view = createSettingsView(initial)
+    expect(parseSettingsView(view).ok).toBe(true)
+    for (const key of ['worktreeSuggestions', 'autoReview', 'opsCompatibility', 'remoteEnvironments', 'remoteRiskConfirmed']) {
+      expect(view.fields.find(field => field.key === key)).toMatchObject({ value: false, editable: true })
+    }
+    expect(view.fields.find(field => field.key === 'skillsGlobal')).toMatchObject({ value: true, editable: true })
+    expect(view.fields.find(field => field.key === 'instructionsBudget')).toMatchObject({ value: 65536, editable: true })
+    expect(view.fields.find(field => field.key === 'remoteMode')).toMatchObject({ value: 'personal', editable: true })
+    const changed = applySettingsPatch(initial, {
+      baseVersion: initial.version,
+      values: {
+        worktreeSuggestions: true, autoReview: true, opsCompatibility: true,
+        remoteEnvironments: true, remoteRiskConfirmed: true, skillsGlobal: false,
+        instructionsBudget: 32768, remoteMode: 'personal',
+      },
+    })
+    expect(changed.ok).toBe(true)
+    if (changed.ok) {
+      expect(changed.value.requiresRestart).toBe(false)
+      expect(changed.value.state.values).toMatchObject({ worktreeSuggestions: true, autoReview: true, opsCompatibility: true })
+      expect(changed.value.view.fields.find(field => field.key === 'opsCompatibility')?.value).toBe(true)
+    }
+    for (const key of ['skillsGlobal', 'worktreeSuggestions', 'autoReview', 'opsCompatibility', 'remoteEnvironments', 'remoteRiskConfirmed']) {
+      expect(validateSettingsField(key, 'yes').ok).toBe(false)
+      expect(validateSettingsField(key, true).ok).toBe(true)
+    }
+    expect(validateSettingsField('instructionsBudget', -1).ok).toBe(false)
+    expect(validateSettingsField('instructionsBudget', 1048577).ok).toBe(false)
+    expect(validateSettingsField('remoteMode', 'team').ok).toBe(false)
+    expect(validateSettingsField('remoteMode', 'personal').ok).toBe(true)
+    for (const values of [
+      { worktreeSuggestions: 'true' },
+      { autoReview: 1 },
+      { opsCompatibility: 'yes' },
+      { remoteEnvironments: 'true' },
+      { remoteRiskConfirmed: 1 },
+      { skillsGlobal: 'false' },
+      { instructionsBudget: 1.5 },
+      { remoteMode: 'hardened' },
+    ]) {
+      expect(applySettingsPatch(initial, { baseVersion: initial.version, values }).ok, JSON.stringify(values)).toBe(false)
+    }
   })
 })

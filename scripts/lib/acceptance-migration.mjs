@@ -8,7 +8,7 @@ export const HISTORICAL_COMMIT = 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e'
 export const STAGE_ORDER = Object.freeze(['S6-0', 'S6-1', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6'])
 export const DUE_STAGES = Object.freeze(['S6-1', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6'])
 export const VERIFICATION_CLASSES = Object.freeze(['shared-logic', 'authority-runtime', 'execution-runtime', 'host-runtime', 'artifact-runtime'])
-export const RUNTIME_REQUIRES = Object.freeze(['sqlite', 'real-process', 'ipc', 'flock', 'platform-fs', 'legacy-json', 'physical-identity'])
+export const RUNTIME_REQUIRES = Object.freeze(['sqlite', 'real-process', 'ipc', 'flock', 'platform-fs', 'legacy-json', 'physical-identity', 'git', 'ssh-sftp'])
 export const EVIDENCE_CATEGORIES = Object.freeze(['identity', 'environment', 'observation', 'negative-path', 'retention', 'reproduction', 'artifact'])
 const RUNTIME_OBLIGATION_STAGE = 'S6-2'
 const LEGACY_DUE_STAGE = 'stage-6'
@@ -469,13 +469,19 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
       issue(label + ' requires must be a non-empty unique array from: ' + RUNTIME_REQUIRES.join(', '))
     }
   }
-  if (stage === 'S6-2' || stage === 'S6-3') {
+  if (stage === 'S6-2' || stage === 'S6-3' || stage === 'S6-5') {
     const rows = stageEntry.nativeObservations
     if (!Array.isArray(rows)) return issue(stage + ' native observations must be an array')
-    const minimums = stage === 'S6-2' ? { linux: 17, darwin: 16, win32: 10 } : { linux: 4, darwin: 3, win32: 3 }
+    const minimums = stage === 'S6-2'
+      ? { linux: 17, darwin: 16, win32: 10 }
+      : stage === 'S6-3'
+        ? { linux: 4, darwin: 3, win32: 3 }
+        : { linux: 4, darwin: 4, win32: 4 }
     const nativeFile = stage === 'S6-2'
       ? /^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u
-      : /^tests\/integration\/execution-platform\.integration\.spec\.ts$/u
+      : stage === 'S6-3'
+        ? /^tests\/integration\/execution-platform\.integration\.spec\.ts$/u
+        : /^tests\/integration\/[a-z0-9-]+\.integration\.spec\.ts$/u
     for (const [platform, minimum] of Object.entries(minimums)) {
       const applicable = rows.filter(row => Array.isArray(row?.platforms) && row.platforms.includes(platform))
       const titles = new Set(applicable.map(row => row.title))
@@ -521,6 +527,8 @@ function validateEvidenceRequirements({ plan, stage, targetStageRank, issue }) {
     if (!classes.some(value => value !== 'shared-logic')) issue('stage ' + stage + ' evidenceRequirements must declare runtime verification classes')
     if (stage === 'S6-2' && !classes.includes('authority-runtime')) issue('stage S6-2 evidenceRequirements must include authority-runtime')
     if (stage === 'S6-4' && !classes.includes('host-runtime')) issue('stage S6-4 evidenceRequirements must include host-runtime')
+    if (stage === 'S6-5' && !classes.includes('host-runtime')) issue('stage S6-5 evidenceRequirements must include host-runtime')
+    if (stage === 'S6-5' && !classes.includes('execution-runtime')) issue('stage S6-5 evidenceRequirements must include execution-runtime')
   }
   const requires = announced.requires
   if (!uniqueTexts(requires) || requires.some(value => !RUNTIME_REQUIRES.includes(value))) issue('stage ' + stage + ' evidenceRequirements.requires must be unique values from: ' + RUNTIME_REQUIRES.join(', '))
@@ -1025,4 +1033,87 @@ export function executeRuntimeObligations(root = process.cwd(), options = {}) {
 /** Check one stage's runtime obligations without registering evidence. */
 export function checkRuntimeObligations(root = process.cwd(), options = {}) {
   return executeRuntimeObligations(root, options).errors
+}
+
+/**
+ * Validate one explicit S6-5 candidate stage-exit report produced on a native
+ * CI runner. This is a structural/report gate: it never certifies product
+ * behavior and never writes acceptance evidence.
+ *
+ * @param report - parsed output of `check-stage-exit.mjs --stage S6-5 --json`.
+ * @param options - `{ platform, stage }`; defaults to current platform/S6-5.
+ * @returns structured errors and the normalized summary.
+ */
+export function validateStageExitReport(report, options = {}) {
+  const errors = []
+  const issue = message => { if (!errors.includes(message)) errors.push(message) }
+  const stage = options.stage ?? 'S6-5'
+  const platform = options.platform ?? (process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux')
+  if (!object(report)) return { errors: ['stage exit report must be an object'], summary: null }
+  if (report.gate !== 'acceptance:stage-exit') issue('stage exit report has an unexpected gate')
+  if (report.mode !== 'explicit-stage-exit') issue('stage exit report must be an explicit candidate exit')
+  if (stage === 'S6-5') {
+    if (report.stage !== 'S6-5') issue('stage exit report must target S6-5')
+    if (report.current !== 'S6-5') issue('stage exit report must be produced while current stage is S6-5')
+  }
+  if (report.status !== 'PASS') issue('stage exit report must be PASS')
+  if (report.certification !== false) issue('stage exit report must keep certification false')
+  if (!Array.isArray(report.errors) || report.errors.length > 0) issue('stage exit report carries errors')
+
+  const migration = report.migration
+  if (!object(migration) || typeof migration.historicalCommit !== 'string' || migration.mappings !== 1218
+    || typeof migration.additions !== 'number' || migration.additions < 20 || migration.cases !== 287) {
+    issue('stage exit report migration summary must preserve 1,218 mappings, existing additions and 287 cases')
+  }
+  const due = report.due
+  if (!object(due) || due.stage !== 'S6-5') issue('stage exit report must summarize S6-5 due work')
+  else {
+    if (due.mappings?.total !== 175 || due.mappings?.resolved !== 175 || due.mappings?.pending !== 0) {
+      issue('stage exit report must resolve all 175 S6-5 due mappings with zero pending')
+    }
+    if (!(due.additions?.total >= 6) || due.additions?.resolved !== due.additions?.total || due.additions?.pending !== 0) {
+      issue('stage exit report must resolve every S6-5 addition with zero pending')
+    }
+  }
+  const shared = report.sharedLogic
+  if (!object(shared) || shared.executed !== true || !(shared.assertions >= 50) || shared.passed !== shared.assertions || shared.failed !== 0) {
+    issue('stage exit report shared-logic execution must pass every registered S6-5 assertion')
+  }
+  const runtime = report.runtimeObligations
+  if (!object(runtime) || runtime.executed !== true || !(runtime.obligations >= 6)
+    || runtime.passed !== runtime.obligations || runtime.failed !== 0
+    || !(runtime.tests >= 20) || runtime.passedTests !== runtime.tests || runtime.failedTests !== 0) {
+    issue('stage exit report runtime obligations must pass every registered S6-5 test')
+  }
+  const downstream = report.downstreamPending
+  if (!object(downstream) || downstream.status !== 'NOT_RUN' || downstream.mappings !== 41
+    || downstream.additions !== 0 || JSON.stringify(downstream.dueStages) !== JSON.stringify({ 'S6-6': 41 })) {
+    issue('stage exit report must retain 41 S6-6 pending mappings as NOT_RUN')
+  }
+  const evidence = report.acceptanceEvidence
+  if (!object(evidence) || evidence.status !== 'NOT_RUN' || evidence.certification !== false
+    || evidence.runs !== 0 || evidence.accepted !== 0 || evidence.coveredCases !== 0) {
+    issue('stage exit report must keep product acceptance evidence NOT_RUN with zero accepted runs')
+  }
+  const native = report.nativeRegistration
+  const minimum = stage === 'S6-5' ? 4 : 1
+  if (!object(native) || native.certification !== false || !object(native.required) || !(native.required[platform] >= minimum)) {
+    issue(`stage exit report must include at least ${minimum} native ${stage} observations for ${platform}`)
+  }
+  return {
+    errors,
+    summary: {
+      stage: report.stage,
+      current: report.current,
+      platform,
+      status: report.status,
+      certification: false,
+      mappings: due?.mappings ?? null,
+      additions: due?.additions ?? null,
+      sharedLogic: shared ?? null,
+      runtimeObligations: runtime ?? null,
+      downstreamPending: downstream ?? null,
+      native: native?.required ?? null,
+    },
+  }
 }

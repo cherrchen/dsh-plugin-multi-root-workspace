@@ -1816,7 +1816,780 @@
         "title": "业务与远端",
         "prerequisites": [
           "S6-4"
-        ]
+        ],
+        "requiredEntries": [
+          [
+            "packages/features/src/files.ts",
+            "tests/contracts/features-files.spec.ts"
+          ],
+          [
+            "packages/features/src/context.ts",
+            "tests/contracts/features-context.spec.ts"
+          ],
+          [
+            "packages/features/src/worktrees.ts",
+            "tests/contracts/features-worktrees.spec.ts"
+          ],
+          [
+            "packages/features/src/review.ts",
+            "tests/contracts/features-review.spec.ts"
+          ],
+          [
+            "packages/features/src/ops.ts",
+            "tests/contracts/features-ops.spec.ts"
+          ],
+          [
+            "packages/features/src/remote.ts",
+            "tests/contracts/features-remote.spec.ts"
+          ],
+          [
+            "packages/adapters/src/git.ts",
+            "tests/contracts/adapters-feature-ports.spec.ts"
+          ],
+          [
+            "packages/adapters/src/ssh.ts",
+            "tests/contracts/adapters-feature-ports.spec.ts"
+          ],
+          [
+            "packages/adapters/src/platform/feature-fs.ts",
+            "tests/integration/adapters-feature-fs.integration.spec.ts"
+          ],
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/features-composition.integration.spec.ts"
+          ],
+          [
+            "packages/distribution/src/internal/feature-composition.ts",
+            "tests/integration/features-composition.integration.spec.ts"
+          ],
+          [
+            "packages/distribution/src/internal/feature-adapters.ts",
+            "tests/integration/features-composition.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/commands.ts",
+            "tests/integration/features-composition.integration.spec.ts"
+          ],
+          [
+            "packages/hosts/src/settings.ts",
+            "tests/integration/features-composition.integration.spec.ts"
+          ]
+        ],
+        "dueAssertions": [
+          {
+            "caseId": "ACC-FILES-001",
+            "ordinal": 1,
+            "assertionSha256": "b387790b1937d302ecac72d4cb02618e3a6b9b35d5f718013700ea66049f0651",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-001 keys node identity by root reference, validated relative path, pane/tab, session and authorization incarnation"
+          },
+          {
+            "caseId": "ACC-FILES-001",
+            "ordinal": 1,
+            "assertionSha256": "b387790b1937d302ecac72d4cb02618e3a6b9b35d5f718013700ea66049f0651",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-001 ignores display path, remote spelling and user@host:port/path when computing a node key"
+          },
+          {
+            "caseId": "ACC-FILES-001",
+            "ordinal": 1,
+            "assertionSha256": "b387790b1937d302ecac72d4cb02618e3a6b9b35d5f718013700ea66049f0651",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-001 rejects absolute, escape and empty relative components"
+          },
+          {
+            "caseId": "ACC-FILES-005",
+            "ordinal": 1,
+            "assertionSha256": "c2006b6df53ab78675f4ff405d605f38bccbe367539d55e5e0d03ddea5241545",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-005 classifies only the seven authorization codes as terminal and row/request codes as nonterminal"
+          },
+          {
+            "caseId": "ACC-FILES-003",
+            "ordinal": 1,
+            "assertionSha256": "3749bec9382eb80a0976df35bb0c3e4c3de3211f32cd5f3c2fb361c855007932",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-003 requires read and directoryListing together and never inherits preview/search/download opt-ins"
+          },
+          {
+            "caseId": "ACC-FILES-003",
+            "ordinal": 1,
+            "assertionSha256": "3749bec9382eb80a0976df35bb0c3e4c3de3211f32cd5f3c2fb361c855007932",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-003 requires the independent assertion and matching endpoint transport for preview, search and download"
+          },
+          {
+            "caseId": "ACC-FILES-008",
+            "ordinal": 1,
+            "assertionSha256": "22d42b29ca796e3223996d5b0bdd281c15633721e06d0546c936654b64b7fce9",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-008 creates an opaque random UUID resource address carrying no session, environment, root, authorization or path"
+          },
+          {
+            "caseId": "ACC-FILES-008",
+            "ordinal": 1,
+            "assertionSha256": "22d42b29ca796e3223996d5b0bdd281c15633721e06d0546c936654b64b7fce9",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-008 refuses malformed generated ids instead of embedding them"
+          },
+          {
+            "caseId": "ACC-FILES-002",
+            "ordinal": 1,
+            "assertionSha256": "587398eb623a5ca9c8ba898164720ec14a69e32a690e3c6181d04343ca554e37",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-002 uses fileAddressFor(sessionId, undefined, absolutePath) with the cwd deliberately omitted"
+          },
+          {
+            "caseId": "ACC-FILES-002",
+            "ordinal": 1,
+            "assertionSha256": "587398eb623a5ca9c8ba898164720ec14a69e32a690e3c6181d04343ca554e37",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/files.ts",
+            "testName": "ACC-FILES-002 refuses relative and non-absolute paths"
+          },
+          {
+            "caseId": "ACC-CTX-001",
+            "ordinal": 1,
+            "assertionSha256": "9fda3a1adfaefdc4fbb38cb7c20370004aa8dd5d56e1b7761aec0a90e167f2cb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-001 groups inherit and read-only roots in scope order and states origin, worktree, grant timing and tool caps"
+          },
+          {
+            "caseId": "ACC-CTX-001",
+            "ordinal": 1,
+            "assertionSha256": "9fda3a1adfaefdc4fbb38cb7c20370004aa8dd5d56e1b7761aec0a90e167f2cb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-001 Windows workspace-write states ACL partial enforcement and reads unconfined by it"
+          },
+          {
+            "caseId": "ACC-CTX-001",
+            "ordinal": 1,
+            "assertionSha256": "9fda3a1adfaefdc4fbb38cb7c20370004aa8dd5d56e1b7761aec0a90e167f2cb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-001 danger-full-access states explicit read-only refusal, protected home and one-shot limits"
+          },
+          {
+            "caseId": "ACC-CTX-001",
+            "ordinal": 1,
+            "assertionSha256": "9fda3a1adfaefdc4fbb38cb7c20370004aa8dd5d56e1b7761aec0a90e167f2cb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-001 invalid toolAccess refuses all additional-root writes in every mode, preserving empty roots"
+          },
+          {
+            "caseId": "ACC-CTX-001",
+            "ordinal": 1,
+            "assertionSha256": "9fda3a1adfaefdc4fbb38cb7c20370004aa8dd5d56e1b7761aec0a90e167f2cb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-001 structured contribution is deterministic and carries a replayable snapshot identity/hash"
+          },
+          {
+            "caseId": "ACC-CTX-002",
+            "ordinal": 1,
+            "assertionSha256": "7d8bc6e1ef5059a667df4dc7aeaf5465efedf30a4d988eb18e9c638374685332",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-002 healthy zero roots with no deny boundary produce an empty contribution on every mode and platform"
+          },
+          {
+            "caseId": "ACC-CTX-002",
+            "ordinal": 1,
+            "assertionSha256": "7d8bc6e1ef5059a667df4dc7aeaf5465efedf30a4d988eb18e9c638374685332",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-002 unavailable authority emits the primary-only note in writable modes and stays silent in read-only"
+          },
+          {
+            "caseId": "ACC-CTX-002",
+            "ordinal": 1,
+            "assertionSha256": "7d8bc6e1ef5059a667df4dc7aeaf5465efedf30a4d988eb18e9c638374685332",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-002 protectedHome emits the home refusal only under danger-full-access"
+          },
+          {
+            "caseId": "ACC-CTX-002",
+            "ordinal": 1,
+            "assertionSha256": "7d8bc6e1ef5059a667df4dc7aeaf5465efedf30a4d988eb18e9c638374685332",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-002 ContextFeature.systemPromptContext admits through the gate and reflects live scope without cached grants"
+          },
+          {
+            "caseId": "ACC-CTX-003",
+            "ordinal": 1,
+            "assertionSha256": "9c2c412c183b949f3f9a333a5347c71932c39b5ebfea49acd60943df3b8a95ff",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/context.ts",
+            "testName": "ACC-CTX-003 createInstructionMessage builds a user instructions message with absolute source path and plugin attribution"
+          },
+          {
+            "caseId": "ACC-OPS-011",
+            "ordinal": 1,
+            "assertionSha256": "b09181062aeb9221d64148b3e5a489335d0f440d07e904a980bdef85c7b1a7e6",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "defaults off: missing settings, false and non-true values cause zero discovery, prompts, watchers or sidecar writes"
+          },
+          {
+            "caseId": "ACC-OPS-012",
+            "ordinal": 1,
+            "assertionSha256": "8119fe4c51803433630c98e32669f5bc55da4ec4d10457ab70d0791ed18c42a9",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "enables only on literal boolean true and treats a throwing settings provider as disabled"
+          },
+          {
+            "caseId": "ACC-REMOTE-020",
+            "ordinal": 1,
+            "assertionSha256": "76b3f6fc75f3226bdeb274fb2e35a81084da9f594edc2ab9f7af05dcca9d73cf",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "fails closed when the gate or registry/inventory provider is missing, with fixed unavailable codes and no work"
+          },
+          {
+            "caseId": "ACC-WORKTREE-001",
+            "ordinal": 1,
+            "assertionSha256": "2d2fda34c4b48575d6b0d22dc674135d9c0816353223a8da3ae378adfd2c9812",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "performs one passive read-only check per activation: one-time prompt ids and no registry or sidecar writes"
+          },
+          {
+            "caseId": "ACC-WORKTREE-002",
+            "ordinal": 1,
+            "assertionSha256": "316defe70d8adc57cc1aed111bdc2b760e7a7f27e75df837113286fe2d54ca0a",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "never fresh-discovers from list, notify, filtered prompt, settings sync, focus-style repeated activation or confirmation queries"
+          },
+          {
+            "caseId": "ACC-WORKTREE-003",
+            "ordinal": 1,
+            "assertionSha256": "cd7df9ba853a4b473cf39a51c202544241bc2e3c463396e78478454b35c0ed7e",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "fresh false discovers once without prompts; a later explicit fresh true creates one-time ids without rediscovering"
+          },
+          {
+            "caseId": "ACC-WORKTREE-004",
+            "ordinal": 1,
+            "assertionSha256": "f7f3bded917b298bfaa6f49b0157db7aaab32e3d744d0c8ffd7bd1c4dfe58dda",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "rechecks once for a new session epoch, gives new prompt ids and invalidates old ids and waiters"
+          },
+          {
+            "caseId": "ACC-WORKTREE-005",
+            "ordinal": 1,
+            "assertionSha256": "42386a631ee8140e8708bc311fb62645511d4bf74c33f9407231e200fc9a0508",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "applies session mode rules: read-only shows only B, danger-full-access shows no prompts"
+          },
+          {
+            "caseId": "ACC-WORKTREE-006",
+            "ordinal": 1,
+            "assertionSha256": "1cd8e4a475331bfd7d9950b3a49d8d9f291fe07c8183e27ad6cb48f0e4337f4d",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "presents A and B in workspace-write with inherit defaults, mode-derived effectiveAccess and exact A ambiguity disclosure"
+          },
+          {
+            "caseId": "ACC-WORKTREE-007",
+            "ordinal": 1,
+            "assertionSha256": "d3a5fd89979e9810caebe701ebd6feee774972e1e85a9150fb914ed95fe1629f",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/worktrees.ts",
+            "testName": "snooze writes a shared sidecar expiry from the host clock, invalidates ids and suppresses fresh prompts until expiry"
+          },
+          {
+            "caseId": "ACC-OPS-002",
+            "ordinal": 1,
+            "assertionSha256": "7983c93f87289865f482c8c38a9f0f0dc5c7068f34669ba1b6cd549385d76feb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "matches the root contract literals, partitions releases and stays a subset of ordinary support"
+          },
+          {
+            "caseId": "ACC-REMOTE-020",
+            "ordinal": 1,
+            "assertionSha256": "76b3f6fc75f3226bdeb274fb2e35a81084da9f594edc2ab9f7af05dcca9d73cf",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "maps every contract release to exactly one baseline and reproduces the root helpers"
+          },
+          {
+            "caseId": "ACC-REVIEW-001",
+            "ordinal": 1,
+            "assertionSha256": "b3cd0b8829c15fcf4fd110d4255f378873acc4d815fda91d63e7e5b7fbbdf329",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "rejects unknown and adjacent releases with no fallback"
+          },
+          {
+            "caseId": "ACC-REVIEW-003",
+            "ordinal": 1,
+            "assertionSha256": "64760dfc99e2fd64a35fe05b6985b824e64007874c9b957ab1edec476a0436df",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "treats a release claimed by both baselines or a broken contract as absent"
+          },
+          {
+            "caseId": "ACC-REVIEW-004",
+            "ordinal": 1,
+            "assertionSha256": "d909d21c91481d224cc9c0be57f1a1309d7a55c8a5d55df73311571d728e3edf",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "defaults off and never creates a settings entry without the Settings service"
+          },
+          {
+            "caseId": "ACC-REVIEW-005",
+            "ordinal": 1,
+            "assertionSha256": "07f5ce4d0fcd89969287217104ae116dc40aaab646473ebc39c35ce6b477d2ae",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "requires explicit boolean true from either equivalent entry and exposes one canonical state"
+          },
+          {
+            "caseId": "ACC-REVIEW-006",
+            "ordinal": 1,
+            "assertionSha256": "164f58bdfc92f89a0ed3f2811c17d7e1e9454cadfe1d35e415d146ac6aac6890",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "resolves unselected bundle and disabled loader as disabled/absent even when an entry is true"
+          },
+          {
+            "caseId": "ACC-REVIEW-007",
+            "ordinal": 1,
+            "assertionSha256": "7fb497763089fae5ed22f022f9da29f45d2e29d494a03b065279bae80a1ef8ec",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "never selects official reviewer when bundle is unselected or originally disabled"
+          },
+          {
+            "caseId": "ACC-REVIEW-008",
+            "ordinal": 1,
+            "assertionSha256": "10b923df8b6c5371f1c997c259c26278af756b236ae4cfa442e12237a93c4805",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "exposes distinct fixed error codes for all required failure branches"
+          },
+          {
+            "caseId": "ACC-REVIEW-009",
+            "ordinal": 1,
+            "assertionSha256": "8ab443a5d7a1c58a3f207e5dbf4239a22216bcec82b9f51de1e7d606c3b5e07f",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/review.ts",
+            "testName": "demotes additional-only historical native frames and supplies one fresh constraint without mutating input"
+          },
+          {
+            "caseId": "ACC-OPS-001",
+            "ordinal": 1,
+            "assertionSha256": "67d1a3bc486cc4d2dc0ba15681801aaa07c5e29ee1b3346bbe0ff849bf6fa193",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "accepts only modern DSH 0.2.* releases"
+          },
+          {
+            "caseId": "ACC-OPS-002",
+            "ordinal": 1,
+            "assertionSha256": "7983c93f87289865f482c8c38a9f0f0dc5c7068f34669ba1b6cd549385d76feb",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "requires explicit boolean true, an eligible release and the live Settings service"
+          },
+          {
+            "caseId": "ACC-OPS-004",
+            "ordinal": 1,
+            "assertionSha256": "23772066c62c5dd388f5a4dfa340592da9d37dfda45ccbe4fe952e72383d890e",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "builds deterministic initial state with fixed disabled reasons and field publication"
+          },
+          {
+            "caseId": "ACC-OPS-007",
+            "ordinal": 1,
+            "assertionSha256": "d8e022fec9651b39b72b85f1af54e92c2c327ee93074aea9cf387894bcce370d",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "publishes an editable Settings field only for 0.2.* with a live modern service"
+          },
+          {
+            "caseId": "ACC-OPS-009",
+            "ordinal": 1,
+            "assertionSha256": "f6490c0cb155dbffaa06b0c3a8dc52d58b2d7cbea38412b5f2a81761b6bddc6a",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "discloses the experimental subset, off-risk and delayed capabilities without forbidden claims"
+          },
+          {
+            "caseId": "ACC-OPS-010",
+            "ordinal": 1,
+            "assertionSha256": "e58240635f1f37f106f08bab21816f93988dbce542355c9be1816c45a47874a2",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "returns allow without adaptation when off and leaves native fences untouched"
+          },
+          {
+            "caseId": "ACC-OPS-011",
+            "ordinal": 1,
+            "assertionSha256": "b09181062aeb9221d64148b3e5a489335d0f440d07e904a980bdef85c7b1a7e6",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "keeps 0.1.* forced off even with enabled:true written by hand"
+          },
+          {
+            "caseId": "ACC-OPS-012",
+            "ordinal": 1,
+            "assertionSha256": "8119fe4c51803433630c98e32669f5bc55da4ec4d10457ab70d0791ed18c42a9",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "creates a fresh opaque token on each enable transition and rejects stale tokens"
+          },
+          {
+            "caseId": "ACC-REMOTE-020",
+            "ordinal": 1,
+            "assertionSha256": "76b3f6fc75f3226bdeb274fb2e35a81084da9f594edc2ab9f7af05dcca9d73cf",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "invalidates the token on settings changes while enabled"
+          },
+          {
+            "caseId": "ACC-OPS-001",
+            "ordinal": 1,
+            "assertionSha256": "67d1a3bc486cc4d2dc0ba15681801aaa07c5e29ee1b3346bbe0ff849bf6fa193",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/ops.ts",
+            "testName": "invalidates pending calls on mode, opsGeneration and host-run changes"
+          },
+          {
+            "caseId": "ACC-OPS-011",
+            "ordinal": 1,
+            "assertionSha256": "b09181062aeb9221d64148b3e5a489335d0f440d07e904a980bdef85c7b1a7e6",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "is disabled by default when settings are missing and registers no tools"
+          },
+          {
+            "caseId": "ACC-OPS-012",
+            "ordinal": 1,
+            "assertionSha256": "8119fe4c51803433630c98e32669f5bc55da4ec4d10457ab70d0791ed18c42a9",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "requires explicit enabled=true and explicit risk confirmation"
+          },
+          {
+            "caseId": "ACC-PLAT-017",
+            "ordinal": 1,
+            "assertionSha256": "ed940e17a5191b04b211b219a33685e86857fa7f19159e8b994495e0c1a6006b",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "rejects team/hardened modes before any personal fallback"
+          },
+          {
+            "caseId": "ACC-PLAT-018",
+            "ordinal": 1,
+            "assertionSha256": "89afdc53ca566b23a838b0aaa03be7342a9b5dac87f7621e7aeeb016c3d3cafe",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "rejects legacy team/broker fields without downgrading to personal"
+          },
+          {
+            "caseId": "ACC-REMOTE-001",
+            "ordinal": 1,
+            "assertionSha256": "9651b4969f66471c761d1b27d23e2ee711a51a7be40e4d19d4b5952f6a77ac27",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "mounts tools only when all five conditions hold and lists missing conditions"
+          },
+          {
+            "caseId": "ACC-REMOTE-002",
+            "ordinal": 1,
+            "assertionSha256": "50212c061b66e7cbd628f608fd47da725ea834022276804ccd2ffc4f3912d5d2",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "uses exact SSH allowlist membership and the allowlist is a suffix of the DSH list"
+          },
+          {
+            "caseId": "ACC-REMOTE-004",
+            "ordinal": 1,
+            "assertionSha256": "df9298c10823bf05b6dad2370ed9c5bdb7da5672055659e1482d147db70ff768",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "fails closed without altering the local support verdict when SSH is absent"
+          },
+          {
+            "caseId": "ACC-REMOTE-005",
+            "ordinal": 1,
+            "assertionSha256": "66d56a62ddbe5cbfe0f286121cbf0150d3bae25884cd0a797532c4c4a444a9ef",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "parses a strict manifest and rejects unknown, client-authority and malformed fields"
+          },
+          {
+            "caseId": "ACC-REMOTE-006",
+            "ordinal": 1,
+            "assertionSha256": "464b76febb93101ee4eccd69d709327ac222993a6538bd5d60e24700c3667712",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "rejects opt-ins without directoryListing or read and keeps the four flags independent"
+          },
+          {
+            "caseId": "ACC-REMOTE-007",
+            "ordinal": 1,
+            "assertionSha256": "85054e1b54a69437604ca3dec3303e673f56cb6aacb958f70d3a3bc6016931e1",
+            "scope": "shared-logic",
+            "entry": "packages/features/src/remote.ts",
+            "testName": "validates normalized remote paths independently of platform paths"
+          },
+          {
+            "caseId": "ACC-WORKTREE-003",
+            "ordinal": 1,
+            "assertionSha256": "cd7df9ba853a4b473cf39a51c202544241bc2e3c463396e78478454b35c0ed7e",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/git.ts",
+            "testName": "rejects invalid input and cancellation as structured failures and treats non-Git directories as ordinary missing"
+          },
+          {
+            "caseId": "ACC-REMOTE-011",
+            "ordinal": 1,
+            "assertionSha256": "f107f66629b69a01cbe6378c0050c4f4081a94edb53228be5a1e5e894fefd3ac",
+            "scope": "shared-logic",
+            "entry": "packages/adapters/src/ssh.ts",
+            "testName": "validates host targets and rejects option injection, whitespace and invalid ports"
+          }
+        ],
+        "runtimeObligations": [
+          {
+            "id": "VOR-16",
+            "area": "Files/Search/Preview 与 Host 路由",
+            "description": "真实组合根、文件系统与 Host 表面验证 Files、Search、Preview 及远端文件路径",
+            "testFile": "tests/integration/features-composition.integration.spec.ts",
+            "testNames": [
+              "routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state",
+              "discovers real Git linked worktrees, registers one through the real Authority, and tracks sidecar ownership",
+              "mounts the real remote feature over a seeded file store and serves remote Files through the Host route"
+            ],
+            "requires": [
+              "platform-fs",
+              "real-process",
+              "sqlite"
+            ]
+          },
+          {
+            "id": "VOR-17",
+            "area": "OPS/Review 独立失效与隔离",
+            "description": "OPS 守卫与真实文件/进程围栏独立，关闭或失效不改变其他子系统",
+            "testFile": "tests/integration/features-ops.integration.spec.ts",
+            "testNames": [
+              "refuses WW/RO calls with a deny boundary before the OPS body and writes nothing",
+              "keeps the S6-3 native write fence unchanged across OPS off and on",
+              "leaves the S6-4 process fence denial intact across OPS off, on and dispose",
+              "handles off/on/off over a real read-only root while preserving setting publication and native independence"
+            ],
+            "requires": [
+              "platform-fs",
+              "real-process"
+            ]
+          },
+          {
+            "id": "S6-5-CONTEXT",
+            "area": "Agent Context、Skills 与 LSP",
+            "description": "额外根指令、Skills 与 LSP 的真实隔离、撤权及 incarnation 分派",
+            "testFile": "tests/integration/features-context.integration.spec.ts",
+            "testNames": [
+              "ACC-CTX-003 delivers top-level AGENTS.md then CLAUDE.md as user instructions messages before the first step, never in topology",
+              "ACC-CTX-008 discovers both skill directories, namespaces additional roots, keeps primary names native and loads bodies only on demand",
+              "ACC-CTX-009 routes additional-root files to their own workspace roots, keeps primary cwd semantics and never mixes same-named files",
+              "ACC-CTX-015 dispatches instructions, Skills and LSP by current scope/root incarnation without reusing old frames or remote auth fields"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "S6-5-WORKTREE",
+            "area": "Worktree 与 Git 元数据",
+            "description": "真实临时 Git 仓库与 Worktree 的发现、确认、归属侧车与清理",
+            "testFile": "tests/integration/features-worktrees.integration.spec.ts",
+            "testNames": [
+              "runs the real linked-worktree journey: passive discovery, Toast view, confirmation, explicit registration and tracked sidecar",
+              "produces B candidates but never an A main-checkout candidate for a linked checkout derived from --separate-git-dir",
+              "re-checks real metadata and skips a corrupted worktree as prompt-stale while the remaining candidate registers",
+              "limits cleanup to a tracked B root whose path is confirmed missing: A and manual roots stay, disclosure is present and cleanup is idempotent"
+            ],
+            "requires": [
+              "git",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "S6-5-REMOTE",
+            "area": "Remote、SSH 与复制/执行",
+            "description": "真实子进程与临时文件后端验证远端复制、执行、主机密钥与挂载拒绝",
+            "testFile": "tests/integration/features-remote.integration.spec.ts",
+            "testNames": [
+              "copies local->remote and remote->local byte-identically with real no-overwrite publication",
+              "copies remote->remote between two temp filesystem backends",
+              "runs a real child process through spawnBound and captures exit output bounded",
+              "times out and cancels real child processes with termination and no leftover children",
+              "saves host keys against a real known_hosts file, rejects mismatch without rewrite, and is idempotent",
+              "generates deployment evidence through the host port and persists only after confirmation"
+            ],
+            "requires": [
+              "platform-fs",
+              "real-process",
+              "ssh-sftp"
+            ]
+          },
+          {
+            "id": "S6-5-ADAPTER-FS",
+            "area": "Node 文件系统适配器",
+            "description": "真实临时文件系统上的本地 Files/Context 端口、原子 JSON 与 sidecar 存储",
+            "testFile": "tests/integration/adapters-feature-fs.integration.spec.ts",
+            "testNames": [
+              "canonicalizes, stats and lists names preserving spaces, unicode and backslashes",
+              "reads bounded bytes and strict UTF-8 text, rejecting over-cap files, directories and invalid encodings",
+              "searches with independent truncated/incomplete flags, root-only ignore files and symlink skipping",
+              "answers feature files and context port request shapes"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "S6-5-ADAPTER-GIT",
+            "area": "Node Git 元数据适配器",
+            "description": "真实临时仓库上的元数据发现、proof/recheck 与缺失确认，不启动 Git 子进程",
+            "testFile": "tests/integration/adapters-git.integration.spec.ts",
+            "testNames": [
+              "discovers linked B worktrees from a main checkout and proves the A main checkout for a linked primary",
+              "keeps discovery working when PATH is empty, proving no Git subprocess is spawned",
+              "keeps proofs stable, changes them on tampering and rechecks same/stale/missing",
+              "refuses separate-git-dir main checkouts while discovering their linked B worktrees"
+            ],
+            "requires": [
+              "git",
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "S6-5-ADAPTER-SSH",
+            "area": "Node OpenSSH/SFTP 适配器",
+            "description": "真实子进程协议夹具与主机密钥文件验证 SFTP 读写、无覆盖发布和 known_hosts 保存",
+            "testFile": "tests/integration/adapters-ssh.integration.spec.ts",
+            "testNames": [
+              "opens, lists, stats, reads streams, publishes without overwrite, detects missing hardlink extension and cleans stages",
+              "rejects a mismatched pinned host key before starting a connection",
+              "saves exactly one protected known_hosts entry and rejects a fingerprint mismatch"
+            ],
+            "requires": [
+              "real-process",
+              "ssh-sftp"
+            ]
+          }
+        ],
+        "nativeObservations": [
+          {
+            "obligation": "VOR-16",
+            "platforms": [
+              "linux",
+              "darwin",
+              "win32"
+            ],
+            "title": "routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state",
+            "testFile": "tests/integration/features-composition.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-FILES-011",
+              "ordinal": 1,
+              "sha256": "6152363bb70ea135db769e851d839699aded66b6a9be871e1e20d5278223a8b2"
+            }
+          },
+          {
+            "obligation": "S6-5-CONTEXT",
+            "platforms": [
+              "linux",
+              "darwin",
+              "win32"
+            ],
+            "title": "ACC-CTX-015 dispatches instructions, Skills and LSP by current scope/root incarnation without reusing old frames or remote auth fields",
+            "testFile": "tests/integration/features-context.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-CTX-015",
+              "ordinal": 1,
+              "sha256": "adf24dd2e60c8f2334c495d7119232c33c97e56568a2574cd963e27938d84df3"
+            }
+          },
+          {
+            "obligation": "S6-5-WORKTREE",
+            "platforms": [
+              "linux",
+              "darwin",
+              "win32"
+            ],
+            "title": "runs the real linked-worktree journey: passive discovery, Toast view, confirmation, explicit registration and tracked sidecar",
+            "testFile": "tests/integration/features-worktrees.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-WORKTREE-001",
+              "ordinal": 1,
+              "sha256": "2d2fda34c4b48575d6b0d22dc674135d9c0816353223a8da3ae378adfd2c9812"
+            }
+          },
+          {
+            "obligation": "S6-5-REMOTE",
+            "platforms": [
+              "linux",
+              "darwin",
+              "win32"
+            ],
+            "title": "runs a real child process through spawnBound and captures exit output bounded",
+            "testFile": "tests/integration/features-remote.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-REMOTE-019",
+              "ordinal": 1,
+              "sha256": "45cb60575dc5cdbd2875c1dbab94a4160cb65e8abb2c4e462b6f6edd22106fe7"
+            }
+          }
+        ],
+        "evidenceRequirements": {
+          "verificationClasses": [
+            "shared-logic",
+            "authority-runtime",
+            "execution-runtime",
+            "host-runtime"
+          ],
+          "requires": [
+            "git",
+            "platform-fs",
+            "real-process",
+            "sqlite",
+            "ssh-sftp"
+          ],
+          "requiredEvidence": [
+            "identity",
+            "environment",
+            "observation",
+            "negative-path",
+            "retention",
+            "reproduction"
+          ],
+          "outputStatus": "NOT_RUN",
+          "certification": false
+        }
       },
       "S6-6": {
         "title": "制品与认证",

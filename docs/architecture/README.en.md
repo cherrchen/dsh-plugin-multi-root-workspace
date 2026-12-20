@@ -4,8 +4,8 @@ id: index-docs-architecture
 type: index
 status: current
 lang: en
-date: 2026-12-19
-source_sha256: fbe5075899149024e79f4fc90f94334d0831985fd30ff5a53e01269db381d0f5
+date: 2026-12-20
+source_sha256: 77ac831c8b16afefa84129ffdf3410c9d19c058043ca6ac732de0c4f76701cf0
 ---
 
 # Architecture
@@ -23,6 +23,7 @@ This directory describes the responsibilities, components, data flow, lifecycle,
 - [Authority and storage (S6-2)](./authority-storage.md): SQLite transactions/receipts/recovery, platform lease and physical identity, authenticated IPC, Owner/Follower, and migration/Profile foundations in private packages; not yet wired into production entry points.
 - [Execution adapter (S6-3)](./execution-adapter.md): Native Plan A, Enhanced dual providers and kernel dialects, X03–X08 file effects, X09–X13 process/Agent PTY/PTC fences, and `withOperation`/CD-A09 timing in a private package.
 - [Lifecycle, composition health and Host assembly (S6-4)](./lifecycle-composition.md): private-package composition health, run binding, capability gates, activation coordination, real Host wiring, per-entry refusal and LC-1 to LC-4 retirement/recovery; root production entries and formal certification remain unreplaced/NOT_RUN.
+- [Features and remote (S6-5)](./features-remote.md): six private feature entries, real Node/Git/SSH/composition wiring, Host routing, independent remote Files/preview authorization, and the Windows initiator.
 - [Registry authority service](./registry-authority-service.md): shared storage across hosts, IPC, takeover, and failure handling.
 - [Files browsing providers](./file-browsing-providers.md): local additional-root and SSH remote file trees, preview, search, and download.
 - [SSH remote environments](./remote-environments.md): remote control plane, connections/bindings, tools, Files, and the Windows initiator.

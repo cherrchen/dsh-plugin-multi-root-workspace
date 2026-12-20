@@ -1,0 +1,655 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { digestValue } from '../../packages/features/src/internal/contracts.ts'
+import { fail, ok, type Id, type Protection, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { createStoreId, type ClassifiedRoot, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import { createRootsView, type RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { createManagedHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { createFeatureComposition } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import type { HostContribution, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import { mountDshNativeWorld, startLifecycleAuthority, type DshNativeWorld, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
+import { testScope } from '../support/execution-fixtures.ts'
+import { asId } from '../support/application-memory.ts'
+
+const cleanup: string[] = []
+const hosts: LifecycleAuthorityHost[] = []
+const worlds: DshNativeWorld[] = []
+const managedHosts: ManagedHost[] = []
+
+beforeEach(() => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
+  cleanup.push(() => rmSync(base, { recursive: true, force: true }))
+})
+
+afterEach(async () => {
+  for (const managed of managedHosts.splice(0).reverse()) await managed.dispose().catch(() => undefined)
+  for (const world of worlds.splice(0).reverse()) await world.dispose().catch(() => undefined)
+  for (const host of hosts.splice(0).reverse()) await host.dispose().catch(() => undefined)
+  for (const run of cleanup.splice(0).reverse()) run()
+})
+
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+  return result.value
+}
+
+function storeId(): StoreId {
+  return must(createStoreId('store-comp-' + Math.random().toString(16).slice(2, 10)))
+}
+
+describe('S6-5 unified composition over a real ManagedHost', () => {
+  it('routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-comp-')))
+    cleanup.push(() => rmSync(base, { recursive: true, force: true }))
+    const primary = join(base, 'primary')
+    const extra = join(base, 'extra')
+    const data = join(base, 'feature-data')
+    const endpoints = join(base, 'endpoints')
+    mkdirSync(primary, { recursive: true, mode: 0o700 })
+    mkdirSync(extra, { recursive: true, mode: 0o700 })
+    mkdirSync(data, { recursive: true, mode: 0o700 })
+    mkdirSync(endpoints, { recursive: true, mode: 0o700 })
+    writeFileSync(join(primary, 'hello.txt'), 'hello primary')
+    writeFileSync(join(extra, 'add.txt'), 'hello extra')
+    writeFileSync(join(extra, 'AGENTS.md'), 'additional root instructions')
+    const auth = await startLifecycleAuthority({
+      root: join(base, 'authority'),
+      endpointDirectory: endpoints,
+      primaryRoot: primary,
+      store: storeId(),
+      fakePhysicalPaths: [primary, extra],
+    })
+    hosts.push(auth)
+    must(await auth.bindOrigin())
+    must(await auth.register())
+    must(await auth.addRoot(extra, 'read-write'))
+    const list = must(await auth.list())
+    const member = list.rows[0]!.id
+    const world = await mountDshNativeWorld(primary)
+    worlds.push(world)
+    const liveEpoch = auth.origin.epoch
+    const liveId = auth.origin.session
+    const liveSession: HostSession = { id: liveId, epoch: liveEpoch, header: { cwd: primary }, live: true }
+    let sessions: HostSession[] = [liveSession]
+    const view = async (): Promise<Result<RootsView>> => {
+      const current = await auth.facade.list(auth.origin, auth.budget)
+      if (!current.ok) return current
+      const rows: ClassifiedRoot[] = current.value.rows.map((row, index) => ({
+        key: auth.key,
+        rootRef: row.id,
+        id: row.id,
+        access: row.access,
+        recordedPath: row.id === member ? extra : row.id,
+        canonical: row.id === member ? extra : row.id,
+        state: row.state,
+        ...(row.reason === undefined ? {} : { reason: row.reason }),
+        denyBoundary: extra,
+        addedAt: '2026-01-01T00:00:00.000Z',
+        skillsEnabled: true,
+        position: index,
+      }))
+      const active = rows.filter(row => row.state === 'available')
+      const scope = testScope({
+        key: auth.key,
+        primary,
+        roots: active.map(row => ({ id: row.id, path: row.canonical!, access: row.access })),
+        mode: 'native',
+        platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+      })
+      return ok(createRootsView({
+        key: auth.key,
+        version: current.value.version,
+        primaryRoot: primary,
+        sessionMode: 'workspace-write',
+        mode: 'native',
+        scope,
+        rows,
+        limit: 16,
+        count: rows.length,
+      }))
+    }
+    const protection: Protection[] = [{
+      origin: { session: liveId, epoch: liveEpoch, hostRun: auth.profile.run },
+      key: auth.key,
+      restriction: sha256Hex('restriction'),
+      version: null,
+      state: 'effective',
+    }]
+    const initialView = must(await view())
+    const scope = testScope({
+      key: auth.key,
+      primary,
+      roots: initialView.rows.filter(row => row.state === 'available').map(row => ({ id: row.id, path: row.path, access: row.access as 'inherit' | 'read-only' | 'read-write' })),
+      mode: 'native',
+      platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+    })
+    void protection
+    const managed = must(createManagedHost({
+      profile: auth.profile,
+      hostKind: 'web',
+      mode: 'native',
+      providers: { fs: world.fs, sandbox: world.sandbox },
+      artifact: sha256Hex('artifact') as never,
+      install: sha256Hex('install') as never,
+      authority: auth.facade,
+      authorityGeneration: auth.authorityHost.generation,
+      budget: auth.budget,
+      scopeResolver: () => ok(scope),
+    }))
+    managedHosts.push(managed)
+    let settingsState: SettingsState = createInitialSettings({ desiredMode: 'native', effectiveMode: 'native', values: { instructionsBudget: 0 } })
+    const reviewLoader = {
+      async loadImplementation() {
+        return { ok: true, value: { baseline: '0.2.2' as const, implementation: './auto-review-current.js' } }
+      },
+    }
+    const reviewForkGate = { async verify() { return ok(true) } }
+    const created = await createFeatureComposition({
+      host: managed,
+      sessions: () => sessions,
+      rootsView: async () => await view(),
+      settings: () => settingsState,
+      release: '0.2.3-alpha.4',
+      dataDirectory: data,
+      files: { viewerCandidates: { canOpen: () => true, hasFloatController: () => true } },
+      review: { loader: reviewLoader, forkGate: reviewForkGate },
+      applyInitialSettings: true,
+    })
+    const composition = must(created)
+    const web: HostContribution = composition.host('web', { kernelTrusted: true })
+    expect(web.available).toBe(true)
+
+    const feature = async (name: 'files' | 'context' | 'worktrees' | 'review' | 'ops' | 'remote', endpoint: string, body?: unknown): Promise<Result<unknown>> => {
+      const result = await web.feature({
+        feature: name,
+        endpoint,
+        sessionId: liveId,
+        ...(body === undefined ? {} : { body }),
+      })
+      return result.ok ? ok(result.value.value) : result
+    }
+
+    const listed = await feature('files', 'files.list', { root: 'primary' })
+    expect(listed.ok, listed.ok ? '' : listed.error.message).toBe(true)
+    if (listed.ok) {
+      const value = listed.value as { entries: readonly { name: string }[] }
+      expect(value.entries.map(entry => entry.name)).toContain('hello.txt')
+    }
+    const forged = await feature('files', 'files.list', { root: 'primary', origin: { session: liveId, epoch: liveEpoch, hostRun: auth.profile.run } })
+    expect(forged.ok).toBe(false)
+    if (!forged.ok) expect(forged.error.code).toBe('invalid-arguments')
+    const readExtra = await feature('files', 'files.read', { root: { kind: 'additional', rootId: member }, relativePath: 'add.txt' })
+    expect(readExtra.ok).toBe(true)
+    const topology = await feature('context', 'context.topology')
+    expect(topology.ok, topology.ok ? '' : topology.error.message).toBe(true)
+    const prepared = await feature('context', 'context.prepare')
+    expect(prepared.ok, prepared.ok ? '' : prepared.error.message).toBe(true)
+    if (prepared.ok) expect(JSON.stringify(prepared.value)).not.toContain('additional root instructions')
+    const catalog = await feature('context', 'skills.catalog')
+    expect(catalog.ok, catalog.ok ? '' : catalog.error.message).toBe(true)
+    const reviewBuild = await feature('review', 'review.context', {})
+    expect(reviewBuild.ok, reviewBuild.ok ? '' : reviewBuild.error.message).toBe(true)
+    const reviewOversized = await feature('review', 'review.context', { maxBytes: 65_537 })
+    expect(reviewOversized.ok).toBe(false)
+    if (!reviewOversized.ok) expect(reviewOversized.error.code).toBe('invalid-arguments')
+    const reviewNegative = await feature('review', 'review.context', { maxBytes: -1 })
+    expect(reviewNegative.ok).toBe(false)
+    const opsStatus = await feature('ops', 'ops.status')
+    expect(opsStatus.ok).toBe(true)
+    if (opsStatus.ok) expect((opsStatus.value as { enabled: boolean }).enabled).toBe(false)
+    const remoteStatus = await feature('remote', 'remote.status')
+    expect(remoteStatus.ok).toBe(true)
+    if (remoteStatus.ok) expect((remoteStatus.value as { decision: { mounted: boolean } }).decision.mounted).toBe(false)
+    const windowsStatus = await feature('remote', 'remote.windows.status')
+    expect(windowsStatus.ok).toBe(true)
+    if (windowsStatus.ok) expect((windowsStatus.value as { stage: string }).stage).toBe('unset')
+    const unprotectedManage = await feature('remote', 'remote.manage', { op: 'hostKey.scan', request: { host: 'example.invalid', port: 22 } })
+    expect(unprotectedManage.ok).toBe(false)
+    const forgedProtectedManage = await feature('remote', 'remote.manage', {
+      op: 'hostKey.scan',
+      request: {
+        channel: '/multi-root-workspace-ssh-settings',
+        protected: true,
+        host: 'example.invalid',
+        port: 22,
+      },
+    })
+    expect(forgedProtectedManage.ok).toBe(false)
+    if (!forgedProtectedManage.ok) expect(forgedProtectedManage.error.code).toBe('unprotected-channel')
+    const worktreeDisabled = await feature('worktrees', 'worktreePrompt', {})
+    expect(worktreeDisabled.ok).toBe(false)
+    if (!worktreeDisabled.ok) expect(worktreeDisabled.error.code).toBe('worktree/not-enabled')
+
+    // Enable explicit features through the single settings update route.
+    settingsState = createInitialSettings({
+      desiredMode: 'native',
+      effectiveMode: 'native',
+      version: '2' as never,
+      values: { autoReview: true, opsCompatibility: true, worktreeSuggestions: false, instructionsBudget: 65_536 },
+    })
+    must(await composition.applySettings(settingsState))
+    const preparedAfterBudget = await feature('context', 'context.prepare')
+    expect(preparedAfterBudget.ok, preparedAfterBudget.ok ? '' : preparedAfterBudget.error.message).toBe(true)
+    if (preparedAfterBudget.ok) expect(JSON.stringify(preparedAfterBudget.value)).toContain('additional root instructions')
+    const opsEnabled = await feature('ops', 'ops.status')
+    expect(opsEnabled.ok).toBe(true)
+    if (opsEnabled.ok) expect((opsEnabled.value as { enabled: boolean }).enabled).toBe(true)
+    const reviewEnabled = await feature('review', 'review.status')
+    expect(reviewEnabled.ok).toBe(true)
+    if (reviewEnabled.ok) expect((reviewEnabled.value as { status: string }).status).toBe('enabled')
+    let sideEffect = 0
+    const denied = await composition.runGuardedOps({
+      trustedDispatch: true,
+      origin: { session: liveId, epoch: liveEpoch, hostRun: auth.profile.run },
+      operation: 'ops.test',
+      explicitDenyBoundary: true,
+    }, auth.budget, async () => { sideEffect += 1; return ok('unsafe') })
+    expect(denied.ok).toBe(false)
+    expect(sideEffect).toBe(0)
+    const allowed = await composition.runGuardedOps({
+      trustedDispatch: true,
+      origin: { session: liveId, epoch: liveEpoch, hostRun: auth.profile.run },
+      operation: 'ops.test',
+    }, auth.budget, async () => { sideEffect += 1; return ok('safe') })
+    expect(allowed.ok, allowed.ok ? '' : allowed.error.message).toBe(true)
+    expect(sideEffect).toBe(1)
+
+    const opsRouteDenied = await feature('ops', 'ops.guard', { operation: 'ops.test' })
+    expect(opsRouteDenied.ok).toBe(true)
+    if (opsRouteDenied.ok) expect((opsRouteDenied.value as { allowed: boolean }).allowed).toBe(false)
+
+    // Session replacement and disposal must stale the same Host surface.
+    sessions = [{ ...liveSession, epoch: asId('session-stale') }]
+    const stale = await feature('files', 'files.list', { root: 'primary' })
+    expect(stale.ok).toBe(false)
+    sessions = [liveSession]
+    await web.dispose()
+    const disposed = await feature('files', 'files.list', { root: 'primary' })
+    expect(disposed.ok).toBe(false)
+    await composition.dispose()
+  }, 30_000)
+
+
+  it('discovers real Git linked worktrees, registers one through the real Authority, and tracks sidecar ownership', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-comp-wt-')))
+    cleanup.push(() => rmSync(base, { recursive: true, force: true }))
+    const main = join(base, 'main')
+    const linked = join(base, 'linked')
+    const other = join(base, 'other')
+    mkdirSync(main, { recursive: true, mode: 0o700 })
+    writeFileSync(join(main, 'README.md'), 'repo\n')
+    const git = (cwd: string, args: readonly string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' })
+    git(main, ['init', '-b', 'main'])
+    git(main, ['config', 'user.email', 'worktree-test@example.com'])
+    git(main, ['config', 'user.name', 'Worktree Test'])
+    git(main, ['add', '.'])
+    git(main, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'initial'])
+    git(main, ['worktree', 'add', '-b', 'linked-branch', linked])
+    git(main, ['worktree', 'add', '-b', 'other-branch', other])
+    const canonicalMain = realpathSync(main)
+    const canonicalLinked = realpathSync(linked)
+    const canonicalOther = realpathSync(other)
+
+    const auth = await startLifecycleAuthority({
+      root: join(base, 'authority'),
+      endpointDirectory: join(base, 'endpoints'),
+      primaryRoot: canonicalLinked,
+      store: storeId(),
+      fakePhysicalPaths: [canonicalLinked, canonicalMain, canonicalOther],
+    })
+    hosts.push(auth)
+    must(await auth.bindOrigin())
+    must(await auth.register())
+    const world = await mountDshNativeWorld(canonicalLinked)
+    worlds.push(world)
+    const liveId = auth.origin.session
+    const liveEpoch = auth.origin.epoch
+    const liveSession: HostSession = { id: liveId, epoch: liveEpoch, header: { cwd: canonicalLinked }, live: true }
+    const sessions = () => [liveSession]
+    const pathById = new Map<Id, string>()
+    const pendingPaths: string[] = []
+    const rootsView = async (): Promise<Result<RootsView>> => {
+      const current = await auth.facade.list(auth.origin, auth.budget)
+      if (!current.ok) return current
+      for (const row of current.value.rows) {
+        if (pathById.has(row.id)) continue
+        const next = pendingPaths.shift()
+        if (next !== undefined) pathById.set(row.id, next)
+      }
+      const rows: ClassifiedRoot[] = current.value.rows.map((row, index) => {
+        const path = pathById.get(row.id) ?? canonicalLinked
+        return {
+          key: auth.key,
+          rootRef: row.id,
+          id: row.id,
+          access: row.access,
+          recordedPath: path,
+          canonical: path,
+          state: row.state,
+          ...(row.reason === undefined ? {} : { reason: row.reason }),
+          denyBoundary: path,
+          addedAt: '2026-01-01T00:00:00.000Z',
+          skillsEnabled: true,
+          position: index,
+        }
+      })
+      const scope = testScope({
+        key: auth.key,
+        primary: canonicalLinked,
+        roots: rows.filter(row => row.state === 'available').map(row => ({ id: row.id, path: row.canonical!, access: row.access })),
+        mode: 'native',
+        platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+      })
+      return ok(createRootsView({
+        key: auth.key,
+        version: current.value.version,
+        primaryRoot: canonicalLinked,
+        sessionMode: 'workspace-write',
+        mode: 'native',
+        scope,
+        rows,
+        limit: 16,
+        count: rows.length,
+      }))
+    }
+    const initialView = must(await rootsView())
+    const scope = testScope({
+      key: auth.key,
+      primary: canonicalLinked,
+      roots: initialView.rows.filter(row => row.state === 'available').map(row => ({ id: row.id, path: row.path, access: row.access as 'inherit' | 'read-only' | 'read-write' })),
+      mode: 'native',
+      platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+    })
+    const managed = must(createManagedHost({
+      profile: auth.profile,
+      hostKind: 'web',
+      mode: 'native',
+      providers: { fs: world.fs, sandbox: world.sandbox },
+      artifact: sha256Hex('artifact-wt') as never,
+      install: sha256Hex('install-wt') as never,
+      authority: auth.facade,
+      authorityGeneration: auth.authorityHost.generation,
+      budget: auth.budget,
+      scopeResolver: () => ok(scope),
+    }))
+    managedHosts.push(managed)
+    const settingsState = createInitialSettings({
+      desiredMode: 'native', effectiveMode: 'native',
+      values: { worktreeSuggestions: true },
+    })
+    const created = await createFeatureComposition({
+      host: managed,
+      sessions,
+      rootsView,
+      settings: () => settingsState,
+      release: '0.2.3-alpha.4',
+      dataDirectory: join(base, 'feature-data'),
+      worktrees: {
+        application: {
+          authority: auth.facade,
+          host: auth.hostContext,
+          sessionFor: async () => ok(auth.session()),
+        },
+      },
+    })
+    const composition = must(created)
+    const web = composition.host('web', { kernelTrusted: true })
+    const call = async (endpoint: string, body?: unknown): Promise<Result<unknown>> => {
+      const result = await web.feature({ feature: 'worktrees', endpoint, sessionId: liveId, ...(body === undefined ? {} : { body }) })
+      return result.ok ? ok(result.value.value) : result
+    }
+    const prompted = await call('worktreePrompt', { fresh: true })
+    expect(prompted.ok, prompted.ok ? '' : prompted.error.message).toBe(true)
+    const view = prompted.ok ? prompted.value as { status: string; prompts: readonly { id: string; kind: string; path: string }[] } : undefined
+    expect(view?.status).toBe('active')
+    const bPrompt = view?.prompts.find(prompt => prompt.kind === 'B')
+    expect(bPrompt, JSON.stringify(view?.prompts)).toBeDefined()
+    expect(bPrompt!.path).toBe(canonicalOther)
+    pendingPaths.push(canonicalOther)
+    const resolved = await call('worktreePromptResolve', { promptIds: [bPrompt!.id], action: 'add', access: 'read-write' })
+    expect(resolved.ok, resolved.ok ? '' : resolved.error.message).toBe(true)
+    const answer = resolved.ok ? resolved.value as { resolved: readonly { status: string }[]; skipped: readonly unknown[] } : undefined
+    expect(answer?.skipped).toEqual([])
+    expect(answer?.resolved).toHaveLength(1)
+    expect(answer?.resolved[0]?.status).toBe('added')
+    const authList = must(await auth.facade.list(auth.origin, auth.budget))
+    expect(authList.rows.length).toBeGreaterThanOrEqual(1)
+    expect(authList.rows.some(row => row.access === 'read-write' || row.access === 'inherit')).toBe(true)
+    const listed = await call('worktreeList')
+    expect(listed.ok, listed.ok ? '' : listed.error.message).toBe(true)
+    const listedView = listed.ok ? listed.value as { prompts: readonly { kind: string }[] } : undefined
+    expect(listedView?.prompts).toHaveLength(1)
+    expect(listedView?.prompts[0]?.kind).toBe('A')
+    const bMemberId = Array.from(pathById.entries()).find(([, path]) => path === canonicalOther)?.[0]
+    const bMember = authList.rows.find(row => row.id === bMemberId) ?? authList.rows[0]!
+    rmSync(canonicalOther, { recursive: true, force: true })
+    const cleaned = await call('worktreeCleanup', { rootIds: [bMember.id] })
+    expect(cleaned.ok, cleaned.ok ? '' : cleaned.error.message).toBe(true)
+    const cleanupAnswer = cleaned.ok ? cleaned.value as { removed: readonly string[] } : undefined
+    expect(cleanupAnswer?.removed).toEqual([bMember.id])
+    const afterCleanup = must(await auth.facade.list(auth.origin, auth.budget))
+    expect(afterCleanup.rows.some(row => row.id === bMember.id)).toBe(false)
+    await composition.dispose()
+  }, 45_000)
+
+
+  it('mounts the real remote feature over a seeded file store and serves remote Files through the Host route', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-cr-')))
+    cleanup.push(() => rmSync(base, { recursive: true, force: true }))
+    const primary = join(base, 'primary')
+    const remoteRoot = join(base, 'remote-root')
+    const authorityRoot = join(base, 'a')
+    const endpointDirectory = join(base, 'e')
+    const featureData = join(base, 'feature-data')
+    const remoteStoreDir = join(featureData, 'remote')
+    for (const dir of [primary, remoteRoot, authorityRoot, endpointDirectory, featureData, remoteStoreDir]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(remoteRoot, 'remote.txt'), 'remote content')
+    writeFileSync(join(primary, 'local.txt'), 'local')
+    const HOST_KEY = `SHA256:${'A'.repeat(43)}`
+    const BRAND = 'dsh-plugin-multi-root-workspace'
+    const PACKAGES = ['@deepseek-ai/dsh-ssh', '@deepseek-ai/dsh-fs-ssh', '@deepseek-ai/dsh-subprocess-ssh', '@deepseek-ai/dsh-sandbox-ssh']
+    const env = {
+      environmentId: 'env-a', platform: 'linux', account: 'alice', hostKey: HOST_KEY, namespace: 'ns-a',
+      transport: 'sftp', helper: null, connection: { host: 'host-a.example', port: 22 },
+      exec: { shell: ['/bin/sh', '-c'], env: {}, maxTimeoutMs: 60_000, stdoutLimit: 256 * 1024, stderrLimit: 256 * 1024, terminateGraceMs: 500 },
+      transfer: { maxBytes: 8 * 1024 * 1024, timeoutMs: 15_000 }, credentialIsolation: 'unattested',
+    }
+    const manifest = {
+      schemaVersion: 1,
+      configVersion: 'cfg-comp-1',
+      environments: [env],
+      bindings: [{
+        primary: primary, environmentId: 'env-a', rootId: 'root-a', path: '/srv/root',
+        actions: ['read', 'write', 'exec'],
+        directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path',
+        transfers: [{ direction: 'export', peer: { environmentId: 'local', rootId: 'primary' } }],
+      }],
+      revocations: [],
+    }
+    const connectionId = asId('conn-1') as Id
+    const hostKeyDigest = digestValue({ host: 'host-a.example', port: 22, type: 'ssh-ed25519', fingerprint: HOST_KEY })
+    const seeded = {
+      settings: {},
+      connections: [{
+        connectionId,
+        environmentId: 'env-a',
+        host: 'host-a.example',
+        port: 22,
+        user: 'alice',
+        platform: 'linux' as const,
+        hostKeyFingerprint: HOST_KEY,
+        credentialRef: 'cred-1',
+      }],
+      hostKeys: [{ host: 'host-a.example', port: 22, type: 'ssh-ed25519', fingerprint: HOST_KEY, digest: hostKeyDigest }],
+      grants: [],
+    }
+    writeFileSync(join(remoteStoreDir, 'remote-settings.json'), JSON.stringify(seeded), { mode: 0o600 })
+    const auth = await startLifecycleAuthority({
+      root: authorityRoot,
+      endpointDirectory,
+      primaryRoot: primary,
+      store: storeId(),
+      fakePhysicalPaths: [primary],
+    })
+    hosts.push(auth)
+    must(await auth.bindOrigin())
+    must(await auth.register())
+    const world = await mountDshNativeWorld(primary)
+    worlds.push(world)
+    const liveId = auth.origin.session
+    const liveEpoch = auth.origin.epoch
+    const liveSession: HostSession = { id: liveId, epoch: liveEpoch, header: { cwd: primary }, live: true }
+    const rootsView = async (): Promise<Result<RootsView>> => {
+      const current = await auth.facade.list(auth.origin, auth.budget)
+      if (!current.ok) return current
+      const rows: ClassifiedRoot[] = current.value.rows.map((row, index) => ({
+        key: auth.key, rootRef: row.id, id: row.id, access: row.access, recordedPath: primary, canonical: primary,
+        state: row.state, ...(row.reason === undefined ? {} : { reason: row.reason }), denyBoundary: primary,
+        addedAt: '2026-01-01T00:00:00.000Z', skillsEnabled: true, position: index,
+      }))
+      const view = createRootsView({
+        key: auth.key, version: current.value.version, primaryRoot: primary, sessionMode: 'workspace-write', mode: 'native',
+        scope: testScope({ key: auth.key, primary, roots: [], mode: 'native', platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux' }),
+        rows, limit: 16, count: rows.length,
+      })
+      return ok(view)
+    }
+    const scope = testScope({
+      key: auth.key, primary, roots: [], mode: 'native',
+      platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+    })
+    const managed = must(createManagedHost({
+      profile: auth.profile, hostKind: 'web', mode: 'native', providers: { fs: world.fs, sandbox: world.sandbox },
+      artifact: sha256Hex('artifact-remote') as never, install: sha256Hex('install-remote') as never,
+      authority: auth.facade, authorityGeneration: auth.authorityHost.generation, budget: auth.budget,
+      scopeResolver: () => ok(scope),
+    }))
+    managedHosts.push(managed)
+    let handleSeq = 0
+    const handles = new Map<string, string>()
+    const resolvePath = (basePath: string, relativePath: string): string => {
+      const target = join(basePath, ...relativePath.split('/').filter(Boolean))
+      if (target !== basePath && !target.startsWith(basePath + '/')) throw new Error('escaped remote root')
+      return target
+    }
+    const transport = {
+      async capabilities() { return ok({ read: true, write: true, list: true, publishNew: true, verifyDigest: true, exec: true, 'sftp-search-v1': true, 'sftp-download-v1': true, 'sftp-binary-v1': true }) },
+      async pinHost() { return ok([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }]) },
+      async open(_endpoint: { path: string }) {
+        const id = `handle-${++handleSeq}`
+        handles.set(id, remoteRoot)
+        return ok({ handle: id as never, async dispose() {} })
+      },
+      async probe(_handle: unknown, path: string) { return ok({ kind: 'path' as const, value: path }) },
+      async stat(handle: unknown, relativePath: string) {
+        const path = resolvePath(handles.get(String(handle)) ?? remoteRoot, relativePath)
+        try {
+          const info = statSync(path)
+          return ok({ kind: info.isDirectory() ? 'dir' as const : 'file' as const, size: String(info.size) as never })
+        } catch { return ok({ kind: 'absent' as const, size: '0' as never }) }
+      },
+      async list(handle: unknown, relativePath: string) {
+        const path = resolvePath(handles.get(String(handle)) ?? remoteRoot, relativePath)
+        return ok(readdirSync(path, { withFileTypes: true }).map(entry => ({ name: entry.name, dir: entry.isDirectory() })))
+      },
+      async read(handle: unknown, relativePath: string) {
+        const path = resolvePath(handles.get(String(handle)) ?? remoteRoot, relativePath)
+        const bytes = readFileSync(path)
+        const digest = createHash('sha256').update(bytes).digest('hex') as never
+        return ok({
+          async pull(offset: never, limit: number) {
+            const start = Number(offset)
+            return ok(new Uint8Array(bytes.subarray(start, start + limit)))
+          },
+          async finish() { return ok({ size: String(bytes.byteLength) as never, sha256: digest }) },
+          async dispose() {},
+        })
+      },
+      async close(handle: unknown) { handles.delete(String(handle)) },
+      async spawnBound() { return fail('capability-missing', 'spawn not implemented in files composition fixture') },
+      async stage() { return fail('capability-missing', 'stage not implemented in files composition fixture') },
+      async publishNew() { return fail('capability-missing', 'publish not implemented in files composition fixture') },
+    }
+    const hostKeys = {
+      async scanCandidates() { return ok([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }]) },
+      parseKnownHosts() { return ok([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }]) },
+      async saveKnownHosts() { return ok(true as const) },
+      async currentPin() { return ok(`host-a.example ${HOST_KEY}`) },
+    }
+    const settingsState: SettingsState = createInitialSettings({
+      desiredMode: 'native', effectiveMode: 'native',
+      values: { remoteEnvironments: true, remoteRiskConfirmed: true, remoteMode: 'personal' },
+    })
+    const created = await createFeatureComposition({
+      host: managed,
+      sessions: () => [liveSession],
+      rootsView,
+      settings: () => settingsState,
+      release: '0.2.3-alpha.4',
+      dataDirectory: featureData,
+      remote: {
+        manifest,
+        transport,
+        hostKeys,
+        storeDirectory: remoteStoreDir,
+        environment: {
+          sshRelease: '0.2.3-alpha.4',
+          supportedSshReleases: ['0.2.3-alpha.4'],
+          supportedDshReleases: ['0.2.3-alpha.4'],
+          packages: PACKAGES,
+          platform: 'linux',
+          supportedPlatforms: ['linux', 'darwin'],
+          providerBrand: BRAND,
+          expectedProviderBrand: BRAND,
+          controlPlaneReady: true,
+          deploymentVerified: true,
+        },
+      },
+    })
+    const composition = must(created)
+    const web = composition.host('web', { kernelTrusted: true })
+    const call = async (featureName: 'remote' | 'files', endpoint: string, body?: unknown): Promise<Result<unknown>> => {
+      const result = await web.feature({ feature: featureName, endpoint, sessionId: liveId, ...(body === undefined ? {} : { body }) })
+      return result.ok ? ok(result.value.value) : result
+    }
+    const status = await call('remote', 'remote.status')
+    expect(status.ok).toBe(true)
+    if (status.ok) expect((status.value as { decision: { mounted: boolean; tools: readonly string[] } }).decision.mounted).toBe(true)
+    const bound = await call('remote', 'remote.bind', {
+      environmentId: 'env-a', rootId: 'root-a', path: '/srv/root',
+      actions: ['read', 'write', 'exec'],
+      optIns: { directoryListing: 'stable-path', filePreview: 'stable-path', fileSearch: 'stable-path', fileDownload: 'stable-path' },
+    })
+    expect(bound.ok, bound.ok ? '' : bound.error.message).toBe(true)
+    const listing = await call('files', 'files.remote.list', { environmentId: 'env-a', rootId: 'root-a' })
+    expect(listing.ok, listing.ok ? '' : listing.error.message).toBe(true)
+    if (listing.ok) {
+      const entries = (listing.value as { entries: readonly { name: string; type: string }[] }).entries
+      expect(entries.some(entry => entry.name === 'remote.txt' && entry.type === 'file')).toBe(true)
+    }
+    const downloaded = await call('files', 'files.remote.download', { environmentId: 'env-a', rootId: 'root-a', relativePath: 'remote.txt' })
+    expect(downloaded.ok, downloaded.ok ? '' : downloaded.error.message).toBe(true)
+    if (downloaded.ok) {
+      const bytes = (downloaded.value as { bytes: Uint8Array }).bytes
+      expect(new TextDecoder().decode(bytes)).toBe('remote content')
+    }
+    const opened = await call('files', 'files.remote.openPreview', { environmentId: 'env-a', rootId: 'root-a', relativePath: 'remote.txt' })
+    expect(opened.ok, opened.ok ? '' : opened.error.message).toBe(true)
+    if (opened.ok) {
+      const resource = (opened.value as { resource: string }).resource
+      const preview = await call('files', 'files.remote.readPreview', { resource })
+      expect(preview.ok, preview.ok ? '' : preview.error.message).toBe(true)
+      if (preview.ok) {
+        const content = preview.value as { bytes: Uint8Array }
+        expect(new TextDecoder().decode(content.bytes)).toBe('remote content')
+      }
+    }
+    await composition.dispose()
+  }, 45_000)
+})

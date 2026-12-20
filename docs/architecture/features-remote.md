@@ -1,0 +1,76 @@
+---
+schema: 1
+id: arch-features-remote
+type: architecture
+status: current
+lang: zh
+date: 2026-12-20
+---
+
+# 架构：业务功能与远端迁移（S6-5）
+
+## 职责与边界
+
+本页描述 S6-5 在私有包中实现的六个业务入口及其真实装配：Files/Search/Preview、Agent Context/Instructions/Skills/LSP、Worktree、Auto Review、OPS Compatibility、SSH 个人模式与 Windows 发起端。设计输入为冻结目标 [`features-v1`](../target/architecture/features-v1.md)、[`integration-v1`](../target/architecture/integration-v1.md)、[`ports-v1`](../target/architecture/ports-v1.md)、[`operations-v1`](../target/architecture/operations-v1.md)、[`operation-capabilities-v1`](../target/architecture/operation-capabilities-v1.md)、[`capabilities-v1`](../target/architecture/capabilities-v1.md)、[`lifecycle-v1`](../target/architecture/lifecycle-v1.md)、[`activation-v1`](../target/architecture/activation-v1.md)、[`hosts-v1`](../target/architecture/hosts-v1.md)、[`execution-v1`](../target/architecture/execution-v1.md) 与 [`core-v1`](../target/architecture/core-v1.md)。
+
+- 六个功能入口位于 `packages/features/src/`，只通过冻结的 `./files`、`./context`、`./worktrees`、`./review`、`./ops`、`./remote` exports 暴露；features 子域不互相导入实现，只依赖 `application`/`domain` 公共面与注入端口。
+- 真实 Node I/O 留在 `packages/adapters`：`platform/feature-fs.ts`、`git.ts`、`ssh.ts`、`internal/ssh-*.ts`、`internal/git-layout.ts`、`internal/windows-initiator-ports.ts`。`packages/distribution` 是唯一生产组合根，Host 只做活 Session 绑定、协议转换和视图贡献。
+- 根包 `src/` 公开入口、DSH 兼容范围、默认关闭状态、存储格式与 upstream 均未替换；S6-5 正式产品认证、双完整制品与 packed 认证仍属于 S6-6，保持 `NOT_RUN` / `certification: false`。正式关闭状态见 [S6-5 计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md)，候选验证状态只记录在点时间报告，不作为产品认证。
+
+## 组件与依赖
+
+| 组件 | 源码入口 | 职责 |
+| --- | --- | --- |
+| Files/Search/Preview | [`packages/features/src/files.ts`](../../packages/features/src/files.ts)、[`internal/files-*.ts`](../../packages/features/src/internal/files-contract.ts) | 本地/远端文件树、节点身份（root ref + 相对路径 + pane/tab + session + incarnation）、列表/搜索/刷新/读取、下载与 read-only 预览资源、viewer/row-menu 能力探测与协议解析 |
+| Agent Context/Skills/LSP | [`packages/features/src/context.ts`](../../packages/features/src/context.ts)、[`internal/context-*.ts`](../../packages/features/src/internal/context-instructions.ts) | 拓扑快照、额外根 Instructions 的用户消息投递/撤销/撤回、共享预算、Skills 发现/隔离/调用、LSP 工作区路由与拒绝 |
+| Worktree | [`packages/features/src/worktrees.ts`](../../packages/features/src/worktrees.ts)、[`internal/worktrees-*.ts`](../../packages/features/src/internal/worktrees-contract.ts) | 只读 Git 元数据发现、A/B 候选与歧义披露、确认/解析、Registry 队列接线、sidecar 归属与 B 类清理资格 |
+| Auto Review | [`packages/features/src/review.ts`](../../packages/features/src/review.ts)、[`internal/review-*.ts`](../../packages/features/src/internal/review-release.ts) | 双基线精确发布与 fork gate/loader 状态机、只读 Review 上下文构造/分区/指纹/时效失效、关闭回退 |
+| OPS Compatibility | [`packages/features/src/ops.ts`](../../packages/features/src/ops.ts) | 实验性 `0.2.*` 精确发布、Settings 显式启用、代次 token、WW/RO 与 Full 未证明拒绝、runGuarded 观察与原生围栏独立 |
+| Remote / Windows | [`packages/features/src/remote.ts`](../../packages/features/src/remote.ts)、[`internal/remote-*.ts`](../../packages/features/src/internal/remote-support.ts) | SSH 个人模式挂载五条件、manifest/绑定/授权、Files 独立 opt-ins、复制/执行/主机密钥/租约、Windows B/C 两阶段切换 |
+| Node 功能适配器 | [`packages/adapters/src/platform/feature-fs.ts`](../../packages/adapters/src/platform/feature-fs.ts)、[`git.ts`](../../packages/adapters/src/git.ts)、[`ssh.ts`](../../packages/adapters/src/ssh.ts) | 本地文件/Context 端口、原子 JSON/sidecar、Git 元数据证明与重检、OpenSSH/SFTP 协议与有界流、known_hosts 保存、Windows 探测/部署/证明/记录 |
+| 统一组合根 | [`packages/distribution/src/internal/feature-gate.ts`](../../packages/distribution/src/internal/feature-gate.ts)、[`feature-adapters.ts`](../../packages/distribution/src/internal/feature-adapters.ts)、[`feature-composition.ts`](../../packages/distribution/src/internal/feature-composition.ts) | 共享 FeatureGate、端口适配/串行存储、六域构造、Settings 单入口更新、Host feature 路由与 Windows 默认端口装配 |
+| Host 表面 | [`packages/hosts/src/commands.ts`](../../packages/hosts/src/commands.ts)、[`internal/core.ts`](../../packages/hosts/src/internal/core.ts)、[`settings.ts`](../../packages/hosts/src/settings.ts) | 严格 feature panel envelope、活 Session 绑定/并发 epoch 验证、设置字段与视图；Web/Desktop/TUI 贡献复用同一 featureRequest 端口 |
+
+## 数据流与生命周期
+
+```text
+Host panel feature request (feature, endpoint, sessionId, body)
+  -> Host parse/ bind live Session (no trusted authority fields accepted)
+  -> FeatureComposition strict endpoint/body parser
+  -> Feature entry (files/context/worktrees/review/ops/remote)
+  -> FeatureGate.run -> ManagedHost.runManaged
+         -> S6-4 precheck + Authority admission (S6-2 write path)
+         -> ExecutionEnforcement.assertActive frame/scope
+  -> FeatureGate derives read-only FeatureScope from live Session + Registry view
+  -> feature-owned port / adapter I/O
+  -> delivery revalidation / second ordered admission where required
+```
+
+- 每次受管操作在 `FeatureGate.run` 内重新向 Authority 申请准入并从活 Session/Registry 视图派生只读 `FeatureScope`；`Ready`、`health`、缓存投影和客户端 body 不能充当授权票。Files 远端操作、Context/Skills/LSP 交付、Worktree 解析与 OPS 守卫按各自合同使用双阶段准入或交付前复验。Worktree 公开操作均经 `gate.run` 并以准入 scope 执行，等待器在交付前复核 scope/incarnation/epoch/mode/sessionMode/authority，失去当前 scope 时以 lost 结束；OPS `runGuarded` 在异步正文返回后再次准入并向 `beforeResultStore` 传入 fresh scope；`context.reviewSnapshot` 在扫描后第二次准入并比较 `sameScopeIdentity`，Review 路由以准入 scope 构造上下文并在交付前比较完整 scope 投影。
+- Host feature 路由拒绝 `origin`、`sessionId`、`budget`、`interaction` 等 Host 绑定字段注入；`review` 上下文的 mode/sessionMode/effectiveCwd 从当前 `FeatureScope` 派生，不从客户端覆盖，`maxBytes` 仅接受 0..65536 的整数上限。Host feature request 超时由组合根预算限制，不能绕过 `ManagedHost` 生命周期。
+- `createFeatureComposition.applySettings(state)` 是功能配置的单一更新入口：更新 OPS 状态机、调用 Auto Review 设置回环、将 Remote 设置与非启用环境条件写入受保护 store 后 refresh、同步 Worktree 设置并使 Skills 缓存失效；`instructionsBudget` 通过动态预算 getter 进入 Context，修改设置后下一次准备即生效。默认关闭、显式启用与失败关闭语义保持不变。未配置受保护目录时启用 Remote 会失败关闭；Auto Review 启用缺少 loader/fork gate 时 `applySettings` 失败。
+
+### 域间独立性与远端预览
+
+- Files 使用注入的 `LocalFilesPort`、`RemoteFilesIoPort`、`RemoteFilesAuthorizationPort` 与 `ViewerCandidatesPort`；远端 Files 授权由 Remote feature 的 grant/opt-ins/端能力独立确认，并通过组合根桥接器把授权令牌、grant 元数据和 SSH transport 接线，不建立第二授权数据源。下载传输按 `transferId` 与完整会话/根/授权/相对路径绑定，逐块重新校验当前 `filesEndpoint`；取消经 `gate.run`，完成或取消即清理流句柄和定时器。预览资源是不可伪造的随机 opaque resource id，只读、独立于 read/directoryListing 权限，不转换为本地路径，也不建立第二套 viewer；撤权、换根、incarnation 改变、关闭或超时后旧资源永久过期，`disposePreview` 必须携带具体资源并仅清理当前会话拥有的记录。
+- 远端到本地/本地到远端复制在 feature 层校验 `sessionMode`、工具只读上限、`deniedRoots` 与 `protectedHome` 的目标边界，并向真实本地适配器传递根上下文；适配器再做 canonical 根约束、符号链接逃逸拒绝与边界复核。SSH 适配器对带 `remoteRoot` 的句柄强制词法及 SFTP `realpath` 包含检查，下载默认上限为 16 MiB，能力标志由适配器显式声明，组合根不合成。Windows 发起端把待确认选择绑定到 `{session, epoch, hostRun}`，只向所属 live origin 显示和确认；所有 Windows Host 路由经 `gate.run`。
+- Worktree 侧车仅保存插件拥有的跟踪记录；Registry 变更经 Application 根管理用例、Authority 提议/信任交互/提交单一写路径；非插件拥有、A 类、路径身份变化或缺失不可证明的状态拒绝清理。`confirmMissing` 适配器校验清理身份格式并把 canonical 路径与 proof 传给 Git 适配器；真实 Git 元数据适配器不启动 Git 子进程，测试仅在夹具构建阶段使用 Git。
+- Remote 挂载要求 `enabled`、风险确认、精确 SSH/DSH 版本后缀、平台/包、provider brand、控制面就绪、部署验证全部满足；Windows 发起端从真实 System32 OpenSSH 与 WSL 分布探测（拒绝符号链接伪装的固定路径），服务端端口生成 pins/treeDigest/proof，客户端不能提交 pins。WSL 能力在未确认/不支持/非 Windows 时显式 deferred，不回退到另一后端。面板 `remote.manage` 路由始终拒绝，Settings 受保护通道的管理解析只由宿主侧适配器调用，面板会话不能自行伪造 `channel/protected` 标记。
+- Auto Review 默认关闭、仅精确联合发布与 fork gate/loader 满足时启用；关闭或失败释放 owner，不改写 OPS/Worktree/Remote 状态或设置。OPS 仅显式 `opsCompatibility=true` 且 `0.2.*` + 现代 Settings 时启用，其守卫不改写 S6-3/S6-4 原生围栏。
+
+## 失败与安全边界
+
+- 会话替换、Host 销毁、Provider 撤换、Registry 撤权/换根、远端 grant 撤权/租约变化、OPS 代次变化或异步等待期间 incarnation 变化时，迟到结果丢弃或资源过期；拒绝路径不产生文件、网络或工具副作用。本地原子/无覆盖写入在取消或错误后关闭句柄并清理临时/部分文件。Worktree 与 Review 的迟到回调在交付前复核当前 scope；Remote 授权列表/撤销与 Windows 选择确认均要求活 origin 准入。
+- 所有外部错误映射到固定词表，不泄漏原始 SSH stderr、凭据、路径凭据或内部诊断；错误分类区分权限/撤销终止类与连接/超时/取消等非终止类。
+- Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 阶段退出与证据登记保持 `NOT_RUN` / `certification: false`；S6-6 的 41 条后续映射继续 pending。
+
+## 兼容性与限制
+
+根包公开入口、DSH 兼容范围、默认关闭状态与既有存储格式保持不变；S6-5 候选不宣布正式产品认证。S6-6 的双完整制品、packed 安全、能力注册表认证矩阵和 41 条后续映射仍为 `NOT_RUN` 责任；Windows 原生 B/C、真实远端凭据和完整发行包认证未由本地共享逻辑结果代替。
+
+## 代码与验证入口
+
+- [S6-5 实施计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md)（范围、依赖、PRE 与门禁）
+- [验证门禁](../development/verification-gates.md)（`features-s65` 覆盖率专项与三平台 CI）
+- [S6-4 生命周期与装配](./lifecycle-composition.md)（本页依赖的 ManagedHost/Authority 准入与 Host 绑定）
+- 实现与证据入口：[`tests/contracts/features-*.spec.ts`](../../tests/contracts/features-files.spec.ts)、[`tests/integration/features-*.integration.spec.ts`](../../tests/integration/features-composition.integration.spec.ts)、[`tests/integration/adapters-*.integration.spec.ts`](../../tests/integration/adapters-ssh.integration.spec.ts)。

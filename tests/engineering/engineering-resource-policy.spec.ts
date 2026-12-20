@@ -142,7 +142,17 @@ describe('test groups', () => {
       .filter(file => /\.(?:spec\.tsx?|e2e\.ts)$/u.test(file))
     for (const file of files) expect(classifyTestFile(file), file).toBeDefined()
     expect(files.filter(file => classifyTestFile(file) === 'integration').sort()).toEqual([
+      'tests/integration/adapters-feature-fs.integration.spec.ts',
+      'tests/integration/adapters-git.integration.spec.ts',
+      'tests/integration/adapters-ssh.integration.spec.ts',
       'tests/integration/execution-authority.integration.spec.ts',
+      'tests/integration/features-composition.integration.spec.ts',
+      'tests/integration/features-context.integration.spec.ts',
+      'tests/integration/features-files.integration.spec.ts',
+      'tests/integration/features-ops.integration.spec.ts',
+      'tests/integration/features-remote.integration.spec.ts',
+      'tests/integration/features-review.integration.spec.ts',
+      'tests/integration/features-worktrees.integration.spec.ts',
       'tests/integration/execution-fs.integration.spec.ts',
       'tests/integration/execution-native.integration.spec.ts',
       'tests/integration/execution-platform.integration.spec.ts',

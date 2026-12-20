@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { STAGE_ORDER, caseEntries, checkDueContracts, checkRuntimeObligations, defaultDueStageForSource, executeDueAssertions, executeRuntimeObligations, generateInitialMigration, gitTree, HISTORICAL_COMMIT, normalizeDueStage, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
+import { STAGE_ORDER, caseEntries, checkDueContracts, checkRuntimeObligations, defaultDueStageForSource, executeDueAssertions, executeRuntimeObligations, generateInitialMigration, gitTree, HISTORICAL_COMMIT, normalizeDueStage, resolveHistoricalPath, targetForPath, validateMigration, validateStageExit, validateStageExitReport } from '../scripts/lib/acceptance-migration.mjs'
 import { runStageExit } from '../scripts/check-stage-exit.mjs'
 
 const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
@@ -165,7 +165,7 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   const migration = migrationFile()
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
-  assert.equal(migration.additions.length, 20)
+  assert.equal(migration.additions.length, 28)
   assert.ok(migration.mappings.every(row => row.status !== 'pending' || /^S6-[5-6]$/u.test(row.dueStage)))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
@@ -189,6 +189,12 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.ok(s64.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-4'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
   assert.equal(migration.mappings.filter(row => row.dueStage === 'S6-4' && row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-4']).length, 114)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-4').length, 0)
+  const s65 = migration.additions.filter(row => row.dueStage === 'S6-5')
+  assert.equal(s65.length, 8)
+  assert.ok(s65.every(row => row.status === 'migrated' && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
+  assert.equal(migration.mappings.filter(row => row.status === 'migrated' && row.dueStage === 'S6-5').length, 175)
+  assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-5').length, 0)
+  assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-6').length, 41)
 })
 
 test('stage exit checks the latest accepted stage and allows future due work', () => {
@@ -355,8 +361,7 @@ test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappin
   for (const [source, due] of nativeDue) {
     const rows = migration.mappings.filter(row => row.sourcePath === source)
     assert.ok(rows.length > 0, source)
-    if (due === 'S6-3') assert.ok(rows.every(row => row.status === 'migrated' && row.dueStage === due), source)
-    else assert.ok(rows.every(row => row.status === 'pending' && row.dueStage === due), source)
+    assert.ok(rows.every(row => row.status === 'migrated' && row.dueStage === due), source)
   }
   const dueS62 = migration.mappings.filter(row => normalizeDueStage(row.dueStage) === 'S6-2')
   assert.equal(dueS62.length, 96)
@@ -667,4 +672,42 @@ test('S6-4 exit rejects execution-only evidence in place of real Host verificati
   plan.stages['S6-4'].evidenceRequirements.verificationClasses = ['shared-logic', 'execution-runtime']
   const { errors } = validateStageExit({ stagePlan: plan, stage: 'S6-4' })
   assert.ok(errors.includes('stage S6-4 evidenceRequirements must include host-runtime'))
+})
+
+
+test('S6-5 stage exit report requires 175 mappings, real runtime obligations and platform observations', () => {
+  const report = {
+    gate: 'acceptance:stage-exit', mode: 'explicit-stage-exit', stage: 'S6-5', current: 'S6-5',
+    status: 'PASS', certification: false, errors: [],
+    migration: { historicalCommit: HISTORICAL_COMMIT, mappings: 1218, additions: 26, cases: 287 },
+    due: { stage: 'S6-5', mappings: { total: 175, resolved: 175, pending: 0 }, additions: { total: 6, resolved: 6, pending: 0 } },
+    sharedLogic: { executed: true, assertions: 64, passed: 64, failed: 0 },
+    runtimeObligations: { executed: true, obligations: 6, passed: 6, failed: 0, tests: 24, passedTests: 24, failedTests: 0 },
+    downstreamPending: { status: 'NOT_RUN', mappings: 41, additions: 0, dueStages: { 'S6-6': 41 } },
+    acceptanceEvidence: { status: 'NOT_RUN', certification: false, runs: 0, accepted: 0, coveredCases: 0 },
+    nativeRegistration: { certification: false, required: { linux: 4, darwin: 4, win32: 4 } },
+  }
+  assert.deepEqual(validateStageExitReport(report, { platform: 'linux' }).errors, [])
+  assert.deepEqual(validateStageExitReport(report, { platform: 'win32' }).errors, [])
+  const mutations = [
+    next => { next.status = 'FAIL' },
+    next => { next.certification = true },
+    next => { next.due.mappings.resolved = 174; next.due.mappings.pending = 0 },
+    next => { next.due.mappings.pending = 1 },
+    next => { next.due.additions.total = 5 },
+    next => { next.sharedLogic.passed = 63 },
+    next => { next.runtimeObligations.failed = 1 },
+    next => { next.runtimeObligations.tests = 19 },
+    next => { next.downstreamPending.status = 'PASS' },
+    next => { next.downstreamPending.mappings = 40 },
+    next => { next.acceptanceEvidence.accepted = 1 },
+    next => { next.acceptanceEvidence.certification = true },
+    next => { next.nativeRegistration.required.darwin = 3 },
+    next => { next.nativeRegistration.certification = true },
+  ]
+  for (const mutate of mutations) {
+    const bad = structuredClone(report)
+    mutate(bad)
+    assert.ok(validateStageExitReport(bad, { platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux' }).errors.length > 0, JSON.stringify(mutate))
+  }
 })

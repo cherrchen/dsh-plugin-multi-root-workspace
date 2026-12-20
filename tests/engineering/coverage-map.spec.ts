@@ -34,11 +34,12 @@ describe('workspace coverage map', () => {
     expect(COVERAGE_THRESHOLDS.functions).toBe(73)
     expect(COVERAGE_THRESHOLDS.branches).toBe(64)
     const groupKeys = Object.keys(COVERAGE_THRESHOLDS).filter(key => !['lines', 'statements', 'functions', 'branches'].includes(key))
-    expect(groupKeys).toHaveLength(5)
+    expect(groupKeys).toHaveLength(6)
     expect(COVERAGE_THRESHOLDS['src/{instructions,skills,lsp,review-context}.ts']).toEqual({ lines: 90, statements: 86, functions: 90, branches: 75 })
     expect(COVERAGE_THRESHOLDS['src/{workspace-files,files-search,contract,command}.ts']).toEqual({ lines: 88, statements: 86, functions: 93, branches: 78 })
     expect(COVERAGE_THRESHOLDS['src/remote/{files-service,files-contract,transfer,exec,tools,manifest,protocol,plane,records}.ts']).toEqual({ lines: 75, statements: 73, functions: 72, branches: 60 })
     expect(COVERAGE_THRESHOLDS['src/client/**/*.{ts,tsx}']).toEqual({ lines: 85, statements: 82, functions: 78, branches: 72 })
+    expect(COVERAGE_THRESHOLDS['packages/features/src/**/*.ts']).toEqual({ lines: 80, statements: 72, functions: 85, branches: 63 })
     expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared,dsh}.ts,packages/distribution/src/{launcher,internal/boot,internal/supervisor}.ts,packages/execution/src/{native,enhanced,runtime,internal/{brand,dialects,errors,file-effects,frame,path,scope,windows-profile}}.ts}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
   })
 
@@ -81,7 +82,7 @@ describe('workspace coverage map', () => {
     expect(analysis.classified).toHaveLength(analysis.files.length)
     expect(analysis.files.length).toBeGreaterThan(300)
     expect(readFileSync('vitest.config.ts', 'utf8')).toContain("include: ['src/**/*.ts', 'src/**/*.tsx', 'packages/*/src/**/*.{ts,tsx}']")
-    expect(analysis.groups.map(group => group.name)).toEqual(['global', 'inherited', 'core-auth', 'context', 'workspace-files', 'remote-core', 'client'])
+    expect(analysis.groups.map(group => group.name)).toEqual(['global', 'inherited', 'core-auth', 'context', 'workspace-files', 'remote-core', 'client', 'features-s65'])
     const core = analysis.groups.find(group => group.name === 'core-auth')
     for (const file of ['packages/authority/src/owner.ts', 'packages/authority/src/follower.ts',
       'packages/authority/src/protocol.ts', 'packages/adapters/src/sqlite/store.ts', 'packages/adapters/src/sqlite/identity.ts',
