@@ -40,4 +40,4 @@ result: pass-with-limitations
 
 ## 处置与复核
 
-所有可在本授权范围内修复的 P1/P2 发现均在当前候选工作树整改并补充回归测试；未发现未解决的本阶段阻断项。旧根包完整工具派发与 S6-5 之外的制品/认证责任明确保留在 S6-6；候选提交、完整 CI 结果与平台证据由 S6-5 候选实施与验证报告记录。不将本复核替代独立维护者复审、不将候选自审替代正式阶段关闭。
+所有可在本授权范围内修复的 P1/P2 发现均在当前候选工作树整改并补充回归测试；未发现未解决的本阶段阻断项。旧根包完整工具派发与 S6-5 之外的制品/认证责任明确保留在 S6-6。候选提交 `629806b78636b4655193323a2580c3441b49609d` 已通过 [ci.yml run 50584748953](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50584748953) attempt 1 全部 41/41 作业及 gate；Linux、Windows、macOS 三份 authority-runtime 阶段退出产物均 PASS（62/62、8/8、32/32、175/175、8/8），identity 匹配该提交及树 `cd1e4ddb2384cca78dd0121758101066f711ee46`。结果与限制记录见 [候选实施与验证报告](../reports/2026-12-20-stage-6-features-remote-implementation.md)。本复核不替代独立维护者复审或正式阶段关闭。

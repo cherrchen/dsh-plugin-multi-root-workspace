@@ -13,7 +13,7 @@ result: pass-with-limitations
 
 ## 范围与结论
 
-**IMPLEMENTED CANDIDATE — PASS WITH LIMITATIONS（本地验证）。** 在 `develop@a509363048c8e8b40796496e5f32aaf4ed3c97db`（S6-4 关闭提交）建立 `feat/refactor-features-remote`，交付 `packages/features` 六个冻结入口、`packages/adapters` 真实 Node/文件系统/Git/SSH/Windows 端口、`packages/distribution` 唯一组合根与 Host feature 路由，以及 `scripts/acceptance` 的 S6-5 迁移、门禁与平台观察登记。按授权范围未正式关闭 S6-5、未写入 `accepted`、未合并 `develop`/`main`、未启动 S6-6、未发布/打 Tag、未修改上游包、公开 npm 入口、兼容矩阵、默认关闭状态或存储格式。正式产品认证与 `acceptance:evidence`/`acceptance:matrix` 保持 `NOT_RUN`、`certification: false`。
+**IMPLEMENTED CANDIDATE — PASS WITH LIMITATIONS（本地验证与同提交完整 CI 通过）。** 候选代码提交为 `629806b78636b4655193323a2580c3441b49609d`（分支 `feat/refactor-features-remote`，同提交树 `cd1e4ddb2384cca78dd0121758101066f711ee46`）；在 `develop@a509363048c8e8b40796496e5f32aaf4ed3c97db`（S6-4 关闭提交）建立开发分支，交付 `packages/features` 六个冻结入口、`packages/adapters` 真实 Node/文件系统/Git/SSH/Windows 端口、`packages/distribution` 唯一组合根与 Host feature 路由，以及 `scripts/acceptance` 的 S6-5 迁移、门禁与平台观察登记。按授权范围未正式关闭 S6-5、未写入 `accepted`、未合并 `develop`/`main`、未启动 S6-6、未发布/打 Tag、未修改上游包、公开 npm 入口、兼容矩阵、默认关闭状态或存储格式。正式产品认证与 `acceptance:evidence`/`acceptance:matrix` 保持 `NOT_RUN`、`certification: false`。
 
 S6-5 范围落实如下：
 
@@ -31,7 +31,8 @@ S6-5 范围落实如下：
 - 基线：`feat/refactor-features-remote` 从 `develop@a509363048c8e8b40796496e5f32aaf4ed3c97db` / S6-4 验收提交 `9b7818727ce50b56c65dae78eb882889725c87e8` 建立。
 - 版本：DSH 重构对照 `0.2.2-rc.5`，开发 pin 与安装树 `0.2.3-alpha.4`；兼容 allowlist 与根包公开入口不变。
 - 覆盖治理：`features-s65` 组纳入 `packages/features/src/**/*.ts`（26 文件），`core-auth` 等既有阈值不变；没有降低阈值、豁免、skip 或分母缩减。
-- 完整 CI：候选提交推送后触发 `ci.yml` 的三平台完整作业并在同提交复核阶段退出 JSON；本地结果不替代跨平台制品认证。
+- 完整 CI：`ci.yml` workflow_dispatch [run 50584748953](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50584748953) attempt 1 在候选提交 `629806b78636b4655193323a2580c3441b49609d`（树 `cd1e4ddb2384cca78dd0121758101066f711ee46`）上全部 41/41 作业成功，最终 `gate` 成功；矩阵覆盖 Linux（ubuntu-latest/ubuntu-22.04）、macOS、Windows 与 Node 22.19.0/24.9.0/24.22.3/26.13.1，以及支持的精确 DSH 版本车道（allowlist 29 个版本）。同提交阶段退出 JSON 由 `authority-runtime-{Linux,Windows,macOS}` 制品复核：三平台均 `stage=S6-5`、`current=S6-5`、`status=PASS`、`shared-logic 62/62`、`runtime-obligations 8/8（32/32 测试）`、`due 175/175`、`additions 8/8`、41 条下游 S6-6 映射保持 `NOT_RUN`、`errors=[]`、`certification=false`。
+- 完整 CI 迭代记录：首轮 [run 50580611979](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50580611979) 在 Linux `acceptance:test` 的跨平台 native 观测断言与 Windows S6-5 阶段退出暴露测试夹具/平台断言问题，未采信；后续 `5e4f546c`、`4bdfc29c`、`163e8684`、`629806b7` 逐项修复并保留失败日志，最终以上述同提交 41/41 绿色运行作为候选证据。
 
 ## 结果与证据
 
@@ -68,6 +69,8 @@ S6-5 范围落实如下：
 | `pnpm acceptance:migration` | PASS：1,218 mappings；daily-regression 指向 S6-4，current=S6-5，candidate-stage-exit=NOT_RUN |
 | `pnpm acceptance:evidence` / `pnpm acceptance:matrix` | PASS（均保持 NOT_RUN / certification=false） |
 | `pnpm test:panel-browser` / `test:remote-tree-browser` | PASS：真实 Chromium 两组各通过 |
+| 同提交完整 CI `ci.yml`（run 50584748953） | PASS：attempt 1，41/41 作业成功，`gate` 成功；Linux/Windows/macOS 的 `authority-runtime` 制品阶段退出均 PASS，identity 匹配候选提交与树 `cd1e4ddb2384cca78dd0121758101066f711ee46` |
+| 三平台阶段退出制品 | `authority-runtime-Linux-629806b78636b4655193323a2580c3441b49609d-1`、`authority-runtime-Windows-629806b78636b4655193323a2580c3441b49609d-1`、`authority-runtime-macOS-629806b78636b4655193323a2580c3441b49609d-1`；均 62/62、8/8（32/32）、175/175、8/8 |
 
 ### 六个业务域与真实接线
 
@@ -93,10 +96,10 @@ S6-5 范围落实如下：
 - 正式产品认证、`acceptance:evidence` 与 `acceptance:matrix` 仍为 `NOT_RUN`；`certification=false`，0/287 认证用例已登记通过。本地 macOS 结果不代表 Linux/Windows 原生平台认证。
 - 未使用真实用户远端环境、凭据或生产数据；SSH 远端测试使用临时隔离目录、真实 loopback/夹具范围内的授权测试资源，Windows 原生 B/C 部署、WSL 部署与服务端证明未在本地 macOS 实机执行，须由同提交三平台 CI 与后续独立验证记录。
 - 旧根包 `src/` 的公开入口、兼容范围、默认关闭状态与存储格式保持不变；完整发行包/双制品、根包整体迁移、S6-6 的 41 条后续映射与正式发布仍是 S6-6 责任。OPS 旧根包工具的真实完整派发接线随 S6-6 迁移，S6-5 已在私有组合根暴露 `runGuardedOps` 与守卫合同并验证状态机/复验语义。
-- 完整 CI 链接、三平台阶段退出 JSON 与候选提交 SHA 以推送后同提交 `ci.yml` 记录为准；本报告不把本地绿色结果写成永久平台承诺。
+- 本报告中的同提交完整 CI 证据已验证并记录为候选交付（run 50584748953）；正式产品认证仍不等于该 CI 绿灯，`acceptance:evidence` / `acceptance:matrix` 继续 `NOT_RUN`、`certification=false`。
 
 ## 后续事项
 
-1. 在 `feat/refactor-features-remote` 推送候选提交并触发同提交完整 CI，核对 Linux/Windows/macOS 三平台阶段退出、平台产物与最终 gate；失败则修复后重新验证。
+1. 候选完整 CI（run 50584748953）已在提交 `629806b78636b4655193323a2580c3441b49609d` 上通过；当前停留在 `feat/refactor-features-remote`，等待独立复审及正式关闭 S6-5 的授权，不启动 S6-6。
 2. 在独立复审中复核 [S6-5 复核记录](../reviews/2026-12-20-stage-6-features-remote-review.md)、175 条迁移映射、新增入口与覆盖率专项，确认后再由维护者授权正式关闭 S6-5。
 3. 保持 `stagePlan.current=S6-5`、S6-5 不写入 `accepted`、S6-6 41 条 pending；正式产品认证继续 `NOT_RUN`，不启动 S6-6、不合并、不发布。
