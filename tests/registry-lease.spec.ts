@@ -96,7 +96,7 @@ describe('RegistryAuthorityLease', () => {
     try {
       const ready = await Promise.all([0, 1, 2].map(async () => {
         const child = spawn(process.execPath, [...NODE_TS_ARGS, childSource,
-          JSON.stringify({ storeRoot, primary })], { stdio: ['pipe', 'pipe', 'pipe'] })
+          JSON.stringify({ storeRoot, primary, waitForRecovery: true })], { stdio: ['pipe', 'pipe', 'pipe'] })
         children.push(child)
         const stderr: Buffer[] = []
         child.stderr?.on('data', chunk => stderr.push(chunk as Buffer))

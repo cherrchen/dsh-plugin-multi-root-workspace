@@ -752,7 +752,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       remote: {
         ...(windowsDirectory === undefined ? {} : { windows: { directory: windowsDirectory, artifacts: { helper } } }),
         confirmTtlMs: 100,
-        nowMonoMs: () => nowMs,
+        nowMonoMs: () => performance.now() + nowMs,
         confirmBinding: async (origin, plan, record) => {
           if (origin.session !== liveId || !plan.summary.includes('remote-bind') || record.rootId !== 'root-a') return false
           if (switchSessionDuringConfirm) {

@@ -111,3 +111,5 @@ S6-5-PRE 完成后进入正式开发，不中途等待重复确认。全部实�
 2026-12-20 [整改候选复审](../../reviews/2026-12-20-stage-6-features-remote-recheck.md)核实了候选的三平台 CI，发现 Windows 后端分流和迁移证据仍有缺口。工作树已修正未选择、证明漂移和跨后端回退风险。WSL2 来宾传输、原生复验和新候选完整 CI 尚未完成，保持 BLOCKED。
 
 2026-12-20 工作树已接入来宾扫描、文件、受限 Helper 和独立 Desktop 能力探测，补上旧代次拒绝与受信行覆盖测试。隔离 Windows 运行入口见[复验记录](../../reviews/2026-12-20-stage-6-features-remote-recheck.md)。等待原生 B/C、真实 SSH 与同提交 CI 证据，维持 S6-5 pending。
+
+2026-12-20 按[Windows 专项记录](../../reports/2026-12-20-stage-6-features-remote-windows-verification.md)关闭 B 本机部署与重载、未选择时挂载与主机密钥 I/O 守卫、Desktop 独立探测与 Web 隔离子项。新候选仍须复验重建测试、真实 B 远端与 WSL2 C、双向切换和旧代退役，补齐 Windows 全测、覆盖率、阶段退出与同提交 CI。S6-5 维持 BLOCKED。

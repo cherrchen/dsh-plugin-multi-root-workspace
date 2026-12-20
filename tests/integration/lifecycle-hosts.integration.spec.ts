@@ -279,7 +279,19 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     expect(second.desktopCapabilities).toEqual({
       chooseDirectory: 'NOT_RUN', reveal: 'available', openInApp: 'NOT_RUN', nativeSave: 'available', window: 'available',
     })
-    expect(f.managed.host('web', { sessions, kernelTrusted: true }).desktopCapabilities).toBeUndefined()
+    expect(await desktop.request({ endpoint: 'list', sessionId, windowId: 'forged' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid-arguments' } })
+    expect(await desktop.feature({ feature: 'files', endpoint: 'files.list', sessionId, windowId: 'forged' }))
+      .toMatchObject({ ok: false, error: { code: 'invalid-arguments' } })
+    const web = f.managed.host('web', {
+      sessions, kernelTrusted: true,
+      action: async () => { actions++; return ok({}) },
+    })
+    expect(web.desktopCapabilities).toBeUndefined()
+    expect(await web.request({ endpoint: 'native-save', sessionId }))
+      .toMatchObject({ ok: false, error: { code: 'invalid-arguments' } })
+    expect(actions).toBe(0)
+    await web.dispose()
     await desktop.dispose()
     expect(desktop.available).toBe(false)
     expect(Object.values(desktop.desktopCapabilities!).every(value => value === 'NOT_RUN')).toBe(true)

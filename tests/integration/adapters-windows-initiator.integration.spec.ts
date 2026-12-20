@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { classifyInstallation, SUPPORTED_SSH_RELEASES } from '../../src/compat/dsh-version.ts'
 import {
   createOpenSshPort, createWindowsInitiatorPorts, formatHostKey,
   type WindowsInitiatorDeploymentRecord,
@@ -239,6 +240,35 @@ describe('production Windows initiator ports', () => {
       proof,
     })).resolves.toMatchObject({ ok: false, error: { code: 'deployment-failed' } })
   })
+
+  const release = process.platform === 'win32' ? classifyInstallation().release : undefined
+  it.runIf(release !== undefined && (SUPPORTED_SSH_RELEASES as readonly string[]).includes(release))(
+    'pins the installed Host Helper and System32 OpenSSH despite PATH decoys on native Windows',
+    async () => {
+      const decoys = mkdtempSync(join(tmpdir(), 'mrw-path-decoys-'))
+      const tools = ['ssh', 'ssh-keygen', 'ssh-keyscan']
+      const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex')
+      try {
+        for (const tool of tools) writeFileSync(join(decoys, tool + '.exe'), 'decoy-' + tool)
+        vi.stubEnv('PATH', decoys + ';' + (process.env.PATH ?? ''))
+        const ports = createWindowsInitiatorPorts({ deploymentStore: memoryDeploymentStore() })
+        const deployed = await ports.deploy({
+          selectionId: selectionId(), selection: { kind: 'windows-openssh' }, version: 0,
+        })
+        expect(deployed.ok, deployed.ok ? '' : deployed.error.message).toBe(true)
+        if (!deployed.ok) return
+        const helper = join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh-ssh', 'lib', 'helper.js')
+        const trusted = join(process.env.SystemRoot!, 'System32', 'OpenSSH')
+        expect(deployed.value.pins).toEqual([
+          'kind=windows-openssh', 'helper=' + digest(helper), 'helper-protocol=3',
+          ...tools.map(tool => 'openssh:' + tool + '=' + digest(join(trusted, tool + '.exe'))),
+        ])
+      } finally {
+        vi.unstubAllEnvs()
+        rmSync(decoys, { recursive: true, force: true })
+      }
+    },
+  )
 
   it.runIf(process.platform === 'win32')('verifies fixed System32 OpenSSH and Host Helper digests on native Windows', async () => {
     const artifact = createHelperArtifact()
