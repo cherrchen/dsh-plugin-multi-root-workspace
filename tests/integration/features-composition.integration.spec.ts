@@ -19,7 +19,9 @@ import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-roo
 import type { HostContribution, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import { mountDshNativeWorld, startLifecycleAuthority, type DshNativeWorld, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
 import { testScope } from '../support/execution-fixtures.ts'
-import { asId, memoryProfile } from '../support/application-memory.ts'
+import { asId } from '../support/application-memory.ts'
+import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { createPlatformFixture } from '../support/platform-fixture.ts'
 
 const cleanup: Array<() => void> = []
 const hosts: LifecycleAuthorityHost[] = []
@@ -49,11 +51,12 @@ function storeId(): StoreId {
 
 describe('S6-5 unified composition over a real ManagedHost', () => {
   it('serializes deployment record CAS across restarts and preserves immutable proof fields', async () => {
-    const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-deploy-cas-')))
-    cleanup.push(() => rmSync(directory, { recursive: true, force: true }))
-    const profile = memoryProfile()
-    const first = createFileWindowsInitiatorDeploymentStore(directory, profile)
-    const second = createFileWindowsInitiatorDeploymentStore(directory, profile)
+    const fixture = createPlatformFixture('deploy-cas')
+    cleanup.push(() => fixture.dispose())
+    const paths = must(await prepareProtectedStore({ root: fixture.root, store: fixture.store }))
+    const profile = fixture.profile
+    const first = createFileWindowsInitiatorDeploymentStore(paths.directory, profile)
+    const second = createFileWindowsInitiatorDeploymentStore(paths.directory, profile)
     const empty = must(await first.load())
     expect(empty).toEqual({ version: 0, records: [] })
     const selection = { kind: 'windows-openssh' as const }
@@ -74,7 +77,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     expect(writes.filter(result => result.ok)).toHaveLength(1)
     await first.dispose()
     await second.dispose()
-    const reloaded = createFileWindowsInitiatorDeploymentStore(directory, profile)
+    const reloaded = createFileWindowsInitiatorDeploymentStore(paths.directory, profile)
     const loaded = must(await reloaded.load())
     expect(loaded.version).toBe(1)
     expect(loaded.records).toEqual([record])
@@ -87,11 +90,12 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
   })
 
   it('serializes selection CAS across stores and reloads the winner', async () => {
-    const remoteStoreDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-cas-')))
-    cleanup.push(() => rmSync(remoteStoreDir, { recursive: true, force: true }))
-    const profile = memoryProfile()
-    const first = createFileWindowsInitiatorStore(remoteStoreDir, profile)
-    const second = createFileWindowsInitiatorStore(remoteStoreDir, profile)
+    const fixture = createPlatformFixture('selection-cas')
+    cleanup.push(() => fixture.dispose())
+    const paths = must(await prepareProtectedStore({ root: fixture.root, store: fixture.store }))
+    const profile = fixture.profile
+    const first = createFileWindowsInitiatorStore(paths.directory, profile)
+    const second = createFileWindowsInitiatorStore(paths.directory, profile)
     const empty = must(await first.load())
     const writes = await Promise.all([first.compareAndSwap(0, empty), second.compareAndSwap(0, empty)])
     expect(writes.filter(result => result.ok)).toHaveLength(1)
