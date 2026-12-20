@@ -6,6 +6,7 @@ import { performance } from 'node:perf_hooks'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTrustedSshHelperPort, formatHostKey, normalizedAbsolutePath } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import { ok, type Budget, type Hash } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { classifyInstallation, SUPPORTED_SSH_RELEASES } from '../../src/compat/dsh-version.ts'
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
@@ -22,11 +23,26 @@ function budget(ms = 15_000): Budget {
   return { signal: new AbortController().signal, deadlineMonoMs: performance.now() + ms }
 }
 
-function helperArtifact(): { path: string; sha256: Hash } {
-  const path = realpathSync.native(join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh-ssh', 'lib', 'helper.js'))
-  const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex') as Hash
-  return { path, sha256 }
+function installedSshPackage(): { path: string; sha256: Hash; version: string } | undefined {
+  try {
+    const root = join(process.cwd(), 'node_modules', '@deepseek-ai', 'dsh-ssh')
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: unknown; version?: unknown }
+    if (manifest.name !== '@deepseek-ai/dsh-ssh' || typeof manifest.version !== 'string' || manifest.version.length === 0) {
+      return undefined
+    }
+    const path = realpathSync.native(join(root, 'lib', 'helper.js'))
+    const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex') as Hash
+    return { path, sha256, version: manifest.version }
+  } catch {
+    return undefined
+  }
 }
+
+const sshRelease = classifyInstallation().release
+const installedSsh = installedSshPackage()
+const sshTestAvailable = sshRelease !== undefined
+  && (SUPPORTED_SSH_RELEASES as readonly string[]).includes(sshRelease)
+  && installedSsh !== undefined
 
 const localSshScript = String.raw`
 const { spawnSync } = require('node:child_process')
@@ -36,7 +52,7 @@ const result = spawnSync('/bin/sh', ['-c', command], { stdio: 'inherit', env: pr
 process.exit(typeof result.status === 'number' ? result.status : 1)
 `
 
-describe.skipIf(process.platform === 'win32')('production trusted SSH helper session', () => {
+describe.skipIf(process.platform === 'win32' || !sshTestAvailable)('production trusted SSH helper session', () => {
   function fixture() {
     const base = tempDir()
     const workspace = join(base, 'workspace')
@@ -50,7 +66,7 @@ describe.skipIf(process.platform === 'win32')('production trusted SSH helper ses
     writeFileSync(knownHostsFile, host.value.line + '\n')
     const script = join(base, 'ssh-shim.cjs')
     writeFileSync(script, localSshScript)
-    const artifact = helperArtifact()
+    const artifact = installedSsh!
     const endpoint = {
       origin: { session: 'session-helper' },
       environmentId: 'env-a',
@@ -71,7 +87,7 @@ describe.skipIf(process.platform === 'win32')('production trusted SSH helper ses
       sshPrefixArgs: [script],
       configFile,
       knownHostsFile,
-      expectedRelease: '0.2.3-alpha.4',
+      expectedRelease: artifact.version,
     })
     return { base, workspace, endpoint, open, hostKey: host.value.fingerprint, artifact }
   }
