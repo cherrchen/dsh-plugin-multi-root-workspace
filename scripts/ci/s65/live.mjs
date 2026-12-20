@@ -15,7 +15,7 @@ const workspace = '/home/fixture/work'
 const port = 32223
 const nodeArchive = 'node-v24.22.3-linux-x64.tar.xz'
 const nodeHash = '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb'
-const helperSuite = ['tests/integration/s65-fixture.integration.spec.ts']
+const helperSuite = ['tests/s65-windows.live.e2e.ts']
 function check(step, value) {
   if (!value) throw new Error(step)
 }
@@ -23,7 +23,7 @@ function command(step, file, args, input, timeout = 600000) {
   const r = spawnSync(file, args, { input, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
   if (r.status !== 0) {
     const reason = (String(r.stderr) + String(r.stdout)).replaceAll('\0', '').match(
-      /0x[\da-f]{8}|WSL_E_[A-Z_]+|HCS_E_[A-Z_]+|ETIMEDOUT|ENOTFOUND|Permission denied|Host key verification failed|Connection refused|No such file or directory|Could not resolve|HTTP error \d+/i)
+      /0x[\da-f]{8}|WSL_E_[A-Z_]+|HCS_E_[A-Z_]+|ETIMEDOUT|ENOTFOUND|Permission denied|Host key verification failed|Connection refused|No such file or directory|Could not resolve|HTTP error \d+|too many requests|toomanyrequests|pull rate limit|TLS handshake timeout|no matching manifest|no space left|permission denied|failed to fetch|failed to solve|cannot connect to the docker daemon|network is unreachable|dockerfile parse error|unknown flag|command not found|no installation candidate|temporary failure/i)
     throw new Error([step, r.error?.code ?? r.status, reason?.[0]].filter(Boolean).join(' '))
   }
   return r.stdout.toString('utf8').replaceAll('\0', '').trim()
@@ -106,13 +106,26 @@ iso.close()
   try {
     await waitForSsh(b.config)
     const versions = admin('cloud initialization', 'for i in $(seq 120); do test -f /run/s65-ready && break; sleep 1; done; test -x /usr/local/bin/node && /usr/local/bin/node -v && uname -sr')
-    record('pinned-target', { versions, hostVerified: true })
+    const sandbox = admin('Linux confinement prerequisites',
+      'sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap curl ca-certificates >/dev/null && bwrap --version')
+    record('pinned-target', { versions, hostVerified: true, sandbox: sandbox.split('\n').at(-1) })
     suite('openssh-live', ['tests/windows-openssh-runtime.live.e2e.ts'], { DSH_TEST_WINDOWS_OPENSSH_FIXTURE: JSON.stringify(b) }, 8)
-    admin('Docker install', 'sudo env DEBIAN_FRONTEND=noninteractive sh -ec "apt-get update && apt-get install -y --no-install-recommends docker.io && systemctl start docker && usermod -aG docker admin65"')
+    // COPY --chmod in the repository Dockerfile requires BuildKit.
+    admin('Docker install', 'sudo env DEBIAN_FRONTEND=noninteractive sh -se', `
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+echo '1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570  /etc/apt/keyrings/docker.asc' | sha256sum -c -
+chmod 644 /etc/apt/keyrings/docker.asc
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable' >/etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-buildx-plugin
+systemctl start docker
+usermod -aG docker admin65
+`)
+    record('container-runtime', { version: admin('verify Docker', 'docker --version && docker buildx version') })
     const container = 'dsh-w5-password-' + randomBytes(6).toString('hex')
     const tar = spawnSync('tar.exe', ['-C', 'tests/support/password-sshd-container', '-cf', '-', '.'])
     check('password container archive', tar.status === 0)
-    admin('Docker build', 'docker build -t s65-password -', tar.stdout)
+    admin('Docker build', 'docker build --network=host -t s65-password -', tar.stdout)
     admin('Docker startup', 'docker run -d --name ' + container + ' -p 32224:22 s65-password')
     const control = 'docker exec -i ' + container + ' /usr/local/sbin/w5-control '
     const password = randomBytes(32).toString('hex')
@@ -211,11 +224,17 @@ ssh fixture test -f /home/fixture/work/fixture.txt
     }
     connect('Ubuntu')
     await waitForSsh(b.config)
+    const install = d => {
+      const pin = command('install ' + d + ' Bridge', process.execPath, ['scripts/initialize-wsl-bridge.mjs', d, node, '/usr/bin/ssh', npmCli])
+      return { node, ssh: '/usr/bin/ssh', bridge: JSON.parse(pin) }
+    }
+    const ubuntu = install('Ubuntu')
     const output = join(dir, 'installed.json')
-    if (suite('helper', helperSuite, { S65_OUTPUT: output, DSH_TEST_WINDOWS_OPENSSH_FIXTURE: JSON.stringify(b) }, 1, 'installs pinned Helper')) {
+    if (suite('helper', helperSuite, { S65_OUTPUT: output, S65_GUEST: JSON.stringify(ubuntu), DSH_TEST_WINDOWS_OPENSSH_FIXTURE: JSON.stringify(b) }, 1, 'installs pinned Helper')) {
       const fixture = { distribution: 'Ubuntu', node, npmCli, ssh: '/usr/bin/ssh', alias: 'fixture',
         host: b.hostname, port, user: b.account, fingerprint: b.hostKey, root: workspace,
         ...JSON.parse(readFileSync(output, 'utf8')) }
+      record('guest-helper', { protocol: 3, release: fixture.release, digestVerified: true })
       const env = { DSH_TEST_S65_WSL: JSON.stringify(fixture) }
       suite('s65-live', ['tests/integration/adapters-windows-initiator.integration.spec.ts'], env, 1, 'deploys the packaged Bridge')
       suite('switch-live', helperSuite, env, 1, 'persists real selections')
@@ -224,11 +243,10 @@ ssh fixture test -f /home/fixture/work/fixture.txt
     created.push('Debian')
     provision('Debian')
     connect('Debian')
-    const records = {}
-    for (const d of created) {
-      const pin = command('install ' + d + ' Bridge', process.execPath, ['scripts/initialize-wsl-bridge.mjs', d, node, '/usr/bin/ssh', npmCli])
-      records[d] = { node, ssh: '/usr/bin/ssh', bridge: JSON.parse(pin) }
-    }
+    const records = { Ubuntu: ubuntu, Debian: install('Debian') }
+    suite('wsl-paths', ['tests/windows-ssh-initiator-host.spec.ts'], {
+      DSH_TEST_WSL_INITIATOR_PATHS: JSON.stringify({ Ubuntu: { node, ssh: '/usr/bin/ssh' }, Debian: { node, ssh: '/usr/bin/ssh' } }),
+    }, 1, 'resolves both explicitly configured')
     suite('bridge-live', ['tests/wsl-bridge-runtime.live.e2e.ts'], {
       DSH_TEST_WSL_BRIDGE_FIXTURE: JSON.stringify({ records, windowsConfig: b.config, account: b.account, targetNode: node,
         workspace, hostKey: b.hostKey, port, hostnames, windowsHostname: b.hostname, windowsPort: port }),

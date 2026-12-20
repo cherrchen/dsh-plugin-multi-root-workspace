@@ -31,7 +31,10 @@ function suite(name, files, env = {}, minimum = 1, pattern) {
   const cases = results.flatMap(r => r.assertionResults.map(a => ({
     file: r.name.split(/[\\/]/).pop(), name: a.fullName, state: a.status,
     ...(a.status === 'failed' ? { diagnostic: a.failureMessages.map(m =>
-      m.match(/AssertionError|TimeoutError|Error: [a-z-]{3,55}\b|timed out|ECONNREFUSED|ETIMEDOUT/)?.[0] ?? 'test failure') } : {}),
+      ({
+        reason: m.match(/AssertionError|TimeoutError|Error: (?:prepare |confirm )?(?:wsl-bridge |windows-openssh )?[a-z-]{3,55}\b|timed out|ECONNREFUSED|ETIMEDOUT/)?.[0] ?? 'test failure',
+        frames: m.match(/[a-z0-9-]+(?:\.integration|\.live)?\.(?:e2e|spec)\.ts:\d+:\d+/gi)?.slice(0, 3),
+      })) } : {}),
   })))
   const summary = counts(cases)
   const missing = files.filter(f => !cases.some(c => f.endsWith('/' + c.file) && c.state === 'passed'))

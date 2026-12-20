@@ -1,5 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $info = @{}
+# A runner's scratch volume can be NTFS without an active USN journal.
+$info.tempVolume = [IO.Path]::GetPathRoot($env:TEMP)
+$info.tempJournal = (fsutil usn queryjournal $info.tempVolume.Substring(0,2) | Out-String).Trim()
+$info.systemJournal = (fsutil usn queryjournal C: | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Missing USN journal on system volume' }
+$authority = New-Item -ItemType Directory 'C:/s65-authority'
+"DSH_AUTHORITY_FIXTURE_ROOT=$($authority.FullName)" >> $env:GITHUB_ENV
 if (!(Get-PSDrive D -ErrorAction SilentlyContinue)) {
   # The tests look specifically for D:. Only format the newly created VHD.
   $disk = Join-Path $env:RUNNER_TEMP 'cross-drive.vhdx'

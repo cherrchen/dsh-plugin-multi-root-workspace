@@ -10,12 +10,14 @@ import { createWindowsInitiatorManager } from '@dsh-plugin-multi-root-workspace/
 import type { Hash, Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import {
   createFileWindowsInitiatorDeploymentStore, createFileWindowsInitiatorStore, createOpenSshTransportPort,
-} from '../../packages/distribution/src/internal/feature-adapters.ts'
-import { createPlatformFixture } from '../support/platform-fixture.ts'
-import { featureOrigin } from '../support/feature-fixtures.ts'
-import { openWindowsPersonalFiles } from '../../src/remote/personal/windows-config-file.ts'
-import { classifyInstallation, classifySshCapability, sshPackageVersion, sshPrivateCopy } from '../../src/compat/dsh-version.ts'
-import { createWindowsOpenSshPersonalOperations } from '../../src/remote/initiator/windows-openssh-runtime.ts'
+} from '../packages/distribution/src/internal/feature-adapters.ts'
+import { createPlatformFixture } from './support/platform-fixture.ts'
+import { featureOrigin } from './support/feature-fixtures.ts'
+import { openWindowsPersonalFiles } from '../src/remote/personal/windows-config-file.ts'
+import { createWslInitiator } from '../src/remote/initiator/wsl-bridge-runtime.ts'
+import { WSL_BRIDGE_HELPER_SHA256, WSL_BRIDGE_RELEASE } from '../src/remote/initiator/wsl-deployment.ts'
+import { probeWslRuntime } from '../src/remote/initiator/wsl-runtime.ts'
+import { toDeploymentManifest } from '../src/remote/personal/config.ts'
 
 const windows = process.platform === 'win32'
 function must<T>(value: Result<T>): T {
@@ -39,18 +41,27 @@ it.runIf(windows && !!process.env.S65_DESCRIPTOR)('protects password fixture inp
 
 it.runIf(windows && !!process.env.S65_OUTPUT)('installs pinned Helper on the isolated target', { timeout: 360000 }, async () => {
   const b = JSON.parse(process.env.DSH_TEST_WINDOWS_OPENSSH_FIXTURE!)
-  const gate = classifySshCapability({
-    platform: 'win32', local: classifyInstallation(), readVersion: sshPackageVersion, privateCopy: sshPrivateCopy,
-  })
-  if (gate.status !== 'eligible') throw new Error('ssh-capability-absent')
-  const ops = createWindowsOpenSshPersonalOperations({ gate, testing: { configFile: b.config } })
-  const result = await ops.installHelper({
-    environmentId: 'fixture-box', platform: 'linux', endpoint: { hostname: b.hostname, port: b.port, user: b.account },
-    credential: { kind: 'ssh-config', alias: b.alias }, hostKey: b.hostKey, helper: null,
-  }, b.node)
-  expect(result).toMatchObject({ protocol: 3, integrity: 2 })
-  const { nodePath, helperPath, sha256, treeSha256 } = result
-  writeFileSync(process.env.S65_OUTPUT!, JSON.stringify({ nodePath, helperPath, sha256, treeSha256 }))
+  const { node, ssh, bridge } = JSON.parse(process.env.S65_GUEST!)
+  const facts = await probeWslRuntime({ distribution: 'Ubuntu', node, ssh })
+  const { manifest } = toDeploymentManifest({
+    schemaVersion: 2, revision: 0, bindings: [], environments: [{
+      environmentId: 'fixture-box', platform: 'linux', endpoint: { hostname: b.hostname, port: b.port, user: b.account },
+      credential: { kind: 'ssh-config', alias: b.alias }, hostKey: b.hostKey, helper: null,
+      transfer: { maxBytes: 65536, timeoutMs: 30000 },
+    }],
+  }, 'isolated-guest', facts.identity)
+  const { runtime } = createWslInitiator({ facts, pin: bridge, logger: { debug() {}, warn() {} } })
+  try {
+    await runtime.rebind(manifest)
+    expect(runtime.capability.eligible).toBe(true)
+    const result = await runtime.personalManagement!.installHelper!({ environmentId: 'fixture-box', nodePath: b.node }, {
+      signal: new AbortController().signal, assertCurrent: () => expect(runtime.capability.eligible).toBe(true),
+    })
+    expect(result).toMatchObject({ protocol: 3, integrity: 2, sha256: WSL_BRIDGE_HELPER_SHA256 })
+    const { nodePath, helperPath, sha256, treeSha256 } = result
+    expect(treeSha256).toMatch(/^[0-9a-f]{64}$/u)
+    writeFileSync(process.env.S65_OUTPUT!, JSON.stringify({ nodePath, helperPath, sha256, treeSha256, release: WSL_BRIDGE_RELEASE }))
+  } finally { await runtime.disposeAll() }
 })
 
 it.runIf(windows && !!process.env.DSH_TEST_S65_WSL)('persists real selections and invalidates live guest operations across switches and proof drift', { timeout: 600000 }, async () => {
