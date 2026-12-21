@@ -1,3 +1,4 @@
+import { createFileEffectEngine } from '../../packages/execution/src/internal/file-effects.ts'
 import { applyHunks } from 'execution-patch-reference'
 import {
   existsSync,
@@ -114,6 +115,52 @@ afterEach(() => {
 })
 
 describe('S6-3 Enhanced filesystem real effects', () => {
+  it('keeps the original file when a guard changes at the mutation boundary', async () => {
+    const source = join(active!.primary, 'original')
+    const destination = join(active!.primary, 'moved')
+    const other = join(active!.primary, 'other')
+    writeFileSync(source, 'original')
+    let changed = false
+    const engine = createFileEffectEngine({
+      guard: async path => ({ canonical: changed ? other : path }),
+      hooks: {
+        inspectBeforeMutation() { changed = true },
+        beforePublish() { changed = true },
+      },
+    })
+    await expect(engine.patchText(source, [])).rejects.toMatchObject({ code: 'native-contract-unsupported' })
+    await expect(engine.patchText(active!.primary)).rejects.toMatchObject({ code: 'FS_NOT_REGULAR_FILE' })
+    await expect(engine.deleteFile(source)).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+    changed = false
+    await expect(engine.writeText(destination, 'new')).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+    expect(readFileSync(source, 'utf8')).toBe('original')
+    expect(existsSync(destination)).toBe(false)
+    expect(existsSync(other)).toBe(false)
+  })
+
+  it.each(['guard', 'destination'])('preserves the source when the %s is lost after publishing a move', async fault => {
+    const source = join(active!.primary, 'original')
+    const destination = join(active!.primary, 'moved')
+    writeFileSync(source, 'original')
+    const engine = createFileEffectEngine({
+      guard: async path => {
+        if (path === source && existsSync(destination)) throw new Error('source unavailable')
+        return { canonical: path }
+      },
+      hooks: { async removeStagingDir(path) {
+        rmSync(path, { recursive: true })
+        if (fault === 'destination') rmSync(destination)
+      } },
+    })
+    const outcome = await engine.moveFile(source, destination)
+    expect(outcome).toMatchObject({
+      status: fault === 'guard' ? 'source-kept' : 'unknown', sourceDeleted: false,
+      sourceFailure: { code: 'FS_IO_ERROR' },
+    })
+    expect(readFileSync(source, 'utf8')).toBe('original')
+    expect(existsSync(destination)).toBe(fault === 'guard')
+  })
+
   it('creates missing parents with private staging, exclusive publish and synced content', async () => {
     const fixture = active!
     const target = join(fixture.extra, 'nested', 'deep', 'file.txt')
@@ -298,6 +345,77 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     if (!conflict.ok) expect(conflict.error.code).toBe('FS_NOT_OBSERVED')
     expect(readFileSync(source, 'utf8')).toBe('next')
     expect(readFileSync(destination, 'utf8')).toBe('move payload')
+  })
+
+  it('requires a current version for replacement even when the target disappeared', async () => {
+    const { extra, provider } = active!
+    const displayPath = join(extra, 'replacement')
+    expect(await provider.observeVersion(displayPath)).toBeNull()
+    const intent: FileIntent = { unit: 'path', anchor: displayPath, guard: { kind: 'replaceIfVersion', versionDigest: 'old' as never } }
+    const write = () => provider.writeText({ displayPath, content: 'other', intent })
+    expect(await write()).toMatchObject({ error: { code: 'FS_STALE_VERSION' } })
+    writeFileSync(displayPath, 'current')
+    expect(await write()).toMatchObject({ error: { code: 'FS_STALE_VERSION' } })
+    expect(readFileSync(displayPath, 'utf8')).toBe('current')
+    expect(await provider.writeText({ displayPath: extra, content: 'invalid' })).toMatchObject({ error: { code: 'FS_NOT_REGULAR_FILE' } })
+  })
+
+  it.each(['EEXIST', 'EACCES', 'directory'])('rejects exclusive publication conflicts (%s)', async code => {
+    const fixture = makeFixture({ hooks: {
+      async linkFile(_from, to) {
+        if (code === 'directory') mkdirSync(to)
+        throw Object.assign(new Error('publication conflict'), { code })
+      },
+    } })
+    try {
+      const displayPath = join(fixture.extra, 'publication')
+      const result = await fixture.provider.writeText({ displayPath, content: 'new', intent: absentIntent() })
+      const expected = code === 'EEXIST' ? 'FS_NOT_OBSERVED' : code === 'directory' ? 'FS_NOT_REGULAR_FILE' : 'FS_PERMISSION_DENIED'
+      expect(result).toMatchObject({ error: { code: expected } })
+      expect(existsSync(displayPath)).toBe(code === 'directory')
+    } finally { rmSync(fixture.base, { recursive: true, force: true }) }
+  })
+
+  it.each(['denied', 'unchanged'])('does not replay an unsuccessful move deletion (%s)', async fault => {
+    let calls = 0
+    const fixture = makeFixture({ hooks: { async removeFile() {
+      calls++
+      if (fault === 'denied') throw Object.assign(new Error('denied'), { code: 'EACCES' })
+    } } })
+    try {
+      const source = join(fixture.extra, 'original')
+      const destination = join(fixture.extra, 'copy')
+      writeFileSync(source, 'original')
+      const result = await fixture.provider.moveFile({ source, destination })
+      expect(result).toMatchObject({ ok: true, value: { status: fault === 'denied' ? 'source-kept' : 'unknown', sourceDeleted: false } })
+      expect(calls).toBe(1)
+      expect(readFileSync(destination, 'utf8')).toBe('original')
+      expect(readFileSync(source, 'utf8')).toBe('original')
+      if (fault === 'denied') expect(await fixture.provider.deleteFile({ displayPath: source }))
+        .toMatchObject({ error: { code: 'FS_PERMISSION_DENIED' } })
+    } finally { rmSync(fixture.base, { recursive: true, force: true }) }
+  })
+
+  it('classifies errors at the delete boundary and preserves the source on cancellation', async () => {
+    let code: string | undefined
+    const fixture = makeFixture({ hooks: { inspectBeforeMutation() {
+      throw Object.assign(new Error('stopped before deletion'), { code })
+    } } })
+    try {
+      const displayPath = join(fixture.extra, 'retain.txt')
+      writeFileSync(displayPath, 'original')
+      const remove = fixture.provider.deleteFile
+      for (const [cause, expected] of [
+        ['ABORT_ERR', 'FS_ABORTED'], ['ENOTDIR', 'FS_NOT_FOUND'], ['EISDIR', 'FS_NOT_REGULAR_FILE'],
+        ['ENOTEMPTY', 'FS_IO_ERROR'], ['EIO', 'FS_IO_ERROR'], [undefined, 'FS_IO_ERROR'],
+      ] as const) {
+        code = cause
+        const budget = { signal: new AbortController().signal, deadlineMonoMs: Date.now() + 30000 }
+        expect(await remove({ displayPath }, { budget })).toMatchObject({ error: { code: expected } })
+      }
+      expect((await remove({ displayPath }, { signal: AbortSignal.abort() })).ok).toBe(false)
+      expect(readFileSync(displayPath, 'utf8')).toBe('original')
+    } finally { rmSync(fixture.base, { recursive: true, force: true }) }
   })
 
   it('reports a kept source or unknown deletion result without replaying', async () => {

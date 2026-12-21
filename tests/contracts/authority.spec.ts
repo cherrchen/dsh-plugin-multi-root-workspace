@@ -1241,6 +1241,29 @@ describe('S6-2 Authority shared logic', () => {
       } finally { await h.owner.dispose() }
     })
 
+    it('propagates snapshot loss to reads, planning and confirmation without committing', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const b = h.budget()
+      try {
+        h.physical.add('/extra')
+        const candidate = requireValue(await api.bindCandidate('/extra', b))
+        const add = { kind: 'add', origin: originRef(h.origin), candidate, access: 'read-only' } as const
+        const first = requireValue(await api.propose(add, b))
+        const token = requireValue(await api.approve(first.id, requireValue(await api.bindInteraction(first.id, b)), b))
+        const second = requireValue(await api.propose(add, b))
+        const interaction = requireValue(await api.bindInteraction(second.id, b))
+        h.store.snapshot = () => fail('store-quarantined', 'lost snapshot')
+        const denial = { error: { code: 'store-quarantined' } }
+        expect(await api.refresh(h.origin, b)).toMatchObject(denial)
+        expect(await api.readRemoteGrants(originRef(h.origin), b)).toMatchObject(denial)
+        expect(await api.propose(add, b)).toMatchObject(denial)
+        expect(await api.approve(second.id, interaction, b)).toMatchObject(denial)
+        expect(await api.submit(first.id, token, asId(randomUUID()), b)).toMatchObject(denial)
+        expect(h.store.commits).toHaveLength(0)
+      } finally { await h.owner.dispose() }
+    })
+
     it('distinguishes pin failures from observation drift and never renews a grant during refresh', async () => {
       const h = await startHarness()
       const api = h.owner.facade
@@ -1726,6 +1749,27 @@ describe('S6-2 Authority shared logic', () => {
       if (duplicateId.parsed.ok && !duplicateId.parsed.value.ok) expect(duplicateId.parsed.value.error.code).toBe('replay-rejected')
       const gap = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '9', requestId: asId('wire-req-3') } })
       if (gap.parsed.ok && !gap.parsed.value.ok) expect(gap.parsed.value.error.code).toBe('replay-rejected')
+    })
+
+    it('denies stale sessions before reading or returning receipts on a live connection', async () => {
+      const harness = await startHarness({ prepare: false })
+      const peerProfile: Profile = { ...harness.profile, run: asId(randomUUID()) }
+      const wire = await harness.transport.attach(peerProfile, fakeHash('health'), harness.budget())
+      if (!wire.ok) throw new Error('attach failed')
+      const envelopeBase = {
+        profile: harness.profile.id,
+        store: STORE,
+        bindingEpoch: harness.profile.bindingEpoch,
+        gen: harness.owner.generation,
+        hostRun: peerProfile.run,
+      }
+      const peerOrigin = originOf(peerProfile, harness.key)
+      const stale = { ...originRef(peerOrigin), session: asId('unbound-session') }
+      for (const [index, op] of ['refresh', 'list', 'receipt', 'remote-grants'].entries()) {
+        const fields = op === 'receipt' ? { origin: stale, request: asId('missing') } : { origin: stale }
+        const denied = await wireSend(wire.value, op, fields, { envelope: { ...envelopeBase, seq: String(index + 1), requestId: asId(randomUUID()) } })
+        expect(denied.parsed, op).toMatchObject({ ok: true, value: { ok: false, error: { code: 'session-stale' } } })
+      }
     })
 
     it('restores selected prior-term grants, leaves unselected ones locked and refuses revoked targets', async () => {

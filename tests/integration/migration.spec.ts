@@ -7,6 +7,7 @@
  * and writes real legacy JSON files. No database, lease or process behavior is
  * mocked.
  */
+import { DatabaseSync } from 'node:sqlite'
 import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
@@ -381,6 +382,50 @@ describe('legacy JSON migration on real SQLite', () => {
       expect((await snapshotOf(handle)).aggregates).toEqual([])
       expect((await rowOf(handle, 'op-isolation'))?.stage).toBe('pending')
     }
+  })
+
+  it.each(['extra', 'unchecked', 'removed'])('records a terminal conflict on changed imported rows (%s)', async fault => {
+    const handle = await openStore('changed-import')
+    const raw = localDocument({ '/work/primary': { roots: [rootRecord()] } })
+    const input = await migrationInput(handle, 'op-drift', raw, { isolation: isolationFor(sha256(raw)) })
+    const imported = await importLegacyRegistry(input)
+    if (!imported.ok) throw new Error(imported.error.code)
+    const key = keyOf(handle, '/work/primary')
+    const changed = await handle.store.mutate(handle.lease, handle.gen, tx => {
+      if (fault === 'extra') tx.ensureWorkspace(keyOf(handle, '/work/foreign'))
+      if (fault === 'unchecked') tx.setLegacyChecked(key, false)
+      if (fault === 'removed') tx.removeMember(key, 'root-1' as Id)
+      return ok(null)
+    }, budget())
+    expect(changed.ok).toBe(true)
+    const seal = { ...input, confirmation: confirmationFor(imported.value.record) }
+    expect(await sealMigration(seal)).toMatchObject({ error: { code: 'migration-conflict' } })
+    const conflict = await rowOf(handle, input.op)
+    expect(conflict?.stage).toBe('conflict')
+    expect(await continueMigration(input)).toMatchObject({ error: { code: 'migration-conflict' } })
+    expect(await rowOf(handle, input.op)).toEqual(conflict)
+  })
+
+  it('repairs missing evidence on a pending row and rejects a failed seal without publishing success', async () => {
+    const handle = await openStore('resume-evidence')
+    const raw = localDocument({ '/work/primary': { roots: [rootRecord()] } })
+    const input = await migrationInput(handle, 'op-repair', raw)
+    expect((await importLegacyRegistry(input)).ok).toBe(false)
+    const db = new DatabaseSync(join(handle.directory, 'registry.sqlite'))
+    try {
+      db.exec("UPDATE migration SET evidence_digest=NULL")
+      const verified = { ...input, isolation: isolationFor(sha256(raw)) }
+      const imported = await continueMigration(verified)
+      if (!imported.ok) throw new Error(imported.error.code)
+      expect(imported.value.record.evidenceDigest).not.toBeNull()
+      db.exec(`CREATE TRIGGER stop_seal BEFORE UPDATE ON migration WHEN NEW.stage='sealed'
+        BEGIN SELECT RAISE(ABORT, 'media failure'); END`)
+      const seal = { ...verified, confirmation: confirmationFor(imported.value.record) }
+      expect((await sealMigration(seal)).ok).toBe(false)
+      expect((await rowOf(handle, input.op))?.stage).toBe('imported')
+      db.exec('DROP TRIGGER stop_seal')
+      expect(await sealMigration(seal)).toMatchObject({ ok: true, value: { stage: 'sealed' } })
+    } finally { db.close() }
   })
 
   it('binds sealing to the imported cursor, operation and source even after preparation', async () => {

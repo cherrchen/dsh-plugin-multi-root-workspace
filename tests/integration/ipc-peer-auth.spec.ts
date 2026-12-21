@@ -322,18 +322,19 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(await listenWith({ installKey: new Uint8Array(0) })).toMatchObject({ ok: false, error: { code: 'install-key-unavailable' } })
   })
 
-  it.skipIf(process.platform === 'win32')('reports host restriction and fails closed on Windows or mismatched platforms', async () => {
+  it('reports host restriction and fails closed on foreign platforms', async () => {
     expect(availability.available).toBe(true)
     expect(typeof hostRestricted).toBe('boolean')
     const fixture = makeFixture()
-    const windows = createNativeTransport(ipcConfig(fixture, allowRestricted, { platform: 'win32' }))
-    expect(await windows.listen(ipcLease(), () => {}, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
-    expect(await windows.attach(ipcProfile(), IPC_HEALTH, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
-    const winAvailability = await nativeTransportAvailability({ platform: 'win32' })
-    expect(winAvailability.available).toBe(false)
-    expect(winAvailability.hostRestricted).toBe(false)
-    expect(winAvailability.reason).toMatch(/Windows/u)
-    if (process.platform !== 'linux') {
+    const platform = process.platform === 'win32' ? 'darwin' : 'win32'
+    const foreign = createNativeTransport(ipcConfig(fixture, allowRestricted, { platform }))
+    expect(await foreign.listen(ipcLease(), () => {}, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
+    expect(await foreign.attach(ipcProfile(), IPC_HEALTH, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
+    const report = await nativeTransportAvailability({ platform })
+    expect(report.available).toBe(false)
+    expect(report.hostRestricted).toBe(false)
+    expect(report.reason).toMatch(process.platform === 'win32' ? /not implemented for win32/u : /Windows/u)
+    if (process.platform === 'darwin') {
       const linuxAvailability = await nativeTransportAvailability({ platform: 'linux' })
       expect(linuxAvailability.available).toBe(false)
       expect(linuxAvailability.reason).toMatch(/does not match/u)

@@ -347,6 +347,18 @@ describe('S6-3 process, Agent PTY and PTC fences', () => {
 })
 
 describe('Node process host lifecycle', () => {
+  it('passes input once, bounds later chunks and handles a shell command without explicit argv', async () => {
+    const host = createNodeProcessHost({ maxOutputBytes: 8 })
+    expect(host.sessions.get('missing')).toBeUndefined()
+    const echo = await host.shell.run({ command: 'echo hello' })
+    expect(echo.stdout.trim()).toBe('hello')
+    const result = await host.shell.execute({
+      argv: [process.execPath, '-e', 'process.stdin.on("data", x => process.stdout.write(x)).on("end", () => setTimeout(() => process.stdout.write("later"), 30))'],
+      input: '123456789', timeoutMs: 5000,
+    })
+    expect(result).toMatchObject({ exitCode: 0, stdout: '12345678' })
+  })
+
   it('preserves direct command arguments, bounds both output streams and reports missing commands', async () => {
     const session = {}
     const host = createNodeProcessHost({ maxOutputBytes: 4, sessions: new Map([['live', session]]) })
@@ -366,6 +378,8 @@ describe('Node process host lifecycle', () => {
     const host = createNodeProcessHost()
     const argv = [process.execPath, '-e', 'setTimeout(() => {}, 30000)']
     const early = host.subprocess.spawnTerminal({ argv, signal: AbortSignal.abort() })
+    early.write!('discard')
+    early.kill()
     expect(early.pid).toBeUndefined()
     expect(await early.done).toMatchObject({ cancelled: true, exitCode: null })
     const controller = new AbortController()

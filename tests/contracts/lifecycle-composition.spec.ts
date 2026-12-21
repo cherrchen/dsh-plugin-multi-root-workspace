@@ -223,6 +223,14 @@ describe('composition health, provider facts and run state', () => {
       expect(state.refusal?.code).toMatch(/provider-brand-mismatch|invalid-composition/)
       expect(state.lastObserved?.effective).toBe('enhanced')
     }
+    const brand = Symbol.for('@dsh-electron/dsh-plugin-multi-root-workspace/provider')
+    const metadata = Symbol.for('@dsh-electron/dsh-plugin-multi-root-workspace/provider-meta')
+    const valid = { kind: 'fs', boot: {}, activation: 'active', generation: '1', artifact: 'a'.repeat(64) }
+    for (const corrupt of [{ kind: 'other' }, { boot: null }, { activation: '' }, { generation: '' }, { artifact: 'invalid' }]) {
+      const damaged = { [brand]: 'fs', [metadata]: { ...valid, ...corrupt } }
+      expect(inspectProvider(damaged, 'fs')).toMatchObject({ implementation: 'foreign', intact: false, reason: 'provider-copy' })
+      expect(validateProviderPair(damaged, pair.sandbox).ok).toBe(false)
+    }
     const foreignBranded = Object.defineProperty({}, Symbol.for('@dsh-electron/dsh-plugin-multi-root-workspace/provider'), { value: 'sandbox' })
     expect(inspectProvider(foreignBranded, 'fs')).toMatchObject({ implementation: 'foreign', branded: false, reason: 'provider-kind-mismatch' })
     expect(validateProviderPair(foreignBranded, pair.sandbox).ok).toBe(false)

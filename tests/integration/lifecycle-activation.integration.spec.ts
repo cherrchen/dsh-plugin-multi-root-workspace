@@ -260,6 +260,27 @@ describe('S6-4 real activation and migration', () => {
     expect(store.writeIntent({ ...record, state: 'cancelled' }, 'replace')).toMatchObject({ error: { code: 'activation-store-failed' } })
   })
 
+  it('reconciles a durable claim after the corresponding intent write fails', () => {
+    const directory = join(base, 'interrupted')
+    const store = createFileActivationStore(directory)
+    const coordinator = createActivationCoordinator({
+      now: () => 1000,
+      store: { ...store, writeIntent(record, mode) {
+        if (record.state === 'claimed') return fail('activation-store-failed', 'interrupted')
+        return store.writeIntent(record, mode)
+      } },
+    })
+    const id = randomUUID()
+    const record = must(coordinator.registerIntent(intent(id, 1000)))
+    expect(coordinator.claim(request(id, 1000))).toMatchObject({ error: { code: 'activation-store-failed' } })
+    expect(store.readIntent(record.id)?.state).toBe('pending')
+    const reopened = createActivationCoordinator({ store: createFileActivationStore(directory) })
+    const status = must(reopened.status(record.id))
+    expect(status.intents[0]).toMatchObject({ state: 'claimed', claimedBy: status.claim!.claimId, generation: status.claim!.generation })
+    expect(reopened.cancelIntent(record.id)).toMatchObject({ error: { code: 'claim-consumed' } })
+    expect(reopened.claim(request(id, 1000))).toMatchObject({ error: { code: 'claim-consumed' } })
+  })
+
   it('never replays a reserved claim after generation exhaustion or a failed startup', () => {
     const directory = join(base, 'exhausted')
     const store = createFileActivationStore(directory)

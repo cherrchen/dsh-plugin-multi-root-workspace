@@ -1,11 +1,11 @@
 /** Real SQLite fault boundaries. All schema faults affect only disposable fixture databases. */
 import { DatabaseSync } from 'node:sqlite'
-import { chmodSync, existsSync, linkSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fail, ok, type Result, type PlanEffect, type RegistryTransaction } from '../../packages/application/src/ports.ts'
 import {
-  configureConnectionPragmas, ensurePrivateDatabaseFile, openPrivateDatabase, openSqliteIdentityIndex,
+  configureConnectionPragmas, ensurePrivateDatabaseFile, ensurePrivateDirectory, openPrivateDatabase, openSqliteIdentityIndex,
   readConnectionState, verifyDatabaseGroup, verifyPrivateDirectory, verifyPrivateFile,
   type OpenPrivateDatabaseOptions,
 } from '../../packages/adapters/src/sqlite/identity.ts'
@@ -81,6 +81,51 @@ describe('SQLite open and Index boundaries', () => {
     denied(ensurePrivateDatabaseFile(identityPath), 'store-file-unsafe')
     unlinkSync(other)
     expect(statSync(identityPath).size).toBe(0)
+  })
+
+  it('does not recreate a missing index or adopt an orphaned sidecar', async () => {
+    const { platform, identityPath, identityDirectory } = fixture
+    denied(ensurePrivateDirectory(identityDirectory, platform === 'win32' ? 'linux' : 'win32'), 'capability-missing')
+    if (platform === 'win32') {
+      denied(ensurePrivateDirectory(join(identityDirectory, 'missing'), platform), 'capability-missing')
+      denied(ensurePrivateDatabaseFile(identityPath), 'capability-missing')
+      unlinkSync(identityPath)
+      denied(await openSqliteIdentityIndex({ identityDirectory }), 'capability-missing')
+    }
+    denied(verifyDatabaseGroup(identityPath, false), 'store-missing')
+    denied(await openSqliteIdentityIndex({ identityDirectory, createIfMissing: false }), 'identity-missing')
+    expect(existsSync(identityPath)).toBe(false)
+    if (platform === 'win32') renameSync(fixture.registryPath, identityPath + '-wal')
+    else take(ensurePrivateDatabaseFile(identityPath + '-wal'))
+    denied(verifyDatabaseGroup(identityPath, true), 'store-file-unsafe')
+    denied(await openSqliteIdentityIndex({ identityDirectory }), 'store-file-unsafe')
+    expect(existsSync(identityPath)).toBe(false)
+    expect(existsSync(identityPath + '-wal')).toBe(true)
+  })
+
+  it.each(['constraint', 'interrupted', 'corrupt'])('rolls back a write callback fault (%s)', async fault => {
+    const { store, lease, gen } = await live()
+    const result = await store.mutate(lease, gen, tx => {
+      tx.setPhase(tx.meta.phase)
+      tx.ensureWorkspace(makeKey(fixture.storeId))
+      if (fault === 'constraint') throw Object.assign(new Error('duplicate'), { errcode: 19 })
+      throw new Error(fault === 'corrupt' ? 'SQLITE_CORRUPT' : 'interrupted')
+    }, fixture.budget())
+    denied(result, fault === 'corrupt' ? 'store-corrupt' : fault === 'constraint' ? 'store-invariant' : 'store-failed')
+    expect(store.quarantined).toBe(fault === 'corrupt')
+    if (!store.quarantined) expect(take(store.snapshot(lease)).workspaces).toEqual([])
+  })
+
+  it.each(['insert', 'update', 'remove'])('rejects an inconsistent binding readback after %s', async op => {
+    const db = await index()
+    const binding = makeIdentityBinding()
+    if (op === 'update') take(db.bind(binding))
+    const event = op === 'update' ? 'UPDATE' : 'INSERT'
+    const effect = op === 'remove' ? 'DELETE FROM binding' : "UPDATE binding SET anchor=x'00'"
+    sql(fixture.identityPath, `CREATE TRIGGER break_binding AFTER ${event} ON binding BEGIN ${effect}; END`)
+    const result = op === 'update' ? db.update({ ...binding, phase: 'rebinding' }, binding) : db.bind(binding)
+    denied(result, 'store-corrupt')
+    expect(db.available).toBe(false)
   })
 
   it('rolls back partial DDL and initializer faults, then checks actual connection pragmas', async () => {

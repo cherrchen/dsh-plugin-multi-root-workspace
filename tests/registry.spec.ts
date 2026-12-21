@@ -10,6 +10,7 @@
  */
 
 import { renameSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -770,6 +771,20 @@ describe('lease authority', () => {
 })
 
 describe('the additional-root limit', () => {
+  it('propagates owner probe denials and rejects invalid follower edits without touching the grant', async () => {
+    const owner = await mount({ maxAdditionalRoots: 1 })
+    const { registry } = await mount({ maxAdditionalRoots: 1 })
+    const path = makeRoot('probe')
+    expect(await registry.probeAdd(primary, storeRoot)).toMatchObject({ ok: false, code: 'protected-path' })
+    const [root] = await registry.add(primary, { path })
+    const before = readFileSync(storeFile)
+    const ref = { kind: 'id' as const, id: root!.id }
+    expect(await registry.probeAdd(primary, makeRoot('second'))).toMatchObject({ ok: false, code: 'root-limit-reached' })
+    await expect(owner.registry.setSkillsEnabled(primary, ref, 'true' as never)).rejects.toMatchObject({ code: 'invalid-ref' })
+    await registry.move(primary, ref, ref)
+    expect(readFileSync(storeFile)).toEqual(before)
+  })
+
   it('refuses a NEW registration at the limit and leaves the store unchanged', async () => {
     const { registry } = await mount({ maxAdditionalRoots: 1 })
     const first = makeRoot('first')
@@ -1563,6 +1578,34 @@ describe('the protected DSH directories (F4)', () => {
 })
 
 describe('the upstream primary spelling (F3/MRW-01)', () => {
+  it.each([{ leasePath: 'relative.lock' }, { sharedStorageRoot: 'relative' }])(
+    'does not probe or mutate a relative authority layout (%j)', async config => {
+      const stack = await mountRegistryStack(storeRoot, config)
+      stacks.push(stack)
+      expect(stack.registry.unavailable).toContain('absolute')
+      expect(await stack.registry.probeAdd(primary, makeRoot('extra'))).toMatchObject({ ok: false, code: 'registry-unavailable' })
+      expect(stack.registry.list(primary)).toEqual([])
+      expect(existsSync(storeFile)).toBe(false)
+    },
+  )
+
+  it.each(['unconfigured', 'unwritable'])('keeps prompt choices in memory when the sidecar is %s', async fault => {
+    execFileSync('git', ['init', '-q'], { cwd: primary })
+    const path = join(fixture.base, 'prompt-storage')
+    const stack = await mountRegistryStack(storeRoot, { promptsRoot: fault === 'unconfigured' ? '' : path })
+    stacks.push(stack)
+    const { registry } = stack
+    const read = () => registry.worktreeSidecar(primary, { op: 'read' })
+    expect((await read()).ignored).toEqual([])
+    if (fault === 'unwritable') writeFileSync(path, 'preserve')
+    const extra = makeRoot('suggestion')
+    await registry.worktreeSidecar(primary, { op: 'ignore', kind: 'worktree', key: 'worktree\0' + extra, path: extra })
+    expect((await read()).ignored).toMatchObject([{ path: extra }])
+    expect(registry.list(primary)).toEqual([])
+    if (fault === 'unwritable') expect(readFileSync(path, 'utf8')).toBe('preserve')
+    else expect(existsSync(path)).toBe(false)
+  })
+
   it('fails closed config-invalid without sharedStorageRoot', async () => {
     const stack = await mountRegistryStack(storeRoot, { sharedStorageRoot: '' })
     stacks.push(stack)

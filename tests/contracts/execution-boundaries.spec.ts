@@ -1,10 +1,10 @@
 import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createEnhancedSandboxProvider, type SandboxPolicy } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import {
-  activeOperationFrame, authorizeWritePath, createEnforcement, createProcessFence, installProcessFence, type ProcessSpec,
+  activeOperationFrame, authorizeWritePath, createEnforcement, createProcessFence, installProcessFence, isConfinedArgv, wrapMethod, type ProcessSpec,
 } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import {
   assertStableRoot, assertTrustedParentChain, freshTargetPath, isUnder, overlaps, profileContains, profileOverlaps,
@@ -141,6 +141,85 @@ describe('execution profiles and operation boundaries', () => {
     fence.pty.markExited('unknown')
     await expect(fence.pty.send('same', 'data')).rejects.toMatchObject({ code: 'pty-gone' })
     expect(fence.pty.list()).toEqual([])
+  })
+
+  it('detaches a completed terminal without deleting a replacement that reused its ID', async () => {
+    const { fence } = setup(workspace)
+    const spec = { env, argv: ['tool'] }
+    const first = Promise.withResolvers<void>()
+    const next = Promise.withResolvers<void>()
+    const launch = (done: Promise<void>) => fence.spawnTerminalWithFence(() => ({ terminalId: 'task', done }), spec)
+    const old = await launch(first.promise)
+    fence.pty.markExited('task')
+    const current = await launch(next.promise)
+    first.resolve()
+    await first.promise
+    expect(fence.pty.idFor(old)).toBeUndefined()
+    expect(fence.pty.idFor(current)).toBe('task')
+    expect(fence.pty.list()).toHaveLength(1)
+    next.reject(new Error('lost terminal'))
+    await expect(next.promise).rejects.toThrow('lost terminal')
+    expect(fence.pty.idFor(current)).toBeUndefined()
+    expect(fence.pty.list()).toHaveLength(0)
+  })
+
+  it('rejects stale terminal markers and failed invocation resolution before spawning', async () => {
+    const { options } = setup(workspace)
+    const fence = createProcessFence({ ...options, resolveInvocation: () => fail('session-stale', 'no origin') })
+    let calls = 0
+    const run = () => { calls++ }
+    const shell = { async execute() { run() } }
+    const restore = fence.wrapShell(shell, 'execute')
+    try {
+      await expect(shell.execute()).rejects.toMatchObject({ code: 'session-stale' })
+      for (const marker of [env, { DSH_PTY_SESSION_ID: 'stale' }, { ...env, DSH_PTY_SESSION_ID: 'other' }]) {
+        await expect(fence.spawnTerminalWithFence(run, { env: marker, argv: ['tool'] })).rejects.toMatchObject({ code: 'session-stale' })
+      }
+      expect(calls).toBe(0)
+    } finally { restore() }
+  })
+
+  it('rolls back a partial PTC installation and forwards release for unbound owners', async () => {
+    const { options } = setup()
+    const released: object[] = []
+    const runtime = {
+      async run() {},
+      async release(owner: object) { released.push(owner) },
+    }
+    const original = runtime.run
+    const fence = createProcessFence({ ...options, ptcHost: { runtime, ...runtime, supportsPrivateOwnerIsolation: true } })
+    const restore = fence.wrapPtcRuntime(runtime, 'run')
+    const foreign = {}
+    try {
+      await runtime.release(foreign)
+      expect(released).toEqual([foreign])
+    } finally { restore() }
+    Object.defineProperty(runtime, 'release', { configurable: false, writable: false })
+    expect(() => fence.wrapPtcRuntime(runtime, 'run')).toThrow(TypeError)
+    expect(runtime.run).toBe(original)
+  })
+
+  it('restores inherited shell methods and propagates process failures without replay', async () => {
+    const { fence } = setup(workspace)
+    class Shell {
+      async execute(code?: string) { throw Object.assign(new Error('failed'), code ? { code } : {}) }
+    }
+    const shell = new Shell()
+    const restore = fence.wrapShell(shell as unknown as Record<string, unknown>, 'execute')
+    try {
+      await expect(shell.execute()).rejects.toMatchObject({ code: 'process-failed' })
+      await expect(shell.execute('ENOENT')).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { restore() }
+    expect(Object.hasOwn(shell, 'execute')).toBe(false)
+    expect(() => wrapMethod({ run: null }, 'run', fn => fn)).toThrow(/missing function/)
+    fence.wrapShell({}, 'absent')()
+    fence.wrapPtcRuntime({}, 'absent')()
+    const runtime = { async run(_spec: object) { return 'unexpected' } }
+    const undo = fence.wrapPtcRuntime(runtime, 'run')
+    try { await expect(runtime.run({ stateOwner: {} })).rejects.toMatchObject({ code: 'ptc-rebind-required' }) }
+    finally { undo() }
+    expect(isConfinedArgv(['sandbox-exec', '-p', '(version 1)'])).toBe(true)
+    expect(isConfinedArgv(['node', 'program'])).toBe(false)
   })
 
   it('rejects invalid terminal shapes and contains transport failures', async () => {

@@ -172,6 +172,40 @@ describe.skipIf(!availability.available)('mrw-authority/2 strict framing and cha
     expect(await transport.attach(ipcProfile(), IPC_HEALTH, ipcBudget(-1))).toMatchObject({ error: { code: 'timeout' } })
   })
 
+  it('recovers after an unreadable generation and a throwing connection handler', async () => {
+    const fixture = makeFixture()
+    let ready = false
+    const listener = await startListener(fixture, echoHandler, {
+      overrides: { generation: () => {
+        if (!ready) throw new Error('offline')
+        return IPC_GENERATION
+      } },
+      onAccept: () => { throw new Error('refuse channel') },
+    })
+    const transport = createNativeTransport(ipcConfig(fixture, allowRestricted))
+    expect((await transport.attach(ipcProfile(), IPC_HEALTH, ipcBudget())).ok).toBe(false)
+    expect(listener.accepted).toHaveLength(0)
+    ready = true
+    const client = await transport.attach(ipcProfile(), IPC_HEALTH, ipcBudget())
+    if (client.ok) {
+      cleanups.push(() => client.value.dispose())
+      await client.value.closed
+    }
+    await lastAccepted(listener).closed
+    expect(listener.accepted).toHaveLength(1)
+  })
+
+  it('preserves a request id across budget and role denials', async () => {
+    const fixture = makeFixture()
+    const listener = await startListener(fixture)
+    const client = await attachClient(fixture)
+    const message = { id: randomUUID() as Id, kind: 'echo', body: 'alive' }
+    expect(await lastAccepted(listener).request(message, ipcBudget())).toMatchObject({ error: { code: 'invalid-request' } })
+    expect(await client.request(message, ipcBudget(-1))).toMatchObject({ error: { code: 'timeout' } })
+    expect(await client.request(message, ipcBudget(500, AbortSignal.abort()))).toMatchObject({ error: { code: 'cancelled' } })
+    expect(await client.request(message, ipcBudget())).toMatchObject({ ok: true, value: { request: message.id } })
+  })
+
   it('rejects stale or unavailable binding epochs and failed verification without delivering a channel', async () => {
     const fixture = makeFixture()
     let mode = 'epoch'
@@ -237,6 +271,32 @@ describe.skipIf(!availability.available)('mrw-authority/2 strict framing and cha
     await listener.owned.dispose()
     expect(existsSync(listener.endpoint)).toBe(false)
     expect(readdirSync(fixture.endpointDirectory).filter(name => name.startsWith('a2-'))).toEqual([])
+  })
+
+  it('closes a pending handshake on listener disposal before accepting a peer', async () => {
+    const fixture = makeFixture()
+    const listener = await startListener(fixture)
+    const peer = await connectRaw(listener)
+    await peer.nextFrame()
+    await listener.owned.dispose()
+    await peer.waitForClose()
+    expect(listener.accepted).toHaveLength(0)
+  })
+
+  it('refuses a different store or generation in an otherwise well-formed attach', async () => {
+    const fixture = makeFixture()
+    const listener = await startListener(fixture)
+    for (const [patch, code] of [[{ store: 'foreign-store' }, 'profile-mismatch'], [{ gen: '999' }, 'peer-rejected']] as const) {
+      const peer = await connectRaw(listener)
+      const result = await rawClientHandshake(peer, {
+        installKey: fixture.installKey,
+        expectedStore: fixture.store,
+        payloadTransform: payload => Buffer.from(JSON.stringify({ ...JSON.parse(payload.toString()), ...patch })),
+      })
+      expect(result.decision).toMatchObject({ kind: 'reject', code })
+      await peer.waitForClose()
+    }
+    expect(listener.accepted).toHaveLength(0)
   })
 
   it('rejects a legacy v1 NDJSON frame on the v2 endpoint without dispatch', async () => {

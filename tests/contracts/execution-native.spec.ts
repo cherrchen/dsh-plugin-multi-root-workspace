@@ -16,7 +16,7 @@ import {
   createFixtureEnforcement,
   createTestAuthority,
   directScope,
-  testInvocation,
+  testInvocation, testBudget,
 } from '../support/execution-fixtures.ts'
 
 let baseDirectory = ''
@@ -347,6 +347,49 @@ describe('Native operation argument and denial boundaries', () => {
       expect(call.args[4]).not.toBe(basePolicy)
       expect(call.args[4]).toMatchObject({ additionalWritableRoots: [fixturePaths().extra] })
     }
+  })
+
+  it('validates both move paths under one admission and preserves primary access across a narrowed policy', async () => {
+    const provider = fakeNative()
+    const capability = { ...developmentNativeProfile(provider), supportedMethods: ['moveFile'] as const, supportsSingleCallMove: true }
+    const { adapter, paths, authority, fixture, scope } = setup({ provider, capability, policy: policy('workspace-write', {
+      workspaceRoot: join(fixturePaths().primary, 'narrow'),
+    }) })
+    const sourcePath = join(paths.primary, 'source')
+    const destinationPath = join(paths.extra, 'destination')
+    const request = {
+      method: 'moveFile' as const, source: { displayPath: sourcePath }, destination: { displayPath: destinationPath },
+      sourcePath, destinationPath, budget: testBudget(),
+    }
+    expect(await adapter.mutate(request)).toMatchObject({ ok: true })
+    expect(authority.state.calls).toHaveLength(1)
+    expect(provider.calls).toHaveLength(1)
+    expect(provider.calls[0]?.args.at(-1)).toMatchObject({ additionalWritableRoots: expect.arrayContaining([paths.primary, paths.extra]) })
+    fixture.setScope({ ...scope, deniedRoots: [paths.extra] })
+    expect((await adapter.mutate(request)).ok).toBe(false)
+    expect(provider.calls).toHaveLength(1)
+  })
+
+  it('refuses stale provider identity, missing operations, and withdrawn authority before delegation', async () => {
+    const changed = setup()
+    Object.setPrototypeOf(changed.provider, {})
+    expect(await changed.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'invalid-composition' } })
+    const unavailable = setup()
+    unavailable.fixture.setScope({ ...unavailable.scope, authority: 'unavailable' })
+    expect(await unavailable.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'authority-unavailable' } })
+    const readonly = setup({ sessionMode: 'read-only' })
+    expect(await readonly.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'native-contract-unsupported' } })
+    const missing = setup({ provider: fakeNative({ writeBytes: undefined }) })
+    const { target, targetPath } = writeRequest()
+    expect(await missing.adapter.mutate({ method: 'writeBytes', target, targetPath, data: new Uint8Array() }))
+      .toMatchObject({ error: { code: 'native-contract-unsupported' } })
+    const provider = fakeNative()
+    let count = 0
+    const stale = setup({ provider, liveOverride: () => ++count === 1 ? ok(live(provider)) : fail('session-stale', 'gone') })
+    expect(await stale.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'session-stale' } })
+    for (const item of [changed, unavailable, readonly, missing, stale]) expect(item.provider.calls).toEqual([])
+    const failed = setup({ provider: fakeNative({ writeText: async () => { throw new Error('native failed') } }) })
+    expect(await failed.adapter.mutate(writeRequest())).toMatchObject({ error: { code: 'native-error' } })
   })
 
   it('declines unavailable policy and move capabilities before admission', async () => {

@@ -356,7 +356,7 @@ describe('SQLite schema, privacy and open checks', () => {
     }
   })
 
-  it.skipIf(process.platform === 'win32')('rejects incompatible compatibility vectors and platform capability gaps', async () => {
+  it('rejects incompatible compatibility vectors and foreign platforms', async () => {
     for (const [column, value] of [['semantics', 7], ['protocol', 1], ['activation', 9]] as const) {
       const fixture = makeFixture()
       await unwrap(await fixture.open()).dispose()
@@ -367,9 +367,11 @@ describe('SQLite schema, privacy and open checks', () => {
       expect(failure.message).toContain(column)
     }
 
-    const win32Fixture = makeFixture()
-    expectFailure(await win32Fixture.open({ platform: 'win32' as Platform }), 'capability-missing')
+    const foreign = process.platform === 'win32' ? 'linux' : 'win32'
+    expectFailure(await makeFixture().open({ platform: foreign }), 'capability-missing')
+  })
 
+  it.skipIf(process.platform === 'win32')('refuses loose modes and symlinked database directories', async () => {
     const dirFixture = makeFixture()
     await unwrap(await dirFixture.open()).dispose()
     chmodSync(dirFixture.directory, 0o755)
