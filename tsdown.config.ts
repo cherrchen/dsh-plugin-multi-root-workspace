@@ -97,10 +97,22 @@ const workspaceResolver = {
   },
 }
 
+// pnpm's virtual-store directory suffix is not identical on every OS, and the
+// bundler emits the module path as a comment above inlined modules. Normalize
+// the store segment before chunk hashing so production bytes and chunk names
+// stay identical across darwin, linux and win32 runners while the license
+// inventory can still recognize the bundled package.
+const normalizeInstalledComments = {
+  name: 'normalize-installed-comments',
+  renderChunk(code: string): string {
+    return code.replace(/^([ \t]*\/\/\s*)node_modules\/\.pnpm\/[^/\r\n]+\/node_modules\//gmu, '$1node_modules/')
+  },
+}
+
 const hostConfig: UserConfig = {
   name: PACKAGE_NAME,
   alias: workspaceAliases,
-  plugins: [workspaceResolver],
+  plugins: [workspaceResolver, normalizeInstalledComments],
   entry: {
     'auto-review': 'src/auto-review/entry.ts',
     'auto-review-legacy': 'src/auto-review/legacy/fork.ts',
@@ -136,6 +148,7 @@ const hostConfig: UserConfig = {
   fixedExtension: false,
   dts: false,
   clean: false,
+  outputOptions: { comments: false },
   deps: {
     neverBundle: (specifier: string) => specifier !== '@deepseek-ai/dsh-ssh/protocol' && (productionPackages.has(packageName(specifier)) || specifier === '@deepseek-ai/dsh-session-projection'),
     alwaysBundle: (specifier: string) => specifier === '@deepseek-ai/dsh-ssh/protocol',
@@ -146,13 +159,14 @@ const wslBridgeConfig: UserConfig = {
   ...hostConfig,
   name: `${PACKAGE_NAME}/wsl-bridge`,
   entry: { 'wsl-bridge': 'src/remote/initiator/wsl-bridge-entry.ts' },
-  outputOptions: { codeSplitting: false },
+  outputOptions: { codeSplitting: false, comments: false },
 }
 
 const clientConfig: UserConfig = {
   name: `${PACKAGE_NAME}/client`,
   entry: { client: 'src/client/index.ts' },
   tsconfig: 'tsconfig.client.json',
+  plugins: [normalizeInstalledComments],
   outDir: 'lib',
   format: 'cjs',
   platform: 'browser',
@@ -175,6 +189,7 @@ const clientConfig: UserConfig = {
     'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
   },
   outputOptions: {
+    comments: false,
     entryFileNames: 'client.js',
     // The module loader's contract: a factory registered under the exact
     // package name, with a synchronous `require` for the module table.

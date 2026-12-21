@@ -23,7 +23,7 @@ function hash(content: Buffer | string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
-function fixture(options: { tamperTarball?: boolean; capabilitySupportedOnFailure?: boolean; certificationWithoutTargets?: boolean } = {}): string {
+function fixture(options: { tamperTarball?: boolean; capabilitySupportedOnFailure?: boolean; certificationWithoutTargets?: boolean; divergentWindowsLib?: boolean } = {}): string {
   const root = scratch()
   for (const platform of ['darwin', 'linux', 'win32']) {
     const directory = join(root, `s66-evidence-${platform}`)
@@ -34,11 +34,12 @@ function fixture(options: { tamperTarball?: boolean; capabilitySupportedOnFailur
     writeFileSync(join(directory, 'alias.tgz'), alias)
     writeFileSync(join(directory, 'dual-manifest.json'), JSON.stringify({
       schema: 1,
-      build: { key: 'c'.repeat(64), inputDigest: 'd'.repeat(64), libDigest: 'e'.repeat(64), platform, arch: 'x64', node: '24.22.3' },
+      build: { key: 'c'.repeat(64), inputDigest: 'd'.repeat(64), libDigest: options.divergentWindowsLib && platform === 'win32' ? '0'.repeat(64) : 'e'.repeat(64), platform, arch: 'x64', node: '24.22.3' },
       packages: [
         { name: '@dsh-electron/dsh-plugin-multi-root-workspace', tarball: 'scoped.tgz', sha256: hash(scoped), bytes: scoped.length },
         { name: 'dsh-plugin-multi-root-workspace', tarball: 'alias.tgz', sha256: hash(alias), bytes: alias.length },
       ],
+      normalized: { memberCount: 416, normalizedDigest: 'f'.repeat(64) },
     }))
     writeFileSync(join(directory, 's66-meta.json'), JSON.stringify({ schema: 1, sha: SHA, tree: TREE, platform }))
     writeFileSync(join(directory, 'stage-exit.json'), JSON.stringify({
@@ -100,6 +101,12 @@ describe('S6-6 same-commit evidence gate', () => {
     const cross = verifyS66Evidence(fixture(), { sha: 'f'.repeat(40), tree: TREE })
     expect(cross.ok).toBe(false)
     expect(cross.errors.join('\n')).toMatch(/meta sha mismatch/u)
+  })
+
+  it('rejects cross-platform build divergence', () => {
+    const divergent = verifyS66Evidence(fixture({ divergentWindowsLib: true }), { sha: SHA, tree: TREE })
+    expect(divergent.ok).toBe(false)
+    expect(divergent.errors.join('\n')).toMatch(/cross-platform libDigest mismatch/u)
   })
 
   it('rejects false certification claims and SUPPORTED capabilities under failing gates', () => {

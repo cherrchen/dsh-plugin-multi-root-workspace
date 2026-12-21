@@ -109,7 +109,19 @@ function packageFromModulePath(modulePath, base) {
   if (firstName === undefined || firstName === '') return undefined
   const name = firstName.startsWith('@') ? `${firstName}/${segments[1] ?? ''}` : firstName
   if (name.endsWith('/')) return undefined
-  return { name, directory: resolve(base, normalized.slice(0, markerIndex + marker.length) + name) }
+  const direct = resolve(base, normalized.slice(0, markerIndex + marker.length) + name)
+  if (existsSync(join(direct, 'package.json'))) return { name, directory: direct }
+  // Production output normalizes pnpm's platform-dependent virtual-store
+  // segment to `// node_modules/<name>/...`; resolve that stable spelling to
+  // the package's actual store directory for license inspection.
+  const store = join(REPO_ROOT, 'node_modules', '.pnpm')
+  if (existsSync(store)) {
+    for (const entry of readdirSync(store).sort()) {
+      const candidate = join(store, entry, 'node_modules', ...name.split('/'))
+      if (existsSync(join(candidate, 'package.json'))) return { name, directory: candidate }
+    }
+  }
+  return { name, directory: direct }
 }
 
 /**

@@ -179,6 +179,24 @@ export function verifyS66Evidence(directory, options = {}) {
     errors.push(...result.errors)
   }
   for (const platform of seen.keys()) if (!PLATFORMS.includes(platform)) errors.push(`unexpected platform artifact ${platform}`)
+  if (errors.length === 0) {
+    const identities = PLATFORMS.map(platform => {
+      const manifest = readJson(join(seen.get(platform), 'dual-manifest.json'))
+      return {
+        platform,
+        inputDigest: manifest.build?.inputDigest,
+        libDigest: manifest.build?.libDigest,
+        normalizedDigest: manifest.normalized?.normalizedDigest,
+        memberCount: manifest.normalized?.memberCount,
+      }
+    })
+    for (const field of ['inputDigest', 'libDigest', 'normalizedDigest', 'memberCount']) {
+      const values = new Set(identities.map(identity => identity[field]))
+      if (values.size !== 1 || [...values][0] === undefined) {
+        errors.push(`cross-platform ${field} mismatch: ${identities.map(identity => `${identity.platform}=${String(identity[field])}`).join(', ')}`)
+      }
+    }
+  }
   return { schema: 1, sha, tree, platforms: [...seen.keys()].sort(), results, errors, ok: errors.length === 0 }
 }
 
