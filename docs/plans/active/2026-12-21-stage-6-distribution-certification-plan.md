@@ -58,7 +58,7 @@ acceptance: pending
 
 ### S6-6G：正式验收执行与证据归档
 
-已实现封存记录核心与 `scripts/run-certification.mjs`/`scripts/check-certification.mjs`、`scripts/ci/verify-s66-evidence.mjs`；S6-6 阶段退出登记已加入 `scripts/acceptance/stage-6.json`，显式执行 `pnpm acceptance:stage-exit --stage S6-6` 本地通过（41/41 映射、1/1 新增、共享逻辑 3/3、运行义务 5 组、运行测试 8/8、`certification=false`）。三平台 CI `s66` job 与共享 `gate` 同提交证据校验已加入工作流，最终候选运行结果以实施报告与 CI 链接为准。
+已实现封存记录核心与 `scripts/run-certification.mjs`/`scripts/check-certification.mjs`、`scripts/ci/verify-s66-evidence.mjs`；S6-6 阶段退出登记已加入 `scripts/acceptance/stage-6.json`，显式执行 `pnpm acceptance:stage-exit --stage S6-6` 本地通过（41/41 映射、1/1 新增、共享逻辑 3/3、运行义务 5 组、运行测试 8/8、`certification=false`）。三平台 CI `s66` job 与共享 `gate` 同提交证据校验已加入工作流；受测候选 `705bf60293190fbbe6e426d75a523a833640a713` 的 [CI run 50853510486](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/50853510486) 44/44 作业与 `gate` 通过，详见[实施报告](../../reports/2026-12-21-stage-6-distribution-certification-implementation.md)与[候选自审](../../reviews/2026-12-21-stage-6-distribution-certification-review.md)；该证据不改变 S6-6 仍阻塞的结论。
 
 ### S6-6H：升级、迁移、回滚与兼容
 
