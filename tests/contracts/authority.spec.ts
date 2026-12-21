@@ -26,7 +26,7 @@ import type {
   Stamp,
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { LocalReferenceTable as ReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { LocalReferenceTable as ReferenceTable, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import {
   acceptBarrier, markBarrierCommitted, recordBlocked, resumeBarrier,
@@ -1128,6 +1128,62 @@ describe('S6-2 Authority shared logic', () => {
       expect(h.leaseProvider.lease?.disposed).toBe(true)
       expect(h.store.disposed).toBe(true)
       expect(await h.owner.start(h.budget())).toMatchObject({ error: { code: 'authority-unavailable' } })
+    })
+
+    it('distinguishes pin failures from observation drift and never renews a grant during refresh', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const b = h.budget()
+      try {
+        const pin = h.physical.pin.bind(h.physical)
+        const candidate = requireValue(await api.bindCandidate('/untrusted', b))
+        for (const code of ['not-a-directory', 'identity-unverified', 'capability-missing', 'lease-lost']) {
+          h.physical.pin = async () => fail(code, 'cannot pin')
+          expect(await applyAdd(h, candidate, 'read-only')).toMatchObject({
+            error: { code: code === 'capability-missing' ? 'capability-unsupported' : code },
+          })
+        }
+        h.physical.pin = pin
+        requireValue(await protoAdd(h, '/project', 'read-write'))
+        for (const code of ['not-a-directory', 'identity-unverified', 'lease-lost']) {
+          h.physical.pin = async () => fail(code, 'cannot observe')
+          const result = await api.refresh(h.origin, b)
+          if (code === 'lease-lost') expect(result).toMatchObject({ error: { code } })
+          else expect(requireValue(result).rows[0]?.state).not.toBe('available')
+        }
+        h.physical.pin = pin
+        for (const status of ['missing', 'unprovable', 'failure'] as const) {
+          h.physical.compareAnchor = () => status === 'failure' ? fail('identity-unverified', status) : ok(status)
+          expect(requireValue(await api.list(h.origin, b)).rows[0]?.state).not.toBe('available')
+        }
+        expect(h.store.commits).toHaveLength(1)
+      } finally { await h.owner.dispose() }
+    })
+
+    it('refuses snapshot drift at both approval and submit and leaves the store untouched', async () => {
+      for (const [field, code] of [
+        ['store', 'store-mismatch'], ['gen', 'authority-changed'], ['phase', 'authority-changed'],
+        ['bindingEpoch', 'binding-stale'], ['rev', 'plan-mismatch'],
+      ] as const) {
+        const h = await startHarness()
+        const api = h.owner.facade
+        const b = h.budget()
+        try {
+          h.physical.add('/extra')
+          const candidate = requireValue(await api.bindCandidate('/extra', b))
+          const propose = async () => requireValue(await api.propose({
+            kind: 'add', origin: originRef(h.origin), candidate, access: 'read-only',
+          }, b))
+          const first = await propose()
+          const token = requireValue(await api.approve(first.id, requireValue(await api.bindInteraction(first.id, b)), b))
+          const second = await propose()
+          const interaction = requireValue(await api.bindInteraction(second.id, b))
+          h.store.meta = { ...h.store.meta, [field]: '99' }
+          expect(await api.approve(second.id, interaction, b)).toMatchObject({ error: { code } })
+          expect(await api.submit(first.id, token, asId(randomUUID()), b)).toMatchObject({ error: { code } })
+          expect(h.store.commits).toHaveLength(0)
+        } finally { await h.owner.dispose() }
+      }
     })
 
     it('requires confirmation before replacing a changed directory and preserves the member identity', async () => {

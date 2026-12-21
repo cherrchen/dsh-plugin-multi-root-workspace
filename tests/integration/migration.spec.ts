@@ -41,6 +41,7 @@ import {
 import {
   EMPTY_RECEIPT_DIGEST,
   continueMigration,
+  prepareMigrationSeal,
   evaluateRollbackCompatibility,
   exportForRollback,
   importLegacyRegistry,
@@ -380,6 +381,48 @@ describe('legacy JSON migration on real SQLite', () => {
       expect((await snapshotOf(handle)).aggregates).toEqual([])
       expect((await rowOf(handle, 'op-isolation'))?.stage).toBe('pending')
     }
+  })
+
+  it('binds sealing to the imported cursor, operation and source even after preparation', async () => {
+    const handle = await openStore('seal-cursor')
+    const raw = localDocument({ '/work/primary': { roots: [rootRecord()] } })
+    const digest = sha256(raw)
+    const unverified = await migrationInput(handle, 'op-cursor', raw)
+    const input = { ...unverified, isolation: isolationFor(digest) }
+    expect(await continueMigration(input)).toMatchObject({ error: { code: 'migration-absent' } })
+    expect(await importLegacyRegistry({ ...input, op: '' as Id })).toMatchObject({ error: { code: 'invalid-migration-operation' } })
+    expect(await sealMigration(input)).toMatchObject({ error: { code: 'confirmation-required' } })
+    expect(prepareMigrationSeal(input, sha256('other'))).toMatchObject({ error: { code: 'legacy-conflict' } })
+    expect(prepareMigrationSeal(unverified, digest)).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+    expect(prepareMigrationSeal(input, digest)).toMatchObject({ error: { code: 'migration-conflict' } })
+    expect(prepareMigrationSeal({ ...input, local: '{' }, digest).ok).toBe(false)
+    const imported = await importLegacyRegistry(input)
+    if (!imported.ok) throw new Error(imported.error.code)
+    const record = imported.value.record
+    const valid = confirmationFor(record)
+    for (const patch of [{ plan: '' as Id }, { token: '' }, { op: 'foreign' as Id }, { sourceDigest: sha256('other') }]) {
+      expect(await sealMigration({ ...input, confirmation: { ...valid, ...patch } })).toMatchObject({
+        error: { code: 'confirmation-invalid' },
+      })
+    }
+    const prepared = prepareMigrationSeal(input, digest)
+    if (!prepared.ok || !record.cursor) throw new Error('expected a prepared import')
+    const original = JSON.parse(record.cursor)
+    const broken = [
+      null, '{', '{}', JSON.stringify({ v: 1, phase: 'unknown' }),
+      ...[{ stateDigest: '' }, { counts: {} }, { phase: 'sealed', confirmation: false },
+        { phase: 'sealed', confirmation: { plan: '', tokenDigest: '' } }, { phase: 'conflict', code: '' },
+        { isolationDigest: sha256('different lock') }].map(change => JSON.stringify({ ...original, ...change })),
+    ]
+    for (const cursor of broken) {
+      const result = await handle.store.mutate(handle.lease, handle.gen, tx => {
+        tx.putMigration({ ...record, cursor })
+        return prepared.value.seal(tx, valid.plan, sha256(valid.token))
+      }, budget())
+      expect(result).toMatchObject({ error: { code: 'migration-conflict' } })
+      expect(await rowOf(handle, input.op)).toEqual(record)
+    }
+    expect(await sealMigration({ ...input, confirmation: valid })).toMatchObject({ ok: true, value: { stage: 'sealed' } })
   })
 
   it('imports, verifies counts and digest, and seals only after consuming a bound confirmation', async () => {

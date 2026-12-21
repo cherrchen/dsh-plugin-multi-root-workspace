@@ -101,6 +101,26 @@ describe('Enhanced dialect adaptation', () => {
     expect(landlock).toContain(DENIED)
   })
 
+  it('rejects incomplete Windows runner profiles and mixed deny and write authority', () => {
+    const paths = ['--workspace', 'C:\\primary', '--temp', 'C:\\temp']
+    const runner = ['--upstream-runner', fileURLToPath(import.meta.url)]
+    const home = ['--protected-home', 'D:\\home']
+    const denied = ['--deny-root', 'D:\\private']
+    const normal = [...paths, '--mode', 'workspace-write']
+    const ambient = [...paths, '--mode', 'danger-full-access', ...runner]
+    for (const args of [
+      normal, [...normal, ...runner, ...runner], [...normal, '--upstream-runner', 'relative'],
+      [...normal, ...runner, '--write-sid', 'sid'], [...normal, ...runner, ...denied],
+      [...paths, ...runner, '--mode', 'read-only'], [...paths, ...runner, '--mode', 'unknown'],
+      ambient, [...ambient, ...denied, ...home], [...ambient, ...denied, ...home, ...home],
+      [...ambient, ...denied, '--additional-root', 'D:\\other'],
+    ]) expect(() => parseWindowsProfile(args, true)).toThrow()
+    for (const flag of ['--workspace', '--extra', '--additional-root']) {
+      expect(() => parseWindowsProfile([...normal, flag, 'unexpected'])).toThrow()
+    }
+    expect(() => parseWindowsProfile([...normal, '--mode'])).toThrow()
+  })
+
   it('recognizes the Windows root-set profile and refuses network paths, nested denies and bad flags', () => {
     const upstreamRunner = fileURLToPath(import.meta.url)
     const profile = ['node', upstreamRunner, '--workspace', 'C:\\primary', '--temp', 'C:\\temp', '--mode', 'workspace-write']
@@ -193,6 +213,11 @@ describe('Enhanced scope, intent and provider pairing', () => {
   it('rejects non-absent createIfAbsent intent and version guards without versionDigest', async () => {
     const guard = async () => { throw new Error('guard must not run') }
     const engine = createFileEffectEngine({ guard })
+    for (const [unit, anchor] of [['invalid', 'a'], ['absent', '']] as const) {
+      await expect(engine.writeText('/x', 'data', {
+        unit: unit as 'absent', anchor, guard: { kind: 'createIfAbsent' },
+      })).rejects.toMatchObject({ code: 'FS_IO_ERROR' })
+    }
     const badCreate = await engine.writeText('/x', 'data', {
       unit: 'path',
       anchor: 'a',

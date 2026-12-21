@@ -14,8 +14,8 @@ import { startAuthorityTestHost, type AuthorityTestHost } from '../support/autho
 
 /**
  * S6-2 integration: Authority Owner and Follower over the real SQLite store,
- * real Darwin kernel lease and physical identity, and the real authenticated
- * Unix-socket transport.
+ * native platform lease and physical identity, and the authenticated local
+ * IPC transport.
  *
  * The harness process is Seatbelt-restricted, so these functional tests use
  * the explicit allowRestricted test mode; strict peer positive attestation is
@@ -59,7 +59,6 @@ async function ownerHost(primary: string, overrides: Partial<Parameters<typeof s
   const host = await startAuthorityTestHost({
     ...paths,
     primaryRoot: primary,
-    platform: process.platform === 'linux' ? 'linux' : 'darwin',
     allowRestricted: true,
     ...overrides,
   })
@@ -72,7 +71,6 @@ async function followerHost(owner: AuthorityTestHost, primary: string, overrides
   const host = await startAuthorityTestHost({
     ...paths,
     primaryRoot: primary,
-    platform: process.platform === 'linux' ? 'linux' : 'darwin',
     allowRestricted: true,
     store: owner.profile.store,
     profileId: owner.profile.id,
@@ -128,7 +126,7 @@ function readRows(database: string) {
   }
 }
 
-describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))('S6-2 Authority Owner over real adapters', () => {
+describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))('S6-2 Authority Owner over real adapters', () => {
   it('applies add, access, alias, order, skills, alias-id and removal mutations in order', async () => {
     const primary = directory('primary')
     const rootA = directory('root-a')
@@ -335,7 +333,6 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       root,
       endpointDirectory,
       primaryRoot: primary,
-      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store: first.profile.store,
       profileId: first.profile.id,
@@ -580,7 +577,6 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       root,
       endpointDirectory,
       primaryRoot: primary,
-      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store: first.profile.store,
       profileId: first.profile.id,
@@ -623,7 +619,6 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     const second = await startAuthorityTestHost({
       ...shared,
       primaryRoot: primary,
-      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store,
       profileId,
@@ -644,7 +639,6 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     await expect(startAuthorityTestHost({
       ...shared,
       primaryRoot: primary,
-      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store,
       profileId,

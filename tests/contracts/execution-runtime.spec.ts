@@ -193,6 +193,24 @@ describe('persistent PTC launch bounds and private owner isolation', () => {
     return { authority, enforcement: fixtureEnforcement, fence, host, internalOwners, externalOwners, stateLost, released }
   }
 
+  it('does not retain one-shot owners and fences uncertain reuse until a successful release', async () => {
+    let releaseAttempts = 0
+    const { fence } = fixture({
+      async release() { if (++releaseAttempts === 1) throw new Error('busy') },
+      stateLost() { throw new Error('notification failed') },
+    })
+    expect((await fence.run({ tool: 'run_code' })).ok).toBe(true)
+    expect(fence.list()).toEqual([])
+    const stateOwner = {}
+    expect((await fence.run({ stateOwner })).ok).toBe(true)
+    expect((await fence.run({ stateOwner }, async () => { throw new Error('connection lost') })).ok).toBe(false)
+    expect(await fence.run({ stateOwner })).toMatchObject({ error: { code: 'ptc-rebind-required' } })
+    expect(await fence.release(stateOwner)).toMatchObject({ error: { code: 'ptc-release-failed' } })
+    expect(fence.list()).toHaveLength(1)
+    expect(await fence.release(stateOwner)).toEqual(ok({ released: true, stateLost: false }))
+    expect(fence.list()).toEqual([])
+  })
+
   it('binds a persistent run to its launch bound, isolates the internal owner and releases once', async () => {
     const { fence, internalOwners, stateLost, released } = fixture()
     const external = { name: 'external-owner' }
@@ -292,6 +310,7 @@ describe('persistent PTC launch bounds and private owner isolation', () => {
     const pendingOwner = {}
     const running = pendingFence.run({ stateOwner: pendingOwner })
     await new Promise(resolve => setTimeout(resolve, 5))
+    expect(await pendingFence.run({ stateOwner: pendingOwner })).toMatchObject({ error: { code: 'ptc-rebind-required' } })
     const release = await pendingFence.release(pendingOwner)
     expect(release.ok).toBe(false)
     if (!release.ok) expect(release.error.code).toBe('ptc-rebind-required')

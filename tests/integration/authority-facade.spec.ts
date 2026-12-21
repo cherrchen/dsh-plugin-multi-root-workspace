@@ -7,7 +7,7 @@ import { startAuthorityTestHost, type AuthorityTestHost } from '../support/autho
 /**
  * S6-2 integration: the application AuthorityFacade wired to the real Owner /
  * Follower composition root over a real SQLite store, platform kernel lease,
- * Darwin physical identity and authenticated Unix-socket transport.
+ * native physical identity and authenticated local IPC transport.
  *
  * The harness process is Seatbelt-restricted in this repository's agent
  * environment, so these functional tests use the explicit allowRestricted
@@ -41,7 +41,6 @@ async function ownerHost(primary: string, overrides: Partial<Parameters<typeof s
   const host = await startAuthorityTestHost({
     ...paths,
     primaryRoot: primary,
-    platform: process.platform === 'linux' ? 'linux' : 'darwin',
     allowRestricted: true,
     ...overrides,
   })
@@ -54,7 +53,6 @@ async function followerHost(owner: AuthorityTestHost, primary: string, overrides
   const host = await startAuthorityTestHost({
     ...paths,
     primaryRoot: primary,
-    platform: process.platform === 'linux' ? 'linux' : 'darwin',
     allowRestricted: true,
     store: owner.profile.store,
     profileId: owner.profile.id,
@@ -76,7 +74,7 @@ function grantFor(view: { rows: readonly { id: string; access: string }[] }, id:
   return view.rows.find(row => row.id === id)
 }
 
-describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))('S6-2 Authority facade over real adapters', () => {
+describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))('S6-2 Authority facade over real adapters', () => {
   it('runs owner self-use and a follower through the same business entry', async () => {
     const primary = directory('primary')
     const root = directory('root-a')
@@ -215,7 +213,6 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     await expect(startAuthorityTestHost({
       ...paths,
       primaryRoot: primary,
-      platform: process.platform === 'linux' ? 'linux' : 'darwin',
       allowRestricted: true,
       store: owner.profile.store,
       anchor: owner.profile.anchor,

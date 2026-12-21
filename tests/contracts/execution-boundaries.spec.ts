@@ -128,6 +128,21 @@ describe('execution profiles and operation boundaries', () => {
     expect([shell.execute, shell.start, subprocess.spawn, subprocess.spawnTerminal, ptcRuntime.run]).toEqual(originals)
   })
 
+  it('preserves the first live terminal on ID collisions and refuses writes after close', async () => {
+    const { fence } = setup(workspace)
+    const spec = { env, argv: ['ok'], sandboxPolicy: workspace }
+    const start = () => fence.spawnTerminalWithFence(() => ({ terminalId: 'same' }), spec)
+    const first = await start()
+    await expect(start()).rejects.toMatchObject({ code: 'pty-reused' })
+    expect(fence.pty.idFor(first)).toBe('same')
+    expect(fence.pty.list()).toHaveLength(1)
+    await fence.pty.close('same')
+    await fence.pty.close('same')
+    fence.pty.markExited('unknown')
+    await expect(fence.pty.send('same', 'data')).rejects.toMatchObject({ code: 'pty-gone' })
+    expect(fence.pty.list()).toEqual([])
+  })
+
   it('rejects invalid terminal shapes and contains transport failures', async () => {
     const { fence } = setup(workspace)
     const spec = { env, argv: ['ok'], sandboxPolicy: workspace }

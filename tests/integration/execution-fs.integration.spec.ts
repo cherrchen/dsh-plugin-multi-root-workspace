@@ -137,6 +137,54 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     expect(readFileSync(target, 'utf8')).toBe('original')
   })
 
+  it('preserves CRLF edits and rejects ambiguous or missing text without changing the file', async () => {
+    const { provider, extra } = active!
+    const displayPath = join(extra, 'lines.txt')
+    const original = 'x\r\nx\r\n'
+    writeFileSync(displayPath, original)
+    const expectedVersion = (await provider.observeVersion(displayPath))!.version
+    for (const oldString of ['', 'missing', 'x']) {
+      const result = await provider.editText({ displayPath, edit: { oldString, newString: 'y' }, expectedVersion })
+      expect(result).toMatchObject({ error: { code: oldString === 'x' ? 'FS_AMBIGUOUS_EDIT' : 'FS_EDIT_NOT_FOUND' } })
+      expect(readFileSync(displayPath, 'utf8')).toBe(original)
+    }
+    expect((await provider.editText({
+      displayPath, edit: { oldString: 'x', newString: 'y', replaceAll: true }, expectedVersion,
+    })).ok).toBe(true)
+    expect(readFileSync(displayPath, 'utf8')).toBe('y\r\ny\r\n')
+  })
+
+  it.each(['file', 'directory', 'missing', 'non-directory'])('stops publication on staging replacement (%s)', async kind => {
+    let foreign = ''
+    const fixture = makeFixture({ hooks: {
+      inspectTemp({ stagingDir, tempPath }) {
+        const moved = kind === 'file' ? tempPath : stagingDir
+        renameSync(moved, join(fixture.extra, 'original'))
+        if (kind === 'missing') return
+        if (kind === 'directory') mkdirSync(stagingDir)
+        foreign = kind === 'non-directory' ? stagingDir : tempPath
+        writeFileSync(foreign, 'foreign')
+      },
+    } })
+    try {
+      const displayPath = join(fixture.extra, 'target')
+      expect(await fixture.provider.writeText({ displayPath, content: 'data', intent: absentIntent() }))
+        .toMatchObject({ error: { code: 'FS_STALE_VERSION' } })
+      expect(existsSync(displayPath)).toBe(false)
+      if (foreign) expect(readFileSync(foreign, 'utf8')).toBe('foreign')
+    } finally { rmSync(fixture.base, { recursive: true, force: true }) }
+  })
+
+  it('reports cleanup residue after a successful publication without replay', async () => {
+    const fixture = makeFixture({ hooks: { removeStagingDir: async () => { throw new Error('cleanup failed') } } })
+    try {
+      const displayPath = join(fixture.extra, 'published')
+      const result = await fixture.provider.writeText({ displayPath, content: 'data', intent: absentIntent() })
+      expect(result).toMatchObject({ ok: true, value: { residue: [expect.any(String)] } })
+      expect(readFileSync(displayPath, 'utf8')).toBe('data')
+    } finally { rmSync(fixture.base, { recursive: true, force: true }) }
+  })
+
   it('enforces expected version edits and patches without retrying stale content', async () => {
     const fixture = active!
     const target = join(fixture.extra, 'edit.txt')
