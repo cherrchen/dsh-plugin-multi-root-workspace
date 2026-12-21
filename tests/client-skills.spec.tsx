@@ -24,11 +24,59 @@ describe('namespaced Web Skills', () => {
     expect(namespaceSkillRule.match('before /root:review after', 20)).toBeUndefined()
   })
 
+  it('refreshes sidebar candidates on demand without starting a second watch', async () => {
+    let generation = 1
+    const lists: string[] = [], changes: string[] = []
+    const skill = { name: 'root:review', description: 'Review', modelInvocable: true }
+    const client = new SkillsClient({ rpc: { call: async (_channel: string, endpoint: string, payload: { sessionId: string }, signal?: AbortSignal) => {
+      if (endpoint === 'skillsChanges') {
+        changes.push(payload.sessionId)
+        return await new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason), { once: true }) })
+      }
+      lists.push(payload.sessionId)
+      return { ok: true, value: { sessionId: payload.sessionId, generation, enabled: true, skills: generation === 1 ? [skill] : [] } }
+    } } })
+    cleanups.push(() => client.dispose())
+    const source = namespaceSource(client, t)
+    const stopA = client.subscribe('a', () => {}), stopB = client.subscribe('b', () => {})
+    cleanups.push(stopA, stopB)
+    client.setActive('a')
+    await waitFor(() => expect(changes).toEqual(['a']))
+    const request = () => ({ query: 'root:', signal: new AbortController().signal })
+    expect((await source.candidates({ sessionId: 'b' }, request())).map(row => row.name)).toEqual(['root:review'])
+    generation = 2
+    expect(await source.candidates({ sessionId: 'b' }, request())).toEqual([])
+    expect(lists.filter(sessionId => sessionId === 'b')).toHaveLength(2)
+    expect(changes).toEqual(['a'])
+  })
+
   it('degrades on old hosts without a UserTextRule registry', () => {
     expect(registerNamespaceRule({ get: () => ({}) } as never, namespaceSkillRule)).toBeUndefined()
     let registered: unknown
     const stop = registerNamespaceRule({ get: () => ({ userText: { register: (rule: unknown) => { registered = rule; return () => {} } } }) } as never, namespaceSkillRule)
     expect(registered).toBe(namespaceSkillRule); stop?.()
+  })
+
+  it('defers the active-session subscription until the sessions service is injected', () => {
+    const injections: { names: string[]; callback: (ctx: unknown) => unknown }[] = []
+    const subscriptions: (() => void)[] = []
+    let available = false, reads = 0
+    const connection = { rpc: { call: async () => ({ ok: true, value: { sessionId: 'a', generation: 1, enabled: true, skills: [] } }) } }
+    const ctx = {
+      get: (key: string) => key === 'connection' ? connection : undefined,
+      inject: (names: string[], callback: (ctx: unknown) => unknown) => { injections.push({ names, callback }) },
+      slots: { inject: () => () => {}, register: () => () => {} },
+      effect: (setup: () => unknown) => { const stop = setup(); if (typeof stop === 'function') cleanups.push(stop as () => void) },
+    }
+    installSkillsClient(ctx as never, t, () => { reads++; return available ? 'a' : undefined }, listener => { subscriptions.push(listener); return () => {} })
+    expect(reads).toBe(1)
+    expect(subscriptions).toEqual([])
+    available = true
+    const injection = injections.find(row => row.names.length === 1 && row.names[0] === 'sessions')
+    expect(injection).toBeDefined()
+    injection!.callback(ctx)
+    expect(subscriptions).toHaveLength(1)
+    expect(reads).toBe(2)
   })
 
   it('uses the correct namespace/row and registers one package card on either form shape', () => {
@@ -62,7 +110,7 @@ describe('namespaced Web Skills', () => {
       slots: { inject: (_name: string, callback: () => unknown) => { callback(); return () => {} }, register: (options: any, component: any) => { seats.push({ options, component }); return () => {} } },
       effect: (setup: () => unknown) => { const stop = setup(); if (typeof stop === 'function') cleanups.push(stop as () => void) },
     }
-    installSkillsClient(ctx as never, t, () => () => {})
+    installSkillsClient(ctx as never, t, () => undefined, () => () => {})
     const seat = seats.find(seat => seat.options.key === 'multi-root-skill')!
     const Component = seat.component
     const { container } = render(<Component node={{ data: { name: 'root:review' } }} interactive={interactive} />)

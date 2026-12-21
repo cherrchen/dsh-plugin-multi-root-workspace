@@ -202,7 +202,7 @@ export function apply(ctx: ClientContext): void {
     subscribeRemoteSettings: worktreeSettings.subscribeRemote,
     remoteEnabled: worktreeSettings.remoteEnabled,
   }
-  installSkillsClient(ctx, t, listener => subscribeCurrentSession(readService(ctx, 'sessions'), listener))
+  installSkillsClient(ctx, t, sessionId, listener => subscribeCurrentSession(readService(ctx, 'sessions'), listener))
   // The worktree confirmation is a shell-level overlay: it must be able to
   // appear over any page, and it long-polls only while a live session exists.
   // The settings signal is what remounts a loop that stopped when the switch

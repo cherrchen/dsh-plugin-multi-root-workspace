@@ -2,10 +2,11 @@
 import { PANEL_CHANNEL } from '../contract.ts'
 import { skillsCatalogSchema, skillsPreviewSchema, skillsStatusSchema, type SkillsCatalogView, type SkillsPreviewView } from '../skills-contract.ts'
 interface Connection { rpc: { call(channel: string, endpoint: string, payload: unknown, signal?: AbortSignal): Promise<unknown> } }
-interface State { pending?: Promise<SkillsCatalogView>; epoch: number; value?: SkillsCatalogView; request?: AbortController; watching?: AbortController; listeners: Set<() => void> }
+interface State { pending?: Promise<SkillsCatalogView>; epoch: number; value?: SkillsCatalogView; enabled?: boolean; request?: AbortController; watching?: AbortController; listeners: Set<() => void> }
 export class SkillsClient {
   private readonly states = new Map<string, State>()
   private closed = false
+  private activeSessionId: string | undefined
   constructor(private readonly connection: Connection) {}
   private state(id: string): State {
     let state = this.states.get(id)
@@ -29,8 +30,11 @@ export class SkillsClient {
         const value = skillsCatalogSchema.parse(await this.call('skillsList', { sessionId }, request.signal))
         if (this.closed || value.sessionId !== sessionId || epoch !== state.epoch) throw new Error('Stale Skills response')
         const changed = JSON.stringify(state.value) !== JSON.stringify(value)
-        state.value = value
+        state.enabled = value.enabled
+        if (value.enabled) state.value = value
+        else delete state.value
         if (changed) for (const listener of state.listeners) listener()
+        this.syncWatch(sessionId, state)
         return value
       })()
       state.pending = pending
@@ -40,6 +44,18 @@ export class SkillsClient {
   }
 
   snapshot(sessionId: string): SkillsCatalogView | undefined { return this.states.get(sessionId)?.value }
+  hasWatch(sessionId: string): boolean {
+    const watching = this.states.get(sessionId)?.watching
+    return watching !== undefined && !watching.signal.aborted
+  }
+  setActive(sessionId: string | undefined): void {
+    if (this.closed || this.activeSessionId === sessionId) return
+    this.activeSessionId = sessionId
+    for (const [id, state] of this.states) {
+      this.invalidate(state)
+      this.syncWatch(id, state)
+    }
+  }
   async preview(sessionId: string, name: string, signal?: AbortSignal): Promise<SkillsPreviewView> {
     const state = this.state(sessionId), epoch = state.epoch
     const value = skillsPreviewSchema.parse(await this.call('skillsPreview', { sessionId, name }, signal))
@@ -48,14 +64,25 @@ export class SkillsClient {
   }
   subscribe(sessionId: string, listener: () => void): () => void {
     const state = this.state(sessionId); state.listeners.add(listener)
-    if (state.watching === undefined) {
-      const lifetime = new AbortController(); state.watching = lifetime
-      void this.watch(sessionId, state, lifetime.signal)
-    }
+    this.syncWatch(sessionId, state)
     return () => {
       state.listeners.delete(listener)
       if (state.listeners.size === 0) { state.watching?.abort(); delete state.watching; state.request?.abort(); this.states.delete(sessionId) }
     }
+  }
+  private syncWatch(id: string, state: State): void {
+    const shouldWatch = !this.closed && id === this.activeSessionId && state.listeners.size > 0 && state.enabled !== false
+    if (!shouldWatch) {
+      state.watching?.abort()
+      return
+    }
+    if (state.watching !== undefined) return
+    const lifetime = new AbortController(); state.watching = lifetime
+    void this.watch(id, state, lifetime.signal).finally(() => {
+      if (state.watching !== lifetime) return
+      delete state.watching
+      this.syncWatch(id, state)
+    })
   }
   private invalidate(state: State): void {
     state.epoch++; state.request?.abort(); delete state.pending; delete state.value
@@ -71,9 +98,12 @@ export class SkillsClient {
     while (!signal.aborted && !this.closed) {
       try {
         const current = state.value ?? await this.list(id, signal)
+        if (!current.enabled) return
         const next = skillsStatusSchema.parse(await this.call('skillsChanges', { sessionId: id, generation: current.generation }, signal))
         if (next.sessionId !== id) throw new Error('Wrong Skills Session')
-        if (next.generation !== current.generation) this.invalidate(state)
+        state.enabled = next.enabled
+        if (next.generation !== current.generation || !next.enabled) this.invalidate(state)
+        if (!next.enabled) return
       } catch {
         if (signal.aborted || this.closed) return
         this.invalidate(state)

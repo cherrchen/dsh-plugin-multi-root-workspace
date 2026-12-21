@@ -25,7 +25,8 @@ export function namespaceSource(client: SkillsClient, t: Translate): Source {
     trigger: '/', name: 'multi-root-skills', order: 3,
     async candidates({ sessionId }, { query, signal }) {
       try {
-        const view = client.snapshot(sessionId) ?? await client.list(sessionId, signal)
+        const cached = client.hasWatch(sessionId) ? client.snapshot(sessionId) : undefined
+        const view = cached ?? await client.list(sessionId, signal)
         signal.throwIfAborted()
         return view.skills.filter(skill => skill.name.toLowerCase().includes(query.toLowerCase())).map(skill => ({ name: skill.name, description: skill.modelInvocable ? skill.description : `${t('skills.userOnly')} · ${skill.description}` }))
       } catch (error) { if (signal.aborted) return []; throw error }
@@ -36,12 +37,22 @@ export function namespaceSource(client: SkillsClient, t: Translate): Source {
   }
 }
 
-export function installSkillsClient(ctx: Context, t: Translate, subscribeSession: (listener: () => void) => () => void): void {
+export function installSkillsClient(ctx: Context, t: Translate, readSession: () => string | undefined, subscribeSession: (listener: () => void) => () => void): void {
   const connection = ctx.get('connection')
   if (connection === undefined) return
   const client = new SkillsClient(connection)
+  const activate = () => { client.setActive(readSession()) }
   ctx.effect(() => () => client.dispose())
-  ctx.effect(() => subscribeSession(() => { client.reset() }))
+  activate()
+  // The Web composition can load this plugin before `sessions`; subscribing before injection would capture `undefined` forever.
+  let injected = false
+  clientInject(ctx, ['sessions'], () => {
+    injected = true
+    const stop = subscribeSession(activate)
+    activate()
+    return stop
+  })
+  if (!injected && typeof (ctx as { inject?: unknown }).inject !== 'function') ctx.effect(() => subscribeSession(activate))
   const source = namespaceSource(client, t)
   clientInject(ctx, ['inputTriggers'], scope => {
     const triggers = scope.get('inputTriggers' as never) as unknown as { registerSource(source: Source): () => void }
