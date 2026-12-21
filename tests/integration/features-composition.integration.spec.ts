@@ -229,6 +229,26 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       interactionProvider: () => 'trusted-user-interaction' as never,
     })
     expect(web.available).toBe(true)
+    const untrusted = composition.host('tui', { kernelTrusted: false })
+    expect(untrusted.available).toBe(false)
+    const statusCall = { feature: 'remote', endpoint: 'remote.status', sessionId: liveId }
+    expect(await untrusted.feature(statusCall)).toMatchObject({ ok: false, error: { code: 'kernel-untrusted' } })
+    const desktop = composition.host('desktop', { kernelTrusted: true, windowId: 'second' })
+    const tui = composition.host('tui', { kernelTrusted: true })
+    for (const surface of [web, desktop, tui]) {
+      for (const [name, endpoint, body] of [
+        ['files', 'files.list', { root: 'primary' }], ['context', 'context.topology', {}],
+        ['review', 'review.context', {}], ['ops', 'ops.status', {}], ['remote', 'remote.status', {}],
+      ] as const) {
+        const response = must(await surface.feature({ feature: name, endpoint, sessionId: liveId, body }))
+        expect(response.binding.session.id).toBe(liveId)
+      }
+      expect((await surface.feature({ ...statusCall, body: { primaryRoot: primary } })).ok).toBe(false)
+    }
+    await desktop.dispose()
+    expect((await desktop.feature(statusCall)).ok).toBe(false)
+    expect((await tui.feature(statusCall)).ok).toBe(true)
+    await tui.dispose()
 
     const feature = async (name: 'files' | 'context' | 'worktrees' | 'review' | 'ops' | 'remote', endpoint: string, body?: unknown): Promise<Result<unknown>> => {
       const result = await web.feature({
@@ -844,6 +864,37 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     expect(await grants(distinct)).toEqual([])
     must(await initiator.feature({ ...bind, endpoint: 'remote.revoke', body: { environmentId: 'env-a', rootId: 'root-a' } }))
     expect(await grants(peer)).toMatchObject([{ state: 'revoked' }])
+    await composition.dispose()
+  }, 45_000)
+
+  it('ACC-REMOTE-022 keeps removed and replaced connections withheld across recreation until fresh workspace consent', async () => {
+    const { composition, HOST_KEY, bind, handlesOpened } = await remoteFixture()
+    const web = composition.host('web', { kernelTrusted: true, confirmFeaturePlan: async () => ok('confirmed' as const) })
+    const connection = {
+      connectionId: 'conn-1', environmentId: 'env-a', host: 'host-a.example', port: 22, user: 'alice',
+      platform: 'linux', hostKeyFingerprint: HOST_KEY, credentialRef: 'cred-canary-ref',
+    }
+    const manage = (op: string, request: unknown) => web.protectedRequest({ op: 'remote.manage', body: { op, request } })
+    const state = async () => must(await web.feature({ feature: 'remote', endpoint: 'remote.list', sessionId: bind.sessionId })).value
+    must(await web.feature(bind))
+    must(await manage('connection.save', { connection }))
+    expect(await state()).toMatchObject([{ state: 'registered' }])
+    const before = handlesOpened()
+    must(await manage('connection.remove', { environmentId: 'env-a' }))
+    expect(await state()).toMatchObject([{ state: 'withheld' }])
+    must(await manage('connection.save', { connection }))
+    expect(await state()).toMatchObject([{ state: 'withheld' }])
+    const denied = await web.feature({ feature: 'remote', endpoint: 'remote.copy', sessionId: bind.sessionId, body: {
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'remote.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'forbidden.txt' },
+    } })
+    expect(must(denied).value).toMatchObject({ status: 'denied', code: 'endpoint-withheld' })
+    expect(handlesOpened()).toBe(before)
+    must(await web.feature(bind))
+    expect(await state()).toMatchObject([{ state: 'registered' }])
+    must(await manage('connection.save', { connection: { ...connection, credentialRef: 'different-ref' } }))
+    must(await manage('connection.save', { connection }))
+    expect(await state()).toMatchObject([{ state: 'withheld' }])
     await composition.dispose()
   }, 45_000)
 

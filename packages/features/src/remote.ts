@@ -2208,7 +2208,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       entry.host === payload.host && entry.port === payload.port && entry.fingerprint === payload.hostKeyFingerprint)
     if (hostKeyRecord === undefined) return fixedFailure('host-identity-unverifiable')
      const existing = state.connections.find(entry => entry.environmentId === payload.environmentId)
-     const connectionId = payload.connectionId ?? existing?.connectionId ?? newId()
+     // Authority grants bind the entire connection digest. Never let a recreated
+     // connection replay a previous identity supplied by Settings. Identical
+     // saves below return the existing record without rotating its identity.
+     const connectionId = options.grants ? newId() : payload.connectionId ?? existing?.connectionId ?? newId()
      if (!isSafeLabelValue(connectionId)) return fail('invalid-request', 'connectionId is invalid')
      const windows = await readWindowsBinding()
      if (!windows.ok) return windows
@@ -2237,6 +2240,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
        return ok(existing)
      }
     const updated = await updateStored(current => {
+      if (options.grants && current.connections.some(entry => entry.connectionId === connectionId)) {
+        return fixedFailure('storage-failed')
+      }
       const connections = current.connections.filter(entry =>
         entry.environmentId !== payload.environmentId && entry.connectionId !== connectionId)
       const grants = existing === undefined

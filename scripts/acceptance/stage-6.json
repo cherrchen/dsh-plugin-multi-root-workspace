@@ -2384,7 +2384,8 @@
               "discovers real Git linked worktrees, registers one through the real Authority, and tracks sidecar ownership",
               "mounts the real remote feature over a seeded file store and serves remote Files through the Host route",
               "binds trusted confirmation to the initiating contribution and persists only workspace-scoped grants",
-              "ACC-REMOTE-019 excludes transport secrets from model tool messages, Host panel projections and failure logs"
+              "ACC-REMOTE-019 excludes transport secrets from model tool messages, Host panel projections and failure logs",
+              "ACC-REMOTE-022 keeps removed and replaced connections withheld across recreation until fresh workspace consent"
             ],
             "requires": [
               "platform-fs",
