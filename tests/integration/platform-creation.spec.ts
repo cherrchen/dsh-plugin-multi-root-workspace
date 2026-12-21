@@ -600,3 +600,22 @@ describe('protected Store creation', () => {
     expect(PLATFORM_ERROR_CODES.storePathUnsafe).toBe('store-path-unsafe')
   })
 })
+
+it('rejects inconsistent protected layout coordinates before looking up or creating any entry', withFixture('coordinates', async fixture => {
+  const paths = protectedStorePaths(fixture)
+  for (const root of ['', 'relative', fixture.root + '\0', fixture.root + '\n']) {
+    expect(() => protectedStorePaths({ ...fixture, root })).toThrow()
+    expectFailure(await prepareProtectedStore({ ...fixture, root }), 'store-path-unsafe')
+  }
+  expect(() => protectedStorePaths({ ...fixture, store: '' as StoreId })).toThrow()
+  for (const replacement of [
+    { directory: 'relative' }, { directory: paths.directory + '\0' }, { lease: paths.lease + '\n' },
+    { identityDirectory: fixture.base }, { directory: join(fixture.root, 'wrong', 'store') },
+    { directory: join(fixture.base, 'stores', 'store') }, { directory: join(fixture.root, 'stores', 'other') },
+    { database: paths.identityDatabase }, { database: paths.lease }, { lease: paths.installKey },
+    { identityDatabase: paths.database }, { installKey: paths.identityDatabase },
+  ]) {
+    expectFailure(verifyProtectedStore({ ...paths, ...replacement }), 'store-path-unsafe')
+  }
+  expect(existsSync(fixture.root)).toBe(false)
+}))

@@ -7,6 +7,8 @@
  * passed through argv or the environment.
  */
 
+import { protectedStorePaths } from '../../packages/adapters/src/platform/protected-store.ts'
+import { windowsKey, windowsLayout } from '../../packages/adapters/src/platform/windows.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -92,9 +94,19 @@ export type IpcFixture = {
  */
 export function createIpcFixture(prefix = 'mrw-ipc-'): IpcFixture {
   const base = mkdtempSync(join(tmpdir(), prefix))
-  const installKey = randomBytes(32)
-  const installKeyPath = join(base, 'install.key')
-  if (process.platform !== 'win32') {
+  let installKey: Buffer
+  let installKeyPath: string
+  if (process.platform === 'win32') {
+    const paths = protectedStorePaths({ root: join(base, 'private'), store: IPC_STORE })
+    const prepared = windowsLayout(paths, true)
+    if (!prepared.ok) throw new Error(prepared.error.code)
+    installKeyPath = paths.installKey
+    const read = windowsKey(installKeyPath)
+    if (!read.ok) throw new Error(read.error.code)
+    installKey = read.value
+  } else {
+    installKey = randomBytes(32)
+    installKeyPath = join(base, 'install.key')
     writeFileSync(installKeyPath, installKey, { mode: 0o600 })
     chmodSync(installKeyPath, 0o600)
   }
@@ -162,7 +174,7 @@ export function ipcConfig(
   return {
     store: fixture.store,
     endpointDirectory: fixture.endpointDirectory,
-    installKey: process.platform === 'win32' ? fixture.installKey : fixture.installKeyPath,
+    installKey: fixture.installKeyPath,
     generation: () => IPC_GENERATION,
     bindingEpoch: () => IPC_BINDING_EPOCH,
     hostRun: () => IPC_RUN_ID,

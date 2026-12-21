@@ -21,7 +21,7 @@ date: 2026-12-08
 
 ## 操作流程
 
-[Windows 2025 专项工作流](../../.github/workflows/s65-windows.yml)仅由 `feat/refactor-features-remote` 的 push 触发。原生作业执行完整 test、测量型 test:coverage 和 S6-5 阶段退出。B 作业用独立 QEMU Debian 目标与回环转发，C 作业要求实际启动 WSL2，使用隔离发行版。portable 作业单独复跑 SQLite、命名管道与远端合同，使用受保护的 NTFS 文件和个人配置，远端端点仍为测试夹具，不计入 B/C 实机证据。四个作业各自上传身份、退出状态和脱敏断言。按用例核实执行数，缺失前提或跳过记 NOT_RUN，断言失败记 FAIL。原生制品中的 `coverage-files.json` 仅保留仓库相对源码路径和逐文件计数，便于定位 Windows 未覆盖分支。专项测量不改变常规 CI 门禁与认证状态。
+[Windows 2025 专项工作流](../../.github/workflows/s65-windows.yml)仅由 `feat/refactor-features-remote` 的 push 触发。原生作业执行完整 test、测量型 test:coverage 和 S6-5 阶段退出。B 作业用独立 QEMU Debian 目标与回环转发，C 作业要求实际启动 WSL2，使用隔离发行版。portable 作业单独复跑 SQLite、命名管道与远端合同，使用受保护的 NTFS 文件和个人配置，远端端点仍为测试夹具，不计入 B/C 实机证据。四个作业各自上传身份、退出状态和脱敏断言。按用例核实执行数，缺失前提或跳过记 NOT_RUN，断言失败记 FAIL。原生制品中的 `coverage-files.json` 和 `uncovered-lines.json` 仅保留仓库相对源码路径、逐文件计数和未命中语句的起始行号，便于定位 Windows 未覆盖分支。专项测量不改变常规 CI 门禁与认证状态。
 
 ```sh
 pnpm test                 # 四个 Node 分组，默认 2 workers，重分组串行

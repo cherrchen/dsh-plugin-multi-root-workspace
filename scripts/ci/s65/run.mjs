@@ -71,6 +71,15 @@ function gate() {
       const rows = Object.entries(files).map(([file, metrics]) => [relative('.', file).replaceAll('\\', '/'), metrics])
         .filter(([file]) => /^(?:src|packages)\/[a-z0-9_./-]+\.tsx?$/i.test(file) && !file.includes('..'))
       writeFileSync(join(out, 'coverage-files.json'), JSON.stringify(Object.fromEntries(rows)))
+      const allowed = new Set(rows.map(([file]) => file))
+      const gaps = {}
+      for (const [path, record] of Object.entries(json('coverage/coverage-final.json'))) {
+        const file = relative('.', path).replaceAll('\\', '/')
+        if (!allowed.has(file)) continue
+        gaps[file] = Object.entries(record.s).filter(([, hits]) => hits === 0)
+          .map(([id]) => record.statementMap[id].start.line).filter(Number.isSafeInteger)
+      }
+      writeFileSync(join(out, 'uncovered-lines.json'), JSON.stringify(gaps))
     }
   }
   if (run.status !== 0) result.status = 'FAIL'

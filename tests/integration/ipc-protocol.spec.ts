@@ -393,7 +393,7 @@ describe.skipIf(!availability.available)('mrw-authority/2 strict framing and cha
     expect(calls).toBe(0)
   })
 
-  it.skipIf(process.platform === 'win32')('rejects pending requests when the peer disconnects', async () => {
+  it('rejects pending requests when the peer disconnects', async () => {
     const fixture = makeFixture()
     const childConfig: IpcChildListenConfig = {
       mode: 'listen',

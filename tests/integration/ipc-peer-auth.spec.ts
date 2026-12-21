@@ -115,7 +115,7 @@ function attachResult(result: IpcChildResult): Record<string, unknown> {
 }
 
 describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentication', () => {
-  it.skipIf(process.platform === 'win32')('accepts a separate child process over the real socket and serves its request', async () => {
+  it('accepts a separate child process over the real socket and serves its request', async () => {
     const fixture = makeFixture()
     const handlerKinds: string[] = []
     const verified: AttachPeer[] = []
@@ -202,7 +202,7 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(listener.accepted).toHaveLength(0)
   })
 
-  it.skipIf(process.platform === 'win32')('rejects a stale profile binding epoch with profile-mismatch', async () => {
+  it('rejects a stale profile binding epoch with profile-mismatch', async () => {
     const fixture = makeFixture()
     const listener = await startListener(fixture)
     const child = await runIpcChild(childAttachConfig(fixture, {
@@ -214,7 +214,7 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(listener.accepted).toHaveLength(0)
   })
 
-  it.skipIf(process.platform === 'win32')('rejects a copied profile through verifyAttach and records the attested peer', async () => {
+  it('rejects a copied profile through verifyAttach and records the attested peer', async () => {
     const fixture = makeFixture()
     const seen: AttachPeer[] = []
     const listener = await startListener(fixture, echoHandler, {
@@ -339,4 +339,20 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
       expect(linuxAvailability.reason).toMatch(/does not match/u)
     }
   })
+})
+
+it('rejects malformed transport policy and identity inputs before opening an endpoint', () => {
+  const fixture = makeFixture()
+  const config = ipcConfig(fixture, allowRestricted)
+  for (const patch of [
+    { store: '' }, { store: '\ud800' }, { endpointDirectory: 'relative' }, { generation: null },
+    { bindingEpoch: 0 }, { hostRun: 'run' }, { verifyAttach: true }, { allowRestricted: 'true' },
+    { peerUid: -1 }, { peerUid: 2 ** 32 }, { platform: 'unsupported' }, { installKey: '' },
+    { installKey: null }, { artifact: 'invalid' }, { activation: '01' }, { install: 'bad' },
+    { maxPeers: 0 }, { maxPending: 0.5 }, { maxFrameBytes: Number.POSITIVE_INFINITY },
+  ]) {
+    expect(() => createNativeTransport({ ...config, ...patch } as NativeTransportConfig)).toThrow()
+  }
+  expect(() => nativeTransportEndpoint({ ...config, endpointDirectory: 'relative' })).toThrow()
+  expect(() => nativeTransportEndpoint({ ...config, store: '' as StoreId })).toThrow()
 })
