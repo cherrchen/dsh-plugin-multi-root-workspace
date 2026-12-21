@@ -44,6 +44,10 @@ export class SkillsClient {
   }
 
   snapshot(sessionId: string): SkillsCatalogView | undefined { return this.states.get(sessionId)?.value }
+  hasWatch(sessionId: string): boolean {
+    const watching = this.states.get(sessionId)?.watching
+    return watching !== undefined && !watching.signal.aborted
+  }
   setActive(sessionId: string | undefined): void {
     if (this.closed || this.activeSessionId === sessionId) return
     this.activeSessionId = sessionId
@@ -70,12 +74,15 @@ export class SkillsClient {
     const shouldWatch = !this.closed && id === this.activeSessionId && state.listeners.size > 0 && state.enabled !== false
     if (!shouldWatch) {
       state.watching?.abort()
-      delete state.watching
       return
     }
     if (state.watching !== undefined) return
     const lifetime = new AbortController(); state.watching = lifetime
-    void this.watch(id, state, lifetime.signal).finally(() => { if (state.watching === lifetime) delete state.watching })
+    void this.watch(id, state, lifetime.signal).finally(() => {
+      if (state.watching !== lifetime) return
+      delete state.watching
+      this.syncWatch(id, state)
+    })
   }
   private invalidate(state: State): void {
     state.epoch++; state.request?.abort(); delete state.pending; delete state.value

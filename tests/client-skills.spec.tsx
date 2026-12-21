@@ -24,6 +24,32 @@ describe('namespaced Web Skills', () => {
     expect(namespaceSkillRule.match('before /root:review after', 20)).toBeUndefined()
   })
 
+  it('refreshes sidebar candidates on demand without starting a second watch', async () => {
+    let generation = 1
+    const lists: string[] = [], changes: string[] = []
+    const skill = { name: 'root:review', description: 'Review', modelInvocable: true }
+    const client = new SkillsClient({ rpc: { call: async (_channel: string, endpoint: string, payload: { sessionId: string }, signal?: AbortSignal) => {
+      if (endpoint === 'skillsChanges') {
+        changes.push(payload.sessionId)
+        return await new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason), { once: true }) })
+      }
+      lists.push(payload.sessionId)
+      return { ok: true, value: { sessionId: payload.sessionId, generation, enabled: true, skills: generation === 1 ? [skill] : [] } }
+    } } })
+    cleanups.push(() => client.dispose())
+    const source = namespaceSource(client, t)
+    const stopA = client.subscribe('a', () => {}), stopB = client.subscribe('b', () => {})
+    cleanups.push(stopA, stopB)
+    client.setActive('a')
+    await waitFor(() => expect(changes).toEqual(['a']))
+    const request = () => ({ query: 'root:', signal: new AbortController().signal })
+    expect((await source.candidates({ sessionId: 'b' }, request())).map(row => row.name)).toEqual(['root:review'])
+    generation = 2
+    expect(await source.candidates({ sessionId: 'b' }, request())).toEqual([])
+    expect(lists.filter(sessionId => sessionId === 'b')).toHaveLength(2)
+    expect(changes).toEqual(['a'])
+  })
+
   it('degrades on old hosts without a UserTextRule registry', () => {
     expect(registerNamespaceRule({ get: () => ({}) } as never, namespaceSkillRule)).toBeUndefined()
     let registered: unknown

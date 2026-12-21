@@ -150,6 +150,33 @@ describe('Session read API and Client fences', () => {
     stopA(); stopB(); client.dispose()
   })
 
+  it('waits for an aborted watch to settle before starting its replacement', async () => {
+    const changes: { sessionId: string; signal?: AbortSignal; settle: () => void }[] = []
+    const client = new SkillsClient({ rpc: { call: async (_channel: string, endpoint: string, payload: { sessionId: string }, signal?: AbortSignal) => {
+      if (endpoint === 'skillsChanges') {
+        const row = { sessionId: payload.sessionId, signal, settle: () => {} }
+        changes.push(row)
+        return await new Promise((_, reject) => {
+          row.settle = () => reject(signal?.reason)
+          signal?.addEventListener('abort', () => {}, { once: true })
+        })
+      }
+      return { ok: true, value: { sessionId: payload.sessionId, generation: 1, enabled: true, skills: [] } }
+    } } })
+    const stop = client.subscribe('a', () => {})
+    client.setActive('a')
+    await eventually(() => changes.length === 1)
+    client.setActive(undefined)
+    expect(changes[0]!.signal?.aborted).toBe(true)
+    client.setActive('a')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(changes).toHaveLength(1)
+    changes[0]!.settle()
+    await eventually(() => changes.length === 2)
+    expect(changes[1]!.signal?.aborted).toBe(false)
+    stop(); client.dispose()
+  })
+
   it('does not poll while Skills are disabled and rechecks on the next explicit read', async () => {
     let enabled = false, generation = 1
     let lists = 0

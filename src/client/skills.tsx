@@ -25,7 +25,8 @@ export function namespaceSource(client: SkillsClient, t: Translate): Source {
     trigger: '/', name: 'multi-root-skills', order: 3,
     async candidates({ sessionId }, { query, signal }) {
       try {
-        const view = client.snapshot(sessionId) ?? await client.list(sessionId, signal)
+        const cached = client.hasWatch(sessionId) ? client.snapshot(sessionId) : undefined
+        const view = cached ?? await client.list(sessionId, signal)
         signal.throwIfAborted()
         return view.skills.filter(skill => skill.name.toLowerCase().includes(query.toLowerCase())).map(skill => ({ name: skill.name, description: skill.modelInvocable ? skill.description : `${t('skills.userOnly')} · ${skill.description}` }))
       } catch (error) { if (signal.aborted) return []; throw error }

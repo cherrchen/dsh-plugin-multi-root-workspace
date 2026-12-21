@@ -22,8 +22,8 @@
 
 当前实现把 Skills watch 绑定到主视图当前活跃会话：
 
-- 非活跃会话仍可持有输入框订阅对象，但不发起网络 watch；
-- 会话切换会使旧缓存失效、中断旧 watch，并只为新活跃会话重建一条 watch；
+- 非活跃会话仍可持有输入框订阅对象，但不发起网络 watch；侧栏等非活跃输入框读取 Slash candidates 时执行短 `skillsList`，不复用无 watch 的旧快照；
+- 会话切换会使旧缓存失效、中断旧 watch，并只为新活跃会话重建一条 watch；快速切回时 replacement 等旧 watch 收尾后注册，避免瞬时并行；
 - 全局关闭时客户端不缓存禁用目录、不继续 `skillsChanges` 轮询，服务端对该状态立即返回而不是持有连接 20 秒；
 - 重新启用后的下一次显式目录读取会取得新状态并恢复活跃会话 watch；
 - 活跃会话订阅必须在 `sessions` 服务完成 Cordis 注入后建立。Web 组合可能先加载本插件、后加载 `sessions`；如果在启动时直接读取一次服务并订阅，捕获到的 `undefined` 会让活跃 Session 永远得不到 watch，只剩显式 `skillsList`。
