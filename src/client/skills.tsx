@@ -36,12 +36,14 @@ export function namespaceSource(client: SkillsClient, t: Translate): Source {
   }
 }
 
-export function installSkillsClient(ctx: Context, t: Translate, subscribeSession: (listener: () => void) => () => void): void {
+export function installSkillsClient(ctx: Context, t: Translate, readSession: () => string | undefined, subscribeSession: (listener: () => void) => () => void): void {
   const connection = ctx.get('connection')
   if (connection === undefined) return
   const client = new SkillsClient(connection)
+  const activate = () => { client.setActive(readSession()) }
   ctx.effect(() => () => client.dispose())
-  ctx.effect(() => subscribeSession(() => { client.reset() }))
+  ctx.effect(() => subscribeSession(activate))
+  activate()
   const source = namespaceSource(client, t)
   clientInject(ctx, ['inputTriggers'], scope => {
     const triggers = scope.get('inputTriggers' as never) as unknown as { registerSource(source: Source): () => void }

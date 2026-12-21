@@ -91,6 +91,26 @@ describe('Session read API and Client fences', () => {
     } finally { await stack.dispose() }
   })
 
+  it('answers a change request without holding the connection while Skills are globally disabled', async () => {
+    const stack = await skillsStack(fixture.base)
+    try {
+      const primary = project(fixture.base, 'primary-disabled')
+      const agent = stack.agent(primary), cold = 'cold-disabled' as typeof agent.id
+      stack.headers.set(cold, { ...agent.session.header, id: cold })
+      const skills = stack.ctx.multiRootSkills
+      const catalog = await skills.listSession(cold)
+      Object.defineProperty(skills, 'enabled', { configurable: true, value: false })
+      const control = new AbortController()
+      const waiting = skills.changes(cold, catalog.generation, control.signal)
+      const outcome = await Promise.race([
+        waiting.then(() => 'returned', () => 'rejected'),
+        new Promise(resolve => setTimeout(() => resolve('held'), 100)),
+      ])
+      control.abort(); await waiting.catch(() => {})
+      expect(outcome).toBe('returned')
+    } finally { await stack.dispose() }
+  })
+
   it('drops old Connection replies after invalidation and after a later request', async () => {
     const replies: ((value: unknown) => void)[] = []
     const client = new SkillsClient({ rpc: { call: async () => await new Promise(resolve => replies.push(resolve)) } })
@@ -105,4 +125,72 @@ describe('Session read API and Client fences', () => {
     replies[2]!({ ok: true, value }); expect(await late).toBeInstanceOf(Error)
     expect(client.snapshot('a')).toBeUndefined(); client.dispose()
   })
+
+  it('long-polls only the active Session and abandons the previous watch on selection change', async () => {
+    const changes: { sessionId: string; signal?: AbortSignal }[] = []
+    const client = new SkillsClient({ rpc: { call: async (_channel: string, endpoint: string, payload: { sessionId: string }, signal?: AbortSignal) => {
+      if (endpoint === 'skillsChanges') {
+        changes.push({ sessionId: payload.sessionId, signal })
+        return await new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason), { once: true }) })
+      }
+      return { ok: true, value: { sessionId: payload.sessionId, generation: 1, enabled: true, skills: [] } }
+    } } })
+    const stopA = client.subscribe('a', () => {}), stopB = client.subscribe('b', () => {})
+    await settle()
+    expect(changes).toEqual([])
+    client.setActive('a')
+    await eventually(() => changes.length === 1)
+    expect(changes.map(row => row.sessionId)).toEqual(['a'])
+    client.setActive('b')
+    await eventually(() => changes.length === 2)
+    expect(changes.map(row => row.sessionId)).toEqual(['a', 'b'])
+    expect(changes[0]!.signal?.aborted).toBe(true)
+    client.setActive(undefined)
+    await eventually(() => changes[1]!.signal?.aborted === true)
+    stopA(); stopB(); client.dispose()
+  })
+
+  it('does not poll while Skills are disabled and rechecks on the next explicit read', async () => {
+    let enabled = false, generation = 1
+    let lists = 0
+    const changes: string[] = []
+    const replies: ((value: unknown) => void)[] = []
+    const client = new SkillsClient({ rpc: { call: async (_channel: string, endpoint: string, payload: { sessionId: string; generation?: number }, signal?: AbortSignal) => {
+      if (endpoint === 'skillsChanges') {
+        changes.push(payload.sessionId)
+        return await new Promise(resolve => {
+          replies.push(resolve)
+          signal?.addEventListener('abort', () => resolve({ ok: false, error: { message: 'aborted' } }), { once: true })
+        })
+      }
+      lists++
+      return { ok: true, value: { sessionId: payload.sessionId, generation, enabled, skills: [] } }
+    } } })
+    const stop = client.subscribe('a', () => {})
+    client.setActive('a')
+    await eventually(() => lists === 1)
+    await settle()
+    expect(changes).toEqual([])
+    expect(client.snapshot('a')).toBeUndefined()
+    enabled = true
+    expect((await client.list('a')).enabled).toBe(true)
+    await eventually(() => changes.length === 1)
+    enabled = false; generation = 2
+    replies[0]!({ ok: true, value: { sessionId: 'a', generation, enabled, skills: [] } })
+    await eventually(() => client.snapshot('a') === undefined)
+    expect(changes).toEqual(['a'])
+    stop(); client.dispose()
+  })
 })
+
+async function settle(rounds = 10): Promise<void> {
+  for (let index = 0; index < rounds; index++) await Promise.resolve()
+}
+
+async function eventually(predicate: () => boolean, attempts = 50): Promise<void> {
+  for (let index = 0; index < attempts; index++) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  expect(predicate()).toBe(true)
+}

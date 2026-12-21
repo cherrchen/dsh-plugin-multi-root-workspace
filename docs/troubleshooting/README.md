@@ -25,6 +25,7 @@ English: [README.en.md](./README.en.md)
 - [面板 SSH 区块只显示“操作失败。”](./ssh-panel-operation-failed.md) — Schemastery volatile 字段泄漏成 `custodyMode` 对象，导致整个远端视图解析失败。
 - [面板「添加附属工作区」只报“操作失败。”或目录选择器不可用](./folder-add-operation-failed.md) — 宿主组合只装了 `browse` 目录选择后端时，旧的 `uiWorkspace.pickDirectory()` 以 `directory-picker/unavailable` 拒绝；面板改为渲染上游 `directory.browser` Factory，缺失或失败时退回手输路径。
 - [根目录登记被另一个 DSH 进程占用](./registry-owned-by-another-process.md) — 两进程共用 `$DSH_HOME` 时的 fail-closed lease 与接管方式。
+- [Skills 长轮询占满浏览器连接池](./skills-changes-connection-pool.md) — 多个保留会话并发挂起 `skillsChanges` 时的 HAR 特征、与普通接口排队的关系，以及活跃会话单 watch 修复。
 - [DSH 版本不在支持矩阵上](./unsupported-dsh-release.md) — `unsupported` / `mixed` / `incomplete` 三种判定、provider 不启动的原因，以及人工提升新版本的流程。
 - [安装停在构建授权](./install-stops-at-build-approval.md) — GitHub 源码安装（或 `0.1.20` 及更早版本的 npm / tarball 安装）因构建脚本被 pnpm 拦下而失败，以及那一次 `allowBuilds` 表态怎么回；`0.1.21` 起 npm / tarball 不再需要。
 - [DSH Desktop 安装后缺少 bundle 登记](./desktop-install-missing-bundle.md) — 插件页只写 `dependencies`、热启用撞上旧 provider 的重复注册，以及用 Desktop 自带 CLI 做 `remove` + `add` 的恢复路径。

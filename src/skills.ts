@@ -61,7 +61,7 @@ export class MultiRootSkills extends Service {
     await observedSkillOrigin(this.ctx, sessionId)
     signal?.throwIfAborted()
     if (this.closing) throw new Error('multi-root skills: closing')
-    if (generation === this.revision) await new Promise<void>((resolve, reject) => {
+    if (this.enabled && generation === this.revision) await new Promise<void>((resolve, reject) => {
       const finish = () => { clearTimeout(timer); this.changed.delete(finish); signal?.removeEventListener('abort', abort); resolve() }
       const abort = () => { finish(); reject(signal?.reason) }
       const timer = setTimeout(finish, 20000); timer.unref()

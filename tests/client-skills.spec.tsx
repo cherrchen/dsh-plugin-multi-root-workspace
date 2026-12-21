@@ -62,7 +62,7 @@ describe('namespaced Web Skills', () => {
       slots: { inject: (_name: string, callback: () => unknown) => { callback(); return () => {} }, register: (options: any, component: any) => { seats.push({ options, component }); return () => {} } },
       effect: (setup: () => unknown) => { const stop = setup(); if (typeof stop === 'function') cleanups.push(stop as () => void) },
     }
-    installSkillsClient(ctx as never, t, () => () => {})
+    installSkillsClient(ctx as never, t, () => undefined, () => () => {})
     const seat = seats.find(seat => seat.options.key === 'multi-root-skill')!
     const Component = seat.component
     const { container } = render(<Component node={{ data: { name: 'root:review' } }} interactive={interactive} />)
