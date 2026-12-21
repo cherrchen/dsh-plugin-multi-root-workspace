@@ -81,9 +81,9 @@ function gate() {
 }
 try {
   if (lane === 'portable') {
-    suite('storage', ['sqlite-storage', 'sqlite-boundaries', 'sqlite-recovery', 'migration', 'profile-identity', 'ipc-protocol']
+    suite('storage', ['sqlite-storage', 'sqlite-boundaries', 'sqlite-recovery', 'migration', 'profile-identity', 'ipc-protocol', 'ipc-peer-auth']
       .map(file => 'tests/integration/' + file + '.spec.ts'))
-    suite('remote', ['remote-files-service', 'remote-exec', 'remote-tools', 'remote-copy'].map(file => 'tests/' + file + '.spec.ts'))
+    suite('remote', ['remote-files-service', 'remote-exec', 'remote-tools', 'remote-copy'].map(file => 'tests/' + file + '.spec.ts').concat('tests/remote-journey.e2e.ts'))
   } else if (lane === 'native') {
     suite('reconstructed', [
       'tests/integration/adapters-windows-initiator.integration.spec.ts',

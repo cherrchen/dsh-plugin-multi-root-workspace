@@ -114,8 +114,8 @@ function attachResult(result: IpcChildResult): Record<string, unknown> {
   return event
 }
 
-describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-authority/2 kernel peer authentication', () => {
-  it('accepts a separate child process over the real socket and serves its request', async () => {
+describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentication', () => {
+  it.skipIf(process.platform === 'win32')('accepts a separate child process over the real socket and serves its request', async () => {
     const fixture = makeFixture()
     const handlerKinds: string[] = []
     const verified: AttachPeer[] = []
@@ -166,7 +166,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(listener.accepted).toHaveLength(1)
   })
 
-  it('rejects a restricted child at kernel attestation before any frame', async context => {
+  it.skipIf(process.platform === 'win32')('rejects a restricted child at kernel attestation before any frame', async context => {
     let sandboxed = false
     if (!hostRestricted) {
       if (!(await sandboxExecAvailable())) {
@@ -189,7 +189,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(handlerCalls).toBe(0)
   })
 
-  it('rejects a same-uid child when the listener expects another uid', async () => {
+  it.skipIf(process.platform === 'win32')('rejects a same-uid child when the listener expects another uid', async () => {
     const ownUid = process.getuid?.()
     expect(ownUid, 'kernel peer attestation requires a POSIX uid').toBeDefined()
     if (ownUid === undefined) return
@@ -202,7 +202,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(listener.accepted).toHaveLength(0)
   })
 
-  it('rejects a stale profile binding epoch with profile-mismatch', async () => {
+  it.skipIf(process.platform === 'win32')('rejects a stale profile binding epoch with profile-mismatch', async () => {
     const fixture = makeFixture()
     const listener = await startListener(fixture)
     const child = await runIpcChild(childAttachConfig(fixture, {
@@ -214,7 +214,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(listener.accepted).toHaveLength(0)
   })
 
-  it('rejects a copied profile through verifyAttach and records the attested peer', async () => {
+  it.skipIf(process.platform === 'win32')('rejects a copied profile through verifyAttach and records the attested peer', async () => {
     const fixture = makeFixture()
     const seen: AttachPeer[] = []
     const listener = await startListener(fixture, echoHandler, {
@@ -297,7 +297,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(() => createNativeTransport(ipcConfig(fixture, allowRestricted, { protocol: 2 }))).not.toThrow()
   })
 
-  it('fails closed with install-key-unavailable for missing, loose, linked or empty install keys', async () => {
+  it.skipIf(process.platform === 'win32')('fails closed with install-key-unavailable for missing, loose, linked or empty install keys', async () => {
     const fixture = makeFixture()
     const listenWith = async (overrides: Partial<NativeTransportConfig> = {}) => createNativeTransport(ipcConfig(fixture, allowRestricted, overrides))
       .listen(ipcLease(), () => {}, ipcBudget())
@@ -322,7 +322,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(await listenWith({ installKey: new Uint8Array(0) })).toMatchObject({ ok: false, error: { code: 'install-key-unavailable' } })
   })
 
-  it('reports host restriction and fails closed on Windows or mismatched platforms', async () => {
+  it.skipIf(process.platform === 'win32')('reports host restriction and fails closed on Windows or mismatched platforms', async () => {
     expect(availability.available).toBe(true)
     expect(typeof hostRestricted).toBe('boolean')
     const fixture = makeFixture()

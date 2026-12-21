@@ -99,8 +99,8 @@ afterAll(() => {
   process.umask(previousUmask)
 })
 
-afterEach(() => {
-  for (const fixture of fixtures.splice(0)) fixture.cleanup()
+afterEach(async () => {
+  for (const fixture of fixtures.splice(0)) await fixture.cleanup()
 })
 
 function makeFixture(options: Parameters<typeof createSqliteFixture>[0] = {}): SqliteFixture {
@@ -1141,24 +1141,25 @@ describe('invariants, rows and fail-closed reads', () => {
   it('exposes workspaces, tombstones and remote grants through snapshot and keeps read fail-closed', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
-    const keyA = makeKey(fixture.storeId, '/workspace/a')
-    const keyB = makeKey(fixture.storeId, '/workspace/b')
-    const keyC = makeKey(fixture.storeId, '/workspace/c')
+    const workspace = (name: string) => process.platform === 'win32' ? join(fixture.root, 'workspace', name) : '/workspace/' + name
+    const keyA = makeKey(fixture.storeId, workspace('a'))
+    const keyB = makeKey(fixture.storeId, workspace('b'))
+    const keyC = makeKey(fixture.storeId, workspace('c'))
     const call = unwrap(await store.mutate(lease, gen, tx => {
-      const first = seedAggregate(tx, keyA, { canonical: '/workspace/a-extra', alias: 'a-extra', position: 0, access: 'read-write' })
-      const second = seedAggregate(tx, keyA, { canonical: '/workspace/a-second', alias: 'a-second', position: 1, access: 'read-only' })
+      const first = seedAggregate(tx, keyA, { canonical: workspace('a-extra'), alias: 'a-extra', position: 0, access: 'read-write' })
+      const second = seedAggregate(tx, keyA, { canonical: workspace('a-second'), alias: 'a-second', position: 1, access: 'read-only' })
       tx.ensureWorkspace(keyC)
-      const legacy = seedAggregate(tx, keyB, { canonical: '/workspace/b-legacy', legacy: true })
+      const legacy = seedAggregate(tx, keyB, { canonical: workspace('b-legacy'), legacy: true })
       tx.putRemoteGrant(remoteGrantRecord({ key: keyA }))
       return { ok: true, value: { first, second, legacy } }
     }, fixture.budget()))
 
     const snapshot = unwrap(store.snapshot(lease))
-    expect(snapshot.workspaces.map(entry => entry.key.primarySpelling)).toEqual(['/workspace/a', '/workspace/b', '/workspace/c'])
+    expect(snapshot.workspaces.map(entry => entry.key.primarySpelling)).toEqual([workspace('a'), workspace('b'), workspace('c')])
     expect(snapshot.workspaces.every(entry => entry.legacyChecked)).toBe(true)
     expect(snapshot.aggregates).toHaveLength(3)
     expect(snapshot.remoteGrants).toEqual([remoteGrantRecord({ key: keyA })])
-    expect(snapshot.aggregates.find(entry => entry.aggregate.key === undefined && entry.aggregate.membership.key.primarySpelling === '/workspace/b')?.proofKind).toBe('legacy')
+    expect(snapshot.aggregates.find(entry => entry.aggregate.key === undefined && entry.aggregate.membership.key.primarySpelling === workspace('b'))?.proofKind).toBe('legacy')
     expect(snapshot.aggregates.find(entry => entry.aggregate.membership.memberId === call.legacy.memberId)?.physical).toBeNull()
 
     const view = unwrap(store.read(keyA, lease))
@@ -1204,8 +1205,8 @@ describe('invariants, rows and fail-closed reads', () => {
       { id: call.legacy.memberId, alias: 'b-legacy', access: 'inherit', state: 'withheld', reason: 'legacy-unconfirmed' },
     ])
     expect(unwrap(store.read(keyC, lease)).rows).toEqual([])
-    expectFailure(store.read(makeKey(fixture.storeId, '/workspace/a'), fixture.createLease({ store: asStoreId('store-other') })), 'store-mismatch')
-    expectFailure(store.read(makeKey(asStoreId('store-other'), '/workspace/a'), lease), 'store-mismatch')
+    expectFailure(store.read(makeKey(fixture.storeId, workspace('a')), fixture.createLease({ store: asStoreId('store-other') })), 'store-mismatch')
+    expectFailure(store.read(makeKey(asStoreId('store-other'), workspace('a')), lease), 'store-mismatch')
 
     unwrap(await store.mutate(lease, gen, tx => {
       tx.removeMember(keyA, call.first.memberId)
@@ -1213,7 +1214,7 @@ describe('invariants, rows and fail-closed reads', () => {
     }, fixture.budget()))
     const afterRemoval = unwrap(store.snapshot(lease))
     expect(afterRemoval.aggregates).toHaveLength(2)
-    expect(afterRemoval.workspaces.map(entry => entry.key.primarySpelling)).toEqual(['/workspace/a', '/workspace/b', '/workspace/c'])
+    expect(afterRemoval.workspaces.map(entry => entry.key.primarySpelling)).toEqual([workspace('a'), workspace('b'), workspace('c')])
     expect(unwrap(store.read(keyA, lease)).rows).toHaveLength(1)
 
     const fresh = makeFixture()

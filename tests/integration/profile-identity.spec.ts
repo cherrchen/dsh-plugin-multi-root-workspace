@@ -593,6 +593,25 @@ describe('Profile copy on real identity.sqlite and Store', () => {
     if (!pendingMigration.ok) expect(pendingMigration.error.code).toBe('migration-pending')
   })
 
+  it('denies invalid or reused copy identities without reserving a target', async () => {
+    const { source, availability } = await setupSource()
+    const input = {
+      profile: PROFILE_A, sourceStore: source.store, sourceLease: source.lease, availability,
+      targetProfile: 'profile-c' as Id, targetStore: 'store-confirmed' as StoreId,
+      targetLocator: CONFIRMED_LOCATOR, targetAnchor: CONFIRMED_ANCHOR,
+    }
+    for (const key of ['profile', 'targetProfile', 'targetStore', 'targetLocator', 'targetAnchor']) {
+      expect(planProfileCopy({ ...input, [key]: '' })).toMatchObject({ ok: false, error: { code: 'invalid-profile-operation' } })
+    }
+    for (const reused of [{ targetProfile: PROFILE_A }, { targetStore: SOURCE_STORE }]) {
+      expect(planProfileCopy({ ...input, ...reused })).toMatchObject({ ok: false, error: { code: 'profile-copy-conflict' } })
+    }
+    expect(planProfileCopy({ ...input, profile: 'missing' as Id })).toMatchObject({ ok: false, error: { code: 'profile-not-found' } })
+    expect(source.store.identity.binding(input.targetProfile)).toEqual({ ok: true, value: null })
+    await source.lease.dispose()
+    expect(planProfileCopy(input)).toMatchObject({ ok: false, error: { code: 'lease-lost' } })
+  })
+
   it('requires a confirmation bound to the source revision and selection to preserve write access', async () => {
     const { identityDirectory, source, availability } = await setupSource()
     const plan = planProfileCopy({

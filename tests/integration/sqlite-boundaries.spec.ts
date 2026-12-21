@@ -42,7 +42,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   try { for (const handle of opened) await handle.dispose() }
-  finally { fixture.cleanup() }
+  finally { await fixture.cleanup() }
 })
 
 async function index() {
@@ -454,14 +454,17 @@ describe('Store transaction fault boundaries', () => {
     const { store, lease, gen } = await live()
     const sidecar = fixture.identityPath + '-journal'
     writeFileSync(sidecar, 'evidence', { mode: 0o600 })
-    chmodSync(sidecar, 0o644)
-    denied(store.identity.advanceHighWater(mark), 'store-file-unsafe')
+    const windows = process.platform === 'win32'
+    const unsafe = windows ? 'store-path-unsafe' : 'store-file-unsafe'
+    if (windows) linkSync(sidecar, join(fixture.root, 'identity-alias'))
+    else chmodSync(sidecar, 0o644)
+    denied(store.identity.advanceHighWater(mark), unsafe)
     unlinkSync(sidecar)
     expect(take(store.identity.highWater(mark.store))).toBeNull()
     const alias = join(fixture.root, 'alias')
     linkSync(fixture.registryPath + '-wal', alias)
-    denied(fixture.commit(store, lease, gen), 'store-file-unsafe')
+    denied(fixture.commit(store, lease, gen), unsafe)
     expect(store.quarantined).toBe(true)
-    expect(store.storedQuarantineReason).toContain('link count')
+    expect(store.storedQuarantineReason).toContain(windows ? 'unsafe Windows object' : 'link count')
   })
 })

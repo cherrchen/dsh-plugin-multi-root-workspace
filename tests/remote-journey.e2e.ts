@@ -75,7 +75,7 @@ async function prepare(): Promise<{ repoB: string; build: FakeRemote; device: Fa
   return { repoB, build: world.remotes.get('build')!, device: world.remotes.get('device')! }
 }
 
-describe.skipIf(process.platform === 'win32')('one session: two local roots → build machine → device', () => {
+describe('one session: two local roots → build machine → device', () => {
   it('copies both sources, builds remotely, relays the artifact, and refuses a transfer-only device', async () => {
     const { build, device } = await prepare()
 
@@ -199,8 +199,9 @@ describe.skipIf(process.platform === 'win32')('one session: two local roots → 
     expect(listed.status.state).toBe('ready')
     expect(listed.endpoints.map(endpoint => `${endpoint.environmentId}/${endpoint.rootId}:${endpoint.state}`))
       .toEqual(['build/app:registered', 'device/out:unregistered'])
-    // The manifest names an account and an SSH host alias; it carries no port.
-    expect(listed.endpoints.map(endpoint => endpoint.target)).toEqual(['ssh://builder@build-host', 'ssh://deploy@device-host'])
+    // The protected personal fixture includes an explicit endpoint port.
+    const port = process.platform === 'win32' ? ':22' : ''
+    expect(listed.endpoints.map(endpoint => endpoint.target)).toEqual(['ssh://builder@build-host' + port, 'ssh://deploy@device-host' + port])
     expect(listed.endpoints[0]!.capabilities).toMatchObject({ read: true, write: true, exec: true, receive: true, send: true })
     expect(listed.endpoints[1]!.capabilities).toMatchObject({ read: false, write: false, exec: false })
     // Listing is a pure read: no connection opened, no remote call at all.

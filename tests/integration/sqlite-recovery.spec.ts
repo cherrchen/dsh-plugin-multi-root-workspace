@@ -49,8 +49,8 @@ afterAll(() => {
   process.umask(previousUmask)
 })
 
-afterEach(() => {
-  for (const fixture of fixtures.splice(0)) fixture.cleanup()
+afterEach(async () => {
+  for (const fixture of fixtures.splice(0)) await fixture.cleanup()
 })
 
 function makeFixture(options: Parameters<typeof createSqliteFixture>[0] = {}): SqliteFixture {
@@ -684,6 +684,15 @@ describe('SQLite lease fencing, high-water and budgets', () => {
     const missingStore = unwrap(await missing.open())
     const missingLease = missing.createLease()
     unwrap(await missingStore.recover(missingLease, missing.budget()))
+    if (process.platform === 'win32') {
+      // An open SQLite file denies deletion on NTFS. Deleting after close
+      // must prevent the Store from reopening with a fresh identity.
+      expect(() => unlinkSync(missing.identityPath)).toThrow()
+      await missingStore.dispose()
+      unlinkSync(missing.identityPath)
+      expectFailure(await missing.open(), 'identity-missing')
+      return
+    }
     unlinkSync(missing.identityPath)
     expectFailure(missingStore.identity.highWater(missing.storeId), 'identity-missing')
     expectFailure(missingStore.identity.advanceHighWater({

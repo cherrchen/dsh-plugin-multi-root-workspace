@@ -168,7 +168,7 @@ export type SqliteFixture = {
     gen: U64,
     spec?: FixtureCommitSpec,
   ): Result<Receipt>
-  cleanup(): void
+  cleanup(): Promise<void>
 }
 
 /** Specification for one fixture commit. */
@@ -199,6 +199,7 @@ export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteF
   const now = options.now ?? (() => performance.now())
   const proofs = new Map<OpaqueLike, PlanExecution>()
   let proofCounter = 0
+  const opened = new Set<SqliteRegistryStore>()
   const fixture: SqliteFixture = {
     root,
     storeId,
@@ -216,7 +217,7 @@ export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteF
         if (resolved !== undefined) return resolved
         return proofs.get(proof)
       }
-      return openSqliteStore({
+      const result = await openSqliteStore({
         store: storeId,
         directory,
         identityDirectory,
@@ -226,6 +227,8 @@ export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteF
         now,
         ...overrides,
       })
+      if (result.ok) opened.add(result.value)
+      return result
     },
     createLease(leaseOptions = {}) {
       const ownerInstance = leaseOptions.ownerInstance === undefined ? nextUuid() : leaseOptions.ownerInstance
@@ -255,7 +258,9 @@ export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteF
       const request = spec.request ?? nextUuid()
       return store.commit(lease, spec.gen ?? gen, request, spec.planArg ?? plan, proof)
     },
-    cleanup() {
+    async cleanup() {
+      for (const store of opened) await store.dispose()
+      opened.clear()
       rmSync(root, { recursive: true, force: true })
     },
   }

@@ -170,16 +170,17 @@ function remoteGrantRecord(over: Record<string, unknown> = {}): Record<string, u
   }
 }
 
-function isolationFor(sourceDigest: Hash, withRemote = false): OldWriterIsolationEvidence {
+function isolationFor(sourceDigest: Hash, withRemote = false, platform = PLATFORM): OldWriterIsolationEvidence {
+  const legacyRoot = platform === process.platform ? join(base, 'legacy') : '/fixture/legacy'
   return {
     sourceDigest,
     legacyDomains: withRemote
       ? ['multi_root_workspace', 'multi_root_workspace_remote']
       : ['multi_root_workspace'],
     writerStopped: { proof: 'a'.repeat(64) as Hash, stoppedAt: '2026-12-16T00:00:00.000Z' },
-    lock: { path: join(base, 'legacy', 'multi_root_workspace.lock'), heldExclusive: true, attestation: 'b'.repeat(64) as Hash },
+    lock: { path: platform === process.platform ? join(legacyRoot, 'multi_root_workspace.lock') : legacyRoot + '/multi_root_workspace.lock', heldExclusive: true, attestation: 'b'.repeat(64) as Hash },
     controlledInstall: { manifest: 'c'.repeat(64) as Hash, excludesOldWriter: true },
-    medium: { legacyRoot: join(base, 'legacy'), identity: 'd'.repeat(64) as Hash },
+    medium: { legacyRoot, identity: 'd'.repeat(64) as Hash },
   }
 }
 
@@ -288,7 +289,7 @@ describe('legacy JSON migration on real SQLite', () => {
     const primaryRoot = join(base, 'primary')
     const local = localDocument({ [primaryRoot]: { roots: [] } })
     const sourceDigest = sha256(local)
-    const isolation = isolationFor(sourceDigest)
+    const isolation = isolationFor(sourceDigest, false, process.platform as Platform)
     const op = 'op-owner' as Id
     const imported = await importLegacyRegistry({ ...await migrationInput(handle, op, local, { isolation }), platform: process.platform as Platform })
     if (!imported.ok) throw new Error(imported.error.message)
@@ -354,6 +355,31 @@ describe('legacy JSON migration on real SQLite', () => {
     const stillPending = await rowOf(handle, 'op-pending')
     expect(stillPending?.stage).toBe('pending')
     expect((await snapshotOf(handle)).aggregates).toEqual([])
+  })
+
+  it('rejects incomplete isolation evidence before importing any grants', async () => {
+    const handle = await openStore('store-isolation')
+    const raw = localDocument({ '/work/primary': { roots: [rootRecord()] } })
+    const isolation = isolationFor(sha256(raw))
+    const invalid = {
+      ...isolation, sourceDigest: sha256('unrelated'), legacyDomains: [],
+      writerStopped: { proof: '' as Hash, stoppedAt: '' },
+      lock: { path: 'relative', heldExclusive: false, attestation: '' as Hash },
+      medium: { legacyRoot: 'relative', identity: '' as Hash },
+      controlledInstall: { manifest: '' as Hash, excludesOldWriter: false },
+    }
+    const input = await migrationInput(handle, 'op-isolation', raw)
+    for (const [proof, expected] of [
+      [invalid, ['sourceDigest', 'legacyDomains.local', 'writerStopped.proof', 'writerStopped.stoppedAt',
+        'lock.path', 'lock.heldExclusive', 'lock.attestation', 'medium.legacyRoot', 'medium.identity',
+        'controlledInstall.manifest', 'controlledInstall.excludesOldWriter']],
+      [{}, ['writerStopped', 'lock', 'medium', 'controlledInstall']],
+    ] as const) {
+      const result = await importLegacyRegistry({ ...input, isolation: proof as unknown as OldWriterIsolationEvidence })
+      expect(result).toMatchObject({ ok: false, error: { code: 'legacy-writer-not-isolated', missing: expect.arrayContaining(expected) } })
+      expect((await snapshotOf(handle)).aggregates).toEqual([])
+      expect((await rowOf(handle, 'op-isolation'))?.stage).toBe('pending')
+    }
   })
 
   it('imports, verifies counts and digest, and seals only after consuming a bound confirmation', async () => {
