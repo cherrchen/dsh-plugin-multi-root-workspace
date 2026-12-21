@@ -59,8 +59,8 @@ async function live() {
   return { store, lease, gen }
 }
 
-describe.skipIf(process.platform === 'win32')('POSIX SQLite open and Index boundaries', () => {
-  it('rejects wrong entry types and unverifiable paths without changing private originals', async () => {
+describe('SQLite open and Index boundaries', () => {
+  it.skipIf(process.platform === 'win32')('rejects wrong entry types and unverifiable paths without changing private originals', async () => {
     const { identityDirectory, identityPath, platform } = fixture
     denied(verifyPrivateDirectory(identityPath), 'store-dir-unsafe')
     denied(verifyPrivateFile(identityDirectory, false), 'store-file-unsafe')
@@ -90,7 +90,7 @@ describe.skipIf(process.platform === 'win32')('POSIX SQLite open and Index bound
       expectedFingerprint: SQLITE_IDENTITY_DDL_FINGERPRINT, label: 'index', createIfMissing: true,
       missingCode: 'identity-missing', missingMessage: 'missing',
     }
-    denied(await openPrivateDatabase({ ...options, platform: 'win32' }), 'capability-missing')
+    denied(await openPrivateDatabase({ ...options, platform: process.platform === 'win32' ? 'linux' : 'win32' }), 'capability-missing')
     denied(await openPrivateDatabase({ ...options, ddl: [...options.ddl, 'CREATE TABLE binding(x)'] }), 'store-failed')
     denied(await openPrivateDatabase({ ...options, initialize: () => fail('init-denied', 'blocked') }), 'init-denied')
     const { db } = take(await openPrivateDatabase(options))
@@ -121,7 +121,7 @@ describe.skipIf(process.platform === 'win32')('POSIX SQLite open and Index bound
     denied(first.highWater(asStoreId('')), 'identity-invalid')
     denied(first.advanceHighWater({ ...mark, store: asStoreId('') }), 'identity-invalid')
     denied(first.advanceHighWater({ ...mark, rev: asU64('02') }), 'identity-invalid')
-    denied(await openSqliteIdentityIndex({ identityDirectory: fixture.identityDirectory, platform: 'win32' }), 'capability-missing')
+    denied(await openSqliteIdentityIndex({ identityDirectory: fixture.identityDirectory, platform: process.platform === 'win32' ? 'linux' : 'win32' }), 'capability-missing')
     take(first.bind(binding))
     const other = makeIdentityBinding({ store: asStoreId('other'), operation: nextUuid() })
     for (const field of ['profile', 'store', 'operation', 'locator', 'anchor'] as const) {

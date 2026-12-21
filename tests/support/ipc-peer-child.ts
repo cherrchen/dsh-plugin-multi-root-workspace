@@ -219,6 +219,8 @@ export class RawIpcPeer {
       socket.once('connect', () => { resolve() })
       socket.once('error', (error: Error) => { reject(error) })
     })
+    // The named-pipe server consumes the version byte before peer attestation.
+    if (process.platform === 'win32') socket.write(Buffer.of(2))
     return new RawIpcPeer(socket)
   }
 

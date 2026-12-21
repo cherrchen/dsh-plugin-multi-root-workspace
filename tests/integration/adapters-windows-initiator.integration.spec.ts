@@ -562,3 +562,31 @@ it('merges only trusted WSL fields with the recorded paths and pin and rejects m
   expect(() => effectiveGuestRuntime({ bridge: { ...bridge, id: 'client' } }, saved)).toThrow()
   expect(() => effectiveGuestRuntime({ bridge: { ...bridge, deployed: true } as never }, saved)).toThrow()
 })
+
+it('accepts canonical padded guest reads and rejects excess or malformed bytes', async () => {
+  const { guestFiles } = await import('../../packages/adapters/src/internal/wsl-files.ts')
+  const generation = '00000000-0000-4000-8000-000000000001'
+  let data: string | null = null
+  const files = await guestFiles({
+    live: () => true,
+    close() {},
+    async call(method, params) {
+      if (method === 'files.open') return { generation, token: params.token, version: { version: 3 } }
+      if (method !== 'files.read') throw new Error('unexpected guest method')
+      return { data }
+    },
+  }, { environmentId: 'fixture', actions: ['read'] } as Parameters<typeof guestFiles>[1],
+  'a'.repeat(64) as Hash, { deadlineMonoMs: performance.now() + 5000, signal: new AbortController().signal })
+  const read = (length: number) => files.read(Buffer.of(1), 0n, length)
+  try {
+    expect(await read(1)).toBeUndefined()
+    for (const n of [1, 2, 3, 4, 65537]) {
+      const bytes = randomBytes(n)
+      data = bytes.toString('base64')
+      expect(await read(n)).toEqual(bytes)
+    }
+    for (data of ['', 'AQ', 'AR==', 'AQI=', 'AQID', 'AQ==\n']) {
+      await expect(read(1)).rejects.toThrow('invalid Bridge response')
+    }
+  } finally { files.dispose() }
+})

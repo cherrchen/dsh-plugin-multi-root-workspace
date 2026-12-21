@@ -48,6 +48,8 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 
 **关闭、撤权与清理。** 停用先停止接纳新的 SSH 操作，取消并收束在途传输、连接和 Helper，再按依赖逆序拆除 fiber（sandbox → subprocess → fs → ssh → policy → projections）。`disposeAll()` 幂等，后续与并发重复调用共享同一完成；`open`、`openSftp` 与 `openTransferSftp` 在进入和异步完成后都检查关闭状态，关闭开始后才完成的连接立即释放并拒绝返回。传输先中止并等待收束，随后 Helper 与 SFTP 会话逐项独立清理；单个 Helper、SFTP 会话或 fiber 失败只记录带资源标识的警告，其余资源继续释放。personal 子树等到控制面就绪再挂载；配置保存更新现有管理器；环境授权身份变化只废弃该环境的 SFTP 与 Helper 代次；已无绑定引用的目录 Helper 在撤权复核后回收；其他环境与仍有效目录继续使用已有连接。设置写入走 Host `settings`，行必须通过 `settings.describe()` 读取实时值。
 
+Windows 与 POSIX 的 `remote_copy` 纠错提示均由 [endpoint-candidates.ts](../../src/remote/endpoint-candidates.ts) 从当前会话的可用本地根、策略和已登记远端配对生成。提示不授予权限，重试仍执行完整准入。
+
 ## 失败与安全边界
 
 - 默认组合不挂工具、不建连接；未挂载时调用为工具不存在。

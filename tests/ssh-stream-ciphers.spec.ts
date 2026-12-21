@@ -211,3 +211,53 @@ describe('fallback handshake', () => {
     }
   })
 })
+
+it('drains a half-closed Helper input through a delayed relay before child exit', async () => {
+  const { spawn } = await import('node:child_process')
+  const { openSshChildStream } = await import('../src/remote/initiator/ssh-child-stream.ts')
+  const received = Promise.withResolvers<Buffer>()
+  const server = createServer({
+    allowHalfOpen: true, ciphers: UPSTREAM_PSK_CIPHER, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2',
+    pskCallback: (_socket, identity) => identity === 'dsh-stream' ? key : null,
+  }, socket => {
+    const bytes: Buffer[] = []
+    socket.on('data', chunk => bytes.push(chunk))
+    socket.once('error', received.reject)
+    socket.once('end', () => received.resolve(Buffer.concat(bytes)))
+    socket.end()
+  })
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') reject(new Error('expected TCP port'))
+      else resolve(address.port)
+    })
+  })
+  // Hold writes after the server half-closes, as an SSH child under backpressure would.
+  const child = spawn(process.execPath, ['-e', `
+    const socket = require('node:net').connect({ host: '127.0.0.1', port: ${port}, allowHalfOpen: true })
+    socket.once('end', () => {
+      process.stdin.pause()
+      setTimeout(() => process.stdin.resume(), 150)
+    })
+    socket.pipe(process.stdout)
+    process.stdin.pipe(socket)
+  `])
+  const exited = new Promise(resolve => child.once('close', resolve))
+  const controller = new AbortController()
+  try {
+    const stream = await openSshChildStream(child, key.toString('hex'), controller.signal)
+    const ended = new Promise<void>(resolve => stream.once('end', resolve))
+    stream.resume()
+    if (!stream.readableEnded) await ended
+    const payload = Buffer.alloc(65_537, 0xde)
+    stream.end(payload)
+    expect(await exited).toBe(0)
+    expect((await received.promise).equals(payload)).toBe(true)
+  } finally {
+    controller.abort()
+    child.kill()
+    server.close()
+  }
+}, 10_000)

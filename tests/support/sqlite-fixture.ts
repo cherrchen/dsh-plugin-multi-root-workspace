@@ -6,6 +6,7 @@
  * SQLite, the filesystem or child processes.
  */
 
+import { ensureWindowsUserOwner } from './windows.ts'
 import { createWindowsPrivateFile, windowsNative } from '../../packages/adapters/src/platform/windows.ts'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -632,6 +633,7 @@ export async function runSqliteChildFile(
 /** Pre-create fresh NTFS media with the production owner-only descriptor. Never repair existing directories. */
 export function prepareWindowsDatabases(directory: string, identityDirectory: string): void {
   if (process.platform !== 'win32') return
+  ensureWindowsUserOwner()
   const win = windowsNative()
   const create = win.k('int CreateDirectoryW(void *, void *)')
   for (const [dir, file] of [[directory, 'registry.sqlite'], [identityDirectory, 'identity.sqlite']] as const) {

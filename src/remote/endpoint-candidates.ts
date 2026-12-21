@@ -125,15 +125,13 @@ export function copyCandidateScope(
     const writable = policy.effectiveMode === 'workspace-write'
     const source: string[] = []
     const destination: string[] = []
-    if (process.platform !== 'win32') {
-      source.push('primary')
-      if (writable) destination.push('primary')
-      for (const root of registry.list(session.header.cwd)) {
-        const aliasId = root.aliasId
-        if (root.state !== 'available' || typeof aliasId !== 'string' || aliasId === '') continue
-        source.push(aliasId)
-        if (!policy.capped && effectiveRootAccess(root.access, policy.effectiveMode) === 'read-write') destination.push(aliasId)
-      }
+    source.push('primary')
+    if (writable) destination.push('primary')
+    for (const root of registry.list(session.header.cwd)) {
+      const aliasId = root.aliasId
+      if (root.state !== 'available' || typeof aliasId !== 'string' || aliasId === '') continue
+      source.push(aliasId)
+      if (!policy.capped && effectiveRootAccess(root.access, policy.effectiveMode) === 'read-write') destination.push(aliasId)
     }
     return { source, destination, remoteDestination: writable && !policy.capped }
   } catch {

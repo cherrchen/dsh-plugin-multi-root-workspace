@@ -320,7 +320,7 @@ describe('runRemoteCopy initiator-reference revocation', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('runRemoteCopy local → remote(sftp)', () => {
+describe('runRemoteCopy local → remote(sftp)', () => {
   it('commits a staged copy end to end', async () => {
     fixture = createFixtureWorkspace('remote-copy')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'hello-remote')
@@ -351,7 +351,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy local → remote(sf
     expect(s.mem.files.get('/import/dest.txt')!.data.toString()).toBe('existing')
   })
 
-  it('refuses symlink and multilinked sources at the bound open', async () => {
+  it.skipIf(process.platform === 'win32')('refuses symlink and multilinked sources at the bound open', async () => {
     fixture = createFixtureWorkspace('remote-copy')
     writeFileSync(join(fixture.workspace, 'real.txt'), 'x')
     symlinkSync('real.txt', join(fixture.workspace, 'source.txt'))
@@ -364,7 +364,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy local → remote(sf
     expect(multi).toMatchObject({ status: 'failed', code: 'source-multilinked' })
   })
 
-  it('reports source-changed when the file mutates during staging', async () => {
+  it.skipIf(process.platform === 'win32')('reports source-changed when the file mutates during staging', async () => {
     fixture = createFixtureWorkspace('remote-copy')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'before')
     const s = stack()
@@ -384,7 +384,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy local → remote(sf
     expect(s.mem.files.get('/import/dest.txt')!.data.equals(payload)).toBe(true)
   })
 
-  it('refuses an upload that grows past the byte budget before any excess reaches staging', async () => {
+  it.skipIf(process.platform === 'win32')('refuses an upload that grows past the byte budget before any excess reaches staging', async () => {
     fixture = createFixtureWorkspace('remote-copy-growth')
     writeFileSync(join(fixture.workspace, 'source.txt'), Buffer.alloc(512, 'a'))
     const s = stack({ transfer: { maxBytes: 1024, timeoutMs: 10_000 } })
@@ -463,10 +463,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy local → remote(sf
   })
 })
 
-// remote -> local publishes through the POSIX-only local binary sink; the
-// Windows initiator is deferred (ADR-0030), and the local→remote and
-// remote→remote directions still run there.
-describe.skipIf(process.platform === 'win32')('runRemoteCopy remote(sftp) → local', () => {
+describe('runRemoteCopy remote(sftp) → local', () => {
   it('commits into the primary root and leaves no staging', async () => {
     fixture = createFixtureWorkspace('remote-download')
     const s = stack()
@@ -488,7 +485,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy remote(sftp) → lo
     expect(s.mem.calls.filter(c => c.includes('.dsh-staging'))).toHaveLength(0)
   })
 
-  it('names the missing destination parent and the admitted local root in the hint', async () => {
+  it.skipIf(process.platform === 'win32')('names the missing destination parent and the admitted local root in the hint', async () => {
     fixture = createFixtureWorkspace('remote-download')
     const s = stack()
     s.mem.seed('/import/source.txt', 'x')
@@ -524,7 +521,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy remote(sftp) → lo
     expect(opens).toBe(0)
   })
 
-  it('refuses a symlinked destination parent and a symlinked target', async () => {
+  it.skipIf(process.platform === 'win32')('refuses a symlinked destination parent and a symlinked target', async () => {
     fixture = createFixtureWorkspace('remote-download')
     const s = stack()
     s.mem.seed('/import/source.txt', 'x')
@@ -555,7 +552,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy remote(sftp) → lo
     expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
   })
 
-  it('reports verify-mismatch and removes staging when the staged bytes were replaced', async () => {
+  it.skipIf(process.platform === 'win32')('reports verify-mismatch and removes staging when the staged bytes were replaced', async () => {
     fixture = createFixtureWorkspace('remote-download')
     const s = stack()
     s.mem.seed('/import/source.txt', 'payload')
@@ -570,7 +567,7 @@ describe.skipIf(process.platform === 'win32')('runRemoteCopy remote(sftp) → lo
     expect(existsSync(join(fixture.workspace, 'downloaded.bin'))).toBe(false)
   })
 
-  it('refuses when the destination parent is replaced after staging', async () => {
+  it.skipIf(process.platform === 'win32')('refuses when the destination parent is replaced after staging', async () => {
     fixture = createFixtureWorkspace('remote-download')
     mkdirSync(join(fixture.workspace, 'sub'))
     const s = stack()
@@ -740,7 +737,7 @@ describe('runRemoteCopy remote(sftp) → remote(sftp)', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('remote destination path safety', () => {
+describe('remote destination path safety', () => {
   const local = () => {
     fixture = createFixtureWorkspace('remote-safety')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'payload')
@@ -853,7 +850,7 @@ describe.skipIf(process.platform === 'win32')('remote destination path safety', 
 
 
 describe('total transfer I/O deadline and cancellation', () => {
-  it.skipIf(process.platform === 'win32').each(['realpath', 'write', 'read', 'fsync', 'hardlink', 'remove', 'close'] as const)('bounds a stalled %s without publishing again', async method => {
+  it.each(['realpath', 'write', 'read', 'fsync', 'hardlink', 'remove', 'close'] as const)('bounds a stalled %s without publishing again', async method => {
     fixture = createFixtureWorkspace('copy-deadline')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'bounded')
     // Long enough for a loaded runner to reach the instrumented call; the
@@ -869,11 +866,8 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(s.mem.hardlinkCalls).toBeLessThanOrEqual(1)
   })
 
-  it.for(['upload', 'download', 'relay'] as const)('cancels a stalled %s without waiting for the response', async (direction, context) => {
+  it.for(['upload', 'download', 'relay'] as const)('cancels a stalled %s without waiting for the response', async direction => {
     fixture = createFixtureWorkspace('copy-cancel')
-    if (direction !== 'relay' && process.platform === 'win32') {
-      context.skip('Local transfer handles are POSIX-only (ADR-0030)')
-    }
     writeFileSync(join(fixture.workspace, 'source.txt'), 'bounded')
     const s = stack()
     s.mem.seed('/export/artifact.bin', 'bounded')
@@ -932,7 +926,7 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(existsSync(join(fixture.workspace, '.dsh-staging-op-1'))).toBe(false)
   })
 
-  it.skipIf(process.platform === 'win32')('abandons a timed-out opening without closing a shared session returned later', async () => {
+  it('abandons a timed-out opening without closing a shared session returned later', async () => {
     fixture = createFixtureWorkspace('copy-open-timeout')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'bounded')
     const s = stack({ transfer: { maxBytes: 1024, timeoutMs: 30 } })
@@ -948,7 +942,7 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(dispose).not.toHaveBeenCalled()
   })
 
-  it.skipIf(process.platform === 'win32')('cancels one upload with a pending write while another upload shares its SFTP channel', async () => {
+  it('cancels one upload with a pending write while another upload shares its SFTP channel', async () => {
     fixture = createFixtureWorkspace('copy-shared-cancel')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'shared bytes')
     const s = stack({ uniqueOperationIds: true })
@@ -973,7 +967,7 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(s.mem.files.has('/import/dest.txt')).toBe(false)
   })
 
-  it.skipIf(process.platform === 'win32')('a timed-out write abandons only the waiter and breaks the shared session after a bounded grace', async () => {
+  it('a timed-out write abandons only the waiter and breaks the shared session after a bounded grace', async () => {
     fixture = createFixtureWorkspace('copy-shared-timeout')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'shared bytes')
     const s = stack({ uniqueOperationIds: true, transfer: { maxBytes: 1024, timeoutMs: 1_000 } })
@@ -1004,7 +998,7 @@ describe('total transfer I/O deadline and cancellation', () => {
     expect(dispose).toHaveBeenCalled()
   })
 
-  it.skipIf(process.platform === 'win32')('a timed-out request that answers inside the grace keeps the shared session', async () => {
+  it('a timed-out request that answers inside the grace keeps the shared session', async () => {
     fixture = createFixtureWorkspace('copy-shared-timeout-late')
     writeFileSync(join(fixture.workspace, 'source.txt'), 'shared bytes')
     const s = stack({ uniqueOperationIds: true, transfer: { maxBytes: 1024, timeoutMs: 1_000 } })
