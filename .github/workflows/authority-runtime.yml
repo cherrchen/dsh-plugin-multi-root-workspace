@@ -103,20 +103,9 @@ jobs:
               !runtime.executed || runtime.errors.length || runtime.passed !== runtime.total || runtime.total < 4 ||
               runtime.passedTests !== runtime.tests || runtime.tests < 20) process.exitCode = 1
           NODE
-      - name: Verify S6-5 feature and remote stage exit
-        run: |
-          node scripts/check-stage-exit.mjs --stage S6-5 --json > runtime-results/s6-5-stage-exit.json
-          node --input-type=module <<'NODE'
-          import { readFileSync } from 'node:fs'
-          import { validateStageExitReport } from './scripts/lib/acceptance-migration.mjs'
-          const report = JSON.parse(readFileSync('runtime-results/s6-5-stage-exit.json', 'utf8'))
-          const checked = validateStageExitReport(report)
-          console.log(JSON.stringify(checked, null, 2))
-          if (checked.errors.length) {
-            console.error(checked.errors)
-            process.exitCode = 1
-          }
-          NODE
+      - name: Regress the accepted S6-5 feature and remote suite
+        shell: bash
+        run: node scripts/ci/s65/regression.mjs > runtime-results/features-remote-runtime.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -167,22 +156,9 @@ jobs:
               !runtime.executed || runtime.errors.length || runtime.passed !== runtime.total || runtime.total < 4 ||
               runtime.passedTests !== runtime.tests || runtime.tests < 20) process.exitCode = 1
           NODE
-      - name: Verify S6-5 feature and remote stage exit
+      - name: Regress the accepted S6-5 feature and remote suite
         shell: bash
-        run: |
-          mkdir -p runtime-results
-          node scripts/check-stage-exit.mjs --stage S6-5 --json > runtime-results/s6-5-stage-exit.json
-          node --input-type=module <<'NODE'
-          import { readFileSync } from 'node:fs'
-          import { validateStageExitReport } from './scripts/lib/acceptance-migration.mjs'
-          const report = JSON.parse(readFileSync('runtime-results/s6-5-stage-exit.json', 'utf8'))
-          const checked = validateStageExitReport(report)
-          console.log(JSON.stringify(checked, null, 2))
-          if (checked.errors.length) {
-            console.error(checked.errors)
-            process.exitCode = 1
-          }
-          NODE
+        run: node scripts/ci/s65/regression.mjs > runtime-results/features-remote-runtime.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

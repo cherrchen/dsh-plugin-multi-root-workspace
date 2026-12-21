@@ -21,7 +21,7 @@ date: 2026-12-08
 
 ## 操作流程
 
-[Windows 2025 专项工作流](../../.github/workflows/s65-windows.yml)仅由 `feat/refactor-features-remote` 的 push 触发。原生作业执行完整 test、测量型 test:coverage 和 S6-5 阶段退出。B 作业用独立 QEMU Debian 目标与回环转发，C 作业要求实际启动 WSL2，使用隔离发行版。portable 作业单独复跑 Authority Owner/Follower、SQLite、命名管道与远端合同，使用受保护的 NTFS 文件和个人配置，远端端点仍为测试夹具，不计入 B/C 实机证据。四个作业各自上传身份、退出状态和脱敏断言。按用例核实执行数，缺失前提或跳过记 NOT_RUN，断言失败记 FAIL。原生制品中的 `coverage-files.json` 和 `uncovered-lines.json` 仅保留仓库相对源码路径、逐文件计数和未命中语句的起始行号，便于定位 Windows 未覆盖分支。专项测量不改变常规 CI 门禁与认证状态。
+[Windows 2025 专项工作流](../../.github/workflows/s65-windows.yml)仅由 `feat/refactor-features-remote` 的 push 触发。原生作业执行完整 test、测量型 test:coverage 和 [S6-5 已验收回归](../../scripts/ci/s65/regression.mjs)。B 作业用独立 QEMU Debian 目标与回环转发，C 作业要求实际启动 WSL2，使用隔离发行版。portable 作业单独复跑 Authority Owner/Follower、SQLite、命名管道与远端合同，使用受保护的 NTFS 文件和个人配置，远端端点仍为测试夹具，不计入 B/C 实机证据。四个作业各自上传身份、退出状态和脱敏断言。按用例核实执行数，缺失前提或跳过记 NOT_RUN，断言失败记 FAIL。原生制品中的 `coverage-files.json` 和 `uncovered-lines.json` 仅保留仓库相对源码路径、逐文件计数和未命中语句的起始行号，便于定位 Windows 未覆盖分支。专项测量不改变常规 CI 门禁与认证状态。
 
 ```sh
 pnpm test                 # 四个 Node 分组，默认 2 workers，重分组串行
@@ -86,7 +86,7 @@ CI：
 - `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 各退出 0；前者覆盖面板对话框布局与滚动，后者覆盖远端根菜单、远端树绘制、展开 RPC 与 withheld 行禁用态。
 - `compat:check` 打印 29/8/14 与 pin；不一致时退出 1。
 - `acceptance:check` 校验 `scripts/acceptance/` 的冻结分母、228 条义务 owner 覆盖、64 条 RETAIN INV / 15 条分域 AC / 6 条工程 INV 展开、能力与合同引用、适用性单值约束、认证目标与用例的 Host、平台、版本、制品匹配及模式交集、认证目标覆盖与两份追踪投影的新鲜度；任一失败退出 1 并点名 ID。`--shard <5F-X>` 只校验单个工作包。`--write-trace` 和 `--render-trace` 只接受通过登记校验的全量输入。设计登记始终保留 `pending`。Stage 6 的独立运行记录与迁包追踪见[验收模型](../plans/active/2026-12-14-stage-5f-acceptance-model.md#4-证据合同)。
-- `pnpm acceptance:migration` 是日常回归门禁：只校验最近已验收阶段（当前 S6-4），输出 `mode=daily-regression`、`current=S6-5` 与 `candidate-stage-exit=NOT_RUN`，并拒绝 `--stage`，不得用于宣告当前阶段完成。候选阶段退出必须显式运行 `pnpm acceptance:stage-exit --stage <S6-x>`：目标必须等于 `stage-6.json` 的 `current`，先校验迁移/阶段退出，再分别实际执行 `dueAssertions`（仅 `shared-logic` 范围）与 `runtimeObligations`（真实 SQLite/进程/IPC/平台测试），并核对每个新增入口的测试名由到期断言或运行义务覆盖。该检查只读，不写运行登记、不生成 `SUPPORTED` 或认证；shared-logic 通过不得升级为 Authority/IPC/平台运行证据。运行证据登记必须声明 `verificationClass`；`acceptedCases`、`coveredCases` 与组合覆盖只统计非 `shared-logic` 的 accepted 运行，共享逻辑单列。详见[工程基础参考](../reference/stage-6-engineering-foundation.md)。
+- `pnpm acceptance:migration` 是日常回归门禁：只校验最近已验收阶段（当前 S6-5），输出 `mode=daily-regression`、`current=S6-6` 与 `candidate-stage-exit=NOT_RUN`，并拒绝 `--stage`，不得用于宣告当前阶段完成。候选阶段退出必须显式运行 `pnpm acceptance:stage-exit --stage <S6-x>`：目标必须等于 `stage-6.json` 的 `current`，先校验迁移/阶段退出，再分别实际执行 `dueAssertions`（仅 `shared-logic` 范围）与 `runtimeObligations`（真实 SQLite/进程/IPC/平台测试），并核对每个新增入口的测试名由到期断言或运行义务覆盖。该检查只读，不写运行登记、不生成 `SUPPORTED` 或认证；shared-logic 通过不得升级为 Authority/IPC/平台运行证据。运行证据登记必须声明 `verificationClass`；`acceptedCases`、`coveredCases` 与组合覆盖只统计非 `shared-logic` 的 accepted 运行，共享逻辑单列。详见[工程基础参考](../reference/stage-6-engineering-foundation.md)。
 - 本地 `verify:all` 依次执行 `acceptance:check`、`acceptance:test`、`acceptance:evidence`、`acceptance:migration`、`acceptance:matrix`、`coverage:check`、`workspace:check` 与 `workspace:build`。`acceptance:test` 以复制登记并注入单一缺陷的方式验证门禁会拒绝：删义务/删用例、篡改分母、悬空引用、缺失路径、跨轴推断、缺证据类别、deny 无 effect、target_status 非 pending、投影过期。Stage 6 的独立运行记录、历史树和精确矩阵规则见[工程基础参考](../reference/stage-6-engineering-foundation.md)，不得把静态检查写成运行认证。
 - `pack:check` 在打包产物上复查静态 SSH/optional peer 隔离与 chunk 完整性。
 

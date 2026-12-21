@@ -1920,6 +1920,18 @@
       ]
     },
     {
+      "id": "ci:s65-regression",
+      "script": "ci/s65/regression.mjs",
+      "class": "ci",
+      "level": "heavy",
+      "dependsOn": ["workspace:build"],
+      "outputs": ["accepted S6-5 shared and native regression results"],
+      "sideEffects": ["temporary filesystem, process, Git, SQLite and SSH fixtures"],
+      "measurement": "ci-s65-regression",
+      "defaultAcceptance": true,
+      "platforms": ["linux", "macos", "windows"]
+    },
+    {
       "id": "ci:s65-windows",
       "script": "ci/s65/run.mjs",
       "class": "ci",

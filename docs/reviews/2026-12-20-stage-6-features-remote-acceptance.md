@@ -13,7 +13,7 @@ result: blocked
 
 ## 范围与结论
 
-对照[阶段计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md)、[冻结集成设计](../target/architecture/integration-v1.md)与[存储设计](../target/architecture/storage-v1.md)，重点追踪六域组合根、远端授权、复制与执行、Windows 发起端和到期映射。结论为 **BLOCKED**。整改在候选基线之后的工作区，保留原候选报告的历史结论。S6-5 仍待验收，不合并。
+对照[阶段计划](../plans/completed/2026-12-20-stage-6-features-remote-plan.md)、[冻结集成设计](../target/architecture/integration-v1.md)与[存储设计](../target/architecture/storage-v1.md)，重点追踪六域组合根、远端授权、复制与执行、Windows 发起端和到期映射。结论为 **BLOCKED**。整改在候选基线之后的工作区，保留原候选报告的历史结论。S6-5 仍待验收，不合并。
 
 ## 发现
 

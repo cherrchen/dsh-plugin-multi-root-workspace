@@ -13,7 +13,7 @@ result: blocked
 
 ## 范围与结论
 
-对照[阶段计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md)、[六域装配](../architecture/features-remote.md)、[Host 冻结设计](../target/architecture/hosts-v1.md)和[上轮复审](./2026-12-20-stage-6-features-remote-recheck.md)，核查 feat/refactor-features-remote 的候选树 `ecfc7d920c4eab30b4a2e6262097f7af7497c550`。同提交工程门禁通过，Windows 原生及隔离远端正向证据已补齐至下述范围。正式关闭建议 **BLOCKED**，保留 S6-5 pending。
+对照[阶段计划](../plans/completed/2026-12-20-stage-6-features-remote-plan.md)、[六域装配](../architecture/features-remote.md)、[Host 冻结设计](../target/architecture/hosts-v1.md)和[上轮复审](./2026-12-20-stage-6-features-remote-recheck.md)，核查 feat/refactor-features-remote 的候选树 `ecfc7d920c4eab30b4a2e6262097f7af7497c550`。同提交工程门禁通过，Windows 原生及隔离远端正向证据已补齐至下述范围。正式关闭建议 **BLOCKED**，保留 S6-5 pending。
 
 ## 发现
 

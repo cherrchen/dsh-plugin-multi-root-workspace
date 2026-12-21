@@ -66,7 +66,7 @@ date: 2026-12-19
 - 保持 DSH 重构对照 `0.2.2-rc.5` 与开发 pin `0.2.3-alpha.4`，不修改兼容矩阵、根包导出或默认关闭策略；所有业务代码仍为 out-of-tree 私有包。
 - Host 装配验证使用真实 Provider 引用、SQLite Authority、真实临时文件系统与子进程，以及上游 DSH 公开接缝；未替换的 `src/` 产品入口与正式 `acceptance:evidence`/`acceptance:matrix` 登记保持 `NOT_RUN`。当前报告中的三平台结果只证明受测提交与 CI 组合，不构成正式产品认证。
 - 受管组合根不提供新的跨平台热切换保证；特权安装替换、Windows ACL/Full runner 与 MSI/ZIP 制品矩阵继续按 S6-3/S6-6 的原生义务处理。独立的 `packages/hosts` 表面只覆盖 Web/Desktop/TUI 管理与设置协议，不声明已迁移完整业务域。
-- 本页记录 S6-4 关闭时的边界；S6-5 已进入开发，S6-5 的 175 条到期映射与 8 条新增入口由 [S6-5 计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md) 追踪，S6-6 的 41 条后续映射继续 pending/`NOT_RUN`。
+- 本页记录 S6-4 关闭时的边界；S6-5 已关闭，S6-5 的 175 条到期映射与 8 条新增入口由 [S6-5 计划](../plans/completed/2026-12-20-stage-6-features-remote-plan.md) 追踪，S6-6 的 41 条后续映射继续 pending/`NOT_RUN`。
 
 ## 代码与验证入口
 

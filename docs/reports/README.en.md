@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-20
-source_sha256: 2b242a481a8bc4f7a8bf035af7b182bba48bf177eee41c4f82a71ddd0f8fac6e
+source_sha256: 2319273f884ea7476b1fc7ecdc21965d1e3087f9b3d500f79394ef15e9b05c53
 ---
 
 # Reports
@@ -24,6 +24,7 @@ This directory holds point-in-time verification results and evidence reports: on
 - [S6-5 features and remote implementation and verification (candidate)](./2026-12-20-stage-6-features-remote-implementation.md)
 - [S6-5 remediation, native Windows and full CI verification](./2026-12-20-stage-6-features-remote-remediation.md)
 - [S6-5 native Windows verification and partial resolution of blockers](./2026-12-20-stage-6-features-remote-windows-verification.md)
+- [S6-5 features and remote closure](./2026-12-21-stage-6-features-remote-closure.md)
 - [S6-4 lifecycle and composition implementation and verification (candidate)](./2026-12-19-stage-6-lifecycle-composition-implementation.md)
 - [S6-4 lifecycle and composition review and closure](./2026-12-20-stage-6-lifecycle-closure.md)
 - [S6-2 final remediation acceptance addendum](./2026-12-18-stage-6-authority-final-remediation.md)

@@ -15,7 +15,7 @@ date: 2026-12-20
 
 - 六个功能入口位于 `packages/features/src/`，只通过冻结的 `./files`、`./context`、`./worktrees`、`./review`、`./ops`、`./remote` exports 暴露；features 子域不互相导入实现，只依赖 `application`/`domain` 公共面与注入端口。
 - 真实 Node I/O 留在 `packages/adapters`：`platform/feature-fs.ts`、`git.ts`、`ssh.ts`、`internal/ssh-*.ts`、`internal/git-layout.ts`、`internal/windows-initiator-ports.ts`。`packages/distribution` 是唯一生产组合根，Host 只做活 Session 绑定、协议转换和视图贡献。
-- 根包 `src/` 公开入口、DSH 兼容范围、默认关闭状态、存储格式与 upstream 均未替换；S6-5 正式产品认证、双完整制品与 packed 认证仍属于 S6-6，保持 `NOT_RUN` / `certification: false`。正式关闭状态见 [S6-5 计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md)，候选验证状态只记录在点时间报告，不作为产品认证。
+- 根包 `src/` 公开入口、DSH 兼容范围、默认关闭状态、存储格式与 upstream 均未替换；S6-5 正式产品认证、双完整制品与 packed 认证仍属于 S6-6，保持 `NOT_RUN` / `certification: false`。已通过 [S6-5 关闭复核](../reports/2026-12-21-stage-6-features-remote-closure.md)，候选验证状态只记录在点时间报告，不作为产品认证。
 
 ## 组件与依赖
 
@@ -72,11 +72,11 @@ Host panel feature request (feature, endpoint, sessionId, body)
 
 ## 兼容性与限制
 
-根包公开入口、DSH 兼容范围、默认关闭状态与既有存储格式保持不变；S6-5 候选不宣布正式产品认证。S6-6 的双完整制品、packed 安全、能力注册表认证矩阵和 41 条后续映射仍为 `NOT_RUN` 责任；Windows 原生 B/C、真实远端凭据和完整发行包认证未由本地共享逻辑结果代替。
+根包公开入口、DSH 兼容范围、默认关闭状态与既有存储格式保持不变；S6-5 关闭不宣布正式产品认证。S6-6 的双完整制品、packed 安全、能力注册表认证矩阵和 41 条后续映射仍为 `NOT_RUN` 责任；Windows 原生 B/C、真实远端凭据和完整发行包认证未由本地共享逻辑结果代替。
 
 ## 代码与验证入口
 
-- [S6-5 实施计划](../plans/active/2026-12-20-stage-6-features-remote-plan.md)（范围、依赖、PRE 与门禁）
+- [S6-5 实施计划](../plans/completed/2026-12-20-stage-6-features-remote-plan.md)（范围、依赖、PRE 与门禁）
 - [验证门禁](../development/verification-gates.md)（`features-s65` 覆盖率专项与三平台 CI）
 - [S6-4 生命周期与装配](./lifecycle-composition.md)（本页依赖的 ManagedHost/Authority 准入与 Host 绑定）
 - 实现与证据入口：[`tests/contracts/features-*.spec.ts`](../../tests/contracts/features-files.spec.ts)、[`tests/integration/features-*.integration.spec.ts`](../../tests/integration/features-composition.integration.spec.ts)、[`tests/integration/adapters-*.integration.spec.ts`](../../tests/integration/adapters-ssh.integration.spec.ts)。

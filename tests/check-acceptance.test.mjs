@@ -173,15 +173,17 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
   const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.json', import.meta.url), 'utf8'))
   const migration = JSON.parse(readFileSync(new URL('../scripts/acceptance/entry-migration.json', import.meta.url), 'utf8'))
   assert.equal(stage.stagePlan.order.length, 7)
-  assert.equal(stage.stagePlan.current, 'S6-5')
+  assert.equal(stage.stagePlan.current, 'S6-6')
   assert.deepEqual(stage.stagePlan.accepted, {
     'S6-0': '70deb15613bb99bc056c6fd5be50ede4a7e04422',
     'S6-1': '297a9d99da0cc2caa03e295a3e721a48c7216aa2',
     'S6-2': '0b97afcc6b300f0377278c05cb56b294e7b99dd2',
     'S6-3': '0c023a574e4e3e8dcf0fb139e53a14b193ac1572',
     'S6-4': '9b7818727ce50b56c65dae78eb882889725c87e8',
+    'S6-5': '6e9312d94b1e544afd364a3f5be9c5fe948e76cf',
   })
   const plan = structuredClone(stage.stagePlan)
+  delete plan.accepted['S6-5']
   delete plan.accepted['S6-4']
   delete plan.accepted['S6-3']
   delete plan.accepted['S6-2']
@@ -195,7 +197,7 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
   pending.dueStage = 'S6-2'
   assert.deepEqual(validateStageExit({ migration: generated, stagePlan: plan }).errors, [])
   const missingRequired = structuredClone(stage)
-  missingRequired.stagePlan.stages['S6-4'].requiredEntries = [['missing/entry.ts', 'missing/test.spec.ts']]
+  missingRequired.stagePlan.stages['S6-5'].requiredEntries = [['missing/entry.ts', 'missing/test.spec.ts']]
   const requiredErrors = validateStage6({ stage: missingRequired }).map(item => item.message)
   assert.ok(requiredErrors.some(message => /required entry missing: missing\/entry\.ts/u.test(message)))
   const noReason = structuredClone(migration)
@@ -210,8 +212,8 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
   swapped.order = ['S6-1', 'S6-0', 'S6-2', 'S6-3', 'S6-4', 'S6-5', 'S6-6']
   assert.ok(validateStageExit({ migration: generated, stagePlan: swapped }).errors.some(message => /stage plan order/u.test(message)))
   const unaccepted = structuredClone(stage.stagePlan)
-  delete unaccepted.accepted['S6-3']
-  assert.ok(validateStageExit({ migration: generated, stagePlan: unaccepted }).errors.some(message => /requires accepted prerequisite S6-3/u.test(message)))
+  delete unaccepted.accepted['S6-4']
+  assert.ok(validateStageExit({ migration: generated, stagePlan: unaccepted }).errors.some(message => /requires accepted prerequisite S6-4/u.test(message)))
   const tampered = structuredClone(stage)
   tampered.stagePlan.stages['S6-1'].dueAssertions[0].assertionSha256 = '0'.repeat(64)
   assert.ok(validateStage6({ stage: tampered }).some(item => /due assertion|assertionSha256/u.test(item.message)))

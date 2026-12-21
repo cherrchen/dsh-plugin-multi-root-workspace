@@ -2,19 +2,22 @@
 schema: 1
 id: plan-2026-12-20-stage-6-features-remote-plan
 type: plan
-status: planned
+status: completed
 lang: zh
 date: 2026-12-20
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-21-stage-6-features-remote-closure
 ---
 
 # S6-5 业务与远端实施计划
 
 ## 目标与范围
 
+2026-12-21 维护者授权关闭。候选 `6e9312d9` 已以 PASS WITH LIMITATIONS 验收，见[关闭报告](../../reports/2026-12-21-stage-6-features-remote-closure.md)。以下实施范围、授权限制与阻塞记录保留各自时间点的状态。
+
 S6-5 在已验收的 S6-0 至 S6-4 基础上，把 Files/Search/Preview、Agent Context/Instructions/Skills/LSP、Worktree、Auto Review、OPS Compatibility、SSH 个人模式与 Windows 发起端迁入 `packages/features` 的六个私有入口，并接入真实私有适配器、Host、设置、客户端契约、国际化和唯一组合根。范围严格限于 S6-5；不正式关闭 S6-5、不把 S6-5 写入 `accepted`、不合并 `develop`/`main`、不启动 S6-6、不发布、不打 Tag、不改变公开合同、默认关闭、安全策略、存储格式或兼容范围，不修改上游 `deepseek-harness`。
 
-总目标与冻结输入见 [Stage 6 实施计划](./2026-12-14-stage-6-implementation-plan.md)、[Stage 5E 运行义务](./2026-12-12-stage-5e-obligations.md)和冻结目标 [`features-v1`](../../target/architecture/features-v1.md)、[`integration-v1`](../../target/architecture/integration-v1.md)、[`ports-v1`](../../target/architecture/ports-v1.md)、[`operations-v1`](../../target/architecture/operations-v1.md)、[`operation-capabilities-v1`](../../target/architecture/operation-capabilities-v1.md)、[`capabilities-v1`](../../target/architecture/capabilities-v1.md)、[`lifecycle-v1`](../../target/architecture/lifecycle-v1.md)、[`activation-v1`](../../target/architecture/activation-v1.md)、[`hosts-v1`](../../target/architecture/hosts-v1.md)、[`execution-v1`](../../target/architecture/execution-v1.md)与 [`core-v1`](../../target/architecture/core-v1.md)。合同 owner 为 [Files](../../contracts/files-browsing.md)、[Agent Context](../../contracts/agent-context.md)、[Worktree](../../contracts/worktree.md)、[Auto Review](../../contracts/auto-review.md)、[OPS](../../contracts/ops-compatibility.md)与 [Remote](../../contracts/remote-environments.md)。
+总目标与冻结输入见 [Stage 6 实施计划](../active/2026-12-14-stage-6-implementation-plan.md)、[Stage 5E 运行义务](../active/2026-12-12-stage-5e-obligations.md)和冻结目标 [`features-v1`](../../target/architecture/features-v1.md)、[`integration-v1`](../../target/architecture/integration-v1.md)、[`ports-v1`](../../target/architecture/ports-v1.md)、[`operations-v1`](../../target/architecture/operations-v1.md)、[`operation-capabilities-v1`](../../target/architecture/operation-capabilities-v1.md)、[`capabilities-v1`](../../target/architecture/capabilities-v1.md)、[`lifecycle-v1`](../../target/architecture/lifecycle-v1.md)、[`activation-v1`](../../target/architecture/activation-v1.md)、[`hosts-v1`](../../target/architecture/hosts-v1.md)、[`execution-v1`](../../target/architecture/execution-v1.md)与 [`core-v1`](../../target/architecture/core-v1.md)。合同 owner 为 [Files](../../contracts/files-browsing.md)、[Agent Context](../../contracts/agent-context.md)、[Worktree](../../contracts/worktree.md)、[Auto Review](../../contracts/auto-review.md)、[OPS](../../contracts/ops-compatibility.md)与 [Remote](../../contracts/remote-environments.md)。
 
 ## 基线与非目标
 

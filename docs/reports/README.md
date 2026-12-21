@@ -23,6 +23,7 @@ date: 2026-12-20
 - [S6-5 业务与远端实施及验证（候选）](./2026-12-20-stage-6-features-remote-implementation.md)
 - [S6-5 整改、原生 Windows 与完整 CI 验证](./2026-12-20-stage-6-features-remote-remediation.md)
 - [S6-5 Windows 原生专项验证与部分阻塞处置](./2026-12-20-stage-6-features-remote-windows-verification.md)
+- [S6-5 业务与远端阶段关闭](./2026-12-21-stage-6-features-remote-closure.md)
 - [S6-4 生命周期与装配实施及验证（候选）](./2026-12-19-stage-6-lifecycle-composition-implementation.md)
 - [S6-4 生命周期与装配复核及关闭](./2026-12-20-stage-6-lifecycle-closure.md)
 - [S6-2 最终整改验收补充报告](./2026-12-18-stage-6-authority-final-remediation.md)

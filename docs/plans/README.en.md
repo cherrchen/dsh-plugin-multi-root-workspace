@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-20
-source_sha256: e4aef985bd916ede71fc9bc4c836f1e3a9b0ba5b2752cecf0b045526125ce966
+source_sha256: a1a140562d971d835ac996fab6388b576a93a0552a9b7c710beee934ef61df73
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-4 are closed. See the [S6-4 closure report](../reports/2026-12-20-stage-6-lifecycle-closure.md). S6-5 is in progress; see the [S6-5 features and remote implementation plan](./active/2026-12-20-stage-6-features-remote-plan.md).
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). Stage 6 is in progress. S6-0 through S6-5 are closed. See the [S6-5 closure report](../reports/2026-12-21-stage-6-features-remote-closure.md). S6-6 has not started.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -33,7 +33,6 @@ This directory holds task-level implementation plans and historical evidence: go
 
 active:
 
-- [S6-5 features and remote implementation plan](./active/2026-12-20-stage-6-features-remote-plan.md)
 - [Development path: Multi-root Workspace (historical progress ledger)](./active/2026-09-12-multi-root-workspace.md)
 - [Shared Registry across hosts: implementation and evolution](./active/2026-10-30-shared-registry-authority.md)
 - [Issue #32 multi-environment implementation and verification](./active/2026-11-06-multi-environment-gates.md)
@@ -68,6 +67,7 @@ completed:
 - [Stage 6 S6-2 Authority and storage implementation plan](./completed/2026-12-16-stage-6-authority-storage-plan.md)
 - [S6-3 execution adapter implementation plan](./completed/2026-12-19-stage-6-execution-adapter-plan.md)
 - [S6-4 lifecycle and composition plan](./completed/2026-12-19-stage-6-lifecycle-plan.md)
+- [S6-5 features and remote implementation plan](./completed/2026-12-20-stage-6-features-remote-plan.md)
 - [Rebaseline closure and legacy cleanup (Stage 4.5)](./completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [AGENTS.md rebaseline and ADR schema governance](./completed/2026-12-08-agents-adr-governance-consolidation.md)
 - [Documentation rebaseline external audit: scope and execution plan](./completed/2026-12-08-documentation-rebaseline-external-audit.md)

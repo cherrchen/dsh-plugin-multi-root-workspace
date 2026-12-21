@@ -48,19 +48,14 @@ function suite(name, files, env = {}, minimum = 1, pattern) {
 }
 function gate() {
   const raw = join(dir, 'report.json')
-  const args = { test: ['test'], coverage: ['test:coverage'], exit: ['acceptance:stage-exit', '--stage', 'S6-5', '--json'] }[lane]
+  const args = { test: ['test'], coverage: ['test:coverage'] }[lane]
   console.log('pnpm', ...args)
   const run = spawnSync('cmd.exe', ['/d', '/c', 'pnpm', ...args], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-    env: lane === 'exit' ? process.env : { ...process.env, DSH_CI_VITEST_REPORT: raw },
+    env: { ...process.env, DSH_CI_VITEST_REPORT: raw },
   })
   const result = { exit: run.status, status: 'NOT_RUN' }
-  if (lane === 'exit' && run.stdout?.includes('{')) {
-    const report = JSON.parse(run.stdout.slice(run.stdout.indexOf('{')))
-    const { sharedLogic, runtimeObligations: { entries: _entries, ...runtime }, due, downstreamPending, certification } = report
-    Object.assign(result, { sharedLogic, runtime, due, downstreamPending, certification })
-    if (sharedLogic.assertions && runtime.tests) result.status = report.status
-  } else if (existsSync(raw)) {
+  if (existsSync(raw)) {
     const report = json(raw)
     Object.assign(result, counts(report.cases), { complete: report.complete, groups: report.identities,
       failures: report.cases.filter(c => c.state === 'failed').map(c => ({ file: c.file, name: c.name })) })

@@ -55,9 +55,9 @@ jobs:
       - name: Measured pnpm test:coverage
         if: "!cancelled() && steps.setup.outcome == 'success'"
         run: node scripts/ci/s65/run.mjs coverage
-      - name: Explicit S6-5 stage exit
+      - name: Regress the accepted S6-5 feature and remote suite
         if: "!cancelled() && steps.setup.outcome == 'success'"
-        run: node scripts/ci/s65/run.mjs exit
+        run: node scripts/ci/s65/regression.mjs > "$env:RUNNER_TEMP/evidence/regression.json"
       - name: Remove test broker
         if: always()
         run: ./scripts/windows-broker/install.ps1 -Uninstall
