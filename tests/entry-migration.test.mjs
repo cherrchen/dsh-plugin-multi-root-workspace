@@ -675,6 +675,21 @@ test('S6-4 exit rejects execution-only evidence in place of real Host verificati
 })
 
 
+test('S6-5 ties all ACC-REMOTE-019 sources to the three-surface runtime observation', () => {
+  const plan = stage.stagePlan.stages['S6-5']
+  const rows = migrationFile().mappings.filter(row => row.dueStage === 'S6-5' && row.caseId === 'ACC-REMOTE-019')
+  assert.equal(rows.length, 3)
+  const observation = plan.nativeObservations.find(row => row.relatedAssertion.caseId === 'ACC-REMOTE-019')
+  assert.match(observation.title, /^ACC-REMOTE-019 .*model .*panel .*logs/u)
+  const runtime = plan.runtimeObligations.find(row => row.id === observation.obligation)
+  assert.equal(runtime.testFile, observation.testFile)
+  assert.ok(runtime.testNames.includes(observation.title))
+  for (const row of rows) {
+    assert.equal(row.targetTestPath, observation.testFile)
+    assert.equal(row.targetTestName, observation.title)
+  }
+})
+
 test('S6-5 stage exit report requires 175 mappings, real runtime obligations and platform observations', () => {
   const report = {
     gate: 'acceptance:stage-exit', mode: 'explicit-stage-exit', stage: 'S6-5', current: 'S6-5',

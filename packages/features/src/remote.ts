@@ -542,6 +542,7 @@ export type RemoteFeatureOptions = Readonly<{
   manifest?: unknown
   localIo?: RemoteLocalIoPort
   toolRegistry?: RemoteToolRegistry
+  onToolFailure?: (event: Readonly<{ tool: RemoteToolName; code: RemoteErrorCode; message: string }>) => void
   scheduler?: FeatureScheduler
   nowMonoMs?: () => number
   clock?: () => number
@@ -3623,7 +3624,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     })
   }
 
-  const invokeToolInternal = async (
+  const runTool = async (
     tool: string,
     raw: unknown,
     context: RemoteToolCallContext,
@@ -3643,6 +3644,18 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       return await remoteCopyInternal(parsed.value.value, origin.value, context.budget, context.signal)
     }
     return await remoteBashInternal(parsed.value.value, origin.value, context.budget, context.signal)
+  }
+
+  const invokeToolInternal = async (tool: string, raw: unknown, context: RemoteToolCallContext): Promise<Result<unknown>> => {
+    const result = await runTool(tool, raw, context)
+    if (options.onToolFailure && (tool === 'remote_copy' || tool === 'remote_bash')) {
+      const code = result.ok ? (isRecord(result.value) ? result.value.code : undefined) : result.error.code
+      if (isRemoteErrorCode(code) && code !== 'ok') {
+        // No args, transport errors, output, connection records or handles cross this boundary.
+        try { options.onToolFailure({ tool, code, message: REMOTE_ERROR_MESSAGES[code] }) } catch { /* observation only */ }
+      }
+    }
+    return result
   }
 
   const directRemoteCopy = async (input: RemoteCopyInput): Promise<Result<RemoteCopyResult>> => {

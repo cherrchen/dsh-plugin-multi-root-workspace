@@ -113,3 +113,5 @@ S6-5-PRE 完成后进入正式开发，不中途等待重复确认。全部实�
 2026-12-20 工作树已接入来宾扫描、文件、受限 Helper 和独立 Desktop 能力探测，补上旧代次拒绝与受信行覆盖测试。隔离 Windows 运行入口见[复验记录](../../reviews/2026-12-20-stage-6-features-remote-recheck.md)。等待原生 B/C、真实 SSH 与同提交 CI 证据，维持 S6-5 pending。
 
 2026-12-20 按[Windows 专项记录](../../reports/2026-12-20-stage-6-features-remote-windows-verification.md)关闭 B 本机部署与重载、未选择时挂载与主机密钥 I/O 守卫、Desktop 独立探测与 Web 隔离子项。新候选仍须复验重建测试、真实 B 远端与 WSL2 C、双向切换和旧代退役，补齐 Windows 全测、覆盖率、阶段退出与同提交 CI。S6-5 维持 BLOCKED。
+
+2026-12-21 [最终候选复审](../../reviews/2026-12-21-stage-6-features-remote-final-review.md)核实 e4a9bbe5 的同提交工程证据并发现三项 P1。整改将确认归属、工作区授权范围和 ACC-REMOTE-019 三处投影回归纳入阶段退出。原有子进程输出观察保留并关联 ACC-REMOTE-002 第 2 条断言。新候选需独立复核同提交三平台 JSON、Windows 专项和完整 CI，保持 pending。

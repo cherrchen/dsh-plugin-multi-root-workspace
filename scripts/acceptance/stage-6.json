@@ -2382,7 +2382,9 @@
             "testNames": [
               "routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state",
               "discovers real Git linked worktrees, registers one through the real Authority, and tracks sidecar ownership",
-              "mounts the real remote feature over a seeded file store and serves remote Files through the Host route"
+              "mounts the real remote feature over a seeded file store and serves remote Files through the Host route",
+              "binds trusted confirmation to the initiating contribution and persists only workspace-scoped grants",
+              "ACC-REMOTE-019 excludes transport secrets from model tool messages, Host panel projections and failure logs"
             ],
             "requires": [
               "platform-fs",
@@ -2550,6 +2552,21 @@
             }
           },
           {
+            "obligation": "VOR-16",
+            "platforms": [
+              "linux",
+              "darwin",
+              "win32"
+            ],
+            "title": "ACC-REMOTE-019 excludes transport secrets from model tool messages, Host panel projections and failure logs",
+            "testFile": "tests/integration/features-composition.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-REMOTE-019",
+              "ordinal": 1,
+              "sha256": "45cb60575dc5cdbd2875c1dbab94a4160cb65e8abb2c4e462b6f6edd22106fe7"
+            }
+          },
+          {
             "obligation": "S6-5-REMOTE",
             "platforms": [
               "linux",
@@ -2559,9 +2576,9 @@
             "title": "runs a real child process through spawnBound and captures exit output bounded",
             "testFile": "tests/integration/features-remote.integration.spec.ts",
             "relatedAssertion": {
-              "caseId": "ACC-REMOTE-019",
-              "ordinal": 1,
-              "sha256": "45cb60575dc5cdbd2875c1dbab94a4160cb65e8abb2c4e462b6f6edd22106fe7"
+              "caseId": "ACC-REMOTE-002",
+              "ordinal": 2,
+              "sha256": "21c2ea590613ea79cd99b4b290897a0b3dad295202c1956dd27831ff77a1d6a2"
             }
           }
         ],

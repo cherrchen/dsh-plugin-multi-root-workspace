@@ -9,6 +9,7 @@
  * and route a strict panel endpoint to this composition.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { join, win32 } from 'node:path'
@@ -198,6 +199,7 @@ export type FeatureRemoteOptions = Readonly<{
   hostKeys?: RemoteHostKeyPort
   localIo?: RemoteRemoteLocalIoPort
   toolRegistry?: RemoteToolRegistry
+  onToolFailure?: import('@dsh-plugin-multi-root-workspace/features/remote').RemoteFeatureOptions['onToolFailure']
   confirmBinding?: (origin: OriginRef, plan: Plan, record: RemoteGrantRecord, budget: Budget) => Promise<boolean | 'confirmed' | 'rejected' | 'expired'>
   confirmTtlMs?: number
   openHelper?: import('./feature-adapters.ts').OpenSshTransportOptions['openHelper']
@@ -271,7 +273,13 @@ type RouteContext = Readonly<{
   context: HostRequestContext
 }>
 
+type ConfirmationOwner = Readonly<{
+  bridge: import('../bootstrap.ts').ManagedHostBridge
+  available(): boolean
+}>
+
 type PendingBindConfirmation = Readonly<{
+  owner: ConfirmationOwner
   planId: Id
   origin: OriginRef
   planDigest: string
@@ -405,7 +413,7 @@ export async function createFeatureComposition(
   let disposedPromise: Promise<void> | undefined
   const release = options.release
   const dataDirectory = options.dataDirectory
-  const hostConfirmers: Array<(request: HostPlanConfirmationRequest) => Promise<Result<HostPlanConfirmationOutcome>>> = []
+  const confirmationOwner = new AsyncLocalStorage<ConfirmationOwner>()
   const pendingBindConfirmations = new Map<Id, PendingBindConfirmation>()
   const nowFeatureMono = options.remote?.nowMonoMs ?? (() => performance.now())
   const originStillLive = (origin: OriginRef): boolean =>
@@ -414,6 +422,8 @@ export async function createFeatureComposition(
       session.id === origin.session && session.epoch === origin.epoch && session.live !== false)
 
   const waitForProtectedBindConfirmation = async (
+    owner: ConfirmationOwner,
+    request: HostPlanConfirmationRequest,
     origin: OriginRef,
     plan: Plan,
     expiresAtMonoMs: number,
@@ -440,6 +450,7 @@ export async function createFeatureComposition(
         else resolvePromise(fail('admission-denied', 'remote binding requires a trusted confirmation'))
       }
       const entry: PendingBindConfirmation = {
+        owner,
         planId: plan.id,
         origin: structuredClone(origin),
         planDigest: plan.digest,
@@ -452,7 +463,13 @@ export async function createFeatureComposition(
       timer = setTimeout(() => { finish('expired') }, delay)
       timer.unref?.()
       if (budget.signal.aborted) finish('cancelled')
-      else budget.signal.addEventListener('abort', onAbort, { once: true })
+      else {
+        budget.signal.addEventListener('abort', onAbort, { once: true })
+        void Promise.resolve().then(async () => {
+          if (!settled && owner.available()) await owner.bridge.presentRemoteBinding!(request)
+          else finish('cancelled')
+        }).catch(() => finish('rejected'))
+      }
     })
   }
 
@@ -711,9 +728,14 @@ export async function createFeatureComposition(
             ? fail('admission-changed', 'the remote binding origin session changed')
             : plan
         }
+        const owner = confirmationOwner.getStore()
+        const expiresAtMonoMs = record.state === 'registered'
+          ? nowFeatureMono() + Math.max(1, remoteOptions.confirmTtlMs ?? 60_000)
+          : Number.POSITIVE_INFINITY
+        const canSubmit = () => !disposed && !budget.signal.aborted && (!owner || owner.available())
+          && originStillLive(origin) && nowFeatureMono() < expiresAtMonoMs
         if (record.state === 'registered') {
-          const startedMono = nowFeatureMono()
-          const expiresAtMonoMs = startedMono + Math.max(1, remoteOptions.confirmTtlMs ?? 60_000)
+          if (!canSubmit()) return fail('admission-changed', 'the confirming Host is unavailable')
           if (remoteOptions.confirmBinding !== undefined) {
             let answer: boolean | 'confirmed' | 'rejected' | 'expired'
             try {
@@ -733,31 +755,32 @@ export async function createFeatureComposition(
               return fail('admission-denied', 'remote binding requires a trusted confirmation')
             }
           } else {
-            const provider = hostConfirmers[0]
-              ?? (typeof options.host.confirmFeaturePlan === 'function'
-                ? (request: HostPlanConfirmationRequest) => options.host.confirmFeaturePlan(request)
-                : undefined)
-            if (provider === undefined) {
-              const pending = await waitForProtectedBindConfirmation(origin, plan.value, expiresAtMonoMs, budget)
+            const request: HostPlanConfirmationRequest = {
+              kind: 'remote-bind',
+              sessionId: origin.session,
+              origin: structuredClone(origin),
+              planId: plan.value.id,
+              planDigest: plan.value.digest,
+              expiresAtMonoMs,
+              summary: [...plan.value.summary],
+              consequences: [
+                'replace the selected remote binding for this workspace',
+                'persist the listed actions for this workspace across sessions until revoked or invalidated',
+                'each session must still pass live authorization checks',
+              ],
+              details: remoteGrantConfirmationDetails(record),
+            }
+            const bridge = owner?.bridge
+            if (owner && bridge?.presentRemoteBinding && !bridge.confirmFeaturePlan) {
+              if (!bridge.interactionProvider) return fail('confirmation-required', 'a trusted user interaction is required')
+              const pending = await waitForProtectedBindConfirmation(owner, request, origin, plan.value, expiresAtMonoMs, budget)
               if (!pending.ok) return pending
             } else {
-              const request: HostPlanConfirmationRequest = {
-                kind: 'remote-bind',
-                sessionId: origin.session,
-                origin: structuredClone(origin),
-                planId: plan.value.id,
-                planDigest: plan.value.digest,
-                expiresAtMonoMs,
-                summary: [...plan.value.summary],
-                consequences: [
-                  'replace the selected remote binding for this workspace',
-                  'grant the listed remote actions only to the live session origin',
-                ],
-                details: remoteGrantConfirmationDetails(record),
-              }
               let outcome: Result<HostPlanConfirmationOutcome>
               try {
-                outcome = await provider(request)
+                outcome = bridge?.confirmFeaturePlan
+                  ? await bridge.confirmFeaturePlan(request)
+                  : await options.host.confirmFeaturePlan(request)
               } catch {
                 return fail('host-request-failed', 'the remote binding confirmation failed')
               }
@@ -770,7 +793,7 @@ export async function createFeatureComposition(
               }
             }
           }
-          if (!originStillLive(origin)) {
+          if (!canSubmit()) {
             return fail('admission-changed', 'the remote binding origin session changed during confirmation')
           }
           if (nowFeatureMono() >= expiresAtMonoMs) {
@@ -779,10 +802,10 @@ export async function createFeatureComposition(
         }
         const interaction = await authority.bindInteraction(plan.value.id, budget)
         if (!interaction.ok) return mapRemotePlanFailure(interaction.error)
-        if (!originStillLive(origin)) return fail('admission-changed', 'the remote binding origin session changed')
+        if (!canSubmit()) return fail('admission-changed', 'the remote binding origin session changed')
         const token = await authority.approve(plan.value.id, interaction.value, budget)
         if (!token.ok) return mapRemotePlanFailure(token.error)
-        if (!originStillLive(origin)) return fail('admission-changed', 'the remote binding origin session changed')
+        if (!canSubmit()) return fail('admission-changed', 'the remote binding origin session changed')
         const receipt = await authority.submit(plan.value.id, token.value, randomUUID() as Id, budget)
         if (!receipt.ok) return mapRemotePlanFailure(receipt.error)
         return ok(true)
@@ -793,6 +816,7 @@ export async function createFeatureComposition(
     gate,
     localIo: remoteLocalIo,
     toolRegistry,
+    ...(remoteOptions.onToolFailure ? { onToolFailure: remoteOptions.onToolFailure } : {}),
     ...(remoteOptions.manifest === undefined ? {} : { manifest: remoteOptions.manifest }),
     ...(remoteOptions.nowMonoMs === undefined ? {} : { nowMonoMs: remoteOptions.nowMonoMs }),
     ...(remoteOptions.newId === undefined ? {} : { newId: remoteOptions.newId }),
@@ -1624,7 +1648,7 @@ export async function createFeatureComposition(
           if (!route.ok) return route
           const planId = input.body.planId as Id
           const entry = pendingBindConfirmations.get(planId)
-          if (entry === undefined) {
+          if (entry === undefined || entry.owner !== confirmationOwner.getStore() || !entry.owner.available()) {
             return fail('admission-changed', 'there is no pending remote binding confirmation for this plan')
           }
           if (entry.expiresAtMonoMs <= nowFeatureMono()) {
@@ -1665,7 +1689,7 @@ export async function createFeatureComposition(
           if (!route.ok) return route
           const planId = input.body.planId as Id
           const entry = pendingBindConfirmations.get(planId)
-          if (entry === undefined) {
+          if (entry === undefined || entry.owner !== confirmationOwner.getStore() || !entry.owner.available()) {
             return fail('admission-changed', 'there is no pending remote binding confirmation for this plan')
           }
           if (entry.origin.session !== route.value.origin.session
@@ -1754,16 +1778,24 @@ export async function createFeatureComposition(
     kind: import('@dsh-plugin-multi-root-workspace/hosts/commands').HostKind = options.host.hostKind,
     bridge: import('../bootstrap.ts').ManagedHostBridge = {},
   ): HostContribution => {
-    if (typeof bridge.confirmFeaturePlan === 'function') hostConfirmers.push(bridge.confirmFeaturePlan)
+    const owner: ConfirmationOwner = { bridge, available: () => contribution.available && !disposed }
     const merged = {
       sessions: options.sessions,
       rootsView: options.rootsView,
       settingsState: () => currentSettings,
       ...bridge,
-      featureRequest,
-      protectedRequest,
+      featureRequest: (input: HostFeatureRequest) => confirmationOwner.run(owner, featureRequest, input),
+      protectedRequest: (input: HostProtectedSettingsInput) => confirmationOwner.run(owner, protectedRequest, input),
     }
-    return options.host.host(kind, merged)
+    const contribution = options.host.host(kind, merged)
+    const disposeContribution = contribution.dispose.bind(contribution)
+    contribution.dispose = async () => {
+      for (const entry of pendingBindConfirmations.values()) {
+        if (entry.owner === owner) entry.finish('cancelled')
+      }
+      await disposeContribution()
+    }
+    return contribution
   }
 
   const composition: FeatureComposition = {

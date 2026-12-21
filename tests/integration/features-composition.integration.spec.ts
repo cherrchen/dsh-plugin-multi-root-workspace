@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWindowsInitiatorPorts } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
-import { createWindowsInitiatorManager } from '@dsh-plugin-multi-root-workspace/features/remote'
+import { createWindowsInitiatorManager, type RemoteToolDefinition } from '@dsh-plugin-multi-root-workspace/features/remote'
 import { digestValue } from '../../packages/features/src/internal/contracts.ts'
 import { fail, ok, type Id, type Protection, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createStoreId, type ClassifiedRoot, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
@@ -18,7 +18,7 @@ import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-case
 import { createManagedHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { createFeatureComposition } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
-import type { HostContribution, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import type { HostContribution, HostPlanConfirmationRequest, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import { mountDshNativeWorld, startLifecycleAuthority, type DshNativeWorld, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
 import { testScope } from '../support/execution-fixtures.ts'
 import { asId } from '../support/application-memory.ts'
@@ -568,7 +568,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
   }, 45_000)
 
 
-  it('mounts the real remote feature over a seeded file store and serves remote Files through the Host route', async () => {
+  async function remoteFixture() {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-cr-')))
     cleanup.push(() => rmSync(base, { recursive: true, force: true }))
     const primary = join(base, 'primary')
@@ -634,7 +634,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
         user: 'alice',
         platform: 'linux' as const,
         hostKeyFingerprint: HOST_KEY,
-        credentialRef: 'cred-1',
+        credentialRef: 'cred-canary-ref',
         ...(generation === null ? {} : { initiator: { backend: 'windows-openssh', generation } }),
       }],
       hostKeys: [{ host: 'host-a.example', port: 22, type: 'ssh-ed25519', fingerprint: HOST_KEY, digest: hostKeyDigest }],
@@ -690,10 +690,18 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       if (target !== basePath && !target.startsWith(basePath + sep)) throw new Error('escaped remote root')
       return target
     }
+    const tools = new Map<string, RemoteToolDefinition>()
+    const logs: unknown[] = []
+    let diagnostic = ''
+    let failures = 0
     const transport = {
       async capabilities() { return ok({ read: true, write: true, list: true, publishNew: true, verifyDigest: true, exec: true, 'sftp-search-v1': true, 'sftp-download-v1': true, 'sftp-binary-v1': true }) },
       async pinHost() { return ok([{ type: 'ssh-ed25519', fingerprint: HOST_KEY }]) },
       async open(_endpoint: { path: string }) {
+        if (diagnostic) {
+          failures++
+          return fail('connection-lost', diagnostic)
+        }
         const id = `handle-${++handleSeq}`
         handles.set(id, remoteRoot)
         return ok({ handle: id as never, async dispose() {} })
@@ -738,9 +746,6 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       desiredMode: 'native', effectiveMode: 'native',
       values: { remoteEnvironments: true, remoteRiskConfirmed: true, remoteMode: 'personal' },
     })
-    let confirmOutcome: boolean | 'confirmed' | 'rejected' | 'expired' = false
-    let switchSessionDuringConfirm = false
-    let advanceClockDuringConfirm = false
     let nowMs = 1_000
     const created = await createFeatureComposition({
       host: managed,
@@ -751,22 +756,13 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       dataDirectory: featureData,
       remote: {
         ...(windowsDirectory === undefined ? {} : { windows: { directory: windowsDirectory, artifacts: { helper } } }),
-        confirmTtlMs: 100,
+        confirmTtlMs: 10_000,
         nowMonoMs: () => performance.now() + nowMs,
-        confirmBinding: async (origin, plan, record) => {
-          if (origin.session !== liveId || !plan.summary.includes('remote-bind') || record.rootId !== 'root-a') return false
-          if (switchSessionDuringConfirm) {
-            switchSessionDuringConfirm = false
-            liveSessions = [{ ...liveSession, epoch: asId('switched-session') }]
-            return 'confirmed'
-          }
-          if (advanceClockDuringConfirm) {
-            advanceClockDuringConfirm = false
-            nowMs += 1_000
-            return 'confirmed'
-          }
-          return confirmOutcome
+        toolRegistry: {
+          register(tool) { tools.set(tool.name, tool) },
+          unregister(name) { tools.delete(name) },
         },
+        onToolFailure(event) { logs.push(event) },
         manifest,
         transport,
         hostKeys,
@@ -786,7 +782,126 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       },
     })
     const composition = must(created)
-    const web = composition.host('web', { kernelTrusted: true })
+    const bind = { feature: 'remote', endpoint: 'remote.bind', sessionId: liveId,
+      body: { environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read', 'write'] } }
+    return { composition, auth, HOST_KEY, liveId, liveEpoch, liveSession, tools, logs, bind, remoteStoreDir, helperPath,
+      setDiagnostic(value: string) { diagnostic = value },
+      setSessions(value: HostSession[]) { liveSessions = value },
+      advanceClock() { nowMs += 20_000 },
+      failures: () => failures,
+      handlesOpened: () => handleSeq }
+  }
+
+  it('binds trusted confirmation to the initiating contribution and persists only workspace-scoped grants', async () => {
+    const { composition, auth, bind, liveId } = await remoteFixture()
+    const grants = async (origin = auth.origin) => must(await auth.facade.readRemoteGrants!(origin, auth.budget))
+    let foreignCalls = 0
+    const other = composition.host('web', {
+      kernelTrusted: true, interactionProvider: () => 'foreign' as never,
+      confirmFeaturePlan: async () => { foreignCalls++; return ok('confirmed' as const) },
+    })
+    const unavailable = composition.host('web', { kernelTrusted: true })
+    expect((await unavailable.feature(bind)).ok).toBe(false)
+    const closing = composition.host('web', {
+      kernelTrusted: true,
+      async confirmFeaturePlan() { await closing.dispose(); return ok('confirmed' as const) },
+    })
+    expect((await closing.feature(bind)).ok).toBe(false)
+    expect(await grants()).toEqual([])
+    const abandoned = Promise.withResolvers<HostPlanConfirmationRequest>()
+    const closed = composition.host('web', {
+      kernelTrusted: true, interactionProvider: () => 'trusted-interaction' as never,
+      async presentRemoteBinding(request) { abandoned.resolve(request) },
+    })
+    const cancelled = closed.feature(bind)
+    const stale = await abandoned.promise
+    await closed.dispose()
+    expect((await cancelled).ok).toBe(false)
+    expect((await other.protectedRequest({ op: 'remote.bind.confirm', sessionId: liveId, body: { planId: stale.planId } })).ok).toBe(false)
+    expect(await grants()).toEqual([])
+    const pending = Promise.withResolvers<HostPlanConfirmationRequest>()
+    const initiator = composition.host('web', {
+      kernelTrusted: true, interactionProvider: () => 'trusted-interaction' as never,
+      async presentRemoteBinding(plan) { pending.resolve(plan) },
+    })
+    const result = initiator.feature(bind)
+    const plan = await pending.promise
+    expect(plan.consequences.join(' ')).toContain('across sessions until revoked or invalidated')
+    expect(plan.details).toMatchObject({ workspace: auth.key, actions: ['read', 'write'] })
+    const confirm = { op: 'remote.bind.confirm', sessionId: liveId, body: { planId: plan.planId, planDigest: plan.planDigest, confirmed: true } }
+    expect((await other.protectedRequest(confirm)).ok).toBe(false)
+    expect((await other.protectedRequest({ op: 'remote.bind.cancel', sessionId: liveId, body: { planId: plan.planId } })).ok).toBe(false)
+    expect(await grants()).toEqual([])
+    must(await initiator.protectedRequest(confirm))
+    must(await result)
+    expect((await initiator.protectedRequest(confirm)).ok).toBe(false)
+    expect(foreignCalls).toBe(0)
+    const peer = { ...auth.origin, session: asId('same-workspace'), epoch: asId('peer-epoch') }
+    const distinct = { ...peer, session: asId('another-workspace'), key: { ...auth.key, primarySpelling: auth.key.primarySpelling + '-other' } }
+    must(await auth.facade.bindOrigin(peer, auth.budget))
+    must(await auth.facade.bindOrigin(distinct, auth.budget))
+    expect(await grants(peer)).toMatchObject([{ state: 'registered' }])
+    expect(await grants(distinct)).toEqual([])
+    must(await initiator.feature({ ...bind, endpoint: 'remote.revoke', body: { environmentId: 'env-a', rootId: 'root-a' } }))
+    expect(await grants(peer)).toMatchObject([{ state: 'revoked' }])
+    await composition.dispose()
+  }, 45_000)
+
+  it('ACC-REMOTE-019 excludes transport secrets from model tool messages, Host panel projections and failure logs', async () => {
+    const { composition, auth, bind, tools, logs, failures, setDiagnostic } = await remoteFixture()
+    const web = composition.host('web', { kernelTrusted: true, confirmFeaturePlan: async () => ok('confirmed' as const) })
+    must(await web.feature(bind))
+    const markers = ['cred-canary-ref', 'private-key-canary', 'socket-ticket-canary', 'raw-ssh-canary']
+    setDiagnostic(markers.join(' '))
+    const tool = tools.get('remote_copy')!
+    const input = {
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'remote.txt' },
+      to: { environmentId: 'local', rootId: 'primary', relativePath: 'out.txt' },
+    }
+    const result = await tool.execute(input, { origin: auth.origin, budget: auth.budget })
+    const model = { tools: [...tools.values()], messages: [{ role: 'tool', content: result }] }
+    const panel = await Promise.all(['remote.status', 'remote.list'].map(async endpoint =>
+      must(await web.feature({ feature: 'remote', endpoint, sessionId: bind.sessionId })).value))
+    expect(panel[1]).toMatchObject([{ environmentId: 'env-a', rootId: 'root-a' }])
+    const failure = must(await web.feature({
+      feature: 'remote', endpoint: 'remote.invokeTool', sessionId: bind.sessionId, body: { tool: tool.name, input },
+    }))
+    panel.push(failure.value)
+    expect(failure.value).toMatchObject({ status: 'denied', code: 'connection-failed' })
+    expect(failures()).toBe(2)
+    expect(result).toMatchObject({ ok: true, value: { status: 'denied', code: 'connection-failed' } })
+    const event = { tool: 'remote_copy', code: 'connection-failed', message: 'the remote connection failed' }
+    expect(logs).toEqual([event, event])
+    for (const surface of [model, panel, logs]) {
+      const text = JSON.stringify(surface)
+      for (const marker of markers) expect(text).not.toContain(marker)
+      expect(text).not.toContain('credentialRef')
+    }
+    await composition.dispose()
+  }, 45_000)
+
+  it('mounts the real remote feature over a seeded file store and serves remote Files through the Host route', async () => {
+    const { composition, auth, HOST_KEY, liveId, liveEpoch, liveSession, remoteStoreDir, helperPath, setSessions, advanceClock, handlesOpened } = await remoteFixture()
+    let confirmOutcome: 'confirmed' | 'rejected' | 'expired' = 'rejected'
+    let switchSessionDuringConfirm = false
+    let advanceClockDuringConfirm = false
+    const web = composition.host('web', {
+      kernelTrusted: true,
+      confirmFeaturePlan: async plan => {
+        if (plan.sessionId !== liveId || !plan.summary.includes('remote-bind') || plan.details?.rootId !== 'root-a') return ok('rejected' as const)
+        if (switchSessionDuringConfirm) {
+          switchSessionDuringConfirm = false
+          setSessions([{ ...liveSession, epoch: asId('switched-session') }])
+          return ok('confirmed' as const)
+        }
+        if (advanceClockDuringConfirm) {
+          advanceClockDuringConfirm = false
+          advanceClock()
+          return ok('confirmed' as const)
+        }
+        return ok(confirmOutcome)
+      },
+    })
     const call = async (featureName: 'remote' | 'files', endpoint: string, body?: unknown): Promise<Result<unknown>> => {
       const result = await web.feature({ feature: featureName, endpoint, sessionId: liveId, ...(body === undefined ? {} : { body }) })
       return result.ok ? ok(result.value.value) : result
@@ -818,14 +933,12 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     expect(expiredBind.ok).toBe(false)
     if (!expiredBind.ok) expect(expiredBind.error.code).toBe('admission-changed')
     confirmOutcome = 'confirmed'
-    nowMs = 1_000
     advanceClockDuringConfirm = true
     const deadlineBind = await call('remote', 'remote.bind', {
       environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
     })
     expect(deadlineBind.ok).toBe(false)
     if (!deadlineBind.ok) expect(deadlineBind.error.code).toBe('admission-changed')
-    nowMs = 1_000
     switchSessionDuringConfirm = true
     const switchedBind = await call('remote', 'remote.bind', {
       environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read'],
@@ -833,7 +946,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     expect(switchedBind.ok).toBe(false)
     if (!switchedBind.ok) expect(['session-stale', 'admission-changed']).toContain(switchedBind.error.code)
     expect(must(await auth.facade.readRemoteGrants!(auth.origin, auth.budget))).toEqual([])
-    liveSessions = [liveSession]
+    setSessions([liveSession])
     const bound = await call('remote', 'remote.bind', {
       environmentId: 'env-a', rootId: 'root-a', path: '/srv/root',
       actions: ['read', 'write'],
@@ -880,9 +993,9 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     expect(must(await auth.facade.readRemoteGrants!(origin, auth.budget))).toMatchObject([{ state: 'registered' }])
     if (process.platform === 'win32') {
       writeFileSync(helperPath, 'changed')
-      const before = handleSeq
+      const before = handlesOpened()
       expect((await call('files', 'files.remote.list', { environmentId: 'env-a', rootId: 'root-a' })).ok).toBe(false)
-      expect(handleSeq).toBe(before)
+      expect(handlesOpened()).toBe(before)
       expect(await web.protectedRequest({
         op: 'remote.manage',
         body: { op: 'hostKey.scan', request: { host: 'host-a.example', port: 22 } },

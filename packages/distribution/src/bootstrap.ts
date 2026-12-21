@@ -438,6 +438,8 @@ export type ManagedHostBridge = Readonly<{
   featureRequest?: HostControlPort['featureRequest']
   /** Trusted Settings-only surface; never reachable through panel envelopes. */
   protectedRequest?: HostControlPort['protectedRequest']
+  /** Show a pending plan for completion via the same contribution’s protected Settings port. */
+  presentRemoteBinding?: (request: HostPlanConfirmationRequest) => Promise<void>
   /** Trusted user plan confirmation channel supplied by the DSH Host UI. */
   confirmFeaturePlan?: (request: HostPlanConfirmationRequest) => Promise<Result<HostPlanConfirmationOutcome>>
 }>
