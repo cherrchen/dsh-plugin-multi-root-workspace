@@ -1276,6 +1276,33 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
 }
 
 export {
+  CERTIFICATION_ARTIFACTS,
+  CERTIFICATION_SCHEMA,
+  CertificationError,
+  assessCertificationCoverage,
+  certificationDigest,
+  createCertificationRecord,
+  sealCertificationRecord,
+  verifyCertificationRecord,
+  type CertificationArchive,
+  type CertificationArtifact,
+  type CertificationArtifactName,
+  type CertificationBuild,
+  type CertificationCheck,
+  type CertificationCheckKind,
+  type CertificationEnvironment,
+  type CertificationHost,
+  type CertificationMode,
+  type CertificationPlatform,
+  type CertificationRecord,
+  type CertificationRecordInput,
+  type CertificationStatus,
+  type CertificationTarget,
+  type CertificationVerdict,
+  type CertificationVerificationOptions,
+} from './internal/certification.ts'
+
+export {
   createFeatureComposition,
   type FeatureComposition,
   type FeatureCompositionOptions,

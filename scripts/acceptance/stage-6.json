@@ -2618,7 +2618,193 @@
           "S6-3",
           "S6-4",
           "S6-5"
-        ]
+        ],
+        "dueAssertions": [
+          {
+            "caseId": "ACC-ART-012",
+            "ordinal": 3,
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/internal/certification.ts",
+            "testName": "creates and verifies an immutable sealed record only for an exact identity",
+            "assertionSha256": "b1d63fa2496c09b9a37ea5579c3ebd73230609da8060847ac35331cc5b2bbed3"
+          },
+          {
+            "caseId": "ACC-ENG-011",
+            "ordinal": 2,
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/internal/certification.ts",
+            "testName": "assesses coverage only for exact target axes and never extrapolates across versions, artifacts, platforms or modes",
+            "assertionSha256": "33658e634d5523f3e62347d8064a8e4c6d3e25aa7eb7d2959f0e1a27a55e8678"
+          },
+          {
+            "caseId": "ACC-ENG-015",
+            "ordinal": 3,
+            "scope": "shared-logic",
+            "entry": "packages/distribution/src/internal/certification.ts",
+            "testName": "keeps TUI source mapping unverified and never promotes it to certified capability evidence",
+            "assertionSha256": "831abd5c98051a7cf145696d9ae672de487d9e68d1e4e6417e2687c07d09eb64"
+          }
+        ],
+        "requiredEntries": [
+          [
+            "packages/distribution/src/internal/certification.ts",
+            "tests/engineering/certification.spec.ts"
+          ],
+          [
+            "scripts/lib/artifact-parity.mjs",
+            "tests/engineering/artifact-parity.spec.ts"
+          ],
+          [
+            "scripts/lib/capability-catalog.mjs",
+            "tests/engineering/capability-catalog.spec.ts"
+          ],
+          [
+            "packages/distribution/src/bootstrap.ts",
+            "tests/integration/lifecycle-hosts.integration.spec.ts"
+          ],
+          [
+            "src/roots.ts",
+            "tests/roots.spec.ts"
+          ]
+        ],
+        "runtimeObligations": [
+          {
+            "id": "S6-6-ARTIFACT-PARITY",
+            "area": "双制品打包与 packed 消费",
+            "description": "验证双制品归一比较、混装/重复/符号链接拒绝及 packed 导出边界",
+            "testFile": "tests/engineering/artifact-parity.spec.ts",
+            "testNames": [
+              "accepts a pair whose only differences are the three allowed members",
+              "accepts a single clean installation and rejects mixed, duplicate and symlinked installs"
+            ],
+            "requires": [
+              "platform-fs"
+            ]
+          },
+          {
+            "id": "S6-6-HOST-SURFACES",
+            "area": "Host 与功能组合",
+            "description": "验证 Files/Context/Review/OPS/Remote 通过真实 Host 组合面可达并重验生命周期",
+            "testFile": "tests/integration/features-composition.integration.spec.ts",
+            "testNames": [
+              "routes Files, Context, Review, OPS and Remote through live Host surfaces and revalidates lifecycle state"
+            ],
+            "requires": [
+              "platform-fs",
+              "real-process",
+              "sqlite"
+            ]
+          },
+          {
+            "id": "S6-6-CONTEXT",
+            "area": "Host 状态与生命周期",
+            "description": "验证 Web/Desktop/TUI 共享 Session 身份、保护与生命周期状态",
+            "testFile": "tests/integration/lifecycle-hosts.integration.spec.ts",
+            "testNames": [
+              "correlates Web Desktop and TUI state with live Session identity and effective protection"
+            ],
+            "requires": [
+              "platform-fs",
+              "real-process",
+              "sqlite"
+            ]
+          },
+          {
+            "id": "S6-6-LIFECYCLE",
+            "area": "升级、退役、重装与回滚",
+            "description": "验证窗口退出/HMR/卸载分离、反向清理、失败可见及重装 inert 不恢复旧授权",
+            "testFile": "tests/integration/lifecycle-retirement.integration.spec.ts",
+            "testNames": [
+              "separates window exit and HMR from explicit uninstall and verifies reverse cleanup",
+              "reinstalls inertly without prior grants, proxies, overlays or terminal ownership"
+            ],
+            "requires": [
+              "platform-fs",
+              "real-process",
+              "sqlite"
+            ]
+          },
+          {
+            "id": "S6-6-UPGRADE",
+            "area": "Store 回滚与 stale 计划拒绝",
+            "description": "验证 rolled-back Store 高水位拒绝与旧代次计划失效返回 authority-changed",
+            "testFile": "tests/integration/authority-owner.spec.ts",
+            "testNames": [
+              "refuses to open or write a rolled-back Store whose identity high-water mark is ahead",
+              "fences stale plans of a previous generation and returns authority-changed for old requests"
+            ],
+            "requires": [
+              "platform-fs",
+              "sqlite"
+            ]
+          }
+        ],
+        "nativeObservations": [
+          {
+            "obligation": "S6-6-CONTEXT",
+            "platforms": [
+              "linux"
+            ],
+            "title": "correlates Web Desktop and TUI state with live Session identity and effective protection",
+            "testFile": "tests/integration/lifecycle-hosts.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-HOST-001",
+              "ordinal": 1,
+              "assertionSha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
+            }
+          },
+          {
+            "obligation": "S6-6-CONTEXT",
+            "platforms": [
+              "darwin"
+            ],
+            "title": "correlates Web Desktop and TUI state with live Session identity and effective protection",
+            "testFile": "tests/integration/lifecycle-hosts.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-HOST-001",
+              "ordinal": 1,
+              "assertionSha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
+            }
+          },
+          {
+            "obligation": "S6-6-CONTEXT",
+            "platforms": [
+              "win32"
+            ],
+            "title": "correlates Web Desktop and TUI state with live Session identity and effective protection",
+            "testFile": "tests/integration/lifecycle-hosts.integration.spec.ts",
+            "relatedAssertion": {
+              "caseId": "ACC-HOST-001",
+              "ordinal": 1,
+              "assertionSha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
+            }
+          }
+        ],
+        "evidenceRequirements": {
+          "verificationClasses": [
+            "shared-logic",
+            "authority-runtime",
+            "execution-runtime",
+            "host-runtime",
+            "artifact-runtime"
+          ],
+          "requires": [
+            "platform-fs",
+            "real-process",
+            "sqlite"
+          ],
+          "requiredEvidence": [
+            "identity",
+            "environment",
+            "observation",
+            "negative-path",
+            "retention",
+            "reproduction",
+            "artifact"
+          ],
+          "outputStatus": "NOT_RUN",
+          "certification": false
+        }
       }
     }
   },

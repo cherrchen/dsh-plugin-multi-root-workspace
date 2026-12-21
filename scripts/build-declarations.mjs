@@ -48,6 +48,14 @@ for (const file of declarations(TYPES)) {
   if (!candidates.some(existsSync)) rmSync(file, { force: true })
 }
 
+// The host program consumes the built declarations of the private workspace
+// packages through path aliases, so emit them before checking root sources.
+const workspace = await runCommand(process.execPath, [join(REPO_ROOT, 'scripts', 'build-workspace.mjs')], {
+  cwd: REPO_ROOT,
+  timeoutMs: resolveResourcePolicy().timeoutMs,
+})
+if (workspace.code !== 0) process.exit(workspace.code)
+
 for (const project of ['tsconfig.host.json', 'tsconfig.client.json']) {
   console.log(`[build:types] ${project}`)
   const result = await runCommand(process.execPath, [TSC, '-p', project, '--pretty', 'false'], {

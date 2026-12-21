@@ -16,6 +16,7 @@
  */
 
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { defineConfig, type UserConfig } from 'tsdown'
 
 const PACKAGE_NAME = '@dsh-electron/dsh-plugin-multi-root-workspace'
@@ -54,8 +55,52 @@ const CLIENT_EXTERNALS = new Set([
   '@deepseek-ai/dsh-client-ui-primitives',
 ])
 
+// Bundle the private workspace packages into the root host entries. They are
+// not published independently, so the installed artifact must be self-contained.
+const workspaceSource = (path: string): string => fileURLToPath(new URL(path, import.meta.url))
+const workspaceAliases: Record<string, string> = {
+  '@dsh-plugin-multi-root-workspace/domain': workspaceSource('packages/domain/src/index.ts'),
+  '@dsh-plugin-multi-root-workspace/application/ports': workspaceSource('packages/application/src/ports.ts'),
+  '@dsh-plugin-multi-root-workspace/application/use-cases': workspaceSource('packages/application/src/use-cases.ts'),
+  '@dsh-plugin-multi-root-workspace/application/views': workspaceSource('packages/application/src/views.ts'),
+  '@dsh-plugin-multi-root-workspace/authority/owner': workspaceSource('packages/authority/src/owner.ts'),
+  '@dsh-plugin-multi-root-workspace/authority/follower': workspaceSource('packages/authority/src/follower.ts'),
+  '@dsh-plugin-multi-root-workspace/execution/native': workspaceSource('packages/execution/src/native.ts'),
+  '@dsh-plugin-multi-root-workspace/execution/enhanced': workspaceSource('packages/execution/src/enhanced.ts'),
+  '@dsh-plugin-multi-root-workspace/execution/runtime': workspaceSource('packages/execution/src/runtime.ts'),
+  '@dsh-plugin-multi-root-workspace/features/files': workspaceSource('packages/features/src/files.ts'),
+  '@dsh-plugin-multi-root-workspace/features/context': workspaceSource('packages/features/src/context.ts'),
+  '@dsh-plugin-multi-root-workspace/features/worktrees': workspaceSource('packages/features/src/worktrees.ts'),
+  '@dsh-plugin-multi-root-workspace/features/review': workspaceSource('packages/features/src/review.ts'),
+  '@dsh-plugin-multi-root-workspace/features/ops': workspaceSource('packages/features/src/ops.ts'),
+  '@dsh-plugin-multi-root-workspace/features/remote': workspaceSource('packages/features/src/remote.ts'),
+  '@dsh-plugin-multi-root-workspace/adapters/sqlite': workspaceSource('packages/adapters/src/sqlite.ts'),
+  '@dsh-plugin-multi-root-workspace/adapters/platform': workspaceSource('packages/adapters/src/platform.ts'),
+  '@dsh-plugin-multi-root-workspace/adapters/ipc': workspaceSource('packages/adapters/src/ipc.ts'),
+  '@dsh-plugin-multi-root-workspace/adapters/dsh': workspaceSource('packages/adapters/src/dsh.ts'),
+  '@dsh-plugin-multi-root-workspace/adapters/git': workspaceSource('packages/adapters/src/git.ts'),
+  '@dsh-plugin-multi-root-workspace/adapters/ssh': workspaceSource('packages/adapters/src/ssh.ts'),
+  '@dsh-plugin-multi-root-workspace/hosts/web': workspaceSource('packages/hosts/src/web.ts'),
+  '@dsh-plugin-multi-root-workspace/hosts/desktop': workspaceSource('packages/hosts/src/desktop.ts'),
+  '@dsh-plugin-multi-root-workspace/hosts/tui': workspaceSource('packages/hosts/src/tui.ts'),
+  '@dsh-plugin-multi-root-workspace/hosts/commands': workspaceSource('packages/hosts/src/commands.ts'),
+  '@dsh-plugin-multi-root-workspace/hosts/settings': workspaceSource('packages/hosts/src/settings.ts'),
+  '@dsh-plugin-multi-root-workspace/distribution/bootstrap': workspaceSource('packages/distribution/src/bootstrap.ts'),
+  '@dsh-plugin-multi-root-workspace/distribution/launcher': workspaceSource('packages/distribution/src/launcher.ts'),
+  '@dsh-plugin-multi-root-workspace/distribution/client': workspaceSource('packages/distribution/src/client.ts'),
+}
+
+const workspaceResolver = {
+  name: 'workspace-source-resolver',
+  resolveId(source: string): string | undefined {
+    return workspaceAliases[source]
+  },
+}
+
 const hostConfig: UserConfig = {
   name: PACKAGE_NAME,
+  alias: workspaceAliases,
+  plugins: [workspaceResolver],
   entry: {
     'auto-review': 'src/auto-review/entry.ts',
     'auto-review-legacy': 'src/auto-review/legacy/fork.ts',
@@ -81,7 +126,9 @@ const hostConfig: UserConfig = {
     'install-ssh-deps': 'src/remote/install-ssh-deps.ts',
     'wsl-deployment': 'src/remote/initiator/wsl-deployment.ts',
   },
-  tsconfig: 'tsconfig.host.json',
+  // Workspace aliases below resolve private package sources; do not let the
+  // host typecheck paths redirect the bundler to declaration-only files.
+  tsconfig: false,
   outDir: 'lib',
   format: 'esm',
   platform: 'node',
@@ -112,7 +159,8 @@ const clientConfig: UserConfig = {
   target: 'es2024',
   fixedExtension: false,
   dts: false,
-  sourcemap: true,
+  // distribution-v1 forbids shipping sourcemaps in production artifacts.
+  sourcemap: false,
   clean: false,
   deps: {
     neverBundle: (specifier: string) => CLIENT_EXTERNALS.has(specifier),

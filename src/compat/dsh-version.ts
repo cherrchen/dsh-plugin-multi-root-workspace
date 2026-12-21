@@ -24,6 +24,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { classifyInstallationVersions } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 
 /**
  * The releases this plugin is verified against, as EXACT version strings.
@@ -384,24 +385,28 @@ export function classifyInstallation(readVersion: VersionReader = readInstalledV
     version: readVersion(name),
     required: (REQUIRED_CORE_PACKAGES as readonly string[]).includes(name),
   }))
+  const classification = classifyInstallationVersions({
+    versions: Object.fromEntries(packages.map(entry => [entry.name, entry.version])),
+    required: REQUIRED_CORE_PACKAGES,
+    optional: OPTIONAL_CORE_PACKAGES,
+    allowlist: SUPPORTED_DSH_RELEASES,
+  })
 
-  const missing = packages.filter(entry => entry.required && entry.version === undefined)
-  if (missing.length > 0) {
-    return report('incomplete', undefined, packages, [
-      'multi-root workspace: required DSH packages are not installed.',
-      '',
-      ...missing.map(entry => `  missing: ${entry.name}`),
-    ])
+  if (classification.verdict === 'incomplete') {
+    const missing = packages.filter(entry => entry.required && entry.version === undefined)
+    if (missing.length > 0) {
+      return report('incomplete', undefined, packages, [
+        'multi-root workspace: required DSH packages are not installed.',
+        '',
+        ...missing.map(entry => `  missing: ${entry.name}`),
+      ])
+    }
+    return report('incomplete', undefined, packages, ['multi-root workspace: no DSH package could be inspected.'])
   }
 
   const releases = [...new Set(packages.flatMap(entry => (entry.version === undefined ? [] : [entry.version])))].sort()
-  const [release, ...extra] = releases
-  if (release === undefined) {
-    // Unreachable while REQUIRED_CORE_PACKAGES is non-empty: the missing check
-    // above already returned. Kept so the type narrows without a cast.
-    return report('incomplete', undefined, packages, ['multi-root workspace: no DSH package could be inspected.'])
-  }
-  if (extra.length > 0) {
+  const release = classification.release
+  if (classification.verdict === 'mixed') {
     return report('mixed', undefined, packages, [
       'multi-root workspace: this installation mixes several DSH releases.',
       '',
@@ -413,7 +418,7 @@ export function classifyInstallation(readVersion: VersionReader = readInstalledV
       `  releases found: ${releases.join(', ')}`,
     ])
   }
-  if (!(SUPPORTED_DSH_RELEASES as readonly string[]).includes(release)) {
+  if (classification.verdict === 'unsupported') {
     return report('unsupported', release, packages, [
       `multi-root workspace: DSH ${release} is not a supported release.`,
       '',

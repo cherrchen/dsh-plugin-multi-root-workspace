@@ -1924,24 +1924,42 @@
       "script": "ci/s65/regression.mjs",
       "class": "ci",
       "level": "heavy",
-      "dependsOn": ["workspace:build"],
-      "outputs": ["accepted S6-5 shared and native regression results"],
-      "sideEffects": ["temporary filesystem, process, Git, SQLite and SSH fixtures"],
+      "dependsOn": [
+        "workspace:build"
+      ],
+      "outputs": [
+        "accepted S6-5 shared and native regression results"
+      ],
+      "sideEffects": [
+        "temporary filesystem, process, Git, SQLite and SSH fixtures"
+      ],
       "measurement": "ci-s65-regression",
       "defaultAcceptance": true,
-      "platforms": ["linux", "macos", "windows"]
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
     },
     {
       "id": "ci:s65-windows",
       "script": "ci/s65/run.mjs",
       "class": "ci",
       "level": "exclusive",
-      "dependsOn": ["workspace:build"],
-      "outputs": ["redacted Windows S6-5 job evidence"],
-      "sideEffects": ["isolated runner volumes, broker, VM, WSL2 and temporary SSH fixtures"],
+      "dependsOn": [
+        "workspace:build"
+      ],
+      "outputs": [
+        "redacted Windows S6-5 job evidence"
+      ],
+      "sideEffects": [
+        "isolated runner volumes, broker, VM, WSL2 and temporary SSH fixtures"
+      ],
       "measurement": "ci-s65-windows",
       "defaultAcceptance": false,
-      "platforms": ["windows"]
+      "platforms": [
+        "windows"
+      ]
     },
     {
       "id": "ci:authority-runtime",
@@ -1994,6 +2012,160 @@
       "sideEffects": [],
       "measurement": "ci-plan",
       "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "build:artifacts",
+      "command": "build:artifacts",
+      "class": "build",
+      "level": "heavy",
+      "entry": "scripts/build-artifacts.mjs",
+      "dependsOn": [
+        "build"
+      ],
+      "outputs": [
+        ".engineering/artifacts/dual/",
+        "dual artifact manifest"
+      ],
+      "sideEffects": [
+        "temporary staging directories"
+      ],
+      "measurement": "build-incremental",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "check:artifact-parity",
+      "command": "check:artifact-parity",
+      "class": "pack",
+      "level": "standard",
+      "entry": "scripts/check-artifact-parity.mjs",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        "artifact parity diagnostics"
+      ],
+      "sideEffects": [
+        "temporary consumer extraction"
+      ],
+      "measurement": "packed-types",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "smoke:packed:dual",
+      "command": "smoke:packed:dual",
+      "class": "smoke",
+      "level": "heavy",
+      "entry": "scripts/smoke-packed-dual.mjs",
+      "dependsOn": [
+        "check:artifact-parity"
+      ],
+      "outputs": [
+        "dual packed consumption evidence"
+      ],
+      "sideEffects": [
+        "isolated consumer extraction and peer symlinks"
+      ],
+      "measurement": "smoke-packed",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "capabilities:check",
+      "command": "capabilities:check",
+      "class": "verification",
+      "level": "standard",
+      "entry": "scripts/check-capabilities.mjs",
+      "dependsOn": [
+        "workspace:build"
+      ],
+      "outputs": [
+        "capability registry six-gate results"
+      ],
+      "sideEffects": [],
+      "measurement": "imports",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "certification:run",
+      "command": "certification:run",
+      "class": "verification",
+      "level": "standard",
+      "entry": "scripts/run-certification.mjs",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        ".engineering/certification/"
+      ],
+      "sideEffects": [
+        "isolated artifact checks and bounded child processes"
+      ],
+      "measurement": "test-group",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "certification:check",
+      "command": "certification:check",
+      "class": "verification",
+      "level": "lightweight",
+      "entry": "scripts/check-certification.mjs",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        "certification coverage diagnostics"
+      ],
+      "sideEffects": [],
+      "measurement": "imports",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:s66-evidence",
+      "command": "ci:s66-evidence",
+      "class": "ci",
+      "level": "lightweight",
+      "entry": "node scripts/ci/verify-s66-evidence.mjs <dir>",
+      "dependsOn": [],
+      "outputs": [
+        "S6-6 same-commit evidence diagnostics"
+      ],
+      "sideEffects": [],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": true,
       "platforms": [
         "linux",
         "macos",

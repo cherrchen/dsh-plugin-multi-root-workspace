@@ -275,8 +275,104 @@ jobs:
   authority:
     uses: ./.github/workflows/authority-runtime.yml
 
+  s66:
+    name: s66 distribution certification (${{ matrix.platform }})
+    needs: releases
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: darwin
+            os: macos-latest
+            platform: darwin
+          - id: linux
+            os: ubuntu-latest
+            platform: linux
+          - id: win32
+            os: windows-latest
+            platform: win32
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: 'true'
+      FORCE_COLOR: '0'
+      TERM: dumb
+      DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+      DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - if: runner.os == 'Linux'
+        name: Install the bwrap kernel runner
+        timeout-minutes: 5
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - if: runner.os == 'Linux'
+        name: Prepare native ext4 Authority fixture volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(mktemp)
+          volume=$(mktemp -d /tmp/m.XXXXXX)
+          truncate -s 512M "$image"
+          mkfs.ext4 -q "$image"
+          sudo mount -o loop,nodev,nosuid "$image" "$volume"
+          sudo chown "$(id -u):$(id -g)" "$volume"
+          echo "DSH_AUTHORITY_FIXTURE_ROOT=$volume" >> "$GITHUB_ENV"
+          echo "DSH_EXT4_ACCEPTANCE=1" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        name: Install the B9 deny-token broker
+        shell: pwsh
+        run: ./scripts/windows-broker/install.ps1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm workspace:build
+      - name: Build and verify both complete artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p s66-evidence
+          node scripts/build-artifacts.mjs --json > s66-evidence/artifacts-build.json
+          node scripts/check-artifact-parity.mjs --json > s66-evidence/artifact-parity.json
+          node scripts/smoke-packed-dual.mjs --json > s66-evidence/packed-dual.json
+          node scripts/run-certification.mjs --lane artifact --json > s66-evidence/certification-report.json
+      - name: Record capability six-gate report honestly
+        shell: bash
+        continue-on-error: true
+        run: node scripts/check-capabilities.mjs --json > s66-evidence/capability-check.json
+      - name: Run explicit S6-6 stage exit
+        shell: bash
+        run: node scripts/check-stage-exit.mjs --stage S6-6 --json > s66-evidence/stage-exit.json
+      - name: Copy sealed dual artifacts into evidence bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(node -e "process.stdout.write(require('./s66-evidence/artifacts-build.json').directory)")
+          cp "$dir/manifest.json" s66-evidence/dual-manifest.json
+          cp "$dir/scoped.tgz" "$dir/alias.tgz" s66-evidence/
+          node scripts/ci/verify-s66-evidence.mjs --write-meta s66-evidence '${{ matrix.platform }}'
+      - if: always() && runner.os == 'Windows'
+        name: Uninstall the B9 broker and revoke installation rights
+        shell: pwsh
+        run: ./scripts/windows-broker/install.ps1 -Uninstall
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s66-evidence-${{ matrix.platform }}
+          path: s66-evidence
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
+
   gate:
-    needs: [releases, verify, node26, platform, authority]
+    needs: [releases, verify, node26, platform, authority, s66]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -311,6 +407,18 @@ jobs:
           pattern: ci-group-*
           path: ci-results
           merge-multiple: false
+      - uses: actions/download-artifact@v4
+        if: needs.s66.result == 'success'
+        with:
+          pattern: s66-evidence-*
+          path: s66-evidence
+          merge-multiple: false
+      - name: Require same-commit S6-6 distribution and stage-exit evidence
+        env:
+          S66_RESULT: ${{ needs.s66.result }}
+        run: |
+          test "$S66_RESULT" = success
+          node scripts/ci/verify-s66-evidence.mjs s66-evidence
       - name: Require exact success for every planned image and version
         env:
           CI_MATRIX: ${{ needs.releases.outputs.matrix }}

@@ -163,12 +163,12 @@ test('historical tree contains the signed acceptance registry', () => {
   assert.equal(JSON.parse(result).schema, 1)
 })
 
-test('entry migration keeps 1218 historical mappings and stage-level pending due stages', () => {
+test('entry migration keeps 1218 historical mappings and stage-level due stages', () => {
   const migration = migrationFile()
   assert.equal(migration.historicalCommit, HISTORICAL_COMMIT)
   assert.equal(migration.mappings.length, 1218)
-  assert.equal(migration.additions.length, 28)
-  assert.ok(migration.mappings.every(row => row.status !== 'pending' || row.dueStage === 'S6-6'))
+  assert.equal(migration.additions.length, 29)
+  assert.ok(migration.mappings.every(row => row.status !== 'pending'))
   const additions = new Map(migration.additions.map(row => [row.targetEntry, row]))
   assert.equal(additions.get('packages/domain/src/index.ts').targetPackage, '@dsh-plugin-multi-root-workspace/domain')
   assert.equal(additions.get('packages/domain/src/index.ts').targetExport, '.')
@@ -196,7 +196,13 @@ test('entry migration keeps 1218 historical mappings and stage-level pending due
   assert.ok(s65.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-5'] && Array.isArray(row.caseIds) && row.caseIds.length > 0 && row.targetTestNames.length > 0 && row.targetTestPath))
   assert.equal(migration.mappings.filter(row => row.status === 'migrated' && row.dueStage === 'S6-5' && row.migrationCommit === stage.stagePlan.accepted['S6-5']).length, 175)
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-5').length, 0)
-  assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-6').length, 41)
+  const s66 = migration.additions.filter(row => row.dueStage === 'S6-6')
+  assert.equal(s66.length, 1)
+  assert.ok(s66.every(row => row.status === 'migrated' && row.migrationCommit === null && row.targetEntry === 'packages/distribution/src/internal/certification.ts' && row.targetTestPath === 'tests/engineering/certification.spec.ts' && row.targetTestNames.length === 3))
+  const s66Mappings = migration.mappings.filter(row => row.dueStage === 'S6-6')
+  assert.equal(s66Mappings.length, 41)
+  assert.ok(s66Mappings.every(row => row.status === 'migrated' && row.migrationCommit === null))
+  assert.equal(migration.mappings.filter(row => row.status === 'pending').length, 0)
 })
 
 test('stage exit checks the latest accepted stage and allows future due work', () => {

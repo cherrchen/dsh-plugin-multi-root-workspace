@@ -24,6 +24,14 @@ const projects = [
   ['tsconfig.host.json', 'typecheck-host.tsbuildinfo'],
   ['tsconfig.client.json', 'typecheck-client.tsbuildinfo'],
 ]
+// The host program resolves the private workspace packages through their
+// declaration outputs; build them first so a clean checkout typechecks.
+const workspace = await runCommand(process.execPath, [join(REPO_ROOT, 'scripts', 'build-workspace.mjs')], {
+  cwd: REPO_ROOT,
+  timeoutMs: resolveResourcePolicy().timeoutMs,
+})
+if (workspace.code !== 0) process.exit(workspace.code)
+
 for (const [project, cache] of projects) {
   console.log(`[typecheck] ${project}`)
   const result = await runCommand(process.execPath, [

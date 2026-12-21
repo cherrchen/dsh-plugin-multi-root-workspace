@@ -31,6 +31,12 @@ pnpm lint
 pnpm typecheck
 pnpm workspace:check    # 冻结的 8 个私有包入口与单向依赖边界
 pnpm workspace:build    # 独立生成并类型检查 packages/*/*/lib（gitignored）
+pnpm build:artifacts    # 同一次生产构建生成 scoped/alias 两个完整 tgz 与归一清单
+pnpm check:artifact-parity  # 校验归一成员、允许差异、类型消费与安装冲突拒绝
+pnpm smoke:packed:dual  # 在两个隔离消费者中验证双制品导入、边界与负向安装
+pnpm capabilities:check # 能力注册表六关；缺真实证据时诚实返回 UNVERIFIED/失败
+pnpm certification:run --lane artifact  # 双制品认证车道；不产出 Host 认证
+pnpm certification:check # 19 个认证目标的覆盖与封存记录核验
 pnpm build              # 声明 + host/client bundle（独立的串行阶段进程）
 pnpm build:fresh        # 忽略制品复用，清理 lib 与 TS 缓存后重建
 pnpm test               # 四个 Node 分组，默认 2 workers、重分组串行
@@ -125,6 +131,8 @@ pnpm install --frozen-lockfile
 ### 打包与许可
 
 `pack:check` 校验 tarball 成员、exports 目标、patch 引用模块与传递 chunk；`licenses:check` 要求 `THIRD_PARTY_LICENSE` 与 `package.json`、`lib/` 制品和 vendored 清单一致（需要先 build）。发布 tarball 只由开发 pin 构建。
+
+S6-6 的双制品校验从同一次 `pnpm build` 的不可变 `lib/` 生成干净 staging，写入 `.engineering/artifacts/dual/<key>/`；`build:artifacts` 校验 manifest、exports、types/import/default 与归一成员（只允许名称、cordis loader 定位和自身份字段差异），`check:artifact-parity` 与 `smoke:packed:dual` 只消费这两个真实 tgz，不重新证明 Host 认证。`certification:run --lane artifact` 只运行制品车道并保留 `certification=false`，真实 Host 目标由 `scripts/certification/lanes.json` 显式列出，未实现的组合保持 `BLOCKED`/`NOT_RUN`。`capabilities:check` 的六关失败是证据缺口，不是用历史测试或设计登记生成 `SUPPORTED` 的理由。完整 Stage 6 设施与 CI 同提交证据门禁由 [Stage 6 测试设施](./stage-6-testing.md) 拥有。
 
 ## 检查与预期结果
 

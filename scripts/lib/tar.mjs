@@ -227,6 +227,7 @@ async function indexArchive(file, limits) {
       if (checksum !== actual) throw new Error('[tar] invalid header checksum')
       const type = String.fromCharCode(header[156])
       if (!['0', '5', 'x', 'g', 'L'].includes(type)) throw new Error(`[tar] unsupported member type ${JSON.stringify(type)}`)
+      const mode = octalField(header.subarray(100, 108), 'mode') & 0o777
       let size = octalField(header.subarray(124, 136), 'size')
       let name = safeMemberPath(fieldText(header.subarray(0, 100)), limits)
       const prefix = fieldText(header.subarray(345, 500))
@@ -254,7 +255,7 @@ async function indexArchive(file, limits) {
         if (pending?.size !== undefined) size = pending.size
         pending = undefined
         if (!Number.isSafeInteger(size) || size > limits.maxMemberBytes) throw new Error(`[tar] invalid size for ${name}`)
-        addMember(members, { name, size, offset, type }, limits)
+        addMember(members, { name, size, offset, type, mode }, limits)
         await input.skip(size)
       }
       const padding = (BLOCK_SIZE - (size % BLOCK_SIZE)) % BLOCK_SIZE
@@ -289,6 +290,34 @@ export class TarGzReader {
 
   get size() {
     return this.members.size
+  }
+
+  /**
+   * Yield every member with its body in one sequential pass over the archive.
+   * Bodies are retained one member at a time, never across members.
+   */
+  async *contents(options = {}) {
+    const maxBytes = options.maxBytes ?? this.limits.maxArchiveBytes
+    positiveInteger(maxBytes, 'maxBytes')
+    const entries = [...this.members.values()].sort((left, right) => left.offset - right.offset)
+    const input = new ExpandedInput(this.file, this.limits)
+    let total = 0
+    try {
+      for (const entry of entries) {
+        if (entry.type === '5') {
+          yield { entry, content: Buffer.alloc(0) }
+          continue
+        }
+        await input.skip(entry.offset - input.consumed)
+        total += entry.size
+        if (total > maxBytes) throw new Error(`[tar] archive read exceeds ${maxBytes} bytes`)
+        const chunks = []
+        for await (const chunk of input.bytes(entry.size)) chunks.push(chunk)
+        yield { entry, content: Buffer.concat(chunks, entry.size) }
+      }
+    } finally {
+      await input.close()
+    }
   }
 
   async read(name, options = {}) {

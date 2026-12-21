@@ -9,7 +9,7 @@
  * build-config regression fails in this repository instead of in a browser.
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { REPO_ROOT } from './support/temp-workspace.ts'
@@ -35,7 +35,8 @@ describe('the client bundle artifact', () => {
     expect(source).toContain('window.__ModuleLoader__.load(')
     expect(source).toContain(`id: ${JSON.stringify(PACKAGE_NAME)}`)
     expect(source).toContain('factory: (require) => {')
-    expect(source.trimEnd().endsWith('//# sourceMappingURL=client.js.map')).toBe(true)
+    expect(source).not.toContain('sourceMappingURL=')
+    expect(existsSync(join(REPO_ROOT, 'lib', 'client.js.map'))).toBe(false)
   })
 
   it('exports the cordis plugin surface the client graph loads', () => {

@@ -17,6 +17,7 @@
  */
 
 import type { createUserMessage, UserMessage } from '@deepseek-ai/dsh-llm'
+import { createInstructionMessage as buildPackageInstructionMessage } from '@dsh-plugin-multi-root-workspace/features/context'
 
 /** The upstream message constructor, named rather than spelled inline. */
 type CreateUserMessage = typeof createUserMessage
@@ -133,9 +134,16 @@ export async function createInstructionMessage(input: InstructionMessageInput): 
     )
   }
   const create = module.createUserMessage as CreateInstructionMessage
+  // Normalize the message through the shared feature implementation before it
+  // reaches the optional upstream constructor.
+  const canonical = buildPackageInstructionMessage({
+    text: input.text,
+    plugin: input.plugin,
+    path: '',
+  })
   return create({
-    content: [{ type: 'text', text: input.text }],
-    source: instructionSource(input.plugin, await installedFormatVersion()),
+    content: [{ type: 'text', text: canonical.content }],
+    source: instructionSource(canonical.plugin, await installedFormatVersion()),
   })
 }
 

@@ -4,6 +4,7 @@ import { AUTO_REVIEW_IMPLEMENTATIONS, requireAutoReviewBaseline, requireAutoRevi
 import { assertForkPackages } from '../compat/auto-review-packages.ts'
 import { AutoReviewTakeover } from '../compat/auto-review-loader.ts'
 import MultiRootReviewContext from '../review-context.ts'
+import { createAutoReviewFeature, type AutoReviewSettings } from '@dsh-plugin-multi-root-workspace/features/review'
 
 export const name = 'multi-root-auto-review'
 export const inject = ['loader', 'multiRootCompat', 'multiRootProviders', 'multiRootScope', 'multiRootRegistry', 'multiRootInstructions', 'sandboxPolicy', 'workingDirectory', 'fs', 'approval', 'llm', 'permissionPresets', 'sessions', 'tools']
@@ -33,10 +34,40 @@ async function loadImplementation(baseline: AutoReviewBaseline): Promise<Plugin.
   return loaded
 }
 
+const ENABLED_SETTINGS: AutoReviewSettings = {
+  settingsServiceAvailable: true,
+  bundleSelected: true,
+  loaderEnabled: true,
+  componentRowEnabled: true,
+  officialConfiguredEnabled: true,
+}
+
 export async function apply(ctx: Context): Promise<void> {
   const release = requireAutoReviewRelease(ctx.multiRootCompat.release)
   const baseline = requireAutoReviewBaseline(release)
   assertForkPackages(release)
+  // The production Loader entry routes baseline selection, fork-gate approval
+  // and the loaded implementation through the shared S6-5 feature state
+  // machine instead of keeping a second decision path in the root plugin.
+  let loadedFork: Plugin.Object | undefined
+  const feature = createAutoReviewFeature({
+    release,
+    settings: ENABLED_SETTINGS,
+    loader: {
+      loadImplementation: async selected => {
+        const loaded = await loadImplementation(selected)
+        loadedFork = loaded
+        return loaded
+      },
+    },
+    forkGate: {
+      verify: async ({ baseline: selected }) => {
+        if (selected !== baseline) throw new Error(`multi-root Auto Review: baseline mismatch ${selected} != ${baseline}`)
+        assertForkPackages(release)
+        return { approved: true }
+      },
+    },
+  })
   await ctx.effect(async function* () {
     const takeover = new AutoReviewTakeover(ctx)
     // Collect these in ONE effect. Cordis unloads separate effects in
@@ -48,15 +79,23 @@ export async function apply(ctx: Context): Promise<void> {
     const setup = (async () => {
       await takeover.suspendOfficial()
       ctx.fiber.assertActive()
+      const applied = await feature.applySettings(ENABLED_SETTINGS, release)
+      if (!applied.ok || applied.value.status !== 'enabled' || !applied.value.loaded) {
+        throw new Error(applied.ok
+          ? `multi-root Auto Review: feature integration is ${applied.value.status} (${applied.value.reason ?? 'not loaded'})`
+          : `multi-root Auto Review: feature integration failed (${applied.error.code}: ${applied.error.message})`)
+      }
       const mountedContext = ctx.plugin(MultiRootReviewContext)
       context = mountedContext.ctx.fiber
       await mountedContext
       // FiberState.ACTIVE is 2; cordis publishes the state as a const enum
       // (type only), so the literal stays annotated instead of imported.
       if (context.state !== 2 /* FiberState.ACTIVE */) throw new Error('multi-root Auto Review context did not activate')
-      const fork = await loadImplementation(baseline)
+      if (loadedFork === undefined || feature.activeBaseline() !== baseline) {
+        throw new Error('multi-root Auto Review: feature state did not load the selected baseline implementation')
+      }
       ctx.fiber.assertActive()
-      const mountedReviewer = ctx.plugin(fork)
+      const mountedReviewer = ctx.plugin(loadedFork)
       reviewer = mountedReviewer.ctx.fiber
       await mountedReviewer
       if (reviewer.state !== 2) throw new Error('multi-root Auto Review owner did not activate')
@@ -67,6 +106,7 @@ export async function apply(ctx: Context): Promise<void> {
       await reviewer?.await()
       await context?.dispose()
       await context?.await()
+      await feature.close()
     })
     await setup
     if (context !== undefined) yield context.dispose

@@ -19,7 +19,7 @@ date: 2026-12-20
 
 ## 文档索引
 
-[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-5 已关闭。见 [S6-5 关闭报告](../reports/2026-12-21-stage-6-features-remote-closure.md)。S6-6 尚未启动。
+[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-5 已关闭。见 [S6-5 关闭报告](../reports/2026-12-21-stage-6-features-remote-closure.md)。S6-6 已授权开发，见 [S6-6 制品与认证实施计划](./active/2026-12-21-stage-6-distribution-certification-plan.md)。
 
 - [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -31,6 +31,8 @@ date: 2026-12-20
 - [Stage 6 实施与运行取证计划（5F-F）](./active/2026-12-14-stage-6-implementation-plan.md) · [分支增量登记](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
 
 active：
+
+- [S6-6 制品与认证实施计划](./active/2026-12-21-stage-6-distribution-certification-plan.md)
 
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
 - [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)

@@ -4,7 +4,7 @@
  * rendering/linking, relaxed parseSshConfig, and personal-mode RPC refusals.
  * POSIX-only: the file-protection checks require a POSIX uid.
  */
-import { NODE_TS_ARGS } from './support/node-ts.ts'
+import { NODE_SOURCE_ARGS } from './support/node-ts.ts'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -123,7 +123,7 @@ describe.skipIf(process.platform === 'win32')('personal config store', () => {
     const path = join(dir, 'remote-personal.json')
     const lock = join(realpathSync(dir), 'remote-personal.json.lock')
     const childSource = fileURLToPath(new URL('./support/personal-lease-child.ts', import.meta.url))
-    const child = spawn(process.execPath, [...NODE_TS_ARGS, childSource, lock], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [...NODE_SOURCE_ARGS, childSource, lock], { stdio: ['pipe', 'pipe', 'pipe'] })
     try {
       await new Promise<void>((resolve, reject) => {
         child.once('error', reject)

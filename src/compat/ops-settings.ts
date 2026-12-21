@@ -1,14 +1,18 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
+import {
+  OPS_SETTINGS_ID as PACKAGE_OPS_SETTINGS_ID,
+  opsCompatibilityRelease as packageOpsCompatibilityRelease,
+} from '@dsh-plugin-multi-root-workspace/features/ops'
 import type { MultiRootOpsCompatibility } from '../ops-compatibility.ts'
 import { readInstalledVersion } from './dsh-version.ts'
 
-export const OPS_SETTINGS_ID = 'multi-root-ops-compatibility'
+export const OPS_SETTINGS_ID = PACKAGE_OPS_SETTINGS_ID as 'multi-root-ops-compatibility'
 interface Settings {
   configure?: (presentation: { auto: boolean }, owner: unknown) => () => void
 }
 /** Product availability policy, independent of structural Settings adaptation. */
 export function opsCompatibilityRelease(release: string | undefined): boolean {
-  return release !== undefined && /^0\.2\.\d+(?:[-+].*)?$/.test(release)
+  return packageOpsCompatibilityRelease(release)
 }
 /** Unsupported hosts retain the config input but expose no editable live field. */
 export function opsCompatibilityField<S>(schema: S): S {

@@ -46,8 +46,17 @@
 
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
+import {
+  decodeStoredAccess,
+  isPathUnder,
+  isSamePath,
+  protectedOverlap as domainProtectedOverlap,
+  type Id as DomainId,
+  type Platform as DomainPlatform,
+  type ProtectedBoundary as DomainProtectedBoundary,
+} from '@dsh-plugin-multi-root-workspace/domain'
 
 // The predicate lives in the standalone runner's contract module: its whole
 // static graph may import node builtins only. Re-exported so the established
@@ -277,12 +286,8 @@ export function expandRootInput(raw: string, home: string = homedir()): string {
   return trimmed
 }
 
-/** Whether lexical comparison preserves case on this platform. */
-const CASE_SENSITIVE = process.platform !== 'win32'
-
-/** Compare two canonical path spellings under the platform's case convention. */
-function comparable(path: string): string {
-  return CASE_SENSITIVE ? path : path.toLowerCase()
+function domainPlatform(platform: NodeJS.Platform = process.platform): DomainPlatform {
+  return platform === 'win32' ? 'win32' : platform === 'darwin' ? 'darwin' : 'linux'
 }
 
 /**
@@ -308,7 +313,7 @@ export function primaryKey(path: string, platform: NodeJS.Platform = process.pla
 
 /** Whether two canonical paths name the same directory on this platform. */
 export function samePath(left: string, right: string): boolean {
-  return comparable(left) === comparable(right)
+  return isSamePath(left, right, domainPlatform())
 }
 
 /**
@@ -320,10 +325,7 @@ export function samePath(left: string, right: string): boolean {
  * @returns whether the candidate is contained by the root.
  */
 export function isCanonicallyUnder(candidate: string, root: string): boolean {
-  const target = comparable(candidate)
-  const base = comparable(root)
-  if (target === base) return true
-  return target.startsWith(base.endsWith(sep) ? base : base + sep)
+  return isPathUnder(candidate, root, domainPlatform())
 }
 
 /**
@@ -481,9 +483,12 @@ function unsupportedPath(asTyped: string): RootValidationError {
  * @returns the overlapping protected path, or `undefined`.
  */
 export function protectedOverlap(candidate: string, protectedPaths: readonly ProtectedPath[]): ProtectedPath | undefined {
-  return protectedPaths.find(boundary => samePath(candidate, boundary.path)
-    || isCanonicallyUnder(candidate, boundary.path)
-    || isCanonicallyUnder(boundary.path, candidate))
+  const found = domainProtectedOverlap(
+    candidate,
+    protectedPaths as readonly DomainProtectedBoundary[],
+    domainPlatform(),
+  )
+  return found === undefined ? undefined : protectedPaths.find(boundary => boundary.kind === found.kind && boundary.path === found.path)
 }
 
 /** Assert that a canonical path is an existing directory. */
@@ -598,9 +603,14 @@ export function singleGrantOf(record: {
   readonly readOnlyRecordedPath?: string
   readonly readWriteRecordedPath?: string
 }): string | undefined {
-  const grants = [record.recordedPath, record.readOnlyRecordedPath, record.readWriteRecordedPath]
-    .filter((grant): grant is string => typeof grant === 'string' && grant !== '')
-  return grants.length === 1 ? grants[0] : undefined
+  const decoded = decodeStoredAccess({
+    id: '' as DomainId,
+    path: '',
+    ...(record.recordedPath === undefined ? {} : { recordedPath: record.recordedPath }),
+    ...(record.readOnlyRecordedPath === undefined ? {} : { readOnlyRecordedPath: record.readOnlyRecordedPath }),
+    ...(record.readWriteRecordedPath === undefined ? {} : { readWriteRecordedPath: record.readWriteRecordedPath }),
+  })
+  return decoded.ok ? decoded.recordedPath : undefined
 }
 
 /**

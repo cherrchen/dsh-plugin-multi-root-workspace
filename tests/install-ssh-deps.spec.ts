@@ -1,5 +1,5 @@
 /** The published SSH dependency installer: exact target, one CLI operation, idempotent. */
-import { NODE_TS_ARGS } from './support/node-ts.ts'
+import { NODE_SOURCE_ARGS } from './support/node-ts.ts'
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -190,7 +190,7 @@ describe.skipIf(process.platform === 'win32')('runSshDependencyInstall', () => {
     `
     try {
       await expect(promisify(execFile)(process.execPath, [
-        ...NODE_TS_ARGS, '--input-type=module', '-e', source, home, profile, release, dsh,
+        ...NODE_SOURCE_ARGS, '--input-type=module', '-e', source, home, profile, release, dsh,
       ], { env: { ...process.env, FAKE_PID_LOG: pidLog }, timeout: 8_000 }))
         .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('install-timeout') })
       const pid = Number(readFileSync(pidLog, 'utf8').trim())

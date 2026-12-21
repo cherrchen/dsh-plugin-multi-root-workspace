@@ -24,7 +24,8 @@
 
 import type { BigIntStats } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { dirname, sep } from 'node:path'
+import { dirname } from 'node:path'
+import { isPathUnder as domainIsPathUnder } from '@dsh-plugin-multi-root-workspace/domain'
 
 const MISSING_CODES: ReadonlySet<NodeJS.ErrnoException['code']> = new Set(['ENOENT', 'ENOTDIR'])
 
@@ -33,16 +34,8 @@ function isMissing(error: unknown): boolean {
   return MISSING_CODES.has(code)
 }
 
-function comparablePath(path: string, caseSensitive: boolean): string {
-  return caseSensitive ? path : path.toLowerCase()
-}
-
 function isLexicallyUnder(path: string, root: string, caseSensitive: boolean): boolean {
-  const comparableTarget = comparablePath(path, caseSensitive)
-  const comparableRoot = comparablePath(root, caseSensitive)
-  if (comparableTarget === comparableRoot) return true
-  const prefix = comparableRoot.endsWith(sep) ? comparableRoot : comparableRoot + sep
-  return comparableTarget.startsWith(prefix)
+  return domainIsPathUnder(path, root, caseSensitive ? 'linux' : 'win32')
 }
 
 async function statIfPresent(path: string): Promise<BigIntStats | undefined> {

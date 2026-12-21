@@ -4,7 +4,7 @@
  * successor reads the last durable mutation back from disk.
  */
 
-import { NODE_TS_ARGS } from './support/node-ts.ts'
+import { NODE_SOURCE_ARGS } from './support/node-ts.ts'
 import { mkdirSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
@@ -61,7 +61,7 @@ async function waitExit(child: ChildProcess): Promise<void> {
 async function spawnAuthority(input: { extra?: string }): Promise<{ child: ChildProcess; ready: ChildReady }> {
   const child = spawn(
     process.execPath,
-    [...NODE_TS_ARGS, CHILD, JSON.stringify({
+    [...NODE_SOURCE_ARGS, CHILD, JSON.stringify({
       storeRoot,
       primary,
       ...(input.extra === undefined ? {} : { extra: input.extra }),

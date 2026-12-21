@@ -185,7 +185,14 @@
     "ci:foundation": "node scripts/ci/check-foundation.mjs",
     "ci:platform-evidence": "node scripts/ci/check-platform-evidence.mjs",
     "harness:platform-safety": "node scripts/harness/platform-safety.mjs",
-    "test:stage6-harness": "vitest run tests/engineering/process-harness.spec.ts tests/engineering/port-contract-harness.spec.ts tests/engineering/gate-foundation.spec.ts"
+    "test:stage6-harness": "vitest run tests/engineering/process-harness.spec.ts tests/engineering/port-contract-harness.spec.ts tests/engineering/gate-foundation.spec.ts",
+    "build:artifacts": "node scripts/build-artifacts.mjs",
+    "check:artifact-parity": "node scripts/check-artifact-parity.mjs",
+    "smoke:packed:dual": "node scripts/smoke-packed-dual.mjs",
+    "capabilities:check": "node scripts/check-capabilities.mjs",
+    "certification:run": "node scripts/run-certification.mjs",
+    "certification:check": "node scripts/check-certification.mjs",
+    "ci:s66-evidence": "node scripts/ci/verify-s66-evidence.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

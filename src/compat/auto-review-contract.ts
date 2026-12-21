@@ -74,16 +74,19 @@ export const AUTO_REVIEW_RELEASES = [...AUTO_REVIEW_LEGACY_RELEASES, ...AUTO_REV
 /** One supported release of this contract. */
 export type AutoReviewRelease = typeof AUTO_REVIEW_RELEASES[number]
 
+import {
+  autoReviewBaselineFor as packageAutoReviewBaselineFor,
+  autoReviewCompilePin as packageAutoReviewCompilePin,
+  isAutoReviewRelease as packageIsAutoReviewRelease,
+} from '@dsh-plugin-multi-root-workspace/features/review'
+
 /**
  * Resolve one installed DSH release to the baseline whose fork implements it.
  * @param release - the installed host release, or `undefined` when unknown.
  * @returns the baseline id, or `undefined` when the release is not supported.
  */
 export function autoReviewBaseline(release: string | undefined): AutoReviewBaseline | undefined {
-  if (release === undefined) return undefined
-  if ((AUTO_REVIEW_LEGACY_RELEASES as readonly string[]).includes(release)) return '0.2.1'
-  if ((AUTO_REVIEW_CURRENT_RELEASES as readonly string[]).includes(release)) return '0.2.2'
-  return undefined
+  return packageAutoReviewBaselineFor(release)
 }
 
 /**
@@ -94,10 +97,10 @@ export function autoReviewBaseline(release: string | undefined): AutoReviewBasel
  *   supported release so an operator can act on it.
  */
 export function requireAutoReviewRelease(release: string | undefined): AutoReviewRelease {
-  if (!(AUTO_REVIEW_RELEASES as readonly string[]).includes(release ?? '')) {
+  if (!packageIsAutoReviewRelease(release)) {
     throw new Error(`multi-root Auto Review requires one of DSH ${AUTO_REVIEW_RELEASES.join(', ')}; installed: ${release ?? '(unknown)'}`)
   }
-  return release as AutoReviewRelease
+  return release
 }
 
 /**
@@ -108,7 +111,7 @@ export function requireAutoReviewRelease(release: string | undefined): AutoRevie
  */
 export function requireAutoReviewBaseline(release: string | undefined): AutoReviewBaseline {
   requireAutoReviewRelease(release)
-  const baseline = autoReviewBaseline(release)
+  const baseline = packageAutoReviewBaselineFor(release)
   // Both helpers read the same lists; a release in the contract always maps.
   if (baseline === undefined) throw new Error(`multi-root Auto Review: no baseline implements DSH ${release}`)
   return baseline
@@ -120,10 +123,7 @@ export function requireAutoReviewBaseline(release: string | undefined): AutoRevi
  * @returns the exact release the implementation is compiled against.
  */
 export function autoReviewCompilePin(baseline: AutoReviewBaseline): string {
-  switch (baseline) {
-    case '0.2.1': return AUTO_REVIEW_LEGACY_COMPILE_PIN
-    case '0.2.2': return AUTO_REVIEW_CURRENT_COMPILE_PIN
-  }
+  return packageAutoReviewCompilePin(baseline)
 }
 
 /**
