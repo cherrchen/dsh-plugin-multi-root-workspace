@@ -8,6 +8,12 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.30] - 2026-12-21
+
+### Fixed
+
+- **Skills 长轮询占满浏览器连接池（Issue #102）**：多个保留的后台 Session 过去各自维持一条 `skillsChanges` 长轮询，连接槽位占满后普通接口在浏览器连接池中排队，DSH Web 整体卡顿。现在只有主视图当前活跃 Session 启动 watch；非活跃 Session 仍保留输入框订阅对象，但其 Slash candidates 每次读取执行一次短 `skillsList`，不复用无 watch 的旧目录。切换会话会使各 Session 的客户端缓存失效、中断旧 watch，并只为新活跃 Session 建立一条；快速切回同一会话时，新 watch 等被中止的旧 watch 收尾后再注册。全局关闭时服务端对 `skillsChanges` 立即返回，客户端不缓存禁用目录、不再轮询，重新启用后的下一次显式读取恢复活跃 watch。活跃会话的订阅在 `sessions` 服务完成注入后建立，插件先于该服务加载的 Web 组合也能得到 watch。Host 侧 Catalog、pre-step、加载与调用的失效/重验语义不变。
+
 ## [0.1.29] - 2026-12-18
 
 ### 升级注意（不兼容变更）
@@ -616,7 +622,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27

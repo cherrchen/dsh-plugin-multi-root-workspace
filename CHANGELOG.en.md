@@ -8,6 +8,12 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
+## [0.1.30] - 2026-12-21
+
+### Fixed
+
+- **Skills long polling exhausts the browser connection pool (Issue #102)**: every retained background Session used to keep its own `skillsChanges` long poll, so once they filled the connection slots ordinary APIs queued in the browser connection pool and DSH Web became sluggish overall. Now only the active Session in the main view starts the watch; inactive Sessions keep their input subscription objects, but each Slash candidates read performs a short `skillsList` instead of reusing a catalog cached without a watch. Switching Sessions invalidates every Session's client cache, aborts the old watch, and creates a single watch for the newly active Session; when switching quickly back to a Session, the new watch waits for the aborted one to finish before registering. While globally disabled, the server answers `skillsChanges` immediately, the client does not cache the disabled catalog or keep polling, and the next explicit read after re-enabling restores the active watch. The active-Session subscription is established after the `sessions` service finishes injection, so Web compositions that load this plugin before that service still get a watch. Host-side Catalog, pre-step, load, and invocation invalidation/revalidation semantics are unchanged.
+
 ## [0.1.29] - 2026-12-18
 
 ### Upgrade Notes (Breaking Changes)
@@ -616,7 +622,8 @@ This file records the user-visible changes of every **released** version.
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.26...v0.1.27
