@@ -88,6 +88,28 @@ async function open(fixture: Fixture, config: Parameters<typeof mountRegistrySta
 }
 
 describe('sidecar cross-epoch reconciliation', () => {
+  it('round-trips follower mappings and verifies the deleted worktree on the owner', async () => {
+    const f = await setup('sidecar-follower')
+    const owner = await open(f)
+    const { registry } = await open(f)
+    expect(registry.authority.kind).toBe('follower')
+    const expected = expectation(f.main, f.linked)
+    const repo = repoOf(f.linked)
+    const added = await registry.addNew(f.main, {
+      path: expected.candidate.canonical, expected, track: { adminId: repo.adminId!, common: repo.common },
+    })
+    const entry = { op: 'ignore' as const, key: expected.promptKey, kind: 'worktree' as const, path: added.path }
+    await registry.worktreeSidecar(f.main, entry)
+    expect(await registry.worktreeSidecar(f.main, { op: 'read' })).toMatchObject({
+      ignored: [{ key: entry.key, path: added.path }], worktreeRoots: [{ rootId: added.id, adminId: repo.adminId }],
+    })
+    const removal = { rootId: added.id, expectedPath: added.path, expectedAddedAt: added.addedAt }
+    await expect(registry.removeForDeletedWorktree(f.main, removal)).rejects.toThrow()
+    git(f.main, ['worktree', 'remove', f.linked])
+    expect(await registry.removeForDeletedWorktree(f.main, removal)).toEqual({ removed: true })
+    expect(owner.registry.list(f.main)).toEqual([])
+  })
+
   it('rebinds a mapping to the new owner epoch and keeps it while the record matches', async () => {
     const fixture = await setup('sidecar-epoch')
     const first = await open(fixture)

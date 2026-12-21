@@ -136,7 +136,7 @@ type Harness = {
   budget: () => Budget
 }
 
-async function startHarness(options: {
+function createHarness(options: {
   seed?: FakeStoreSeed
   profile?: Partial<Profile>
   primary?: string
@@ -144,7 +144,7 @@ async function startHarness(options: {
   planTtlMs?: number
   maxAdditionalRoots?: number
   prepare?: boolean
-} = {}): Promise<Harness> {
+} = {}): Harness {
   const profile = baseProfile(options.profile)
   const key = keyOf(options.primary ?? '/primary')
   const candidates = new ReferenceTable<string>()
@@ -183,8 +183,6 @@ async function startHarness(options: {
     ...(options.maxAdditionalRoots === undefined ? {} : { maxAdditionalRoots: options.maxAdditionalRoots }),
   })
   holder.owner = owner
-  const started = await owner.start(fakeBudget())
-  if (!started.ok) throw new Error(started.error.code + ': ' + started.error.message)
   const origin = originOf(profile, key)
   const harness: Harness = {
     owner,
@@ -202,6 +200,14 @@ async function startHarness(options: {
     clock,
     budget: () => fakeBudget(),
   }
+  return harness
+}
+
+async function startHarness(options: Parameters<typeof createHarness>[0] = {}): Promise<Harness> {
+  const harness = createHarness(options)
+  const { owner, origin } = harness
+  const started = await owner.start(fakeBudget())
+  if (!started.ok) throw new Error(started.error.code + ': ' + started.error.message)
   if (options.prepare !== false) {
     const bound = await owner.facade.bindOrigin(origin, harness.budget())
     if (!bound.ok) throw new Error(bound.error.code + ': ' + bound.error.message)
@@ -1081,6 +1087,121 @@ describe('S6-2 Authority shared logic', () => {
       return result.value
     }
 
+    it('rejects invalid owner configuration and expired starts before acquiring the lease', async () => {
+      for (const options of [{ planTtlMs: 0 }, { maxAdditionalRoots: -1 }]) {
+        const h = createHarness(options)
+        expect(await h.owner.start(h.budget())).toMatchObject({ error: { code: 'config-invalid' } })
+        expect(h.leaseProvider.acquireCount).toBe(0)
+        await h.owner.dispose()
+      }
+      const h = createHarness()
+      expect((await h.owner.start(fakeBudget(-1))).ok).toBe(false)
+      expect(h.leaseProvider.acquireCount).toBe(0)
+      await h.owner.dispose()
+    })
+
+    it('releases the lease on each recovered header mismatch before publishing the owner', async () => {
+      for (const [field, code] of [
+        ['store', 'store-mismatch'], ['bindingEpoch', 'binding-stale'], ['gen', 'authority-changed'],
+        ['phase', 'store-unavailable'], ['ownerInstance', 'lease-lost'], ['leaseNonce', 'lease-lost'],
+      ] as const) {
+        const h = createHarness()
+        h.store.info = () => ok({ ...h.store.meta, [field]: 'foreign' })
+        expect(await h.owner.start(h.budget())).toMatchObject({ error: { code } })
+        expect(h.leaseProvider.lease?.disposed).toBe(true)
+        expect(h.store.disposed).toBe(true)
+        expect(h.owner.generation).toBe(ZERO_U64)
+        await h.owner.dispose()
+      }
+    })
+
+    it('shares concurrent recovery and waits for an interrupted start during disposal', async () => {
+      const h = createHarness()
+      const a = h.owner.start(h.budget())
+      const b = h.owner.start(h.budget())
+      const closed = h.owner.dispose()
+      for (const result of await Promise.all([a, b])) {
+        expect(result).toMatchObject({ error: { code: 'authority-unavailable' } })
+      }
+      await closed
+      expect(h.leaseProvider.acquireCount).toBe(1)
+      expect(h.leaseProvider.lease?.disposed).toBe(true)
+      expect(h.store.disposed).toBe(true)
+      expect(await h.owner.start(h.budget())).toMatchObject({ error: { code: 'authority-unavailable' } })
+    })
+
+    it('requires confirmation before replacing a changed directory and preserves the member identity', async () => {
+      const h = await startHarness({ maxAdditionalRoots: 1 })
+      const api = h.owner.facade
+      const b = h.budget()
+      try {
+        requireValue(await protoAdd(h, '/project', 'read-only'))
+        const original = requireValue(await api.list(h.origin, b)).rows[0]!
+        h.physical.add('/project', { object: fakeHash('replacement') })
+        expect(requireValue(await api.refresh(h.origin, b)).rows[0]?.state).not.toBe('available')
+        expect((await protoAdd(h, '/unrelated', 'read-write')).ok).toBe(false)
+        expect(h.store.commits).toHaveLength(1)
+        const candidate = requireValue(await api.bindCandidate('/project', b))
+        requireValue(await applyAdd(h, candidate, 'read-only'))
+        expect(requireValue(await api.list(h.origin, b)).rows).toMatchObject([
+          { id: original.id, access: 'read-only', state: 'available' },
+        ])
+        expect(h.store.commits).toHaveLength(2)
+      } finally { await h.owner.dispose() }
+    })
+
+    it('refuses missing, overlapping and malformed candidates before granting a plan', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const b = h.budget()
+      const origin = originRef(h.origin)
+      try {
+        for (const path of ['/bad\ud800', '/bad\udfff']) expect((await api.bindCandidate(path, b)).ok).toBe(false)
+        const candidate = requireValue(await api.bindCandidate('/missing-🌳', b))
+        expect(await applyAdd(h, candidate, 'read-only')).toMatchObject({ error: { code: 'missing' } })
+        expect((await applyAdd(h, candidate, 'bad' as Access)).ok).toBe(false)
+        expect((await protoAdd(h, '/primary', 'read-write')).ok).toBe(false)
+        const member = asId('absent')
+        for (const kind of ['remove', 'revoke', 'access'] as const) {
+          expect(await api.propose({ kind, origin, member, access: 'read-only' } as Change, b))
+            .toMatchObject({ error: { code: 'unknown-member' } })
+        }
+        for (const kind of ['restore', 'fork', 'rebind', 'migrate'] as const) {
+          expect((await api.propose({ kind, selection: asOpaque('missing') }, b)).ok).toBe(false)
+        }
+        expect(h.store.commits).toHaveLength(0)
+      } finally { await h.owner.dispose() }
+    })
+
+    it('rejects stale interactions and conflicting request IDs across overlapping proposals', async () => {
+      const h = await startHarness({ planTtlMs: 1000 })
+      const api = h.owner.facade
+      const b = h.budget()
+      const propose = async (path: string) => {
+        h.physical.add(path)
+        const candidate = requireValue(await api.bindCandidate(path, b))
+        return requireValue(await api.propose({ kind: 'add', candidate, origin: originRef(h.origin), access: 'read-only' }, b))
+      }
+      try {
+        const expired = await propose('/expired')
+        h.clock.ms += 2000
+        expect(await api.bindInteraction(expired.id, b)).toMatchObject({ error: { code: 'plan-expired' } })
+        const first = await propose('/one')
+        const next = await propose('/two')
+        const stale = requireValue(await api.bindInteraction(next.id, b))
+        const request = asId(randomUUID())
+        const unknown = asOpaque('unbound')
+        expect(await api.submit(first.id, unknown, request, b)).toMatchObject({ error: { code: 'capability-invalid' } })
+        const token = requireValue(await api.approve(first.id, requireValue(await api.bindInteraction(first.id, b)), b))
+        requireValue(await api.submit(first.id, token, request, b))
+        expect(await api.bindInteraction(first.id, b)).toMatchObject({ error: { code: 'already-committed' } })
+        expect(await api.approve(next.id, stale, b)).toMatchObject({ error: { code: 'plan-mismatch' } })
+        expect(await api.submit(next.id, unknown, request, b)).toMatchObject({ error: { code: 'request-conflict' } })
+        expect(await api.submit(next.id, unknown, asId(randomUUID()), b)).toMatchObject({ error: { code: 'capability-invalid' } })
+        expect(h.store.commits).toHaveLength(1)
+      } finally { await h.owner.dispose() }
+    })
+
     it('invalidates interaction, cached plan and local references across origin loss and disconnect', async () => {
       const h = await startHarness()
       const api = h.owner.facade
@@ -1404,6 +1525,12 @@ describe('S6-2 Authority shared logic', () => {
         hostRun: peerProfile.run,
       }
       const peerOrigin = originOf(peerProfile, harness.key)
+      for (const [field, code] of [['bindingEpoch', 'binding-stale'], ['hostRun', 'session-stale']] as const) {
+        const result = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, {
+          envelope: { ...envelopeBase, [field]: '99' },
+        })
+        expect(result.parsed).toMatchObject({ ok: true, value: { ok: false, error: { code } } })
+      }
       const oldGen = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, gen: '0' } })
       expect(oldGen.parsed.ok).toBe(true)
       if (oldGen.parsed.ok && !oldGen.parsed.value.ok) expect(oldGen.parsed.value.error.code).toBe('authority-changed')

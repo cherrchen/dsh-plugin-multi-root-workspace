@@ -932,3 +932,29 @@ describe('legacy migration source integrity', () => {
     if (!result.ok) expect(result.isolated.map(row => row.workspaceKey).sort()).toEqual(['/a', '/b', '/c', '/d', 'relative'])
   })
 })
+
+describe('legacy JSON escapes and metadata isolation', () => {
+  it('keeps malformed display metadata separate from the recorded grant', () => {
+    for (const alias of ['"\b\f\n\r\t', 123, 'a\x7fb']) {
+      const raw = localDoc({ [PRIMARY]: { roots: [root({ alias })] } })
+      const result = decodeLegacyLocalRegistry({ raw, platform: PLATFORM })
+      expect(result.ok).toBe(true)
+      if (!result.ok) continue
+      const entry = result.value.workspaces[0]!.entries[0]!
+      expect(entry.recordedPath).toBe('/data/root')
+      expect(entry.alias).toBeUndefined()
+      expect(entry.metadataWarnings).toContainEqual(expect.objectContaining({ code: 'invalid-alias' }))
+    }
+  })
+
+  it('rejects partial escapes, trailing tokens and unescaped control bytes', () => {
+    for (const raw of ['{"a":"\\z"}', '{"a":"\\uXX00"}', '{"a":"\n"}', '{"a":"', '[1,]', '[]{}', '!', '{"a":1 "b":2}']) {
+      for (const decode of [decodeLegacyLocalRegistry, decodeLegacyRemoteRegistry]) {
+        expect(decode({ raw, platform: PLATFORM })).toMatchObject({ ok: false, error: { code: 'invalid-legacy-json' } })
+      }
+    }
+    for (const encoded of ['', '{"kind":"unknown","value":"/dir"}', '{"value":"/dir"}']) {
+      expect(decodeLegacyRemoteTarget(encoded)).toBeNull()
+    }
+  })
+})

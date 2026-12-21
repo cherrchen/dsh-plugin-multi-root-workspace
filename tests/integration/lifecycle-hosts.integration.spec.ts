@@ -341,6 +341,19 @@ describe('S6-4 real Host surfaces and capability gates', () => {
         expect(parsed.value.rows[0]?.ordinal).toBe(1)
         expect(parsed.value.rows[0]?.state).toBe('available')
         expect(parsed.value.writableRoots).toContain(extra)
+        const view = parsed.value
+        for (const patch of [
+          { key: null }, { version: null }, { version: { ...view.version, extra: true } },
+          { version: { ...view.version, rev: 0 } }, { version: { ...view.version, incarnations: [null] } },
+          { primaryRoot: 'relative' }, { authority: null }, { writableRoots: [1] }, { deniedRoots: [1] },
+          { limit: 0 }, { count: -1 }, { rows: [null] }, { unrecognized: true },
+        ]) expect(parseRootsView({ ...view, ...patch })).toMatchObject({ error: { code: 'invalid-arguments' } })
+        const row = view.rows[0]!
+        for (const patch of [
+          { extra: true }, { id: 1 }, { state: 'withheld', reason: undefined }, { reason: false },
+          { state: 'unknown' }, { ordinal: 0 }, { path: 'relative' }, { skillsEnabled: 1 },
+        ]) expect(parseRootsView({ ...view, rows: [{ ...row, ...patch }] })).toMatchObject({ error: { code: 'invalid-arguments' } })
+        expect(parseRootsView({ ...view, rows: [{ ...row, state: 'withheld', reason: 'identity-unverified' }] }).ok).toBe(true)
       }
     }
     const statuses = await Promise.all([web, desktop, tui].map(host => host.status(liveId)))
@@ -874,6 +887,9 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     })
     expect(view.ready).toBe(false)
     expect(parseLifecycleStatusView(view).ok).toBe(true)
+    for (const patch of [{ extra: true }, { kind: 'reveal' }, { providers: [] }, { diagnostics: null }, { effective: 1 }, { running: false }]) {
+      expect(parseLifecycleStatusView({ ...view, ...patch })).toMatchObject({ error: { code: 'invalid-arguments' } })
+    }
     expect(memoryOrigin().key.primarySpelling.length).toBeGreaterThan(0)
     const reveal: RevealView = { kind: 'reveal', path: extra, opened: true }
     expect(parseRevealView(reveal).ok).toBe(true)

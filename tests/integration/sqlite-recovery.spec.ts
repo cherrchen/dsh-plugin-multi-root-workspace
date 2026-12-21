@@ -399,6 +399,9 @@ process.kill(process.pid, 'SIGKILL')
     await again.dispose()
   })
 
+})
+
+describe('SQLite quarantine on real media', () => {
   it('quarantines malformed stored rows during recovery, preserves evidence and refuses grants or commits', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
@@ -448,7 +451,7 @@ process.kill(process.pid, 'SIGKILL')
     expect(statSync(fixture.registryPath).size).toBe(Buffer.from('this is not a sqlite database').length)
     expect(existsSync(fixture.identityPath)).toBe(true)
   })
-  it('reports outcome-unknown when COMMIT fails on a real disk I/O error and recovers by querying the receipt', async () => {
+  it.skipIf(process.platform === 'win32')('reports outcome-unknown when COMMIT fails on a real disk I/O error and recovers by querying the receipt', async () => {
     const fixture = makeFixture()
     const initial = unwrap(await fixture.open())
     const firstLease = fixture.createLease()

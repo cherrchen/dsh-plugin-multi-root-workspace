@@ -732,6 +732,26 @@ describe('lease authority', () => {
     expect(storedPaths()).toEqual([extra])
   })
 
+  it('serializes follower edits on the owner and preserves the selected root after reordering', async () => {
+    const owner = await mount()
+    const { registry } = await mount()
+    expect(registry.authority.kind).toBe('follower')
+    const a = makeRoot('alpha')
+    const b = makeRoot('beta')
+    expect(await registry.probeAdd(primary, a)).toMatchObject({ ok: true })
+    const [row] = await registry.add(primary, { path: a })
+    const ref = { kind: 'id' as const, id: row!.id }
+    await registry.add(primary, { path: b })
+    await registry.setAliasId(primary, ref, 'alpha')
+    await registry.move(primary, ref)
+    await registry.setAccess(primary, ref, 'read-only')
+    await registry.recheck(primary)
+    expect(storedPaths()).toEqual([b, a])
+    expect(owner.registry.list(primary)[1]).toMatchObject({ id: ref.id, access: 'read-only', aliasId: 'alpha' })
+    await registry.removeAt(primary, ref)
+    expect(storedPaths()).toEqual([b])
+  })
+
   it('takes over through refresh after the holder exits, then mutates normally', async () => {
     const first = await mount()
     const second = await mount()

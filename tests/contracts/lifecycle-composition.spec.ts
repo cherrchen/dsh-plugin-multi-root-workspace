@@ -482,6 +482,20 @@ describe('capability gates, resolver and host integration', () => {
     denialScope: 'operation' as const,
   }
 
+  it('rejects ambiguous contexts and malformed mandatory capability definitions', () => {
+    const base = catalog()
+    for (const patch of [
+      { contexts: [contextId, contextId] }, { definitions: [] }, { rules: null },
+      ...[{ owner: '' }, { kind: 'unknown' }, { nativeProof: 1 }].map(change => ({
+        definitions: [{ ...definitions[0]!, ...change }, ...definitions.slice(1)],
+      })),
+    ]) {
+      const result = evaluateSixGates({ catalog: { ...base, ...patch } as CapabilityCatalog, context: contextId, need, facts: {} })
+      expect(result.gates.schema).toMatchObject({ ok: false, code: 'invalid-capability-registry' })
+      expect(result.ok).toBe(false)
+    }
+  })
+
   it('evaluates all six capability gates and fails closed', () => {
     const base = catalog()
     const passed = evaluateSixGates({
@@ -737,6 +751,20 @@ describe('capability gates, resolver and host integration', () => {
     const result = await enforcement.withOperation(invocation, { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 5_000 }, async handle => {
       const view = enforcement.assertActive(handle)
       const gate = gateManagedCall({ live, binding, stamp: stampOf(binding), authorization: view.admission, invocationCall: invocation.call })
+      const call = { live, binding, stamp: stampOf(binding), authorization: view.admission, invocationCall: invocation.call }
+      const capability = { available: new Set(need.all) }
+      expect(gateManagedCall({ ...call, need, capability }).ok).toBe(true)
+      expect(gateManagedCall({ ...call, need })).toMatchObject({ error: { code: 'capability-condition-unavailable' } })
+      expect(gateManagedCall({ ...call, need, capability, probes: { freshness: 'stale' } })).toMatchObject({
+        error: { code: 'capability-condition-unavailable' },
+      })
+      expect(gateManagedCall({ ...call, need, capability: { available: new Set() } })).toMatchObject({
+        error: { code: 'capability-missing' },
+      })
+      expect(gateManagedCall({ ...call, invocationCall: asId('other-call') })).toMatchObject({ error: { code: 'stale-authorization' } })
+      expect(gateManagedCall({ ...call, authorization: { ...view.admission, stamps: [] } })).toMatchObject({
+        error: { code: 'stale-authorization' },
+      })
       expect(gate.ok).toBe(true)
       return ok('done')
     })

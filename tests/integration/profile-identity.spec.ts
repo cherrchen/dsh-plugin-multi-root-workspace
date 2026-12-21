@@ -612,6 +612,39 @@ describe('Profile copy on real identity.sqlite and Store', () => {
     expect(planProfileCopy(input)).toMatchObject({ ok: false, error: { code: 'lease-lost' } })
   })
 
+  it('refuses malformed fork requests without mutating the target database or index', async () => {
+    const { source, identityDirectory, availability } = await setupSource()
+    const target = await openStore('fork', join(base, 'fork'), identityDirectory)
+    const input = {
+      op: 'fork-op' as Id, profile: PROFILE_A,
+      sourceStore: source.store, sourceLease: source.lease, sourceBudget: budget(),
+      targetStore: target.store, targetLease: target.lease, targetBudget: budget(),
+      targetProfile: 'fork-profile' as Id, targetRun: 'fork-run' as Id, targetEpoch: '1' as U64,
+      targetLocator: CONFIRMED_LOCATOR, targetAnchor: CONFIRMED_ANCHOR, availability,
+    }
+    for (const key of ['op', 'profile', 'targetProfile', 'targetLocator', 'targetAnchor', 'targetRun', 'targetEpoch']) {
+      expect(await copyProfile({ ...input, [key]: '' })).toMatchObject({ error: { code: 'invalid-profile-operation' } })
+    }
+    for (const conflict of [{ targetProfile: PROFILE_A }, { targetStore: source.store }]) {
+      expect(await copyProfile({ ...input, ...conflict })).toMatchObject({ error: { code: 'profile-copy-conflict' } })
+    }
+    expect(await copyProfile({ ...input, profile: 'unknown' as Id })).toMatchObject({ error: { code: 'profile-not-found' } })
+    const binding = source.store.identity.binding(PROFILE_A)
+    if (!binding.ok || !binding.value) throw new Error('missing source binding')
+    const live = { binding: binding.value, profile: PROFILE_A, store: SOURCE_STORE, epoch: binding.value.epoch }
+    for (const patch of [{ profile: input.targetProfile }, { store: target.store.store }]) {
+      expect(verifyProfileBinding({ ...live, ...patch })).toMatchObject({ error: { code: 'profile-mismatch' } })
+    }
+    for (const phase of ['reserved', 'retired'] as const) {
+      expect(verifyProfileBinding({ ...live, binding: { ...binding.value, phase } }))
+        .toMatchObject({ error: { code: phase === 'reserved' ? 'binding-stale' : 'binding-retired' } })
+    }
+    await source.lease.dispose()
+    expect(await copyProfile(input)).toMatchObject({ error: { code: 'lease-lost' } })
+    expect(target.store.identity.binding(input.targetProfile)).toEqual({ ok: true, value: null })
+    expect(target.store.snapshot(target.lease)).toMatchObject({ ok: true, value: { aggregates: [], remoteGrants: [] } })
+  })
+
   it('requires a confirmation bound to the source revision and selection to preserve write access', async () => {
     const { identityDirectory, source, availability } = await setupSource()
     const plan = planProfileCopy({

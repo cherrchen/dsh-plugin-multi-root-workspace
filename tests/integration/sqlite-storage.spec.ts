@@ -509,6 +509,36 @@ describe('strict codecs', () => {
     expectFailure(decodeAdmissionDomains(new TextEncoder().encode(JSON.stringify({ v: 1, domains: [domain] }, null, 2))), 'store-corrupt')
   })
 
+  it('rejects corrupt SQLite storage classes, invalid UTF-8 and incomplete envelopes', () => {
+    for (const value of ['text', new Uint8Array(), Uint8Array.of(255), Uint8Array.of(0)]) {
+      expectFailure(decodePlanCanonical(value), 'store-corrupt')
+      expectFailure(decodeLosslessText(value), 'store-corrupt')
+      expectFailure(decodeSummary(value), 'store-corrupt')
+      expectFailure(decodePhysicalAnchor(value), 'store-corrupt')
+    }
+    expectFailure(decodeDigest('ab'.repeat(32)), 'store-corrupt')
+    expectFailure(decodeU64('1'), 'store-corrupt')
+    expectFailure(decodeSummary(canonicalBytes([''])), 'store-corrupt')
+    expectFailure(decodePhysicalAnchor(canonicalBytes([])), 'store-corrupt')
+    const anchor = makePhysicalAnchor({ canonical: '/workspace/extra' })
+    for (const key of ['format', 'method', 'version', 'canonical']) {
+      expectFailure(encodePhysicalAnchor({ ...anchor, [key]: '' }), 'store-invariant')
+    }
+  })
+
+  it('rejects invalid nested admission keys and routes before publishing any domain', () => {
+    const domain = makeDomain()
+    const invalid = [
+      { key: {} }, { key: { ...domain.key, store: '' } }, { key: { ...domain.key, primarySpelling: '' } },
+      { scope: 'broken' }, { routes: [{}] }, { routes: [{ id: '', class: 'local' }] },
+    ]
+    for (const patch of invalid) {
+      expectFailure(decodeAdmissionDomains(canonicalBytes({ v: 1, domains: [{ ...domain, ...patch }] })), 'store-corrupt')
+    }
+    expectFailure(decodeAdmissionDomains(canonicalBytes({ v: 1 })), 'store-corrupt')
+    expectFailure(decodeAdmissionDomains(canonicalBytes({ v: 1, domains: Array(65).fill(domain) })), 'store-corrupt')
+  })
+
   it('validates plan documents, receipt summaries, digests, lossless text and SQLite-range u64 values', () => {
     const planText = '{"a":1,"b":[true,null]}'
     expect(unwrap(decodePlanCanonical(unwrap(encodePlanCanonical(planText))))).toBe(planText)
