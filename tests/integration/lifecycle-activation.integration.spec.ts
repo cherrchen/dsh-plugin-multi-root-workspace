@@ -238,6 +238,46 @@ describe('S6-4 real activation and migration', () => {
     expect(coordinator.bootReference(claim).ok).toBe(false)
   })
 
+  it('keeps an abandoned transition closed across cancellation, expiration and claim', () => {
+    const directory = join(base, 'locked')
+    const store = createFileActivationStore(directory)
+    const coordinator = createActivationCoordinator({ store, now: () => 1000 })
+    const id = randomUUID()
+    const record = must(coordinator.registerIntent(intent(id, 1000)))
+    expect(store.writeIntent(record, 'create')).toMatchObject({ error: { code: 'claim-consumed' } })
+    mkdirSync(join(directory, 'transition-' + id + '.lock'))
+    writeFileSync(join(directory, 'intent-partial.tmp'), '{')
+    expect(store.listIntents()).toEqual([record])
+    for (const result of [coordinator.cancelIntent(record.id), coordinator.expireIntents(record.expiresAtMs),
+      coordinator.claim(request(id, record.expiresAtMs)), coordinator.claim(request(id, 1000))]) {
+      expect(result).toMatchObject({ error: { code: 'claim-consumed' } })
+    }
+    expect(store.readIntent(record.id)).toEqual(record)
+    expect(store.hasClaim(record.id)).toBe(false)
+    rmSync(directory, { recursive: true })
+    expect(store.listIntents()).toEqual([])
+    expect(store.writeIntent(record, 'replace')).toMatchObject({ error: { code: 'activation-store-failed' } })
+    expect(store.writeIntent({ ...record, state: 'cancelled' }, 'replace')).toMatchObject({ error: { code: 'activation-store-failed' } })
+  })
+
+  it('never replays a reserved claim after generation exhaustion or a failed startup', () => {
+    const directory = join(base, 'exhausted')
+    const store = createFileActivationStore(directory)
+    const coordinator = createActivationCoordinator({ store, now: () => 1000 })
+    const id = randomUUID()
+    const record = must(coordinator.registerIntent(intent(id, 1000)))
+    const claim = must(coordinator.claim(request(id, 1000)))
+    expect(store.writeIntent(record, 'replace')).toMatchObject({ error: { code: 'claim-consumed' } })
+    expect(coordinator.failStartup({ ...claim, claimId: asId(randomUUID()) }, 'wrong')).toMatchObject({ error: { code: 'claim-consumed' } })
+    expect(coordinator.failStartup({ ...claim, intentId: asId(randomUUID()) }, 'missing')).toMatchObject({ error: { code: 'intent-missing' } })
+    must(coordinator.failStartup(claim, 'failed'))
+    const next = randomUUID()
+    must(coordinator.registerIntent(intent(next, 1000)))
+    writeFileSync(join(directory, 'generation-99999999999999999999.mark'), '')
+    expect(coordinator.claim(request(next, 1000))).toMatchObject({ error: { code: 'activation-store-failed' } })
+    expect(coordinator.claim(request(next, 1000))).toMatchObject({ error: { code: 'claim-consumed' } })
+  })
+
   it('serializes cancellation and expiry against a launch that already read pending', () => {
     for (const state of ['cancelled', 'expired'] as const) {
       const directory = join(base, state)

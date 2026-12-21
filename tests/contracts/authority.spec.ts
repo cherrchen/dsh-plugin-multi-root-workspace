@@ -30,7 +30,7 @@ import { LocalReferenceTable as ReferenceTable, fail, ok } from '@dsh-plugin-mul
 import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import {
   acceptBarrier, markBarrierCommitted, recordBlocked, resumeBarrier,
-  admittedHostRun,
+  admittedHostRun, evaluateAdmission,
   computeRoster,
   createBarrierRegistry,
   planRegistration,
@@ -595,6 +595,41 @@ describe('S6-2 Authority shared logic', () => {
           { member: asId('m2'), access: 'read-write' as const },
         ],
       }
+      const profile = baseProfile()
+      const connection = refs.createConnectionState({ id: asId('connection'), role: 'owner', profile, hostRun: profile.run })
+      const origin = originOf(profile, keyOf())
+      const ref = originRef(origin)
+      expect(refs.bindConnectionOrigin(connection, origin).ok).toBe(true)
+      expect(refs.resolveChangeOrigin(connection, ref)).toEqual(ok(origin))
+      expect(refs.resolveLiveOrigin(connection, { ...ref, session: asId('') })).toMatchObject({ error: { code: 'invalid-ref' } })
+      expect(refs.originRefKey(ref)).not.toBe(refs.originRefKey({ ...ref, epoch: asId('other') }))
+      const table = new ReferenceTable<string>()
+      const candidate = table.bind('/workspace', 'candidate')
+      expect(refs.resolveConnectionReference(connection, 'candidate', table, candidate)).toEqual(ok('/workspace'))
+      table.release(candidate)
+      expect(refs.resolveConnectionReference(connection, 'candidate', table, candidate)).toMatchObject({ error: { code: 'invalid-ref' } })
+
+      const token = asOpaque('confirmation')
+      const resolve = () => refs.planForToken(connection, token, plan.id)
+      expect(resolve()).toMatchObject({ error: { code: 'capability-invalid' } })
+      connection.tokens.set(token, asId('other'))
+      expect(resolve()).toMatchObject({ error: { code: 'capability-mismatch' } })
+      connection.tokens.set(token, plan.id)
+      expect(resolve()).toMatchObject({ error: { code: 'plan-not-found' } })
+      const record: refs.PlanRecord = {
+        plan, canonical: payload, origin, key: origin.key, actor: payload.actor, target: payload.target,
+        change: { kind: 'restore', selection: payload.target },
+        planned: { kind: 'restore', selection, boundary: payload.selectionBoundary },
+        version: plan.version, expiresAtMs: 1000, binding: null, token: null, interaction: null,
+        approvedAtMs: null, committed: false,
+      }
+      connection.plans.set(plan.id, record)
+      expect(resolve()).toMatchObject({ error: { code: 'capability-invalid' } })
+      record.token = token
+      expect(resolve()).toEqual(ok(record))
+      expect(refs.dropPlan(connection, plan.id)).toBe(record)
+      expect(refs.dropPlan(connection, plan.id)).toBeUndefined()
+      expect(resolve()).toMatchObject({ error: { code: 'capability-invalid' } })
       const doc = buildExecutionDocument({
         plan,
         payload,
@@ -1100,6 +1135,45 @@ describe('S6-2 Authority shared logic', () => {
       await h.owner.dispose()
     })
 
+    it('does not publish a partial owner when recovery or listener setup fails', async () => {
+      for (const fault of ['recover', 'info', 'snapshot', 'commits', 'mark', 'listen', 'throw', 'water']) {
+        const h = createHarness()
+        const unavailable = () => fail('store-unavailable', 'interrupted startup')
+        switch (fault) {
+          case 'recover': h.store.recover = async () => unavailable(); break
+          case 'info': h.store.info = unavailable; break
+          case 'snapshot': h.store.snapshot = unavailable; break
+          case 'commits': h.store.commitsForGen = unavailable; break
+          case 'mark': h.store.mutate = async () => unavailable(); break
+          case 'listen': h.transport.listen = async () => unavailable(); break
+          case 'throw': h.transport.listen = async () => { throw new Error('listener failed') }; break
+          case 'water': h.store.identity.advanceHighWater = unavailable; break
+        }
+        const code = fault === 'throw' ? 'authority-unavailable' : fault === 'water' ? 'outcome-unknown' : 'store-unavailable'
+        expect(await h.owner.start(h.budget()), fault).toMatchObject({ error: { code } })
+        expect(h.store.disposed).toBe(true)
+        expect(h.leaseProvider.lease?.disposed).toBe(true)
+        expect(h.owner.generation).toBe(ZERO_U64)
+        await h.owner.dispose()
+      }
+    })
+
+    it('keeps the original receipt after a high-water update fails following commit', async () => {
+      const h = await startHarness()
+      try {
+        expect(await h.owner.start(h.budget())).toEqual(ok({ gen: h.owner.generation }))
+        expect(h.leaseProvider.acquireCount).toBe(1)
+        h.store.identity.advanceHighWater = () => fail('store-unavailable', 'index unavailable')
+        const result = await protoAdd(h, '/committed', 'read-only')
+        expect(result).toMatchObject({ error: { code: 'outcome-unknown' } })
+        const committed = h.store.commits[0]!
+        expect(await h.owner.facade.receipt(h.origin, committed.request, h.budget())).toMatchObject({
+          ok: true, value: { rev: committed.rev },
+        })
+        expect(h.store.commits).toHaveLength(1)
+      } finally { await h.owner.dispose() }
+    })
+
     it('releases the lease on each recovered header mismatch before publishing the owner', async () => {
       for (const [field, code] of [
         ['store', 'store-mismatch'], ['bindingEpoch', 'binding-stale'], ['gen', 'authority-changed'],
@@ -1128,6 +1202,43 @@ describe('S6-2 Authority shared logic', () => {
       expect(h.leaseProvider.lease?.disposed).toBe(true)
       expect(h.store.disposed).toBe(true)
       expect(await h.owner.start(h.budget())).toMatchObject({ error: { code: 'authority-unavailable' } })
+    })
+
+    it('rejects stale runtime and incomplete invocation coordinates before evaluating rights', async () => {
+      const h = await startHarness({ domains: [{
+        key: keyOf(), scope: fakeHash('scope'), version: ZERO_U64, use: 'grant',
+        routes: [{ id: asId('second'), class: 'local' }, { id: asId('first'), class: 'ordered' }],
+      }] })
+      try {
+        const gen = h.owner.generation
+        const runtime = runtimeOf(h.profile)
+        const hostRun = h.store.hostRuns.get(h.profile.run)!
+        const invocation: Invocation = {
+          call: asId(randomUUID()), origin: originRef(h.origin), env: { kind: 'local', namespace: fakeHash('ns') },
+          tool: 'read', kind: 'read', args: fakeHash('args'), policy: h.origin.policy, limits: fakeHash('limits'), targets: [],
+        }
+        const input = {
+          invocation, runtime, hostRun, gen, meta: h.store.meta, key: h.key, origin: h.origin,
+          hostRuns: [hostRun], declaredRuntimes: new Map([[h.profile.run, runtime]]),
+          aggregates: [], classified: [], barriers: [],
+          state: requireValue(createAuthorityState({ commits: [], gen, aggregates: [], recoveredGen: gen })),
+        }
+        const retired = { ...hostRun, run: asId('old'), phase: 'retired' as const }
+        const peer = { ...hostRun, run: asId('peer') }
+        const admitted = requireValue(evaluateAdmission({ ...input, hostRuns: [hostRun, peer, retired] }))
+        expect(admitted.stamps.map(stamp => stamp.hostRun).sort()).toEqual([hostRun.run, peer.run].sort())
+        for (const patch of [{ tool: '' }, { kind: '' }, { targets: [{ member: asId('a'), components: ['..'] }] }]) {
+          expect(evaluateAdmission({ ...input, invocation: { ...invocation, ...patch } })).toMatchObject({ error: { code: 'invalid-ref' } })
+        }
+        expect(evaluateAdmission({ ...input, runtime: { ...runtime, run: asId('foreign') } })).toMatchObject({ error: { code: 'session-stale' } })
+        expect(evaluateAdmission({ ...input, origin: { ...h.origin, session: asId('foreign') } })).toMatchObject({ error: { code: 'session-stale' } })
+        for (const [patch, code] of [
+          [{ phase: 'retired' }, 'host-run-retired'], [{ phase: 'draining' }, 'closing-required'],
+          [{ bindingDigest: null }, 'registration-required'], [{ lastGen: ZERO_U64 }, 'registration-required'],
+        ] as const) {
+          expect(evaluateAdmission({ ...input, hostRun: { ...hostRun, ...patch } })).toMatchObject({ error: { code } })
+        }
+      } finally { await h.owner.dispose() }
     })
 
     it('distinguishes pin failures from observation drift and never renews a grant during refresh', async () => {
@@ -1249,7 +1360,11 @@ describe('S6-2 Authority shared logic', () => {
         const unknown = asOpaque('unbound')
         expect(await api.submit(first.id, unknown, request, b)).toMatchObject({ error: { code: 'capability-invalid' } })
         const token = requireValue(await api.approve(first.id, requireValue(await api.bindInteraction(first.id, b)), b))
+        expect(await api.submit(asId('absent-plan'), token, request, b)).toMatchObject({ error: { code: 'capability-mismatch' } })
         requireValue(await api.submit(first.id, token, request, b))
+        for (const id of [first.id, request]) {
+          expect(await api.cancel(id, b)).toMatchObject({ error: { code: 'already-committed' } })
+        }
         expect(await api.bindInteraction(first.id, b)).toMatchObject({ error: { code: 'already-committed' } })
         expect(await api.approve(next.id, stale, b)).toMatchObject({ error: { code: 'plan-mismatch' } })
         expect(await api.submit(next.id, unknown, request, b)).toMatchObject({ error: { code: 'request-conflict' } })
@@ -1599,6 +1714,12 @@ describe('S6-2 Authority shared logic', () => {
 
       const bind = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '1', requestId: asId('wire-req-1') } })
       expect(bind.parsed.ok && bind.parsed.value.ok).toBe(true)
+      for (const [field, code] of [['channel', 'peer-rejected'], ['hostRun', 'session-stale']] as const) {
+        const result = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, {
+          envelope: { ...envelopeBase, seq: '2', [field]: 'another' },
+        })
+        expect(result.parsed).toMatchObject({ ok: true, value: { ok: false, error: { code } } })
+      }
       const duplicateSeq = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '1', requestId: asId('wire-req-2') } })
       if (duplicateSeq.parsed.ok && !duplicateSeq.parsed.value.ok) expect(duplicateSeq.parsed.value.error.code).toBe('replay-rejected')
       const duplicateId = await wireSend(wire.value, 'bind-origin', { origin: peerOrigin }, { envelope: { ...envelopeBase, seq: '2', requestId: asId('wire-req-1') } })
@@ -1734,6 +1855,10 @@ describe('S6-2 Authority shared logic', () => {
       expect(stale.ok ? '' : stale.error.code).toBe('roster-mismatch')
       const accepted = await harness.owner.facade.barrier({ ...barrier, keys: [harness.key] }, harness.budget())
       expect(accepted.ok).toBe(true)
+      expect(await registerHost(harness, normalizedDomains, asU64('1'))).toMatchObject({ error: { code: 'closing-required' } })
+      expect(await harness.owner.facade.retire({
+        version: asU64('1'), keys: [harness.key], sealed: [], retirement: fakeHash('retire'),
+      }, harness.budget())).toMatchObject({ error: { code: 'closing-required' } })
       const admitBlocked = await harness.owner.facade.admit({
         call: asId(randomUUID()),
         origin: originRef(harness.origin),
@@ -1981,6 +2106,25 @@ describe('Follower over the Owner request dispatcher', () => {
       await follower.dispose()
       await h.owner.dispose()
     }
+  })
+
+  it('rejects lifecycle messages from an unregistered follower and remains usable', async () => {
+    const { h, follower, api, b, origin } = await pair()
+    try {
+      expect((await follower.connect(b)).ok).toBe(true)
+      const barrier = { change: asId('unknown'), epoch: h.owner.generation, scope: ZERO_HASH, base: ZERO_U64,
+        roster: ZERO_HASH, binding: ZERO_HASH }
+      const results = [
+        await api.retire({ version: asU64('1'), keys: [h.key], sealed: [], retirement: ZERO_HASH }, b),
+        await api.barrier({ ...barrier, keys: [h.key] }, b),
+        await api.blocked({ ...barrier, sealed: [] }, b),
+        await api.resume({ ...barrier, decision: 'aborted', revision: ZERO_U64 }, b),
+      ]
+      for (const result of results) expect(result.ok).toBe(false)
+      expect((await api.bindOrigin(origin, b)).ok).toBe(true)
+      expect((await api.list(origin, b)).ok).toBe(true)
+      expect(h.store.commits).toHaveLength(0)
+    } finally { await follower.dispose(); await h.owner.dispose() }
   })
 
   it('keeps the next wire sequence after a locally rejected request', async () => {

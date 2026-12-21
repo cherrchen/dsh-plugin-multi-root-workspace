@@ -629,6 +629,12 @@ describe('Profile copy on real identity.sqlite and Store', () => {
       expect(await copyProfile({ ...input, ...conflict })).toMatchObject({ error: { code: 'profile-copy-conflict' } })
     }
     expect(await copyProfile({ ...input, profile: 'unknown' as Id })).toMatchObject({ error: { code: 'profile-not-found' } })
+    const confirmation = { plan: 'fork-plan' as Id, token: 'test-confirmation', sourceRev: '0' as U64, selectionDigest: sha256('test') }
+    for (const patch of [{ plan: '' as Id }, { token: '' }, { selectionDigest: '' as Hash }]) {
+      expect(await copyProfile({ ...input, confirmation: { ...confirmation, ...patch } })).toMatchObject({
+        error: { code: 'selectionDigest' in patch ? 'confirmation-invalid' : 'confirmation-required' },
+      })
+    }
     const binding = source.store.identity.binding(PROFILE_A)
     if (!binding.ok || !binding.value) throw new Error('missing source binding')
     const live = { binding: binding.value, profile: PROFILE_A, store: SOURCE_STORE, epoch: binding.value.epoch }
@@ -644,6 +650,37 @@ describe('Profile copy on real identity.sqlite and Store', () => {
     expect(target.store.identity.binding(input.targetProfile)).toEqual({ ok: true, value: null })
     expect(target.store.snapshot(target.lease)).toMatchObject({ ok: true, value: { aggregates: [], remoteGrants: [] } })
   })
+
+  it.each(['foreign', 'unchecked', 'epoch', 'partial', 'extra', 'remote', 'digest'])(
+    'refuses to resume a fork into a mismatched target (%s)', async fault => {
+      const { source, identityDirectory, availability } = await setupSource()
+      const target = await openStore('interrupted', join(base, 'interrupted'), identityDirectory)
+      const key = { store: target.store.store, primarySpelling: fault === 'foreign' ? '/foreign' : PRIMARY }
+      must(await target.store.mutate(target.lease, target.gen, tx => {
+        tx.ensureWorkspace(key)
+        if (fault !== 'unchecked') tx.setLegacyChecked(key, true)
+        if (fault === 'extra') tx.ensureWorkspace({ ...key, primarySpelling: '/extra' })
+        return ok(null)
+      }, budget()))
+      if (fault === 'remote') await seedRemoteGrant(target)
+      if (fault === 'digest') {
+        for (const position of [0, 1, 2]) await seedMember(target, {
+          memberId: 'foreign-' + position, spelling: '/other/' + position, access: 'read-only', position,
+        })
+      }
+      const before = must(target.store.snapshot(target.lease))
+      const input = {
+        op: 'resume' as Id, profile: PROFILE_A, sourceStore: source.store, sourceLease: source.lease,
+        sourceBudget: budget(), targetStore: target.store, targetLease: target.lease, targetBudget: budget(),
+        targetProfile: 'copy' as Id, targetRun: 'run' as Id, targetEpoch: (fault === 'epoch' ? '2' : '1') as U64,
+        targetLocator: CONFIRMED_LOCATOR, targetAnchor: CONFIRMED_ANCHOR, availability,
+      }
+      const result = await copyProfile(input)
+      expect(result).toMatchObject({ error: { code: fault === 'epoch' ? 'binding-stale' : 'profile-copy-conflict' } })
+      expect(must(target.store.snapshot(target.lease))).toEqual(before)
+      expect(must(target.store.identity.binding(input.targetProfile))?.phase).not.toBe('active')
+    },
+  )
 
   it('requires a confirmation bound to the source revision and selection to preserve write access', async () => {
     const { identityDirectory, source, availability } = await setupSource()
@@ -876,6 +913,12 @@ describe('Profile rename and rebind on real identity.sqlite and Store', () => {
       expect(await renameProfile({ ...attempt, ...invalid })).toMatchObject({ error: { code: 'invalid-profile-operation' } })
     }
     expect(await renameProfile({ ...attempt, profile: 'missing' as Id })).toMatchObject({ error: { code: 'profile-not-found' } })
+    for (const patch of [{ token: '' }, { plan: '' as Id }, { fromEpoch: '01' as U64 },
+      { oldAnchor: '' as Hash }, { continuityProof: '' as Hash }]) {
+      expect(await renameProfile({ ...attempt, plan: { ...basePlan, ...patch } })).toMatchObject({
+        error: { code: 'token' in patch || 'plan' in patch ? 'profile-rebind-plan-required' : 'profile-rebind-plan-invalid' },
+      })
+    }
     const unchanged = { ...attempt, newLocator: LOCATOR_A, plan: { ...basePlan, newLocator: LOCATOR_A } }
     for (const invalid of [unchanged, { ...attempt, newLocator: LOCATOR_A }]) {
       expect(await renameProfile(invalid)).toMatchObject({ error: { code: 'profile-rebind-plan-invalid' } })

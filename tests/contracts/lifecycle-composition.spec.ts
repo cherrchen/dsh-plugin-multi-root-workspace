@@ -482,6 +482,39 @@ describe('capability gates, resolver and host integration', () => {
     denialScope: 'operation' as const,
   }
 
+  it('refuses platform mismatches even when a runner reports successful probes', () => {
+    for (const [platform, dialect] of [['linux', 'seatbelt'], ['darwin', 'bwrap'], ['win32', 'landlock']] as const) {
+      expect(classifyDialect({ platform, dialect, runnerAvailable: true, argsRecognized: true,
+        canSubtractDenies: true, fullAccess: false })).toEqual({ status: 'UNSUPPORTED', reason: 'platform-dialect-mismatch' })
+    }
+    const pair = enhancedPair()
+    const running = baseInput({ fs: pair.fs, sandbox: pair.sandbox }).running!
+    for (const patch of [{ generation: asU64('8') }, { activation: asId('other') }, { artifact: asHash('f'.repeat(64)) }]) {
+      const state = deriveCompositionState(baseInput({ fs: pair.fs, sandbox: pair.sandbox }, {
+        expectedGeneration: pair.pair.generation, expectedActivation: pair.pair.activation,
+        expectedArtifact: pair.pair.artifact, running: { ...running, ...patch },
+      }))
+      expect(state).toMatchObject({ ready: false, health: 'invalid-composition' })
+    }
+  })
+
+  it('separates missing rules, conflicting evidence, and baseline changes for absent capabilities', () => {
+    const base = catalog()
+    const input = { catalog: base, context: contextId, need, facts: { 'dialect.subtracts': true } }
+    expect(evaluateSixGates({ ...input, catalog: catalog({ rules: base.rules.slice(1) }) }).gates.completeness.ok).toBe(false)
+    expect(evaluateSixGates({ ...input, need: { ...need, extra: [{
+      when: { fact: 'dialect.subtracts', equals: true }, require: ['unknown.cap' as never],
+    }] } }).gates.completeness.ok).toBe(false)
+    expect(evaluateSixGates({ ...input, catalog: catalog({ rules: [...base.rules, base.rules[0]!] }) }).gates.schema.ok).toBe(false)
+    for (const patch of [{ contexts: [asId('elsewhere')] }, { caps: ['grant.cap' as never] }]) {
+      const evidence = base.evidence!.map((record, index) => index === 0 ? { ...record, ...patch } : record)
+      expect(evaluateSixGates({ ...input, catalog: catalog({ evidence }) }).gates.evidence.ok).toBe(false)
+    }
+    expect(evaluateSixGates({ ...input, baseline: { 'invalid key': 'SUPPORTED', 'composition.guard': 'SUPPORTED',
+      'unknown.cap': 'UNVERIFIED' } }).gates.regression.ok).toBe(true)
+    expect(evaluateSixGates({ ...input, baseline: { 'unknown.cap': 'UNSUPPORTED' } }).gates.regression.ok).toBe(false)
+  })
+
   it('rejects ambiguous contexts and malformed mandatory capability definitions', () => {
     const base = catalog()
     for (const patch of [
@@ -595,6 +628,7 @@ describe('capability gates, resolver and host integration', () => {
   it('resolves capabilities with cache invalidation and stamp checks', () => {
     const binding = mustOk(createRunBinding(bindingInput()))
     const resolver = createCapabilityResolver({ catalog: catalog(), binding, context: contextId })
+    expect(resolver.key.length).toBeGreaterThan(0)
     expect(resolver.compile().ok).toBe(true)
     const narrowed = resolver.narrow({ facts: { 'dialect.subtracts': true } })
     expect(narrowed.ok).toBe(true)

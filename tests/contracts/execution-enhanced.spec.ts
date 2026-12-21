@@ -18,6 +18,8 @@ import {
   type SandboxPolicy,
 } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { authorizeWritePath } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { detectDialect } from '../../packages/execution/src/internal/dialects.ts'
+import { isWindowsProfile } from '../../packages/execution/src/internal/windows-profile.ts'
 import { createFileEffectEngine } from '../../packages/execution/src/internal/file-effects.ts'
 import {
   asId,
@@ -47,6 +49,34 @@ function landlockProfile(workspace = WORKSPACE): string[] {
 }
 
 describe('Enhanced dialect adaptation', () => {
+  it('requires an unambiguous writable policy anchor before extending a sandbox', () => {
+    const policy: SandboxPolicy = { mode: 'workspace-write', workspaceRoot: WORKSPACE }
+    expect(() => detectDialect(['--ro-bind', '/', '/', '--rw', WORKSPACE])).toThrow(/ambiguous/)
+    for (const [dialect, args] of [
+      ['seatbelt', ['sandbox-exec']], ['seatbelt', ['-p', '(allow default)']],
+      ['bwrap', ['--ro-bind', WORKSPACE, WORKSPACE]], ['landlock', ['--ro', WORKSPACE]],
+      ['windows-acl', ['--mode', 'workspace-write']],
+    ] as const) {
+      expect(() => widenProfileArgs(dialect, args, policy, [EXTRA])).toThrow(DialectUnrecognizedError)
+      expect(widenProfileArgs(dialect, args, policy, [])).toEqual(args)
+    }
+    for (const adapt of [graftProfileArgs, denyProfileArgs, restrictProfileArgs]) {
+      expect(adapt('seatbelt', ['sandbox-exec'], [])).toEqual(['sandbox-exec'])
+      expect(() => adapt('seatbelt', ['sandbox-exec'], [EXTRA])).toThrow(DialectUnrecognizedError)
+    }
+    expect(() => graftProfileArgs('windows-acl', [], [EXTRA])).toThrow(DialectUnrecognizedError)
+    expect(() => restrictProfileArgs('seatbelt', ['-p', '(deny default)'], [DENIED])).toThrow(/allow default/)
+    const profile = seatbeltProfile([EXTRA]).slice(0, -1)
+    expect(graftProfileArgs('seatbelt', profile, [EXTRA])).toEqual(profile)
+    expect(denyProfileArgs('landlock', landlockProfile(), [DENIED])).toEqual(landlockProfile())
+    const nested = ['/workspace/a/b', '/workspace/c/d']
+    const restricted = restrictProfileArgs('seatbelt', profile, nested).at(-1)!
+    expect(restricted).toContain('(literal "/workspace/a")')
+    const argv = denyProfileArgs('bwrap', bwrapProfile(), nested)
+    expect(argv.slice(-6)).toEqual(nested.flatMap(path => ['--ro-bind', path, path]))
+    expect(argv.slice(-9, -6)).toEqual(['--bind', '/workspace/c', '/workspace/c'])
+  })
+
   it('widenProfileArgs extends each dialect from the observed grant spelling without duplicates', () => {
     const policy: SandboxPolicy = { mode: 'workspace-write', workspaceRoot: WORKSPACE }
     const seatbelt = widenProfileArgs('seatbelt', seatbeltProfile().slice(0, -1), policy, [EXTRA])
@@ -124,6 +154,13 @@ describe('Enhanced dialect adaptation', () => {
   it('recognizes the Windows root-set profile and refuses network paths, nested denies and bad flags', () => {
     const upstreamRunner = fileURLToPath(import.meta.url)
     const profile = ['node', upstreamRunner, '--workspace', 'C:\\primary', '--temp', 'C:\\temp', '--mode', 'workspace-write']
+    expect(isWindowsProfile(profile)).toBe(true)
+    expect(widenWindowsProfile(profile, [], [], 'C:\\primary')).toEqual(profile)
+    expect(() => widenWindowsProfile(profile, [], [], 'D:\\foreign')).toThrow(/policy root/)
+    expect(() => widenWindowsProfile([], [], [])).toThrow(/invocation/)
+    expect(() => restrictWindowsProfile([], [DENIED])).toThrow(/invocation/)
+    expect(() => restrictWindowsProfile(profile, [])).toThrow(/ambient restriction/)
+    expect(() => restrictWindowsProfile(profile, ['\\\\server\\share'])).toThrow(/network or device/)
     const widened = widenWindowsProfile(profile, ['D:\\extra'], [], 'C:\\primary', '/plugin/windows-runner.js')
     expect(widened[1]).toBe('/plugin/windows-runner.js')
     expect(parseWindowsProfile(widened.slice(2), true).additionalRoots).toEqual(['D:\\extra'])

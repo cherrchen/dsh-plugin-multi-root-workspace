@@ -101,6 +101,49 @@ describe('remoteFiles.list admission', () => {
     expect(manager.opens).toBe(0)
   })
 
+  it('withholds only the observed grant and preserves a replacement after cancellation or delayed revocation', async () => {
+    await mount()
+    const { registry } = world!.stack
+    const primary = world!.session.header.cwd!
+    const ref = { environmentId: 'device', rootId: 'out' }
+    const aborted = AbortSignal.abort()
+    await expect(registry.addRemote(primary, { ...ref, rootId: '' })).rejects.toMatchObject({ code: 'invalid-arguments' })
+    await expect(registry.addRemote(primary, ref, aborted)).rejects.toMatchObject({ code: 'endpoint-unverifiable' })
+    await registerRemote(world!, 'device', 'out')
+    const before = await registry.remoteList(primary)
+    const grant = before.grants[0]!
+    const incarnation = grant.grantId ?? grant.addedAt
+    await expect(registry.removeRemote(primary, ref, aborted)).rejects.toMatchObject({ code: 'authority-timeout' })
+    await expect(registry.withholdRemote(primary, ref, incarnation, aborted)).rejects.toMatchObject({ code: 'authority-timeout' })
+    expect(await registry.remoteList(primary)).toEqual(before)
+    await registry.withholdRemote(primary, ref, incarnation)
+    expect((await registry.remoteList(primary)).grants[0]?.bindingDigest).toBe('0'.repeat(64))
+    await registry.removeRemote(primary, ref)
+    await registerRemote(world!, 'device', 'out')
+    const current = await registry.remoteList(primary)
+    expect(current.grants[0]?.grantId).not.toBe(incarnation)
+    await registry.withholdRemote(primary, ref, incarnation)
+    expect(await registry.remoteList(primary)).toEqual(current)
+  })
+
+  it('keeps replacement browse service ownership when a stale disposer runs', async () => {
+    await mount()
+    const { registry } = world!.stack
+    const replacement = new RemoteFilesService(registry, manager, world!.ctx.logger)
+    const off = registry.onRemoteChange(() => { throw new Error('observer failed') })
+    try {
+      const release = registry.setRemoteFilesService(replacement)
+      const duplicate = registry.setRemoteFilesService(replacement)
+      duplicate()
+      expect(registry.remoteFilesService).toBe(replacement)
+      const releaseCurrent = registry.setRemoteFilesService(service!)
+      release()
+      expect(registry.remoteFilesService).toBe(service)
+      releaseCurrent()
+      expect(registry.remoteFilesService).toBeUndefined()
+    } finally { off(); await replacement.dispose() }
+  })
+
   it('refuses opt-out SFTP and Helper bindings with zero channel opens', async () => {
     await mount({ deviceListing: false })
     await registerRemote(world!, 'device', 'out')
