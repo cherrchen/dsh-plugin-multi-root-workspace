@@ -1,5 +1,5 @@
 /**
- * Real Unix-socket protocol tests for the mrw-authority/2 IPC transport.
+ * Real Unix-socket and Windows named-pipe protocol tests for the mrw-authority/2 IPC transport.
  *
  * These tests exercise the actual framing, strict canonical JSON codec,
  * directional MAC and sequence checks, v1/v2 endpoint separation, request/reply
@@ -154,8 +154,8 @@ function lastAccepted(listener: ListenerHandle): Channel {
   return channel
 }
 
-describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-authority/2 strict framing and channel lifecycle', () => {
-  it('completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint', async () => {
+describe.skipIf(!availability.available)('mrw-authority/2 strict framing and channel lifecycle', () => {
+  it.skipIf(process.platform === 'win32')('completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint', async () => {
     const fixture = makeFixture()
     const calls: string[] = []
     const listener = await startListener(fixture, async msg => {
@@ -393,7 +393,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(calls).toBe(0)
   })
 
-  it('rejects pending requests when the peer disconnects', async () => {
+  it.skipIf(process.platform === 'win32')('rejects pending requests when the peer disconnects', async () => {
     const fixture = makeFixture()
     const childConfig: IpcChildListenConfig = {
       mode: 'listen',
@@ -531,7 +531,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(await client.closed).toBe('drained')
   })
 
-  it('removes its endpoint on dispose and unlinks only the inode it bound', async () => {
+  it.skipIf(process.platform === 'win32')('removes its endpoint on dispose and unlinks only the inode it bound', async () => {
     const fixture = makeFixture()
     const first = await startListener(fixture)
     const endpoint = first.endpoint
@@ -556,7 +556,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(readdirSync(fixture.endpointDirectory).filter(name => name.startsWith('a2-'))).toEqual([])
   })
 
-  it('replaces a stale endpoint left by a crashed listener', async () => {
+  it.skipIf(process.platform === 'win32')('replaces a stale endpoint left by a crashed listener', async () => {
     const fixture = makeFixture()
     const childConfig: IpcChildListenConfig = {
       mode: 'listen',
@@ -621,7 +621,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     expect(reply).toMatchObject({ ok: true, value: { body: { kind: 'echo', echo: 'old-generation-channel' } } })
   })
 
-  it('refuses a symlinked or group-accessible endpoint directory', async () => {
+  it.skipIf(process.platform === 'win32')('refuses a symlinked or group-accessible endpoint directory', async () => {
     const fixture = makeFixture()
     const real = join(fixture.base, 'real-endpoint')
     mkdirSync(real, { mode: 0o700 })
@@ -660,7 +660,7 @@ describe.skipIf(process.platform === 'win32' || !availability.available)('mrw-au
     await peerOne.waitForClose()
   })
 
-  it('refuses to replace a live endpoint while another listener owns it', async () => {
+  it.skipIf(process.platform === 'win32')('refuses to replace a live endpoint while another listener owns it', async () => {
     const fixture = makeFixture()
     const first = await startListener(fixture)
     const competing = createNativeTransport(ipcConfig(fixture, allowRestricted))

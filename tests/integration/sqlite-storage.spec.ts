@@ -189,8 +189,8 @@ function remoteGrantRecord(overrides: Partial<RemoteGrantRecord> = {}): RemoteGr
   }
 }
 
-describe.skipIf(process.platform === 'win32')('SQLite schema, privacy and open checks', () => {
-  it('creates private databases with frozen ids, DDL, compatibility vector and pragmas', async () => {
+describe('SQLite schema, privacy and open checks', () => {
+  it.skipIf(process.platform === 'win32')('creates private databases with frozen ids, DDL, compatibility vector and pragmas', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
     const key = makeKey(fixture.storeId)
@@ -261,7 +261,7 @@ describe.skipIf(process.platform === 'win32')('SQLite schema, privacy and open c
     }
   })
 
-  it('rejects unsafe file permissions, symlinks, hardlinks and orphan sidecars before opening', async () => {
+  it.skipIf(process.platform === 'win32')('rejects unsafe file permissions, symlinks, hardlinks and orphan sidecars before opening', async () => {
     const chmodFixture = makeFixture()
     await unwrap(await chmodFixture.open()).dispose()
     chmodSync(chmodFixture.registryPath, 0o644)
@@ -356,7 +356,7 @@ describe.skipIf(process.platform === 'win32')('SQLite schema, privacy and open c
     }
   })
 
-  it('rejects incompatible compatibility vectors and platform capability gaps', async () => {
+  it.skipIf(process.platform === 'win32')('rejects incompatible compatibility vectors and platform capability gaps', async () => {
     for (const [column, value] of [['semantics', 7], ['protocol', 1], ['activation', 9]] as const) {
       const fixture = makeFixture()
       await unwrap(await fixture.open()).dispose()
@@ -551,7 +551,7 @@ describe('strict codecs', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('commit, consumption, receipts and fencing', () => {
+describe('commit, consumption, receipts and fencing', () => {
   it('commits a plan atomically across commits, consumption, receipt and rev CAS', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
@@ -1034,7 +1034,7 @@ describe.skipIf(process.platform === 'win32')('commit, consumption, receipts and
   })
 })
 
-describe.skipIf(process.platform === 'win32')('invariants, rows and fail-closed reads', () => {
+describe('invariants, rows and fail-closed reads', () => {
   it('enforces host_run, remote_grant and membership invariants before commit', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)
@@ -1318,7 +1318,7 @@ describe.skipIf(process.platform === 'win32')('invariants, rows and fail-closed 
 })
 
 it.runIf(process.platform === 'win32')('refuses unprotected Windows directories before creating SQLite files', async () => {
-  const fixture = makeFixture()
+  const fixture = makeFixture({ unprotected: true })
   expectFailure(await fixture.open(), 'store-path-unsafe')
   expect(existsSync(fixture.registryPath)).toBe(false)
   expect(existsSync(fixture.identityPath)).toBe(false)

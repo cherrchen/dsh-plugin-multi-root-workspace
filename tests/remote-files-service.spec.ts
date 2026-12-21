@@ -76,7 +76,7 @@ beforeEach(() => { fixture = createFixtureWorkspace('remote-files') })
 afterEach(async () => { await service?.dispose(); service = undefined; await world?.dispose(); world = undefined; fixture.dispose() })
 
 // These integration cases need an active SSH control plane (ADR-0030).
-describe.skipIf(process.platform === 'win32')('remoteFiles.list admission', () => {
+describe('remoteFiles.list admission', () => {
   it('mints browseAuthorization only for an opted-in registered path grant', async () => {
     await mount()
     const view = await world!.panel('remotes', { sessionId: world!.session.id })
@@ -588,7 +588,7 @@ describe.skipIf(process.platform === 'win32')('remoteFiles.list admission', () =
   })
 })
 
-describe.skipIf(process.platform === 'win32')('remoteFiles.wait authorization lease', () => {
+describe('remoteFiles.wait authorization lease', () => {
   const lease = (over: Record<string, unknown> = {}) => ({
     sessionId: world!.session.id as string, environmentId: 'device', rootId: 'out',
     authorization: '', ...over,
@@ -819,7 +819,7 @@ it('refuses remote file listing and leases when the SSH plane is unavailable', a
 // The preview read endpoint (ADR-0053 P3): the flag gates the operation, the
 // opt-in gates the binding, and the read pipeline proves the file's identity
 // twice around the bytes.
-describe.skipIf(process.platform === 'win32')('remoteFiles.read admission', () => {
+describe('remoteFiles.read admission', () => {
   const readRequest = (over: Record<string, unknown> = {}) => ({
     sessionId: world!.session.id as string, environmentId: 'device', rootId: 'out',
     relativePath: 'a.txt', authorization: '', ...over,
@@ -1074,7 +1074,7 @@ describe.skipIf(process.platform === 'win32')('remoteFiles.read admission', () =
 
 // P5: `remoteFiles.search` — the same ordered-admission frame, its own opt-in,
 // its own slot pool, and answers that carry only relative matches.
-describe.skipIf(process.platform === 'win32')('remoteFiles.search admission', () => {
+describe('remoteFiles.search admission', () => {
   const searchRequest = (over: Record<string, unknown> = {}) => ({
     sessionId: world!.session.id as string, environmentId: 'device', rootId: 'out',
     authorization: '', query: 'x', excludedPaths: [] as string[], includeHidden: true, respectGitignore: false,
@@ -1216,7 +1216,7 @@ describe.skipIf(process.platform === 'win32')('remoteFiles.search admission', ()
 // the same ordered-admission frame, its own opt-in and slot pool, one
 // outstanding pull at a time, the commit frame answered only after the owned
 // channel's ordered cleanup, and full-identity re-proof on every call.
-describe.skipIf(process.platform === 'win32')('remoteFiles.download admission', () => {
+describe('remoteFiles.download admission', () => {
   const dlRequest = (over: Record<string, unknown> = {}) => ({
     sessionId: world!.session.id as string, environmentId: 'device', rootId: 'out',
     relativePath: 'a.txt', authorization: '', ...over,

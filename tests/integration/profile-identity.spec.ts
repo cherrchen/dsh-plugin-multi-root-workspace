@@ -1,8 +1,9 @@
 /**
  * Real-SQLite + real identity.sqlite integration of Profile copy, rename and
  * rebind. Each test creates a fresh Store registry group and Identity Index in
- * temp directories; no database, lease or identity check is mocked. These POSIX fixtures skip Windows, which uses dedicated native tests.
+ * temp directories; no database, lease or identity check is mocked.
  */
+import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { realpathSync } from 'node:fs'
@@ -77,6 +78,7 @@ afterEach(async () => {
 })
 
 async function openStore(storeId: string, directory: string, identityDirectory: string, proofs?: LocalReferenceTable<PlanExecution>): Promise<StoreHandle> {
+  prepareWindowsDatabases(directory, identityDirectory)
   const opened = await openSqliteStore({
     store: storeId as StoreId,
     directory,
@@ -240,7 +242,7 @@ function must<T>(result: Result<T>): T {
   return result.value
 }
 
-describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sqlite and Store', () => {
+describe('Profile copy on real identity.sqlite and Store', () => {
   async function interruptedFork(empty: boolean) {
     const { source, identityDirectory, availability } = await setupSource()
     const proofs = new LocalReferenceTable<PlanExecution>()
@@ -667,7 +669,7 @@ describe.skipIf(process.platform === 'win32')('Profile copy on real identity.sql
   })
 })
 
-describe.skipIf(process.platform === 'win32')('Profile rename and rebind on real identity.sqlite and Store', () => {
+describe('Profile rename and rebind on real identity.sqlite and Store', () => {
   it('recovers a confirmed rename after Index publication fails without replaying the Store commit', async () => {
     function take<T>(result: Result<T>): T {
       if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)

@@ -80,7 +80,11 @@ function gate() {
   if (result.status !== 'PASS') fail(run.status)
 }
 try {
-  if (lane === 'native') {
+  if (lane === 'portable') {
+    suite('storage', ['sqlite-storage', 'sqlite-boundaries', 'sqlite-recovery', 'migration', 'profile-identity', 'ipc-protocol']
+      .map(file => 'tests/integration/' + file + '.spec.ts'))
+    suite('remote', ['remote-files-service', 'remote-exec', 'remote-tools'].map(file => 'tests/' + file + '.spec.ts'))
+  } else if (lane === 'native') {
     suite('reconstructed', [
       'tests/integration/adapters-windows-initiator.integration.spec.ts',
       'tests/integration/features-composition.integration.spec.ts',

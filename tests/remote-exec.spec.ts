@@ -9,6 +9,7 @@ import Policy from '@deepseek-ai/dsh-sandbox-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { lazySshExecBackend, sshExecBackend, type SshExecManager } from '../src/remote/ssh-exec-backend.ts'
+import { mountTestDeployment } from './support/remote-tools.ts'
 import { fakeManifest } from './support/fake-remote.ts'
 import { RemoteAdmissionError } from '../src/remote/contract.ts'
 import { handlePersonalEndpoint } from '../src/remote/personal-endpoints.ts'
@@ -94,10 +95,7 @@ function fakeBackend(over: { enforcement?: 'full' | 'partial'; deployment?: Remo
 }
 
 async function mount(toolAccess?: Record<string, 'read-only'>) {
-  const stack = await mountRegistryStack(join(fixture.base, 'store'), {
-    remoteEnvironments: { enabled: true, manifestPath: manifestFile() },
-  }, {
-    allowUserOwnedRemoteManifestForTesting: true,
+  const stack = await mountTestDeployment(fixture, manifestFile(), {
     scopeConfig: toolAccess === undefined ? {} : { toolAccess },
     beforeGate: async ctx => {
       await ctx.plugin(Projections)
@@ -126,7 +124,7 @@ const run = (stack: RegistryStack, backend: RemoteExecutionBackend, request: Rec
     session: sessionOf(stack), environmentId: 'build-01', rootId: 'app', command: 'echo hi', timeoutMs: 5_000, ...request,
   } as never, 'remote_bash', signal)
 
-describe.skipIf(process.platform === 'win32')('the two-admission remote command contract', () => {
+describe('the two-admission remote command contract', () => {
   it('spawns through B only when nothing changed since A', async () => {
     const stack = await mount()
     const { backend, state } = fakeBackend()
@@ -274,7 +272,7 @@ describe.skipIf(process.platform === 'win32')('the two-admission remote command 
     } finally { spy.mockRestore() }
   })
 
-  it.each(['binding', 'credential', 'host key'] as const)('keeps a no-op save and revokes the command when its %s changes', async changed => {
+  it.skipIf(process.platform === 'win32').each(['binding', 'credential', 'host key'] as const)('keeps a no-op save and revokes the command when its %s changes', async changed => {
     const personalPath = join(fixture.base, 'personal.json')
     const config: PersonalConfig = {
       schemaVersion: 2, revision: 0,
@@ -766,7 +764,7 @@ describe.skipIf(process.platform === 'win32')('the two-admission remote command 
   })
 })
 
-describe.skipIf(process.platform === 'win32')('remote_bash through the real tool pipeline', () => {
+describe('remote_bash through the real tool pipeline', () => {
   async function toolWorld() {
     const stack = await mount()
     await stack.ctx.plugin(SystemPrompt)

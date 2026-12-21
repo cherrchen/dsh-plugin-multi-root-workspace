@@ -5,12 +5,12 @@
  * Every test opens a real `registry.sqlite` + `identity.sqlite` group through
  * `@dsh-plugin-multi-root-workspace/adapters/sqlite` in a fresh temp directory
  * and writes real legacy JSON files. No database, lease or process behavior is
- * mocked. Windows uses dedicated native SQLite tests.
- * This POSIX migration suite remains NOT_RUN there.
+ * mocked.
  */
+import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,7 +55,8 @@ import {
   type StoreCompatibilityVector,
 } from '../../packages/authority/src/migration.ts'
 
-const PLATFORM: Platform = process.platform as Platform
+// Legacy source records use POSIX spellings, independently of the receiving SQLite host.
+const PLATFORM: Platform = process.platform === 'win32' ? 'linux' : process.platform as Platform
 
 function sha256(value: string | Uint8Array): Hash {
   return createHash('sha256').update(value).digest('hex') as Hash
@@ -112,6 +113,7 @@ async function openStore(storeId: string, options: Readonly<{
 }> = {}): Promise<StoreHandle> {
   const directory = options.directory ?? join(base, 'stores', storeId)
   const identityDirectory = options.identityDirectory ?? join(base, 'identity')
+  prepareWindowsDatabases(directory, identityDirectory)
   const opened = await openSqliteStore({
     store: storeId as StoreId,
     directory,
@@ -276,7 +278,7 @@ function seedPlan(request: string, digest: Hash): { plan: Plan; proof: Opaque } 
   return { plan, proof }
 }
 
-describe.skipIf(process.platform === 'win32')('legacy JSON migration on real SQLite', () => {
+describe('legacy JSON migration on real SQLite', () => {
   it('seals an imported Store through Owner confirmation, consumption and receipt lookup', async () => {
     const store = 'store-seal' as StoreId
     const root = join(base, 'authority')
@@ -288,12 +290,12 @@ describe.skipIf(process.platform === 'win32')('legacy JSON migration on real SQL
     const sourceDigest = sha256(local)
     const isolation = isolationFor(sourceDigest)
     const op = 'op-owner' as Id
-    const imported = await importLegacyRegistry(await migrationInput(handle, op, local, { isolation }))
+    const imported = await importLegacyRegistry({ ...await migrationInput(handle, op, local, { isolation }), platform: process.platform as Platform })
     if (!imported.ok) throw new Error(imported.error.message)
     await closeHandle(handle)
     const host = await startAuthorityTestHost({
       root, store, primaryRoot, endpointDirectory: join(base, 'ipc'),
-      migrationSource: id => id === op ? { local, isolation, platform: PLATFORM } : undefined,
+      migrationSource: id => id === op ? { local, isolation, platform: process.platform as Platform } : undefined,
     })
     function unwrap<T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T {
       if (!result.ok) throw new Error(result.error.message)
@@ -757,7 +759,7 @@ describe.skipIf(process.platform === 'win32')('legacy JSON migration on real SQL
   })
 })
 
-describe.skipIf(process.platform === 'win32')('high-water rollback detection on real identity.sqlite', () => {
+describe('high-water rollback detection on real identity.sqlite', () => {
   it('initializes, matches and catches up the high-water mark only after real receipts are verified', async () => {
     const handle = await openStore('store-hw')
     expect(EMPTY_RECEIPT_DIGEST).toBe(SQLITE_EMPTY_RECEIPT_DIGEST)
@@ -874,10 +876,10 @@ describe.skipIf(process.platform === 'win32')('high-water rollback detection on 
 
     // Replace A's registry group with the alternative history; identity A still holds (rev 1, D1).
     for (const name of readdirSync(storeA.directory)) {
-      if (name.startsWith('registry.sqlite')) rmSync(join(storeA.directory, name), { force: true })
+      if (name.startsWith('registry.sqlite-')) rmSync(join(storeA.directory, name), { force: true })
     }
     for (const name of readdirSync(storeB.directory)) {
-      if (name.startsWith('registry.sqlite')) copyFileSync(join(storeB.directory, name), join(storeA.directory, name))
+      if (name.startsWith('registry.sqlite')) writeFileSync(join(storeA.directory, name), readFileSync(join(storeB.directory, name)))
     }
     const restored = await openStore('store-hw', { directory: storeA.directory, identityDirectory: identityA })
     const conflict = await verifyHighWater({ store: restored.store, lease: restored.lease })
@@ -987,7 +989,7 @@ describe.skipIf(process.platform === 'win32')('high-water rollback detection on 
   })
 })
 
-describe.skipIf(process.platform === 'win32')('anti-migration export on real SQLite', () => {
+describe('anti-migration export on real SQLite', () => {
   async function migratedStore(proofs?: LocalReferenceTable<PlanExecution>) {
     const handle = await openStore('store-export', proofs ? { resolveProof: proof => proofs.resolve(proof) } : {})
     const local = localDocument({

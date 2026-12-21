@@ -26,7 +26,7 @@ const localToLocal = {
   to: { environmentId: 'local', rootId: 'primary', relativePath: 'b' },
 }
 
-describe.skipIf(process.platform === 'win32')('the explicit remote tools row', () => {
+describe('the explicit remote tools row', () => {
   it('registers both tools only in a composition that mounts the row', async () => {
     world = await mountRemoteTools(fixture)
     // Dispatch through the host pipeline: a registered tool answers with its
@@ -112,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('the explicit remote tools row', (
     expect(await mounted.call('remote_copy', localToLocal)).toMatchObject({ isError: true })
   })
 
-  it('refuses an enabled hardened profile before opening the plane', async () => {
+  it.skipIf(process.platform === 'win32')('refuses an enabled hardened profile before opening the plane', async () => {
     world = await mountRemoteTools(fixture, { withTools: false })
     const directConfig = { enabled: true, mode: 'hardened' as const, broker: undefined }
     await world.ctx.plugin({ name: 'g5-direct-refused', inject, apply: ctx => applyRemoteTools(ctx, directConfig) })
@@ -120,7 +120,7 @@ describe.skipIf(process.platform === 'win32')('the explicit remote tools row', (
     await expect(registerRemote(world, 'build', 'app')).rejects.toMatchObject({ code: 'remote-unavailable' })
   })
 
-  it('refuses an implicit broker profile even when the registry fixture was enabled', async () => {
+  it.skipIf(process.platform === 'win32')('refuses an implicit broker profile even when the registry fixture was enabled', async () => {
     world = await mountRemoteTools(fixture, { withTools: false })
     const uid = process.getuid?.() ?? -1
     await world.ctx.plugin({
@@ -134,7 +134,7 @@ describe.skipIf(process.platform === 'win32')('the explicit remote tools row', (
     expect(missing.isError).toBe(true)
   })
 
-  it('stays disabled in a deployment-manifest fixture', async () => {
+  it.skipIf(process.platform === 'win32')('stays disabled in a deployment-manifest fixture', async () => {
     world = await mountRemoteTools(fixture, { withTools: false })
     await world.ctx.plugin({ name: 'g5-remote-tools-off', inject, apply: (ctx: typeof world.ctx) => applyRemoteTools(ctx, {}) })
     // The switch is off: the row loads and registers nothing.
@@ -143,7 +143,7 @@ describe.skipIf(process.platform === 'win32')('the explicit remote tools row', (
   })
 })
 
-describe.skipIf(process.platform === 'win32')('remote tool arguments and endpoint correction', () => {
+describe('remote tool arguments and endpoint correction', () => {
   interface CopyValue {
     readonly status: string
     readonly code?: string

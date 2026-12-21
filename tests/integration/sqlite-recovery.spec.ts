@@ -535,7 +535,7 @@ process.exit(0)`
   })
 })
 
-describe.skipIf(process.platform === 'win32')('SQLite lease fencing, high-water and budgets', () => {
+describe('SQLite lease fencing, high-water and budgets', () => {
   it('rejects stale owner terms and leases that no longer hold the kernel lock', async () => {
     const fixture = makeFixture()
     const store = unwrap(await fixture.open())

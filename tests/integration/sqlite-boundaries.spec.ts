@@ -198,7 +198,7 @@ describe.skipIf(process.platform === 'win32')('POSIX SQLite open and Index bound
   })
 })
 
-describe.skipIf(process.platform === 'win32')('POSIX Store transaction fault boundaries', () => {
+describe('Store transaction fault boundaries', () => {
   it('checks proof version, summary, effect shape and view inputs before exposing results', async () => {
     const { store, lease, gen } = await live()
     const key = makeKey(fixture.storeId)

@@ -94,8 +94,10 @@ export function createIpcFixture(prefix = 'mrw-ipc-'): IpcFixture {
   const base = mkdtempSync(join(tmpdir(), prefix))
   const installKey = randomBytes(32)
   const installKeyPath = join(base, 'install.key')
-  writeFileSync(installKeyPath, installKey, { mode: 0o600 })
-  chmodSync(installKeyPath, 0o600)
+  if (process.platform !== 'win32') {
+    writeFileSync(installKeyPath, installKey, { mode: 0o600 })
+    chmodSync(installKeyPath, 0o600)
+  }
   return {
     base,
     endpointDirectory: base,
@@ -160,7 +162,7 @@ export function ipcConfig(
   return {
     store: fixture.store,
     endpointDirectory: fixture.endpointDirectory,
-    installKey: fixture.installKeyPath,
+    installKey: process.platform === 'win32' ? fixture.installKey : fixture.installKeyPath,
     generation: () => IPC_GENERATION,
     bindingEpoch: () => IPC_BINDING_EPOCH,
     hostRun: () => IPC_RUN_ID,

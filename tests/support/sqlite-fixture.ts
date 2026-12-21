@@ -6,11 +6,12 @@
  * SQLite, the filesystem or child processes.
  */
 
+import { createWindowsPrivateFile, windowsNative } from '../../packages/adapters/src/platform/windows.ts'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { performance } from 'node:perf_hooks'
 import { NODE_CHILD_WARNING_ARGS, SOURCE_LOADER_PATH } from './node-ts.ts'
@@ -130,6 +131,7 @@ export function createBudget(
 
 /** Options accepted by {@link createSqliteFixture}. */
 export type SqliteFixtureOptions = {
+  unprotected?: boolean
   store?: StoreId
   platform?: Platform
   now?: () => number
@@ -187,8 +189,12 @@ export function createSqliteFixture(options: SqliteFixtureOptions = {}): SqliteF
   const platform = options.platform ?? (process.platform as Platform)
   const directory = options.directory ?? join(root, 'store')
   const identityDirectory = options.identityDirectory ?? join(root, 'identity')
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  mkdirSync(identityDirectory, { recursive: true, mode: 0o700 })
+  if (process.platform === 'win32' && !options.unprotected) {
+    prepareWindowsDatabases(directory, identityDirectory)
+  } else {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    mkdirSync(identityDirectory, { recursive: true, mode: 0o700 })
+  }
   const now = options.now ?? (() => performance.now())
   const proofs = new Map<OpaqueLike, PlanExecution>()
   let proofCounter = 0
@@ -620,5 +626,19 @@ export async function runSqliteChildFile(
     })
   } finally {
     rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+/** Pre-create fresh NTFS media with the production owner-only descriptor. Never repair existing directories. */
+export function prepareWindowsDatabases(directory: string, identityDirectory: string): void {
+  if (process.platform !== 'win32') return
+  const win = windowsNative()
+  const create = win.k('int CreateDirectoryW(void *, void *)')
+  for (const [dir, file] of [[directory, 'registry.sqlite'], [identityDirectory, 'identity.sqlite']] as const) {
+    if (existsSync(dir)) continue
+    mkdirSync(dirname(dir), { recursive: true })
+    if (!win.descriptor(true, sa => create(Buffer.from(dir + '\0', 'utf16le'), sa))) throw new Error('private fixture directory creation failed')
+    const result = createWindowsPrivateFile(join(dir, file))
+    if (!result.ok) throw new Error(result.error.code)
   }
 }

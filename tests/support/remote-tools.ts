@@ -5,7 +5,10 @@
  * this — the composition exists only under tests, which is what keeps the
  * remote experiment default-off in every shipped profile.
  */
-import { writeFileSync } from 'node:fs'
+import { savePersonalConfig } from '../../src/remote/personal/config.ts'
+import { saveWindowsInitiatorSelection } from '../../src/remote/personal/windows-initiator-selection.ts'
+import { parseDeploymentManifest } from '../../src/remote/manifest.ts'
+import { readFileSync, existsSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -108,6 +111,58 @@ function manifestFile(fixture: FixtureWorkspace, options: RemoteToolsWorldOption
 }
 
 /**
+ * Exercise real personal storage, selection and admission on Windows. Use
+ * the same in-memory remote endpoints as the deployment tests on POSIX.
+ */
+export async function mountTestDeployment(fixture: FixtureWorkspace, manifestPath: string,
+  options: Parameters<typeof mountRegistryStack>[2]): Promise<RegistryStack> {
+  const store = join(fixture.base, 'store')
+  if (process.platform !== 'win32') {
+    return mountRegistryStack(store, { remoteEnvironments: { enabled: true, manifestPath } },
+      { ...options, allowUserOwnedRemoteManifestForTesting: true })
+  }
+  const personalPath = join(fixture.base, 'private', 'personal.json')
+  const initiator = { kind: 'windows-openssh' } as const
+  if (!existsSync(personalPath)) {
+    const { manifest } = parseDeploymentManifest(readFileSync(manifestPath, 'utf8'), manifestPath, { windowsPrimary: true })
+    await savePersonalConfig(personalPath, {
+      schemaVersion: 2, revision: 1, bindings: [...manifest.bindings],
+      environments: manifest.environments.map(env => ({
+        environmentId: env.environmentId, displayName: env.displayName, platform: 'linux',
+        endpoint: { hostname: env.connection.host, port: 22, user: env.account },
+        credential: { kind: 'ssh-config', alias: env.connection.host }, hostKey: env.hostKey,
+        helper: env.helper && { ...env.helper, nodePath: env.connection.nodePath!, helperPath: env.connection.helperPath! },
+        exec: env.exec, transfer: env.transfer,
+      })),
+    }, 0, undefined, initiator)
+    await saveWindowsInitiatorSelection(personalPath, 0, initiator)
+  }
+  const stack = await mountRegistryStack(store, {
+    remoteEnvironments: { enabled: true, personalPath, credentialRoot: join(fixture.base, 'credentials') },
+  }, {
+    ...options,
+    windowsOpenSshFactoryForTesting: () => {
+      let eligible = false
+      return { ...initiator, runtime: {
+        get capability() { return { eligible } },
+        async rebind(manifest: unknown) { eligible = manifest !== undefined },
+        retireInitiator() { eligible = false },
+        async disposeAll() { eligible = false },
+      } as never }
+    },
+  })
+  const deadline = performance.now() + 10_000
+  while (stack.registry.remoteStatus.state !== 'ready') {
+    if (performance.now() >= deadline) {
+      await stack.dispose()
+      throw new Error('Windows fixture admission timed out')
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  return stack
+}
+
+/**
  * Mount one headless composition.
  * @param fixture - the fixture workspace (its `base` holds the store and manifest).
  * @param options - deployment shape and seeding.
@@ -133,18 +188,18 @@ export async function mountRemoteTools(fixture: FixtureWorkspace, options: Remot
   const backends = new Map([['build', fakeExecBackend(remotes.get('build')!, FAKE_EXEC)]])
   if (options.deviceExec === true) backends.set('device', fakeExecBackend(remotes.get('device')!, FAKE_EXEC))
 
-  const stack = await mountRegistryStack(join(fixture.base, 'store'), {
-    remoteEnvironments: options.remote?.personalPath === undefined
-      ? { ...(options.remote ?? { enabled: true }), manifestPath }
-      : options.remote,
-  }, {
-    allowUserOwnedRemoteManifestForTesting: true,
+  const setup: NonNullable<Parameters<typeof mountRegistryStack>[2]> = {
     beforeGate: async ctx => {
       await ctx.plugin(Projections)
       await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: options.policyMode ?? 'workspace-write', workspaceRoot: fixture.workspace })
     },
-  })
+  }
+  const stack = options.remote === undefined
+    ? await mountTestDeployment(fixture, manifestPath, setup)
+    : await mountRegistryStack(join(fixture.base, 'store'), {
+      remoteEnvironments: options.remote.personalPath === undefined ? { ...options.remote, manifestPath } : options.remote,
+    }, { ...setup, allowUserOwnedRemoteManifestForTesting: true })
   await stack.ctx.plugin(SystemPrompt)
   await stack.ctx.plugin(Tools)
   stack.ctx.provide('permissionPresets', { names: [] } as never)

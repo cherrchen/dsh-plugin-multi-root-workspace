@@ -8,6 +8,23 @@ defaults:
   run:
     shell: pwsh
 jobs:
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/s65-setup
+      - name: Exercise portable storage and remote contracts on NTFS
+        run: node scripts/ci/s65/run.mjs portable
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: portable-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
   native:
     runs-on: windows-2025
     timeout-minutes: 100
