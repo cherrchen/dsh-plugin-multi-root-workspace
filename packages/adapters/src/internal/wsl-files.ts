@@ -15,7 +15,7 @@ function attrs(raw: unknown): SftpAttrs {
 }
 
 function decode(value: unknown, limit: number): Buffer {
-  check(typeof value === 'string' && value.length <= limit * 2)
+  check(typeof value === 'string' && value.length <= 4 * Math.ceil(limit / 3))
   const bytes = Buffer.from(value, 'base64')
   check(bytes.length > 0 && bytes.length <= limit && bytes.toString('base64') === value)
   return bytes

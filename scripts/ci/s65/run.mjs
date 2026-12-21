@@ -2,7 +2,7 @@
 // Live subprocesses may print secrets on failure. Never forward their transcripts.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { live } from './live.mjs'
 
@@ -66,7 +66,11 @@ function gate() {
       failures: report.cases.filter(c => c.state === 'failed').map(c => ({ file: c.file, name: c.name })) })
     if (result.passed && result.complete) result.status = run.status === 0 ? 'PASS' : 'FAIL'
     if (lane === 'coverage' && existsSync('coverage/coverage-summary.json')) {
-      result.coverage = json('coverage/coverage-summary.json').total
+      const { total, ...files } = json('coverage/coverage-summary.json')
+      result.coverage = total
+      const rows = Object.entries(files).map(([file, metrics]) => [relative('.', file).replaceAll('\\', '/'), metrics])
+        .filter(([file]) => /^(?:src|packages)\/[a-z0-9_./-]+\.tsx?$/i.test(file) && !file.includes('..'))
+      writeFileSync(join(out, 'coverage-files.json'), JSON.stringify(Object.fromEntries(rows)))
     }
   }
   if (run.status !== 0) result.status = 'FAIL'

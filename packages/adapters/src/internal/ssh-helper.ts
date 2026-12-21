@@ -437,7 +437,20 @@ async function authenticateRelayStream(
     }
     const abort = (): void => { destroy(new Error('SSH stream relay disconnected')) }
     signal.addEventListener('abort', abort, { once: true })
-    stream.once('close', () => { signal.removeEventListener('abort', abort); duplex?.destroy(); child.kill() })
+    stream.once('close', hadError => {
+      signal.removeEventListener('abort', abort)
+      // TLS completion only flushes ciphertext to the local pipe. SSH can
+      // still be forwarding the last records when the peer half-closes first.
+      if (!hadError && stream.readableEnded && stream.writableFinished && !signal.aborted) {
+        if (child.exitCode !== null || child.signalCode !== null) return
+        const timer = setTimeout(() => child.kill(), 5_000)
+        timer.unref()
+        child.once('close', () => clearTimeout(timer))
+        return
+      }
+      duplex?.destroy()
+      child.kill()
+    })
     await new Promise<void>((resolve, reject) => {
       let settled = false
       const cleanup = (): void => {
