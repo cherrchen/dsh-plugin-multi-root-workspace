@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Hash, Id, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import {
+  fail,
   ok,
   type Channel,
   type IncomingRequestHandler,
@@ -155,6 +156,51 @@ function lastAccepted(listener: ListenerHandle): Channel {
 }
 
 describe.skipIf(!availability.available)('mrw-authority/2 strict framing and channel lifecycle', () => {
+  it('checks caller budgets and lease identity before opening the listener', async () => {
+    const fixture = makeFixture()
+    const config = ipcConfig(fixture, allowRestricted)
+    expect(() => createNativeTransport(null as never)).toThrow(TypeError)
+    expect(() => createNativeTransport({ ...config, peerUid: -1 })).toThrow(RangeError)
+    const transport = createNativeTransport(config)
+    const listen = (lease = ipcLease(), budget = ipcBudget()) => transport.listen(lease, () => {}, budget)
+    expect(await listen(ipcLease(), ipcBudget(-1))).toMatchObject({ error: { code: 'timeout' } })
+    expect(await listen(ipcLease(), ipcBudget(100, AbortSignal.abort()))).toMatchObject({ error: { code: 'cancelled' } })
+    expect(await listen(ipcLease('foreign' as typeof fixture.store))).toMatchObject({ error: { code: 'store-mismatch' } })
+    expect(await listen({ ...ipcLease(), assertHeld() { throw new Error('released') } })).toMatchObject({
+      error: { code: 'lease-lost' },
+    })
+    expect(await transport.attach(ipcProfile(), IPC_HEALTH, ipcBudget(-1))).toMatchObject({ error: { code: 'timeout' } })
+  })
+
+  it('rejects stale or unavailable binding epochs and failed verification without delivering a channel', async () => {
+    const fixture = makeFixture()
+    let mode = 'epoch'
+    const listener = await startListener(fixture, echoHandler, { overrides: {
+      bindingEpoch: () => {
+        if (mode === 'epoch') throw new Error('unavailable')
+        if (mode === 'malformed') return '01' as U64
+        return ipcProfile().bindingEpoch
+      },
+      verifyAttach: () => {
+        if (mode === 'throw') throw new Error('verification failed')
+        return mode === 'reject' ? fail('profile-mismatch', 'not bound') : ok(true)
+      },
+    } })
+    const transport = createNativeTransport(ipcConfig(fixture, allowRestricted))
+    for (const [phase, code] of [
+      ['epoch', 'authority-unavailable'], ['malformed', 'authority-unavailable'], ['stale', 'profile-mismatch'],
+      ['throw', 'peer-rejected'], ['reject', 'profile-mismatch'],
+    ] as const) {
+      mode = phase
+      const profile = phase === 'stale' ? ipcProfile({ bindingEpoch: '99' as U64 }) : ipcProfile()
+      expect(await transport.attach(profile, IPC_HEALTH, ipcBudget())).toMatchObject({ error: { code } })
+      expect(listener.accepted).toHaveLength(0)
+    }
+    mode = 'live'
+    await attachClient(fixture)
+    expect(listener.accepted).toHaveLength(1)
+  })
+
   it.skipIf(process.platform === 'win32')('completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint', async () => {
     const fixture = makeFixture()
     const calls: string[] = []

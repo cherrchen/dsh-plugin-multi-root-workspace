@@ -486,9 +486,9 @@ describe('remoteFiles.list admission', () => {
       withRemoteFilesRead: (sessionId, endpoint, body) => {
         admissions++
         if (admissions === 2) {
-          return new Promise(resolve => {
-            releaseRecheck = () => { resolve(world!.stack.registry.withRemoteFilesRead(sessionId, endpoint, body)) }
-          })
+          // Cleanup may release the gate again. Schedule exactly one admission.
+          const gate = new Promise<void>(resolve => { releaseRecheck = resolve })
+          return gate.then(() => world!.stack.registry.withRemoteFilesRead(sessionId, endpoint, body))
         }
         return world!.stack.registry.withRemoteFilesRead(sessionId, endpoint, body)
       },

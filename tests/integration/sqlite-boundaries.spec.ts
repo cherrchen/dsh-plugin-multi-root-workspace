@@ -288,12 +288,15 @@ describe('Store transaction fault boundaries', () => {
     expect(store.storedQuarantineReason).toContain('receipt')
   })
 
-  it.each(['UPDATE meta SET rev=9', 'UPDATE commits SET gen=42', 'UPDATE receipt SET rev=9',
+  it.each([
+    "UPDATE commits SET plan=x'ff'", "UPDATE receipt SET summary=x'ff'", "UPDATE consumption SET nonce=x'ff'",
+    "UPDATE commits SET kind='invalid'", "UPDATE meta SET s=''", "UPDATE meta SET phase='invalid'",
+    'UPDATE commits SET gen=-1', 'UPDATE receipt SET rev=-1', 'UPDATE meta SET rev=9', 'UPDATE commits SET gen=42', 'UPDATE receipt SET rev=9',
     "UPDATE meta SET owner_instance=printf('%0300d',1)", 'UPDATE commits SET rev=2; UPDATE receipt SET rev=2',
     'PRAGMA ignore_check_constraints=ON; UPDATE meta SET singleton=2'])('rejects inconsistent recovery (%s)', async statement => {
     const { store, lease, gen } = await live()
-    take(fixture.commit(store, lease, gen))
-    sql(fixture.registryPath, 'PRAGMA foreign_keys=OFF; ' + statement)
+    take(fixture.commit(store, lease, gen, { consumption: { nonce: nextUuid(), capabilityDigest: mark.receiptDigest } }))
+    sql(fixture.registryPath, 'PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; ' + statement)
     denied(await store.recover(fixture.createLease(), fixture.budget()), 'store-corrupt')
     expect(store.quarantined).toBe(true)
   })

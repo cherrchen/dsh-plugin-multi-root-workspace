@@ -1065,6 +1065,33 @@ describe('commit, consumption, receipts and fencing', () => {
 })
 
 describe('invariants, rows and fail-closed reads', () => {
+  it.each([
+    "root SET proof_kind=''", "root SET proof_kind='legacy'", 'root SET physical=NULL',
+    "member SET alias=''", "member SET alias_id=''", "member SET added_at=''", 'member SET position=-1',
+    "member SET spelling=x'ff'", 'member SET skills=2', "access_grant SET access='invalid'",
+    "access_grant SET canonical=x'2f'", "host_run SET domains=x'ff'", "host_run SET phase='invalid'",
+    'host_run SET version=0', "host_run SET phase='admitted'", "host_run SET phase='retired'",
+    "remote_grant SET actions=x'ff'", "remote_grant SET state='invalid'", "remote_grant SET digest=x'00'",
+    "remote_grant SET target=x'ff'", "remote_grant SET rid=''", "remote_grant SET env=''",
+  ])('quarantines damaged authorization rows during recovery (%s)', async assignment => {
+    const fixture = makeFixture()
+    const { store, lease, gen } = await openRecovered(fixture)
+    const key = makeKey(fixture.storeId)
+    unwrap(await store.mutate(lease, gen, tx => {
+      seedAggregate(tx, key, { canonical: '/workspace/extra' })
+      tx.putHostRun(hostRunRecord())
+      tx.putRemoteGrant(remoteGrantRecord({ key }))
+      return { ok: true, value: null }
+    }, fixture.budget()))
+    const raw = new DatabaseSync(fixture.registryPath)
+    try {
+      raw.exec('PRAGMA ignore_check_constraints=ON; UPDATE ' + assignment)
+    } finally { raw.close() }
+    expectFailure(await store.recover(fixture.createLease(), fixture.budget()), 'store-corrupt')
+    expect(store.quarantined).toBe(true)
+    expectFailure(store.snapshot(lease), 'store-quarantined')
+  })
+
   it('enforces host_run, remote_grant and membership invariants before commit', async () => {
     const fixture = makeFixture()
     const { store, lease, gen } = await openRecovered(fixture)

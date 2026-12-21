@@ -1,5 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -10,7 +9,7 @@ import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distributi
 import { computeRoster } from '../../packages/authority/src/admission.ts'
 import { asU64 } from '../support/application-memory.ts'
 import { asId } from '../../packages/authority/src/plans.ts'
-import { startAuthorityTestHost, type AuthorityTestHost } from '../support/authority-host.ts'
+import { authorityFixtureDirectory, startAuthorityTestHost, type AuthorityTestHost } from '../support/authority-host.ts'
 
 /**
  * S6-2 integration: Authority Owner and Follower over the real SQLite store,
@@ -27,7 +26,7 @@ const hosts: AuthorityTestHost[] = []
 const cleanups: Array<() => void> = []
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(process.env.DSH_AUTHORITY_FIXTURE_ROOT ?? tmpdir(), 'mrw-owner-')))
+  base = authorityFixtureDirectory('owner')
   cleanups.push(() => rmSync(base, { recursive: true, force: true }))
 })
 

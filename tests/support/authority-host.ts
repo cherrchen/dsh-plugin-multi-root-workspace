@@ -8,6 +8,9 @@
  * constitute certification evidence.
  */
 
+import { mkdtempSync, realpathSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import type {
@@ -318,3 +321,10 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
 
 /** Build a minimal root observation helper for tests that classify stored rows. */
 export type AuthorityTestStamp = Stamp
+
+/** Windows CI scratch disks can lack the USN journal required by physical identity. */
+export function authorityFixtureDirectory(label: 'owner' | 'facade'): string {
+  const parent = process.env.DSH_AUTHORITY_FIXTURE_ROOT ??
+    (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' ? homedir() : tmpdir())
+  return realpathSync.native(mkdtempSync(join(parent, 'mrw-' + label + '-')))
+}
