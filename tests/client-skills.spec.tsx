@@ -31,6 +31,28 @@ describe('namespaced Web Skills', () => {
     expect(registered).toBe(namespaceSkillRule); stop?.()
   })
 
+  it('defers the active-session subscription until the sessions service is injected', () => {
+    const injections: { names: string[]; callback: (ctx: unknown) => unknown }[] = []
+    const subscriptions: (() => void)[] = []
+    let available = false, reads = 0
+    const connection = { rpc: { call: async () => ({ ok: true, value: { sessionId: 'a', generation: 1, enabled: true, skills: [] } }) } }
+    const ctx = {
+      get: (key: string) => key === 'connection' ? connection : undefined,
+      inject: (names: string[], callback: (ctx: unknown) => unknown) => { injections.push({ names, callback }) },
+      slots: { inject: () => () => {}, register: () => () => {} },
+      effect: (setup: () => unknown) => { const stop = setup(); if (typeof stop === 'function') cleanups.push(stop as () => void) },
+    }
+    installSkillsClient(ctx as never, t, () => { reads++; return available ? 'a' : undefined }, listener => { subscriptions.push(listener); return () => {} })
+    expect(reads).toBe(1)
+    expect(subscriptions).toEqual([])
+    available = true
+    const injection = injections.find(row => row.names.length === 1 && row.names[0] === 'sessions')
+    expect(injection).toBeDefined()
+    injection!.callback(ctx)
+    expect(subscriptions).toHaveLength(1)
+    expect(reads).toBe(2)
+  })
+
   it('uses the correct namespace/row and registers one package card on either form shape', () => {
     for (const modern of [false, true]) {
       const selected: string[] = [], registrations: { name: string; key: string }[] = []

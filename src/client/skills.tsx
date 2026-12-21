@@ -42,8 +42,16 @@ export function installSkillsClient(ctx: Context, t: Translate, readSession: () 
   const client = new SkillsClient(connection)
   const activate = () => { client.setActive(readSession()) }
   ctx.effect(() => () => client.dispose())
-  ctx.effect(() => subscribeSession(activate))
   activate()
+  // The Web composition can load this plugin before `sessions`; subscribing before injection would capture `undefined` forever.
+  let injected = false
+  clientInject(ctx, ['sessions'], () => {
+    injected = true
+    const stop = subscribeSession(activate)
+    activate()
+    return stop
+  })
+  if (!injected && typeof (ctx as { inject?: unknown }).inject !== 'function') ctx.effect(() => subscribeSession(activate))
   const source = namespaceSource(client, t)
   clientInject(ctx, ['inputTriggers'], scope => {
     const triggers = scope.get('inputTriggers' as never) as unknown as { registerSource(source: Source): () => void }
