@@ -3,7 +3,7 @@ const cp = require('node:child_process')
 const fs = require('node:fs')
 const file = process.env.DSH_PROCESS_TRACKING_FILE
 if (file) {
-  const record = pid => { if (pid) fs.appendFileSync(file, `${pid}\n`) }
+  const record = pid => { if (pid) fs.appendFileSync(file, `${pid} ${Date.now()}\n`) }
   const spawn = cp.spawn
   cp.spawn = function (...args) {
     const child = spawn.apply(this, args)

@@ -203,7 +203,7 @@ export async function runMeasured(command, args, options = {}) {
   const recordTracked = () => {
     try {
       for (const line of readFileSync(trackingFile, 'utf8').split('\n')) {
-        const pid = Number(line)
+        const pid = Number(line.trim().split(/\s+/u)[0])
         if (Number.isInteger(pid) && pid > 0) observed.set(pid, (observed.get(pid) ?? 0) + 1)
       }
     } catch (error) { if (error?.code !== 'ENOENT') throw error }

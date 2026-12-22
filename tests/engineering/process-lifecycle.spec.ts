@@ -1,9 +1,10 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { runCommand } from '../../scripts/lib/spawn-child.mjs'
+import { superviseTermination } from '../../scripts/lib/process-supervisor.mjs'
 
 function alive(pid: number) {
   try { process.kill(pid, 0); return true } catch { return false }
@@ -68,6 +69,24 @@ describe('owned process lifecycle', () => {
       expect(pid).toBeGreaterThan(0)
       expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
     } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
+  })
+
+  it('does not treat a reused tracked PID as an owned survivor', { timeout: 10_000 }, async () => {
+    const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const spawned = Promise.withResolvers<void>()
+    unrelated.once('spawn', () => spawned.resolve())
+    unrelated.once('error', spawned.reject)
+    await spawned.promise
+    try {
+      const result = await superviseTermination(2_147_483_000, {
+        descendants: [{ pid: unrelated.pid, startedAtMs: Date.now() - 60_000 }],
+        graceMs: 50,
+      })
+      expect(result).toEqual({ ok: true, survivors: [] })
+      expect(alive(unrelated.pid!)).toBe(true)
+    } finally {
+      try { unrelated.kill('SIGKILL') } catch { /* already gone */ }
+    }
   })
 
   it('returns nonzero for child failure and rejects spawn failure', async () => {

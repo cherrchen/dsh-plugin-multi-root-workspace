@@ -108,15 +108,19 @@ export async function runCommand(command, args, options = {}) {
       if (trackingFile === undefined) return
       try {
         for (const line of readFileSync(trackingFile, 'utf8').split('\n')) {
-          const pid = Number(line)
-          if (Number.isInteger(pid) && pid > 0 && !observed.has(pid)) observed.set(pid, { pid })
+          const [pidText, startedText] = line.trim().split(/\s+/u)
+          const pid = Number(pidText)
+          const startedAtMs = Number(startedText)
+          if (Number.isInteger(pid) && pid > 0 && !observed.has(pid)) {
+            observed.set(pid, Number.isFinite(startedAtMs) && startedAtMs > 0 ? { pid, startedAtMs } : { pid })
+          }
         }
       } catch (error) { if (error?.code !== 'ENOENT') samplingError = error }
     }
     recordTracked()
     if (sampling === undefined) {
       sampling = ownedDescendants(child.pid).then(rows => {
-        for (const row of rows) observed.set(row.pid, row)
+        for (const row of rows) if (!observed.has(row.pid)) observed.set(row.pid, row)
         recordTracked()
       }).catch(error => { samplingError = error }).finally(() => { sampling = undefined })
     }

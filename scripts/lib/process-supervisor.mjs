@@ -23,14 +23,41 @@ export function processSurvivor(pid, state) {
   try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
 }
 
+function elapsedSeconds(text) {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/u.exec(text)
+  if (match === null) return undefined
+  const values = [match[1] ?? '0', match[2] ?? '0', match[3], match[4]].map(Number)
+  if (!values.every(Number.isFinite)) return undefined
+  return values[0] * 86400 + values[1] * 3600 + values[2] * 60 + values[3]
+}
+
 function processRows(text, windows = false) {
-  return text.split(/\r?\n/u).map(line => line.trim().split(/\s+/u)).filter(columns => columns.length === 4 || (windows && columns.length === 3)).map(columns => ({
-    pid: Number(columns[0]), ppid: Number(columns[1]),
-    pgid: windows ? 0 : Number(columns[2]),
-    rssBytes: windows ? Number(columns[2]) : 0,
-    createdAtMs: windows && columns.length >= 4 ? Number(columns[3]) : 0,
-    state: windows ? '' : columns[3],
-  })).filter(row => Number.isInteger(row.pid) && row.pid > 0 && Number.isInteger(row.ppid) && Number.isInteger(row.pgid) && (windows ? Number.isFinite(row.rssBytes) && Number.isFinite(row.createdAtMs) : row.state.length > 0))
+  const now = Date.now()
+  return text.split(/\r?\n/u).map(line => line.trim().split(/\s+/u))
+    .filter(columns => windows ? (columns.length === 4 || columns.length === 3) : columns.length === 5)
+    .map(columns => {
+      const elapsed = windows ? undefined : elapsedSeconds(columns[4])
+      const createdAtMs = windows && columns.length >= 4 ? Number(columns[3]) : 0
+      return {
+        pid: Number(columns[0]), ppid: Number(columns[1]),
+        pgid: windows ? 0 : Number(columns[2]),
+        rssBytes: windows ? Number(columns[2]) : 0,
+        createdAtMs,
+        startedAtMs: windows ? createdAtMs : elapsed === undefined ? 0 : now - elapsed * 1000,
+        state: windows ? '' : columns[3],
+      }
+    }).filter(row => Number.isInteger(row.pid) && row.pid > 0
+      && Number.isInteger(row.ppid) && Number.isInteger(row.pgid)
+      && (windows ? Number.isFinite(row.rssBytes) && Number.isFinite(row.createdAtMs) : row.state.length > 0))
+}
+
+async function readPosixRows() {
+  const { promise, resolve, reject } = Promise.withResolvers()
+  execFile(
+    'ps', ['-axo', 'pid=,ppid=,pgid=,stat=,etime='], { maxBuffer: 8 * 1024 * 1024 },
+    (error, output) => error ? reject(error) : resolve(output),
+  )
+  return processRows(await promise)
 }
 
 /**
@@ -60,8 +87,7 @@ export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
     const lowerBound = notBeforeMs - 1000
     return rows.filter(row => row.createdAtMs === 0 || row.createdAtMs >= lowerBound)
   }
-  const { stdout } = await new Promise((resolveResult, reject) => execFile('ps', ['-axo', 'pid=,ppid=,pgid=,stat='], { maxBuffer: 8 * 1024 * 1024 }, (error, output) => error ? reject(error) : resolveResult({ stdout: output })))
-  const rows = processRows(stdout)
+  const rows = await readPosixRows()
   const children = new Map()
   for (const row of rows) {
     const list = children.get(row.ppid) ?? []
@@ -98,7 +124,17 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
   if (platform !== 'win32') {
     const failures = []
     let readFailed = false
-    const tracked = new Map(descendants.filter(row => Number.isInteger(row.pid) && row.pid > 0).map(row => [row.pid, row]))
+    const startToleranceMs = 2000
+    const rootStartedAtMs = descendants.find(row => row.pid === rootPid)?.startedAtMs
+      ?? (notBeforeMs > 0 ? notBeforeMs : 0)
+    const matchesStart = (left, right) => left <= 0 || right <= 0 || Math.abs(left - right) <= startToleranceMs
+    const rootMatches = rows => {
+      const row = (rows ?? []).find(item => item.pid === rootPid)
+      return row !== undefined && matchesStart(rootStartedAtMs, row.startedAtMs ?? 0)
+    }
+    const tracked = new Map(descendants
+      .filter(row => Number.isInteger(row.pid) && row.pid > 0)
+      .map(row => [row.pid, { ...row }]))
     const refresh = rows => {
       const children = new Map()
       for (const row of rows ?? []) {
@@ -106,29 +142,36 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
         list.push(row)
         children.set(row.ppid, list)
       }
-      const queue = [rootPid]
+      const queue = rootMatches(rows) ? [rootPid] : []
       const seen = new Set()
       while (queue.length > 0) {
         const pid = queue.pop()
         if (seen.has(pid)) continue
         seen.add(pid)
         for (const row of children.get(pid) ?? []) {
-          tracked.set(row.pid, row)
+          if (!tracked.has(row.pid)) tracked.set(row.pid, row)
           queue.push(row.pid)
         }
+      }
+      const byPid = new Map((rows ?? []).map(row => [row.pid, row]))
+      for (const [pid, metadata] of tracked) {
+        const row = byPid.get(pid)
+        if (row === undefined) continue
+        if (!matchesStart(metadata.startedAtMs ?? 0, row.startedAtMs ?? 0)) tracked.delete(pid)
       }
     }
     const read = async () => {
       try {
-        const { stdout } = await new Promise((resolveResult, reject) => execFile('ps', ['-axo', 'pid=,ppid=,pgid=,stat='], { maxBuffer: 8 * 1024 * 1024 }, (error, output) => error ? reject(error) : resolveResult({ stdout: output })))
-        const rows = processRows(stdout)
+        const rows = await readPosixRows()
         refresh(rows)
         return rows
       } catch (error) { readFailed = true; failures.push(error); return null }
     }
     let rows = await read()
     if (rows === null) return { ok: false, reason: failures[0].message, survivors: [] }
-    for (const row of rows) if (row.ppid === rootPid) tracked.set(row.pid, row)
+    if (rootMatches(rows)) for (const row of rows) {
+      if (row.ppid === rootPid && !tracked.has(row.pid)) tracked.set(row.pid, row)
+    }
     const liveRows = () => new Map((rows ?? []).map(row => [row.pid, row]))
      const signal = (target, value) => {
       try { process.kill(target, value) } catch { /* Recheck actual survivors below. */ }
@@ -145,7 +188,16 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
         return true
       }
     }
-    const live = () => [...new Set([...(rows ?? []).filter(row => row.pgid === rootPid).map(row => row.pid), ...tracked.keys()])].filter(pid => processSurvivor(pid, liveRows().get(pid)?.state))
+    const live = () => [...new Set([...(rows ?? []).filter(row => row.pgid === rootPid).map(row => row.pid), ...tracked.keys()])].filter(pid => {
+      const row = liveRows().get(pid)
+      const metadata = tracked.get(pid)
+      if (row !== undefined && metadata !== undefined
+        && !matchesStart(metadata.startedAtMs ?? 0, row.startedAtMs ?? 0)) {
+        tracked.delete(pid)
+        return false
+      }
+      return processSurvivor(pid, row?.state)
+    })
      let survivors = live()
      if (survivors.length === 0 && !groupLive()) {
        // A root that already exited may have left a detached child behind. The
