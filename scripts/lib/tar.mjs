@@ -379,6 +379,8 @@ export class TarGzReader {
         }
         const output = createWriteStream(target, { flags: 'wx' })
         const finished = once(output, 'finish')
+        const closed = once(output, 'close')
+        closed.catch(() => {})
         output.on('error', error => finished.reject(error))
         try {
           for await (const chunk of input.bytes(entry.size)) {
@@ -386,11 +388,11 @@ export class TarGzReader {
           }
           output.end()
           await finished
+          await closed
         } catch (error) {
           output.destroy()
+          await closed.catch(() => {})
           throw error
-        } finally {
-          output.close()
         }
       }
       return total
