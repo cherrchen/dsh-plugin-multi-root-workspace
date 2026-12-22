@@ -275,6 +275,9 @@ if ($null -ne $request.env) {
   # replace the process environment with the caller's exact child env before
   # launching the owned process, so deleted secrets cannot leak through.
   $wantedNames = @{}
+  foreach ($name in @('systemroot', 'windir', 'comspec', 'systemdrive', 'pathext', 'os')) {
+    $wantedNames[$name] = $true
+  }
   foreach ($property in $request.env.PSObject.Properties) {
     $wantedNames[([string]$property.Name).ToLowerInvariant()] = $true
   }
