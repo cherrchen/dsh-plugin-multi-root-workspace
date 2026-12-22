@@ -14,6 +14,8 @@ import { ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { MultiRootFileSystem } from '../../src/fs.ts'
 import { MultiRootSandboxProvider } from '../../src/sandbox.ts'
 import type { Config as ScopeConfig } from '../../src/scope.ts'
+import { opsCompatibilityRelease } from '../../src/compat/ops-settings.ts'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
 import { MultiRootOpsCompatibility } from '../../src/ops-compatibility.ts'
 import {
   disposeProductionRuntime,
@@ -26,6 +28,8 @@ import { mountRegistryStack, type RegistryStack } from '../support/registry-stac
 import { createFixtureWorkspace, type FixtureWorkspace } from '../support/temp-workspace.ts'
 import { installOpsSetting } from '../support/ops-settings.ts'
 import { SessionStore as Sessions, createTestSession } from '../support/session.ts'
+
+const modernOps = opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'))
 
 const cleanup: Array<() => Promise<void> | void> = []
 
@@ -135,20 +139,25 @@ describe('root production distribution composition', () => {
       const setEnabled = installOpsSetting(world.ctx, true)
       await world.ctx.plugin(MultiRootOpsCompatibility, { enabled: true })
       const token = world.ctx.multiRootOpsCompatibility.token
-      expect(token).toBeInstanceOf(Object)
-      const tokenRecord = token as { readonly id?: unknown; readonly generation?: unknown }
-      expect(typeof tokenRecord.id).toBe('string')
-      expect(typeof tokenRecord.generation).toBe('number')
-      expect(runtime.opsFeature.captureToken()).toBe(token)
-      expect(getSharedOpsFeature(rowA).feature.captureToken()).toBe(token)
-      setEnabled(false)
-      expect(world.ctx.multiRootOpsCompatibility.token).toBeUndefined()
-      expect(runtime.opsFeature.isEnabled()).toBe(false)
-      setEnabled(true)
-      const next = world.ctx.multiRootOpsCompatibility.token
-      expect(next).toBeInstanceOf(Object)
-      expect(next).not.toBe(token)
-      expect(getSharedOpsFeature(rowB).feature.captureToken()).toBe(next)
+      if (modernOps) {
+        expect(token).toBeInstanceOf(Object)
+        const tokenRecord = token as { readonly id?: unknown; readonly generation?: unknown }
+        expect(typeof tokenRecord.id).toBe('string')
+        expect(typeof tokenRecord.generation).toBe('number')
+        expect(runtime.opsFeature.captureToken()).toBe(token)
+        expect(getSharedOpsFeature(rowA).feature.captureToken()).toBe(token)
+        setEnabled(false)
+        expect(world.ctx.multiRootOpsCompatibility.token).toBeUndefined()
+        expect(runtime.opsFeature.isEnabled()).toBe(false)
+        setEnabled(true)
+        const next = world.ctx.multiRootOpsCompatibility.token
+        expect(next).toBeInstanceOf(Object)
+        expect(next).not.toBe(token)
+        expect(getSharedOpsFeature(rowB).feature.captureToken()).toBe(next)
+      } else {
+        expect(token).toBeUndefined()
+        expect(runtime.opsFeature.isEnabled()).toBe(false)
+      }
 
       // Disposing a row that touched the runtime must not dispose the shared runtime.
       let rowObserved = false
@@ -220,22 +229,28 @@ describe('root production distribution composition', () => {
     expect(must(await getProductionRuntime(base.ctx))).toBe(runtime)
     expect(runtime.composition.disposed).toBe(false)
     const token = base.ctx.multiRootOpsCompatibility.token
-    expect(token).toBeInstanceOf(Object)
-    expect(runtime.opsFeature.captureToken()).toBe(token)
+    if (modernOps) {
+      expect(token).toBeInstanceOf(Object)
+      expect(runtime.opsFeature.captureToken()).toBe(token)
+    } else {
+      expect(token).toBeUndefined()
+    }
     await rowFiber.dispose()
     // Row disposal unregisters its own hooks only; the application-root runtime
     // and the shared OpsFeature state stay alive.
     expect(runtime.composition.disposed).toBe(false)
     expect(must(await getProductionRuntime(base.ctx))).toBe(runtime)
-    expect(base.ctx.multiRootOpsCompatibility.token).toBe(token)
-    expect(runtime.opsFeature.captureToken()).toBe(token)
-    setEnabled(false)
-    expect(base.ctx.multiRootOpsCompatibility.token).toBeUndefined()
-    setEnabled(true)
-    const next = base.ctx.multiRootOpsCompatibility.token
-    expect(next).toBeInstanceOf(Object)
-    expect(next).not.toBe(token)
-    expect(runtime.opsFeature.captureToken()).toBe(next)
+    if (modernOps) {
+      expect(base.ctx.multiRootOpsCompatibility.token).toBe(token)
+      expect(runtime.opsFeature.captureToken()).toBe(token)
+      setEnabled(false)
+      expect(base.ctx.multiRootOpsCompatibility.token).toBeUndefined()
+      setEnabled(true)
+      const next = base.ctx.multiRootOpsCompatibility.token
+      expect(next).toBeInstanceOf(Object)
+      expect(next).not.toBe(token)
+      expect(runtime.opsFeature.captureToken()).toBe(next)
+    }
     await disposeProductionRuntime(base.ctx)
     expect(runtime.composition.disposed).toBe(true)
     const replacement = must(await getProductionRuntime(base.ctx))
@@ -364,7 +379,7 @@ describe('root production distribution composition', () => {
     if (!runDenied.ok) expect(runDenied.error.code).toBe('authority-unavailable')
   })
 
-  it('routes OPS feature admissions through the root gate and keeps root token semantics', async () => {
+  it.runIf(modernOps)('routes OPS feature admissions through the root gate and keeps root token semantics', async () => {
     const world = await mountWorld()
     const setEnabled = installOpsSetting(world.ctx, true)
     await world.ctx.plugin(MultiRootOpsCompatibility, { enabled: true })
