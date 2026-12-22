@@ -28,8 +28,11 @@ export async function runWindowsJob(command, args, options = {}) {
   options.onSpawn?.(child)
   const stdoutChunks = []
   const stderrChunks = []
-  if (Array.isArray(options.stdio) && options.stdio[1] === 'pipe') child.stdout?.on('data', chunk => stdoutChunks.push(chunk))
-  if (Array.isArray(options.stdio) && options.stdio[2] === 'pipe') child.stderr?.on('data', chunk => stderrChunks.push(chunk))
+  const appendChunk = (target, chunk) => {
+    target.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+  }
+  if (Array.isArray(options.stdio) && options.stdio[1] === 'pipe') child.stdout?.on('data', chunk => appendChunk(stdoutChunks, chunk))
+  if (Array.isArray(options.stdio) && options.stdio[2] === 'pipe') child.stderr?.on('data', chunk => appendChunk(stderrChunks, chunk))
   let interrupted
   // Keep the supervisor alive across CreateProcess -> Assign -> Resume. Killing
   // it here could strand a suspended process outside the Job.
