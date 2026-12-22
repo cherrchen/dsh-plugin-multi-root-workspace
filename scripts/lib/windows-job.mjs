@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Windows owned Job Object child runner. */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,16 @@ export async function runWindowsJob(command, args, options = {}) {
     timeoutMs: options.timeoutMs ?? resolveResourcePolicy().timeoutMs,
     graceMs: options.graceMs ?? resolveResourcePolicy().cleanupGraceMs,
   }))
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runner, request], { stdio: options.stdio ?? 'inherit', windowsHide: true })
+  const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows'
+  const powershellCandidate = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const powershell = existsSync(powershellCandidate) ? powershellCandidate : 'powershell.exe'
+  // Pass the caller's environment to PowerShell itself so variables removed
+  // from a filtered child environment cannot leak through the supervisor.
+  const supervisorEnv = { ...(options.env ?? process.env) }
+  for (const key of ['SystemRoot', 'windir', 'ComSpec']) {
+    if (supervisorEnv[key] === undefined && process.env[key] !== undefined) supervisorEnv[key] = process.env[key]
+  }
+  const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runner, request], { stdio: options.stdio ?? 'inherit', windowsHide: true, env: supervisorEnv })
   options.onSpawn?.(child)
   const stdoutChunks = []
   const stderrChunks = []

@@ -139,6 +139,14 @@ export function rewritePackageVersion(text, expectedNextVersion) {
  * @param file - tarball path.
  * @returns manifest summary including deterministic digest.
  */
+function effectiveMode(mode) {
+  const bits = mode & 0o777
+  if (process.platform !== 'win32') return bits
+  // Windows has no POSIX execute bits; retain the meaningful read-only bit so
+  // tarball and installed-tree comparisons remain meaningful.
+  return (bits & 0o200) === 0 ? 0o444 : 0o644
+}
+
 export async function inspectTarball(file) {
   const resolved = resolve(file)
   const stat = statSync(resolved)
@@ -150,7 +158,7 @@ export async function inspectTarball(file) {
     const path = entry.name.startsWith('package/') ? entry.name.slice('package/'.length) : entry.name
     files.push({
       path,
-      mode: entry.mode & 0o777,
+      mode: effectiveMode(entry.mode),
       size: entry.size,
       sha256: sha256(content),
     })
@@ -198,7 +206,7 @@ export async function inspectInstalledPackage(directory, options = {}) {
       } else if (stat.isFile()) {
         files.push({
           path: rel,
-          mode: stat.mode & 0o777,
+          mode: effectiveMode(stat.mode),
           size: stat.size,
           sha256: await fileSha256(full),
         })

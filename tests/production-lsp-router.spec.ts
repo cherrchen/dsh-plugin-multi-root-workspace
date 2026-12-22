@@ -104,7 +104,8 @@ describe('production LSP routing through createLspRouter', () => {
       kind: 'hover',
       hover: { contents: expect.stringContaining('outside-authorized-roots.ts') },
     })
-    expect(JSON.stringify(outside)).toContain(w.fixture.workspace)
+    const fallbackPayload = JSON.parse((outside as { hover: { contents: string } }).hover.contents)
+    expect(fallbackPayload.workspaceRoot).toBe(w.fixture.workspace)
     const resolve = vi.spyOn(w.stack.ctx.fs, 'resolve').mockRejectedValueOnce('fs offline')
     const fallback = await w.query({
       workspaceRoot: w.fixture.workspace,

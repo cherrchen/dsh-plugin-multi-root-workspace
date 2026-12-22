@@ -280,7 +280,7 @@ describe('certification execution', () => {
         HOST: 'web',
         SUPPORTED_CASES: ['ACC-HOST-001'],
         preflight: async context => {
-          expect(context.runtime.versions['0.2.2-rc.5'].cli).toContain('@deepseek-ai/dsh/lib/bin.js')
+          expect(context.runtime.versions['0.2.2-rc.5'].cli.replaceAll('\\', '/')).toContain('@deepseek-ai/dsh/lib/bin.js')
           return { ok: true, reasons: [], details: { mockRuntime: true } }
         },
         runCase: async context => {

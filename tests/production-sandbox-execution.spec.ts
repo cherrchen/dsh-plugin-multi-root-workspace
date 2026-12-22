@@ -68,17 +68,18 @@ describe('production sandbox execution delegation', () => {
     ])
     const remember = vi.spyOn(ctx.multiRootScope, 'rememberProfile')
     const policy = (mode: SandboxMode): SandboxPolicy => ({ mode: mode === 'danger-full-access' ? 'workspace-write' : mode, workspaceRoot: fixture.workspace })
+    const escapeSexp = (value: string): string => JSON.stringify(value).slice(1, -1)
 
     const confined = provider.confine(['bash', '-c', 'true'], policy('workspace-write')) as unknown as ConfinedArgv
     expect(typeof (confined as unknown as { then?: unknown }).then).not.toBe('function')
-    expect(confined.argv.join(' ')).toContain(`(subpath "${extraCanonical}")`)
+    expect(confined.argv.join(' ')).toContain(`(subpath "${escapeSexp(extraCanonical)}")`)
 
     const restricted = provider.restrictedExecution(
       { mode: 'danger-full-access', workspaceRoot: fixture.workspace },
       [extraCanonical],
     ) as unknown as ConfinedArgv
     expect(typeof (restricted as unknown as { then?: unknown }).then).not.toBe('function')
-    expect(restricted.argv.join(' ')).toContain(`(deny file-write* (subpath "${extraCanonical}")`)
+    expect(restricted.argv.join(' ')).toContain(`(deny file-write* (subpath "${escapeSexp(extraCanonical)}")`)
 
     const clamped = provider.clampedExecution(
       { mode: 'danger-full-access', workspaceRoot: fixture.workspace },
@@ -87,7 +88,7 @@ describe('production sandbox execution delegation', () => {
       fixture.workspace,
     ) as unknown as ConfinedArgv
     expect(typeof (clamped as unknown as { then?: unknown }).then).not.toBe('function')
-    expect(clamped.argv.join(' ')).toContain(`(subpath "${fixture.workspace}")`)
+    expect(clamped.argv.join(' ')).toContain(`(subpath "${escapeSexp(fixture.workspace)}")`)
     expect(remember).toHaveBeenCalledTimes(3)
     expect(remember.mock.calls.map(call => call[1].form)).toEqual(['ambient', 'ambient', 'clamped'])
   })

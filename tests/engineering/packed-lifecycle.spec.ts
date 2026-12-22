@@ -157,7 +157,7 @@ describe('packed lifecycle manifest helpers', () => {
     expect(clean.checked).toBe(3)
 
     writeFileSync(join(installedDir, 'lib', 'index.js'), 'tampered\n')
-    chmodSync(join(installedDir, 'package.json'), 0o755)
+    chmodSync(join(installedDir, 'package.json'), 0o444)
     writeFileSync(join(installedDir, 'extra.txt'), 'extra\n')
     rmSync(join(installedDir, 'LICENSE'))
     const drifted = await inspectInstalledPackage(installedDir)

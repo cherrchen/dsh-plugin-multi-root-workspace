@@ -254,7 +254,9 @@ function blockedResult(events, reason, environment, cleanup) {
 
 export function findOnPath(command, env = process.env, platform = process.platform) {
   const pathValue = env.PATH ?? env.Path ?? ''
-  const directories = pathValue.split(platform === 'win32' ? ';' : ':').filter(Boolean)
+  // The PATH value comes from the host process even when inspecting a foreign
+  // target platform (for example a Darwin bundle on a Windows test host).
+  const directories = pathValue.split(process.platform === 'win32' ? ';' : ':').filter(Boolean)
   const extensions = platform === 'win32'
     ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
     : ['']

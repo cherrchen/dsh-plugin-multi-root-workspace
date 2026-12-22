@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -26,8 +26,19 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+function scratchBase(): string {
+  const home = resolve(homedir())
+  const candidates = [process.env.DSH_TEST_SCRATCH_ROOT, tmpdir(), process.env.RUNNER_TEMP]
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || candidate === '') continue
+    const resolved = resolve(candidate)
+    if (resolved !== home && !resolved.startsWith(`${home}${sep}`)) return resolved
+  }
+  return tmpdir()
+}
+
 function scratch(prefix = 'cert-cli-'): string {
-  const root = mkdtempSync(join(tmpdir(), prefix))
+  const root = mkdtempSync(join(scratchBase(), prefix))
   roots.push(root)
   return root
 }
