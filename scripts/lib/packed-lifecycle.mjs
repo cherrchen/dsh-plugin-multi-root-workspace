@@ -430,6 +430,30 @@ export function assertIsolatedLifecycleRoot(root, { repoRoot = process.cwd(), ho
   return resolvedRoot
 }
 
+/**
+ * Pick a temporary base outside the repository, the operator's home and the
+ * operator's real harness home. On Windows `os.tmpdir()` is commonly inside the
+ * operator profile; the CI runner temp directory is still outside it.
+ */
+function isolatedScratchBase(repoRoot) {
+  const candidates = [process.env.DSH_LIFECYCLE_TMP, tmpdir(), process.env.RUNNER_TEMP]
+    .filter((value, index, all) => typeof value === 'string' && value.length > 0 && all.indexOf(value) === index)
+  for (const candidate of candidates) {
+    let probe
+    try {
+      mkdirSync(candidate, { recursive: true })
+      probe = mkdtempSync(join(candidate, 'dsh-plc-probe-'))
+      assertIsolatedLifecycleRoot(probe, { repoRoot })
+      return candidate
+    } catch {
+      // Try the next candidate.
+    } finally {
+      if (probe !== undefined) rmSync(probe, { recursive: true, force: true })
+    }
+  }
+  return tmpdir()
+}
+
 function walkTree(root, visit) {
   const rootAbs = resolve(root)
   let scanned = 0
@@ -1067,7 +1091,7 @@ export async function runPackedPackageLifecycle({
       }
     }
 
-    scratchRoot = mkdtempSync(join(tmpdir(), 'dsh-plc-'))
+    scratchRoot = mkdtempSync(join(isolatedScratchBase(repoRoot), 'dsh-plc-'))
     assertIsolatedLifecycleRoot(scratchRoot, { repoRoot })
     home = join(scratchRoot, 'h')
     mkdirSync(home, { recursive: true })
