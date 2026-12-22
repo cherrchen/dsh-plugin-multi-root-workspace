@@ -54,6 +54,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type { OpsFileActivityInput, OpsFileTarget } from './compat/instruction-activity.ts'
+import type { OpsActivityItem, OpsActivityWarning } from '@dsh-plugin-multi-root-workspace/features/context'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
@@ -64,13 +65,23 @@ import type {} from './providers.ts'
 import { instructionsApi } from './compat/agent-instructions.ts'
 import type { InstructionFile, InstructionsApi, LoadedInstructionFile } from './compat/agent-instructions.ts'
 import { createInstructionMessage } from './compat/llm-message.ts'
-import { toolResultFailed } from './compat/tool-result.ts'
 import { effectiveDirectory, originDirectory, workingDirectoryStateVersion } from './compat/session-directory.ts'
 import { aroundTool, type ToolCaller } from './compat/tool-context.ts'
-import { FILE_TOUCH_TOOL_NAMES, normalizeOpsFileActivity, opsActivityEvidenceKey, ptcFileActivity, replayedInstructionTargets, stableOpsJson, touchedPathOfToolCall, workingDirectorySemantics } from './compat/instruction-activity.ts'
+import {
+  createInstructionActivityFeature,
+  FILE_TOUCH_TOOL_NAMES,
+  instructionActivitySessionId,
+  normalizeOpsFileActivity,
+  opsActivityEvidenceKey,
+  ptcFileActivity,
+  replayedInstructionTargets,
+  stableOpsJson,
+  workingDirectorySemantics,
+} from './compat/instruction-activity.ts'
 import { opsCompatibilityToken } from './compat/ops-settings.ts'
 import { nativeInstructionCopies } from './compat/instruction-overlap.ts'
 import { isCanonicallyUnder } from './roots.ts'
+import { productionRootContext } from './production/root-context.ts'
 import type {} from './scope.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -157,6 +168,7 @@ interface SessionState {
   readonly liveOpsEvidence: Map<string, { readonly targets: readonly OpsFileTarget[]; readonly complete: boolean }>
   activityIncomplete?: boolean
   overflow?: boolean
+  warnedOps?: Set<string>
 }
 
 /** Unanswered `tool/call` records, by call id, so a result can name its tool. */
@@ -238,6 +250,14 @@ function parentDirectoryOf(path: string): string | undefined {
 let scopeCapWarned = false
 
 /**
+ * Last Session object observed per session id and root Context. The package
+ * activity state is shared per root Context, so a fresh Session object reused
+ * under the same id resets its activity lifetime; reloading a row over the same
+ * live Session object keeps the shared state.
+ */
+const sessionObjectsByRoot = new WeakMap<Context, Map<string, WeakRef<object>>>()
+
+/**
  * Compose the model-facing message body for one batch of changes.
  *
  * All three halves matter. A newly visible root — or a newly touched
@@ -313,6 +333,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   const liveEventCounts = new WeakMap<object, number>()
   const callsBySession = new WeakMap<object, PendingCalls>()
   const executions = new AsyncLocalStorage<ToolCaller>()
+  // Accepted package activity state: tool-call failure/whitelist decisions,
+  // OPS evidence warnings and session touches come from ContextFeature.
+  const activityFeature = createInstructionActivityFeature(ctx)
+  const root = productionRootContext(ctx)
+  const knownSessionObjects = sessionObjectsByRoot.get(root) ?? new Map<string, WeakRef<object>>()
+  sessionObjectsByRoot.set(root, knownSessionObjects)
 
   const fingerprintOf = (value: unknown): string => createHash('sha256').update(stableOpsJson(value)).digest('hex')
   const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object'
@@ -349,33 +375,76 @@ export function apply(ctx: Context, config: Config = {}): void {
       const oldest = opsLive.keys().next()
       if (!oldest.done) {
         const evicted = removeEntry(oldest.value)
-        if (evicted !== undefined && evicted.mode === opsCompatibilityToken(ctx)) stateOf(evicted.session).activityIncomplete = true
+        if (evicted !== undefined && evicted.mode === opsCompatibilityToken(ctx)) mark(evicted)
       }
     }
     opsLive.set(key, call)
   }
-  const putEvidence = (state: SessionState, key: string, entry: { readonly targets: readonly OpsFileTarget[]; readonly complete: boolean }) => {
+  const noteOpsWarning = (state: SessionState, warning: OpsActivityWarning) => {
+    state.activityIncomplete = true
+    const warned = state.warnedOps ?? (state.warnedOps = new Set())
+    if (warned.has(warning.activityId)) return
+    warned.add(warning.activityId)
+    ctx.logger.warn(`multi-root instructions: ${warning.message}`)
+  }
+  // Feed every live OPS evidence fact to the accepted package ContextFeature,
+  // so missing/failed/contradictory evidence produces its generic warning
+  // without ever exposing file content or changing the tool result.
+  const recordOpsEvidence = (
+    session: object,
+    id: string,
+    complete: boolean,
+    paths: readonly string[],
+    cwd?: string,
+  ): readonly string[] | undefined => {
+    const state = stateOf(session)
+    const item: OpsActivityItem = {
+      id,
+      live: true,
+      complete,
+      ...(paths.length === 0 ? {} : { paths }),
+      ...(cwd === undefined ? {} : { cwd }),
+    }
+    const recorded = activityFeature.recordOpsActivity(item, { sessionId: instructionActivitySessionId(session) })
+    if (!recorded.ok) {
+      state.activityIncomplete = true
+      return undefined
+    }
+    for (const warning of recorded.value.warnings) noteOpsWarning(state, warning)
+    for (const outcome of recorded.value.outcomes) {
+      if (outcome.outcome !== 'incomplete') continue
+      state.activityIncomplete = true
+      if (outcome.warning !== undefined) noteOpsWarning(state, outcome.warning)
+    }
+    const touched = recorded.value.outcomes.find(outcome => outcome.outcome === 'touched')
+    return touched?.paths
+  }
+  const putEvidence = (state: SessionState, key: string, entry: { readonly targets: readonly OpsFileTarget[]; readonly complete: boolean }): boolean => {
     const existing = state.liveOpsEvidence.get(key)
     if (existing !== undefined) {
       const same = existing.complete === entry.complete && JSON.stringify(existing.targets) === JSON.stringify(entry.targets)
-      if (same) return
-      if (existing.complete === true) { state.activityIncomplete = true; return }
+      if (same) return false
+      if (existing.complete === true) { state.activityIncomplete = true; return true }
     } else if (state.liveOpsEvidence.size >= MAX_LIVE_OPS_EVIDENCE) {
       const oldest = state.liveOpsEvidence.keys().next()
       if (!oldest.done) state.liveOpsEvidence.delete(oldest.value)
       state.activityIncomplete = true
     }
     state.liveOpsEvidence.set(key, entry)
+    return false
   }
   const mark = (call: LiveCall) => {
     if (call.mode !== opsCompatibilityToken(ctx)) return
     const state = stateOf(call.session)
     state.activityIncomplete = true
+    let key: string | undefined
     try {
-      putEvidence(state, opsActivityEvidenceKey(call.kind, call.callId, call.name, call.args), { targets: [], complete: false })
+      key = opsActivityEvidenceKey(call.kind, call.callId, call.name, call.args)
+      putEvidence(state, key, { targets: [], complete: false })
     } catch (error) {
       ctx.logger.warn(`multi-root instructions: OPS activity key failed: ${(error as Error).message}`)
     }
+    recordOpsEvidence(call.session, key ?? `ops-incomplete:${call.kind}:${call.callId}`, false, [])
   }
   aroundTool(ctx, (exec, next) => executions.run(exec, () => runLive(exec, next)))
   const runLive = async (exec: ToolCaller, next: () => Promise<unknown>): Promise<unknown> => {
@@ -454,7 +523,13 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (final.isError === true) {
         if (effectNone === true) {
           try {
-            putEvidence(stateOf(call.session), opsActivityEvidenceKey(call.kind, call.callId, call.name, call.args), { targets: [], complete: true })
+            const key = opsActivityEvidenceKey(call.kind, call.callId, call.name, call.args)
+            const state = stateOf(call.session)
+            recordOpsEvidence(call.session, key, true, [], call.cwd)
+            if (putEvidence(state, key, { targets: [], complete: true })) {
+              state.activityIncomplete = true
+              recordOpsEvidence(call.session, key, false, [], call.cwd)
+            }
           } catch {
             mark(call)
           }
@@ -466,19 +541,30 @@ export function apply(ctx: Context, config: Config = {}): void {
         observedPaths: [...call.observed],
       } as OpsFileActivityInput)
       const state = stateOf(call.session)
-      if (!activity.complete) state.activityIncomplete = true
-      for (const target of activity.targets) {
-        if (state.worked.size >= MAX_DELIVERED_SCOPES && !state.worked.has(target.path)) state.overflow = true
-        else state.worked.add(target.path)
-        if (state.touched.size >= MAX_TOUCHED_PATHS) state.overflow = true
-        else state.touched.add(target.path)
-      }
+      let key: string
       try {
-        putEvidence(state, opsActivityEvidenceKey(call.kind, call.callId, call.name, call.args), {
-          targets: activity.targets, complete: activity.complete,
-        })
+        key = opsActivityEvidenceKey(call.kind, call.callId, call.name, call.args)
       } catch {
         mark(call)
+        return
+      }
+      const activityPaths = activity.targets.map(target => target.path)
+      const packagePaths = recordOpsEvidence(call.session, key, activity.complete, activityPaths, call.cwd)
+      if (!activity.complete) state.activityIncomplete = true
+      // A partial activity still records its proven siblings verbatim; a
+      // complete activity uses the package feature's accepted touched paths.
+      const paths = activity.complete && packagePaths !== undefined ? packagePaths : activityPaths
+      for (const path of paths) {
+        if (state.worked.size >= MAX_DELIVERED_SCOPES && !state.worked.has(path)) state.overflow = true
+        else state.worked.add(path)
+        if (state.touched.size >= MAX_TOUCHED_PATHS) state.overflow = true
+        else state.touched.add(path)
+      }
+      if (putEvidence(state, key, {
+        targets: activity.targets, complete: activity.complete,
+      }) && activity.complete) {
+        state.activityIncomplete = true
+        recordOpsEvidence(call.session, key, false, [], call.cwd)
       }
     } catch (error) {
       ctx.logger.warn(`multi-root instructions: live OPS activity observer failed: ${(error as Error).message}`)
@@ -491,16 +577,29 @@ export function apply(ctx: Context, config: Config = {}): void {
   }, { global: true })
   onDispose.call(ctx, 'session/disposed', (session: object) => {
     for (const [key, call] of [...opsLive]) if (call.session === session) removeEntry(key)
+    knownSessionObjects.delete(instructionActivitySessionId(session))
+    activityFeature.resumeSession(instructionActivitySessionId(session))
   }, { global: true })
   ctx.effect(() => () => {
     disposed = true
     for (const key of [...opsLive.keys()]) removeEntry(key)
+    // The root Context owns the shared ContextFeature; unloading one row must
+    // not dispose activity/evidence state still used by the root or other rows.
   })
   const stateOf = (session: object): SessionState => {
     const existing = states.get(session)
     if (existing !== undefined) return existing
     const created: SessionState = { scopes: new Map(), provenanceRoots: new Set(), touched: new Set(), worked: new Set(), liveOpsEvidence: new Map() }
     states.set(session, created)
+    // A fresh Session object is a fresh package activity lifetime even if its
+    // id was reused after resume/disposal; reloading over the same live object
+    // keeps the shared state.
+    const sessionId = instructionActivitySessionId(session)
+    const known = knownSessionObjects.get(sessionId)
+    if (known !== undefined && known.deref() !== session) {
+      activityFeature.resumeSession(sessionId)
+    }
+    knownSessionObjects.set(sessionId, new WeakRef(session))
     return created
   }
 
@@ -519,7 +618,18 @@ export function apply(ctx: Context, config: Config = {}): void {
         if (!oldest.done) pendingCalls.delete(oldest.value)
       }
       const call = ptc?.kind === 'start' ? {callId:ptc.id,name:ptc.name,arguments:ptc.arguments} : event.type === 'tool/call' ? event.data : undefined
-      if (call !== undefined) pendingCalls.set(call.callId, { name: call.name, arguments: call.arguments, cwd: effectiveDirectory(ctx, session) })
+      if (call !== undefined && typeof call.callId === 'string' && typeof call.name === 'string') {
+        stateOf(session)
+        const cwd = effectiveDirectory(ctx, session)
+        pendingCalls.set(call.callId, { name: call.name, arguments: call.arguments, cwd })
+        activityFeature.recordToolCall({
+          callId: call.callId,
+          tool: call.name,
+          ...(typeof call.arguments === 'string' ? { arguments: call.arguments } : { args: call.arguments }),
+          ...(cwd === undefined ? {} : { cwd }),
+          sessionId: instructionActivitySessionId(session),
+        })
+      }
       return
     }
     if (event.type !== 'tool/result' && ptc?.kind !== 'end') return
@@ -527,12 +637,30 @@ export function apply(ctx: Context, config: Config = {}): void {
     const call = pendingCalls.get(callId)
     pendingCalls.delete(callId)
     if (call === undefined) return
-    // A failed call never makes a directory relevant: the file may not have
-    // been reached at all. The failure bit moved between releases; the adapter
-    // reads both spellings.
-    if (ptc?.kind === 'end' ? ptc.failed : event.type === 'tool/result' && (event.data.error !== undefined || toolResultFailed(event.data.message))) return
-    const path = call.observedPath ?? touchedPathOfToolCall(call.name, call.arguments)
-    if (path === undefined) return
+    stateOf(session)
+    const sessionId = instructionActivitySessionId(session)
+    // The accepted ContextFeature decides failure and tool whitelist for both
+    // release failure spellings; failed or non-file tools never touch a path.
+    const outcome = ptc?.kind === 'end'
+      ? activityFeature.recordToolResult({
+          callId,
+          tool: call.name,
+          arguments: call.arguments,
+          isError: ptc.failed,
+          ...(call.observedPath === undefined ? {} : { path: call.observedPath }),
+          ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
+          sessionId,
+        })
+      : activityFeature.recordToolEvent({
+          ...event,
+          tool: call.name,
+          arguments: call.arguments,
+          ...(call.observedPath === undefined ? {} : { path: call.observedPath }),
+          ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
+          sessionId,
+        })
+    if (!outcome.ok || !outcome.value.touched || outcome.value.path === undefined) return
+    const path = outcome.value.path
     const state = stateOf(session)
     const absolute = isAbsolute(path) ? path : call.cwd === undefined ? undefined : resolve(call.cwd, path)
     if (absolute !== undefined) {

@@ -26,7 +26,16 @@
     "paths": {
       "@deepseek-ai/dsh-api-remotes/client": [
         "./src/client/files-tree/client-remote.d.ts"
-      ]
+      ],
+      "@dsh-plugin-multi-root-workspace/domain": ["./packages/domain/lib/types/index.d.ts"],
+      "@dsh-plugin-multi-root-workspace/application/ports": ["./packages/application/lib/types/ports.d.ts"],
+      "@dsh-plugin-multi-root-workspace/application/use-cases": ["./packages/application/lib/types/use-cases.d.ts"],
+      "@dsh-plugin-multi-root-workspace/application/views": ["./packages/application/lib/types/views.d.ts"],
+      "@dsh-plugin-multi-root-workspace/adapters/dsh": ["./packages/adapters/lib/types/dsh.d.ts"],
+      "@dsh-plugin-multi-root-workspace/features/files": ["./packages/features/lib/types/files.d.ts"],
+      "@dsh-plugin-multi-root-workspace/distribution/client": ["./packages/distribution/lib/types/client.d.ts"],
+      "@dsh-plugin-multi-root-workspace/features/context": ["./packages/features/lib/types/context.d.ts"],
+      "@dsh-plugin-multi-root-workspace/features/remote": ["./packages/features/lib/types/remote.d.ts"]
     },
     "incremental": true,
     "tsBuildInfoFile": "node_modules/.cache/types/client.tsbuildinfo"

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from './compat.ts'
@@ -6,6 +5,13 @@ import type {} from './providers.ts'
 import type {} from './scope.ts'
 import { configValue } from './compat/skills.ts'
 import { installOpsCompatibilitySettings, opsCompatibilityField } from './compat/ops-settings.ts'
+import type {
+  OpsCompatibilityState,
+  OpsFeature,
+  OpsNativeIndependence,
+  OpsRiskDisclosure,
+} from '@dsh-plugin-multi-root-workspace/features/ops'
+import { getSharedOpsFeature } from './production/ops-feature.ts'
 
 export interface Config { readonly enabled?: boolean }
 const enabledField = opsCompatibilityField(z.boolean().default(false))
@@ -23,26 +29,43 @@ export class MultiRootOpsCompatibility extends Service {
   static Config = Config
   static provide = 'multiRootOpsCompatibility'
   static inject = ['multiRootCompat', 'multiRootProviders', 'multiRootScope']
+  private readonly hostCtx: Context
+  private readonly feature: OpsFeature
+  private settingsRead: (() => unknown) | undefined
+  private closing = false
   constructor(ctx: Context, private readonly settingsConfig: Config = {}) {
     super(ctx, 'multiRootOpsCompatibility')
+    this.hostCtx = ctx
+    this.feature = getSharedOpsFeature(ctx).feature
     const settings = installOpsCompatibilitySettings(ctx, () => this.settingsConfig.enabled, () => this.sync())
     this.settingsRead = settings.read
-    ctx.effect(() => () => { this.closing = true; this.enabledNow = false; this.currentToken = undefined })
+    ctx.effect(() => () => {
+      this.closing = true
+      this.feature.updateSettings({ enabled: false, settingsAvailable: false })
+    }, 'multi-root OPS compatibility: disable feature')
     this.sync()
   }
-  private settingsRead: (() => unknown) | undefined
-  private currentToken: object | undefined
-  private enabledNow = false
-  private closing = false
-  get token(): object | undefined { this.sync(); return this.currentToken }
-  get enabled(): boolean { this.sync(); return this.enabledNow }
+  get token(): object | undefined { this.sync(); return this.feature.captureToken() }
+  get enabled(): boolean { this.sync(); return this.feature.isEnabled() }
+  /** The shared package projection for this Settings row. */
+  status(): OpsCompatibilityState { this.sync(); return this.feature.status() }
+  /** Experimental/off risk disclosure owned by the package feature. */
+  describeRisk(): OpsRiskDisclosure { return this.feature.describeRisk() }
+  /** Native fs/shell/PTC/PTY fences stay independent of this adaptation. */
+  describeNativeIndependence(): OpsNativeIndependence { return this.feature.describeNativeIndependence() }
   private sync(): void {
-    if (this.closing) { this.enabledNow = false; this.currentToken = undefined; return }
+    if (this.closing) {
+      this.feature.updateSettings({ enabled: false, settingsAvailable: false })
+      return
+    }
     const raw = this.settingsRead?.()
     const enabled = configValue(raw) === true
-    if (enabled === this.enabledNow) return
-    this.enabledNow = enabled
-    this.currentToken = enabled ? Object.freeze({ id: randomUUID() }) : undefined
+    const release = this.hostCtx.get('multiRootCompat')?.release
+    this.feature.updateSettings({
+      enabled,
+      ...(typeof release === 'string' ? { release } : {}),
+      settingsAvailable: raw !== undefined,
+    })
   }
 }
 export default MultiRootOpsCompatibility

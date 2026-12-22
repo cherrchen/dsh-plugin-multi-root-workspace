@@ -121,6 +121,26 @@ export type CertificationVerdict = Readonly<{
   certified: boolean
   recordRunId?: string
   reason?: string
+  required?: number
+  covered?: number
+  missing?: readonly string[]
+  conflicts?: readonly string[]
+}>
+
+export type CertificationCoverageRequirement = Readonly<{
+  targetId: string
+  caseId?: string
+  version?: string
+  obligations?: readonly string[]
+  mode?: CertificationMode
+  artifactName?: CertificationArtifactName
+  backend?: string
+}>
+
+export type CertificationCoverageOptions = Readonly<{
+  requirements?: readonly CertificationCoverageRequirement[]
+  supportMatrix?: readonly string[]
+  artifactManifest?: unknown
 }>
 
 export class CertificationError extends Error {
@@ -139,6 +159,7 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const TARGET = /^CT-[a-z0-9-]+$/u
 const CASE_ID = /^ACC-[A-Z]+-\d{3}$/u
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u
+const EXACT_VERSION = /^[0-9]+(?:\.[0-9]+)*(?:[-+][0-9A-Za-z.+-]+)?$/u
 const ARTIFACT_NAMES = new Set<string>(CERTIFICATION_ARTIFACTS)
 const HOSTS = new Set<string>(['web', 'desktop', 'tui', 'cli'])
 const PLATFORMS = new Set<string>(['darwin', 'linux', 'win32'])
@@ -235,7 +256,9 @@ function validateEnvironment(value: unknown): void {
     requireDigest(tui.tarballSha256, '/environment/tui/tarballSha256')
     if (tui.name !== '@deepseek-harness-tui/dsh-tui') throw new CertificationError('/environment/tui/name', 'must be the exact TUI npm package')
     if (tui.version !== '0.20.2') throw new CertificationError('/environment/tui/version', 'must be exact 0.20.2')
-    if (!SOURCE_MAPPINGS.has(String(tui.source))) throw new CertificationError('/environment/tui/source', 'must be verified or SOURCE_MAPPING_UNVERIFIED')
+    if (tui.source !== 'SOURCE_MAPPING_UNVERIFIED') {
+      throw new CertificationError('/environment/tui/source', 'must be SOURCE_MAPPING_UNVERIFIED')
+    }
   } else if (Object.hasOwn(env, 'tui')) {
     throw new CertificationError('/environment/tui', 'only a TUI record may carry TUI identity')
   }
@@ -313,8 +336,13 @@ function validateInputShape(input: unknown): CertificationRecordInput {
     throw new CertificationError('/sourceMapping', 'only TUI may carry an unverified source mapping')
   }
   const env = record.environment as CertificationEnvironment
-  if (env.host === 'tui' && env.tui !== undefined && record.sourceMapping !== env.tui.source) {
-    throw new CertificationError('/sourceMapping', 'must match the TUI identity source state')
+  if (env.host === 'tui') {
+    if (record.sourceMapping !== 'SOURCE_MAPPING_UNVERIFIED') {
+      throw new CertificationError('/sourceMapping', 'TUI records must remain SOURCE_MAPPING_UNVERIFIED')
+    }
+    if (env.tui !== undefined && record.sourceMapping !== env.tui.source) {
+      throw new CertificationError('/sourceMapping', 'must match the TUI identity source state')
+    }
   }
   if (record.status === 'PASS') {
     if (checks.some(check => check.result !== 'pass')) throw new CertificationError('/status', 'PASS requires every check to pass')
@@ -389,25 +417,282 @@ export type CertificationTarget = Readonly<{
   backends: readonly string[]
 }>
 
-function recordMatchesTarget(record: CertificationRecord, target: CertificationTarget): boolean {
+/** Normalize DSH/TUI version tokens for exact comparison; never slices support-matrix. */
+export function normalizeCertificationVersion(value: string): string {
+  if (typeof value !== 'string') return ''
+  let normalized = value.trim()
+  if (normalized === 'support-matrix') return normalized
+  while (normalized.startsWith('tui:')) normalized = normalized.slice(4)
+  if (normalized.startsWith('tui-')) return normalized.slice(4)
+  if (normalized.startsWith('dsh-')) return normalized.slice(4)
+  return normalized
+}
+
+export function certificationRequirementKey(requirement: CertificationCoverageRequirement): string {
+  const obligations = [...new Set(requirement.obligations ?? [])].sort()
+  return JSON.stringify({
+    targetId: requirement.targetId,
+    caseId: requirement.caseId ?? null,
+    version: requirement.version === undefined ? null : normalizeCertificationVersion(requirement.version),
+    obligations,
+    mode: requirement.mode ?? null,
+    artifactName: requirement.artifactName ?? null,
+    backend: requirement.backend ?? null,
+  })
+}
+
+function isExactVersion(value: string): boolean {
+  return value !== 'support-matrix' && EXACT_VERSION.test(value)
+}
+
+function artifactManifestEntries(artifactManifest: unknown): readonly Record<string, unknown>[] | undefined {
+  const raw = Array.isArray(artifactManifest)
+    ? artifactManifest
+    : plainRecord(artifactManifest)
+      ? artifactManifest.artifacts ?? artifactManifest.packages ?? artifactManifest.outputs
+      : undefined
+  if (raw === undefined) return undefined
+  const candidates = Array.isArray(raw)
+    ? raw
+    : plainRecord(raw)
+      ? Object.entries(raw).map(([name, item]) => plainRecord(item) && typeof item.name !== 'string' ? { ...item, name } : item)
+      : undefined
+  if (!Array.isArray(candidates)) return undefined
+  return candidates.filter(plainRecord)
+}
+
+function recordMatchesArtifactManifest(record: CertificationRecord, artifactManifest: unknown): boolean {
+  if (artifactManifest === undefined) return true
+  const entries = artifactManifestEntries(artifactManifest)
+  if (entries === undefined) return false
+  const entry = entries.find(item => item.name === record.artifact.name)
+  if (entry === undefined) return false
+  const version = entry.version
+  if (typeof version !== 'string' || version.trim() === '' || version === 'undefined' || version !== record.artifact.version) return false
+  const digest = entry.tarballSha256 ?? entry.sha256
+  if (typeof digest !== 'string' || digest !== record.artifact.tarballSha256) return false
+  const rawBytes = entry.bytes ?? entry.size
+  if (rawBytes !== undefined) {
+    const bytes = Number(rawBytes)
+    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes !== record.artifact.bytes) return false
+  }
+  return true
+}
+
+function targetVersionMatches(record: CertificationRecord, target: CertificationTarget, supportMatrix: readonly string[] | undefined): boolean {
+  const envVersion = normalizeCertificationVersion(record.environment.dshVersion)
+  if (target.dshVersion === 'support-matrix') {
+    if (!isExactVersion(envVersion)) return false
+    if (supportMatrix !== undefined) {
+      return supportMatrix.some(value => normalizeCertificationVersion(value) === envVersion)
+    }
+    return true
+  }
+  if (target.dshVersion.startsWith('tui-')) {
+    const expected = normalizeCertificationVersion(target.dshVersion)
+    if (record.environment.host !== 'tui') return false
+    if (record.environment.tui === undefined) return false
+    if (record.environment.tui.name !== '@deepseek-harness-tui/dsh-tui') return false
+    if (normalizeCertificationVersion(record.environment.tui.version) !== expected) return false
+    return envVersion === expected
+  }
+  return envVersion === normalizeCertificationVersion(target.dshVersion)
+}
+
+function recordMatchesTarget(
+  record: CertificationRecord,
+  target: CertificationTarget,
+  options: Readonly<{ supportMatrix?: readonly string[]; artifactManifest?: unknown }> = {},
+): boolean {
   if (record.targetId !== target.id) return false
   if (record.environment.host !== target.host) return false
   if (record.environment.platform !== target.platform) return false
+  if (record.environment.hostArtifact !== target.artifact) return false
   if (!target.modes.includes(record.environment.mode)) return false
   if (!target.backends.includes(record.environment.backend)) return false
-  const normalized = target.dshVersion.startsWith('tui-') ? target.dshVersion.slice(4) : target.dshVersion.slice(4)
-  if (record.environment.dshVersion !== normalized) return false
-  return target.dshVersion.startsWith('tui-') ? record.environment.host === 'tui' : record.environment.host !== 'tui'
+  if (!targetVersionMatches(record, target, options.supportMatrix)) return false
+  if (!recordMatchesArtifactManifest(record, options.artifactManifest)) return false
+  return true
+}
+
+type NormalizedRequirement = Readonly<{
+  requirement: CertificationCoverageRequirement
+  key: string
+}>
+
+function normalizeRequirement(raw: unknown, index: number): NormalizedRequirement {
+  const pointer = `/requirements/${index}`
+  if (!plainRecord(raw)) throw new CertificationError(pointer, 'must be an object')
+  const allowed = new Set(['targetId', 'caseId', 'version', 'obligations', 'mode', 'artifactName', 'backend'])
+  for (const key of Object.keys(raw)) if (!allowed.has(key)) throw new CertificationError(`${pointer}/${key}`, 'unknown field')
+  const targetId = requireString(raw.targetId, `${pointer}/targetId`)
+  let caseId: string | undefined
+  if (raw.caseId !== undefined) {
+    if (typeof raw.caseId !== 'string' || !CASE_ID.test(raw.caseId)) throw new CertificationError(`${pointer}/caseId`, 'must name an acceptance case')
+    caseId = raw.caseId
+  }
+  let version: string | undefined
+  if (raw.version !== undefined) version = requireString(raw.version, `${pointer}/version`)
+  let obligations: readonly string[] | undefined
+  if (raw.obligations !== undefined) {
+    if (!Array.isArray(raw.obligations) || !raw.obligations.every(value => text(value))) {
+      throw new CertificationError(`${pointer}/obligations`, 'must be an array of obligation ids')
+    }
+    obligations = [...new Set(raw.obligations as string[])].sort()
+  }
+  let mode: CertificationMode | undefined
+  if (raw.mode !== undefined) {
+    if (!MODES.has(String(raw.mode))) throw new CertificationError(`${pointer}/mode`, 'must be native or enhanced')
+    mode = raw.mode as CertificationMode
+  }
+  let artifactName: CertificationArtifactName | undefined
+  if (raw.artifactName !== undefined) {
+    if (!ARTIFACT_NAMES.has(String(raw.artifactName))) throw new CertificationError(`${pointer}/artifactName`, 'must be one of the two frozen artifact names')
+    artifactName = raw.artifactName as CertificationArtifactName
+  }
+  let backend: string | undefined
+  if (raw.backend !== undefined) backend = requireString(raw.backend, `${pointer}/backend`)
+  const requirement: CertificationCoverageRequirement = {
+    targetId,
+    ...(caseId === undefined ? {} : { caseId }),
+    ...(version === undefined ? {} : { version }),
+    ...(obligations === undefined ? {} : { obligations }),
+    ...(mode === undefined ? {} : { mode }),
+    ...(artifactName === undefined ? {} : { artifactName }),
+    ...(backend === undefined ? {} : { backend }),
+  }
+  return { requirement, key: certificationRequirementKey(requirement) }
+}
+
+function normalizeRequirements(requirements: readonly unknown[]): readonly NormalizedRequirement[] {
+  const byKey = new Map<string, NormalizedRequirement>()
+  let index = 0
+  for (const raw of requirements) {
+    const normalized = normalizeRequirement(raw, index)
+    index += 1
+    if (!byKey.has(normalized.key)) byKey.set(normalized.key, normalized)
+  }
+  return [...byKey.values()].sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0)
+}
+
+function recordMatchesRequirement(
+  record: CertificationRecord,
+  normalized: NormalizedRequirement,
+  target: CertificationTarget,
+  supportMatrix: readonly string[] | undefined,
+): boolean {
+  const requirement = normalized.requirement
+  if (requirement.caseId !== undefined && record.caseId !== requirement.caseId) return false
+  if (requirement.mode !== undefined && record.environment.mode !== requirement.mode) return false
+  if (requirement.artifactName !== undefined && record.artifact.name !== requirement.artifactName) return false
+  if (requirement.backend !== undefined && record.environment.backend !== requirement.backend) return false
+  if (requirement.obligations !== undefined && requirement.obligations.length > 0) {
+    const present = new Set(record.obligations ?? [])
+    if (!requirement.obligations.every(obligation => present.has(obligation))) return false
+  }
+  if (requirement.version !== undefined) {
+    const expected = normalizeCertificationVersion(requirement.version)
+    if (expected === 'support-matrix' || !isExactVersion(expected)) return false
+    const actual = normalizeCertificationVersion(record.environment.dshVersion)
+    if (expected !== actual) return false
+    if (target.dshVersion === 'support-matrix' && supportMatrix !== undefined
+      && !supportMatrix.some(value => normalizeCertificationVersion(value) === actual)) return false
+  }
+  return true
+}
+
+function artifactIdentityKey(record: CertificationRecord): string {
+  const artifact = record.artifact
+  return [artifact.name, artifact.version, artifact.tarballSha256, String(artifact.bytes), artifact.coreDigest, artifact.packageDigest].join('|')
+}
+
+function hasArtifactIdentityConflict(passes: readonly CertificationRecord[]): boolean {
+  const byName = new Map<string, string>()
+  for (const record of passes) {
+    const identity = artifactIdentityKey(record)
+    const previous = byName.get(record.artifact.name)
+    if (previous !== undefined && previous !== identity) return true
+    byName.set(record.artifact.name, identity)
+  }
+  return false
+}
+
+function legacyVerdict(
+  target: CertificationTarget,
+  candidates: readonly CertificationRecord[],
+): CertificationVerdict {
+  const pass = candidates.find(record => record.status === 'PASS' && record.sourceMapping === 'verified')
+  if (pass !== undefined) {
+    return {
+      targetId: target.id,
+      status: 'PASS',
+      certified: true,
+      recordRunId: pass.runId,
+    }
+  }
+  const best = candidates.find(record => record.status === 'PASS' && record.sourceMapping === 'SOURCE_MAPPING_UNVERIFIED')
+  if (best !== undefined) {
+    return {
+      targetId: target.id,
+      status: 'PASS',
+      certified: false,
+      recordRunId: best.runId,
+      reason: 'SOURCE_MAPPING_UNVERIFIED',
+    }
+  }
+  const blocked = candidates.find(record => record.status === 'BLOCKED' || record.status === 'UNVERIFIED')
+  if (blocked !== undefined) {
+    return {
+      targetId: target.id,
+      status: blocked.status,
+      certified: false,
+      recordRunId: blocked.runId,
+      reason: 'explicitly not certified',
+    }
+  }
+  const failed = candidates.find(record => record.status === 'FAIL')
+  if (failed !== undefined) {
+    return { targetId: target.id, status: 'FAIL', certified: false, recordRunId: failed.runId }
+  }
+  return { targetId: target.id, status: 'NOT_RUN', certified: false, reason: 'no exact certification evidence' }
+}
+
+function strictVerdict(
+  target: CertificationTarget,
+  input: Readonly<{
+    status: CertificationStatus
+    certified: boolean
+    recordRunId?: string
+    reason?: string
+    required: number
+    covered: number
+    missing: readonly string[]
+    conflicts: readonly string[]
+  }>,
+): CertificationVerdict {
+  return {
+    targetId: target.id,
+    status: input.status,
+    certified: input.certified,
+    ...(input.recordRunId === undefined ? {} : { recordRunId: input.recordRunId }),
+    ...(input.reason === undefined ? {} : { reason: input.reason }),
+    required: input.required,
+    covered: input.covered,
+    missing: input.missing,
+    conflicts: input.conflicts,
+  }
 }
 
 /**
- * Assess exact target coverage. Only an intact PASS record for the exact
- * target axes counts; partial, unverified, source-unmapped or failing records
- * never produce a sealed support claim.
+ * Assess exact target coverage. Without requirements this preserves the legacy
+ * per-target verdict shape. With requirements every slot must be covered by a
+ * verified PASS record for the exact target axes; conflicting, stale-artifact,
+ * failing, missing or source-unmapped evidence never seals a claim.
  */
 export function assessCertificationCoverage(
   records: readonly unknown[],
   targets: readonly CertificationTarget[],
+  options: CertificationCoverageOptions = {},
 ): readonly CertificationVerdict[] {
   const verified: CertificationRecord[] = []
   for (const record of records) verified.push(verifyCertificationRecord(record))
@@ -416,42 +701,143 @@ export function assessCertificationCoverage(
     if (seen.has(record.runId)) throw new CertificationError('/runId', `duplicate certification run ${record.runId}`)
     seen.add(record.runId)
   }
+  const supportMatrix = options.supportMatrix?.map(value => normalizeCertificationVersion(value))
+  const matchOptions = {
+    ...(supportMatrix === undefined ? {} : { supportMatrix }),
+    ...(options.artifactManifest === undefined ? {} : { artifactManifest: options.artifactManifest }),
+  }
+  if (options.requirements === undefined) {
+    return targets.map(target => legacyVerdict(
+      target,
+      verified.filter(record => recordMatchesTarget(record, target, matchOptions)),
+    ))
+  }
+  const requirements = normalizeRequirements(options.requirements)
   return targets.map(target => {
-    const candidates = verified.filter(record => recordMatchesTarget(record, target))
-    const pass = candidates.find(record => record.status === 'PASS'
-      && record.sourceMapping === 'verified')
-    if (pass !== undefined) {
-      return {
-        targetId: target.id,
+    const slots = requirements.filter(slot => slot.requirement.targetId === target.id)
+    if (slots.length === 0) {
+      return strictVerdict(target, {
+        status: 'NOT_RUN',
+        certified: false,
+        reason: 'no certification requirements defined for target',
+        required: 0,
+        covered: 0,
+        missing: [],
+        conflicts: [],
+      })
+    }
+    const missing: string[] = []
+    const conflicts: string[] = []
+    let covered = 0
+    let verifiedCovered = 0
+    let hasFail = false
+    let hasBlocked = false
+    let hasUnverified = false
+    let recordRunId: string | undefined
+    for (const slot of slots) {
+      const matched = verified.filter(record => recordMatchesTarget(record, target, matchOptions)
+        && recordMatchesRequirement(record, slot, target, supportMatrix))
+      const passes = matched.filter(record => record.status === 'PASS')
+      const fails = matched.filter(record => record.status === 'FAIL')
+      if (passes.length > 0 && fails.length > 0) conflicts.push(slot.key)
+      if (hasArtifactIdentityConflict(passes)) conflicts.push(`${slot.key}:artifact-identity`)
+      if (passes.length === 0) {
+        missing.push(slot.key)
+        if (fails.length > 0) hasFail = true
+        if (matched.some(record => record.status === 'BLOCKED')) hasBlocked = true
+        if (matched.some(record => record.status === 'UNVERIFIED')) hasUnverified = true
+        continue
+      }
+      covered += 1
+      const verifiedPass = passes.find(record => record.sourceMapping === 'verified')
+      const unverifiedPass = passes.find(record => record.sourceMapping === 'SOURCE_MAPPING_UNVERIFIED')
+      if (verifiedPass !== undefined) {
+        verifiedCovered += 1
+        if (recordRunId === undefined) recordRunId = verifiedPass.runId
+      } else if (unverifiedPass !== undefined) {
+        if (recordRunId === undefined) recordRunId = unverifiedPass.runId
+      }
+    }
+    if (conflicts.length > 0) {
+      return strictVerdict(target, {
+        status: 'FAIL',
+        certified: false,
+        ...(recordRunId === undefined ? {} : { recordRunId }),
+        reason: 'conflicting certification evidence',
+        required: slots.length,
+        covered,
+        missing,
+        conflicts,
+      })
+    }
+    if (missing.length > 0) {
+      if (hasFail) {
+        return strictVerdict(target, {
+          status: 'FAIL',
+          certified: false,
+          ...(recordRunId === undefined ? {} : { recordRunId }),
+          reason: 'incomplete or failing certification evidence',
+          required: slots.length,
+          covered,
+          missing,
+          conflicts,
+        })
+      }
+      if (hasBlocked || hasUnverified) {
+        return strictVerdict(target, {
+          status: hasBlocked ? 'BLOCKED' : 'UNVERIFIED',
+          certified: false,
+          ...(recordRunId === undefined ? {} : { recordRunId }),
+          reason: 'explicitly not certified',
+          required: slots.length,
+          covered,
+          missing,
+          conflicts,
+        })
+      }
+      return strictVerdict(target, {
+        status: 'NOT_RUN',
+        certified: false,
+        ...(recordRunId === undefined ? {} : { recordRunId }),
+        reason: 'missing certification requirements',
+        required: slots.length,
+        covered,
+        missing,
+        conflicts,
+      })
+    }
+    if (verifiedCovered === slots.length) {
+      if (target.host === 'tui') {
+        return strictVerdict(target, {
+          status: 'PASS',
+          certified: false,
+          ...(recordRunId === undefined ? {} : { recordRunId }),
+          reason: 'SOURCE_MAPPING_UNVERIFIED',
+          required: slots.length,
+          covered,
+          missing: [],
+          conflicts: [],
+        })
+      }
+      return strictVerdict(target, {
         status: 'PASS',
         certified: true,
-        recordRunId: pass.runId,
-      }
+        ...(recordRunId === undefined ? {} : { recordRunId }),
+        required: slots.length,
+        covered,
+        missing: [],
+        conflicts: [],
+      })
     }
-    const best = candidates.find(record => record.status === 'PASS' && record.sourceMapping === 'SOURCE_MAPPING_UNVERIFIED')
-    if (best !== undefined) {
-      return {
-        targetId: target.id,
-        status: 'PASS',
-        certified: false,
-        recordRunId: best.runId,
-        reason: 'SOURCE_MAPPING_UNVERIFIED',
-      }
-    }
-    const blocked = candidates.find(record => record.status === 'BLOCKED' || record.status === 'UNVERIFIED')
-    if (blocked !== undefined) {
-      return {
-        targetId: target.id,
-        status: blocked.status,
-        certified: false,
-        recordRunId: blocked.runId,
-        reason: 'explicitly not certified',
-      }
-    }
-    const failed = candidates.find(record => record.status === 'FAIL')
-    if (failed !== undefined) {
-      return { targetId: target.id, status: 'FAIL', certified: false, recordRunId: failed.runId }
-    }
-    return { targetId: target.id, status: 'NOT_RUN', certified: false, reason: 'no exact certification evidence' }
+    return strictVerdict(target, {
+      status: 'PASS',
+      certified: false,
+      ...(recordRunId === undefined ? {} : { recordRunId }),
+      reason: 'SOURCE_MAPPING_UNVERIFIED',
+      required: slots.length,
+      covered,
+      missing: [],
+      conflicts: [],
+    })
   })
 }

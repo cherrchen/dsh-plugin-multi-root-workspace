@@ -341,12 +341,27 @@ jobs:
           mkdir -p s66-evidence
           node scripts/build-artifacts.mjs --json > s66-evidence/artifacts-build.json
           node scripts/check-artifact-parity.mjs --json > s66-evidence/artifact-parity.json
+          node scripts/check-production-isolation.mjs --json > s66-evidence/production-isolation.json
           node scripts/smoke-packed-dual.mjs --json > s66-evidence/packed-dual.json
+          node scripts/smoke-packed-dual-behavior.mjs --json > s66-evidence/packed-dual-behavior.json
+          node scripts/verify-packed-lifecycle.mjs --json > s66-evidence/packed-lifecycle.json
           node scripts/run-certification.mjs --lane artifact --json > s66-evidence/certification-report.json
+      - name: Run executable certification lanes honestly
+        shell: bash
+        run: node scripts/run-certification.mjs --lane lanes --json > s66-evidence/certification-lanes.json
+      - name: Generate honest capability catalog
+        shell: bash
+        run: node scripts/check-capabilities.mjs generate --allow-not-run --json > s66-evidence/capability-generate.json
       - name: Record capability six-gate report honestly
         shell: bash
         continue-on-error: true
         run: node scripts/check-capabilities.mjs --json > s66-evidence/capability-check.json
+      - name: Record certification coverage honestly
+        shell: bash
+        run: node scripts/check-certification.mjs --json > s66-evidence/certification-check.json || true
+      - name: Record formal certification gate honestly
+        shell: bash
+        run: node scripts/check-formal-certification.mjs --json > s66-evidence/formal-certification.json || true
       - name: Run explicit S6-6 stage exit
         shell: bash
         run: node scripts/check-stage-exit.mjs --stage S6-6 --json > s66-evidence/stage-exit.json
@@ -357,6 +372,9 @@ jobs:
           dir=$(node -e "process.stdout.write(require('./s66-evidence/artifacts-build.json').directory)")
           cp "$dir/manifest.json" s66-evidence/dual-manifest.json
           cp "$dir/scoped.tgz" "$dir/alias.tgz" s66-evidence/
+          if [ -f .engineering/certification/capability-registry.json ]; then
+            cp .engineering/certification/capability-registry.json s66-evidence/capability-registry.json
+          fi
           node scripts/ci/verify-s66-evidence.mjs --write-meta s66-evidence '${{ matrix.platform }}'
       - if: always() && runner.os == 'Windows'
         name: Uninstall the B9 broker and revoke installation rights

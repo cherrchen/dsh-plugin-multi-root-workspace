@@ -168,3 +168,4 @@ vite.config.ts.timestamp-*
 
 # Engineering resource-governance state (build manifests, artifact store, measurements).
 /.engineering/
+/s66-evidence/

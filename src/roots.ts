@@ -49,13 +49,20 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import {
+  classifyLegacyRoots,
+  createWorkspaceKey,
   decodeStoredAccess,
   isPathUnder,
   isSamePath,
   protectedOverlap as domainProtectedOverlap,
+  type ClassifiedRoot,
   type Id as DomainId,
   type Platform as DomainPlatform,
   type ProtectedBoundary as DomainProtectedBoundary,
+  type RootObservation,
+  type StoredRootRecord,
+  type StoreId as DomainStoreId,
+  type WorkspaceKey as DomainWorkspaceKey,
 } from '@dsh-plugin-multi-root-workspace/domain'
 
 // The predicate lives in the standalone runner's contract module: its whole
@@ -527,76 +534,364 @@ export function classifyStoredRoots(
   protectedPaths: readonly ProtectedPath[] = [],
 ): RootStatus[] {
   const primary = canonicalRoot(primaryRoot)
-  const duplicated = duplicatedIds(records)
-  // Pass one judges each record alone — structural trust, the primary-root
-  // and protected-directory rules on the RECORDED boundary, and current
-  // availability. Neither registration order nor another record's verdict
-  // participates, so a cosmetic `move` can never change who is granted.
-  const statuses = records.map((record, index) =>
-    classifyStoredRoot(record, primary, duplicated.has(record.id), index, platform, protectedPaths))
-  return markMembershipConflicts(statuses)
+  const targetPlatform = domainPlatform(platform)
+  // The domain classifier decides structural trust, the recorded-grant
+  // boundary rules, availability, and membership conflicts. The host only
+  // supplies the current filesystem observations and translates the result
+  // back into the surface vocabulary (state, detail, invalidReason).
+  const observations = observationsFor(records, platform)
+  const classified = classifyLegacyRoots({
+    key: legacyClassificationKey(primary),
+    observations,
+    primaryRoot: primary,
+    protectedPaths: protectedPaths as readonly DomainProtectedBoundary[],
+    platform: targetPlatform,
+    records: records.map(record => storedRecordOf(record)),
+  })
+  return classified.map((root, index) =>
+    mapClassifiedRoot(root, records[index]!, classified, index, primary, targetPlatform, protectedPaths, records))
+}
+
+/** A valid workspace key for one legacy classification; the key is never persisted. */
+function legacyClassificationKey(primary: string): DomainWorkspaceKey {
+  const store = 'multi-root-classification' as DomainStoreId
+  const created = createWorkspaceKey(store, primary)
+  if (created.ok) return created.value
+  const fallback = createWorkspaceKey(store, '/')
+  return fallback.ok ? fallback.value : { store, primarySpelling: '/' }
+}
+
+/** Project one registered record into the package's stored-record shape. */
+function storedRecordOf(record: RegisteredRoot): StoredRootRecord {
+  return {
+    id: record.id as unknown as DomainId,
+    path: record.path,
+    ...(record.recordedPath === undefined ? {} : { recordedPath: record.recordedPath }),
+    ...(record.readOnlyRecordedPath === undefined ? {} : { readOnlyRecordedPath: record.readOnlyRecordedPath }),
+    ...(record.readWriteRecordedPath === undefined ? {} : { readWriteRecordedPath: record.readWriteRecordedPath }),
+    ...(record.alias === undefined ? {} : { alias: record.alias }),
+    ...(record.aliasId === undefined ? {} : { aliasId: record.aliasId }),
+    ...(record.skillsEnabled === undefined ? {} : { skillsEnabled: record.skillsEnabled }),
+    ...(record.addedAt === undefined ? {} : { addedAt: record.addedAt }),
+  }
 }
 
 /**
- * Pass two of {@link classifyStoredRoots}: every pair of structurally sound
- * records whose RECORDED boundaries overlap is a membership conflict, and
- * BOTH are unusable — which side "won" must never depend on registry order
- * (a reorder is cosmetic and cannot revoke a deny boundary). Missing and
- * redirected records participate too: withheld roots carry no grant, but
- * their recorded boundaries still describe restrictions the operator has not
- * removed.
- *
- * The comparison is lexical over the recorded grant via
- * {@link isCanonicallyUnder}/{@link samePath} — never the current resolution,
- * which a replaced directory can steer. The conflict set is built from the
- * ORIGINAL first-pass statuses, so a third overlapping record is marked even
- * when the pair found first was already doomed.
+ * Lazy filesystem observations keyed by record id. The package reads them
+ * only after its structural, protected-path and primary-overlap checks, so
+ * records rejected earlier never touch the filesystem (notably a Windows UNC
+ * path, whose canonicalization would reach the network).
  */
-function markMembershipConflicts(statuses: readonly RootStatus[]): RootStatus[] {
-  // A structurally invalid record carries no trustworthy boundary: its fields
-  // can claim nothing — no membership, and no deny either. `protected-path`
-  // and `primary-overlap` records are different: their grants are intact and
-  // trustworthy, so they still take part in the conflict set — an
-  // overlapping non-invalid partner is a membership conflict — while each
-  // keeps its own verdict (it is never re-marked by the conflict pass).
-  const boundaries = statuses.map(status => (status.state !== 'invalid' || status.invalidReason === 'protected-path' || status.invalidReason === 'primary-overlap' ? singleGrantOf(status) : undefined))
-  const conflicts = new Map<number, string[]>()
-  for (let index = 0; index < boundaries.length; index += 1) {
-    const boundary = boundaries[index]
-    if (boundary === undefined) continue
-    for (let other = index + 1; other < boundaries.length; other += 1) {
-      const otherBoundary = boundaries[other]
-      if (otherBoundary === undefined) continue
-      if (samePath(boundary, otherBoundary)
-        || isCanonicallyUnder(boundary, otherBoundary)
-        || isCanonicallyUnder(otherBoundary, boundary)) {
-        conflicts.set(index, [...(conflicts.get(index) ?? []), otherBoundary])
-        conflicts.set(other, [...(conflicts.get(other) ?? []), boundary])
-      }
+function observationsFor(
+  records: readonly RegisteredRoot[],
+  platform: NodeJS.Platform,
+): Readonly<Record<string, RootObservation>> {
+  const observations = Object.create(null) as Record<string, RootObservation>
+  const defined = new Set<string>()
+  for (const record of records) {
+    if (typeof record.id !== 'string' || record.id === '' || defined.has(record.id)) continue
+    defined.add(record.id)
+    let cached: RootObservation | undefined
+    let observed = false
+    Object.defineProperty(observations, record.id, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (!observed) {
+          observed = true
+          cached = observeStoredRoot(record, platform)
+        }
+        return cached
+      },
+    })
+  }
+  return observations
+}
+
+/** Build the current physical observation for one stored record. */
+function observeStoredRoot(record: RegisteredRoot, platform: NodeJS.Platform): RootObservation | undefined {
+  const path = record.path
+  if (typeof path !== 'string' || path === '' || path.includes('\0')) return undefined
+  if (platform === 'win32' && isWindowsNetworkOrDevicePath(path)) return undefined
+  if (!looksAbsolute(path, platform)) return undefined
+  const decoded = decodeStoredAccess(storedRecordOf(record))
+  if (!decoded.ok) return undefined
+  const recorded = decoded.recordedPath
+  if (platform === 'win32' && isWindowsNetworkOrDevicePath(recorded)) return undefined
+  if (!looksAbsolute(recorded, platform)) return undefined
+  const canonical = canonicalRoot(path)
+  if (!isSamePath(canonical, recorded, domainPlatform(platform))) {
+    return { canonical, status: 'changed', identity: 'changed' }
+  }
+  let isDirectory = false
+  try {
+    isDirectory = statSync(canonical).isDirectory()
+  } catch {
+    isDirectory = false
+  }
+  return isDirectory
+    ? { canonical, status: 'present', identity: 'same', isDirectory: true }
+    : { canonical, status: 'missing', identity: 'missing', isDirectory: false }
+}
+
+function looksAbsolute(path: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(path) || isAbsolute(path) : isAbsolute(path)
+}
+
+/** Map one domain verdict back to the surface status, preserving pinned prose. */
+function mapClassifiedRoot(
+  classified: ClassifiedRoot,
+  record: RegisteredRoot,
+  all: readonly ClassifiedRoot[],
+  index: number,
+  primary: string,
+  platform: DomainPlatform,
+  protectedPaths: readonly ProtectedPath[],
+  records: readonly RegisteredRoot[],
+): RootStatus {
+  if (classified.state === 'invalid') {
+    const spelling = spellingCompatibleStatus(classified, record, platform, primary, protectedPaths, records, index)
+    if (spelling !== undefined) return spelling
+    return {
+      ...record,
+      state: 'invalid',
+      detail: structuralInvalidDetail(record, classified.reason, classified.position, platform),
     }
   }
-  if (conflicts.size === 0) return [...statuses]
-  return statuses.map((status, index) => {
-    const others = conflicts.get(index)
-    if (others === undefined || status.invalidReason === 'protected-path' || status.invalidReason === 'primary-overlap') return status
-    const boundary = boundaries[index]!
-    const partners = others.map(other => `"${other}"`).join(', ')
+  if (classified.state === 'withheld') {
+    if (classified.reason === 'protected-path') {
+      const boundary = classified.denyBoundary ?? classified.recordedPath ?? singleGrantOf(record) ?? record.path
+      const conflict = protectedConflictOf(boundary, protectedPaths, platform)
+      return {
+        ...record,
+        state: 'invalid',
+        invalidReason: 'protected-path',
+        detail: conflict === undefined
+          ? `the recorded grant "${boundary}" overlaps a protected DSH directory; `
+            + 'it stays registered and withheld, and any recorded read-only restriction remains in force'
+          : protectedGrantDetail(boundary, conflict),
+      }
+    }
+    if (classified.reason === 'primary-overlap') {
+      const boundary = classified.recordedPath ?? classified.denyBoundary ?? singleGrantOf(record) ?? record.path
+      const detail = isSamePath(boundary, primary, platform)
+        ? `"${boundary}" is this session's workspace root`
+        : `"${boundary}" overlaps this session's workspace root`
+      return {
+        ...record,
+        state: 'invalid',
+        invalidReason: 'primary-overlap',
+        detail: `${detail}; any recorded read-only restriction remains in force`,
+      }
+    }
+    if (classified.reason === 'membership-conflict') {
+      const boundary = classified.denyBoundary ?? classified.recordedPath ?? singleGrantOf(record) ?? record.path
+      const partners: string[] = []
+      for (let other = 0; other < all.length; other += 1) {
+        if (other === index) continue
+        const otherBoundary = all[other]!.denyBoundary
+        if (otherBoundary === undefined || otherBoundary === '') continue
+        if (isPathUnder(boundary, otherBoundary, platform) || isPathUnder(otherBoundary, boundary, platform)) {
+          partners.push(otherBoundary)
+        }
+      }
+      return {
+        ...record,
+        state: 'invalid',
+        invalidReason: 'membership-conflict',
+        detail: `the recorded grant "${boundary}" overlaps the recorded grant ${partners.map(other => `"${other}"`).join(', ')} — `
+          + 'neither membership is granted until one registration is removed, '
+          + 'and any recorded read-only restriction remains in force',
+      }
+    }
+    // Legacy records never reach this branch because the host always supplies
+    // an observation for structurally sound paths; fail closed if one does.
     return {
-      ...status,
+      ...record,
+      state: 'invalid',
+      detail: 'the stored root could not be verified against the filesystem',
+    }
+  }
+  if (classified.state === 'missing') {
+    return {
+      ...record,
+      path: classified.canonical ?? record.path,
+      state: 'missing',
+      detail: 'the directory is not present right now',
+    }
+  }
+  if (classified.state === 'redirected') {
+    const canonical = classified.canonical ?? record.path
+    const recorded = classified.recordedPath ?? singleGrantOf(record) ?? record.path
+    return {
+      ...record,
+      state: 'redirected',
+      detail: `the path now resolves to "${canonical}" instead of the registered "${recorded}"`,
+    }
+  }
+  return { ...record, path: classified.canonical ?? record.path, state: 'available' }
+}
+
+/**
+ * The package rejects non-canonical spellings (for example a POSIX `//host`
+ * spelling, or a dot segment) as structural invalid-path. Historically such
+ * an absolute stored record was still judged by its observation; preserve
+ * that outcome while the package continues to decide every real structural
+ * rule (relative paths, grant encoding, identity, Windows device paths).
+ */
+function spellingCompatibleStatus(
+  classified: ClassifiedRoot,
+  record: RegisteredRoot,
+  platform: DomainPlatform,
+  primary: string,
+  protectedPaths: readonly ProtectedPath[],
+  records: readonly RegisteredRoot[],
+  index: number,
+): RootStatus | undefined {
+  if (classified.reason !== 'not-absolute' && classified.reason !== 'invalid-path') return undefined
+  if (typeof record.path !== 'string' || !isAbsolute(record.path)) return undefined
+  const recorded = singleRawGrant(record)
+  if (recorded === undefined || !isAbsolute(recorded)) return undefined
+  if (platform === 'win32' && (isWindowsNetworkOrDevicePath(record.path) || isWindowsNetworkOrDevicePath(recorded))) {
+    return undefined
+  }
+  const observation = observeStoredRoot(record, platform)
+  if (observation === undefined) return undefined
+  if (observation.status === 'changed') {
+    return {
+      ...record,
+      state: 'redirected',
+      detail: `the path now resolves to "${observation.canonical}" instead of the registered "${recorded}"`,
+    }
+  }
+  // The package rejects non-canonical spellings (dot segments, extra
+  // separators). Before preserving the historical observation-only outcome,
+  // re-apply the protected-boundary, primary-root and membership-overlap rules
+  // to the normalized grant: bypassing them would let `root/./sub` or
+  // `root//sub` swallow the workspace or a protected DSH directory.
+  const boundary = canonicalRoot(recorded)
+  const protectedConflict = protectedConflictOf(boundary, protectedPaths, platform)
+  if (protectedConflict !== undefined) {
+    return {
+      ...record,
+      state: 'invalid',
+      invalidReason: 'protected-path',
+      detail: protectedGrantDetail(boundary, protectedConflict),
+    }
+  }
+  if (
+    isSamePath(boundary, primary, platform)
+    || isPathUnder(boundary, primary, platform)
+    || isPathUnder(primary, boundary, platform)
+  ) {
+    const detail = isSamePath(boundary, primary, platform)
+      ? `"${boundary}" is this session's workspace root`
+      : `"${boundary}" overlaps this session's workspace root`
+    return {
+      ...record,
+      state: 'invalid',
+      invalidReason: 'primary-overlap',
+      detail: `${detail}; any recorded read-only restriction remains in force`,
+    }
+  }
+  const partners: string[] = []
+  for (let other = 0; other < records.length; other += 1) {
+    if (other === index) continue
+    const otherRecord = records[other]!
+    const otherRaw = singleGrantOf(otherRecord) ?? singleRawGrant(otherRecord)
+    if (otherRaw === undefined || !isAbsolute(otherRaw)) continue
+    if (platform === 'win32' && isWindowsNetworkOrDevicePath(otherRaw)) continue
+    const otherBoundary = canonicalRoot(otherRaw)
+    if (isPathUnder(boundary, otherBoundary, platform) || isPathUnder(otherBoundary, boundary, platform)) {
+      partners.push(otherBoundary)
+    }
+  }
+  if (partners.length > 0) {
+    return {
+      ...record,
       state: 'invalid',
       invalidReason: 'membership-conflict',
-      detail: `the recorded grant "${boundary}" overlaps the recorded grant ${partners} — `
+      detail: `the recorded grant "${boundary}" overlaps the recorded grant ${partners.map(other => `"${other}"`).join(', ')} — `
         + 'neither membership is granted until one registration is removed, '
         + 'and any recorded read-only restriction remains in force',
     }
-  })
+  }
+  if (observation.status === 'missing' || observation.isDirectory === false) {
+    return {
+      ...record,
+      path: observation.canonical,
+      state: 'missing',
+      detail: 'the directory is not present right now',
+    }
+  }
+  return { ...record, path: observation.canonical, state: 'available' }
+}
+
+/** The historical prose for a record the domain classifier rejected structurally. */
+function structuralInvalidDetail(
+  record: RegisteredRoot,
+  reason: ClassifiedRoot['reason'],
+  position: number,
+  platform: DomainPlatform,
+): string {
+  if (typeof record.path !== 'string' || record.path === '') return 'the record has no path'
+  switch (reason) {
+    case 'duplicate-id':
+      return `the id "${record.id}" is used by more than one record (entry ${position + 1})`
+    case 'missing-grant':
+      return 'the record does not say which directory it was granted for'
+    case 'ambiguous-grant':
+      return 'the record declares more than one grant (ambiguous access)'
+    case 'not-absolute': {
+      if (platform === 'win32' && (isWindowsNetworkOrDevicePath(record.path) || isWindowsNetworkOrDevicePath(singleRawGrant(record) ?? ''))) {
+        return `"${record.path}" is a network or device path, which Windows ACL confinement cannot cover`
+      }
+      if (!looksAbsolute(record.path, process.platform)) return `"${record.path}" is not an absolute path`
+      const recorded = singleRawGrant(record)
+      return recorded === undefined
+        ? `"${record.path}" is not an absolute path`
+        : `the recorded grant "${recorded}" is not an absolute path`
+    }
+    case 'unsupported-path':
+      return `"${record.path}" is a network or device path, which Windows ACL confinement cannot cover`
+    case 'invalid-path':
+      return `"${record.path}" is not an absolute path`
+    case 'invalid-binding':
+      return 'the record is not bound to this workspace'
+    case undefined:
+      return 'the record has no id'
+    default:
+      return `"${record.path}" is not a valid root record`
+  }
+}
+
+/** The single raw grant string a record carries, ignoring access cross-checks. */
+function singleRawGrant(record: RegisteredRoot): string | undefined {
+  const grants = [record.recordedPath, record.readOnlyRecordedPath, record.readWriteRecordedPath]
+    .filter((grant): grant is string => typeof grant === 'string' && grant !== '')
+  return grants.length === 1 ? grants[0] : undefined
+}
+
+/** The caller's protected boundary object matching the domain's overlap verdict. */
+function protectedConflictOf(
+  candidate: string,
+  protectedPaths: readonly ProtectedPath[],
+  platform: DomainPlatform,
+): ProtectedPath | undefined {
+  const found = domainProtectedOverlap(
+    candidate,
+    protectedPaths as readonly DomainProtectedBoundary[],
+    platform,
+  )
+  if (found === undefined) return undefined
+  return protectedPaths.find(boundary => boundary.kind === found.kind && boundary.path === found.path) ?? found
 }
 
 /**
  * The single recorded grant a record or status carries — `undefined` unless
  * EXACTLY one grant field holds a non-empty string. Shared by the conflict
- * pass and {@link reservedRootBoundary}; the stored decoder is the source of
- * the access level, so this never cross-checks the field against `access`.
+ * mapping and {@link reservedRootBoundary}; the stored decoder is the source
+ * of the access level, so this never cross-checks the field against `access`.
  */
 export function singleGrantOf(record: {
   readonly recordedPath?: string
@@ -611,143 +906,6 @@ export function singleGrantOf(record: {
     ...(record.readWriteRecordedPath === undefined ? {} : { readWriteRecordedPath: record.readWriteRecordedPath }),
   })
   return decoded.ok ? decoded.recordedPath : undefined
-}
-
-/**
- * The ids that more than one record claims. Computed for the whole list up
- * front, because "this id is duplicated" is a property of the SET: deciding it
- * while walking would make the first occurrence look fine and only the later
- * ones broken, and the first match is precisely the ambiguity being reported.
- */
-function duplicatedIds(records: readonly RegisteredRoot[]): Set<string> {
-  const seen = new Set<string>()
-  const duplicated = new Set<string>()
-  for (const record of records) {
-    if (seen.has(record.id)) duplicated.add(record.id)
-    else seen.add(record.id)
-  }
-  return duplicated
-}
-
-/**
- * Judge one stored record's structural trust and current availability —
- * WITHOUT looking at any other record (record-vs-record overlap is the second
- * pass of {@link classifyStoredRoots}).
- *
- * Identity and the recorded directory are checked BEFORE the current
- * resolution is used for anything: a record whose path now resolves elsewhere
- * must not have its new (attacker-influenced) target participate in the
- * overlap rules. The primary-root rules therefore judge the RECORDED
- * boundary — the directory the operator was granted — not what `path`
- * resolves to today.
- */
-function classifyStoredRoot(
-  record: RegisteredRoot,
-  primary: string,
-  duplicatedId: boolean,
-  position: number,
-  platform: NodeJS.Platform,
-  protectedPaths: readonly ProtectedPath[],
-): RootStatus {
-  const invalid = (detail: string): RootStatus => ({ ...record, state: 'invalid', detail })
-  if (typeof record.path !== 'string' || record.path === '') return invalid('the record has no path')
-  if (typeof record.id !== 'string' || record.id === '') return invalid('the record has no id')
-  if (duplicatedId) {
-    // Two records sharing one id cannot be told apart by an operator or by a
-    // surface: a removal by id would delete both, and the panel would show one
-    // row twice. EVERY record of that id is reported unusable — including the
-    // first one — because "the first match wins" is exactly the ambiguity that
-    // makes such a store unreadable. Nothing is granted for it; an exact entry
-    // reference lets the operator delete distinguishable rows one at a time.
-    return invalid(`the id "${record.id}" is used by more than one record (entry ${position + 1})`)
-  }
-  if (!isAbsolute(record.path)) return invalid(`"${record.path}" is not an absolute path`)
-  // A record may carry at most ONE grant field: `recordedPath` means
-  // `inherit`, `readOnlyRecordedPath` means `read-only`, and
-  // `readWriteRecordedPath` means `read-write` (ADR-0017). A record naming
-  // more than one claims different access levels at once — it classifies
-  // `invalid`, because silently picking one would turn a corrupted store
-  // into a grant.
-  const grants = [record.recordedPath, record.readOnlyRecordedPath, record.readWriteRecordedPath]
-    .filter((grant): grant is string => typeof grant === 'string' && grant !== '')
-  if (grants.length > 1) {
-    return invalid('the record declares more than one grant (ambiguous access)')
-  }
-  const recorded = grants[0]
-  if (typeof recorded !== 'string' || recorded === '') {
-    return invalid('the record does not say which directory it was granted for')
-  }
-  // The recorded boundary feeds every overlap rule — against the primary root
-  // here, against other records in pass two — so it must be an absolute
-  // canonical spelling. A non-absolute one can claim nothing and contributes
-  // nothing (no membership, no deny).
-  if (!isAbsolute(recorded)) {
-    return invalid(`the recorded grant "${recorded}" is not an absolute path`)
-  }
-  // A network or device path is judged lexically, BEFORE re-resolving it:
-  // canonicalizing a UNC path would touch the filesystem (and the network).
-  if (platform === 'win32' && (isWindowsNetworkOrDevicePath(record.path) || isWindowsNetworkOrDevicePath(recorded))) {
-    return invalid(`"${record.path}" is a network or device path, which Windows ACL confinement cannot cover`)
-  }
-  // The primary-root rules judge the recorded boundary BEFORE the redirect
-  // check resolves `path`: the current resolution is attacker-influenceable,
-  // the recorded grant is not. A record whose grant was the workspace root —
-  // or inside it, or containing it — is unusable no matter where `path`
-  // points now.
-  // The recorded grant may not equal or overlap the CURRENT canonical
-  // primary — but it is still an intact, trustworthy boundary: membership is
-  // withheld while the deny stays (a read-only root a retargeted primary
-  // spelling now covers must not shed its restriction). Same class as the
-  // `protected-path` and `membership-conflict` verdicts.
-  const primaryOverlap = (detail: string): RootStatus => ({
-    ...record,
-    state: 'invalid',
-    invalidReason: 'primary-overlap',
-    detail: `${detail}; any recorded read-only restriction remains in force`,
-  })
-  if (samePath(recorded, primary)) {
-    return primaryOverlap(`"${recorded}" is this session's workspace root`)
-  }
-  if (isCanonicallyUnder(recorded, primary) || isCanonicallyUnder(primary, recorded)) {
-    return primaryOverlap(`"${recorded}" overlaps this session's workspace root`)
-  }
-  // The protected-directory rule judges the recorded grant too — again BEFORE
-  // the redirect check resolves `path`. A record whose grant lies inside the
-  // DSH home or the registry's own storage can never be re-granted, yet its
-  // boundary is intact and trustworthy: the record stays registered and
-  // withheld — deny-only, the same class as a membership conflict — rather
-  // than deleted or re-authorized elsewhere.
-  const protectedConflict = protectedOverlap(recorded, protectedPaths)
-  if (protectedConflict !== undefined) {
-    return {
-      ...record,
-      state: 'invalid',
-      invalidReason: 'protected-path',
-      detail: protectedGrantDetail(recorded, protectedConflict),
-    }
-  }
-  const canonical = canonicalRoot(record.path)
-  if (!samePath(canonical, recorded)) {
-    // The reported path stays the REGISTERED spelling. Substituting the new
-    // resolution would show the operator a directory they never registered, and
-    // every surface — the list, the report, the panel row — should keep naming
-    // the registration they have to fix. Where it resolves now goes in `detail`.
-    return {
-      ...record,
-      state: 'redirected',
-      detail: `the path now resolves to "${canonical}" instead of the registered "${recorded}"`,
-    }
-  }
-  let isDirectory = false
-  try {
-    isDirectory = statSync(canonical).isDirectory()
-  } catch {
-    isDirectory = false
-  }
-  if (!isDirectory) {
-    return { ...record, path: canonical, state: 'missing', detail: 'the directory is not present right now' }
-  }
-  return { ...record, path: canonical, state: 'available' }
 }
 
 /**

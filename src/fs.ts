@@ -1,51 +1,180 @@
 /**
  * `MultiRootFileSystem`: the multi-root filesystem provider mounted as `ctx.fs`.
  *
- * It extends the local backend so every text-storage mechanic — resolve, stat,
- * read/stream, listing, the atomic write and the read-match-write edit critical
- * section — stays the upstream implementation's, verbatim; this class adds only
- * the per-call POLICY fence on mutations, exactly as the upstream
- * `SandboxedFileSystem` does, widened from one workspace root to the scope's
- * root set.
- *
- * Why not `extends SandboxedFileSystem`: its `checkedTarget` is TS-private, so a
- * cross-package subclass can neither reuse nor override it in a type-safe way.
- * Why the fence is implemented here rather than delegated: with zero additional
- * roots this class must behave exactly like the upstream provider, and the
- * differential suite in `tests/fs-parity.spec.ts` pins that equality against the
- * real upstream class for every mode and path class.
- *
- * Reads are untouched: no mode confines reading, upstream or here.
+ * The provider extends the local filesystem backend (atomic writes, locking,
+ * reads, target identity) and routes every public mutation through the
+ * execution package's Enhanced filesystem provider. The package owns admission,
+ * one frozen operation scope, fresh target resolution, denied-root/redirect and
+ * symlink-parent checks, while the inherited local backend performs the checked
+ * atomic effect on the canonical target. The root Registry operation remains the
+ * admission boundary and the pinned `FsError` codes/messages stay unchanged.
  *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/fs
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
-import { FsError } from '@deepseek-ai/dsh-fs'
+import { FS_ERROR_CODES, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type {
+  FsDeleteOutcome,
   FsEditOutcome,
   FsEditRequest,
+  FsErrorCode,
+  FsMoveOutcome,
   FsTarget,
-  FsVersion,
+  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import type { Config as LocalConfig } from '@deepseek-ai/dsh-fs-local'
-import { statSync } from 'node:fs'
 import { canonicalPath, writableRoots } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import {
+  createWorkspaceKey,
+  effectiveAccess,
+  type Hash as DomainHash,
+  type Id as DomainId,
+  type Platform as DomainPlatform,
+  type ScopeRow as DomainScopeRow,
+  type StoreId as DomainStoreId,
+  type WorkspaceKey as DomainWorkspaceKey,
+} from '@dsh-plugin-multi-root-workspace/domain'
+import {
+  fail,
+  ok,
+  type Budget,
+  type Invocation,
+  type Result,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import {
+  createEnforcement,
+  createExecutionScope,
+  locateTarget,
+  type ExecutionEnforcement,
+  type ExecutionScope,
+} from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import {
+  createEnhancedFileSystem,
+  type EnhancedFileSystem,
+  type FileBasePorts,
+  type FileBaseTarget,
+  type FileBaseWriteIntent,
+  type FileIntent,
+  type FileMutationControl,
+  type MoveOptions as PackageMoveOptions,
+  type PatchHunkLike,
+} from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import type {} from './compat.ts'
 import { installAdditionalMutations, type AdditionalMutation } from './compat/fs-patch.ts'
-import { isPathUnder } from './containment.ts'
 import { brandMultiRootProvider } from './providers.ts'
-import type { FilesystemScope } from './scope.ts'
+import type { FilesystemScope, ScopeRoot } from './scope.ts'
 import type {} from './registry.ts'
 import type { RegistryOperationKind } from './registry-operation.ts'
 
 /** Plugin config: the local backend's knobs verbatim (see `dsh-fs-local`). */
 export type Config = LocalConfig
+
+const INTENT_ANCHOR = '0'.repeat(64) as DomainHash
+
+const SCOPE_DENIAL_CODES: Readonly<Record<string, true>> = {
+  FS_SANDBOX_DENIED: true,
+  'read-only-root': true,
+  'tool-access-capped': true,
+  'protected-home': true,
+  'read-only-session': true,
+  'authority-unavailable': true,
+  'admission-denied': true,
+  'stale-authorization': true,
+}
+
+function fsCodeOf(code: string): FsErrorCode {
+  return (FS_ERROR_CODES as readonly string[]).includes(code) ? code as FsErrorCode : 'FS_IO_ERROR'
+}
+
+function executionPlatform(): DomainPlatform {
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+}
+
+/** A valid workspace key for one fence check; the key is never persisted. */
+function executionKey(primaryRoot: string): DomainWorkspaceKey {
+  const store = 'multi-root-fs-fence' as DomainStoreId
+  const created = createWorkspaceKey(store, primaryRoot)
+  if (created.ok) return created.value
+  const fallback = createWorkspaceKey(store, '/')
+  return fallback.ok ? fallback.value : { store, primarySpelling: '/' }
+}
+
+/** Project root scope members into the execution package's scope rows. */
+function executionRows(
+  roots: readonly ScopeRoot[],
+  sessionMode: SandboxMode,
+  allowed?: ReadonlySet<string>,
+): DomainScopeRow[] {
+  return roots
+    .filter(root => allowed === undefined || allowed.has(root.path))
+    .map(root => ({
+      id: root.id as unknown as DomainId,
+      path: root.path,
+      access: root.access,
+      effective: effectiveAccess(root.access, 'enhanced', sessionMode),
+      ...(root.alias === undefined ? {} : { alias: root.alias }),
+    }))
+}
+
+/** Convert the public write guard into the package's file-intent vocabulary. */
+function fileIntentOf(expected: FsWriteIntent | undefined): FileIntent | undefined {
+  if (expected === undefined) return undefined
+  if (expected.kind === 'createIfAbsent') {
+    return { unit: 'absent', anchor: INTENT_ANCHOR, guard: { kind: 'createIfAbsent' } }
+  }
+  return {
+    unit: 'path',
+    anchor: INTENT_ANCHOR,
+    guard: { kind: 'replaceIfVersion', versionDigest: String(expected.version) as DomainHash },
+  }
+}
+
+/** Convert the package's base-port guard back to the local backend's intent. */
+function fsWriteIntentOf(expected: FileBaseWriteIntent | undefined): FsWriteIntent | undefined {
+  if (expected === undefined) return undefined
+  if (expected.kind === 'createIfAbsent') return { kind: 'createIfAbsent' }
+  return { kind: 'replaceIfVersion', version: FsVersion(expected.version) }
+}
+
+/**
+ * Structural package invocation for the root filesystem's translated
+ * admission. The root Registry operation remains the one authorization source.
+ */
+function fileInvocation(tool: string, kind: string, sessionId?: string): Invocation {
+  const session = (sessionId !== undefined && sessionId.length > 0 ? sessionId : 'fs-fence') as unknown as DomainId
+  const zero = INTENT_ANCHOR
+  return {
+    call: randomUUID() as unknown as DomainId,
+    origin: { session, epoch: session, hostRun: 'fs-fence' as unknown as DomainId },
+    env: { kind: 'local', namespace: zero },
+    tool,
+    kind,
+    args: zero,
+    policy: zero,
+    limits: zero,
+    targets: [],
+  }
+}
+
+type FileCallState = {
+  readonly policy: SandboxExecutionPolicy
+  readonly kind: RegistryOperationKind
+  readonly tool: string
+  scope?: FilesystemScope
+  effectiveMode?: SandboxMode
+  roots?: readonly string[]
+  executionScope?: ExecutionScope
+}
 
 /**
  * Sandbox-enforcing filesystem backend over the multi-root scope. Registers as
@@ -71,6 +200,8 @@ export class MultiRootFileSystem extends LocalFileSystem {
   }
 
   private readonly defaultMode: SandboxMode
+  private readonly calls = new AsyncLocalStorage<FileCallState>()
+  private readonly enhanced: EnhancedFileSystem
 
   constructor(ctx: Context, config: Config) {
     super(ctx, config)
@@ -78,6 +209,63 @@ export class MultiRootFileSystem extends LocalFileSystem {
     // `instanceof`, so a duplicated install still identifies the provider.
     brandMultiRootProvider(this, 'fs')
     this.defaultMode = ctx.sandboxPolicy.defaultMode
+
+    const service = this
+    const inner = createEnforcement({
+      authority: {
+        async admit(invocation) {
+          const state = service.calls.getStore()
+          const rights = (state?.executionScope?.roots ?? []).map(root => ({
+            target: { member: root.id, components: [] },
+            access: 'write' as const,
+          }))
+          return ok({
+            call: invocation.call,
+            stamps: [],
+            snapshot: INTENT_ANCHOR,
+            rights,
+            deny: [],
+          })
+        },
+      },
+      resolveScope: () => {
+        const state = this.calls.getStore()
+        if (state?.executionScope === undefined) {
+          return fail('stale-authorization', 'the filesystem operation has no admitted scope')
+        }
+        return ok(state.executionScope)
+      },
+    })
+    const enforcement: ExecutionEnforcement = {
+      ...inner,
+      async withOperation<T>(
+        invocation: Invocation,
+        budget: Budget,
+        body: Parameters<ExecutionEnforcement['withOperation']>[2],
+      ): Promise<Result<T>> {
+        const state = service.calls.getStore()
+        if (state === undefined) return fail('stale-authorization', 'the filesystem mutation requires a live call context')
+        return await service.withOperation(state.policy, state.kind, async filesystemScope => {
+          state.scope = filesystemScope
+          service.prepareExecution(state, filesystemScope)
+          return await inner.withOperation(invocation, budget, body) as Result<T>
+        })
+      },
+    }
+    this.enhanced = createEnhancedFileSystem({
+      enforcement,
+      base: this.basePorts(),
+      // The inherited LocalFileSystem owns the upstream atomic effect lock.
+      // Keeping admission/target checks ahead of it preserves revocation order.
+      lockMutations: false,
+      platform: executionPlatform(),
+      nowMonoMs: () => performance.now(),
+      resolveCanonical: async displayPath => String((await this.resolve(displayPath)).targetKey),
+      resolveInvocation: request => {
+        const state = this.calls.getStore()
+        return ok(fileInvocation(request.tool, request.operation, state?.policy.sessionId))
+      },
+    })
   }
 
   /** The deployment default mode — the capability fact the tool layer reads to advertise escalation. */
@@ -86,8 +274,8 @@ export class MultiRootFileSystem extends LocalFileSystem {
   }
 
   /**
-   * Fence the write by the per-call policy, then delegate to the inherited
-   * atomic write.
+   * Fence the write by the per-call policy through the package provider, then
+   * delegate the checked canonical target to the inherited atomic write.
    * @param target - the resolved target to write.
    * @param content - the full new file content.
    * @param expected - the write intent guarding the write; omit for unconditional.
@@ -104,13 +292,29 @@ export class MultiRootFileSystem extends LocalFileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
     const policy = structuredClone(sandboxPolicy ?? this.ctx.sandboxPolicy.resolve())
-    return this.withOperation(policy, 'fs-write', async scope =>
-      super.writeText(await this.checkedTarget(target, policy, scope), content, expected, signal))
+    const state = this.callState(policy, 'fs-write', 'write')
+    return await this.calls.run(state, async () => {
+      const control = signal === undefined ? undefined : { signal }
+      const intent = fileIntentOf(expected)
+      const result = await this.enhanced.writeText({
+        displayPath: target.displayPath,
+        content,
+        tool: 'write',
+        ...(intent === undefined ? {} : { intent }),
+      }, control)
+      const outcome = await this.unwrap(state, [target], result)
+      return {
+        operation: outcome.operation,
+        version: FsVersion(outcome.version),
+        before: outcome.before,
+        after: outcome.after ?? content.replaceAll('\r\n', '\n'),
+      }
+    })
   }
 
   /**
-   * Fence the edit by the per-call policy, then delegate to the inherited
-   * atomic edit.
+   * Fence the edit by the per-call policy through the package provider, then
+   * delegate the checked canonical target to the inherited atomic edit.
    * @param target - the resolved target to edit.
    * @param edit - the literal search/replace request.
    * @param expected - the version guard; omit for an unconditional edit.
@@ -127,22 +331,175 @@ export class MultiRootFileSystem extends LocalFileSystem {
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsEditOutcome> {
     const policy = structuredClone(sandboxPolicy ?? this.ctx.sandboxPolicy.resolve())
-    return this.withOperation(policy, 'fs-edit', async scope =>
-      super.editText(await this.checkedTarget(target, policy, scope), edit, expected, signal))
+    const state = this.callState(policy, 'fs-edit', 'edit')
+    return await this.calls.run(state, async () => {
+      const control = signal === undefined ? undefined : { signal }
+      const result = await this.enhanced.editText({
+        displayPath: target.displayPath,
+        edit: { oldString: edit.oldString, newString: edit.newString, replaceAll: edit.replaceAll ?? false },
+        tool: 'edit',
+        ...(expected === undefined ? {} : { expectedVersion: String(expected.version) }),
+      }, control)
+      const outcome = await this.unwrap(state, [target], result)
+      return { version: FsVersion(outcome.version), before: outcome.before, after: outcome.after }
+    })
   }
 
-  /** Fence every endpoint of a patch, delete, or move under one admission. */
+  /** Fence every endpoint of a patch, delete, move or byte write under one admission. */
   private async additionalMutation(
-    method: AdditionalMutation, args: unknown[], invoke: (args: unknown[]) => unknown,
+    method: AdditionalMutation, args: unknown[], _invoke: (args: unknown[]) => unknown,
   ): Promise<unknown> {
     const policyIndex = method === 'deleteFile' ? 3 : 4
     const policy = structuredClone((args[policyIndex] as SandboxExecutionPolicy | undefined) ?? this.ctx.sandboxPolicy.resolve())
-    return this.withOperation(policy, method === 'patchText' ? 'fs-edit' : 'fs-write', async scope => {
-      const checked = [...args]
-      checked[0] = await this.checkedTarget(args[0] as FsTarget, policy, scope)
-      if (method === 'moveFile') checked[1] = await this.checkedTarget(args[1] as FsTarget, policy, scope)
-      return await invoke(checked)
+    const kind: RegistryOperationKind = method === 'patchText' ? 'fs-edit' : 'fs-write'
+    const tool = method === 'patchText' ? 'patch' : method === 'deleteFile' ? 'delete' : method === 'moveFile' ? 'move' : 'write'
+    const state = this.callState(policy, kind, tool)
+    return await this.calls.run(state, async () => {
+      if (method === 'writeBytes') {
+        const target = args[0] as FsTarget
+        const data = args[1] as Uint8Array
+        const expected = args[2] as FsWriteIntent | undefined
+        const signal = args[3] as AbortSignal | undefined
+        const intent = fileIntentOf(expected)
+        const result = await this.enhanced.writeBytes({
+          displayPath: target.displayPath,
+          data,
+          tool,
+          ...(intent === undefined ? {} : { intent }),
+        }, this.controlOf(signal))
+        const outcome = await this.unwrap(state, [target], result)
+        return { operation: outcome.operation, version: FsVersion(outcome.version) } satisfies FsWriteBytesOutcome
+      }
+      if (method === 'patchText') {
+        const target = args[0] as FsTarget
+        const hunks = args[1] as readonly PatchHunkLike[]
+        const expected = args[2] as { version: FsVersion } | undefined
+        const signal = args[3] as AbortSignal | undefined
+        const result = await this.enhanced.patchText({
+          displayPath: target.displayPath,
+          hunks,
+          tool,
+          ...(expected === undefined ? {} : { expectedVersion: String(expected.version) }),
+        }, this.controlOf(signal))
+        const outcome = await this.unwrap(state, [target], result)
+        return { version: FsVersion(outcome.version), before: outcome.before, after: outcome.after } satisfies FsEditOutcome
+      }
+      if (method === 'deleteFile') {
+        const target = args[0] as FsTarget
+        const expected = args[1] as { version: FsVersion } | undefined
+        const signal = args[2] as AbortSignal | undefined
+        const result = await this.enhanced.deleteFile({
+          displayPath: target.displayPath,
+          tool,
+          ...(expected === undefined ? {} : { expectedVersion: String(expected.version) }),
+        }, this.controlOf(signal))
+        const outcome = await this.unwrap(state, [target], result)
+        return { before: outcome.before } satisfies FsDeleteOutcome
+      }
+      const source = args[0] as FsTarget
+      const destination = args[1] as FsTarget
+      const options = args[2] as {
+        hunks?: readonly PatchHunkLike[]
+        expectedSource?: { version: FsVersion }
+        expectedDestination?: FsWriteIntent
+      } | undefined
+      const signal = args[3] as AbortSignal | undefined
+      const expectedDestination = fileIntentOf(options?.expectedDestination)
+      const moveOptions: PackageMoveOptions | undefined = options === undefined ? undefined : {
+        ...(options.hunks === undefined ? {} : { hunks: options.hunks }),
+        ...(options.expectedSource === undefined ? {} : { expectedSourceVersion: String(options.expectedSource.version) }),
+        ...(expectedDestination === undefined ? {} : { expectedDestination }),
+      }
+      const result = await this.enhanced.moveFile({
+        source: source.displayPath,
+        destination: destination.displayPath,
+        tool,
+        ...(moveOptions === undefined ? {} : { options: moveOptions }),
+      }, this.controlOf(signal))
+      const outcome = await this.unwrap(state, [source, destination], result)
+      const destinationOutcome: FsWriteOutcome = {
+        operation: outcome.operation,
+        version: FsVersion(outcome.version),
+        before: outcome.before,
+        after: outcome.after ?? '',
+      }
+      if (outcome.sourceDeleted) {
+        return { sourceBefore: outcome.sourceBefore, destination: destinationOutcome, sourceDeleted: true } satisfies FsMoveOutcome
+      }
+      const failure = outcome.sourceFailure ?? {
+        code: 'FS_IO_ERROR',
+        message: `cannot delete source "${source.displayPath}": source removal did not complete`,
+      }
+      return {
+        sourceBefore: outcome.sourceBefore,
+        destination: destinationOutcome,
+        sourceDeleted: false,
+        sourceFailure: { code: fsCodeOf(failure.code), message: failure.message },
+      } satisfies FsMoveOutcome
     })
+  }
+
+  private callState(policy: SandboxExecutionPolicy, kind: RegistryOperationKind, tool: string): FileCallState {
+    return { policy, kind, tool }
+  }
+
+  private controlOf(signal: AbortSignal | undefined): FileMutationControl | undefined {
+    return signal === undefined ? undefined : { signal }
+  }
+
+  /** Re-resolve and map a package failure back into the root's pinned FsError contract. */
+  private async unwrap<T>(
+    state: FileCallState,
+    targets: readonly FsTarget[],
+    result: Result<T>,
+  ): Promise<T> {
+    if (result.ok) return result.value
+    const error = result.error
+    if (SCOPE_DENIAL_CODES[error.code] === true && state.scope !== undefined && state.executionScope !== undefined) {
+      const candidates = await Promise.all(targets.map(async target => ({
+        target,
+        fresh: await this.freshTargetKey(target),
+      })))
+      for (const candidate of candidates) {
+        if (locateTarget(state.executionScope, candidate.fresh).kind === 'denied') {
+          this.throwExecutionDenial(
+            candidate.target, state.scope, state.executionScope, candidate.fresh,
+            state.effectiveMode!, state.roots!,
+          )
+        }
+      }
+      const matched = candidates.find(candidate =>
+        error.message.includes(candidate.fresh) || error.message.includes(candidate.target.displayPath))
+      const chosen = matched ?? candidates[0]
+      if (chosen !== undefined) {
+        this.throwExecutionDenial(
+          chosen.target, state.scope, state.executionScope, chosen.fresh,
+          state.effectiveMode!, state.roots!,
+        )
+      }
+    }
+    if (error.code === 'cancelled') {
+      throw new FsError(`${state.tool} aborted`, 'FS_ABORTED')
+    }
+    throw new FsError(error.message, fsCodeOf(error.code))
+  }
+
+  private async freshTargetKey(target: FsTarget): Promise<string> {
+    try {
+      return String((await this.resolve(target.displayPath)).targetKey)
+    } catch {
+      return String(target.targetKey)
+    }
+  }
+
+  private prepareExecution(state: FileCallState, scope: FilesystemScope): void {
+    const effectiveMode: SandboxMode = scope.authority === 'unavailable' && state.policy.mode === 'danger-full-access'
+      ? 'workspace-write'
+      : state.policy.mode
+    const roots = effectiveMode === 'danger-full-access' ? [] : this.rootsFor({ ...state.policy, mode: effectiveMode }, scope)
+    state.effectiveMode = effectiveMode
+    state.roots = roots
+    state.executionScope = this.executionScope(state.policy, scope, effectiveMode, roots)
   }
 
   /** The provider must also work without the gated registry (ADR-0009). */
@@ -180,72 +537,200 @@ export class MultiRootFileSystem extends LocalFileSystem {
   }
 
   /**
-   * Enforce the per-call policy against `target` and return the EXACT target
-   * the mutation must use, so the checked identity is the mutated one (no
-   * check-here-write-there TOCTOU). Deny precedes containment: a root in
-   * `scope.deniedRoots` — an explicit `read-only` root, or any member when the
-   * call is tool-capped — refuses writes under EVERY mode, including
-   * `danger-full-access` and where a broader grant (the platform temp area)
-   * would otherwise cover the path. `read-only` then grants only the fixed
-   * `read-write` members; `workspace-write` requires containment under the
-   * widened writable set.
-   *
-   * `danger-full-access` is the only mode with a fast path, and only while
-   * the deny set is empty: it then returns the caller's target untouched,
-   * upstream-exact. Once ANY deny boundary exists the caller's `FsTarget` may
-   * be stale — the directory it resolved through can since have been replaced
-   * by a symlink into a denied root — so the fence re-resolves
-   * `target.displayPath`, checks the FRESH target key, and mutates that fresh
-   * target rather than the stale one the caller resolved earlier.
-   *
-   * One more Full-access rule: while the registry authority is `unavailable`
-   * the empty deny set is not trustworthy — the store this process cannot
-   * read may hold explicit `read-only` registrations — so the mode degrades
-   * to primary-root-only writes (no shared temp or additional-root grants)
-   * until the authority returns.
-   * @param target - the resolved target about to be mutated.
-   * @param policy - the per-call policy captured before admission.
-   * @param scope - the admission snapshot shared by every fence check.
-   * @returns the fresh canonical target the mutation must use.
+   * Build the package execution scope for one fence check. The root scope has
+   * already resolved the session mode, tool cap, escalation, and protected-home
+   * facts; this projection preserves its exact deny set and allow-list so the
+   * package's write authorization is the one decision point.
    */
-  private async checkedTarget(target: FsTarget, policy: SandboxExecutionPolicy, scope: FilesystemScope): Promise<FsTarget> {
-    const effectiveMode: SandboxMode = scope.authority === 'unavailable' && policy.mode === 'danger-full-access'
-      ? 'workspace-write'
-      : policy.mode
-    if (effectiveMode === 'danger-full-access' && scope.deniedRoots.length === 0) return target
-    const fresh = await this.resolve(target.displayPath)
-    // The deny set first: it is what keeps an explicit `read-only` root
-    // read-only when the ambient mode — or another writable grant covering the
-    // same path — would allow the write.
-    if (scope.deniedRoots.length > 0) {
-      for (const path of scope.deniedRoots) {
-        if (await isPathUnder(fresh.targetKey, path)) {
-          const root = scope.roots.find(root => root.path === path)
-          const reason = path === scope.protectedHome
-            ? `${path} is the DSH home directory, which is protected under danger-full-access while workspace restrictions apply`
-            : root?.access === 'read-only' || root === undefined
-              ? `${path} is a read-only additional root`
-              : `${path} is an additional root this call may not write`
-          throw new FsError(`cannot write "${target.displayPath}": ${reason}`, 'FS_SANDBOX_DENIED')
+  private executionScope(
+    policy: SandboxExecutionPolicy,
+    scope: FilesystemScope,
+    effectiveMode: SandboxMode,
+    roots: readonly string[],
+  ): ExecutionScope {
+    const key = executionKey(scope.primaryRoot)
+    const deniedRoots = [...scope.deniedRoots]
+    if (scope.authority === 'unavailable') {
+      // The clamp: only the Session origin stays writable under writable
+      // modes; no shared temp or member grant is trusted.
+      return createExecutionScope({
+        key,
+        primaryRoot: scope.primaryRoot,
+        roots: [],
+        writableRoots: [],
+        deniedRoots,
+        authority: 'unavailable',
+        mode: 'enhanced',
+        sessionMode: effectiveMode,
+        platform: executionPlatform(),
+        tempRoots: [],
+      })
+    }
+    if (effectiveMode === 'danger-full-access') {
+      // Full-access with a deny boundary: the package authorizes every
+      // non-denied path; explicit denies are checked first.
+      return createExecutionScope({
+        key,
+        primaryRoot: scope.primaryRoot,
+        roots: executionRows(scope.roots, effectiveMode),
+        writableRoots: scope.roots.map(root => root.path),
+        deniedRoots,
+        authority: 'available',
+        mode: 'enhanced',
+        sessionMode: effectiveMode,
+        platform: executionPlatform(),
+        tempRoots: [],
+      })
+    }
+    const allowed = new Set(roots)
+    const allowedRows = executionRows(scope.roots, effectiveMode, allowed)
+    if (effectiveMode === 'read-only') {
+      // Only fixed read-write members remain writable in a read-only session.
+      return createExecutionScope({
+        key,
+        primaryRoot: canonicalPath(policy.workspaceRoot),
+        roots: allowedRows,
+        writableRoots: allowedRows.map(root => root.path),
+        deniedRoots,
+        authority: 'available',
+        mode: 'enhanced',
+        sessionMode: effectiveMode,
+        platform: executionPlatform(),
+        tempRoots: [],
+      })
+    }
+    const primaryRoot = canonicalPath(policy.workspaceRoot)
+    const memberPaths = new Set(allowedRows.map(root => root.path))
+    return createExecutionScope({
+      key,
+      primaryRoot,
+      roots: allowedRows,
+      writableRoots: allowedRows.map(root => root.path),
+      deniedRoots,
+      authority: 'available',
+      mode: 'enhanced',
+      sessionMode: effectiveMode,
+      platform: executionPlatform(),
+      tempRoots: roots.filter(root => root !== primaryRoot && !memberPaths.has(root)),
+    })
+  }
+
+  /** Translate a package write denial back into the fence's pinned FsError. */
+  private throwExecutionDenial(
+    target: FsTarget,
+    scope: FilesystemScope,
+    executionScope: ExecutionScope,
+    canonicalTarget: string,
+    effectiveMode: SandboxMode,
+    roots: readonly string[],
+  ): never {
+    const location = locateTarget(executionScope, canonicalTarget)
+    if (location.kind === 'denied') {
+      const boundary = location.boundary
+      const root = scope.roots.find(candidate => candidate.path === boundary)
+      const reason = boundary === scope.protectedHome
+        ? `${boundary} is the DSH home directory, which is protected under danger-full-access while workspace restrictions apply`
+        : root?.access === 'read-only' || root === undefined
+          ? `${boundary} is a read-only additional root`
+          : `${boundary} is an additional root this call may not write`
+      throw new FsError(`cannot write "${target.displayPath}": ${reason}`, 'FS_SANDBOX_DENIED')
+    }
+    let denial = `cannot write "${target.displayPath}": file access denied under ${effectiveMode} mode`
+    if (scope.additionalRoots.length > 0) denial += `; allowed roots: ${roots.join(', ')}`
+    throw new FsError(denial, 'FS_SANDBOX_DENIED')
+  }
+
+  /**
+   * Route each checked effect to the inherited local backend. The package
+   * provider has already re-resolved and authorized the canonical target; the
+   * base port reuses that exact target identity without re-resolving a stale
+   * display path, and keeps the local backend's locks, version guards, staging
+   * and error vocabulary.
+   */
+  private basePorts(): FileBasePorts {
+    const targetOf = (target: FileBaseTarget): FsTarget => ({
+      targetKey: FsTargetKey(target.canonical),
+      displayPath: target.displayPath,
+    })
+    const versionGuard = (version: string | undefined): { version: FsVersion } | undefined =>
+      version === undefined ? undefined : { version: FsVersion(version) }
+    return {
+      writeText: async input => {
+        const result = await this.callBase<FsWriteOutcome>('writeText', [
+          targetOf(input.target), input.content, fsWriteIntentOf(input.expected), input.signal,
+        ])
+        return {
+          operation: result.operation,
+          version: String(result.version),
+          before: result.before,
+          after: result.after,
         }
-      }
+      },
+      writeBytes: async input => {
+        const result = await this.callBase<FsWriteBytesOutcome>('writeBytes', [
+          targetOf(input.target), input.data, fsWriteIntentOf(input.expected), input.signal,
+        ])
+        return { operation: result.operation, version: String(result.version) }
+      },
+      editText: async input => {
+        const result = await this.callBase<FsEditOutcome>('editText', [
+          targetOf(input.target),
+          { ...input.edit, replaceAll: input.edit.replaceAll ?? false },
+          versionGuard(input.expectedVersion),
+          input.signal,
+        ])
+        return { version: String(result.version), before: result.before, after: result.after }
+      },
+      patchText: async input => {
+        const result = await this.callBase<FsEditOutcome>('patchText', [
+          targetOf(input.target), input.hunks ?? [], versionGuard(input.expectedVersion), input.signal,
+        ])
+        return { version: String(result.version), before: result.before, after: result.after }
+      },
+      deleteFile: async input => {
+        const result = await this.callBase<FsDeleteOutcome>('deleteFile', [
+          targetOf(input.target), versionGuard(input.expectedVersion), input.signal,
+        ])
+        return { before: result.before }
+      },
+      moveFile: async input => {
+        const options = input.options === undefined ? undefined : {
+          ...(input.options.hunks === undefined ? {} : { hunks: input.options.hunks }),
+          ...(input.options.expectedSourceVersion === undefined
+            ? {}
+            : { expectedSource: { version: FsVersion(input.options.expectedSourceVersion) } }),
+          ...(input.options.expectedDestination === undefined
+            ? {}
+            : { expectedDestination: fsWriteIntentOf(input.options.expectedDestination) ?? { kind: 'createIfAbsent' } }),
+        }
+        const result = await this.callBase<FsMoveOutcome>('moveFile', [
+          targetOf(input.source), targetOf(input.destination), options, input.signal,
+        ])
+        const destination = {
+          operation: result.destination.operation,
+          version: String(result.destination.version),
+          before: result.destination.before,
+          after: result.destination.after,
+        }
+        if (result.sourceDeleted) {
+          return { sourceBefore: result.sourceBefore, destination, sourceDeleted: true }
+        }
+        return {
+          sourceBefore: result.sourceBefore,
+          destination,
+          sourceDeleted: false,
+          sourceFailure: { code: String(result.sourceFailure.code), message: result.sourceFailure.message },
+        }
+      },
     }
-    if (effectiveMode === 'danger-full-access') return fresh
-    const effectivePolicy: SandboxExecutionPolicy = { ...policy, mode: effectiveMode }
-    const roots = this.rootsFor(effectivePolicy, scope)
-    let contained = false
-    for (const root of roots) {
-      if (await isPathUnder(fresh.targetKey, root)) {
-        contained = true
-        break
-      }
+  }
+
+  private async callBase<T>(method: string, args: unknown[]): Promise<T> {
+    const inherited: unknown = Reflect.get(LocalFileSystem.prototype, method)
+    if (typeof inherited !== 'function') {
+      throw new Error(`multi-root workspace: the local filesystem backend has no ${method} method`)
     }
-    if (!contained) {
-      let denial = `cannot write "${target.displayPath}": file access denied under ${effectiveMode} mode`
-      if (scope.additionalRoots.length > 0) denial += `; allowed roots: ${roots.join(', ')}`
-      throw new FsError(denial, 'FS_SANDBOX_DENIED')
-    }
-    return fresh
+    return await Reflect.apply(inherited, this, args) as T
   }
 }
 

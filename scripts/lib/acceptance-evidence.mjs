@@ -197,7 +197,7 @@ function validateCombination(run, item, certification, model, root) {
   } else if (run.targetId !== null) fail('case without a CT requires targetId null')
   const targets = [...certification.values()]
   const { errors, expansions } = expandMatrix({ model, cases: [item], certification: { targets }, matrix: readSupportVersions(root) })
-  const exact = version.startsWith('tui-') ? 'tui:' + version : version.slice(4)
+  const exact = version.startsWith('tui-') ? version : version.slice(4)
   const expectedTarget = declaredTargets.length > 0 ? run.targetId : null
   const matches = errors.length === 0 && expansions.some(row => row.targetId === expectedTarget && row.version === exact)
   if (!matches) fail('actual target/version is outside exact matrix expansion: ' + errors.join(', '))

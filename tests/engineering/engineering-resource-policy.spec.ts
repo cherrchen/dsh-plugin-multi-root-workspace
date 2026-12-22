@@ -158,6 +158,7 @@ describe('test groups', () => {
       'tests/integration/execution-native.integration.spec.ts',
       'tests/integration/execution-platform.integration.spec.ts',
       'tests/integration/execution-runtime.integration.spec.ts',
+      'tests/integration/production-composition.integration.spec.ts',
       'tests/integration/lifecycle-activation.integration.spec.ts',
       'tests/integration/lifecycle-composition.integration.spec.ts',
       'tests/integration/lifecycle-hosts.integration.spec.ts',

@@ -4,7 +4,12 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { insidePackageRoot, pluginPackageRoot, SSH_PEER_PACKAGES, SUPPORTED_SSH_RELEASES, type SshCapability } from './dsh-version.ts'
+import {
+  DEFAULT_REQUIRED_SSH_PACKAGES, isSshReleaseSupported, isSshSupportSuffix,
+} from '@dsh-plugin-multi-root-workspace/features/remote'
+import {
+  insidePackageRoot, pluginPackageRoot, SUPPORTED_DSH_RELEASES, SUPPORTED_SSH_RELEASES, type SshCapability,
+} from './dsh-version.ts'
 import { installClientPskFallback, PSK_FALLBACK_CIPHERS, UPSTREAM_PSK_CIPHER } from './ssh-stream-ciphers.ts'
 
 type EligibleSshGate = Extract<SshCapability, { status: 'eligible' }>
@@ -22,7 +27,8 @@ function realpath(path: string): string {
 function requireHostSshRoot(gate: EligibleSshGate): string {
   const location = gate.locations?.[SSH_PACKAGE]
   if (location === undefined) throw artifactError('the Host dsh-ssh package location is unavailable')
-  if (!(SUPPORTED_SSH_RELEASES as readonly string[]).includes(gate.release)) {
+  if (!isSshSupportSuffix(SUPPORTED_SSH_RELEASES, SUPPORTED_DSH_RELEASES).ok
+    || !isSshReleaseSupported(gate.release, SUPPORTED_SSH_RELEASES)) {
     throw artifactError('the Host SSH release is not in the exact support contract')
   }
   const root = realpath(location.root)
@@ -119,7 +125,7 @@ export async function loadHostSshPackages(
   const root = pluginPackageRoot(require)
   const anchoredInside = anchor !== undefined && insidePackageRoot(anchor, root)
   const modules: HostSshPackages = {}
-  for (const name of SSH_PEER_PACKAGES) {
+  for (const name of DEFAULT_REQUIRED_SSH_PACKAGES) {
     const resolved = gate.locations?.[name]?.entry ?? hostRequire?.resolve(name)
     if (resolved === undefined) throw new Error(`SSH package resolution is unavailable: ${name}`)
     if (gate.locations === undefined && !anchoredInside && insidePackageRoot(resolved, root)) {

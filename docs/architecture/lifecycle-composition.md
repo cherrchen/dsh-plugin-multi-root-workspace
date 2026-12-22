@@ -11,11 +11,11 @@ date: 2026-12-19
 
 ## 职责与边界
 
-本页描述 S6-4 在私有包中实现的组合健康、运行绑定、能力六关、激活协调、真实 Host 装配、逐入口拒绝与 LC-1 至 LC-4 退役/恢复结构。输入为[生命周期目标](../target/architecture/lifecycle-v1.md)、[激活目标](../target/architecture/activation-v1.md)、[能力目标](../target/architecture/capabilities-v1.md)、[Host 目标](../target/architecture/hosts-v1.md)、[执行目标](../target/architecture/execution-v1.md)与[集成目标](../target/architecture/integration-v1.md)。
+-本页描述 S6-4 在私有包中实现的组合健康、运行绑定、能力六关、激活协调、真实 Host 装配、逐入口拒绝与 LC-1 至 LC-4 退役/恢复结构。输入为[生命周期目标](../target/architecture/lifecycle-v1.md)、[激活目标](../target/architecture/activation-v1.md)、[能力目标](../target/architecture/capabilities-v1.md)、[Host 目标](../target/architecture/hosts-v1.md)、[执行目标](../target/architecture/execution-v1.md)与[集成目标](../target/architecture/integration-v1.md)。S6-6A 的根包实际装配与未完成边界见[生产接线架构](./distribution-production-wiring.md)。
 
 边界：
 
-- 所有实现仍在 `packages/*` 私有包中，通过冻结 `exports` 暴露；根包 `src/`、发布公共面、DSH 兼容范围与默认关闭状态未替换，不修改 upstream `deepseek-harness`。
+-- 所有实现仍在 `packages/*` 私有包中，通过冻结 `exports` 暴露；根包 `src/` 自 S6-6A 起通过 [生产接线适配层](./distribution-production-wiring.md) 调用这些私有包；剩余 JSON Storage/Authority、上游 WorkspaceFiles、native Skills provider、durable replay 与 remote control-plane 适配器及其失效边界在该页明确列出。公开 exports、DSH 兼容范围与默认关闭状态未改变，不修改 upstream `deepseek-harness`。
 - 组合健康、能力判定与激活协调只计算结构化决定，不创建第二授权数据源。每次受管调用仍由 `withOperation` 向 Authority 申请一次准入并取得冻结 scope；`Ready`、`health`、`pendingRestart` 与兼容分类均不能充当授权票。
 - 本阶段验证以共享逻辑合同测试、真实 SQLite/文件系统/进程/IPC 集成测试与三平台 CI 为准；`acceptance:evidence`、`acceptance:matrix` 与正式产品认证保持 `NOT_RUN` / `certification: false`。S6-4 已通过[阶段复核](../reports/2026-12-20-stage-6-lifecycle-closure.md)。
 - 远端业务域、制品、发布认证与完整产品迁移不属于本阶段；S6-5 业务域实现与装配见 [业务功能与远端](./features-remote.md)，不改变本页的 S6-4 组合与准入事实。

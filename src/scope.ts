@@ -18,7 +18,6 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { statSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
@@ -34,12 +33,13 @@ import {
 } from './registry-operation.ts'
 import { aroundTool, nativeToolEnvironmentRefusal } from './compat/tool-context.ts'
 import { policyOriginRoot } from './compat/session-directory.ts'
-import { createOpsProtectionState, opsDispatchBarrier, opsSpawnPermitted } from './compat/ops-tools.ts'
-import type { OpsProtectionState } from './compat/ops-tools.ts'
+import { opsDispatchBarrier, opsSpawnPermitted } from './compat/ops-tools.ts'
 import { opsCompatibilityToken } from './compat/ops-settings.ts'
 import { wrapMethod } from './method-wrapper.ts'
 import type { SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import { effectiveRootAccess } from './contract.ts'
+import { parseDshHome, parseToolAccess } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { effectiveAccess, isToolCapped } from '@dsh-plugin-multi-root-workspace/domain'
+import { createOpsProtectionState, type OpsProtectionState } from '@dsh-plugin-multi-root-workspace/features/ops'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -236,7 +236,7 @@ export const ESCALATION_OVERRIDE_NOTE = ' An approved one-shot danger-full-acces
  * `read-only` never is.
  */
 function effectivelyWritable(mode: SandboxMode, access: RootAccess): boolean {
-  return effectiveRootAccess(access, mode) !== 'read-only'
+  return effectiveAccess(access, 'enhanced', mode) !== 'read-only'
 }
 
 /**
@@ -544,35 +544,28 @@ export class MultiRootScopeService extends Service {
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'multiRootScope')
 
-    const toolAccess = config.toolAccess
-    if (toolAccess === undefined) {
-      this.caps = {}
-      this.capsInvalid = false
-    } else if (typeof toolAccess !== 'object' || toolAccess === null || Array.isArray(toolAccess)
-      || Object.values(toolAccess).some(value => value !== 'read-only')) {
+    const toolAccess = parseToolAccess(config.toolAccess)
+    this.caps = toolAccess.caps
+    this.capsInvalid = toolAccess.invalid
+    if (toolAccess.invalid) {
       // Fail closed and loud: a row that cannot be parsed must never grant on
       // a guess, so every additional-root write is refused for the session.
-      this.caps = {}
-      this.capsInvalid = true
       ctx.logger.error(
         'multi-root-workspace: invalid toolAccess config '
-        + `(expected an object mapping tool names to "read-only", got ${JSON.stringify(toolAccess)}); `
+        + `(expected an object mapping tool names to "read-only", got ${JSON.stringify(config.toolAccess)}); `
         + 'no additional root is writable',
       )
-    } else {
-      this.caps = { ...toolAccess }
-      this.capsInvalid = false
     }
 
-    const dshHome = config.dshHome
-    this.dshHomeSupplied = dshHome !== undefined
-    if (dshHome !== undefined && (typeof dshHome !== 'string' || dshHome.trim() === '' || !isAbsolute(dshHome))) {
+    const dshHome = parseDshHome(config.dshHome)
+    this.dshHomeSupplied = dshHome.kind !== 'absent'
+    if (dshHome.kind === 'invalid') {
       ctx.logger.error(
         'multi-root-workspace: invalid dshHome config '
-        + `(expected an absolute path, got ${JSON.stringify(dshHome)}); the DSH-home deny boundary is disabled`,
+        + `(expected an absolute path, got ${JSON.stringify(config.dshHome)}); the DSH-home deny boundary is disabled`,
       )
-    } else {
-      this.dshHome = dshHome
+    } else if (dshHome.kind === 'configured') {
+      this.dshHome = dshHome.path
     }
 
     // The cap rides the tool dispatch across every await: a capped tool stays
@@ -870,9 +863,14 @@ export class MultiRootScopeService extends Service {
     return this.capForTool(toolName)
   }
 
+  /** Whether the current dispatch carries a user-approved one-shot escalation. */
+  oneShotEscalationActive(): boolean {
+    return toolCapStore.getStore()?.approvedFullAccess === true
+  }
+
   /** Execution and review use exactly the same parent-narrowing rule. */
   private capForTool(toolName: string): boolean {
-    return this.capsInvalid || toolCapStore.getStore()?.capped === true || this.caps[toolName] === 'read-only'
+    return toolCapStore.getStore()?.capped === true || isToolCapped(this.caps, this.capsInvalid, toolName)
   }
 
   private project(mode: SandboxMode, origin: string, capped: boolean, recorded?: readonly AdditionalWorkspaceRoot[], authority = this.registryAuthority): FilesystemScope {
@@ -945,10 +943,9 @@ export class MultiRootScopeService extends Service {
    * is never affected — only writability.
    */
   private capped(): boolean {
-    if (this.capsInvalid) return true
     const store = toolCapStore.getStore()
     if (store !== undefined) return store.capped
-    return Object.keys(this.caps).length > 0
+    return isToolCapped(this.caps, this.capsInvalid, undefined)
   }
 
   /**
@@ -977,7 +974,7 @@ export class MultiRootScopeService extends Service {
    * @returns the canonical writable roots; empty when none qualify.
    */
   writableOf(primaryRoot: string): readonly string[] {
-    return this.membersOf(primaryRoot).filter(root => root.access !== 'read-only').map(root => root.path)
+    return this.membersOf(primaryRoot).filter(root => effectivelyWritable('workspace-write', root.access)).map(root => root.path)
   }
 
   /**
@@ -994,7 +991,7 @@ export class MultiRootScopeService extends Service {
   hasActiveDenyRoots(): boolean {
     if (this.registryAuthority === 'unavailable' || !this.hasAdmission()) return true
     for (const members of this.rootsByPrimary.values()) {
-      if (members.some(root => root.access === 'read-only') || (members.length > 0 && this.capped())) return true
+      if (members.some(root => !effectivelyWritable('workspace-write', root.access)) || (members.length > 0 && this.capped())) return true
     }
     return false
   }

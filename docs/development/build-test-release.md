@@ -31,12 +31,20 @@ pnpm lint
 pnpm typecheck
 pnpm workspace:check    # 冻结的 8 个私有包入口与单向依赖边界
 pnpm workspace:build    # 独立生成并类型检查 packages/*/*/lib（gitignored）
-pnpm build:artifacts    # 同一次生产构建生成 scoped/alias 两个完整 tgz 与归一清单
-pnpm check:artifact-parity  # 校验归一成员、允许差异、类型消费与安装冲突拒绝
+pnpm build:artifacts    # 同一次生产构建生成 scoped/alias 两个完整 tgz、溯源与隔离审计
+pnpm check:artifact-parity  # 校验归一成员、溯源、隔离审计、类型消费与安装冲突拒绝
+pnpm check:production-isolation # 审计 packed 可达图、隐藏 hook、条件导出、延迟加载与 metafile 来源
+pnpm coverage:denominator # 将合并覆盖率与全部生产文件分母及静态排除对账
 pnpm smoke:packed:dual  # 在两个隔离消费者中验证双制品导入、边界与负向安装
+pnpm smoke:packed:dual:behavior # 对两个真实 tgz 分别安装并运行完整 packed 行为 battery
+pnpm verify:packed:lifecycle # 对两个真实 tgz 执行真实安装/升级/卸载/重装/恢复/回滚与残留检查
+pnpm capabilities:generate # 从已封存记录生成能力注册表（可带 --allow-not-run 诚实生成）
 pnpm capabilities:check # 能力注册表六关；缺真实证据时诚实返回 UNVERIFIED/失败
+pnpm certification:certify -- --target <CT-...> --all-required  # 对单个精确目标执行并封存认证记录；dirty 树拒绝
 pnpm certification:run --lane artifact  # 双制品认证车道；不产出 Host 认证
-pnpm certification:check # 19 个认证目标的覆盖与封存记录核验
+pnpm certification:run --lane lanes     # 19 条精确目标认证车道；缺前置条件诚实 BLOCKED/NOT_RUN
+pnpm certification:check # 19 个认证目标与 559 个要求槽位的覆盖及封存记录核验
+pnpm certification:gate  # 严格只读正式认证门禁：干净树、19/19、能力六关与证据闭环
 pnpm build              # 声明 + host/client bundle（独立的串行阶段进程）
 pnpm build:fresh        # 忽略制品复用，清理 lib 与 TS 缓存后重建
 pnpm test               # 四个 Node 分组，默认 2 workers、重分组串行
@@ -58,7 +66,7 @@ pnpm smoke              # compose + behavior + journey
 pnpm pack:check
 pnpm smoke:packed
 pnpm docs:check
-pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→smoke→pack→packed→auto-review:fork→smoke:auto-review（统一入口，构建与打包各一次）
+pnpm verify:all         # lint→typecheck→build→licenses→kernel→test→smoke→pack→双制品构建/溯源/隔离/行为/生命周期→packed→auto-review:fork→smoke:auto-review（构建与基础打包各一次）
 pnpm verify:all -- --fresh # 同一入口的独立干净构建路径
 ```
 
@@ -74,7 +82,7 @@ CI 的 `releases` job 只运行 `resources:check`、静态 `resources:gate -- --
 
 | 入口 | 负责 | 不负责 |
 | --- | --- | --- |
-| `pnpm verify:all` | 单机完整行为链：文档、lint、导入图、类型、构建、许可、内核探测、四个 Node 测试分组、三个 smoke、单次打包、安装后 behavior、Auto Review fork 与四车道 | 覆盖率阈值、两个真实 Chromium 套件、`compat:check`、CI 的逐版本矩阵 |
+| `pnpm verify:all` | 单机完整行为链：文档、lint、导入图、类型、构建、许可、内核探测、四个 Node 测试分组、三个 smoke、单次打包、安装后 behavior、双制品 parity/隔离/行为/生命周期、Auto Review fork 与四车道 | 覆盖率阈值、两个真实 Chromium 套件、`compat:check`、CI 的逐版本矩阵 |
 | `pnpm test:coverage` | 四个 Node 分组各自采集、合并后的全局与安全关键分组覆盖率阈值（数值唯一 owner：[验证门禁](./verification-gates.md)） | 行为 smoke、打包/安装、浏览器、跨版本矩阵 |
 | CI `gate` | 合并/发布前的完整验收：静态检查、29 个精确版本 × 3 个 POSIX 镜像、条件 Windows、Node 26 lane、两个浏览器套件与逐版本产物 | 本机环境或未设置 `DSH_WINDOWS_CI` 时不会覆盖 Windows |
 
@@ -132,7 +140,10 @@ pnpm install --frozen-lockfile
 
 `pack:check` 校验 tarball 成员、exports 目标、patch 引用模块与传递 chunk；`licenses:check` 要求 `THIRD_PARTY_LICENSE` 与 `package.json`、`lib/` 制品和 vendored 清单一致（需要先 build）。发布 tarball 只由开发 pin 构建。
 
-S6-6 的双制品校验从同一次 `pnpm build` 的不可变 `lib/` 生成干净 staging，写入 `.engineering/artifacts/dual/<key>/`；`build:artifacts` 校验 manifest、exports、types/import/default 与归一成员（只允许名称、cordis loader 定位和自身份字段差异），`check:artifact-parity` 与 `smoke:packed:dual` 只消费这两个真实 tgz，不重新证明 Host 认证。`certification:run --lane artifact` 只运行制品车道并保留 `certification=false`，真实 Host 目标由 `scripts/certification/lanes.json` 显式列出，未实现的组合保持 `BLOCKED`/`NOT_RUN`。`capabilities:check` 的六关失败是证据缺口，不是用历史测试或设计登记生成 `SUPPORTED` 的理由。完整 Stage 6 设施与 CI 同提交证据门禁由 [Stage 6 测试设施](./stage-6-testing.md) 拥有。
+S6-6 的双制品校验从同一次 `pnpm build` 的不可变 `lib/` 生成干净 staging，写入 `.engineering/artifacts/dual/<key>/`；`build:artifacts` 同时写入 source/toolchain/metafile/dependencyGraph/artifact 溯源与隔离审计，校验 manifest、exports、types/import/default 与归一成员（只允许名称、cordis loader 定位和自身份字段差异），`check:artifact-parity`、`check:production-isolation`、`smoke:packed:dual`、`smoke:packed:dual:behavior` 与 `verify:packed:lifecycle` 只消费这两个真实 tgz，不重新证明 Host 认证。`coverage:denominator` 由 `merge-coverage` 在 `test:coverage` 门禁通过后审计全部 424 个生产文件与 7 个明示静态排除的对账、零命中保留和零临时豁免。`certification:run --lane artifact` 运行上述全部双制品检查并保留 `certification=false`，真实 Host 目标由 `scripts/certification/lanes.json` 显式列出，未实现的组合保持 `BLOCKED`/`NOT_RUN`。`capabilities:check` 的六关失败是证据缺口，不是用历史测试或设计登记生成 `SUPPORTED` 的理由。完整 Stage 6 设施与 CI 同提交证据门禁由 [Stage 6 测试设施](./stage-6-testing.md) 拥有。
+
+
+S6-6E/F/G 的执行器与门禁入口独立于双制品校验：`certification:certify`（`scripts/certify-host.mjs`）只对冻结矩阵派生的精确目标与要求槽位运行，要求干净 worktree、当前双制品 manifest 与精确 tarball/运行时身份，逐用例真实探测后封存记录；缺少真实 Host/平台前置条件时返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，不伪造认证。`certification:run --lane lanes` 按 `scripts/certification/lanes.json` 枚举 19 条车道并诚实终止；`capabilities:generate`/`capabilities:check` 只从绑定当前 commit/tree 与当前 manifest 的封存 PASS 证据生成/核验六关，无证据时保持 0 SUPPORTED / 55 UNVERIFIED；`certification:gate` 只读校验干净树、19/19 精确目标、能力六关与证据链接，当前 dirty 树与 0/19 预期失败。驱动真实运行与原生平台证据仍须由对应 Host/平台提供，工程抽查、源码夹具或共享逻辑测试不构成认证。
 
 ## 检查与预期结果
 

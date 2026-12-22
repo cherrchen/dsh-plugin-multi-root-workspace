@@ -27,7 +27,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { configValue, volatileField } from './compat/skills.ts'
-import { installWorktreeSettings } from './compat/worktree-settings.ts'
+import { installWorktreeSettings, worktreeFeatureGate } from './compat/worktree-settings.ts'
+import { getProductionRuntime } from './production/runtime.ts'
 import {
   effectiveRootAccess,
   type WorktreeAccess,
@@ -214,6 +215,14 @@ export class MultiRootWorktrees extends Service {
    */
   get enabled(): boolean {
     if (this.closing) return false
+    const packageGate = worktreeFeatureGate(this.ctx)
+    if (packageGate !== undefined) {
+      try {
+        return packageGate() === true
+      } catch {
+        return false
+      }
+    }
     return configValue(this.settingsRead?.() ?? this.config.enabled) === true
   }
 
@@ -229,6 +238,9 @@ export class MultiRootWorktrees extends Service {
       yield settings.fiber.dispose
       yield ctx.multiRootRegistry.onChange(key => { owner.registryChanged(key) })
       ctx.multiRootRegistry.setWorktreeGateProvider(() => owner.enabled)
+      // Attach the shared production composition's package WorktreesFeature
+      // gate; keep the local switch when the composition cannot be created.
+      await getProductionRuntime(ctx)
       yield () => {
         ctx.multiRootRegistry.setWorktreeGateProvider(undefined)
         owner.disposeAll(true)

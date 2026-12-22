@@ -922,6 +922,21 @@ describe('store that this build cannot read', () => {
     expect(readFileSync(storeFile, 'utf8')).toBe(broken)
   })
 
+  it('redacts absolute storage paths from operator-visible unavailable diagnostics', async () => {
+    const validRoot = join(fixture.base, 'valid-storages')
+    const brokenRoot = join(fixture.base, 'storages-is-a-file')
+    writeFileSync(brokenRoot, 'not a directory')
+    const stack = await mountRegistryStack(validRoot, {
+      sharedStorageRoot: brokenRoot,
+      leasePath: join(validRoot, `${DOMAIN_NAME}.lock`),
+    })
+    stacks.push(stack)
+    expect(stack.registry.authority.kind).toBe('storage-failed')
+    expect(stack.registry.unavailable).toContain('EEXIST')
+    expect(stack.registry.unavailable).not.toContain(brokenRoot)
+    expect(stack.registry.unavailable).not.toContain(fixture.base)
+  })
+
   it('degrades to an empty root set instead of failing activation when the store is corrupt', async () => {
     const first = await mount()
     const extra = makeRoot('extra')

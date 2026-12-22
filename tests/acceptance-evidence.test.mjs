@@ -13,17 +13,18 @@ const makeRoot = () => mkdtempSync(join(tmpdir(), 'dsh-evidence-'))
 const git = (root, ...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' }).trim()
 const commitOf = (root, rev = 'HEAD') => git(root, 'rev-parse', rev)
 const treeOf = (root, rev = 'HEAD') => git(root, 'rev-parse', rev + '^{tree}')
-const rootWith = (t, { noCt = false, matrix = false, capabilities = [], level = 'integration', implementationStage = 'ci', versions = ['support-matrix'], requirements = [] } = {}) => {
+const rootWith = (t, { noCt = false, matrix = false, tui = false, capabilities = [], level = 'integration', implementationStage = 'ci', versions = ['support-matrix'], requirements = [] } = {}) => {
   const root = makeRoot()
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const [file, text] of [
     ...['dsh-version', 'auto-review-contract'].map(name => ['src/compat/' + name + '.ts', readFileSync('src/compat/' + name + '.ts')]),
-    ['scripts/acceptance/model.json', JSON.stringify({ axes: { modes: ['native', 'enhanced'], hosts: ['web', 'desktop', 'tui', 'cli'], platforms: ['darwin', 'linux', 'win32'], versions: ['support-matrix', 'dsh-0.2.2-rc.5', 'tui-0.20.2'], artifacts: ['dsh', 'dsh-electron'], backends: ['seatbelt', 'bwrap', 'sqlite-wal', 'openssh'], architectures: ['plugin-host-seams'] }, shards: { '5F-A': { caseFile: 'case.json' } } })],
+    ['scripts/acceptance/model.json', JSON.stringify({ axes: { modes: ['native', 'enhanced'], hosts: ['web', 'desktop', 'tui', 'cli'], platforms: ['darwin', 'linux', 'win32'], versions: ['support-matrix', 'dsh-0.2.2-rc.5', 'tui-0.20.2'], artifacts: ['dsh', 'dsh-electron', 'tui-npm'], backends: ['seatbelt', 'bwrap', 'sqlite-wal', 'openssh'], architectures: ['plugin-host-seams'] }, shards: { '5F-A': { caseFile: 'case.json' } } })],
     ['scripts/acceptance/certification.json', JSON.stringify({ schema: 1, targets: [
       { id: 'CT-web-darwin-rc5', host: 'web', platform: 'darwin', dshVersion: matrix ? 'support-matrix' : 'dsh-0.2.2-rc.5', artifact: 'dsh', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] },
       { id: 'CT-desktop-darwin-rc5', host: 'desktop', platform: 'darwin', dshVersion: 'dsh-0.2.2-rc.5', artifact: 'dsh-electron', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] },
+      { id: 'CT-tui-darwin-0202', host: 'tui', platform: 'darwin', dshVersion: 'tui-0.20.2', artifact: 'tui-npm', modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] },
     ] })],
-    ['scripts/acceptance/cases/case.json', JSON.stringify([{ id: caseId, title: '冻结分母与登记完整性', targets: noCt ? undefined : ['CT-web-darwin-rc5'], evidence: { level, requirements }, capabilities, applicability: { versions, modes: ['native', 'enhanced'], platforms: ['darwin'] }, verification: { implementation_stage: implementationStage, assertions: [{ kind: 'state', expect: 'registry intact' }, { kind: 'deny', expect: 'deny mutation', effect: 'no write' }] } }])],
+    ['scripts/acceptance/cases/case.json', JSON.stringify([{ id: caseId, title: '冻结分母与登记完整性', targets: noCt ? undefined : [tui ? 'CT-tui-darwin-0202' : 'CT-web-darwin-rc5'], evidence: { level, requirements }, capabilities, applicability: { versions, modes: ['native', 'enhanced'], platforms: ['darwin'] }, verification: { implementation_stage: implementationStage, assertions: [{ kind: 'state', expect: 'registry intact' }, { kind: 'deny', expect: 'deny mutation', effect: 'no write' }] } }])],
   ]) { mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), text) }
   git(root, 'init', '-q')
   git(root, 'add', 'scripts')
@@ -273,6 +274,29 @@ test('matrix targets admit only expanded exact versions and one actual combinati
   for (const [axis, values] of Object.entries({ modes: ['native', 'enhanced'], backends: ['seatbelt', 'sqlite-wal', 'openssh'] })) {
     assert.throws(() => record(root, { axes: { ...axes, [axis]: values } }), /one actual value/)
   }
+  assert.throws(() => record(root, version('tui-0.20.2')), /outside exact matrix/)
+})
+
+test('TUI exact target evidence accepts only canonical tui-0.20.2 and rejects wrong tokens', t => {
+  const root = rootWith(t, { tui: true, versions: ['tui-0.20.2'] })
+  const base = input(root)
+  const axes = { ...base.axes, hosts: ['tui'], versions: ['tui-0.20.2'], artifacts: ['tui-npm'] }
+  const accepted = record(root, { targetId: 'CT-tui-darwin-0202', axes })
+  assert.equal(accepted.targetId, 'CT-tui-darwin-0202')
+  assert.deepEqual(accepted.axes.versions, ['tui-0.20.2'])
+  const { errors, summary } = checkEvidence({ root })
+  assert.deepEqual(errors, [])
+  assert.equal(summary.status, 'NOT_RUN')
+  assert.equal(summary.certification, false)
+  assert.equal(summary.accepted, 1)
+  assert.equal(summary.combinations[0].targetId, 'CT-tui-darwin-0202')
+  for (const version of ['tui:tui-0.20.2', '0.20.2', 'support-matrix']) {
+    assert.throws(() => record(root, { targetId: 'CT-tui-darwin-0202', axes: { ...axes, versions: [version] } }), /must be exact/, version)
+  }
+  for (const version of ['tui-0.20.2:tui-0.20.2', 'tui-0.20.3']) {
+    assert.throws(() => record(root, { targetId: 'CT-tui-darwin-0202', axes: { ...axes, versions: [version] } }), /outside exact matrix/, version)
+  }
+  assert.throws(() => record(root, { targetId: 'CT-tui-darwin-0202', axes: { ...axes, versions: ['dsh-0.2.2-rc.5'] } }), /outside exact matrix/)
 })
 
 test('non-CT evidence stays separate and can use exact releases outside model literals', t => {

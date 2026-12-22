@@ -1,8 +1,43 @@
 /** Public durable file activity, normalized without loading an optional tool runtime. */
 import { createHash } from 'node:crypto'
 import { isAbsolute, relative, resolve } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
+import {
+  touchedPathOfToolCall as packageTouchedPathOfToolCall,
+  type ContextFeature,
+} from '@dsh-plugin-multi-root-workspace/features/context'
+import { getSharedContextFeature } from '../production/context-feature.ts'
 import { toolResultFailed, type ToolResultFailureShape } from './tool-result.ts'
+
+/**
+ * The accepted package ContextFeature that owns live instruction activity for
+ * one root Context: failed/non-whitelisted tool calls, OPS evidence warnings
+ * and the session activity state behind nested discovery all come from here.
+ * The root instruction row still owns delivery framing, scope/root checks and
+ * the durable replay boundary; it consumes the shared root feature only for
+ * activity and evidence facts.
+ */
+export function createInstructionActivityFeature(ctx: Context): ContextFeature {
+  return getSharedContextFeature(ctx).feature
+}
+
+const anonymousSessionIds = new WeakMap<object, string>()
+let anonymousSessionSequence = 0
+
+/** Stable package session key for a live Session object. */
+export function instructionActivitySessionId(session: object): string {
+  if ('id' in session) {
+    const id = session.id
+    if (typeof id === 'string' && id.length > 0) return id
+  }
+  const existing = anonymousSessionIds.get(session)
+  if (existing !== undefined) return existing
+  anonymousSessionSequence += 1
+  const created = `instruction-activity-session-${anonymousSessionSequence}`
+  anonymousSessionIds.set(session, created)
+  return created
+}
 
 export type FileActivity =
   | { kind: 'start'; id: string; name: string; arguments: string }
@@ -316,11 +351,7 @@ export const FILE_TOUCH_TOOL_NAMES: Record<string, true> = { read: true, write: 
 
 /** One explicit fs-tool target, shared with live touch capture. */
 export function touchedPathOfToolCall(name: string, argumentsJson: string): string | undefined {
-  if (FILE_TOUCH_TOOL_NAMES[name] !== true) return undefined
-  let parsed: unknown
-  try { parsed = JSON.parse(argumentsJson) } catch { return undefined }
-  if (typeof parsed !== 'object' || parsed === null || !('file_path' in parsed) || typeof parsed.file_path !== 'string') return undefined
-  return parsed.file_path.trim() || undefined
+  return packageTouchedPathOfToolCall(name, argumentsJson)
 }
 
 export interface OpsFileActivityInput {

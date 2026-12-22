@@ -1,234 +1,199 @@
 {
   "schema": 1,
-  "note": "Only exact lanes declared here may produce target records. A lane whose Host artifact or platform is unavailable remains BLOCKED/NOT_RUN/UNVERIFIED. Every S6-6 target is listed explicitly; blocked lanes record the missing executable real-Host lane instead of inferring success.",
+  "note": "Only exact lanes declared here may produce target records. Every lane executes scripts/certify-host.mjs for its one exact target. A lane whose Host artifact, runtime or platform is unavailable reports BLOCKED/NOT_RUN/UNVERIFIED, never PASS; TUI source mapping remains SOURCE_MAPPING_UNVERIFIED.",
   "lanes": [
     {
       "id": "lane-ct-web-darwin-rc5",
       "host": "web",
       "platform": "darwin",
-      "targets": [
-        "CT-web-darwin-rc5"
-      ],
+      "targets": ["CT-web-darwin-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-web-darwin-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for web/darwin target CT-web-darwin-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Web Host lane for exact target CT-web-darwin-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-web-linux-rc5",
       "host": "web",
       "platform": "linux",
-      "targets": [
-        "CT-web-linux-rc5"
-      ],
+      "targets": ["CT-web-linux-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-web-linux-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for web/linux target CT-web-linux-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Web Host lane for exact target CT-web-linux-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-web-win32-rc5",
       "host": "web",
       "platform": "win32",
-      "targets": [
-        "CT-web-win32-rc5"
-      ],
+      "targets": ["CT-web-win32-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-web-win32-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for web/win32 target CT-web-win32-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Web Host lane for exact target CT-web-win32-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-web-darwin-alpha4",
       "host": "web",
       "platform": "darwin",
-      "targets": [
-        "CT-web-darwin-alpha4"
-      ],
+      "targets": ["CT-web-darwin-alpha4"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-web-darwin-alpha4", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for web/darwin target CT-web-darwin-alpha4 (dsh-0.2.3-alpha.4); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Web Host lane for exact target CT-web-darwin-alpha4 (dsh-0.2.3-alpha.4)"]
     },
     {
       "id": "lane-ct-web-linux-supportmatrix",
       "host": "web",
       "platform": "linux",
-      "targets": [
-        "CT-web-linux-supportmatrix"
-      ],
+      "targets": ["CT-web-linux-supportmatrix"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-web-linux-supportmatrix", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for web/linux target CT-web-linux-supportmatrix (support-matrix); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Web Host lane for exact target CT-web-linux-supportmatrix (support-matrix requires DSH_CERT_DSH_MATRIX_ROOT with all 29 exact releases)"]
     },
     {
       "id": "lane-ct-desktop-darwin-rc5",
       "host": "desktop",
       "platform": "darwin",
-      "targets": [
-        "CT-desktop-darwin-rc5"
-      ],
+      "targets": ["CT-desktop-darwin-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-desktop-darwin-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for desktop/darwin target CT-desktop-darwin-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Desktop Host lane for exact target CT-desktop-darwin-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-desktop-linux-rc5",
       "host": "desktop",
       "platform": "linux",
-      "targets": [
-        "CT-desktop-linux-rc5"
-      ],
+      "targets": ["CT-desktop-linux-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-desktop-linux-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for desktop/linux target CT-desktop-linux-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Desktop Host lane for exact target CT-desktop-linux-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-desktop-win32-rc5",
       "host": "desktop",
       "platform": "win32",
-      "targets": [
-        "CT-desktop-win32-rc5"
-      ],
+      "targets": ["CT-desktop-win32-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-desktop-win32-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for desktop/win32 target CT-desktop-win32-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Desktop Host lane for exact target CT-desktop-win32-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-desktop-darwin-alpha4",
       "host": "desktop",
       "platform": "darwin",
-      "targets": [
-        "CT-desktop-darwin-alpha4"
-      ],
+      "targets": ["CT-desktop-darwin-alpha4"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-desktop-darwin-alpha4", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for desktop/darwin target CT-desktop-darwin-alpha4 (dsh-0.2.3-alpha.4); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Desktop Host lane for exact target CT-desktop-darwin-alpha4 (dsh-0.2.3-alpha.4)"]
     },
     {
       "id": "lane-ct-desktop-win32-alpha4",
       "host": "desktop",
       "platform": "win32",
-      "targets": [
-        "CT-desktop-win32-alpha4"
-      ],
+      "targets": ["CT-desktop-win32-alpha4"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-desktop-win32-alpha4", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for desktop/win32 target CT-desktop-win32-alpha4 (dsh-0.2.3-alpha.4); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real Desktop Host lane for exact target CT-desktop-win32-alpha4 (dsh-0.2.3-alpha.4)"]
     },
     {
       "id": "lane-ct-tui-darwin-0202",
       "host": "tui",
       "platform": "darwin",
-      "targets": [
-        "CT-tui-darwin-0202"
-      ],
+      "targets": ["CT-tui-darwin-0202"],
       "requiresArtifact": true,
-      "command": [],
+      "sourceMapping": "SOURCE_MAPPING_UNVERIFIED",
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-tui-darwin-0202", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for tui/darwin target CT-tui-darwin-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real TUI Host lane for exact target CT-tui-darwin-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED and can never produce certified SUPPORTED capability evidence"]
     },
     {
       "id": "lane-ct-tui-linux-0202",
       "host": "tui",
       "platform": "linux",
-      "targets": [
-        "CT-tui-linux-0202"
-      ],
+      "targets": ["CT-tui-linux-0202"],
       "requiresArtifact": true,
-      "command": [],
+      "sourceMapping": "SOURCE_MAPPING_UNVERIFIED",
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-tui-linux-0202", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for tui/linux target CT-tui-linux-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real TUI Host lane for exact target CT-tui-linux-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED and can never produce certified SUPPORTED capability evidence"]
     },
     {
       "id": "lane-ct-tui-win32-0202",
       "host": "tui",
       "platform": "win32",
-      "targets": [
-        "CT-tui-win32-0202"
-      ],
+      "targets": ["CT-tui-win32-0202"],
       "requiresArtifact": true,
-      "command": [],
+      "sourceMapping": "SOURCE_MAPPING_UNVERIFIED",
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-tui-win32-0202", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for tui/win32 target CT-tui-win32-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real TUI Host lane for exact target CT-tui-win32-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED and can never produce certified SUPPORTED capability evidence"]
     },
     {
       "id": "lane-ct-cli-darwin-rc5",
       "host": "cli",
       "platform": "darwin",
-      "targets": [
-        "CT-cli-darwin-rc5"
-      ],
+      "targets": ["CT-cli-darwin-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-cli-darwin-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for cli/darwin target CT-cli-darwin-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real CLI Host lane for exact target CT-cli-darwin-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-cli-linux-rc5",
       "host": "cli",
       "platform": "linux",
-      "targets": [
-        "CT-cli-linux-rc5"
-      ],
+      "targets": ["CT-cli-linux-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-cli-linux-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for cli/linux target CT-cli-linux-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real CLI Host lane for exact target CT-cli-linux-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-cli-win32-rc5",
       "host": "cli",
       "platform": "win32",
-      "targets": [
-        "CT-cli-win32-rc5"
-      ],
+      "targets": ["CT-cli-win32-rc5"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-cli-win32-rc5", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for cli/win32 target CT-cli-win32-rc5 (dsh-0.2.2-rc.5); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real CLI Host lane for exact target CT-cli-win32-rc5 (dsh-0.2.2-rc.5)"]
     },
     {
       "id": "lane-ct-cli-linux-alpha4",
       "host": "cli",
       "platform": "linux",
-      "targets": [
-        "CT-cli-linux-alpha4"
-      ],
+      "targets": ["CT-cli-linux-alpha4"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-cli-linux-alpha4", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for cli/linux target CT-cli-linux-alpha4 (dsh-0.2.3-alpha.4); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real CLI Host lane for exact target CT-cli-linux-alpha4 (dsh-0.2.3-alpha.4)"]
     },
     {
       "id": "lane-ct-cli-darwin-supportmatrix",
       "host": "cli",
       "platform": "darwin",
-      "targets": [
-        "CT-cli-darwin-supportmatrix"
-      ],
+      "targets": ["CT-cli-darwin-supportmatrix"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-cli-darwin-supportmatrix", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for cli/darwin target CT-cli-darwin-supportmatrix (support-matrix); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real CLI Host lane for exact target CT-cli-darwin-supportmatrix (support-matrix requires DSH_CERT_DSH_MATRIX_ROOT with all 29 exact releases)"]
     },
     {
       "id": "lane-ct-cli-win32-supportmatrix",
       "host": "cli",
       "platform": "win32",
-      "targets": [
-        "CT-cli-win32-supportmatrix"
-      ],
+      "targets": ["CT-cli-win32-supportmatrix"],
       "requiresArtifact": true,
-      "command": [],
+      "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-cli-win32-supportmatrix", "--all-required", "--json"],
       "markers": [],
-      "blockedReason": "no executable real-Host certification lane is implemented for cli/win32 target CT-cli-win32-supportmatrix (support-matrix); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED"
+      "notes": ["real CLI Host lane for exact target CT-cli-win32-supportmatrix (support-matrix requires DSH_CERT_DSH_MATRIX_ROOT with all 29 exact releases)"]
     }
   ]
 }

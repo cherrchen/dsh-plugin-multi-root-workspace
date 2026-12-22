@@ -34,6 +34,10 @@
  */
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
+import {
+  deriveFilesCapabilitySurfaces,
+  filesCapabilityAvailable,
+} from '@dsh-plugin-multi-root-workspace/distribution/client'
 import type { RemoteFilesClient } from '../../remote-files-client.ts'
 import {
   validRemoteRelativePath,
@@ -182,20 +186,31 @@ export function createSshWorkspaceProvider(
     if (code !== undefined) return new RemoteError('gateway/internal', localize(code), {})
     return new RemoteError('gateway/internal', localize('connection-failed'), {})
   }
+  const capabilities = deriveFilesCapabilitySurfaces({
+    remote: client,
+    preview,
+    viewerCandidates: preview,
+    menu: typeof rowMenu === 'function' ? rowMenu : undefined,
+    menuOnlyRows: typeof rowMenu === 'function' ? true : undefined,
+    search: canSearch === true ? client.search : undefined,
+  })
   return {
     identity,
     treeRoot: REMOTE_TREE_ROOT,
     joinChild: (parent, name) => `${parent}/${name}`,
     retainHiddenLevels: false,
-    ...(preview === undefined ? {} : { preview }),
-    ...(rowMenu === undefined ? {} : { rowMenu, menuOnlyRows: true as const }),
+    ...(preview === undefined || !filesCapabilityAvailable(capabilities.open) ? {} : { preview }),
+    ...(rowMenu === undefined || !filesCapabilityAvailable(capabilities.menu) ? {} : {
+      rowMenu,
+      ...(capabilities.menuOnlyRows ? { menuOnlyRows: true as const } : {}),
+    }),
     // The search port exists only when the live endpoint advertised the
     // hint AND the client can speak it: same identity and authorization as
     // `list`, answers prefixed by the synthetic root for the shared pane,
     // and the same authorization-invalidation normalization — with the
     // localized `RemoteFilesError` message preserved for pane display,
     // never a raw wire error.
-    ...(canSearch === true && typeof client.search === 'function' ? {
+    ...(filesCapabilityAvailable(capabilities.search) && canSearch === true && typeof client.search === 'function' ? {
       search: async (request, signal) => {
         const ref: WorkspaceResourceRef = { root, relativePath: '' }
         try {

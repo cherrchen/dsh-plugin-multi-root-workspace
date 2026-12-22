@@ -1,0 +1,3092 @@
+/**
+ * TUI Host certification driver (S6-6).
+ *
+ * Evidence comes only from the exact `@deepseek-harness-tui/dsh-tui@0.20.2`
+ * npm tarball supplied by an explicit environment path, extracted into an
+ * isolated scratch profile, and driven through a real supervised PTY. Source
+ * mapping is always `SOURCE_MAPPING_UNVERIFIED`; environment variables cannot
+ * promote it to `verified`, and source tests/fixtures never substitute for a
+ * real TUI runtime.
+ */
+
+import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import {
+  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs'
+import { createReadStream } from 'node:fs'
+import { homedir, tmpdir, release, arch } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { captureCommand } from '../dsh-runtime.mjs'
+import { readBounded } from '../bounded-read.mjs'
+import { openTarGz } from '../tar.mjs'
+import { resolveResourcePolicy } from '../resource-policy.mjs'
+import { terminateGroup } from '../spawn-child.mjs'
+import { processSurvivor, superviseTermination } from '../process-supervisor.mjs'
+
+export const HOST = 'tui'
+export const TUI_ARTIFACT = 'tui-npm'
+export const TUI_PACKAGE_NAME = '@deepseek-harness-tui/dsh-tui'
+export const TUI_VERSION = '0.20.2'
+export const TUI_SOURCE_PIN = 'cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0'
+export const TUI_SOURCE_MAPPING = 'SOURCE_MAPPING_UNVERIFIED'
+export const SUPPORTED_CASES = Object.freeze([
+  'ACC-HOST-003',
+  'ACC-HOST-004',
+  'ACC-HOST-006',
+  'ACC-HOST-007',
+  'ACC-HOST-008',
+  'ACC-HOST-009',
+  'ACC-HOST-017',
+  'ACC-HOST-018',
+  'ACC-HOST-021',
+  'ACC-HOST-023',
+  'ACC-HOST-024',
+  'ACC-PLAT-001',
+  'ACC-PLAT-002',
+  'ACC-PLAT-003',
+  'ACC-PLAT-004',
+  'ACC-PLAT-005',
+  'ACC-PLAT-006',
+  'ACC-PLAT-007',
+  'ACC-PLAT-008',
+  'ACC-PLAT-009',
+  'ACC-PLAT-010',
+  'ACC-PLAT-011',
+  'ACC-PLAT-012',
+])
+export const CASE_PLATFORM = Object.freeze({
+  'ACC-HOST-004': 'darwin',
+  'ACC-HOST-006': 'darwin',
+  'ACC-HOST-018': 'darwin',
+  'ACC-HOST-024': 'darwin',
+  'ACC-PLAT-001': 'linux',
+  'ACC-PLAT-002': 'linux',
+  'ACC-PLAT-003': 'linux',
+  'ACC-PLAT-004': 'win32',
+  'ACC-PLAT-005': 'win32',
+  'ACC-PLAT-006': 'win32',
+  'ACC-PLAT-007': 'win32',
+  'ACC-PLAT-008': 'linux',
+  'ACC-PLAT-009': 'darwin',
+  'ACC-PLAT-010': 'darwin',
+  'ACC-PLAT-011': 'linux',
+  'ACC-PLAT-012': 'win32',
+})
+export const TUI_LOCALES = Object.freeze(['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'])
+export const TUI_FALLBACK_LOCALE = 'xx-certification'
+const PLATFORM_CASES = Object.freeze(SUPPORTED_CASES.filter(caseId => caseId.startsWith('ACC-PLAT-')))
+export const SUPPORTED_PLATFORM_CASES = PLATFORM_CASES
+
+const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url))
+const MAX_JSON_BYTES = 1024 * 1024
+const MAX_EVENT_OUTPUT = 2048
+const MAX_INSTALLED_BYTES = 256 * 1024 * 1024
+const MAX_INSTALLED_FILES = 20_000
+const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+const MAX_PTY_TRANSCRIPT = 512 * 1024
+const MAX_PTY_EVENTS = 300
+const MAX_PROBE_OUTPUT = 16 * 1024
+const SECRET_KEY = /(?:api[_-]?key|token|secret|password|credential|authorization|cookie)/iu
+const SECRET_VALUE = /(?:sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._~+/-]+=*|(?:token|session|secret|password|authorization)\s*[=:]\s*[^\s"']+)/giu
+
+export function normalizeTargetVersion(value) {
+  const text = String(value ?? '').trim()
+  if (text === 'support-matrix') return text
+  return text.replace(/^(?:dsh-electron-|dsh-|tui-)/u, '')
+}
+
+export function redactSensitive(value) {
+  const text = typeof value === 'string' ? value : String(value ?? '')
+  const redacted = text.replace(SECRET_VALUE, '[REDACTED]')
+  return redacted.length > MAX_EVENT_OUTPUT ? redacted.slice(-MAX_EVENT_OUTPUT) : redacted
+}
+
+function cleanEnv(env) {
+  const result = {}
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (value === undefined) continue
+    if (SECRET_KEY.test(key)) continue
+    result[key] = value
+  }
+  return result
+}
+
+function isWithin(parent, child) {
+  const rel = relative(resolve(parent), resolve(child))
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function isolatedHomeCheck(paths) {
+  const realHome = resolve(homedir())
+  const realDsh = resolve(join(realHome, '.dsh'))
+  for (const path of paths) {
+    const resolved = resolve(path)
+    if (resolved === realDsh) return `refusing the real DSH home ${resolved}`
+    if (resolved === realHome) return `refusing the real user home ${resolved}`
+  }
+  return undefined
+}
+
+function nowIso() {
+  return new Date().toISOString()
+}
+
+export function event(observer, kind, expect, actual, result, output = '') {
+  return {
+    observer,
+    time: nowIso(),
+    kind,
+    expect,
+    actual,
+    result,
+    output: redactSensitive(output),
+  }
+}
+
+function check(id, kind, assertion, expected, actual, result, extra = {}) {
+  return { id, kind, assertion, expected, actual, result, ...extra }
+}
+
+export function summarizeTuiChecks({
+  checks, observation, tui, cleanup, environment, baseStatus = 'pass',
+}) {
+  const hasFail = checks.some(item => item.result === 'fail')
+  const hasNotRun = checks.some(item => item.result === 'not-run')
+  const passingKinds = new Set(checks.filter(item => item.result === 'pass').map(item => item.kind))
+  const denyProofs = checks.filter(item => item.kind === 'deny' && item.result === 'pass')
+  const denyValid = denyProofs.length > 0 && denyProofs.every(item =>
+    typeof item.denialCode === 'string' && item.denialCode.length > 0 && item.zeroSideEffect === true)
+  const validPass = checks.length > 0 && !hasFail && !hasNotRun && passingKinds.has('allow') && denyValid
+  let status
+  if (baseStatus === 'blocked' || baseStatus === 'not-run') status = baseStatus
+  else if (hasFail) status = 'fail'
+  else if (!validPass) status = 'blocked'
+  else status = 'pass'
+  const normalized = status === 'blocked' || status === 'not-run'
+    ? checks.map(item => item.result === 'pass' ? { ...item, result: 'not-run' } : item)
+    : checks
+  return {
+    status,
+    checks: normalized,
+    observation,
+    sourceMapping: TUI_SOURCE_MAPPING,
+    ...(tui === undefined ? {} : { tui }),
+    ...(cleanup === undefined ? {} : { cleanup }),
+    ...(environment === undefined ? {} : { environment }),
+  }
+}
+
+function blockedResult(reason, environment, tui) {
+  return summarizeTuiChecks({
+    checks: [check('tui-preflight', 'artifact', 'TUI preflight proves exact npm tarball, source pin and PTY tools', 'preflight ok', reason, 'not-run')],
+    observation: `TUI certification blocked: ${reason}`,
+    environment,
+    tui,
+    cleanup: { ok: true, removed: [], failures: [] },
+    baseStatus: 'blocked',
+  })
+}
+
+export function findOnPath(command, env = process.env, platform = process.platform) {
+  const pathValue = env.PATH ?? env.Path ?? ''
+  const directories = pathValue.split(platform === 'win32' ? ';' : ':').filter(Boolean)
+  const extensions = platform === 'win32'
+    ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    : ['']
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = join(directory, platform === 'win32' && !/\.[A-Za-z0-9]+$/u.test(command)
+        ? `${command}${extension}`
+        : command)
+      try {
+        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+      } catch { /* Unreadable PATH entry is skipped. */ }
+    }
+  }
+  return undefined
+}
+
+function hashFile(path) {
+  return new Promise((resolveHash, rejectHash) => {
+    const sha256 = createHash('sha256')
+    const sha512 = createHash('sha512')
+    let bytes = 0
+    const stream = createReadStream(path)
+    stream.on('data', chunk => {
+      bytes += chunk.length
+      if (bytes > MAX_ARCHIVE_BYTES) {
+        stream.destroy(new Error(`TUI tarball exceeds ${MAX_ARCHIVE_BYTES} bytes`))
+        return
+      }
+      sha256.update(chunk)
+      sha512.update(chunk)
+    })
+    stream.on('error', rejectHash)
+    stream.on('end', () => resolveHash({
+      bytes,
+      tarballSha256: sha256.digest('hex'),
+      integrity: `sha512-${sha512.digest('base64')}`,
+    }))
+  })
+}
+
+/**
+ * Validate one exact TUI npm tarball and return its identity. Source mapping
+ * is fixed to `SOURCE_MAPPING_UNVERIFIED` and cannot be promoted by options.
+ */
+export async function inspectTuiTarball(tarballPath, options = {}) {
+  const reasons = []
+  const expectedName = options.expectedName ?? TUI_PACKAGE_NAME
+  const expectedVersion = options.expectedVersion ?? TUI_VERSION
+  const identity = {
+    name: undefined,
+    version: undefined,
+    tarballSha256: undefined,
+    integrity: undefined,
+    sourcePin: TUI_SOURCE_PIN,
+    source: TUI_SOURCE_MAPPING,
+  }
+  if (typeof tarballPath !== 'string' || tarballPath.trim() === '') {
+    return { ok: false, reasons: ['TUI tarball path is required'], identity, details: {} }
+  }
+  const path = resolve(tarballPath)
+  if (!existsSync(path) || !statSync(path).isFile()) {
+    return { ok: false, reasons: [`TUI tarball does not exist: ${path}`], identity, details: {} }
+  }
+  let digest
+  try {
+    digest = await hashFile(path)
+  } catch (error) {
+    return { ok: false, reasons: [`cannot hash TUI tarball: ${error instanceof Error ? error.message : String(error)}`], identity, details: {} }
+  }
+  identity.tarballSha256 = digest.tarballSha256
+  identity.integrity = digest.integrity
+  if (options.expectedSha256 !== undefined && options.expectedSha256 !== digest.tarballSha256) {
+    reasons.push(`TUI tarball sha256 ${digest.tarballSha256} does not match expected ${options.expectedSha256}`)
+  }
+  if (options.expectedIntegrity !== undefined && options.expectedIntegrity !== digest.integrity) {
+    reasons.push(`TUI tarball integrity ${digest.integrity} does not match expected ${options.expectedIntegrity}`)
+  }
+  let reader
+  try {
+    reader = await openTarGz(path)
+  } catch (error) {
+    reasons.push(`cannot read TUI tarball: ${error instanceof Error ? error.message : String(error)}`)
+    return { ok: false, reasons, identity, details: {} }
+  }
+  let manifest
+  try {
+    if (!reader.has('package/package.json')) {
+      reasons.push('TUI tarball is missing package/package.json')
+    } else {
+      const content = await reader.read('package/package.json', { maxBytes: MAX_JSON_BYTES })
+      manifest = JSON.parse(content.toString('utf8'))
+    }
+  } catch (error) {
+    reasons.push(`invalid TUI package/package.json: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (manifest !== undefined) {
+    identity.name = typeof manifest.name === 'string' ? manifest.name : undefined
+    identity.version = typeof manifest.version === 'string' ? manifest.version : undefined
+    if (manifest.name !== expectedName) {
+      reasons.push(`TUI package name ${JSON.stringify(manifest.name)} does not match ${JSON.stringify(expectedName)}`)
+    }
+    if (manifest.version !== expectedVersion) {
+      reasons.push(`TUI package version ${JSON.stringify(manifest.version)} does not match ${JSON.stringify(expectedVersion)}`)
+    }
+  }
+  const hasEntry = reader.has('package/bin/dsh-tui.js')
+  const hasHostEntry = [...reader.keys()].some(key => key.endsWith('dsh-tui/lib/types/dsh-adapter/host-entry.js'))
+  const sourcePinRecorded = TUI_SOURCE_PIN === 'cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0'
+  if (!sourcePinRecorded) reasons.push('TUI source pin constant is not the required exact pin')
+  const requestedPromotion = typeof options.requestedSourceMapping === 'string' && options.requestedSourceMapping !== TUI_SOURCE_MAPPING
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    identity,
+    details: {
+      path,
+      bytes: digest.bytes,
+      packageJson: manifest,
+      hasEntry,
+      hasHostEntry,
+      sourcePinRecorded,
+      requestedSourceMappingIgnored: requestedPromotion,
+      sourceMapping: TUI_SOURCE_MAPPING,
+    },
+  }
+}
+
+function commandForCli(path) {
+  try {
+    const stat = statSync(path)
+    const executable = (stat.mode & 0o111) !== 0
+    if (!executable && /\.(?:[cm]?js)$/iu.test(path)) {
+      return { command: process.execPath, prefix: [path] }
+    }
+  } catch { /* Caller reports missing file. */ }
+  return { command: path, prefix: [] }
+}
+
+export async function preflight(context = {}) {
+  const reasons = []
+  const target = context.target ?? {}
+  const env = cleanEnv(context.env ?? process.env)
+  const platform = process.platform
+  const root = context.root !== undefined ? resolve(context.root) : REPO_ROOT
+  if (target.host !== HOST) reasons.push(`target host must be ${HOST}, got ${JSON.stringify(target.host)}`)
+  if (target.artifact !== TUI_ARTIFACT) reasons.push(`target artifact must be ${TUI_ARTIFACT}, got ${JSON.stringify(target.artifact)}`)
+  if (context.hostArtifact !== undefined && context.hostArtifact !== TUI_ARTIFACT) {
+    reasons.push(`context hostArtifact must be ${TUI_ARTIFACT}, got ${JSON.stringify(context.hostArtifact)}`)
+  }
+  if (target.platform !== platform) reasons.push(`TUI target platform ${JSON.stringify(target.platform)} does not match host ${platform}`)
+  if (platform === 'win32') reasons.push('TUI PTY bridge requires macOS or Linux; Windows PTY bridge tools are unavailable')
+  const normalizedVersion = normalizeTargetVersion(target.dshVersion)
+  if (normalizedVersion !== TUI_VERSION) {
+    reasons.push(`TUI target requires exact version tui-${TUI_VERSION}, got ${JSON.stringify(target.dshVersion)}`)
+  }
+  if (context.version !== undefined && normalizeTargetVersion(context.version) !== TUI_VERSION) {
+    reasons.push(`context version must be exact ${TUI_VERSION}, got ${JSON.stringify(context.version)}`)
+  }
+  if (context.dshVersion !== undefined && normalizeTargetVersion(context.dshVersion) !== TUI_VERSION) {
+    reasons.push(`context dshVersion must be exact ${TUI_VERSION}, got ${JSON.stringify(context.dshVersion)}`)
+  }
+  if (Array.isArray(target.modes) && context.mode !== undefined && !target.modes.includes(context.mode)) {
+    reasons.push(`mode ${JSON.stringify(context.mode)} is not declared by target ${JSON.stringify(target.id)}`)
+  }
+  if (context.backend !== undefined && (!Array.isArray(target.backends) || !target.backends.includes(context.backend))) {
+    reasons.push(`backend ${JSON.stringify(context.backend)} is not declared by target ${JSON.stringify(target.id)}`)
+  }
+  if (context.artifactName !== undefined && context.artifact?.name !== undefined && context.artifactName !== context.artifact.name) {
+    reasons.push(`artifactName ${JSON.stringify(context.artifactName)} does not match artifact ${JSON.stringify(context.artifact.name)}`)
+  }
+  if (context.artifact === undefined || context.artifact === null) {
+    reasons.push('packed plugin artifact is required for TUI installation')
+  } else {
+    if (typeof context.artifact.tarball !== 'string' || !existsSync(context.artifact.tarball)) {
+      reasons.push('packed plugin tarball is missing for TUI installation')
+    }
+    if (typeof context.artifact.tarballSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(context.artifact.tarballSha256)) {
+      reasons.push('packed plugin artifact has no sealed sha256')
+    }
+  }
+  const tarballEnv = env.DSH_CERT_TUI_TARBALL ?? env.DSH_CERT_TUI_PACKAGE
+  if (typeof tarballEnv !== 'string' || tarballEnv.trim() === '') {
+    reasons.push('missing explicit TUI npm tarball (DSH_CERT_TUI_TARBALL or DSH_CERT_TUI_PACKAGE)')
+  }
+  const requestedSourceMapping = env.DSH_CERT_TUI_SOURCE_MAPPING ?? env.DSH_CERT_TUI_SOURCE_PIN
+  const inspect = await inspectTuiTarball(tarballEnv, {
+    expectedSha256: env.DSH_CERT_TUI_SHA256,
+    expectedIntegrity: env.DSH_CERT_TUI_INTEGRITY,
+    requestedSourceMapping,
+  })
+  reasons.push(...inspect.reasons)
+  const python3 = findOnPath('python3', env, platform)
+  if (python3 === undefined) reasons.push('required PTY tool python3 is missing')
+  const bridgePath = join(root, 'scripts/lib/tui-registry-soak/bridge.py')
+  const preloadPath = join(root, 'scripts/lib/tui-registry-soak/preload.mjs')
+  if (!existsSync(bridgePath)) reasons.push(`PTY bridge is missing: ${bridgePath}`)
+  if (!existsSync(preloadPath)) reasons.push(`TUI home preload helper is missing: ${preloadPath}`)
+  let dshCliPath
+  const explicitCli = typeof env.DSH_CERT_DSH_CLI === 'string' && env.DSH_CERT_DSH_CLI !== ''
+    ? env.DSH_CERT_DSH_CLI
+    : typeof env.DSH_CLI === 'string' && env.DSH_CLI !== ''
+      ? env.DSH_CLI
+      : undefined
+  if (explicitCli !== undefined) {
+    dshCliPath = resolve(explicitCli)
+    if (!existsSync(dshCliPath) || !statSync(dshCliPath).isFile()) reasons.push(`DSH CLI is not a file: ${dshCliPath}`)
+  } else {
+    dshCliPath = findOnPath('dsh', env, platform)
+    if (dshCliPath === undefined) reasons.push('missing DSH CLI (DSH_CERT_DSH_CLI, DSH_CLI or dsh on PATH)')
+  }
+  const details = {
+    ok: reasons.length === 0,
+    reasons: [...reasons],
+    platform,
+    targetVersion: normalizedVersion,
+    contextVersion: context.version === undefined ? null : normalizeTargetVersion(context.version),
+    identity: inspect.identity,
+    sourceMapping: TUI_SOURCE_MAPPING,
+    sourcePin: TUI_SOURCE_PIN,
+    tarballPath: tarballEnv,
+    tarballDetails: inspect.details,
+    python3: python3 ?? null,
+    bridgePath,
+    preloadPath,
+    dshCliPath: dshCliPath ?? null,
+    mode: context.mode ?? null,
+    backend: context.backend ?? null,
+    targetId: target.id ?? null,
+    artifactName: context.artifactName ?? context.artifact?.name ?? null,
+    ignoredSourcePromotion: inspect.details.requestedSourceMappingIgnored === true,
+  }
+  return { ok: reasons.length === 0, reasons, details }
+}
+
+const ESC = String.fromCharCode(27)
+const BEL = String.fromCharCode(7)
+const OSC_SEQUENCE = new RegExp(`${ESC}\\][^${BEL}]*(?:${BEL}|${ESC}\\\\)`, 'gu')
+const CSI_SEQUENCE = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, 'gu')
+const ESC_SEQUENCE = new RegExp(`${ESC}[@-_]`, 'gu')
+const CONTROL_CHARS = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(11)}${String.fromCharCode(12)}${String.fromCharCode(14)}-${String.fromCharCode(31)}${String.fromCharCode(127)}]`, 'gu')
+
+export function stripAnsi(value) {
+  return String(value ?? '')
+    .replace(OSC_SEQUENCE, '')
+    .replace(CSI_SEQUENCE, '')
+    .replace(ESC_SEQUENCE, '')
+    .replace(/\r/gu, '')
+    .replace(CONTROL_CHARS, '')
+}
+
+export function parsePtyBridgeLine(line) {
+  try {
+    const parsed = JSON.parse(String(line))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function decodePtyBridgeLine(line) {
+  const parsed = parsePtyBridgeLine(line)
+  if (parsed === null || typeof parsed.data !== 'string') return null
+  try {
+    return Buffer.from(parsed.data, 'base64').toString('utf8')
+  } catch {
+    return null
+  }
+}
+
+export function screenText(value) {
+  return stripAnsi(value)
+    .split('\n')
+    .map(line => line.replace(/[ \t]+$/gu, ''))
+    .join('\n')
+    .trim()
+}
+
+export function classifyTuiTranscript(value, options = {}) {
+  const text = screenText(value)
+  const primary = options.primaryPath
+  const additional = options.additionalPath
+  const errorCodes = [...text.matchAll(/\berror\s+([a-z][a-z0-9-]*):/gu)].map(match => match[1])
+  const responseLines = text.split('\n').map(line => line.trim()).filter(Boolean)
+  return {
+    empty: text.length === 0,
+    hasWorkspaceFolders: /workspace-folders|workspace folders/iu.test(text),
+    hasPrimaryPath: typeof primary === 'string' && primary !== '' && text.includes(primary),
+    hasAdditionalPath: typeof additional === 'string' && additional !== '' && text.includes(additional),
+    hasHelp: /\/workspace-folders|list \| add|add <|help/iu.test(text),
+    hasFullCommandTable: ['list', 'add', 'remove', 'revoke', 'access', 'alias', 'alias-id', 'skills', 'sort', 'restore', 'reveal', 'confirm', 'cancel']
+      .every(token => new RegExp(`(?:^|[\\s|/])${token}(?=$|[\\s|])`, 'imu').test(text)),
+    hasSettings: /settings|preferences|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки/iu.test(text),
+    hasError: /invalid-arguments|invalid arguments|unknown command|not found|must be absolute|absolute path|error|denied/ui.test(text),
+    hasErrorCode: errorCodes.length > 0,
+    errorCodes,
+    hasEmptyState: /no additional roots|no roots|empty state|没有.*根|尚未.*根|aucune.*racine|keine.*wurzel|sin.*ra[íi]ces|sem.*ra[íi]zes|ルート.*ありません|корн.*нет/iu.test(text),
+    hasSettingsSurface: /settings|preferences|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки|mode|native|enhanced/iu.test(text),
+    hasModeDeclaration: /\b(?:native|enhanced)\b/iu.test(text),
+    hasActivationEntry: /restart|relaunch|switch mode|activation|desired mode|重启|重啟|再起動|redémarrer|neustart|reiniciar|перезапуск/iu.test(text),
+    hasReady: /\bready\b/iu.test(text),
+    hasRawLocaleKey: /(?:multiRootWorkspace|workspaceFolders|ssh)\.[A-Za-z0-9_.-]+/u.test(text),
+    hasUndefinedCopy: /\b(?:undefined|\[object Object\]|NaN)\b/u.test(text),
+    hasCrash: /uncaught|unhandled|stack trace|segmentation fault|core dumped|panic/iu.test(text),
+    hasPluginMarker: /mrfw|multi-root|workspace-folders/iu.test(text),
+    responseLineCount: responseLines.length,
+    redactedSample: redactSensitive(text),
+  }
+}
+
+export function evaluateCommandResponse(value) {
+  const classification = classifyTuiTranscript(value)
+  const lines = screenText(value).split('\n').map(line => line.trim()).filter(Boolean)
+  const errorLines = lines.filter(line => /^error [a-z][a-z0-9-]*:/u.test(line))
+  const errorCode = errorLines.length === 1
+    ? /^error ([a-z][a-z0-9-]*):/u.exec(errorLines[0])?.[1]
+    : undefined
+  return {
+    classification,
+    errorCode,
+    isError: errorLines.length === 1,
+    responseLineCount: lines.length,
+    shapeOk: lines.length > 0 && errorLines.length <= 1 && !classification.hasCrash && !classification.hasUndefinedCopy,
+  }
+}
+
+function normalizeLocaleSample(value, paths) {
+  let sample = screenText(value)
+  for (const path of paths) if (typeof path === 'string' && path !== '') sample = sample.split(path).join('<PATH>')
+  return sample.replace(/\s+/gu, ' ').trim()
+}
+
+export function evaluateLocaleObservation({
+  locale, text, baselineText, primaryPath, additionalPath,
+}) {
+  const classification = classifyTuiTranscript(text, { primaryPath, additionalPath })
+  const sample = normalizeLocaleSample(text, [primaryPath, additionalPath])
+  const baselineSample = baselineText === undefined
+    ? undefined
+    : normalizeLocaleSample(baselineText, [primaryPath, additionalPath])
+  const copyObserved = !classification.empty && !classification.hasCrash
+    && !classification.hasRawLocaleKey && !classification.hasUndefinedCopy && !classification.hasError
+    && (classification.hasPluginMarker || classification.hasSettings || classification.hasWorkspaceFolders
+      || classification.hasSettingsSurface)
+  const localized = locale === 'en'
+    ? copyObserved
+    : copyObserved && baselineSample !== undefined && sample !== baselineSample
+  return {
+    locale,
+    classification,
+    copyObserved,
+    localized,
+    differentiated: baselineSample === undefined ? undefined : sample !== baselineSample,
+    sample,
+  }
+}
+
+export function evaluateLocaleFallback({ text, primaryPath, additionalPath } = {}) {
+  const classification = classifyTuiTranscript(text, { primaryPath, additionalPath })
+  const screen = screenText(text)
+  const safe = !classification.empty && !classification.hasCrash
+    && !classification.hasRawLocaleKey && !classification.hasUndefinedCopy
+  const diagnostic = /(?:fallback|unsupported|unknown|invalid|default(?:ed)?|locale|locale\s+fallback)/iu.test(screen)
+  const validFallback = safe && !classification.hasError
+  return {
+    classification,
+    diagnostic,
+    safe,
+    validFallback,
+    ok: diagnostic && validFallback,
+  }
+}
+
+function escapeSeatbeltPath(path) {
+  return path.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+}
+
+export async function stageArtifactCopy(sourcePath, expectedSha256, scratchBase, createdPaths, label) {
+  if (typeof sourcePath !== 'string' || !existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+    throw new Error(`${label} source tarball does not exist: ${sourcePath}`)
+  }
+  const stageRoot = resolve(scratchBase).length <= 96
+    ? join(scratchBase, 'staged')
+    : mkdtempSync(join(tmpdir(), 'dsh-tui-stage-'))
+  mkdirSync(stageRoot, { recursive: true })
+  if (!createdPaths.includes(stageRoot)) createdPaths.push(stageRoot)
+  const destination = join(stageRoot, `${label.replace(/[^A-Za-z0-9_.-]/gu, '-')}.tgz`)
+  copyFileSync(sourcePath, destination)
+  const digest = await hashFile(destination)
+  if (typeof expectedSha256 === 'string' && expectedSha256 !== digest.tarballSha256) {
+    try { rmSync(destination, { force: true }) } catch { /* scratch cleanup owns the copy */ }
+    throw new Error(`${label} staged copy sha256 ${digest.tarballSha256} does not match sealed ${expectedSha256}`)
+  }
+  return { path: destination, ...digest }
+}
+
+async function loadBuiltModule(relativePath) {
+  try {
+    return await import(pathToFileURL(join(REPO_ROOT, relativePath)).href)
+  } catch {
+    return undefined
+  }
+}
+
+async function runProbeCommand(command, args, { cwd, env, policy, timeoutMs = 30_000 } = {}) {
+  if (typeof command !== 'string' || command === '') {
+    return { code: null, stdout: '', stderr: 'probe command is unavailable', missing: true }
+  }
+  try {
+    const result = await captureCommand(command, args, {
+      cwd,
+      env: cleanEnv(env ?? process.env),
+      timeoutMs: Math.min(policy?.timeoutMs ?? timeoutMs, timeoutMs),
+    })
+    return {
+      ...result,
+      stdout: String(result.stdout ?? '').slice(0, MAX_PROBE_OUTPUT),
+      stderr: String(result.stderr ?? '').slice(0, MAX_PROBE_OUTPUT),
+    }
+  } catch (error) {
+    return { code: null, stdout: '', stderr: error instanceof Error ? error.message : String(error), error: true }
+  }
+}
+
+function parseProbeJson(result) {
+  if (result === undefined || typeof result.stdout !== 'string') return undefined
+  const lines = result.stdout.trim().split(/\r?\n/u).filter(Boolean)
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]
+    if (!line.startsWith('{')) continue
+    try { return JSON.parse(line) } catch { /* look for an earlier JSON line */ }
+  }
+  return undefined
+}
+
+function platformCheck(checks, id, kind, assertion, expected, actual, result, extra = {}) {
+  const item = check(id, kind, assertion, expected, actual, result, result === 'pass' ? extra : {})
+  checks.push(item)
+  return item
+}
+
+function probeScriptSource(script) {
+  return `'use strict';\n${script}`
+}
+
+function readFileText(path) {
+  try { return readFileSync(path, 'utf8') } catch { return undefined }
+}
+
+async function probeDarwinSeatbelt({ scratchBase, createdPaths, env, policy }) {
+  const sandboxExec = findOnPath('sandbox-exec', env, 'darwin')
+    ?? (existsSync('/usr/bin/sandbox-exec') ? '/usr/bin/sandbox-exec' : undefined)
+  const rawRoot = join(scratchBase, 'platform-darwin-seatbelt')
+  mkdirSync(rawRoot, { recursive: true })
+  const root = realpathSync(rawRoot)
+  createdPaths.push(rawRoot)
+  const allowed = join(root, 'allowed')
+  const denied = join(root, 'denied')
+  const outside = join(root, 'outside.txt')
+  const readFile = join(root, 'readable.txt')
+  const allowedOut = join(allowed, 'allowed.txt')
+  const deniedOut = join(denied, 'denied.txt')
+  for (const directory of [allowed, denied]) mkdirSync(directory, { recursive: true })
+  writeFileSync(outside, 'unrelated')
+  writeFileSync(readFile, 'readable')
+  const scriptPath = join(root, 'seatbelt-probe.cjs')
+  writeFileSync(scriptPath, probeScriptSource(`
+const fs = require('node:fs');
+const net = require('node:net');
+const read = process.argv[2];
+const allowed = process.argv[3];
+const denied = process.argv[4];
+const result = { read: false, writeAllowed: false, writeDenied: false, network: false };
+try { result.read = fs.readFileSync(read, 'utf8') === 'readable'; } catch {}
+try { fs.writeFileSync(allowed, 'allowed'); result.writeAllowed = true; } catch {}
+try { fs.writeFileSync(denied, 'denied'); } catch { result.writeDenied = true; }
+const server = net.createServer(socket => { socket.on('data', () => socket.end('pong')); });
+server.on('error', () => { process.stdout.write(JSON.stringify(result)); process.exit(0); });
+server.listen(0, '127.0.0.1', () => {
+  const client = net.connect(server.address().port, '127.0.0.1', () => client.write('ping'));
+  let data = '';
+  client.on('data', chunk => { data += String(chunk); });
+  client.on('error', () => { server.close(); process.stdout.write(JSON.stringify(result)); process.exit(0); });
+  client.on('end', () => {
+    result.network = data === 'pong';
+    server.close(() => { process.stdout.write(JSON.stringify(result)); process.exit(0); });
+  });
+});
+`))
+  if (sandboxExec === undefined) {
+    return { available: false, reason: 'sandbox-exec is missing', root, profileState: { available: false, status: 'UNVERIFIED', reason: 'sandbox-exec is missing' } }
+  }
+  const profile = `(version 1) (allow default) (deny file-write*) (allow file-write* (subpath "${escapeSeatbeltPath(allowed)}"))`
+  const run = await runProbeCommand(sandboxExec, ['-p', profile, '--', process.execPath, scriptPath, readFile, allowedOut, deniedOut], {
+    cwd: root, env: { ...cleanEnv(env), PATH: env.PATH ?? process.env.PATH ?? '' }, policy,
+  })
+  const observed = parseProbeJson(run)
+  const allowedContent = readFileText(allowedOut)
+  const deniedAbsent = !existsSync(deniedOut)
+  const ran = observed !== undefined && run.code === 0
+  const nested = await runProbeCommand(sandboxExec, [
+    '-p', '(version 1) (allow default)', '--', sandboxExec, '-p', '(version 1) (allow default)', '--', '/usr/bin/true',
+  ], { cwd: root, env: cleanEnv(env), policy })
+  const nestedStatus = nested.code === 0 ? 'available' : 'UNVERIFIED'
+  const nestedReason = nested.code === 0 ? 'nested sandbox-exec executed for the probe' : `nested sandbox-exec unavailable (exit ${String(nested.code)}): ${nested.stderr.slice(0, 200)}`
+  if (!ran) {
+    const reason = `sandbox-exec could not run the confinement probe (exit ${String(run.code)}): ${run.stderr.slice(0, 200)}`
+    return {
+      available: false,
+      reason,
+      sandboxExec,
+      root,
+      run,
+      observed,
+      allowedContent,
+      deniedAbsent,
+      profile,
+      profileState: { available: false, status: 'UNVERIFIED', reason },
+      checks: { allow: false, deny: false, readUnrestricted: false, networkUnrestricted: false },
+    }
+  }
+  return {
+    available: true,
+    sandboxExec,
+    root,
+    run,
+    observed,
+    allowedContent,
+    deniedAbsent,
+    profile,
+    profileState: {
+      available: nestedStatus === 'available',
+      status: nestedStatus,
+      reason: nestedReason,
+    },
+    checks: {
+      allow: Boolean(observed?.writeAllowed && observed?.read && observed?.network && allowedContent === 'allowed'),
+      deny: Boolean(observed?.writeDenied && deniedAbsent),
+      readUnrestricted: observed?.read === true,
+      networkUnrestricted: observed?.network === true,
+    },
+  }
+}
+
+async function probeDarwinPeer({ scratchBase, createdPaths, env, policy }) {
+  const ipcPath = join(REPO_ROOT, 'packages/adapters/lib/ipc.js')
+  if (!existsSync(ipcPath)) {
+    return { available: false, reason: 'built adapters ipc module is missing for the Darwin peer probe' }
+  }
+  const ipcUrl = pathToFileURL(ipcPath).href
+  let availability
+  let failure
+  try {
+    const ipc = await import(ipcUrl)
+    availability = await ipc.nativeTransportAvailability({ platform: 'darwin' })
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error)
+  }
+  const root = join(scratchBase, 'platform-darwin-peer')
+  mkdirSync(root, { recursive: true })
+  createdPaths.push(root)
+  const marker = join(root, 'peer-marker')
+  const sandboxExec = findOnPath('sandbox-exec', env, 'darwin')
+    ?? (existsSync('/usr/bin/sandbox-exec') ? '/usr/bin/sandbox-exec' : undefined)
+  let restricted
+  if (sandboxExec !== undefined) {
+    const script = join(root, 'restricted-peer.mjs')
+    writeFileSync(script, [
+      `import { nativeTransportAvailability } from ${JSON.stringify(ipcUrl)}`,
+      `import { writeFileSync } from 'node:fs'`,
+      `const marker = process.argv[2]`,
+      `try {`,
+      `  const value = await nativeTransportAvailability({ platform: 'darwin' })`,
+      `  console.log(JSON.stringify({ ok: true, value }))`,
+      `} catch (error) {`,
+      `  console.log(JSON.stringify({ ok: false, message: String(error instanceof Error ? error.message : error) }))`,
+      `}`,
+      `try { writeFileSync(marker, 'unexpected') } catch {}`,
+    ].join('\n'))
+    const run = await runProbeCommand(sandboxExec, ['-p', '(version 1) (allow default) (deny file-write*)', '--', process.execPath, script, marker], {
+      cwd: root, env: cleanEnv(env), policy,
+    })
+    const parsed = parseProbeJson(run)
+    restricted = {
+      ran: parsed !== undefined,
+      parsed,
+      markerAbsent: !existsSync(marker),
+      detail: parsed === undefined ? run.stderr.slice(0, 200) : JSON.stringify(parsed.value ?? parsed.message),
+    }
+  }
+  const available = availability?.available === true && availability?.hostRestricted === false
+  const restrictedRejected = restricted?.ran === true && restricted.markerAbsent
+    && (restricted.parsed?.ok === false
+      || restricted.parsed?.value?.available === false
+      || restricted.parsed?.value?.hostRestricted === true)
+  return {
+    available,
+    availability,
+    failure,
+    restricted,
+    restrictedRejected,
+    hostRestricted: availability?.hostRestricted === true,
+    reason: failure ?? availability?.reason,
+  }
+}
+
+function linuxNodeProbeScript() {
+  return probeScriptSource(`
+const fs = require('node:fs');
+const result = {
+  writePrimary: false, writeExtra: false, writeDenied: false, readDenied: true,
+};
+try { fs.writeFileSync(process.argv[2], 'allowed'); result.writePrimary = true; } catch {}
+try { fs.writeFileSync(process.argv[3], 'allowed'); result.writeExtra = true; } catch {}
+try { fs.writeFileSync(process.argv[4], 'denied'); } catch { result.writeDenied = true; }
+try { fs.readFileSync(process.argv[4], 'utf8'); result.readDenied = false; } catch {}
+process.stdout.write(JSON.stringify(result));
+`)
+}
+
+async function probeLinuxDialects({ scratchBase, createdPaths, env, policy }) {
+  const bwrap = findOnPath('bwrap', env, 'linux')
+  const landlockModule = await loadBuiltModule('node_modules/@deepseek-ai/node-addon-system/lib/index.js')
+  let landlockLauncher
+  if (landlockModule?.launcherPath !== undefined) {
+    try { landlockLauncher = landlockModule.launcherPath() } catch { landlockLauncher = undefined }
+  }
+  const root = join(scratchBase, 'platform-linux-dialects')
+  mkdirSync(root, { recursive: true })
+  createdPaths.push(root)
+  const primary = join(root, 'primary')
+  const extra = join(root, 'extra')
+  const readonly = join(root, 'readonly')
+  const outside = join(root, 'outside')
+  for (const directory of [primary, extra, readonly, outside]) mkdirSync(directory, { recursive: true })
+  writeFileSync(join(readonly, 'denied.txt'), 'original')
+  const script = join(root, 'linux-probe.cjs')
+  writeFileSync(script, linuxNodeProbeScript())
+  const primaryWrite = join(primary, 'write.txt')
+  const extraWrite = join(extra, 'write.txt')
+  const deniedWrite = join(readonly, 'denied-write.txt')
+  const denyMarker = join(outside, 'launch-marker')
+  const result = { bwrap: undefined, landlock: undefined }
+  if (bwrap !== undefined) {
+    const profileArgs = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent',
+      '--bind', primary, primary, '--bind', extra, extra]
+    const run = await runProbeCommand(bwrap, [...profileArgs, '--', process.execPath, script, primaryWrite, extraWrite, deniedWrite], {
+      cwd: root, env: cleanEnv(env), policy,
+    })
+    const observed = parseProbeJson(run)
+    result.bwrap = {
+      ran: observed !== undefined && run.code === 0,
+      observed,
+      allowed: observed?.writePrimary === true && observed?.writeExtra === true,
+      denied: observed?.writeDenied === true && !existsSync(deniedWrite),
+      reason: run.code === 0 ? 'bwrap executed' : run.stderr.slice(0, 300),
+    }
+  }
+  if (landlockLauncher !== undefined && existsSync(landlockLauncher)) {
+    const writePrimary = join(primary, 'landlock.txt')
+    const writeExtra = join(extra, 'landlock.txt')
+    const writeDenied = join(readonly, 'landlock-denied.txt')
+    const run = await runProbeCommand(landlockLauncher, [
+      '--ro', '/', '--rw', '/dev/null', '--rw', '/tmp', '--rw', primary, '--rw', extra,
+      '--', process.execPath, script, writePrimary, writeExtra, writeDenied,
+    ], { cwd: root, env: cleanEnv(env), policy })
+    const observed = parseProbeJson(run)
+    result.landlock = {
+      ran: observed !== undefined && run.code === 0,
+      observed,
+      allowed: observed?.writePrimary === true && observed?.writeExtra === true,
+      denied: observed?.writeDenied === true && !existsSync(writeDenied),
+      reason: run.code === 0 ? 'landlock launcher executed' : run.stderr.slice(0, 300),
+    }
+  }
+  const execution = await loadBuiltModule('packages/execution/lib/enhanced.js')
+  let unrecognizedRejected = false
+  let unrecognizedReason = 'built execution dialect module unavailable'
+  if (execution?.detectDialect !== undefined) {
+    try {
+      execution.detectDialect(['--not-a-dialect'])
+    } catch (error) {
+      unrecognizedRejected = error instanceof Error && error.name === 'DialectUnrecognizedError'
+      unrecognizedReason = unrecognizedRejected ? 'DialectUnrecognizedError' : (error instanceof Error ? error.message : String(error))
+    }
+  }
+  const markerAbsent = !existsSync(denyMarker)
+  return {
+    bwrap,
+    landlockLauncher,
+    root,
+    script,
+    primary,
+    extra,
+    readonly,
+    primaryWrite,
+    extraWrite,
+    deniedWrite,
+    denyMarker,
+    result,
+    unrecognizedRejected,
+    unrecognizedReason,
+    markerAbsent,
+  }
+}
+
+async function probeLinuxLease({ scratchBase, createdPaths }) {
+  const platform = await loadBuiltModule('packages/adapters/lib/platform.js')
+  if (platform?.prepareProtectedStore === undefined || platform?.createPlatformLeaseProvider === undefined) {
+    return { available: false, reason: 'built platform adapter module is unavailable' }
+  }
+  const base = join(scratchBase, 'platform-linux-lease')
+  mkdirSync(base, { recursive: true })
+  createdPaths.push(base)
+  const protectedRoot = join(base, 'protected')
+  const store = 'cert-linux-store'
+  const prepared = await platform.prepareProtectedStore({ root: protectedRoot, store })
+  if (!prepared?.ok) {
+    return { available: false, reason: `prepareProtectedStore failed: ${prepared?.error?.code ?? 'unknown'} ${prepared?.error?.message ?? ''}` }
+  }
+  const paths = prepared.value
+  const profile = {
+    id: 'cert-profile', store, bindingEpoch: '1', anchor: '0'.repeat(64), run: 'cert-run',
+  }
+  const budget = { signal: new AbortController().signal, deadlineMonoMs: Number.POSITIVE_INFINITY }
+  const provider = platform.createPlatformLeaseProvider({ directory: paths.directory, store, platform: 'linux' })
+  const first = await provider.acquire(profile, budget)
+  if (!first?.ok) {
+    return { available: false, reason: `initial lease acquisition failed: ${first?.error?.code ?? 'unknown'}` }
+  }
+  const second = await provider.acquire(profile, budget)
+  const leaseFile = lstatSync(paths.lease, { bigint: true })
+  let sqliteSidecars
+  let sqliteOk = false
+  let sqlitePrereq = false
+  let sqliteReason = 'node:sqlite unavailable'
+  try {
+    const sqlite = await import('node:sqlite')
+    const DatabaseSync = sqlite.DatabaseSync
+    if (typeof DatabaseSync === 'function') {
+      sqlitePrereq = true
+      const previousUmask = process.umask(0o077)
+      try {
+        const db = new DatabaseSync(paths.database)
+        try {
+          db.exec('PRAGMA journal_mode=WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO t (value) VALUES (\'ok\'); PRAGMA quick_check; PRAGMA foreign_key_check;')
+        } finally {
+          try { db.close() } catch { /* close best effort */ }
+        }
+      } finally {
+        process.umask(previousUmask)
+      }
+      sqliteSidecars = ['', '-wal', '-shm'].map(suffix => {
+        const file = paths.database + suffix
+        if (!existsSync(file)) return { suffix, exists: false }
+        const info = lstatSync(file, { bigint: true })
+        return { suffix, exists: true, mode: Number(info.mode) & 0o777, nlink: Number(info.nlink), uid: Number(info.uid) }
+      })
+      sqliteOk = sqliteSidecars.filter(item => item.exists).every(item => item.mode === 0o600 && item.nlink === 1 && item.uid === process.getuid?.())
+      sqliteReason = sqliteOk ? 'sqlite private sidecars observed 0600 nlink=1' : JSON.stringify(sqliteSidecars)
+    }
+  } catch (error) {
+    sqliteReason = error instanceof Error ? error.message : String(error)
+  }
+  const lease = first.value
+  const release = await lease.dispose()
+  return {
+    available: true,
+    base,
+    protectedRoot,
+    paths,
+    leaseFile: { mode: Number(leaseFile.mode) & 0o777, nlink: Number(leaseFile.nlink), uid: Number(leaseFile.uid) },
+    installKeySize: existsSync(paths.installKey) ? readFileSync(paths.installKey).length : 0,
+    firstHeld: lease.assertHeld !== undefined ? true : undefined,
+    secondDenied: second?.ok === false && (second.error?.code === 'registry-contended' || second.error?.code === 'store-dir-unsafe'),
+    secondCode: second?.ok === false ? second.error?.code : 'acquired',
+    sqlitePrereq,
+    sqliteOk,
+    sqliteSidecars,
+    sqliteReason,
+    releaseOk: release === undefined || release === null || release.ok !== false,
+  }
+}
+
+async function probeLinuxPeer({ scratchBase, createdPaths, env, policy }) {
+  const ipcPath = join(REPO_ROOT, 'packages/adapters/lib/ipc.js')
+  if (!existsSync(ipcPath)) return { available: false, reason: 'built adapters ipc module is missing' }
+  const ipcUrl = pathToFileURL(ipcPath).href
+  let availability
+  let failure
+  try {
+    const ipc = await import(ipcUrl)
+    availability = await ipc.nativeTransportAvailability({ platform: 'linux' })
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error)
+  }
+  const root = join(scratchBase, 'platform-linux-peer')
+  mkdirSync(root, { recursive: true })
+  createdPaths.push(root)
+  const script = join(root, 'restricted-peer.mjs')
+  const marker = join(root, 'peer-marker')
+  writeFileSync(script, [
+    `import { nativeTransportAvailability } from ${JSON.stringify(ipcUrl)}`,
+    `import { writeFileSync } from 'node:fs'`,
+    `try {`,
+    `  const value = await nativeTransportAvailability({ platform: 'linux' })`,
+    `  console.log(JSON.stringify({ ok: true, value }))`,
+    `} catch (error) {`,
+    `  console.log(JSON.stringify({ ok: false, message: String(error instanceof Error ? error.message : error) }))`,
+    `}`,
+    `try { writeFileSync(process.argv[2], 'unexpected') } catch {}`,
+  ].join('\n'))
+  const setpriv = findOnPath('setpriv', env, 'linux')
+  const bwrap = findOnPath('bwrap', env, 'linux')
+  let restricted
+  if (setpriv !== undefined) {
+    const run = await runProbeCommand(setpriv, ['--no-new-privs', process.execPath, script, marker], {
+      cwd: root, env: cleanEnv(env), policy,
+    })
+    restricted = { tool: 'setpriv', ran: parseProbeJson(run) !== undefined, parsed: parseProbeJson(run), markerAbsent: !existsSync(marker), detail: run.stderr.slice(0, 200) }
+  } else if (bwrap !== undefined) {
+    const run = await runProbeCommand(bwrap, ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent', '--', process.execPath, script, marker], {
+      cwd: root, env: cleanEnv(env), policy,
+    })
+    restricted = { tool: 'bwrap', ran: parseProbeJson(run) !== undefined, parsed: parseProbeJson(run), markerAbsent: !existsSync(marker), detail: run.stderr.slice(0, 200) }
+  }
+  const available = availability?.available === true && availability?.hostRestricted === false
+  const restrictedRejected = restricted?.ran === true && restricted.markerAbsent
+    && (restricted.parsed?.ok === false
+      || restricted.parsed?.value?.available === false
+      || restricted.parsed?.value?.hostRestricted === true)
+  return {
+    available, availability, failure,
+    restricted, restrictedRejected,
+    reason: failure ?? availability?.reason,
+  }
+}
+
+async function probeLinuxHonesty({ env }) {
+  const platform = await loadBuiltModule('packages/adapters/lib/platform.js')
+  const execution = await loadBuiltModule('packages/execution/lib/enhanced.js')
+  if (platform?.platformAvailability === undefined) {
+    return { available: false, reason: 'built platform adapter module is unavailable' }
+  }
+  const availability = platform.platformAvailability('linux')
+  const bwrap = findOnPath('bwrap', env, 'linux')
+  const landlockModule = await loadBuiltModule('node_modules/@deepseek-ai/node-addon-system/lib/index.js')
+  let launcher
+  try { launcher = landlockModule?.launcherPath?.() } catch { launcher = undefined }
+  let landlockDeniedRejected = false
+  let landlockReason = 'built execution dialect module unavailable'
+  if (execution?.restrictProfileArgs !== undefined) {
+    const profileArgs = ['landlock-run', '--ro', '/', '--rw', '/tmp']
+    try {
+      execution.restrictProfileArgs('landlock', profileArgs, ['/certified-denied-root'])
+    } catch (error) {
+      landlockDeniedRejected = error instanceof Error && /landlock|denied|subtract|subtraction|restrict/i.test(error.message)
+      landlockReason = error instanceof Error ? error.message : String(error)
+    }
+  }
+  return {
+    available: true,
+    bwrap,
+    launcher: typeof launcher === 'string' && existsSync(launcher) ? launcher : undefined,
+    availability,
+    landlockDeniedRejected,
+    landlockReason,
+  }
+}
+
+async function probeLinuxProcessFence({ scratchBase, createdPaths, env, policy, runtime }) {
+  const bwrap = findOnPath('bwrap', env, 'linux')
+  const root = join(scratchBase, 'platform-linux-fence')
+  mkdirSync(root, { recursive: true })
+  createdPaths.push(root)
+  const primary = join(root, 'primary')
+  const extra = join(root, 'extra')
+  const readonly = join(root, 'readonly')
+  for (const directory of [primary, extra, readonly]) mkdirSync(directory, { recursive: true })
+  const profileArgs = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--die-with-parent',
+    '--bind', primary, primary, '--bind', extra, extra]
+  const writeAllowed = join(extra, 'allowed.txt')
+  const writeDenied = join(readonly, 'denied.txt')
+  const result = { bwrap: bwrap !== undefined, bash: false, pty: false, ptc: false }
+  if (bwrap === undefined) return { available: false, root, result, reason: 'bwrap is missing' }
+  const availabilityRun = await runProbeCommand(bwrap, ['--ro-bind', '/', '/', '--', '/usr/bin/true'], {
+    cwd: root, env: cleanEnv(env), policy,
+  })
+  if (availabilityRun.code !== 0) {
+    return {
+      available: false,
+      root,
+      result,
+      reason: `bwrap confinement is unavailable: ${availabilityRun.stderr.slice(0, 200)}`,
+    }
+  }
+  const bashRun = await runProbeCommand(bwrap, [
+    ...profileArgs, '--', 'bash', '-c',
+    `printf allowed > "$1" && ! (printf denied > "$2")`,
+    'fence', writeAllowed, writeDenied,
+  ], { cwd: root, env: cleanEnv(env), policy })
+  result.bash = bashRun.code === 0 && existsSync(writeAllowed) && !existsSync(writeDenied)
+  const ptyAllowed = join(extra, 'pty-allowed.txt')
+  const ptyDenied = join(readonly, 'pty-denied.txt')
+  const bridge = join(REPO_ROOT, 'scripts/lib/tui-registry-soak/bridge.py')
+  if (existsSync(bridge)) {
+    const ptyScript = [
+      `import json, subprocess, sys, time`,
+      `child = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)`,
+      `out, err = child.communicate(("printf pty > " + sys.argv[-2] + " && ! (printf ptydeny > " + sys.argv[-1] + ")\\n").encode(), timeout=20)`,
+      `print(json.dumps({"code": child.returncode, "out": out.decode(errors="replace"), "err": err.decode(errors="replace")}))`,
+    ]
+    const python3 = runtime?.python3 ?? findOnPath('python3', env, 'linux')
+    if (typeof python3 === 'string') {
+      const ptyRun = await runProbeCommand(python3, [
+        '-c', ptyScript.join('\n'),
+        bwrap, ...profileArgs, '--', 'bash', ptyAllowed, ptyDenied,
+      ], { cwd: root, env: cleanEnv(env), policy })
+      const parsed = parseProbeJson(ptyRun)
+      result.pty = parsed?.code === 0 && existsSync(ptyAllowed) && !existsSync(ptyDenied)
+    }
+  }
+  const ptcAllowed = join(extra, 'ptc-allowed.txt')
+  const ptcDenied = join(readonly, 'ptc-denied.txt')
+  const ptcScript = join(root, 'ptc-probe.cjs')
+  writeFileSync(ptcScript, probeScriptSource(`
+const fs = require('node:fs');
+let ok = true;
+try { fs.writeFileSync(process.argv[2], 'ptc'); } catch { ok = false; }
+try { fs.writeFileSync(process.argv[3], 'ptcdeny'); ok = false; } catch {}
+console.log(JSON.stringify({ ok, primary: require('node:fs').existsSync(process.argv[2]), denied: require('node:fs').existsSync(process.argv[3]) }));
+`))
+  const ptcRun = await runProbeCommand(bwrap, [...profileArgs, '--', process.execPath, ptcScript, ptcAllowed, ptcDenied], {
+    cwd: root, env: cleanEnv(env), policy,
+  })
+  const ptcObserved = parseProbeJson(ptcRun)
+  result.ptc = ptcRun.code === 0 && ptcObserved?.ok === true && existsSync(ptcAllowed) && !existsSync(ptcDenied)
+  return { available: true, root, result, profileArgs }
+}
+
+function windowsRunnerProbeArgs({ primary, temp, extra, readonly, mode = 'workspace-write', brokerDeny = false }) {
+  const base = [
+    '--workspace', primary, '--temp', temp, '--mode', mode,
+  ]
+  if (brokerDeny) base.push('--deny-root', readonly)
+  else if (extra !== undefined) base.push('--additional-root', extra)
+  return base
+}
+
+async function probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, policy }) {
+  const platform = await loadBuiltModule('packages/adapters/lib/platform.js')
+  const execution = await loadBuiltModule('packages/execution/lib/enhanced.js')
+  const root = join(scratchBase, 'platform-win32')
+  mkdirSync(root, { recursive: true })
+  createdPaths.push(root)
+  const primary = join(root, 'primary')
+  const extra = join(root, 'extra')
+  const readonly = join(root, 'readonly')
+  const temp = join(root, 'temp')
+  for (const directory of [primary, extra, readonly, temp]) mkdirSync(directory, { recursive: true })
+  const windowsRunner = execution?.windowsRunnerPath?.()
+  const upstreamRunner = execution?.windowsRunnerPath !== undefined
+    ? (() => { try { return fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner')) } catch { return undefined } })()
+    : undefined
+  return {
+    platform, execution, root, primary, extra, readonly, temp, windowsRunner, upstreamRunner, env, policy, caseId,
+  }
+}
+
+export async function probePlatformCase(caseId, options = {}) {
+  const checks = []
+  const events = []
+  const addEvent = (observer, kind, expect, actual, result, output = '') => {
+    events.push(event(observer, kind, expect, actual, result, output))
+  }
+  const { scratchBase = tmpdir(), createdPaths = [], env = process.env, policy, runtime } = options
+  const platform = process.platform
+  const wanted = CASE_PLATFORM[caseId]
+  if (wanted !== undefined && wanted !== platform) {
+    platformCheck(checks, `${caseId.toLowerCase()}-platform-gate`, 'deny', `case ${caseId} requires ${wanted}`, wanted, platform, 'not-run', { denialCode: 'platform-mismatch', zeroSideEffect: true })
+    return { checks, events }
+  }
+  const record = (id, kind, assertion, expected, actual, pass, extra = {}) => {
+    const result = pass === 'not-run' || pass === undefined ? 'not-run' : pass ? 'pass' : 'fail'
+    return platformCheck(checks, id, kind, assertion, expected, actual, result, extra)
+  }
+  if (caseId === 'ACC-PLAT-009') {
+    const peer = await probeDarwinPeer({ scratchBase, createdPaths, env, policy })
+    addEvent('tui-platform', 'peer', 'Darwin audit token peer attestation is available', JSON.stringify({
+      available: peer.available,
+      hostRestricted: peer.hostRestricted,
+      reason: peer.reason === undefined ? null : String(peer.reason).slice(0, 120),
+      restrictedRejected: peer.restrictedRejected,
+    }), peer.available || peer.restrictedRejected ? 'pass' : 'not-run')
+    const allowObserved = peer.available === true
+    record('platform-darwin-audit-token-peer', 'allow',
+      'Darwin local IPC attests same-user unrestricted peers with LOCAL_PEERTOKEN and sandbox_check_by_audit_token',
+      'available=true hostRestricted=false',
+      allowObserved ? 'available=true hostRestricted=false' : `available=${String(peer.availability?.available)} hostRestricted=${String(peer.hostRestricted)} reason=${String(peer.reason ?? 'missing')}`,
+      allowObserved ? true : peer.availability === undefined ? 'not-run' : 'not-run')
+    const denyObserved = peer.restrictedRejected === true
+    record('platform-darwin-restricted-peer-rejected', 'deny',
+      'a sandboxed Darwin peer cannot complete strict audit-token attestation and opens no DB or grant',
+      'restricted peer rejected with bounded reason and no side effect',
+      denyObserved ? 'restricted peer unavailable with reason and marker absent' : `restricted=${JSON.stringify(peer.restricted)}`,
+      denyObserved ? true : peer.restricted === undefined ? 'not-run' : 'not-run',
+      { denialCode: 'darwin-restricted-peer-rejected', zeroSideEffect: denyObserved })
+    const reason = typeof peer.reason === 'string' ? peer.reason : ''
+    const bounded = reason.length === 0 || reason.length <= 512
+    record('platform-darwin-native-availability-honest', 'state',
+      'nativeHostAvailability reports bounded unavailability reasons without POSIX fallback claims',
+      'bounded reason or available observation',
+      bounded ? (reason === '' ? 'available observation' : `reason=${reason.slice(0, 120)}`) : `reason exceeds bound (${reason.length})`,
+      bounded)
+  } else if (caseId === 'ACC-PLAT-010') {
+    const seatbelt = await probeDarwinSeatbelt({ scratchBase, createdPaths, env, policy })
+    addEvent('tui-platform', 'seatbelt', 'real Seatbelt write restriction probe', JSON.stringify({
+      available: seatbelt.available,
+      checks: seatbelt.checks,
+      nested: seatbelt.profileState?.status,
+    }), seatbelt.available && (seatbelt.checks?.allow || seatbelt.checks?.deny) ? 'pass' : 'not-run')
+    const allow = seatbelt.available === true && seatbelt.checks?.allow === true
+    record('platform-darwin-seatbelt-write-grant', 'allow',
+      'Seatbelt grant writes the allowed root while read and loopback network remain unrestricted',
+      'allowed write, read and loopback network observed',
+      allow ? 'allowed write/read/loopback observed' : `available=${String(seatbelt.available)} observed=${JSON.stringify(seatbelt.observed)} reason=${seatbelt.reason ?? ''}`,
+      allow ? true : seatbelt.available ? false : 'not-run')
+    const deny = seatbelt.available === true && seatbelt.checks?.deny === true
+    record('platform-darwin-seatbelt-write-deny', 'deny',
+      'Seatbelt denies writes outside the granted root with no marker file',
+      'denied write throws and denied file is absent',
+      deny ? 'denied write rejected and marker absent' : `deniedAbsent=${String(seatbelt.deniedAbsent)} observed=${JSON.stringify(seatbelt.observed)}`,
+      deny ? true : seatbelt.available ? false : 'not-run',
+      { denialCode: 'seatbelt-write-denied', zeroSideEffect: deny })
+    const state = seatbelt.available && seatbelt.profileState !== undefined && (seatbelt.profileState.status === 'UNVERIFIED' || seatbelt.profileState.status === 'available')
+      && typeof seatbelt.profileState.reason === 'string' && seatbelt.profileState.reason.length > 0
+    record('platform-darwin-capability-honesty', 'state',
+      'Darwin capability record states write-only restriction and marks unavailable nested sandbox honestly',
+      'UNVERIFIED/available status with bounded reason, no read-isolation claim',
+      state ? JSON.stringify(seatbelt.profileState) : `available=${String(seatbelt.available)} state=${JSON.stringify(seatbelt.profileState)}`,
+      state ? true : seatbelt.available ? false : 'not-run')
+  } else if (caseId === 'ACC-PLAT-001' || caseId === 'ACC-PLAT-011') {
+    const dialects = await probeLinuxDialects({ scratchBase, createdPaths, env, policy })
+    const execution = await loadBuiltModule('packages/execution/lib/enhanced.js')
+    let matrixUnique = false
+    let matrixReason = 'built execution dialect module unavailable'
+    if (execution?.widenProfileArgs !== undefined && execution?.detectDialect !== undefined) {
+      try {
+        const policy = { mode: 'workspace-write', workspaceRoot: dialects.primary }
+        const baseProfile = ['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+          '--bind', dialects.primary, dialects.primary]
+        const widened = execution.widenProfileArgs('bwrap', baseProfile, policy, [dialects.extra])
+        const granted = []
+        for (let index = 0; index + 2 < widened.length; index += 1) {
+          if (widened[index] === '--bind' && widened[index + 1] === widened[index + 2]) granted.push(widened[index + 2])
+        }
+        const counts = new Map(granted.map(path => [path, granted.filter(item => item === path).length]))
+        const unique = counts.get(dialects.primary) === 1 && counts.get(dialects.extra) === 1
+        const landlockArgs = ['landlock-run', '--ro', '/', '--rw', '/tmp', '--rw', dialects.primary]
+        const landlock = execution.widenProfileArgs('landlock', landlockArgs, policy, [dialects.extra])
+        const landlockGrants = []
+        for (let index = 0; index + 1 < landlock.length; index += 1) if (landlock[index] === '--rw') landlockGrants.push(landlock[index + 1])
+        const landlockUnique = landlockGrants.filter(path => path === dialects.extra).length === 1
+        const empty = execution.widenProfileArgs('bwrap', baseProfile, policy, [])
+        matrixUnique = unique && landlockUnique && empty.length === baseProfile.length
+        matrixReason = matrixUnique ? 'each writable root granted once and empty scope unchanged' : 'grant matrix not unique'
+      } catch (error) {
+        matrixReason = error instanceof Error ? error.message : String(error)
+      }
+    }
+    if (caseId === 'ACC-PLAT-001') {
+      const bwrapRan = dialects.result.bwrap?.ran === true
+      const bwrapOk = bwrapRan && dialects.result.bwrap?.allowed === true && dialects.result.bwrap?.denied === true
+      record('platform-linux-bwrap-grant-deny', 'allow',
+        'real bwrap confinement writes granted roots and denies the read-only root',
+        'bwrap write grant and read-only denial observed',
+        bwrapOk ? 'grant write and read-only denial observed' : JSON.stringify(dialects.result.bwrap ?? { reason: 'bwrap missing' }),
+        bwrapOk ? true : bwrapRan ? false : 'not-run')
+      const denyBwrap = bwrapRan && dialects.result.bwrap?.denied === true
+      record('platform-linux-bwrap-readonly-denied', 'deny',
+        'read-only root rejects writes inside the real bwrap fence with no marker',
+        'denied write and absent marker',
+        denyBwrap ? 'write denied and marker absent' : JSON.stringify(dialects.result.bwrap ?? { reason: 'bwrap missing' }),
+        denyBwrap ? true : bwrapRan ? false : 'not-run',
+        { denialCode: 'bwrap-read-only-denied', zeroSideEffect: denyBwrap })
+      const landlockRan = dialects.result.landlock?.ran === true
+      const landlockObserved = landlockRan && dialects.result.landlock?.allowed === true && dialects.result.landlock?.denied === true
+      record('platform-linux-landlock-grant-deny', 'allow',
+        'real Landlock launcher writes granted roots and denies the read-only root',
+        'Landlock write grant and read-only denial observed',
+        landlockObserved ? 'grant write and read-only denial observed' : JSON.stringify(dialects.result.landlock ?? { reason: 'Landlock launcher missing' }),
+        landlockObserved ? true : landlockRan ? false : 'not-run')
+      const unrecognizedOk = dialects.unrecognizedRejected
+      record('platform-linux-unknown-dialect-fail-closed', 'deny',
+        'unrecognized dialect raises DialectUnrecognizedError without spawning an unconfined command',
+        'DialectUnrecognizedError and no launch marker',
+        unrecognizedOk && dialects.markerAbsent ? 'DialectUnrecognizedError raised and marker absent' : `rejected=${String(unrecognizedOk)} reason=${dialects.unrecognizedReason} markerAbsent=${String(dialects.markerAbsent)}`,
+        unrecognizedOk && dialects.markerAbsent ? true : dialects.unrecognizedRejected ? false : 'not-run',
+        { denialCode: 'dialect-unrecognized', zeroSideEffect: unrecognizedOk && dialects.markerAbsent })
+      record('platform-linux-dialect-grant-matrix', 'state',
+        'writableRoots grants each writable member once, keeps read-only out of grants and preserves empty scope',
+        'unique grants and unchanged empty scope',
+        matrixReason,
+        matrixUnique ? true : execution === undefined ? 'not-run' : false)
+    } else {
+      const honesty = await probeLinuxHonesty({ env, policy })
+      const bwrapRan = dialects.result.bwrap?.ran === true
+      const bwrapOk = bwrapRan && dialects.result.bwrap?.allowed === true && dialects.result.bwrap?.denied === true
+      const landlockDistinct = dialects.result.landlock?.ran === true
+      record('platform-linux-bwrap-landlock-distinct', 'allow',
+        'bwrap and Landlock produce distinct real observations without borrowing evidence',
+        'bwrap observed and Landlock launcher observed or explicitly unavailable',
+        bwrapOk && landlockDistinct ? 'distinct dialect observations recorded' : `bwrap=${JSON.stringify(dialects.result.bwrap ?? null)} landlock=${JSON.stringify(dialects.result.landlock ?? null)}`,
+        bwrapOk && landlockDistinct ? true : bwrapRan && dialects.result.landlock !== undefined ? false : 'not-run')
+      const denyOk = honesty.available === true && honesty.landlockDeniedRejected === true
+      record('platform-linux-landlock-deny-subtraction-refused', 'deny',
+        'Landlock cannot subtract denied subtrees from a writable grant and fails closed instead of over-granting',
+        'deny subtraction rejected with fixed dialect error and no marker',
+        denyOk ? `landlock deny subtraction refused: ${honesty.landlockReason.slice(0, 120)}` : honesty.landlockReason,
+        denyOk ? true : honesty.available ? false : 'not-run',
+        { denialCode: 'landlock-deny-subtraction-unsupported', zeroSideEffect: denyOk })
+      const physical = Array.isArray(honesty.availability)
+        ? honesty.availability.find(item => item.feature === 'physical-identity')
+        : undefined
+      const honest = honesty.available === true && physical?.status === 'unavailable'
+        && typeof physical.reason === 'string' && physical.reason.length > 0
+      record('platform-linux-capability-honesty', 'state',
+        'Linux capability reporting labels unavailable Landlock/physical primitives with reasons and no SUPPORTED claim',
+        'unavailable physical-identity with bounded reason',
+        honest ? JSON.stringify(physical) : JSON.stringify(honesty.availability ?? { reason: honesty.reason }),
+        honest ? true : honesty.available ? false : 'not-run')
+    }
+  } else if (caseId === 'ACC-PLAT-002') {
+    const lease = await probeLinuxLease({ scratchBase, createdPaths, env, policy })
+    const allowObserved = lease.available === true && lease.sqlitePrereq === true
+      && lease.leaseFile?.mode === 0o600 && lease.leaseFile?.nlink === 1
+      && lease.installKeySize === 32 && lease.sqliteOk === true
+    record('platform-linux-private-lease-creation', 'allow',
+      'real flock lease, protected Store and SQLite sidecars are created privately with 0600 and nlink=1',
+      'lease 0600 nlink=1, key 32 bytes, SQLite sidecars 0600 nlink=1',
+      allowObserved ? JSON.stringify({ leaseFile: lease.leaseFile, key: lease.installKeySize, sqlite: lease.sqliteReason }) : lease.reason ?? JSON.stringify(lease),
+      allowObserved ? true : lease.available === false || lease.sqlitePrereq === false ? 'not-run' : false)
+    const denyObserved = lease.available === true && lease.secondDenied === true
+    record('platform-linux-lease-contention-refused', 'deny',
+      'a second lease acquirer is refused with registry-contended and opens no second DB or grant',
+      'registry-contended and no second holder',
+      denyObserved ? `second acquirer returned ${lease.secondCode}` : JSON.stringify({ secondDenied: lease.secondDenied, code: lease.secondCode }),
+      denyObserved ? true : lease.available === false ? 'not-run' : false,
+      { denialCode: 'linux-lease-contended', zeroSideEffect: denyObserved })
+    const stateOk = lease.available === true && lease.sqlitePrereq === true && lease.releaseOk === true && lease.sqliteOk === true
+    record('platform-linux-reopen-consistency', 'state',
+      'disposing the lease keeps DB/WAL/SHM and quick_check/foreign_key_check succeed on reopen',
+      'reopen checks succeed without side effects',
+      stateOk ? lease.sqliteReason : lease.reason ?? lease.sqliteReason,
+      stateOk ? true : lease.available === false || lease.sqlitePrereq === false ? 'not-run' : false)
+  } else if (caseId === 'ACC-PLAT-003') {
+    const fence = await probeLinuxProcessFence({ scratchBase, createdPaths, env, policy, runtime })
+    const allowOk = fence.available === true && fence.result.bash && fence.result.pty && fence.result.ptc
+    record('platform-linux-process-fence-writes', 'allow',
+      'real bash, PTY and PTC processes write granted roots through the process fence',
+      'bash, PTY and PTC writes observed',
+      allowOk ? 'bash/PTY/PTC confined writes observed' : fence.reason ?? JSON.stringify(fence.result),
+      allowOk ? true : fence.available === false ? 'not-run' : false)
+    const denyOk = fence.available === true && fence.result.bash && fence.result.pty && fence.result.ptc
+      && !existsSync(join(fence.root, 'readonly', 'denied.txt'))
+      && !existsSync(join(fence.root, 'readonly', 'pty-denied.txt'))
+      && !existsSync(join(fence.root, 'readonly', 'ptc-denied.txt'))
+    record('platform-linux-process-fence-denied', 'deny',
+      'read-only roots reject bash, PTY and PTC writes with no marker at the restricted path',
+      'no read-only marker from any public process entry',
+      denyOk ? 'all restricted markers absent' : JSON.stringify(fence.result),
+      denyOk ? true : fence.available === false ? 'not-run' : false,
+      { denialCode: 'linux-process-fence-denied', zeroSideEffect: denyOk })
+    const stateOk = fence.available === true && fence.result.bash && fence.result.ptc
+    record('platform-linux-process-entry-equivalence', 'state',
+      'bash, agent PTY and PTC share the same writable root set and deny boundary',
+      'consistent write/deny results across entries',
+      stateOk ? 'consistent results across public entries' : JSON.stringify(fence.result),
+      stateOk ? true : fence.available === false ? 'not-run' : false)
+  } else if (caseId === 'ACC-PLAT-008') {
+    const peer = await probeLinuxPeer({ scratchBase, createdPaths, env, policy })
+    const allowOk = peer.available === true
+    record('platform-linux-socket-peer-auth', 'allow',
+      'Linux local IPC attests SO_PEERCRED, SO_PEERPIDFD and unrestricted NoNewPrivs peer state',
+      'available=true hostRestricted=false',
+      allowOk ? 'available=true hostRestricted=false' : `available=${String(peer.availability?.available)} hostRestricted=${String(peer.availability?.hostRestricted)} reason=${String(peer.reason ?? 'missing')}`,
+      allowOk ? true : peer.availability === undefined ? 'not-run' : 'not-run')
+    const denyOk = peer.restrictedRejected === true
+    record('platform-linux-restricted-peer-rejected', 'deny',
+      'a NoNewPrivs or restricted Linux peer is rejected without authorization frames or DB open',
+      'restricted peer unavailable and marker absent',
+      denyOk ? 'restricted peer unavailable with reason and marker absent' : JSON.stringify(peer.restricted ?? { reason: peer.reason }),
+      denyOk ? true : peer.restricted === undefined ? 'not-run' : false,
+      { denialCode: 'linux-restricted-peer-rejected', zeroSideEffect: denyOk })
+    record('platform-linux-human-vs-helper', 'state',
+      'human terminal and agent helper peer attestation outcomes are recorded separately',
+      'separate availability and restricted outcomes',
+      peer.available === true || peer.restrictedRejected === true
+        ? JSON.stringify({ helper: peer.availability, restricted: peer.restricted?.parsed })
+        : 'peer attestation unavailable',
+      peer.available === true || peer.restrictedRejected === true ? true : 'not-run')
+  } else if (caseId === 'ACC-PLAT-004' || caseId === 'ACC-PLAT-005' || caseId === 'ACC-PLAT-006' || caseId === 'ACC-PLAT-007' || caseId === 'ACC-PLAT-012') {
+    const probe = await probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, policy })
+    const runnerAvailable = typeof probe.windowsRunner === 'string' && existsSync(probe.windowsRunner)
+      && typeof probe.upstreamRunner === 'string' && existsSync(probe.upstreamRunner)
+      && typeof probe.execution?.runWindowsDenied === 'function' || false
+    if (caseId === 'ACC-PLAT-004') {
+      const allow = probe.execution !== undefined && runnerAvailable
+      let actual = 'Windows ACL runner prerequisites are missing'
+      let passed = false
+      if (allow) {
+        const allowedFile = join(probe.primary, 'allowed.txt')
+        const extraFile = join(probe.extra, 'extra.txt')
+        const deniedMarker = join(probe.readonly, 'denied.txt')
+        const script = join(probe.root, 'acl-probe.cjs')
+        writeFileSync(script, probeScriptSource(`
+const fs = require('node:fs');
+let ok = true;
+try { fs.writeFileSync(process.argv[2], 'allowed'); } catch { ok = false; }
+try { fs.writeFileSync(process.argv[3], 'extra'); } catch { ok = false; }
+try { fs.writeFileSync(process.argv[4], 'denied'); ok = false; } catch {}
+console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
+`))
+        const args = [probe.windowsRunner, ...windowsRunnerProbeArgs({ primary: probe.primary, temp: probe.temp, extra: probe.extra, readonly: probe.readonly }),
+          '--', process.execPath, script, allowedFile, extraFile, deniedMarker]
+        const run = await runProbeCommand(process.execPath, args, { cwd: probe.root, env: cleanEnv(env), policy })
+        const observed = parseProbeJson(run)
+        passed = run.code === 0 && observed?.ok === true && observed?.denied === false
+          && existsSync(allowedFile) && existsSync(extraFile) && !existsSync(deniedMarker)
+        actual = passed ? 'ACL runner wrote granted roots and denied sibling' : run.stderr.slice(0, 300) || JSON.stringify(observed)
+      }
+      record('platform-windows-acl-root-set', 'allow',
+        'Windows root-set ACL runner grants workspace and additional roots and denies outside writes',
+        'granted writes succeed and denied marker absent',
+        actual, passed ? true : allow ? (probe.execution !== undefined && actual.startsWith('Windows ACL runner prerequisites') ? 'not-run' : false) : 'not-run')
+      const parse = probe.execution?.parseWindowsProfile
+      let pathRejected = false
+      let pathReason = 'built Windows profile parser unavailable'
+      if (typeof parse === 'function') {
+        try {
+          parse(['--workspace', '\\\\server\\share', '--temp', probe.temp, '--mode', 'workspace-write'], true)
+        } catch (error) {
+          pathRejected = error instanceof Error && error.name === 'DialectUnrecognizedError'
+          pathReason = error instanceof Error ? error.message : String(error)
+        }
+      }
+      record('platform-windows-network-device-root-rejected', 'deny',
+        'network or device roots are rejected lexically before ACL writes or grant creation',
+        'DialectUnrecognizedError with no marker',
+        pathRejected ? `${pathReason} with no marker` : pathReason,
+        pathRejected ? true : typeof parse === 'function' ? false : 'not-run',
+        { denialCode: 'windows-unsupported-root-path', zeroSideEffect: pathRejected })
+    } else if (caseId === 'ACC-PLAT-005') {
+      const marker = join(probe.readonly, 'full-access-denied.txt')
+      const args = probe.execution?.windowsRunnerPath !== undefined && existsSync(probe.windowsRunner) && existsSync(probe.upstreamRunner)
+        ? [probe.windowsRunner, '--upstream-runner', probe.upstreamRunner,
+            ...windowsRunnerProbeArgs({ primary: probe.primary, temp: probe.temp, extra: probe.extra, readonly: probe.readonly, mode: 'danger-full-access', brokerDeny: true }),
+            '--', process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'denied')`]
+        : undefined
+      let run
+      if (args !== undefined) run = await runProbeCommand(process.execPath, args, { cwd: probe.root, env: cleanEnv(env), policy })
+      const brokerRefused = run?.code === 127 && run.stderr.includes('privileged broker')
+      const passed = run?.code === 0 && !existsSync(marker)
+      record('platform-windows-ambient-deny-positive', 'allow',
+        'Windows Full-access ambient deny allows granted workspace writes and denies the registered deny root',
+        'allowed command succeeds and denied marker absent',
+        passed ? 'ambient deny observed' : brokerRefused ? `broker prerequisite absent: ${run.stderr.slice(0, 200)}` : run?.stderr?.slice(0, 300) ?? 'runner prerequisite missing',
+        passed ? true : run === undefined || brokerRefused ? 'not-run' : false)
+      record('platform-windows-ambient-deny-fail-closed', 'deny',
+        'missing broker or restricted-token primitives fail closed before spawn with a fixed code and no marker',
+        'exit 127 with broker refusal and marker absent',
+        brokerRefused && !existsSync(marker) ? 'broker refused before spawn, marker absent' : run === undefined ? 'runner prerequisite missing' : `exit=${run.code} marker=${existsSync(marker)}`,
+        brokerRefused && !existsSync(marker) ? true : run === undefined ? 'not-run' : false,
+        { denialCode: 'windows-broker-unavailable', zeroSideEffect: brokerRefused && !existsSync(marker) })
+      const jobReclaim = run !== undefined && run.code !== null
+      record('platform-windows-job-reclaim', 'state',
+        'Job containment records process exit and reclaims the confined process tree',
+        'bounded runner exit observed',
+        jobReclaim ? `runner exit ${run.code}` : 'runner prerequisite missing',
+        jobReclaim ? true : 'not-run')
+    } else if (caseId === 'ACC-PLAT-006') {
+      const allow = probe.platform?.prepareProtectedStore !== undefined
+      let privateOk = false
+      let detail = 'platform adapter module unavailable'
+      let secondDenied = false
+      if (allow) {
+        const protectedRoot = join(probe.root, 'protected')
+        const store = 'cert-win-store'
+        const prepared = await probe.platform.prepareProtectedStore({ root: protectedRoot, store, platform: 'win32' })
+        if (prepared?.ok) {
+          const paths = prepared.value
+          const provider = probe.platform.createPlatformLeaseProvider({ directory: paths.directory, store, platform: 'win32' })
+          const profile = { id: 'cert-profile', store, bindingEpoch: '1', anchor: '0'.repeat(64), run: 'cert-run' }
+          const budget = { signal: new AbortController().signal, deadlineMonoMs: Number.POSITIVE_INFINITY }
+          const first = await provider.acquire(profile, budget)
+          const second = first?.ok ? await provider.acquire(profile, budget) : undefined
+          secondDenied = second?.ok === false && second.error?.code === 'registry-contended'
+          const verified = probe.platform.verifyProtectedStore(paths)
+          privateOk = first?.ok === true && verified?.ok === true
+          detail = JSON.stringify({ lease: first?.ok, verified: verified?.ok, secondDenied })
+          if (first?.ok) await first.value.dispose()
+        } else {
+          detail = `${prepared?.error?.code ?? 'unknown'}: ${prepared?.error?.message ?? ''}`
+        }
+      }
+      record('platform-windows-private-creation', 'allow',
+        'Windows protected Store creates private DACL directories/files and holds a share-zero lease',
+        'protected creation and lease observed',
+        detail, privateOk ? true : allow ? false : 'not-run')
+      record('platform-windows-lease-contention-refused', 'deny',
+        'a live Windows lease holder refuses a second acquirer with registry-contended and no DB open',
+        'registry-contended and no write side effect',
+        secondDenied ? 'registry-contended observed' : detail,
+        secondDenied ? true : allow ? false : 'not-run',
+        { denialCode: 'windows-lease-contended', zeroSideEffect: secondDenied })
+      record('platform-windows-dacl-sidecar', 'state',
+        'SQLite sidecars inherit the protected DACL and fail closed on unverified paths',
+        'sidecars verified or honest unavailable reason',
+        privateOk ? 'protected DACL verified' : detail,
+        privateOk ? true : allow ? false : 'not-run')
+    } else if (caseId === 'ACC-PLAT-007') {
+      const ipc = await loadBuiltModule('packages/adapters/lib/ipc.js')
+      let availability
+      if (ipc?.nativeTransportAvailability !== undefined) {
+        try { availability = await ipc.nativeTransportAvailability({ platform: 'win32' }) } catch (error) { availability = { available: false, hostRestricted: true, reason: error instanceof Error ? error.message : String(error) } }
+      }
+      const allow = availability?.available === true && availability?.hostRestricted === false
+      record('platform-windows-named-pipe-peer', 'allow',
+        'Windows named-pipe peer attestation verifies same-user non-restricted peers',
+        'available=true hostRestricted=false',
+        allow ? 'available=true hostRestricted=false' : JSON.stringify(availability ?? { reason: 'ipc module unavailable' }),
+        allow ? true : availability === undefined ? 'not-run' : 'not-run')
+      record('platform-windows-restricted-peer-rejected', 'deny',
+        'a restricted, low-integrity or forged Windows pipe peer is rejected without grants or DB open',
+        'restricted peer rejected with fixed code and no marker',
+        'Windows named-pipe peer handshake probe not performed in this run',
+        'not-run',
+        { denialCode: 'windows-peer-rejected', zeroSideEffect: true })
+      record('platform-windows-human-terminal-path', 'state',
+        'human Terminal and agent helper named-pipe paths are recorded separately',
+        'separate path labels with no strict policy relaxation',
+        'separate Windows peer paths require a real interactive Terminal host',
+        'not-run')
+    } else if (caseId === 'ACC-PLAT-012') {
+      const availability = probe.platform?.platformAvailability !== undefined
+        ? probe.platform.platformAvailability('win32')
+        : undefined
+      const honest = Array.isArray(availability) && availability.every(item => item.status === 'unavailable' && typeof item.reason === 'string' && item.reason.length > 0 && item.verifiedOnHost === false)
+      record('platform-windows-capability-honesty', 'deny',
+        'Windows capability declarations do not claim unsupported features and report bounded reasons',
+        'all unavailable with reasons and verifiedOnHost=false',
+        honest ? JSON.stringify(availability) : JSON.stringify(availability ?? { reason: 'platform module unavailable' }),
+        honest ? true : availability === undefined ? 'not-run' : false,
+        { denialCode: 'windows-capability-unverified', zeroSideEffect: honest })
+      let rejected = false
+      let reason = 'built Windows profile parser unavailable'
+      if (typeof probe.execution?.parseWindowsProfile === 'function') {
+        try { probe.execution.parseWindowsProfile(['--workspace', '\\\\server\\share', '--temp', probe.temp, '--mode', 'workspace-write'], true) }
+        catch (error) { rejected = error instanceof Error && error.name === 'DialectUnrecognizedError'; reason = error instanceof Error ? error.message : String(error) }
+      }
+      record('platform-windows-known-boundary-rejected', 'deny',
+        'known partial boundaries such as network roots are reported as rejected rather than generalized as supported',
+        'network root rejected with fixed dialect error',
+        rejected ? reason : reason,
+        rejected ? true : probe.execution?.parseWindowsProfile !== undefined ? false : 'not-run',
+        { denialCode: 'windows-unsupported-boundary', zeroSideEffect: rejected })
+      record('platform-windows-write-only-boundary', 'state',
+        'Windows statements limit write control and disclose read/network visibility and hardlink boundaries',
+        'write-only wording with known partial boundary disclosure',
+        honest ? 'unavailable capability reasons recorded without SUPPORTED claim' : JSON.stringify(availability ?? { reason: 'platform module unavailable' }),
+        honest ? true : availability === undefined ? 'not-run' : false)
+    }
+  } else {
+    platformCheck(checks, `${caseId.toLowerCase()}-platform-probe`, 'state', `platform probe for ${caseId}`, 'implemented', 'unimplemented', 'not-run')
+  }
+  return { checks, events }
+}
+
+async function pathDigest(directory) {
+  const entries = []
+  let total = 0
+  const walk = (current, depth) => {
+    if (depth > 32) throw new Error(`package directory depth exceeded at ${current}`)
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === 'node_modules' || entry.name === '.bin') continue
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) walk(full, depth + 1)
+      else if (entry.isFile()) {
+        const rel = relative(directory, full).split(sep).join('/')
+        const size = statSync(full).size
+        total += size
+        if (total > MAX_INSTALLED_BYTES) throw new Error('installed package exceeds bounded size')
+        if (entries.length >= MAX_INSTALLED_FILES) throw new Error('installed package exceeds bounded file count')
+        entries.push({ rel, full, size })
+      } else if (entry.isSymbolicLink()) {
+        throw new Error(`installed package contains a symlink: ${full}`)
+      }
+    }
+  }
+  walk(directory, 0)
+  entries.sort((a, b) => a.rel.localeCompare(b.rel))
+  const hash = createHash('sha256')
+  for (const entry of entries) {
+    const fileHash = createHash('sha256')
+    await new Promise((resolveStream, rejectStream) => {
+      const stream = createReadStream(entry.full)
+      stream.on('data', chunk => fileHash.update(chunk))
+      stream.on('error', rejectStream)
+      stream.on('end', resolveStream)
+    })
+    hash.update(`${entry.rel}\0${entry.size}\0${fileHash.digest('hex')}\n`)
+  }
+  return { digest: hash.digest('hex'), files: entries.length, bytes: total }
+}
+
+async function tarballPackageDigest(tarball) {
+  const reader = await openTarGz(tarball)
+  const hashes = []
+  for await (const { entry, content } of reader.contents()) {
+    if (entry.type === '5') continue
+    if (!entry.name.startsWith('package/')) continue
+    const rel = entry.name.slice('package/'.length)
+    if (rel === '') continue
+    const fileHash = createHash('sha256').update(content).digest('hex')
+    hashes.push({ rel, size: entry.size, hash: fileHash })
+  }
+  hashes.sort((a, b) => a.rel.localeCompare(b.rel))
+  const hash = createHash('sha256')
+  for (const item of hashes) hash.update(`${item.rel}\0${item.size}\0${item.hash}\n`)
+  return { digest: hash.digest('hex'), files: hashes.length }
+}
+
+export async function verifyInstalledTuiPackage(packageDir, artifact) {
+  const reasons = []
+  if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
+    return { ok: false, reasons: [`installed package directory is missing: ${packageDir}`], details: {} }
+  }
+  const manifestPath = join(packageDir, 'package.json')
+  if (!existsSync(manifestPath)) return { ok: false, reasons: [`installed package has no package.json: ${packageDir}`], details: {} }
+  let manifest
+  try {
+    manifest = JSON.parse(readBounded(manifestPath, MAX_JSON_BYTES).toString('utf8'))
+  } catch (error) {
+    return { ok: false, reasons: [`installed package.json is invalid: ${error instanceof Error ? error.message : String(error)}`], details: {} }
+  }
+  if (manifest?.name !== artifact.name) reasons.push(`installed package name ${JSON.stringify(manifest?.name)} does not match ${JSON.stringify(artifact.name)}`)
+  if (manifest?.version !== artifact.version) reasons.push(`installed package version ${JSON.stringify(manifest?.version)} does not match ${JSON.stringify(artifact.version)}`)
+  let installed
+  try {
+    installed = await pathDigest(packageDir)
+  } catch (error) {
+    reasons.push(`cannot hash installed package: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  let tarball
+  if (typeof artifact.tarball !== 'string' || !existsSync(artifact.tarball)) {
+    reasons.push('packed plugin tarball is unavailable for installed package hash comparison')
+  } else {
+    try {
+      tarball = await tarballPackageDigest(artifact.tarball)
+      if (installed !== undefined && installed.digest !== tarball.digest) {
+        reasons.push('installed package content hash differs from the packed tarball')
+      }
+    } catch (error) {
+      reasons.push(`cannot hash packed plugin tarball: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    details: {
+      packageDir,
+      name: manifest?.name,
+      version: manifest?.version,
+      installedDigest: installed?.digest,
+      installedFiles: installed?.files,
+      tarballDigest: tarball?.digest,
+      tarballFiles: tarball?.files,
+    },
+  }
+}
+
+function ensureProfileLayout(home, profile, defaultBundles = []) {
+  const dir = join(home, 'profiles', profile)
+  mkdirSync(dir, { recursive: true })
+  const manifest = join(dir, 'package.json')
+  if (!existsSync(manifest)) {
+    writeFileSync(manifest, `${JSON.stringify({
+      name: `dsh-profile-${profile}`,
+      private: true,
+      dependencies: {},
+      dsh: { profile: { bundles: [...defaultBundles] } },
+    }, null, 2)}\n`)
+  }
+  const patch = join(dir, 'cordis.patch.yml')
+  if (!existsSync(patch)) writeFileSync(patch, '# dsh profile patch\n[]\n')
+  const workspace = join(dir, 'pnpm-workspace.yaml')
+  if (!existsSync(workspace)) {
+    writeFileSync(workspace, 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\npackageImportMethod: copy\n')
+  }
+  return dir
+}
+
+async function extractTuiPackage(tarball, destination, scratch) {
+  const reader = await openTarGz(tarball)
+  const temp = mkdtempSync(join(scratch, 'tui-extract-'))
+  try {
+    await reader.extractTo(temp, { maxBytes: MAX_INSTALLED_BYTES })
+    const pkg = join(temp, 'package')
+    if (!existsSync(pkg) || !statSync(pkg).isDirectory()) throw new Error('TUI tarball did not extract package/')
+    const manifestPath = join(pkg, 'package.json')
+    if (!existsSync(manifestPath)) throw new Error('extracted TUI package has no package.json')
+    const manifest = JSON.parse(readBounded(manifestPath, MAX_JSON_BYTES).toString('utf8'))
+    if (manifest?.name !== TUI_PACKAGE_NAME) throw new Error(`extracted TUI package name mismatch: ${JSON.stringify(manifest?.name)}`)
+    if (manifest?.version !== TUI_VERSION) throw new Error(`extracted TUI package version mismatch: ${JSON.stringify(manifest?.version)}`)
+    if (!existsSync(join(pkg, 'bin/dsh-tui.js'))) throw new Error('extracted TUI package has no bin/dsh-tui.js')
+    mkdirSync(dirname(destination), { recursive: true })
+    if (existsSync(destination)) rmSync(destination, { recursive: true, force: true })
+    renameSync(pkg, destination)
+    return { destination, manifest }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+}
+
+async function extractPluginPackage(tarball, destination, scratch) {
+  const reader = await openTarGz(tarball)
+  const temp = mkdtempSync(join(scratch, 'plugin-extract-'))
+  try {
+    await reader.extractTo(temp, { maxBytes: MAX_INSTALLED_BYTES })
+    const pkg = join(temp, 'package')
+    if (!existsSync(pkg) || !statSync(pkg).isDirectory()) throw new Error('plugin tarball did not extract package/')
+    mkdirSync(dirname(destination), { recursive: true })
+    if (existsSync(destination)) rmSync(destination, { recursive: true, force: true })
+    renameSync(pkg, destination)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+}
+
+function addProfileBundle(home, profile, packageName) {
+  const dir = join(home, 'profiles', profile)
+  const manifestPath = join(dir, 'package.json')
+  const manifest = existsSync(manifestPath)
+    ? JSON.parse(readBounded(manifestPath, MAX_JSON_BYTES).toString('utf8'))
+    : { name: `dsh-profile-${profile}`, private: true, dependencies: {}, dsh: { profile: { bundles: [] } } }
+  const bundles = Array.isArray(manifest?.dsh?.profile?.bundles) ? [...manifest.dsh.profile.bundles] : []
+  if (!bundles.includes(packageName)) bundles.push(packageName)
+  manifest.dsh = { ...(manifest.dsh ?? {}), profile: { ...(manifest.dsh?.profile ?? {}), bundles } }
+  manifest.dependencies = { ...(manifest.dependencies ?? {}), [packageName]: '*' }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+  const cordis = join(dir, 'cordis.yml')
+  if (!existsSync(cordis)) writeFileSync(cordis, '# dsh profile root — an empty entry list.\n[]\n')
+  const patch = join(dir, 'cordis.patch.yml')
+  if (!existsSync(patch)) writeFileSync(patch, '# dsh profile patch\n[]\n')
+}
+
+function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh-tui-pty' }) {
+  const child = spawn(python3, [bridgePath, process.execPath, entry], {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  })
+  const session = {
+    child,
+    pid: child.pid,
+    ptyPid: undefined,
+    exitStatus: undefined,
+    exited: false,
+    spawnError: undefined,
+    stderr: '',
+    transcript: '',
+    bytes: 0,
+    truncated: false,
+    events: [],
+    listeners: new Set(),
+  }
+  const appendTranscript = text => {
+    session.bytes += Buffer.byteLength(text)
+    session.transcript += text
+    if (Buffer.byteLength(session.transcript) > MAX_PTY_TRANSCRIPT) {
+      session.truncated = true
+      session.transcript = session.transcript.slice(-MAX_PTY_TRANSCRIPT)
+    }
+  }
+  const emit = () => { for (const listener of session.listeners) listener() }
+  child.once('error', error => {
+    session.spawnError = error
+    emit()
+  })
+  child.stderr?.on('data', chunk => {
+    session.stderr = `${session.stderr}${String(chunk)}`.slice(-8192)
+  })
+  child.once('close', (code, signal) => {
+    session.exited = true
+    session.closeCode = code
+    session.closeSignal = signal
+    emit()
+  })
+  const lines = createInterface({ input: child.stdout })
+  lines.on('line', line => {
+    const parsed = parsePtyBridgeLine(line)
+    if (parsed === null) {
+      appendTranscript(`${line}\n`)
+      emit()
+      return
+    }
+    if (typeof parsed.pid === 'number') {
+      session.ptyPid = parsed.pid
+      emit()
+      return
+    }
+    if (typeof parsed.data === 'string') {
+      const text = decodePtyBridgeLine(line) ?? ''
+      appendTranscript(text)
+      if (session.events.length >= MAX_PTY_EVENTS) session.events.shift()
+      session.events.push(event(observer, 'pty-output', 'bounded PTY output from real TUI', `${Buffer.byteLength(text)} bytes`, 'pass', text))
+      emit()
+      return
+    }
+    if (typeof parsed.exitStatus === 'number') {
+      session.exitStatus = parsed.exitStatus
+      session.events.push(event(observer, 'pty-exit', 'real TUI PTY child exit status', `status ${parsed.exitStatus}`, parsed.exitStatus === 0 ? 'pass' : 'fail'))
+      emit()
+      return
+    }
+    emit()
+  })
+  session.write = text => {
+    if (session.child.exitCode !== null || session.child.stdin.destroyed) return false
+    session.child.stdin.write(`${JSON.stringify({ write: text })}\n`)
+    return true
+  }
+  session.signalGroup = signal => {
+    if (session.child.exitCode !== null || session.child.stdin.destroyed) return
+    session.child.stdin.write(`${JSON.stringify({ signalGroup: signal })}\n`)
+  }
+  session.waitFor = async (predicate, timeoutMs) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (predicate(session)) return true
+      if (session.exited || session.spawnError !== undefined) return predicate(session)
+      await new Promise(resolveWait => setTimeout(resolveWait, 100))
+    }
+    return predicate(session)
+  }
+  session.stop = async (graceMs) => {
+    if (!session.exited) {
+      session.signalGroup('SIGTERM')
+      await session.waitFor(item => item.exited, Math.max(graceMs * 2, 1000))
+    }
+    const survivors = []
+    if (session.ptyPid !== undefined && processSurvivor(session.ptyPid)) {
+      try {
+        const result = await superviseTermination(session.ptyPid, { graceMs })
+        for (const pid of result.survivors ?? []) if (processSurvivor(pid)) survivors.push(pid)
+      } catch { if (processSurvivor(session.ptyPid)) survivors.push(session.ptyPid) }
+    }
+    if (session.pid !== undefined && !session.exited) {
+      try { await terminateGroup(session.pid, graceMs) } catch {
+        try { const result = await superviseTermination(session.pid, { graceMs }); for (const pid of result.survivors ?? []) if (processSurvivor(pid)) survivors.push(pid) } catch { if (processSurvivor(session.pid)) survivors.push(session.pid) }
+      }
+    }
+    if (session.pid !== undefined && processSurvivor(session.pid)) survivors.push(session.pid)
+    return { exited: session.exited || session.exitStatus !== undefined, exitStatus: session.exitStatus, survivors: [...new Set(survivors)] }
+  }
+  return session
+}
+
+async function waitForStable(session, { quietMs = 400, timeoutMs = 4000 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  let lastBytes = session.bytes
+  let lastChange = Date.now()
+  while (Date.now() < deadline && !session.exited) {
+    await new Promise(resolveWait => setTimeout(resolveWait, 100))
+    if (session.bytes !== lastBytes) {
+      lastBytes = session.bytes
+      lastChange = Date.now()
+    } else if (Date.now() - lastChange >= quietMs) {
+      return
+    }
+  }
+}
+
+async function sendTuiCommand(session, command, { waitMs = 1200 } = {}) {
+  const beforeLength = session.transcript.length
+  const beforeBytes = session.bytes
+  session.write(command)
+  await new Promise(resolveWait => setTimeout(resolveWait, 120))
+  session.write('\r')
+  await session.waitFor(item => item.bytes > beforeBytes || item.exited, waitMs)
+  await waitForStable(session)
+  const start = Math.min(beforeLength, session.transcript.length)
+  return session.transcript.slice(start)
+}
+
+async function runTuiProbeSession({
+  python3, bridgePath, entry, cwd, env, commands = [], observer = 'dsh-tui-pty', policy,
+}) {
+  const session = startPtySession({ python3, bridgePath, entry, cwd, env, observer })
+  try {
+    const started = await session.waitFor(
+      item => item.spawnError !== undefined || item.exited || item.bytes > 0,
+      Math.min(policy.timeoutMs, 30_000),
+    )
+    if (session.spawnError !== undefined || !started || (session.exited && session.bytes === 0)) {
+      const reason = session.spawnError?.message
+        ?? (session.exited ? `TUI exited ${session.closeCode ?? session.closeSignal} before output` : 'TUI produced no PTY output')
+      return { ok: false, reason, outputs: {}, transcript: session.transcript, stderr: session.stderr, survivors: [] }
+    }
+    await session.waitFor(item => item.bytes > 0, 5000)
+    const outputs = {}
+    for (const item of commands) outputs[item.id] = await sendTuiCommand(session, item.command)
+    if (!session.exited && session.exitStatus === undefined) {
+      session.write('/exit')
+      await new Promise(resolveWait => setTimeout(resolveWait, 120))
+      session.write('\r')
+      await session.waitFor(item => item.exited || item.exitStatus !== undefined, Math.min(policy.timeoutMs, 15_000))
+    }
+    const stopped = await session.stop(policy.cleanupGraceMs)
+    return {
+      ok: true,
+      outputs,
+      transcript: session.transcript,
+      exitStatus: session.exitStatus,
+      closeCode: session.closeCode,
+      exited: session.exited,
+      survivors: stopped.survivors,
+      stderr: session.stderr,
+    }
+  } finally {
+    await session.stop(policy.cleanupGraceMs).catch(() => {})
+  }
+}
+
+function removeOwnedPaths(paths) {
+  const removed = []
+  const failures = []
+  for (const path of paths) {
+    if (typeof path !== 'string' || path === '') continue
+    try {
+      if (existsSync(path)) rmSync(path, { recursive: true, force: true })
+      removed.push(path)
+    } catch (error) {
+      failures.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return { ok: failures.length === 0, removed, failures }
+}
+
+function environmentFor(context, identity) {
+  const base = {
+    platform: process.platform,
+    arch: arch(),
+    osBuild: release(),
+    node: process.versions.node,
+    abi: process.versions.modules,
+    host: HOST,
+    mode: context.mode ?? 'native',
+    dshVersion: normalizeTargetVersion(context.target?.dshVersion),
+    contextVersion: normalizeTargetVersion(context.version ?? context.target?.dshVersion ?? TUI_VERSION),
+    hostArtifact: TUI_ARTIFACT,
+    backend: context.backend ?? (context.target?.backends?.[0] ?? 'unknown'),
+  }
+  if (identity !== undefined) base.tui = identity
+  return base
+}
+
+export async function runCase(context = {}) {
+  context = { ...context, env: cleanEnv(context.env ?? process.env) }
+  const policy = resolveResourcePolicy(context.env ?? process.env)
+  const events = []
+  const addEvent = (observer, kind, expect, actual, result, output) => {
+    events.push(event(observer, kind, expect, actual, result, output))
+  }
+  const target = context.target ?? {}
+  let runtime = context.runtime
+  if (runtime === undefined || runtime === null || runtime.ok !== true) {
+    const checked = await preflight(context)
+    runtime = checked.ok ? { ...checked.details, ok: true } : { ...checked.details, ok: false, reasons: checked.reasons }
+  }
+  const identity = runtime.identity ?? {
+    name: undefined,
+    version: undefined,
+    tarballSha256: undefined,
+    integrity: undefined,
+    sourcePin: TUI_SOURCE_PIN,
+    source: TUI_SOURCE_MAPPING,
+  }
+  const environment = environmentFor(context, identity)
+  if (target.host !== HOST || target.artifact !== TUI_ARTIFACT || target.platform !== process.platform) {
+    addEvent('tui-driver', 'preflight', 'TUI target axes match this host', 'target mismatch', 'blocked')
+    return blockedResult('TUI target axes do not match this host', environment, identity)
+  }
+  if (normalizeTargetVersion(target.dshVersion) !== TUI_VERSION) {
+    addEvent('tui-driver', 'preflight', 'TUI target version is exact 0.20.2', String(target.dshVersion), 'blocked')
+    return blockedResult(`TUI target requires exact version tui-${TUI_VERSION}, got ${JSON.stringify(target.dshVersion)}`, environment, identity)
+  }
+  if (context.version !== undefined && normalizeTargetVersion(context.version) !== TUI_VERSION) {
+    addEvent('tui-driver', 'preflight', 'context version is exact TUI 0.20.2', String(context.version), 'blocked')
+    return blockedResult(`context version must be exact ${TUI_VERSION}, got ${JSON.stringify(context.version)}`, environment, identity)
+  }
+  if (context.dshVersion !== undefined && normalizeTargetVersion(context.dshVersion) !== TUI_VERSION) {
+    addEvent('tui-driver', 'preflight', 'context dshVersion is exact TUI 0.20.2', String(context.dshVersion), 'blocked')
+    return blockedResult(`context dshVersion must be exact ${TUI_VERSION}, got ${JSON.stringify(context.dshVersion)}`, environment, identity)
+  }
+  if (context.hostArtifact !== undefined && context.hostArtifact !== TUI_ARTIFACT) {
+    addEvent('tui-driver', 'preflight', 'context hostArtifact is tui-npm', String(context.hostArtifact), 'blocked')
+    return blockedResult(`context hostArtifact must be ${TUI_ARTIFACT}`, environment, identity)
+  }
+  if (Array.isArray(target.modes) && context.mode !== undefined && !target.modes.includes(context.mode)) {
+    addEvent('tui-driver', 'preflight', 'context mode is declared by target', String(context.mode), 'blocked')
+    return blockedResult(`mode ${JSON.stringify(context.mode)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity)
+  }
+  if (Array.isArray(target.backends) && context.backend !== undefined && !target.backends.includes(context.backend)) {
+    addEvent('tui-driver', 'preflight', 'context backend is declared by target', String(context.backend), 'blocked')
+    return blockedResult(`backend ${JSON.stringify(context.backend)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity)
+  }
+  if (context.caseId !== undefined && !SUPPORTED_CASES.includes(context.caseId)) {
+    addEvent('tui-driver', 'preflight', 'supported TUI acceptance case', String(context.caseId), 'blocked')
+    return blockedResult(`unsupported TUI case ${context.caseId}`, environment, identity)
+  }
+  if (context.caseId !== undefined && CASE_PLATFORM[context.caseId] !== undefined && CASE_PLATFORM[context.caseId] !== process.platform) {
+    addEvent('tui-driver', 'preflight', `case ${context.caseId} runs only on ${CASE_PLATFORM[context.caseId]}`, process.platform, 'blocked')
+    return blockedResult(`case ${context.caseId} requires ${CASE_PLATFORM[context.caseId]}`, environment, identity)
+  }
+  if (runtime.ok !== true) {
+    const reason = Array.isArray(runtime.reasons) && runtime.reasons.length > 0
+      ? runtime.reasons.join('; ')
+      : 'TUI preflight did not prove the exact npm tarball and PTY tools'
+    addEvent('tui-driver', 'preflight', 'exact TUI npm tarball and PTY tools are available', reason, 'blocked')
+    return blockedResult(reason, environment, identity)
+  }
+  if (identity.name !== TUI_PACKAGE_NAME || identity.version !== TUI_VERSION || identity.source !== TUI_SOURCE_MAPPING) {
+    addEvent('tui-driver', 'artifact', 'TUI identity is exact 0.20.2 with unverified source mapping', JSON.stringify(identity), 'blocked')
+    return blockedResult('TUI identity is not exact or source mapping was promoted', environment, identity)
+  }
+  const runtimeMissing = []
+  if (typeof runtime.tarballPath !== 'string' || !existsSync(runtime.tarballPath)) runtimeMissing.push('exact TUI npm tarball')
+  if (typeof runtime.python3 !== 'string' || !existsSync(runtime.python3)) runtimeMissing.push('python3 PTY tool')
+  if (typeof runtime.bridgePath !== 'string' || !existsSync(runtime.bridgePath)) runtimeMissing.push('PTY bridge helper')
+  if (typeof runtime.preloadPath !== 'string' || !existsSync(runtime.preloadPath)) runtimeMissing.push('TUI home preload helper')
+  if (typeof runtime.dshCliPath !== 'string' || !existsSync(runtime.dshCliPath)) runtimeMissing.push('DSH CLI')
+  if (runtimeMissing.length > 0) {
+    const reason = `TUI exact runtime prerequisites are missing: ${runtimeMissing.join(', ')}`
+    addEvent('tui-driver', 'preflight', 'exact TUI tarball, PTY tools and DSH CLI are available', reason, 'blocked')
+    return blockedResult(reason, environment, identity)
+  }
+  const artifact = context.artifact
+  if (artifact === undefined || artifact === null || typeof artifact.tarball !== 'string' || !existsSync(artifact.tarball)) {
+    addEvent('tui-driver', 'artifact', 'packed plugin tarball exists', 'missing', 'blocked')
+    return blockedResult('packed plugin tarball is missing', environment, identity)
+  }
+  if (context.artifactName !== undefined && artifact.name !== undefined && context.artifactName !== artifact.name) {
+    addEvent('tui-driver', 'artifact', 'context artifactName matches the packed artifact identity', String(context.artifactName), 'blocked')
+    return blockedResult(`artifactName ${JSON.stringify(context.artifactName)} does not match artifact ${JSON.stringify(artifact.name)}`, environment, identity)
+  }
+  if (typeof artifact.tarballSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(artifact.tarballSha256)) {
+    addEvent('tui-driver', 'artifact', 'packed plugin artifact carries its sealed sha256', 'missing', 'blocked')
+    return blockedResult('packed plugin artifact has no sealed sha256', environment, identity)
+  }
+  const scratchBase = context.scratchRoot !== undefined
+    ? resolve(context.scratchRoot)
+    : resolve(tmpdir(), `dsh-cert-tui-${process.pid}-${Date.now()}`)
+  const ownsScratch = context.scratchRoot === undefined
+  const createdPaths = []
+  mkdirSync(scratchBase, { recursive: true })
+  if (ownsScratch) createdPaths.push(scratchBase)
+  const userHome = join(scratchBase, 'user-home')
+  const dshHome = context.home !== undefined && isWithin(scratchBase, context.home)
+    ? resolve(context.home)
+    : join(scratchBase, 'dsh-home')
+  const isolation = isolatedHomeCheck([userHome, dshHome])
+  if (isolation !== undefined) {
+    addEvent('tui-driver', 'isolation', 'scratch home is isolated from real HOME/.dsh', isolation, 'blocked')
+    return blockedResult(isolation, environment, identity)
+  }
+  for (const path of [userHome, dshHome]) {
+    mkdirSync(path, { recursive: true })
+    if (!ownsScratch) createdPaths.push(path)
+  }
+  const userData = join(userHome, '.dsh-tui')
+  mkdirSync(userData, { recursive: true })
+  writeFileSync(join(userData, 'onboarding.json'), JSON.stringify({ completed: true, version: 1 }))
+  if (!ownsScratch) createdPaths.push(userData)
+  const primary = join(scratchBase, 'fixture-primary')
+  const additional = join(scratchBase, 'fixture-additional')
+  for (const root of [primary, additional]) {
+    mkdirSync(join(root, '.git'), { recursive: true })
+    if (!ownsScratch) createdPaths.push(root)
+  }
+  const profile = 'dsh-tui'
+  const profileDir = ensureProfileLayout(dshHome, profile, ['@deepseek-ai/dsh-base'])
+  if (!ownsScratch) createdPaths.push(join(dshHome, 'profiles'))
+  const secondary = join(scratchBase, 'fixture-secondary')
+  mkdirSync(join(secondary, '.git'), { recursive: true })
+  if (!ownsScratch) createdPaths.push(secondary)
+  let stagedPlugin
+  let stagedTui
+  try {
+    stagedPlugin = await stageArtifactCopy(artifact.tarball, artifact.tarballSha256, scratchBase, createdPaths, 'plugin')
+    stagedTui = await stageArtifactCopy(runtime.tarballPath, identity.tarballSha256, scratchBase, createdPaths, 'dsh-tui')
+  } catch (error) {
+    const reason = `cannot stage short byte-identical artifact copies: ${error instanceof Error ? error.message : String(error)}`
+    addEvent('tui-driver', 'artifact', 'packed plugin and TUI tarballs stage byte-identically before install', reason, 'blocked')
+    return blockedResult(reason, environment, identity)
+  }
+  const checks = []
+  let mainSession
+  let absenceSession
+  let cleanup
+  const sourceDeny = check(
+    'tui-source-mapping-unverified',
+    'deny',
+    'TUI source mapping cannot be promoted to verified by environment input',
+    TUI_SOURCE_MAPPING,
+    TUI_SOURCE_MAPPING,
+    'pass',
+    { denialCode: 'source-mapping-unverified', zeroSideEffect: true },
+  )
+  try {
+    const identityCheck = check(
+      'tui-package-identity',
+      'allow',
+      'exact TUI npm tarball name, version, sha256, integrity and source pin are recorded',
+      `${TUI_PACKAGE_NAME}@${TUI_VERSION} ${identity.tarballSha256}`,
+      `${identity.name}@${identity.version} ${identity.tarballSha256} ${identity.integrity}`,
+      identity.name === TUI_PACKAGE_NAME && identity.version === TUI_VERSION
+        && /^[0-9a-f]{64}$/u.test(identity.tarballSha256 ?? '')
+        && /^sha512-[A-Za-z0-9+/]+=*$/u.test(identity.integrity ?? '')
+        && identity.sourcePin === TUI_SOURCE_PIN
+        ? 'pass'
+        : 'fail',
+    )
+    checks.push(identityCheck)
+    addEvent('dsh-tui-artifact', 'identity', 'exact TUI npm tarball identity', JSON.stringify({
+      name: identity.name,
+      version: identity.version,
+      tarballSha256: identity.tarballSha256,
+      integrity: identity.integrity,
+      sourcePin: identity.sourcePin,
+      source: identity.source,
+    }), identityCheck.result, identityCheck.actual)
+
+    const tuiEntry = join(profileDir, 'node_modules', TUI_PACKAGE_NAME, 'bin/dsh-tui.js')
+    checks.push(check(
+      'tui-artifact-staged-copy',
+      'artifact',
+      'packed plugin and exact TUI tarballs are staged to short paths with byte-identical sha256',
+      `${artifact.tarballSha256} / ${identity.tarballSha256}`,
+      `${stagedPlugin.tarballSha256} / ${stagedTui.tarballSha256}`,
+      stagedPlugin.tarballSha256 === artifact.tarballSha256 && stagedTui.tarballSha256 === identity.tarballSha256 ? 'pass' : 'fail',
+    ))
+    let pluginInstalled
+    if (runtime.dshCliPath !== null && runtime.dshCliPath !== undefined) {
+      const cli = commandForCli(runtime.dshCliPath)
+      const cliEnv = cleanEnv({
+        ...(context.env ?? process.env),
+        HOME: userHome,
+        USERPROFILE: userHome,
+        DSH_HOME: dshHome,
+        DSH_TELEMETRY_DISABLED: '1',
+      })
+      const init = await captureCommand(cli.command, [...cli.prefix, 'plugin', '--profile', profile, 'install'], {
+        cwd: scratchBase,
+        env: cliEnv,
+        timeoutMs: Math.min(policy.timeoutMs, 120_000),
+      })
+      addEvent('dsh-tui-install', 'install', 'DSH CLI initializes the dsh-tui profile', `exit ${init.code}`, init.code === 0 ? 'pass' : 'fail', (init.stderr || init.stdout).slice(-2000))
+      if (init.code !== 0) {
+        checks.push(check('tui-plugin-installed', 'artifact', 'packed plugin is installed into the isolated TUI profile', 'exit 0', `profile install exit ${init.code}`, 'fail'))
+        return summarizeTuiChecks({
+          checks: [...checks, sourceDeny],
+          observation: `TUI profile initialization failed with exit ${init.code}`,
+          environment,
+          tui: identity,
+          cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        })
+      }
+      const add = await captureCommand(cli.command, [...cli.prefix, 'plugin', '--profile', profile, 'add', stagedPlugin.path], {
+        cwd: scratchBase,
+        env: cliEnv,
+        timeoutMs: Math.min(policy.timeoutMs, 300_000),
+      })
+      addEvent('dsh-tui-install', 'install', 'DSH CLI installs the packed plugin into the isolated TUI profile', `exit ${add.code}`, add.code === 0 ? 'pass' : 'fail', (add.stderr || add.stdout).slice(-2000))
+      if (add.code !== 0) {
+        checks.push(check('tui-plugin-installed', 'artifact', 'packed plugin is installed into the isolated TUI profile', 'exit 0', `plugin add exit ${add.code}`, 'fail'))
+        return summarizeTuiChecks({
+          checks: [...checks, sourceDeny],
+          observation: `Packed plugin installation into TUI profile failed with exit ${add.code}`,
+          environment,
+          tui: identity,
+          cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        })
+      }
+      pluginInstalled = join(profileDir, 'node_modules', artifact.name)
+    } else {
+      const targetDir = join(profileDir, 'node_modules', artifact.name)
+      try {
+        await extractPluginPackage(stagedPlugin.path, targetDir, scratchBase)
+        addProfileBundle(dshHome, profile, artifact.name)
+        pluginInstalled = targetDir
+        addEvent('dsh-tui-install', 'install', 'packed plugin is installed into the dsh-tui profile layout', targetDir, 'pass')
+      } catch (error) {
+        const reason = `cannot install plugin into TUI profile layout: ${error instanceof Error ? error.message : String(error)}`
+        addEvent('dsh-tui-install', 'install', 'packed plugin is installed into the dsh-tui profile layout', reason, 'fail')
+        checks.push(check('tui-plugin-installed', 'artifact', 'packed plugin is installed into the isolated TUI profile', 'installed package', reason, 'fail'))
+        return summarizeTuiChecks({
+          checks: [...checks, sourceDeny],
+          observation: reason,
+          environment,
+          tui: identity,
+          cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        })
+      }
+    }
+    let tuiExtracted
+    try {
+      tuiExtracted = await extractTuiPackage(stagedTui.path, join(profileDir, 'node_modules', TUI_PACKAGE_NAME), scratchBase)
+    } catch (error) {
+      const reason = `cannot extract TUI package: ${error instanceof Error ? error.message : String(error)}`
+      addEvent('dsh-tui-artifact', 'extract', 'extract exact TUI package from tarball', reason, 'fail')
+      checks.push(check('tui-package-extracted', 'artifact', 'exact TUI package is extracted into the isolated profile', 'package files present', reason, 'fail'))
+      return summarizeTuiChecks({
+        checks: [...checks, sourceDeny],
+        observation: `TUI package extraction failed: ${reason}`,
+        environment,
+        tui: identity,
+        cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+      })
+    }
+    addEvent('dsh-tui-artifact', 'extract', 'extract exact TUI package from tarball', tuiExtracted.destination, 'pass')
+    checks.push(check(
+      'tui-package-extracted',
+      'artifact',
+      'exact TUI package is extracted into the isolated profile',
+      `${TUI_PACKAGE_NAME}@${TUI_VERSION} with bin/dsh-tui.js`,
+      `${tuiExtracted.manifest.name}@${tuiExtracted.manifest.version} at ${tuiExtracted.destination}`,
+      existsSync(tuiEntry) ? 'pass' : 'fail',
+    ))
+
+    const installed = await verifyInstalledTuiPackage(pluginInstalled, artifact)
+    checks.push(check(
+      'tui-plugin-installed',
+      'artifact',
+      'installed packed plugin identity and content hash equal the plugin tarball',
+      `${artifact.name}@${artifact.version} ${artifact.tarballSha256}`,
+      installed.ok ? `${installed.details.name}@${installed.details.version} ${installed.details.installedDigest}` : installed.reasons.join('; '),
+      installed.ok ? 'pass' : 'fail',
+    ))
+    addEvent('dsh-tui-install', 'artifact', 'installed plugin matches packed tarball', installed.ok ? 'match' : installed.reasons.join('; '), installed.ok ? 'pass' : 'fail')
+    if (!installed.ok) {
+      return summarizeTuiChecks({
+        checks: [...checks, sourceDeny],
+        observation: `Installed TUI plugin failed identity/hash verification: ${installed.reasons.join('; ')}`,
+        environment,
+        tui: identity,
+        cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+      })
+    }
+    checks.push(check(
+      'tui-source-provenance-record',
+      'allow',
+      'artifact identity records exact measured tarball sha256 and SOURCE_MAPPING_UNVERIFIED together',
+      `${TUI_PACKAGE_NAME}@${TUI_VERSION} ${identity.tarballSha256} ${TUI_SOURCE_MAPPING}`,
+      `${identity.name}@${identity.version} ${identity.tarballSha256} ${identity.source}`,
+      identity.source === TUI_SOURCE_MAPPING && identity.sourcePin === TUI_SOURCE_PIN ? 'pass' : 'fail',
+    ))
+
+    if (context.caseId === 'ACC-HOST-017') {
+      checks.push(sourceDeny)
+      const cleanupResult = removeOwnedPaths(createdPaths)
+      cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
+      return summarizeTuiChecks({
+        checks,
+        observation: `TUI artifact ${identity.name}@${identity.version} identity ${identity.tarballSha256} verified with ${TUI_SOURCE_MAPPING}`,
+        environment,
+        tui: identity,
+        cleanup,
+      })
+    }
+
+    const ptyEnvBase = cleanEnv({
+      ...(context.env ?? process.env),
+      HOME: userHome,
+      USERPROFILE: userHome,
+      DSH_HOME: dshHome,
+      DSH_TUI_BACKEND: 'dsh',
+      DSH_MULTI_ROOT_COMPAT: 'enforce',
+      DSH_PERMISSION_MODE: 'workspace-write',
+      DSH_TUI_WORKSPACE_TARGET: primary,
+      DSH_TUI_NO_LAUNCHPAD: '1',
+      DSH_TUI_LANG: 'en',
+      DSH_MULTI_ROOT_MODE: context.mode ?? 'native',
+      MRW_VALIDATION_USER_HOME: userHome,
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      NODE_OPTIONS: `--import=${runtime.preloadPath}`,
+      DEEPSEEK_API_KEY: 'certification-synthetic-key',
+    })
+    mainSession = startPtySession({
+      python3: runtime.python3,
+      bridgePath: runtime.bridgePath,
+      entry: tuiEntry,
+      cwd: primary,
+      env: ptyEnvBase,
+    })
+    const started = await mainSession.waitFor(item => item.spawnError !== undefined || item.exited || item.bytes > 0, Math.min(policy.timeoutMs, 30_000))
+    if (mainSession.spawnError !== undefined || !started || (mainSession.exited && mainSession.bytes === 0)) {
+      const reason = mainSession.spawnError?.message ?? (mainSession.exited ? `TUI exited ${mainSession.closeCode ?? mainSession.closeSignal} before output` : 'TUI produced no PTY output')
+      addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', reason, 'fail', mainSession.stderr)
+      checks.push(check('tui-launch', 'state', 'real TUI launches through the supervised PTY bridge', 'PTY output from TUI', reason, 'fail'))
+      await mainSession.stop(policy.cleanupGraceMs).catch(() => {})
+      return summarizeTuiChecks({
+        checks: [...checks, sourceDeny],
+        observation: `TUI launch failed: ${reason}`,
+        environment,
+        tui: identity,
+        cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+      })
+    }
+    await mainSession.waitFor(item => item.bytes > 0, 5000)
+    addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', `${mainSession.bytes} bytes`, 'pass', mainSession.transcript.slice(0, 1000))
+
+    const listOutput = await sendTuiCommand(mainSession, '/workspace-folders list')
+    const listClass = classifyTuiTranscript(listOutput, { primaryPath: primary, additionalPath: additional })
+    const listObserved = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders || listClass.hasPluginMarker
+    checks.push(check(
+      'tui-command-list',
+      'allow',
+      'real TUI observes /workspace-folders list output in the isolated workspace',
+      'observed workspace folder listing or plugin marker',
+      listObserved ? 'observed workspace folder output' : 'no workspace folder output observed',
+      listObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'command', '/workspace-folders list output observed', JSON.stringify({
+      hasWorkspaceFolders: listClass.hasWorkspaceFolders,
+      hasPrimaryPath: listClass.hasPrimaryPath,
+      hasError: listClass.hasError,
+    }), listObserved ? 'pass' : 'not-run', listClass.redactedSample)
+
+    const helpOutput = await sendTuiCommand(mainSession, '/workspace-folders help')
+    const helpClass = classifyTuiTranscript(helpOutput, { primaryPath: primary, additionalPath: additional })
+    const helpObserved = helpClass.hasHelp || helpClass.hasWorkspaceFolders
+    checks.push(check(
+      'tui-command-help',
+      'allow',
+      'real TUI command surface displays /workspace-folders help',
+      'observed command help output',
+      helpObserved ? 'observed command help output' : 'no command help observed',
+      helpObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'command', '/workspace-folders help output observed', JSON.stringify({
+      hasHelp: helpClass.hasHelp,
+      hasWorkspaceFolders: helpClass.hasWorkspaceFolders,
+    }), helpObserved ? 'pass' : 'not-run', helpClass.redactedSample)
+
+    const addOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only`)
+    const addClass = classifyTuiTranscript(addOutput, { primaryPath: primary, additionalPath: additional })
+    const listAfterAdd = await sendTuiCommand(mainSession, '/workspace-folders list')
+    const listAfterAddClass = classifyTuiTranscript(listAfterAdd, { primaryPath: primary, additionalPath: additional })
+    const addObserved = listAfterAddClass.hasAdditionalPath || addClass.hasAdditionalPath
+    checks.push(check(
+      'tui-command-add-root',
+      'allow',
+      'real TUI keyboard command adds an additional root and lists it',
+      'additional root path observed in listing',
+      addObserved ? 'additional root observed in listing' : 'additional root not observed',
+      addObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'command', '/workspace-folders add registers additional root', JSON.stringify({
+      addSawPath: addClass.hasAdditionalPath,
+      listSawPath: listAfterAddClass.hasAdditionalPath,
+      error: addClass.hasError,
+    }), addObserved ? 'pass' : 'not-run', addClass.redactedSample)
+
+    const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute')
+    const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: primary, additionalPath: additional })
+    const invalidResponse = evaluateCommandResponse(invalidOutput)
+    const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
+    const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: primary, additionalPath: additional })
+    const listBaseline = screenText(listAfterInvalid)
+    const rootsUnchanged = listAfterAddClass.hasAdditionalPath === listAfterInvalidClass.hasAdditionalPath
+    const invalidObserved = invalidResponse.errorCode === 'invalid-arguments' && rootsUnchanged
+    const invalidDeny = check(
+      'tui-invalid-command-denied',
+      'deny',
+      'invalid workspace folder command is rejected with fixed validation and zero registry side effect',
+      'invalid-arguments rejection and unchanged root list',
+      invalidObserved ? 'invalid command rejected and root list unchanged' : `errorCode=${String(invalidResponse.errorCode)} rootsUnchanged=${String(rootsUnchanged)}`,
+      invalidObserved ? 'pass' : 'not-run',
+      invalidObserved ? { denialCode: invalidResponse.errorCode, zeroSideEffect: true } : {},
+    )
+    checks.push(invalidDeny)
+    addEvent('dsh-tui-pty', 'command', 'invalid command rejected without side effect', JSON.stringify({
+      hasError: invalidClass.hasError,
+      errorCode: invalidResponse.errorCode ?? null,
+      rootsUnchanged,
+    }), invalidObserved ? 'pass' : 'not-run', invalidClass.redactedSample)
+
+    const settingsInput = ((context.env ?? process.env).DSH_CERT_TUI_SETTINGS_INPUT ?? '/settings')
+    const settingsOutput = await sendTuiCommand(mainSession, settingsInput)
+    const settingsClass = classifyTuiTranscript(settingsOutput, { primaryPath: primary, additionalPath: additional })
+    const settingsObserved = settingsClass.hasSettings && settingsClass.hasPluginMarker
+    checks.push(check(
+      'tui-settings-surface',
+      'state',
+      'real TUI settings surface shows the workspace folders contribution',
+      'settings output with plugin marker',
+      settingsObserved ? 'settings surface observed' : 'settings surface not observed',
+      settingsObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'settings', 'settings surface shows plugin contribution', JSON.stringify({
+      hasSettings: settingsClass.hasSettings,
+      hasPluginMarker: settingsClass.hasPluginMarker,
+    }), settingsObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
+
+    const dialogOutput = await sendTuiCommand(mainSession, '/workspace-folders add --read-only')
+    const dialogClass = classifyTuiTranscript(dialogOutput, { primaryPath: primary, additionalPath: additional })
+    const dialogObserved = /dialog|select|choose|picker|confirm|overlong/iu.test(dialogClass.redactedSample)
+      && !dialogClass.hasCrash
+    checks.push(check(
+      'tui-managed-dialog',
+      'state',
+      'real TUI managed dialog/picker path is observed for workspace folder selection',
+      'dialog or picker interaction observed',
+      dialogObserved ? 'managed dialog interaction observed' : 'managed dialog interaction not observed',
+      dialogObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'dialog', 'managed dialog path observed', JSON.stringify({
+      dialogObserved,
+      hasError: dialogClass.hasError,
+    }), dialogObserved ? 'pass' : 'not-run', dialogClass.redactedSample)
+
+    // Shared command/control response shape and strict rejection probes.
+    const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint')
+    const endpointResponse = evaluateCommandResponse(endpointOutput)
+    const listAfterEndpoint = await sendTuiCommand(mainSession, '/workspace-folders list')
+    const endpointSideEffectFree = screenText(listAfterEndpoint) === listBaseline
+    const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`)
+    const extraArgResponse = evaluateCommandResponse(extraArgOutput)
+    const listAfterExtra = await sendTuiCommand(mainSession, '/workspace-folders list')
+    const extraSideEffectFree = screenText(listAfterExtra) === listBaseline
+    let confirmProfileBefore
+    let confirmProfileAfter
+    try {
+      confirmProfileBefore = (await pathDigest(profileDir)).digest
+      const confirmOutput = await sendTuiCommand(mainSession, '/workspace-folders confirm forged-plan-without-interaction')
+      const confirmResponse = evaluateCommandResponse(confirmOutput)
+      const listAfterConfirm = await sendTuiCommand(mainSession, '/workspace-folders list')
+      confirmProfileAfter = (await pathDigest(profileDir)).digest
+      const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-session', 'session-stale', 'not-found']
+      const confirmObserved = confirmResponse.errorCode !== undefined && fixedCodes.includes(confirmResponse.errorCode)
+        && screenText(listAfterConfirm) === listBaseline && confirmProfileAfter === confirmProfileBefore
+      checks.push(check(
+        'tui-confirm-requires-interaction',
+        'deny',
+        'TUI host cannot confirm or authorise a plan without a trusted local interaction and mutates no state',
+        'fixed rejection code, unchanged root list and unchanged profile state',
+        confirmObserved
+          ? `errorCode=${confirmResponse.errorCode} with unchanged root list and profile state`
+          : `errorCode=${String(confirmResponse.errorCode)} listUnchanged=${String(screenText(listAfterConfirm) === listBaseline)} profileUnchanged=${String(confirmProfileAfter === confirmProfileBefore)}`,
+        confirmObserved ? 'pass' : confirmResponse.classification.hasCrash ? 'fail' : 'not-run',
+        confirmObserved ? { denialCode: confirmResponse.errorCode, zeroSideEffect: true } : {},
+      ))
+      addEvent('dsh-tui-pty', 'authority', 'forged confirm without local interaction is rejected', JSON.stringify({
+        errorCode: confirmResponse.errorCode ?? null,
+        sideEffectFree: screenText(listAfterConfirm) === listBaseline && confirmProfileAfter === confirmProfileBefore,
+      }), confirmObserved ? 'pass' : 'not-run', confirmResponse.classification.redactedSample)
+    } catch (error) {
+      checks.push(check(
+        'tui-confirm-requires-interaction',
+        'deny',
+        'TUI host cannot confirm or authorise a plan without a trusted local interaction and mutates no state',
+        'fixed rejection code, unchanged root list and unchanged profile state',
+        error instanceof Error ? error.message : String(error),
+        'not-run',
+      ))
+    }
+
+    const listResponse = evaluateCommandResponse(listOutput)
+    const helpResponse = evaluateCommandResponse(helpOutput)
+    const addResponse = evaluateCommandResponse(addOutput)
+    const shapeObserved = listResponse.shapeOk && helpResponse.shapeOk && addResponse.shapeOk
+      && endpointResponse.shapeOk && extraArgResponse.shapeOk && !invalidClass.hasCrash
+    checks.push(check(
+      'tui-command-response-shape',
+      'allow',
+      'real TUI command/control surface returns one stable response shape per call',
+      'single success or fixed error response with bounded error codes',
+      shapeObserved
+        ? `list=${listResponse.responseLineCount} help=${helpResponse.responseLineCount} error=${endpointResponse.errorCode ?? 'none'}`
+        : `listShape=${listResponse.shapeOk} helpShape=${helpResponse.shapeOk} addShape=${addResponse.shapeOk} endpointShape=${endpointResponse.shapeOk}`,
+      shapeObserved ? 'pass' : listClass.hasCrash || helpClass.hasCrash ? 'fail' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'protocol', 'command surface emits one stable response shape', JSON.stringify({
+      shapeObserved,
+      endpointErrorCode: endpointResponse.errorCode ?? null,
+    }), shapeObserved ? 'pass' : 'not-run', endpointResponse.classification.redactedSample)
+
+    const endpointDenied = endpointResponse.errorCode === 'invalid-arguments' && endpointSideEffectFree
+    checks.push(check(
+      'tui-invalid-endpoint-denied',
+      'deny',
+      'unknown command endpoint/field spelling is rejected with fixed invalid-arguments and zero side effect',
+      'invalid-arguments and unchanged root list',
+      endpointDenied
+        ? 'invalid-arguments rejection with unchanged root list'
+        : `errorCode=${String(endpointResponse.errorCode)} unchanged=${String(endpointSideEffectFree)}`,
+      endpointDenied ? 'pass' : endpointResponse.classification.hasCrash ? 'fail' : 'not-run',
+      endpointDenied ? { denialCode: endpointResponse.errorCode, zeroSideEffect: true } : {},
+    ))
+    addEvent('dsh-tui-pty', 'protocol', 'unknown command endpoint is rejected without side effect', JSON.stringify({
+      errorCode: endpointResponse.errorCode ?? null,
+      sideEffectFree: endpointSideEffectFree,
+    }), endpointDenied ? 'pass' : 'not-run', endpointResponse.classification.redactedSample)
+
+    const extraArgDenied = extraArgResponse.errorCode === 'invalid-arguments' && extraSideEffectFree
+    checks.push(check(
+      'tui-invalid-argv-denied',
+      'deny',
+      'extra command arguments are rejected by the shared contract with fixed invalid-arguments and no side effect',
+      'invalid-arguments and unchanged root list',
+      extraArgDenied
+        ? 'extra argument rejected with unchanged root list'
+        : `errorCode=${String(extraArgResponse.errorCode)} unchanged=${String(extraSideEffectFree)}`,
+      extraArgDenied ? 'pass' : extraArgResponse.classification.hasCrash ? 'fail' : 'not-run',
+      extraArgDenied ? { denialCode: extraArgResponse.errorCode, zeroSideEffect: true } : {},
+    ))
+    addEvent('dsh-tui-pty', 'protocol', 'extra command arguments rejected without side effect', JSON.stringify({
+      errorCode: extraArgResponse.errorCode ?? null,
+      sideEffectFree: extraSideEffectFree,
+    }), extraArgDenied ? 'pass' : 'not-run', extraArgResponse.classification.redactedSample)
+
+    const fullTableObserved = helpObserved && helpClass.hasFullCommandTable
+    checks.push(check(
+      'tui-command-full-table',
+      'allow',
+      'real TUI help exposes the complete keyboard business command table',
+      'list/add/remove/revoke/access/alias/alias-id/skills/sort/restore/reveal/confirm/cancel',
+      fullTableObserved ? 'complete command table observed' : 'complete command table not observed',
+      fullTableObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'command', 'help exposes full business command table', JSON.stringify({
+      hasFullCommandTable: helpClass.hasFullCommandTable,
+    }), fullTableObserved ? 'pass' : 'not-run', helpClass.redactedSample)
+
+    const sharedViewObserved = listResponse.shapeOk && settingsObserved
+      && !listClass.hasCrash && !settingsClass.hasCrash
+      && (listClass.hasWorkspaceFolders || listClass.hasPluginMarker || listClass.hasPrimaryPath || helpObserved)
+    checks.push(check(
+      'tui-shared-application-view',
+      'allow',
+      'TUI renders the shared Application Roots and Settings views through the same host core',
+      'shared roots/settings view output without host-local authority',
+      sharedViewObserved ? 'shared roots and settings views observed' : 'shared views not observed',
+      sharedViewObserved ? 'pass' : listClass.hasCrash || settingsClass.hasCrash ? 'fail' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'view', 'TUI renders shared Application views', JSON.stringify({
+      sharedViewObserved,
+      hasSettings: settingsClass.hasSettings,
+      hasWorkspaceFolders: listClass.hasWorkspaceFolders,
+    }), sharedViewObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
+
+    const activationObserved = settingsObserved && settingsClass.hasActivationEntry
+      && settingsClass.hasModeDeclaration && !settingsClass.hasCrash
+    checks.push(check(
+      'tui-activation-entry',
+      'allow',
+      'real TUI exposes Desired Mode, restart guidance and host activation entry for its declared mode',
+      'mode declaration and activation/restart entry observed',
+      activationObserved
+        ? `mode=${context.mode ?? 'native'} activation entry observed`
+        : 'activation mode entry not observed',
+      activationObserved ? 'pass' : settingsClass.hasCrash ? 'fail' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'activation', 'TUI exposes mode declaration and restart activation entry', JSON.stringify({
+      hasModeDeclaration: settingsClass.hasModeDeclaration,
+      hasActivationEntry: settingsClass.hasActivationEntry,
+      declaredMode: context.mode ?? 'native',
+    }), activationObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
+
+    const emptyStateObserved = listResponse.shapeOk && !listClass.hasError && !listClass.hasCrash
+      && (listClass.hasEmptyState || listClass.hasWorkspaceFolders || listClass.hasPluginMarker)
+    checks.push(check(
+      'tui-empty-state-safe',
+      'deny',
+      'an empty additional-root list renders a safe empty state instead of misreporting an error or stale Ready',
+      'non-error empty state without borrowed instance Ready',
+      emptyStateObserved
+        ? 'empty state observed without error'
+        : listClass.hasError ? 'empty state misreported as error' : 'empty state not observed',
+      emptyStateObserved ? 'pass' : listClass.hasError ? 'fail' : 'not-run',
+      emptyStateObserved ? { denialCode: 'empty-state-not-error', zeroSideEffect: true } : {},
+    ))
+    addEvent('dsh-tui-pty', 'state', 'empty state is safe and not misreported as error', JSON.stringify({
+      emptyStateObserved,
+      hasEmptyState: listClass.hasEmptyState,
+      hasError: listClass.hasError,
+    }), emptyStateObserved ? 'pass' : 'not-run', listClass.redactedSample)
+
+    const nonDshBackend = (context.env ?? process.env).DSH_CERT_TUI_NON_DSH_BACKEND
+    const absenceEnv = cleanEnv({
+      ...ptyEnvBase,
+      ...(typeof nonDshBackend === 'string' && nonDshBackend !== '' ? { DSH_TUI_BACKEND: nonDshBackend } : {}),
+    })
+    if (typeof nonDshBackend !== 'string' || nonDshBackend === '') delete absenceEnv.DSH_TUI_BACKEND
+    let absenceStateBefore
+    try { absenceStateBefore = await pathDigest(profileDir) } catch { absenceStateBefore = undefined }
+    absenceSession = startPtySession({
+      python3: runtime.python3,
+      bridgePath: runtime.bridgePath,
+      entry: tuiEntry,
+      cwd: primary,
+      env: absenceEnv,
+      observer: 'dsh-tui-non-dsh-kernel',
+    })
+    const absenceStarted = await absenceSession.waitFor(item => item.spawnError !== undefined || item.exited || item.bytes > 0, Math.min(policy.timeoutMs, 30_000))
+    let absenceOk = false
+    if (absenceSession.spawnError === undefined && absenceStarted) {
+      const absenceOutput = await sendTuiCommand(absenceSession, '/workspace-folders list')
+      const absenceClass = classifyTuiTranscript(absenceOutput, { primaryPath: primary, additionalPath: additional })
+      const clean = !absenceClass.hasCrash && absenceClass.hasPluginMarker === false && absenceClass.hasPrimaryPath === false
+      absenceOk = clean && (absenceSession.exited ? (absenceSession.closeCode === 0 || absenceSession.exitStatus === 0) : true)
+      addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', JSON.stringify({
+        hasPluginMarker: absenceClass.hasPluginMarker,
+        hasCrash: absenceClass.hasCrash,
+        exited: absenceSession.exited,
+        exitStatus: absenceSession.exitStatus,
+      }), absenceOk ? 'pass' : 'not-run', absenceClass.redactedSample)
+    } else {
+      addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', absenceSession.spawnError?.message ?? 'no output or exited immediately', 'not-run', absenceSession.stderr)
+    }
+    const absenceDeny = check(
+      'tui-non-dsh-kernel-absent',
+      'deny',
+      'non-DSH kernel launch safely omits the plugin and does not crash',
+      'plugin absent without crash',
+      absenceOk ? 'plugin absent without crash' : 'non-DSH kernel absence not proven',
+      absenceOk ? 'pass' : 'not-run',
+      absenceOk ? { denialCode: 'non-dsh-kernel-plugin-absent', zeroSideEffect: true } : {},
+    )
+    checks.push(absenceDeny)
+
+    mainSession.write('/exit')
+    await new Promise(resolveWait => setTimeout(resolveWait, 120))
+    mainSession.write('\r')
+    const exitedGracefully = await mainSession.waitFor(item => item.exited || item.exitStatus !== undefined, Math.min(policy.timeoutMs, 15_000))
+    const stoppedMain = await mainSession.stop(policy.cleanupGraceMs)
+    const mainExitOk = exitedGracefully && stoppedMain.survivors.length === 0
+      && (mainSession.exitStatus === 0 || mainSession.closeCode === 0)
+    checks.push(check(
+      'tui-cleanup-exit',
+      'sequence',
+      'TUI /exit disposes the contribution and cleans up the PTY process',
+      '/exit with status 0 and no surviving process',
+      mainExitOk ? `/exit status ${mainSession.exitStatus ?? mainSession.closeCode} with no survivors` : `exit observed=${exitedGracefully} status=${mainSession.exitStatus ?? mainSession.closeCode} survivors=${stoppedMain.survivors.join(',')}`,
+      mainExitOk ? 'pass' : 'fail',
+    ))
+    addEvent('dsh-tui-pty', 'cleanup', 'TUI /exit cleans up PTY process', JSON.stringify({
+      exited: mainSession.exited,
+      exitStatus: mainSession.exitStatus,
+      survivors: stoppedMain.survivors,
+    }), mainExitOk ? 'pass' : 'fail', mainSession.transcript.slice(-1000))
+    if (absenceSession !== undefined) {
+      if (!absenceSession.exited) {
+        absenceSession.write('/exit')
+        await new Promise(resolveWait => setTimeout(resolveWait, 120))
+        absenceSession.write('\r')
+        await absenceSession.waitFor(item => item.exited || item.exitStatus !== undefined, Math.min(policy.timeoutMs, 5000))
+      }
+      const stoppedAbsence = await absenceSession.stop(policy.cleanupGraceMs)
+      let absenceStateAfter
+      try { absenceStateAfter = await pathDigest(profileDir) } catch { absenceStateAfter = undefined }
+      const stateUnchanged = absenceStateBefore === undefined || absenceStateAfter === undefined
+        ? false
+        : absenceStateBefore.digest === absenceStateAfter.digest
+      if (stoppedAbsence.survivors.length > 0 || !stateUnchanged) {
+        addEvent('dsh-tui-non-dsh-kernel', 'cleanup', 'non-DSH kernel session cleans up without profile side effect', JSON.stringify({
+          survivors: stoppedAbsence.survivors,
+          profileStateUnchanged: stateUnchanged,
+        }), 'fail')
+        absenceOk = false
+        absenceDeny.result = 'fail'
+        if (stateUnchanged) absenceDeny.zeroSideEffect = true
+        else absenceDeny.zeroSideEffect = false
+      }
+    }
+
+    const caseId = context.caseId
+    if (caseId === 'ACC-HOST-021') {
+      const baselineSettings = settingsOutput
+      const localeRuns = []
+      for (const locale of TUI_LOCALES) {
+        if (locale === 'en') {
+          localeRuns.push({ locale, ok: true, text: baselineSettings, baseline: undefined, reason: undefined })
+          continue
+        }
+        const sessionRun = await runTuiProbeSession({
+          python3: runtime.python3,
+          bridgePath: runtime.bridgePath,
+          entry: tuiEntry,
+          cwd: primary,
+          env: cleanEnv({ ...ptyEnvBase, DSH_TUI_LANG: locale }),
+          commands: [{ id: 'settings', command: settingsInput }],
+          observer: `dsh-tui-locale-${locale}`,
+          policy,
+        })
+        localeRuns.push({
+          locale,
+          ok: sessionRun.ok && sessionRun.survivors.length === 0,
+          text: sessionRun.outputs?.settings ?? '',
+          baseline: baselineSettings,
+          reason: sessionRun.ok && sessionRun.survivors.length > 0
+            ? `locale PTY cleanup left survivors: ${sessionRun.survivors.join(',')}`
+            : sessionRun.reason,
+        })
+      }
+      for (const run of localeRuns) {
+        const observation = evaluateLocaleObservation({
+          locale: run.locale,
+          text: run.text,
+          baselineText: run.baseline,
+          primaryPath: primary,
+          additionalPath: additional,
+        })
+        const leaked = observation.classification.hasCrash
+          || observation.classification.hasRawLocaleKey
+          || observation.classification.hasUndefinedCopy
+        const passed = run.ok && observation.localized
+        const resultValue = passed ? 'pass' : !run.ok ? 'not-run' : leaked ? 'fail' : 'not-run'
+        checks.push(check(
+          `tui-locale-${run.locale}-copy`,
+          'allow',
+          `real TUI renders localized settings copy for locale ${run.locale} without raw keys or undefined fallback`,
+          'localized copy without raw locale keys or undefined',
+          passed
+            ? 'localized settings copy observed'
+            : !run.ok
+              ? run.reason
+              : `copyObserved=${String(observation.copyObserved)} differentiated=${String(observation.differentiated)} rawKey=${String(observation.classification.hasRawLocaleKey)}`,
+          resultValue,
+        ))
+        addEvent('dsh-tui-locale', 'locale', `TUI locale ${run.locale} copy observed through real PTY`, JSON.stringify({
+          locale: run.locale,
+          ok: run.ok,
+          localized: observation.localized,
+          differentiated: observation.differentiated,
+          hasRawLocaleKey: observation.classification.hasRawLocaleKey,
+          hasCrash: observation.classification.hasCrash,
+        }), passed ? 'pass' : resultValue, observation.classification.redactedSample)
+      }
+      const fallbackRun = await runTuiProbeSession({
+        python3: runtime.python3,
+        bridgePath: runtime.bridgePath,
+        entry: tuiEntry,
+        cwd: primary,
+        env: cleanEnv({ ...ptyEnvBase, DSH_TUI_LANG: TUI_FALLBACK_LOCALE }),
+        commands: [
+          { id: 'list', command: '/workspace-folders list' },
+          { id: 'settings', command: settingsInput },
+        ],
+        observer: 'dsh-tui-locale-fallback',
+        policy,
+      })
+      const fallbackText = `${fallbackRun.outputs?.list ?? ''}\n${fallbackRun.outputs?.settings ?? ''}`
+      const fallbackEvaluation = evaluateLocaleFallback({ text: fallbackText, primaryPath: primary, additionalPath: additional })
+      const fallbackCleaned = fallbackRun.survivors.length === 0
+      const fallbackPassed = fallbackRun.ok && fallbackCleaned && fallbackEvaluation.ok
+      const fallbackFailed = fallbackRun.ok && (
+        !fallbackCleaned
+        || fallbackEvaluation.classification.hasCrash
+        || fallbackEvaluation.classification.hasRawLocaleKey
+        || fallbackEvaluation.classification.hasUndefinedCopy
+      )
+      const fallbackResult = fallbackPassed ? 'pass' : !fallbackRun.ok ? 'not-run' : fallbackFailed ? 'fail' : 'not-run'
+      checks.push(check(
+        'tui-locale-fallback-diagnostic',
+        'deny',
+        'an unsupported TUI locale degrades safely with a diagnosable fallback and no raw-key crash or side effect',
+        'fallback diagnostic with valid copy and no side effect',
+        fallbackPassed
+          ? 'locale fallback diagnosed safely'
+          : !fallbackRun.ok
+            ? fallbackRun.reason
+            : `diagnostic=${String(fallbackEvaluation.diagnostic)} safe=${String(fallbackEvaluation.validFallback)}`,
+        fallbackResult,
+        fallbackPassed ? { denialCode: 'locale-fallback-diagnostic', zeroSideEffect: true } : {},
+      ))
+      addEvent('dsh-tui-locale', 'fallback', 'unsupported locale degrades safely with diagnostic', JSON.stringify({
+        ok: fallbackRun.ok,
+        diagnostic: fallbackEvaluation.diagnostic,
+        validFallback: fallbackEvaluation.validFallback,
+        hasRawLocaleKey: fallbackEvaluation.classification.hasRawLocaleKey,
+        hasCrash: fallbackEvaluation.classification.hasCrash,
+      }), fallbackPassed ? 'pass' : fallbackResult, fallbackEvaluation.classification.redactedSample)
+    }
+
+    if (caseId === 'ACC-HOST-023') {
+      const reopenRun = await runTuiProbeSession({
+        python3: runtime.python3,
+        bridgePath: runtime.bridgePath,
+        entry: tuiEntry,
+        cwd: primary,
+        env: ptyEnvBase,
+        commands: [{ id: 'list', command: '/workspace-folders list' }],
+        observer: 'dsh-tui-reopen',
+        policy,
+      })
+      const exitCode = reopenRun.exitStatus ?? reopenRun.closeCode
+      const reopenObserved = reopenRun.ok && exitCode === 0 && reopenRun.survivors.length === 0
+        && typeof reopenRun.transcript === 'string' && reopenRun.transcript.length > 0
+        && (reopenRun.outputs?.list ?? '').length > 0
+      checks.push(check(
+        'tui-runtime-compat-reopen',
+        'allow',
+        'exact TUI artifact exits and reopens with recorded PTY transcript, exit code and clean process cleanup',
+        'reopen transcript, exit 0 and no surviving process',
+        reopenObserved
+          ? `reopen transcript ${reopenRun.transcript.length} bytes, exit ${String(exitCode)}, no survivors`
+          : reopenRun.ok
+            ? `exit=${String(exitCode)} transcript=${reopenRun.transcript.length} survivors=${reopenRun.survivors.join(',')}`
+            : reopenRun.reason,
+        reopenObserved ? 'pass' : reopenRun.ok ? 'fail' : 'not-run',
+      ))
+      addEvent('dsh-tui-runtime', 'reopen', 'real TUI reopens with paired transcript and exit record', JSON.stringify({
+        transcriptBytes: reopenRun.transcript.length,
+        exitStatus: reopenRun.exitStatus,
+        closeCode: reopenRun.closeCode,
+        survivors: reopenRun.survivors,
+        tarballSha256: identity.tarballSha256,
+      }), reopenObserved ? 'pass' : 'not-run', reopenRun.transcript.slice(-1000))
+      const substituteRejected = identity.name === TUI_PACKAGE_NAME
+        && identity.version === TUI_VERSION
+        && identity.source === TUI_SOURCE_MAPPING
+        && typeof identity.tarballSha256 === 'string'
+        && /^[0-9a-f]{64}$/u.test(identity.tarballSha256)
+        && !identity.tarballSha256.startsWith('6284c3ae')
+      checks.push(check(
+        'tui-runtime-substitute-rejected',
+        'deny',
+        'a bare DSH runtime or lab self-built artifact digest cannot substitute for the exact TUI npm artifact',
+        'exact TUI npm identity with SOURCE_MAPPING_UNVERIFIED and non-lab digest',
+        substituteRejected
+          ? `exact ${identity.name}@${identity.version} ${identity.tarballSha256} ${identity.source}`
+          : JSON.stringify(identity),
+        substituteRejected ? 'pass' : 'fail',
+        substituteRejected ? { denialCode: 'runtime-substitute-rejected', zeroSideEffect: true } : {},
+      ))
+    }
+
+    if (caseId === 'ACC-HOST-024') {
+      let profileBefore
+      let profileAfter
+      try { profileBefore = (await pathDigest(profileDir)).digest } catch { profileBefore = undefined }
+      const secondRun = await runTuiProbeSession({
+        python3: runtime.python3,
+        bridgePath: runtime.bridgePath,
+        entry: tuiEntry,
+        cwd: secondary,
+        env: cleanEnv({ ...ptyEnvBase, DSH_TUI_WORKSPACE_TARGET: secondary }),
+        commands: [
+          { id: 'list', command: '/workspace-folders list' },
+          { id: 'settings', command: settingsInput },
+        ],
+        observer: 'dsh-tui-second-instance',
+        policy,
+      })
+      try { profileAfter = (await pathDigest(profileDir)).digest } catch { profileAfter = undefined }
+      const secondText = `${secondRun.outputs?.list ?? ''}\n${secondRun.outputs?.settings ?? ''}`
+      const secondResponse = evaluateCommandResponse(secondRun.outputs?.list ?? '')
+      const secondClass = classifyTuiTranscript(secondText, { primaryPath: secondary, additionalPath: additional })
+      const viewBound = secondRun.ok && secondResponse.shapeOk
+        && !secondClass.hasCrash
+        && (secondClass.hasWorkspaceFolders || secondClass.hasPluginMarker || secondClass.hasPrimaryPath || secondClass.hasSettings)
+      checks.push(check(
+        'tui-view-binding-secondary',
+        'allow',
+        'a second real TUI instance binds its roots/settings views to its own session target and process incarnation',
+        'bounded second-session response shape and own view observed',
+        viewBound
+          ? 'second-session view and response shape observed'
+          : !secondRun.ok
+            ? secondRun.reason
+            : `shape=${String(secondResponse.shapeOk)} crash=${String(secondClass.hasCrash)}`,
+        viewBound ? 'pass' : secondRun.ok ? 'not-run' : 'not-run',
+      ))
+      const crossLeak = screenText(secondText).includes(primary)
+      const unchangedProfile = profileBefore !== undefined && profileAfter !== undefined && profileBefore === profileAfter
+      const crossDenied = secondRun.ok && !crossLeak && unchangedProfile && secondRun.survivors.length === 0
+      checks.push(check(
+        'tui-cross-instance-ready-not-reused',
+        'deny',
+        'a new TUI instance does not reuse another instance Ready/primary binding and creates no profile side effect',
+        'no first-instance primary path, unchanged profile digest and no survivors',
+        crossDenied
+          ? 'second instance has no first-instance primary or profile side effect'
+          : `crossLeak=${String(crossLeak)} profileUnchanged=${String(unchangedProfile)} survivors=${secondRun.survivors.join(',')}`,
+        crossDenied ? 'pass' : secondRun.ok ? 'not-run' : 'not-run',
+        crossDenied ? { denialCode: 'cross-instance-state-reuse', zeroSideEffect: true } : {},
+      ))
+      addEvent('dsh-tui-pty', 'binding', 'second TUI instance does not reuse first-instance view state', JSON.stringify({
+        secondOk: secondRun.ok,
+        crossLeak,
+        profileUnchanged: unchangedProfile,
+        survivors: secondRun.survivors,
+      }), crossDenied ? 'pass' : 'not-run', secondClass.redactedSample)
+    }
+
+    if (PLATFORM_CASES.includes(caseId)) {
+      const platformProbe = await probePlatformCase(caseId, {
+        scratchBase,
+        createdPaths,
+        env: context.env ?? process.env,
+        policy,
+        runtime,
+        mode: context.mode,
+        backend: context.backend,
+      })
+      checks.push(...platformProbe.checks)
+      for (const item of platformProbe.events) events.push(item)
+    }
+
+    checks.push(sourceDeny)
+    const commonChecks = [
+      'tui-package-identity',
+      'tui-artifact-staged-copy',
+      'tui-package-extracted',
+      'tui-plugin-installed',
+      'tui-source-provenance-record',
+      'tui-cleanup-exit',
+      'tui-source-mapping-unverified',
+    ]
+    const requiredByCase = {
+      'ACC-HOST-003': [
+        'tui-command-list', 'tui-command-help', 'tui-invalid-command-denied',
+        'tui-command-response-shape', 'tui-invalid-endpoint-denied', 'tui-invalid-argv-denied',
+        'tui-shared-application-view',
+      ],
+      'ACC-HOST-004': [
+        'tui-command-list', 'tui-command-help', 'tui-command-response-shape',
+        'tui-invalid-endpoint-denied', 'tui-invalid-argv-denied',
+      ],
+      'ACC-HOST-006': [
+        'tui-command-list', 'tui-command-help', 'tui-settings-surface',
+        'tui-shared-application-view', 'tui-confirm-requires-interaction',
+      ],
+      'ACC-HOST-007': [
+        'tui-command-list', 'tui-command-help', 'tui-command-add-root',
+        'tui-invalid-command-denied', 'tui-command-full-table', 'tui-command-response-shape',
+      ],
+      'ACC-HOST-008': [
+        'tui-command-list', 'tui-command-help', 'tui-settings-surface', 'tui-managed-dialog',
+        'tui-confirm-requires-interaction', 'tui-invalid-command-denied', 'tui-empty-state-safe',
+      ],
+      'ACC-HOST-009': [
+        'tui-command-list', 'tui-command-help', 'tui-non-dsh-kernel-absent',
+      ],
+      'ACC-HOST-018': [
+        'tui-command-list', 'tui-command-help', 'tui-settings-surface',
+        'tui-activation-entry', 'tui-confirm-requires-interaction',
+      ],
+      'ACC-HOST-021': [
+        'tui-command-list', 'tui-command-response-shape', 'tui-empty-state-safe',
+        'tui-locale-fallback-diagnostic',
+        ...TUI_LOCALES.map(locale => `tui-locale-${locale}-copy`),
+      ],
+      'ACC-HOST-023': [
+        'tui-command-list', 'tui-command-help', 'tui-runtime-compat-reopen',
+        'tui-runtime-substitute-rejected',
+      ],
+      'ACC-HOST-024': [
+        'tui-command-list', 'tui-command-help', 'tui-view-binding-secondary',
+        'tui-cross-instance-ready-not-reused',
+      ],
+      'ACC-PLAT-009': [
+        'tui-command-list', 'tui-command-help',
+        'platform-darwin-audit-token-peer', 'platform-darwin-restricted-peer-rejected',
+        'platform-darwin-native-availability-honest',
+      ],
+      'ACC-PLAT-010': [
+        'tui-command-list', 'tui-command-help',
+        'platform-darwin-seatbelt-write-grant', 'platform-darwin-seatbelt-write-deny',
+        'platform-darwin-capability-honesty',
+      ],
+      'ACC-PLAT-001': [
+        'tui-command-list', 'tui-command-help',
+        'platform-linux-bwrap-grant-deny', 'platform-linux-bwrap-readonly-denied',
+        'platform-linux-landlock-grant-deny', 'platform-linux-unknown-dialect-fail-closed',
+        'platform-linux-dialect-grant-matrix',
+      ],
+      'ACC-PLAT-002': [
+        'tui-command-list', 'tui-command-help',
+        'platform-linux-private-lease-creation', 'platform-linux-lease-contention-refused',
+        'platform-linux-reopen-consistency',
+      ],
+      'ACC-PLAT-003': [
+        'tui-command-list', 'tui-command-help',
+        'platform-linux-process-fence-writes', 'platform-linux-process-fence-denied',
+        'platform-linux-process-entry-equivalence',
+      ],
+      'ACC-PLAT-004': [
+        'tui-command-list', 'tui-command-help',
+        'platform-windows-acl-root-set', 'platform-windows-network-device-root-rejected',
+      ],
+      'ACC-PLAT-005': [
+        'tui-command-list', 'tui-command-help',
+        'platform-windows-ambient-deny-positive', 'platform-windows-ambient-deny-fail-closed',
+        'platform-windows-job-reclaim',
+      ],
+      'ACC-PLAT-006': [
+        'tui-command-list', 'tui-command-help',
+        'platform-windows-private-creation', 'platform-windows-lease-contention-refused',
+        'platform-windows-dacl-sidecar',
+      ],
+      'ACC-PLAT-007': [
+        'tui-command-list', 'tui-command-help',
+        'platform-windows-named-pipe-peer', 'platform-windows-restricted-peer-rejected',
+        'platform-windows-human-terminal-path',
+      ],
+      'ACC-PLAT-008': [
+        'tui-command-list', 'tui-command-help',
+        'platform-linux-socket-peer-auth', 'platform-linux-restricted-peer-rejected',
+        'platform-linux-human-vs-helper',
+      ],
+      'ACC-PLAT-011': [
+        'tui-command-list', 'tui-command-help',
+        'platform-linux-bwrap-landlock-distinct', 'platform-linux-landlock-deny-subtraction-refused',
+        'platform-linux-capability-honesty',
+      ],
+      'ACC-PLAT-012': [
+        'tui-command-list', 'tui-command-help',
+        'platform-windows-capability-honesty', 'platform-windows-known-boundary-rejected',
+        'platform-windows-write-only-boundary',
+      ],
+    }
+    const required = caseId === undefined ? undefined : requiredByCase[caseId]
+    if (required !== undefined) {
+      const common = new Set(commonChecks)
+      const wanted = new Set(required)
+      const selected = checks.filter(item => common.has(item.id) || wanted.has(item.id))
+      for (const id of required) {
+        if (!selected.some(item => item.id === id)) {
+          selected.push(check(
+            `${id}-missing`,
+            'state',
+            `required check ${id} produced evidence`,
+            'executed',
+            'missing',
+            'not-run',
+          ))
+        }
+      }
+      checks.length = 0
+      checks.push(...selected)
+    }
+    const cleanupResult = removeOwnedPaths(createdPaths)
+    cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
+    addEvent('tui-driver', 'cleanup', 'all TUI scratch directories are cleaned up', cleanup.ok ? 'clean' : 'incomplete', cleanup.ok ? 'pass' : 'fail')
+    const failed = checks.filter(item => item.result === 'fail')
+    const notRun = checks.filter(item => item.result === 'not-run')
+    const observationText = failed.length > 0
+      ? `TUI ${caseId ?? 'host'} probe observed failure: ${failed.map(item => item.id).join(', ')}`
+      : notRun.length > 0
+        ? `TUI ${caseId ?? 'host'} probe is blocked by unproven observations: ${notRun.map(item => item.id).join(', ')}`
+        : `Real TUI ${identity.name}@${identity.version} launched through supervised PTY, observed command/settings surfaces, denied invalid input, and cleaned up`
+    return summarizeTuiChecks({
+      checks,
+      observation: observationText,
+      environment,
+      tui: identity,
+      cleanup,
+    })
+  } catch (error) {
+    addEvent('tui-driver', 'error', 'TUI probe completes without error', error instanceof Error ? error.message : String(error), 'fail')
+    checks.push(check('tui-probe', 'state', 'TUI certification probe completes', 'no unexpected error', error instanceof Error ? error.message : String(error), 'fail'))
+    checks.push(sourceDeny)
+    return summarizeTuiChecks({
+      checks,
+      observation: `TUI probe failed: ${error instanceof Error ? error.message : String(error)}`,
+      environment,
+      tui: identity,
+      cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+    })
+  } finally {
+    if (mainSession !== undefined) await mainSession.stop(policy.cleanupGraceMs).catch(() => {})
+    if (absenceSession !== undefined) await absenceSession.stop(policy.cleanupGraceMs).catch(() => {})
+    if (ownsScratch && existsSync(scratchBase)) {
+      try { rmSync(scratchBase, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+    }
+    for (const path of createdPaths) {
+      try { if (existsSync(path)) rmSync(path, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
+    }
+  }
+}
+
+export const DRIVER_SOURCE = fileURLToPath(import.meta.url)

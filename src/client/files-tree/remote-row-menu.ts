@@ -29,6 +29,7 @@ import {
 } from '../../remote/files-contract.ts'
 import { remoteFileActions, type RemoteFileActions } from '../../compat/remote-file-actions.ts'
 import type { RemotesClient } from '../remotes-client.ts'
+import { filesPreviewDestinationAvailable } from '@dsh-plugin-multi-root-workspace/distribution/client'
 import { RemoteFilesError } from '../../remote/files-contract.ts'
 import type { RemoteFilesClient } from '../remote-files-client.ts'
 import type { RemoteDownloadToastSource } from './download-toast.tsx'
@@ -245,7 +246,7 @@ export function installRemoteRowMenus(ctx: ClientContext, deps: RemoteRowMenuDep
     const actions: RemoteMenuAction[] = []
     if (row.kind === 'file' && row.preview !== undefined && previewLive) {
       const preview = row.preview
-      if (preview.canOpenIn?.(row.resource, 'sidebar') === true) {
+      if (filesPreviewDestinationAvailable(preview, row.resource, 'sidebar')) {
         actions.push({
           id: 'sidebar',
           icon: { key: 'open-in-app.sidebar' },
@@ -253,7 +254,7 @@ export function installRemoteRowMenus(ctx: ClientContext, deps: RemoteRowMenuDep
           run: () => { if (live()) preview.open(row.resource, { destination: 'sidebar' }) },
         })
       }
-      if (preview.canOpenIn?.(row.resource, 'float') === true) {
+      if (filesPreviewDestinationAvailable(preview, row.resource, 'float')) {
         actions.push({
           id: 'float',
           icon: { key: 'open-in-app.float' },

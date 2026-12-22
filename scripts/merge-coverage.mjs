@@ -20,6 +20,7 @@ import { COVERAGE_METRICS, COVERAGE_THRESHOLDS } from './lib/coverage-thresholds
 import { globToRegExp } from './lib/coverage-glob.mjs'
 import { recordEngineeringEvent } from './lib/engineering-ledger.mjs'
 import { readCoverageRecords } from './lib/coverage-records.mjs'
+import { auditCoverageDenominator } from './lib/coverage-denominator.mjs'
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
 
@@ -169,6 +170,19 @@ export async function main(argv = process.argv.slice(2)) {
       return `${pct.toFixed(2)}%`
     })
     console.log(`| \`${row.scope}\` | ${row.selected} | ${cells.join(' | ')} |`)
+  }
+
+  if (gate && report && missing.length === 0 && failures.length === 0) {
+    const audit = await auditCoverageDenominator({
+      root: REPO_ROOT,
+      coverageFile: join(directory, 'coverage-final.json'),
+    })
+    if (audit.ok) {
+      const { total, required, covered, zeroHit, excluded, unaccounted, extra } = audit.counts
+      console.log(`[coverage] denominator ${total} production files: ${required} required, ${covered} covered, ${zeroHit} zero-hit, ${excluded} excluded, ${unaccounted} unaccounted, ${extra} extra`)
+    } else {
+      for (const failure of audit.failures) failures.push(`denominator: ${failure}`)
+    }
   }
 
   if (missing.length > 0) {

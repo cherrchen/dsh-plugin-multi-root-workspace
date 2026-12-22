@@ -14,10 +14,16 @@ import {
   gateRegression,
   gateSchema,
   generateCatalog,
+  loadReleaseTargets,
+  mapTargetsToContexts,
   narrowCapabilities,
+  normalizeTargetVersion,
   requireCapabilities,
   runSixGates,
   stableId,
+  summarizeCapabilityState,
+  summarizeGateResults,
+  targetMatchesContext,
 } from '../../scripts/lib/capability-catalog.mjs'
 
 const CONTEXT_ID = '11111111-1111-4111-8111-111111111111'
@@ -169,6 +175,47 @@ function withReport(fixture, index, reportPatch, evidencePatch = {}) {
 }
 
 describe('capability catalog: positive fixture and generation', () => {
+  it('matches stripped DSH versions, TUI tokens, and support-matrix targets without slicing', () => {
+    assert.equal(targetMatchesContext(TARGET, CONTEXT), true)
+    assert.equal(targetMatchesContext({ ...TARGET, dshVersion: '0.2.2-rc.5' }, CONTEXT), true)
+    assert.equal(normalizeTargetVersion('support-matrix'), 'support-matrix')
+    assert.equal(normalizeTargetVersion('tui-0.20.2'), '0.20.2')
+
+    const tuiTarget = {
+      id: 'CT-tui-darwin-0202',
+      host: 'tui',
+      platform: 'darwin',
+      dshVersion: 'tui-0.20.2',
+      artifact: 'tui-npm',
+      modes: ['native', 'enhanced'],
+      backends: ['seatbelt'],
+    }
+    const tuiContext = { ...CONTEXT, host: 'tui', dsh: '0.20.2', hostVersion: '0.20.2' }
+    assert.equal(targetMatchesContext(tuiTarget, tuiContext), true)
+    assert.equal(targetMatchesContext({ ...tuiTarget, dshVersion: 'tui-0.20.3' }, tuiContext), false)
+    assert.equal(targetMatchesContext({ ...tuiTarget, host: 'web' }, tuiContext), false)
+
+    const supportTarget = {
+      ...TARGET,
+      id: 'CT-web-linux-supportmatrix',
+      platform: 'linux',
+      dshVersion: 'support-matrix',
+    }
+    const supportContext = { ...CONTEXT, os: 'linux', dsh: '0.2.2-rc.5', hostVersion: '0.2.2-rc.5' }
+    assert.equal(targetMatchesContext(supportTarget, supportContext, ['0.1.5-rc.2', '0.2.2-rc.5']), true)
+    assert.equal(targetMatchesContext(supportTarget, { ...supportContext, dsh: '9.9.9', hostVersion: '9.9.9' }, ['0.2.2-rc.5']), false)
+    const mapped = mapTargetsToContexts(
+      [supportTarget, { ...TARGET, id: 'CT-web-darwin-supportmatrix', dshVersion: 'support-matrix' }],
+      [supportContext],
+      ['0.2.2-rc.5'],
+    )
+    assert.deepEqual(mapped.missingTargets.map(target => target.id), ['CT-web-darwin-supportmatrix'])
+
+    const realSupportTarget = loadReleaseTargets().find(target => target.id === 'CT-web-linux-supportmatrix')
+    assert.ok(realSupportTarget !== undefined)
+    assert.equal(targetMatchesContext(realSupportTarget, supportContext), true)
+  })
+
   it('validates and passes all six gates on a complete honest fixture', () => {
     const fixture = makeFixture()
     const result = runSixGates({
@@ -190,6 +237,15 @@ describe('capability catalog: positive fixture and generation', () => {
     assert.equal(result.verdicts.CONDITIONAL, 1)
     assert.equal(result.verdicts.UNVERIFIED, ACTIVE_CAPABILITIES.length - SUPPORTED_CAPS.length - 1)
     assert.equal(result.verdicts.UNSUPPORTED, 0)
+    const summary = summarizeCapabilityState(fixture.catalog)
+    assert.deepEqual(summary.counts, result.verdicts)
+    assert.deepEqual(summary.verdicts, result.verdicts)
+    assert.equal(summary.rules.SUPPORTED, SUPPORTED_CAPS.length)
+    const gateSummary = summarizeGateResults(result)
+    assert.equal(gateSummary.ok, true)
+    assert.equal(gateSummary.gates.evidence.ok, true)
+    assert.equal(gateSummary.gates.evidence.issueCount, 0)
+    assert.deepEqual(gateSummary.counts, result.counts)
   })
 
   it('never generates SUPPORTED from design defaults, partial, fail, not-run, or unmapped evidence', () => {
@@ -334,6 +390,143 @@ describe('gate 2 completeness negatives', () => {
 })
 
 describe('gate 3 evidence negatives', () => {
+  function sealedFixture() {
+    const runId = '33333333-3333-4333-8333-333333333333'
+    const sealed = {
+      runId,
+      targetId: TARGET.id,
+      digest: '1'.repeat(64),
+      archive: { sha256: '2'.repeat(64), path: `.engineering/certification/runs/${runId}.jsonl`, bytes: 12 },
+      status: 'PASS',
+      sourceMapping: 'verified',
+      testedCommit: REVISION,
+      testedTree: 'b'.repeat(40),
+      environment: {
+        host: 'web', platform: 'darwin', mode: 'native', dshVersion: '0.2.2-rc.5',
+        node: CONTEXT.node, abi: CONTEXT.abi, arch: CONTEXT.arch,
+      },
+      artifact: {
+        name: CONTEXT.packageName,
+        version: CONTEXT.version,
+        tarballSha256: HASHES.tarball,
+        coreDigest: HASHES.core,
+        packageDigest: HASHES.provider,
+      },
+      build: { inputDigest: HASHES.adapter, flagsDigest: HASHES.runtime },
+    }
+    const link = {
+      runId,
+      recordDigest: sealed.digest,
+      archiveSha256: sealed.archive.sha256,
+      targetId: TARGET.id,
+    }
+    const fixture = makeFixture()
+    const catalog = clone(fixture.catalog)
+    const reports = {}
+    for (const record of catalog.evidence) {
+      const original = fixture.expectedReports[record.id]
+      const report = { ...clone(original), certification: { ...link } }
+      record.report = digestReport(report)
+      reports[record.id] = report
+    }
+    return { catalog, reports, sealed: [sealed], link }
+  }
+
+  it('requires and verifies sealed certification links when enabled, rejecting forged and cross-record links', () => {
+    const linked = sealedFixture()
+    const baseOptions = {
+      expectedReports: linked.reports,
+      certificationRecords: linked.sealed,
+      requireCertificationLinks: true,
+      targets: [TARGET],
+    }
+    assert.equal(gateEvidence(linked.catalog, baseOptions).ok, true, JSON.stringify(gateEvidence(linked.catalog, baseOptions).issues))
+
+    const missing = clone(linked.catalog)
+    const missingReports = { ...linked.reports }
+    const missingId = missing.evidence[0].id
+    const missingReport = clone(missingReports[missingId])
+    delete missingReport.certification
+    missing.evidence[0].report = digestReport(missingReport)
+    missingReports[missingId] = missingReport
+    assert.ok(gateEvidence(missing, { ...baseOptions, expectedReports: missingReports }).issues
+      .some(issue => issue.reason.includes('missing certification link')))
+
+    const forged = clone(linked.catalog)
+    const forgedReports = { ...linked.reports }
+    const forgedId = forged.evidence[0].id
+    const forgedReport = clone(forgedReports[forgedId])
+    forgedReport.certification.recordDigest = 'f'.repeat(64)
+    forged.evidence[0].report = digestReport(forgedReport)
+    forgedReports[forgedId] = forgedReport
+    assert.ok(gateEvidence(forged, { ...baseOptions, expectedReports: forgedReports }).issues
+      .some(issue => issue.reason.includes('certification link recordDigest does not match')))
+
+    const unknown = clone(linked.catalog)
+    const unknownReports = { ...linked.reports }
+    const unknownId = unknown.evidence[0].id
+    const unknownReport = clone(unknownReports[unknownId])
+    unknownReport.certification.runId = '44444444-4444-4444-8444-444444444444'
+    unknown.evidence[0].report = digestReport(unknownReport)
+    unknownReports[unknownId] = unknownReport
+    assert.ok(gateEvidence(unknown, { ...baseOptions, expectedReports: unknownReports }).issues
+      .some(issue => issue.reason.includes('unknown sealed record')))
+
+    const wrongTarget = clone(linked.catalog)
+    const wrongTargetReports = { ...linked.reports }
+    const wrongTargetId = wrongTarget.evidence[0].id
+    const wrongTargetReport = clone(wrongTargetReports[wrongTargetId])
+    wrongTargetReport.certification.targetId = 'CT-web-linux-rc5'
+    wrongTarget.evidence[0].report = digestReport(wrongTargetReport)
+    wrongTargetReports[wrongTargetId] = wrongTargetReport
+    assert.ok(gateEvidence(wrongTarget, { ...baseOptions, expectedReports: wrongTargetReports }).issues
+      .some(issue => issue.reason.includes('targetId does not match sealed record target')))
+
+    const crossSealed = {
+      ...linked.sealed[0],
+      runId: '55555555-5555-4555-8555-555555555555',
+      digest: '6'.repeat(64),
+      artifact: { ...linked.sealed[0].artifact, tarballSha256: '7'.repeat(64) },
+    }
+    const cross = clone(linked.catalog)
+    const crossReports = { ...linked.reports }
+    const crossId = cross.evidence[0].id
+    const crossReport = clone(crossReports[crossId])
+    crossReport.certification = {
+      runId: crossSealed.runId,
+      recordDigest: crossSealed.digest,
+      archiveSha256: crossSealed.archive.sha256,
+      targetId: TARGET.id,
+    }
+    cross.evidence[0].report = digestReport(crossReport)
+    crossReports[crossId] = crossReport
+    assert.ok(gateEvidence(cross, {
+      ...baseOptions,
+      expectedReports: crossReports,
+      certificationRecords: [...linked.sealed, crossSealed],
+    }).issues.some(issue => issue.reason.includes('cross-record link')))
+
+    const withoutRecords = gateEvidence(linked.catalog, {
+      expectedReports: linked.reports,
+      requireCertificationLinks: true,
+      targets: [TARGET],
+    })
+    assert.ok(withoutRecords.issues.some(issue => issue.reason.includes('certification records were not provided')))
+  })
+
+  it('rejects rules claiming support in a SOURCE_MAPPING_UNVERIFIED context', () => {
+    const fixture = makeFixture()
+    const catalog = clone(fixture.catalog)
+    catalog.contexts[0].source = 'SOURCE_MAPPING_UNVERIFIED'
+    const result = gateEvidence(catalog, { expectedReports: fixture.expectedReports })
+    assert.ok(result.issues.some(issue => issue.reason.includes('unverified-source context')))
+    const built = buildCatalog({
+      contexts: [{ ...CONTEXT, source: 'SOURCE_MAPPING_UNVERIFIED' }],
+      evidence: [evidenceRecord(EV_SUPPORT_ID, SUPPORTED_CAPS, makeReport(SUPPORTED_CAPS))],
+    })
+    assert.equal(built.rules.some(rule => rule.verdict.status === 'SUPPORTED'), false)
+  })
+
   it('rejects partial, not-run, missing, stale, cross-context, cross-artifact, mock, duplicate and markerless evidence', () => {
     const fixture = makeFixture()
     assert.equal(gateEvidence(fixture.catalog, { expectedReports: fixture.expectedReports }).ok, true)

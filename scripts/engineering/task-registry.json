@@ -2066,6 +2066,52 @@
       ]
     },
     {
+      "id": "check:production-isolation",
+      "command": "check:production-isolation",
+      "class": "verification",
+      "level": "standard",
+      "entry": "scripts/check-production-isolation.mjs",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        "production isolation audit diagnostics"
+      ],
+      "sideEffects": [
+        "bounded tarball and metafile reads"
+      ],
+      "measurement": "packed-types",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "coverage:denominator",
+      "command": "coverage:denominator",
+      "class": "verification",
+      "level": "lightweight",
+      "entry": "scripts/check-coverage-denominator.mjs",
+      "dependsOn": [
+        "test:coverage"
+      ],
+      "outputs": [
+        "coverage denominator audit diagnostics"
+      ],
+      "sideEffects": [
+        "bounded merged coverage read"
+      ],
+      "measurement": "coverage-merge",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "smoke:packed:dual",
       "command": "smoke:packed:dual",
       "class": "smoke",
@@ -2089,6 +2135,53 @@
       ]
     },
     {
+      "id": "smoke:packed:dual:behavior",
+      "command": "smoke:packed:dual:behavior",
+      "class": "smoke",
+      "level": "heavy",
+      "entry": "scripts/smoke-packed-dual-behavior.mjs",
+      "dependsOn": [
+        "check:artifact-parity"
+      ],
+      "outputs": [
+        "dual packed real behavior evidence"
+      ],
+      "sideEffects": [
+        "isolated dsh profile installs and scratch cleanup"
+      ],
+      "measurement": "smoke-packed",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "verify:packed:lifecycle",
+      "command": "verify:packed:lifecycle",
+      "class": "smoke",
+      "level": "heavy",
+      "entry": "scripts/verify-packed-lifecycle.mjs",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        ".engineering/certification/packed-lifecycle/report.json",
+        "packed lifecycle evidence"
+      ],
+      "sideEffects": [
+        "isolated dsh profile installs, derived tarballs and scratch cleanup"
+      ],
+      "measurement": "smoke-packed",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "capabilities:check",
       "command": "capabilities:check",
       "class": "verification",
@@ -2101,6 +2194,29 @@
         "capability registry six-gate results"
       ],
       "sideEffects": [],
+      "measurement": "imports",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "capabilities:generate",
+      "command": "capabilities:generate",
+      "class": "generation",
+      "level": "standard",
+      "entry": "scripts/check-capabilities.mjs generate",
+      "dependsOn": [
+        "workspace:build"
+      ],
+      "outputs": [
+        ".engineering/certification/capability-registry.json"
+      ],
+      "sideEffects": [
+        "writes generated capability registry"
+      ],
       "measurement": "imports",
       "defaultAcceptance": false,
       "platforms": [
@@ -2133,6 +2249,29 @@
       ]
     },
     {
+      "id": "certification:certify",
+      "command": "certification:certify",
+      "class": "verification",
+      "level": "standard",
+      "entry": "scripts/certify-host.mjs",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        "one exact Host certification report and optional sealed records"
+      ],
+      "sideEffects": [
+        "isolated Host/artifact execution and bounded child processes"
+      ],
+      "measurement": "test-group",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "certification:check",
       "command": "certification:check",
       "class": "verification",
@@ -2143,6 +2282,28 @@
       ],
       "outputs": [
         "certification coverage diagnostics"
+      ],
+      "sideEffects": [],
+      "measurement": "imports",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "certification:gate",
+      "command": "certification:gate",
+      "class": "verification",
+      "level": "standard",
+      "entry": "scripts/check-formal-certification.mjs",
+      "dependsOn": [
+        "build:artifacts",
+        "capabilities:generate"
+      ],
+      "outputs": [
+        "strict formal certification gate diagnostics"
       ],
       "sideEffects": [],
       "measurement": "imports",

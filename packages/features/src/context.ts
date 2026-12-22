@@ -21,6 +21,7 @@ export {
   internalSkillId,
   parseSkillInvocation,
   skillInvocationName,
+  touchedPathOfToolCall,
 } from './internal/context-shared.ts'
 
 export type {

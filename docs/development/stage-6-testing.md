@@ -4,7 +4,7 @@ id: dev-stage-6-testing
 type: development
 status: current
 lang: zh
-date: 2026-12-14
+date: 2026-12-22
 ---
 
 # Stage 6 测试设施
@@ -23,9 +23,9 @@ date: 2026-12-14
 
 ### S6-6 双制品与阶段退出车道
 
-CI 的 `s66` job 在 darwin、linux、win32 原生 runner 上使用 Node `24.22.3`：先执行 `workspace:build`，再运行 `build:artifacts`、`check:artifact-parity`、`smoke:packed:dual`、`certification:run --lane artifact`、能力六关报告与 `acceptance:stage-exit --stage S6-6`，并把真实 tgz、归一清单、阶段退出、认证与能力报告写入 `s66-evidence-<platform>`。共享 `gate` 将 `s66` 纳入 `needs`，下载三份证据后执行 `node scripts/ci/verify-s66-evidence.mjs s66-evidence`：校验同一 `GITHUB_SHA`/Git tree、三平台齐全、41/41 迁移与真实运行义务通过、双制品摘要与 manifest 一致，并拒绝伪造 `certification=true` 或能力门禁失败时声明 `SUPPORTED`。
+CI 的 `s66` job 在 darwin、linux、win32 原生 runner 上使用 Node `24.22.3`：先执行 `workspace:build`，再运行 `build:artifacts`、`check:artifact-parity`、`check:production-isolation`、`smoke:packed:dual`、`smoke:packed:dual:behavior`、`verify:packed:lifecycle`、`certification:run --lane artifact`、`certification:run --lane lanes`、`check-capabilities.mjs generate --allow-not-run`、`capabilities:check`、`certification:check`、`certification:gate` 与 `acceptance:stage-exit --stage S6-6`，并把真实 tgz、归一清单、溯源/隔离报告、packed 行为与生命周期报告、阶段退出、可执行认证车道、能力生成/六关与正式门禁报告写入 `s66-evidence-<platform>`。共享 `gate` 将 `s66` 纳入 `needs`，下载三份证据后执行 `node scripts/ci/verify-s66-evidence.mjs s66-evidence`：校验同一 `GITHUB_SHA`/Git tree、三平台齐全、41/41 迁移与真实运行义务通过、双制品摘要/归一清单/provenance/隔离摘要/三平台依赖图一致、artifact-parity/packed-dual/production-isolation/packed-dual-behavior/packed-lifecycle 报告与必需 artifact checks 全部通过、认证车道/覆盖/能力/正式门禁报告诚实一致；允许带真实封存记录引用的部分认证目标，拒绝伪造 `certification=true`、跨提交/缺失/过期证据或能力门禁失败时声明 `SUPPORTED`。
 
-`certification:run --lane lanes` 从 `scripts/certification/lanes.json` 枚举 19 个精确目标；当前每个目标都显式列为 `BLOCKED` 并记录缺失的真实 Host 车道，不把空组合或源码测试升级为认证。`certification:check` 单独核验封存记录覆盖；`capabilities:check` 在缺少真实上下文/证据时诚实失败并输出 `UNVERIFIED`。S6-6A 的完整生产入口切换仍未完成，因此 `stage-exit` 成功只证明登记、共享逻辑与指定运行义务，不证明完整 Host 制品认证。
+`certification:run --lane lanes` 从 `scripts/certification/lanes.json` 枚举 19 条精确可执行车道，每条调用 `node scripts/certify-host.mjs` 对应当前目标；dirty 树硬阻断，缺少真实 Host/制品/平台前置条件时逐目标诚实返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`（退出码 0 仅表示诚实报告完成），不把空组合、替代品或源码测试升级为认证。`certification:certify` 对单个精确目标执行并逐用例经 `persistCertificationRecord` 封存记录；`certification:check` 单独核验 19 个目标与 559 个要求槽位的覆盖；`capabilities:generate`/`capabilities:check` 只从绑定当前 commit/tree 与当前双制品 manifest 的封存 PASS 记录生成/核验六关，缺少真实上下文/证据时诚实失败并保持 0 SUPPORTED / 55 UNVERIFIED；`certification:gate` 是严格只读正式门禁，要求干净树、19/19 认证与能力六关通过，当前预期失败。TUI 精确 `0.20.2` 源码映射固定为 `SOURCE_MAPPING_UNVERIFIED`，永不计为认证。S6-6A 的完整生产入口切换仍未完成，因此 `stage-exit` 成功只证明登记、共享逻辑与指定运行义务，不证明完整 Host 制品认证。
 
 ```sh
 pnpm exec vitest run tests/workflows.spec.ts tests/engineering/process-harness.spec.ts tests/engineering/port-contract-harness.spec.ts tests/engineering/gate-foundation.spec.ts
@@ -45,7 +45,7 @@ node scripts/harness/platform-safety.mjs
 - CI 与门禁：`.github/workflows/ci.yml`、`scripts/ci/gate.mjs`、`scripts/ci/platform-lanes.mjs`、`scripts/ci/check-foundation.mjs`、`scripts/ci/check-platform-evidence.mjs`。
 - 真实平台 fixture：`scripts/harness/platform-safety.mjs`。
 - 设施测试：`tests/engineering/process-harness.spec.ts`、`tests/engineering/port-contract-harness.spec.ts`、`tests/engineering/gate-foundation.spec.ts`。
-- S6-6 设施：`scripts/build-artifacts.mjs`、`scripts/check-artifact-parity.mjs`、`scripts/smoke-packed-dual.mjs`、`scripts/check-capabilities.mjs`、`scripts/run-certification.mjs`、`scripts/check-certification.mjs`、`scripts/ci/verify-s66-evidence.mjs`；测试见 `tests/engineering/artifact-parity.spec.ts`、`capability-catalog.spec.ts`、`certification.spec.ts`、`s66-evidence.spec.ts`。
+- S6-6 设施：`scripts/build-artifacts.mjs`、`scripts/check-artifact-parity.mjs`、`scripts/check-production-isolation.mjs`、`scripts/lib/build-metafile.mjs`、`scripts/lib/production-isolation.mjs`、`scripts/lib/packed-lifecycle.mjs`、`scripts/verify-packed-lifecycle.mjs`、`scripts/smoke-packed-dual-behavior.mjs`、`scripts/lib/coverage-denominator.mjs`、`scripts/check-coverage-denominator.mjs`、`scripts/check-capabilities.mjs`、`scripts/lib/capability-inputs.mjs`、`scripts/lib/capability-catalog.mjs`、`scripts/run-certification.mjs`、`scripts/certify-host.mjs`、`scripts/check-certification.mjs`、`scripts/check-formal-certification.mjs`、`scripts/lib/certification.mjs`、`scripts/lib/certification-requirements.mjs`、`scripts/lib/certification-execution.mjs`、`scripts/lib/certification-drivers/{web,desktop,tui,cli}.mjs`、`scripts/certification/{lanes.json,capability-surfaces.json}`、`scripts/ci/verify-s66-evidence.mjs`；测试见 `tests/engineering/artifact-parity.spec.ts`、`packed-consumer.spec.ts`、`production-isolation.spec.ts`、`packed-lifecycle.spec.ts`、`coverage-denominator.spec.ts`、`coverage-map.spec.ts`、`capability-catalog.spec.ts`、`capability-inputs.spec.ts`、`certification.spec.ts`、`certification-execution.spec.ts`、`certification-coverage.spec.ts`、`certification-{web,desktop,tui,cli}-cases.spec.ts`、`s66-evidence.spec.ts`。
 
 ## 失败处理
 

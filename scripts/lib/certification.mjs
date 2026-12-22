@@ -23,12 +23,14 @@ import {
   verifyCertificationRecord,
 } from '../../packages/distribution/src/internal/certification.ts'
 import { resolveResourcePolicy } from './resource-policy.mjs'
+import { buildCertificationRequirements } from './certification-requirements.mjs'
 
 export const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 export const CERTIFICATION_ROOT = '.engineering/certification'
 export const CERTIFICATION_INDEX = `${CERTIFICATION_ROOT}/index.json`
 export const CERTIFICATION_RUNS = `${CERTIFICATION_ROOT}/runs`
 const MAX_LOG_BYTES = 16 * 1024 * 1024
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 
 export function sha256(value) {
   return createHash('sha256').update(value).digest('hex')
@@ -47,6 +49,23 @@ function atomicWrite(path, text) {
   } finally {
     if (existsSync(temp)) rmSync(temp, { force: true })
   }
+}
+
+function canonicalJson(value) {
+  if (value === null) return 'null'
+  if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('archive line contains a non-finite number')
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (typeof value === 'object') {
+    return `{${Object.keys(value).sort()
+      .filter(key => value[key] !== undefined)
+      .map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`
+  }
+  throw new Error('archive line is not JSON-serializable')
 }
 
 export function readTargets(root = REPO_ROOT) {
@@ -145,7 +164,24 @@ export function normalizeDualManifest(directory, raw) {
     inputDigest: raw.inputDigest ?? raw.build?.inputDigest,
     libDigest: raw.libDigest ?? raw.build?.libDigest,
     artifacts,
+    ...(raw.provenance === undefined ? {} : { provenance: raw.provenance }),
   }
+}
+
+/** Return why a manifest provenance source cannot bind the current identity, if any. */
+export function manifestProvenanceIssue(manifest, identity, options = {}) {
+  const provenance = manifest?.provenance
+  if (provenance === undefined || provenance === null) {
+    return options.require === true ? 'manifest has no provenance source identity' : undefined
+  }
+  const source = provenance.source
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) return 'manifest provenance source is missing'
+  if (source.dirty !== false) return 'manifest provenance source dirty must be false'
+  if (identity === undefined || identity === null) return 'current Git identity is unavailable for manifest provenance comparison'
+  if (source.commit !== identity.testedCommit || source.tree !== identity.testedTree) {
+    return `manifest source ${String(source.commit)}/${String(source.tree)} does not match current commit/tree ${String(identity.testedCommit)}/${String(identity.testedTree)}`
+  }
+  return undefined
 }
 
 function buildIdentity(root, gitInfo, manifest, artifact) {
@@ -215,7 +251,10 @@ export function runArtifactChecks(root = REPO_ROOT, options = {}) {
   const commands = []
   const runners = [
     ['scripts/check-artifact-parity.mjs', ['--json']],
+    ['scripts/check-production-isolation.mjs', ['--json']],
     ['scripts/smoke-packed-dual.mjs', ['--json']],
+    ['scripts/smoke-packed-dual-behavior.mjs', ['--json']],
+    ['scripts/verify-packed-lifecycle.mjs', ['--json']],
   ]
   for (const [script, args] of runners) {
     const path = join(root, script)
@@ -251,12 +290,12 @@ export function runCapabilityCheck(root = REPO_ROOT, options = {}) {
   return { available: true, result: captured }
 }
 
-function artifactFor(manifest, name, gitInfo, build) {
+function artifactFor(manifest, name, gitInfo, build, root = REPO_ROOT) {
   const found = manifest.artifacts.find(item => item.name === name)
   if (found === undefined) throw new Error(`missing dual artifact ${name}`)
   return {
     name,
-    version: found.version && found.version !== 'undefined' ? found.version : readJsonIfPresent(join(REPO_ROOT, 'package.json'))?.version ?? '0.0.0',
+    version: found.version && found.version !== 'undefined' ? found.version : readJsonIfPresent(join(root, 'package.json'))?.version ?? '0.0.0',
     tarballSha256: found.tarballSha256,
     bytes: found.bytes,
     sourceCommit: gitInfo.testedCommit,
@@ -264,6 +303,34 @@ function artifactFor(manifest, name, gitInfo, build) {
     coreDigest: build.coreDigest,
     packageDigest: build.packageDigest,
   }
+}
+
+function artifactEntries(manifest) {
+  const candidates = manifest?.artifacts ?? manifest?.packages ?? manifest?.outputs
+  if (Array.isArray(candidates)) return candidates.filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
+  if (candidates !== null && typeof candidates === 'object') {
+    return Object.entries(candidates).map(([name, item]) =>
+      item !== null && typeof item === 'object' && !Array.isArray(item) && typeof item.name !== 'string'
+        ? { ...item, name }
+        : item,
+    ).filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
+  }
+  return []
+}
+
+function recordArtifactMatchesManifest(record, manifest) {
+  if (manifest === undefined || manifest === null) return true
+  const entry = artifactEntries(manifest).find(item => item.name === record.artifact.name)
+  if (entry === undefined) return false
+  if (typeof entry.version !== 'string' || entry.version.trim() === '' || entry.version === 'undefined' || entry.version !== record.artifact.version) return false
+  const digest = entry.tarballSha256 ?? entry.sha256
+  if (typeof digest !== 'string' || digest !== record.artifact.tarballSha256) return false
+  const rawBytes = entry.bytes ?? entry.size
+  if (rawBytes !== undefined) {
+    const bytes = Number(rawBytes)
+    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes !== record.artifact.bytes) return false
+  }
+  return true
 }
 
 export function readRegistry(root = REPO_ROOT) {
@@ -274,16 +341,18 @@ export function readRegistry(root = REPO_ROOT) {
   return parsed
 }
 
-/** Validate the complete registry and compute exact current-identity coverage. */
-export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
+/** Validate the registry, immutable run files and archives, returning verified records. */
+export function readValidatedCertificationRecords(root = REPO_ROOT) {
   const registry = readRegistry(root)
-  const targets = readTargets(root)
   const records = []
   const seen = new Set()
   for (const raw of registry.records) {
     const record = verifyCertificationRecord(raw)
     if (seen.has(record.runId)) throw new Error(`duplicate certification run ${record.runId}`)
     seen.add(record.runId)
+    if (record.archive.path !== `${CERTIFICATION_RUNS}/${record.runId}.jsonl`) {
+      throw new Error(`certification archive path does not match runId ${record.runId}`)
+    }
     const runFile = join(root, `${CERTIFICATION_RUNS}/${record.runId}.json`)
     if (!existsSync(runFile)) throw new Error(`missing immutable certification run file for ${record.runId}`)
     const stored = verifyCertificationRecord(JSON.parse(readFileSync(runFile, 'utf8')))
@@ -294,26 +363,126 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
     if (statSync(archive).size !== record.archive.bytes) throw new Error(`certification archive size mismatch for ${record.runId}`)
     records.push(record)
   }
+  return records
+}
+
+/** Validate the complete registry and compute exact current-identity strict coverage. */
+export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
+  let targets
+  let requirements
+  let supportMatrix
+  if (Object.hasOwn(options, 'requirements') || Object.hasOwn(options, 'targets') || Object.hasOwn(options, 'supportMatrix')) {
+    targets = options.targets ?? readTargets(root)
+    requirements = options.requirements ?? []
+    supportMatrix = options.supportMatrix ?? []
+  } else {
+    const built = buildCertificationRequirements(root, options.requirementsOptions ?? {})
+    if (built.errors.length > 0) throw new Error(`invalid certification requirements: ${built.errors.join('; ')}`)
+    targets = built.targets
+    requirements = built.requirements
+    supportMatrix = built.supportMatrix
+  }
+  const records = readValidatedCertificationRecords(root)
   const identity = options.identity ?? gitIdentity(root, options.commit ?? 'HEAD')
   const current = records.filter(record => record.testedCommit === identity.testedCommit
     && record.testedTree === identity.testedTree
     && (options.specCommit === undefined || record.specCommit === options.specCommit))
   const stale = records.length - current.length
-  const verdicts = assessCertificationCoverage(current, targets)
+  const manifest = options.manifest ?? readDualArtifactManifest(root)
+  const manifestPresent = manifest !== undefined && manifest !== null
+  const manifestIssue = manifestPresent
+    ? manifestProvenanceIssue(manifest, identity)
+    : 'dual artifact manifest is missing'
+  const staleArtifactRunIds = []
+  const eligible = current.filter(record => {
+    if (!manifestPresent || manifestIssue !== undefined || !recordArtifactMatchesManifest(record, manifest)) {
+      staleArtifactRunIds.push(record.runId)
+      return false
+    }
+    return true
+  })
+  const verdicts = assessCertificationCoverage(eligible, targets, {
+    requirements,
+    supportMatrix,
+    ...(manifest === undefined || manifest === null ? {} : { artifactManifest: manifest }),
+  })
   const certified = verdicts.filter(verdict => verdict.certified).length
   const distributions = Object.fromEntries(['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN', 'UNVERIFIED'].map(status => [status, verdicts.filter(verdict => verdict.status === status).length]))
+  const missingRequirements = verdicts.flatMap(verdict => verdict.missing ?? [])
+  const conflictRequirements = verdicts.flatMap(verdict => verdict.conflicts ?? [])
+  const missing = [...new Set(verdicts
+    .filter(verdict => (verdict.missing?.length ?? 0) > 0)
+    .map(verdict => verdict.targetId))].sort()
+  const conflicts = [...new Set(verdicts
+    .filter(verdict => (verdict.conflicts?.length ?? 0) > 0)
+    .map(verdict => verdict.targetId))].sort()
+  const required = verdicts.reduce((sum, verdict) => sum + (verdict.required ?? 0), 0)
+  const covered = verdicts.reduce((sum, verdict) => sum + (verdict.covered ?? 0), 0)
+  const artifactManifest = manifestPresent
+    ? {
+        buildKey: manifest.buildKey ?? null,
+        directory: typeof manifest.directory === 'string' ? relativePosix(root, manifest.directory) : null,
+        inputDigest: manifest.inputDigest ?? null,
+        libDigest: manifest.libDigest ?? null,
+        artifacts: artifactEntries(manifest).map(item => ({
+          name: item.name,
+          version: item.version,
+          tarballSha256: item.tarballSha256 ?? item.sha256,
+          bytes: item.bytes ?? item.size,
+        })),
+      }
+    : null
+  const complete = targets.length > 0
+    && certified === targets.length
+    && missing.length === 0
+    && conflicts.length === 0
+    && staleArtifactRunIds.length === 0
+    && manifestPresent
+    && manifestIssue === undefined
   return {
     schema: CERTIFICATION_SCHEMA,
-    status: certified === targets.length ? 'PASS' : 'NOT_RUN',
-    certification: certified === targets.length,
+    status: complete ? 'PASS' : 'NOT_RUN',
+    certification: complete,
     testedCommit: identity.testedCommit,
     testedTree: identity.testedTree,
     records: records.length,
     currentRecords: current.length,
     staleRecords: stale,
+    staleArtifactRecords: staleArtifactRunIds.length,
+    staleArtifacts: staleArtifactRunIds,
+    ...(manifestIssue === undefined ? {} : { manifestIssue }),
     targets: targets.length,
     certified,
+    requirements: required,
+    covered,
+    missing,
+    conflicts,
+    missingRequirements,
+    conflictRequirements,
+    frozen: {
+      targets: targets.length,
+      requirements: required,
+      supportMatrix: supportMatrix.length,
+      artifacts: CERTIFICATION_ARTIFACTS.length,
+    },
+    counts: {
+      records: records.length,
+      currentRecords: current.length,
+      staleRecords: stale,
+      staleArtifactRecords: staleArtifactRunIds.length,
+      targets: targets.length,
+      requirements: required,
+      covered,
+      missing: missing.length,
+      conflicts: conflicts.length,
+      missingTargets: missing.length,
+      conflictTargets: conflicts.length,
+      missingRequirements: missingRequirements.length,
+      conflictRequirements: conflictRequirements.length,
+      certified,
+    },
     distributions,
+    artifactManifest,
     verdicts,
   }
 }
@@ -324,21 +493,31 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
  * observed output; this function only seals and archives.
  */
 export function persistCertificationRecord({ root = REPO_ROOT, input, archiveLines, checks, status, targetId, caseId, obligations, environment, artifactName = CERTIFICATION_ARTIFACTS[0], manifest, observation, sourceMapping = 'verified', tui }) {
-  const gitInfo = gitIdentity(root)
-  if (gitInfo.dirty && process.env.DSH_CERTIFICATION_ALLOW_DIRTY !== '1') {
-    throw new Error('refusing to seal certification evidence from a dirty working tree')
-  }
-  const manifestData = manifest ?? readDualArtifactManifest(root)
-  const build = buildIdentity(root, gitInfo, manifestData, manifestData?.artifacts.find(item => item.name === artifactName))
-  const artifact = artifactFor(manifestData, artifactName, gitInfo, build)
   const runId = input?.runId ?? randomUUID()
-  const time = input?.time ?? new Date().toISOString()
+  if (typeof runId !== 'string' || !UUID_V4.test(runId)) {
+    throw new Error('invalid certification runId: must be a UUID v4')
+  }
+  if (!Array.isArray(checks) || checks.length === 0) throw new Error('certification record requires at least one check')
+  if (!Array.isArray(archiveLines) || archiveLines.length === 0) throw new Error('certification archive requires at least one event line')
+  const gitInfo = gitIdentity(root)
+  if (gitInfo.dirty) throw new Error('refusing to seal certification evidence from a dirty working tree')
   const archivePath = `${CERTIFICATION_RUNS}/${runId}.jsonl`
-  const archiveText = archiveLines.map(line => JSON.stringify(line)).join('\n') + '\n'
-  const archiveSha256 = sha256(archiveText)
   const archiveAbs = join(root, archivePath)
-  mkdirSync(dirname(archiveAbs), { recursive: true })
-  atomicWrite(archiveAbs, archiveText)
+  const runFile = join(root, `${CERTIFICATION_RUNS}/${runId}.json`)
+  const registry = readRegistry(root)
+  if (registry.records.some(item => item?.runId === runId)) throw new Error(`immutable certification run already exists: ${runId}`)
+  if (existsSync(archiveAbs)) throw new Error(`immutable certification archive already exists: ${runId}`)
+  if (existsSync(runFile)) throw new Error(`immutable certification run already exists: ${runId}`)
+  const manifestData = manifest ?? readDualArtifactManifest(root)
+  if (manifestData === undefined) throw new Error('dual artifact manifest is missing; run node scripts/build-artifacts.mjs')
+  const provenanceIssue = manifestProvenanceIssue(manifestData, gitInfo)
+  if (provenanceIssue !== undefined) throw new Error(`refusing to seal certification evidence: ${provenanceIssue}`)
+  const build = buildIdentity(root, gitInfo, manifestData, manifestData.artifacts.find(item => item.name === artifactName))
+  const artifact = artifactFor(manifestData, artifactName, gitInfo, build, root)
+  const time = input?.time ?? new Date().toISOString()
+  const archiveText = archiveLines.map(line => canonicalJson(line)).join('\n') + '\n'
+  if (Buffer.byteLength(archiveText) > MAX_LOG_BYTES) throw new Error('certification archive exceeds the bounded log limit')
+  const archiveSha256 = sha256(archiveText)
   const payload = {
     schema: CERTIFICATION_SCHEMA,
     runId,
@@ -365,14 +544,28 @@ export function persistCertificationRecord({ root = REPO_ROOT, input, archiveLin
     sourceMapping,
   }
   const record = createCertificationRecord(payload)
-  // Reconcile the sealed digest after the archive was written: rewrite the
-  // archive/run only if validation failed, never silently overwrite an existing run.
-  const runFile = join(root, `${CERTIFICATION_RUNS}/${runId}.json`)
-  if (existsSync(runFile)) throw new Error(`immutable certification run already exists: ${runId}`)
-  const registry = readRegistry(root)
-  if (registry.records.some(item => item?.runId === runId)) throw new Error(`immutable certification run already exists: ${runId}`)
-  atomicWrite(runFile, `${JSON.stringify(record, null, 2)}\n`)
-  atomicWrite(join(root, CERTIFICATION_INDEX), `${JSON.stringify({ schema: CERTIFICATION_SCHEMA, records: [...registry.records, record] }, null, 2)}\n`)
+  verifyCertificationRecord(record)
+  let wroteArchive = false
+  let wroteRun = false
+  try {
+    mkdirSync(dirname(archiveAbs), { recursive: true })
+    writeFileSync(archiveAbs, archiveText, { flag: 'wx' })
+    wroteArchive = true
+    if (fileSha256(archiveAbs) !== archiveSha256 || statSync(archiveAbs).size !== Buffer.byteLength(archiveText)) {
+      throw new Error(`certification archive write verification failed for ${runId}`)
+    }
+    writeFileSync(runFile, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' })
+    wroteRun = true
+    const stored = verifyCertificationRecord(JSON.parse(readFileSync(runFile, 'utf8')))
+    if (stored.digest !== record.digest) throw new Error(`sealed certification record differs after write for ${runId}`)
+    const latest = readRegistry(root)
+    if (latest.records.some(item => item?.runId === runId)) throw new Error(`immutable certification run already exists: ${runId}`)
+    atomicWrite(join(root, CERTIFICATION_INDEX), `${JSON.stringify({ schema: CERTIFICATION_SCHEMA, records: [...latest.records, record] }, null, 2)}\n`)
+  } catch (error) {
+    if (wroteRun) rmSync(runFile, { force: true })
+    if (wroteArchive) rmSync(archiveAbs, { force: true })
+    throw error
+  }
   return record
 }
 

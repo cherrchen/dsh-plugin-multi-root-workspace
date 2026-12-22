@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { analyzeCoverageMap } from '../../scripts/lib/coverage-map.mjs'
 import { COVERAGE_THRESHOLDS } from '../../scripts/lib/coverage-thresholds.mjs'
+import { AUTO_REVIEW_CONTRACT_DATA } from '../../scripts/lib/auto-review-development.mjs'
+import { coverageExclusions } from '../../scripts/lib/coverage-denominator.mjs'
 
 const temporary = []
 afterEach(() => { for (const directory of temporary.splice(0)) rmSync(directory, { recursive: true, force: true }) })
@@ -74,6 +76,27 @@ describe('workspace coverage map', () => {
     expect(analyzeCoverageMap({ root, rules }).issues).toEqual([])
     rules.nonCovered[0].reason = ''
     expect(analyzeCoverageMap({ root, rules }).issues).toContain('non-covered group platform needs a rationale')
+  })
+
+  it('owns Vitest coverage exclusions through the shared denominator policy', () => {
+    const pin = JSON.parse(readFileSync('package.json', 'utf8')).devDependencies['@deepseek-ai/dsh']
+    const policy = coverageExclusions(pin)
+    const activeBaseline = AUTO_REVIEW_CONTRACT_DATA.baselineOf(pin)
+    expect(policy.activeBaseline).toBe(activeBaseline)
+    expect(policy.inactivePatterns).toEqual([
+      ...(activeBaseline === '0.2.1' ? [] : ['src/auto-review/legacy/**']),
+      ...(activeBaseline === '0.2.2' ? [] : ['src/auto-review/current/**']),
+    ])
+    for (const path of [
+      'src/windows-runner.ts', 'src/windows-deny.ts',
+      'packages/execution/src/windows-runner.ts', 'src/remote/broker/main.ts',
+      'src/auto-review/legacy/upstream.ts', 'src/auto-review/current/upstream.ts',
+    ]) expect(policy.patterns).toContain(path)
+    const config = readFileSync('vitest.config.ts', 'utf8')
+    expect(config).toContain("import { coverageExclusions } from './scripts/lib/coverage-denominator.mjs'")
+    expect(config).toContain('exclude: coveragePolicy.patterns')
+    expect(config).toContain("thresholds: rawCoverage ? {} : COVERAGE_THRESHOLDS")
+    expect(config).toContain("include: ['src/**/*.ts', 'src/**/*.tsx', 'packages/*/src/**/*.{ts,tsx}']")
   })
 
   it('maps every current production file', () => {

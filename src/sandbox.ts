@@ -5,15 +5,14 @@
  * Every confined execution in this composition funnels through `confine()` —
  * the bash executor wraps `['bash','-c',command]`, and the terminal backend
  * wraps its PTY spawn argv — so widening the grant here is what gives bash, PTY,
- * and the fs fence one and the same root set (requirement `13). The bash
+ * and the fs fence one and the same root set (requirement `13`). The bash
  * executor itself is therefore left upstream: it never computes roots.
  *
- * POSIX widening lives in `./dialects.ts`, Windows capabilities in
- * `./windows-profile.ts` and `./windows-runner.ts`: the upstream profile builders
- * are unreachable in the published package, so the additional roots are grafted
- * onto the profile `super.confine` actually produced (recognize the dialect
- * structurally, clone its grant spelling, fail loudly when the shape is not
- * known). This class owns only the policy that decides WHEN to graft:
+ * The dialect adaptation itself lives in the accepted package execution
+ * Enhanced sandbox provider. This root class supplies only the live root
+ * projection (the `MultiRootScopeService` snapshot), the upstream `confine`
+ * base, the root Windows runner path, the root mint ledger stamp, and the
+ * public host vocabulary (`SandboxUnavailableError`, sync/async shape).
  *
  * 1. with no additional roots, or under any mode other than `workspace-write`,
  *    the upstream result is returned ELEMENT FOR ELEMENT — same argv, same
@@ -28,23 +27,108 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/sandbox
  */
 
+import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
-import { canonicalPath, SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
-import type { ConfinedArgv, ConfinedSandboxMode, SandboxExecutionPolicy, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
+import { SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
+import type { ConfinedArgv, ConfinedSandboxMode, SandboxExecutionPolicy, SandboxMode, SandboxPolicy } from '@deepseek-ai/dsh-sandbox'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import type { Config } from '@deepseek-ai/dsh-sandbox-local'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import {
+  createWorkspaceKey,
+  effectiveAccess,
+  type Id as DomainId,
+  type Platform as DomainPlatform,
+  type ScopeRow as DomainScopeRow,
+  type StoreId as DomainStoreId,
+  type WorkspaceKey as DomainWorkspaceKey,
+} from '@dsh-plugin-multi-root-workspace/domain'
+import {
+  createEnhancedSandboxProvider,
+  type EnhancedConfinementErrorContext,
+  type EnhancedSandboxOptions,
+  type EnhancedSandboxProvider,
+} from '@dsh-plugin-multi-root-workspace/execution/enhanced'
+import { createExecutionScope, type ExecutionScope } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import type {} from './compat.ts'
 import { mapConfined, widenConfined } from './compat/sandbox-confine.ts'
-import type { ConfineCall, UpstreamConfined } from './compat/sandbox-confine.ts'
-import { denyProfileArgs, DialectUnrecognizedError, graftProfileArgs, splitConfined, widenProfileArgs } from './dialects.ts'
-import { restrictProfileArgs } from './dialects.ts'
+import type { UpstreamConfined } from './compat/sandbox-confine.ts'
 import { brandMultiRootProvider } from './providers.ts'
 import type {} from './scope.ts'
-import type { FilesystemScope } from './scope.ts'
-import { restrictWindowsProfile, widenWindowsProfile } from './windows-profile.ts'
+import type { FilesystemScope, MintStamp } from './scope.ts'
 
 export type { Config }
+
+function sandboxPlatform(): DomainPlatform {
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+}
+
+/** A valid workspace key for the sandbox projection; the key is never persisted. */
+function sandboxKey(primaryRoot: string): DomainWorkspaceKey {
+  const store = 'multi-root-sandbox' as DomainStoreId
+  const created = createWorkspaceKey(store, primaryRoot)
+  if (created.ok) return created.value
+  const fallback = createWorkspaceKey(store, '/')
+  return fallback.ok ? fallback.value : { store, primarySpelling: '/' }
+}
+
+/** Project one live root scope into the execution package's frozen scope. */
+function executionScopeOf(scope: FilesystemScope, policy: { readonly mode: SandboxMode }): ExecutionScope {
+  const roots: DomainScopeRow[] = scope.roots.map(root => ({
+    id: root.id as unknown as DomainId,
+    path: root.path,
+    access: root.access,
+    effective: effectiveAccess(root.access, 'enhanced', policy.mode),
+    ...(root.alias === undefined ? {} : { alias: root.alias }),
+  }))
+  return createExecutionScope({
+    key: sandboxKey(scope.primaryRoot),
+    primaryRoot: scope.primaryRoot,
+    roots,
+    writableRoots: scope.writableRoots,
+    deniedRoots: scope.deniedRoots,
+    authority: scope.authority,
+    mode: 'enhanced',
+    sessionMode: policy.mode,
+    platform: sandboxPlatform(),
+    ...(scope.protectedHome === undefined ? {} : { protectedHome: scope.protectedHome }),
+  })
+}
+
+/** The root plugin's standalone Windows runner, resolved beside this module. */
+function rootWindowsRunnerPath(): string {
+  return fileURLToPath(new URL('./windows-runner.js', import.meta.url))
+}
+
+/** Preserve the host's exact `SandboxUnavailableError` class and wording. */
+function mapConfinementError(context: EnhancedConfinementErrorContext): Error {
+  const mode = context.mode as ConfinedSandboxMode
+  const detail = context.error instanceof Error ? context.error.message : String(context.error ?? '')
+  const writable = (context.writableRoots ?? []).join(', ')
+  const denied = (context.deniedRoots ?? []).join(', ')
+  switch (context.kind) {
+    case 'widen':
+      return new SandboxUnavailableError(
+        mode,
+        `multi-root workspace: cannot apply the additional workspace roots (writable: [${writable}], `
+        + `denied: [${denied}]) under the primary root ${context.primaryRoot ?? ''} — ${detail}`,
+      )
+    case 'restrict':
+      return new SandboxUnavailableError(
+        mode,
+        `multi-root workspace: cannot confine an ambient execution away from the denied roots `
+        + `[${denied}] — ${detail}`,
+      )
+    case 'clamp':
+      return new SandboxUnavailableError(
+        mode,
+        'multi-root workspace: cannot limit an execution to the primary root '
+        + `while the registry authority is unavailable — ${detail}`,
+      )
+    case 'probe':
+      return new SandboxUnavailableError(mode, context.message)
+  }
+}
 
 /**
  * Local process-sandbox provider over the multi-root scope. Registers as
@@ -56,32 +140,50 @@ export class MultiRootSandboxProvider extends LocalSandboxProvider {
   // a release the contract has not verified the gated registry can never
   // populate the scope, so this provider degenerates to the upstream one.
   // Injecting the gate here would instead leave `ctx.sandbox` unprovided — and
-  // take `ctx.shell`, `permissionPresets` and every confining tool down with
-  // it — which is a far louder failure than the documented "plugin not
-  // installed" degradation (see src/compat.ts).
+  // take `ctx.shell`, `permissionPresets` and every fs-dependent row down with it
+  // — which is a far louder failure than the documented "plugin not installed"
+  // degradation (see src/compat.ts).
   static inject = ['sandboxPolicy', 'multiRootScope']
+  private readonly enhanced: EnhancedSandboxProvider
 
   constructor(ctx: Context, config: Config) {
     super(ctx, config)
     // The conflict gate (`multiRootProviders`) verifies this brand rather than
     // `instanceof`, so a duplicated install still identifies the provider.
     brandMultiRootProvider(this, 'sandbox')
+    const base: EnhancedSandboxOptions['base'] = (argv, policy, signal) => {
+      // Read the prototype method at call time so test/release spies installed
+      // after construction still observe the upstream call, exactly as `super`.
+      const upstream = LocalSandboxProvider.prototype.confine as unknown as (
+        this: LocalSandboxProvider,
+        argv: readonly string[],
+        policy: SandboxPolicy,
+        signal?: AbortSignal,
+      ) => UpstreamConfined
+      return upstream.call(this, argv, policy as unknown as SandboxPolicy, signal) as unknown as ReturnType<EnhancedSandboxOptions['base']>
+    }
+    this.enhanced = createEnhancedSandboxProvider({
+      base,
+      platform: sandboxPlatform(),
+      windowsRunnerPath: rootWindowsRunnerPath(),
+      resolveFallbackScope: policy => executionScopeOf(this.ctx.multiRootScope.resolve(policy as unknown as SandboxExecutionPolicy), policy),
+      preserveBaseShape: true,
+      probeEmptyRestricted: true,
+      mapConfinementError,
+    })
+  }
+
+  /** Map a package result to the installed upstream shape and record the root mint. */
+  private rememberMinted(result: unknown, mint: MintStamp): UpstreamConfined {
+    return mapConfined(result as unknown as UpstreamConfined, facts => {
+      this.ctx.multiRootScope.rememberProfile(facts.argv, mint)
+      return facts
+    }) as UpstreamConfined
   }
 
   /**
    * Wrap `argv` so it executes confined under `policy` on this host, granting
    * the scope's additional roots inside the SAME dialect profile.
-   *
-   * Under `read-only` nothing is added (the mode denies every write, additional
-   * roots included), and `danger-full-access` never reaches here at all: the
-   * bash executor and the PTY backend both hand their argv straight to the local
-   * runtime in that mode. Widening therefore only ever ADDS the scope's
-   * additional roots to an upstream `workspace-write` profile.
-   *
-   * The return shape is the INSTALLED upstream provider's: synchronous on a
-   * release with a synchronous `confine`, a promise on a release with an
-   * asynchronous one. `widenConfined` preserves whichever it is — see
-   * `./compat/sandbox-confine.ts`.
    * @param argv - the exact argv the caller is about to spawn.
    * @param policy - the file-effect policy this execution runs under.
    * @param signal - cancellation, forwarded to releases that accept it.
@@ -103,91 +205,17 @@ export class MultiRootSandboxProvider extends LocalSandboxProvider {
       const prefix = this.clampedExecution(policy, scope.deniedRoots, signal, scope.primaryRoot)
       return widenConfined(() => prefix, facts => remember({ ...facts, argv: [...facts.argv, ...argv] }), argv, policy, signal)
     }
-    const base = super.confine as unknown as ConfineCall
-    return widenConfined(base.bind(this), confined => remember(this.widenForScope(confined, argv, policy, scope)), argv, policy, signal)
+    const result = this.enhanced.confine(argv, policy, signal)
+    return mapConfined(result as unknown as UpstreamConfined, facts => remember(facts)) as UpstreamConfined
   }
 
   /**
-   * Graft the scope's effective grants and denies onto one upstream `confine`
-   * result.
-   *
-   * Pure with respect to the upstream call: it only ever reads the scope and
-   * rewrites `argv`. `enforcement`, `denialSignatures` and `runnerFailureRules`
-   * are passed through untouched, because the bash executor derives its denial
-   * and enforcement reporting from them.
-   *
-   * Mode behavior (B9, R2): `workspace-write` widens the grant with the
-   * effective writable roots AND denies any restricted root the upstream
-   * grants could reach (a `read-only` root registered under the platform
-   * temp). `read-only` grafts the fixed `read-write` roots back onto the
-   * deny-all baseline — the three-state matrix's standout cell — and then
-   * applies the SAME deny pass: a grafted writable parent must not silently
-   * swallow a denied child (Seatbelt appends the deny after the allow, bwrap
-   * adds a mandatory `--ro-bind`, Landlock / windows-acl refuse the
-   * unrepresentable subtraction). `danger-full-access` never reaches
-   * here (consumers bypass `confine`); its deny semantics live in
-   * {@link restrictedArgvPrefix}.
-   * @param confined - the upstream result for this call.
-   * @param argv - the caller's argv, needed to re-split the wrapped form.
-   * @param policy - the per-call policy.
-   * @param scope - the authorization snapshot taken at dispatch.
-   * @returns the upstream result element for element, or one with a rewritten argv.
-   */
-  private widenForScope(confined: ConfinedArgv, argv: readonly string[], policy: SandboxPolicy, scope: FilesystemScope): ConfinedArgv {
-    // `danger-full-access` never confines; if a caller still hands it here the
-    // upstream result passes untouched — its deny semantics live in
-    // `restrictedArgvPrefix`, never on a confined profile.
-    if (scope.authority === 'unavailable' || (policy.mode !== 'workspace-write' && policy.mode !== 'read-only')) return confined
-    const writable = scope.writableRoots
-    const denied = scope.deniedRoots
-    if (writable.length === 0 && (denied.length === 0 || policy.mode === 'read-only')) return confined
-
-    try {
-      const shape = splitConfined(confined.argv, argv)
-      if (shape.dialect === 'windows-acl') {
-        // The cross-check parameter is the workspace the UPSTREAM profile was
-        // built for: the effective policy root. The Registry identity stays on
-        // `scope.primaryRoot`; only the profile expects the moved spelling.
-        return { ...confined, argv: [...widenWindowsProfile(shape.profileArgs, writable, denied, canonicalPath(policy.workspaceRoot)), '--', ...argv] }
-      }
-      const widened = policy.mode === 'workspace-write'
-        ? widenProfileArgs(shape.dialect, shape.profileArgs, policy, writable)
-        : graftProfileArgs(shape.dialect, shape.profileArgs, writable)
-      const profileArgs = denyProfileArgs(shape.dialect, widened, denied)
-      return { ...confined, argv: [...profileArgs, '--', ...argv] }
-    } catch (error: unknown) {
-      if (!(error instanceof DialectUnrecognizedError)) throw error
-      throw new SandboxUnavailableError(
-        policy.mode,
-        `multi-root workspace: cannot apply the additional workspace roots (writable: [${writable.join(', ')}], `
-        + `denied: [${denied.join(', ')}]) under the primary root ${scope.primaryRoot} — ${error.message}`,
-      )
-    }
-  }
-
-  /**
-   * Build the runner-prefix that confines an ambient-writable execution to
-   * everything EXCEPT `deniedRoots` — the `danger-full-access` + explicit
-   * `read-only` cell, which the shell, PTY and PTC consumers never route
-   * through `confine()` at all.
-   *
-   * The restricted profile does not depend on the callee's argv, so the prefix
-   * is computed once per call here and the synchronous `ctx.subprocess.spawn`
-   * seam only has to prepend it. The upstream profile builders stay private:
-   * this probes `confine` under `read-only` for the runner's argument skeleton
-   * and rewrites the file-effect part per dialect. Windows selects the
-   * standalone ambient deny-token runner. Landlock cannot express
-   * "everything except", so this combination selects bubblewrap; unusable
-   * runners fail without spawning an unconfined command.
-   *
-   * The return preserves the installed `confine` shape: a synchronous result
-   * on a synchronous release, a promise on an asynchronous one.
-   * @param policy - the caller's policy (mode must be `danger-full-access`).
+   * The argv prefix that confines an ambient-writable execution to everything
+   * EXCEPT `deniedRoots` — the `danger-full-access` + explicit `read-only` cell.
+   * @param policy - the caller's policy.
    * @param deniedRoots - canonical roots this execution must not write.
    * @param signal - cancellation, forwarded to releases that accept it.
-   * @param protectedHome - diagnostics label: which deny root is the
-   *   protected `$DSH_HOME`. Forwarded to the Windows runner only when it is
-   *   a member of `deniedRoots`; it never changes authorization.
+   * @param protectedHome - diagnostics label: which deny root is the protected `$DSH_HOME`.
    * @returns the argv prefix, ending at the `--` separator.
    */
   restrictedArgvPrefix(
@@ -207,49 +235,15 @@ export class MultiRootSandboxProvider extends LocalSandboxProvider {
     signal?: AbortSignal,
     protectedHome?: string,
   ): UpstreamConfined {
-    // `danger-full-access` is deliberately not a ConfinedSandboxMode: the probe
-    // runs under `read-only` purely to harvest the runner skeleton.
-    const probePolicy: SandboxPolicy = {
-      mode: 'read-only',
-      workspaceRoot: policy.workspaceRoot,
-      ...(policy.sessionId === undefined ? {} : { sessionId: policy.sessionId }),
-    }
     // Ambient-minus-denies is not a ledger form: without a live admission this
     // mint must not launch — `prepare` and OPS callers always hold a frame.
     const mint = this.ctx.multiRootScope.captureMint('ambient')
-    const base = super.confine as unknown as ConfineCall
-    const probe = base.call(this, ['true'], probePolicy, signal)
-    const restrict = (confined: ConfinedArgv): ConfinedArgv => {
-      try {
-        const shape = splitConfined(confined.argv, ['true'])
-        const argv = [...(shape.dialect === 'windows-acl'
-          ? restrictWindowsProfile(shape.profileArgs, deniedRoots, protectedHome)
-          : restrictProfileArgs(shape.dialect, shape.profileArgs, deniedRoots)), '--']
-        // Landlock cannot subtract a subtree. This combination selects the
-        // bubblewrap backend instead; its diagnostics must follow that choice.
-        return shape.dialect === 'landlock'
-          ? { argv, enforcement: 'full', denialSignatures: ['read-only file system'], runnerFailureRules: [{ fatalSignatures: ['bwrap: '] }] }
-          : { ...confined, argv }
-      } catch (error: unknown) {
-        if (!(error instanceof DialectUnrecognizedError)) throw error
-        throw new SandboxUnavailableError(
-          policy.mode as ConfinedSandboxMode,
-          `multi-root workspace: cannot confine an ambient execution away from the denied roots `
-          + `[${deniedRoots.join(', ')}] — ${error.message}`,
-        )
-      }
-    }
-    return widenConfined(() => probe, facts => {
-      const result = restrict(facts); this.ctx.multiRootScope.rememberProfile(result.argv, mint); return result
-    }, ['true'], probePolicy, signal)
+    const result = this.enhanced.restrictedExecution(policy, deniedRoots, signal, protectedHome)
+    return this.rememberMinted(result, mint)
   }
 
   /**
    * Limit an execution with unknown registry authority to the primary root.
-   * Shared temp grants are unsafe: another process may have registered a
-   * read-only root beneath them. Harvest the upstream read-only skeleton and
-   * graft only the primary root, retaining diagnostics and the sync/async shape.
-   * Explicit denies still win; an unrepresentable overlap refuses launch.
    * @param policy - the caller's execution policy.
    * @param deniedRoots - known negative boundaries, including protected home.
    * @param signal - cancellation forwarded to upstream.
@@ -262,43 +256,10 @@ export class MultiRootSandboxProvider extends LocalSandboxProvider {
     signal?: AbortSignal,
     clampRoot = this.ctx.multiRootScope.resolve(policy).primaryRoot,
   ): UpstreamConfined {
-    const probePolicy: SandboxPolicy = {
-      mode: 'read-only',
-      workspaceRoot: policy.workspaceRoot,
-      ...(policy.sessionId === undefined ? {} : { sessionId: policy.sessionId }),
-    }
     const mint = this.ctx.multiRootScope.captureMint('clamped')
-    const base = super.confine as unknown as ConfineCall
-    const probe = base.call(this, ['true'], probePolicy, signal)
-    // The upstream probe profile is built for the effective policy root, but
-    // the clamp grant is the Session origin: under an unavailable authority the
-    // file fence (src/fs.ts) keeps only `scope.primaryRoot`, and a moved Session
-    // must never turn its effective directory into a second writable root.
-    const clamp = (confined: ConfinedArgv): ConfinedArgv => {
-      try {
-        const shape = splitConfined(confined.argv, ['true'])
-        const profileArgs = shape.dialect === 'windows-acl'
-          // The cross-check parameter is the workspace the UPSTREAM profile was
-          // built for (the effective policy root); the grafted grant stays on
-          // the origin, matching the widenForScope call site.
-          ? widenWindowsProfile(shape.profileArgs, [clampRoot], deniedRoots, canonicalPath(policy.workspaceRoot))
-          : denyProfileArgs(shape.dialect,
-            graftProfileArgs(shape.dialect, shape.profileArgs, [clampRoot]), deniedRoots)
-        return { ...confined, argv: [...profileArgs, '--'] }
-      } catch (error: unknown) {
-        if (!(error instanceof DialectUnrecognizedError)) throw error
-        throw new SandboxUnavailableError(
-          policy.mode as ConfinedSandboxMode,
-          'multi-root workspace: cannot limit an execution to the primary root '
-          + `while the registry authority is unavailable — ${error.message}`,
-        )
-      }
-    }
-    return widenConfined(() => probe, facts => {
-      const result = clamp(facts); this.ctx.multiRootScope.rememberProfile(result.argv, mint); return result
-    }, ['true'], probePolicy, signal)
+    const result = this.enhanced.clampedExecution(policy, deniedRoots, signal, clampRoot)
+    return this.rememberMinted(result, mint)
   }
-
 }
 
 export default MultiRootSandboxProvider

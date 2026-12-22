@@ -439,7 +439,11 @@ describe('packed consumer verification', () => {
     }
     expect(summary.negatives.mixedInstall.rejected).toBe(true)
     expect(summary.negatives.symlinkDrift.rejected).toBe(true)
-    expect(summary.negatives.tamper).toHaveLength(2)
+    const missingTamper = summary.negatives.tamper.filter((item: { kind?: string }) => item.kind === 'missing-member')
+    expect(missingTamper).toHaveLength(2)
+    expect(summary.negatives.tamper.map((item: { kind?: string }) => item.kind)).toEqual(expect.arrayContaining([
+      'missing-member', 'mutated-member', 'hidden-hook-conditional-export',
+    ]))
     expect(summary.negatives.tamper.every((item: { rejected: boolean }) => item.rejected)).toBe(true)
   }, 60_000)
 })

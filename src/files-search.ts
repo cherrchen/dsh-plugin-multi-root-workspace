@@ -19,6 +19,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { normalizeRootRef } from '@dsh-plugin-multi-root-workspace/features/files'
 import type { PanelCall, SearchView } from './contract.ts'
 import { workspaceSearchOf, type RoutedSearchScope, type WorkspaceFileSearchRequest } from './compat/workspace-files.ts'
 import { RootValidationError, canonicalRoot } from './roots.ts'
@@ -45,9 +46,16 @@ export async function searchAdditionalRoot(
   call: PanelCall,
   signal?: AbortSignal,
 ): Promise<SearchView> {
-  const rootId = call.rootId ?? ''
+  const rootIdInput = call.rootId ?? ''
   const query = (call.query ?? '').trim()
-  if (rootId === '') throw new RootValidationError('invalid-ref', 'rootId is required')
+  if (rootIdInput === '') throw new RootValidationError('invalid-ref', 'rootId is required')
+  // The accepted Files identity helper owns canonical root-ref normalization;
+  // the Registry lookup below still keys by the normalized additional root id.
+  const rootRef = normalizeRootRef({ kind: 'additional', rootId: rootIdInput })
+  if (!rootRef.ok || rootRef.value === 'primary' || rootRef.value.kind !== 'additional') {
+    throw new RootValidationError('invalid-ref', rootRef.ok ? 'rootId is required' : rootRef.error.message)
+  }
+  const rootId = rootRef.value.rootId
   if (query === '') throw new RootValidationError('invalid-ref', 'query is required')
   const service = ctx.get('workspaceFiles')
   if (service === undefined) throw new RootValidationError('search-unavailable', 'this composition has no workspace files service')

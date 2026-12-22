@@ -1,0 +1,423 @@
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import { afterEach, describe, expect, it } from 'vitest'
+import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
+import {
+  CASE_PLATFORMS,
+  CASE_VERSIONS,
+  SUPPORTED_CASES,
+  WEB_ALPHA4_VERSION,
+  WEB_RC5_VERSION,
+  WEB_SUPPORT_MATRIX,
+  casePlatforms,
+  caseVersions,
+  evaluateLocaleParity,
+  evaluatePlatformProbe,
+  extractClientDictionaries,
+  inspectPackedTarball,
+  parseWebEntryUrl,
+  preflight as webPreflight,
+  runCase as webRunCase,
+  stageArtifactTarball,
+  verifyInstalledPlugin,
+} from '../../scripts/lib/certification-drivers/web.mjs'
+
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function scratch(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  roots.push(root)
+  return root
+}
+
+const REQUIRED_WEB_CASES = [
+  'ACC-HOST-001', 'ACC-HOST-004', 'ACC-HOST-006', 'ACC-HOST-010', 'ACC-HOST-016', 'ACC-HOST-018',
+  'ACC-HOST-020', 'ACC-HOST-024', 'ACC-HOST-025',
+  'ACC-PLAT-001', 'ACC-PLAT-002', 'ACC-PLAT-003', 'ACC-PLAT-004', 'ACC-PLAT-005', 'ACC-PLAT-006',
+  'ACC-PLAT-007', 'ACC-PLAT-008', 'ACC-PLAT-009', 'ACC-PLAT-010', 'ACC-PLAT-011', 'ACC-PLAT-012',
+  'ACC-PLAT-013', 'ACC-PLAT-014', 'ACC-PLAT-015', 'ACC-PLAT-016', 'ACC-PLAT-017', 'ACC-PLAT-018',
+] as const
+
+function tarHeader(name: string, size: number): Buffer {
+  const header = Buffer.alloc(512)
+  header.write(name.slice(0, 100), 0, 100, 'utf8')
+  header.write('0000644\0', 100, 8, 'ascii')
+  header.write('0000000\0', 108, 8, 'ascii')
+  header.write('0000000\0', 116, 8, 'ascii')
+  header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
+  header.write('00000000000\0', 136, 12, 'ascii')
+  header.fill(0x20, 148, 156)
+  header[156] = '0'.charCodeAt(0)
+  header.write('ustar\0', 257, 6, 'ascii')
+  header.write('00', 263, 2, 'ascii')
+  let sum = 0
+  for (const byte of header) sum += byte
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+  return header
+}
+
+function makeTarGz(files: Record<string, string | Buffer>): Buffer {
+  const chunks: Buffer[] = []
+  for (const [name, value] of Object.entries(files)) {
+    const data = Buffer.isBuffer(value) ? value : Buffer.from(value)
+    chunks.push(tarHeader(name, data.length), data)
+    const padding = (512 - (data.length % 512)) % 512
+    if (padding > 0) chunks.push(Buffer.alloc(padding))
+  }
+  chunks.push(Buffer.alloc(1024))
+  return gzipSync(Buffer.concat(chunks))
+}
+
+function makeArtifact(root: string, files: Record<string, string | Buffer> = {
+  'package/package.json': JSON.stringify({ name: '@dsh-electron/dsh-plugin-multi-root-workspace', version: '0.1.26' }),
+}): Record<string, unknown> {
+  const tarball = join(root, 'plugin.tgz')
+  writeFileSync(tarball, makeTarGz(files))
+  const bytes = readFileSync(tarball)
+  return {
+    name: '@dsh-electron/dsh-plugin-multi-root-workspace',
+    version: '0.1.26',
+    tarball,
+    tarballSha256: createHash('sha256').update(bytes).digest('hex'),
+    bytes: bytes.length,
+  }
+}
+
+function webTarget(platform = process.platform, version = WEB_RC5_VERSION): Record<string, unknown> {
+  return {
+    id: `CT-web-${platform}-${version === WEB_ALPHA4_VERSION ? 'alpha4' : 'rc5'}`,
+    host: 'web',
+    platform,
+    dshVersion: version === 'support-matrix' ? 'support-matrix' : `dsh-${version}`,
+    artifact: 'dsh',
+    modes: ['native', 'enhanced'],
+    backends: platform === 'linux'
+      ? ['bwrap', 'landlock', 'sqlite-wal', 'flock', 'unix-socket']
+      : platform === 'win32'
+        ? ['windows-acl', 'windows-job', 'sqlite-wal', 'named-pipe']
+        : ['seatbelt', 'sqlite-wal', 'flock', 'unix-socket'],
+  }
+}
+
+function syntheticBundle(dictionaries: Record<string, Record<string, string>>): string {
+  return Object.entries(dictionaries)
+    .map(([locale, dictionary]) => `\t\t// src/client/locales/${locale}.ts\n\t\tconst ${locale} = ${JSON.stringify(dictionary, null, '\t')};\n`)
+    .join('') + '\t\t// src/client/locales.ts\n\t\tconst DICTIONARIES = {};\n'
+}
+
+function baseDictionaries(overrides: Record<string, unknown> = {}): Record<string, Record<string, string>> {
+  const base = {
+    'panel.title': 'Title',
+    'panel.empty': 'Empty {count}',
+    'error.panel/bad-request': 'Bad request',
+  }
+  return Object.fromEntries(['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'].map(locale => [
+    locale,
+    { ...base, ...overrides } as Record<string, string>,
+  ]))
+}
+
+describe('Web required case coverage and exact axes', () => {
+  it('supports every Web case ID required by buildCertificationRequirements', () => {
+    const built = buildCertificationRequirements(process.cwd())
+    expect(built.errors).toEqual([])
+    const webTargets = new Set(built.targets.filter((target: { host?: string }) => target.host === 'web').map((target: { id: string }) => target.id))
+    expect(webTargets.size).toBe(5)
+    const required = [...new Set(built.requirements
+      .filter((slot: { targetId?: string; caseId?: string }) => webTargets.has(slot.targetId ?? '') && typeof slot.caseId === 'string')
+      .map((slot: { caseId: string }) => slot.caseId))].sort()
+    expect(required).toHaveLength(27)
+    expect([...SUPPORTED_CASES].sort()).toEqual(required)
+    expect(REQUIRED_WEB_CASES.every(caseId => SUPPORTED_CASES.includes(caseId))).toBe(true)
+    expect(SUPPORTED_CASES).toContain('ACC-HOST-001')
+    expect(SUPPORTED_CASES).toContain('ACC-HOST-010')
+    expect(SUPPORTED_CASES).toContain('ACC-HOST-025')
+  })
+
+  it('binds case platform/version axes without generalizing across versions', () => {
+    expect(CASE_PLATFORMS['ACC-HOST-004']).toEqual(['darwin'])
+    expect(CASE_PLATFORMS['ACC-HOST-024']).toEqual(['darwin'])
+    expect(CASE_PLATFORMS['ACC-PLAT-001']).toEqual(['linux'])
+    expect(CASE_PLATFORMS['ACC-PLAT-004']).toEqual(['win32'])
+    expect(CASE_PLATFORMS['ACC-PLAT-009']).toEqual(['darwin'])
+    expect(CASE_VERSIONS['ACC-HOST-025']).toEqual([WEB_ALPHA4_VERSION])
+    expect(CASE_VERSIONS['ACC-HOST-025']).not.toContain(WEB_RC5_VERSION)
+    expect(casePlatforms('ACC-PLAT-016')).toEqual(['darwin', 'linux', 'win32'])
+    expect(caseVersions('ACC-PLAT-013')).toEqual([...WEB_SUPPORT_MATRIX])
+    expect(caseVersions('ACC-PLAT-014')).toHaveLength(29)
+    expect(caseVersions('ACC-PLAT-015')).toContain(WEB_RC5_VERSION)
+    for (const caseId of ['ACC-HOST-001', 'ACC-HOST-010', 'ACC-HOST-016', 'ACC-HOST-020', 'ACC-PLAT-018']) {
+      expect(caseVersions(caseId)).toEqual([WEB_RC5_VERSION])
+    }
+  })
+})
+
+describe('Web driver helpers and negative preflight paths', () => {
+  it('stages the packed artifact with exact sha256/bytes and rejects tampered copies', async () => {
+    const root = scratch('cert-web-stage-')
+    const artifact = makeArtifact(root)
+    const valid = await stageArtifactTarball(artifact, root)
+    expect(valid.ok).toBe(true)
+    expect(valid.details.sha256).toBe(artifact.tarballSha256)
+    expect(valid.details.bytes).toBe(artifact.bytes)
+    expect(existsSync(valid.details.path)).toBe(true)
+    expect(readFileSync(valid.details.path).equals(readFileSync(artifact.tarball as string))).toBe(true)
+    rmSync(valid.details.path, { force: true })
+
+    const wrongSha = await stageArtifactTarball({ ...artifact, tarballSha256: '0'.repeat(64) }, root)
+    expect(wrongSha.ok).toBe(false)
+    expect(wrongSha.reasons.join('\n')).toMatch(/sha256/u)
+    expect(wrongSha.details.staged === undefined || !existsSync(wrongSha.details.staged)).toBe(true)
+
+    const wrongBytes = await stageArtifactTarball({ ...artifact, bytes: Number(artifact.bytes) + 1 }, root)
+    expect(wrongBytes.ok).toBe(false)
+    expect(wrongBytes.reasons.join('\n')).toMatch(/byte size/u)
+
+    const missing = await stageArtifactTarball({ ...artifact, tarball: join(root, 'missing.tgz') }, root)
+    expect(missing.ok).toBe(false)
+    expect(missing.reasons.join('\n')).toMatch(/missing/u)
+  })
+
+  it('proves installed package content digest against the packed tarball and rejects drift', () => {
+    const root = scratch('cert-web-installed-digest-')
+    const packageName = '@dsh-electron/dsh-plugin-multi-root-workspace'
+    const files = {
+      'package/package.json': JSON.stringify({ name: packageName, version: '0.1.26' }),
+      'package/lib/index.js': 'export const ok = true\n',
+      'package/cordis.patch.yml': 'insert: []\n',
+    }
+    const artifact = makeArtifact(root, files)
+    const profileDir = join(root, 'profiles', 'web')
+    const packageDir = join(profileDir, 'node_modules', ...packageName.split('/'))
+    mkdirSync(join(packageDir, 'lib'), { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+      dependencies: { [packageName]: '0.1.26' },
+      dsh: { profile: { bundles: [packageName] } },
+    }))
+    for (const [name, content] of Object.entries(files)) {
+      const rel = name.replace(/^package\//u, '')
+      const dest = join(packageDir, ...rel.split('/'))
+      mkdirSync(join(dest, '..'), { recursive: true })
+      writeFileSync(dest, content)
+    }
+    const matched = verifyInstalledPlugin(profileDir, artifact)
+    expect(matched.ok).toBe(true)
+    expect(matched.contentDigest).toMatchObject({ ok: true })
+    expect(matched.contentDigest.installed).toBe(matched.contentDigest.tarball)
+    expect(matched.contentDigest.installedFiles).toBe(3)
+
+    writeFileSync(join(packageDir, 'lib', 'index.js'), 'export const ok = false\n')
+    const drifted = verifyInstalledPlugin(profileDir, artifact)
+    expect(drifted.ok).toBe(false)
+    expect(drifted.reasons.join('\n')).toMatch(/content digest/u)
+
+    rmSync(join(packageDir, 'lib', 'index.js'), { force: true })
+    mkdirSync(join(packageDir, 'lib'), { recursive: true })
+    writeFileSync(join(packageDir, 'lib', 'index.js'), files['package/lib/index.js'])
+    const withoutTarball = verifyInstalledPlugin(profileDir, { name: packageName, version: '0.1.26' })
+    expect(withoutTarball.ok).toBe(true)
+    expect(withoutTarball.contentDigest).toBeUndefined()
+  })
+
+  it('parses packed members, detects forbidden sourcemap/test members, and ignores pnpm metadata', () => {
+    const root = scratch('cert-web-packed-')
+    const clean = makeArtifact(root, {
+      'package/package.json': '{"name":"x","version":"1.0.0"}',
+      'package/lib/index.js': 'export {}\n',
+    })
+    const inspected = inspectPackedTarball(clean.tarball as string)
+    expect(inspected.ok).toBe(true)
+    expect(inspected.files).toBe(2)
+    expect(inspected.forbidden).toEqual([])
+
+    const dirty = makeArtifact(root, {
+      'package/package.json': '{"name":"x","version":"1.0.0"}',
+      'package/lib/index.js.map': '{}',
+      'package/tests/fixture.ts': 'export {}\n',
+    })
+    const dirtyInspection = inspectPackedTarball(dirty.tarball as string)
+    expect(dirtyInspection.ok).toBe(false)
+    expect(dirtyInspection.forbidden.map(item => item.path)).toEqual(expect.arrayContaining([
+      'lib/index.js.map',
+      'tests/fixture.ts',
+    ]))
+  })
+
+  it('extracts eight dictionaries from a served client bundle and rejects locale drift', () => {
+    const dictionaries = baseDictionaries()
+    expect(evaluateLocaleParity(dictionaries)).toMatchObject({ ok: true, keyCount: 3 })
+    const extracted = extractClientDictionaries(syntheticBundle(dictionaries))
+    expect(extracted.ok).toBe(true)
+    expect(Object.keys(extracted.dictionaries)).toEqual(['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'])
+    expect(evaluateLocaleParity(extracted.dictionaries).ok).toBe(true)
+
+    const missingKey = baseDictionaries()
+    delete missingKey.ja['panel.empty']
+    expect(evaluateLocaleParity(missingKey).ok).toBe(false)
+    expect(evaluateLocaleParity(missingKey).reasons.join('\n')).toMatch(/diverges/u)
+    const wrongPlaceholder = baseDictionaries()
+    wrongPlaceholder.fr['panel.empty'] = 'Vide'
+    expect(evaluateLocaleParity(wrongPlaceholder).reasons.join('\n')).toMatch(/placeholders/u)
+    const bareKey = baseDictionaries()
+    bareKey.de['panel.title'] = 'panel.title'
+    expect(evaluateLocaleParity(bareKey).reasons.join('\n')).toMatch(/bare key/u)
+    const empty = baseDictionaries()
+    empty.en['panel.title'] = '   '
+    expect(evaluateLocaleParity(empty).ok).toBe(false)
+    expect(extractClientDictionaries('not a client bundle')).toMatchObject({ ok: false })
+  })
+
+  it('evaluates platform probes fail-closed and keeps unavailable evidence not-run', () => {
+    expect(evaluatePlatformProbe(undefined)).toMatchObject({ ok: false, status: 'not-run', allow: false, deny: false })
+    expect(evaluatePlatformProbe({ unavailable: true, reason: 'bwrap is missing' })).toMatchObject({
+      ok: false, status: 'not-run', reasons: ['bwrap is missing'],
+    })
+    expect(evaluatePlatformProbe({
+      allow: true, deny: true, zeroSideEffect: true, denialCode: 'operation-not-permitted', details: { lane: 'bwrap' },
+    })).toMatchObject({ ok: true, status: 'pass', allow: true, deny: true, zeroSideEffect: true })
+    expect(evaluatePlatformProbe({ allow: true, deny: true, zeroSideEffect: false, denialCode: 'x' }).status).toBe('fail')
+    expect(evaluatePlatformProbe({ allow: true, deny: true, zeroSideEffect: true, denialCode: null }).status).toBe('fail')
+    expect(evaluatePlatformProbe({ allow: false, deny: true, zeroSideEffect: true, denialCode: 'x' }).status).toBe('fail')
+  })
+
+  it('parses Web entry URLs and blocks preflight on wrong axes/artifact/runtime', async () => {
+    const url = 'http://127.0.0.1:4321/?token=web-secret-token'
+    expect(parseWebEntryUrl(`booting...\ndsh web: ${url}\nready\n`)).toBe(url)
+    expect(parseWebEntryUrl('no entry')).toBeUndefined()
+
+    const root = scratch('cert-web-preflight-')
+    const artifact = makeArtifact(root)
+    const target = webTarget()
+    const base = {
+      target,
+      artifactName: artifact.name,
+      artifact,
+      version: WEB_RC5_VERSION,
+      mode: 'native',
+      backend: (target.backends as string[])[0],
+      env: process.env,
+      runtime: { versions: {} },
+    }
+    const missingEverything = await webPreflight(base)
+    expect(missingEverything.ok).toBe(false)
+    expect(missingEverything.reasons).toEqual(expect.arrayContaining([
+      'exact DSH CLI runtime versions are missing',
+    ]))
+
+    const wrongHost = await webPreflight({ ...base, target: { ...target, host: 'desktop' } })
+    expect(wrongHost.reasons).toEqual(expect.arrayContaining([expect.stringMatching(/target host .* is not web/u)]))
+    const wrongPlatform = await webPreflight({ ...base, target: { ...target, platform: process.platform === 'linux' ? 'darwin' : 'linux' } })
+    expect(wrongPlatform.reasons).toEqual(expect.arrayContaining([expect.stringMatching(/target platform/u)]))
+    const wrongMode = await webPreflight({ ...base, mode: 'unknown' })
+    expect(wrongMode.reasons).toEqual(expect.arrayContaining([expect.stringMatching(/requested mode/u)]))
+    const wrongBackend = await webPreflight({ ...base, backend: 'not-a-backend' })
+    expect(wrongBackend.reasons).toEqual(expect.arrayContaining([expect.stringMatching(/requested backend/u)]))
+    const missingArtifact = await webPreflight({ ...base, artifact: undefined, artifactName: undefined })
+    expect(missingArtifact.reasons).toEqual(expect.arrayContaining(['artifact identity is missing']))
+    const missingTarball = await webPreflight({ ...base, artifact: { ...artifact, tarball: join(root, 'missing.tgz') } })
+    expect(missingTarball.reasons).toContain('artifact tarball is missing')
+    const wrongDigest = await webPreflight({ ...base, artifact: { ...artifact, tarballSha256: '0'.repeat(64) } })
+    expect(wrongDigest.reasons.join('\n')).toMatch(/sha256 differs/u)
+    const wrongCasePlatform = await webPreflight({
+      ...base,
+      caseId: process.platform === 'linux' ? 'ACC-PLAT-004' : 'ACC-PLAT-001',
+    })
+    expect(wrongCasePlatform.reasons.join('\n')).toMatch(/runs only on/u)
+    const wrongCaseVersion = await webPreflight({ ...base, caseId: 'ACC-HOST-025' })
+    expect(wrongCaseVersion.reasons.join('\n')).toMatch(/runs only on exact version 0\.2\.3-alpha\.4/u)
+  })
+
+  it('accepts every required Web case in runCase and blocks missing real prerequisites, never unsupported', async () => {
+    const root = scratch('cert-web-cases-')
+    const artifact = makeArtifact(root)
+    for (const caseId of REQUIRED_WEB_CASES) {
+      const version = caseVersions(caseId)?.[0] ?? WEB_RC5_VERSION
+      const target = webTarget(process.platform, version === 'support-matrix' ? 'support-matrix' : version)
+      const result = await webRunCase({
+        root,
+        target,
+        artifactName: artifact.name,
+        artifact,
+        version,
+        dshVersion: version,
+        mode: 'native',
+        caseId,
+        backend: (target.backends as string[])[0],
+        scratchRoot: join(root, `scratch-${caseId}`),
+        home: join(root, `home-${caseId}`),
+        env: process.env,
+        runtime: { versions: {} },
+      })
+      expect(result.status).toBe('blocked')
+      expect(result.checks.some(item => item.result === 'pass')).toBe(false)
+      expect(result.checks.every(item => item.result === 'not-run' || item.result === 'fail')).toBe(true)
+      expect(result.observation).not.toMatch(/unsupported web case/u)
+      const platforms = casePlatforms(caseId) ?? []
+      if (!platforms.includes(process.platform)) {
+        expect(result.observation).toMatch(/requires/u)
+      } else {
+        expect(result.observation).toMatch(/exact DSH CLI runtime|preconditions|isolated|artifact/u)
+      }
+    }
+  })
+
+  it('blocks an explicitly unsupported case and enforces exact alpha4 and rc5 lanes', async () => {
+    const root = scratch('cert-web-reject-')
+    const artifact = makeArtifact(root)
+    const base = {
+      root,
+      target: webTarget(),
+      artifactName: artifact.name,
+      artifact,
+      version: WEB_RC5_VERSION,
+      dshVersion: WEB_RC5_VERSION,
+      mode: 'native',
+      backend: (webTarget().backends as string[])[0],
+      scratchRoot: join(root, 'scratch'),
+      home: join(root, 'home'),
+      env: process.env,
+      runtime: { versions: {} },
+    }
+    const unsupported = await webRunCase({ ...base, caseId: 'ACC-HOST-003' })
+    expect(unsupported.status).toBe('blocked')
+    expect(unsupported.observation).toMatch(/unsupported web case ACC-HOST-003/u)
+
+    const rc5ForAlpha = await webRunCase({ ...base, caseId: 'ACC-HOST-025' })
+    expect(rc5ForAlpha.status).toBe('blocked')
+    expect(rc5ForAlpha.observation).toMatch(/exact version 0\.2\.3-alpha\.4/u)
+
+    const alphaTarget = webTarget(process.platform, WEB_ALPHA4_VERSION)
+    const alphaWithRc5 = await webRunCase({
+      ...base,
+      target: alphaTarget,
+      caseId: 'ACC-HOST-025',
+      version: WEB_RC5_VERSION,
+    })
+    expect(alphaWithRc5.status).toBe('blocked')
+    expect(alphaWithRc5.observation).toMatch(/exact version 0\.2\.3-alpha\.4/u)
+
+    const rc5CaseOnAlpha = await webRunCase({
+      ...base,
+      target: alphaTarget,
+      caseId: 'ACC-HOST-001',
+      version: WEB_ALPHA4_VERSION,
+    })
+    expect(rc5CaseOnAlpha.status).toBe('blocked')
+    expect(rc5CaseOnAlpha.observation).toMatch(/exact version 0\.2\.2-rc\.5/u)
+
+    const supportCaseNoMatrixVersion = await webRunCase({
+      ...base,
+      target: webTarget(process.platform, 'support-matrix'),
+      caseId: 'ACC-PLAT-013',
+      version: '9.9.9',
+    })
+    expect(supportCaseNoMatrixVersion.status).toBe('blocked')
+    expect(supportCaseNoMatrixVersion.observation).toMatch(/29-version support matrix/u)
+  })
+})

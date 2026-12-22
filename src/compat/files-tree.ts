@@ -1,4 +1,8 @@
 /** Adapt the legacy listing store to the host's optional controlled tree Factory. */
+import {
+  deriveFilesCapabilitySurfaces,
+  filesCapabilityAvailable,
+} from '@dsh-plugin-multi-root-workspace/distribution/client'
 export interface NativeTreeEntry {
   readonly path: string
   readonly name: string
@@ -109,6 +113,10 @@ export function nativeTreeInput<F>(
   const current = options.current
   const rowTriggerProps = options.rowTriggerProps
   const canOpen = options.canOpen
+  const capabilities = deriveFilesCapabilitySurfaces({
+    viewerCandidates: canOpen,
+    menu: rowTriggerProps,
+  })
   return {
     root, entries, directories, expanded: state.expanded.map(keyOf),
     // The native FileTree's `current`/`currentRef` inputs: the row whose key
@@ -122,8 +130,10 @@ export function nativeTreeInput<F>(
     // Per-row context menus and viewer availability (`0.2.2-alpha.3+`); absent
     // members leave the Factory's own defaults (native browser menu, every file
     // openable).
-    ...(rowTriggerProps === undefined ? {} : { rowTriggerProps }),
-    ...(canOpen === undefined ? {} : { canOpen }),
+    ...(typeof rowTriggerProps !== 'function' || !filesCapabilityAvailable(capabilities.menu)
+      ? {} : { rowTriggerProps }),
+    ...(typeof canOpen !== 'function' || !filesCapabilityAvailable(capabilities.viewer)
+      ? {} : { canOpen }),
     ...(options.highlight === undefined ? {} : { highlight: options.highlight }),
     onToggle: (entry: NativeTreeEntry) => {
       const parent = entry.path.slice(0, entry.path.lastIndexOf('/'))

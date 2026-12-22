@@ -30,6 +30,9 @@ test('complete 287-case matrix expands without duplicates or certification', () 
   assert.ok(result.summary.exclusions.length > 0)
   const keys = result.expansions.map(row => [row.caseId, row.targetId, row.version].join('|'))
   assert.equal(new Set(keys).size, keys.length)
+  assert.equal(result.summary.expansions, 6150)
+  assert.equal(result.expansions.length, 6150)
+  assert.ok(result.expansions.every(row => !row.version.startsWith('tui:') && row.version !== 'support-matrix'))
 })
 
 test('SSH versions are filtered by exact capability subset', () => {
@@ -69,7 +72,9 @@ test('support-matrix and TUI targets retain exact target identity', () => {
   const support = expand()
   assert.ok(support.expansions.some(row => row.targetId === 'CT-web-linux-supportmatrix' && row.version === '0.2.2-rc.5'))
   assert.ok(support.expansions.some(row => row.targetId === 'CT-web-linux-supportmatrix' && row.version === '0.2.3-alpha.4'))
-  assert.ok(support.expansions.some(row => row.targetId === 'CT-tui-darwin-0202' && row.version === 'tui:tui-0.20.2'))
+  assert.ok(support.expansions.some(row => row.targetId === 'CT-tui-darwin-0202' && row.version === 'tui-0.20.2'))
+  assert.ok(support.expansions.filter(row => row.targetId?.startsWith('CT-tui-')).every(row => row.version === 'tui-0.20.2'))
+  assert.ok(support.expansions.every(row => !row.version.startsWith('tui:') && row.version !== 'support-matrix'))
 })
 
 test('actual ACC-PLAT-017 exclusions retain Web and CLI SSH evidence targets', () => {
@@ -88,12 +93,39 @@ test('actual ACC-PLAT-017 exclusions retain Web and CLI SSH evidence targets', (
 
 test('support-matrix target expands all 29 exact versions', () => {
   const cases = caseEntries().filter(item => ['ACC-PLAT-013', 'ACC-PLAT-014', 'ACC-PLAT-015'].includes(item.id))
+  const expected = [...loadSupportMatrix().local].sort()
   for (const item of cases) {
     const result = expand({ cases: [item], stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } })
+    assert.deepEqual(result.errors, [])
     const versions = result.expansions.filter(row => row.targetId === 'CT-web-linux-supportmatrix').map(row => row.version)
     assert.equal(versions.length, 29)
     assert.equal(new Set(versions).size, 29)
+    assert.deepEqual([...versions].sort(), expected)
+    assert.ok(versions.every(version => !version.startsWith('tui') && !version.startsWith('dsh-')))
   }
+})
+
+test('TUI targets expand only canonical tui-0.20.2 versions', () => {
+  const item = caseEntries().find(item => item.id === 'ACC-HOST-003')
+  const result = expand({ cases: [item], stage: { frozenDenominators: { cases: 1, obligations: 228, certificationTargets: 19 } } })
+  assert.deepEqual(result.errors, [])
+  assert.ok(result.expansions.length > 0)
+  assert.ok(result.expansions.every(row => row.version === 'tui-0.20.2' && row.targetId?.startsWith('CT-tui-')))
+  assert.deepEqual([...new Set(result.expansions.map(row => row.targetId))].sort(), ['CT-tui-darwin-0202', 'CT-tui-linux-0202', 'CT-tui-win32-0202'])
+  assert.ok(result.summary.filteredCases.every(row => row.versions.every(version => version === 'tui-0.20.2')))
+})
+
+test('support-matrix applicability keeps canonical TUI target version alongside exact DSH versions', () => {
+  const certificationTargets = context().certification.targets.length
+  const result = expand({
+    cases: [{ id: 'ACC-TEST-MIXED', title: 'mixed', targets: ['CT-web-linux-supportmatrix', 'CT-tui-darwin-0202'], applicability: { versions: ['support-matrix'], hosts: ['web', 'tui'] } }],
+    stage: { frozenDenominators: { cases: 1, certificationTargets } },
+  })
+  assert.deepEqual(result.errors, [])
+  const supportVersions = result.expansions.filter(row => row.targetId === 'CT-web-linux-supportmatrix').map(row => row.version)
+  assert.deepEqual([...supportVersions].sort(), [...loadSupportMatrix().local].sort())
+  assert.deepEqual(result.expansions.filter(row => row.targetId === 'CT-tui-darwin-0202').map(row => row.version), ['tui-0.20.2'])
+  assert.ok(result.expansions.every(row => !row.version.startsWith('tui:')))
 })
 
 test('target exclusions require declared identities and cannot replace available expansions', () => {
@@ -161,7 +193,7 @@ test('no-CT cases expand exact local and TUI versions with targetId null', () =>
   })
   assert.deepEqual(tui.errors, [])
   assert.deepEqual(tui.expansions.map(row => ({ targetId: row.targetId, version: row.version, status: row.status })), [
-    { targetId: null, version: 'tui:tui-0.20.2', status: 'NOT_RUN' },
+    { targetId: null, version: 'tui-0.20.2', status: 'NOT_RUN' },
   ])
 })
 
@@ -172,7 +204,7 @@ test('explicit exact versions filter expansion and reject unsupported versions',
     stage: { frozenDenominators: { cases: 1, certificationTargets } },
   })
   assert.deepEqual(exact.errors, [])
-  assert.deepEqual(exact.expansions.map(row => row.version).sort(), ['0.2.2-rc.5', 'tui:tui-0.20.2'])
+  assert.deepEqual(exact.expansions.map(row => row.version).sort(), ['0.2.2-rc.5', 'tui-0.20.2'])
   assert.ok(exact.expansions.every(row => row.targetId === null && row.status === 'NOT_RUN'))
   const unsupported = expand({
     cases: [{ id: 'ACC-TEST-UNSUPPORTED', title: 'unsupported', applicability: { versions: ['dsh-9.9.9'] } }],

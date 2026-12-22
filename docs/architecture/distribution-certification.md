@@ -1,0 +1,75 @@
+---
+schema: 1
+id: arch-distribution-certification
+type: architecture
+status: current
+lang: zh
+date: 2026-12-22
+---
+
+# 架构：发行认证执行器、封存证据与能力注册表（S6-6E/F/G）
+
+## 职责与边界
+
+本页描述 S6-6E/F/G 当前已实现的认证执行、证据封存、能力注册表六关与正式认证门禁结构；产品运行结构与组合根接线分别由[本地多根工作区](./local-workspace.md)、[生产接线架构](./distribution-production-wiring.md)拥有，冻结验收分母由[Stage 6 实施计划](../plans/active/2026-12-14-stage-6-implementation-plan.md)与验收登记拥有。
+
+边界：
+
+- 认证要求槽位与覆盖以冻结验收矩阵/认证目标为唯一来源；不删减、不合并、不扩大排除。当前矩阵展开 6,150 项、19 个目标，派生 559 个要求槽位。
+- 只有通过校验并绑定当前 commit、当前 Git tree 与当前双制品 manifest 的封存 PASS 记录才能成为能力证据或 `SUPPORTED`/`CONDITIONAL` 判定；不从历史绿测、源码夹具、共享逻辑或设计登记推导认证。
+- 工作树 dirty 时认证执行器拒绝执行与封存，正式门禁同时拒绝 dirty 树；用户可见的 `SOURCE_MAPPING_UNVERIFIED`（TUI 精确 `0.20.2` 源码映射）不得被任何选项、环境变量或记录提升为已认证。
+- 本页描述的是“设施现在如何工作”，不声明 S6-6 已关闭。当前 0/19 目标、0/559 槽位认证，能力注册表 0 SUPPORTED / 55 UNVERIFIED，正式门禁预期失败，S6-6 仍为 BLOCKED。
+
+## 组件与依赖
+
+| 组件 | 源码入口 | 职责 |
+| --- | --- | --- |
+| 封存记录模型 | [`packages/distribution/src/internal/certification.ts`](../../packages/distribution/src/internal/certification.ts) | 定义记录 schema/类型、精确目标与制品身份字段、检查项形状、规范化摘要与校验规则；供执行器、覆盖与能力输入共用 |
+| 认证注册表与封存 | [`scripts/lib/certification.mjs`](../../scripts/lib/certification.mjs) | 读取目标与双制品 manifest、校验封存记录与跨身份拒绝、持久化单用例记录（`persistCertificationRecord`）、计算目标/槽位覆盖与状态报告 |
+| 要求槽位派生 | [`scripts/lib/certification-requirements.mjs`](../../scripts/lib/certification-requirements.mjs) | 从冻结验收矩阵、认证目标、阶段登记与用例条目生成 559 个确定性要求槽位；矩阵错误时 fail-closed |
+| 执行器 | [`scripts/lib/certification-execution.mjs`](../../scripts/lib/certification-execution.mjs)、[`scripts/certify-host.mjs`](../../scripts/certify-host.mjs) | `pnpm certification:certify` 入口；执行前置校验、精确目标/提交/树/制品/tarball/运行时校验、短路径 staging、子进程环境脱敏、驱动加载与逐用例运行/封存/覆盖重算 |
+| 认证车道 | [`scripts/certification/lanes.json`](../../scripts/certification/lanes.json)、[`scripts/run-certification.mjs`](../../scripts/run-certification.mjs) | 声明 19 条精确目标车道；`artifact`/`status`/`lanes` 模式只调用精确目标的 `certify-host.mjs`，缺失前置条件诚实报告 BLOCKED/NOT_RUN/UNVERIFIED |
+| Host 驱动 | [`scripts/lib/certification-drivers/web.mjs`](../../scripts/lib/certification-drivers/web.mjs)、[`desktop.mjs`](../../scripts/lib/certification-drivers/desktop.mjs)、[`tui.mjs`](../../scripts/lib/certification-drivers/tui.mjs)、[`cli.mjs`](../../scripts/lib/certification-drivers/cli.mjs) | 分别支持 Web 27、Desktop 23、TUI 23、CLI 21 个必需用例；真实 packed 安装/内容摘要、精确运行时身份、真实 Host/UI/PTY/CLI 探测、平台探测 `ACC-PLAT-001` 至 `ACC-PLAT-018`、allow/deny/zeroSideEffect 检查与诚实阻断 |
+| 认证覆盖检查 | [`scripts/check-certification.mjs`](../../scripts/check-certification.mjs) | `pnpm certification:check` 只读核验目标、与槽位覆盖、冲突、陈旧制品记录与 manifest；`--require-certified` 仅在 19/19 且无缺口时成功 |
+| 能力输入 | [`scripts/lib/capability-inputs.mjs`](../../scripts/lib/capability-inputs.mjs) | 从已校验封存 PASS 记录、当前 commit/tree、当前双制品 manifest 与 [`capability-surfaces.json`](../../scripts/certification/capability-surfaces.json) 派生上下文/证据；当前 surfaces 的 docs/UI 矩阵全部 UNVERIFIED 且声明 5 个 `knownUnsupported` |
+| 能力目录与六关 | [`scripts/lib/capability-catalog.mjs`](../../scripts/lib/capability-catalog.mjs) | 生成能力注册表（`.engineering/certification/capability-registry.json`）；schema、completeness、evidence、condition、consistency、regression 六关与 SUPPORTED/CONDITIONAL/UNSUPPORTED/UNVERIFIED 四判定 |
+| 能力命令 | [`scripts/check-capabilities.mjs`](../../scripts/check-capabilities.mjs) | `pnpm capabilities:generate`（支持 `--allow-not-run` 诚实生成）、`capabilities:check`（六关诊断）、`verify` 模式 |
+| 正式门禁 | [`scripts/check-formal-certification.mjs`](../../scripts/check-formal-certification.mjs) | `pnpm certification:gate` 严格只读门禁：干净提交/树、当前 manifest、19/19 认证、能力六关绿且声明与封存证据一致 |
+| S6-6 证据校验 | [`scripts/ci/verify-s66-evidence.mjs`](../../scripts/ci/verify-s66-evidence.mjs)、[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) | CI `s66` 车道执行可执行认证车道、诚实能力生成、能力/认证/正式门禁报告与阶段退出；共享 `gate` 校验同提交三平台证据、真实封存引用与诚实部分认证 |
+
+依赖方向：执行器与检查脚本依赖共享记录模型、冻结验收矩阵与认证目标；驱动依赖执行器提供的短路径 staging 与运行时上下文；能力输入依赖认证注册表校验结果；正式门禁依赖认证覆盖、能力目录与双制品 manifest。不引入第二套记录格式或替代目标来源。
+
+## 数据流与生命周期
+
+**要求与执行。** `buildCertificationRequirements` 从冻结矩阵、`scripts/acceptance/certification.json`、`scripts/acceptance/stage-6.json` 与验收用例生成确定性要求槽位。`runCertifyHost` 校验目标、当前 commit/tree（dirty 即拒绝）、当前双制品 manifest 中两个制品的 tarball SHA-256/字节数/source commit/tree、精确 DSH 运行时、驱动导出（`HOST`、`SUPPORTED_CASES`、`preflight`、`runCase`）与要求覆盖。每个用例在隔离短路径 staging 中安装真实 packed 制品并执行真实探测，得到 allow/deny/zeroSideEffect 等检查项后经 `persistCertificationRecord` 逐例封存到 `.engineering/certification/`；覆盖按当前封存记录与要求槽位重新计算。
+
+**车道与状态。** `scripts/run-certification.mjs` 的 `artifact` 模式只运行双制品静态/一致性检查；`status` 输出当前覆盖与阻塞；`lanes` 按 `lanes.json` 依次运行 19 个精确目标车道并汇总。缺少真实前置条件的车道返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，无替代品；TUI 记录始终标记 `SOURCE_MAPPING_UNVERIFIED`。
+
+**能力注册表。** `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI 未验证源码映射记录保持未验证上下文。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
+
+**正式门禁与 CI 证据。** `check-formal-certification.mjs` 重新校验 Git 身份、双制品 manifest、19/19 认证覆盖与能力六关/证据链接，不写任何文件。CI `s66` 作业执行可执行认证车道后生成诚实能力目录与门禁报告，再由 `verify-s66-evidence.mjs` 校验三平台同提交证据：只接受带真实封存记录引用的诚实部分认证，拒绝伪造认证、跨提交/树、缺失或过期证据及能力门禁失败时的 `SUPPORTED` 声明。
+
+## 失败与安全边界
+
+- **身份与工作树。** dirty 树、提交/tree 不匹配、过期或缺失双制品 manifest、tarball SHA-256/字节数/来源不匹配、运行时身份不符均前置拒绝；封存前复核身份，避免运行期间树变化导致跨身份记录。
+- **子进程隔离。** 制品 staging 使用短路径临时目录；子进程环境删除凭据/令牌变量并禁止重新引入；驱动在缺少真实 Desktop/TUI/平台/制品前置条件时返回 blocked/not-run/UNVERIFIED，不伪造 PASS。
+- **记录与覆盖真实性。** 记录摘要规范化并校验检查项形状（deny 需拒绝码、side-effect 需零副作用）；跨目标、跨 commit/tree、跨制品或陈旧记录被拒绝；覆盖从槽位重新计算，不允许部分记录外推为整个目标认证。
+- **能力声明约束。** 无封存 PASS 证据时所有能力保持 UNVERIFIED；`SOURCE_MAPPING_UNVERIFIED` 上下文永不 SUPPORTED/CONDITIONAL；已知 UNSUPPORTED 不能被无证据规则覆盖；正式门禁拒绝 dirty 树、非 19/19、能力门禁失败或证据链接不匹配的声明。
+- **证据校验。** `verify-s66-evidence.mjs` 要求三平台齐全、同一 `GITHUB_SHA`/Git tree、摘要/依赖图一致及必需报告通过；重算并核验隔离摘要、隔离报告零测试模块、独立 npm 安装记录与 artifact parity；拒绝伪造 `certification=true`，部分认证目标必须携带真实封存记录引用。
+- **记录与能力目录完整性。** 封存记录按归档路径重新读取并核对 SHA-256；能力目录 schema 拒绝未知/重复定义，正式门禁在非 schema 诊断时补全 schema 失败信息；TUI 源码映射未验证目标永不写成已认证。
+
+## 兼容性与限制
+
+- 未修改上游 deepseek-harness、公开 exports、默认关闭状态、兼容 allowlist、授权模型、存储格式或冻结验收分母；认证设施不进入产品运行授权路径。
+- 当前仓库无真实封存认证上下文/通过证据：`certification:check` 为 0/19 目标与 0/559 槽位，`acceptance:evidence` 为 `NOT_RUN`、`certification=false`；`capabilities:check` 保持 0 SUPPORTED / 55 UNVERIFIED；`certification:gate` 因 dirty 树与 0/19 预期失败。
+- 本机仅有 Darwin arm64 与 DSH `0.2.3-alpha.4` 环境：真实 Desktop `dsh-electron` 应用/profile、精确 TUI `0.20.2` npm tarball/PTY（含 win32 PTY bridge）、`0.2.2-rc.5`、29 版本 support-matrix、Windows/Linux 与真实 SSH 主机不可用；驱动抽查只是工程证据，不构成 19 个目标认证。
+- TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策；S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。
+
+## 代码与验证入口
+
+- 核心实现：[`packages/distribution/src/internal/certification.ts`](../../packages/distribution/src/internal/certification.ts)、[`scripts/lib/certification.mjs`](../../scripts/lib/certification.mjs)、[`scripts/lib/certification-requirements.mjs`](../../scripts/lib/certification-requirements.mjs)、[`scripts/lib/certification-execution.mjs`](../../scripts/lib/certification-execution.mjs)、[`scripts/certify-host.mjs`](../../scripts/certify-host.mjs)、[`scripts/run-certification.mjs`](../../scripts/run-certification.mjs)、[`scripts/check-certification.mjs`](../../scripts/check-certification.mjs)、[`scripts/lib/capability-inputs.mjs`](../../scripts/lib/capability-inputs.mjs)、[`scripts/lib/capability-catalog.mjs`](../../scripts/lib/capability-catalog.mjs)、[`scripts/check-capabilities.mjs`](../../scripts/check-capabilities.mjs)、[`scripts/check-formal-certification.mjs`](../../scripts/check-formal-certification.mjs)、[`scripts/ci/verify-s66-evidence.mjs`](../../scripts/ci/verify-s66-evidence.mjs).
+- 配置与声明：[`scripts/certification/lanes.json`](../../scripts/certification/lanes.json)、[`scripts/certification/capability-surfaces.json`](../../scripts/certification/capability-surfaces.json)、[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)。
+- 驱动：[`scripts/lib/certification-drivers/web.mjs`](../../scripts/lib/certification-drivers/web.mjs)、[`desktop.mjs`](../../scripts/lib/certification-drivers/desktop.mjs)、[`tui.mjs`](../../scripts/lib/certification-drivers/tui.mjs)、[`cli.mjs`](../../scripts/lib/certification-drivers/cli.mjs)。
+- 工程测试：[`tests/engineering/certification.spec.ts`](../../tests/engineering/certification.spec.ts)、[`certification-execution.spec.ts`](../../tests/engineering/certification-execution.spec.ts)、[`certification-coverage.spec.ts`](../../tests/engineering/certification-coverage.spec.ts)、[`certification-web-cases.spec.ts`](../../tests/engineering/certification-web-cases.spec.ts)、[`certification-desktop-cases.spec.ts`](../../tests/engineering/certification-desktop-cases.spec.ts)、[`certification-tui-cases.spec.ts`](../../tests/engineering/certification-tui-cases.spec.ts)、[`certification-cli-cases.spec.ts`](../../tests/engineering/certification-cli-cases.spec.ts)、[`capability-catalog.spec.ts`](../../tests/engineering/capability-catalog.spec.ts)、[`capability-inputs.spec.ts`](../../tests/engineering/capability-inputs.spec.ts)、[`s66-evidence.spec.ts`](../../tests/engineering/s66-evidence.spec.ts)；Registry 脱敏回归 [`tests/registry.spec.ts`](../../tests/registry.spec.ts)。
+- 本轮独立审计：见 [最终审计报告](../reports/2026-12-22-stage-6-distribution-certification-final-audit.md) 与 [自审记录](../reviews/2026-12-22-stage-6-distribution-certification-final-audit-review.md)。
+- 命令入口：`pnpm certification:certify`、`pnpm certification:run --lane artifact|status|lanes`、`pnpm certification:check`、`pnpm capabilities:generate`、`pnpm capabilities:check`、`pnpm certification:gate`、`pnpm acceptance:stage-exit --stage S6-6`；候选验证记录见 [S6-6E/F/G 实施报告](../reports/2026-12-22-stage-6-distribution-certification-execution-capability.md) 与 [自审记录](../reviews/2026-12-22-stage-6-distribution-certification-execution-capability-review.md)。

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -7,6 +7,13 @@ import { verifyS66Evidence } from '../../scripts/ci/verify-s66-evidence.mjs'
 
 const SHA = 'a'.repeat(40)
 const TREE = 'b'.repeat(40)
+const SCOPED = '@dsh-electron/dsh-plugin-multi-root-workspace'
+const ALIAS = 'dsh-plugin-multi-root-workspace'
+const TARGETS: { id: string; host: string }[] = JSON.parse(
+  readFileSync(new URL('../../scripts/acceptance/certification.json', import.meta.url), 'utf8'),
+).targets
+const TARGET_IDS = TARGETS.map(target => target.id)
+const FORMAL_GATES = ['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression']
 const roots: string[] = []
 
 afterEach(() => {
@@ -23,23 +30,275 @@ function hash(content: Buffer | string): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
-function fixture(options: { tamperTarball?: boolean; capabilitySupportedOnFailure?: boolean; certificationWithoutTargets?: boolean; divergentWindowsLib?: boolean } = {}): string {
+interface FixtureOptions {
+  tamperTarball?: boolean
+  capabilitySupportedOnFailure?: boolean
+  certificationWithoutTargets?: boolean
+  divergentWindowsLib?: boolean
+  divergentWindowsInput?: boolean
+  divergentWindowsDependencyGraph?: boolean
+  divergentIsolation?: boolean
+  missingProvenance?: boolean
+  missingIsolation?: boolean
+  dirtySource?: boolean
+  testModulesPositive?: boolean
+  isolationFailures?: boolean
+  tamperParity?: boolean
+  tamperPackedDual?: boolean
+  missingArtifactParity?: boolean
+  missingPackedDual?: boolean
+  aliasDigestMismatch?: boolean
+  missingCertificationLanes?: boolean
+  missingCertificationCheck?: boolean
+  missingCapabilityGenerate?: boolean
+  missingFormalCertification?: boolean
+  tamperLanesCommit?: boolean
+  tamperLanesTree?: boolean
+  lanesMissingTarget?: boolean
+  lanesDuplicateTarget?: boolean
+  lanesBlockedCertified?: boolean
+  lanesForgedCertified?: boolean
+  lanesAllPassClaim?: boolean
+  lanesForgedPass?: boolean
+  lanesPartialCertified?: boolean
+  lanesUnbackedCertified?: boolean
+  lanesTuiSourceUnverifiedPass?: boolean
+  lanesTuiPassWithoutReason?: boolean
+  certificationCheckCertificationWithoutTargets?: boolean
+  certificationCheckTargetMismatch?: boolean
+  certificationCheckMissingVerdict?: boolean
+  certificationCheckCommitMismatch?: boolean
+  capabilityGenerateNotOk?: boolean
+  forgedFormalOk?: boolean
+  forgedFormalCapabilityOk?: boolean
+  formalSupportedOnFailure?: boolean
+  formalTuiSupported?: boolean
+  formalCommitMismatch?: boolean
+  formalTreeMismatch?: boolean
+  capabilitySupportedWhileFormalFails?: boolean
+}
+
+function capabilityGate(name: string, ok: boolean) {
+  return {
+    gate: name,
+    ok,
+    code: ok ? 'ok' : 'capability-incomplete',
+    issues: ok ? [] : [{ pointer: '/', reason: `missing verified evidence for ${name}` }],
+    positive: ok ? 1 : 0,
+    negative: ok ? 0 : 1,
+  }
+}
+
+function fixture(options: FixtureOptions = {}): string {
   const root = scratch()
   for (const platform of ['darwin', 'linux', 'win32']) {
     const directory = join(root, `s66-evidence-${platform}`)
     mkdirSync(directory, { recursive: true })
     const scoped = Buffer.from(`scoped-${platform}`)
     const alias = Buffer.from(`alias-${platform}`)
-    writeFileSync(join(directory, 'scoped.tgz'), options.tamperTarball && platform === 'linux' ? Buffer.from('tampered') : scoped)
+    const scopedSha = hash(scoped)
+    const aliasSha = hash(alias)
+    const inputDigest = options.divergentWindowsInput === true && platform === 'win32' ? '0'.repeat(64) : 'd'.repeat(64)
+    const libDigest = options.divergentWindowsLib === true && platform === 'win32' ? '0'.repeat(64) : 'e'.repeat(64)
+    const normalizedDigest = 'f'.repeat(64)
+    const dependencyGraphDigest = options.divergentWindowsDependencyGraph === true && platform === 'win32' ? '0'.repeat(64) : '4'.repeat(64)
+    writeFileSync(join(directory, 'scoped.tgz'), options.tamperTarball === true && platform === 'linux' ? Buffer.from('tampered') : scoped)
     writeFileSync(join(directory, 'alias.tgz'), alias)
-    writeFileSync(join(directory, 'dual-manifest.json'), JSON.stringify({
+    const manifest = {
       schema: 1,
-      build: { key: 'c'.repeat(64), inputDigest: 'd'.repeat(64), libDigest: options.divergentWindowsLib && platform === 'win32' ? '0'.repeat(64) : 'e'.repeat(64), platform, arch: 'x64', node: '24.22.3' },
+      build: { key: 'c'.repeat(64), inputDigest, libDigest, platform, arch: 'x64', node: '24.22.3' },
+      source: { tarball: 'build.tar.gz', sha256: '5'.repeat(64), bytes: 12, reused: true },
       packages: [
-        { name: '@dsh-electron/dsh-plugin-multi-root-workspace', tarball: 'scoped.tgz', sha256: hash(scoped), bytes: scoped.length },
-        { name: 'dsh-plugin-multi-root-workspace', tarball: 'alias.tgz', sha256: hash(alias), bytes: alias.length },
+        { name: SCOPED, version: '1.0.0', tarball: 'scoped.tgz', sha256: scopedSha, bytes: scoped.length },
+        { name: ALIAS, version: '1.0.0', tarball: 'alias.tgz', sha256: aliasSha, bytes: alias.length },
       ],
-      normalized: { memberCount: 416, normalizedDigest: 'f'.repeat(64) },
+      normalized: {
+        memberCount: 416,
+        comparisonDigest: normalizedDigest,
+        normalizedDigest,
+        scopedDigest: '11'.repeat(32),
+        aliasDigest: '22'.repeat(32),
+        allowedDifferences: [],
+      },
+      ...(options.missingProvenance === true ? {} : {
+        provenance: {
+          schema: 1,
+          source: {
+            commit: SHA,
+            tree: TREE,
+            dirty: options.dirtySource === true,
+            sourceDigest: '1'.repeat(64),
+          },
+          toolchain: {
+            lockfileSha256: '2'.repeat(64),
+            compiler: 'typescript@5.9.2',
+            inputDigest,
+            libDigest,
+            node: '24.22.3',
+            abi: '137',
+            platform,
+            arch: 'x64',
+            flagsDigest: '3'.repeat(64),
+          },
+          dependencyGraph: {
+            digest: dependencyGraphDigest,
+            moduleCount: 120,
+            testModules: options.testModulesPositive === true && platform === 'win32' ? 1 : 0,
+          },
+          artifacts: [
+            { name: SCOPED, sha256: scopedSha, bytes: scoped.length },
+            { name: ALIAS, sha256: aliasSha, bytes: alias.length },
+          ],
+          normalizedDigest,
+        },
+      }),
+      ...(options.missingIsolation === true ? {} : {
+        isolation: {
+          ok: true,
+          failures: options.isolationFailures === true ? ['isolation failure'] : [],
+          checks: [
+            { id: 'scoped-no-test-files', ok: true },
+            { id: 'alias-no-test-files', ok: true },
+            ...(options.divergentIsolation === true && platform === 'linux' ? [{ id: 'linux-only-check', ok: true }] : []),
+          ],
+          packages: [
+            { name: SCOPED, ok: true },
+            { name: ALIAS, ok: true },
+          ],
+        },
+      }),
+    }
+    writeFileSync(join(directory, 'dual-manifest.json'), JSON.stringify(manifest))
+    const verification = {
+      ok: true,
+      memberCount: 416,
+      comparisonDigest: normalizedDigest,
+      normalizedDigest,
+      scopedDigest: manifest.normalized.scopedDigest,
+      aliasDigest: manifest.normalized.aliasDigest,
+      scoped: { name: SCOPED, version: '1.0.0', memberCount: 416 },
+      alias: { name: ALIAS, version: '1.0.0', memberCount: 416 },
+      allowedDifferences: [],
+    }
+    const parity = {
+      ok: true,
+      command: 'check-artifact-parity',
+      source: 'latest',
+      directory: join(root, 'dual'),
+      manifest: join(root, 'dual', 'manifest.json'),
+      scoped: {
+        name: SCOPED,
+        version: '1.0.0',
+        tarball: join(directory, 'scoped.tgz'),
+        sha256: scopedSha,
+        bytes: scoped.length,
+      },
+      alias: {
+        name: ALIAS,
+        version: '1.0.0',
+        tarball: join(directory, 'alias.tgz'),
+        sha256: options.aliasDigestMismatch === true && platform === 'linux' ? '9'.repeat(64) : aliasSha,
+        bytes: alias.length,
+      },
+      build: manifest.build,
+      normalized: {
+        ...manifest.normalized,
+        normalizedDigest: options.tamperParity === true && platform === 'linux' ? '0'.repeat(64) : normalizedDigest,
+      },
+      verification,
+      types: { scoped: 'pass', alias: 'pass' },
+    }
+    if (options.missingArtifactParity !== true) {
+      writeFileSync(join(directory, 'artifact-parity.json'), JSON.stringify(parity))
+    }
+    const packedDual = {
+      ok: true,
+      command: 'smoke-packed-dual',
+      source: 'latest',
+      directory: join(root, 'dual'),
+      manifest: join(root, 'dual', 'manifest.json'),
+      scoped: { name: SCOPED, version: '1.0.0', tarball: join(directory, 'scoped.tgz') },
+      alias: { name: ALIAS, version: '1.0.0', tarball: join(directory, 'alias.tgz') },
+      verification,
+      consumption: {
+        ok: true,
+        packages: [
+          {
+            name: SCOPED,
+            version: '1.0.0',
+            packageDir: '/tmp/scoped',
+            hostPeers: [],
+            imported: [SCOPED],
+            unexportedSpecifier: `${SCOPED}/lib/index.js`,
+            unexportedRejected: true,
+            unexportedCode: 'ERR_PACKAGE_PATH_NOT_EXPORTED',
+            rowSpecifiers: ['.'],
+            clientLoaderIds: ['default'],
+            resolvedRoot: '/tmp/scoped',
+            installationClean: true,
+          },
+          {
+            name: ALIAS,
+            version: '1.0.0',
+            packageDir: '/tmp/alias',
+            hostPeers: [],
+            imported: [ALIAS],
+            unexportedSpecifier: `${ALIAS}/lib/index.js`,
+            unexportedRejected: true,
+            unexportedCode: 'ERR_PACKAGE_PATH_NOT_EXPORTED',
+            rowSpecifiers: ['.'],
+            clientLoaderIds: ['default'],
+            resolvedRoot: '/tmp/alias',
+            installationClean: true,
+          },
+        ],
+        negatives: {
+          mixedInstall: {
+            rejected: options.tamperPackedDual === true && platform === 'linux' ? false : true,
+            failures: ['mixed installation'],
+          },
+          symlinkDrift: { rejected: true, failures: ['symlink drift'] },
+          tamper: [
+            { name: SCOPED, removed: 'lib/index.js', rejected: true, code: 'ERR_MODULE_NOT_FOUND', message: 'missing' },
+            {
+              name: ALIAS,
+              removed: 'lib/index.js',
+              rejected: options.tamperPackedDual === true && platform === 'linux' ? false : true,
+              code: 'ERR_MODULE_NOT_FOUND',
+              message: 'missing',
+            },
+          ],
+        },
+      },
+    }
+    if (options.missingPackedDual !== true) {
+      writeFileSync(join(directory, 'packed-dual.json'), JSON.stringify(packedDual))
+    }
+    writeFileSync(join(directory, 'production-isolation.json'), JSON.stringify({
+      ok: true,
+      metafiles: { ok: true },
+      packages: {
+        scoped: { ok: true, packageName: SCOPED, chunks: { reachable: ['lib/index.js'], unreachable: [] }, failures: [] },
+        alias: { ok: true, packageName: ALIAS, chunks: { reachable: ['lib/index.js'], unreachable: [] }, failures: [] },
+      },
+      failures: [],
+    }))
+    writeFileSync(join(directory, 'packed-dual-behavior.json'), JSON.stringify({
+      ok: true,
+      packages: [
+        { kind: 'scoped', name: SCOPED, ok: true, exit: 0 },
+        { kind: 'alias', name: ALIAS, ok: true, exit: 0 },
+      ],
+      failures: [],
+    }))
+    const lifecycleSteps = Object.fromEntries(['install', 'upgrade', 'rollback', 'uninstall', 'reinstall', 'failedInstall', 'finalRemove', 'residue'].map(name => [name, { ok: true }]))
+    writeFileSync(join(directory, 'packed-lifecycle.json'), JSON.stringify({
+      ok: true,
+      packages: [
+        { kind: 'scoped', name: SCOPED, ok: true, steps: lifecycleSteps, residue: { ok: true }, cleanup: { removed: true, kept: false } },
+        { kind: 'alias', name: ALIAS, ok: true, steps: lifecycleSteps, residue: { ok: true }, cleanup: { removed: true, kept: false } },
+      ],
+      failures: [],
     }))
     writeFileSync(join(directory, 's66-meta.json'), JSON.stringify({ schema: 1, sha: SHA, tree: TREE, platform }))
     writeFileSync(join(directory, 'stage-exit.json'), JSON.stringify({
@@ -62,19 +321,272 @@ function fixture(options: { tamperTarball?: boolean; capabilitySupportedOnFailur
       testedTree: TREE,
       dirty: false,
       artifacts: [
-        { name: '@dsh-electron/dsh-plugin-multi-root-workspace', tarballSha256: hash(scoped), bytes: scoped.length },
-        { name: 'dsh-plugin-multi-root-workspace', tarballSha256: hash(alias), bytes: alias.length },
+        { name: SCOPED, tarballSha256: scopedSha, bytes: scoped.length },
+        { name: ALIAS, tarballSha256: aliasSha, bytes: alias.length },
       ],
-      artifactChecks: [{ id: 'parity', result: 'pass' }, { id: 'packed', result: 'pass' }],
+      artifactChecks: [
+        { id: 'scripts/check-artifact-parity.mjs', result: 'pass' },
+        { id: 'scripts/check-production-isolation.mjs', result: 'pass' },
+        { id: 'scripts/smoke-packed-dual.mjs', result: 'pass' },
+        { id: 'scripts/smoke-packed-dual-behavior.mjs', result: 'pass' },
+        { id: 'scripts/verify-packed-lifecycle.mjs', result: 'pass' },
+      ],
       certification: options.certificationWithoutTargets === true,
       certified: 0,
       targets: 19,
       status: options.certificationWithoutTargets === true ? 'FAIL' : 'NOT_RUN',
     }))
-    const capability = options.capabilitySupportedOnFailure === true
-      ? { ok: false, gates: {}, counts: { SUPPORTED: 1 } }
-      : { ok: false, gates: {}, counts: { SUPPORTED: 0, UNVERIFIED: 55 } }
+    let capability
+    if (options.capabilitySupportedWhileFormalFails === true) {
+      capability = {
+        ok: true,
+        gates: { schema: { ok: true } },
+        counts: { SUPPORTED: 1, UNVERIFIED: 54 },
+        verdicts: { SUPPORTED: 1, UNVERIFIED: 54 },
+        supported: 1,
+      }
+    } else if (options.capabilitySupportedOnFailure === true) {
+      capability = { ok: false, gates: {}, counts: { SUPPORTED: 1 } }
+    } else {
+      capability = { ok: false, gates: {}, counts: { SUPPORTED: 0, UNVERIFIED: 55 } }
+    }
     writeFileSync(join(directory, 'capability-check.json'), JSON.stringify(capability))
+
+    let lanesResults: Array<Record<string, unknown>> = TARGETS.map(target => ({
+      lane: `lane-${target.id.toLowerCase()}`,
+      targetId: target.id,
+      status: 'BLOCKED',
+      reasons: [`no executable real-Host certification lane is implemented for ${target.host} target ${target.id}`],
+      seconds: 0,
+    }))
+    let lanesCertification = false
+    let lanesCertifiedTargets: number | undefined
+    let lanesCertifiedCount: number | undefined
+    let lanesCoverage: Record<string, unknown> | undefined
+    let lanesStatus = 'NOT_RUN'
+    if (options.lanesMissingTarget === true) lanesResults = lanesResults.slice(0, -1)
+    if (options.lanesDuplicateTarget === true) {
+      lanesResults[1] = { ...lanesResults[1]!, targetId: lanesResults[0]!.targetId }
+    }
+    if (options.lanesBlockedCertified === true) {
+      lanesResults[0] = { ...lanesResults[0]!, certified: true }
+    }
+    if (options.lanesForgedCertified === true) {
+      lanesCertification = true
+      lanesCertifiedTargets = TARGET_IDS.length - 1
+      lanesResults[0] = { ...lanesResults[0]!, status: 'PASS', certified: true, reasons: ['fabricated lane pass'] }
+    }
+    if (options.lanesAllPassClaim === true) {
+      lanesResults = lanesResults.map(result => ({
+        ...result,
+        status: 'PASS',
+        certified: true,
+        reasons: ['fabricated lane pass'],
+      }))
+      lanesCertifiedTargets = 0
+    }
+    if (options.lanesForgedPass === true) {
+      lanesResults[0] = { ...lanesResults[0]!, status: 'PASS', certified: true, reasons: ['fabricated lane pass'] }
+    }
+    if (options.lanesPartialCertified === true) {
+      const runId = '11111111-1111-4111-8111-111111111111'
+      lanesCertifiedTargets = 1
+      lanesCertifiedCount = 1
+      lanesCoverage = { certification: false, certified: 1, targets: TARGET_IDS.length }
+      lanesResults[0] = {
+        ...lanesResults[0]!,
+        status: 'PASS',
+        certified: true,
+        reasons: ['real Host lane executed'],
+        recordRunId: runId,
+        recordRunIds: [runId],
+        records: [{ runId, digest: '1'.repeat(64) }],
+        coverage: {
+          certification: false,
+          certified: 1,
+          targets: TARGET_IDS.length,
+          verdict: { targetId: TARGET_IDS[0], status: 'PASS', certified: true, runId },
+        },
+      }
+    }
+    if (options.lanesUnbackedCertified === true) {
+      const runId = '22222222-2222-4222-8222-222222222222'
+      lanesCertifiedTargets = 1
+      lanesCertifiedCount = 1
+      lanesResults[0] = {
+        ...lanesResults[0]!,
+        status: 'PASS',
+        certified: true,
+        reasons: ['lane pass without sealed backing'],
+        recordRunId: runId,
+        records: [],
+        coverage: {
+          certification: false,
+          certified: 1,
+          targets: TARGET_IDS.length,
+          verdict: { targetId: TARGET_IDS[0], status: 'PASS', certified: true, runId: '33333333-3333-4333-8333-333333333333' },
+        },
+      }
+    }
+    if (options.lanesTuiSourceUnverifiedPass === true) {
+      const index = TARGETS.findIndex(target => target.host === 'tui')
+      lanesResults[index] = {
+        ...lanesResults[index]!,
+        status: 'PASS',
+        certified: false,
+        reasons: ['SOURCE_MAPPING_UNVERIFIED'],
+      }
+    }
+    if (options.lanesTuiPassWithoutReason === true) {
+      const index = TARGETS.findIndex(target => target.host === 'tui')
+      lanesResults[index] = {
+        ...lanesResults[index]!,
+        status: 'PASS',
+        certified: false,
+        reasons: ['checked by hand'],
+      }
+    }
+    if (options.tamperLanesCommit === true || options.tamperLanesTree === true) lanesStatus = 'NOT_RUN'
+    const lanesReport = {
+      schema: 1,
+      lane: 'lanes',
+      testedCommit: options.tamperLanesCommit === true ? 'c'.repeat(40) : SHA,
+      testedTree: options.tamperLanesTree === true ? 'd'.repeat(40) : TREE,
+      results: lanesResults,
+      ...(lanesCertifiedTargets === undefined ? {} : { certifiedTargets: lanesCertifiedTargets }),
+      ...(lanesCertifiedCount === undefined ? {} : { certified: lanesCertifiedCount }),
+      ...(lanesCoverage === undefined ? {} : { coverage: lanesCoverage }),
+      certification: lanesCertification,
+      status: lanesStatus,
+      executed: lanesResults.length,
+      generatedAt: '2026-12-22T00:00:00.000Z',
+    }
+    if (options.missingCertificationLanes !== true) {
+      writeFileSync(join(directory, 'certification-lanes.json'), JSON.stringify(lanesReport))
+    }
+
+    let checkCertification = false
+    let checkCertified = 0
+    let checkTargets = TARGET_IDS.length
+    let checkVerdicts: { targetId: string; status: string; certified: boolean; reason?: string }[] = TARGET_IDS.map(targetId => ({
+      targetId,
+      status: 'NOT_RUN',
+      certified: false,
+      reason: 'no exact certification evidence',
+    }))
+    if (options.certificationCheckCertificationWithoutTargets === true) {
+      checkCertification = true
+      checkCertified = TARGET_IDS.length - 1
+      checkVerdicts = checkVerdicts.map((verdict, index) => index < TARGET_IDS.length - 1
+        ? { ...verdict, status: 'PASS', certified: true }
+        : verdict)
+    }
+    if (options.certificationCheckTargetMismatch === true) {
+      checkTargets = TARGET_IDS.length - 1
+      checkVerdicts = checkVerdicts.slice(0, -1)
+    }
+    if (options.certificationCheckMissingVerdict === true) {
+      checkVerdicts = checkVerdicts.slice(0, -1)
+    }
+    const certificationCheck = {
+      schema: 1,
+      status: 'NOT_RUN',
+      certification: checkCertification,
+      testedCommit: options.certificationCheckCommitMismatch === true ? 'c'.repeat(40) : SHA,
+      testedTree: TREE,
+      records: 0,
+      currentRecords: 0,
+      staleRecords: 0,
+      staleArtifacts: [],
+      targets: checkTargets,
+      certified: checkCertified,
+      distributions: { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: checkTargets, UNVERIFIED: 0 },
+      missing: [...TARGET_IDS],
+      conflicts: [],
+      verdicts: checkVerdicts,
+    }
+    if (options.missingCertificationCheck !== true) {
+      writeFileSync(join(directory, 'certification-check.json'), JSON.stringify(certificationCheck))
+    }
+
+    const capabilityGenerate = {
+      ok: options.capabilityGenerateNotOk !== true,
+      output: '.engineering/certification/capability-registry.json',
+      notRun: true,
+      contexts: 0,
+      rules: 0,
+      evidence: 0,
+      missingTargets: TARGET_IDS.length,
+      completeness: {
+        gate: 'completeness',
+        ok: false,
+        code: 'capability-incomplete',
+        issues: [],
+        positive: 0,
+        negative: TARGET_IDS.length,
+      },
+    }
+    if (options.missingCapabilityGenerate !== true) {
+      writeFileSync(join(directory, 'capability-generate.json'), JSON.stringify(capabilityGenerate))
+    }
+
+    const formalComplete = options.forgedFormalCapabilityOk === true
+    const formalCapabilityOk = options.forgedFormalCapabilityOk === true
+    const supportedCount = options.formalSupportedOnFailure === true ? 1 : 0
+    const coverageVerdicts = TARGET_IDS.map(targetId => formalComplete
+      ? { targetId, status: 'PASS', certified: true, required: 1, covered: 1 }
+      : { targetId, status: 'NOT_RUN', certified: false, reason: 'no exact certification evidence' })
+    const formalCertification = {
+      manifest: 'dual-manifest.json',
+      manifestPresent: true,
+      certification: formalComplete,
+      status: formalComplete ? 'PASS' : 'NOT_RUN',
+      testedCommit: options.formalCommitMismatch === true ? 'c'.repeat(40) : SHA,
+      testedTree: options.formalTreeMismatch === true ? 'd'.repeat(40) : TREE,
+      targets: TARGET_IDS.length,
+      certified: formalComplete ? TARGET_IDS.length : 0,
+      records: formalComplete ? TARGET_IDS.length : 0,
+      currentRecords: formalComplete ? TARGET_IDS.length : 0,
+      staleRecords: 0,
+      missing: formalComplete ? [] : [...TARGET_IDS],
+      conflicts: [],
+      distributions: formalComplete
+        ? { PASS: TARGET_IDS.length, FAIL: 0, BLOCKED: 0, NOT_RUN: 0, UNVERIFIED: 0 }
+        : { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: TARGET_IDS.length, UNVERIFIED: 0 },
+      verdicts: coverageVerdicts,
+    }
+    const formalGates = Object.fromEntries(FORMAL_GATES.map(name => [
+      name,
+      capabilityGate(name, name !== 'completeness'),
+    ]))
+    const formalCapability = {
+      ok: formalCapabilityOk,
+      catalogPath: '.engineering/certification/capability-registry.json',
+      catalogPresent: true,
+      gates: formalGates,
+      counts: { SUPPORTED: supportedCount, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 55 - supportedCount },
+      verdicts: { SUPPORTED: supportedCount, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 55 - supportedCount },
+      contexts: supportedCount > 0 ? 1 : 0,
+      evidence: supportedCount > 0 ? 1 : 0,
+      supported: supportedCount,
+      conditional: 0,
+      unverifiedSourceSupported: options.formalTuiSupported === true ? 1 : 0,
+      errors: [],
+    }
+    const formalOk = options.forgedFormalOk === true || options.forgedFormalCapabilityOk === true
+    const formalReport = {
+      ok: formalOk,
+      errors: formalOk ? [] : ['certification incomplete: 0/19 targets certified', 'capability gates failed: completeness'],
+      testedCommit: options.formalCommitMismatch === true ? 'c'.repeat(40) : SHA,
+      testedTree: options.formalTreeMismatch === true ? 'd'.repeat(40) : TREE,
+      supported: supportedCount,
+      conditional: 0,
+      certification: formalCertification,
+      capability: formalCapability,
+    }
+    if (options.missingFormalCertification !== true) {
+      writeFileSync(join(directory, 'formal-certification.json'), JSON.stringify(formalReport))
+    }
   }
   return root
 }
@@ -109,6 +621,22 @@ describe('S6-6 same-commit evidence gate', () => {
     expect(divergent.errors.join('\n')).toMatch(/cross-platform libDigest mismatch/u)
   })
 
+  it('accepts keyed provenance artifacts shape emitted by the dual artifact builder', () => {
+    const root = fixture()
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const file = join(root, `s66-evidence-${platform}`, 'dual-manifest.json')
+      const manifest = JSON.parse(readFileSync(file, 'utf8'))
+      manifest.provenance.artifacts = {
+        scoped: manifest.provenance.artifacts.find((entry: { name: string }) => entry.name === SCOPED),
+        alias: manifest.provenance.artifacts.find((entry: { name: string }) => entry.name === ALIAS),
+      }
+      writeFileSync(file, JSON.stringify(manifest))
+    }
+    const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    expect(result.ok).toBe(true)
+    expect(result.errors).toEqual([])
+  })
+
   it('rejects false certification claims and SUPPORTED capabilities under failing gates', () => {
     const claimed = verifyS66Evidence(fixture({ certificationWithoutTargets: true }), { sha: SHA, tree: TREE })
     expect(claimed.ok).toBe(false)
@@ -117,5 +645,317 @@ describe('S6-6 same-commit evidence gate', () => {
     const supported = verifyS66Evidence(fixture({ capabilitySupportedOnFailure: true }), { sha: SHA, tree: TREE })
     expect(supported.ok).toBe(false)
     expect(supported.errors.join('\n')).toMatch(/cannot report SUPPORTED capabilities/u)
+  })
+
+  it('rejects missing provenance or isolation, dirty source, test modules and isolation failures', () => {
+    const noProvenance = verifyS66Evidence(fixture({ missingProvenance: true }), { sha: SHA, tree: TREE })
+    expect(noProvenance.ok).toBe(false)
+    expect(noProvenance.errors.join('\n')).toMatch(/dual manifest lacks provenance/u)
+
+    const noIsolation = verifyS66Evidence(fixture({ missingIsolation: true }), { sha: SHA, tree: TREE })
+    expect(noIsolation.ok).toBe(false)
+    expect(noIsolation.errors.join('\n')).toMatch(/dual manifest lacks isolation/u)
+
+    const dirty = verifyS66Evidence(fixture({ dirtySource: true }), { sha: SHA, tree: TREE })
+    expect(dirty.ok).toBe(false)
+    expect(dirty.errors.join('\n')).toMatch(/provenance source dirty must be false/u)
+
+    const testModules = verifyS66Evidence(fixture({ testModulesPositive: true }), { sha: SHA, tree: TREE })
+    expect(testModules.ok).toBe(false)
+    expect(testModules.errors.join('\n')).toMatch(/testModules must be 0/u)
+
+    const isolationFailures = verifyS66Evidence(fixture({ isolationFailures: true }), { sha: SHA, tree: TREE })
+    expect(isolationFailures.ok).toBe(false)
+    expect(isolationFailures.errors.join('\n')).toMatch(/isolation failures must be empty/u)
+  })
+
+  it('rejects tampered or missing artifact-parity and packed-dual evidence', () => {
+    const tamperedParity = verifyS66Evidence(fixture({ tamperParity: true }), { sha: SHA, tree: TREE })
+    expect(tamperedParity.ok).toBe(false)
+    expect(tamperedParity.errors.join('\n')).toMatch(/artifact-parity normalizedDigest mismatch/u)
+
+    const tamperedPacked = verifyS66Evidence(fixture({ tamperPackedDual: true }), { sha: SHA, tree: TREE })
+    expect(tamperedPacked.ok).toBe(false)
+    expect(tamperedPacked.errors.join('\n')).toMatch(/packed-dual mixed-install negative was not rejected/u)
+    expect(tamperedPacked.errors.join('\n')).toMatch(/packed-dual tamper negative .* was not rejected/u)
+
+    const missingParity = verifyS66Evidence(fixture({ missingArtifactParity: true }), { sha: SHA, tree: TREE })
+    expect(missingParity.ok).toBe(false)
+    expect(missingParity.errors.join('\n')).toMatch(/missing artifact-parity\.json/u)
+
+    const missingPacked = verifyS66Evidence(fixture({ missingPackedDual: true }), { sha: SHA, tree: TREE })
+    expect(missingPacked.ok).toBe(false)
+    expect(missingPacked.errors.join('\n')).toMatch(/missing packed-dual\.json/u)
+
+    const missingIsolation = fixture()
+    rmSync(join(missingIsolation, 's66-evidence-linux', 'production-isolation.json'))
+    const isolationResult = verifyS66Evidence(missingIsolation, { sha: SHA, tree: TREE })
+    expect(isolationResult.ok).toBe(false)
+    expect(isolationResult.errors.join('\n')).toMatch(/missing production-isolation\.json/u)
+
+    const tamperedBehavior = fixture()
+    writeFileSync(join(tamperedBehavior, 's66-evidence-linux', 'packed-dual-behavior.json'), JSON.stringify({
+      ok: true,
+      packages: [{ kind: 'scoped', name: SCOPED, ok: false, exit: 1 }],
+      failures: [],
+    }))
+    const behaviorResult = verifyS66Evidence(tamperedBehavior, { sha: SHA, tree: TREE })
+    expect(behaviorResult.ok).toBe(false)
+    expect(behaviorResult.errors.join('\n')).toMatch(/packed-dual-behavior/u)
+
+    const tamperedLifecycle = fixture()
+    writeFileSync(join(tamperedLifecycle, 's66-evidence-linux', 'packed-lifecycle.json'), JSON.stringify({
+      ok: true,
+      packages: [{ kind: 'scoped', name: SCOPED, ok: true, steps: {}, residue: { ok: false }, cleanup: { removed: false, kept: false } }],
+      failures: [],
+    }))
+    const lifecycleResult = verifyS66Evidence(tamperedLifecycle, { sha: SHA, tree: TREE })
+    expect(lifecycleResult.ok).toBe(false)
+    expect(lifecycleResult.errors.join('\n')).toMatch(/packed-lifecycle/u)
+  })
+
+  it('rejects scoped/alias digest mismatches and cross-platform provenance divergence', () => {
+    const aliasMismatch = verifyS66Evidence(fixture({ aliasDigestMismatch: true }), { sha: SHA, tree: TREE })
+    expect(aliasMismatch.ok).toBe(false)
+    expect(aliasMismatch.errors.join('\n')).toMatch(/artifact-parity alias sha256 mismatch/u)
+
+    const dependencyDivergent = verifyS66Evidence(fixture({ divergentWindowsDependencyGraph: true }), { sha: SHA, tree: TREE })
+    expect(dependencyDivergent.ok).toBe(false)
+    expect(dependencyDivergent.errors.join('\n')).toMatch(/cross-platform provenance\.dependencyGraph\.digest mismatch/u)
+
+    const inputDivergent = verifyS66Evidence(fixture({ divergentWindowsInput: true }), { sha: SHA, tree: TREE })
+    expect(inputDivergent.ok).toBe(false)
+    expect(inputDivergent.errors.join('\n')).toMatch(/cross-platform inputDigest mismatch/u)
+    expect(inputDivergent.errors.join('\n')).toMatch(/cross-platform provenance\.toolchain\.inputDigest mismatch/u)
+
+    const isolationDivergent = verifyS66Evidence(fixture({ divergentIsolation: true }), { sha: SHA, tree: TREE })
+    expect(isolationDivergent.ok).toBe(false)
+    expect(isolationDivergent.errors.join('\n')).toMatch(/cross-platform isolation summary digest mismatch/u)
+  })
+
+  it('requires and verifies closure files against the exact commit and tree', () => {
+    const missingLanes = verifyS66Evidence(fixture({ missingCertificationLanes: true }), { sha: SHA, tree: TREE })
+    expect(missingLanes.ok).toBe(false)
+    expect(missingLanes.errors.join('\n')).toMatch(/missing certification-lanes\.json/u)
+
+    const missingCheck = verifyS66Evidence(fixture({ missingCertificationCheck: true }), { sha: SHA, tree: TREE })
+    expect(missingCheck.ok).toBe(false)
+    expect(missingCheck.errors.join('\n')).toMatch(/missing certification-check\.json/u)
+
+    const missingGenerate = verifyS66Evidence(fixture({ missingCapabilityGenerate: true }), { sha: SHA, tree: TREE })
+    expect(missingGenerate.ok).toBe(false)
+    expect(missingGenerate.errors.join('\n')).toMatch(/missing capability-generate\.json/u)
+
+    const missingFormal = verifyS66Evidence(fixture({ missingFormalCertification: true }), { sha: SHA, tree: TREE })
+    expect(missingFormal.ok).toBe(false)
+    expect(missingFormal.errors.join('\n')).toMatch(/missing formal-certification\.json/u)
+
+    const lanesCommit = verifyS66Evidence(fixture({ tamperLanesCommit: true }), { sha: SHA, tree: TREE })
+    expect(lanesCommit.ok).toBe(false)
+    expect(lanesCommit.errors.join('\n')).toMatch(/certification lanes commit mismatch/u)
+
+    const lanesTree = verifyS66Evidence(fixture({ tamperLanesTree: true }), { sha: SHA, tree: TREE })
+    expect(lanesTree.ok).toBe(false)
+    expect(lanesTree.errors.join('\n')).toMatch(/certification lanes tree mismatch/u)
+
+    const checkCommit = verifyS66Evidence(fixture({ certificationCheckCommitMismatch: true }), { sha: SHA, tree: TREE })
+    expect(checkCommit.ok).toBe(false)
+    expect(checkCommit.errors.join('\n')).toMatch(/certification check commit mismatch/u)
+
+    const formalCommit = verifyS66Evidence(fixture({ formalCommitMismatch: true }), { sha: SHA, tree: TREE })
+    expect(formalCommit.ok).toBe(false)
+    expect(formalCommit.errors.join('\n')).toMatch(/formal certification commit mismatch/u)
+
+    const formalTree = verifyS66Evidence(fixture({ formalTreeMismatch: true }), { sha: SHA, tree: TREE })
+    expect(formalTree.ok).toBe(false)
+    expect(formalTree.errors.join('\n')).toMatch(/formal certification tree mismatch/u)
+
+    const generateFailed = verifyS66Evidence(fixture({ capabilityGenerateNotOk: true }), { sha: SHA, tree: TREE })
+    expect(generateFailed.ok).toBe(false)
+    expect(generateFailed.errors.join('\n')).toMatch(/capability generate report is not ok/u)
+  })
+
+  it('rejects forged lane certification claims, missing targets and non-TUI PASS inconsistencies', () => {
+    const forgedCertified = verifyS66Evidence(fixture({ lanesForgedCertified: true }), { sha: SHA, tree: TREE })
+    expect(forgedCertified.ok).toBe(false)
+    expect(forgedCertified.errors.join('\n')).toMatch(/certification lanes certification=true requires certifiedTargets=19/u)
+
+    const allPassClaim = verifyS66Evidence(fixture({ lanesAllPassClaim: true }), { sha: SHA, tree: TREE })
+    expect(allPassClaim.ok).toBe(false)
+    expect(allPassClaim.errors.join('\n')).toMatch(/cannot claim all targets PASS unless certification is true/u)
+
+    const forgedPass = verifyS66Evidence(fixture({ lanesForgedPass: true }), { sha: SHA, tree: TREE })
+    expect(forgedPass.ok).toBe(false)
+    expect(forgedPass.errors.join('\n')).toMatch(/PASS certified=true lacks a sealed record reference/u)
+
+    const unbackedCertified = verifyS66Evidence(fixture({ lanesUnbackedCertified: true }), { sha: SHA, tree: TREE })
+    expect(unbackedCertified.ok).toBe(false)
+    expect(unbackedCertified.errors.join('\n')).toMatch(/PASS certified=true lacks a sealed record reference/u)
+
+    const blockedCertified = verifyS66Evidence(fixture({ lanesBlockedCertified: true }), { sha: SHA, tree: TREE })
+    expect(blockedCertified.ok).toBe(false)
+    expect(blockedCertified.errors.join('\n')).toMatch(/BLOCKED cannot be certified/u)
+
+    const missingTarget = verifyS66Evidence(fixture({ lanesMissingTarget: true }), { sha: SHA, tree: TREE })
+    expect(missingTarget.ok).toBe(false)
+    expect(missingTarget.errors.join('\n')).toMatch(/certification lanes must record exactly 19 targets/u)
+    expect(missingTarget.errors.join('\n')).toMatch(/certification-lanes\.json is missing target CT-/u)
+
+    const duplicateTarget = verifyS66Evidence(fixture({ lanesDuplicateTarget: true }), { sha: SHA, tree: TREE })
+    expect(duplicateTarget.ok).toBe(false)
+    expect(duplicateTarget.errors.join('\n')).toMatch(/certification lanes contain duplicate target CT-/u)
+
+    const tuiNoReason = verifyS66Evidence(fixture({ lanesTuiPassWithoutReason: true }), { sha: SHA, tree: TREE })
+    expect(tuiNoReason.ok).toBe(false)
+    expect(tuiNoReason.errors.join('\n')).toMatch(/PASS without certified=true is inconsistent unless TUI SOURCE_MAPPING_UNVERIFIED/u)
+
+    const tuiUnverified = verifyS66Evidence(fixture({ lanesTuiSourceUnverifiedPass: true }), { sha: SHA, tree: TREE })
+    expect(tuiUnverified.ok).toBe(true)
+    expect(tuiUnverified.errors).toEqual([])
+  })
+
+  it('accepts honest partial certification only with sealed record references and matching counts', () => {
+    const result = verifyS66Evidence(fixture({ lanesPartialCertified: true }), { sha: SHA, tree: TREE })
+    expect(result.ok).toBe(true)
+    expect(result.errors).toEqual([])
+  })
+
+  it('rejects closure evidence that certifies TUI targets under SOURCE_MAPPING_UNVERIFIED', () => {
+    const root = fixture()
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const directory = join(root, `s66-evidence-${platform}`)
+      const lanesFile = join(directory, 'certification-lanes.json')
+      const lanes = JSON.parse(readFileSync(lanesFile, 'utf8'))
+      lanes.certification = true
+      lanes.certified = TARGET_IDS.length
+      lanes.certifiedTargets = TARGET_IDS.length
+      lanes.coverage = { certification: true, certified: TARGET_IDS.length, targets: TARGET_IDS.length }
+      lanes.status = 'PASS'
+      lanes.results = TARGET_IDS.map((targetId, index) => {
+        const runId = `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`
+        return {
+          lane: `lane-${targetId.toLowerCase()}`,
+          targetId,
+          status: 'PASS',
+          certified: true,
+          reasons: ['real Host lane executed'],
+          recordRunId: runId,
+          recordRunIds: [runId],
+          records: [{ runId, digest: '1'.repeat(64) }],
+          coverage: {
+            certification: true,
+            certified: TARGET_IDS.length,
+            targets: TARGET_IDS.length,
+            verdict: { targetId, status: 'PASS', certified: true, runId },
+          },
+        }
+      })
+      writeFileSync(lanesFile, JSON.stringify(lanes))
+
+      const checkFile = join(directory, 'certification-check.json')
+      const check = JSON.parse(readFileSync(checkFile, 'utf8'))
+      check.certification = true
+      check.certified = TARGET_IDS.length
+      check.targets = TARGET_IDS.length
+      check.status = 'PASS'
+      check.records = TARGET_IDS.length
+      check.currentRecords = TARGET_IDS.length
+      check.missing = []
+      check.conflicts = []
+      check.distributions = { PASS: TARGET_IDS.length, FAIL: 0, BLOCKED: 0, NOT_RUN: 0, UNVERIFIED: 0 }
+      check.verdicts = TARGET_IDS.map(targetId => ({
+        targetId,
+        status: 'PASS',
+        certified: true,
+        required: 1,
+        covered: 1,
+      }))
+      writeFileSync(checkFile, JSON.stringify(check))
+
+      const capabilityFile = join(directory, 'capability-check.json')
+      writeFileSync(capabilityFile, JSON.stringify({
+        ok: true,
+        gates: Object.fromEntries(FORMAL_GATES.map(name => [name, capabilityGate(name, true)])),
+        counts: { SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 55 },
+      }))
+
+      const formalFile = join(directory, 'formal-certification.json')
+      const formal = JSON.parse(readFileSync(formalFile, 'utf8'))
+      formal.ok = true
+      formal.errors = []
+      formal.supported = 0
+      formal.certification = {
+        ...formal.certification,
+        certification: true,
+        status: 'PASS',
+        targets: TARGET_IDS.length,
+        certified: TARGET_IDS.length,
+        records: TARGET_IDS.length,
+        currentRecords: TARGET_IDS.length,
+        staleRecords: 0,
+        missing: [],
+        conflicts: [],
+        manifestPresent: true,
+        distributions: { PASS: TARGET_IDS.length, FAIL: 0, BLOCKED: 0, NOT_RUN: 0, UNVERIFIED: 0 },
+        verdicts: TARGET_IDS.map(targetId => ({
+          targetId,
+          status: 'PASS',
+          certified: true,
+          required: 1,
+          covered: 1,
+        })),
+      }
+      formal.capability = {
+        ...formal.capability,
+        ok: true,
+        gates: Object.fromEntries(FORMAL_GATES.map(name => [name, capabilityGate(name, true)])),
+        counts: { SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 55 },
+        verdicts: { SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 55 },
+        supported: 0,
+        conditional: 0,
+        unverifiedSourceSupported: 0,
+        errors: [],
+      }
+      writeFileSync(formalFile, JSON.stringify(formal))
+    }
+    const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join('\n')).toMatch(/TUI target cannot be certified/u)
+    expect(result.errors.join('\n')).toMatch(/formal certification TUI verdict CT-tui-/u)
+  })
+
+  it('rejects forged certification checks and SUPPORTED capabilities under failing formal gates', () => {
+    const forgedCheck = verifyS66Evidence(fixture({ certificationCheckCertificationWithoutTargets: true }), { sha: SHA, tree: TREE })
+    expect(forgedCheck.ok).toBe(false)
+    expect(forgedCheck.errors.join('\n')).toMatch(/certification check certification=true requires 19\/19 exact targets/u)
+
+    const checkCount = verifyS66Evidence(fixture({ certificationCheckTargetMismatch: true }), { sha: SHA, tree: TREE })
+    expect(checkCount.ok).toBe(false)
+    expect(checkCount.errors.join('\n')).toMatch(/certification check target count mismatch/u)
+
+    const missingVerdict = verifyS66Evidence(fixture({ certificationCheckMissingVerdict: true }), { sha: SHA, tree: TREE })
+    expect(missingVerdict.ok).toBe(false)
+    expect(missingVerdict.errors.join('\n')).toMatch(/certification check verdict count mismatch/u)
+    expect(missingVerdict.errors.join('\n')).toMatch(/certification check is missing target CT-/u)
+
+    const forgedFormal = verifyS66Evidence(fixture({ forgedFormalOk: true }), { sha: SHA, tree: TREE })
+    expect(forgedFormal.ok).toBe(false)
+    expect(forgedFormal.errors.join('\n')).toMatch(/formal certification ok=true requires complete 19\/19 certified coverage/u)
+
+    const forgedCapability = verifyS66Evidence(fixture({ forgedFormalCapabilityOk: true }), { sha: SHA, tree: TREE })
+    expect(forgedCapability.ok).toBe(false)
+    expect(forgedCapability.errors.join('\n')).toMatch(/formal certification capability ok=true requires all six gates ok/u)
+
+    const supportedFormal = verifyS66Evidence(fixture({ formalSupportedOnFailure: true }), { sha: SHA, tree: TREE })
+    expect(supportedFormal.ok).toBe(false)
+    expect(supportedFormal.errors.join('\n')).toMatch(/formal certification gate is not ok and cannot report SUPPORTED capabilities/u)
+
+    const tuiSupported = verifyS66Evidence(fixture({ formalTuiSupported: true }), { sha: SHA, tree: TREE })
+    expect(tuiSupported.ok).toBe(false)
+    expect(tuiSupported.errors.join('\n')).toMatch(/cannot report SUPPORTED capabilities from SOURCE_MAPPING_UNVERIFIED contexts/u)
+
+    const capabilityCheckSupported = verifyS66Evidence(fixture({ capabilitySupportedWhileFormalFails: true }), { sha: SHA, tree: TREE })
+    expect(capabilityCheckSupported.ok).toBe(false)
+    expect(capabilityCheckSupported.errors.join('\n')).toMatch(/formal certification gate is not ok and cannot report SUPPORTED capabilities/u)
   })
 })

@@ -22,6 +22,11 @@
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import {
+  deriveFilesCapabilitySurfaces,
+  fileNodeIdentity,
+  filesCapabilityAvailable,
+} from '@dsh-plugin-multi-root-workspace/distribution/client'
 import type { FilesMenuSeat, FilesMenuTriggerProps, FilesRowKind } from './context-menu.ts'
 import type { JoinTreeChild } from './resource-path.ts'
 import type { WorkspaceSearchAnswer, WorkspaceSearchRequest } from './search-client.ts'
@@ -167,7 +172,11 @@ export function rootKey(root: WorkspaceRootRef): string {
  * @param id - the provider identity.
  * @returns the stable provider key.
  */
-export const providerKey = (id: FilesProviderIdentity): string => JSON.stringify([id.sessionId, rootKey(id.root), id.incarnation])
+export const providerKey = (id: FilesProviderIdentity): string => fileNodeIdentity({
+  sessionId: id.sessionId,
+  root: id.root.kind === 'primary' ? 'primary' : id.root,
+  incarnation: id.incarnation,
+})
 
 /**
  * The store bucket id for one owner's tree of one provider: the owner (a
@@ -236,21 +245,30 @@ export interface FilesRowActions {
 export function rowActions(provider: WorkspaceFilesProvider, signal: AbortSignal, replaceTab?: TabId): FilesRowActions {
   const preview = provider.preview
   const menuPort = provider.rowMenu
+  const capabilities = deriveFilesCapabilitySurfaces({
+    preview,
+    viewerCandidates: preview,
+    menu: menuPort,
+    menuOnlyRows: provider.menuOnlyRows,
+    legacyOpenable: true,
+  })
+  const openAvailable = filesCapabilityAvailable(capabilities.open)
+  const menuAvailable = filesCapabilityAvailable(capabilities.menu) && typeof menuPort === 'function'
   return {
     canOpen: (path) => {
-      if (preview === undefined || signal.aborted) return false
+      if (!openAvailable || preview === undefined || signal.aborted) return false
       const resource = provider.resource(path)
       return resource !== undefined && preview.canOpen(resource)
     },
-    open: preview === undefined ? undefined : (path) => {
+    open: (!openAvailable || preview === undefined) ? undefined : (path) => {
       if (signal.aborted) return
       const resource = provider.resource(path)
       // A menu-reachable row whose port refuses it stays a no-op.
       if (resource === undefined || !preview.canOpen(resource)) return
       preview.open(resource, replaceTab === undefined ? undefined : { replaceTab })
     },
-    menu: menuPort === undefined ? undefined : {
-      ...(provider.menuOnlyRows === true ? { menuOnlyRows: true } : {}),
+    menu: (!menuAvailable || menuPort === undefined) ? undefined : {
+      ...(capabilities.menuOnlyRows ? { menuOnlyRows: true } : {}),
       trigger: (path, kind) => {
         if (signal.aborted) return undefined
         const resource = provider.resource(path)

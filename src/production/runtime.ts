@@ -1,0 +1,316 @@
+/**
+ * Production distribution runtime for the root multi-root workspace plugin.
+ *
+ * One runtime is created per application Context (normalized through
+ * rootContext) and owns exactly one ManagedHost, one S6-5 FeatureComposition
+ * and the shared OpsFeature state machine. Every admission/scope fact is
+ * derived from the live root MultiRootRegistry and MultiRootScope through the
+ * explicit port adapters in root-gate.ts; this module owns lifecycle and
+ * wiring only, never a second authority or grant.
+ */
+
+import type { Context, Fiber } from '@deepseek-ai/cordis'
+import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
+import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
+import type { OpsFeature } from '@dsh-plugin-multi-root-workspace/features/ops'
+import type { HostRequestContext, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import type { RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
+import type {} from '../compat.ts'
+import type {} from '../registry.ts'
+import type {} from '../scope.ts'
+import { MultiRootFileSystem } from '../fs.ts'
+import { MultiRootSandboxProvider } from '../sandbox.ts'
+import { productionWorktreeSettings, publishWorktreeFeatureGate } from '../compat/worktree-settings.ts'
+import { getSharedContextFeature } from './context-feature.ts'
+import { productionIdentity, type ProductionIdentity } from './identity.ts'
+import { getSharedOpsFeature, releaseSharedOpsFeatureIfOrphaned } from './ops-feature.ts'
+import {
+  createRootAuthorityFacade,
+  createRootFeatureGate,
+  rootHostSessions,
+  rootOriginOf,
+  rootRootsView,
+  rootScopeAuthorityAvailable,
+  type FeatureGate,
+  type RootAuthorityFacade,
+} from './root-gate.ts'
+import { productionRootContext } from './root-context.ts'
+
+export type AutoReviewHooks = Readonly<{
+  loader?: ReviewLoaderPort
+  forkGate?: ReviewForkGatePort
+}>
+
+export interface ProductionRuntime {
+  readonly ctx: Context
+  readonly identity: ProductionIdentity
+  readonly profile: ProductionIdentity['profile']
+  readonly store: StoreId
+  readonly hostRun: Id
+  readonly gate: FeatureGate
+  readonly authority: RootAuthorityFacade
+  readonly managedHost: ManagedHost
+  readonly composition: FeatureComposition
+  readonly opsFeature: OpsFeature
+  /** The live root provider references used to build the native host port. */
+  readonly liveProviders: Readonly<{ fs: unknown; sandbox: unknown }>
+  readonly sessions: () => readonly HostSession[]
+  readonly rootsView: (context: HostRequestContext) => Promise<Result<RootsView>>
+  readonly originOf: (sessionId: string) => Result<OriginRef>
+  setAutoReviewHooks(hooks: AutoReviewHooks): () => void
+  dispose(): Promise<void>
+}
+
+interface RuntimeEntry {
+  readonly promise: Promise<Result<ProductionRuntime>>
+  runtime?: ProductionRuntime
+}
+
+const runtimes = new WeakMap<Context, RuntimeEntry>()
+
+/**
+ * Wrap a genuine root provider in a transparent native port.
+ *
+ * The root bundle brands its provider rows with the plugin-wide provider
+ * symbol; that symbol is also the distribution Enhanced brand, so passing the
+ * branded root wrapper directly would be classified as a provider-copy.
+ * This port delegates every property/method to the live root provider and
+ * exposes neither brand metadata nor fabricated methods. It is created only
+ * for the actual MultiRootFileSystem/MultiRootSandboxProvider pair; any
+ * missing, foreign or partial pair is passed through unchanged and fails the
+ * distribution provider validation.
+ */
+function nativeProviderPort<T extends object>(live: T): T {
+  const target = Object.create(null) as object
+  return new Proxy(target, {
+    get(_target, property) {
+      if (property === PROVIDER_BRAND || property === PROVIDER_META || property === 'then') return undefined
+      const value = Reflect.get(live, property, live)
+      return typeof value === 'function' ? value.bind(live) : value
+    },
+    has(_target, property) {
+      if (property === PROVIDER_BRAND || property === PROVIDER_META) return false
+      return Reflect.has(live, property)
+    },
+    getOwnPropertyDescriptor(_target, property) {
+      if (property === PROVIDER_BRAND || property === PROVIDER_META) return undefined
+      const descriptor = Reflect.getOwnPropertyDescriptor(live, property)
+      return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
+    },
+  }) as T
+}
+
+function liveProviderPair(ctx: Context): {
+  readonly liveFs: unknown
+  readonly liveSandbox: unknown
+  readonly fs: unknown
+  readonly sandbox: unknown
+} {
+  const liveFs: unknown = ctx.get('fs' as never)
+  const liveSandbox: unknown = ctx.get('sandbox' as never)
+  if (typeof liveFs === 'object' && liveFs !== null && liveFs instanceof MultiRootFileSystem
+    && typeof liveSandbox === 'object' && liveSandbox !== null && liveSandbox instanceof MultiRootSandboxProvider) {
+    return {
+      liveFs,
+      liveSandbox,
+      fs: nativeProviderPort(liveFs),
+      sandbox: nativeProviderPort(liveSandbox),
+    }
+  }
+  return { liveFs, liveSandbox, fs: liveFs, sandbox: liveSandbox }
+}
+
+async function createProductionRuntime(root: Context): Promise<Result<ProductionRuntime>> {
+  const identity = productionIdentity(root)
+  const providers = liveProviderPair(root)
+  const release = root.get('multiRootCompat')?.release
+  const controller = new AbortController()
+  const budget: Budget = {
+    signal: controller.signal,
+    deadlineMonoMs: Number.MAX_SAFE_INTEGER,
+  }
+  const gate = createRootFeatureGate(root)
+  const authority = createRootAuthorityFacade(root)
+  const authorityConnectedNow = (): boolean => root.get('multiRootRegistry')?.available === true
+    && rootScopeAuthorityAvailable(root)
+  const managedResult = createManagedHost({
+    profile: identity.profile,
+    hostKind: 'web',
+    mode: 'native',
+    providers: { fs: providers.fs, sandbox: providers.sandbox },
+    artifact: identity.artifact,
+    install: identity.install,
+    config: identity.config,
+    connection: identity.connection,
+    authority,
+    authorityGeneration: authority.generation,
+    authorityConnected: authorityConnectedNow(),
+    scopeResolver: input => authority.resolveScope(input),
+    budget,
+  })
+  if (!managedResult.ok) return managedResult
+  const managedHost = managedResult.value
+  const sharedOps = getSharedOpsFeature(root)
+  const sharedContext = getSharedContextFeature(root)
+  const settingsState: SettingsState = createInitialSettings({
+    desiredMode: 'native',
+    effectiveMode: 'native',
+    values: {
+      opsCompatibility: false,
+      autoReview: false,
+      worktreeSuggestions: false,
+      remoteEnvironments: false,
+      remoteRiskConfirmed: false,
+    },
+  })
+  let hooks: AutoReviewHooks = {}
+  let hookToken = 0
+  const reviewLoader: ReviewLoaderPort = {
+    async loadImplementation(baseline) {
+      const hook = hooks.loader
+      if (hook === undefined) {
+        return fail('auto-review-loader-unavailable', 'the root Auto Review loader hook is not configured')
+      }
+      return await hook.loadImplementation(baseline)
+    },
+  }
+  const reviewForkGate: ReviewForkGatePort = {
+    async verify(input) {
+      const hook = hooks.forkGate
+      if (hook === undefined) {
+        return fail('auto-review-fork-gate-unavailable', 'the root Auto Review fork gate hook is not configured')
+      }
+      return await hook.verify(input)
+    },
+  }
+  const worktreeSettings = productionWorktreeSettings(root)
+  const compositionResult = await createFeatureComposition({
+    host: managedHost,
+    sessions: () => rootHostSessions(root),
+    rootsView: async context => await rootRootsView(root, context),
+    settings: () => settingsState,
+    ...(release === undefined ? {} : { release }),
+    context: { prebuilt: sharedContext.feature },
+    ops: { prebuilt: sharedOps.feature },
+    review: { loader: reviewLoader, forkGate: reviewForkGate },
+    worktrees: { settings: worktreeSettings },
+    applyInitialSettings: false,
+  })
+  if (!compositionResult.ok) {
+    try { await managedHost.dispose() } catch { /* fixed cleanup */ }
+    return compositionResult
+  }
+  const composition = compositionResult.value
+  const releaseWorktreeGate = publishWorktreeFeatureGate(root, () => composition.worktrees.isEnabled())
+  const unsubscribers: Array<() => void> = []
+  const connected = (): void => {
+    managedHost.setAuthorityConnected(authorityConnectedNow())
+  }
+  try {
+    const scope = root.get('multiRootScope')
+    const unsubscribe = scope?.subscribe(connected)
+    if (typeof unsubscribe === 'function') unsubscribers.push(unsubscribe)
+  } catch {
+    // A missing scope service leaves the host disconnected until its next precheck.
+  }
+  let contextFiber: Fiber | undefined
+  try {
+    contextFiber = root.inject(['multiRootRegistry'], scoped => {
+      connected()
+      scoped.effect(() => () => { connected() }, 'multi-root runtime authority sync')
+    })
+  } catch {
+    contextFiber = undefined
+  }
+  connected()
+  let disposed: Promise<void> | undefined
+  const runtime: ProductionRuntime = {
+    ctx: root,
+    identity,
+    profile: identity.profile,
+    store: identity.store,
+    hostRun: identity.profile.run,
+    gate,
+    authority,
+    managedHost,
+    composition,
+    opsFeature: composition.ops,
+    liveProviders: { fs: providers.liveFs, sandbox: providers.liveSandbox },
+    sessions: () => rootHostSessions(root),
+    rootsView: async context => await rootRootsView(root, context),
+    originOf: sessionId => rootOriginOf(root, sessionId),
+    setAutoReviewHooks(next) {
+      const token = ++hookToken
+      hooks = {
+        ...(next.loader === undefined ? {} : { loader: next.loader }),
+        ...(next.forkGate === undefined ? {} : { forkGate: next.forkGate }),
+      }
+      return () => {
+        if (hookToken !== token) return
+        hookToken += 1
+        hooks = {}
+      }
+    },
+    dispose() {
+      disposed ??= (async () => {
+        const entry = runtimes.get(root)
+        if (entry?.runtime === runtime) runtimes.delete(root)
+        controller.abort()
+        for (const unsubscribe of unsubscribers.splice(0).reverse()) {
+          try { unsubscribe() } catch { /* fixed cleanup */ }
+        }
+        if (contextFiber !== undefined) {
+          try { await contextFiber.dispose() } catch { /* fixed cleanup */ }
+        }
+        try { await composition.dispose() } catch { /* fixed cleanup */ }
+        releaseWorktreeGate()
+        try { await managedHost.dispose() } catch { /* fixed cleanup */ }
+        releaseSharedOpsFeatureIfOrphaned(root)
+      })()
+      return disposed
+    },
+  }
+  try {
+    root.effect(() => async () => { await disposeProductionRuntime(root) }, 'multi-root production runtime')
+  } catch {
+    // The Context is already tearing down; the returned runtime remains
+    // explicitly disposable by its owner.
+  }
+  return { ok: true, value: runtime }
+}
+
+/** Return the one cached ProductionRuntime for this application Context. */
+export async function getProductionRuntime(ctx: Context): Promise<Result<ProductionRuntime>> {
+  const root = productionRootContext(ctx)
+  const existing = runtimes.get(root)
+  if (existing !== undefined) return await existing.promise
+  const creation = createProductionRuntime(root).catch(error =>
+    fail<ProductionRuntime>('invalid-composition', `the production runtime could not be created: ${error instanceof Error ? error.message : String(error)}`))
+  const entry: RuntimeEntry = { promise: creation }
+  runtimes.set(root, entry)
+  const result = await creation
+  if (runtimes.get(root) === entry) {
+    if (result.ok) entry.runtime = result.value
+    else runtimes.delete(root)
+  }
+  return result
+}
+
+/** Dispose and forget the cached ProductionRuntime for this application Context. */
+export async function disposeProductionRuntime(ctx: Context): Promise<void> {
+  const root = productionRootContext(ctx)
+  const pending = runtimes.get(root)
+  runtimes.delete(root)
+  if (pending === undefined) return
+  try {
+    const result = await pending.promise
+    if (result.ok) await result.value.dispose()
+  } catch {
+    // Teardown is best-effort and idempotent.
+  }
+}

@@ -2,9 +2,12 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  DEFAULT_REQUIRED_SSH_PACKAGES, evaluateSshCompatibility, isSshReleaseSupported, isSshSupportSuffix,
+} from '@dsh-plugin-multi-root-workspace/features/remote'
 import type { SshDependencyView } from '../remote/ssh-diagnostics.ts'
 import {
-  classifySshCapability, insidePackageRoot, pluginPackageRoot, SSH_PEER_PACKAGES, SUPPORTED_SSH_RELEASES,
+  classifySshCapability, insidePackageRoot, pluginPackageRoot, SUPPORTED_DSH_RELEASES, SUPPORTED_SSH_RELEASES,
   type CompatReport, type SshAbsentReason, type SshCapability, type SshPackageLocation,
 } from './dsh-version.ts'
 
@@ -96,7 +99,7 @@ function inspectPackage(name: string, expected: string | undefined, profile?: Pr
     if (hostManifest === undefined && resolution !== undefined) {
       const fromPackage = createRequire(manifest)
       for (const peer of Object.keys(data.peerDependencies ?? {})) {
-        if ((SSH_PEER_PACKAGES as readonly string[]).includes(peer)) {
+        if ((DEFAULT_REQUIRED_SSH_PACKAGES as readonly string[]).includes(peer)) {
           const installed = resolution.entries.find(entry => entry.scope === 'installation' && entry.name === peer)
           const selected = installed === undefined ? resolvePackage(require, peer) : real(join(installed.packageDir, 'package.json'))
           if (selected === undefined || selected !== resolvePackage(fromPackage, peer)) return broken
@@ -122,8 +125,24 @@ export function captureSshProfile(ctx: Context, startupReport?: CompatReport): v
   const { profile, resolution } = profileFacts(ctx)
   if (profile === undefined || startup.has(profile)) return
   const report = startupReport ?? ctx.get('multiRootCompat')?.report
-  if (report?.verdict !== 'supported' || !SUPPORTED_SSH_RELEASES.some(release => release === report.release)) return
-  startup.set(profile, SSH_PEER_PACKAGES.map(name => inspectPackage(name, report.release, profile, resolution)))
+  if (report?.verdict !== 'supported'
+    || !isSshSupportSuffix(SUPPORTED_SSH_RELEASES, SUPPORTED_DSH_RELEASES).ok
+    || !isSshReleaseSupported(report.release, SUPPORTED_SSH_RELEASES)) return
+  startup.set(profile, DEFAULT_REQUIRED_SSH_PACKAGES.map(name => inspectPackage(name, report.release, profile, resolution)))
+}
+
+const HOST_SSH_PLATFORMS = ['linux', 'darwin', 'win32'] as const
+
+function rootSshCompatibility(release: string | undefined, packages: readonly PackageInspection[]) {
+  return evaluateSshCompatibility({
+    sshRelease: release,
+    supportedSshReleases: SUPPORTED_SSH_RELEASES,
+    supportedDshReleases: SUPPORTED_DSH_RELEASES,
+    packages: packages.filter(entry => entry.state === 'installed').map(entry => entry.name),
+    requiredSshPackages: DEFAULT_REQUIRED_SSH_PACKAGES,
+    platform: process.platform,
+    supportedPlatforms: HOST_SSH_PLATFORMS,
+  })
 }
 
 const codes: Record<SshAbsentReason, SshDependencyView['code']> = {
@@ -207,7 +226,10 @@ function validProfile(profile: ProfileContext | undefined): profile is ProfileCo
 export function sshDependencyInstallTarget(ctx: Context): TrustedSshDependencyTarget | undefined {
   const { profile } = profileFacts(ctx)
   const release = ctx.get('multiRootCompat')?.report.release
-  if (release === undefined || !SUPPORTED_SSH_RELEASES.some(item => item === release) || !validProfile(profile)) return undefined
+  if (release === undefined
+    || !isSshSupportSuffix(SUPPORTED_SSH_RELEASES, SUPPORTED_DSH_RELEASES).ok
+    || !isSshReleaseSupported(release, SUPPORTED_SSH_RELEASES)
+    || !validProfile(profile)) return undefined
   const dsh = dshCommand(profile)
   if (dsh === undefined || !isAbsolute(dsh)) return undefined
   return { profile: profile.name, home: profile.home, release, dsh, cwd: profile.home }
@@ -230,13 +252,21 @@ export function inspectSshProfile(ctx: Context): { view: SshDependencyView; gate
   const local: CompatReport = ctx.get('multiRootCompat')?.report ?? {
     verdict: 'incomplete', release: undefined, packages: [], message: '',
   }
-  const packages = SSH_PEER_PACKAGES.map(name => inspectPackage(name, local.release, profile, resolution))
-  const gate = classifySshCapability({
+  const packages = DEFAULT_REQUIRED_SSH_PACKAGES.map(name => inspectPackage(name, local.release, profile, resolution))
+  const classified = classifySshCapability({
     platform: process.platform, local,
     readVersion: name => packages.find(entry => entry.name === name)?.version,
     privateCopy: name => packages.some(entry => entry.name === name && entry.state === 'private'),
   })
-  let code: SshDependencyView['code'] = gate.status === 'eligible' ? 'ready' : codes[gate.reason]
+  const compatibility = rootSshCompatibility(local.release, packages)
+  const gate = classified.status === 'eligible' && compatibility.ok ? classified : undefined
+  let code: SshDependencyView['code'] = gate !== undefined
+    ? 'ready'
+    : classified.status === 'eligible'
+      ? (!compatibility.suffixOk || !compatibility.releaseSupported ? 'ssh-host-unsupported'
+        : !compatibility.platformOk ? 'ssh-host-platform'
+          : 'ssh-deps-missing')
+      : codes[classified.reason]
   if (code !== 'ssh-host-platform' && code !== 'ssh-host-unsupported'
     && packages.some(entry => entry.state === 'unresolvable')) code = 'ssh-deps-resolution'
   if (code === 'ready' && profile !== undefined && JSON.stringify(packages) !== JSON.stringify(startup.get(profile))) {
@@ -252,6 +282,6 @@ export function inspectSshProfile(ctx: Context): { view: SshDependencyView; gate
     ...(release === undefined ? {} : { release }), ...(profile === undefined ? {} : { profile: profile.name }),
     ...(command === undefined ? {} : { command }),
   }
-  if (code !== 'ready' || gate.status !== 'eligible') return { view }
+  if (code !== 'ready' || gate === undefined) return { view }
   return { view, gate: { ...gate, locations: Object.fromEntries(packages.map(entry => [entry.name, entry.location!])) } }
 }

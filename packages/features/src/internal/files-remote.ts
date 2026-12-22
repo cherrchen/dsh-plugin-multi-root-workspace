@@ -58,6 +58,11 @@ import {
 import type { RemotePreviewDestination, ViewerCandidatesPort } from './files-local.ts'
 import type { FilesRuntime } from './files-runtime.ts'
 import { ensureSessionMatches, sameScopeIdentity } from './files-runtime.ts'
+import {
+  deriveFilesCapabilitySurfaces,
+  filesCapabilityAvailable,
+  filesViewerDestinations,
+} from './files-local.ts'
 
 export type { RemotePreviewDestination, ViewerCandidatesPort } from './files-local.ts'
 
@@ -1886,10 +1891,13 @@ export class RemoteFilesEngine {
   ): Promise<Result<RemotePreviewDestinationCheck>> {
     if (destination !== 'sidebar' && destination !== 'float') return remoteFilesFailure('invalid-request')
     if (!isPreviewResourceAddress(resource)) return remoteFilesFailure('preview-expired')
-    if (destination === 'float' && this.viewerCandidates?.hasFloatController?.() !== true) {
-      return remoteFilesFailure('capability-missing')
-    }
-    if (this.viewerCandidates === undefined) return remoteFilesFailure('capability-missing')
+    const capabilities = deriveFilesCapabilitySurfaces({ viewerCandidates: this.viewerCandidates })
+    if (!filesCapabilityAvailable(capabilities.viewer)) return remoteFilesFailure('capability-missing')
+    const destinations = filesViewerDestinations(
+      this.viewerCandidates,
+      this.viewerCandidates?.hasFloatController?.() === true,
+    )
+    if (!destinations.includes(destination)) return remoteFilesFailure('capability-missing')
     const record = this.previews.get(resource)
     if (record === undefined || record.expired) return remoteFilesFailure('preview-expired')
     const origin = await this.runtime.originFor({ ...control, sessionId: control.sessionId ?? record.sessionId })
@@ -1954,13 +1962,16 @@ export class RemoteFilesEngine {
     if (!isPreviewResourceAddress(resource)) return remoteFilesFailure('preview-expired')
     const record = this.previews.get(resource)
     if (record === undefined || record.expired) return remoteFilesFailure('preview-expired')
-    if (this.viewerCandidates === undefined) return remoteFilesFailure('capability-missing')
+    const capabilities = deriveFilesCapabilitySurfaces({ viewerCandidates: this.viewerCandidates })
+    if (!filesCapabilityAvailable(capabilities.viewer)) return remoteFilesFailure('capability-missing')
     const origin = await this.runtime.originFor({ ...control, sessionId: control.sessionId ?? record.sessionId })
     if (!origin.ok) return origin
     const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
     const request = this.runtime.admission(origin.value, 'files.remote.previewDestinations', control, 'preview')
-    const candidates: RemotePreviewDestination[] = ['sidebar']
-    if (this.viewerCandidates.hasFloatController?.() === true) candidates.push('float')
+    const candidates = filesViewerDestinations(
+      this.viewerCandidates,
+      this.viewerCandidates?.hasFloatController?.() === true,
+    )
     const pre = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId: record.sessionId })

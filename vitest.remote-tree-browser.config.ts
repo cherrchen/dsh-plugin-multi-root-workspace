@@ -12,6 +12,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@deepseek-ai/dsh-client-ui-primitives': resolve(import.meta.dirname, 'tests/stubs/ui-primitives.tsx'),
+      '@dsh-plugin-multi-root-workspace/distribution/client': resolve(import.meta.dirname, 'packages/distribution/src/client.ts'),
+      '@dsh-plugin-multi-root-workspace/features/files': resolve(import.meta.dirname, 'packages/features/src/files.ts'),
     },
   },
   oxc: { jsx: { runtime: 'automatic' } },

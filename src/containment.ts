@@ -1,23 +1,17 @@
 /**
  * Path-containment mechanics for the multi-root filesystem fence.
  *
- * This is a local implementation of the upstream helper
- * `isPathUnder` from `@deepseek-ai/dsh-fs-sandbox` (source path
- * `packages/fs/fs-sandbox/src/containment.ts`, verified byte-identical between
- * dsh `0.1.2-rc.1` and `0.1.5-rc.2` at master `c291e7961a`).
- *
- * Why a copy instead of an import: the published package ships only
- * `lib/index.js` and `lib/types/**\/*.d.ts`, so `exports["./src/*"]` resolves to
- * files that do not exist in an installed tree (deep imports succeed only where
- * the package directory happens to be a symlink into a source checkout). The
- * coupling policy — entry-point imports only — is recorded in
- * `docs/decisions/ADR-0002-upstream-coupling-policy.md`; behavioral equality
- * with the upstream fence is pinned by the differential suite in
+ * The lexical predicate is delegated to the standalone domain package's
+ * `isPathUnder` helper, which matches the upstream `@deepseek-ai/dsh-fs-sandbox`
+ * helper (verified byte-identical between dsh `0.1.2-rc.1` and `0.1.5-rc.2` at
+ * master `c291e7961a`). The coupling policy — entry-point imports only — is
+ * recorded in `docs/decisions/ADR-0002-upstream-coupling-policy.md`; behavioral
+ * equality with the upstream fence is pinned by the differential suite in
  * `tests/fs-parity.spec.ts`.
  *
- * Canonical spellings take the fast lexical path; filesystem identity supplies
- * the conservative fallback for alias-equivalent roots such as Windows 8.3
- * names and casing.
+ * Canonical spellings take the package's fast lexical path; filesystem
+ * identity stays host-side and supplies the conservative fallback for
+ * alias-equivalent roots such as Windows 8.3 names and casing.
  *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/containment
  */
@@ -34,6 +28,8 @@ function isMissing(error: unknown): boolean {
   return MISSING_CODES.has(code)
 }
 
+// Lexical containment is the domain package's platform-aware predicate; the
+// case flag selects the Windows case-insensitive/separator-normalized rules.
 function isLexicallyUnder(path: string, root: string, caseSensitive: boolean): boolean {
   return domainIsPathUnder(path, root, caseSensitive ? 'linux' : 'win32')
 }

@@ -51,33 +51,66 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session'
 import type { SubprocessSpawnSpec, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-tools'
+import {
+  effectiveAccess,
+  type Hash,
+  type Id,
+  type StoreId,
+} from '@dsh-plugin-multi-root-workspace/domain'
+import {
+  ok,
+  type Admission,
+  type Invocation,
+  type Result,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import {
+  activeOperationFrame,
+  createEnforcement,
+  createExecutionScope,
+  createProcessFence,
+  type ExecutionEnforcement,
+  type ExecutionScope,
+  type ProcessCallContext,
+  type ProcessFenceOptions,
+  type ProcessSandboxAdapter,
+  type PtcHost,
+  type PtcRunSpec,
+} from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import type {} from './compat.ts'
 import type {} from './providers.ts'
+import type { FilesystemScope } from './scope.ts'
 import type {} from './scope.ts'
 import { withRegistryAdmission } from './registry-operation.ts'
 import { confineInstalled } from './compat/sandbox-confine.ts'
-import { hasConfinedProfile, originalProcessArgv } from './compat/process-profile.ts'
+import { hasConfinedProfile } from './compat/process-profile.ts'
+import { AGENT_PTY_MARKER } from './compat/pty-marker.ts'
 import { aroundTool } from './compat/tool-context.ts'
 import { opsCompatibilityToken } from './compat/ops-settings.ts'
 import type { ToolCaller } from './compat/tool-context.ts'
 import {
-  assertOpsPosixCacheAdmission, assertOpsProtectionOwner, claimOpsProtection,
-  classifyOpsTool, drainOpsProtection, enterOpsProtection, leaveOpsProtection,
-  revokeOpsProtection, withOpsSpawnPermit,
+  assertOpsPosixCacheAdmission, classifyOpsTool,
+  opsDispatchDenialMessage, rootOpsFeature, rootOpsGuardFacts, rootOpsGuardInput,
+  withOpsSpawnPermit,
 } from './compat/ops-tools.ts'
+import {
+  assertOpsProtectionOwner, claimOpsProtection, drainOpsProtection,
+  enterOpsProtection, leaveOpsProtection, opsProtectionReady, revokeOpsProtection,
+  type OpsProtectionState,
+} from '@dsh-plugin-multi-root-workspace/features/ops'
 import { wrapMethod } from './method-wrapper.ts'
 import type { MultiRootSandboxProvider } from './sandbox.ts'
 import { decorateProcessOutcome } from './compat/process-result.ts'
-import { isAsyncProcessEntry, ptcEntrypoints, shellEntrypoints } from './compat/process-entrypoints.ts'
+import { isAsyncProcessEntry, shellEntrypoints } from './compat/process-entrypoints.ts'
 import type { ProcessEntrypoint } from './compat/process-entrypoints.ts'
 import { FORGE_PROCESS_SERVICES, sessionOf } from './compat/forge-entrypoints.ts'
 
@@ -96,7 +129,7 @@ export const inject = ['multiRootCompat', 'multiRootProviders', 'multiRootScope'
 interface PreparedDeny {
   readonly argvPrefix: readonly string[]
   readonly ops?: boolean
-  readonly opsState?: import('./compat/ops-tools.ts').OpsProtectionState
+  readonly opsState?: OpsProtectionState
   active?: boolean
   stderr?: (() => string | undefined) | undefined
 }
@@ -123,56 +156,115 @@ interface PolicyEntrypoint {
   run(spec: PolicyCarryingSpec, ...rest: unknown[]): unknown
 }
 
+/**
+ * Structural root projection used only to build the accepted package fence's
+ * immutable operation frame. The root Registry/Scope snapshot remains the
+ * single authority; no grant is created here.
+ */
+function executionScopeOf(scope: FilesystemScope, policy: SandboxExecutionPolicy): ExecutionScope {
+  const platform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+  const roots = scope.roots.map(root => ({
+    id: root.id as unknown as Id,
+    path: root.path,
+    access: root.access,
+    effective: effectiveAccess(root.access, 'native', policy.mode),
+    ...(root.alias === undefined ? {} : { alias: root.alias }),
+  }))
+  return createExecutionScope({
+    key: { store: 'multi-root-process-fence' as StoreId, primarySpelling: scope.primaryRoot },
+    primaryRoot: scope.primaryRoot,
+    roots,
+    writableRoots: scope.writableRoots,
+    deniedRoots: scope.deniedRoots,
+    authority: scope.authority,
+    mode: 'native',
+    sessionMode: policy.mode,
+    platform,
+    ...(scope.protectedHome === undefined ? {} : { protectedHome: scope.protectedHome }),
+  })
+}
+
+/**
+ * Package fence invocations are structurally required by the accepted
+ * implementation; the root composition's admission proof remains the root
+ * Registry operation, translated by the Enforcement port below.
+ */
+function fenceInvocation(entry: string, kind: string, sessionId?: string, approval?: Id): Invocation {
+  const session = (sessionId !== undefined && sessionId.length > 0 ? sessionId : 'process-fence') as unknown as Id
+  const zero = '0'.repeat(64) as unknown as Hash
+  return {
+    call: randomUUID() as unknown as Id,
+    origin: { session, epoch: session, hostRun: 'process-fence' as unknown as Id },
+    env: { kind: 'local', namespace: zero },
+    tool: entry,
+    kind,
+    args: zero,
+    policy: zero,
+    limits: zero,
+    targets: [],
+    ...(approval === undefined ? {} : { approval }),
+  }
+}
+
 export function apply(ctx: Context): void {
   const opsScope = ctx.get('multiRootScope')!
   const opsSandbox = ctx.sandbox as MultiRootSandboxProvider
   const runOpsDispatch = async (exec: ToolCaller, policy: SandboxExecutionPolicy, next: () => Promise<unknown>): Promise<unknown> => {
-    const modeToken = opsCompatibilityToken(ctx)
+    const entryModeToken = opsCompatibilityToken(ctx)
     const scope = opsScope
     const opsState = scope.opsProtection
     const token = enterOpsProtection(opsState)
     try {
       const dispatch = async () => {
         const resolved = scope.resolve(policy)
-        if (resolved.authority === 'unavailable') {
-          throw new Error('multi-root workspace: the registry authority is unavailable; refusing the OPS execution')
-        }
-        if (resolved.deniedRoots.length > 0) {
-          if (policy.mode !== 'danger-full-access') {
-            throw new Error(`multi-root workspace: the OPS execution is refused in ${policy.mode}: private preparation and worker write boundaries cannot be proven without OPS integration`)
-          }
-          if (classifyOpsTool(exec.name) === 'unknown') {
-            throw new Error(`multi-root workspace: the unrecognized OPS capability ${JSON.stringify(exec.name)} is refused while write boundaries apply`)
-          }
-          if (exec.name === 'ops_bash' && typeof exec.arguments === 'object' && exec.arguments !== null
-            && (exec.arguments as { run_in_background?: unknown }).run_in_background === true) {
-            throw new Error('multi-root workspace: run_in_background is refused while danger-full-access write boundaries apply')
-          }
-        }
-        let facts: ConfinedArgv | undefined
-        if (resolved.deniedRoots.length > 0) {
-          if (process.platform === 'win32') {
-            throw new Error('multi-root workspace: OPS worker preparation is not verified on this platform; refusing the call while write boundaries apply')
-          }
-          assertOpsPosixCacheAdmission(resolved.deniedRoots)
-          facts = await opsSandbox
-            .restrictedExecution(policy, resolved.deniedRoots, exec.signal, resolved.protectedHome)
-          if (facts === undefined || facts.argv.length === 0) {
-            throw new Error('multi-root workspace: the restricted runner could not be prepared; refusing the OPS execution')
-          }
-        }
-        assertOpsProtectionOwner(opsState, token)
-        if (opsCompatibilityToken(ctx) !== modeToken) {
+        const access = rootOpsFeature(ctx)
+        if (access === undefined || !access.status.enabled) {
           throw new Error('multi-root workspace: the OPS compatibility mode changed during dispatch; refusing the execution')
         }
-        const store: PreparedDeny = { argvPrefix: facts?.argv ?? [], ops: true, opsState, active: true }
+        if (opsCompatibilityToken(ctx) !== entryModeToken) {
+          throw new Error('multi-root workspace: the OPS compatibility mode changed during dispatch; refusing the execution')
+        }
+        const input = rootOpsGuardInput(ctx, resolved, policy, exec, opsProtectionReady(opsState))
+        if (input === undefined) {
+          throw new Error(`multi-root workspace: the OPS call ${JSON.stringify(exec.name)} cannot be confirmed against a trusted session`)
+        }
+        const entered = access.feature.enterCall(input)
+        if (!entered.ok) {
+          throw new Error(opsDispatchDenialMessage(
+            { allowed: false, adapted: true, code: entered.error.code, message: entered.error.message },
+            rootOpsGuardFacts(exec, policy),
+          ))
+        }
+        const handle = entered.value
         try {
-          return await processDenyStore.run(store, () =>
-            facts === undefined
-              ? next()
-              : decorateProcessOutcome(next(), facts, policy, { stderr: () => store.stderr?.() }))
+          const modeToken = opsCompatibilityToken(ctx)
+          let facts: ConfinedArgv | undefined
+          if (resolved.deniedRoots.length > 0) {
+            if (process.platform === 'win32') {
+              throw new Error('multi-root workspace: OPS worker preparation is not verified on this platform; refusing the call while write boundaries apply')
+            }
+            assertOpsPosixCacheAdmission(resolved.deniedRoots)
+            facts = await opsSandbox
+              .restrictedExecution(policy, resolved.deniedRoots, exec.signal, resolved.protectedHome)
+            if (facts === undefined || facts.argv.length === 0) {
+              throw new Error('multi-root workspace: the restricted runner could not be prepared; refusing the OPS execution')
+            }
+          }
+          assertOpsProtectionOwner(opsState, token)
+          if (opsCompatibilityToken(ctx) !== modeToken) {
+            throw new Error('multi-root workspace: the OPS compatibility mode changed during dispatch; refusing the execution')
+          }
+          const store: PreparedDeny = { argvPrefix: facts?.argv ?? [], ops: true, opsState, active: true }
+          try {
+            return await processDenyStore.run(store, () =>
+              facts === undefined
+                ? next()
+                : decorateProcessOutcome(next(), facts, policy, { stderr: () => store.stderr?.() }))
+          } finally {
+            store.active = false
+          }
         } finally {
-          store.active = false
+          access.feature.completeCall(handle)
         }
       }
       if (ctx.get('multiRootRegistry')?.shared) return await withRegistryAdmission(ctx, policy, 'process', dispatch)
@@ -184,10 +276,20 @@ export function apply(ctx: Context): void {
 
   aroundTool(ctx, async (exec, next) => {
     const kind = classifyOpsTool(exec.name)
-    if (kind === 'other' || kind === 'publish' || opsCompatibilityToken(ctx) === undefined) {
+    const access = kind === 'other' || kind === 'publish' ? undefined : rootOpsFeature(ctx)
+    if (access === undefined || (!access.status.enabled && !access.status.closed)) {
       if (!ctx.get('multiRootRegistry')?.shared || exec.agent === undefined) return next()
       const policy = ctx.sandboxPolicy.resolve({ session: exec.agent.session })
       return opsScope.withToolCap(exec.name, () => withRegistryAdmission(ctx, policy, 'process', next), exec.callId)
+    }
+    if (access.status.closed) {
+      const decision = access.feature.guardBeforeBody({ trustedDispatch: true })
+      throw new Error(opsDispatchDenialMessage(decision, {
+        name: exec.name,
+        mode: 'read-only',
+        kind,
+        background: false,
+      }))
     }
     if (exec.agent === undefined) {
       throw new Error(`multi-root workspace: the OPS call ${JSON.stringify(exec.name)} cannot be confirmed against a trusted session`)
@@ -233,119 +335,253 @@ export function apply(ctx: Context): void {
     return isThenable(prepared) ? prepared.then(run) : run(prepared)
   }
 
+  /** Metadata for the synthetic package invocation; never a second authority. */
+  const callMeta = new WeakMap<Invocation, { readonly policy: SandboxExecutionPolicy; readonly kind: string }>()
+  /** Facts for the package operation frame so settled results keep their sandbox stamp. */
+  const factsByFrame = new WeakMap<object, ConfinedArgv>()
+  const rememberFacts = (facts: ConfinedArgv): void => {
+    const frame = activeOperationFrame()
+    if (frame !== undefined) factsByFrame.set(frame, facts)
+  }
+  const prefixOf = (result: ConfinedArgv | Promise<ConfinedArgv>): readonly string[] | Promise<readonly string[]> =>
+    isThenable(result)
+      ? result.then(facts => { rememberFacts(facts); return facts.argv })
+      : (rememberFacts(result), result.argv)
+
+  const resolveFencePolicy = (input: { readonly spec?: unknown; readonly session?: unknown }): SandboxExecutionPolicy => {
+    const spec = input.spec as PolicyCarryingSpec | undefined
+    if (spec?.sandboxPolicy !== undefined) return spec.sandboxPolicy
+    return input.session === undefined
+      ? ctx.sandboxPolicy.resolve()
+      : ctx.sandboxPolicy.resolve({ session: input.session as Session })
+  }
+
+  const resolvePtcInvocation = (input: { readonly spec: PtcRunSpec; readonly tool: string }): Result<Invocation> => {
+    const policy = resolveFencePolicy({ spec: input.spec })
+    const approval = typeof ctx.multiRootScope.oneShotEscalationActive === 'function' && ctx.multiRootScope.oneShotEscalationActive()
+      ? 'root-one-shot-escalation' as Id
+      : undefined
+    const invocation = fenceInvocation(input.tool, 'ptc', policy.sessionId, approval)
+    callMeta.set(invocation, { policy, kind: 'ptc' })
+    return ok(invocation)
+  }
+
+  const resolveFenceInvocation = (input: ProcessCallContext): Result<Invocation> => {
+    const policy = input.policy as unknown as SandboxExecutionPolicy
+    const approval = typeof ctx.multiRootScope.oneShotEscalationActive === 'function' && ctx.multiRootScope.oneShotEscalationActive()
+      ? 'root-one-shot-escalation' as Id
+      : undefined
+    const invocation = fenceInvocation(input.entry, input.kind, input.sessionId ?? policy.sessionId, approval)
+    callMeta.set(invocation, { policy, kind: input.kind })
+    return ok(invocation)
+  }
+
+  const sandboxAdapter: ProcessSandboxAdapter = {
+    confine(argv, policy, signal) {
+      const rootPolicy = policy as unknown as SandboxExecutionPolicy
+      // Root behavior: non-shared entries leave workspace-write PTYs to the
+      // upstream lane; the shared Registry refreshes confinement under its
+      // fresh admission.
+      if (ctx.get('multiRootRegistry')?.shared && rootPolicy.mode !== 'danger-full-access') {
+        const result = confineInstalled(ctx.sandbox, argv, { ...rootPolicy, mode: rootPolicy.mode }, signal)
+        return isThenable(result) ? result.then(confined => ({ ...confined })) : { ...result }
+      }
+      return { argv }
+    },
+    restrictedArgvPrefix(policy, deniedRoots, signal, protectedHome) {
+      const result = (ctx.sandbox as MultiRootSandboxProvider)
+        .restrictedExecution(policy as unknown as SandboxExecutionPolicy, deniedRoots, signal, protectedHome) as ConfinedArgv | Promise<ConfinedArgv>
+      return prefixOf(result)
+    },
+    clampedArgvPrefix(policy, deniedRoots, clampRoot, signal) {
+      const result = (ctx.sandbox as MultiRootSandboxProvider)
+        .clampedExecution(policy as unknown as SandboxExecutionPolicy, deniedRoots, signal, clampRoot) as ConfinedArgv | Promise<ConfinedArgv>
+      return prefixOf(result)
+    },
+  }
+
+  const innerEnforcement = createEnforcement({
+    authority: {
+      async admit(invocation) {
+        return ok<Admission>({
+          call: invocation.call,
+          stamps: [],
+          snapshot: '0'.repeat(64) as unknown as Hash,
+          rights: [],
+          deny: [],
+        })
+      },
+    },
+    resolveScope: input => {
+      const meta = callMeta.get(input.invocation)
+      const policy = meta?.policy ?? ctx.sandboxPolicy.resolve()
+      return ok(executionScopeOf(ctx.multiRootScope.resolve(policy), policy))
+    },
+  })
+
+  // The package fence owns the operation frame and process/PTY/PTC wrappers;
+  // the root Registry admission wraps that frame so the root scope, ledger and
+  // OPS protection remain the one authorization source.
+  const enforcement: ExecutionEnforcement = {
+    ...innerEnforcement,
+    async withOperation(invocation, budget, body) {
+      const meta = callMeta.get(invocation)
+      const policy = meta?.policy ?? ctx.sandboxPolicy.resolve()
+      const run = () => innerEnforcement.withOperation(invocation, budget, body)
+      if (ctx.get('multiRootRegistry')?.shared) {
+        return await withRegistryAdmission(ctx, policy, meta?.kind === 'pty' ? 'pty' : 'process', run)
+      }
+      return await run()
+    },
+  }
+
+  const fenceOptions = (): Omit<ProcessFenceOptions, 'enforcement'> => ({
+    sandbox: sandboxAdapter,
+    resolvePolicy: resolveFencePolicy as ProcessFenceOptions['resolvePolicy'],
+    resolveInvocation: resolveFenceInvocation,
+    resolvePtcInvocation,
+    resolveSession: sessionId => ctx.get('sessions')?.get(sessionId as SessionId),
+    // Root's marker contract is presence + live session ownership (the PTY id
+    // is unique per terminal, not necessarily equal to the session id).
+    verifyPtyMarker: () => true,
+    agentPtyMarker: AGENT_PTY_MARKER,
+    // Root admission is the Registry operation and the publication ledger; the
+    // package fence still validates confinement prefixes and scope roots.
+    requireAdmission: false,
+  })
+  const createFence = (ptcHost?: PtcHost) => createProcessFence({
+    enforcement,
+    ...fenceOptions(),
+    ...(ptcHost === undefined ? {} : { ptcHost }),
+  })
+
   // The synchronous seam every confined-capable spawn crosses. The store is
   // set ONLY around a consumer call that already paid for the restricted
   // profile, so other spawns stay untouched — a nesting consumer can only ever
   // narrow, matching the tool-cap rule.
   ctx.inject(['subprocess'], (scope: Context) => {
     const opsState = opsScope.opsProtection
+    const subprocess = scope.get('subprocess') as typeof scope.subprocess
+    if (subprocess === undefined) return
+    const baseSpawnTerminal = typeof subprocess.spawnTerminal === 'function' ? subprocess.spawnTerminal : undefined
+    const fence = createFence()
     scope.effect(() => {
-      const restore = wrapMethod(scope.get('subprocess') as typeof scope.subprocess, 'spawn', original => function (
-      this: unknown,
-      spec: SubprocessSpawnSpec,
-    ) {
-      const store = processDenyStore.getStore()
-      if (store?.ops === true && (store.active === false || store.opsState !== opsState)) {
-        throw new Error('multi-root workspace: the OPS execution domain has expired')
-      }
-      const admissionScope = store?.ops === true ? opsScope : scope.multiRootScope
-      if (admissionScope.admissionRequired && admissionScope.hasAdmission() && !admissionScope.admissionPathsValid()) {
-        throw new Error('multi-root workspace: an admitted root was redirected before process launch')
-      }
-      let argv = spec.argv
-      if (store?.ops === true) {
-        const prefix = store.argvPrefix
-        if (hasConfinedProfile(spec.argv)) {
-          const matches = spec.argv.length > prefix.length && prefix.every((segment, index) => spec.argv[index] === segment)
-          if (!matches) {
-            throw new Error("multi-root workspace: a confined spawn inside an OPS execution domain must carry this domain's own profile")
+      const restoreSpawn = wrapMethod(scope.get('subprocess') as typeof scope.subprocess, 'spawn', original => function (
+        this: unknown,
+        spec: SubprocessSpawnSpec,
+      ) {
+        const store = processDenyStore.getStore()
+        if (store?.active === false) {
+          throw new Error(store.ops === true
+            ? 'multi-root workspace: the OPS execution domain has expired'
+            : 'multi-root workspace: the process execution domain has expired')
+        }
+        if (store?.ops === true && store.opsState !== opsState) {
+          throw new Error('multi-root workspace: the OPS execution domain has expired')
+        }
+        const admissionScope = store?.ops === true ? opsScope : scope.multiRootScope
+        if (admissionScope.admissionRequired && admissionScope.hasAdmission() && !admissionScope.admissionPathsValid()) {
+          throw new Error('multi-root workspace: an admitted root was redirected before process launch')
+        }
+        let argv = spec.argv
+        if (store?.ops === true) {
+          const prefix = store.argvPrefix
+          if (hasConfinedProfile(spec.argv)) {
+            const matches = spec.argv.length > prefix.length && prefix.every((segment, index) => spec.argv[index] === segment)
+            if (!matches) {
+              throw new Error("multi-root workspace: a confined spawn inside an OPS execution domain must carry this domain's own profile")
+            }
+          } else {
+            argv = [...prefix, ...spec.argv]
+          }
+          if (opsScope.admissionRequired && (hasConfinedProfile(spec.argv) || prefix.length > 0)
+            && !opsScope.permitsOperationProfile(argv)) {
+            throw new Error('multi-root workspace: a confined spawn requires a profile from this live admission')
           }
         } else {
-          argv = [...prefix, ...spec.argv]
+          argv = store === undefined ? spec.argv : [...store.argvPrefix, ...spec.argv]
+          if (scope.multiRootScope.admissionRequired && (store !== undefined || hasConfinedProfile(argv))
+            && !scope.multiRootScope.permitsProfile(argv)) {
+            throw new Error('multi-root workspace: a confined spawn requires a profile from this live admission')
+          }
         }
-        if (opsScope.admissionRequired && (hasConfinedProfile(spec.argv) || prefix.length > 0)
-          && !opsScope.permitsOperationProfile(argv)) {
-          throw new Error('multi-root workspace: a confined spawn requires a profile from this live admission')
+        const launch = () => original.call(this, argv === spec.argv ? spec : { ...spec, argv })
+        // Only the prepared domain or a profile minted inside a live admission
+        // earns the OPS protection window's launch permit; a ledger mint still
+        // launches unadmitted — just unattributed, so the scope guard refuses
+        // it while OPS roots are denied.
+        const handle = store !== undefined || admissionScope.admissionRequired && admissionScope.permitsOperationProfile(argv)
+          ? withOpsSpawnPermit(opsState, launch) : launch()
+        if (store === undefined) return handle
+        // `collected.stderr.readFrom(0)` is cursor-free — a live shell handle's
+        // only settle-time window into the denial text the executor's own
+        // `onProcessDone` would see. The last confined spawn wins; execute-style
+        // entries launch exactly one.
+        const stderr = object(handle) && object(handle.collected) && object(handle.collected.stderr)
+          && typeof handle.collected.stderr.readFrom === 'function'
+          ? handle.collected.stderr as { readFrom(fromByte: number): { text: string } }
+          : undefined
+        if (stderr !== undefined) store.stderr = () => {
+          try { return stderr.readFrom(0).text } catch { return undefined }
         }
-      } else {
-        argv = store === undefined ? spec.argv : [...store.argvPrefix, ...spec.argv]
-        if (scope.multiRootScope.admissionRequired && (store !== undefined || hasConfinedProfile(argv))
-          && !scope.multiRootScope.permitsProfile(argv)) {
-          throw new Error('multi-root workspace: a confined spawn requires a profile from this live admission')
-        }
+        return handle
+      })
+      // The inner wrapper sits inside the package fence and re-checks the
+      // admitted roots after async profile preparation. The outer wrapper
+      // preserves the exact legacy agent/user and non-shared workspace-write
+      // decisions before the package fence is entered.
+      let restoreInnerTerminal: () => void = () => undefined
+      if (baseSpawnTerminal !== undefined) {
+        restoreInnerTerminal = wrapMethod(subprocess, 'spawnTerminal', original => async function (
+          this: unknown,
+          spec: SubprocessTerminalSpawnSpec,
+        ) {
+          const ptySessionId = spec.env?.DSH_PTY_SESSION_ID
+          if (ptySessionId !== undefined && ptySessionId !== ''
+            && ctx.get('multiRootRegistry')?.shared
+            && ctx.multiRootScope.hasAdmission()
+            && !ctx.multiRootScope.admissionPathsValid()) {
+            throw new Error('an admitted terminal root was redirected')
+          }
+          return await original.call(this, spec)
+        })
       }
-      const launch = () => original.call(this, argv === spec.argv ? spec : { ...spec, argv })
-      // Only the prepared domain or a profile minted inside a live admission
-      // earns the OPS protection window's launch permit; a ledger mint still
-      // launches unadmitted — just unattributed, so the scope guard refuses
-      // it while OPS roots are denied.
-      const handle = store !== undefined || admissionScope.admissionRequired && admissionScope.permitsOperationProfile(argv)
-        ? withOpsSpawnPermit(opsState, launch) : launch()
-      if (store === undefined) return handle
-      // `collected.stderr.readFrom(0)` is cursor-free — a live shell handle's
-      // only settle-time window into the denial text the executor's own
-      // `onProcessDone` would see. The last confined spawn wins; execute-style
-      // entries launch exactly one.
-      const stderr = object(handle) && object(handle.collected) && object(handle.collected.stderr)
-        && typeof handle.collected.stderr.readFrom === 'function'
-        ? handle.collected.stderr as { readFrom(fromByte: number): { text: string } }
-        : undefined
-      if (stderr !== undefined) store.stderr = () => {
-        try { return stderr.readFrom(0).text } catch { return undefined }
+      const restorePackage = fence.wrapSubprocess(subprocess as unknown as Parameters<typeof fence.wrapSubprocess>[0])
+      let restoreOuterTerminal: () => void = () => undefined
+      if (baseSpawnTerminal !== undefined) {
+        restoreOuterTerminal = wrapMethod(subprocess, 'spawnTerminal', original => async function (
+          this: unknown,
+          spec: SubprocessTerminalSpawnSpec,
+        ) {
+          const ptySessionId = spec.env?.DSH_PTY_SESSION_ID
+          if (ptySessionId === undefined || ptySessionId === '') return await baseSpawnTerminal.call(this, spec)
+          const sessionId = spec.env?.DSH_SESSION_ID
+          const session = sessionId === undefined || sessionId === ''
+            ? undefined
+            : ctx.get('sessions')?.get(sessionId as SessionId)
+          if (session === undefined) {
+            if (!ctx.multiRootScope.hasActiveDenyRoots()) return await baseSpawnTerminal.call(this, spec)
+            throw new Error(
+              'multi-root workspace: agent terminal spawn carries a session marker that does not resolve '
+              + `to a live session (${JSON.stringify(sessionId ?? ptySessionId)}), and explicit read-only roots are `
+              + 'or may be registered — refusing to spawn an unconfined terminal',
+            )
+          }
+          const policy = ctx.sandboxPolicy.resolve({ session })
+          if (!ctx.get('multiRootRegistry')?.shared && policy.mode !== 'danger-full-access') {
+            return await baseSpawnTerminal.call(this, spec)
+          }
+          return await original.call(this, spec)
+        })
       }
-      return handle
-    })
       return async () => {
         await drainOpsProtection(opsState)
-        restore()
+        restoreOuterTerminal()
+        restorePackage()
+        restoreInnerTerminal()
+        restoreSpawn()
       }
     })
-
-    scope.effect(() => wrapMethod(scope.get('subprocess') as typeof scope.subprocess, 'spawnTerminal', original => async function (
-      this: unknown,
-      spec: SubprocessTerminalSpawnSpec,
-    ) {
-      // `DSH_PTY_SESSION_ID` is stamped by every supported dsh-terminal-bash
-      // backend when it launches an agent's PTY — and never by any other
-      // caller. A spec without it is a USER terminal (the panel's controller
-      // calls `spawnTerminal` directly): the sandbox guards agent behavior,
-      // so user terminals pass through untouched in every mode.
-      const ptySessionId = spec.env?.DSH_PTY_SESSION_ID
-      if (ptySessionId === undefined || ptySessionId === '') return await original.call(this, spec)
-      const sessionId = spec.env?.DSH_SESSION_ID
-      const session = sessionId === undefined || sessionId === ''
-        ? undefined
-        : ctx.get('sessions')?.get(sessionId as SessionId)
-      if (session === undefined) {
-        // An agent PTY whose owner session is gone is already an anomaly.
-        // With no explicit read-only roots anywhere there is nothing to deny
-        // and the spawn stays upstream-exact; otherwise refuse it — an
-        // unattributable agent terminal must not inherit an uncomputed deny
-        // set.
-        if (!ctx.multiRootScope.hasActiveDenyRoots()) return await original.call(this, spec)
-        throw new Error(
-          'multi-root workspace: agent terminal spawn carries a session marker that does not resolve '
-          + `to a live session (${JSON.stringify(sessionId ?? ptySessionId)}), and explicit read-only roots are `
-          + 'or may be registered — refusing to spawn an unconfined terminal',
-        )
-      }
-      const policy = ctx.sandboxPolicy.resolve({ session })
-      return withRegistryAdmission(ctx, policy, 'pty', async () => {
-        if (ctx.get('multiRootRegistry')?.shared) {
-          const command = originalProcessArgv(spec.argv)
-          const prefix = prepare(policy, spec.signal)
-          const argv = policy.mode === 'danger-full-access'
-            ? prefix === undefined ? command : [...(await prefix).argv, ...command]
-            : (await confineInstalled(ctx.sandbox, command, { ...policy, mode: policy.mode }, spec.signal)).argv
-          if (!ctx.multiRootScope.admissionPathsValid()) throw new Error('an admitted terminal root was redirected')
-          return await original.call(this, { ...spec, argv })
-        }
-        const prepared = prepare(policy, spec.signal)
-        if (prepared === undefined) return await original.call(this, spec)
-        const argvPrefix = (await prepared).argv
-        return await original.call(this, { ...spec, argv: [...argvPrefix, ...spec.argv] })
-      })
-    }))
 
     const token = claimOpsProtection(opsState)
     scope.effect(() => async () => {
@@ -355,31 +591,68 @@ export function apply(ctx: Context): void {
   })
 
   /**
-   * The wrapper every execute-style consumer entry shares: resolve the policy
-   * the way the upstream consumer does, and when the call runs ambient under
-   * Full-access with roots to deny, execute it inside the restricted store so
-   * every subprocess it launches is confined.
+   * Root-specific result adaptation around the package shell wrapper: the
+   * package fence owns admission, prefix preparation and spawn validation;
+   * this preserves the root's captured-stderr sandbox stamp for Full-access
+   * restricted executions (OPS keeps its own `aroundTool` decoration).
    */
-  const deniedEntry = (scope: Context, target: PolicyEntrypoint, key: ProcessEntrypoint): void => {
-    scope.effect(() => wrapMethod(target, key, original => function (
-      this: unknown,
-      spec: PolicyCarryingSpec | undefined,
-      ...rest: unknown[]
-    ) {
-      const policy = policyOf(spec)
-      const run = () => {
-        const prepared = prepare(policy, spec?.signal)
-        if (prepared === undefined) return original.call(this, spec as PolicyCarryingSpec, ...rest)
-        return runDenied(prepared, policy, () => original.call(this, spec as PolicyCarryingSpec, ...rest))
-      }
-      if (ctx.get('multiRootRegistry')?.shared) {
-        // AsyncFunction is a structural probe; synchronous legacy entries keep
-        // their return shape and receive no additional grant without admission.
-        if (isAsyncProcessEntry(original)) return withRegistryAdmission(ctx, policy, 'process', run)
-        if (!ctx.multiRootScope.hasAdmission()) return ctx.get('multiRootRegistry')!.withPrimaryOperation(policy, run)
-      }
-      return run()
-    }))
+  const decorateAsyncShell = (original: (...args: unknown[]) => unknown) => async function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    const spec = args[0] as PolicyCarryingSpec | undefined
+    const policy = policyOf(spec)
+    if (processDenyStore.getStore()?.ops === true) return await original.apply(this, args)
+    const frame = activeOperationFrame()
+    const facts = frame === undefined ? undefined : factsByFrame.get(frame)
+    if (facts === undefined) return await original.apply(this, args)
+    const store: PreparedDeny = { argvPrefix: [], active: true }
+    try {
+      const result = await processDenyStore.run(store, () => original.apply(this, args))
+      return decorateProcessOutcome(result, facts, policy, { stderr: () => store.stderr?.() })
+    } finally {
+      store.active = false
+    }
+  }
+
+  /**
+   * Legacy synchronous shell entries keep their exact root behavior: a shared
+   * Registry grants only the primary-root fallback, and Full-access profile
+   * preparation stays synchronous around the call.
+   */
+  const wrapLegacySyncShell = (original: (...args: unknown[]) => unknown) => function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    const spec = args[0] as PolicyCarryingSpec | undefined
+    const policy = policyOf(spec)
+    const run = () => {
+      const prepared = prepare(policy, spec?.signal)
+      if (prepared === undefined) return original.apply(this, args)
+      return runDenied(prepared, policy, () => original.apply(this, args))
+    }
+    const registry = ctx.get('multiRootRegistry')
+    if (registry?.shared) {
+      if (!ctx.multiRootScope.hasAdmission()) return registry.withPrimaryOperation(policy, run)
+    }
+    return run()
+  }
+
+  // `run_code` — the package PTC fence owns admission and persistent-owner
+  // lifecycle; the root wrapper keeps the Full-access restricted store around
+  // the original runtime call so its worker launch stays confined too.
+  const wrapPtcEntry = (original: (...args: unknown[]) => unknown) => function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    const spec = args[0] as PolicyCarryingSpec | undefined
+    const policy = policyOf(spec)
+    const run = () => {
+      const prepared = prepare(policy, spec?.signal)
+      if (prepared === undefined) return original.apply(this, args)
+      return runDenied(prepared, policy, () => original.apply(this, args))
+    }
+    return run()
   }
 
   // The bash / pwsh tool executors. Which execute-style entries the mounted
@@ -388,15 +661,89 @@ export function apply(ctx: Context): void {
   ctx.inject(['shell'], (scope: Context) => {
     const shell = scope.get('shell') as PolicyEntrypoint | undefined
     if (shell === undefined) return
-    for (const key of shellEntrypoints(shell)) deniedEntry(scope, shell, key)
+    const fence = createFence()
+    scope.effect(() => {
+      const restores: Array<() => void> = []
+      for (const key of shellEntrypoints(shell)) {
+        const record = shell as unknown as Record<ProcessEntrypoint, unknown>
+        const original = record[key]
+        if (typeof original !== 'function') continue
+        const inner = isAsyncProcessEntry(original)
+          ? decorateAsyncShell(original as (...args: unknown[]) => unknown)
+          : wrapLegacySyncShell(original as (...args: unknown[]) => unknown)
+        restores.push(wrapMethod(
+          shell as unknown as Record<ProcessEntrypoint, (...args: unknown[]) => unknown>,
+          key,
+          () => inner,
+        ))
+        restores.push(fence.wrapShell(shell as unknown as Record<string, unknown>, key))
+      }
+      return () => { for (const restore of restores.reverse()) restore() }
+    })
   })
 
   // `run_code` — the PTC runtime spawns its Node worker through the same
-  // subprocess seam and carries the resolved policy on the spec.
+  // subprocess seam and carries the resolved policy on the spec. The package
+  // PTC fence owns admission and persistent-owner binding over a plain
+  // facade; the root bridge keeps the Cordis service call path and the
+  // Full-access restricted store around the actual runtime invocation.
   ctx.inject(['ptcRuntime'], (scope: Context) => {
-    const runtime = scope.get('ptcRuntime') as PolicyEntrypoint | undefined
-    if (runtime === undefined) return
-    for (const key of ptcEntrypoints(runtime)) deniedEntry(scope, runtime, key)
+    const runtime = scope.get('ptcRuntime') as Record<string, unknown> | undefined
+    if (runtime === undefined || typeof runtime.run !== 'function') return
+    const baseRun = runtime.run as (this: unknown, ...args: unknown[]) => unknown
+    const baseRelease = typeof runtime.release === 'function'
+      ? runtime.release as (this: unknown, owner: unknown) => unknown
+      : undefined
+    interface PtcTarget {
+      run(...args: unknown[]): unknown
+      release?(owner: unknown): unknown
+    }
+    const target: PtcTarget = {
+      run(...args: unknown[]) {
+        return baseRun.apply(runtime, args)
+      },
+      ...(baseRelease === undefined ? {} : {
+        release(owner: unknown) {
+          return baseRelease.call(runtime, owner)
+        },
+      }),
+    }
+    const targetRelease = target.release
+    const host: PtcHost = {
+      runtime: target,
+      async run(spec) {
+        return await target.run(spec)
+      },
+      ...(targetRelease === undefined
+        ? {}
+        : { release: async (owner: object) => { await targetRelease.call(target, owner) } }),
+      supportsPrivateOwnerIsolation: targetRelease !== undefined,
+    }
+    const fence = createFence(host)
+    scope.effect(() => {
+      const restores: Array<() => void> = []
+      restores.push(wrapMethod(
+        target as unknown as Record<string, (this: unknown, ...args: unknown[]) => unknown>,
+        'run',
+        original => wrapPtcEntry(original),
+      ))
+      restores.push(fence.wrapPtcRuntime(target as unknown as Record<string, unknown>, 'run'))
+      restores.push(wrapMethod(
+        runtime as Record<string, (this: unknown, ...args: unknown[]) => unknown>,
+        'run',
+        () => function (this: unknown, ...args: unknown[]) { return target.run(...args) },
+      ))
+      if (targetRelease !== undefined) {
+        restores.push(wrapMethod(
+          runtime as Record<string, (this: unknown, ...args: unknown[]) => unknown>,
+          'release',
+          () => function (this: unknown, owner: unknown) {
+            return target.release === undefined ? targetRelease.call(target, owner) : target.release.call(target, owner)
+          },
+        ))
+      }
+      return () => { for (const restore of restores.reverse()) restore() }
+    })
   })
 
   // Foreign services that compose `ctx.sandbox.confine` + `ctx.subprocess.spawn`

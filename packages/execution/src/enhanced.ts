@@ -127,10 +127,100 @@ export type FileMutationControl = {
   readonly timeoutMs?: number
 }
 
+export type FileBaseWriteIntent =
+  | { readonly kind: 'createIfAbsent' }
+  | { readonly kind: 'replaceIfVersion'; readonly version: string }
+
+export type FileBaseWriteOutcome = {
+  readonly operation: 'create' | 'update'
+  readonly version: string
+  readonly before: string | null
+  readonly after?: string
+}
+
+export type FileBaseWriteBytesOutcome = {
+  readonly operation: 'create' | 'update'
+  readonly version: string
+}
+
+export type FileBaseEditOutcome = {
+  readonly version: string
+  readonly before: string
+  readonly after: string
+}
+
+export type FileBaseDeleteOutcome = {
+  readonly before: string | null
+}
+
+export type FileBaseMoveOutcome = {
+  readonly sourceBefore: string | null
+  readonly destination: FileBaseWriteOutcome
+  readonly sourceDeleted: boolean
+  readonly sourceFailure?: Readonly<{ code: string; message: string }>
+}
+
+export type FileBaseTarget = {
+  readonly displayPath: string
+  readonly canonical: string
+}
+
+/**
+ * Structural host filesystem ports. When supplied, the provider still owns
+ * admission, one frozen scope, target re-resolution, deny/redirect/symlink
+ * checks, mutation locking and intent conversion; the host performs only the
+ * checked atomic effect on the canonical target it was handed.
+ */
+export type FileBasePorts = {
+  readonly writeText?: (input: {
+    readonly target: FileBaseTarget
+    readonly content: string
+    readonly expected?: FileBaseWriteIntent
+    readonly signal?: AbortSignal
+  }) => Promise<FileBaseWriteOutcome>
+  readonly writeBytes?: (input: {
+    readonly target: FileBaseTarget
+    readonly data: Uint8Array
+    readonly expected?: FileBaseWriteIntent
+    readonly signal?: AbortSignal
+  }) => Promise<FileBaseWriteBytesOutcome>
+  readonly editText?: (input: {
+    readonly target: FileBaseTarget
+    readonly edit: FsEditRequest
+    readonly expectedVersion?: string
+    readonly signal?: AbortSignal
+  }) => Promise<FileBaseEditOutcome>
+  readonly patchText?: (input: {
+    readonly target: FileBaseTarget
+    readonly hunks?: readonly PatchHunkLike[]
+    readonly expectedVersion?: string
+    readonly signal?: AbortSignal
+  }) => Promise<FileBaseEditOutcome>
+  readonly deleteFile?: (input: {
+    readonly target: FileBaseTarget
+    readonly expectedVersion?: string
+    readonly signal?: AbortSignal
+  }) => Promise<FileBaseDeleteOutcome>
+  readonly moveFile?: (input: {
+    readonly source: FileBaseTarget
+    readonly destination: FileBaseTarget
+    readonly options?: {
+      readonly hunks?: readonly PatchHunkLike[]
+      readonly expectedSourceVersion?: string
+      readonly expectedDestination?: FileBaseWriteIntent
+    }
+    readonly signal?: AbortSignal
+  }) => Promise<FileBaseMoveOutcome>
+}
+
 export type EnhancedFileSystemOptions = {
   readonly applyHunks?: ApplyHunks
   readonly enforcement: ExecutionEnforcement
   readonly resolveInvocation: (input: FileMutationRequest) => Result<Invocation>
+  readonly base?: FileBasePorts
+  readonly resolveCanonical?: (displayPath: string) => Promise<string>
+  /** Host-owned backends may serialize effects themselves; default keeps package locking. */
+  readonly lockMutations?: boolean
   readonly hooks?: FileEffectHooks
   readonly maxBasisBytes?: number
   readonly platform?: Platform
@@ -202,14 +292,17 @@ export type PatchBatchOutcome = {
   readonly results: readonly PatchActionOutcome[]
 }
 
+export type EnhancedWriteOutcome = WriteOutcome & { readonly after?: string }
+export type EnhancedMoveOutcome = MoveOutcome & { readonly after?: string }
+
 export interface EnhancedFileSystem {
   readonly platform: Platform
-  writeText(input: FileWriteInput, control?: FileMutationControl): Promise<Result<WriteOutcome>>
+  writeText(input: FileWriteInput, control?: FileMutationControl): Promise<Result<EnhancedWriteOutcome>>
   writeBytes(input: FileWriteBytesInput, control?: FileMutationControl): Promise<Result<WriteOutcome>>
   editText(input: FileEditInput, control?: FileMutationControl): Promise<Result<EditOutcome>>
   patchText(input: FilePatchInput, control?: FileMutationControl): Promise<Result<EditOutcome>>
   deleteFile(input: FileDeleteInput, control?: FileMutationControl): Promise<Result<DeleteOutcome>>
-  moveFile(input: FileMoveInput, control?: FileMutationControl): Promise<Result<MoveOutcome>>
+  moveFile(input: FileMoveInput, control?: FileMutationControl): Promise<Result<EnhancedMoveOutcome>>
   applyPatch(actions: readonly PatchAction[], control?: FileMutationControl): Promise<Result<PatchBatchOutcome>>
   observeVersion(displayPath: string): Promise<ObservedVersion | null>
 }
@@ -243,9 +336,10 @@ function targetGuard(
   scope: ExecutionScope,
   admission: Admission,
   platform: Platform,
+  resolveCanonical: (displayPath: string) => Promise<string>,
 ): (displayPath: string, action: 'write' | 'source' | 'destination' | 'parent') => Promise<{ canonical: string; root?: string }> {
   return async (displayPath, action) => {
-    const canonical = await freshTargetPath(displayPath)
+    const canonical = await resolveCanonical(displayPath)
     const authorized = authorizeWritePath({
       scope,
       canonicalTarget: canonical,
@@ -271,6 +365,13 @@ function targetGuard(
 
 function verifyRoots(scope: ExecutionScope, platform: Platform): void {
   for (const root of scope.roots) assertStableRoot(root.path, platform)
+}
+
+function baseWriteIntentOf(intent: FileIntent | undefined): FileBaseWriteIntent | undefined {
+  const guard = intent?.guard
+  if (guard === undefined || guard.kind === 'unconditional') return undefined
+  if (guard.kind === 'createIfAbsent') return { kind: 'createIfAbsent' }
+  return { kind: 'replaceIfVersion', version: guard.versionDigest }
 }
 
 type MutationLocks = {
@@ -322,6 +423,8 @@ async function runMutation<T>(
     admission: Admission
     invocation: Invocation
     engine: FileEffectEngine
+    guard: ReturnType<typeof targetGuard>
+    signal: AbortSignal
     handle: Opaque
     platform: Platform
   }) => Promise<T>,
@@ -331,11 +434,12 @@ async function runMutation<T>(
   const invocation = prepared.value
   const budget = budgetFor(options, control)
   const platform = platformOf(options)
+  const resolveCanonical = options.resolveCanonical ?? freshTargetPath
   const lockKeys = request.paths.map(path => lockKeyOf(path.displayPath, path.targetKey, platform))
-  const result = await locks.run(lockKeys, async () => await options.enforcement.withOperation(invocation, budget, async handle => {
+  const perform = async () => await options.enforcement.withOperation(invocation, budget, async handle => {
     const view = options.enforcement.assertActive(handle)
     verifyRoots(view.scope, platform)
-    const guard = targetGuard(view.scope, view.admission, platform)
+    const guard = targetGuard(view.scope, view.admission, platform, resolveCanonical)
     const engine = createFileEffectEngine({
       guard,
       signal: budget.signal,
@@ -345,11 +449,12 @@ async function runMutation<T>(
       ...(options.maxBasisBytes === undefined ? {} : { maxBasisBytes: options.maxBasisBytes }),
     })
     try {
-      const value = await body({ scope: view.scope, admission: view.admission, invocation, engine, handle, platform })
+      const value = await body({ scope: view.scope, admission: view.admission, invocation, engine, guard, signal: budget.signal, handle, platform })
       return ok(value)
     } catch (error) {
       if (error instanceof ExecutionError) return fail(error.code, error.message)
       const code = (error as NodeJS.ErrnoException | null)?.code
+      if (typeof code === 'string' && code.startsWith('FS_')) return fail(code, errorMessage(error))
       if (typeof code === 'string') {
         const classified = classifyFsError(request.operation, request.paths[0]?.displayPath ?? '', error)
         if (classified instanceof ExecutionError) return fail(classified.code, classified.message)
@@ -357,8 +462,8 @@ async function runMutation<T>(
       }
       return fail('FS_IO_ERROR', errorMessage(error))
     }
-  }))
-  return result
+  })
+  return options.lockMutations === false ? await perform() : await locks.run(lockKeys, perform)
 }
 
 /** Create the Enhanced filesystem provider. */
@@ -373,35 +478,103 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
         operation: 'writeText',
         tool: input.tool ?? 'write',
         paths: [{ displayPath: input.displayPath, action: 'write' }],
-      }, control, locks, async ({ engine }) => await engine.writeText(input.displayPath, input.content, input.intent))
+      }, control, locks, async ({ engine, guard, signal }) => {
+        if (options.base?.writeText !== undefined) {
+          const checked = await guard(input.displayPath, 'write')
+          const expected = baseWriteIntentOf(input.intent)
+          const outcome = await options.base.writeText({
+            target: { displayPath: input.displayPath, canonical: checked.canonical },
+            content: input.content,
+            ...(expected === undefined ? {} : { expected }),
+            signal,
+          })
+          return {
+            operation: outcome.operation,
+            version: outcome.version,
+            path: checked.canonical,
+            before: outcome.before,
+            ...(outcome.after === undefined ? {} : { after: outcome.after }),
+            residue: [],
+          }
+        }
+        return await engine.writeText(input.displayPath, input.content, input.intent)
+      })
     },
     async writeBytes(input, control) {
       return await runMutation(options, {
         operation: 'writeBytes',
         tool: input.tool ?? 'write',
         paths: [{ displayPath: input.displayPath, action: 'write' }],
-      }, control, locks, async ({ engine }) => await engine.writeBytes(input.displayPath, input.data, input.intent))
+      }, control, locks, async ({ engine, guard, signal }) => {
+        if (options.base?.writeBytes !== undefined) {
+          const checked = await guard(input.displayPath, 'write')
+          const expected = baseWriteIntentOf(input.intent)
+          const outcome = await options.base.writeBytes({
+            target: { displayPath: input.displayPath, canonical: checked.canonical },
+            data: input.data,
+            ...(expected === undefined ? {} : { expected }),
+            signal,
+          })
+          return { operation: outcome.operation, version: outcome.version, path: checked.canonical, before: null, residue: [] }
+        }
+        return await engine.writeBytes(input.displayPath, input.data, input.intent)
+      })
     },
     async editText(input, control) {
       return await runMutation(options, {
         operation: 'editText',
         tool: input.tool ?? 'edit',
         paths: [{ displayPath: input.displayPath, action: 'write' }],
-      }, control, locks, async ({ engine }) => await engine.editText(input.displayPath, input.edit, input.expectedVersion))
+      }, control, locks, async ({ engine, guard, signal }) => {
+        if (options.base?.editText !== undefined) {
+          const checked = await guard(input.displayPath, 'write')
+          const outcome = await options.base.editText({
+            target: { displayPath: input.displayPath, canonical: checked.canonical },
+            edit: input.edit,
+            ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
+            signal,
+          })
+          return { version: outcome.version, before: outcome.before, after: outcome.after, path: checked.canonical, residue: [] }
+        }
+        return await engine.editText(input.displayPath, input.edit, input.expectedVersion)
+      })
     },
     async patchText(input, control) {
       return await runMutation(options, {
         operation: 'patchText',
         tool: input.tool ?? 'edit',
         paths: [{ displayPath: input.displayPath, action: 'write' }],
-      }, control, locks, async ({ engine }) => await engine.patchText(input.displayPath, input.hunks, input.expectedVersion))
+      }, control, locks, async ({ engine, guard, signal }) => {
+        if (options.base?.patchText !== undefined) {
+          const checked = await guard(input.displayPath, 'write')
+          const outcome = await options.base.patchText({
+            target: { displayPath: input.displayPath, canonical: checked.canonical },
+            ...(input.hunks === undefined ? {} : { hunks: input.hunks }),
+            ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
+            signal,
+          })
+          return { version: outcome.version, before: outcome.before, after: outcome.after, path: checked.canonical, residue: [] }
+        }
+        return await engine.patchText(input.displayPath, input.hunks, input.expectedVersion)
+      })
     },
     async deleteFile(input, control) {
       return await runMutation(options, {
         operation: 'deleteFile',
         tool: input.tool ?? 'delete',
         paths: [{ displayPath: input.displayPath, action: 'source' }],
-      }, control, locks, async ({ engine }) => await engine.deleteFile(input.displayPath, input.expectedVersion))
+      }, control, locks, async ({ engine, guard, signal }) => {
+        if (options.base?.deleteFile !== undefined) {
+          const checked = await guard(input.displayPath, 'source')
+          const outcome = await options.base.deleteFile({
+            target: { displayPath: input.displayPath, canonical: checked.canonical },
+            ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
+            signal,
+          })
+          return { before: outcome.before, path: checked.canonical, residue: [] }
+        }
+        return await engine.deleteFile(input.displayPath, input.expectedVersion)
+      })
     },
     async moveFile(input, control) {
       return await runMutation(options, {
@@ -411,7 +584,40 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
           { displayPath: input.source, action: 'source' },
           { displayPath: input.destination, action: 'destination' },
         ],
-      }, control, locks, async ({ engine }) => await engine.moveFile(input.source, input.destination, input.options))
+      }, control, locks, async ({ engine, guard, signal }) => {
+        if (options.base?.moveFile !== undefined) {
+          const source = await guard(input.source, 'source')
+          const destination = await guard(input.destination, 'destination')
+          const moveOptions = input.options
+          const expectedDestination = baseWriteIntentOf(moveOptions?.expectedDestination)
+          const optionsOut = moveOptions === undefined ? undefined : {
+            ...(moveOptions.hunks === undefined ? {} : { hunks: moveOptions.hunks }),
+            ...(moveOptions.expectedSourceVersion === undefined ? {} : { expectedSourceVersion: moveOptions.expectedSourceVersion }),
+            ...(expectedDestination === undefined ? {} : { expectedDestination }),
+          }
+          const outcome = await options.base.moveFile({
+            source: { displayPath: input.source, canonical: source.canonical },
+            destination: { displayPath: input.destination, canonical: destination.canonical },
+            ...(optionsOut === undefined ? {} : { options: optionsOut }),
+            signal,
+          })
+          return {
+            sourceBefore: outcome.sourceBefore,
+            operation: outcome.destination.operation,
+            version: outcome.destination.version,
+            path: destination.canonical,
+            before: outcome.destination.before,
+            ...(outcome.destination.after === undefined ? {} : { after: outcome.destination.after }),
+            sourceDeleted: outcome.sourceDeleted,
+            status: outcome.sourceDeleted ? 'complete' : 'source-kept',
+            ...(outcome.sourceFailure === undefined
+              ? {}
+              : { sourceFailure: { code: outcome.sourceFailure.code, message: outcome.sourceFailure.message } }),
+            residue: [],
+          }
+        }
+        return await engine.moveFile(input.source, input.destination, input.options)
+      })
     },
     async applyPatch(actions, control) {
       const results: PatchActionOutcome[] = []
@@ -473,7 +679,8 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
     },
     async observeVersion(displayPath) {
       try {
-        const guard = async (path: string) => ({ canonical: await freshTargetPath(path) })
+        const resolveCanonical = options.resolveCanonical ?? freshTargetPath
+        const guard = async (path: string) => ({ canonical: await resolveCanonical(path) })
         const engine = createFileEffectEngine({
           guard,
           ...(options.hooks === undefined ? {} : { hooks: options.hooks }),
@@ -513,6 +720,19 @@ export type BaseConfine = (
   signal?: AbortSignal,
 ) => ConfinedArgvLike | Promise<ConfinedArgvLike>
 
+export type EnhancedConfinementErrorKind = 'widen' | 'restrict' | 'clamp' | 'probe'
+
+export type EnhancedConfinementErrorContext = Readonly<{
+  readonly kind: EnhancedConfinementErrorKind
+  readonly mode: SandboxPolicy['mode']
+  readonly message: string
+  readonly error: unknown
+  readonly writableRoots?: readonly string[]
+  readonly deniedRoots?: readonly string[]
+  readonly primaryRoot?: string
+  readonly clampRoot?: string
+}>
+
 export type EnhancedSandboxOptions = {
   readonly base: BaseConfine
   readonly requireAdmission?: boolean
@@ -523,6 +743,14 @@ export type EnhancedSandboxOptions = {
   readonly activation?: Id
   readonly generation?: U64
   readonly artifact?: Hash
+  /** Host bridge: resolve a live scope when no package operation frame is active. */
+  readonly resolveFallbackScope?: (policy: SandboxPolicy) => ExecutionScope | undefined
+  /** Host bridge: preserve a synchronous base confine shape on probe paths. */
+  readonly preserveBaseShape?: boolean
+  /** Host bridge: probe even when a restricted deny list is empty. */
+  readonly probeEmptyRestricted?: boolean
+  /** Host bridge: translate confinement dialect failures into a host error. */
+  readonly mapConfinementError?: (context: EnhancedConfinementErrorContext) => Error
 }
 
 export interface EnhancedSandboxProvider {
@@ -561,28 +789,50 @@ function mapConfined<T>(value: ConfinedArgvLike | Promise<ConfinedArgvLike>, map
   return isThenable<ConfinedArgvLike>(value) ? value.then(map) : map(value)
 }
 
-function activeScope(requireAdmission: boolean): ExecutionScope | undefined {
+function activeScope(
+  options: Pick<EnhancedSandboxOptions, 'requireAdmission' | 'resolveFallbackScope'>,
+  policy: SandboxPolicy,
+): ExecutionScope | undefined {
   const frame = currentFrame()
-  if (frame === undefined && requireAdmission) {
+  if (frame !== undefined) return frame.scope
+  const fallback = options.resolveFallbackScope?.(policy)
+  if (fallback !== undefined) return fallback
+  if (options.requireAdmission !== false) {
     throw new ExecutionError('not-admitted', 'Enhanced sandbox confinement requires a live operation admission')
   }
-  return frame?.scope
+  return undefined
 }
 
 function wrappableProfileArgv(confined: ConfinedArgvLike, argv: readonly string[]): ConfinedShape {
   return splitConfined(confined.argv, argv)
 }
 
-function convertDialectError(error: unknown, mode: string, message: string): never {
-  if (error instanceof DialectUnrecognizedError || error instanceof DialectError) {
-    throw new SandboxUnavailableError(mode, `${message}: ${error.message}`)
+function confinementFailure(
+  options: Pick<EnhancedSandboxOptions, 'mapConfinementError'>,
+  error: unknown,
+  kind: EnhancedConfinementErrorKind,
+  mode: SandboxPolicy['mode'],
+  message: string,
+  detail: Pick<EnhancedConfinementErrorContext, 'writableRoots' | 'deniedRoots' | 'primaryRoot' | 'clampRoot'> = {},
+): never {
+  if (kind !== 'probe' && !(error instanceof DialectUnrecognizedError || error instanceof DialectError)) throw error
+  if (options.mapConfinementError !== undefined) {
+    throw options.mapConfinementError({
+      kind,
+      mode,
+      message,
+      error,
+      ...(detail.writableRoots === undefined ? {} : { writableRoots: detail.writableRoots }),
+      ...(detail.deniedRoots === undefined ? {} : { deniedRoots: detail.deniedRoots }),
+      ...(detail.primaryRoot === undefined ? {} : { primaryRoot: detail.primaryRoot }),
+      ...(detail.clampRoot === undefined ? {} : { clampRoot: detail.clampRoot }),
+    })
   }
-  throw error
+  throw new SandboxUnavailableError(mode, kind === 'probe' ? message : `${message}: ${errorMessage(error)}`)
 }
 
 /** Create the Enhanced sandbox Provider over a structural upstream confine. */
 export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): EnhancedSandboxProvider {
-  const requireAdmission = options.requireAdmission !== false
   const runnerPath = options.windowsRunnerPath ?? windowsRunnerPath()
   const boot = options.boot ?? {}
 
@@ -610,8 +860,9 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
       const profileArgs = denyProfileArgs(shape.dialect, widened, denied)
       return { ...confined, argv: [...profileArgs, '--', ...argv] }
     } catch (error) {
-      convertDialectError(error, policy.mode,
-        `multi-root workspace: cannot apply the additional workspace roots (writable: [${writable.join(', ')}], denied: [${denied.join(', ')}])`)
+      confinementFailure(options, error, 'widen', policy.mode,
+        `multi-root workspace: cannot apply the additional workspace roots (writable: [${writable.join(', ')}], denied: [${denied.join(', ')}])`,
+        { writableRoots: writable, deniedRoots: denied, primaryRoot: scope.primaryRoot })
     }
   }
 
@@ -621,12 +872,19 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
     ...(policy.sessionId === undefined ? {} : { sessionId: policy.sessionId }),
   })
 
-  const probe = async (policy: SandboxPolicy, signal?: AbortSignal): Promise<ConfinedArgvLike> => {
-    const result = await options.base(['true'], probePolicy(policy), signal)
+  const validateProbe = (result: ConfinedArgvLike | undefined, policy: SandboxPolicy): ConfinedArgvLike => {
     if (result === undefined || !Array.isArray(result.argv)) {
-      throw new SandboxUnavailableError(policy.mode, 'multi-root workspace: upstream confine returned no profile argv')
+      confinementFailure(options, undefined, 'probe', policy.mode, 'multi-root workspace: upstream confine returned no profile argv')
     }
     return result
+  }
+
+  const probe = (policy: SandboxPolicy, signal?: AbortSignal): ConfinedArgvLike | Promise<ConfinedArgvLike> => {
+    if (options.preserveBaseShape !== true) {
+      return (async () => validateProbe(await options.base(['true'], probePolicy(policy), signal), policy))()
+    }
+    const result = options.base(['true'], probePolicy(policy), signal)
+    return mapConfined(result, confined => validateProbe(confined, policy))
   }
 
   const clampForArgv = (confined: ConfinedArgvLike, policy: SandboxPolicy, deniedRoots: readonly string[], clampRoot: string, argv: readonly string[]): ConfinedArgvLike => {
@@ -637,7 +895,9 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
         : denyProfileArgs(shape.dialect, graftProfileArgs(shape.dialect, shape.profileArgs, [clampRoot]), deniedRoots)
       return { ...confined, argv: [...profileArgs, '--', ...argv] }
     } catch (error) {
-      convertDialectError(error, policy.mode, 'multi-root workspace: cannot limit an execution to the primary root while the registry authority is unavailable')
+      confinementFailure(options, error, 'clamp', policy.mode,
+        'multi-root workspace: cannot limit an execution to the primary root while the registry authority is unavailable',
+        { deniedRoots, clampRoot })
     }
   }
 
@@ -649,7 +909,9 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
         : denyProfileArgs(shape.dialect, graftProfileArgs(shape.dialect, shape.profileArgs, [clampRoot]), deniedRoots)
       return { ...confined, argv: [...profileArgs, '--'] }
     } catch (error) {
-      convertDialectError(error, policy.mode, 'multi-root workspace: cannot limit an execution to the primary root while the registry authority is unavailable')
+      confinementFailure(options, error, 'clamp', policy.mode,
+        'multi-root workspace: cannot limit an execution to the primary root while the registry authority is unavailable',
+        { deniedRoots, clampRoot })
     }
   }
 
@@ -672,7 +934,9 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
       }
       return { ...confined, argv: [...profileArgs, '--'] }
     } catch (error) {
-      convertDialectError(error, policy.mode, `multi-root workspace: cannot confine an ambient execution away from the denied roots [${deniedRoots.join(', ')}]`)
+      confinementFailure(options, error, 'restrict', policy.mode,
+        `multi-root workspace: cannot confine an ambient execution away from the denied roots [${deniedRoots.join(', ')}]`,
+        { deniedRoots })
     }
   }
 
@@ -683,7 +947,7 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
 
   const provider: EnhancedSandboxProvider = {
     confine(argv, policy, signal) {
-      const scope = activeScope(requireAdmission)
+      const scope = activeScope(options, policy)
       if (scope !== undefined && policy.mode === 'workspace-write' && scope.authority === 'unavailable') {
         const probeResult = options.base(['true'], probePolicy(policy), signal)
         return mapConfined(probeResult, skeleton => remember(clampForArgv(skeleton, policy, scope.deniedRoots, scope.primaryRoot, argv)))
@@ -697,7 +961,7 @@ export function createEnhancedSandboxProvider(options: EnhancedSandboxOptions): 
       return mapConfined(baseResult, transform)
     },
     restrictedExecution(policy, deniedRoots, signal, protectedHome) {
-      if (deniedRoots.length === 0) return { argv: ['--'] }
+      if (deniedRoots.length === 0 && options.probeEmptyRestricted !== true) return { argv: ['--'] }
       const probeResult = probe(policy, signal)
       return mapConfined(probeResult, confined => {
         const restricted = restrictProfile(confined, policy, deniedRoots, protectedHome)

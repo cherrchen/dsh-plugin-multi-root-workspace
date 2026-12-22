@@ -484,6 +484,48 @@ function stringList(value: unknown, fallback: readonly string[] | undefined): re
 }
 
 /**
+ * The SSH-compatibility group of the mount decision: exact release
+ * membership, allowlist suffix, required package presence and host platform.
+ * Root production profiles and the remote feature share this pure seam so
+ * absent SSH always fails closed without touching the local compat verdict.
+ */
+export type SshCompatibilityDecision = Readonly<{
+  ok: boolean
+  packagesPresent: boolean
+  suffixOk: boolean
+  releaseSupported: boolean
+  platformOk: boolean
+  missingReasons: readonly RemoteErrorCode[]
+}>
+
+export function evaluateSshCompatibility(
+  settings: Pick<RemoteSettings, 'sshRelease' | 'supportedSshReleases' | 'supportedDshReleases' | 'packages' | 'requiredSshPackages' | 'platform' | 'supportedPlatforms'>,
+): SshCompatibilityDecision {
+  const requiredPackages = stringList(settings.requiredSshPackages, DEFAULT_REQUIRED_SSH_PACKAGES)
+  const packages = stringList(settings.packages, [])
+  const packagesPresent = requiredPackages.length > 0 && requiredPackages.every(entry => packages.includes(entry))
+  const supportedSsh = stringList(settings.supportedSshReleases, [])
+  const supportedDsh = stringList(settings.supportedDshReleases, [])
+  const suffixOk = isSshSupportSuffix(supportedSsh, supportedDsh).ok
+  const releaseSupported = isSshReleaseSupported(settings.sshRelease, supportedSsh)
+  const supportedPlatforms = stringList(settings.supportedPlatforms, DEFAULT_SUPPORTED_PLATFORMS)
+  const platform = typeof settings.platform === 'string' ? settings.platform : undefined
+  const platformOk = platform !== undefined && supportedPlatforms.includes(platform)
+  const missingReasons: RemoteErrorCode[] = []
+  if (!packagesPresent) missingReasons.push('missing-package')
+  if (!suffixOk || !releaseSupported) missingReasons.push('wrong-version')
+  if (!platformOk) missingReasons.push('platform-mismatch')
+  return {
+    ok: packagesPresent && suffixOk && releaseSupported && platformOk,
+    packagesPresent,
+    suffixOk,
+    releaseSupported,
+    platformOk,
+    missingReasons,
+  }
+}
+
+/**
  * Pure mount decision for the remote tools row. Settings are explicit and
  * fail closed: missing/absent means disabled; non-personal or legacy broker
  * fields are rejected before any personal fallback; every failed condition is
@@ -537,22 +579,10 @@ export function evaluateRemoteMount(settings: RemoteSettings | undefined, manife
   }
 
   // SSH compatibility group.
-  const requiredPackages = stringList(settings.requiredSshPackages, DEFAULT_REQUIRED_SSH_PACKAGES)
-  const packages = stringList(settings.packages, [])
-  const packagesPresent = requiredPackages.length > 0 && requiredPackages.every(entry => packages.includes(entry))
-  const supportedSsh = stringList(settings.supportedSshReleases, [])
-  const supportedDsh = stringList(settings.supportedDshReleases, [])
-  const suffixOk = isSshSupportSuffix(supportedSsh, supportedDsh).ok
-  const releaseSupported = isSshReleaseSupported(settings.sshRelease, supportedSsh)
-  const supportedPlatforms = stringList(settings.supportedPlatforms, DEFAULT_SUPPORTED_PLATFORMS)
-  const platform = typeof settings.platform === 'string' ? settings.platform : undefined
-  const platformOk = platform !== undefined && supportedPlatforms.includes(platform)
-  const sshOk = packagesPresent && suffixOk && releaseSupported && platformOk
-  if (!sshOk) {
+  const ssh = evaluateSshCompatibility(settings)
+  if (!ssh.ok) {
     missing.push('ssh-compatibility')
-    if (!packagesPresent) missingReasons.push('missing-package')
-    if (!suffixOk || !releaseSupported) missingReasons.push('wrong-version')
-    if (!platformOk) missingReasons.push('platform-mismatch')
+    missingReasons.push(...ssh.missingReasons)
   }
 
   // Provider brand / precondition group.

@@ -18,6 +18,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type UserConfig } from 'tsdown'
+import { buildMetafilePlugin } from './scripts/lib/build-metafile.mjs'
 
 const PACKAGE_NAME = '@dsh-electron/dsh-plugin-multi-root-workspace'
 
@@ -109,10 +110,12 @@ const normalizeInstalledComments = {
   },
 }
 
+const basePlugins = [workspaceResolver, normalizeInstalledComments]
+
 const hostConfig: UserConfig = {
   name: PACKAGE_NAME,
   alias: workspaceAliases,
-  plugins: [workspaceResolver, normalizeInstalledComments],
+  plugins: [...basePlugins, buildMetafilePlugin('host')],
   entry: {
     'auto-review': 'src/auto-review/entry.ts',
     'auto-review-legacy': 'src/auto-review/legacy/fork.ts',
@@ -159,6 +162,7 @@ const wslBridgeConfig: UserConfig = {
   ...hostConfig,
   name: `${PACKAGE_NAME}/wsl-bridge`,
   entry: { 'wsl-bridge': 'src/remote/initiator/wsl-bridge-entry.ts' },
+  plugins: [...basePlugins, buildMetafilePlugin('wsl-bridge')],
   outputOptions: { codeSplitting: false, comments: false },
 }
 
@@ -166,7 +170,8 @@ const clientConfig: UserConfig = {
   name: `${PACKAGE_NAME}/client`,
   entry: { client: 'src/client/index.ts' },
   tsconfig: 'tsconfig.client.json',
-  plugins: [normalizeInstalledComments],
+  alias: workspaceAliases,
+  plugins: [...basePlugins, buildMetafilePlugin('client')],
   outDir: 'lib',
   format: 'cjs',
   platform: 'browser',

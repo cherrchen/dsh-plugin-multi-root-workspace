@@ -79,6 +79,16 @@ export {
 } from './internal/files-identity.ts'
 
 export {
+  deriveFilesCapabilitySurfaces,
+  filesCapabilityAvailable,
+  filesPreviewDestinationAvailable,
+  filesViewerDestinations,
+  type FilesCapabilityPorts,
+  type FilesCapabilityState,
+  type FilesCapabilitySurfaces,
+} from './internal/files-local.ts'
+
+export {
   LocalFilesEngine,
   type LocalByteContent,
   type LocalEntryKind,

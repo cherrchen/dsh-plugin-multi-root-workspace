@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { WorkspaceFiles, WorkspaceFileRange, WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import type { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { deriveFilesCapabilitySurfaces, filesCapabilityAvailable } from '@dsh-plugin-multi-root-workspace/features/files'
 import { resolve as resolveLexically } from 'node:path'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from './compat.ts'
@@ -17,6 +18,16 @@ import { wrapMethod } from './method-wrapper.ts'
 // `multiRootProviders` is the provider-conflict gate: a foreign `ctx.fs` must
 // not serve additional-root entries this row listed.
 export const inject = ['multiRootCompat', 'multiRootProviders', 'multiRootScope']
+
+/*
+ * Retained boundary: upstream `WorkspaceFiles` remains the wire codec, cap,
+ * error and watch/search authority. This row only routes an authorized call
+ * into that service and keeps the session-header origin (ADR-0012). The
+ * accepted package seam is the Files capability/root-reference vocabulary
+ * (`deriveFilesCapabilitySurfaces` here, `normalizeRootRef` in files-search)
+ * and the plugin's search channel; replacing upstream with `LocalFilesEngine`
+ * would change caps, `workspace-file/*` errors and watch frames.
+ */
 
 export function apply(ctx: Context): void {
   ctx.inject(['workspaceFiles', 'fs'], scope => {
@@ -205,7 +216,8 @@ export function apply(ctx: Context): void {
       // root, and authorized against the published scope before and after the
       // operation. That wrapper, not the endpoint, is the enforcement point.
       const searchMethods = service as unknown as Record<string, SearchMethod>
-      const restoreSearch = typeof searchMethods.search === 'function'
+      const searchCapabilities = deriveFilesCapabilitySurfaces({ search: searchMethods.search })
+      const restoreSearch = filesCapabilityAvailable(searchCapabilities.search)
         ? wrapMethod(searchMethods, 'search', original => async function(
             this: unknown, rawScope: WorkspaceFileScope & { readonly primaryRoot?: string }, request: unknown, signal: AbortSignal,
           ): Promise<unknown> {

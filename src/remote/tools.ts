@@ -6,9 +6,11 @@
 import { join } from 'node:path'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { DEFAULT_REQUIRED_SSH_PACKAGES, evaluateSshCompatibility } from '@dsh-plugin-multi-root-workspace/features/remote'
 import type {} from '../compat.ts'
 import type {} from '../providers.ts'
 import { configValue, volatileField } from '../compat/skills.ts'
+import { SUPPORTED_DSH_RELEASES, SUPPORTED_SSH_RELEASES } from '../compat/dsh-version.ts'
 import { captureSshProfile, inspectSshProfile } from '../compat/ssh-profile.ts'
 import { installRemoteSettings, readRemoteSettingsValue, type RemoteSettingsValue } from '../compat/remote-settings.ts'
 import { mountRemoteTools } from './tools-registration.ts'
@@ -31,6 +33,8 @@ export const Config = z.object({
 
 export const inject = ['multiRootCompat', 'multiRootProviders', 'multiRootRegistry', 'tools', 'sandboxPolicy', 'sessions']
 
+const HOST_SSH_PLATFORMS = ['linux', 'darwin', 'win32'] as const
+
 export function apply(ctx: Context, config: Config = {}): void {
   captureSshProfile(ctx)
   const registry = ctx.multiRootRegistry
@@ -43,7 +47,19 @@ export function apply(ctx: Context, config: Config = {}): void {
   const hasLegacyBroker = configValue(config.team) !== undefined || configValue(config.broker) !== undefined
   const configuredMode = mode === undefined && hasLegacyBroker ? 'legacy-broker' : mode
 
-  const resolveGate = () => inspectSshProfile(ctx).gate
+  const resolveGate = () => {
+    const inspected = inspectSshProfile(ctx)
+    const compatibility = evaluateSshCompatibility({
+      sshRelease: inspected.view.release,
+      supportedSshReleases: SUPPORTED_SSH_RELEASES,
+      supportedDshReleases: SUPPORTED_DSH_RELEASES,
+      packages: inspected.view.packages.filter(entry => entry.state === 'installed').map(entry => entry.name),
+      requiredSshPackages: DEFAULT_REQUIRED_SSH_PACKAGES,
+      platform: process.platform,
+      supportedPlatforms: HOST_SSH_PLATFORMS,
+    })
+    return compatibility.ok ? inspected.gate : undefined
+  }
   const mount = (
     scope: Context, gate: NonNullable<ReturnType<typeof resolveGate>>,
     initiator: typeof registry.remoteInitiator, windowsRuntime: SshInitiatorRuntime | undefined,
@@ -90,6 +106,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     const current = configValue(settings.read()) as RemoteSettingsValue | undefined
     const enabled = readRemoteSettingsValue(current, configuredMode, message => ctx.logger.warn(message))
     if (enabled) {
+      const gate = resolveGate()
+      if (gate === undefined) {
+        // Absent or incompatible SSH fails closed: never start the remote
+        // control plane or mount tools, and leave the local verdict untouched.
+        try {
+          await unmount(child)
+        } finally {
+          if (!closed) await registry.configureRemote({ enabled: false, mode: 'personal' })
+        }
+        return
+      }
       await registry.configureRemote({ enabled: true, mode: 'personal' })
       if (closed) return
       if (!registry.remoteEnabled) { await unmount(child); return }
@@ -101,8 +128,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const initiator = registry.remoteInitiator
       const runtime = currentWindowsRuntime()
       if (process.platform === 'win32' ? runtime === undefined : initiator !== undefined) return
-      const gate = resolveGate()
-      if (gate !== undefined) child = { initiator, runtime, fiber: ctx.plugin(scope => mount(scope, gate, initiator, runtime)).ctx.fiber }
+      child = { initiator, runtime, fiber: ctx.plugin(scope => mount(scope, gate, initiator, runtime)).ctx.fiber }
       return
     }
     try {

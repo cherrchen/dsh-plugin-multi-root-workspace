@@ -4,7 +4,8 @@ import { AUTO_REVIEW_IMPLEMENTATIONS, requireAutoReviewBaseline, requireAutoRevi
 import { assertForkPackages } from '../compat/auto-review-packages.ts'
 import { AutoReviewTakeover } from '../compat/auto-review-loader.ts'
 import MultiRootReviewContext from '../review-context.ts'
-import { createAutoReviewFeature, type AutoReviewSettings } from '@dsh-plugin-multi-root-workspace/features/review'
+import type { AutoReviewSettings } from '@dsh-plugin-multi-root-workspace/features/review'
+import { getProductionRuntime } from '../production/runtime.ts'
 
 export const name = 'multi-root-auto-review'
 export const inject = ['loader', 'multiRootCompat', 'multiRootProviders', 'multiRootScope', 'multiRootRegistry', 'multiRootInstructions', 'sandboxPolicy', 'workingDirectory', 'fs', 'approval', 'llm', 'permissionPresets', 'sessions', 'tools']
@@ -47,12 +48,17 @@ export async function apply(ctx: Context): Promise<void> {
   const baseline = requireAutoReviewBaseline(release)
   assertForkPackages(release)
   // The production Loader entry routes baseline selection, fork-gate approval
-  // and the loaded implementation through the shared S6-5 feature state
-  // machine instead of keeping a second decision path in the root plugin.
+  // and the loaded implementation through the shared distribution runtime
+  // instead of keeping a second feature/decision path in the root plugin.
+  const runtimeResult = await getProductionRuntime(ctx)
+  if (!runtimeResult.ok) {
+    throw new Error(
+      `multi-root Auto Review: the production feature runtime is unavailable (${runtimeResult.error.code}: ${runtimeResult.error.message})`,
+    )
+  }
+  const feature = runtimeResult.value.composition.review
   let loadedFork: Plugin.Object | undefined
-  const feature = createAutoReviewFeature({
-    release,
-    settings: ENABLED_SETTINGS,
+  const releaseHooks = runtimeResult.value.setAutoReviewHooks({
     loader: {
       loadImplementation: async selected => {
         const loaded = await loadImplementation(selected)
@@ -74,6 +80,7 @@ export async function apply(ctx: Context): Promise<void> {
     // parallel; yielding moves them into this effect's ordered cleanup.
     yield takeover.stopHook
     yield () => takeover.close()
+    yield () => releaseHooks()
     let context: Fiber | undefined
     let reviewer: Fiber | undefined
     const setup = (async () => {
@@ -107,6 +114,7 @@ export async function apply(ctx: Context): Promise<void> {
       await context?.dispose()
       await context?.await()
       await feature.close()
+      releaseHooks()
     })
     await setup
     if (context !== undefined) yield context.dispose

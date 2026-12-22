@@ -239,6 +239,70 @@ export function createInitialOpsSettingsState(input: OpsSettingsInput): OpsCompa
 
 export type OpsProtectionToken = Readonly<{ id: string; generation: number }>
 
+/**
+ * Pure OPS execution protection ledger. The root scope owns one instance per
+ * service and the process fence claims/enters/leaves it around guarded
+ * execution; this implementation holds no Registry, Authority or grant state.
+ */
+export interface OpsProtectionState {
+  owner: object | undefined
+  entered: number
+  readonly drainWaiters: Set<() => void>
+}
+
+export function createOpsProtectionState(): OpsProtectionState {
+  return { owner: undefined, entered: 0, drainWaiters: new Set() }
+}
+
+export function claimOpsProtection(state: OpsProtectionState): object {
+  const owner = {}
+  state.owner = owner
+  return owner
+}
+
+export function revokeOpsProtection(state: OpsProtectionState, token: object): void {
+  if (state.owner === token) state.owner = undefined
+}
+
+export function opsProtectionReady(state: OpsProtectionState): boolean {
+  return state.owner !== undefined
+}
+
+export function assertOpsProtectionReady(state: OpsProtectionState): void {
+  if (state.owner === undefined) {
+    throw new Error('multi-root workspace: the OPS execution protection is not installed on this scope')
+  }
+}
+
+export function assertOpsProtectionOwner(state: OpsProtectionState, token: object): void {
+  if (state.owner !== token) {
+    throw new Error('multi-root workspace: the OPS execution protection generation was replaced during dispatch')
+  }
+}
+
+export function enterOpsProtection(state: OpsProtectionState): object {
+  if (state.owner === undefined) {
+    throw new Error('multi-root workspace: the OPS execution protection is not installed on this scope')
+  }
+  state.entered += 1
+  return state.owner
+}
+
+export function leaveOpsProtection(state: OpsProtectionState): void {
+  state.entered -= 1
+  if (state.entered === 0) {
+    for (const resolve of state.drainWaiters) resolve()
+    state.drainWaiters.clear()
+  }
+}
+
+export async function drainOpsProtection(state: OpsProtectionState): Promise<void> {
+  if (state.entered === 0) return
+  const { promise, resolve } = Promise.withResolvers<void>()
+  state.drainWaiters.add(resolve)
+  await promise
+}
+
 export type OpsGuardInput = Readonly<{
   trustedDispatch?: unknown
   operation?: string
@@ -654,10 +718,6 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
       return deny(OPS_ERROR_CODES.denyBoundary, `the OPS call is refused in ${mode} because the scope has a deny boundary`, token?.id)
     }
 
-    if (hasBackgroundOrMaintenance(input)) {
-      return deny(OPS_ERROR_CODES.capabilityUnproven, 'background or maintenance OPS execution is not enabled by this conservative subset', token?.id)
-    }
-
     if (mode === 'danger-full-access' && (deniedBoundary || capBoundary)) {
       if (input.capabilityProven === false || isUnknownCapability(input)) {
         return deny(OPS_ERROR_CODES.capabilityUnproven, 'the OPS capability cannot be proven for this Full-access boundary', token?.id)
@@ -668,6 +728,10 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
       if (input.capabilityProven !== true) {
         return deny(OPS_ERROR_CODES.capabilityUnproven, 'the OPS capability cannot be proven for this Full-access boundary', token?.id)
       }
+    }
+
+    if (hasBackgroundOrMaintenance(input)) {
+      return deny(OPS_ERROR_CODES.capabilityUnproven, 'background or maintenance OPS execution is not enabled by this conservative subset', token?.id)
     }
 
     if (input.capabilityProven === false || ((deniedBoundary || capBoundary) && isUnknownCapability(input))) {

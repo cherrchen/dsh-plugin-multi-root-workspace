@@ -139,6 +139,8 @@ export type FeatureFilesOptions = Readonly<{
 }>
 
 export type FeatureContextOptions = Readonly<{
+  /** Optional process-shared ContextFeature constructed over the live root gate. */
+  prebuilt?: ContextFeature
   fs?: import('@dsh-plugin-multi-root-workspace/features/context').ContextFsPort
   dshHome?: string
   maxBytes?: number | (() => number)
@@ -188,6 +190,8 @@ export type FeatureOpsOptions = Readonly<{
   settingsAvailable?: boolean
   newId?: () => string
   newToken?: () => unknown
+  /** Optional process-shared OpsFeature constructed over the live root gate. */
+  prebuilt?: OpsFeature
 }>
 
 export type FeatureRemoteOptions = Readonly<{
@@ -473,6 +477,8 @@ export async function createFeatureComposition(
     })
   }
 
+  const prebuiltOps = options.ops?.prebuilt
+  const ownsOpsFeature = prebuiltOps === undefined
   let opsFeature: OpsFeature | undefined
   const gate = createManagedFeatureGate({
     host: options.host,
@@ -490,7 +496,7 @@ export async function createFeatureComposition(
   const opsOptions = options.ops ?? {}
   const opsRelease = opsOptions.release ?? release
   const opsSettingsAvailable = opsOptions.settingsAvailable ?? opsCompatibilityRelease(opsRelease)
-  opsFeature = createOpsCompatibilityFeature({
+  opsFeature = prebuiltOps ?? createOpsCompatibilityFeature({
     gate,
     ...(opsRelease === undefined ? {} : { release: opsRelease }),
     settingsAvailable: opsSettingsAvailable,
@@ -505,7 +511,9 @@ export async function createFeatureComposition(
     return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 1_048_576 ? raw : 65_536
   }
   const explicitContextBudget = options.context?.maxInstructionBytes !== undefined || options.context?.maxBytes !== undefined
-  const context = createContextFeature({
+  const prebuiltContext = options.context?.prebuilt
+  const ownsContextFeature = prebuiltContext === undefined
+  const context = prebuiltContext ?? createContextFeature({
     gate,
     fs: contextFs,
     platform,
@@ -945,13 +953,17 @@ export async function createFeatureComposition(
     try { await filesBridge.dispose() } catch { /* fixed cleanup */ }
     try { await worktrees.dispose() } catch { /* fixed cleanup */ }
     try { await review.close() } catch { /* fixed cleanup */ }
-    try { opsFeature?.close() } catch { /* fixed cleanup */ }
+    if (ownsOpsFeature) {
+      try { opsFeature?.close() } catch { /* fixed cleanup */ }
+    }
     try { await remoteFeature.dispose() } catch { /* fixed cleanup */ }
     try { await windowsInitiator?.dispose() } catch { /* fixed cleanup */ }
     try { await windowsDeploymentStore?.dispose() } catch { /* fixed cleanup */ }
     try { skills.dispose() } catch { /* fixed cleanup */ }
     try { lsp.dispose() } catch { /* fixed cleanup */ }
-    try { context.dispose() } catch { /* fixed cleanup */ }
+    if (ownsContextFeature) {
+      try { context.dispose() } catch { /* fixed cleanup */ }
+    }
     try { await (remoteStore as RemoteSettingsStore & { dispose?(): Promise<void> }).dispose?.() } catch { /* fixed cleanup */ }
     try { await openSsh.dispose() } catch { /* fixed cleanup */ }
   }

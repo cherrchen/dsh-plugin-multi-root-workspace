@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { configDefaults, defineConfig } from 'vitest/config'
 import ubuntuOnly from './scripts/ci/ubuntu-only.json' with { type: 'json' }
 import { AUTO_REVIEW_BASELINES, AUTO_REVIEW_CONTRACT_DATA } from './scripts/lib/auto-review-development.mjs'
+import { coverageExclusions } from './scripts/lib/coverage-denominator.mjs'
 import { COVERAGE_THRESHOLDS } from './scripts/lib/coverage-thresholds.mjs'
 import { resolveResourcePolicy, workersForGroup } from './scripts/lib/resource-policy.mjs'
 import { resolveTestGroup } from './scripts/lib/test-groups.mjs'
@@ -21,11 +22,9 @@ const autoReviewExclude = [
 ]
 // The lane collects and executes only its own Auto Review generation, so the
 // other generation would always report zero and must not count against the
-// threshold. Both stay in the tree for the published artifact.
-const autoReviewCoverageExclude = [
-  ...(activeBaseline === '0.2.1' ? [] : ['src/auto-review/legacy/**']),
-  ...(activeBaseline === '0.2.2' ? [] : ['src/auto-review/current/**']),
-]
+// threshold. Both stay in the tree for the published artifact; the shared
+// denominator policy owns every static coverage exclusion.
+const coveragePolicy = coverageExclusions(pin)
 
 const policy = resolveResourcePolicy()
 const activeGroup = resolveTestGroup(process.env.DSH_TEST_GROUP)
@@ -95,21 +94,7 @@ export default defineConfig({
       reportOnFailure: true,
       include: ['src/**/*.ts', 'src/**/*.tsx', 'packages/*/src/**/*.{ts,tsx}'],
       all: true,
-      exclude: [
-        // Type-only surfaces.
-        'src/**/*.d.ts',
-        // Verbatim upstream reviewer sources (vendored, not this plugin's code).
-        'src/auto-review/legacy/upstream.ts',
-        'src/auto-review/current/upstream.ts',
-        ...autoReviewCoverageExclude,
-        // Standalone process entries: they run in their own Node process, so
-        // the Vitest process cannot observe their execution. Their behavior is
-        // covered by the built-artifact e2e/smoke gates. `windows-deny.ts` is
-        // part of the runner process's implementation.
-        'src/windows-runner.ts',
-        'src/windows-deny.ts',
-        'src/remote/broker/main.ts',
-      ],
+      exclude: coveragePolicy.patterns,
       thresholds: rawCoverage ? {} : COVERAGE_THRESHOLDS,
     },
   },

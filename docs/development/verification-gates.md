@@ -25,7 +25,8 @@ date: 2026-12-08
 
 ```sh
 pnpm test                 # 四个 Node 分组，默认 2 workers，重分组串行
-pnpm test:coverage        # 分组 Istanbul JSON → 有界合并 → 全局门禁 → 报告
+pnpm test:coverage        # 分组 Istanbul JSON → 有界合并 → 全局门禁 → 分母审计 → 报告
+pnpm coverage:denominator # 独立复核合并覆盖率与全部生产文件分母及静态排除
 pnpm test:browser         # 两个真实 Chromium 套件（不进入 Node 覆盖率）
 pnpm measure:resources -- --scenario coverage   # 重复资源测量
 pnpm imports:check        # 源码依赖图：解析、运行时环、静态 SSH、optional peer 隔离
@@ -44,6 +45,7 @@ pnpm acceptance:migration # 签认 Git 树历史路径与双向入口迁移映�
 pnpm acceptance:stage-exit --stage "$CANDIDATE_STAGE"  # 候选阶段显式退出：校验到期映射并实际执行 shared-logic 与 runtime 义务
 pnpm acceptance:matrix  # 精确版本/能力/Host/平台/制品/模式/后端适用交集
 DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
+pnpm coverage:denominator # 独立复核合并覆盖率分母与静态排除（默认 coverage/coverage-final.json）
 ```
 
 职责边界：`pnpm verify:all` 是单机完整行为链，不含覆盖率阈值、两个浏览器套件、`compat:check` 或逐版本矩阵；`pnpm test:coverage` 只测量完整套件上的覆盖率；CI `gate` 才是合并/发布的完整验收。三者不能互相替代，发布判断以同一提交的 CI `gate` 成功记录为准。
@@ -80,7 +82,7 @@ CI：
 
 ## 检查与预期结果
 
-- `pnpm test:coverage` 的四个分组全部通过后合并并退出 0，打印合并后的全局与分组的覆盖率摘要；低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。
+- `pnpm test:coverage` 的四个分组全部通过后合并并退出 0，打印合并后的全局与分组的覆盖率摘要；低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。合并门禁通过后同时执行 `coverage:denominator`：将 `analyzeCoverageMap()` 的 424 个生产文件与合并后的 Istanbul 路径对账，要求 417 个 required 文件全部入分母（含 zero-hit）、7 个静态排除（独立 runner、vendored upstream、当前 pin 非活跃 Auto Review 代际）均指真实生产文件，并拒绝额外记录、过期排除或任何非空临时豁免；`vitest.config.ts` 与审计共用 `scripts/lib/coverage-denominator.mjs`。
 - `pnpm imports:check` 输出源文件数、可达模块数与已知运行时环；出现新的运行时环、未解析相对导入、Host barrel 静态 optional peer（含子路径）、runner 非 Node builtin 静态导入（`isBuiltin`，裸名与 `node:` 均识别）或浏览器 Node builtin 静态导入时退出 1。
 - `pnpm test:agent` 退出码与 Vitest 一致；成功时只打印退出码、files/tests、duration、跳过原因与日志路径，失败时额外打印 `Failed Tests` 块（最多 160 行），完整输出在 `.test-logs/`。
 - `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 各退出 0；前者覆盖面板对话框布局与滚动，后者覆盖远端根菜单、远端树绘制、展开 RPC 与 withheld 行禁用态。
@@ -88,7 +90,10 @@ CI：
 - `acceptance:check` 校验 `scripts/acceptance/` 的冻结分母、228 条义务 owner 覆盖、64 条 RETAIN INV / 15 条分域 AC / 6 条工程 INV 展开、能力与合同引用、适用性单值约束、认证目标与用例的 Host、平台、版本、制品匹配及模式交集、认证目标覆盖与两份追踪投影的新鲜度；任一失败退出 1 并点名 ID。`--shard <5F-X>` 只校验单个工作包。`--write-trace` 和 `--render-trace` 只接受通过登记校验的全量输入。设计登记始终保留 `pending`。Stage 6 的独立运行记录与迁包追踪见[验收模型](../plans/active/2026-12-14-stage-5f-acceptance-model.md#4-证据合同)。
 - `pnpm acceptance:migration` 是日常回归门禁：只校验最近已验收阶段（当前 S6-5），输出 `mode=daily-regression`、`current=S6-6` 与 `candidate-stage-exit=NOT_RUN`，并拒绝 `--stage`，不得用于宣告当前阶段完成。候选阶段退出必须显式运行 `pnpm acceptance:stage-exit --stage <S6-x>`：目标必须等于 `stage-6.json` 的 `current`，先校验迁移/阶段退出，再分别实际执行 `dueAssertions`（仅 `shared-logic` 范围）与 `runtimeObligations`（真实 SQLite/进程/IPC/平台测试），并核对每个新增入口的测试名由到期断言或运行义务覆盖。该检查只读，不写运行登记、不生成 `SUPPORTED` 或认证；shared-logic 通过不得升级为 Authority/IPC/平台运行证据。运行证据登记必须声明 `verificationClass`；`acceptedCases`、`coveredCases` 与组合覆盖只统计非 `shared-logic` 的 accepted 运行，共享逻辑单列。详见[工程基础参考](../reference/stage-6-engineering-foundation.md)。
 - 本地 `verify:all` 依次执行 `acceptance:check`、`acceptance:test`、`acceptance:evidence`、`acceptance:migration`、`acceptance:matrix`、`coverage:check`、`workspace:check` 与 `workspace:build`。`acceptance:test` 以复制登记并注入单一缺陷的方式验证门禁会拒绝：删义务/删用例、篡改分母、悬空引用、缺失路径、跨轴推断、缺证据类别、deny 无 effect、target_status 非 pending、投影过期。Stage 6 的独立运行记录、历史树和精确矩阵规则见[工程基础参考](../reference/stage-6-engineering-foundation.md)，不得把静态检查写成运行认证。
-- `pack:check` 在打包产物上复查静态 SSH/optional peer 隔离与 chunk 完整性。
+- `pack:check` 在打包产物上复查静态 SSH/optional peer 隔离与 chunk 完整性；`check:production-isolation` 进一步核对真实 packed 成员、可达图、隐藏 hook/条件导出、环境读取白名单、动态目标与三面 metafile 的生产/测试图隔离；`smoke:packed:dual:behavior` 与 `verify:packed:lifecycle` 在两份真实 tgz 上分别完成行为 battery 和真实安装/升级/回滚/卸载/重装/失败恢复/残留验证。
+- `certification:certify` 在干净 worktree 上对精确目标执行真实 packed 安装/运行时/Host 探测并逐用例封存记录；dirty 树、提交/tree/制品/tarball SHA-256/字节数/运行时身份不匹配或跨身份记录均拒绝。`certification:run --lane artifact|status|lanes` 分别运行双制品检查、状态报告或 `scripts/certification/lanes.json` 的 19 条精确目标车道；缺少真实前置条件时诚实输出 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，不得外推为 PASS。`certification:check` 核验 19 个目标与 559 个要求槽位覆盖并默认诚实报告 0/19、0/559；`--require-certified` 仅在完整认证时成功。
+- `capabilities:generate` / `capabilities:check` 只从绑定当前 commit/tree 与当前双制品 manifest 的封存 PASS 记录派生上下文/证据，运行 schema/completeness/evidence/condition/consistency/regression 六关并保持四判定；无真实证据时 `capabilities:generate --allow-not-run` 诚实生成 0 SUPPORTED / 55 UNVERIFIED 目录，`capabilities:check` 预期失败。TUI `SOURCE_MAPPING_UNVERIFIED` 上下文永不生成 `SUPPORTED`/`CONDITIONAL`。
+- `certification:gate`（`scripts/check-formal-certification.mjs`）是严格只读正式门禁：要求干净提交/树、当前双制品 manifest、19/19 精确目标认证、能力六关全部通过且证据链接可回溯到封存记录；dirty 树、缺失 manifest、部分目标认证、伪造来源或已知 `UNSUPPORTED` 被无证据提升均失败。CI `s66` 证据由 `scripts/ci/verify-s66-evidence.mjs` 校验：要求三平台同提交、必需 artifact 报告通过、认证车道/覆盖/能力/正式门禁报告诚实一致，仅允许带真实封存记录引用的部分认证目标，拒绝伪造 `certification=true`、跨提交/缺失/过期证据或能力门禁失败时的 `SUPPORTED` 声明。
 
 ## 失败处理
 

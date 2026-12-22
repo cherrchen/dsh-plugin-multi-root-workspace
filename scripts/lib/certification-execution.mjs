@@ -1,0 +1,1418 @@
+/**
+ * Shared S6-6 certification execution framework.
+ *
+ * Resolves one exact target and its frozen requirement slots, validates the
+ * dual production artifacts and exact Host runtime, then drives the Host
+ * driver for every required case/version/mode/artifact/backend combination.
+ * Only real executed PASS/FAIL cases on a clean Git tree are sealed through
+ * `persistCertificationRecord`; preflight-blocked and unexecuted slots never
+ * produce records. Nothing here grants an exemption for dirty trees or
+ * version mismatches.
+ *
+ * @module scripts/lib/certification-execution
+ */
+
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { arch as osArch, release as osRelease, tmpdir, type as osType } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { CERTIFICATION_ARTIFACTS } from '../../packages/distribution/src/internal/certification.ts'
+import {
+  checkCertificationRegistry,
+  gitIdentity,
+  manifestProvenanceIssue,
+  persistCertificationRecord,
+  readDualArtifactManifest,
+  readTargets,
+} from './certification.mjs'
+import { buildCertificationRequirements } from './certification-requirements.mjs'
+import { resolveResourcePolicy } from './resource-policy.mjs'
+import { runCommand, terminateGroup } from './spawn-child.mjs'
+import { openTarGz } from './tar.mjs'
+
+export const CERTIFICATION_EXECUTION_SCHEMA = 1
+export const CERTIFICATION_DRIVER_HOSTS = Object.freeze(['web', 'desktop', 'tui', 'cli'])
+const DEFAULT_EVENT_OUTPUT_BYTES = 4096
+const SENSITIVE_KEY = /^(?:authorization|cookie|set-cookie|token|authtoken|access_token|api_key|apikey|password|secret|session_token|refresh_token|client_secret)$/iu
+const QUERY_SECRET = /([?&](?:token|authToken|access_token|api_key|apikey|key|secret|password|code)=)([^&#\s"'<>]+)/giu
+
+/** Normalize a version token to the exact release spelling used by records. */
+export function normalizeVersion(value) {
+  if (typeof value !== 'string') return ''
+  let token = value.trim()
+  if (token === 'support-matrix') return token
+  while (token.startsWith('tui:')) token = token.slice(4)
+  if (token.startsWith('tui-')) return token.slice(4)
+  if (token.startsWith('dsh-')) return token.slice(4)
+  return token
+}
+
+/** Canonical requirement/context version: stripped DSH, `tui-` prefixed TUI. */
+export function canonicalTargetVersion(target, value) {
+  if (value === undefined || value === null || value === '') {
+    if (target?.dshVersion === 'support-matrix') return undefined
+    const normalized = normalizeVersion(target?.dshVersion)
+    return typeof target?.dshVersion === 'string' && target.dshVersion.startsWith('tui-') ? `tui-${normalized}` : normalized
+  }
+  const normalized = normalizeVersion(String(value))
+  if (normalized === '') return ''
+  if (normalized === 'support-matrix') return normalized
+  return typeof target?.dshVersion === 'string' && target.dshVersion.startsWith('tui-') ? `tui-${normalized}` : normalized
+}
+
+/** Redact secret-bearing values from one string. */
+export function redactText(input, env = process.env) {
+  if (input === undefined || input === null) return ''
+  let text = String(input)
+  if (env !== undefined && env !== null) {
+    for (const key of ['DEEPSEEK_API_KEY', 'DSH_CERT_TOKEN', 'DSH_TOKEN', 'DSH_WEB_TOKEN']) {
+      const value = env[key]
+      if (typeof value === 'string' && value.length >= 6) text = text.split(value).join('[REDACTED]')
+    }
+  }
+  text = text.replace(QUERY_SECRET, '$1[REDACTED]')
+  text = text.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+=*/giu, '$1[REDACTED]')
+  text = text.replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/gu, '[REDACTED]')
+  text = text.replace(/((?:cookie|set-cookie|authorization)\s*[:=]\s*)([^\r\n]+)/giu, '$1[REDACTED]')
+  return text
+}
+
+/** Redact a URL while preserving its scheme, authority and path. */
+export function redactUrl(value) {
+  if (typeof value !== 'string') return redactText(value)
+  try {
+    const url = new URL(value)
+    for (const key of [...url.searchParams.keys()]) {
+      if (SENSITIVE_KEY.test(key) || /token|key|secret|auth/iu.test(key)) url.searchParams.set(key, '[REDACTED]')
+    }
+    if (url.username !== '') url.username = '[REDACTED]'
+    if (url.password !== '') url.password = '[REDACTED]'
+    return url.href
+  } catch {
+    return redactText(value)
+  }
+}
+
+/** Recursively redact an event/check/observation value into JSON-safe data. */
+export function redactValue(value, env = process.env, depth = 0) {
+  if (depth > 16) return '[truncated]'
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string') return redactText(value, env)
+  if (typeof value === 'number' || typeof value === 'boolean') return value
+  if (Array.isArray(value)) return value.map(item => redactValue(item, env, depth + 1))
+  if (typeof value === 'object') {
+    const out = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (SENSITIVE_KEY.test(key)) out[key] = '[REDACTED]'
+      else out[key] = redactValue(item, env, depth + 1)
+    }
+    return out
+  }
+  return redactText(String(value), env)
+}
+
+export function boundedText(value, maxBytes = DEFAULT_EVENT_OUTPUT_BYTES, env = process.env) {
+  const text = redactText(typeof value === 'string' ? value : JSON.stringify(value ?? ''), env)
+  if (Buffer.byteLength(text) <= maxBytes) return text
+  return text.slice(0, maxBytes)
+}
+
+function sha256Text(value) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function ensureObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+}
+
+function parseArgs(args) {
+  const options = {
+    targetId: null,
+    allRequired: false,
+    json: false,
+    preflightOnly: false,
+    caseId: null,
+    artifact: null,
+    mode: null,
+    version: null,
+    help: false,
+  }
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    const next = () => {
+      const value = args[++index]
+      if (value === undefined || value === '') throw new Error(`${arg} requires a value`)
+      return value
+    }
+    if (arg === '--target') options.targetId = next()
+    else if (arg === '--all-required') options.allRequired = true
+    else if (arg === '--json') options.json = true
+    else if (arg === '--preflight-only') options.preflightOnly = true
+    else if (arg === '--case') options.caseId = next()
+    else if (arg === '--artifact') options.artifact = next()
+    else if (arg === '--mode') options.mode = next()
+    else if (arg === '--version') options.version = next()
+    else if (arg === '--help') options.help = true
+    else throw new Error(`unknown argument: ${arg}`)
+  }
+  return options
+}
+
+export { parseArgs as parseCertifyArgs }
+
+export function certifyUsage() {
+  return 'usage: node scripts/certify-host.mjs --target <id> [--all-required] [--json] [--preflight-only] [--case ID] [--artifact NAME] [--mode M] [--version V] [--help]'
+}
+
+/** Run a finite child command with bounded output and supervised teardown. */
+export async function runBounded(command, args, options = {}) {
+  const policy = resolveResourcePolicy(options.env)
+  const maxBytes = options.maxBytes ?? policy.maxLogBytes
+  const started = Date.now()
+  const controller = new AbortController()
+  let stdout = ''
+  let stderr = ''
+  let bytes = 0
+  let overflow = false
+  let result
+  try {
+    result = await runCommand(command, args, {
+      cwd: options.cwd,
+      env: options.env ?? { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeoutMs: options.timeoutMs ?? policy.timeoutMs,
+      cleanup: options.cleanup ?? true,
+      signal: controller.signal,
+      onSpawn(child) {
+        for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
+          if (stream === null) continue
+          stream.setEncoding('utf8')
+          stream.on('data', chunk => {
+            bytes += Buffer.byteLength(chunk)
+            if (bytes > maxBytes) {
+              overflow = true
+              controller.abort(new Error('bounded output exceeded'))
+              return
+            }
+            if (key === 'stdout') stdout += chunk
+            else stderr += chunk
+          })
+        }
+        options.onSpawn?.(child)
+      },
+    })
+  } catch (error) {
+    result = { code: 1, signal: null, error }
+  }
+  const seconds = Math.round((Date.now() - started) / 100) / 10
+  if (overflow) {
+    stdout = stdout.slice(0, 65536)
+    stderr = stderr.slice(0, 65536)
+  }
+  return {
+    command: [command, ...args].join(' '),
+    code: overflow ? 1 : result.code,
+    signal: result.signal ?? null,
+    timedOut: /timed out/iu.test(String(result.error?.message ?? '')),
+    overflow,
+    error: result.error instanceof Error ? result.error.message : result.error === undefined ? undefined : String(result.error),
+    seconds,
+    stdout,
+    stderr,
+    stdoutBytes: Buffer.byteLength(stdout),
+    stderrBytes: Buffer.byteLength(stderr),
+    stdoutSha256: sha256Text(stdout),
+    stderrSha256: sha256Text(stderr),
+    stdoutTail: stdout.slice(-4000),
+    stderrTail: stderr.slice(-4000),
+  }
+}
+
+/**
+ * Start one long-lived Host process under bounded output capture and a
+ * supervised process group. The caller must await `stop()` in a finally block.
+ */
+export function startSupervisedProcess(command, args, options = {}) {
+  const policy = resolveResourcePolicy(options.env)
+  const maxBytes = options.maxBytes ?? Math.min(policy.maxLogBytes, 16 * 1024 * 1024)
+  let stdout = ''
+  let stderr = ''
+  let bytes = 0
+  let overflow = false
+  let exitInfo
+  const child = spawn(command, args, {
+    cwd: options.cwd,
+    env: options.env ?? { ...process.env },
+    stdio: [options.stdin === 'pipe' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  })
+  for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
+    if (stream === null || stream === undefined) continue
+    stream.setEncoding('utf8')
+    stream.on('data', chunk => {
+      bytes += Buffer.byteLength(chunk)
+      if (bytes > maxBytes) {
+        overflow = true
+        try { child.kill('SIGTERM') } catch { /* best effort */ }
+        return
+      }
+      if (key === 'stdout') stdout += chunk
+      else stderr += chunk
+      options.onOutput?.(key, chunk)
+    })
+  }
+  const exited = new Promise(resolveExit => {
+    child.once('error', error => {
+      exitInfo = { code: 1, signal: null, error: error instanceof Error ? error.message : String(error) }
+      resolveExit(exitInfo)
+    })
+    child.once('close', (code, signal) => {
+      exitInfo = { code: code ?? 1, signal }
+      resolveExit(exitInfo)
+    })
+  })
+  let stopped = false
+  return {
+    child,
+    pid: child.pid,
+    stdin: child.stdin,
+    stdout: () => stdout,
+    stderr: () => stderr,
+    overflow: () => overflow,
+    exitInfo: () => exitInfo,
+    exited,
+    async stop() {
+      if (stopped) return { ok: true, ...exitInfo }
+      stopped = true
+      if (child.pid === undefined) {
+        const result = await Promise.race([exited, new Promise(resolveSleep => setTimeout(() => resolveSleep({ code: 1, signal: null }), 1000))])
+        return { ok: true, ...result }
+      }
+      if (process.platform === 'win32') {
+        try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { try { child.kill() } catch { /* best effort */ } }
+      } else if (exitInfo === undefined) {
+        try {
+          await terminateGroup(child.pid, policy.cleanupGraceMs)
+        } catch {
+          try { child.kill('SIGKILL') } catch { /* best effort */ }
+        }
+      }
+      let result = exitInfo
+      if (result === undefined) {
+        result = await Promise.race([
+          exited,
+          new Promise(resolveSleep => setTimeout(() => resolveSleep({ code: 1, signal: null, timeout: true }), 5000)),
+        ])
+      }
+      const alive = result.timeout === true
+      return { ok: !alive, ...result }
+    },
+  }
+}
+
+/** Read the packed package identity from a tarball's package.json. */
+export async function inspectTarballIdentity(tarball) {
+  const reader = await openTarGz(tarball)
+  const manifestPath = reader.has('package/package.json')
+    ? 'package/package.json'
+    : reader.has('package.json') ? 'package.json' : undefined
+  if (manifestPath === undefined) throw new Error(`tarball ${tarball} has no package.json`)
+  const content = await reader.read(manifestPath, { maxBytes: 1024 * 1024 })
+  let parsed
+  try {
+    parsed = JSON.parse(content.toString('utf8'))
+  } catch (error) {
+    throw new Error(`tarball ${manifestPath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const identity = ensureObject(parsed)
+  if (identity === undefined) throw new Error('tarball package.json must be an object')
+  if (typeof identity.name !== 'string' || identity.name === '') throw new Error('tarball package.json has no name')
+  if (typeof identity.version !== 'string' || identity.version === '') throw new Error('tarball package.json has no version')
+  return { name: identity.name, version: identity.version }
+}
+
+/** Validate one complete artifact against the dual manifest, disk and tarball identity. */
+export async function validateArtifact({ root, manifest, artifactName }) {
+  if (!CERTIFICATION_ARTIFACTS.includes(artifactName)) throw new Error(`unknown certification artifact ${JSON.stringify(artifactName)}`)
+  if (manifest === undefined || manifest === null) throw new Error('dual artifact manifest is missing')
+  if (!Array.isArray(manifest.artifacts)) throw new Error('dual artifact manifest has no artifacts array')
+  const entry = manifest.artifacts.find(item => item?.name === artifactName)
+  if (entry === undefined) throw new Error(`dual artifact manifest is missing ${artifactName}`)
+  if (typeof entry.version !== 'string' || entry.version.trim() === '' || entry.version === 'undefined') {
+    throw new Error(`${artifactName} manifest has no exact package version`)
+  }
+  if (typeof entry.tarball !== 'string' || entry.tarball === '') throw new Error(`${artifactName} manifest has no tarball path`)
+  if (!existsSync(entry.tarball) || !statSync(entry.tarball).isFile()) throw new Error(`${artifactName} tarball is missing: ${entry.tarball}`)
+  const actualSha = createHash('sha256').update(readFileSync(entry.tarball)).digest('hex')
+  if (actualSha !== entry.tarballSha256) {
+    throw new Error(`${artifactName} tarball sha256 mismatch: registry=${entry.tarballSha256} actual=${actualSha}`)
+  }
+  const actualBytes = statSync(entry.tarball).size
+  if (actualBytes !== entry.bytes) {
+    throw new Error(`${artifactName} tarball byte size mismatch: manifest=${entry.bytes} actual=${actualBytes}`)
+  }
+  const internal = await inspectTarballIdentity(entry.tarball)
+  if (internal.name !== artifactName) {
+    throw new Error(`${artifactName} tarball declares package name ${JSON.stringify(internal.name)}`)
+  }
+  if (internal.version !== entry.version) {
+    throw new Error(`${artifactName} tarball declares version ${JSON.stringify(internal.version)}; manifest=${JSON.stringify(entry.version)}`)
+  }
+  if (manifest.provenance !== undefined && manifest.provenance !== null) {
+    const issue = manifestProvenanceIssue(manifest, gitIdentity(root))
+    if (issue !== undefined) throw new Error(`${artifactName} ${issue}`)
+  }
+  const rootManifest = join(root, 'package.json')
+  if (existsSync(rootManifest)) {
+    try {
+      const pkg = JSON.parse(readFileSync(rootManifest, 'utf8'))
+      if (typeof pkg?.version === 'string' && pkg.version !== entry.version) {
+        throw new Error(`${artifactName} version ${entry.version} differs from repository package version ${pkg.version}`)
+      }
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error(`repository package.json is invalid: ${error.message}`)
+      throw error
+    }
+  }
+  return {
+    name: entry.name,
+    version: entry.version,
+    tarball: entry.tarball,
+    tarballSha256: entry.tarballSha256,
+    bytes: entry.bytes,
+  }
+}
+
+function findDshPackageJson(startPath) {
+  let directory = dirname(resolve(startPath))
+  for (let depth = 0; depth < 10; depth += 1) {
+    const candidate = join(directory, 'package.json')
+    if (existsSync(candidate)) {
+      try {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8'))
+        if (parsed?.name === '@deepseek-ai/dsh' && typeof parsed.version === 'string' && parsed.version !== '') {
+          return { directory, path: candidate, manifest: parsed }
+        }
+      } catch { /* keep walking */ }
+    }
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  return undefined
+}
+
+async function detectCliVersion(cliPath, env) {
+  const pkg = findDshPackageJson(cliPath)
+  if (pkg !== undefined) return { version: pkg.manifest.version, packageRoot: pkg.directory }
+  const captured = await runBounded(process.execPath, [cliPath, '--version'], { env, timeoutMs: 15_000 })
+  if (captured.code !== 0) throw new Error(`cannot determine DSH CLI version: exit ${captured.code}`)
+  const match = `${captured.stdout}\n${captured.stderr}`.match(/\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/u)
+  if (match === null) throw new Error('cannot determine DSH CLI version from --version output')
+  return { version: match[1], packageRoot: undefined }
+}
+
+async function resolveSingleCli({ root, env, version }) {
+  const explicit = typeof env.DSH_CERT_DSH_CLI === 'string' && env.DSH_CERT_DSH_CLI !== '' ? env.DSH_CERT_DSH_CLI : undefined
+  let cliPath
+  if (explicit !== undefined) {
+    if (!existsSync(explicit)) throw new Error(`DSH_CERT_DSH_CLI points at a missing path: ${explicit}`)
+    cliPath = resolve(explicit)
+    if (statSync(cliPath).isDirectory()) {
+      const pkgPath = join(cliPath, 'package.json')
+      if (!existsSync(pkgPath)) throw new Error(`DSH_CERT_DSH_CLI directory has no package.json: ${cliPath}`)
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+      const bin = typeof pkg.bin === 'string' ? pkg.bin : ensureObject(pkg.bin)?.dsh
+      if (typeof bin !== 'string' || bin === '') throw new Error(`DSH_CERT_DSH_CLI package has no dsh bin: ${cliPath}`)
+      cliPath = resolve(cliPath, bin)
+      if (!existsSync(cliPath)) throw new Error(`DSH_CERT_DSH_CLI bin is missing: ${cliPath}`)
+    }
+  } else {
+    try {
+      const require = createRequire(join(root, 'package.json'))
+      cliPath = require.resolve('@deepseek-ai/dsh/lib/bin.js')
+    } catch (error) {
+      throw new Error(`cannot resolve the repository-installed DSH CLI: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const detected = await detectCliVersion(cliPath, env)
+  if (detected.version !== version) {
+    throw new Error(`DSH CLI version mismatch: required ${version}, found ${detected.version} at ${cliPath}`)
+  }
+  return { cli: cliPath, version: detected.version, ...(detected.packageRoot === undefined ? {} : { packageRoot: detected.packageRoot }) }
+}
+
+function readMatrixManifest(rootDirectory) {
+  const manifestPath = join(rootDirectory, 'versions.json')
+  if (!existsSync(manifestPath)) return undefined
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    const map = new Map()
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (ensureObject(item) !== undefined && typeof item.version === 'string') map.set(item.version, item)
+      }
+    } else {
+      for (const [key, value] of Object.entries(parsed)) map.set(key, value)
+    }
+    return map
+  } catch {
+    return undefined
+  }
+}
+
+function matrixCliCandidates(rootDirectory, version, manifestMap) {
+  const candidates = []
+  const manifestEntry = manifestMap?.get(version)
+  if (typeof manifestEntry === 'string') candidates.push(resolve(rootDirectory, manifestEntry))
+  else if (ensureObject(manifestEntry) !== undefined) {
+    for (const key of ['cli', 'bin', 'path', 'binPath']) {
+      if (typeof manifestEntry[key] === 'string') candidates.push(resolve(rootDirectory, manifestEntry[key]))
+    }
+  }
+  for (const base of [join(rootDirectory, version), join(rootDirectory, `dsh-${version}`), join(rootDirectory, 'versions', version)]) {
+    if (!existsSync(base)) continue
+    if (statSync(base).isFile()) {
+      candidates.push(base)
+      continue
+    }
+    const pkgPath = join(base, 'package.json')
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+        const bin = typeof pkg?.bin === 'string' ? pkg.bin : pkg?.bin?.dsh
+        if (typeof bin === 'string' && bin !== '') candidates.push(resolve(base, bin))
+      } catch { /* ignore malformed candidate; later candidates still apply */ }
+    }
+    for (const candidate of [
+      join(base, 'lib', 'bin.js'),
+      join(base, 'bin.js'),
+      join(base, 'bin', 'dsh.js'),
+      join(base, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
+      join(base, 'node_modules', '@deepseek-ai', 'dsh', 'bin.js'),
+    ]) candidates.push(candidate)
+    const packageDir = join(base, 'node_modules', '@deepseek-ai', 'dsh')
+    if (existsSync(join(packageDir, 'package.json'))) {
+      try {
+        const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'))
+        const bin = typeof pkg?.bin === 'string' ? pkg.bin : pkg?.bin?.dsh
+        if (typeof bin === 'string' && bin !== '') candidates.push(resolve(packageDir, bin))
+      } catch { /* ignore */ }
+    }
+  }
+  return [...new Set(candidates)]
+}
+
+async function resolveMatrixRuntime(root, env, versions) {
+  const matrixRoot = typeof env.DSH_CERT_DSH_MATRIX_ROOT === 'string' && env.DSH_CERT_DSH_MATRIX_ROOT !== ''
+    ? resolve(env.DSH_CERT_DSH_MATRIX_ROOT)
+    : undefined
+  if (matrixRoot === undefined) {
+    throw new Error('support-matrix targets require DSH_CERT_DSH_MATRIX_ROOT with per-version DSH CLI bins for all 29 exact releases')
+  }
+  if (!existsSync(matrixRoot) || !statSync(matrixRoot).isDirectory()) {
+    throw new Error(`DSH_CERT_DSH_MATRIX_ROOT is not a directory: ${matrixRoot}`)
+  }
+  const manifestMap = readMatrixManifest(matrixRoot)
+  const resolved = {}
+  const missing = []
+  const mismatched = []
+  for (const version of versions) {
+    const candidates = matrixCliCandidates(matrixRoot, version, manifestMap)
+    const cli = candidates.find(candidate => existsSync(candidate) && statSync(candidate).isFile())
+    if (cli === undefined) {
+      missing.push(version)
+      continue
+    }
+    try {
+      const detected = await detectCliVersion(cli, env)
+      if (detected.version !== version) mismatched.push(`${version}->${detected.version}`)
+      else resolved[version] = { cli, version, ...(detected.packageRoot === undefined ? {} : { packageRoot: detected.packageRoot }) }
+    } catch (error) {
+      mismatched.push(`${version}->${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  if (missing.length > 0 || mismatched.length > 0) {
+    throw new Error(`DSH matrix root is incomplete: missing=[${missing.join(', ')}] mismatched=[${mismatched.join(', ')}]`)
+  }
+  return { matrix: true, matrixRoot, versions: resolved, versionList: [...versions] }
+}
+
+/** Resolve the exact per-version DSH CLI runtime needed by web/cli drivers. */
+export async function resolveHostRuntime({ root, target, versions, env = process.env }) {
+  const base = {
+    platform: process.platform,
+    arch: process.arch,
+    node: process.execPath,
+    nodeVersion: process.versions.node,
+    versions: {},
+  }
+  if (!['web', 'cli'].includes(target.host)) return { ...base, delegated: true }
+  if (target.dshVersion === 'support-matrix') {
+    const matrixVersions = Array.isArray(versions) && versions.length > 0 ? versions.map(normalizeVersion) : []
+    if (matrixVersions.length !== 29 || new Set(matrixVersions).size !== 29) {
+      throw new Error(`support-matrix requires all 29 exact DSH releases, got ${matrixVersions.length}`)
+    }
+    const matrix = await resolveMatrixRuntime(root, env, matrixVersions)
+    return { ...base, ...matrix, dshVersion: undefined }
+  }
+  const version = normalizeVersion(target.dshVersion)
+  if (version === '' || version === 'support-matrix') throw new Error(`target ${target.id} has no exact DSH version`)
+  const single = await resolveSingleCli({ root, env, version })
+  return { ...base, matrix: false, versions: { [version]: single }, dshCli: single.cli, dshVersion: version }
+}
+
+async function loadDriverModule(root, host) {
+  if (!CERTIFICATION_DRIVER_HOSTS.includes(host)) throw new Error(`unknown certification host ${JSON.stringify(host)}`)
+  const path = join(dirname(fileURLToPath(import.meta.url)), 'certification-drivers', `${host}.mjs`)
+  if (!existsSync(path)) throw new Error(`certification driver for host ${host} is missing: ${path}`)
+  const imported = await import(pathToFileURL(path).href)
+  const driver = {
+    HOST: imported.HOST,
+    SUPPORTED_CASES: imported.SUPPORTED_CASES,
+    preflight: imported.preflight,
+    runCase: imported.runCase,
+  }
+  if (driver.HOST !== host) throw new Error(`driver ${path} declares HOST=${JSON.stringify(driver.HOST)}; expected ${host}`)
+  if (!Array.isArray(driver.SUPPORTED_CASES) || !driver.SUPPORTED_CASES.every(value => typeof value === 'string')) {
+    throw new Error(`driver ${path} has no SUPPORTED_CASES array`)
+  }
+  if (typeof driver.preflight !== 'function' || typeof driver.runCase !== 'function') {
+    throw new Error(`driver ${path} must export preflight and runCase functions`)
+  }
+  return driver
+}
+
+function normalizeCheck(raw, fallbackId, env) {
+  const check = ensureObject(raw)
+  if (check === undefined) throw new Error(`check ${fallbackId} must be an object`)
+  for (const key of ['id', 'kind', 'assertion', 'expected', 'actual', 'result']) {
+    if (typeof check[key] !== 'string' || check[key].trim() === '') throw new Error(`check ${fallbackId} is missing ${key}`)
+  }
+  const normalized = {
+    id: redactText(check.id, env),
+    kind: check.kind,
+    assertion: redactText(check.assertion, env),
+    expected: redactText(check.expected, env),
+    actual: redactText(check.actual, env),
+    result: check.result,
+  }
+  if (typeof check.denialCode === 'string') normalized.denialCode = redactText(check.denialCode, env)
+  if (typeof check.zeroSideEffect === 'boolean') normalized.zeroSideEffect = check.zeroSideEffect
+  return normalized
+}
+
+function normalizeEvent(raw, observer, env) {
+  const event = ensureObject(raw) ?? {}
+  const output = typeof event.output === 'string' ? event.output : JSON.stringify(event.output ?? '')
+  return {
+    ...redactValue(event, env),
+    observer: typeof event.observer === 'string' && event.observer !== '' && event.observer !== 'self' && event.observer !== 'fixture'
+      ? redactText(event.observer, env)
+      : observer,
+    time: typeof event.time === 'string' && event.time !== '' ? event.time : new Date().toISOString(),
+    kind: typeof event.kind === 'string' && event.kind !== '' ? event.kind : 'observation',
+    expect: typeof event.expect === 'string' ? event.expect : '',
+    actual: typeof event.actual === 'string' ? event.actual : '',
+    result: ['pass', 'fail', 'not-run'].includes(event.result) ? event.result : 'not-run',
+    output: boundedText(output, DEFAULT_EVENT_OUTPUT_BYTES, env),
+  }
+}
+
+function eventFrom(observer, kind, expect, actual, result, output, env, extra = {}) {
+  return normalizeEvent({
+    observer,
+    time: new Date().toISOString(),
+    kind,
+    expect,
+    actual,
+    result,
+    output: typeof output === 'string' ? output : JSON.stringify(output ?? ''),
+    ...extra,
+  }, observer, env)
+}
+
+function tuiIdentityFrom(result, env, target) {
+  const direct = ensureObject(result?.tui)
+  const environment = ensureObject(result?.environment)
+  const candidate = direct ?? ensureObject(environment?.tui)
+  if (candidate === undefined) return undefined
+  const identity = {
+    name: String(candidate.name ?? ''),
+    version: String(candidate.version ?? ''),
+    tarballSha256: String(candidate.tarballSha256 ?? ''),
+    integrity: String(candidate.integrity ?? ''),
+    sourcePin: String(candidate.sourcePin ?? ''),
+    source: target.host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : String(candidate.source ?? 'verified'),
+  }
+  return redactValue(identity, env)
+}
+
+function sanitizeResult(result, target, entry, context, env) {
+  const raw = ensureObject(result)
+  if (raw === undefined) throw new Error('driver runCase did not return an object')
+  if (!['pass', 'fail', 'blocked', 'not-run'].includes(raw.status)) {
+    throw new Error(`driver runCase returned invalid status ${JSON.stringify(raw.status)}`)
+  }
+  const status = raw.status
+  const rawChecks = Array.isArray(raw.checks) ? raw.checks : []
+  if ((status === 'pass' || status === 'fail') && rawChecks.length === 0) {
+    throw new Error(`driver ${status} result must carry checks`)
+  }
+  const checks = rawChecks.map((item, index) => normalizeCheck(item, `${entry.caseId}-${index}`, env))
+  const resultEnvironment = ensureObject(raw.environment) ?? {}
+  for (const fixed of ['platform', 'host', 'mode', 'dshVersion', 'hostArtifact', 'backend']) {
+    if (resultEnvironment[fixed] === undefined) continue
+    if (fixed === 'platform' && resultEnvironment[fixed] !== target.platform) throw new Error(`driver environment platform differs from target`)
+    if (fixed === 'host' && resultEnvironment[fixed] !== target.host) throw new Error(`driver environment host differs from target`)
+    if (fixed === 'mode' && resultEnvironment[fixed] !== entry.mode) throw new Error(`driver environment mode differs from requested mode`)
+    if (fixed === 'hostArtifact' && resultEnvironment[fixed] !== target.artifact) throw new Error(`driver environment hostArtifact differs from target`)
+    if (fixed === 'backend' && resultEnvironment[fixed] !== entry.backend) throw new Error(`driver environment backend differs from requested backend`)
+    if (fixed === 'dshVersion' && normalizeVersion(String(resultEnvironment[fixed])) !== entry.envVersion) {
+      throw new Error(`driver environment dshVersion differs from requested exact version`)
+    }
+  }
+  const backend = entry.backend
+  if (typeof backend !== 'string' || !target.backends.includes(backend)) {
+    throw new Error(`requested backend ${JSON.stringify(backend)} is not a target backend`)
+  }
+  const sourceMapping = target.host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : (raw.sourceMapping ?? 'verified')
+  if (target.host !== 'tui' && sourceMapping !== 'verified') {
+    throw new Error(`sourceMapping ${JSON.stringify(sourceMapping)} is only legal for TUI targets`)
+  }
+  const tui = target.host === 'tui' ? tuiIdentityFrom(raw, env, target) : undefined
+  if (target.host === 'tui' && (status === 'pass' || status === 'fail') && tui === undefined) {
+    throw new Error('TUI driver result must include exact npm TUI identity')
+  }
+  return {
+    status,
+    checks,
+    events: Array.isArray(raw.events) ? raw.events : [],
+    observation: typeof raw.observation === 'string' && raw.observation.trim() !== ''
+      ? redactText(raw.observation, env)
+      : `host ${target.host} case ${entry.caseId} on ${target.id} (${entry.mode}/${entry.backend})`,
+    cleanup: ensureObject(raw.cleanup),
+    environment: {
+      platform: target.platform,
+      arch: typeof resultEnvironment.arch === 'string' && resultEnvironment.arch !== '' ? resultEnvironment.arch : osArch(),
+      osBuild: typeof resultEnvironment.osBuild === 'string' && resultEnvironment.osBuild !== '' ? resultEnvironment.osBuild : `${osType()} ${osRelease()}`,
+      node: typeof resultEnvironment.node === 'string' && resultEnvironment.node !== '' ? resultEnvironment.node : process.versions.node,
+      abi: typeof resultEnvironment.abi === 'string' && resultEnvironment.abi !== '' ? resultEnvironment.abi : process.versions.modules,
+      host: target.host,
+      mode: entry.mode,
+      dshVersion: entry.envVersion,
+      hostArtifact: target.artifact,
+      backend,
+    },
+    sourceMapping,
+    ...(tui === undefined ? {} : { tui }),
+  }
+}
+
+function assertPassEvidence(checks) {
+  if (!checks.every(check => check.result === 'pass')) return 'PASS requires every check to pass'
+  const allows = checks.filter(check => check.kind === 'allow')
+  const denies = checks.filter(check => check.kind === 'deny')
+  if (allows.length === 0) return 'PASS requires at least one allow check'
+  if (denies.length === 0) return 'PASS requires at least one deny check'
+  for (const deny of denies) {
+    if (typeof deny.denialCode !== 'string' || deny.denialCode === '') return 'PASS deny check requires a fixed denialCode'
+    if (deny.zeroSideEffect !== true) return 'PASS deny check requires zeroSideEffect:true'
+  }
+  return undefined
+}
+
+function requirementSlotSummary(slot) {
+  return slot ?? 'unknown-requirement'
+}
+
+function missingSummary(verdict, unexecuted) {
+  const required = verdict?.required ?? 0
+  const covered = verdict?.covered ?? 0
+  const missing = Array.isArray(verdict?.missing) ? verdict.missing : []
+  const parts = [`missing certification requirements ${covered}/${required}`]
+  if (missing.length > 0) parts.push(`missing=${missing.slice(0, 8).map(requirementSlotSummary).join(', ')}${missing.length > 8 ? ` (+${missing.length - 8})` : ''}`)
+  if (unexecuted.length > 0) {
+    const sample = unexecuted.slice(0, 6).map(item => `${item.caseId}@${normalizeVersion(item.version)}:${item.reason}`)
+    parts.push(`unexecuted=${unexecuted.length} [${sample.join(', ')}${unexecuted.length > 6 ? ', ...' : ''}]`)
+  }
+  return parts.join('; ')
+}
+
+/**
+ * Execute one exact certification target.
+ * @param {object} options - parsed CLI options plus optional root.
+ * @param {object} overrides - test seams for requirements, driver loading, persistence and coverage.
+ * @returns the single JSON report object.
+ */
+export async function runCertifyHost(options = {}, overrides = {}) {
+  const root = resolve(overrides.root ?? options.root ?? process.cwd())
+  const env = overrides.env ?? process.env
+  const platform = overrides.platform ?? process.platform
+  const arch = overrides.arch ?? process.arch
+  const reasons = []
+  const observer = 'scripts/lib/certification-execution.mjs'
+  const preflightReasons = []
+  const preflightEventDetails = {}
+  const emptyReport = (targetId, host, platformValue, status, certified = false) => ({
+    schema: CERTIFICATION_EXECUTION_SCHEMA,
+    targetId: targetId ?? null,
+    host: host ?? null,
+    platform: platformValue ?? null,
+    status,
+    reasons,
+    preflight: { ok: false, reasons: preflightReasons, details: {} },
+    records: [],
+    executions: [],
+    coverage: null,
+    certified,
+  })
+
+  const targetId = options.targetId
+  if (typeof targetId !== 'string' || targetId.trim() === '') throw new Error('--target <id> is required')
+
+  // Requirement/target resolution is fatal when the frozen matrix itself errors.
+  let built
+  try {
+    built = overrides.buildRequirements !== undefined
+      ? await overrides.buildRequirements(root, {})
+      : buildCertificationRequirements(root)
+  } catch (error) {
+    reasons.push(`certification requirements are unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    return emptyReport(targetId, null, platform, 'BLOCKED')
+  }
+  const targets = Array.isArray(built?.targets) && built.targets.length > 0 ? built.targets : (() => {
+    try { return readTargets(root) } catch { return [] }
+  })()
+  const target = targets.find(item => item?.id === targetId)
+  if (target === undefined) throw new Error(`unknown certification target: ${targetId}`)
+  const host = target.host
+  const targetPlatform = target.platform
+  const supportMatrix = Array.isArray(built?.supportMatrix) ? built.supportMatrix : []
+  if (Array.isArray(built?.errors) && built.errors.length > 0) {
+    preflightReasons.push(`invalid certification requirements: ${built.errors.slice(0, 5).join('; ')}`)
+  }
+  const requirements = Array.isArray(built?.requirements) ? built.requirements : []
+
+  if (!['web', 'desktop', 'tui', 'cli'].includes(host)) preflightReasons.push(`target host ${JSON.stringify(host)} is not a certification host`)
+  if (platform !== targetPlatform) preflightReasons.push(`target platform ${targetPlatform} is not this runner platform ${platform}`)
+  if (!Array.isArray(target.modes) || target.modes.length === 0) preflightReasons.push(`target ${target.id} declares no modes`)
+  if (!Array.isArray(target.backends) || target.backends.length === 0) preflightReasons.push(`target ${target.id} declares no backends`)
+
+  // A dirty worktree can never execute or seal certification evidence; there is no bypass.
+  let identity
+  try {
+    identity = overrides.gitIdentity !== undefined ? await overrides.gitIdentity(root) : gitIdentity(root)
+  } catch (error) {
+    preflightReasons.push(`cannot read Git identity: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (identity?.dirty === true) preflightReasons.push('refusing certification execution/sealing from a dirty working tree')
+  preflightEventDetails.testedCommit = identity?.testedCommit ?? null
+  preflightEventDetails.testedTree = identity?.testedTree ?? null
+  preflightEventDetails.dirty = identity?.dirty === true
+
+  // Derive required axes from requirement slots, never from invented combinations.
+  const targetSlots = requirements.filter(slot => slot?.targetId === target.id)
+  const caseSlotsRaw = targetSlots.filter(slot => typeof slot.caseId === 'string')
+  const modeSlots = [...new Set(targetSlots.filter(slot => typeof slot.mode === 'string').map(slot => slot.mode))]
+  const artifactSlots = [...new Set(targetSlots.filter(slot => typeof slot.artifactName === 'string').map(slot => slot.artifactName))]
+  const backendSlots = [...new Set(targetSlots.filter(slot => typeof slot.backend === 'string').map(slot => slot.backend))]
+  const availableModes = modeSlots.length > 0 ? modeSlots : [...(target.modes ?? [])]
+  const requiredArtifacts = artifactSlots.length > 0 ? artifactSlots : [...CERTIFICATION_ARTIFACTS]
+  const availableBackends = backendSlots.length > 0 ? backendSlots : [...(target.backends ?? [])]
+  for (const mode of availableModes) if (!target.modes.includes(mode)) preflightReasons.push(`requirement mode ${JSON.stringify(mode)} is outside target ${target.id}`)
+  for (const backend of availableBackends) if (!target.backends.includes(backend)) preflightReasons.push(`requirement backend ${JSON.stringify(backend)} is outside target ${target.id}`)
+  if (availableModes.length === 0) preflightReasons.push(`target ${target.id} has no executable modes`)
+  if (availableBackends.length === 0) preflightReasons.push(`target ${target.id} has no executable backends`)
+
+  // Group case slots deterministically by case/version/obligations.
+  const caseSlots = []
+  const caseSlotKeys = new Set()
+  for (const slot of caseSlotsRaw) {
+    if (typeof slot.version !== 'string' || slot.version.trim() === '') {
+      preflightReasons.push(`requirement for case ${slot.caseId} on ${target.id} has no exact version`)
+      continue
+    }
+    const envVersion = normalizeVersion(slot.version)
+    if (envVersion === '' || envVersion === 'support-matrix') {
+      preflightReasons.push(`requirement for case ${slot.caseId} on ${target.id} has non-exact version ${JSON.stringify(slot.version)}`)
+      continue
+    }
+    if (target.dshVersion !== 'support-matrix' && envVersion !== normalizeVersion(target.dshVersion)) {
+      preflightReasons.push(`requirement version ${slot.version} differs from target exact version ${target.dshVersion}`)
+      continue
+    }
+    if (target.dshVersion === 'support-matrix') {
+      if (supportMatrix.length !== 29 || new Set(supportMatrix.map(normalizeVersion)).size !== 29) {
+        preflightReasons.push(`support-matrix target requires all 29 exact DSH releases, got ${supportMatrix.length}`)
+      } else if (!supportMatrix.some(value => normalizeVersion(value) === envVersion)) {
+        preflightReasons.push(`requirement version ${slot.version} is outside the support matrix`)
+        continue
+      }
+    }
+    const obligations = Array.isArray(slot.obligations) ? [...new Set(slot.obligations.filter(value => typeof value === 'string'))].sort() : []
+    const key = `${slot.caseId}\u0000${slot.version}\u0000${obligations.join(',')}`
+    if (caseSlotKeys.has(key)) continue
+    caseSlotKeys.add(key)
+    caseSlots.push({
+      caseId: slot.caseId,
+      version: canonicalTargetVersion(target, slot.version),
+      envVersion,
+      obligations,
+    })
+  }
+  if (caseSlots.length === 0) preflightReasons.push(`no exact case requirement slots exist for target ${target.id}`)
+
+  if (options.caseId !== null && options.caseId !== undefined && !caseSlots.some(slot => slot.caseId === options.caseId)) {
+    preflightReasons.push(`case ${options.caseId} is not a required case slot for target ${target.id}`)
+  }
+  if (options.version !== null && options.version !== undefined) {
+    const wanted = normalizeVersion(String(options.version))
+    if (!caseSlots.some(slot => slot.envVersion === wanted)) {
+      preflightReasons.push(`version ${options.version} is not a required version slot for target ${target.id}`)
+    }
+  }
+  if (options.mode !== null && options.mode !== undefined && !availableModes.includes(options.mode)) {
+    preflightReasons.push(`mode ${options.mode} is not a required mode for target ${target.id}`)
+  }
+  if (options.artifact !== null && options.artifact !== undefined && !CERTIFICATION_ARTIFACTS.includes(options.artifact)) {
+    preflightReasons.push(`unknown certification artifact ${JSON.stringify(options.artifact)}`)
+  }
+  const selectedArtifacts = requiredArtifacts.filter(name => options.artifact === null || options.artifact === undefined || name === options.artifact)
+  if (selectedArtifacts.length === 0) preflightReasons.push('no required plugin artifact selected')
+
+  // Validate the complete dual artifact manifest and tarball identities.
+  let manifest
+  try {
+    manifest = overrides.readDualArtifactManifest !== undefined
+      ? await overrides.readDualArtifactManifest(root)
+      : readDualArtifactManifest(root)
+  } catch (error) {
+    preflightReasons.push(`dual artifact manifest is invalid: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (manifest === undefined) preflightReasons.push('dual artifact manifest is missing; run node scripts/build-artifacts.mjs')
+  if (manifest !== undefined) {
+    const provenanceIssue = manifestProvenanceIssue(manifest, identity)
+    if (provenanceIssue !== undefined) preflightReasons.push(`dual artifact manifest: ${provenanceIssue}`)
+  }
+  const validatedArtifacts = new Map()
+  if (manifest !== undefined) {
+    for (const artifactName of selectedArtifacts) {
+      try {
+        const artifact = overrides.validateArtifact !== undefined
+          ? await overrides.validateArtifact({ root, manifest, artifactName })
+          : await validateArtifact({ root, manifest, artifactName })
+        validatedArtifacts.set(artifactName, artifact)
+      } catch (error) {
+        preflightReasons.push(`artifact ${artifactName}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+
+  // Exact DSH CLI runtime resolution (web/cli); desktop/tui drivers own preflight.
+  let baseRuntime
+  try {
+    if (overrides.resolveHostRuntime !== undefined) {
+      baseRuntime = await overrides.resolveHostRuntime({ root, target, versions: supportMatrix, env })
+    } else {
+      baseRuntime = await resolveHostRuntime({ root, target, versions: target.dshVersion === 'support-matrix' ? supportMatrix : [], env })
+    }
+  } catch (error) {
+    preflightReasons.push(`runtime preflight failed: ${error instanceof Error ? error.message : String(error)}`)
+    baseRuntime = { platform, arch, node: process.execPath, nodeVersion: process.versions.node, versions: {} }
+  }
+
+  // Load and preflight the Host driver.
+  let driver
+  try {
+    driver = overrides.loadDriver !== undefined
+      ? await overrides.loadDriver(host, { root })
+      : await loadDriverModule(root, host)
+    if (driver === null || typeof driver !== 'object') throw new Error('driver module is empty')
+    if (driver.HOST !== host) throw new Error(`driver HOST ${JSON.stringify(driver.HOST)} differs from target host ${host}`)
+    if (!Array.isArray(driver.SUPPORTED_CASES) || !driver.SUPPORTED_CASES.every(value => typeof value === 'string')) {
+      throw new Error('driver SUPPORTED_CASES must be an array of case ids')
+    }
+    if (typeof driver.preflight !== 'function' || typeof driver.runCase !== 'function') {
+      throw new Error('driver must export preflight and runCase functions')
+    }
+  } catch (error) {
+    preflightReasons.push(`host driver unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    driver = undefined
+  }
+
+  let driverPreflight
+  let finalRuntime = baseRuntime
+  const firstArtifact = validatedArtifacts.values().next().value
+  const firstCaseSlot = caseSlots[0]
+  const preflightArtifact = firstArtifact ?? (manifest?.artifacts?.find(item => selectedArtifacts.includes(item.name)))
+  const preflightContext = {
+    root,
+    target,
+    artifactName: firstArtifact?.name ?? selectedArtifacts[0],
+    artifact: preflightArtifact === undefined ? undefined : {
+      name: preflightArtifact.name,
+      version: preflightArtifact.version,
+      tarball: preflightArtifact.tarball,
+      tarballSha256: preflightArtifact.tarballSha256,
+      bytes: preflightArtifact.bytes,
+    },
+    version: firstCaseSlot?.version ?? canonicalTargetVersion(target),
+    dshVersion: firstCaseSlot?.envVersion ?? normalizeVersion(target.dshVersion),
+    mode: availableModes[0],
+    backend: availableBackends[0],
+    caseId: firstCaseSlot?.caseId,
+    obligations: firstCaseSlot?.obligations ?? [],
+    scratchRoot: undefined,
+    home: undefined,
+    env,
+    runtime: baseRuntime,
+  }
+  if (driver !== undefined) {
+    try {
+      const result = await driver.preflight(preflightContext)
+      const raw = ensureObject(result)
+      if (raw === undefined) throw new Error('preflight did not return an object')
+      const driverDetails = ensureObject(raw.details)
+      driverPreflight = {
+        ok: raw.ok === true,
+        reasons: Array.isArray(raw.reasons) ? raw.reasons.filter(item => typeof item === 'string').map(item => redactText(item, env)) : [],
+        details: redactValue(driverDetails ?? {}, env),
+      }
+      if (driverPreflight.ok !== true) {
+        if (driverPreflight.reasons.length === 0) preflightReasons.push('driver preflight reported not ok without a reason')
+        else preflightReasons.push(...driverPreflight.reasons)
+      }
+      finalRuntime = { ...baseRuntime, ...(driverDetails ?? {}) }
+    } catch (error) {
+      preflightReasons.push(`driver preflight failed: ${redactText(error instanceof Error ? error.message : String(error), env)}`)
+      driverPreflight = { ok: false, reasons: [redactText(error instanceof Error ? error.message : String(error), env)], details: {} }
+    }
+  }
+
+  const preflight = {
+    ok: preflightReasons.length === 0,
+    reasons: preflightReasons,
+    details: {
+      ...redactValue(preflightEventDetails, env),
+      runtime: redactValue(finalRuntime, env),
+      baseRuntime: redactValue(baseRuntime, env),
+      ...(driverPreflight === undefined ? {} : { driver: driverPreflight.details }),
+      artifacts: [...validatedArtifacts.values()].map(item => ({
+        name: item.name,
+        version: item.version,
+        tarballSha256: item.tarballSha256,
+        bytes: item.bytes,
+      })),
+    },
+  }
+  const baseOutput = {
+    schema: CERTIFICATION_EXECUTION_SCHEMA,
+    targetId: target.id,
+    host,
+    platform: targetPlatform,
+    status: 'BLOCKED',
+    reasons,
+    preflight,
+    records: [],
+    executions: [],
+    coverage: null,
+    certified: false,
+  }
+
+  if (reasons.length === 0) reasons.push(...preflightReasons)
+  if (options.preflightOnly === true) {
+    reasons.length = 0
+    reasons.push(...preflightReasons)
+    baseOutput.status = preflight.ok ? 'NOT_RUN' : 'BLOCKED'
+    if (preflight.ok) reasons.push('preflight ok; no cases executed (--preflight-only)')
+    return baseOutput
+  }
+  if (!preflight.ok) {
+    reasons.length = 0
+    reasons.push(...preflightReasons)
+    return baseOutput
+  }
+
+  // Build the exact execution plan from required slots only.
+  const supported = new Set(driver.SUPPORTED_CASES)
+  const filterMode = options.mode === null || options.mode === undefined ? undefined : options.mode
+  const filterVersion = options.version === null || options.version === undefined ? undefined : normalizeVersion(String(options.version))
+  const plan = []
+  const unexecuted = []
+  for (const slot of caseSlots) {
+    if (options.caseId !== null && options.caseId !== undefined && slot.caseId !== options.caseId) continue
+    if (filterVersion !== undefined && slot.envVersion !== filterVersion) continue
+    if (!supported.has(slot.caseId)) {
+      unexecuted.push({
+        caseId: slot.caseId,
+        version: slot.version,
+        envVersion: slot.envVersion,
+        obligations: slot.obligations,
+        reason: 'case is not supported by the host driver',
+      })
+      continue
+    }
+    for (const mode of availableModes) {
+      if (filterMode !== undefined && mode !== filterMode) continue
+      for (const artifactName of selectedArtifacts) {
+        if (!validatedArtifacts.has(artifactName)) continue
+        for (const backend of availableBackends) {
+          plan.push({
+            caseId: slot.caseId,
+            version: slot.version,
+            envVersion: slot.envVersion,
+            obligations: slot.obligations,
+            mode,
+            artifactName,
+            backend,
+          })
+        }
+      }
+    }
+  }
+
+  const records = []
+  const executions = []
+  const scratchBase = overrides.scratchBase ?? tmpdir()
+  const persist = overrides.persistCertificationRecord ?? persistCertificationRecord
+  const now = overrides.now ?? (() => new Date().toISOString())
+
+  for (const entry of plan) {
+    const artifact = validatedArtifacts.get(entry.artifactName)
+    let scratchRoot
+    try {
+      scratchRoot = mkdtempSync(join(scratchBase, 'dsh-cert-'))
+    } catch (error) {
+      executions.push({
+        ...entry,
+        status: 'blocked',
+        sealed: false,
+        reason: `cannot create isolated scratch root: ${error instanceof Error ? error.message : String(error)}`,
+      })
+      reasons.push(`case ${entry.caseId}: cannot create isolated scratch root`)
+      continue
+    }
+    const home = join(scratchRoot, 'home')
+    mkdirSync(home, { recursive: true })
+    const context = {
+      root,
+      target,
+      artifactName: entry.artifactName,
+      artifact: {
+        name: artifact.name,
+        version: artifact.version,
+        tarball: artifact.tarball,
+        tarballSha256: artifact.tarballSha256,
+        bytes: artifact.bytes,
+      },
+      version: entry.version,
+      dshVersion: entry.envVersion,
+      mode: entry.mode,
+      caseId: entry.caseId,
+      obligations: entry.obligations,
+      backend: entry.backend,
+      scratchRoot,
+      home,
+      env,
+      runtime: finalRuntime,
+    }
+    const events = [
+      eventFrom(observer, 'preflight', 'target preflight passed', 'preflight passed', 'pass',
+        { targetId: target.id, version: entry.version, mode: entry.mode, artifactName: entry.artifactName, backend: entry.backend }, env),
+    ]
+    let rawResult
+    let thrown
+    try {
+      rawResult = await driver.runCase(context)
+    } catch (error) {
+      thrown = error instanceof Error ? error.message : String(error)
+    }
+    let residue = false
+    let cleanupError
+    try {
+      rmSync(scratchRoot, { recursive: true, force: true })
+      residue = existsSync(scratchRoot)
+    } catch (error) {
+      cleanupError = error instanceof Error ? error.message : String(error)
+      residue = existsSync(scratchRoot)
+    }
+    const driverObserver = `scripts/lib/certification-drivers/${host}.mjs`
+    let sanitized
+    let invalidReason
+    if (thrown !== undefined) {
+      invalidReason = `driver runCase threw: ${redactText(thrown, env)}`
+      sanitized = {
+        status: 'fail',
+        checks: [{
+          id: 'driver-runCase-completion',
+          kind: 'protocol',
+          assertion: 'driver runCase returns a structured result',
+          expected: 'structured result',
+          actual: `threw: ${redactText(thrown, env).slice(0, 800)}`,
+          result: 'fail',
+        }],
+        events: [],
+        observation: `driver threw during ${entry.caseId} on ${target.id}`,
+        cleanup: undefined,
+        environment: {
+          platform: target.platform,
+          arch,
+          osBuild: `${osType()} ${osRelease()}`,
+          node: process.versions.node,
+          abi: process.versions.modules,
+          host,
+          mode: entry.mode,
+          dshVersion: entry.envVersion,
+          hostArtifact: target.artifact,
+          backend: entry.backend,
+        },
+        sourceMapping: host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : 'verified',
+      }
+    } else {
+      try {
+        sanitized = sanitizeResult(rawResult, target, entry, context, env)
+      } catch (error) {
+        invalidReason = `driver result is invalid: ${redactText(error instanceof Error ? error.message : String(error), env)}`
+        sanitized = {
+          status: 'fail',
+          checks: [{
+            id: 'driver-result-shape',
+            kind: 'protocol',
+            assertion: 'driver result carries valid checks and exact identity',
+            expected: 'valid structured result',
+            actual: `invalid: ${redactText(error instanceof Error ? error.message : String(error), env).slice(0, 800)}`,
+            result: 'fail',
+          }],
+          events: [],
+          observation: `payload invalid for ${entry.caseId} on ${target.id}`,
+          cleanup: undefined,
+          environment: {
+            platform: target.platform,
+            arch,
+            osBuild: `${osType()} ${osRelease()}`,
+            node: process.versions.node,
+            abi: process.versions.modules,
+            host,
+            mode: entry.mode,
+            dshVersion: entry.envVersion,
+            hostArtifact: target.artifact,
+            backend: entry.backend,
+          },
+          sourceMapping: host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : 'verified',
+        }
+      }
+    }
+
+    let status = sanitized.status
+    const checks = [...sanitized.checks]
+    const cleanupReportedOk = ensureObject(sanitized.cleanup)?.ok
+    const cleanupOk = !residue && cleanupError === undefined && cleanupReportedOk !== false
+    if (!cleanupOk) {
+      checks.push({
+        id: 'cleanup-scratch-root',
+        kind: 'side-effect',
+        assertion: 'driver cleanup removes every child/browser/temp artifact',
+        expected: 'no scratch residue',
+        actual: residue ? 'scratch root still exists' : cleanupError ?? 'driver reported cleanup failure',
+        result: 'fail',
+      })
+      if (status === 'pass') status = 'fail'
+    } else {
+      checks.push({
+        id: 'cleanup-scratch-root',
+        kind: 'side-effect',
+        assertion: 'driver cleanup removes every child/browser/temp artifact',
+        expected: 'no scratch residue',
+        actual: 'scratch root removed and driver cleanup ok',
+        result: 'pass',
+      })
+    }
+    if (status === 'pass') {
+      const passProblem = assertPassEvidence(checks)
+      if (passProblem !== undefined) {
+        status = 'fail'
+        checks.push({
+          id: 'pass-evidence-complete',
+          kind: 'protocol',
+          assertion: 'PASS carries allow+deny checks with zero-side-effect deny proof',
+          expected: 'allow and deny pass checks',
+          actual: passProblem,
+          result: 'fail',
+        })
+      }
+    }
+    const driverEvents = Array.isArray(sanitized.events)
+      ? sanitized.events.map(event => normalizeEvent(event, driverObserver, env))
+      : []
+    events.push(...driverEvents)
+    events.push(eventFrom(observer, 'cleanup', 'scratch root removed after case', cleanupOk ? 'removed' : 'residue remains',
+      cleanupOk ? 'pass' : 'fail', { residue, cleanupError, driverCleanup: sanitized.cleanup ?? {} }, env))
+
+    const execution = {
+      caseId: entry.caseId,
+      version: entry.version,
+      envVersion: entry.envVersion,
+      mode: entry.mode,
+      artifactName: entry.artifactName,
+      backend: entry.backend,
+      status,
+      sealed: false,
+    }
+    if (invalidReason !== undefined) execution.reason = invalidReason
+
+    if (status === 'pass' || status === 'fail') {
+      // Re-check the tree immediately before sealing; a dirty tree can never seal.
+      let sealIdentity
+      try {
+        sealIdentity = overrides.gitIdentity !== undefined ? await overrides.gitIdentity(root) : gitIdentity(root)
+      } catch (error) {
+        sealIdentity = undefined
+        execution.reason = `cannot verify clean Git tree before sealing: ${error instanceof Error ? error.message : String(error)}`
+      }
+      if (sealIdentity?.dirty === true) {
+        execution.status = 'blocked'
+        execution.reason = 'refusing to seal certification evidence from a dirty working tree'
+        reasons.push(`case ${entry.caseId}: ${execution.reason}`)
+      } else if (sealIdentity === undefined) {
+        execution.status = 'blocked'
+        execution.reason = execution.reason ?? 'cannot verify clean Git tree before sealing'
+        reasons.push(`case ${entry.caseId}: ${execution.reason}`)
+      } else if (sealIdentity.testedCommit !== identity?.testedCommit || sealIdentity.testedTree !== identity?.testedTree) {
+        execution.status = 'blocked'
+        execution.reason = 'Git commit/tree changed while certification cases were running'
+        reasons.push(`case ${entry.caseId}: ${execution.reason}`)
+      } else {
+        try {
+          const record = await persist({
+            root,
+            input: { specCommit: identity.testedCommit, time: now() },
+            archiveLines: events,
+            checks,
+            status: status === 'pass' ? 'PASS' : 'FAIL',
+            targetId: target.id,
+            caseId: entry.caseId,
+            obligations: entry.obligations,
+            environment: sanitized.environment,
+            artifactName: entry.artifactName,
+            manifest,
+            observation: sanitized.observation,
+            sourceMapping: sanitized.sourceMapping,
+            ...(sanitized.tui === undefined ? {} : { tui: sanitized.tui }),
+          })
+          execution.sealed = true
+          execution.runId = record.runId
+          records.push({
+            runId: record.runId,
+            caseId: record.caseId,
+            targetId: record.targetId,
+            status: record.status,
+            digest: record.digest,
+            artifactName: record.artifact.name,
+            artifactVersion: record.artifact.version,
+            dshVersion: record.environment.dshVersion,
+            mode: record.environment.mode,
+            backend: record.environment.backend,
+            sourceMapping: record.sourceMapping,
+            archive: record.archive.path,
+          })
+        } catch (error) {
+          execution.status = 'fail'
+          execution.reason = `persist failed: ${redactText(error instanceof Error ? error.message : String(error), env)}`
+          reasons.push(`case ${entry.caseId}: ${execution.reason}`)
+        }
+      }
+    } else if (status === 'blocked') {
+      const detail = invalidReason ?? sanitized.observation
+      reasons.push(`case ${entry.caseId} blocked${detail === undefined || detail === '' ? '' : `: ${detail.slice(0, 400)}`}`)
+    } else if (status === 'not-run') {
+      const detail = invalidReason ?? sanitized.observation
+      reasons.push(`case ${entry.caseId} not-run${detail === undefined || detail === '' ? '' : `: ${detail.slice(0, 400)}`}`)
+    }
+    if (status === 'fail') {
+      reasons.push(`case ${entry.caseId} failed${invalidReason === undefined ? '' : `: ${invalidReason}`}`)
+    }
+    executions.push(execution)
+  }
+
+  if (unexecuted.length > 0) {
+    reasons.push(`unexecuted cases: ${unexecuted.slice(0, 8).map(item => `${item.caseId}@${item.version}`).join(', ')}${unexecuted.length > 8 ? ` (+${unexecuted.length - 8})` : ''}`)
+  }
+  if (plan.length === 0) {
+    reasons.push(`no executable case/version/mode/artifact/backend combinations for target ${target.id}`)
+  }
+
+  // Recompute authoritative coverage from the newly sealed records.
+  let coverage
+  let coverageError
+  try {
+    const coverageOptions = {
+      requirements,
+      targets,
+      supportMatrix,
+      manifest,
+      identity,
+    }
+    coverage = overrides.checkCertificationRegistry !== undefined
+      ? await overrides.checkCertificationRegistry(root, coverageOptions)
+      : checkCertificationRegistry(root, coverageOptions)
+  } catch (error) {
+    coverageError = error instanceof Error ? error.message : String(error)
+  }
+
+  const executedFail = executions.some(item => item.status === 'fail') || records.some(record => record.status === 'FAIL')
+  const allPlanSealedPass = plan.length > 0
+    && executions.length === plan.length
+    && executions.every(item => item.status === 'pass' && item.sealed === true)
+  const verdict = coverage?.verdicts?.find(item => item.targetId === target.id)
+  let status = 'BLOCKED'
+  let certified = false
+  if (coverageError !== undefined) {
+    status = 'FAIL'
+    reasons.push(`coverage recomputation failed: ${redactText(coverageError, env)}`)
+  } else if (executedFail || verdict?.status === 'FAIL') {
+    status = 'FAIL'
+    if (verdict?.conflicts?.length > 0) reasons.push(`conflicts: ${verdict.conflicts.slice(0, 8).join(', ')}`)
+    if (verdict?.missing?.length > 0) reasons.push(missingSummary(verdict, unexecuted))
+  } else if (verdict?.certified === true && allPlanSealedPass) {
+    status = 'PASS'
+    certified = true
+  } else if (
+    verdict?.status === 'PASS'
+    && verdict.certified === false
+    && verdict.reason === 'SOURCE_MAPPING_UNVERIFIED'
+    && (verdict.missing?.length ?? 0) === 0
+    && verdict.covered === verdict.required
+    && allPlanSealedPass
+  ) {
+    status = 'PASS'
+    certified = false
+    reasons.push('SOURCE_MAPPING_UNVERIFIED')
+  } else {
+    status = 'BLOCKED'
+    if (verdict?.certified === true || (verdict?.status === 'PASS' && verdict?.covered === verdict?.required)) {
+      reasons.push('required case/version/mode/artifact/backend combinations were not all executed and sealed; partial combinations cannot certify a target')
+    }
+    reasons.push(missingSummary(verdict, unexecuted))
+  }
+  if (host === 'tui' && !reasons.includes('SOURCE_MAPPING_UNVERIFIED')) {
+    reasons.push('TUI source mapping remains SOURCE_MAPPING_UNVERIFIED')
+  }
+
+  return {
+    ...baseOutput,
+    status,
+    reasons: [...new Set(reasons)],
+    records,
+    executions,
+    coverage: coverage === undefined ? null : redactValue(coverage, env),
+    certified,
+  }
+}
+
+export { runCommand }

@@ -3,7 +3,8 @@
  * Verify the three-platform S6-6 candidate evidence bundle for one exact commit.
  *
  * Every platform artifact must carry the same GITHUB_SHA and Git tree, a PASS
- * explicit S6-6 stage exit, passing dual-artifact checks, and an honest
+ * explicit S6-6 stage exit, passing dual-artifact checks, provenance and
+ * isolation evidence, artifact-parity and packed-dual reports, and an honest
  * capability/certification report. A report that claims certification without
  * all 19 exact targets is rejected.
  */
@@ -16,8 +17,105 @@ import { pathToFileURL } from 'node:url'
 
 export const PLATFORMS = Object.freeze(['darwin', 'linux', 'win32'])
 
+const SCOPED_PACKAGE_NAME = '@dsh-electron/dsh-plugin-multi-root-workspace'
+const ALIAS_PACKAGE_NAME = 'dsh-plugin-multi-root-workspace'
+const EXPECTED_PACKAGES = Object.freeze([
+  { field: 'scoped', name: SCOPED_PACKAGE_NAME, tarball: 'scoped.tgz' },
+  { field: 'alias', name: ALIAS_PACKAGE_NAME, tarball: 'alias.tgz' },
+])
+const REQUIRED_ARTIFACT_CHECKS = Object.freeze([
+  'scripts/check-artifact-parity.mjs',
+  'scripts/check-production-isolation.mjs',
+  'scripts/smoke-packed-dual.mjs',
+  'scripts/smoke-packed-dual-behavior.mjs',
+  'scripts/verify-packed-lifecycle.mjs',
+])
+const SHA256_PATTERN = /^[0-9a-f]{64}$/u
+const CERTIFICATION_TARGETS = Object.freeze(
+  JSON.parse(readFileSync(new URL('../../scripts/acceptance/certification.json', import.meta.url), 'utf8')).targets ?? [],
+)
+const CERTIFICATION_TARGET_IDS = Object.freeze(CERTIFICATION_TARGETS.map(target => target.id))
+const CERTIFICATION_TARGET_BY_ID = new Map(CERTIFICATION_TARGETS.map(target => [target.id, target]))
+const CERTIFICATION_STATUSES = Object.freeze(['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN', 'UNVERIFIED'])
+const FORMAL_CAPABILITY_GATES = Object.freeze(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression'])
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isFiniteCount(value) {
+  return Number.isInteger(value) && value >= 0
+}
+
+function isStaleEvidenceValue(value) {
+  return isFiniteCount(value) || (Array.isArray(value) && value.every(entry => typeof entry === 'string'))
+}
+
+function isEmptyStaleEvidence(value) {
+  return value === undefined || value === 0 || (Array.isArray(value) && value.length === 0)
+}
+
+function reasonText(item) {
+  const parts = []
+  if (typeof item?.reason === 'string') parts.push(item.reason)
+  if (typeof item?.reasons === 'string') parts.push(item.reasons)
+  if (Array.isArray(item?.reasons)) {
+    for (const entry of item.reasons) if (typeof entry === 'string') parts.push(entry)
+  }
+  if (typeof item?.sourceMapping === 'string') parts.push(item.sourceMapping)
+  return parts.join('\n')
+}
+
+function declaresSourceMappingUnverified(item) {
+  return reasonText(item).includes('SOURCE_MAPPING_UNVERIFIED')
+}
+
+function hasSealedRecordReference(result) {
+  const runId = typeof result?.recordRunId === 'string' ? result.recordRunId.trim() : ''
+  if (runId === '') return false
+  if (Array.isArray(result.records)) {
+    const matchesRecord = result.records.some(entry => {
+      if (typeof entry === 'string') return entry === runId
+      if (!isPlainObject(entry)) return false
+      return entry.runId === runId || entry.recordRunId === runId || entry.id === runId
+    })
+    if (matchesRecord) return true
+  }
+  const verdict = result.coverage?.verdict
+  if (isPlainObject(verdict) && verdict.certified === true) {
+    const verdictRunId = typeof verdict.recordRunId === 'string'
+      ? verdict.recordRunId
+      : typeof verdict.runId === 'string'
+        ? verdict.runId
+        : undefined
+    if (verdictRunId === runId) return true
+  }
+  return false
+}
+
+function listOfStrings(value) {
+  return Array.isArray(value) && value.every(entry => typeof entry === 'string')
+}
+
+function isSha256(value) {
+  return typeof value === 'string' && SHA256_PATTERN.test(value)
+}
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'))
+}
+
+function readEvidenceJson(path, label, errors) {
+  if (!existsSync(path)) {
+    errors.push(label)
+    return undefined
+  }
+  try {
+    return readJson(path)
+  } catch (error) {
+    errors.push(`${label}: invalid JSON (${error instanceof Error ? error.message : String(error)})`)
+    return undefined
+  }
 }
 
 function findArtifactDirs(directory) {
@@ -43,6 +141,999 @@ function requireEqual(actual, expected, label, errors) {
 
 function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+function checkSucceeded(item) {
+  if (item === null || typeof item !== 'object') return true
+  const verdicts = []
+  if (typeof item.ok === 'boolean') verdicts.push(item.ok)
+  if (typeof item.passed === 'boolean') verdicts.push(item.passed)
+  if (typeof item.pass === 'boolean') verdicts.push(item.pass)
+  if (typeof item.result === 'string') {
+    verdicts.push(['pass', 'passed', 'ok', 'success'].includes(item.result.toLowerCase()))
+  }
+  if (typeof item.status === 'string') {
+    verdicts.push(['pass', 'passed', 'ok', 'success'].includes(item.status.toLowerCase()))
+  }
+  return verdicts.length === 0 ? true : verdicts.every(Boolean)
+}
+
+function computedIsolationSummaryDigest(isolation) {
+  const checks = (Array.isArray(isolation?.checks) ? isolation.checks : []).map(item => {
+    if (item !== null && typeof item === 'object') {
+      const id = item.id ?? item.name ?? item.check ?? item.key ?? ''
+      return { id: String(id), ok: checkSucceeded(item) }
+    }
+    return { id: String(item), ok: true }
+  }).sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  const packages = (Array.isArray(isolation?.packages) ? isolation.packages : []).map(item => {
+    if (item !== null && typeof item === 'object') return { name: String(item.name ?? ''), ok: checkSucceeded(item) }
+    return { name: String(item), ok: true }
+  }).sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+  return createHash('sha256')
+    .update(stableStringify({ ok: isolation?.ok === true, checks, packages }))
+    .digest('hex')
+}
+
+function isolationSummaryDigest(isolation) {
+  const provided = isolation?.summaryDigest ?? isolation?.digest ?? isolation?.summary?.digest
+  if (isSha256(provided)) return provided
+  return computedIsolationSummaryDigest(isolation)
+}
+
+function verifyProvenance(manifest, meta, errors) {
+  const label = meta.platform
+  const provenance = manifest.provenance
+  if (provenance === null || typeof provenance !== 'object') {
+    errors.push(`${label}: dual manifest lacks provenance`)
+    return
+  }
+  if (provenance.schema !== 1) errors.push(`${label}: provenance schema must be 1`)
+
+  const source = provenance.source
+  if (source === null || typeof source !== 'object') {
+    errors.push(`${label}: provenance source is missing`)
+  } else {
+    requireEqual(source.commit, meta.sha, `${label} provenance source commit`, errors)
+    requireEqual(source.tree, meta.tree, `${label} provenance source tree`, errors)
+    if (source.dirty !== false) errors.push(`${label}: provenance source dirty must be false`)
+    if (!isSha256(source.sourceDigest)) errors.push(`${label}: provenance source sourceDigest must be a 64-character sha256`)
+  }
+
+  const toolchain = provenance.toolchain
+  if (toolchain === null || typeof toolchain !== 'object') {
+    errors.push(`${label}: provenance toolchain is missing`)
+  } else {
+    if (!isSha256(toolchain.lockfileSha256)) errors.push(`${label}: provenance toolchain lockfileSha256 must be a 64-character sha256`)
+    if (typeof toolchain.compiler !== 'string' || toolchain.compiler.trim() === '') {
+      errors.push(`${label}: provenance toolchain compiler must be a non-empty string`)
+    }
+    if (!isSha256(toolchain.inputDigest)) errors.push(`${label}: provenance toolchain inputDigest must be a 64-character sha256`)
+    if (!isSha256(toolchain.libDigest)) errors.push(`${label}: provenance toolchain libDigest must be a 64-character sha256`)
+    if (typeof toolchain.node !== 'string' || toolchain.node === '') errors.push(`${label}: provenance toolchain node must be a non-empty string`)
+    if ((typeof toolchain.abi !== 'string' && typeof toolchain.abi !== 'number')
+      || (typeof toolchain.abi === 'string' && toolchain.abi === '')) {
+      errors.push(`${label}: provenance toolchain abi must be a non-empty string or number`)
+    }
+    if (typeof toolchain.platform !== 'string' || toolchain.platform === '') {
+      errors.push(`${label}: provenance toolchain platform must be a non-empty string`)
+    } else {
+      requireEqual(toolchain.platform, meta.platform, `${label} provenance toolchain platform`, errors)
+    }
+    if (typeof toolchain.arch !== 'string' || toolchain.arch === '') errors.push(`${label}: provenance toolchain arch must be a non-empty string`)
+    if (!isSha256(toolchain.flagsDigest)) errors.push(`${label}: provenance toolchain flagsDigest must be a 64-character sha256`)
+    requireEqual(toolchain.inputDigest, manifest.build?.inputDigest, `${label} provenance toolchain inputDigest vs build`, errors)
+    requireEqual(toolchain.libDigest, manifest.build?.libDigest, `${label} provenance toolchain libDigest vs build`, errors)
+  }
+
+  const dependencyGraph = provenance.dependencyGraph
+  if (dependencyGraph === null || typeof dependencyGraph !== 'object') {
+    errors.push(`${label}: provenance dependencyGraph is missing`)
+  } else {
+    if (!isSha256(dependencyGraph.digest)) errors.push(`${label}: provenance dependencyGraph digest must be a 64-character sha256`)
+    if (!Number.isInteger(dependencyGraph.moduleCount) || dependencyGraph.moduleCount <= 0) {
+      errors.push(`${label}: provenance dependencyGraph moduleCount must be a positive integer`)
+    }
+    if (dependencyGraph.testModules !== 0) errors.push(`${label}: provenance dependencyGraph testModules must be 0`)
+  }
+
+  const rawArtifacts = provenance.artifacts
+  const artifacts = Array.isArray(rawArtifacts)
+    ? rawArtifacts
+    : rawArtifacts !== null && typeof rawArtifacts === 'object'
+      ? [rawArtifacts.scoped, rawArtifacts.alias].filter(entry => entry !== undefined)
+      : undefined
+  if (!Array.isArray(artifacts) || artifacts.length !== 2) {
+    errors.push(`${label}: provenance artifacts must list exactly two packages`)
+  } else {
+    const manifestPackages = Array.isArray(manifest.packages) ? manifest.packages : []
+    const seen = new Set()
+    for (const entry of artifacts) {
+      if (entry === null || typeof entry !== 'object' || typeof entry.name !== 'string') {
+        errors.push(`${label}: provenance artifact entry is invalid`)
+        continue
+      }
+      if (seen.has(entry.name)) errors.push(`${label}: provenance artifacts contain duplicate ${entry.name}`)
+      seen.add(entry.name)
+      if (!EXPECTED_PACKAGES.some(pkg => pkg.name === entry.name)) {
+        errors.push(`${label}: provenance artifacts contain unexpected package ${entry.name}`)
+      }
+      if (!isSha256(entry.sha256)) errors.push(`${label}: provenance artifact ${entry.name} sha256 is invalid`)
+      if (!Number.isInteger(entry.bytes) || entry.bytes < 0) errors.push(`${label}: provenance artifact ${entry.name} bytes is invalid`)
+      const pkg = manifestPackages.find(item => item?.name === entry.name)
+      if (pkg === undefined) {
+        errors.push(`${label}: provenance artifact ${entry.name} is missing from the dual manifest`)
+      } else {
+        requireEqual(entry.sha256, pkg.sha256, `${label} provenance artifact ${entry.name} sha256`, errors)
+        requireEqual(entry.bytes, pkg.bytes, `${label} provenance artifact ${entry.name} bytes`, errors)
+      }
+    }
+    for (const expected of EXPECTED_PACKAGES) {
+      if (!seen.has(expected.name)) errors.push(`${label}: provenance artifacts missing ${expected.name}`)
+    }
+  }
+
+  if (!isSha256(provenance.normalizedDigest)) {
+    errors.push(`${label}: provenance normalizedDigest must be a 64-character sha256`)
+  } else {
+    requireEqual(provenance.normalizedDigest, manifest.normalized?.normalizedDigest, `${label} provenance normalizedDigest`, errors)
+  }
+}
+
+function verifyIsolation(manifest, meta, errors) {
+  const label = meta.platform
+  const isolation = manifest.isolation
+  if (isolation === null || typeof isolation !== 'object') {
+    errors.push(`${label}: dual manifest lacks isolation`)
+    return
+  }
+  if (isolation.ok !== true) errors.push(`${label}: isolation must be ok`)
+  if (isolation.failures !== undefined && (!Array.isArray(isolation.failures) || isolation.failures.length > 0)) {
+    errors.push(`${label}: isolation failures must be empty`)
+  }
+  const recordedDigest = isolation.summaryDigest ?? isolation.digest ?? isolation.summary?.digest
+  if (recordedDigest !== undefined && (!isSha256(recordedDigest) || recordedDigest !== computedIsolationSummaryDigest(isolation))) {
+    errors.push(`${label}: isolation summaryDigest does not match its audited checks and packages`)
+  }
+  if (!Array.isArray(isolation.checks)) {
+    errors.push(`${label}: isolation checks must be an array`)
+  } else {
+    for (const [index, check] of isolation.checks.entries()) {
+      if (!checkSucceeded(check)) {
+        const id = check !== null && typeof check === 'object' ? check.id ?? check.name ?? index : index
+        errors.push(`${label}: isolation check ${String(id)} failed`)
+      }
+    }
+  }
+  if (!Array.isArray(isolation.packages)) {
+    errors.push(`${label}: isolation packages must be an array`)
+  } else {
+    for (const [index, item] of isolation.packages.entries()) {
+      if (!checkSucceeded(item)) {
+        const name = item !== null && typeof item === 'object' ? item.name ?? index : index
+        errors.push(`${label}: isolation package ${String(name)} failed`)
+      }
+    }
+  }
+}
+
+function verifyArtifactParityReport(report, manifest, meta, errors) {
+  const label = meta.platform
+  if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+    errors.push(`${label}: artifact-parity.json must be a JSON object`)
+    return
+  }
+  if (report.ok !== true) errors.push(`${label}: artifact-parity report is not ok`)
+  if (report.types !== undefined) {
+    if (report.types === null || typeof report.types !== 'object') {
+      errors.push(`${label}: artifact-parity types report is invalid`)
+    } else {
+      for (const field of ['scoped', 'alias']) {
+        if (report.types[field] !== 'pass' && report.types[field] !== true) {
+          errors.push(`${label}: artifact-parity types.${field} is not pass`)
+        }
+      }
+    }
+  }
+  const manifestPackages = new Map((Array.isArray(manifest?.packages) ? manifest.packages : []).map(pkg => [pkg?.name, pkg]))
+  for (const expected of EXPECTED_PACKAGES) {
+    const entry = report[expected.field]
+    if (entry === null || typeof entry !== 'object') {
+      errors.push(`${label}: artifact-parity report lacks ${expected.field} package`)
+      continue
+    }
+    requireEqual(entry.name, expected.name, `${label} artifact-parity ${expected.field} name`, errors)
+    if (!isSha256(entry.sha256)) errors.push(`${label}: artifact-parity ${expected.field} sha256 is invalid`)
+    if (!Number.isInteger(entry.bytes) || entry.bytes <= 0) errors.push(`${label}: artifact-parity ${expected.field} bytes is invalid`)
+    const pkg = manifestPackages.get(expected.name)
+    if (pkg !== undefined) {
+      requireEqual(entry.sha256, pkg.sha256, `${label} artifact-parity ${expected.field} sha256`, errors)
+      requireEqual(entry.bytes, pkg.bytes, `${label} artifact-parity ${expected.field} bytes`, errors)
+    }
+  }
+  if (manifest !== undefined) {
+    const normalized = report.normalized
+    if (normalized === null || typeof normalized !== 'object') {
+      errors.push(`${label}: artifact-parity report lacks normalized identity`)
+    } else {
+      requireEqual(normalized.normalizedDigest, manifest.normalized?.normalizedDigest, `${label} artifact-parity normalizedDigest`, errors)
+      requireEqual(normalized.memberCount, manifest.normalized?.memberCount, `${label} artifact-parity memberCount`, errors)
+    }
+    if (report.verification !== undefined) {
+      if (report.verification === null || typeof report.verification !== 'object') {
+        errors.push(`${label}: artifact-parity verification report is invalid`)
+      } else {
+        if (report.verification.ok === false) errors.push(`${label}: artifact-parity verification is not ok`)
+        requireEqual(report.verification.normalizedDigest, manifest.normalized?.normalizedDigest, `${label} artifact-parity verification normalizedDigest`, errors)
+        requireEqual(report.verification.memberCount, manifest.normalized?.memberCount, `${label} artifact-parity verification memberCount`, errors)
+        if (report.verification.scoped !== undefined) {
+          requireEqual(report.verification.scoped?.name, SCOPED_PACKAGE_NAME, `${label} artifact-parity verification scoped name`, errors)
+        }
+        if (report.verification.alias !== undefined) {
+          requireEqual(report.verification.alias?.name, ALIAS_PACKAGE_NAME, `${label} artifact-parity verification alias name`, errors)
+        }
+      }
+    }
+    if (report.build !== undefined) {
+      if (report.build === null || typeof report.build !== 'object') {
+        errors.push(`${label}: artifact-parity build identity is invalid`)
+      } else {
+        requireEqual(report.build.inputDigest, manifest.build?.inputDigest, `${label} artifact-parity build inputDigest`, errors)
+        requireEqual(report.build.libDigest, manifest.build?.libDigest, `${label} artifact-parity build libDigest`, errors)
+      }
+    }
+    if (report.isolation !== undefined) {
+      if (report.isolation === null || typeof report.isolation !== 'object' || report.isolation.ok !== true) {
+        errors.push(`${label}: artifact-parity isolation report is not ok`)
+      } else if (manifest.isolation?.summaryDigest !== undefined
+        && report.isolation.summaryDigest !== undefined
+        && report.isolation.summaryDigest !== manifest.isolation.summaryDigest) {
+        errors.push(`${label}: artifact-parity isolation summary digest differs from dual manifest`)
+      }
+    }
+  }
+}
+
+function verifyPackedDualReport(report, manifest, meta, errors) {
+  const label = meta.platform
+  if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+    errors.push(`${label}: packed-dual.json must be a JSON object`)
+    return
+  }
+  if (report.ok !== true) errors.push(`${label}: packed-dual report is not ok`)
+  requireEqual(report.scoped?.name, SCOPED_PACKAGE_NAME, `${label} packed-dual scoped name`, errors)
+  requireEqual(report.alias?.name, ALIAS_PACKAGE_NAME, `${label} packed-dual alias name`, errors)
+
+  const verification = report.verification
+  if (verification === null || typeof verification !== 'object') {
+    errors.push(`${label}: packed-dual report lacks verification`)
+  } else {
+    if (verification.ok === false) errors.push(`${label}: packed-dual verification is not ok`)
+    if (manifest !== undefined) {
+      requireEqual(verification.normalizedDigest, manifest.normalized?.normalizedDigest, `${label} packed-dual normalizedDigest`, errors)
+      requireEqual(verification.memberCount, manifest.normalized?.memberCount, `${label} packed-dual memberCount`, errors)
+      if (verification.scoped !== undefined) {
+        requireEqual(verification.scoped?.name, SCOPED_PACKAGE_NAME, `${label} packed-dual verification scoped name`, errors)
+      }
+      if (verification.alias !== undefined) {
+        requireEqual(verification.alias?.name, ALIAS_PACKAGE_NAME, `${label} packed-dual verification alias name`, errors)
+      }
+    }
+  }
+
+  const consumption = report.consumption
+  if (consumption === null || typeof consumption !== 'object') {
+    errors.push(`${label}: packed-dual report lacks consumption`)
+    return
+  }
+  if (consumption.ok !== true) errors.push(`${label}: packed-dual consumption is not ok`)
+  const packages = Array.isArray(consumption.packages) ? consumption.packages : []
+  if (packages.length !== 2) errors.push(`${label}: packed-dual consumption must cover exactly two packages`)
+  const seenNames = new Set()
+  for (const item of packages) {
+    if (item === null || typeof item !== 'object' || typeof item.name !== 'string') {
+      errors.push(`${label}: packed-dual consumption contains an invalid package entry`)
+      continue
+    }
+    if (seenNames.has(item.name)) errors.push(`${label}: packed-dual consumption has duplicate package ${item.name}`)
+    seenNames.add(item.name)
+    if (item.independentInstall !== undefined && item.independentInstall?.ok !== true) {
+      errors.push(`${label}: packed-dual consumption ${item.name} independent npm install verification failed`)
+    }
+    if (!EXPECTED_PACKAGES.some(pkg => pkg.name === item.name)) {
+      errors.push(`${label}: packed-dual consumption has unexpected package ${item.name}`)
+    }
+    if (item.unexportedRejected !== true) errors.push(`${label}: packed-dual ${item.name} did not reject the unexported subpath`)
+    if (item.installationClean !== true) errors.push(`${label}: packed-dual ${item.name} installation is not clean`)
+  }
+  for (const expected of EXPECTED_PACKAGES) {
+    if (!seenNames.has(expected.name)) errors.push(`${label}: packed-dual consumption missing ${expected.name}`)
+  }
+
+  const negatives = consumption.negatives
+  if (negatives === null || typeof negatives !== 'object') {
+    errors.push(`${label}: packed-dual consumption lacks negatives`)
+    return
+  }
+  if (negatives.mixedInstall?.rejected !== true) errors.push(`${label}: packed-dual mixed-install negative was not rejected`)
+  if (negatives.symlinkDrift?.rejected !== true) errors.push(`${label}: packed-dual symlink-drift negative was not rejected`)
+  const tamper = negatives.tamper
+  if (!Array.isArray(tamper) || tamper.length === 0) {
+    errors.push(`${label}: packed-dual tamper negatives are missing`)
+  } else {
+    const tamperNames = new Set()
+    for (const [index, item] of tamper.entries()) {
+      if (item === null || typeof item !== 'object') {
+        errors.push(`${label}: packed-dual tamper negative ${index} is invalid`)
+        continue
+      }
+      if (item.rejected !== true) {
+        errors.push(`${label}: packed-dual tamper negative ${String(item.name ?? index)} was not rejected`)
+      }
+      if (typeof item.name === 'string') tamperNames.add(item.name)
+    }
+    for (const expected of EXPECTED_PACKAGES) {
+      if (!tamperNames.has(expected.name)) {
+        errors.push(`${label}: packed-dual tamper negative missing for ${expected.name}`)
+      }
+    }
+  }
+}
+
+function verifyProductionIsolationReport(report, manifest, meta, errors) {
+  const label = meta.platform
+  if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+    errors.push(`${label}: production-isolation.json must be a JSON object`)
+    return
+  }
+  if (report.ok !== true) errors.push(`${label}: production-isolation report is not ok`)
+  if (report.metafiles?.ok !== true) errors.push(`${label}: production-isolation metafile audit is not ok`)
+  if (Array.isArray(report.summary?.testModules) && report.summary.testModules.length > 0) {
+    errors.push(`${label}: production-isolation summary contains test modules`)
+  }
+  if (Array.isArray(report.metafiles?.testModules) && report.metafiles.testModules.length > 0) {
+    errors.push(`${label}: production-isolation metafiles contain test modules`)
+  }
+  for (const expected of EXPECTED_PACKAGES) {
+    const key = expected.field
+    const entry = report.packages?.[key]
+    if (entry === null || typeof entry !== 'object') {
+      errors.push(`${label}: production-isolation report lacks ${key}`)
+      continue
+    }
+    if (entry.ok !== true) errors.push(`${label}: production-isolation ${key} failed`)
+    requireEqual(entry.packageName, expected.name, `${label} production-isolation ${key} packageName`, errors)
+    if (!Array.isArray(entry.failures) || entry.failures.length !== 0) {
+      errors.push(`${label}: production-isolation ${key} failures must be empty`)
+    }
+    if (Array.isArray(entry.chunks?.unreachable) && entry.chunks.unreachable.length > 0) {
+      errors.push(`${label}: production-isolation ${key} has unreachable chunks`)
+    }
+    if (Array.isArray(entry.testModules) && entry.testModules.length > 0) {
+      errors.push(`${label}: production-isolation ${key} contains test modules`)
+    }
+  }
+  if (!Array.isArray(report.failures) || report.failures.length !== 0) {
+    errors.push(`${label}: production-isolation failures must be empty`)
+  }
+}
+
+function verifyPackedBehaviorReport(report, manifest, meta, errors) {
+  const label = meta.platform
+  if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+    errors.push(`${label}: packed-dual-behavior.json must be a JSON object`)
+    return
+  }
+  if (report.ok !== true) errors.push(`${label}: packed-dual-behavior report is not ok`)
+  const packages = Array.isArray(report.packages) ? report.packages : []
+  if (packages.length !== 2) errors.push(`${label}: packed-dual-behavior must contain two packages`)
+  for (const expected of EXPECTED_PACKAGES) {
+    const entry = packages.find(item => item?.kind === expected.field)
+    if (entry === undefined) {
+      errors.push(`${label}: packed-dual-behavior missing ${expected.field}`)
+      continue
+    }
+    requireEqual(entry.name, expected.name, `${label} packed-dual-behavior ${expected.field} name`, errors)
+    if (entry.ok !== true || entry.exit !== 0) errors.push(`${label}: packed-dual-behavior ${expected.field} did not pass`)
+  }
+  if (!Array.isArray(report.failures) || report.failures.length !== 0) {
+    errors.push(`${label}: packed-dual-behavior failures must be empty`)
+  }
+}
+
+function verifyPackedLifecycleReport(report, manifest, meta, errors) {
+  const label = meta.platform
+  if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+    errors.push(`${label}: packed-lifecycle.json must be a JSON object`)
+    return
+  }
+  if (report.ok !== true) errors.push(`${label}: packed-lifecycle report is not ok`)
+  const packages = Array.isArray(report.packages) ? report.packages : []
+  if (packages.length !== 2) errors.push(`${label}: packed-lifecycle must contain two packages`)
+  for (const expected of EXPECTED_PACKAGES) {
+    const entry = packages.find(item => item?.kind === expected.field)
+    if (entry === undefined) {
+      errors.push(`${label}: packed-lifecycle missing ${expected.field}`)
+      continue
+    }
+    requireEqual(entry.name, expected.name, `${label} packed-lifecycle ${expected.field} name`, errors)
+    if (entry.ok !== true) errors.push(`${label}: packed-lifecycle ${expected.field} did not pass`)
+    const steps = entry.steps !== null && typeof entry.steps === 'object' ? entry.steps : {}
+    for (const requiredStep of ['install', 'upgrade', 'rollback', 'uninstall', 'reinstall', 'failedInstall', 'finalRemove', 'residue']) {
+      if (steps[requiredStep]?.ok !== true) errors.push(`${label}: packed-lifecycle ${expected.field}/${requiredStep} did not pass`)
+    }
+    if (entry.residue?.ok !== true) errors.push(`${label}: packed-lifecycle ${expected.field} residue check failed`)
+    if (entry.cleanup?.removed !== true || entry.cleanup?.kept !== false) {
+      errors.push(`${label}: packed-lifecycle ${expected.field} scratch cleanup is incomplete`)
+    }
+  }
+  if (!Array.isArray(report.failures) || report.failures.length !== 0) {
+    errors.push(`${label}: packed-lifecycle failures must be empty`)
+  }
+}
+
+function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree, errors) {
+  const label = meta.platform
+  const expectedCount = CERTIFICATION_TARGET_IDS.length
+  if (!isPlainObject(report)) {
+    errors.push(`${label}: certification-lanes.json must be a JSON object`)
+    return
+  }
+  if (report.schema !== 1) errors.push(`${label}: certification lanes schema must be 1`)
+  requireEqual(report.testedCommit, expectedSha, `${label} certification lanes commit`, errors)
+  requireEqual(report.testedTree, expectedTree, `${label} certification lanes tree`, errors)
+  if (report.dirty === true) errors.push(`${label}: certification lanes report was produced from a dirty worktree`)
+  if (report.lane !== undefined && report.lane !== 'lanes') {
+    errors.push(`${label}: certification lanes report lane must be lanes`)
+  }
+  if (typeof report.certification !== 'boolean') errors.push(`${label}: certification lanes certification must be a boolean`)
+  if (report.targets !== undefined && (!isFiniteCount(report.targets) || report.targets !== expectedCount)) {
+    errors.push(`${label}: certification lanes target count mismatch: ${JSON.stringify(report.targets)} != ${expectedCount}`)
+  }
+  const results = report.results
+  if (!Array.isArray(results)) {
+    errors.push(`${label}: certification lanes results must be an array`)
+    return
+  }
+  if (results.length !== expectedCount) {
+    errors.push(`${label}: certification lanes must record exactly ${expectedCount} targets (got ${results.length})`)
+  }
+  const seen = new Set()
+  let certifiedCount = 0
+  let allPass = results.length === expectedCount
+  let allCertifiedPass = results.length === expectedCount
+  let allCertifiedHaveRecords = true
+  for (const [index, result] of results.entries()) {
+    if (!isPlainObject(result)) {
+      errors.push(`${label}: certification lane ${index} is invalid`)
+      allPass = false
+      allCertifiedPass = false
+      allCertifiedHaveRecords = false
+      continue
+    }
+    const targetId = typeof result.targetId === 'string' && result.targetId.length > 0 ? result.targetId : undefined
+    const target = targetId === undefined ? undefined : CERTIFICATION_TARGET_BY_ID.get(targetId)
+    if (targetId === undefined || target === undefined) {
+      errors.push(`${label}: certification lane ${index} has unknown targetId ${JSON.stringify(result.targetId)}`)
+    } else {
+      if (seen.has(targetId)) errors.push(`${label}: certification lanes contain duplicate target ${targetId}`)
+      seen.add(targetId)
+    }
+    if (result.certified !== undefined && typeof result.certified !== 'boolean') {
+      errors.push(`${label}: certification lane ${targetId ?? index} certified must be a boolean`)
+    }
+    if (!['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN'].includes(result.status)) {
+      errors.push(`${label}: certification lane ${targetId ?? index} status ${JSON.stringify(result.status)} is not accepted`)
+      allPass = false
+      allCertifiedPass = false
+      if (result.certified === true) allCertifiedHaveRecords = false
+      continue
+    }
+    if (result.status === 'PASS') {
+      if (result.certified === true) {
+        if (target?.host === 'tui') {
+          errors.push(`${label}: certification lane ${targetId ?? index} TUI target cannot be certified`)
+        }
+        certifiedCount += 1
+        if (!hasSealedRecordReference(result)) {
+          errors.push(`${label}: certification lane ${targetId ?? index} PASS certified=true lacks a sealed record reference`)
+          allCertifiedHaveRecords = false
+        }
+      } else if (result.certified === false || result.certified === undefined) {
+        allPass = false
+        const tuiUnverified = target?.host === 'tui' && declaresSourceMappingUnverified(result)
+        if (!tuiUnverified) {
+          errors.push(`${label}: certification lane ${targetId ?? index} PASS without certified=true is inconsistent unless TUI SOURCE_MAPPING_UNVERIFIED`)
+        }
+      }
+      if (result.certified !== true) allCertifiedPass = false
+    } else {
+      allPass = false
+      allCertifiedPass = false
+      if (result.certified === true) {
+        errors.push(`${label}: certification lane ${targetId ?? index} ${result.status} cannot be certified`)
+      }
+      if (reasonText(result).trim() === '') {
+        errors.push(`${label}: certification lane ${targetId ?? index} ${result.status} must state an honest reason`)
+      }
+    }
+    if (/(?:refusing certification execution\/sealing from a dirty working tree|dirty working tree)/iu.test(reasonText(result))) {
+      errors.push(`${label}: certification lane ${targetId ?? index} was blocked by the dirty-worktree guard; evidence must be produced from a clean candidate`)
+    }
+  }
+  for (const targetId of CERTIFICATION_TARGET_IDS) {
+    if (!seen.has(targetId)) errors.push(`${label}: certification-lanes.json is missing target ${targetId}`)
+  }
+  const claimedCertified = typeof report.certifiedTargets === 'number'
+    ? report.certifiedTargets
+    : typeof report.certified === 'number'
+      ? report.certified
+      : typeof report.coverage?.certifiedTargets === 'number'
+        ? report.coverage.certifiedTargets
+        : typeof report.coverage?.certified === 'number'
+          ? report.coverage.certified
+          : undefined
+  if (report.certifiedTargets !== undefined) {
+    if (!isFiniteCount(report.certifiedTargets) || report.certifiedTargets > expectedCount) {
+      errors.push(`${label}: certification lanes certifiedTargets is invalid`)
+    } else if (report.certification !== true && report.certifiedTargets !== certifiedCount) {
+      errors.push(`${label}: certification lanes certifiedTargets mismatch (${report.certifiedTargets} != ${certifiedCount})`)
+    }
+  }
+  if (report.certified !== undefined) {
+    if (!isFiniteCount(report.certified) || report.certified > expectedCount) {
+      errors.push(`${label}: certification lanes certified count is invalid`)
+    } else if (report.certified !== certifiedCount) {
+      errors.push(`${label}: certification lanes certified count mismatch (${report.certified} != ${certifiedCount})`)
+    }
+  }
+  if (report.coverage !== undefined) {
+    if (!isPlainObject(report.coverage)) {
+      errors.push(`${label}: certification lanes coverage must be an object`)
+    } else {
+      if (report.coverage.certification !== undefined) {
+        if (typeof report.coverage.certification !== 'boolean') {
+          errors.push(`${label}: certification lanes coverage certification must be a boolean`)
+        } else if (typeof report.certification === 'boolean' && report.coverage.certification !== report.certification) {
+          errors.push(`${label}: certification lanes coverage certification mismatch`)
+        }
+      }
+      if (report.coverage.certified !== undefined) {
+        if (!isFiniteCount(report.coverage.certified) || report.coverage.certified > expectedCount) {
+          errors.push(`${label}: certification lanes coverage certified count is invalid`)
+        } else {
+          if (typeof report.certifiedTargets === 'number' && report.coverage.certified !== report.certifiedTargets) {
+            errors.push(`${label}: certification lanes certifiedTargets differs from coverage certified count`)
+          }
+          if (typeof report.certified === 'number' && report.coverage.certified !== report.certified) {
+            errors.push(`${label}: certification lanes certified differs from coverage certified count`)
+          }
+        }
+      }
+      if (report.coverage.targets !== undefined
+        && (!isFiniteCount(report.coverage.targets) || report.coverage.targets !== expectedCount)) {
+        errors.push(`${label}: certification lanes coverage target count mismatch`)
+      }
+    }
+  }
+  if (report.certification === true) {
+    if (claimedCertified !== expectedCount) {
+      errors.push(`${label}: certification lanes certification=true requires certifiedTargets=${expectedCount} (got ${String(claimedCertified)})`)
+    }
+    if (certifiedCount !== expectedCount || !allCertifiedPass) {
+      errors.push(`${label}: certification lanes certification=true requires all ${expectedCount} targets certified PASS`)
+    }
+    if (!allCertifiedHaveRecords) {
+      errors.push(`${label}: certification lanes certification=true requires every certified PASS result to carry a sealed record reference`)
+    }
+  } else if (report.certification === false) {
+    const reportedCertifiedCounts = [
+      report.certifiedTargets,
+      report.certified,
+      isPlainObject(report.coverage) ? report.coverage.certified : undefined,
+    ].filter(value => value !== undefined)
+    const partialCertifiedValid = certifiedCount > 0
+      && allCertifiedHaveRecords
+      && reportedCertifiedCounts.length > 0
+      && reportedCertifiedCounts.every(value => value === certifiedCount)
+      && report.status !== 'PASS'
+    if (certifiedCount > 0 && !partialCertifiedValid) {
+      errors.push(`${label}: certification lanes certification=false can only report certified targets with sealed record references and matching certifiedTargets/certified counts (got ${certifiedCount})`)
+    }
+  }
+  const fullCertified = report.certification === true
+    && claimedCertified === expectedCount
+    && certifiedCount === expectedCount
+    && allCertifiedPass
+    && allCertifiedHaveRecords
+  if (allPass && !fullCertified) {
+    errors.push(`${label}: certification lanes cannot claim all targets PASS unless certification is true and all ${expectedCount} targets are certified`)
+  }
+  if (report.status === 'PASS' && !fullCertified) {
+    errors.push(`${label}: certification lanes status PASS requires true ${expectedCount}/${expectedCount} certification`)
+  }
+}
+
+function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree, errors) {
+  const label = meta.platform
+  const expectedCount = CERTIFICATION_TARGET_IDS.length
+  if (!isPlainObject(report)) {
+    errors.push(`${label}: certification-check.json must be a JSON object`)
+    return
+  }
+  if (report.schema !== 1) errors.push(`${label}: certification check schema must be 1`)
+  if (report.testedCommit === undefined) errors.push(`${label}: certification check report lacks testedCommit`)
+  else requireEqual(report.testedCommit, expectedSha, `${label} certification check commit`, errors)
+  if (report.testedTree === undefined) errors.push(`${label}: certification check report lacks testedTree`)
+  else requireEqual(report.testedTree, expectedTree, `${label} certification check tree`, errors)
+  if (!isFiniteCount(report.targets) || report.targets !== expectedCount) {
+    errors.push(`${label}: certification check target count mismatch: ${JSON.stringify(report.targets)} != ${expectedCount}`)
+  }
+  if (!isFiniteCount(report.certified) || report.certified > expectedCount) {
+    errors.push(`${label}: certification check certified count is invalid`)
+  }
+  if (typeof report.certification !== 'boolean') {
+    errors.push(`${label}: certification check certification must be a boolean`)
+  }
+  if (report.staleRecords !== undefined && !isFiniteCount(report.staleRecords)) {
+    errors.push(`${label}: certification check staleRecords must be a non-negative integer`)
+  }
+  if (report.staleArtifacts !== undefined && !isStaleEvidenceValue(report.staleArtifacts)) {
+    errors.push(`${label}: certification check staleArtifacts must be a non-negative integer or run-id array`)
+  }
+  if (report.missing !== undefined && !listOfStrings(report.missing)) {
+    errors.push(`${label}: certification check missing must be an array of target ids`)
+  }
+  if (report.conflicts !== undefined && !listOfStrings(report.conflicts)) {
+    errors.push(`${label}: certification check conflicts must be an array of target ids`)
+  }
+  const verdicts = report.verdicts
+  if (verdicts !== undefined) {
+    if (!Array.isArray(verdicts)) {
+      errors.push(`${label}: certification check verdicts must be an array`)
+    } else {
+      if (verdicts.length !== expectedCount) {
+        errors.push(`${label}: certification check verdict count mismatch: ${verdicts.length} != ${expectedCount}`)
+      }
+      const seen = new Set()
+      let certifiedVerdicts = 0
+      let allVerdictsCertified = verdicts.length === expectedCount
+      for (const [index, verdict] of verdicts.entries()) {
+        if (!isPlainObject(verdict)) {
+          errors.push(`${label}: certification check verdict ${index} is invalid`)
+          allVerdictsCertified = false
+          continue
+        }
+        const targetId = typeof verdict.targetId === 'string' ? verdict.targetId : undefined
+        const target = targetId === undefined ? undefined : CERTIFICATION_TARGET_BY_ID.get(targetId)
+        if (target === undefined) {
+          errors.push(`${label}: certification check verdict ${index} has unknown targetId ${JSON.stringify(verdict.targetId)}`)
+        } else {
+          if (seen.has(targetId)) errors.push(`${label}: certification check contains duplicate target ${targetId}`)
+          seen.add(targetId)
+        }
+        if (!CERTIFICATION_STATUSES.includes(verdict.status)) {
+          errors.push(`${label}: certification check verdict ${targetId ?? index} status ${JSON.stringify(verdict.status)} is not accepted`)
+        }
+        if (verdict.certified !== undefined && typeof verdict.certified !== 'boolean') {
+          errors.push(`${label}: certification check verdict ${targetId ?? index} certified must be a boolean`)
+        }
+        if (verdict.certified === true) certifiedVerdicts += 1
+        if (verdict.status === 'PASS') {
+          if (verdict.certified === true) {
+            // A verified PASS counts only when the report itself is consistent.
+          } else if (verdict.certified === false) {
+            const tuiUnverified = target?.host === 'tui' && declaresSourceMappingUnverified(verdict)
+            if (!tuiUnverified) {
+              errors.push(`${label}: certification check verdict ${targetId ?? index} PASS certified=false is inconsistent unless TUI SOURCE_MAPPING_UNVERIFIED`)
+            }
+          } else {
+            errors.push(`${label}: certification check verdict ${targetId ?? index} PASS lacks certified status`)
+          }
+          if (verdict.certified !== true) allVerdictsCertified = false
+        } else {
+          allVerdictsCertified = false
+          if (verdict.certified === true) {
+            errors.push(`${label}: certification check verdict ${targetId ?? index} ${verdict.status} cannot be certified`)
+          }
+        }
+      }
+      for (const targetId of CERTIFICATION_TARGET_IDS) {
+        if (!seen.has(targetId)) errors.push(`${label}: certification check is missing target ${targetId}`)
+      }
+      if (isFiniteCount(report.certified) && certifiedVerdicts !== report.certified) {
+        errors.push(`${label}: certification check certified count mismatch: ${report.certified} != ${certifiedVerdicts}`)
+      }
+      if (report.certification === true && (!allVerdictsCertified || certifiedVerdicts !== expectedCount)) {
+        errors.push(`${label}: certification check certification=true requires all ${expectedCount} target verdicts certified`)
+      }
+    }
+  }
+  if (report.certification === true) {
+    if (report.targets !== expectedCount || report.certified !== expectedCount) {
+      errors.push(`${label}: certification check certification=true requires ${expectedCount}/${expectedCount} exact targets`)
+    }
+    if (!Array.isArray(report.verdicts)) {
+      errors.push(`${label}: certification check certification=true requires exact target verdicts`)
+    }
+    if (report.staleRecords !== undefined && report.staleRecords !== 0) {
+      errors.push(`${label}: certification check certification=true cannot include stale records`)
+    }
+    if (!isEmptyStaleEvidence(report.staleArtifacts)) {
+      errors.push(`${label}: certification check certification=true cannot include stale artifacts`)
+    }
+    if (Array.isArray(report.missing) && report.missing.length > 0) {
+      errors.push(`${label}: certification check certification=true cannot report missing targets`)
+    }
+    if (Array.isArray(report.conflicts) && report.conflicts.length > 0) {
+      errors.push(`${label}: certification check certification=true cannot report target conflicts`)
+    }
+  } else if (report.certification === false) {
+    if (report.certified === expectedCount) {
+      errors.push(`${label}: certification check reports ${expectedCount}/${expectedCount} certified but certification=false`)
+    }
+    if (report.status === 'PASS') {
+      errors.push(`${label}: certification check status PASS requires certification=true`)
+    }
+  }
+}
+
+function verifyCapabilityGenerateReport(report, meta, errors) {
+  const label = meta.platform
+  if (!isPlainObject(report)) {
+    errors.push(`${label}: capability-generate.json must be a JSON object`)
+    return
+  }
+  if (report.schema !== undefined && report.schema !== 1) errors.push(`${label}: capability generate schema must be 1`)
+  if (typeof report.ok !== 'boolean') errors.push(`${label}: capability generate ok must be a boolean`)
+  else if (report.ok !== true) errors.push(`${label}: capability generate report is not ok`)
+  if (report.notRun !== undefined && typeof report.notRun !== 'boolean') {
+    errors.push(`${label}: capability generate notRun must be a boolean`)
+  }
+  for (const field of ['contexts', 'rules', 'evidence']) {
+    if (report[field] !== undefined && !isFiniteCount(report[field])) {
+      errors.push(`${label}: capability generate ${field} must be a non-negative integer`)
+    }
+  }
+  if (report.output !== undefined && (typeof report.output !== 'string' || report.output.trim() === '')) {
+    errors.push(`${label}: capability generate output must be a non-empty path`)
+  }
+  if (report.notRun !== true && isPlainObject(report.completeness) && report.completeness.ok !== true) {
+    errors.push(`${label}: capability generate completeness is not ok`)
+  }
+  const supportedValues = [report.supported, report.counts?.SUPPORTED, report.verdicts?.SUPPORTED]
+    .filter(value => value !== undefined)
+  for (const value of supportedValues) {
+    if (!isFiniteCount(value)) errors.push(`${label}: capability generate supported count is invalid`)
+    else if (value > 0 && (report.notRun === true || report.ok !== true)) {
+      errors.push(`${label}: capability generate cannot report SUPPORTED capabilities when not run or not ok`)
+    }
+  }
+}
+
+function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree, errors) {
+  const label = meta.platform
+  const expectedCount = CERTIFICATION_TARGET_IDS.length
+  const summary = { present: true, ok: false, certificationComplete: false, capabilityOk: false, supported: 0 }
+  if (!isPlainObject(report)) {
+    errors.push(`${label}: formal-certification.json must be a JSON object`)
+    return summary
+  }
+  if (report.schema !== undefined && report.schema !== 1) {
+    errors.push(`${label}: formal certification schema must be 1`)
+  }
+  if (typeof report.ok !== 'boolean') errors.push(`${label}: formal certification ok must be a boolean`)
+  else summary.ok = report.ok
+  if (!Array.isArray(report.errors)) {
+    errors.push(`${label}: formal certification errors must be an array`)
+  } else {
+    if (!listOfStrings(report.errors)) errors.push(`${label}: formal certification errors must be strings`)
+    if (report.ok === true && report.errors.length > 0) {
+      errors.push(`${label}: formal certification ok=true cannot carry errors`)
+    }
+  }
+  if (report.testedCommit === undefined) errors.push(`${label}: formal certification lacks testedCommit`)
+  else requireEqual(report.testedCommit, expectedSha, `${label} formal certification commit`, errors)
+  if (report.testedTree === undefined) errors.push(`${label}: formal certification lacks testedTree`)
+  else requireEqual(report.testedTree, expectedTree, `${label} formal certification tree`, errors)
+
+  let certificationComplete = false
+  const certification = report.certification
+  if (!isPlainObject(certification)) {
+    errors.push(`${label}: formal certification lacks certification coverage`)
+  } else {
+    if (certification.testedCommit === undefined) errors.push(`${label}: formal certification coverage lacks testedCommit`)
+    else requireEqual(certification.testedCommit, expectedSha, `${label} formal certification coverage commit`, errors)
+    if (certification.testedTree === undefined) errors.push(`${label}: formal certification coverage lacks testedTree`)
+    else requireEqual(certification.testedTree, expectedTree, `${label} formal certification coverage tree`, errors)
+    if (typeof certification.certification !== 'boolean') {
+      errors.push(`${label}: formal certification coverage certification must be a boolean`)
+    }
+    if (!isFiniteCount(certification.targets) || certification.targets !== expectedCount) {
+      errors.push(`${label}: formal certification target count mismatch: ${JSON.stringify(certification.targets)} != ${expectedCount}`)
+    }
+    if (!isFiniteCount(certification.certified) || certification.certified > expectedCount) {
+      errors.push(`${label}: formal certification certified count is invalid`)
+    }
+    if (certification.missing !== undefined && !listOfStrings(certification.missing)) {
+      errors.push(`${label}: formal certification missing must be an array`)
+    }
+    if (certification.conflicts !== undefined && !listOfStrings(certification.conflicts)) {
+      errors.push(`${label}: formal certification conflicts must be an array`)
+    }
+    if (certification.staleRecords !== undefined && !isFiniteCount(certification.staleRecords)) {
+      errors.push(`${label}: formal certification staleRecords must be a non-negative integer`)
+    }
+    if (certification.staleArtifacts !== undefined && !isStaleEvidenceValue(certification.staleArtifacts)) {
+      errors.push(`${label}: formal certification staleArtifacts must be a non-negative integer or run-id array`)
+    }
+    if (certification.manifestPresent !== undefined && typeof certification.manifestPresent !== 'boolean') {
+      errors.push(`${label}: formal certification manifestPresent must be a boolean`)
+    }
+    const coverageVerdicts = certification.verdicts
+    let coverageVerdictsComplete = false
+    if (coverageVerdicts !== undefined) {
+      if (!Array.isArray(coverageVerdicts)) {
+        errors.push(`${label}: formal certification verdicts must be an array`)
+      } else {
+        if (coverageVerdicts.length !== expectedCount) {
+          errors.push(`${label}: formal certification verdict count mismatch: ${coverageVerdicts.length} != ${expectedCount}`)
+        }
+        const seen = new Set()
+        let allCertified = coverageVerdicts.length === expectedCount
+        for (const [index, verdict] of coverageVerdicts.entries()) {
+          if (!isPlainObject(verdict)) {
+            errors.push(`${label}: formal certification verdict ${index} is invalid`)
+            allCertified = false
+            continue
+          }
+          const targetId = typeof verdict.targetId === 'string' ? verdict.targetId : undefined
+          if (targetId === undefined || !CERTIFICATION_TARGET_BY_ID.has(targetId)) {
+            errors.push(`${label}: formal certification verdict ${index} has unknown targetId ${JSON.stringify(verdict.targetId)}`)
+            allCertified = false
+            continue
+          }
+          if (seen.has(targetId)) errors.push(`${label}: formal certification contains duplicate target ${targetId}`)
+          seen.add(targetId)
+          if (!CERTIFICATION_STATUSES.includes(verdict.status)) {
+            errors.push(`${label}: formal certification verdict ${targetId} status ${JSON.stringify(verdict.status)} is not accepted`)
+            allCertified = false
+          }
+          if (verdict.status === 'PASS' && verdict.certified === true) {
+            if (CERTIFICATION_TARGET_BY_ID.get(targetId)?.host === 'tui') {
+              errors.push(`${label}: formal certification TUI verdict ${targetId} cannot be certified`)
+            }
+          } else {
+            allCertified = false
+          }
+        }
+        for (const targetId of CERTIFICATION_TARGET_IDS) {
+          if (!seen.has(targetId)) {
+            errors.push(`${label}: formal certification is missing target ${targetId}`)
+            allCertified = false
+          }
+        }
+        coverageVerdictsComplete = allCertified
+      }
+    }
+    if (certification.certification === true) {
+      const missingEmpty = certification.missing === undefined
+        || (Array.isArray(certification.missing) && certification.missing.length === 0)
+      const conflictsEmpty = certification.conflicts === undefined
+        || (Array.isArray(certification.conflicts) && certification.conflicts.length === 0)
+      const staleEmpty = (certification.staleRecords === undefined || certification.staleRecords === 0)
+        && isEmptyStaleEvidence(certification.staleArtifacts)
+      const manifestOk = certification.manifestPresent !== false
+      if (certification.targets !== expectedCount || certification.certified !== expectedCount) {
+        errors.push(`${label}: formal certification certification=true requires ${expectedCount}/${expectedCount} certified targets`)
+      }
+      if (!missingEmpty) errors.push(`${label}: formal certification certification=true cannot report missing targets`)
+      if (!conflictsEmpty) errors.push(`${label}: formal certification certification=true cannot report target conflicts`)
+      if (!staleEmpty) errors.push(`${label}: formal certification certification=true cannot include stale records or artifacts`)
+      if (!manifestOk) errors.push(`${label}: formal certification certification=true requires the current dual artifact manifest`)
+      if (coverageVerdicts === undefined) {
+        errors.push(`${label}: formal certification certification=true requires verified target verdicts`)
+      } else if (!coverageVerdictsComplete) {
+        errors.push(`${label}: formal certification certification=true requires every target verdict certified PASS`)
+      }
+      certificationComplete = certification.targets === expectedCount
+        && certification.certified === expectedCount
+        && missingEmpty
+        && conflictsEmpty
+        && staleEmpty
+        && manifestOk
+        && coverageVerdictsComplete
+    } else if (certification.certification === false) {
+      if (certification.certified === expectedCount) {
+        errors.push(`${label}: formal certification reports ${expectedCount}/${expectedCount} certified but certification=false`)
+      }
+    }
+  }
+  summary.certificationComplete = certificationComplete
+
+  let capabilityOk = false
+  const supportedValues = []
+  const capability = report.capability
+  if (!isPlainObject(capability)) {
+    errors.push(`${label}: formal certification lacks capability gates`)
+  } else {
+    if (typeof capability.ok !== 'boolean') {
+      errors.push(`${label}: formal certification capability ok must be a boolean`)
+    }
+    const gates = capability.gates
+    let allGatesOk = true
+    if (!isPlainObject(gates)) {
+      errors.push(`${label}: formal certification capability gates must be an object`)
+      allGatesOk = false
+    } else {
+      for (const gateName of FORMAL_CAPABILITY_GATES) {
+        const gate = gates[gateName]
+        if (!isPlainObject(gate) || typeof gate.ok !== 'boolean') {
+          errors.push(`${label}: formal certification capability gate ${gateName} is missing or invalid`)
+          allGatesOk = false
+        } else if (gate.ok !== true) {
+          allGatesOk = false
+        }
+      }
+    }
+    if (capability.ok === true && !allGatesOk) {
+      errors.push(`${label}: formal certification capability ok=true requires all six gates ok`)
+    }
+    if (capability.ok === true && allGatesOk) capabilityOk = true
+    if (capability.errors !== undefined) {
+      if (!listOfStrings(capability.errors)) errors.push(`${label}: formal certification capability errors must be strings`)
+      else if (capability.ok === true && capability.errors.length > 0) {
+        errors.push(`${label}: formal certification capability ok=true cannot carry errors`)
+      }
+    }
+    if (capability.unverifiedSourceSupported !== undefined) {
+      if (!isFiniteCount(capability.unverifiedSourceSupported)) {
+        errors.push(`${label}: formal certification unverifiedSourceSupported is invalid`)
+      } else if (capability.unverifiedSourceSupported > 0) {
+        errors.push(`${label}: formal certification cannot report SUPPORTED capabilities from SOURCE_MAPPING_UNVERIFIED contexts`)
+      }
+    }
+    for (const value of [capability.supported, capability.counts?.SUPPORTED, capability.verdicts?.SUPPORTED]) {
+      if (value === undefined) continue
+      if (!isFiniteCount(value)) errors.push(`${label}: formal certification supported count is invalid`)
+      else supportedValues.push(value)
+    }
+  }
+  if (report.supported !== undefined) {
+    if (!isFiniteCount(report.supported)) errors.push(`${label}: formal certification supported count is invalid`)
+    else supportedValues.push(report.supported)
+  }
+  const supported = supportedValues.length === 0 ? 0 : Math.max(...supportedValues)
+  summary.supported = supported
+  if (supported > 0) {
+    if (report.ok !== true) {
+      errors.push(`${label}: formal certification gate is not ok and cannot report SUPPORTED capabilities`)
+    }
+    if (!capabilityOk) {
+      errors.push(`${label}: capability gates are not all ok and cannot report SUPPORTED capabilities`)
+    }
+    if (!certificationComplete) {
+      errors.push(`${label}: formal certification cannot report SUPPORTED capabilities without complete ${expectedCount}/${expectedCount} sealed coverage`)
+    }
+  }
+  if (report.ok === true) {
+    if (!certificationComplete) {
+      errors.push(`${label}: formal certification ok=true requires complete ${expectedCount}/${expectedCount} certified coverage`)
+    }
+    if (!capabilityOk) {
+      errors.push(`${label}: formal certification ok=true requires all six capability gates ok`)
+    }
+  }
+  summary.capabilityOk = capabilityOk
+  return summary
 }
 
 function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
@@ -83,32 +1174,80 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
 
   const manifestFile = join(directory, 'dual-manifest.json')
   const artifactHashes = new Map()
+  let manifest
   if (!existsSync(manifestFile)) errors.push(`${meta.platform}: missing dual-manifest.json`)
   else {
-    const manifest = readJson(manifestFile)
+    manifest = readJson(manifestFile)
     if (manifest.schema !== 1) errors.push(`${meta.platform}: dual manifest schema must be 1`)
     requireEqual(manifest.build?.platform, meta.platform, `${meta.platform} dual manifest platform`, errors)
-    if (typeof manifest.build?.key !== 'string' || !/^[0-9a-f]{64}$/u.test(manifest.build.key)) errors.push(`${meta.platform}: dual manifest build key is invalid`)
-    if (typeof manifest.build?.inputDigest !== 'string' || typeof manifest.build?.libDigest !== 'string') errors.push(`${meta.platform}: dual manifest build identity is incomplete`)
+    if (!isSha256(manifest.build?.key)) errors.push(`${meta.platform}: dual manifest build key is invalid`)
+    if (!isSha256(manifest.build?.inputDigest) || !isSha256(manifest.build?.libDigest)) {
+      errors.push(`${meta.platform}: dual manifest build identity is incomplete`)
+    }
     const packages = Array.isArray(manifest.packages) ? manifest.packages : []
     if (packages.length !== 2) errors.push(`${meta.platform}: dual manifest must list exactly two packages`)
+    const seenNames = new Set()
+    const seenTarballs = new Set()
     for (const pkg of packages) {
+      if (pkg === null || typeof pkg !== 'object' || typeof pkg.name !== 'string') {
+        errors.push(`${meta.platform}: dual manifest contains an invalid package entry`)
+        continue
+      }
+      if (seenNames.has(pkg.name)) errors.push(`${meta.platform}: dual manifest has duplicate package ${pkg.name}`)
+      seenNames.add(pkg.name)
+      const expected = EXPECTED_PACKAGES.find(item => item.name === pkg.name)
+      if (expected === undefined) errors.push(`${meta.platform}: dual manifest has unexpected package ${pkg.name}`)
+      else if (pkg.tarball !== expected.tarball) errors.push(`${meta.platform}: dual manifest ${pkg.name} must map to ${expected.tarball}`)
       const file = join(directory, pkg.tarball ?? '')
       if (typeof pkg.tarball !== 'string' || !/^(scoped|alias)\.tgz$/u.test(pkg.tarball) || !existsSync(file)) {
         errors.push(`${meta.platform}: missing tarball ${String(pkg.tarball)}`)
         continue
       }
+      if (seenTarballs.has(pkg.tarball)) errors.push(`${meta.platform}: dual manifest reuses tarball ${pkg.tarball}`)
+      seenTarballs.add(pkg.tarball)
+      if (!isSha256(pkg.sha256)) errors.push(`${meta.platform}: ${pkg.name} tarball sha256 is invalid`)
+      if (!Number.isInteger(pkg.bytes) || pkg.bytes <= 0) errors.push(`${meta.platform}: ${pkg.name} tarball bytes is invalid`)
       const actualHash = sha256File(file)
       const actualBytes = statSync(file).size
       requireEqual(actualHash, pkg.sha256, `${meta.platform} ${pkg.name} tarball sha256`, errors)
       requireEqual(actualBytes, pkg.bytes, `${meta.platform} ${pkg.name} tarball bytes`, errors)
       artifactHashes.set(pkg.name, pkg.sha256)
     }
-    const names = new Set(packages.map(pkg => pkg.name))
-    for (const name of ['@dsh-electron/dsh-plugin-multi-root-workspace', 'dsh-plugin-multi-root-workspace']) {
-      if (!names.has(name)) errors.push(`${meta.platform}: dual manifest missing ${name}`)
+    for (const expected of EXPECTED_PACKAGES) {
+      if (!seenNames.has(expected.name)) errors.push(`${meta.platform}: dual manifest missing ${expected.name}`)
     }
+    const normalized = manifest.normalized
+    if (normalized === null || typeof normalized !== 'object') {
+      errors.push(`${meta.platform}: dual manifest lacks normalized identity`)
+    } else {
+      if (!isSha256(normalized.normalizedDigest)) errors.push(`${meta.platform}: dual manifest normalizedDigest is invalid`)
+      if (normalized.comparisonDigest !== undefined) {
+        if (!isSha256(normalized.comparisonDigest)) errors.push(`${meta.platform}: dual manifest comparisonDigest is invalid`)
+        else requireEqual(normalized.comparisonDigest, normalized.normalizedDigest, `${meta.platform} normalized comparisonDigest`, errors)
+      }
+      if (!Number.isInteger(normalized.memberCount) || normalized.memberCount <= 0) {
+        errors.push(`${meta.platform}: dual manifest memberCount is invalid`)
+      }
+    }
+    verifyProvenance(manifest, meta, errors)
+    verifyIsolation(manifest, meta, errors)
   }
+
+  const parityFile = join(directory, 'artifact-parity.json')
+  const parityReport = readEvidenceJson(parityFile, `${meta.platform}: missing artifact-parity.json`, errors)
+  if (parityReport !== undefined) verifyArtifactParityReport(parityReport, manifest, meta, errors)
+  const packedFile = join(directory, 'packed-dual.json')
+  const packedReport = readEvidenceJson(packedFile, `${meta.platform}: missing packed-dual.json`, errors)
+  if (packedReport !== undefined) verifyPackedDualReport(packedReport, manifest, meta, errors)
+  const isolationFile = join(directory, 'production-isolation.json')
+  const isolationReport = readEvidenceJson(isolationFile, `${meta.platform}: missing production-isolation.json`, errors)
+  if (isolationReport !== undefined) verifyProductionIsolationReport(isolationReport, manifest, meta, errors)
+  const behaviorFile = join(directory, 'packed-dual-behavior.json')
+  const behaviorReport = readEvidenceJson(behaviorFile, `${meta.platform}: missing packed-dual-behavior.json`, errors)
+  if (behaviorReport !== undefined) verifyPackedBehaviorReport(behaviorReport, manifest, meta, errors)
+  const lifecycleFile = join(directory, 'packed-lifecycle.json')
+  const lifecycleReport = readEvidenceJson(lifecycleFile, `${meta.platform}: missing packed-lifecycle.json`, errors)
+  if (lifecycleReport !== undefined) verifyPackedLifecycleReport(lifecycleReport, manifest, meta, errors)
 
   const certificationFile = join(directory, 'certification-report.json')
   if (!existsSync(certificationFile)) errors.push(`${meta.platform}: missing certification-report.json`)
@@ -116,22 +1255,51 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
     const report = readJson(certificationFile)
     requireEqual(report.testedCommit, expectedSha, `${meta.platform} certification commit`, errors)
     requireEqual(report.testedTree, expectedTree, `${meta.platform} certification tree`, errors)
+    if (report.dirty === true) errors.push(`${meta.platform}: certification report was produced from a dirty worktree`)
     for (const artifact of report.artifacts ?? []) {
       if (artifactHashes.has(artifact.name) && artifactHashes.get(artifact.name) !== artifact.tarballSha256) {
         errors.push(`${meta.platform}: certification artifact ${artifact.name} digest differs from dual manifest`)
       }
     }
-    if (!Array.isArray(report.artifactChecks) || report.artifactChecks.length < 2) errors.push(`${meta.platform}: missing artifact checks`)
+    if (!Array.isArray(report.artifactChecks)) errors.push(`${meta.platform}: missing artifact checks`)
     for (const check of report.artifactChecks ?? []) {
       if (check.result !== 'pass') errors.push(`${meta.platform}: artifact check ${check.id} is ${String(check.result)}`)
     }
+    for (const required of REQUIRED_ARTIFACT_CHECKS) {
+      if (!(report.artifactChecks ?? []).some(check => check?.id === required)) {
+        errors.push(`${meta.platform}: missing required artifact check ${required}`)
+      }
+    }
     if (report.certification === true) {
-      if (report.certified !== 19 || report.targets !== 19) errors.push(`${meta.platform}: certification=true requires 19/19 exact targets`)
+      const expectedCount = CERTIFICATION_TARGET_IDS.length
+      if (report.certified !== expectedCount || report.targets !== expectedCount) {
+        errors.push(`${meta.platform}: certification=true requires ${expectedCount}/${expectedCount} exact targets`)
+      }
     } else if (report.certification !== false) {
       errors.push(`${meta.platform}: certification must be a boolean`)
     }
     if (report.status !== 'PASS' && report.status !== 'NOT_RUN') errors.push(`${meta.platform}: artifact lane status ${String(report.status)} is not accepted`)
   }
+
+  const lanesFile = join(directory, 'certification-lanes.json')
+  const lanesReport = readEvidenceJson(lanesFile, `${meta.platform}: missing certification-lanes.json`, errors)
+  if (lanesReport !== undefined) verifyCertificationLanesReport(lanesReport, meta, expectedSha, expectedTree, errors)
+
+  const certificationCheckFile = join(directory, 'certification-check.json')
+  const certificationCheckReport = readEvidenceJson(certificationCheckFile, `${meta.platform}: missing certification-check.json`, errors)
+  if (certificationCheckReport !== undefined) {
+    verifyCertificationCheckReport(certificationCheckReport, meta, expectedSha, expectedTree, errors)
+  }
+
+  const capabilityGenerateFile = join(directory, 'capability-generate.json')
+  const capabilityGenerateReport = readEvidenceJson(capabilityGenerateFile, `${meta.platform}: missing capability-generate.json`, errors)
+  if (capabilityGenerateReport !== undefined) verifyCapabilityGenerateReport(capabilityGenerateReport, meta, errors)
+
+  const formalFile = join(directory, 'formal-certification.json')
+  const formalReport = readEvidenceJson(formalFile, `${meta.platform}: missing formal-certification.json`, errors)
+  const formalSummary = formalReport === undefined
+    ? undefined
+    : verifyFormalCertificationReport(formalReport, meta, expectedSha, expectedTree, errors)
 
   const capabilityFile = join(directory, 'capability-check.json')
   if (!existsSync(capabilityFile)) errors.push(`${meta.platform}: missing capability-check.json`)
@@ -139,9 +1307,21 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
     const report = readJson(capabilityFile)
     if (typeof report.ok !== 'boolean' || report.gates === null || typeof report.gates !== 'object') {
       errors.push(`${meta.platform}: invalid capability check report`)
-    } else if (report.ok === false) {
-      const supported = report.counts?.SUPPORTED ?? report.verdicts?.SUPPORTED ?? 0
-      if (supported !== 0) errors.push(`${meta.platform}: failing capability gates cannot report SUPPORTED capabilities`)
+    } else {
+      const supportedValues = [report.counts?.SUPPORTED, report.verdicts?.SUPPORTED, report.supported]
+        .filter(value => value !== undefined)
+      const numericSupported = supportedValues.filter(value => Number.isInteger(value) && value >= 0)
+      const supported = numericSupported.length === 0 ? 0 : Math.max(...numericSupported)
+      if (report.ok === false && supported !== 0) {
+        errors.push(`${meta.platform}: failing capability gates cannot report SUPPORTED capabilities`)
+      }
+      if (supported > 0 && (formalSummary === undefined || formalSummary.ok !== true
+        || !formalSummary.certificationComplete || !formalSummary.capabilityOk)) {
+        errors.push(`${meta.platform}: formal certification gate is not ok and cannot report SUPPORTED capabilities`)
+      }
+      if (formalSummary?.ok === true && report.ok !== true) {
+        errors.push(`${meta.platform}: formal certification is ok=true but capability check report is not ok`)
+      }
     }
   }
   return { platform: meta.platform, ok: errors.length === 0, errors }
@@ -186,14 +1366,28 @@ export function verifyS66Evidence(directory, options = {}) {
         platform,
         inputDigest: manifest.build?.inputDigest,
         libDigest: manifest.build?.libDigest,
+        toolchainInputDigest: manifest.provenance?.toolchain?.inputDigest,
+        toolchainLibDigest: manifest.provenance?.toolchain?.libDigest,
+        dependencyGraphDigest: manifest.provenance?.dependencyGraph?.digest,
         normalizedDigest: manifest.normalized?.normalizedDigest,
         memberCount: manifest.normalized?.memberCount,
+        isolationDigest: manifest.isolation === undefined ? undefined : isolationSummaryDigest(manifest.isolation),
       }
     })
-    for (const field of ['inputDigest', 'libDigest', 'normalizedDigest', 'memberCount']) {
-      const values = new Set(identities.map(identity => identity[field]))
+    const fields = [
+      ['inputDigest', identity => identity.inputDigest],
+      ['libDigest', identity => identity.libDigest],
+      ['provenance.toolchain.inputDigest', identity => identity.toolchainInputDigest],
+      ['provenance.toolchain.libDigest', identity => identity.toolchainLibDigest],
+      ['provenance.dependencyGraph.digest', identity => identity.dependencyGraphDigest],
+      ['normalizedDigest', identity => identity.normalizedDigest],
+      ['memberCount', identity => identity.memberCount],
+      ['isolation summary digest', identity => identity.isolationDigest],
+    ]
+    for (const [field, select] of fields) {
+      const values = new Set(identities.map(select))
       if (values.size !== 1 || [...values][0] === undefined) {
-        errors.push(`cross-platform ${field} mismatch: ${identities.map(identity => `${identity.platform}=${String(identity[field])}`).join(', ')}`)
+        errors.push(`cross-platform ${field} mismatch: ${identities.map(identity => `${identity.platform}=${String(select(identity))}`).join(', ')}`)
       }
     }
   }

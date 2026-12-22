@@ -108,6 +108,7 @@ import {
   type ApplyReport,
   type IsolateReport,
 } from './profile-isolation.ts'
+import { validateRootSlashCommand } from './production/command-adapter.ts'
 
 /** Services this row needs before it may activate. */
 export const inject = ['commands', 'sandboxPolicy', 'multiRootRegistry']
@@ -304,40 +305,76 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
             text: `/${COMMAND_NAME}: no directory was selected; pass an absolute path or use the Workspace Folders panel`,
           }
         }
-        await registry.add(primaryRoot, { path, ...(access === undefined ? {} : { access }) })
+        const validated = validateRootSlashCommand({
+          kind: 'add',
+          path,
+          ...(access === undefined ? {} : { access }),
+        })
+        const resolvedPath = validated?.kind === 'add' ? validated.candidate as unknown as string : path
+        const resolvedAccess = validated?.kind === 'add'
+          ? (access === undefined ? undefined : validated.access)
+          : access
+        await registry.add(primaryRoot, {
+          path: resolvedPath,
+          ...(resolvedAccess === undefined ? {} : { access: resolvedAccess }),
+        })
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
       }
       case 'remove': {
-        const { ref } = await targetOf(registry, primaryRoot, parsed.rest)
+        const { status, ref } = await targetOf(registry, primaryRoot, parsed.rest)
+        validateRootSlashCommand({ kind: 'remove', member: status.id })
         await registry.removeAt(primaryRoot, ref)
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
       }
       case 'alias': {
         const { text: reference, rest: alias } = splitReference(parsed.rest)
-        const { ref } = await targetOf(registry, primaryRoot, reference)
-        await registry.setAlias(primaryRoot, ref, alias === '' ? undefined : unquote(alias))
+        const { status, ref } = await targetOf(registry, primaryRoot, reference)
+        const aliasText = alias === '' ? '' : unquote(alias)
+        const validated = validateRootSlashCommand({ kind: 'alias', member: status.id, alias: aliasText })
+        const resolvedAlias = validated?.kind === 'edit' && validated.edit.kind === 'alias'
+          ? validated.edit.alias
+          : aliasText
+        await registry.setAlias(primaryRoot, ref, resolvedAlias === '' ? undefined : resolvedAlias)
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
       }
-      case 'alias-id':
+      case 'alias-id': {
+        const { text: reference, rest: value } = splitReference(parsed.rest)
+        const { status, ref } = await targetOf(registry, primaryRoot, reference)
+        const aliasId = unquote(value)
+        const validated = validateRootSlashCommand({ kind: 'alias-id', member: status.id, aliasId })
+        const resolvedAliasId = validated?.kind === 'edit' && validated.edit.kind === 'alias-id'
+          ? validated.edit.aliasId
+          : aliasId
+        await registry.setAliasId(primaryRoot, ref, resolvedAliasId)
+        return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
+      }
       case 'skills': {
         const { text: reference, rest: value } = splitReference(parsed.rest)
-        const { ref } = await targetOf(registry, primaryRoot, reference)
-        if (parsed.verb === 'alias-id') await registry.setAliasId(primaryRoot, ref, unquote(value))
-        else {
-          if (value !== 'on' && value !== 'off') throw new RootValidationError('invalid-ref', 'skills requires on or off')
-          await registry.setSkillsEnabled(primaryRoot, ref, value === 'on')
-        }
+        const { status, ref } = await targetOf(registry, primaryRoot, reference)
+        if (value !== 'on' && value !== 'off') throw new RootValidationError('invalid-ref', 'skills requires on or off')
+        const validated = validateRootSlashCommand({
+          kind: 'skills',
+          member: status.id,
+          skillsEnabled: value === 'on',
+        })
+        const resolvedSkills = validated?.kind === 'edit' && validated.edit.kind === 'skills'
+          ? validated.edit.skillsEnabled
+          : value === 'on'
+        await registry.setSkillsEnabled(primaryRoot, ref, resolvedSkills)
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
       }
       case 'access': {
         const { text: reference, rest: level } = splitReference(parsed.rest)
         const access = parseAccessLevel(level)
-        const { ref } = await targetOf(registry, primaryRoot, reference)
-        await registry.setAccess(primaryRoot, ref, access)
+        const { status, ref } = await targetOf(registry, primaryRoot, reference)
+        const validated = validateRootSlashCommand({ kind: 'access', member: status.id, access })
+        const resolvedAccess = validated?.kind === 'access' ? validated.access : access
+        await registry.setAccess(primaryRoot, ref, resolvedAccess)
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
       }
       case 'reveal': {
         const { status: target } = await targetOf(registry, primaryRoot, parsed.rest)
+        validateRootSlashCommand({ kind: 'reveal', member: target.id })
         await revealRoot(ctx, target.path)
         return { kind: 'success', text: `revealed ${target.path}` }
       }

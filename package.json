@@ -188,10 +188,17 @@
     "test:stage6-harness": "vitest run tests/engineering/process-harness.spec.ts tests/engineering/port-contract-harness.spec.ts tests/engineering/gate-foundation.spec.ts",
     "build:artifacts": "node scripts/build-artifacts.mjs",
     "check:artifact-parity": "node scripts/check-artifact-parity.mjs",
+    "check:production-isolation": "node scripts/check-production-isolation.mjs",
+    "coverage:denominator": "node scripts/check-coverage-denominator.mjs",
     "smoke:packed:dual": "node scripts/smoke-packed-dual.mjs",
+    "smoke:packed:dual:behavior": "node scripts/smoke-packed-dual-behavior.mjs",
+    "verify:packed:lifecycle": "node scripts/verify-packed-lifecycle.mjs",
     "capabilities:check": "node scripts/check-capabilities.mjs",
+    "capabilities:generate": "node scripts/check-capabilities.mjs generate",
     "certification:run": "node scripts/run-certification.mjs",
+    "certification:certify": "node scripts/certify-host.mjs",
     "certification:check": "node scripts/check-certification.mjs",
+    "certification:gate": "node scripts/check-formal-certification.mjs",
     "ci:s66-evidence": "node scripts/ci/verify-s66-evidence.mjs"
   },
   "engines": {

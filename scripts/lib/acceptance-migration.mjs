@@ -469,19 +469,31 @@ function validateRuntimeObligations({ root, plan, stage, targetStageRank, map, i
       issue(label + ' requires must be a non-empty unique array from: ' + RUNTIME_REQUIRES.join(', '))
     }
   }
-  if (stage === 'S6-2' || stage === 'S6-3' || stage === 'S6-5') {
+  const nativeRules = stage === 'S6-2'
+    ? {
+        minimums: { linux: 17, darwin: 16, win32: 10 },
+        nativeFile: /^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u,
+      }
+    : stage === 'S6-3'
+      ? {
+          minimums: { linux: 4, darwin: 3, win32: 3 },
+          nativeFile: /^tests\/integration\/execution-platform\.integration\.spec\.ts$/u,
+        }
+      : stage === 'S6-5'
+        ? {
+            minimums: { linux: 4, darwin: 4, win32: 4 },
+            nativeFile: /^tests\/integration\/[a-z0-9-]+\.integration\.spec\.ts$/u,
+          }
+        : stage === 'S6-6'
+          ? {
+              minimums: { linux: 1, darwin: 1, win32: 1 },
+              nativeFile: /^tests\/integration\/[a-z0-9-]+\.integration\.spec\.ts$/u,
+            }
+          : undefined
+  if (nativeRules !== undefined) {
     const rows = stageEntry.nativeObservations
     if (!Array.isArray(rows)) return issue(stage + ' native observations must be an array')
-    const minimums = stage === 'S6-2'
-      ? { linux: 17, darwin: 16, win32: 10 }
-      : stage === 'S6-3'
-        ? { linux: 4, darwin: 3, win32: 3 }
-        : { linux: 4, darwin: 4, win32: 4 }
-    const nativeFile = stage === 'S6-2'
-      ? /^tests\/(integration|e2e)\/[a-z-]+\.(spec|e2e)\.ts$/u
-      : stage === 'S6-3'
-        ? /^tests\/integration\/execution-platform\.integration\.spec\.ts$/u
-        : /^tests\/integration\/[a-z0-9-]+\.integration\.spec\.ts$/u
+    const { minimums, nativeFile } = nativeRules
     for (const [platform, minimum] of Object.entries(minimums)) {
       const applicable = rows.filter(row => Array.isArray(row?.platforms) && row.platforms.includes(platform))
       const titles = new Set(applicable.map(row => row.title))
@@ -693,7 +705,10 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     for (const row of map.mappings) {
       if (!object(row) || row.status !== 'pending') continue
       const due = normalizeDueStage(row.dueStage)
-      if (due === undefined) continue
+      if (due === undefined) {
+        issue((row.caseId ?? '<case>') + ':' + (row.sourcePath ?? '<source>') + ': pending mapping requires a valid dueStage')
+        continue
+      }
       if (stageRank(due) <= targetStageRank) issue((row.caseId ?? '<case>') + ':' + (row.sourcePath ?? '<source>') + ': pending mapping due at ' + row.dueStage + ' blocks stage exit ' + targetStage)
     }
   }
@@ -701,7 +716,10 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     for (const addition of map.additions) {
       if (!object(addition) || addition.status !== 'pending') continue
       const due = normalizeDueStage(addition.dueStage)
-      if (due === undefined) continue
+      if (due === undefined) {
+        issue((Array.isArray(addition.caseIds) && text(addition.caseIds[0]) ? addition.caseIds[0] : '<addition>') + ':' + (addition.targetEntry ?? '<addition>') + ': pending addition requires a valid dueStage')
+        continue
+      }
       if (stageRank(due) <= targetStageRank) {
         const caseLabel = Array.isArray(addition.caseIds) && text(addition.caseIds[0]) ? addition.caseIds[0] : '<addition>'
         issue(caseLabel + ':' + (addition.targetEntry ?? '<addition>') + ': pending addition due at ' + addition.dueStage + ' blocks stage exit ' + targetStage)
@@ -746,6 +764,9 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     }
   }
   validateDueAssertions({ root, plan, targetStage, targetStageRank, map, issue })
+  // Accepted predecessor registrations are historical and stay frozen; the
+  // current stage still checks its own runtime obligations and evidence class
+  // declaration against those prerequisites.
   validateRuntimeObligations({ root, plan, stage: targetStage, targetStageRank, map, issue })
   validateEvidenceRequirements({ plan, stage: targetStage, targetStageRank, issue })
   return { errors, stage: targetStage, current: text(current) ? current : null, latestAccepted: latestAccepted ?? null }

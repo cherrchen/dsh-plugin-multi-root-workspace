@@ -21,6 +21,10 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
+import {
+  deriveFilesCapabilitySurfaces,
+  filesCapabilityAvailable,
+} from '@dsh-plugin-multi-root-workspace/distribution/client'
 import type { FilesMenuSeat, FilesRowKind } from '../context-menu.ts'
 import { windowsRoot } from '../locate.ts'
 import { childPath } from '../resource-path.ts'
@@ -201,14 +205,24 @@ export function createLocalWorkspaceProvider(
    */
   const absolute = (ref: WorkspaceResourceRef): string =>
     ref.relativePath === '' ? absoluteRoot : childPath(absoluteRoot, ref.relativePath)
+  const viewer = deriveFilesCapabilitySurfaces({ viewerCandidates: ports.canOpen })
+  const viewerAvailable = filesCapabilityAvailable(viewer.viewer)
   const preview = {
     canOpen: (ref: WorkspaceResourceRef): boolean =>
-      admitted(ref) && (ports.canOpen === undefined || ports.canOpen(fileAddressFor(sessionId, undefined, absolute(ref)))),
+      admitted(ref) && (!viewerAvailable || ports.canOpen!(fileAddressFor(sessionId, undefined, absolute(ref)))),
     open: (ref: WorkspaceResourceRef, options?: { readonly replaceTab?: TabId }): void => {
       if (!admitted(ref)) return
       ports.open(fileAddressFor(sessionId, undefined, absolute(ref)), options)
     },
   }
+  const capabilities = deriveFilesCapabilitySurfaces({
+    local: ports,
+    viewerCandidates: ports.canOpen,
+    preview,
+    menu: ports.menu,
+    search: ports.search,
+    legacyOpenable: true,
+  })
   return {
     identity,
     treeRoot: absoluteRoot,
@@ -230,7 +244,7 @@ export function createLocalWorkspaceProvider(
       }
       return ports.watch(sessionId, absolute(ref), signal)
     },
-    ...(ports.search === undefined ? {} : {
+    ...(ports.search === undefined || !filesCapabilityAvailable(capabilities.search) ? {} : {
       search: (request: WorkspaceSearchRequest, signal: AbortSignal): Promise<WorkspaceSearchAnswer> =>
         ports.search!(identity.root.rootId, request, signal).then((answer) => {
           // The answer's root must be this root's directory: an endpoint that
@@ -244,8 +258,8 @@ export function createLocalWorkspaceProvider(
           return answer
         }),
     }),
-    preview,
-    ...(ports.menu === undefined ? {} : {
+    ...(filesCapabilityAvailable(capabilities.open) ? { preview } : {}),
+    ...(ports.menu === undefined || !filesCapabilityAvailable(capabilities.menu) ? {} : {
       rowMenu: (ref: WorkspaceResourceRef, kind: FilesRowKind) =>
         admitted(ref) ? ports.menu!.trigger(absolute(ref), kind) : undefined,
     }),

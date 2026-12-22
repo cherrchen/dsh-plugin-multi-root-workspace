@@ -152,6 +152,116 @@ export type ViewerCandidatesPort = Readonly<{
   hasFloatController?(): boolean
 }>
 
+/**
+ * One derived capability surface. Ports are capabilities, never parallel
+ * booleans that can disagree with the mounted implementation: an absent port
+ * is explicitly `capability-missing` so adapters omit its control instead of
+ * fabricating a usable one.
+ */
+export type FilesCapabilityState = 'available' | 'capability-missing'
+
+export type FilesCapabilityPorts = Readonly<{
+  readonly local?: unknown
+  readonly remote?: unknown
+  readonly viewerCandidates?: unknown
+  readonly preview?: unknown
+  readonly menu?: unknown
+  readonly search?: unknown
+  readonly menuOnlyRows?: true | undefined
+  /** Pre-registry local hosts keep files openable without a viewer registry. */
+  readonly legacyOpenable?: true | undefined
+}>
+
+export type FilesCapabilitySurfaces = Readonly<{
+  readonly local: FilesCapabilityState
+  readonly remote: FilesCapabilityState
+  readonly viewer: FilesCapabilityState
+  readonly open: FilesCapabilityState
+  readonly menu: FilesCapabilityState
+  readonly search: FilesCapabilityState
+  readonly menuOnlyRows: boolean
+}>
+
+const LOCAL_PORT_METHODS = [
+  'list', 'stat', 'read', 'readBytes', 'readAll', 'readRelated', 'search', 'watch', 'changes', 'canonicalize',
+] as const
+const REMOTE_PORT_METHODS = [
+  'list', 'read', 'search', 'downloadStart', 'downloadNext', 'downloadCancel', 'remotesList',
+] as const
+
+function isCapabilityRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasCallableMethod(value: unknown, name: string): boolean {
+  return isCapabilityRecord(value) && typeof value[name] === 'function'
+}
+
+function hasViewerCandidates(value: unknown): boolean {
+  return typeof value === 'function' || hasCallableMethod(value, 'canOpen')
+}
+
+/** Derive the open/menu/local/remote capability surfaces from injected ports. */
+export function deriveFilesCapabilitySurfaces(ports: FilesCapabilityPorts = {}): FilesCapabilitySurfaces {
+  const viewerAvailable = hasViewerCandidates(ports.viewerCandidates)
+  const previewAvailable = hasCallableMethod(ports.preview, 'canOpen')
+    && hasCallableMethod(ports.preview, 'open')
+  const menuAvailable = typeof ports.menu === 'function' || hasCallableMethod(ports.menu, 'trigger')
+  return {
+    local: LOCAL_PORT_METHODS.some(name => hasCallableMethod(ports.local, name))
+      ? 'available'
+      : 'capability-missing',
+    remote: REMOTE_PORT_METHODS.some(name => hasCallableMethod(ports.remote, name))
+      ? 'available'
+      : 'capability-missing',
+    viewer: viewerAvailable ? 'available' : 'capability-missing',
+    open: previewAvailable && (viewerAvailable || ports.legacyOpenable === true) ? 'available' : 'capability-missing',
+    menu: menuAvailable ? 'available' : 'capability-missing',
+    search: typeof ports.search === 'function' || hasCallableMethod(ports.search, 'search')
+      ? 'available'
+      : 'capability-missing',
+    menuOnlyRows: menuAvailable && ports.menuOnlyRows === true,
+  }
+}
+
+/** Whether a derived capability surface may be exposed. */
+export function filesCapabilityAvailable(state: FilesCapabilityState): boolean {
+  return state === 'available'
+}
+
+/**
+ * The destinations a viewer candidates port can offer at all: sidebar needs
+ * the port, float additionally needs the host's float controller. Live
+ * per-resource checks still decide whether a row's destination is openable.
+ */
+export function filesViewerDestinations(
+  viewerCandidates: unknown,
+  hasFloatController = false,
+): readonly RemotePreviewDestination[] {
+  if (!hasViewerCandidates(viewerCandidates)) return []
+  return hasFloatController ? ['sidebar', 'float'] : ['sidebar']
+}
+
+/**
+ * Whether a provider preview port advertises a live destination for one
+ * resource. An absent/refusing/throwing `canOpenIn` exposes no control.
+ */
+export function filesPreviewDestinationAvailable(
+  preview: unknown,
+  resource: unknown,
+  destination: RemotePreviewDestination,
+): boolean {
+  if (!isCapabilityRecord(preview) || typeof preview.canOpenIn !== 'function') return false
+  try {
+    return (preview.canOpenIn as (resource: unknown, destination: RemotePreviewDestination) => boolean)(
+      resource,
+      destination,
+    ) === true
+  } catch {
+    return false
+  }
+}
+
 export type LocalRootInput = Readonly<{
   sessionId?: string
   session?: string
@@ -958,7 +1068,8 @@ export class LocalFilesEngine {
 
   async openTarget(input: LocalRootInput): Promise<Result<LocalOpenTarget>> {
     const candidates = this.viewerCandidates
-    if (candidates === undefined) {
+    const capabilities = deriveFilesCapabilitySurfaces({ viewerCandidates: candidates })
+    if (candidates === undefined || !filesCapabilityAvailable(capabilities.viewer)) {
       return fail('capability-missing', 'the host has no Viewer candidates port')
     }
     return await this.runLocal(input, {

@@ -10,7 +10,7 @@
  * @module scripts/lib/dsh-runtime
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isMap, isScalar, parseDocument } from 'yaml'
 import { resolveResourcePolicy } from './resource-policy.mjs'
 import { runCommand } from './spawn-child.mjs'
+import { openTarGz } from './tar.mjs'
 
 const require = createRequire(import.meta.url)
 const resourceCatalog = require('../../scripts/engineering/resource-policy.json')
@@ -191,6 +192,65 @@ export function pluginPackageDir() {
 }
 
 /**
+ * Validate and return a plugin package's `name`/`version` from a parsed manifest.
+ * @param manifest - parsed `package.json` value.
+ * @param source - human-readable source label for diagnostics.
+ * @returns validated package identity.
+ */
+export function pluginIdentityFromManifest(manifest, source = 'package.json') {
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`[dsh-runtime] ${source}: package manifest must be a JSON object`)
+  }
+  const { name, version } = manifest
+  if (typeof name !== 'string' || name === '') {
+    throw new Error(`[dsh-runtime] ${source}: package manifest has no string name`)
+  }
+  if (typeof version !== 'string' || version === '') {
+    throw new Error(`[dsh-runtime] ${source}: package manifest has no string version`)
+  }
+  return { name, version }
+}
+
+/**
+ * Resolve the package name/version an install source carries: a packed tarball's
+ * `package/package.json` or a package directory's `package.json`. Recovery paths
+ * (bundle activation and version exemptions) use this so an alias tarball is
+ * handled by its own declared name instead of this repository's scoped name.
+ * @param source - tarball path, package directory, or the checkout directory.
+ * @returns the declared identity.
+ */
+export async function resolvePluginIdentity(source = pluginPackageDir()) {
+  if (typeof source !== 'string' || source === '') {
+    throw new Error('[dsh-runtime] plugin source must be a non-empty path')
+  }
+  const isFile = existsSync(source) && statSync(source).isFile()
+  if (isFile || /\.[cm]?tgz$/iu.test(source) || source.endsWith('.tar.gz')) {
+    const reader = await openTarGz(source)
+    const manifestPath = reader.has('package/package.json')
+      ? 'package/package.json'
+      : reader.has('package.json') ? 'package.json' : undefined
+    if (manifestPath === undefined) throw new Error(`[dsh-runtime] ${source}: tarball has no package.json`)
+    const content = await reader.read(manifestPath, { maxBytes: 1024 * 1024 })
+    let parsed
+    try {
+      parsed = JSON.parse(content.toString('utf8'))
+    } catch (error) {
+      throw new Error(`[dsh-runtime] ${source}: invalid ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    return pluginIdentityFromManifest(parsed, `${source}:${manifestPath}`)
+  }
+  const manifestPath = join(source, 'package.json')
+  if (!existsSync(manifestPath)) throw new Error(`[dsh-runtime] plugin source has no package.json: ${source}`)
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch (error) {
+    throw new Error(`[dsh-runtime] ${manifestPath}: invalid package.json: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  return pluginIdentityFromManifest(parsed, manifestPath)
+}
+
+/**
  * Mirrors `PROFILE_PNPM_WORKSPACE` written by `initProfile` in
  * `@deepseek-ai/dsh-app-boot` (a private upstream constant): when a profile
  * has no `pnpm-workspace.yaml` this is the file upstream would write.
@@ -322,7 +382,7 @@ async function recoverBuildApproval(first, args, profile, home) {
 async function ensureBundleActivated(profile, home, source, args) {
   const manifestPath = join(home, 'profiles', profile, 'package.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const name = require('@dsh-electron/dsh-plugin-multi-root-workspace/package.json').name
+  const { name } = await resolvePluginIdentity(source)
   if ((manifest.dsh?.profile?.bundles ?? []).includes(name)) return 0
   console.log(`[dsh-runtime] ${name} was installed as a dependency but NOT activated in dsh.profile.bundles — ` +
     'the build-approval-interrupted first add left it already present, so the recovered add\'s reconcile skipped it; ' +
@@ -368,7 +428,7 @@ export async function installPluginProfile(profile, home, source = pluginPackage
   // old to know `allow-version` answers nonzero and is ignored, because such
   // runtimes do not gate installs at all.
   if (process.env.DSH_MULTI_ROOT_COMPAT === 'warn') {
-    const granted = await grantVersionExemption(profile, home)
+    const granted = await grantVersionExemption(profile, home, source)
     if (granted !== 0) {
       console.log(`[dsh-runtime] up-front allow-version grant exited ${granted}; ` +
         'continuing — the reactive grant below still covers a runtime that refuses it before the profile exists')
@@ -403,7 +463,7 @@ export async function installPluginProfile(profile, home, source = pluginPackage
     process.stderr.write(first.stderr)
     return first.code
   }
-  const allowed = await grantVersionExemption(profile, home)
+  const allowed = await grantVersionExemption(profile, home, source)
   if (allowed !== 0) return allowed
   const readded = await runDsh(args, { DSH_HOME: home })
   if (readded !== 0) return readded
@@ -416,8 +476,8 @@ export async function installPluginProfile(profile, home, source = pluginPackage
  * @param home - the isolated `$DSH_HOME`.
  * @returns the `dsh plugin allow-version` exit code.
  */
-async function grantVersionExemption(profile, home) {
-  const plugin = require('@dsh-electron/dsh-plugin-multi-root-workspace/package.json')
+async function grantVersionExemption(profile, home, source) {
+  const plugin = await resolvePluginIdentity(source)
   const runtime = runtimeRequire()('@deepseek-ai/dsh/package.json').version
   return await runDsh(['plugin', '--profile', profile, 'allow-version', `${plugin.name}@${plugin.version}`,
     '--dsh-version', runtime, '--accept-risk'], { DSH_HOME: home })

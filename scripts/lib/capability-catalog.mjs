@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readSupportVersions } from './acceptance-matrix.mjs'
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 export const CATALOG_FILE = '.engineering/certification/capability-registry.json'
@@ -640,7 +641,10 @@ export function validateCatalogSchema(input) {
       if (!checkObjectShape(definition, pointer, DEFINITION_FIELDS, DEFINITION_FIELDS, issues)) return
       let ok = true
       if (!validateCapabilityValue(definition.id, `${pointer}/id`, issues, 'definition')) ok = false
-      else if (definitionIds.has(definition.id)) { issues.push(makeIssue(`${pointer}/id`, `duplicate definition "${definition.id}"`)); ok = false }
+      else if (!ACTIVE_CAPABILITIES.includes(definition.id)) {
+        issues.push(makeIssue(`${pointer}/id`, `definition "${definition.id}" is outside the frozen active capability vocabulary`))
+        ok = false
+      } else if (definitionIds.has(definition.id)) { issues.push(makeIssue(`${pointer}/id`, `duplicate definition "${definition.id}"`)); ok = false }
       else definitionIds.add(definition.id)
       if (!isText(definition.guarantee)) { issues.push(makeIssue(`${pointer}/guarantee`, 'guarantee must be a non-empty string')); ok = false }
       if (!isText(definition.owner)) { issues.push(makeIssue(`${pointer}/owner`, 'owner must be a non-empty string')); ok = false }
@@ -960,30 +964,62 @@ export function enumerateCondition(condition) {
 // Target/context mapping, catalog building, and deterministic generation.
 // ---------------------------------------------------------------------------
 
-function normalizeTargetVersion(value) {
-  return String(value ?? '').replace(/^(?:dsh-electron-|dsh-|tui-)/u, '')
+export function normalizeTargetVersion(value) {
+  return String(value ?? '').replace(/^(?:dsh-electron-|dsh-|tui-|tui:)/u, '')
 }
 
-export function targetMatchesContext(target, context) {
+let cachedSupportVersions
+function defaultSupportVersions() {
+  if (cachedSupportVersions === undefined) {
+    try {
+      cachedSupportVersions = readSupportVersions(REPO_ROOT).local
+    } catch {
+      cachedSupportVersions = []
+    }
+  }
+  return cachedSupportVersions
+}
+
+/** Accept an explicit support list, a support matrix object, or the repo matrix. */
+export function resolveSupportVersions(input) {
+  if (Array.isArray(input)) return input.filter(value => typeof value === 'string')
+  if (isPlainObject(input)) {
+    if (Array.isArray(input.local)) return input.local.filter(value => typeof value === 'string')
+    if (Array.isArray(input.supportVersions)) return input.supportVersions.filter(value => typeof value === 'string')
+    if (isPlainObject(input.supportMatrix)) return resolveSupportVersions(input.supportMatrix)
+  }
+  return defaultSupportVersions()
+}
+
+export function targetMatchesContext(target, context, supportVersions) {
   if (!isPlainObject(target) || !isPlainObject(context)) return false
   if (context.id === target.id) return true
   if (context.host !== target.host || context.os !== target.platform) return false
-  const wanted = normalizeTargetVersion(target.dshVersion)
-  if (wanted === '') return false
-  const candidates = [context.dsh, context.hostVersion, context.version]
+  const rawTargetVersion = typeof target.dshVersion === 'string' ? target.dshVersion : ''
+  if (rawTargetVersion === '') return false
+  const candidates = [context.dsh, context.hostVersion]
     .filter(value => typeof value === 'string')
     .map(normalizeTargetVersion)
+    .filter(value => value !== '' && value !== 'support-matrix')
+  if (candidates.length === 0) return false
+  if (rawTargetVersion === 'support-matrix') {
+    if (context.host === 'tui') return false
+    const supported = resolveSupportVersions(supportVersions).map(normalizeTargetVersion)
+    return candidates.some(value => supported.includes(value))
+  }
+  const wanted = normalizeTargetVersion(rawTargetVersion)
+  if (wanted === '' || wanted === 'support-matrix') return false
   return candidates.includes(wanted)
 }
 
-export function mapTargetsToContexts(targets = [], contexts = []) {
+export function mapTargetsToContexts(targets = [], contexts = [], supportVersions) {
   const byTarget = {}
   const byContext = {}
   for (const target of targets) byTarget[target.id] = []
   for (const context of contexts) byContext[context.id] = []
   for (const target of targets) {
     for (const context of contexts) {
-      if (!targetMatchesContext(target, context)) continue
+      if (!targetMatchesContext(target, context, supportVersions)) continue
       byTarget[target.id].push(context.id)
       byContext[context.id].push(target.id)
     }
@@ -1331,7 +1367,7 @@ export function gateCompleteness(catalog, options = {}) {
   }
 
   // Release target -> context coverage and platform coverage.
-  const mapping = mapTargetsToContexts(targets, contexts)
+  const mapping = mapTargetsToContexts(targets, contexts, options.supportVersions ?? options.supportMatrix)
   for (const target of mapping.missingTargets) {
     issues.push(makeIssue('/contexts', `missing certification context for target ${target.id} (${target.host}/${target.platform}/${target.dshVersion})`))
   }
@@ -1482,6 +1518,137 @@ function sameStringSet(left, right) {
   return a.length === b.length && a.every((value, index) => value === b[index])
 }
 
+const CERTIFICATION_LINK_FIELDS = Object.freeze(['runId', 'recordDigest', 'archiveSha256', 'targetId'])
+const TARGET_ID_PATTERN = /^CT-[a-z0-9-]+$/u
+
+function indexCertificationRecords(input) {
+  const byRunId = new Map()
+  const byTargetId = new Map()
+  const add = (value, key) => {
+    if (!isPlainObject(value)) return
+    const record = isPlainObject(value.record) ? value.record : value
+    if (!isPlainObject(record)) return
+    const runId = isText(record.runId) ? record.runId : (isText(key) && !String(key).startsWith('CT-') ? key : undefined)
+    if (runId !== undefined) byRunId.set(runId, record)
+    if (isText(record.targetId)) byTargetId.set(record.targetId, record)
+    else if (isText(key) && String(key).startsWith('CT-')) byTargetId.set(key, record)
+  }
+  if (Array.isArray(input)) for (const item of input) add(item)
+  else if (input instanceof Map) for (const [key, value] of input) add(value, key)
+  else if (isPlainObject(input)) {
+    if (Array.isArray(input.records)) for (const item of input.records) add(item)
+    else for (const [key, value] of Object.entries(input)) add(value, key)
+  }
+  return { provided: true, byRunId, byTargetId }
+}
+
+function validateCertificationLink({ link, pointer, report, evidenceRecord, contextsById, certificationRecords, requireCertificationLinks, options, localIssues }) {
+  const linkPointer = `${pointer}/certification`
+  if (!isPlainObject(link)) {
+    localIssues.push(makeIssue(linkPointer, 'certification link must be an object'))
+    return
+  }
+  for (const key of Object.keys(link)) {
+    if (!CERTIFICATION_LINK_FIELDS.includes(key)) localIssues.push(makeIssue(`${linkPointer}/${escapePointer(key)}`, 'unknown certification link field'))
+  }
+  const before = localIssues.length
+  for (const field of CERTIFICATION_LINK_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(link, field)) localIssues.push(makeIssue(`${linkPointer}/${field}`, 'missing certification link field'))
+  }
+  if (!isId(link.runId)) localIssues.push(makeIssue(`${linkPointer}/runId`, 'certification link runId must be a UUID v4 Id'))
+  if (!isHash(link.recordDigest)) localIssues.push(makeIssue(`${linkPointer}/recordDigest`, 'certification link recordDigest must be lowercase 64-hex SHA-256'))
+  if (!isHash(link.archiveSha256)) localIssues.push(makeIssue(`${linkPointer}/archiveSha256`, 'certification link archiveSha256 must be lowercase 64-hex SHA-256'))
+  if (typeof link.targetId !== 'string' || !TARGET_ID_PATTERN.test(link.targetId)) localIssues.push(makeIssue(`${linkPointer}/targetId`, 'certification link targetId must name a certification target'))
+  if (localIssues.length !== before) return
+  if (certificationRecords === undefined) {
+    if (requireCertificationLinks) localIssues.push(makeIssue(linkPointer, 'certification records were not provided; cannot verify sealed certification link'))
+    return
+  }
+  let sealed = certificationRecords.byRunId.get(link.runId)
+  if (sealed === undefined) {
+    const byTarget = certificationRecords.byTargetId.get(link.targetId)
+    if (byTarget !== undefined && byTarget.runId === link.runId) sealed = byTarget
+  }
+  if (sealed === undefined) {
+    localIssues.push(makeIssue(linkPointer, `certification link references unknown sealed record "${link.runId}"`))
+    return
+  }
+  if (sealed.runId !== link.runId) localIssues.push(makeIssue(`${linkPointer}/runId`, 'certification link runId does not match sealed record'))
+  if (sealed.digest !== link.recordDigest) localIssues.push(makeIssue(`${linkPointer}/recordDigest`, 'certification link recordDigest does not match sealed record digest'))
+  if (!isPlainObject(sealed.archive) || sealed.archive.sha256 !== link.archiveSha256) localIssues.push(makeIssue(`${linkPointer}/archiveSha256`, 'certification link archiveSha256 does not match sealed archive digest'))
+  if (sealed.targetId !== link.targetId) localIssues.push(makeIssue(`${linkPointer}/targetId`, 'certification link targetId does not match sealed record target'))
+  if (sealed.status !== 'PASS') localIssues.push(makeIssue(linkPointer, `sealed certification record status "${String(sealed.status)}" cannot back passing capability evidence`))
+  const env = isPlainObject(sealed.environment) ? sealed.environment : undefined
+  const artifact = isPlainObject(sealed.artifact) ? sealed.artifact : undefined
+  if (env === undefined) localIssues.push(makeIssue(linkPointer, 'sealed certification record is missing environment identity'))
+  if (artifact === undefined) localIssues.push(makeIssue(linkPointer, 'sealed certification record is missing artifact identity'))
+  if (env !== undefined) {
+    if (report.host !== undefined && report.host !== env.host) localIssues.push(makeIssue(pointer, `cross-record link: report host "${String(report.host)}" does not match sealed environment host "${String(env.host)}"`))
+    if (report.os !== undefined && report.os !== env.platform) localIssues.push(makeIssue(pointer, `cross-record link: report os "${String(report.os)}" does not match sealed environment platform "${String(env.platform)}"`))
+    if (report.mode !== undefined && report.mode !== env.mode) localIssues.push(makeIssue(pointer, `cross-record link: report mode "${String(report.mode)}" does not match sealed environment mode "${String(env.mode)}"`))
+    if (isText(sealed.testedCommit) && report.testedCommit !== undefined && report.testedCommit !== sealed.testedCommit) {
+      localIssues.push(makeIssue(pointer, `cross-record link: report testedCommit "${String(report.testedCommit)}" does not match sealed record testedCommit "${sealed.testedCommit}"`))
+    }
+  }
+  const allowedAdapters = [sealed.build?.inputDigest, sealed.archive?.sha256].filter(isHash)
+  const allowedRuntimes = [sealed.build?.flagsDigest, sealed.digest, sealed.archive?.sha256].filter(isHash)
+  if (artifact !== undefined && isPlainObject(report.artifact)) {
+    const reportArtifact = report.artifact
+    if (artifact.name !== undefined && reportArtifact.packageName !== undefined && reportArtifact.packageName !== artifact.name) localIssues.push(makeIssue(pointer, `cross-record link: report packageName "${String(reportArtifact.packageName)}" does not match sealed artifact "${String(artifact.name)}"`))
+    if (artifact.version !== undefined && reportArtifact.version !== undefined && reportArtifact.version !== artifact.version) localIssues.push(makeIssue(pointer, `cross-record link: report artifact version "${String(reportArtifact.version)}" does not match sealed artifact version "${String(artifact.version)}"`))
+    for (const [reportField, artifactField] of [['tarball', 'tarballSha256'], ['core', 'coreDigest'], ['provider', 'packageDigest']]) {
+      if (isHash(artifact[artifactField]) && isHash(reportArtifact[reportField]) && reportArtifact[reportField] !== artifact[artifactField]) {
+        localIssues.push(makeIssue(pointer, `cross-record link: report artifact ${reportField} does not match sealed artifact ${artifactField}`))
+      }
+    }
+    if (allowedAdapters.length > 0 && isHash(reportArtifact.adapter) && !allowedAdapters.includes(reportArtifact.adapter)) {
+      localIssues.push(makeIssue(pointer, 'cross-record link: report artifact adapter is not derived from the sealed record'))
+    }
+    if (allowedRuntimes.length > 0 && isHash(reportArtifact.runtime) && !allowedRuntimes.includes(reportArtifact.runtime)) {
+      localIssues.push(makeIssue(pointer, 'cross-record link: report artifact runtime is not derived from the sealed record'))
+    }
+  }
+  for (const contextId of Array.isArray(evidenceRecord.contexts) ? evidenceRecord.contexts : []) {
+    const context = contextsById.get(contextId)
+    if (context === undefined) continue
+    if (isText(sealed.sourceMapping) && context.source !== sealed.sourceMapping) {
+      localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} source "${String(context.source)}" does not match sealed sourceMapping "${sealed.sourceMapping}"`))
+    }
+    if (env !== undefined) {
+      if (context.host !== undefined && context.host !== env.host) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} host does not match sealed environment`))
+      if (context.os !== undefined && context.os !== env.platform) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} os does not match sealed environment`))
+      if (context.mode !== undefined && context.mode !== env.mode) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} mode does not match sealed environment`))
+      const contextVersions = [context.dsh, context.hostVersion].filter(isText).map(normalizeTargetVersion)
+      if (isText(env.dshVersion) && contextVersions.length > 0 && !contextVersions.includes(normalizeTargetVersion(env.dshVersion))) {
+        localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} version does not match sealed environment version`))
+      }
+      for (const [contextField, envField] of [['node', 'node'], ['abi', 'abi'], ['arch', 'arch']]) {
+        if (isText(env[envField]) && isText(context[contextField]) && context[contextField] !== env[envField]) {
+          localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} ${contextField} does not match sealed environment`))
+        }
+      }
+    }
+    if (artifact !== undefined) {
+      if (isText(artifact.name) && isText(context.packageName) && context.packageName !== artifact.name) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} packageName does not match sealed artifact`))
+      if (isText(artifact.version) && isText(context.version) && context.version !== artifact.version) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} version does not match sealed artifact version`))
+      for (const [contextField, artifactField] of [['tarball', 'tarballSha256'], ['core', 'coreDigest'], ['provider', 'packageDigest']]) {
+        if (isHash(artifact[artifactField]) && isHash(context[contextField]) && context[contextField] !== artifact[artifactField]) {
+          localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} ${contextField} does not match sealed artifact`))
+        }
+      }
+      if (allowedAdapters.length > 0 && isHash(context.adapter) && !allowedAdapters.includes(context.adapter)) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} adapter is not derived from the sealed record`))
+      if (allowedRuntimes.length > 0 && isHash(context.runtime) && !allowedRuntimes.includes(context.runtime)) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} runtime is not derived from the sealed record`))
+    }
+    if (Array.isArray(options.targets)) {
+      const target = options.targets.find(item => isPlainObject(item) && item.id === link.targetId)
+      if (target === undefined) localIssues.push(makeIssue(linkPointer, `certification target "${link.targetId}" is not a release target`))
+      else if (!targetMatchesContext(target, context, options.supportVersions ?? options.supportMatrix)) {
+        localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} does not map to certified target "${link.targetId}"`))
+      }
+    }
+  }
+}
+
 export function gateEvidence(catalog, options = {}) {
   const issues = []
   const evidence = Array.isArray(catalog?.evidence) ? catalog.evidence : []
@@ -1493,6 +1660,8 @@ export function gateEvidence(catalog, options = {}) {
   const expectedSpecContext = options.specContext
   const artifactManifest = isPlainObject(options.artifactManifest) ? options.artifactManifest : undefined
   const now = options.now
+  const requireCertificationLinks = options.requireCertificationLinks === true
+  const certificationRecords = options.certificationRecords === undefined ? undefined : indexCertificationRecords(options.certificationRecords)
 
   // Build report/digest lookup from explicit expected reports, files, or resolver callback.
   const reportsById = new Map()
@@ -1778,6 +1947,21 @@ export function gateEvidence(catalog, options = {}) {
           }
         }
       }
+      if (report.certification === undefined) {
+        if (requireCertificationLinks) localIssues.push(makeIssue(pointer, 'report is missing certification link to a verified sealed record'))
+      } else {
+        validateCertificationLink({
+          link: report.certification,
+          pointer,
+          report,
+          evidenceRecord: record,
+          contextsById,
+          certificationRecords,
+          requireCertificationLinks,
+          options,
+          localIssues,
+        })
+      }
     }
     issues.push(...localIssues)
     if (localIssues.length > 0 || !verifiedEvidence.has(record.id)) badEvidence.add(record.id)
@@ -1803,6 +1987,10 @@ export function gateEvidence(catalog, options = {}) {
       for (const contextId of Array.isArray(rule.contexts) ? rule.contexts : []) {
         if (!Array.isArray(record.contexts) || !record.contexts.includes(contextId)) {
           issues.push(makeIssue(pointer, `evidence "${id}" does not cover context "${contextId}"`))
+        }
+        const context = contextsById.get(contextId)
+        if (context !== undefined && context.source !== 'verified') {
+          issues.push(makeIssue(pointer, `rule claims ${rule.verdict.status} in unverified-source context "${contextId}"`))
         }
       }
       if (!Array.isArray(record.caps) || !record.caps.includes(rule.cap)) {
@@ -2066,7 +2254,7 @@ export function gateConsistency(catalog, options = {}) {
 
   // Known UNSUPPORTED capabilities cannot be promoted by a public/group rule
   // without explicit passing evidence covering the exact context and cap.
-  const knownUnsupported = normalizeKnownUnsupported(options.knownUnsupported)
+  const knownUnsupported = normalizeKnownUnsupported(options.knownUnsupported ?? options.surfaces?.knownUnsupported)
   rules.forEach((rule, index) => {
     if (!isPlainObject(rule) || !isPlainObject(rule.verdict)) return
     if (rule.verdict.status !== 'SUPPORTED' && rule.verdict.status !== 'CONDITIONAL') return
@@ -2086,7 +2274,9 @@ export function gateConsistency(catalog, options = {}) {
   })
 
   // Documentation matrix comparison.
-  const docsEntries = normalizeCapabilityMatrix(options.docs, 'docs', issues)
+  const docsOption = options.docs ?? options.surfaces?.docs
+  const uiOption = options.ui ?? options.surfaces?.ui
+  const docsEntries = normalizeCapabilityMatrix(docsOption, 'docs', issues)
   for (const entry of docsEntries) {
     if (!isCapabilityId(entry.capability) || !definitionsById.has(entry.capability)) {
       issues.push(makeIssue(entry.pointer, `docs references unknown capability "${String(entry.capability)}"`))
@@ -2099,7 +2289,7 @@ export function gateConsistency(catalog, options = {}) {
       issues.push(makeIssue(entry.pointer, `docs status "${entry.status}" for "${entry.capability}" does not match compiled status "${expected}"`))
     } else positive += 1
   }
-  if (options.docs !== undefined && options.docs !== null) {
+  if (docsOption !== undefined && docsOption !== null) {
     const covered = new Set(docsEntries.map(entry => entry.capability))
     for (const cap of ACTIVE_CAPABILITIES) {
       if (!covered.has(cap)) issues.push(makeIssue('/docs', `documentation matrix is missing capability "${cap}"`))
@@ -2107,7 +2297,7 @@ export function gateConsistency(catalog, options = {}) {
   }
 
   // UI recommendation matrix comparison.
-  const uiEntries = normalizeCapabilityMatrix(options.ui, 'ui', issues)
+  const uiEntries = normalizeCapabilityMatrix(uiOption, 'ui', issues)
   for (const entry of uiEntries) {
     if (!isCapabilityId(entry.capability) || !definitionsById.has(entry.capability)) {
       issues.push(makeIssue(entry.pointer, `UI references unknown capability "${String(entry.capability)}"`))
@@ -2120,7 +2310,7 @@ export function gateConsistency(catalog, options = {}) {
       issues.push(makeIssue(entry.pointer, `UI status "${entry.status}" for "${entry.capability}" does not match compiled status "${expected}"`))
     } else positive += 1
   }
-  if (options.ui !== undefined && options.ui !== null) {
+  if (uiOption !== undefined && uiOption !== null) {
     const covered = new Set(uiEntries.map(entry => entry.capability))
     for (const cap of ACTIVE_CAPABILITIES) {
       if (!covered.has(cap)) issues.push(makeIssue('/ui', `UI capability matrix is missing capability "${cap}"`))
@@ -2650,6 +2840,37 @@ function countVerdicts(catalog) {
     verdicts[bucket] += 1
   }
   return { verdicts, ruleCounts, capabilityCounts, compiled }
+}
+
+/** Four-state counts for capabilities and rules plus compact gate results. */
+export function summarizeCapabilityState(catalog) {
+  const distribution = countVerdicts(catalog)
+  return {
+    counts: { ...distribution.verdicts },
+    verdicts: { ...distribution.verdicts },
+    rules: { ...distribution.ruleCounts },
+    capabilities: { ...distribution.capabilityCounts },
+  }
+}
+
+export function summarizeGateResults(result) {
+  const gates = {}
+  for (const [name, gate] of Object.entries(result?.gates ?? {})) {
+    gates[name] = {
+      gate: gate?.gate ?? name,
+      ok: gate?.ok === true,
+      code: gate?.code,
+      positive: Number.isInteger(gate?.positive) ? gate.positive : 0,
+      negative: Number.isInteger(gate?.negative) ? gate.negative : 0,
+      issueCount: Array.isArray(gate?.issues) ? gate.issues.length : 0,
+    }
+  }
+  return {
+    ok: result?.ok === true,
+    gates,
+    counts: { ...(result?.counts ?? {}) },
+    verdicts: { ...(result?.verdicts ?? {}) },
+  }
 }
 
 export function runSixGates(input = {}) {

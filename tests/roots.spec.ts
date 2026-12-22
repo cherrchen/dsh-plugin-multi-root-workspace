@@ -677,6 +677,40 @@ describe('protected DSH directories', () => {
     }
   })
 
+  it('re-applies protected, primary and membership rules to non-canonical spellings', () => {
+    mkdirSync(home, { recursive: true })
+    const inside = join(home, 'stored')
+    mkdirSync(inside, { recursive: true })
+    const protectedPaths = [{ kind: 'dsh-home', path: home } as const]
+    const dotProtected = stored(join(home, '.', 'stored'), 'dot-protected', inside)
+    expect(classifyStoredRoots(primary, [dotProtected], process.platform, protectedPaths)[0]).toMatchObject({
+      state: 'invalid',
+      invalidReason: 'protected-path',
+    })
+    const trailingProtected = stored(`${inside}${sep}`, 'trailing-protected', inside)
+    expect(classifyStoredRoots(primary, [trailingProtected], process.platform, protectedPaths)[0]).toMatchObject({
+      state: 'invalid',
+      invalidReason: 'protected-path',
+    })
+    const dotPrimary = stored(join(primary, '.'), 'dot-primary', primary)
+    expect(classifyStoredRoots(primary, [dotPrimary])[0]).toMatchObject({
+      state: 'invalid',
+      invalidReason: 'primary-overlap',
+    })
+    const trailingPrimary = stored(`${primary}${sep}`, 'trailing-primary', primary)
+    expect(classifyStoredRoots(primary, [trailingPrimary])[0]).toMatchObject({
+      state: 'invalid',
+      invalidReason: 'primary-overlap',
+    })
+    const overlapping = [
+      stored(join(sibling, '.', 'inner'), 'dot-member', nested),
+      stored(join(sibling, '.', 'inner'), 'dot-peer', nested),
+    ]
+    const statuses = classifyStoredRoots(primary, overlapping)
+    expect(statuses.map(status => status.state)).toEqual(['invalid', 'invalid'])
+    expect(statuses.every(status => status.invalidReason === 'membership-conflict')).toBe(true)
+  })
+
   it('keeps a protected-path verdict while an overlapping partner becomes a membership conflict', () => {
     // Protected path INSIDE record A's grant: partner B overlaps A without
     // touching the protected path, so B alone earns the conflict verdict.

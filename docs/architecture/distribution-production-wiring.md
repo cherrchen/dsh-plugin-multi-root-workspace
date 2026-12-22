@@ -1,0 +1,86 @@
+---
+schema: 1
+id: arch-distribution-production-wiring
+type: architecture
+status: current
+lang: zh
+date: 2026-12-22
+---
+
+# 架构：根包生产入口与发行组合根接线（S6-6A）
+
+## 职责与边界
+
+本页记录根包 `src/` 生产入口在 S6-6A 中的实际装配、委托与兼容适配器，不替代冻结的[发行目标](../target/architecture/distribution-v1.md)、[集成目标](../target/architecture/integration-v1.md)与[生命周期目标](../target/architecture/lifecycle-v1.md)。当前状态是**本地入口切换与兼容边界收敛完成（工作树候选）**：公共入口保持原有名称、类型和默认关闭语义；此前的 command、skills、workspace-files/files-search、客户端 Files 装配、LSP、Registry 校验与 OPS protection 残留项已接入 package 生产 seam；41 条 S6-6 到期迁移均保留真实生产 seam 与专项断言。S6-6 仍为 BLOCKED，正式认证与真实 Host/平台证据未完成。
+
+边界：
+
+- `packages/distribution` 是发布组合根；根包通过 `src/production/` 适配层、`packages/distribution/src/client.ts` 客户端组合面与 `src/production/skills-feature.ts` 等生产桥接构造并使用这些包，不增加第二 Registry、Scope、Authority 或授权来源。
+- 真实授权仍由根包 `MultiRootRegistry` 的 `withOperation` 操作帧决定；`src/production/root-gate.ts` 只把该帧的冻结 scope 翻译为 feature/runtime 端口所需的 `FeatureScope`、`Admission` 与 `RootsView`，不持久化 grant。
+- 公开 exports、Web client 裸包名图锚点、默认关闭状态、兼容 allowlist、存储格式和上游 deepseek-harness 均未改变。
+- 本页不声明 S6-6B/C/E/F/G/H 已完成：正式认证仍为 0/19、`acceptance:evidence` 为 `NOT_RUN`、`certification=false`。
+
+## 组件与依赖
+
+| 组件 | 源码入口 | 职责 |
+| --- | --- | --- |
+| 根包生产运行时 | [`src/production/runtime.ts`](../../src/production/runtime.ts) | 每个应用根 `Context` 建立一次 `ProductionRuntime`：构造同步/异步 `createManagedHost` 与 `createFeatureComposition`，共享 context/review/ops/worktrees 状态，绑定 root `ctx.effect` 生命周期并 fail-closed 处理无效 Provider 组合 |
+| Shared ContextFeature | [`src/production/context-feature.ts`](../../src/production/context-feature.ts) | 每个根 `Context` 共享一个 package `ContextFeature`；`compat/instruction-activity.ts`、`instructions.ts` 与 composition 使用同一活动/OPS evidence 状态，root 释放时一次性 dispose |
+| 根授权翻译与 feature gate | [`src/production/root-gate.ts`](../../src/production/root-gate.ts) | `createRootAuthorityFacade`、`createRootFeatureGate`、`rootRootsView`、`deriveRootFeatureScope`、`rootExecutionScopeOf`；在真实 `registry.withOperation` 内捕获 scope/admission，处理 origin、tool caps、protected home、authority 可用性与代次 |
+| Ops 共享状态 | [`src/production/ops-feature.ts`](../../src/production/ops-feature.ts) | 通过根 `Context` 共享 `createOpsCompatibilityFeature` 实例，使运行时、Auto Review 与根 Ops 服务看到同一 release/token/state；纯 protection ledger 由 [`packages/features/src/ops.ts`](../../packages/features/src/ops.ts) 提供 |
+| Skills 生产桥接 | [`src/production/skills-feature.ts`](../../src/production/skills-feature.ts) | 把根 Registry/Scope 冻结快照翻译成 package `FeatureGate`；`MultiRootSkills.listSession`/`previewSession` 调用 `createSkillsFeature.listCatalog`/`getInvocation`，cold/live origin 和 stale/generation 失败闭合保持 |
+| Command 生产适配 | [`src/production/command-adapter.ts`](../../src/production/command-adapter.ts) | 将根斜杠语法解析后的结构化操作传给 package `parseWorkspaceCommand` 与 `commandRequestToRootCommand`；保持原命令 grammar、输出和错误文案 |
+| 身份与根上下文 | [`src/production/identity.ts`](../../src/production/identity.ts)、[`src/production/root-context.ts`](../../src/production/root-context.ts) | 解析生产安装/版本/平台身份，并把调用方上下文折叠到应用根 `Context` |
+| 根包公开入口适配 | [`src/roots.ts`](../../src/roots.ts)、[`src/scope.ts`](../../src/scope.ts)、[`src/containment.ts`](../../src/containment.ts)、[`src/fs.ts`](../../src/fs.ts)、[`src/sandbox.ts`](../../src/sandbox.ts)、[`src/process-fence.ts`](../../src/process-fence.ts)、[`src/lsp.ts`](../../src/lsp.ts)、[`src/review-context.ts`](../../src/review-context.ts)、[`src/ops-compatibility.ts`](../../src/ops-compatibility.ts)、[`src/auto-review/entry.ts`](../../src/auto-review/entry.ts)、[`src/instructions.ts`](../../src/instructions.ts)、[`src/worktrees.ts`](../../src/worktrees.ts)、[`src/remote/tools.ts`](../../src/remote/tools.ts)、[`src/command.ts`](../../src/command.ts)、[`src/skills.ts`](../../src/skills.ts)、[`src/workspace-files.ts`](../../src/workspace-files.ts) | 保留公开类/服务/函数签名，在真实调用路径委托 domain/application/execution/features/adapters/hosts 或保留已说明的兼容适配层 |
+| 客户端与纯兼容适配 | [`packages/distribution/src/client.ts`](../../packages/distribution/src/client.ts)、[`src/client/files-tree/provider.ts`](../../src/client/files-tree/provider.ts)、[`src/client/files-tree/providers/local.ts`](../../src/client/files-tree/providers/local.ts)、[`src/client/files-tree/providers/ssh.ts`](../../src/client/files-tree/providers/ssh.ts)、[`src/compat/files-tree.ts`](../../src/compat/files-tree.ts)、[`src/compat/instruction-activity.ts`](../../src/compat/instruction-activity.ts)、[`src/compat/ops-tools.ts`](../../src/compat/ops-tools.ts)、[`src/compat/ssh-packages.ts`](../../src/compat/ssh-packages.ts)、[`src/compat/ssh-profile.ts`](../../src/compat/ssh-profile.ts)、[`src/compat/worktree-settings.ts`](../../src/compat/worktree-settings.ts) | 客户端 provider 身份与能力界面经 distribution/client 消费 package `features/files`；兼容适配只做格式、时序与上游服务适配，不签发授权 |
+
+依赖方向保持 `root src/ → packages/distribution/features/execution/adapters → application → domain`；私有包之间维持冻结方向。`tsdown.config.ts` 在 host 与 client 构建中解析 workspace 别名，把已验收私有源码编译进根包 `lib/` 自包含 chunk；打包产物不新增未发布 workspace 依赖，也不得依赖仓库外源码路径。
+
+## 数据流与生命周期
+
+**运行时建立。** 根 `Context` 首次进入 `src/auto-review/entry.ts`、`src/ops-compatibility.ts`、`src/worktrees.ts` 或上下文消费者时调用 `getProductionRuntime(ctx)`。运行时以根 `Context` 为键保存，校验当前 `ctx.fs`/`ctx.sandbox` 品牌与 Provider 配对；建立 `createManagedHost` 与 `createFeatureComposition`，注入共享 ContextFeature、Ops feature 与 `productionWorktreeSettings`，发布 composition 的 `worktrees.isEnabled` gate，并注册 `ctx.effect` 在根释放时 dispose composition；每个调用者 row 释放不会拆除共享运行时。
+
+**准入与 scope。** `createRootFeatureGate` 从活的 `MultiRootRegistry`/`MultiRootScopeService` 和 session origin 解析 `FeatureScope`；每次受管调用通过 `registry.withOperation` 读取当前根的权威 scope 与 revision，并派生 `Admission`、`RootsView`、可写/拒绝根及工具权限上限。`session.header.cwd` 始终是 Registry key；effective cwd 只作路径基。authority 不可用、origin 缺失或 scope 过期时返回拒绝，不回退到缓存的 Ready 状态。
+
+**各入口委托。**
+
+- `classifyStoredRoots` 调用 domain `classifyLegacyRoots`；scope 访问与可写/拒绝根由 domain/application 规则派生；`containment` 使用 domain 的路径几何判定；Registry 的 limit/recovery/alias/aliasId/access/skills 校验使用 application `use-cases` 规则。
+- `fs` 的公开 mutation（`writeText`/`writeBytes`/`editText`/`patchText`/`deleteFile`/`moveFile`）经 `createEnhancedFileSystem`：根 Registry `withOperation` 冻结 scope 通过 `base`/`resolveCanonical` 端口进入 package 的 target guard，authorized effect 委托继承的 `LocalFileSystem` 原子方法；根侧保留 provider brand、fixed `FsError` 文案/代码、authority clamp 与 revocation 顺序（package 侧关闭内层 mutation lock，由继承本地后端串行化）。
+- `sandbox` 的 `confine`、`restrictedExecution`、`clampedExecution` 委托 `createEnhancedSandboxProvider`，根 scope 负责 mint/ledger 记录与错误翻译。
+- `process-fence` 使用 package `createProcessFence` 的 `wrapShell`/`wrapPtcRuntime`/`wrapSubprocess`，经 root enforcement/sandbox 适配器接入真实 Registry 准入、scope 根校验、PTY marker、PTC persistent-owner 绑定与子进程围栏；OPS protection ledger 由 package `features/ops` 持有，根侧保留 PTC Full-access 受限 store、spawn-permit ALS 与旧同步入口兼容包装。
+- `instructions` 消费共享 package `ContextFeature`：`session/event` 的 live tool call/result 通过 `recordToolCall`/`recordToolResult`/`recordToolEvent` 决定失败、白名单与 touched path；OPS `tools/result` 通过 `recordOpsActivity` 决定 complete/incomplete 与 touched paths、生成脱敏 warning，并驱动 `activityIncomplete`；根侧仍保留指令消息 framing、durable replay 边界和 session header 身份。
+- `skills` 的 `listSession`/`previewSession` 经 `createProductionSkillsFeature` 的 Registry operation gate 调用 package `SkillsFeature`；native DSH provider/`agent/pre-step` 仍通过 `AdditionalSkillCatalog`/`FileSystemSkillProvider` 兼容适配（保持上游文件时序与 get 合同），两条路径共享 Registry/Scope 授权与 Settings 开关。
+- `worktrees` 的 `MultiRootWorktrees.enabled` 与实际 gate 读取共享 composition `WorktreesFeature.isEnabled()`；`productionWorktreeSettings` 把活 `multi-root-worktrees.enabled` 传入 package 设置订阅。缺失设置与非 `true` 值保持零 discovery、零 prompt、零 watcher、零 sidecar 写入。
+- `ops-compatibility`、`compat/ops-tools` 与 `process-fence` 通过共享 package `OpsFeature` 执行 `guardBeforeBody`、`enterCall`/`completeCall`、`updateSettings`、`status`、`describeRisk`、`describeNativeIndependence`；根 `scope.opsProtection` 持有 package ledger 实例并保留 spawn permit/drain/owner 代次与固定拒绝文案。
+- `ssh-profile`/`ssh-packages`/`remote/tools` 通过 package `evaluateSshCompatibility`、`isSshReleaseSupported`、`isSshSupportSuffix`、`DEFAULT_REQUIRED_SSH_PACKAGES` 判断精确 SSH release allowlist、suffix 与缺包/平台不兼容；SSH 缺失或不可兼容时 remote row fail-closed，保持本地 compat verdict 不变；根侧仍拥有 remote transport/registry 执行路径。
+- `command` 的 `add/remove/access/alias/alias-id/skills/reveal` 在根 parser 解析与引用归一到 member id 后，经 `validateRootSlashCommand` 调用 package `parseWorkspaceCommand`/`commandRequestToRootCommand`；根命令保持斜杠 grammar、路径选择、`isolate-profiles`、help 与原错误文案。
+- `lsp` 的全部查询经 package `createLspRouter`；活 session/registry 使用 `createRootFeatureGate`，无 registry/live-session 组合使用 root-scope-backed gate（共享 registry 时仍进入 `withOperation`，authority unavailable 返回 `authority-unavailable`），不再回退 `routeWorkspacePath`。
+- `workspace-files` 与 `files-search` 使用 package `features/files` 的 `deriveFilesCapabilitySurfaces`、`normalizeRootRef` 等 capability/identity seam；上游 `WorkspaceFiles` 仍是 wire codec、caps、错误与 watch/search 执行面，`src/workspace-routing.ts` 继续以 `session.header.cwd` 为 Registry key。
+- `MultiRootReviewContext` 经 `buildReviewContext`/`assertReviewContextCurrent` 构建与复核上下文；Auto Review 经 composition review feature 管理 baseline/fork gate/applySettings；review context 与 OPS/auto-review 共享 package token/state。
+- 客户端 Files `rowActions`、`createLocalWorkspaceProvider`、`createSshWorkspaceProvider`、`nativeTreeInput` 与 remote row menu 经 `packages/distribution/src/client.ts` 消费 package `features/files` 的 capability/identity helpers，端口缺失时不生成可用控件。
+
+**保留的兼容适配器。** `src/registry.ts` 的 JSON Storage 与根 Registry Authority 仍是共享介质/DSH Storage domain 的持久化适配器（冻结存储格式与多 Host 合同）；`src/workspace-files.ts` 上游 `WorkspaceFiles` 执行面保留以维持 wire codec、caps、错误和 watch/search 语义；`src/skills.ts` 的原生 DSH provider 适配保留以维持 `FileSystemSkillProvider` 的文件时序；`src/instructions.ts` 的 durable replay、`src/remote` 的 remote transport/control-plane 与 Windows initiator 状态机保留既有协议/生命周期。它们不构成第二 Registry/Scope/Authority，也不绕过 Registry/Scope 授权；本页不宣称 `FeatureComposition` 的 `files`/`remote` 实例已完全取代这些上游适配器。
+
+## 失败与安全边界
+
+- **单一授权。** 根授权翻译只消费 `withOperation` 的冻结 scope；不写存储、不改 revision、不签发新 grant。authority 不可用或 origin 无法解析时拒绝，不把降级状态提升为支持。
+- **旧存储拼写兼容不绕过重定向。** `classifyStoredRoots` 的兼容拼写路径先把记录规范化为指针并拒绝保护根、主根、相等边界与重叠成员；因此非规范路径不能作为可用根绕过 canonical redirect 或冲突判定。
+- **令牌与 Promise 失败闭合。** 受管调用在异步返回后复核生命周期与 scope 代次；过期的 LSP 结果、过期 admission、错误 Provider 组合和无效 drift 被拒绝；Ops token 在共享实例中保持单一语义。
+- **兼容广告层不绕过边界。** `src/containment.ts` 的词法路径判定、SSH 兼容 seam、客户端 capability 派生与 instruction activity 助手不参与独立授权；根 fs/sandbox/LSP/review/ops/worktrees 的拒绝仍由真实 Registry/Scope/Authority 路径决定。
+- **明确保留边界。** JSON Storage/Authority、上游 `WorkspaceFiles` 执行面、native Skills provider、instructions durable replay、remote transport/control-plane 与 LSP 无 registry 的 root-scope gate 均有对应测试和失败闭合；它们是兼容适配器，不是绕过新安全边界的旧业务回退，不能据此声称全部业务域已替换为 `FeatureComposition` 实例。
+
+## 兼容性与限制
+
+- 公开类名、导出映射、客户端入口、设置 ID、默认关闭状态、工具权限模型与兼容 allowlist 均保持；`src/compat/dsh-version.ts` 的 `SSH_PEER_PACKAGES` 必须保持字面数组供 pre-build `compat:check` 读取，测试只校验其与 package 常量逐项一致。
+- 根包 `lib/` 虽已包含私有源码 chunk，双制品与 packed 安全仍须由 S6-6B/C 工具在最终候选上重新取证；本地 `smoke:packed:dual` 通过不等于 19 个真实认证目标通过。
+- 声明文件打包闭包：`scripts/assemble-declarations.mjs` 将根包声明引用到的私有 workspace specifier 改写为包内 `lib/types/_workspace/` 的相对声明路径；`check-packed-types` 对两个真实 tgz 进行 TypeScript 消费检查，产物不依赖未发布 workspace 链接。
+- 本轮入口收敛报告见 [S6-6A 剩余生产入口迁移与兼容边界收敛报告](../reports/2026-12-22-stage-6-distribution-certification-production-entry-convergence.md) 与 [自审记录](../reviews/2026-12-22-stage-6-distribution-certification-production-entry-convergence-review.md)。
+- 41 条 S6-6 到期迁移均已有真实生产 seam 与正向/负向断言（详见 [S6-6 生产接线验证报告](../reports/2026-12-22-stage-6-distribution-certification-production-wiring.md)）；部分行仍依赖上述兼容适配器，不能据此替代完整真实 Host/packed 认证。
+- 仍需真实 Web/Desktop/TUI/CLI 与 Darwin/Linux/Windows 制品认证、能力注册表六关证据、升级/卸载/重装/回滚真实制品验证及同提交 CI；当前候选不满足 S6-6 或 Stage 6 正式关闭条件。
+
+## 代码与验证入口
+
+- 生产接线实现：[`src/production/runtime.ts`](../../src/production/runtime.ts)、[`src/production/root-gate.ts`](../../src/production/root-gate.ts)、[`src/production/context-feature.ts`](../../src/production/context-feature.ts)、[`src/production/ops-feature.ts`](../../src/production/ops-feature.ts)、[`src/production/skills-feature.ts`](../../src/production/skills-feature.ts)、[`src/production/command-adapter.ts`](../../src/production/command-adapter.ts)、[`src/production/identity.ts`](../../src/production/identity.ts)、[`src/production/root-context.ts`](../../src/production/root-context.ts)、[`src/process-fence.ts`](../../src/process-fence.ts).
+- 根入口与组合接口：[`src/roots.ts`](../../src/roots.ts)、[`src/scope.ts`](../../src/scope.ts)、[`src/containment.ts`](../../src/containment.ts)、[`src/fs.ts`](../../src/fs.ts)、[`src/sandbox.ts`](../../src/sandbox.ts)、[`src/process-fence.ts`](../../src/process-fence.ts)、[`src/lsp.ts`](../../src/lsp.ts)、[`src/review-context.ts`](../../src/review-context.ts)、[`src/ops-compatibility.ts`](../../src/ops-compatibility.ts)、[`src/auto-review/entry.ts`](../../src/auto-review/entry.ts)、[`src/instructions.ts`](../../src/instructions.ts)、[`src/worktrees.ts`](../../src/worktrees.ts)、[`src/remote/tools.ts`](../../src/remote/tools.ts)、[`src/command.ts`](../../src/command.ts)、[`src/skills.ts`](../../src/skills.ts)、[`src/workspace-files.ts`](../../src/workspace-files.ts)、[`src/registry.ts`](../../src/registry.ts)、[`src/compat/instruction-activity.ts`](../../src/compat/instruction-activity.ts)、[`src/compat/ops-tools.ts`](../../src/compat/ops-tools.ts)、[`src/compat/ssh-packages.ts`](../../src/compat/ssh-packages.ts)、[`src/compat/ssh-profile.ts`](../../src/compat/ssh-profile.ts)、[`src/compat/worktree-settings.ts`](../../src/compat/worktree-settings.ts).
+- 生产专项测试：[`tests/integration/production-composition.integration.spec.ts`](../../tests/integration/production-composition.integration.spec.ts)、[`tests/production-root-domain.spec.ts`](../../tests/production-root-domain.spec.ts)、[`tests/production-fs-execution.spec.ts`](../../tests/production-fs-execution.spec.ts)、[`tests/production-sandbox-execution.spec.ts`](../../tests/production-sandbox-execution.spec.ts)、[`tests/production-lsp-router.spec.ts`](../../tests/production-lsp-router.spec.ts)、[`tests/production-compat-adapters.spec.ts`](../../tests/production-compat-adapters.spec.ts)、[`tests/production-process-fence.spec.ts`](../../tests/production-process-fence.spec.ts)、[`tests/production-context-activity.spec.ts`](../../tests/production-context-activity.spec.ts)、[`tests/production-context-sharing.spec.ts`](../../tests/production-context-sharing.spec.ts)、[`tests/production-ops-ledger.spec.ts`](../../tests/production-ops-ledger.spec.ts)、[`tests/production-skills-entry.spec.ts`](../../tests/production-skills-entry.spec.ts)、[`tests/production-command-client.spec.ts`](../../tests/production-command-client.spec.ts)、[`tests/production-registry-workspace-lsp.spec.ts`](../../tests/production-registry-workspace-lsp.spec.ts)、[`tests/production-remote-ssh.spec.ts`](../../tests/production-remote-ssh.spec.ts)、[`tests/production-worktree-settings.spec.ts`](../../tests/production-worktree-settings.spec.ts)、[`tests/production-enhanced-fs.spec.ts`](../../tests/production-enhanced-fs.spec.ts)、[`tests/production-files-capability.spec.ts`](../../tests/production-files-capability.spec.ts).
+- 工程入口：`pnpm typecheck`、`pnpm test`、`pnpm test:coverage`、`pnpm smoke`、`pnpm pack:check`、`pnpm smoke:packed:dual`、`pnpm acceptance:stage-exit --stage S6-6`；候选证据见 [本轮入口收敛报告](../reports/2026-12-22-stage-6-distribution-certification-production-entry-convergence.md) 与 [本轮自审记录](../reviews/2026-12-22-stage-6-distribution-certification-production-entry-convergence-review.md)。

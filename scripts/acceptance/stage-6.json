@@ -2750,7 +2750,7 @@
             "relatedAssertion": {
               "caseId": "ACC-HOST-001",
               "ordinal": 1,
-              "assertionSha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
+              "sha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
             }
           },
           {
@@ -2763,7 +2763,7 @@
             "relatedAssertion": {
               "caseId": "ACC-HOST-001",
               "ordinal": 1,
-              "assertionSha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
+              "sha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
             }
           },
           {
@@ -2776,7 +2776,7 @@
             "relatedAssertion": {
               "caseId": "ACC-HOST-001",
               "ordinal": 1,
-              "assertionSha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
+              "sha256": "89bef841c4f95279fef09f34f32bcd385b63c11c6773effca484c03a7f23ed4d"
             }
           }
         ],

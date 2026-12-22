@@ -4,7 +4,7 @@ id: index-docs-reports
 type: index
 status: current
 lang: zh
-date: 2026-12-20
+date: 2026-12-22
 ---
 
 # 验证报告（Reports）
@@ -17,6 +17,11 @@ date: 2026-12-20
 
 ## 文档索引
 
+- [S6-6A 剩余生产入口迁移与兼容边界收敛实施报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-production-entry-convergence.md)
+- [S6-6 制品与认证最终候选独立审计报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-final-audit.md)
+- [S6-6E/F/G 可执行认证与能力注册表收口实施报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-execution-capability.md)
+- [S6-6B/C/H 双制品、生产隔离与升级回滚实施报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-artifacts-lifecycle.md)
+- [S6-6A/6D 根包生产入口接线与 41 条迁移复核（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-production-wiring.md)
 - [S6-2 Authority 与存储复核及关闭](./2026-12-19-stage-6-authority-closure.md)
 - [S6-3 执行适配阶段验收报告（候选）](./2026-12-19-stage-6-execution-adapter-acceptance.md)
 - [S6-3 执行适配复核及关闭](./2026-12-19-stage-6-execution-adapter-closure.md)

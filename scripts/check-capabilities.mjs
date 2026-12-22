@@ -8,6 +8,11 @@
  *       [--output .engineering/certification/capability-registry.json] [--json] [--allow-not-run]
  *   node scripts/check-capabilities.mjs check [--catalog file] [--input input.json] [--json]
  *   node scripts/check-capabilities.mjs verify [--catalog file] [--input input.json] [--json]
+ *
+ * By default inputs are derived only from verified immutable sealed certification
+ * records for the current commit/tree and current dual-artifact manifest, while
+ * documentation/UI matrices and knownUnsupported declarations come from
+ * scripts/certification/capability-surfaces.json.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -18,21 +23,24 @@ import {
   REPO_ROOT,
   buildCatalog,
   gateCompleteness,
-  generateCatalog,
+  gateEvidence,
   loadReleaseTargets,
   runSixGates,
   stableJson,
+  summarizeCapabilityState,
   validateCatalogSchema,
 } from './lib/capability-catalog.mjs'
+import { SURFACES_FILE, loadCapabilityInputs, readCapabilitySurfaces } from './lib/capability-inputs.mjs'
 
 const USAGE = `Usage:
   node scripts/check-capabilities.mjs [generate|check|verify] [options]
 
 Commands:
-  generate   Deterministically write a capability registry from explicit contexts/evidence.
-             Without verified evidence this writes zero contexts/rules (UNVERIFIED only).
+  generate   Deterministically write a capability registry from verified sealed records
+             (or explicit --input/--contexts fixtures). Without verified evidence this writes
+             zero contexts/rules (UNVERIFIED only).
   check      Run all six capability gates (default) and exit nonzero if any gate fails.
-  verify     Like check, but require the catalog file to already exist.
+  verify     Like check, and require the catalog file to already exist.
 
 Options:
   --help, -h              Show this help.
@@ -40,7 +48,7 @@ Options:
   --output <file>         Output path for generate (default: ${CATALOG_FILE}).
   --contexts <file>       JSON array of explicit Certification contexts (or {contexts:[...]}).
   --input <file>          JSON object with explicit contexts, evidence/reports, targets,
-                          docs/ui/runtime matrices, baseline, approvedChanges, or filters.
+                          docs/ui/knownUnsupported matrices, baseline, approvedChanges, or filters.
   --json                  Emit the machine-readable result instead of human summary lines.
   --allow-not-run         For generate: permit exit 0 when no verified evidence exists so the
                           honest UNVERIFIED catalog can still be written explicitly.
@@ -65,16 +73,12 @@ function parseArgs(argv) {
 }
 
 function readJsonFile(path) {
-  if (!isTextPath(path)) throw new Error('missing JSON file path')
+  if (typeof path !== 'string' || path.trim() === '') throw new Error('missing JSON file path')
   if (!existsSync(path)) throw new Error(`file not found: ${path}`)
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
-function isTextPath(value) {
-  return typeof value === 'string' && value.trim() !== ''
-}
-
-function loadInputs(options, root) {
+function loadExplicitInputs(options, root) {
   const input = {}
   if (options.input !== undefined) {
     const parsed = readJsonFile(resolve(root, options.input))
@@ -90,6 +94,22 @@ function loadInputs(options, root) {
   return input
 }
 
+function loadCommandInputs(options, root) {
+  const usingDefaults = options.input === undefined && options.contexts === undefined
+  if (!usingDefaults) return { usingDefaults, input: loadExplicitInputs(options, root), defaults: undefined }
+  const defaults = loadCapabilityInputs(root)
+  const input = {
+    contexts: defaults.contexts,
+    evidence: defaults.evidence,
+    expectedReports: defaults.expectedReports,
+    certificationRecords: defaults.records,
+    requireCertificationLinks: true,
+    targets: loadReleaseTargets(root),
+    _defaults: defaults,
+  }
+  return { usingDefaults, input, defaults }
+}
+
 function publicInput(input) {
   const out = { ...input }
   delete out.contexts
@@ -99,6 +119,7 @@ function publicInput(input) {
   delete out.rules
   delete out.evidenceRuns
   delete out.targets
+  delete out._defaults
   return out
 }
 
@@ -121,6 +142,11 @@ function formatSummary(result) {
   return lines
 }
 
+function emitError(options, message, extra = {}) {
+  if (options.json) console.log(JSON.stringify({ ok: false, error: message, errors: [message], ...extra }, null, 2))
+  else console.error(`[capabilities] ${message}`)
+}
+
 export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
   let options
   try {
@@ -139,17 +165,22 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     console.error(USAGE)
     return 2
   }
+
+  let loaded
+  try {
+    loaded = loadCommandInputs(options, root)
+  } catch (error) {
+    emitError(options, error.message)
+    return 1
+  }
+  const { input, defaults } = loaded
+  const inputErrors = defaults?.errors ?? (Array.isArray(input.errors) ? input.errors : [])
+
   if (options.command === 'generate') {
-    let input
-    try {
-      input = loadInputs(options, root)
-    } catch (error) {
-      console.error(`[capabilities] ${error.message}`)
-      return 1
-    }
     const contexts = Array.isArray(input.contexts) ? input.contexts : []
+    const targets = input.targets ?? loadReleaseTargets(root)
     const catalog = buildCatalog({
-      targets: input.targets ?? loadReleaseTargets(root),
+      targets,
       definitions: input.definitions,
       requirements: input.requirements,
       contexts,
@@ -159,7 +190,12 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     })
     const schema = validateCatalogSchema(catalog)
     if (!schema.ok) {
-      if (options.json) console.log(JSON.stringify({ ok: false, gates: { schema: { gate: 'schema', ok: false, issues: schema.issues } } }, null, 2))
+      const report = {
+        ok: false,
+        gates: { schema: { gate: 'schema', ok: false, issues: schema.issues } },
+        errors: [...inputErrors, ...schema.issues.map(issue => `${issue.pointer || '/'}: ${issue.reason}`)],
+      }
+      if (options.json) console.log(JSON.stringify(report, null, 2))
       else {
         console.error('[capabilities] generated catalog failed schema validation:')
         for (const issue of schema.issues) console.error(`  ${issue.pointer || '/'}: ${issue.reason}`)
@@ -169,28 +205,54 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     const outputPath = resolve(root, options.output ?? CATALOG_FILE)
     mkdirSync(dirname(outputPath), { recursive: true })
     writeFileSync(outputPath, stableJson(catalog))
-    const completeness = gateCompleteness(catalog, { root, targets: input.targets, entries: input.entries, callGraph: input.callGraph })
+    const completeness = gateCompleteness(catalog, {
+      root,
+      targets,
+      entries: input.entries,
+      callGraph: input.callGraph,
+      supportVersions: input.supportVersions ?? input.supportMatrix,
+    })
+    const evidenceGate = gateEvidence(catalog, {
+      expectedReports: input.expectedReports,
+      certificationRecords: input.certificationRecords ?? input.records,
+      requireCertificationLinks: input.requireCertificationLinks === true,
+      testedCommit: input.testedCommit,
+      targets,
+      supportVersions: input.supportVersions ?? input.supportMatrix,
+    })
+    const summary = summarizeCapabilityState(catalog)
     const verified = catalog.evidence.some(record => record?.result === 'pass')
       && catalog.rules.some(rule => rule?.verdict?.status === 'SUPPORTED' || rule?.verdict?.status === 'CONDITIONAL')
     const notRun = !verified
     const report = {
-      ok: schema.ok && (notRun ? Boolean(options.allowNotRun) : completeness.ok),
+      ok: schema.ok && inputErrors.length === 0 && (notRun ? Boolean(options.allowNotRun) : completeness.ok && evidenceGate.ok),
       output: outputPath,
       notRun,
       contexts: catalog.contexts.length,
       rules: catalog.rules.length,
       evidence: catalog.evidence.length,
       missingTargets: completeness.issues.filter(issue => issue.reason.startsWith('missing certification context')).length,
+      counts: summary.counts,
+      verdicts: summary.verdicts,
+      verdictDistribution: { rules: summary.rules, capabilities: summary.capabilities },
+      links: defaults?.links?.length ?? 0,
+      errors: inputErrors,
       completeness,
+      evidenceGate,
     }
     if (options.json) console.log(JSON.stringify(report, null, 2))
     else {
       console.log(`[capabilities] wrote ${outputPath}`)
       console.log(`[capabilities] contexts=${catalog.contexts.length} rules=${catalog.rules.length} evidence=${catalog.evidence.length} missingTargets=${report.missingTargets}`)
+      console.log(`[capabilities] capabilities: SUPPORTED=${summary.counts.SUPPORTED} CONDITIONAL=${summary.counts.CONDITIONAL} UNSUPPORTED=${summary.counts.UNSUPPORTED} UNVERIFIED=${summary.counts.UNVERIFIED}`)
       if (completeness.issues.length > 0) {
         console.log(`[capabilities] completeness issues: ${completeness.issues.length}`)
         for (const issue of completeness.issues.slice(0, 30)) console.log(`  ${issue.pointer || '/'}: ${issue.reason}`)
         if (completeness.issues.length > 30) console.log(`  ... ${completeness.issues.length - 30} more`)
+      }
+      if (!evidenceGate.ok && verified) {
+        console.log(`[capabilities] evidence issues: ${evidenceGate.issues.length}`)
+        for (const issue of evidenceGate.issues.slice(0, 30)) console.log(`  ${issue.pointer || '/'}: ${issue.reason}`)
       }
       if (notRun) console.log(`[capabilities] not-run: no verified evidence; catalog contains UNVERIFIED/empty rules only${options.allowNotRun ? '' : ' (use --allow-not-run to accept exit 0)'}`)
     }
@@ -198,11 +260,16 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
   }
 
   // check / verify
-  let input
-  try {
-    input = loadInputs(options, root)
-  } catch (error) {
-    console.error(`[capabilities] ${error.message}`)
+  let surfaces = { docs: undefined, ui: undefined, knownUnsupported: [] }
+  if (existsSync(resolve(root, SURFACES_FILE))) {
+    try {
+      surfaces = readCapabilitySurfaces(root)
+    } catch (error) {
+      emitError(options, error.message)
+      return 1
+    }
+  } else if (input.docs === undefined || input.ui === undefined) {
+    emitError(options, `missing ${SURFACES_FILE}`)
     return 1
   }
   const catalogPath = resolve(root, options.catalog ?? CATALOG_FILE)
@@ -212,20 +279,35 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     const text = readFileSync(catalogPath, 'utf8')
     const schema = validateCatalogSchema(text)
     catalog = schema.catalog
-  } else if (options.command === 'verify') {
-    console.error(`[capabilities] catalog not found: ${catalogPath}`)
-    return 1
   } else {
     catalogMissing = true
-    catalog = generateCatalog({ root, contexts: [] })
+    catalog = buildCatalog({ contexts: [] })
   }
   const targets = input.targets ?? loadReleaseTargets(root)
+  const certificationRecords = input.certificationRecords ?? input.records
   const result = runSixGates({
     ...publicInput(input),
     catalog,
     targets,
     root,
+    docs: input.docs ?? surfaces.docs,
+    ui: input.ui ?? surfaces.ui,
+    knownUnsupported: input.knownUnsupported ?? surfaces.knownUnsupported ?? [],
+    expectedReports: input.expectedReports,
+    certificationRecords,
+    requireCertificationLinks: loaded.usingDefaults ? true : input.requireCertificationLinks === true,
   })
+  if (defaults !== undefined) {
+    result.certificationInputs = {
+      contexts: defaults.contexts.length,
+      evidence: defaults.evidence.length,
+      links: defaults.links.length,
+      missingTargets: defaults.missingTargets.map(target => target.id),
+      errors: defaults.errors,
+    }
+  }
+  if (inputErrors.length > 0) result.inputsErrors = inputErrors
+  if (inputErrors.length > 0) result.ok = false
   if (catalogMissing) {
     result.gates.completeness.issues.unshift({ pointer: '/catalog', reason: `catalog file missing at ${catalogPath}; checked an honest empty catalog` })
     result.gates.completeness.ok = false

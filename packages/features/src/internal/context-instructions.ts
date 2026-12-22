@@ -389,6 +389,14 @@ function parseToolFailureFlags(input: Readonly<{ success?: boolean; isError?: bo
   return false
 }
 
+/** Older hosts record tool failure on the first tool-result content block. */
+function messageContentFailed(message: Readonly<Record<string, unknown>> | undefined): boolean {
+  const content = message?.['content']
+  if (!Array.isArray(content)) return false
+  const first: unknown = content[0]
+  return isRecord(first) && first['isError'] === true
+}
+
 function sessionSelectorFromInput(
   input: Readonly<{ origin?: OriginRef; sessionId?: string; session?: object }> | undefined,
   options: ContextFeatureOptions,
@@ -1314,7 +1322,9 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
         const tool = typeof data['tool'] === 'string' ? data['tool'] : typeof data['name'] === 'string' ? data['name'] : event.tool
         const pathValue = typeof data['path'] === 'string' ? data['path'] : typeof data['filePath'] === 'string' ? data['filePath'] : undefined
         const argsValue = data['arguments'] ?? data['args']
-        const isError = (data['error'] !== undefined && data['error'] !== null) || message?.['isError'] === true || data['isError'] === true || data['failed'] === true
+        const isError = (data['error'] !== undefined && data['error'] !== null)
+          || message?.['isError'] === true || messageContentFailed(message)
+          || data['isError'] === true || data['failed'] === true
         normalized = {
           ...event,
           ...(callId === undefined ? {} : { callId }),

@@ -45,6 +45,16 @@
  */
 
 import { migrateRootSkills, validateAliasId } from './skills/metadata.ts'
+import {
+  DEFAULT_MAX_ADDITIONAL_ROOTS,
+  MAX_ADDITIONAL_ROOTS,
+  MAX_ALIAS_LENGTH,
+  normalizeRootAlias,
+  parseBackgroundRecovery,
+  parseRootLimit,
+  validateAccessValue,
+  validateRootSkillsEnabled,
+} from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
@@ -123,10 +133,20 @@ export { nativeHostAvailability } from './authority/native.ts'
 
 /** The domain name; also the store file stem (`$DSH_HOME/storages/<name>.json`). */
 export const DOMAIN_NAME = 'multi_root_workspace'
+
+/**
+ * Keep operator-visible diagnostics actionable without exposing the operator's
+ * absolute home, store or endpoint paths in commands, panels or logs.
+ */
+function sanitizeDiagnosticText(value: string): string {
+  return String(value)
+    .replace(/(['"])((?:[A-Za-z]:[\\/]|\/)[^'"\r\n]*)\1/gu, '$1<path>$1')
+    .replace(/(^|[\s(=])((?:[A-Za-z]:[\\/]|\/)[^\s)\]]+)/gu, '$1<path>')
+}
 /** The single table name inside the domain. */
 export const TABLE_NAME = 'roots'
 /** Longest accepted display alias. */
-export const MAX_ALIAS_LENGTH = 120
+export { MAX_ALIAS_LENGTH }
 /**
  * Operator-facing English for a contended lease. Host-side commands have no
  * locale; the panel also shows this string verbatim via `RootsView.unavailable`.
@@ -140,9 +160,9 @@ export const REGISTRY_CONTENDED_MESSAGE
  * it, so the cap exists to bound the operator-facing list and the widened
  * profile size, not to protect the classifier.
  */
-export const DEFAULT_MAX_ADDITIONAL_ROOTS = 16
+export { DEFAULT_MAX_ADDITIONAL_ROOTS }
 /** Hard ceiling for `maxAdditionalRoots`: values above it are config-invalid. */
-export const MAX_ADDITIONAL_ROOTS_CEILING = 64
+export const MAX_ADDITIONAL_ROOTS_CEILING = MAX_ADDITIONAL_ROOTS
 
 /**
  * The recovery class of a `storage-failed` authority: `retryable` failures
@@ -524,7 +544,7 @@ export class MultiRootRegistry extends Service {
     this.wslBridgeInitializer = internals.wslBridgeInitializer
     this.remotePlane = new RemoteControlPlane(config.remoteEnvironments, ctx.logger, internals.loadRemoteManifest, internals.wslInitiatorFactory, internals.windowsOpenSshFactory, () => inspectSshProfile(ctx).gate)
     this.recovery = new RecoveryScheduler({
-      enabled: config.backgroundRecovery !== false,
+      enabled: parseBackgroundRecovery(config.backgroundRecovery),
       eligible: () => !this.disposed && (this.authorityState.kind === 'contended'
         || (this.authorityState.kind === 'storage-failed' && this.authorityState.recovery === 'retryable')
         || (this.authorityState.kind === 'follower' && this.pendingSync.size > 0)),
@@ -553,12 +573,15 @@ export class MultiRootRegistry extends Service {
         reason: `${DOMAIN_NAME}: sharedStorageRoot is required; the single-process registry mode was removed (ADR-0028)`,
       }
     }
-    const configured = config.maxAdditionalRoots === undefined ? DEFAULT_MAX_ADDITIONAL_ROOTS : config.maxAdditionalRoots
-    if (Number.isInteger(configured) && configured >= 1 && configured <= MAX_ADDITIONAL_ROOTS_CEILING) {
-      this.maxRoots = configured
+    const limit = parseRootLimit(config.maxAdditionalRoots)
+    if (limit.ok) {
+      this.maxRoots = limit.value
     } else {
       // Fail closed, not throw: a bad row config must not keep the whole
-      // harness from starting, and it must never silently widen the cap.
+      // harness from starting, and it must never silently widen the cap. The
+      // package validator owns the rule; the operator-facing prose below
+      // keeps the historical detail (including the rejected value).
+      const configured = config.maxAdditionalRoots === undefined ? DEFAULT_MAX_ADDITIONAL_ROOTS : config.maxAdditionalRoots
       this.maxRoots = DEFAULT_MAX_ADDITIONAL_ROOTS
       this.authorityState = {
         kind: 'config-invalid',
@@ -604,10 +627,12 @@ export class MultiRootRegistry extends Service {
       case 'follower':
         return undefined
       case 'contended':
-        return this.connectionFailure !== undefined ? `shared registry is unavailable: ${this.connectionFailure}` : REGISTRY_CONTENDED_MESSAGE
+        return this.connectionFailure !== undefined
+          ? `shared registry is unavailable: ${sanitizeDiagnosticText(this.connectionFailure)}`
+          : REGISTRY_CONTENDED_MESSAGE
       case 'storage-failed':
       case 'config-invalid':
-        return this.authorityState.reason
+        return sanitizeDiagnosticText(this.authorityState.reason)
     }
   }
 
@@ -821,6 +846,8 @@ export class MultiRootRegistry extends Service {
    */
   async addNew(primaryRoot: string, options: AddNewRootOptions, beforeSubmit?: () => void): Promise<AddedRoot> {
     await this.ensureAuthority()
+    const resolvedAccess = validateAccessInput(options.access ?? 'inherit')
+    const explicitAccess = options.access === undefined ? undefined : resolvedAccess
     if (this.client) {
       const protectedPaths = this.protectedPaths()
       if (protectedPaths === undefined) throw MultiRootRegistry.protectedBoundaryUnknown()
@@ -867,7 +894,7 @@ export class MultiRootRegistry extends Service {
         throw new WorktreeError('worktree/prompt-stale', 'the candidate resolves to a different directory than the prompt captured')
       }
       const addedAt = new Date().toISOString()
-      const access = options.access ?? 'inherit'
+      const access = explicitAccess ?? resolvedAccess
       const record: RootStatus = {
         id: additionalRootId(randomUUID()),
         path: validated,
@@ -1332,6 +1359,8 @@ export class MultiRootRegistry extends Service {
    */
   async add(primaryRoot: string, input: AddRootInput): Promise<readonly RootStatus[]> {
     await this.ensureAuthority()
+    const resolvedAccess = validateAccessInput(input.access ?? 'inherit')
+    const explicitAccess = input.access === undefined ? undefined : resolvedAccess
     if (this.client) {
       // The owner runs the full validation against ITS protected set; a
       // follower narrows first so a path inside ITS OWN protected
@@ -1454,7 +1483,7 @@ export class MultiRootRegistry extends Service {
           return boundary === undefined ? [] : [boundary]
         }),
       })
-      const access = input.access ?? 'inherit'
+      const access = explicitAccess ?? resolvedAccess
       const next = revived === -1
         ? [...statuses, {
           id: additionalRootId(randomUUID()),
@@ -1472,12 +1501,12 @@ export class MultiRootRegistry extends Service {
             path: canonical,
             // A revive keeps the registration's access unless the operator
             // named a new one explicitly.
-            access: input.access ?? status.access,
-            ...(input.access !== undefined && input.access !== status.access ? { skillsEnabled: input.access !== 'read-only' } : {}),
+            access: explicitAccess ?? status.access,
+            ...(explicitAccess !== undefined && explicitAccess !== status.access ? { skillsEnabled: explicitAccess !== 'read-only' } : {}),
             // Re-registering a withheld root is the operator confirming THIS
             // directory again, which is exactly what re-records the grant —
             // under the grant field the (possibly new) access level uses.
-            ...grantFields(input.access ?? status.access, canonical),
+            ...grantFields(explicitAccess ?? status.access, canonical),
             addedAt: new Date().toISOString(),
             ...(alias === undefined ? {} : { alias }),
           }
@@ -1510,18 +1539,19 @@ export class MultiRootRegistry extends Service {
    */
   async setAccess(primaryRoot: string, ref: RootRef, access: RootAccess): Promise<readonly RootStatus[]> {
     await this.ensureAuthority()
-    if (this.client) return await this.remote('setAccess', [primaryRoot, ref, access])
+    const nextAccess = validateAccessInput(access)
+    if (this.client) return await this.remote('setAccess', [primaryRoot, ref, nextAccess])
     this.requireActive()
     const key = primaryKey(primaryRoot)
     return await this.serialize(key, async () => {
       const statuses = await this.reclassify(key)
       const targetIndex = resolveRootIndex(statuses, ref)
       const target = statuses[targetIndex]!
-      if (target.access === access) return statuses
-      if (access !== 'read-only' && target.state !== 'available') {
+      if (target.access === nextAccess) return statuses
+      if (nextAccess !== 'read-only' && target.state !== 'available') {
         throw new RootValidationError(
           'root-unavailable',
-          `"${target.path}" is ${target.state} and cannot change to "${access}";`
+          `"${target.path}" is ${target.state} and cannot change to "${nextAccess}";`
           + ' restore the directory first — only "read-only" may be set while a root is not granted',
           { reference: target.id },
         )
@@ -1530,9 +1560,9 @@ export class MultiRootRegistry extends Service {
       const next = statuses.map((status, index) => index === targetIndex
         ? {
           ...dropGrantFields(status),
-          access,
-          skillsEnabled: access !== 'read-only',
-          ...(recorded === undefined ? {} : grantFields(access, recorded)),
+          access: nextAccess,
+          skillsEnabled: nextAccess !== 'read-only',
+          ...(recorded === undefined ? {} : grantFields(nextAccess, recorded)),
         }
         : status)
       return await this.persist(key, next)
@@ -1599,8 +1629,9 @@ export class MultiRootRegistry extends Service {
   async setSkillsEnabled(primaryRoot: string, ref: RootRef, skillsEnabled: boolean): Promise<readonly RootStatus[]> {
     await this.ensureAuthority()
     if (this.client) return await this.remote('setSkillsEnabled', [primaryRoot, ref, skillsEnabled])
-    if (typeof skillsEnabled !== 'boolean') throw new RootValidationError('invalid-ref', 'skillsEnabled must be a boolean')
-    return await this.setSkillsMetadata(primaryRoot, ref, { skillsEnabled })
+    const validated = validateRootSkillsEnabled(skillsEnabled)
+    if (!validated.ok) throw new RootValidationError('invalid-ref', validated.error.message)
+    return await this.setSkillsMetadata(primaryRoot, ref, { skillsEnabled: validated.value })
   }
 
   async setAliasId(primaryRoot: string, ref: RootRef, aliasId: string): Promise<readonly RootStatus[]> {
@@ -2894,7 +2925,7 @@ export class MultiRootRegistry extends Service {
     try {
       domain = await openAuthorityStorage(this.authorityStorageContext, this.medium!.root, multiRootDomainSpec)
     } catch (error: unknown) {
-      const reason = `${DOMAIN_NAME}: ${error instanceof Error ? error.message : String(error)}`
+      const reason = `${DOMAIN_NAME}: ${sanitizeDiagnosticText(error instanceof Error ? error.message : String(error))}`
       if (this.lastOpenFailure !== reason) {
         this.lastOpenFailure = reason
         this.ctx.logger.error(
@@ -3009,6 +3040,7 @@ export class MultiRootRegistry extends Service {
 
   /** Fail closed: empty scope, no table, storage-failed state. The lease, if held, stays. */
   private enterStorageFailed(reason: string, recovery: StorageFailureRecovery): void {
+    reason = sanitizeDiagnosticText(reason)
     this.operationEpoch = undefined
     this.ctx.multiRootScope.setRegistryAuthority(false)
     // Retain negative boundaries and cached lexical paths on uncertainty.
@@ -3343,17 +3375,16 @@ function toRegisteredRoot(entry: PersistedRoot): RegisteredRoot {
  * @throws {RootValidationError} `invalid-alias` for control characters or an over-long value.
  */
 function normalizeAlias(alias: string | undefined): string | undefined {
-  if (alias === undefined) return undefined
-  const trimmed = alias.trim()
-  if (trimmed === '') return undefined
-  // eslint-disable-next-line no-control-regex -- control characters must not reach the panel or the prompt.
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
-    throw new RootValidationError('invalid-alias', 'an alias must not contain control characters')
-  }
-  if (trimmed.length > MAX_ALIAS_LENGTH) {
-    throw new RootValidationError('invalid-alias', `an alias must be at most ${MAX_ALIAS_LENGTH} characters`)
-  }
-  return trimmed
+  const normalized = normalizeRootAlias(alias)
+  if (!normalized.ok) throw new RootValidationError('invalid-alias', normalized.error.message)
+  return normalized.value
+}
+
+/** Validate one access input with the application rule; bad values fail closed. */
+function validateAccessInput(value: unknown): RootAccess {
+  const validated = validateAccessValue(value)
+  if (!validated.ok) throw new RootValidationError('invalid-ref', validated.error.message)
+  return validated.value
 }
 
 export type { AdditionalRootId, RegisteredRoot, RootRef, RootStatus }

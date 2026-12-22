@@ -116,18 +116,17 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
     const caps = requiredCapabilities(item)
     const versionAxis = [...(applicable.versions ?? ['support-matrix']), ...(item.targets ?? []).map(id => certification.targets.find(target => target.id === id)?.dshVersion).filter(value => value?.startsWith('tui-'))]
     let versions = []
-    if (versionAxis.includes('support-matrix')) versions = [...matrix.local, ...versionAxis.filter(value => value.startsWith('tui-')).map(value => 'tui:' + value)]
+    if (versionAxis.includes('support-matrix')) versions = [...matrix.local, ...versionAxis.filter(value => value.startsWith('tui-'))]
     else {
       for (const value of versionAxis) {
         if (value.startsWith('dsh-')) versions.push(value.slice(4))
-        else if (value.startsWith('tui-')) versions.push('tui:' + value)
+        else if (value.startsWith('tui-')) versions.push(value)
         else issue(item.id + ': unknown version axis ' + value)
       }
     }
     versions = [...new Set(versions)]
     for (const version of versions) {
-      if (version.startsWith('tui:')) {
-        const tuiVersion = version.slice(4)
+      if (version.startsWith('tui-')) {
         if (!item.targets?.length) {
           const key = [item.id, 'null', version, caps.join(','), [...backendCapabilities(item)].sort().join(',')].join('|')
           if (seen.has(key)) issue(item.id + ': duplicate expansion ' + key)
@@ -135,7 +134,7 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
           expanded.push({ caseId: item.id, version, targetId: null, capabilities: caps, backendCapabilities: backendCapabilities(item), axes: applicable, status: 'NOT_RUN' })
           continue
         }
-        const targets = certification.targets.filter(target => item.targets?.includes(target.id) && (target.dshVersion === tuiVersion || target.dshVersion === version) && intersects(applicable.modes, target.modes) &&
+        const targets = certification.targets.filter(target => item.targets?.includes(target.id) && target.dshVersion === version && intersects(applicable.modes, target.modes) &&
           (!caps.includes('ssh') || target.backends.some(backend => ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend))) &&
           (!applicable.hosts || applicable.hosts.includes(target.host)) && (!applicable.platforms || applicable.platforms.includes(target.platform)) &&
           (!applicable.artifacts || applicable.artifacts.includes(target.artifact)) && (!applicable.backends || applicable.backends.some(backend => target.backends.includes(backend))))
@@ -189,7 +188,7 @@ export function expandMatrix({ root = process.cwd(), model, certification, cases
       targetExclusions.push({ caseId: item.id, target: exclusion.target, versions: exclusion.versions, code: exclusion.code, reason: exclusion.reason })
     }
     for (const { id, target } of declared) {
-      const canonicalVersion = target.dshVersion === 'support-matrix' ? 'support-matrix' : target.dshVersion.startsWith('tui-') ? 'tui:' + target.dshVersion : target.dshVersion.replace(/^dsh-/u, '')
+      const canonicalVersion = target.dshVersion === 'support-matrix' ? 'support-matrix' : target.dshVersion.startsWith('tui-') ? target.dshVersion : target.dshVersion.replace(/^dsh-/u, '')
       const atCanonicalVersion = target.dshVersion === 'support-matrix' ? expanded.some(row => row.caseId === item.id && row.targetId === id) : expanded.some(row => row.caseId === item.id && row.targetId === id && row.version === canonicalVersion)
       if (atCanonicalVersion) {
         if ((item.applicability?.exclusions ?? []).some(exclusion => exclusion.target === id)) issue(item.id + ': exclusion cannot replace available target expansion ' + id)

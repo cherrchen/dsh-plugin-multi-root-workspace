@@ -4,8 +4,8 @@ id: index-docs-reports
 type: index
 status: current
 lang: en
-date: 2026-12-20
-source_sha256: 2319273f884ea7476b1fc7ecdc21965d1e3087f9b3d500f79394ef15e9b05c53
+date: 2026-12-22
+source_sha256: daf5d88df6827655a293e21fd99fc75f49f8923a68237bf47093a797ae188923
 ---
 
 # Reports
@@ -18,6 +18,11 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [S6-6A remaining production-entry migration and compatibility-boundary convergence report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-production-entry-convergence.md)
+- [S6-6 final candidate independent audit report for distribution and certification (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-final-audit.md)
+- [S6-6E/F/G executable certification and capability registry closure report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-execution-capability.md)
+- [S6-6B/C/H dual artifacts, production isolation and upgrade/rollback implementation report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-artifacts-lifecycle.md)
+- [S6-6A/6D root production wiring and 41-migration review (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-production-wiring.md)
 - [S6-2 Authority and storage review and closure](./2026-12-19-stage-6-authority-closure.md)
 - [S6-3 execution adapter stage acceptance report (candidate)](./2026-12-19-stage-6-execution-adapter-acceptance.md)
 - [S6-3 execution adapter review and closure](./2026-12-19-stage-6-execution-adapter-closure.md)

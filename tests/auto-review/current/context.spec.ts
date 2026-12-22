@@ -42,12 +42,12 @@ class Adapter extends LlmAdapter {
   onRequest?: (request: GenerateOptions) => Promise<void>
   async *stream(options: GenerateOptions) { this.requests.push(options); await this.onRequest?.(options); yield* chunks(this.response) }
 }
-async function world(toolAccess: Record<string,'read-only'> = {}, instructionConfig: Instructions.Config = {}, ptc = false) {
+async function world(toolAccess: Record<string,'read-only'> = {}, instructionConfig: Instructions.Config = {}, ptc = false, mode: 'danger-full-access' | 'workspace-write' | 'read-only' = 'danger-full-access') {
   const f = createFixtureWorkspace('review')
   const ro = join(f.base,'readonly'); mkdirSync(ro)
   const stack = await mountRegistryStack(join(f.base,'store'), {}, {scopeConfig:{toolAccess}, beforeGate: async ctx => {
     await ctx.plugin(Sessions); await ctx.plugin(Projections); await ctx.plugin(SystemPrompt)
-    await ctx.plugin(Policy,{mode:'danger-full-access',workspaceRoot:f.workspace})
+    await ctx.plugin(Policy,{mode,workspaceRoot:f.workspace})
     await ctx.plugin(MultiRootFileSystem,{cwd:f.workspace})
     if(ptc){
       // The widened Windows ACL argv names ./windows-runner.js beside the
@@ -142,6 +142,31 @@ function pendingOf(request: GenerateOptions): any {
 }
 
 describe('current host review context and real tool fences', () => {
+  it('refuses a missing session after local environment checks', async () => {
+    const w = await world()
+    await expect(w.ctx.multiRootReviewContext.build(
+      {name:'bash',arguments:{}},
+      new AbortController().signal,
+    )).rejects.toThrow('review-context: missing session')
+  })
+  it('maps a non-Error registry refresh failure and rejects a mutated snapshot on assertCurrent', async () => {
+    const w = await world()
+    vi.spyOn(w.ctx.multiRootRegistry, 'refresh').mockRejectedValueOnce('registry offline')
+    await expect(w.build()).rejects.toThrow('registry offline')
+    const built = await w.build()
+    const mutated = { ...built, fingerprint: 'mutated-fingerprint' }
+    await expect(w.ctx.multiRootReviewContext.assertCurrent(
+      {agent:w.agent,name:'write',arguments:{file_path:join(w.f.outside,'x.txt')}},
+      mutated,
+      new AbortController().signal,
+    )).rejects.toThrow('review-context: snapshot changed; retry the tool call')
+  })
+  it('describes workspace-write and read-only write boundaries', async () => {
+    const write = await world({}, {}, false, 'workspace-write')
+    expect((await write.build()).environment.writeBoundary).toContain('primary root, effective writable additional roots')
+    const read = await world({}, {}, false, 'read-only')
+    expect((await read.build()).environment.writeBoundary).toContain('only effective writable additional roots')
+  })
   it('refuses a non-local environment target before session, registry or fs work',async()=>{
     const w=await world()
     // No agent is supplied: the environment refusal must win over even the

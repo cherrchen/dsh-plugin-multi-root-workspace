@@ -5,6 +5,7 @@
  */
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import { rootContext } from './cordis-root.ts'
 import { configValue } from './skills.ts'
 
 /** The settings namespace / plugin row id of the worktree feature. */
@@ -19,6 +20,90 @@ interface Settings {
   configure?: (presentation: { auto: boolean }, owner: unknown) => () => void
 }
 
+/** One root's shared live worktree settings and package feature gate. */
+interface WorktreeSettingsBinding {
+  read?: () => unknown
+  featureGate?: () => boolean
+  readonly listeners: Set<() => void>
+}
+
+const bindings = new WeakMap<Context, WorktreeSettingsBinding>()
+
+function bindingKey(ctx: Context): Context {
+  try {
+    return rootContext(ctx)
+  } catch {
+    return ctx
+  }
+}
+
+function bindingOf(ctx: Context): WorktreeSettingsBinding {
+  const key = bindingKey(ctx)
+  let binding = bindings.get(key)
+  if (binding === undefined) {
+    binding = { listeners: new Set() }
+    bindings.set(key, binding)
+  }
+  return binding
+}
+
+function notify(binding: WorktreeSettingsBinding): void {
+  for (const listener of [...binding.listeners]) {
+    try {
+      listener()
+    } catch {
+      // One subscriber must not break settings propagation or owner teardown.
+    }
+  }
+}
+
+/**
+ * The live root settings source consumed by the package WorktreesFeature.
+ * Only a literal `true` enables the feature; missing and non-true values are off.
+ * @param ctx - any context in the application root.
+ * @returns the settings provider shared with the root worktree row.
+ */
+export function productionWorktreeSettings(ctx: Context): {
+  enabled(): boolean
+  subscribe(listener: () => void): () => void
+} {
+  const binding = bindingOf(ctx)
+  return {
+    enabled: () => {
+      const read = binding.read
+      if (read === undefined) return false
+      try {
+        return configValue(read()) === true
+      } catch {
+        return false
+      }
+    },
+    subscribe: listener => {
+      binding.listeners.add(listener)
+      return () => { binding.listeners.delete(listener) }
+    },
+  }
+}
+
+/**
+ * Publish the shared runtime's package WorktreesFeature gate for the root row.
+ * @param ctx - any context in the application root.
+ * @param gate - the live package feature gate.
+ * @returns a release function that clears only this gate.
+ */
+export function publishWorktreeFeatureGate(ctx: Context, gate: () => boolean): () => void {
+  const binding = bindingOf(ctx)
+  binding.featureGate = gate
+  return () => {
+    if (binding.featureGate === gate) delete binding.featureGate
+  }
+}
+
+/** The live package WorktreesFeature gate when the shared runtime is mounted. */
+export function worktreeFeatureGate(ctx: Context): (() => boolean) | undefined {
+  return bindings.get(bindingKey(ctx))?.featureGate
+}
+
 /**
  * Install the live `multi-root-worktrees.enabled` switch.
  * @param ctx - the host context.
@@ -28,21 +113,35 @@ interface Settings {
  */
 export function installWorktreeSettings(ctx: Context, initial: () => unknown, changed: () => void): { read(): unknown; fiber: Fiber } {
   let source: (() => { enabled?: unknown }) | undefined
+  const binding = bindingOf(ctx)
+  const read = (): unknown => source === undefined ? initial() : source().enabled
+  binding.read = read
+  notify(binding)
+  const changedAll = (): void => {
+    notify(binding)
+    changed()
+  }
+  const clearBinding = (): void => {
+    if (binding.read === read) delete binding.read
+    notify(binding)
+  }
   const fiber = ctx.inject(['settings'], scope => {
     const settings = scope.get('settings') as unknown as Settings
     if (typeof settings.installSection === 'function') {
       settings.installSection(scope, WORKTREE_SETTINGS_ID, z.object({ enabled: z.boolean().default(false) }), { enabled: configValue(initial()) === true }, {
-        setSource: current => { source = current },
-        onChange: changed,
+        setSource: current => { source = current; notify(binding) },
+        onChange: changedAll,
         validate: value => { if (typeof value.enabled !== 'boolean') throw new Error('multi-root worktrees: enabled must be boolean') },
       })
-      return () => { source = undefined; changed() }
+      notify(binding)
+      return () => { source = undefined; clearBinding(); changed() }
     }
     if (typeof settings.configure !== 'function') throw new Error('multi-root worktrees: unsupported Settings service')
     const stop = settings.configure({ auto: false }, scope.fiber)
     // Events are service-owned on newer hosts; the compat boundary narrows the shared name.
-    const stopEvent = (scope.on as (...args: any[]) => () => void)('settings/document-updated', (id: string) => { if (id === WORKTREE_SETTINGS_ID) changed() })
-    return () => { stopEvent(); stop() }
+    const stopEvent = (scope.on as (...args: any[]) => () => void)('settings/document-updated', (id: string) => { if (id === WORKTREE_SETTINGS_ID) changedAll() })
+    notify(binding)
+    return () => { stopEvent(); stop(); source = undefined; clearBinding() }
   })
-  return { fiber, read: () => source === undefined ? initial() : source().enabled }
+  return { fiber, read }
 }
