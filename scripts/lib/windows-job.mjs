@@ -26,6 +26,10 @@ export async function runWindowsJob(command, args, options = {}) {
   }))
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runner, request], { stdio: options.stdio ?? 'inherit', windowsHide: true })
   options.onSpawn?.(child)
+  const stdoutChunks = []
+  const stderrChunks = []
+  if (Array.isArray(options.stdio) && options.stdio[1] === 'pipe') child.stdout?.on('data', chunk => stdoutChunks.push(chunk))
+  if (Array.isArray(options.stdio) && options.stdio[2] === 'pipe') child.stderr?.on('data', chunk => stderrChunks.push(chunk))
   let interrupted
   // Keep the supervisor alive across CreateProcess -> Assign -> Resume. Killing
   // it here could strand a suspended process outside the Job.
@@ -61,7 +65,16 @@ export async function runWindowsJob(command, args, options = {}) {
       throw new Error(runnerResult.startError ?? 'Windows Job cleanup was not verified')
     }
     options.onOwnedPid?.(runnerResult.ownedPid)
-    return { code: code ?? (signal === null ? 0 : 1), signal, interrupted, timedOut: runnerResult.timedOut === true, cleanupVerified: runnerResult.cleanupVerified === true, ownedPid: runnerResult.ownedPid }
+    return {
+      code: code ?? (signal === null ? 0 : 1),
+      signal,
+      interrupted,
+      timedOut: runnerResult.timedOut === true,
+      cleanupVerified: runnerResult.cleanupVerified === true,
+      ownedPid: runnerResult.ownedPid,
+      ...(stdoutChunks.length === 0 ? {} : { stdout: Buffer.concat(stdoutChunks).toString('utf8') }),
+      ...(stderrChunks.length === 0 ? {} : { stderr: Buffer.concat(stderrChunks).toString('utf8') }),
+    }
   } finally {
     process.removeListener('SIGINT', onSigint)
     process.removeListener('SIGTERM', onSigterm)

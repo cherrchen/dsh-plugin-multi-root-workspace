@@ -305,13 +305,14 @@ describe('TUI preflight and runCase negative paths', () => {
     const tarball = makeTuiTarball(root)
     const artifact = pluginArtifact(root)
     const binNoDsh = fakeBin(scratch('cert-tui-bin-python-'), ['python3'])
+    const baseTarget = tuiTarget()
     const base = {
       root: process.cwd(),
-      target: tuiTarget(),
+      target: baseTarget,
       artifactName: artifact.name,
       artifact,
       mode: 'native',
-      backend: 'seatbelt',
+      backend: (baseTarget.backends as string[])[0],
       caseId: 'ACC-HOST-003',
     }
     const missingCli = await tuiPreflight({
@@ -361,11 +362,11 @@ describe('TUI preflight and runCase negative paths', () => {
 
     const wrongBackend = await tuiPreflight({
       ...base,
-      backend: 'bwrap',
+      backend: 'not-a-declared-backend',
       env: { ...process.env, PATH: fakeBin(scratch('cert-tui-bin-be-'), ['python3', 'dsh']), DSH_CERT_TUI_TARBALL: tarball },
     })
     expect(wrongBackend.ok).toBe(false)
-    expect(wrongBackend.reasons.join('\n')).toMatch(/backend "bwrap" is not declared/u)
+    expect(wrongBackend.reasons.join('\n')).toMatch(/backend "not-a-declared-backend" is not declared/u)
 
     const promotion = await tuiPreflight({
       ...base,
@@ -420,7 +421,7 @@ describe('TUI preflight and runCase negative paths', () => {
       dshVersion: '0.20.2',
       mode: 'native',
       caseId: 'ACC-HOST-003',
-      backend: 'seatbelt',
+      backend: (target.backends as string[])[0],
       scratchRoot: join(root, 'scratch'),
       env: process.env,
       runtime: {
@@ -450,7 +451,7 @@ describe('TUI preflight and runCase negative paths', () => {
       version: 'tui-0.20.1',
       mode: 'native',
       caseId: 'ACC-HOST-003',
-      backend: 'seatbelt',
+      backend: (tuiTarget().backends as string[])[0],
       scratchRoot: join(root, 'scratch'),
       env: process.env,
       runtime: { ok: false, reasons: ['missing exact TUI tarball'] },

@@ -17,15 +17,12 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
-import { FS_ERROR_CODES, FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
+import { FsError, FsTargetKey, FsVersion } from '@deepseek-ai/dsh-fs'
 import type {
-  FsDeleteOutcome,
   FsEditOutcome,
   FsEditRequest,
   FsErrorCode,
-  FsMoveOutcome,
   FsTarget,
-  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
@@ -92,8 +89,52 @@ const SCOPE_DENIAL_CODES: Readonly<Record<string, true>> = {
   'stale-authorization': true,
 }
 
+// Newer supported dsh-fs releases export FS_ERROR_CODES and additional outcome
+// types, while older supported releases only expose the subset the baseline
+// provider used. Keep the root adapter type/value-compatible across the whole
+// allowlist by spelling the stable code vocabulary and outcome shapes locally;
+// `installAdditionalMutations` still installs new methods only when present.
+const KNOWN_FS_ERROR_CODES: ReadonlySet<string> = new Set([
+  'FS_NOT_FOUND',
+  'FS_NOT_DIRECTORY',
+  'FS_NOT_TEXT',
+  'FS_NOT_REGULAR_FILE',
+  'FS_TOO_LARGE',
+  'FS_PERMISSION_DENIED',
+  'FS_SANDBOX_DENIED',
+  'FS_IO_ERROR',
+  'FS_STALE_VERSION',
+  'FS_NOT_OBSERVED',
+  'FS_AMBIGUOUS_EDIT',
+  'FS_EDIT_NOT_FOUND',
+  'FS_ABORTED',
+  'FS_PATCH_MISMATCH',
+  'FS_SAME_TARGET',
+  'FS_ALREADY_EXISTS',
+])
+
+type WriteBytesOutcomeLike = {
+  operation: 'create' | 'update'
+  version: FsVersion
+}
+
+type DeleteOutcomeLike = {
+  before: string | null
+}
+
+type MoveOutcomeLike = {
+  sourceBefore: string | null
+  destination: FsWriteOutcome
+  sourceDeleted: true
+} | {
+  sourceBefore: string | null
+  destination: FsWriteOutcome
+  sourceDeleted: false
+  sourceFailure: { code: FsErrorCode; message: string }
+}
+
 function fsCodeOf(code: string): FsErrorCode {
-  return (FS_ERROR_CODES as readonly string[]).includes(code) ? code as FsErrorCode : 'FS_IO_ERROR'
+  return KNOWN_FS_ERROR_CODES.has(code) ? code as FsErrorCode : 'FS_IO_ERROR'
 }
 
 function executionPlatform(): DomainPlatform {
@@ -368,7 +409,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
           ...(intent === undefined ? {} : { intent }),
         }, this.controlOf(signal))
         const outcome = await this.unwrap(state, [target], result)
-        return { operation: outcome.operation, version: FsVersion(outcome.version) } satisfies FsWriteBytesOutcome
+        return { operation: outcome.operation, version: FsVersion(outcome.version) } satisfies WriteBytesOutcomeLike
       }
       if (method === 'patchText') {
         const target = args[0] as FsTarget
@@ -394,7 +435,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
           ...(expected === undefined ? {} : { expectedVersion: String(expected.version) }),
         }, this.controlOf(signal))
         const outcome = await this.unwrap(state, [target], result)
-        return { before: outcome.before } satisfies FsDeleteOutcome
+        return { before: outcome.before } satisfies DeleteOutcomeLike
       }
       const source = args[0] as FsTarget
       const destination = args[1] as FsTarget
@@ -424,7 +465,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
         after: outcome.after ?? '',
       }
       if (outcome.sourceDeleted) {
-        return { sourceBefore: outcome.sourceBefore, destination: destinationOutcome, sourceDeleted: true } satisfies FsMoveOutcome
+        return { sourceBefore: outcome.sourceBefore, destination: destinationOutcome, sourceDeleted: true } satisfies MoveOutcomeLike
       }
       const failure = outcome.sourceFailure ?? {
         code: 'FS_IO_ERROR',
@@ -435,7 +476,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
         destination: destinationOutcome,
         sourceDeleted: false,
         sourceFailure: { code: fsCodeOf(failure.code), message: failure.message },
-      } satisfies FsMoveOutcome
+      } satisfies MoveOutcomeLike
     })
   }
 
@@ -667,7 +708,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
         }
       },
       writeBytes: async input => {
-        const result = await this.callBase<FsWriteBytesOutcome>('writeBytes', [
+        const result = await this.callBase<WriteBytesOutcomeLike>('writeBytes', [
           targetOf(input.target), input.data, fsWriteIntentOf(input.expected), input.signal,
         ])
         return { operation: result.operation, version: String(result.version) }
@@ -688,7 +729,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
         return { version: String(result.version), before: result.before, after: result.after }
       },
       deleteFile: async input => {
-        const result = await this.callBase<FsDeleteOutcome>('deleteFile', [
+        const result = await this.callBase<DeleteOutcomeLike>('deleteFile', [
           targetOf(input.target), versionGuard(input.expectedVersion), input.signal,
         ])
         return { before: result.before }
@@ -703,7 +744,7 @@ export class MultiRootFileSystem extends LocalFileSystem {
             ? {}
             : { expectedDestination: fsWriteIntentOf(input.options.expectedDestination) ?? { kind: 'createIfAbsent' } }),
         }
-        const result = await this.callBase<FsMoveOutcome>('moveFile', [
+        const result = await this.callBase<MoveOutcomeLike>('moveFile', [
           targetOf(input.source), targetOf(input.destination), options, input.signal,
         ])
         const destination = {

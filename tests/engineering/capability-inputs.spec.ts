@@ -510,7 +510,11 @@ describe('formal certification gate', () => {
     const result = checkFormalCertification(REPO_ROOT)
     assert.equal(result.ok, false)
     assert.equal(result.certification.certification, false)
-    assert.ok(result.certification.missing.length > 0)
+    if (result.certification.manifestPresent) {
+      assert.ok(result.certification.missing.length > 0)
+    } else {
+      assert.ok(result.errors.some(error => /dual-artifact manifest is missing/u.test(error)))
+    }
     assert.equal(result.capability.ok, false)
     assert.ok(result.errors.length > 0)
     assert.equal(existsSync(catalogPath), beforeExists)

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-22
-source_sha256: daf5d88df6827655a293e21fd99fc75f49f8923a68237bf47093a797ae188923
+source_sha256: 3cd7628e05afe1a8834992169b5deda01fcdeb6fa1afb9a9376a8addb4b39738
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [S6-6 first same-commit CI remediation report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-ci-remediation.md)
 - [S6-6A remaining production-entry migration and compatibility-boundary convergence report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-production-entry-convergence.md)
 - [S6-6 final candidate independent audit report for distribution and certification (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-final-audit.md)
 - [S6-6E/F/G executable certification and capability registry closure report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-execution-capability.md)

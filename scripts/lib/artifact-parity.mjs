@@ -2173,8 +2173,7 @@ async function verifyIndependentPackageInstall({ tarball, packageName, version, 
     copyFileSync(resolve(tarball), stagedTarball)
     writeFileSync(join(consumerRoot, 'package.json'), '{"private":true}\n')
     writeFileSync(env.npm_config_userconfig, '')
-    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-    const result = await runCommand(npm, [
+    const npmArgs = [
       'install',
       '--ignore-scripts',
       '--no-audit',
@@ -2183,12 +2182,19 @@ async function verifyIndependentPackageInstall({ tarball, packageName, version, 
       '--legacy-peer-deps',
       '--prefer-offline',
       stagedTarball,
-    ], {
+    ]
+    const npmOptions = {
       cwd: consumerRoot,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       timeoutMs: 120 * 1000,
-    })
+    }
+    const windowsNpmCli = process.platform === 'win32'
+      ? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+      : undefined
+    const result = windowsNpmCli !== undefined && existsSync(windowsNpmCli)
+      ? await runCommand(process.execPath, [windowsNpmCli, ...npmArgs], npmOptions)
+      : await runCommand(process.platform === 'win32' ? 'npm.cmd' : 'npm', npmArgs, npmOptions)
     const installedPackageDir = join(consumerRoot, 'node_modules', ...packageName.split('/'))
     const installedManifestPath = join(installedPackageDir, 'package.json')
     let installedManifest
@@ -2697,7 +2703,8 @@ export async function verifyPackedConsumption(scopedTarball, aliasTarball, {
         keep,
       })
       if (!independentInstall.ok) {
-        failures.push(`${item.name}: independent npm install verification failed (exit ${independentInstall.exitCode ?? 'null'})${independentInstall.stderrTail ? `: ${independentInstall.stderrTail}` : ''}`)
+        const tail = [independentInstall.stderrTail, independentInstall.stdoutTail].filter(Boolean).join(' | ')
+        failures.push(`${item.name}: independent npm install verification failed (exit ${independentInstall.exitCode ?? 'null'})${tail ? `: ${tail}` : ''}`)
       }
       installed.set(item.name, { item, packageDir, packageManifest })
       summary.packages.push({

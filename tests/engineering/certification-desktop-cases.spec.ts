@@ -593,6 +593,11 @@ describe('Desktop helpers and preflight negative paths', () => {
   it('inspectDesktopApp enforces the exact alpha4 app/runtime version and rejects rc5 inference', async () => {
     const root = scratch('cert-desktop-inspect-alpha4-')
     const app = fakeDesktopApp(root, { platform: 'darwin', version: DESKTOP_ALPHA4_VERSION })
+    const toolDir = join(root, 'fake-tools')
+    mkdirSync(toolDir, { recursive: true })
+    writeFileSync(join(toolDir, 'plutil'), '#!/bin/sh\nexit 0\n')
+    writeFileSync(join(toolDir, 'ps'), '#!/bin/sh\nexit 0\n')
+    const env = { ...process.env, PATH: toolDir }
     const plist = {
       CFBundleShortVersionString: DESKTOP_ALPHA4_VERSION,
       CFBundleExecutable: 'Fake',
@@ -602,7 +607,7 @@ describe('Desktop helpers and preflight negative paths', () => {
       appPath: app,
       platform: 'darwin',
       targetVersion: DESKTOP_ALPHA4_VERSION,
-      env: process.env,
+      env,
       runPlutil: async (_plistPath: string, key: string) => ({ ok: true, output: plist[key as keyof typeof plist] }),
     })
     expect(accepted.ok).toBe(true)
@@ -613,7 +618,7 @@ describe('Desktop helpers and preflight negative paths', () => {
       appPath: app,
       platform: 'darwin',
       targetVersion: DESKTOP_RC5_VERSION,
-      env: process.env,
+      env,
       runPlutil: async (_plistPath: string, key: string) => ({ ok: true, output: plist[key as keyof typeof plist] }),
     })
     expect(rejected.ok).toBe(false)
