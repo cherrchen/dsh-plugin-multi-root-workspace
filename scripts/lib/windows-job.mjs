@@ -27,13 +27,7 @@ export async function runWindowsJob(command, args, options = {}) {
   const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows'
   const powershellCandidate = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const powershell = existsSync(powershellCandidate) ? powershellCandidate : 'powershell.exe'
-  // Pass the caller's environment to PowerShell itself so variables removed
-  // from a filtered child environment cannot leak through the supervisor.
-  const supervisorEnv = { ...(options.env ?? process.env) }
-  for (const key of ['SystemRoot', 'windir', 'ComSpec']) {
-    if (supervisorEnv[key] === undefined && process.env[key] !== undefined) supervisorEnv[key] = process.env[key]
-  }
-  const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runner, request], { stdio: options.stdio ?? 'inherit', windowsHide: true, env: supervisorEnv })
+  const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', runner, request], { stdio: options.stdio ?? 'inherit', windowsHide: true })
   options.onSpawn?.(child)
   const stdoutChunks = []
   const stderrChunks = []

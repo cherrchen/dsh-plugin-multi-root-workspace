@@ -271,6 +271,18 @@ if ($request.shell -and $command -match '\.cmd$') {
   $executable = $command
 }
 if ($null -ne $request.env) {
+  # PowerShell inherits the full parent environment so it can start reliably;
+  # replace the process environment with the caller's exact child env before
+  # launching the owned process, so deleted secrets cannot leak through.
+  $wantedNames = @{}
+  foreach ($property in $request.env.PSObject.Properties) {
+    $wantedNames[([string]$property.Name).ToLowerInvariant()] = $true
+  }
+  foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+    if (-not $wantedNames.ContainsKey(([string]$name).ToLowerInvariant())) {
+      [Environment]::SetEnvironmentVariable([string]$name, $null, 'Process')
+    }
+  }
   foreach ($property in $request.env.PSObject.Properties) {
     [Environment]::SetEnvironmentVariable($property.Name, [string]$property.Value, 'Process')
   }
