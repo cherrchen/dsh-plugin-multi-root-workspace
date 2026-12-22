@@ -5,7 +5,7 @@
  * unchanged.
  */
 
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -111,7 +111,7 @@ describe('production filesystem write authorization', () => {
     const link = join(fixture.base, 'link')
     symlinkSync(safe, link, 'dir')
     const stale = await ctx.fs.resolve(join(link, 'file.txt'))
-    rmSync(link)
+    unlinkSync(link)
     symlinkSync(readOnly, link, 'dir')
     const refused = await denial(() => ctx.fs.writeText(stale, 'bad'))
     expect(refused.code).toBe('FS_SANDBOX_DENIED')

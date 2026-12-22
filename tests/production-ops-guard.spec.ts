@@ -20,6 +20,8 @@ import {
   describeOpsRisk,
   OPS_RISK_DELAYED_CAPABILITIES,
 } from '@dsh-plugin-multi-root-workspace/features/ops'
+import { opsCompatibilityRelease } from '../src/compat/ops-settings.ts'
+import { readInstalledVersion } from '../src/compat/dsh-version.ts'
 import { MultiRootOpsCompatibility } from '../src/ops-compatibility.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import { MultiRootScopeService } from '../src/scope.ts'
@@ -31,6 +33,8 @@ import { mountProviderGate } from './support/providers.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
 import { createTestSession, SessionStore as Sessions } from './support/session.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
+
+const modernOps = opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'))
 
 let fixture: FixtureWorkspace
 const fibers: Array<Awaited<ReturnType<Context['plugin']>>> = []
@@ -122,7 +126,7 @@ function call(world: World, name: string, args: unknown = {}) {
 const isError = (result: unknown): boolean => (result as { isError?: boolean }).isError === true
 const resultText = (result: unknown): string => JSON.stringify(result)
 
-describe('production root OPS guard through the shared package OpsFeature', () => {
+describe.skipIf(!modernOps)('production root OPS guard through the shared package OpsFeature', () => {
   it('denies a WW call with a deny boundary before the OPS body runs', async () => {
     const world = await mountWorld({ mode: 'workspace-write' })
     world.ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [member(fixture.outside, 'read-only')])

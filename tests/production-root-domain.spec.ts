@@ -4,7 +4,7 @@
  * writability, tool caps, and deny boundaries stay on the root contract.
  */
 
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -90,7 +90,7 @@ describe('production stored-root classification', () => {
     expect(available[0]?.state).toBe('available')
     expect(available[0]?.path).toBe(granted)
 
-    rmSync(link)
+    unlinkSync(link)
     symlinkSync(other, link, 'dir')
     const redirected = classifyStoredRoots(primary, [record])
     expect(redirected[0]?.state).toBe('redirected')

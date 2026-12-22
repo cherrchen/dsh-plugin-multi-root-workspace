@@ -70,13 +70,23 @@ describe('production Enhanced filesystem fence', () => {
 
     const refused = [
       await denial(async () => await ctx.fs.writeText(await ctx.fs.resolve(join(readOnly, 'new.txt')), 'no')),
-      await denial(async () => await ctx.fs.writeBytes(await ctx.fs.resolve(join(readOnly, 'new.bin')), new Uint8Array([1]))),
       await denial(async () => await ctx.fs.editText(await ctx.fs.resolve(existing), { oldString: 'before', newString: 'no', replaceAll: false })),
-      await denial(async () => await ctx.fs.patchText(await ctx.fs.resolve(existing), hunks)),
-      await denial(async () => await ctx.fs.deleteFile(await ctx.fs.resolve(existing))),
-      await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(primary), await ctx.fs.resolve(join(readOnly, 'moved.txt')), {})),
-      await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(existing), await ctx.fs.resolve(join(fixture.workspace, 'stolen.txt')), {})),
     ]
+    if (typeof ctx.fs.writeBytes === 'function') {
+      refused.push(await denial(async () => await ctx.fs.writeBytes(await ctx.fs.resolve(join(readOnly, 'new.bin')), new Uint8Array([1]))))
+    }
+    if (typeof ctx.fs.patchText === 'function') {
+      refused.push(await denial(async () => await ctx.fs.patchText(await ctx.fs.resolve(existing), hunks)))
+    }
+    if (typeof ctx.fs.deleteFile === 'function') {
+      refused.push(await denial(async () => await ctx.fs.deleteFile(await ctx.fs.resolve(existing))))
+    }
+    if (typeof ctx.fs.moveFile === 'function') {
+      refused.push(
+        await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(primary), await ctx.fs.resolve(join(readOnly, 'moved.txt')), {})),
+        await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(existing), await ctx.fs.resolve(join(fixture.workspace, 'stolen.txt')), {})),
+      )
+    }
     for (const error of refused) {
       expect(error.message).toContain(`${canonicalPath(readOnly)} is a read-only additional root`)
     }
@@ -123,11 +133,15 @@ describe('production Enhanced filesystem fence', () => {
       await denial(() => ctx.fs.writeText(stale, 'no')),
       await denial(async () => await ctx.fs.writeText(await ctx.fs.resolve(redirected), 'no')),
       await denial(() => ctx.fs.editText(stale, { oldString: 'before', newString: 'no', replaceAll: false })),
-      await denial(() => ctx.fs.patchText(stale, hunks)),
-      await denial(() => ctx.fs.deleteFile(stale)),
-      await denial(async () => await ctx.fs.moveFile(stale, await ctx.fs.resolve(join(fixture.workspace, 'moved.txt')), {})),
-      await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(primary), stale, {})),
     ]
+    if (typeof ctx.fs.patchText === 'function') refused.push(await denial(() => ctx.fs.patchText(stale, hunks)))
+    if (typeof ctx.fs.deleteFile === 'function') refused.push(await denial(() => ctx.fs.deleteFile(stale)))
+    if (typeof ctx.fs.moveFile === 'function') {
+      refused.push(
+        await denial(async () => await ctx.fs.moveFile(stale, await ctx.fs.resolve(join(fixture.workspace, 'moved.txt')), {})),
+        await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(primary), stale, {})),
+      )
+    }
     for (const error of refused) expect(error.code).toBe('FS_SANDBOX_DENIED')
     expect(readFileSync(protectedFile, 'utf8')).toBe('before\n')
     expect(readFileSync(primary, 'utf8')).toBe('primary\n')
@@ -160,13 +174,23 @@ describe('production Enhanced filesystem fence', () => {
     const refused = [
       await denial(async () => await ctx.fs.writeText(await ctx.fs.resolve(join(escape, 'new.txt')), 'no')),
       await denial(async () => await ctx.fs.writeText(await ctx.fs.resolve(linkFile), 'no')),
-      await denial(async () => await ctx.fs.writeBytes(await ctx.fs.resolve(join(escape, 'new.bin')), new Uint8Array([1]))),
       await denial(async () => await ctx.fs.editText(await ctx.fs.resolve(escapedFile), { oldString: 'before', newString: 'no', replaceAll: false })),
-      await denial(async () => await ctx.fs.patchText(await ctx.fs.resolve(escapedFile), hunks)),
-      await denial(async () => await ctx.fs.deleteFile(await ctx.fs.resolve(escapedFile))),
-      await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(primary), await ctx.fs.resolve(join(escape, 'moved.txt')), {})),
-      await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(escapedFile), await ctx.fs.resolve(join(writable, 'stolen.txt')), {})),
     ]
+    if (typeof ctx.fs.writeBytes === 'function') {
+      refused.push(await denial(async () => await ctx.fs.writeBytes(await ctx.fs.resolve(join(escape, 'new.bin')), new Uint8Array([1]))))
+    }
+    if (typeof ctx.fs.patchText === 'function') {
+      refused.push(await denial(async () => await ctx.fs.patchText(await ctx.fs.resolve(escapedFile), hunks)))
+    }
+    if (typeof ctx.fs.deleteFile === 'function') {
+      refused.push(await denial(async () => await ctx.fs.deleteFile(await ctx.fs.resolve(escapedFile))))
+    }
+    if (typeof ctx.fs.moveFile === 'function') {
+      refused.push(
+        await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(primary), await ctx.fs.resolve(join(escape, 'moved.txt')), {})),
+        await denial(async () => await ctx.fs.moveFile(await ctx.fs.resolve(escapedFile), await ctx.fs.resolve(join(writable, 'stolen.txt')), {})),
+      )
+    }
     for (const error of refused) expect(error.code).toBe('FS_SANDBOX_DENIED')
     expect(readFileSync(victim, 'utf8')).toBe('before\n')
     expect(readFileSync(primary, 'utf8')).toBe('primary\n')
@@ -200,26 +224,38 @@ describe('production Enhanced filesystem fence', () => {
     expect(edited).toMatchObject({ before: 'before\n', after: 'after\n' })
     expect(readFileSync(target, 'utf8')).toBe('after\n')
 
-    const patched = await ctx.fs.patchText(await ctx.fs.resolve(target), [
-      { lineNumber: 1, oldLines: ['after'], newLines: ['patched'], isEndOfFile: false },
-    ])
-    expect(patched.after).toBe('patched\n')
-    expect(readFileSync(target, 'utf8')).toBe('patched\n')
+    let currentTarget = target
+    let expectedContent = 'after\n'
+    if (typeof ctx.fs.patchText === 'function') {
+      const patched = await ctx.fs.patchText(await ctx.fs.resolve(target), [
+        { lineNumber: 1, oldLines: ['after'], newLines: ['patched'], isEndOfFile: false },
+      ])
+      expect(patched.after).toBe('patched\n')
+      expect(readFileSync(target, 'utf8')).toBe('patched\n')
+      expectedContent = 'patched\n'
+    }
 
-    const bytes = join(writable, 'authorized.bin')
-    const byteOutcome = await ctx.fs.writeBytes(await ctx.fs.resolve(bytes), new Uint8Array([1, 2, 3]))
-    expect(byteOutcome.operation).toBe('create')
-    expect(readFileSync(bytes)).toEqual(Buffer.from([1, 2, 3]))
+    if (typeof ctx.fs.writeBytes === 'function') {
+      const bytes = join(writable, 'authorized.bin')
+      const byteOutcome = await ctx.fs.writeBytes(await ctx.fs.resolve(bytes), new Uint8Array([1, 2, 3]))
+      expect(byteOutcome.operation).toBe('create')
+      expect(readFileSync(bytes)).toEqual(Buffer.from([1, 2, 3]))
+    }
 
-    const movedTarget = join(writable, 'moved.txt')
-    const moved = await ctx.fs.moveFile(await ctx.fs.resolve(target), await ctx.fs.resolve(movedTarget), {})
-    expect(moved.sourceDeleted).toBe(true)
-    expect(moved.destination).toMatchObject({ operation: 'create', before: null, after: 'patched\n' })
-    expect(existsSync(target)).toBe(false)
-    expect(readFileSync(movedTarget, 'utf8')).toBe('patched\n')
+    if (typeof ctx.fs.moveFile === 'function') {
+      const movedTarget = join(writable, 'moved.txt')
+      const moved = await ctx.fs.moveFile(await ctx.fs.resolve(currentTarget), await ctx.fs.resolve(movedTarget), {})
+      expect(moved.sourceDeleted).toBe(true)
+      expect(moved.destination).toMatchObject({ operation: 'create', before: null, after: expectedContent })
+      expect(existsSync(currentTarget)).toBe(false)
+      expect(readFileSync(movedTarget, 'utf8')).toBe(expectedContent)
+      currentTarget = movedTarget
+    }
 
-    const removed = await ctx.fs.deleteFile(await ctx.fs.resolve(movedTarget))
-    expect(removed.before).toBe('patched\n')
-    expect(existsSync(movedTarget)).toBe(false)
+    if (typeof ctx.fs.deleteFile === 'function') {
+      const removed = await ctx.fs.deleteFile(await ctx.fs.resolve(currentTarget))
+      expect(removed.before).toBe(expectedContent)
+      expect(existsSync(currentTarget)).toBe(false)
+    }
   })
 })

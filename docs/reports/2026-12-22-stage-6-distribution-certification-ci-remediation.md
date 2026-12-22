@@ -24,13 +24,13 @@ result: blocked
 
 | 失败面 | 首轮证据 | 根因与整改 |
 | --- | --- | --- |
-| 精确支持版本 lane | `ubuntu-latest`/`ubuntu-22.04`/`macos-latest`/`windows-latest` 的 `Verify exact releases in isolated checkouts` 在 `prepare` 声明构建阶段失败:`src/fs.ts` 缺少 `FS_ERROR_CODES`、`FsDeleteOutcome`、`FsMoveOutcome`、`FsWriteBytesOutcome` | 这四者是较新 `dsh-fs` 才导出的符号。根适配器改为本地固定错误码集合与结构化 outcome 类型(`WriteBytesOutcomeLike`/`DeleteOutcomeLike`/`MoveOutcomeLike`),`installAdditionalMutations` 继续按实际后端能力安装新方法;保持对官方 allowlist 旧版本的静态、值导入兼容。 |
+| 精确支持版本 lane | `ubuntu-latest`/`ubuntu-22.04`/`macos-latest`/`windows-latest` 的 `Verify exact releases in isolated checkouts` 在 `prepare` 声明构建阶段失败:`src/fs.ts` 缺少 `FS_ERROR_CODES`、`FsDeleteOutcome`、`FsMoveOutcome`、`FsWriteBytesOutcome` | 这四者是较新 `dsh-fs` 才导出的符号。根适配器改为本地固定错误码集合与结构化 outcome 类型(`WriteBytesOutcomeLike`/`DeleteOutcomeLike`/`MoveOutcomeLike`),`installAdditionalMutations` 继续按实际后端能力安装新方法;保持对官方 allowlist 旧版本的静态、值导入兼容。旧版本测试同步按能力条件调用新增文件方法、按 0.2.* release 门控 OPS 专属断言,并以 `unlinkSync` 替换目录符号链移除。 |
 | Node 26/单元测试 | `certification-desktop-cases`、`certification-tui-cases`、`capability-inputs` 在 Linux runner 上失败 | 测试错误假设了宿主平台与本地构建目录:测试改为使用当前目标声明的 backend、测试专用 `plutil`/`ps` 工具目录与真实 clean-checkout 的 manifest 状态;未降低断言或放宽门禁。 |
 | `s66 distribution certification (win32)` | `smoke-packed-dual` 的独立 `npm install` 在两份 tgz 上均退出 1,日志未保留子进程输出 | `runWindowsJob` 现在持续读取并返回管道 `stdout`/`stderr`,避免 Windows 管道回填与诊断丢失;Windows 独立消费安装优先用当前 Node 自带的 `npm-cli.js` 启动(缺失时回退 `npm.cmd`),错误摘要同时包含 stdout/stderr 尾部。修复不绕过实际 packed 消费检查。 |
 
 ### 本地复核证据
 
-- 在独立临时检出中执行 `node scripts/upgrade-dsh.mjs 0.1.5-rc.2`、`pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0` 与 `pnpm typecheck`:通过(旧版本 install 的 `prepare` 声明构建与显式 typecheck 均通过)。
+- 在独立临时检出中执行 `node scripts/upgrade-dsh.mjs 0.1.5-rc.2`、`pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0` 与 `pnpm typecheck`:通过(旧版本 install 的 `prepare` 声明构建与显式 typecheck 均通过);同一旧版本检出中 `tests/production-*.spec.ts` 为 71 passed / 7 skipped(仅 0.2.* 专属 OPS 断言按版本门控跳过)。
 - 受影响专项:`pnpm exec vitest run tests/production-enhanced-fs.spec.ts tests/engineering/artifact-parity.spec.ts tests/engineering/packed-consumer.spec.ts tests/engineering/capability-inputs.spec.ts tests/engineering/certification-desktop-cases.spec.ts tests/engineering/certification-tui-cases.spec.ts`——6 文件、56 测试通过。
 - `pnpm lint`、`pnpm typecheck` 通过;`pnpm build:artifacts --fresh`、`check:artifact-parity`、`check:production-isolation`、`smoke:packed:dual`、`smoke:packed:dual:behavior`、`verify:packed:lifecycle` 通过。
 - 本地产出双制品 key `f7972d43e0ffe99623f2d3fd79ded4267d55948e35f54d20ab9dbf9d53f97c98`:scoped SHA-256 `79d8dd03ba7874f3417fafdff32411c31bd653e82b9cea001bc5b169f24e18d3`,alias SHA-256 `542bc5a2314a958b6a6aa3c5dd45dc0c2f058c7e55fe1ebed5930885fc529ce9`,归一化 557 成员摘要 `39da67e6dbedf49eb95907c1dac8314fa306468bf2f534d7639ece7750feb9d6`。

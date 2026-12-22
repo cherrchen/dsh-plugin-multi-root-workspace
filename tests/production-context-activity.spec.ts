@@ -17,6 +17,8 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { OPS_ACTIVITY_INCOMPLETE_CODE, type OpsActivityWarning } from '../packages/features/src/context.ts'
+import { opsCompatibilityRelease } from '../src/compat/ops-settings.ts'
+import { readInstalledVersion } from '../src/compat/dsh-version.ts'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import * as Instructions from '../src/instructions.ts'
 import { MultiRootOpsCompatibility } from '../src/ops-compatibility.ts'
@@ -27,6 +29,8 @@ import { mountProviderGate } from './support/providers.ts'
 import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 import { createFixtureWorkspace, type FixtureWorkspace } from './support/temp-workspace.ts'
 import { executeTool, installToolExecutor } from './support/tool-executor.ts'
+
+const modernOps = opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh'))
 
 const probe = vi.hoisted(() => ({
   features: 0,
@@ -242,7 +246,7 @@ describe('ACC-CTX-004 production activity through ContextFeature', () => {
   })
 })
 
-describe('ACC-OPS-006 production OPS evidence through ContextFeature', () => {
+describe.skipIf(!modernOps)('ACC-OPS-006 production OPS evidence through ContextFeature', () => {
   const REV = 'ab'.repeat(32)
   const fileReceipt = (path: string, extra: Record<string, unknown> = {}) => ({
     bytes: 1, changed: 0, complete: true, failed: 0,
