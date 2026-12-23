@@ -108,7 +108,7 @@ function fixture(options: FixtureOptions = {}): string {
     writeFileSync(join(directory, 'alias.tgz'), alias)
     const manifest = {
       schema: 1,
-      build: { key: 'c'.repeat(64), inputDigest, libDigest, platform, arch: 'x64', node: '24.22.3' },
+      build: { key: 'c'.repeat(64), inputDigest, libDigest, platform: 'linux', arch: 'x64', node: '24.22.3' },
       source: { tarball: 'build.tar.gz', sha256: '5'.repeat(64), bytes: 12, reused: true },
       packages: [
         { name: SCOPED, version: '1.0.0', tarball: 'scoped.tgz', sha256: scopedSha, bytes: scoped.length },
@@ -138,7 +138,7 @@ function fixture(options: FixtureOptions = {}): string {
             libDigest,
             node: '24.22.3',
             abi: '137',
-            platform,
+            platform: 'linux',
             arch: 'x64',
             flagsDigest: '3'.repeat(64),
           },
@@ -635,6 +635,18 @@ describe('S6-6 same-commit evidence gate', () => {
     const cross = verifyS66Evidence(fixture(), { sha: 'f'.repeat(40), tree: TREE })
     expect(cross.ok).toBe(false)
     expect(cross.errors.join('\n')).toMatch(/meta sha mismatch/u)
+  })
+
+  it('rejects rewriting the shared Linux build to match a macOS runner', () => {
+    const root = fixture()
+    const file = join(root, 's66-evidence-darwin', 'dual-manifest.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    manifest.build.platform = 'darwin'
+    manifest.provenance.toolchain.platform = 'darwin'
+    writeFileSync(file, JSON.stringify(manifest))
+    const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    expect(result.errors.join(' ')).toContain('dual manifest platform mismatch')
+    expect(result.errors.join(' ')).toContain('provenance toolchain platform mismatch')
   })
 
   it('rejects cross-platform build divergence', () => {

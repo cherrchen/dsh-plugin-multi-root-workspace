@@ -125,13 +125,13 @@ describe('certification records', () => {
         const save = (file: string, value: unknown) => writeFileSync(join(dir, file), JSON.stringify(value))
         const pair = { build: { key: HASH('1'), libDigest: row.build.libDigest, inputDigest: row.build.inputDigest }, packages }
         save('dual-manifest.json', pair)
-        const records = packages.map(pkg => {
+        const records = [false, true].flatMap(registry => packages.map(pkg => {
           writeFileSync(join(dir, pkg.tarball), pkg.name)
           const runId = randomUUID()
           const record = createCertificationRecord(input({
             runId, targetId: 'CT-cli-' + platform + '-rc5',
-            obligations: platform === 'darwin' ? [] : [platform === 'linux' ? 'VOR-06' : 'VOR-07'],
-            caseId: { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform],
+            obligations: registry || platform === 'darwin' ? [] : [platform === 'linux' ? 'VOR-06' : 'VOR-07'],
+            caseId: registry ? 'ACC-HOST-005' : { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform],
             environment: { ...row.environment, host: 'cli', platform, backend: { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform] },
             artifact: { ...row.artifact, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256 },
             archive: { path: `.engineering/certification/runs/${runId}.jsonl`, sha256: digest('{}\n'), bytes: 3 },
@@ -140,15 +140,21 @@ describe('certification records', () => {
           writeFileSync(archive, '{}\n')
           writeFileSync(join(runs, runId + '.json'), JSON.stringify(record))
           return record
-        })
+        }))
+        save('certification-lanes.json', { results: [{ targetId: 'CT-cli-' + platform + '-rc5', records: records.slice(2) }] })
         save('certification/index.json', { schema: 1, records })
-        save('cli-rc5.json', { records })
+        save('cli-rc5.json', { records: records.slice(0, 2) })
         save('certification-check.json', {
-          currentRecords: 2, records: 2,
+          currentRecords: 4, records: 4,
           verdicts: assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) }),
         })
       }
-      expect(aggregateSealedEvidence(dirs, COMMIT, TREE)).toMatchObject({ records: 6, certified: 0, targets: 19, covered: 15 })
+      expect(aggregateSealedEvidence(dirs, COMMIT, TREE)).toMatchObject({ records: 12, certified: 0, targets: 19, covered: 18 })
+      const lane = join(root, 'linux', 'certification-lanes.json')
+      const original = readFileSync(lane)
+      writeFileSync(lane, JSON.stringify({ results: [] }))
+      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('missing sealed Registry lane')
+      writeFileSync(lane, original)
       writeFileSync(archive, '[]\n')
       expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('archive sha256 mismatch')
       writeFileSync(archive, '{}\n')

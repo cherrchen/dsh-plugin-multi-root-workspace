@@ -20,6 +20,8 @@ import { pathToFileURL } from 'node:url'
 
 export const PLATFORMS = Object.freeze(['darwin', 'linux', 'win32'])
 
+// The releases job produces the one shared pair on ubuntu-latest.
+const BUILD_PLATFORM = 'linux'
 const SCOPED_PACKAGE_NAME = '@dsh-electron/dsh-plugin-multi-root-workspace'
 const ALIAS_PACKAGE_NAME = 'dsh-plugin-multi-root-workspace'
 const EXPECTED_PACKAGES = Object.freeze([
@@ -229,7 +231,7 @@ function verifyProvenance(manifest, meta, errors) {
     if (typeof toolchain.platform !== 'string' || toolchain.platform === '') {
       errors.push(`${label}: provenance toolchain platform must be a non-empty string`)
     } else {
-      requireEqual(toolchain.platform, meta.platform, `${label} provenance toolchain platform`, errors)
+      requireEqual(toolchain.platform, BUILD_PLATFORM, `${label} provenance toolchain platform`, errors)
     }
     if (typeof toolchain.arch !== 'string' || toolchain.arch === '') errors.push(`${label}: provenance toolchain arch must be a non-empty string`)
     if (!isSha256(toolchain.flagsDigest)) errors.push(`${label}: provenance toolchain flagsDigest must be a 64-character sha256`)
@@ -1182,7 +1184,7 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
   else {
     manifest = readJson(manifestFile)
     if (manifest.schema !== 1) errors.push(`${meta.platform}: dual manifest schema must be 1`)
-    requireEqual(manifest.build?.platform, meta.platform, `${meta.platform} dual manifest platform`, errors)
+    requireEqual(manifest.build?.platform, BUILD_PLATFORM, `${meta.platform} dual manifest platform`, errors)
     if (!isSha256(manifest.build?.key)) errors.push(`${meta.platform}: dual manifest build key is invalid`)
     if (!isSha256(manifest.build?.inputDigest) || !isSha256(manifest.build?.libDigest)) {
       errors.push(`${meta.platform}: dual manifest build identity is incomplete`)
@@ -1353,6 +1355,8 @@ export function aggregateSealedEvidence(directories, sha, tree) {
     const shard = readSealedDirectory(join(dir, 'certification'))
     const report = readJson(join(dir, 'certification-check.json'))
     const probe = readJson(join(dir, 'cli-rc5.json'))
+    const targetId = 'CT-cli-' + platform + '-rc5'
+    const lane = readJson(join(dir, 'certification-lanes.json')).results.find(row => row.targetId === targetId)
     if (!shard.length || shard.length !== report.currentRecords || report.records !== shard.length) {
       throw new Error(platform + ': missing or stale sealed records')
     }
@@ -1367,6 +1371,11 @@ export function aggregateSealedEvidence(directories, sha, tree) {
       }
     }
     for (const { name } of EXPECTED_PACKAGES) {
+      if (!shard.some(r => r.status === 'PASS' && r.caseId === 'ACC-HOST-005' && r.targetId === targetId
+        && r.artifact.name === name && r.environment.dshVersion === '0.2.2-rc.5' && r.environment.mode === 'native'
+        && lane?.records?.some(ref => ref.runId === r.runId && ref.digest === r.digest && ref.status === 'PASS'))) {
+        throw new Error(platform + ': missing sealed Registry lane execution for ' + name)
+      }
       const id = { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform]
       if (!shard.some(r => r.status === 'PASS' && r.caseId === id && r.targetId === 'CT-cli-' + platform + '-rc5'
         && r.artifact.name === name && r.environment.dshVersion === '0.2.2-rc.5' && r.environment.mode === 'native'
@@ -1476,6 +1485,7 @@ function main(args) {
   if (args[0] === '--write-meta') {
     const directory = args[1]
     const platform = args[2] ?? (process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux')
+    if (platform !== process.platform) throw new Error('Evidence platform must match the executing runner')
     if (!directory) throw new Error('--write-meta requires a directory')
     if (!existsSync(directory)) throw new Error(`meta directory is missing: ${directory}`)
     const sha = process.env.GITHUB_SHA

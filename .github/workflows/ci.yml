@@ -406,7 +406,14 @@ jobs:
       - name: Run executable certification lanes honestly
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then export TMPDIR="$RUNNER_TEMP"; fi
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            # OpenSSH needs protected ancestors, and the driver rejects real HOME.
+            scratch=$(sudo mktemp -d /var/lib/s66.XXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$scratch"
+            trap 'rmdir "$scratch"' EXIT
+            export TMPDIR="$scratch"
+          fi
           node scripts/run-certification.mjs --lane lanes --branch-plan --json > s66-evidence/certification-lanes.json
       - name: Require native Darwin CLI coverage on the shared pair
         if: matrix.platform == 'darwin' && github.event_name == 'workflow_dispatch'
