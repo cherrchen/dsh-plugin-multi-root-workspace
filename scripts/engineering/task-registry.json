@@ -2332,6 +2332,48 @@
         "macos",
         "windows"
       ]
+    },
+    {
+      "id": "ci:install-runtime",
+      "script": "ci/install-runtime.mjs",
+      "class": "ci",
+      "level": "exclusive",
+      "dependsOn": [],
+      "outputs": [
+        "node_modules/"
+      ],
+      "sideEffects": [
+        "repoint disposable refactor checkout and install exact runtime"
+      ],
+      "measurement": "ci-version-lane",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:shared-pair",
+      "script": "ci/shared-pair.mjs",
+      "class": "ci",
+      "level": "standard",
+      "dependsOn": [
+        "build:artifacts"
+      ],
+      "outputs": [
+        ".engineering/artifacts/dual/"
+      ],
+      "sideEffects": [
+        "stage verified immutable CI tarballs"
+      ],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
     }
   ]
 }

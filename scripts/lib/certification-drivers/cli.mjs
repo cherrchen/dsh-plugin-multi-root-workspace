@@ -16,7 +16,7 @@
  * @module scripts/lib/certification-drivers/cli
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import {
   copyFileSync,
@@ -33,7 +33,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer, connect } from 'node:net'
-import { homedir, release as osRelease, tmpdir } from 'node:os'
+import { homedir, release as osRelease, tmpdir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
@@ -1214,6 +1214,25 @@ async function taskCompat(ctx, agentHandle) {
   return observations
 }
 
+async function taskSftp(ctx) {
+  if (!ctx.get('multiRootWorktrees')?.compositionMounted) throw new Error('composition unavailable')
+  const chunks = readdirSync(join(input.pluginRoot, 'lib')).filter(name => /^ssh-environment-[\w-]+\.js$/u.test(name))
+  if (chunks.length !== 1) throw new Error('ambiguous installed SSH module')
+  const ssh = await import(pathToFileURL(join(input.pluginRoot, 'lib', chunks[0])).href)
+  const clients = Object.values(ssh).filter(value => typeof value === 'function' && value.name === 'SftpClient')
+  if (clients.length !== 1) throw new Error('installed SFTP client unavailable')
+  const client = clients[0].connect('s66-local', { ssh: '/usr/bin/ssh', configFile: input.configFile })
+  try {
+    const { version } = await client.init()
+    const handle = await client.open(input.sample, 1)
+    let read
+    try { read = await client.read(handle, 0, 128) } finally { await client.close(handle) }
+    let denial
+    try { await client.remove(input.sample) } catch (error) { denial = error.code }
+    return { version, digest: createHash('sha256').update(read).digest('hex'), denial }
+  } finally { await client.dispose() }
+}
+
 async function taskBaseline(ctx, agentHandle) {
   const services = {
     fs: ctx.get('fs') !== undefined || ctx.fs !== undefined,
@@ -1253,6 +1272,7 @@ async function main() {
       if (input.task === 'commands-005') observations = await taskCommands005(ctx, agentHandle)
       else if (input.task === 'commands-022') observations = await taskCommands022(ctx, agentHandle)
       else if (input.task === 'compat') observations = await taskCompat(ctx, agentHandle)
+      else if (input.task === 'sftp') observations = await taskSftp(ctx)
       else if (input.task === 'baseline') observations = await taskBaseline(ctx, agentHandle)
       else throw new Error('unknown probe task ' + input.task)
     } finally {
@@ -1989,6 +2009,70 @@ async function runSupportMatrixCase(caseId, context, runtime, env, policy, event
   return { checks, observations: obs, events }
 }
 
+// ACC-PLAT-018 uses only the verified installed package, never a source client.
+// The throwaway server can serve only read-only SFTP on the loopback interface.
+async function probePackedSftp(context, runtime, env, policy) {
+  const dir = realpathSync(mkdtempSync(join(context.scratchRoot, 'sftp-')))
+  const sample = join(dir, 'sample')
+  const host = join(dir, 'host')
+  const key = join(dir, 'client')
+  const known = join(dir, 'known')
+  const configFile = join(dir, 'config')
+  const serverConfig = join(dir, 'sshd_config')
+  const username = userInfo().username
+  if (!/^[\w.-]+$/u.test(username) || /["\r\n%\\]/u.test(dir)) throw new Error('unsupported fixture path or account')
+  const isolated = { PATH: '/usr/bin:/bin:/usr/sbin', HOME: dir }
+  let daemon, stopped, checks
+  try {
+    for (const file of [host, key]) {
+      const generated = await runBounded('/usr/bin/ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', file], { env: isolated, timeoutMs: 10000 })
+      if (generated.code !== 0) throw new Error('temporary identity unavailable')
+    }
+    const port = await new Promise((accept, reject) => {
+      const server = createServer()
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        const bound = server.address().port
+        server.close(() => accept(bound))
+      })
+    })
+    const put = (file, data) => writeFileSync(file, data + '\n', { mode: 0o600 })
+    put(sample, randomUUID())
+    const digest = sha256File(sample)
+    put(known, '[127.0.0.1]:' + port + ' ' + readFileSync(host + '.pub', 'utf8').split(' ').slice(0, 2).join(' '))
+    put(configFile, [
+      'Host s66-local', 'HostName 127.0.0.1', 'Port ' + port, 'User ' + username,
+      'IdentityFile "' + key + '"', 'IdentitiesOnly yes', 'IdentityAgent none',
+      'UserKnownHostsFile "' + known + '"', 'GlobalKnownHostsFile /dev/null',
+      'ConnectTimeout 5', 'StrictHostKeyChecking yes', 'BatchMode yes',
+    ].join('\n'))
+    put(serverConfig, [
+      'ListenAddress 127.0.0.1', 'Port ' + port, 'AllowUsers ' + username,
+      'HostKey "' + host + '"', 'PidFile "' + join(dir, 'pid') + '"',
+      'AuthorizedKeysFile "' + key + '.pub"', 'AuthenticationMethods publickey',
+      'UsePAM no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no',
+      'PermitUserRC no', 'PermitTTY no', 'DisableForwarding yes',
+      'Subsystem sftp internal-sftp', 'ForceCommand internal-sftp -R',
+    ].join('\n'))
+    daemon = startSupervisedProcess('/usr/sbin/sshd', ['-D', '-e', '-f', serverConfig], { env: isolated, cwd: dir })
+    const probe = await runProbe(context, runtime, 'sftp', {
+      pluginRoot: context.pluginRoot, sample, configFile,
+    }, env, policy)
+    const obs = probe.output?.observations
+    const unchanged = existsSync(sample) && sha256File(sample) === digest
+    const read = probe.ok && probe.run.code === 0 && obs?.version === 3 && obs.digest === digest
+    checks = [
+      check('packed-sftp-read', 'allow', 'installed SFTP v3 reads the exact fixture over pinned OpenSSH', 'matched', read ? 'matched' : 'unverified', read ? 'pass' : 'fail'),
+      denyCheck('packed-sftp-deny', 'read-only SFTP rejects removal and retains identical bytes',
+        'SSH_FX_PERMISSION_DENIED', String(obs?.denial), obs?.denial === 3, 'sftp-permission-denied', unchanged),
+    ]
+  } finally {
+    try { stopped = await daemon?.stop() } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+  if (!stopped?.ok) throw new Error('loopback fixture cleanup failed')
+  return checks
+}
+
 async function runPlatformCase(caseId, context, runtime, env, policy, events) {
   const checks = []
   const platform = context.target.platform
@@ -2022,6 +2106,12 @@ async function runPlatformCase(caseId, context, runtime, env, policy, events) {
       'ssh-peer-refused',
       refusal.zeroSideEffect,
     ))
+    if (context.backend === 'ssh-sftp') {
+      if (!['/usr/sbin/sshd', '/usr/bin/ssh', '/usr/bin/ssh-keygen'].every(file => existsSync(file))) {
+        return { checks, blockedReason: 'OpenSSH loopback tools unavailable' }
+      }
+      checks.push(...await probePackedSftp(context, runtime, env, policy))
+    }
     const seatbelt = await probeDarwinSeatbelt(context, env, policy)
     if (seatbelt.blockedReason !== undefined) return { checks, blockedReason: seatbelt.blockedReason }
     checks.push(denyCheck(

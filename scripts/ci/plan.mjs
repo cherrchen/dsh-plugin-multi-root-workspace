@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { DSH_BASELINE_VERSION } from './platform-lanes.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
 
 export function versionLanePolicy(policy, versionCount) {
@@ -30,7 +31,7 @@ export const nodeForRelease = version => {
   return '24.22.3'
 }
 
-export const REFACTOR_DSH = '0.2.2-rc.5'
+export const REFACTOR_DSH = DSH_BASELINE_VERSION
 
 // A PR is governed by its destination. A feature branch must never reduce
 // the checks on a merge into main. Unknown events and tags default to full.

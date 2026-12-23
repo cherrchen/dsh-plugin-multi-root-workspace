@@ -34,12 +34,13 @@ function parseArgs(args) {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === '--json') options.json = true
+    else if (arg === '--branch-plan') options.branchPlan = true
     else if (arg === '--require-certified') options.requireCertified = true
     else if (arg === '--lane') options.lane = args[++index]
     else if (arg === '--commit') options.commit = args[++index]
     else if (arg === '--report') options.report = args[++index]
     else if (arg === '--help') {
-      console.log('usage: node scripts/run-certification.mjs [--lane artifact|status|lanes] [--json] [--commit <rev>] [--require-certified]')
+      console.log('usage: node scripts/run-certification.mjs [--lane artifact|status|lanes] [--json] [--commit <rev>] [--require-certified] [--branch-plan]')
       process.exit(0)
     } else throw new Error(`unknown argument: ${arg}`)
   }
@@ -410,7 +411,7 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
     for (const lane of lanes) {
       try {
         const target = targets.find(item => item.id === lane.targets[0])
-        if (refactorLane() && target && target.host !== 'tui' && target.dshVersion !== 'dsh-' + REFACTOR_DSH) {
+        if (options.branchPlan && refactorLane() && target && target.host !== 'tui' && target.dshVersion !== 'dsh-' + REFACTOR_DSH) {
           results.push({ targetId: target.id, laneId: lane.id, status: 'NOT_RUN', reasons: ['Outside refactor DSH baseline'] })
           continue
         }

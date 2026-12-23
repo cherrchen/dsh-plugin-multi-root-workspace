@@ -425,6 +425,34 @@ describe('the /workspace-folders command', () => {
     expect(stack.scope.snapshot({ mode: 'workspace-write', workspaceRoot: primary }).additionalRoots).toEqual([])
   })
 
+  it('sorts quoted paths and ordinal references without losing grants', async () => {
+    const stack = await mount()
+    const a = join(fixture.base, 'first root')
+    const b = join(fixture.base, 'second root')
+    for (const dir of [a, b]) {
+      mkdirSync(dir)
+      expect((await run(`add "${dir}"`)).kind).toBe('success')
+    }
+    const roots = () => stack.scope.snapshot({ mode: 'workspace-write', workspaceRoot: primary }).additionalRoots
+    expect((await run(`sort "${b}" before 1`)).kind).toBe('success')
+    expect(roots()).toEqual([canonicalPath(b), canonicalPath(a)])
+    expect((await run('sort 1')).kind).toBe('success')
+    expect(roots()).toEqual([canonicalPath(a), canonicalPath(b)])
+    expect(await run('sort')).toMatchObject({ kind: 'error', text: expect.stringContaining('invalid-ref') })
+    expect(await run('sort 2 before 99')).toMatchObject({ kind: 'error' })
+    expect(roots()).toEqual([canonicalPath(a), canonicalPath(b)])
+  })
+
+  it('rejects missing and forged plan references before touching the registry', async () => {
+    const stack = await mount()
+    for (const verb of ['cancel', 'restore', 'confirm']) {
+      expect(await run(verb)).toMatchObject({ kind: 'error', text: expect.stringContaining('missing:') })
+      const code = verb === 'cancel' ? 'not-found:' : 'confirmation-required:'
+      expect(await run(verb + ' forged')).toMatchObject({ kind: 'error', text: expect.stringContaining(code) })
+    }
+    expect(stack.scope.snapshot({ mode: 'workspace-write', workspaceRoot: primary }).additionalRoots).toEqual([])
+  })
+
   it('accepts a quoted path and a path reference', async () => {
     const stack = await mount()
     const spaced = join(fixture.base, 'with space')

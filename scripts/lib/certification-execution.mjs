@@ -731,7 +731,7 @@ function assertPassEvidence(checks) {
 
 /** Do not turn a requested backend name into proof by copying it into the
  * environment. Reuse the native platform probes without starting a GUI. */
-export async function supplementalBackendProof({ backend, target, scratchRoot, env, caseId }) {
+export async function supplementalBackendProof({ backend, target, scratchRoot, env, caseId }, checks = []) {
   if (['sqlite-wal', 'flock', 'unix-socket', 'named-pipe'].includes(backend)) {
     const { probePlatformForCase, evaluatePlatformProbe } = await import('./certification-drivers/desktop.mjs')
     const probe = await probePlatformForCase({ platform: target.platform, backend, scratchRoot, env })
@@ -741,6 +741,12 @@ export async function supplementalBackendProof({ backend, target, scratchRoot, e
     // These CLI cases exercise the OpenSSH binary, exact peers and a refused
     // connection. They establish neither SFTP transfer nor WSL bridge use.
     return undefined
+  }
+  if (backend === 'ssh-sftp' && target.id === 'CT-cli-darwin-rc5' && caseId === 'ACC-PLAT-018'
+    && checks.some(item => item.id === 'packed-sftp-read' && item.kind === 'allow' && item.result === 'pass')
+    && checks.some(item => item.id === 'packed-sftp-deny' && item.kind === 'deny' && item.result === 'pass'
+      && item.denialCode === 'sftp-permission-denied' && item.zeroSideEffect === true)) {
+    return { status: 'pass', details: { transport: 'OpenSSH loopback', version: 3, read: true, removeDenied: true } }
   }
   if (['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend)) {
     return { status: 'not-run', reasons: [`no positive ${backend} operation observed for ${caseId}`] }
@@ -1157,7 +1163,7 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     let backendProof
     try {
       rawResult = await driver.runCase(context)
-      if (rawResult?.status === 'pass') backendProof = await supplementalBackendProof(context)
+      if (rawResult?.status === 'pass') backendProof = await supplementalBackendProof(context, rawResult.checks)
     } catch (error) {
       thrown = error instanceof Error ? error.message : String(error)
     }

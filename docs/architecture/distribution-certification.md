@@ -51,7 +51,9 @@ date: 2026-12-22
 
 **Web 认证。** ACC-HOST-018 在 Chromium 中打开实际安装包的设置卡，选择 Enhanced、重载、确认偏好保留，再切回 Native，并核对实效标记。ACC-PLAT-016 在混装和不支持版本的 Web 子进程结束、输出流关闭后读取拒绝诊断。启动 URL 先到不代表诊断已输出，输出溢出或清理超时不能判为成功。
 
-**能力注册表。** 默认生成器以 `checkCertificationRegistry` 的逐目标裁定为准。未认证目标的部分 PASS 保留上下文、原始证据和链接，规则仍为 UNVERIFIED。只有同一目标已认证的证据才能支持正向声明。 `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI 未验证源码映射记录保持未验证上下文。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
+**能力注册表。** 默认生成器以 `checkCertificationRegistry` 的逐目标裁定为准。未认证目标的部分 PASS 保留上下文、原始证据和链接，规则仍为 UNVERIFIED。只有正式分母全部通过且输入无错误时，才从同一已认证目标的证据生成正向规则。单平台可保留已认证目标的裁定和证据链接，不能发布全局支持声明。 `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI 未验证源码映射记录保持未验证上下文。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
+
+**Darwin CLI。** 手动 CI 对两个已安装包执行 Native 案例和实际后端检查。ACC-PLAT-018 的 ssh-sftp 观察在私有临时目录中创建一次性密钥，仅允许本机回环、固定主机密钥和只读 SFTP 子系统。由已安装包的客户端读取随机内容、验证摘要，拒绝删除后复验文件，停止子进程并清理目录。仅有 peer 解析或 OpenSSH 拒绝记录不能计为 SFTP 传输，也不能替代 Windows、Web 或远端工具授权证据。
 
 **正式门禁与 CI 证据。** `check-formal-certification.mjs` 重新校验 Git 身份、双制品 manifest、19/19 认证覆盖与能力六关/证据链接，不写任何文件。CI 的 `releases` 只构建一次双制品。三平台 `s66` 在校验提交、树、字节数与 SHA-256 后重定位制品路径，复验隔离、安装、真实生产组合与卸载。汇总时还要逐包比对三平台原始字节摘要。按[分支基线](../development/verification-gates.md)运行，重构分支将非 rc.5 的 DSH 目标记为 NOT_RUN，保留独立 TUI 及正式认证分母。执行认证车道后生成诚实能力目录与门禁报告，再由 `verify-s66-evidence.mjs` 校验三平台同提交证据：只接受带真实封存记录引用的诚实部分认证，拒绝伪造认证、跨提交/树、缺失或过期证据及能力门禁失败时的 `SUPPORTED` 声明。
 

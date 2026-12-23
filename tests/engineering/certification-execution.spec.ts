@@ -223,6 +223,13 @@ describe('certification execution', () => {
     for (const backend of ['ssh-sftp', 'wsl-bridge', 'openssh']) {
       expect(await supplementalBackendProof({ ...context, caseId: 'ACC-HOST-005', backend })).toMatchObject({ status: 'not-run' })
     }
+    const sftp = { ...context, backend: 'ssh-sftp', target: { ...context.target, id: 'CT-cli-darwin-rc5', platform: 'darwin' } }
+    const read = { id: 'packed-sftp-read', kind: 'allow', result: 'pass' }
+    const deny = { id: 'packed-sftp-deny', kind: 'deny', result: 'pass', denialCode: 'sftp-permission-denied', zeroSideEffect: true }
+    for (const evidence of [[], [read], [deny], [read, { ...deny, zeroSideEffect: false }]]) {
+      expect(await supplementalBackendProof(sftp, evidence)).toMatchObject({ status: 'not-run' })
+    }
+    expect(await supplementalBackendProof(sftp, [read, deny])).toMatchObject({ status: 'pass' })
     const foreign = process.platform === 'darwin' ? 'linux' : 'darwin'
     expect(await supplementalBackendProof({ ...context, target: { platform: foreign }, backend: 'flock' })).toMatchObject({ status: 'not-run' })
   })
@@ -664,6 +671,19 @@ describe('certification lane execution', () => {
     expect(samePlatform.every((result: Record<string, unknown>) => result.status === 'PASS')).toBe(true)
     expect(samePlatform.every((result: Record<string, unknown>) => result.certified === false && typeof result.certified === 'boolean')).toBe(true)
     expect(otherPlatform.every((result: Record<string, unknown>) => result.status === 'BLOCKED')).toBe(true)
+
+    vi.stubEnv('GITHUB_EVENT_NAME', 'workflow_dispatch')
+    vi.stubEnv('GITHUB_REF', 'refs/heads/feat/refactor-distribution-certification')
+    try {
+      const scoped = await capture(['--lane', 'lanes', '--branch-plan', '--json'])
+      expect(scoped.report.results).toHaveLength(19)
+      for (const target of targets) {
+        const row = scoped.report.results.find((r: { targetId: string }) => r.targetId === target.id)
+        const planned = target.host === 'tui' || target.dshVersion === 'dsh-0.2.2-rc.5'
+        expect(row.status).toBe(planned ? (target.platform === process.platform ? 'PASS' : 'BLOCKED') : 'NOT_RUN')
+      }
+      expect(scoped.report.certification).toBe(false)
+    } finally { vi.unstubAllEnvs() }
 
     const required = await capture(['--lane', 'lanes', '--json', '--require-certified'])
     expect(required.code).toBe(1)

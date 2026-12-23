@@ -181,12 +181,15 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     const contexts = Array.isArray(input.contexts) ? input.contexts : []
     const targets = input.targets ?? loadReleaseTargets(root)
     // A sealed case can be retained as evidence without certifying its target.
-    // Match the formal gate before publishing a positive rule for that target.
+    // A platform shard can certify an individual target. Preserve the verdict
+    // and its links, but only a complete registry can publish support rules.
     let certifiedEvidenceIds
     if (defaults !== undefined) {
       const registry = checkCertificationRegistry(root)
       const certified = new Set(registry.verdicts.filter(v => v.certified === true && v.status === 'PASS').map(v => v.targetId))
-      certifiedEvidenceIds = new Set(defaults.links.filter(link => certified.has(link.targetId)).map(link => link.evidenceId))
+      certifiedEvidenceIds = registry.certification === true && inputErrors.length === 0
+        ? new Set(defaults.links.filter(link => certified.has(link.targetId)).map(link => link.evidenceId))
+        : new Set()
     }
     const catalog = buildCatalog({
       certifiedEvidenceIds,
