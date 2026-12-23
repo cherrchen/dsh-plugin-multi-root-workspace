@@ -188,6 +188,11 @@ describe('TUI required case coverage and helpers', () => {
     })
     expect(classifyTuiTranscript('No additional roots. Add one with /workspace-folders add <absolute path>.').hasError).toBe(false)
     expect(evaluateCommandResponse('uncaught exception in panel')).toMatchObject({ shapeOk: false })
+    expect(evaluateCommandResponse('error invalid-arguments: a\nerror confirmation-required: b', { latest: true })).toMatchObject({
+      isError: true,
+      errorCode: 'confirmation-required',
+      shapeOk: true,
+    })
     const classification = classifyTuiTranscript('error invalid-arguments: mystery\nworkspace-folders help')
     expect(classification.errorCodes).toEqual(['invalid-arguments'])
     expect(classification.hasRawLocaleKey).toBe(false)

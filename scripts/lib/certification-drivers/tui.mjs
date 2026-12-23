@@ -683,7 +683,7 @@ export function classifyTuiTranscript(value, options = {}) {
   }
 }
 
-export function evaluateCommandResponse(value) {
+export function evaluateCommandResponse(value, options = {}) {
   const classification = classifyTuiTranscript(value)
   const lines = screenText(value).split('\n').map(line => line.trim()).filter(Boolean)
   const coded = line => /^(?:\/workspace-folders:\s+|error\s+)([a-z][a-z0-9-]*):/u.exec(line)
@@ -692,13 +692,19 @@ export function evaluateCommandResponse(value) {
   // one fixed code repeated is still one response, while two distinct codes
   // mean the transcript interleaved unrelated responses.
   const codes = [...new Set(errorLines.map(line => coded(line)?.[1]).filter(Boolean))]
-  const errorCode = codes.length === 1 ? codes[0] : undefined
+  // A real screen diff can include scrolled-back prior responses. Callers that
+  // read a live screen pass latest:true to judge the response that ended the
+  // command instead of every line the viewport re-exposed.
+  const errorCode = options.latest === true
+    ? codes[codes.length - 1]
+    : codes.length === 1 ? codes[0] : undefined
   return {
     classification,
     errorCode,
-    isError: codes.length === 1,
+    isError: errorCode !== undefined,
     responseLineCount: lines.length,
-    shapeOk: lines.length > 0 && codes.length <= 1 && !classification.hasCrash && !classification.hasUndefinedCopy,
+    shapeOk: lines.length > 0 && !classification.hasCrash && !classification.hasUndefinedCopy
+      && (options.latest === true || codes.length <= 1),
   }
 }
 
@@ -2700,7 +2706,7 @@ export async function runCase(context = {}) {
 
     const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute')
     const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const invalidResponse = evaluateCommandResponse(invalidOutput)
+    const invalidResponse = evaluateCommandResponse(invalidOutput, { latest: true })
     const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
     const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const listBaseline = rootsReportSignature(mainSession.screen())
@@ -2789,11 +2795,11 @@ export async function runCase(context = {}) {
 
     // Shared command/control response shape and strict rejection probes.
     const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint')
-    const endpointResponse = evaluateCommandResponse(endpointOutput)
+    const endpointResponse = evaluateCommandResponse(endpointOutput, { latest: true })
     await sendTuiCommand(mainSession, '/workspace-folders list')
     const endpointSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
     const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`)
-    const extraArgResponse = evaluateCommandResponse(extraArgOutput)
+    const extraArgResponse = evaluateCommandResponse(extraArgOutput, { latest: true })
     await sendTuiCommand(mainSession, '/workspace-folders list')
     const extraSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
     let confirmProfileBefore
@@ -2801,7 +2807,7 @@ export async function runCase(context = {}) {
     try {
       confirmProfileBefore = (await pathDigest(profileDir)).digest
       const confirmOutput = await sendTuiCommand(mainSession, '/workspace-folders confirm forged-plan-without-interaction')
-      const confirmResponse = evaluateCommandResponse(confirmOutput)
+      const confirmResponse = evaluateCommandResponse(confirmOutput, { latest: true })
       await sendTuiCommand(mainSession, '/workspace-folders list')
       confirmProfileAfter = (await pathDigest(profileDir)).digest
       const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-ref', 'invalid-session', 'session-stale', 'not-found']
@@ -2833,9 +2839,9 @@ export async function runCase(context = {}) {
       ))
     }
 
-    const listResponse = evaluateCommandResponse(listOutput)
-    const helpResponse = evaluateCommandResponse(helpOutput)
-    const addResponse = evaluateCommandResponse(addOutput)
+    const listResponse = evaluateCommandResponse(listOutput, { latest: true })
+    const helpResponse = evaluateCommandResponse(helpOutput, { latest: true })
+    const addResponse = evaluateCommandResponse(addOutput, { latest: true })
     const shapeObserved = listResponse.shapeOk && helpResponse.shapeOk && addResponse.shapeOk
       && endpointResponse.shapeOk && extraArgResponse.shapeOk && !invalidClass.hasCrash
     checks.push(check(
@@ -3244,7 +3250,7 @@ export async function runCase(context = {}) {
       for (const item of secondRun.events ?? []) events.push(item)
       try { profileAfter = (await pathDigest(profileDir)).digest } catch { profileAfter = undefined }
       const secondText = `${secondRun.outputs?.list ?? ''}\n${secondRun.outputs?.settings ?? ''}`
-      const secondResponse = evaluateCommandResponse(secondRun.outputs?.list ?? '')
+      const secondResponse = evaluateCommandResponse(secondRun.outputs?.list ?? '', { latest: true })
       const secondClass = classifyTuiTranscript(secondText, { primaryPath: canonicalSecondary, additionalPath: canonicalAdditional })
       const viewBound = secondRun.ok && secondResponse.shapeOk
         && !secondClass.hasCrash
