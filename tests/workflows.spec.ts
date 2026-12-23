@@ -234,6 +234,8 @@ describe('CI workflow gates', () => {
     const { steps } = parse(read('.github/workflows/ci.yml')).jobs.s66
     const commands = steps.map((step: { run?: string }) => step.run ?? '').join('\n')
     expect(commands).toContain('sudo mktemp -d /var/lib/s66.')
+    expect(commands).toContain('find "$scratch" -xdev -mindepth 1 -delete')
+    expect(commands).toContain('trap cleanup_s66_scratch EXIT')
     expect(commands).toContain('sudo rmdir -- "$scratch"')
     expect(commands).not.toContain('export TMPDIR="$RUNNER_TEMP"')
     const check = steps.find((step: { run?: string }) => step.run?.includes('!lane?.certified'))

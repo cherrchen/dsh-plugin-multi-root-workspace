@@ -41,7 +41,7 @@ date: 2026-12-22
 
 ## 数据流与生命周期
 
-**手动 CI 专项。** 手动调度 CI 时，三平台 `s66` 在隔离目录安装精确 DSH 0.2.2-rc.5，分别执行 Darwin Seatbelt（ACC-PLAT-010）、Linux bwrap（ACC-PLAT-001）、Windows ACL（ACC-PLAT-004）。每个平台的两种包名均须有封存 PASS，单项结果写入 `cli-rc5.json`。证据包随附存在的认证索引和逐例归档。汇总时另从完整 lane 核对两个包名各自的 ACC-HOST-005 封存记录，防止隔离预检全部阻塞时仅靠单项冒烟通过。Linux 使用真实 HOME 外且祖先目录受保护的临时目录。Windows 的 rc.5 CLI 按包名串行执行两个完整计划，各自遵守单命令时限并共享追加式注册表。任一命令失败即失败，只有两个计划全部封存通过且联合复算完成才能认证。单项成功不代表整个目标通过。
+**手动 CI 专项。** 手动调度 CI 时，三平台 `s66` 在隔离目录安装精确 DSH 0.2.2-rc.5，分别执行 Darwin Seatbelt（ACC-PLAT-010）、Linux bwrap（ACC-PLAT-001）、Windows ACL（ACC-PLAT-004）。每个平台的两种包名均须有封存 PASS，单项结果写入 `cli-rc5.json`。证据包随附存在的认证索引和逐例归档。汇总时另从完整 lane 核对两个包名各自的 ACC-HOST-005 封存记录，防止隔离预检全部阻塞时仅靠单项冒烟通过。Linux 使用真实 HOME 外且祖先目录受保护的临时目录。逐例验证清理后，由普通用户清除该临时目录中的工具缓存，最后以父目录权限移除空目录。Windows 的 rc.5 CLI 按包名串行执行两个完整计划，各自遵守单命令时限并共享追加式注册表。任一命令失败即失败，只有两个计划全部封存通过且联合复算完成才能认证。单项成功不代表整个目标通过。
 
 **要求与执行。** `buildCertificationRequirements` 从冻结矩阵、`scripts/acceptance/certification.json`、`scripts/acceptance/stage-6.json` 与验收用例生成确定性要求槽位。`runCertifyHost` 校验目标、当前 commit/tree（dirty 即拒绝）、当前双制品 manifest 中两个制品的 tarball SHA-256/字节数/source commit/tree、精确 DSH 运行时、驱动导出（`HOST`、`SUPPORTED_CASES`、`preflight`、`runCase`）与要求覆盖。每个用例在隔离短路径 staging 中安装真实 packed 制品并执行真实探测，得到 allow/deny/zeroSideEffect 等检查项后经 `persistCertificationRecord` 逐例封存到 `.engineering/certification/`；覆盖按当前封存记录与要求槽位重新计算。
 

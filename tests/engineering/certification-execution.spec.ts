@@ -705,7 +705,15 @@ describe('certification lane execution', () => {
       for (const target of targets) {
         const row = scoped.report.results.find((r: { targetId: string }) => r.targetId === target.id)
         const planned = target.host === 'tui' || target.dshVersion === 'dsh-0.2.2-rc.5'
-        expect(row.status).toBe(planned ? (target.platform === process.platform ? 'PASS' : 'BLOCKED') : 'NOT_RUN')
+        if (process.platform === 'win32' && target.id === 'CT-cli-win32-rc5') {
+          // Both fixture commands returned PASS without any sealed executions.
+          expect(row.commands).toMatchObject([{ name: SCOPED, status: 'PASS' }, { name: ALIAS, status: 'PASS' }])
+          expect(row.records).toEqual([])
+          expect(row.status).toBe('BLOCKED')
+          expect(row.certified).toBe(false)
+        } else {
+          expect(row.status).toBe(planned ? (target.platform === process.platform ? 'PASS' : 'BLOCKED') : 'NOT_RUN')
+        }
       }
       expect(scoped.report.certification).toBe(false)
     } finally { vi.unstubAllEnvs() }

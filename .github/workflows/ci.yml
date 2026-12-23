@@ -411,7 +411,12 @@ jobs:
             # OpenSSH needs protected ancestors, and the driver rejects real HOME.
             scratch=$(sudo mktemp -d /var/lib/s66.XXXXXX)
             sudo chown "$(id -u):$(id -g)" "$scratch"
-            trap 'sudo rmdir -- "$scratch"' EXIT
+            cleanup_s66_scratch() {
+              # Cases verify their own teardown. Remove tool caches without privilege.
+              find "$scratch" -xdev -mindepth 1 -delete
+              sudo rmdir -- "$scratch"
+            }
+            trap cleanup_s66_scratch EXIT
             export TMPDIR="$scratch"
           fi
           node scripts/run-certification.mjs --lane lanes --branch-plan --json > s66-evidence/certification-lanes.json
