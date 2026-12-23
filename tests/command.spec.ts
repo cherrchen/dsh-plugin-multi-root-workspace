@@ -366,6 +366,28 @@ describe('the /add-dirs alias', () => {
 })
 
 describe('the /workspace-folders command', () => {
+  it('attaches both settings to a late TUI service and withdraws them when it leaves', async () => {
+    const { ctx } = await mount()
+    const dispose = vi.fn()
+    const register = vi.fn(() => dispose)
+    const tui = await ctx.plugin({
+      apply(scope: Context) {
+        scope.provide('tuiSettingsSections', { register } as never)
+      },
+    })
+    await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(1))
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({
+      ns: 'multi-root-skills',
+      fields: [
+        expect.objectContaining({ path: ['enabled'], kind: 'boolean' }),
+        expect.objectContaining({ path: ['preferEnhanced'], kind: 'boolean', label: expect.stringContaining('Native remains active') }),
+      ],
+    }))
+    await tui.dispose()
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1))
+    expect(registered.has('workspace-folders')).toBe(true)
+  })
+
   it('registers the command with a hint and an English description', async () => {
     await mount()
     const definition = registered.get('workspace-folders')

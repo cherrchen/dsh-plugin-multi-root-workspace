@@ -729,6 +729,25 @@ function assertPassEvidence(checks) {
   return undefined
 }
 
+/** Do not turn a requested backend name into proof by copying it into the
+ * environment. Reuse the native platform probes without starting a GUI. */
+export async function supplementalBackendProof({ backend, target, scratchRoot, env, caseId }) {
+  if (['sqlite-wal', 'flock', 'unix-socket', 'named-pipe'].includes(backend)) {
+    const { probePlatformForCase, evaluatePlatformProbe } = await import('./certification-drivers/desktop.mjs')
+    const probe = await probePlatformForCase({ platform: target.platform, backend, scratchRoot, env })
+    return evaluatePlatformProbe(probe)
+  }
+  if (backend === 'openssh' && target.host === 'cli' && ['ACC-PLAT-017', 'ACC-PLAT-018'].includes(caseId)) {
+    // These CLI cases exercise the OpenSSH binary, exact peers and a refused
+    // connection. They establish neither SFTP transfer nor WSL bridge use.
+    return undefined
+  }
+  if (['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend)) {
+    return { status: 'not-run', reasons: [`no positive ${backend} operation observed for ${caseId}`] }
+  }
+  return undefined
+}
+
 function requirementSlotSummary(slot) {
   return slot ?? 'unknown-requirement'
 }
@@ -1135,8 +1154,10 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     ]
     let rawResult
     let thrown
+    let backendProof
     try {
       rawResult = await driver.runCase(context)
+      if (rawResult?.status === 'pass') backendProof = await supplementalBackendProof(context)
     } catch (error) {
       thrown = error instanceof Error ? error.message : String(error)
     }
@@ -1258,6 +1279,20 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       ? sanitized.events.map(event => normalizeEvent(event, driverObserver, env))
       : []
     events.push(...driverEvents)
+    // A supplemental probe cannot supply a missing Host allow/deny assertion.
+    if (status === 'pass' && backendProof !== undefined) {
+      const detail = redactText(JSON.stringify(backendProof), env).slice(0, 1200)
+      checks.push({
+        id: 'selected-backend-proof', kind: 'state',
+        assertion: 'the selected backend has its own runtime evidence',
+        expected: entry.backend, actual: detail, result: backendProof.status,
+      })
+      events.push(eventFrom(observer, 'backend', entry.backend, detail, backendProof.status, backendProof.details, env))
+      if (backendProof.status !== 'pass') {
+        status = backendProof.status === 'not-run' ? 'blocked' : 'fail'
+        invalidReason = detail
+      }
+    }
     events.push(eventFrom(observer, 'cleanup', 'scratch root removed after case', cleanupOk ? 'removed' : 'residue remains',
       cleanupOk ? 'pass' : 'fail', { residue, cleanupError, driverCleanup: sanitized.cleanup ?? {} }, env))
 

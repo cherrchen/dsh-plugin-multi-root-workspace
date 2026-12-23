@@ -47,7 +47,11 @@ date: 2026-12-22
 
 **车道与状态。** `scripts/run-certification.mjs` 的 `artifact` 模式只运行双制品静态/一致性检查；`status` 输出当前覆盖与阻塞；`lanes` 按 `lanes.json` 依次运行 19 个精确目标车道并汇总。缺少真实前置条件的车道返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，无替代品；TUI 记录始终标记 `SOURCE_MAPPING_UNVERIFIED`。
 
-**能力注册表。** `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI 未验证源码映射记录保持未验证上下文。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
+**后端证据。** 执行器在清理隔离目录前对 SQLite WAL、flock、Unix socket、Windows 命名管道复用平台探针，独立要求允许、拒绝和无副作用断言，探针不替代 Host 自身的断言。请求参数不能充当后端证据。CLI 的 ACC-PLAT-017/018 可验证本机 OpenSSH 客户端和拒绝路径，不能证明 SFTP 传输或 WSL Bridge 成功；没有相应正向操作时不封存为这些后端的 PASS。
+
+**Web 认证。** ACC-HOST-018 在 Chromium 中打开实际安装包的设置卡，选择 Enhanced、重载、确认偏好保留，再切回 Native，并核对实效标记。ACC-PLAT-016 在混装和不支持版本的 Web 子进程结束、输出流关闭后读取拒绝诊断。启动 URL 先到不代表诊断已输出，输出溢出或清理超时不能判为成功。
+
+**能力注册表。** 默认生成器以 `checkCertificationRegistry` 的逐目标裁定为准。未认证目标的部分 PASS 保留上下文、原始证据和链接，规则仍为 UNVERIFIED。只有同一目标已认证的证据才能支持正向声明。 `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI 未验证源码映射记录保持未验证上下文。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
 
 **正式门禁与 CI 证据。** `check-formal-certification.mjs` 重新校验 Git 身份、双制品 manifest、19/19 认证覆盖与能力六关/证据链接，不写任何文件。CI `s66` 作业执行可执行认证车道后生成诚实能力目录与门禁报告，再由 `verify-s66-evidence.mjs` 校验三平台同提交证据：只接受带真实封存记录引用的诚实部分认证，拒绝伪造认证、跨提交/树、缺失或过期证据及能力门禁失败时的 `SUPPORTED` 声明。
 
@@ -65,7 +69,7 @@ date: 2026-12-22
 - 未修改上游 deepseek-harness、公开 exports、默认关闭状态、兼容 allowlist、授权模型、存储格式或冻结验收分母；认证设施不进入产品运行授权路径。
 - 在候选提交 `a2f45b16294e30bdd7fa8aff4f427f3cef04e680`（Git tree `149294b31f614886e146c039f806204b73f9a8c6`）上，已封存 Darwin 精确目标的 40 条真实 PASS 记录（native/seatbelt/scoped）：Web 11/11、Desktop 10/10、TUI 13/13、CLI 6/6。`certification:check` 当前有效记录 40 条，0/19 目标认证、52/559 槽位覆盖（Web 14/21、Desktop 13/18、TUI 16/21、CLI 9/15）；缺失槽位是 Enhanced、alias 制品与其他声明后端，不能外推为整目标认证。`acceptance:evidence` 仍为 `NOT_RUN`、0/287、`certification=false`；`capabilities:generate` 已生成 4 个上下文、220 条规则与 7 条证据，能力四态仍为 55 UNVERIFIED，六关因 completeness/consistency 失败；`certification:gate` 因非 19/19 预期失败。
 - 未执行的阶段必需资源：Linux/Windows/support-matrix 运行时、真实 Windows B/C 与 WSL Bridge、真实 SSH 主机与凭据、真实 TUI 源码映射；Enhanced 激活入口未提供，Native-only 证据不得外推为 Enhanced。以上缺口使 S6-6 保持 BLOCKED，驱动抽查与部分封存记录不构成 19 个目标认证。
-- TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策；S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。TUI 0.20.2 的八语面板责任不等同于要求宿主产生八种翻译：`zh`/`en` 必须显示本地化文案，其他 locale 必须安全降级且无裸键或崩溃。
+- TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策。npm [发布证明](https://registry.npmjs.org/-/npm/v1/attestations/@deepseek-harness-tui%2fdsh-tui@0.20.2)指向 `55b33aea793f34e3cab48a5579f3e7595031e72e`，与 ACC-HOST-017 的源码基线 `cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0` [相差 82 个提交](https://github.com/ccch1mneyyy/dsh-TUI/compare/55b33aea793f34e3cab48a5579f3e7595031e72e...cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0)。发布来源可核对，仍不能以该基线替代 npm 包。S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。TUI 0.20.2 的八语面板责任不等同于要求宿主产生八种翻译：`zh`/`en` 必须显示本地化文案，其他 locale 必须安全降级且无裸键或崩溃。
 
 ## 代码与验证入口
 

@@ -31,6 +31,7 @@ import {
   validateCatalogSchema,
 } from './lib/capability-catalog.mjs'
 import { SURFACES_FILE, loadCapabilityInputs, readCapabilitySurfaces } from './lib/capability-inputs.mjs'
+import { checkCertificationRegistry } from './lib/certification.mjs'
 
 const USAGE = `Usage:
   node scripts/check-capabilities.mjs [generate|check|verify] [options]
@@ -179,7 +180,16 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
   if (options.command === 'generate') {
     const contexts = Array.isArray(input.contexts) ? input.contexts : []
     const targets = input.targets ?? loadReleaseTargets(root)
+    // A sealed case can be retained as evidence without certifying its target.
+    // Match the formal gate before publishing a positive rule for that target.
+    let certifiedEvidenceIds
+    if (defaults !== undefined) {
+      const registry = checkCertificationRegistry(root)
+      const certified = new Set(registry.verdicts.filter(v => v.certified === true && v.status === 'PASS').map(v => v.targetId))
+      certifiedEvidenceIds = new Set(defaults.links.filter(link => certified.has(link.targetId)).map(link => link.evidenceId))
+    }
     const catalog = buildCatalog({
+      certifiedEvidenceIds,
       targets,
       definitions: input.definitions,
       requirements: input.requirements,
@@ -236,6 +246,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
       verdicts: summary.verdicts,
       verdictDistribution: { rules: summary.rules, capabilities: summary.capabilities },
       links: defaults?.links?.length ?? 0,
+      certifiedEvidence: certifiedEvidenceIds?.size,
       errors: inputErrors,
       completeness,
       evidenceGate,

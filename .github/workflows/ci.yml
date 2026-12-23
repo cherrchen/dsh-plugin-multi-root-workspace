@@ -401,14 +401,19 @@ jobs:
           if [ -f .engineering/certification/capability-registry.json ]; then
             cp .engineering/certification/capability-registry.json s66-evidence/capability-registry.json
           fi
-          if [ -f .engineering/certification/index.json ]; then
-            cp -R .engineering/certification s66-evidence/certification
-          fi
           node scripts/ci/verify-s66-evidence.mjs --write-meta s66-evidence '${{ matrix.platform }}'
       - if: always() && runner.os == 'Windows'
         name: Uninstall the B9 broker and revoke installation rights
         shell: pwsh
         run: ./scripts/windows-broker/install.ps1 -Uninstall
+      - name: Preserve sealed records even when a later check fails
+        if: always()
+        shell: bash
+        run: |
+          if [ -f .engineering/certification/index.json ]; then
+            mkdir -p s66-evidence
+            cp -R .engineering/certification s66-evidence/certification
+          fi
       - if: always()
         uses: actions/upload-artifact@v4
         with:

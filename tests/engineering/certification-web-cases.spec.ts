@@ -15,6 +15,7 @@ import {
   WEB_SUPPORT_MATRIX,
   casePlatforms,
   caseVersions,
+  collectVariantDiagnostic,
   evaluateLocaleParity,
   evaluatePlatformProbe,
   extractClientDictionaries,
@@ -160,6 +161,23 @@ describe('Web required case coverage and exact axes', () => {
 })
 
 describe('Web driver helpers and negative preflight paths', () => {
+  it('drains late compatibility diagnostics and rejects incomplete captures', async () => {
+    let warning = ''
+    const host = {
+      stdout: () => 'ready',
+      stderr: () => warning,
+      overflow: () => false,
+      async stop() {
+        await Promise.resolve()
+        warning = 'DshCompatUnsupportedError'
+        return { ok: true }
+      },
+    }
+    expect(await collectVariantDiagnostic(host)).toBe('ready\nDshCompatUnsupportedError')
+    await expect(collectVariantDiagnostic({ ...host, overflow: () => true })).rejects.toThrow('incomplete')
+    await expect(collectVariantDiagnostic({ ...host, stop: async () => ({ ok: false }) })).rejects.toThrow('incomplete')
+  })
+
   it('dismisses only non-committing host onboarding labels across the eight locales', () => {
     for (const label of ['Continue', '继续', '続ける', 'Continuar', 'Continuer', 'Weiter', 'Продолжить']) {
       expect(OVERLAY_DISMISS_LABEL_PATTERN.test(label), label).toBe(true)

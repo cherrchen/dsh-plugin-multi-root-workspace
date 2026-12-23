@@ -111,6 +111,23 @@ async function mountWorld(options: {
 }
 
 describe('root production distribution composition', () => {
+  it('reflects a late mode preference without changing the live provider pair', async () => {
+    const { ctx, runtime } = await mountWorld()
+    const { managedHost, composition } = runtime
+    const providers = managedHost.providers
+    expect(managedHost.settingsView().desiredMode).toBe('native')
+    let desiredMode = 'enhanced'
+    ctx.provide('multiRootSkills', { get desiredMode() { return desiredMode } } as never)
+    expect(managedHost.settingsView().desiredMode).toBe('enhanced')
+    expect(composition.settings().desiredMode).toBe('enhanced')
+    expect(managedHost.lifecycleView()).toMatchObject({ effective: 'native', pendingRestart: true })
+    desiredMode = 'native'
+    expect(composition.settings().desiredMode).toBe('native')
+    expect(managedHost.lifecycleView()).toMatchObject({ effective: 'native', pendingRestart: false })
+    expect(managedHost.providers.fs).toBe(providers.fs)
+    expect(managedHost.providers.sandbox).toBe(providers.sandbox)
+  })
+
   it('creates one shared runtime and OpsFeature per application Context and fails closed on invalid providers', async () => {
     const oldHome = process.env.DSH_HOME
     process.env.DSH_HOME = join('/tmp', 'production-composition-home')

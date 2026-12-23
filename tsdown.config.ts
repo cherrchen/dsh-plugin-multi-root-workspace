@@ -198,8 +198,10 @@ const clientConfig: UserConfig = {
     entryFileNames: 'client.js',
     // The module loader's contract: a factory registered under the exact
     // package name, with a synchronous `require` for the module table.
-    banner: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_NAME)}, factory: (require) => {`,
-    footer: 'return module.exports; } });',
+    // Capture the exact loader id after the alias transform. The plugin
+    // manager looks up both configuration and loader rows by installed name.
+    banner: `;(() => { const __multiRootClientEntry = { id: ${JSON.stringify(PACKAGE_NAME)}, factory: (require) => {`,
+    footer: 'return module.exports; } }; window.__ModuleLoader__.load(__multiRootClientEntry); })();',
     intro: 'var module = { exports: {} }; var exports = module.exports;',
   },
 }

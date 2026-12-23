@@ -1,5 +1,13 @@
 /** Structural client seams: older hosts have namespace forms and no UserTextRule registry. */
 import type { Context } from '@deepseek-ai/cordis'
+
+// The packed client closes over its own loader entry. Direct source imports
+// (including component tests) use the canonical development package name.
+declare const __multiRootClientEntry: { readonly id: string }
+export const clientBundleKey = typeof __multiRootClientEntry === 'undefined'
+  ? '@dsh-electron/dsh-plugin-multi-root-workspace'
+  : __multiRootClientEntry.id
+
 export interface SkillsForm {
   getSnapshot(): { value?: { enabled?: boolean; preferEnhanced?: boolean } | undefined; status: string; writable: boolean; revision?: number | undefined }
   subscribe(listener: () => void): () => void

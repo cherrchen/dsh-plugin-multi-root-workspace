@@ -1388,6 +1388,40 @@ async function handleHost016(state) {
   return {}
 }
 
+// The rc.5 probe uses the en-US browser context created by driveUi.
+async function probeModePreference(page) {
+  const selector = '.mrfw-lifecycleMode select'
+  const field = page.locator(selector)
+  const onboarding = page.getByRole('dialog', { name: /^(?:Preview Notice|Get started)$/u })
+  await page.addLocatorHandler(onboarding, async dialog => {
+    await dialog.getByRole('button', { name: /^(?:Continue|Close)$/u }).first().click()
+  }, { noWaitAfter: true })
+  const open = async () => {
+    await page.locator('.mrfw-trigger').first().waitFor({ timeout: 30_000 })
+    const close = page.locator('.mrfw-dialog .mrfw-close').first()
+    if (await close.isVisible()) await close.click()
+    await page.getByRole('button', { name: 'Plugins', exact: true }).click({ timeout: 15_000 })
+    await page.getByRole('button', { name: 'View Multi-root workspace', exact: true }).click({ timeout: 15_000 })
+    await page.locator(selector + ':enabled').waitFor({ timeout: 10_000 })
+  }
+  const expectMode = async desired => {
+    await page.waitForFunction(({ selector, desired }) => {
+      const input = document.querySelector(selector)
+      return input && !input.disabled && input.value === desired
+        && input.closest('[data-multi-root-mode]')?.dataset.multiRootMode === 'native'
+    }, { selector, desired }, { timeout: 10_000 })
+  }
+  await open()
+  await expectMode('native')
+  await field.selectOption('enhanced')
+  await expectMode('enhanced')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await open()
+  await expectMode('enhanced')
+  await field.selectOption('native')
+  await expectMode('native')
+}
+
 async function handleHost018(state) {
   const { context, obs, checks } = state
   const clientPath = join(obs.packageDir, 'lib/client.js')
@@ -1406,6 +1440,17 @@ async function handleHost018(state) {
     'cold start entry URL + cookie + live session', JSON.stringify({ entry: redactUrl(obs.authUrl), cookieMinted: obs.cookieMinted, livePrimaryOk: obs.livePrimaryOk }),
     coldStart)
   const desiredModeSurface = /desiredMode/u.test(clientSource) && /requestRestart|pendingRestart|restartGuidance/u.test(clientSource)
+  let preferenceVerified = false
+  try {
+    await probeModePreference(state.page)
+    preferenceVerified = true
+  } catch (error) {
+    state.events.push(event('ui', 'persist and restore mode preference', error.name, 'fail'))
+  }
+  checkResult(checks, 'web-host-mode-preference-roundtrip', 'state',
+    'the installed settings card persists Enhanced across reload and restores Native without changing the active mode',
+    'Native -> Enhanced -> reload -> Native, effective Native throughout',
+    preferenceVerified ? 'round trip verified' : 'preference round trip failed', preferenceVerified)
   checkResult(checks, 'web-host-desired-mode-and-restart-surface', 'state',
     'the real Web Host client exposes the Desired Mode setting and restart guidance',
     'desiredMode + restart guidance in served client bundle',
@@ -2328,9 +2373,8 @@ async function bootVariantHost(state, built) {
       maxBytes: Math.min(policy.maxLogBytes, 2 * 1024 * 1024),
     })
     const discovered = await waitForEntryUrl(host, Math.min(policy.timeoutMs, 120_000))
-    const diagnostic = `${host.stdout()}\n${host.stderr()}`
     if (discovered.url === undefined) {
-      await host.stop()
+      const diagnostic = await collectVariantDiagnostic(host)
       return { unavailable: true, reason: `real ${built.variant} Web Host did not boot: ${discovered.reason} ${diagnostic.slice(-500)}` }
     }
     const authUrl = discovered.url
@@ -2342,7 +2386,7 @@ async function bootVariantHost(state, built) {
     const storageUnchanged = snapshotBefore === snapshotAfter
     const noMarker = !existsSync(join(built.workspace, 'marker.txt'))
     const panelErrorCode = panel.result?.error?.code
-    await host.stop()
+    const diagnostic = await collectVariantDiagnostic(host)
     return {
       entryUrl: authUrl,
       booted: true,
@@ -2357,6 +2401,14 @@ async function bootVariantHost(state, built) {
     try { await host?.stop() } catch { /* fixed cleanup */ }
     return { unavailable: true, reason: `real ${built.variant} Web Host boot failed: ${error instanceof Error ? error.message : String(error)}` }
   }
+}
+
+/** The URL arrives on stdout independently of the refusal warning on stderr.
+ * Drain both pipes through child close before judging the diagnostic. */
+export async function collectVariantDiagnostic(host) {
+  const stopped = await host.stop()
+  if (!stopped.ok || host.overflow()) throw new Error('incomplete variant Host output')
+  return `${host.stdout()}\n${host.stderr()}`
 }
 
 const CASE_HANDLERS = {

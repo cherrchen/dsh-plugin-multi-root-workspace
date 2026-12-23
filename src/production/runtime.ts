@@ -139,8 +139,7 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
   const authority = createRootAuthorityFacade(root)
   const authorityConnectedNow = (): boolean => root.get('multiRootRegistry')?.available === true
     && rootScopeAuthorityAvailable(root)
-  const settingsState = (): SettingsState => createInitialSettings({
-    desiredMode: root.get('multiRootSkills')?.desiredMode ?? 'native',
+  const initialSettings = createInitialSettings({
     effectiveMode: 'native',
     values: {
       opsCompatibility: false,
@@ -150,10 +149,22 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
       remoteRiskConfirmed: false,
     },
   })
+  // The settings row may mount after the composition. Its preference remains
+  // live even for consumers retaining the original settings object.
+  const settings: SettingsState = {
+    ...initialSettings,
+    get desiredMode() { return root.get('multiRootSkills')?.desiredMode ?? 'native' },
+  }
+  const settingsState = () => settings
   const managedResult = createManagedHost({
     profile: identity.profile,
     hostKind: 'web',
     bridge: { settingsState },
+    desired: {
+      get mode() { return settings.desiredMode },
+      get explicit() { return settings.desiredMode === 'enhanced' },
+      version: settings.version,
+    },
     mode: 'native',
     providers: { fs: providers.fs, sandbox: providers.sandbox },
     artifact: identity.artifact,

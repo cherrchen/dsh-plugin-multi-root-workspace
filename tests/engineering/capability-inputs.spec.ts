@@ -262,6 +262,14 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.ok(rule !== undefined)
     assert.equal(rule.verdict.status, 'SUPPORTED')
     assert.deepEqual(rule.verdict.evidence, [evidence.id])
+    const partial = buildCatalog({ contexts: result.contexts, evidence: result.evidence, certifiedEvidenceIds: new Set() })
+    assert.deepEqual(partial.evidence, result.evidence)
+    assert.deepEqual(partial.contexts, result.contexts)
+    const withheld = partial.rules.find(item => item.cap === 'identity.origin')
+    assert.equal(withheld.verdict.status, 'UNVERIFIED')
+    assert.match(withheld.verdict.gap, /target certification incomplete/u)
+    const certified = buildCatalog({ contexts: result.contexts, evidence: result.evidence, certifiedEvidenceIds: new Set([evidence.id]) })
+    assert.deepEqual(certified.rules, catalog.rules)
     const evidenceGate = gateEvidence(catalog, {
       expectedReports: result.expectedReports,
       certificationRecords: result.records,

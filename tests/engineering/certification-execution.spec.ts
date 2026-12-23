@@ -13,6 +13,7 @@ import {
   runBounded,
   runCertifyHost,
   startSupervisedProcess,
+  supplementalBackendProof,
   validateArtifact,
 } from '../../scripts/lib/certification-execution.mjs'
 import { verifyInstalledPlugin, parseWebEntryUrl } from '../../scripts/lib/certification-drivers/web.mjs'
@@ -214,6 +215,18 @@ describe('certification lanes', () => {
 })
 
 describe('certification execution', () => {
+  it('requires native backend observations and does not substitute SSH peer checks for transfers', async () => {
+    const context = { target: { platform: process.platform, host: 'cli' }, scratchRoot: scratch(), caseId: 'ACC-PLAT-018' }
+    const wal = await supplementalBackendProof({ ...context, backend: 'sqlite-wal' })
+    expect(wal).toMatchObject({ status: 'pass', allow: true, deny: true, zeroSideEffect: true })
+    expect(await supplementalBackendProof({ ...context, backend: 'openssh' })).toBeUndefined()
+    for (const backend of ['ssh-sftp', 'wsl-bridge', 'openssh']) {
+      expect(await supplementalBackendProof({ ...context, caseId: 'ACC-HOST-005', backend })).toMatchObject({ status: 'not-run' })
+    }
+    const foreign = process.platform === 'darwin' ? 'linux' : 'darwin'
+    expect(await supplementalBackendProof({ ...context, target: { platform: foreign }, backend: 'flock' })).toMatchObject({ status: 'not-run' })
+  })
+
   it('blocks dirty trees, missing exact runtime and wrong artifact hashes without sealing', async () => {
     const fixtures = [
       certificationFixture({ dirty: true }),

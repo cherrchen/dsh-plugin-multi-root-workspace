@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { WarningOutlineIcon } from '../compat/client-icons.ts'
 import { Button, Switch, Tag, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '@deepseek-ai/cordis'
-import { bindSettingsForm, bindSkillsForm, clientInject, type SkillsForm } from '../compat/skills-client.ts'
+import { bindSettingsForm, bindSkillsForm, clientBundleKey, clientInject, type SkillsForm } from '../compat/skills-client.ts'
 import { installAutoReviewSettings, type AutoReviewForm } from '../compat/auto-review-client.ts'
 import { remoteRiskConfirmation } from '../compat/ops-confirmation.ts'
 import { AutoReviewSettingsCard } from './auto-review-settings.tsx'
@@ -14,8 +14,6 @@ import { errorKeyOf, PanelError } from './panel-client.ts'
 import { SshManagementDialog } from './ssh-panel.tsx'
 import { SshDependencyDialog } from './ssh-dependencies.tsx'
 import type { SshSettingsClient, SshSettingsView } from './ssh-client.ts'
-
-const BUNDLE_KEY = '@dsh-electron/dsh-plugin-multi-root-workspace'
 
 /** One live boolean settings row; the Skills and worktree switches share it. */
 function SettingSwitchRow({ form, title, hint, failureText, t, tag, defaultChecked = true }: {
@@ -394,7 +392,7 @@ export function installSkillsSettingsCard(ctx: Context, t: Translate, sshSetting
     stop?.(); stop = undefined
     currentSkills = skillsForm; currentWorktree = worktreeForm; currentOps = opsForm; currentRemote = remoteForm; currentAutoReview = autoAvailable
     const disposers = [slots.inject('plugins.bundle.config', () => slots.register({
-      name: 'plugins.bundle.config', key: BUNDLE_KEY,
+      name: 'plugins.bundle.config', key: clientBundleKey,
       inject: () => ({ form: skillsForm, worktreeForm, autoReviewForm: autoForm, opsForm, remoteForm, sshSettings, t }),
     }, BundleSettingsCard))]
     // Legacy hosts render one item per namespace: the Skills card carries both

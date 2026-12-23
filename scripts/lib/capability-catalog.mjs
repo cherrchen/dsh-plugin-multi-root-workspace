@@ -1058,7 +1058,7 @@ function supportableEvidence(record, context, cap) {
     && Array.isArray(record.negative) && record.negative.length > 0
 }
 
-function deriveRulesFromEvidence(contexts, definitions, evidence) {
+function deriveRulesFromEvidence(contexts, definitions, evidence, certifiedEvidenceIds) {
   const rules = []
   const sortedContexts = [...contexts].sort((a, b) => String(a.id).localeCompare(String(b.id)))
   const sortedDefinitions = [...definitions].sort((a, b) => String(a.id).localeCompare(String(b.id)))
@@ -1066,7 +1066,8 @@ function deriveRulesFromEvidence(contexts, definitions, evidence) {
     for (const definition of sortedDefinitions) {
       const related = evidence.filter(record => isPlainObject(record) && Array.isArray(record.caps) && record.caps.includes(definition.id)
         && Array.isArray(record.contexts) && record.contexts.includes(context.id))
-      const backing = related.filter(record => supportableEvidence(record, context, definition.id))
+      const qualifying = related.filter(record => supportableEvidence(record, context, definition.id))
+      const backing = qualifying.filter(record => certifiedEvidenceIds === undefined || certifiedEvidenceIds.has(record.id))
         .map(record => record.id).sort()
       const id = stableId(`rule|${context.id}|${definition.id}`)
       if (backing.length > 0) {
@@ -1074,6 +1075,7 @@ function deriveRulesFromEvidence(contexts, definitions, evidence) {
       } else {
         let gap = `no verified evidence for ${definition.id} in context ${context.id}`
         if (context.source !== 'verified') gap = `context source ${context.source} cannot certify ${definition.id}`
+        else if (qualifying.length > 0) gap = `target certification incomplete for ${definition.id} in context ${context.id}`
         else if (related.length > 0) gap = `evidence result "${related[0].result}" cannot certify ${definition.id} in context ${context.id}`
         rules.push({ id, contexts: [context.id], cap: definition.id, verdict: { status: 'UNVERIFIED', gap } })
       }
@@ -1088,6 +1090,7 @@ function deriveRulesFromEvidence(contexts, definitions, evidence) {
  * evidence yields UNVERIFIED rules for supplied contexts.
  */
 export function buildCatalog({
+  certifiedEvidenceIds,
   definitions,
   evidence,
   contexts = [],
@@ -1100,7 +1103,7 @@ export function buildCatalog({
   const chosenContexts = Array.isArray(contexts) ? contexts : []
   const sourceEvidence = evidence ?? (Array.isArray(evidenceRuns) ? evidenceRuns.map(normalizeEvidenceRecord) : [])
   const chosenEvidence = Array.isArray(sourceEvidence) ? sourceEvidence : []
-  const chosenRules = rules ?? deriveRulesFromEvidence(chosenContexts, chosenDefinitions, chosenEvidence)
+  const chosenRules = rules ?? deriveRulesFromEvidence(chosenContexts, chosenDefinitions, chosenEvidence, certifiedEvidenceIds)
   return {
     schema: SCHEMA_VERSION,
     contexts: chosenContexts,

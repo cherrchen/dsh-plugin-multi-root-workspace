@@ -1385,6 +1385,16 @@ aside[data-mrfw-navigator] > [data-files-search-settings] {
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 .mrfw-skillsSettingsText { min-width: 0; }
+.mrfw-lifecycleMode select {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+.mrfw-lifecycleMode select:disabled { opacity: 0.55; }
 .mrfw-settingsTitleRow {
   display: flex;
   align-items: center;

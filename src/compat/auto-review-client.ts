@@ -19,10 +19,10 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { clientInject } from './skills-client.ts'
+import { clientBundleKey, clientInject } from './skills-client.ts'
 
 /** The module specifier `cordis.patch.yml` gives the optional row. */
-export const AUTO_REVIEW_MODULE = '@dsh-electron/dsh-plugin-multi-root-workspace/auto-review'
+export const AUTO_REVIEW_MODULE = `${clientBundleKey}/auto-review`
 
 /** The row's live state, narrowed to what the settings card renders. */
 export interface AutoReviewRowView {

@@ -38,7 +38,9 @@ date: 2026-12-22
 
 ## 数据流与生命周期
 
-**模式偏好与实效。** Web 和 Desktop 的插件设置卡提供 Native / Enhanced 选择，TUI 在同一分区提供布尔选项。三者复用 `multi-root-skills` 设置文档的独立字段 `preferEnhanced`（缺省 false），不改变 `enabled`。Web 和 Desktop 按表单 revision 提交单字段修改，未就绪、无版本或只读时禁止提交。生产 Settings 视图通过 `MultiRootSkills.desiredMode` 读取偏好。当前 Host 的 Effective 和客户端实效标记仍为 Native。此设置不创建重启意图，不改变 Provider、会话或授权，普通重启也不能启用 Enhanced。[冷启动验证](../target/architecture/activation-v1.md)尚未接入生产入口。
+**客户端安装身份。** 浏览器工厂闭包读取自身加载器条目的 `id`。插件管理器按安装包名匹配设置卡，Auto Review 按该包名下的 `/auto-review` 匹配可选行。两种包名各自只挂载一个设置卡，不跨包操作。
+
+**模式偏好与实效。** Web 和 Desktop 的插件设置卡提供 Native / Enhanced 选择，TUI 在同一分区提供布尔选项。三者复用 `multi-root-skills` 设置文档的独立字段 `preferEnhanced`（缺省 false），不改变 `enabled`。Web 和 Desktop 按表单 revision 提交单字段修改，未就绪、无版本或只读时禁止提交。生产 Settings、组合根和生命周期视图通过 `MultiRootSkills.desiredMode` 读取偏好。当前 Host 的 Effective 和客户端实效标记仍为 Native。此设置不创建重启意图，不改变 Provider、会话或授权，普通重启也不能启用 Enhanced。[冷启动验证](../target/architecture/activation-v1.md)尚未接入生产入口。
 
 **运行时建立。** 根 `Context` 首次进入 `src/auto-review/entry.ts`、`src/ops-compatibility.ts`、`src/worktrees.ts` 或上下文消费者时调用 `getProductionRuntime(ctx)`。运行时以根 `Context` 为键保存，校验当前 `ctx.fs`/`ctx.sandbox` 品牌与 Provider 配对；建立 `createManagedHost` 与 `createFeatureComposition`，注入共享 ContextFeature、Ops feature 与 `productionWorktreeSettings`，发布 composition 的 `worktrees.isEnabled` gate，并注册 `ctx.effect` 在根释放时 dispose composition；每个调用者 row 释放不会拆除共享运行时。
 
