@@ -742,7 +742,12 @@ export async function supplementalBackendProof({ backend, target, scratchRoot, e
     // connection. They establish neither SFTP transfer nor WSL bridge use.
     return undefined
   }
-  if (backend === 'ssh-sftp' && target.id === 'CT-cli-darwin-rc5' && caseId === 'ACC-PLAT-018'
+  if (backend === 'openssh' && ['CT-cli-darwin-rc5', 'CT-cli-linux-rc5'].includes(target.id)
+    && checks.some(item => item.id === 'backend-' + target.platform + '-ssh-backend-available' && item.result === 'pass')
+    && checks.some(item => item.id === 'backend-' + target.platform + '-ssh-peer-refused' && item.result === 'pass' && item.zeroSideEffect === true)) {
+    return { status: 'pass', details: { client: 'OpenSSH', peers: 4, refused: true } }
+  }
+  if (backend === 'ssh-sftp' && ['CT-cli-darwin-rc5', 'CT-cli-linux-rc5'].includes(target.id)
     && checks.some(item => item.id === 'packed-sftp-read' && item.kind === 'allow' && item.result === 'pass')
     && checks.some(item => item.id === 'packed-sftp-deny' && item.kind === 'deny' && item.result === 'pass'
       && item.denialCode === 'sftp-permission-denied' && item.zeroSideEffect === true)) {

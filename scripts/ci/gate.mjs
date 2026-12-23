@@ -71,9 +71,21 @@ export function verifyResults(plan, sha, records, reports) {
   return records.length
 }
 
+// rc.5 must exercise modern OPS as well as the unconditional production cases.
+export const productionCases = Object.freeze([
+  'root production distribution composition > reflects a late mode preference without changing the live provider pair',
+  'root production distribution composition > creates one shared runtime and OpsFeature per application Context and fails closed on invalid providers',
+  'root production distribution composition > attaches the shared runtime lifetime to the application root, not a caller row',
+  'root production distribution composition > derives the FeatureGate scope from the live root Registry/Scope and preserves header-cwd identity',
+  'root production distribution composition > routes OPS feature admissions through the root gate and keeps root token semantics',
+  'root production distribution composition > uses the runtime review feature with hooks registered before applySettings',
+  'root production distribution composition > reflects tool caps and protected home in the derived FeatureScope',
+])
+
 export function verifyProductionCases(artifact, cases) {
   const composition = cases.filter(item => item.file.replaceAll('\\', '/') === 'tests/integration/production-composition.integration.spec.ts')
-  if (new Set(composition.map(item => item.name)).size < 6 || composition.some(item => item.state !== 'passed')) {
+  const passed = new Set(composition.filter(item => item.state === 'passed').map(item => item.name))
+  if (productionCases.some(name => !passed.has(name)) || composition.some(item => item.state !== 'passed')) {
     throw new Error('Missing or unsuccessful production composition tests: ' + artifact)
   }
 }

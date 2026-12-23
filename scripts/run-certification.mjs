@@ -415,7 +415,10 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
           results.push({ targetId: target.id, laneId: lane.id, status: 'NOT_RUN', reasons: ['Outside refactor DSH baseline'] })
           continue
         }
-        results.push(await laneReport(root, lane, manifest, identity))
+        const selected = options.branchPlan && process.env.S66_RC5 && target?.dshVersion === 'dsh-' + REFACTOR_DSH
+          ? { ...lane, env: { ...lane.env, DSH_CERT_DSH_CLI: process.env.S66_RC5 } }
+          : lane
+        results.push(await laneReport(root, selected, manifest, identity))
       } catch (error) {
         results.push({
           targetId: Array.isArray(lane.targets) ? lane.targets[0] : lane.id,

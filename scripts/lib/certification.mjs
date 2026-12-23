@@ -334,7 +334,10 @@ function recordArtifactMatchesManifest(record, manifest) {
 }
 
 export function readRegistry(root = REPO_ROOT) {
-  const path = join(root, CERTIFICATION_INDEX)
+  return readIndex(join(root, CERTIFICATION_INDEX))
+}
+
+function readIndex(path) {
   if (!existsSync(path)) return { schema: CERTIFICATION_SCHEMA, records: [] }
   const parsed = JSON.parse(readFileSync(path, 'utf8'))
   if (parsed?.schema !== CERTIFICATION_SCHEMA || !Array.isArray(parsed.records)) throw new Error('invalid certification index')
@@ -343,7 +346,12 @@ export function readRegistry(root = REPO_ROOT) {
 
 /** Validate the registry, immutable run files and archives, returning verified records. */
 export function readValidatedCertificationRecords(root = REPO_ROOT) {
-  const registry = readRegistry(root)
+  return readSealedDirectory(join(root, CERTIFICATION_ROOT))
+}
+
+/** Read an extracted CI shard with the same immutable-file checks as the local registry. */
+export function readSealedDirectory(directory) {
+  const registry = readIndex(join(directory, 'index.json'))
   const records = []
   const seen = new Set()
   for (const raw of registry.records) {
@@ -353,11 +361,11 @@ export function readValidatedCertificationRecords(root = REPO_ROOT) {
     if (record.archive.path !== `${CERTIFICATION_RUNS}/${record.runId}.jsonl`) {
       throw new Error(`certification archive path does not match runId ${record.runId}`)
     }
-    const runFile = join(root, `${CERTIFICATION_RUNS}/${record.runId}.json`)
+    const runFile = join(directory, 'runs', `${record.runId}.json`)
     if (!existsSync(runFile)) throw new Error(`missing immutable certification run file for ${record.runId}`)
     const stored = verifyCertificationRecord(JSON.parse(readFileSync(runFile, 'utf8')))
     if (stored.digest !== record.digest) throw new Error(`indexed record differs from immutable run file for ${record.runId}`)
-    const archive = join(root, record.archive.path)
+    const archive = join(directory, 'runs', `${record.runId}.jsonl`)
     if (!existsSync(archive)) throw new Error(`missing certification archive for ${record.runId}`)
     if (fileSha256(archive) !== record.archive.sha256) throw new Error(`certification archive sha256 mismatch for ${record.runId}`)
     if (statSync(archive).size !== record.archive.bytes) throw new Error(`certification archive size mismatch for ${record.runId}`)

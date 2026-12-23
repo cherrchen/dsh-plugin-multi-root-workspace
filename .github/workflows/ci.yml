@@ -359,7 +359,10 @@ jobs:
         run: |
           set -euo pipefail
           runtime=$(mktemp -d)
-          npm install --prefix "$runtime" --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.2-rc.5
+          npm install --prefix "$runtime" --no-audit --no-fund --save-exact \
+            @deepseek-ai/dsh@0.2.2-rc.5 @deepseek-ai/dsh-ssh@0.2.2-rc.5 \
+            @deepseek-ai/dsh-fs-ssh@0.2.2-rc.5 @deepseek-ai/dsh-subprocess-ssh@0.2.2-rc.5 \
+            @deepseek-ai/dsh-sandbox-ssh@0.2.2-rc.5
           cli="$runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
           if [ "$RUNNER_OS" = Windows ]; then cli=$(cygpath -w "$cli"); fi
           echo "S66_RC5=$cli" >> "$GITHUB_ENV"
@@ -400,20 +403,27 @@ jobs:
             }
           }
           JS
+      - name: Run executable certification lanes honestly
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export TMPDIR="$RUNNER_TEMP"; fi
+          node scripts/run-certification.mjs --lane lanes --branch-plan --json > s66-evidence/certification-lanes.json
       - name: Require native Darwin CLI coverage on the shared pair
         if: matrix.platform == 'darwin' && github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
-          export DSH_CERT_DSH_CLI="$S66_RC5"
-          for item in HOST-005:sqlite-wal HOST-019:seatbelt HOST-022:seatbelt PLAT-009:unix-socket PLAT-009:flock PLAT-018:openssh PLAT-018:ssh-sftp; do
-            node scripts/certify-host.mjs --target CT-cli-darwin-rc5 --mode native --case "ACC-${item%:*}" --backend "${item#*:}" --json > "s66-evidence/cli-${item/:/-}.json"
-          done
           node scripts/check-certification.mjs --json > s66-evidence/darwin-cli-check.json
-          node -e 'const v = require("./s66-evidence/darwin-cli-check.json").verdicts.find(v => v.targetId === "CT-cli-darwin-rc5"); if (!v?.certified || v.status !== "PASS" || v.covered !== v.required) throw new Error("Darwin CLI incomplete")'
-      - name: Run executable certification lanes honestly
-        shell: bash
-        run: node scripts/run-certification.mjs --lane lanes --branch-plan --json > s66-evidence/certification-lanes.json
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          const read = file => JSON.parse(readFileSync('s66-evidence/' + file + '.json', 'utf8'))
+          const target = row => row.targetId === 'CT-cli-darwin-rc5'
+          const lane = read('certification-lanes').results.find(target)
+          const verdict = read('darwin-cli-check').verdicts.find(target)
+          if (!lane?.certified || lane.status !== 'PASS' || !verdict?.certified || verdict.covered !== verdict.required) {
+            throw new Error('Darwin CLI incomplete')
+          }
+          JS
       - name: Generate honest capability catalog
         shell: bash
         run: node scripts/check-capabilities.mjs generate --allow-not-run --json > s66-evidence/capability-generate.json
@@ -509,7 +519,14 @@ jobs:
           S66_RESULT: ${{ needs.s66.result }}
         run: |
           test "$S66_RESULT" = success
-          node scripts/ci/verify-s66-evidence.mjs s66-evidence
+          node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate s66-coverage.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s66-coverage
+          path: s66-coverage.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - name: Require exact success for every planned image and version
         env:
           DSH_WINDOWS_CI: ${{ vars.DSH_WINDOWS_CI }}

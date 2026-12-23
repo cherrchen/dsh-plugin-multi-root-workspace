@@ -1,3 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { aggregateSealedEvidence } from '../../scripts/ci/verify-s66-evidence.mjs'
+import { normalizeDualManifest } from '../../scripts/lib/certification.mjs'
+import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import { describe, expect, it } from 'vitest'
 import {
   assessCertificationCoverage,
@@ -99,6 +106,60 @@ const target: CertificationTarget = {
 }
 
 describe('certification records', () => {
+  it('recomputes cross-platform coverage and rejects changed archives and unsupported claims', () => {
+    const root = mkdtempSync(join(tmpdir(), 'shards-'))
+    const dirs = new Map<string, string>()
+    const plan = buildCertificationRequirements()
+    const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+    const row = input()
+    const packages = [row.artifact.name, 'dsh-plugin-multi-root-workspace' as const].map((name, i) => ({
+      name, version: row.artifact.version, tarball: i ? 'alias.tgz' : 'scoped.tgz', sha256: digest(name), bytes: name.length,
+    }))
+    try {
+      let archive = ''
+      for (const platform of ['darwin', 'linux', 'win32'] as const) {
+        const dir = join(root, platform)
+        dirs.set(platform, dir)
+        const runs = join(dir, 'certification/runs')
+        mkdirSync(runs, { recursive: true })
+        const save = (file: string, value: unknown) => writeFileSync(join(dir, file), JSON.stringify(value))
+        const pair = { build: { key: HASH('1'), libDigest: row.build.libDigest, inputDigest: row.build.inputDigest }, packages }
+        save('dual-manifest.json', pair)
+        const records = packages.map(pkg => {
+          writeFileSync(join(dir, pkg.tarball), pkg.name)
+          const runId = randomUUID()
+          const record = createCertificationRecord(input({
+            runId, targetId: 'CT-cli-' + platform + '-rc5',
+            obligations: platform === 'darwin' ? [] : [platform === 'linux' ? 'VOR-06' : 'VOR-07'],
+            caseId: { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform],
+            environment: { ...row.environment, host: 'cli', platform, backend: { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform] },
+            artifact: { ...row.artifact, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256 },
+            archive: { path: `.engineering/certification/runs/${runId}.jsonl`, sha256: digest('{}\n'), bytes: 3 },
+          }))
+          archive = join(runs, runId + '.jsonl')
+          writeFileSync(archive, '{}\n')
+          writeFileSync(join(runs, runId + '.json'), JSON.stringify(record))
+          return record
+        })
+        save('certification/index.json', { schema: 1, records })
+        save('cli-rc5.json', { records })
+        save('certification-check.json', {
+          currentRecords: 2, records: 2,
+          verdicts: assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) }),
+        })
+      }
+      expect(aggregateSealedEvidence(dirs, COMMIT, TREE)).toMatchObject({ records: 6, certified: 0, targets: 19, covered: 15 })
+      writeFileSync(archive, '[]\n')
+      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('archive sha256 mismatch')
+      writeFileSync(archive, '{}\n')
+      const file = join(root, 'linux', 'certification-check.json')
+      const forged = JSON.parse(readFileSync(file, 'utf8'))
+      forged.verdicts[0].certified = true
+      writeFileSync(file, JSON.stringify(forged))
+      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('Invalid shard verdict')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('creates and verifies an immutable sealed record only for an exact identity', () => {
     const record = createCertificationRecord(input())
     expect(record.digest).toMatch(/^[0-9a-f]{64}$/u)

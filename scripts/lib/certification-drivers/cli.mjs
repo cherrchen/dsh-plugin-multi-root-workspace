@@ -2073,45 +2073,47 @@ async function probePackedSftp(context, runtime, env, policy) {
   return checks
 }
 
+async function probePosixSsh(context, runtime, env, policy, events) {
+  const checks = []
+  const peers = await probeSshPeers(context, runtime, env, policy)
+  events.push(event('ssh', 'SSH client and exact peer packages resolve on ' + context.target.platform,
+    JSON.stringify({ ssh: peers.sshVersion, resolved: peers.resolved, missing: peers.missing, mismatched: peers.mismatched }),
+    peers.sshOk && peers.missing.length === 0 && peers.mismatched.length === 0 ? 'pass' : 'fail',
+    JSON.stringify(peers)))
+  if (!peers.sshOk) return { checks, blockedReason: `OpenSSH client is unavailable on this host: ${peers.sshPath ?? 'ssh not found'}` }
+  if (peers.missing.length > 0 || peers.mismatched.length > 0) {
+    return { checks, blockedReason: `SSH peer packages are unavailable or mismatched for ${context.version}: missing=[${peers.missing.join(', ')}] mismatched=[${peers.mismatched.join(', ')}]` }
+  }
+  checks.push(check(
+    context.target.platform + '-ssh-backend-available',
+    'allow',
+    'real OpenSSH client and all four exact SSH peer packages resolve for the target version',
+    'OpenSSH client and 4 exact peers',
+    JSON.stringify({ openSsh: peers.sshVersion, peers: peers.resolved.map(item => `${item.name}@${item.version}`) }),
+    'pass',
+  ))
+  const refusal = await probeSshRefusal(context, peers.sshPath, env, policy)
+  events.push(event('ssh', 'real OpenSSH invocation refuses an unknown peer without filesystem side effects',
+    JSON.stringify({ code: refusal.code, zeroSideEffect: refusal.zeroSideEffect }), refusal.refused && refusal.zeroSideEffect ? 'pass' : 'fail', `${refusal.stdoutTail}\n${refusal.stderrTail}`))
+  checks.push(denyCheck(
+    context.target.platform + '-ssh-peer-refused',
+    'an unresolvable SSH peer is refused with no home/known_hosts side effect',
+    'nonzero exit; isolated home unchanged',
+    JSON.stringify({ refused: refusal.refused, code: refusal.code, zeroSideEffect: refusal.zeroSideEffect }),
+    refusal.refused && refusal.zeroSideEffect,
+    'ssh-peer-refused',
+    refusal.zeroSideEffect,
+  ))
+  return { checks }
+}
+
 async function runPlatformCase(caseId, context, runtime, env, policy, events) {
   const checks = []
   const platform = context.target.platform
   if (caseId === 'ACC-PLAT-018') {
-    const peers = await probeSshPeers(context, runtime, env, policy)
-    events.push(event('ssh', 'SSH client and exact peer packages resolve on darwin',
-      JSON.stringify({ ssh: peers.sshVersion, resolved: peers.resolved, missing: peers.missing, mismatched: peers.mismatched }),
-      peers.sshOk && peers.missing.length === 0 && peers.mismatched.length === 0 ? 'pass' : 'fail',
-      JSON.stringify(peers)))
-    if (!peers.sshOk) return { checks, blockedReason: `OpenSSH client is unavailable on this host: ${peers.sshPath ?? 'ssh not found'}` }
-    if (peers.missing.length > 0 || peers.mismatched.length > 0) {
-      return { checks, blockedReason: `SSH peer packages are unavailable or mismatched for ${context.version}: missing=[${peers.missing.join(', ')}] mismatched=[${peers.mismatched.join(', ')}]` }
-    }
-    checks.push(check(
-      'darwin-ssh-backend-available',
-      'allow',
-      'real OpenSSH client and all four exact SSH peer packages resolve for the target version',
-      'OpenSSH client and 4 exact peers',
-      JSON.stringify({ openSsh: peers.sshVersion, peers: peers.resolved.map(item => `${item.name}@${item.version}`) }),
-      'pass',
-    ))
-    const refusal = await probeSshRefusal(context, peers.sshPath, env, policy)
-    events.push(event('ssh', 'real OpenSSH invocation refuses an unknown peer without filesystem side effects',
-      JSON.stringify({ code: refusal.code, zeroSideEffect: refusal.zeroSideEffect }), refusal.refused && refusal.zeroSideEffect ? 'pass' : 'fail', `${refusal.stdoutTail}\n${refusal.stderrTail}`))
-    checks.push(denyCheck(
-      'darwin-ssh-peer-refused',
-      'an unresolvable SSH peer is refused with no home/known_hosts side effect',
-      'nonzero exit; isolated home unchanged',
-      JSON.stringify({ refused: refusal.refused, code: refusal.code, zeroSideEffect: refusal.zeroSideEffect }),
-      refusal.refused && refusal.zeroSideEffect,
-      'ssh-peer-refused',
-      refusal.zeroSideEffect,
-    ))
-    if (context.backend === 'ssh-sftp') {
-      if (!['/usr/sbin/sshd', '/usr/bin/ssh', '/usr/bin/ssh-keygen'].every(file => existsSync(file))) {
-        return { checks, blockedReason: 'OpenSSH loopback tools unavailable' }
-      }
-      checks.push(...await probePackedSftp(context, runtime, env, policy))
-    }
+    const ssh = await probePosixSsh(context, runtime, env, policy, events)
+    if (ssh.blockedReason) return ssh
+    checks.push(...ssh.checks)
     const seatbelt = await probeDarwinSeatbelt(context, env, policy)
     if (seatbelt.blockedReason !== undefined) return { checks, blockedReason: seatbelt.blockedReason }
     checks.push(denyCheck(
@@ -2397,6 +2399,11 @@ async function runPlatformCase(caseId, context, runtime, env, policy, events) {
 // Host command cases
 // ---------------------------------------------------------------------------
 
+// Serialized JSON escapes Windows separators and substring matches admit siblings.
+export function registryContainsPath(rows, canonicalPath) {
+  return Array.isArray(rows) && rows.some(row => row?.path === canonicalPath)
+}
+
 async function runHost005(context, runtime, env, policy, events) {
   const primaryRoot = context.workspace
   const extraRoot = join(context.scratchRoot, 'host005-extra')
@@ -2430,6 +2437,7 @@ async function runHost005(context, runtime, env, policy, events) {
   const scopeWhileMissing = Array.isArray(obs.scopeWhileMissing) ? obs.scopeWhileMissing : []
   const scopeAfterRestore = Array.isArray(obs.scopeAfterRestore) ? obs.scopeAfterRestore : []
   const scopeAfterRemove = Array.isArray(obs.scopeAfterRemove) ? obs.scopeAfterRemove : []
+  const registryStatusesContain = registryContainsPath(obs.registryStatusesAfterAdd, canonicalExtra)
   const sharedRevalidation = addOk
     && listAfterAdd.includes(canonicalExtra)
     && scopeAfterAdd.includes(canonicalExtra)
@@ -2440,8 +2448,7 @@ async function runHost005(context, runtime, env, policy, events) {
     && obs.remove?.kind === 'success'
     && !String(obs.listAfterRemove?.text ?? '').includes(canonicalExtra)
     && !scopeAfterRemove.includes(canonicalExtra)
-    && obs.registryStatusesAfterAdd !== null
-    && JSON.stringify(obs.registryStatusesAfterAdd).includes(canonicalExtra)
+    && registryStatusesContain
   events.push(event('command', 'CLI command path shares the registry and revalidates every list', JSON.stringify({
     addKind: obs.add?.kind, listAfterAddContains: listAfterAdd.includes(canonicalExtra), missingReported: listMissing.includes('missing'),
     restoredAvailable: !listRestored.includes('missing'), scopeAfterAdd, scopeWhileMissing, scopeAfterRestore,
@@ -2463,7 +2470,7 @@ async function runHost005(context, runtime, env, policy, events) {
       listRemoved: !String(obs.listAfterRemove?.text ?? '').includes(canonicalExtra),
       removedRevoked: !scopeAfterRemove.includes(canonicalExtra),
       registryHasStatuses: obs.registryStatusesAfterAdd !== null,
-      registryStatusesContain: obs.registryStatusesAfterAdd !== null && JSON.stringify(obs.registryStatusesAfterAdd).includes(canonicalExtra),
+      registryStatusesContain,
     }),
     sharedRevalidation ? 'pass' : 'fail',
   ))
@@ -2791,6 +2798,26 @@ export async function runCase(contextInput) {
       blockedReason = result.blockedReason
     } else {
       blockedReason = `case ${caseId} is not implemented by the cli driver`
+    }
+    // Preserve the case outcome independently. An unrelated backend probe
+    // cannot supply a missing allow or denial for the Host case itself.
+    if (!blockedReason && ['CT-cli-darwin-rc5', 'CT-cli-linux-rc5'].includes(target.id)
+      && (backend === 'ssh-sftp' || backend === 'openssh')) {
+      const hostChecks = [...checks, ...extraChecks]
+      if (!hostChecks.some(c => c.kind === 'allow' && c.result === 'pass')
+        || !hostChecks.some(c => c.kind === 'deny' && c.result === 'pass' && c.zeroSideEffect && c.denialCode)) {
+        throw new Error('missing independent Host allow/deny evidence')
+      }
+      if (caseId !== 'ACC-PLAT-018') {
+        const ssh = await probePosixSsh(context, runtime, env, policy, events)
+        blockedReason = ssh.blockedReason
+        extraChecks.push(...ssh.checks.map(c => ({ ...c, id: 'backend-' + c.id })))
+      }
+      if (!blockedReason && backend === 'ssh-sftp') {
+        if (['/usr/sbin/sshd', '/usr/bin/ssh', '/usr/bin/ssh-keygen'].every(file => existsSync(file))) {
+          extraChecks.push(...await probePackedSftp(context, runtime, env, policy))
+        } else blockedReason = 'OpenSSH loopback tools unavailable'
+      }
     }
   } catch (error) {
     const reason = redactText(errorText(error), context.env)

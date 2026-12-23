@@ -9,6 +9,9 @@
  * all 19 exact targets is rejected.
  */
 
+import { assessCertificationCoverage } from '../../packages/distribution/src/internal/certification.ts'
+import { normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
+import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
@@ -1327,6 +1330,69 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
   return { platform: meta.platform, ok: errors.length === 0, errors }
 }
 
+// A report reference alone cannot establish a target. Re-open the immutable
+// files and event archives, then evaluate the frozen requirements once across
+// the three shards. Cross-platform tarball equality is checked by the caller.
+export function aggregateSealedEvidence(directories, sha, tree) {
+  const plan = buildCertificationRequirements()
+  if (plan.errors.length) throw new Error(plan.errors.join('; '))
+  const records = []
+  let artifactManifest
+  const shards = []
+  for (const platform of PLATFORMS) {
+    const dir = directories.get(platform)
+    const pair = normalizeDualManifest(dir, readJson(join(dir, 'dual-manifest.json')))
+    artifactManifest ??= pair
+    for (const { name, tarball } of EXPECTED_PACKAGES) {
+      const reference = artifactManifest.artifacts.find(item => item.name === name)
+      const local = pair.artifacts.find(item => item.name === name)
+      if (reference.tarballSha256 !== local.tarballSha256 || local.tarballSha256 !== sha256File(join(dir, tarball))) {
+        throw new Error(platform + ': different raw tarball for ' + name)
+      }
+    }
+    const shard = readSealedDirectory(join(dir, 'certification'))
+    const report = readJson(join(dir, 'certification-check.json'))
+    const probe = readJson(join(dir, 'cli-rc5.json'))
+    if (!shard.length || shard.length !== report.currentRecords || report.records !== shard.length) {
+      throw new Error(platform + ': missing or stale sealed records')
+    }
+    for (const record of shard) {
+      const entry = pair.artifacts.find(item => item.name === record.artifact.name)
+      if (record.testedCommit !== sha || record.testedTree !== tree || record.environment.platform !== platform
+        || record.artifact.sourceCommit !== sha || record.artifact.sourceTree !== tree
+        || record.build.inputDigest !== pair.inputDigest || record.build.libDigest !== pair.libDigest
+        || entry?.tarballSha256 !== record.artifact.tarballSha256 || entry.bytes !== record.artifact.bytes
+        || entry.version !== record.artifact.version) {
+        throw new Error(platform + ': sealed record identity mismatch ' + record.runId)
+      }
+    }
+    for (const { name } of EXPECTED_PACKAGES) {
+      const id = { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform]
+      if (!shard.some(r => r.status === 'PASS' && r.caseId === id && r.targetId === 'CT-cli-' + platform + '-rc5'
+        && r.artifact.name === name && r.environment.dshVersion === '0.2.2-rc.5' && r.environment.mode === 'native'
+        && probe.records.some(ref => ref.runId === r.runId && ref.digest === r.digest && ref.status === 'PASS'))) {
+        throw new Error(platform + ': missing sealed CLI probe for ' + name)
+      }
+    }
+    const verdicts = assessCertificationCoverage(shard, plan.targets, { ...plan, artifactManifest: pair })
+    for (const v of verdicts) {
+      const claimed = report.verdicts.find(row => row.targetId === v.targetId)
+      if (claimed?.certified !== v.certified || claimed.status !== v.status || claimed.covered !== v.covered
+        || claimed.required !== v.required || v.status === 'FAIL') throw new Error('Invalid shard verdict for ' + v.targetId)
+    }
+    shards.push({ platform, records: shard.length })
+    records.push(...shard)
+  }
+  const verdicts = assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest })
+  if (verdicts.some(v => v.status === 'FAIL')) throw new Error('Conflicting cross-platform certification evidence')
+  return {
+    schema: 1, sha, tree, shards, records: records.length, targets: verdicts.length,
+    certified: verdicts.filter(v => v.certified).length,
+    covered: verdicts.reduce((n, v) => n + v.covered, 0),
+    requirements: plan.requirements.length, verdicts,
+  }
+}
+
 export function verifyS66Evidence(directory, options = {}) {
   const root = resolve(directory)
   if (!existsSync(root)) throw new Error(`evidence directory is missing: ${root}`)
@@ -1393,6 +1459,10 @@ export function verifyS66Evidence(directory, options = {}) {
       }
     }
   }
+  if (!errors.length && options.aggregate) {
+    const summary = aggregateSealedEvidence(seen, sha, tree)
+    writeFileSync(options.aggregate, JSON.stringify(summary, null, 2) + '\n')
+  }
   return { schema: 1, sha, tree, platforms: [...seen.keys()].sort(), results, errors, ok: errors.length === 0 }
 }
 
@@ -1417,7 +1487,8 @@ function main(args) {
   }
   const directory = args[0]
   if (!directory) throw new Error('usage: node scripts/ci/verify-s66-evidence.mjs [--write-meta <dir> <platform>] [<evidence-dir>]')
-  const result = verifyS66Evidence(directory)
+  if (args[1] === '--aggregate' && !args[2]) throw new Error('--aggregate requires an output file')
+  const result = verifyS66Evidence(directory, { aggregate: args[1] === '--aggregate' ? args[2] : undefined })
   console.log(JSON.stringify(result, null, 2))
   if (!result.ok) {
     for (const error of result.errors) console.error(`[ci:s66-evidence] ${error}`)

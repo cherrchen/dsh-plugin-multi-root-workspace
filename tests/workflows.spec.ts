@@ -8,7 +8,7 @@ import { SUPPORTED_DSH_RELEASES } from '../src/compat/dsh-version.ts'
 import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
 import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
 import { planMatrix, nodeForRelease, versionLanePolicy, coverageVersion, refactorLane } from '../scripts/ci/plan.mjs'
-import { artifactName, platformForImage, verifyProductionCases, verifyResults } from '../scripts/ci/gate.mjs'
+import { artifactName, platformForImage, productionCases, verifyProductionCases, verifyResults } from '../scripts/ci/gate.mjs'
 import { REQUIRED_COMMANDS } from '../scripts/ci/platform-lanes.mjs'
 import { atomicWriteJson } from '../scripts/lib/test-evidence.mjs'
 import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
@@ -31,11 +31,13 @@ describe('CI workflow gates', () => {
   })
 
   it('requires the complete production composition suite on each refactor image', () => {
-    const cases = Array.from({ length: 6 }, (_, i) => ({
-      file: 'tests/integration/production-composition.integration.spec.ts', name: String(i), state: 'passed',
+    expect(productionCases).toHaveLength(7)
+    const cases = productionCases.map((name: string) => ({
+      file: 'tests/integration/production-composition.integration.spec.ts', name, state: 'passed',
     }))
     verifyProductionCases('image', cases)
     expect(() => verifyProductionCases('image', cases.slice(1))).toThrow('production composition')
+    expect(() => verifyProductionCases('image', cases.map(item => item.name.includes('OPS') ? { ...item, name: 'unrelated' } : item))).toThrow('production composition')
     cases[0]!.state = 'skipped'
     expect(() => verifyProductionCases('image', cases)).toThrow('production composition')
   })

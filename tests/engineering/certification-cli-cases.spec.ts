@@ -17,6 +17,7 @@ import {
   preflight,
   probeSshRefusal,
   readTarballFilesSync,
+  registryContainsPath,
   runCase,
   runInspect,
   runtimeEntryFor,
@@ -394,6 +395,14 @@ describe('CLI command output evaluator', () => {
 })
 
 describe('CLI installed probe resolution and ssh probe', () => {
+  it('compares canonical Registry paths directly across Windows and POSIX', () => {
+    for (const path of [String.raw`C:\Users\runner\workspace`, '/tmp/workspace']) {
+      expect(registryContainsPath([{ path }], path)).toBe(true)
+      expect(registryContainsPath([{ path: path + '-other' }], path)).toBe(false)
+      expect(registryContainsPath(null, path)).toBe(false)
+    }
+  })
+
   it('resolves installed plugin peer imports from the exact runtime in inspect probes', async () => {
     const root = scratch()
     const runtimeDir = join(root, 'runtime')
