@@ -1,7 +1,7 @@
 /** Structural client seams: older hosts have namespace forms and no UserTextRule registry. */
 import type { Context } from '@deepseek-ai/cordis'
 export interface SkillsForm {
-  getSnapshot(): { value?: { enabled?: boolean } | undefined; status: string; writable: boolean; revision?: number | undefined }
+  getSnapshot(): { value?: { enabled?: boolean; preferEnhanced?: boolean } | undefined; status: string; writable: boolean; revision?: number | undefined }
   subscribe(listener: () => void): () => void
   mutate(ops: readonly { op: 'set'; path: string[]; value: boolean }[], revision?: number): Promise<boolean>
 }

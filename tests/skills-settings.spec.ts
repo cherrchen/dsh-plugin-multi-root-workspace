@@ -91,6 +91,13 @@ describe('live Host Skills settings', () => {
       expect(service.enabled).toBe(false); expect(service.generation).toBeGreaterThan(generation)
       await instance.settings.mutate('multi-root-skills' as never, [{ op: 'set', path: ['enabled'], value: true }])
       expect(service.enabled).toBe(true)
+      expect(service.desiredMode).toBe('native')
+      for (const preferEnhanced of [true, false]) {
+        const revision = instance.settings.describe().find(row => row.ns === 'multi-root-skills')!.revision
+        await instance.settings.mutate('multi-root-skills' as never, [{ op: 'set', path: ['preferEnhanced'], value: preferEnhanced }], revision)
+        expect(service.desiredMode).toBe(preferEnhanced ? 'enhanced' : 'native')
+        expect(service.enabled).toBe(true)
+      }
       const patch = readFileSync(profile.patchPath, 'utf8')
       expect(patch).toContain('multi-root-skills'); expect(patch).not.toContain('multi-root-registry')
     } finally { await instance?.fiber.dispose(); await stack.dispose() }

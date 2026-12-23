@@ -76,6 +76,28 @@ describe('namespaced Web Skills', () => {
     expect(calls).toEqual([])
   })
 
+  it('saves only the desired mode with CAS and never advertises activation', async () => {
+    const writes: unknown[] = []
+    let snapshot = { value: { enabled: false, preferEnhanced: false }, status: 'ready', writable: true, revision: 7 }
+    const form = { getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async (...args: unknown[]) => { writes.push(args); return writes.length === 1 } }
+    const view = render(<SkillsSettingsCard form={form} t={t} />)
+    const select = screen.getByRole('combobox', { name: 'lifecycle.desiredMode' }) as HTMLSelectElement
+    expect(select.value).toBe('native')
+    fireEvent.change(select, { target: { value: 'enhanced' } })
+    await waitFor(() => expect(select.disabled).toBe(false))
+    snapshot = { ...snapshot, value: { enabled: false, preferEnhanced: true }, revision: 8 }
+    view.rerender(<SkillsSettingsCard form={form} t={t} />)
+    expect(select.value).toBe('enhanced')
+    expect(select.closest('[data-multi-root-mode]')?.getAttribute('data-multi-root-mode')).toBe('native')
+    fireEvent.change(select, { target: { value: 'native' } })
+    await screen.findByRole('alert')
+    expect(select.value).toBe('enhanced')
+    expect(writes).toEqual([[[{ op: 'set', path: ['preferEnhanced'], value: true }], 7], [[{ op: 'set', path: ['preferEnhanced'], value: false }], 8]])
+    snapshot = { ...snapshot, writable: false }
+    view.rerender(<SkillsSettingsCard form={form} t={t} />)
+    expect(select.disabled).toBe(true)
+  })
+
   it('renders an accessible global toggle and writes only enabled with its revision fence', async () => {
     const writes: unknown[] = []
     const form = { getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async (...args: unknown[]) => { writes.push(args); return true } }

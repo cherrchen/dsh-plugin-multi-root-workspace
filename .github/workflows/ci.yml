@@ -346,6 +346,32 @@ jobs:
           node scripts/smoke-packed-dual-behavior.mjs --json > s66-evidence/packed-dual-behavior.json
           node scripts/verify-packed-lifecycle.mjs --json > s66-evidence/packed-lifecycle.json
           node scripts/run-certification.mjs --lane artifact --json > s66-evidence/certification-report.json
+      - name: Exercise both packed names on an isolated rc.5 CLI
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(mktemp -d)
+          npm install --prefix "$runtime" --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.2-rc.5
+          export DSH_CERT_DSH_CLI="$runtime/node_modules/@deepseek-ai/dsh"
+          case "${{ matrix.platform }}" in
+            darwin) probe=ACC-PLAT-010 backend=seatbelt ;;
+            linux) probe=ACC-PLAT-001 backend=bwrap ;;
+            win32) probe=ACC-PLAT-004 backend=windows-acl
+                   export DSH_CERT_DSH_CLI="$(cygpath -w "$DSH_CERT_DSH_CLI")" ;;
+          esac
+          node scripts/certify-host.mjs --target "CT-cli-${{ matrix.platform }}-rc5" \
+            --case "$probe" --backend "$backend" --mode native --json > s66-evidence/cli-rc5.json
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { CERTIFICATION_ARTIFACTS } from './packages/distribution/src/internal/certification.ts'
+          const report = JSON.parse(readFileSync('s66-evidence/cli-rc5.json', 'utf8'))
+          for (const name of CERTIFICATION_ARTIFACTS) {
+            if (!report.records.some(r => r.artifactName === name && r.status === 'PASS' && r.runId)) {
+              throw new Error(`Missing sealed rc.5 probe for ${name}: ${report.reasons.join(', ')}`)
+            }
+          }
+          JS
       - name: Run executable certification lanes honestly
         shell: bash
         run: node scripts/run-certification.mjs --lane lanes --json > s66-evidence/certification-lanes.json
@@ -374,6 +400,9 @@ jobs:
           cp "$dir/scoped.tgz" "$dir/alias.tgz" s66-evidence/
           if [ -f .engineering/certification/capability-registry.json ]; then
             cp .engineering/certification/capability-registry.json s66-evidence/capability-registry.json
+          fi
+          if [ -f .engineering/certification/index.json ]; then
+            cp -R .engineering/certification s66-evidence/certification
           fi
           node scripts/ci/verify-s66-evidence.mjs --write-meta s66-evidence '${{ matrix.platform }}'
       - if: always() && runner.os == 'Windows'

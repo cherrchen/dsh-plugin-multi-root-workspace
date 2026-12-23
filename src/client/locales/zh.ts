@@ -689,7 +689,7 @@ export const zh = {
   'preview.folder': '文件夹',
   'lifecycle.desiredMode': '期望模式',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': '当前 Host 仅提供 Native 激活；此构建未提供 Enhanced 入口。',
+  'lifecycle.modeNativeOnly': '当前生效的是 Native。此版本仅保存偏好，重启也不会启用 Enhanced。',
   'lifecycle.restartGuidance': '更改模式需要重启。',
 } satisfies Record<string, string>
 

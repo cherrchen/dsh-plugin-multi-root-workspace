@@ -23,6 +23,7 @@ import type { RootsView } from '@dsh-plugin-multi-root-workspace/application/vie
 import type {} from '../compat.ts'
 import type {} from '../registry.ts'
 import type {} from '../scope.ts'
+import type {} from '../skills.ts'
 import { MultiRootFileSystem } from '../fs.ts'
 import { MultiRootSandboxProvider } from '../sandbox.ts'
 import { productionWorktreeSettings, publishWorktreeFeatureGate } from '../compat/worktree-settings.ts'
@@ -138,9 +139,21 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
   const authority = createRootAuthorityFacade(root)
   const authorityConnectedNow = (): boolean => root.get('multiRootRegistry')?.available === true
     && rootScopeAuthorityAvailable(root)
+  const settingsState = (): SettingsState => createInitialSettings({
+    desiredMode: root.get('multiRootSkills')?.desiredMode ?? 'native',
+    effectiveMode: 'native',
+    values: {
+      opsCompatibility: false,
+      autoReview: false,
+      worktreeSuggestions: false,
+      remoteEnvironments: false,
+      remoteRiskConfirmed: false,
+    },
+  })
   const managedResult = createManagedHost({
     profile: identity.profile,
     hostKind: 'web',
+    bridge: { settingsState },
     mode: 'native',
     providers: { fs: providers.fs, sandbox: providers.sandbox },
     artifact: identity.artifact,
@@ -157,17 +170,6 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
   const managedHost = managedResult.value
   const sharedOps = getSharedOpsFeature(root)
   const sharedContext = getSharedContextFeature(root)
-  const settingsState: SettingsState = createInitialSettings({
-    desiredMode: 'native',
-    effectiveMode: 'native',
-    values: {
-      opsCompatibility: false,
-      autoReview: false,
-      worktreeSuggestions: false,
-      remoteEnvironments: false,
-      remoteRiskConfirmed: false,
-    },
-  })
   let hooks: AutoReviewHooks = {}
   let hookToken = 0
   const reviewLoader: ReviewLoaderPort = {
@@ -193,7 +195,7 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
     host: managedHost,
     sessions: () => rootHostSessions(root),
     rootsView: async context => await rootRootsView(root, context),
-    settings: () => settingsState,
+    settings: settingsState,
     ...(release === undefined ? {} : { release }),
     context: { prebuilt: sharedContext.feature },
     ops: { prebuilt: sharedOps.feature },

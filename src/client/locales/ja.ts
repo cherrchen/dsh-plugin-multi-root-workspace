@@ -690,6 +690,6 @@ export const ja = {
   'preview.folder': 'フォルダー',
   'lifecycle.desiredMode': '希望モード',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'この Host は Native 有効化のみを公開しています。このビルドに Enhanced の入口はありません。',
+  'lifecycle.modeNativeOnly': '現在は Native です。このバージョンでは設定の保存のみ可能で、再起動しても Enhanced は有効になりません。',
   'lifecycle.restartGuidance': 'モードの変更には再起動が必要です。',
 } satisfies Record<Key, string>

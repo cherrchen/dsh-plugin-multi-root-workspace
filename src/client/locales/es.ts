@@ -690,6 +690,6 @@ export const es = {
   'preview.folder': 'Carpeta',
   'lifecycle.desiredMode': 'Modo deseado',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Este Host solo expone la activación Native; Enhanced no tiene entrada en esta compilación.',
+  'lifecycle.modeNativeOnly': 'Native está activo. Esta versión solo guarda la preferencia. Reiniciar no activa Enhanced.',
   'lifecycle.restartGuidance': 'Cambiar el modo requiere reiniciar.',
 } satisfies Record<Key, string>

@@ -303,6 +303,11 @@ function installTuiSettingsSection(ctx: Context): void {
           label: 'Additional-root Skills',
           descriptions: { zh: '附加根 Skills' },
           kind: 'boolean',
+        }, {
+          path: ['preferEnhanced'],
+          label: 'Prefer Enhanced (preference only, Native remains active)',
+          descriptions: { zh: '期望使用 Enhanced（仅保存偏好，当前仍为 Native）' },
+          kind: 'boolean',
         }],
       })
     } catch (error) {

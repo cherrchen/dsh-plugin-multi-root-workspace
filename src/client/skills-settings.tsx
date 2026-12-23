@@ -238,20 +238,32 @@ function EnabledSshManagementSetting({ client, revision, takeEnableRequest, t }:
   </>
 }
 
-/**
- * Read-only activation truth for the production Host: this build exposes only
- * Native activation; Enhanced has no entry and a future mode change requires
- * a restart. Keep this declaration in the same card as the plugin switches so
- * the UI never promises an activation path the Host cannot perform.
- */
-function LifecycleModeDeclaration({ t }: { t: Translate }) {
-  const lifecycle = { desiredMode: 'native' as const, enhancedAvailable: false }
+/** The form owns Desired. Only verified boot may change the effective marker. */
+function LifecycleModeSetting({ form, t }: { form: SkillsForm; t: Translate }) {
+  const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot())
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const desiredMode = snapshot.value?.preferEnhanced === true ? 'enhanced' : 'native'
   return (
-    <div className="mrfw-skillsSettings mrfw-lifecycleMode" data-multi-root-mode={lifecycle.desiredMode}>
+    <div className="mrfw-skillsSettings mrfw-lifecycleMode" data-multi-root-mode="native">
       <div className="mrfw-skillsSettingsText">
-        <div className="mrfw-skillsSettingsTitle">{t('lifecycle.desiredMode')}: {t('lifecycle.modeNative')}</div>
-        <div className="mrfw-skillsSettingsDescription">{t('lifecycle.modeNativeOnly')} {t('lifecycle.restartGuidance')}</div>
+        <div className="mrfw-skillsSettingsTitle">{t('lifecycle.desiredMode')}</div>
+        <div className="mrfw-skillsSettingsDescription">{t('lifecycle.modeNativeOnly')}</div>
+        {failed && <div role="alert">{t('skills.settingsFailed')}</div>}
       </div>
+      <select aria-label={t('lifecycle.desiredMode')} value={desiredMode}
+        disabled={busy || snapshot.status !== 'ready' || !snapshot.writable || snapshot.revision === undefined}
+        onChange={event => {
+          const value = event.currentTarget.value === 'enhanced'
+          setBusy(true)
+          setFailed(false)
+          void form.mutate([{ op: 'set', path: ['preferEnhanced'], value }], snapshot.revision)
+            .then(ok => setFailed(!ok), () => setFailed(true))
+            .finally(() => setBusy(false))
+        }}>
+        <option value="native">{t('lifecycle.modeNative')}</option>
+        <option value="enhanced">Enhanced</option>
+      </select>
     </div>
   )
 }
@@ -261,6 +273,7 @@ interface SkillsCardProps { form: SkillsForm; worktreeForm?: SkillsForm | undefi
 /** The plugin-detail card: root Skills and worktree suggestions, one cell. */
 export function SkillsSettingsCard({ form, worktreeForm, t }: SkillsCardProps) {
   return <>
+    <LifecycleModeSetting form={form} t={t} />
     <SettingSwitchRow form={form} title={t('skills.globalEnable')} hint={t('skills.globalHint')} failureText="skills.settingsFailed" t={t} />
     {worktreeForm === undefined ? null : <WorktreeSwitchRow form={worktreeForm} t={t} />}
   </>
@@ -293,7 +306,6 @@ export function BundleSettingsCard({ form, worktreeForm, autoReviewForm, opsForm
     {autoReviewForm !== undefined ? <AutoReviewSettingsCard form={autoReviewForm} t={t} /> : null}
     {opsForm !== undefined ? <OpsCompatibilitySettingsCard form={opsForm} t={t} /> : null}
     {remoteForm !== undefined ? <RemoteSwitchRow form={remoteForm} t={t} onEnabled={() => setEnableRequest(value => value + 1)} /> : null}
-    <LifecycleModeDeclaration t={t} />
   </>
 }
 

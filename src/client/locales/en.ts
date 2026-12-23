@@ -690,6 +690,6 @@ export const en = {
   'preview.folder': 'Folder',
   'lifecycle.desiredMode': 'Desired Mode',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'This Host exposes Native activation only; Enhanced has no entry in this build.',
+  'lifecycle.modeNativeOnly': 'Native is active. This build saves your preference. Restarting cannot activate Enhanced.',
   'lifecycle.restartGuidance': 'A mode change requires a restart.',
 } satisfies Record<Key, string>

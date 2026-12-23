@@ -690,6 +690,6 @@ export const fr = {
   'preview.folder': 'Dossier',
   'lifecycle.desiredMode': 'Mode souhaité',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Cet Host n’expose que l’activation Native ; Enhanced n’a pas d’entrée dans cette version.',
+  'lifecycle.modeNativeOnly': 'Native est actif. Cette version enregistre uniquement la préférence. Un redémarrage n’active pas Enhanced.',
   'lifecycle.restartGuidance': 'Changer de mode nécessite un redémarrage.',
 } satisfies Record<Key, string>

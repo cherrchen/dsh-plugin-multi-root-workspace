@@ -41,6 +41,8 @@ date: 2026-12-22
 
 ## 数据流与生命周期
 
+**手动 CI 专项。** 手动调度 CI 时，三平台 `s66` 在隔离目录安装精确 DSH 0.2.2-rc.5，分别执行 Darwin Seatbelt（ACC-PLAT-010）、Linux bwrap（ACC-PLAT-001）、Windows ACL（ACC-PLAT-004）。每个平台的两种包名均须有封存 PASS，单项结果写入 `cli-rc5.json`。证据包随附存在的认证索引和逐例归档。单项成功不代表整个目标通过。
+
 **要求与执行。** `buildCertificationRequirements` 从冻结矩阵、`scripts/acceptance/certification.json`、`scripts/acceptance/stage-6.json` 与验收用例生成确定性要求槽位。`runCertifyHost` 校验目标、当前 commit/tree（dirty 即拒绝）、当前双制品 manifest 中两个制品的 tarball SHA-256/字节数/source commit/tree、精确 DSH 运行时、驱动导出（`HOST`、`SUPPORTED_CASES`、`preflight`、`runCase`）与要求覆盖。每个用例在隔离短路径 staging 中安装真实 packed 制品并执行真实探测，得到 allow/deny/zeroSideEffect 等检查项后经 `persistCertificationRecord` 逐例封存到 `.engineering/certification/`；覆盖按当前封存记录与要求槽位重新计算。
 
 **车道与状态。** `scripts/run-certification.mjs` 的 `artifact` 模式只运行双制品静态/一致性检查；`status` 输出当前覆盖与阻塞；`lanes` 按 `lanes.json` 依次运行 19 个精确目标车道并汇总。缺少真实前置条件的车道返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，无替代品；TUI 记录始终标记 `SOURCE_MAPPING_UNVERIFIED`。

@@ -16,8 +16,8 @@ import { installSkillsSettings } from './compat/skills-settings.ts'
 import { configValue, volatileField } from './compat/skills.ts'
 import { createProductionSkillsFeature, type ProductionSkillsFeature } from './production/skills-feature.ts'
 
-export interface Config { readonly enabled?: boolean }
-export const Config = z.object({ enabled: volatileField(z.boolean().default(true)) })
+export interface Config { readonly enabled?: boolean; readonly preferEnhanced?: boolean }
+export const Config = z.object({ enabled: volatileField(z.boolean().default(true)), preferEnhanced: volatileField(z.boolean().default(false)) })
 
 declare module '@deepseek-ai/cordis' {
   interface Context { multiRootSkills: MultiRootSkills }
@@ -30,6 +30,8 @@ export class MultiRootSkills extends Service {
   static inject = ['multiRootCompat', 'multiRootProviders', 'multiRootRegistry', 'multiRootScope']
   constructor(ctx: Context, private readonly settingsConfig: Config = {}) { super(ctx, 'multiRootSkills') }
   private settingsRead: (() => unknown) | undefined
+  private preferEnhanced: () => boolean = () => false
+  get desiredMode(): 'native' | 'enhanced' { return this.preferEnhanced() ? 'enhanced' : 'native' }
   private revision = 0
   private catalog: AdditionalSkillCatalog | undefined
   private production: ProductionSkillsFeature | undefined
@@ -95,8 +97,9 @@ export class MultiRootSkills extends Service {
       })
       owner.production = production
       yield () => { if (owner.production === production) owner.production = undefined; production.dispose() }
-      const settings = installSkillsSettings(ctx, () => owner.settingsConfig.enabled, () => owner.invalidate())
+      const settings = installSkillsSettings(ctx, owner.settingsConfig, () => owner.invalidate())
       owner.settingsRead = settings.read
+      owner.preferEnhanced = settings.preferEnhanced
       yield settings.fiber.dispose
       yield ctx.multiRootRegistry.onChange(() => owner.invalidate())
       yield ctx.multiRootScope.subscribe(() => owner.invalidate())

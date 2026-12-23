@@ -690,6 +690,6 @@ export const de = {
   'preview.folder': 'Ordner',
   'lifecycle.desiredMode': 'Gewünschter Modus',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Dieser Host bietet nur Native-Aktivierung; Enhanced hat in diesem Build keinen Eintrag.',
+  'lifecycle.modeNativeOnly': 'Native ist aktiv. Diese Version speichert nur die Auswahl. Auch ein Neustart aktiviert Enhanced nicht.',
   'lifecycle.restartGuidance': 'Ein Moduswechsel erfordert einen Neustart.',
 } satisfies Record<Key, string>
