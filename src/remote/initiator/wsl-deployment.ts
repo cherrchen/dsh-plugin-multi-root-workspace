@@ -7,7 +7,8 @@
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { findPackageJSON } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { isWslUserDistribution, wslExecutable } from './wsl.ts'
 import { probeWslRuntime, supportsWslNode, type WslRuntimeFacts } from './wsl-runtime.ts'
@@ -69,8 +70,15 @@ function validateFacts(facts: WslRuntimeFacts): void {
 }
 
 function packageRoot(): string {
-  const require = createRequire(import.meta.url)
-  return dirname(require.resolve('@dsh-electron/dsh-plugin-multi-root-workspace/package.json'))
+  // A name-based lookup from an alias can silently select a neighbouring
+  // scoped installation. Only accept the manifest owning this exact module.
+  const file = fileURLToPath(import.meta.url)
+  const manifest = findPackageJSON(import.meta.url)
+  if (manifest !== undefined) {
+    const root = dirname(manifest)
+    if (dirname(file) === join(root, 'lib') || dirname(file) === join(root, 'src', 'remote', 'initiator')) return root
+  }
+  throw new WslDeploymentError('wsl-deployment-unavailable', 'the WSL Bridge package root is unavailable')
 }
 
 function readPackagedFile(...parts: readonly string[]): string {

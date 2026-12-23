@@ -2158,6 +2158,25 @@ async function sendTuiCommand(session, command, { waitMs = 2500 } = {}) {
   return delta
 }
 
+async function requestTuiExit(session, timeoutMs) {
+  const exited = item => item.exited || item.exitStatus !== undefined
+  if (exited(session)) return false
+  session.write('/exit')
+  await new Promise(resolveWait => setTimeout(resolveWait, 120))
+  const offset = session.transcript.length
+  session.write('\r')
+  const deadline = Date.now() + timeoutMs
+  if (process.platform === 'win32') {
+    // ConPTY can leave a cooked console read pending after the application
+    // restores the normal screen. Only finish the line after leaving the UI.
+    await session.waitFor(item => exited(item) || item.transcript.slice(offset).includes('\x1b[?1049l'), timeoutMs)
+    if (!exited(session) && session.transcript.slice(offset).includes('\x1b[?1049l')) {
+      if (!await session.waitFor(exited, 750)) session.write('\r')
+    }
+  }
+  return session.waitFor(exited, Math.max(0, deadline - Date.now()))
+}
+
 async function runTuiProbeSession({
   python3, bridgePath, entry, cwd, env, commands = [], observer = 'dsh-tui-pty', policy,
 }) {
@@ -2182,10 +2201,7 @@ async function runTuiProbeSession({
     if (!session.exited && session.exitStatus === undefined) {
       session.write('\x1b')
       await new Promise(resolveWait => setTimeout(resolveWait, 120))
-      session.write('/exit')
-      await new Promise(resolveWait => setTimeout(resolveWait, 120))
-      session.write('\r')
-      await session.waitFor(item => item.exited || item.exitStatus !== undefined, Math.min(policy.timeoutMs, 15_000))
+      await requestTuiExit(session, Math.min(policy.timeoutMs, 15_000))
     }
     const stopped = await session.stop(policy.cleanupGraceMs)
     return {
@@ -2383,7 +2399,14 @@ export async function runCase(context = {}) {
   mkdirSync(isolatedDshBin, { recursive: true })
   if (!ownsScratch) createdPaths.push(isolatedDshBin)
   try {
-    symlinkSync(runtime.dshCliPath, join(isolatedDshBin, 'dsh'))
+    if (process.platform === 'win32') {
+      // The TUI invokes dsh through cmd.exe, which only searches PATHEXT.
+      if (!/\.[cm]?js$/iu.test(runtime.dshCliPath) || /["%\r\n]/u.test(process.execPath + runtime.dshCliPath)) {
+        throw new Error('expected an exact Node CLI path safe for cmd.exe')
+      }
+      writeFileSync(join(isolatedDshBin, 'dsh.cmd'),
+        `@setlocal DisableDelayedExpansion\r\n@"${process.execPath}" "${runtime.dshCliPath}" %*\r\n@exit /b %errorlevel%\r\n`)
+    } else symlinkSync(runtime.dshCliPath, join(isolatedDshBin, 'dsh'))
   } catch (error) {
     const reason = `cannot expose the exact DSH CLI to the TUI launcher: ${error instanceof Error ? error.message : String(error)}`
     addEvent('tui-driver', 'preflight', 'exact DSH CLI is exposed on the isolated TUI PATH', reason, 'blocked')
@@ -3049,13 +3072,10 @@ export async function runCase(context = {}) {
     )
     checks.push(absenceDeny)
 
-    mainSession.write('/exit')
-    await new Promise(resolveWait => setTimeout(resolveWait, 120))
-    mainSession.write('\r')
-    const exitedGracefully = await mainSession.waitFor(item => item.exited || item.exitStatus !== undefined, Math.min(policy.timeoutMs, 15_000))
+    const exitedGracefully = await requestTuiExit(mainSession, Math.min(policy.timeoutMs, 15_000))
     const stoppedMain = await mainSession.stop(policy.cleanupGraceMs)
     const mainExitOk = exitedGracefully && stoppedMain.survivors.length === 0
-      && (mainSession.exitStatus === 0 || mainSession.closeCode === 0)
+      && mainSession.exitStatus === 0
     checks.push(check(
       'tui-cleanup-exit',
       'sequence',

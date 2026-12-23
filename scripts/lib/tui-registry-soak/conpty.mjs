@@ -6,7 +6,7 @@ if (process.platform !== 'win32') throw new Error('ConPTY requires Windows')
 const require = createRequire(import.meta.url)
 const pty = createRequire(require.resolve('@deepseek-ai/dsh-subprocess-local'))('node-pty')
 const terminal = pty.spawn(process.argv[2], process.argv.slice(3), {
-  cwd: process.cwd(), env: process.env, cols: 140, rows: 36, useConpty: true, name: 'xterm-256color',
+  cwd: process.cwd(), env: process.env, cols: 140, rows: 36, useConpty: true, useConptyDll: true, name: 'xterm-256color',
 })
 const send = row => process.stdout.write(JSON.stringify(row) + '\n')
 send({ pid: terminal.pid })

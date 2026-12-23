@@ -944,6 +944,10 @@ function seatbeltProfile(fixture) {
   return `(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null") ${allow})`
 }
 
+export function fullLandlockProbe(module, launcher, timeoutMs = 10_000) {
+  try { return module.probe(launcher, { timeoutMs }) === 'full' } catch { return false }
+}
+
 function landlockModule(context, runtimeEntry) {
   try {
     registerInstalledResolution(dirname(runtimeEntry.cli), runtimeEntry.cli)
@@ -990,9 +994,7 @@ async function runPosixWriteProbe(context, runtimeEntry, platform, fixture, opti
       return { unavailable: true, reason: 'the Landlock launcher module is unavailable from the exact DSH runtime' }
     }
     const launcher = module.launcherPath()
-    let usable = false
-    try { usable = module.probe(launcher, { timeoutMs: options.timeoutMs ?? 10_000 }) === 'full' } catch { usable = false }
-    if (!usable) return { unavailable: true, reason: 'the Landlock launcher probe failed on this Linux kernel/host' }
+    if (!fullLandlockProbe(module, launcher, options.timeoutMs)) return { unavailable: true, reason: 'the Landlock launcher probe failed on this Linux kernel/host' }
     const grant = module.grantArgs({ readOnly: ['/'], readWrite: ['/dev/null', fixture.workspace, fixture.writable] })
     const ran = await runConfinementProbe(context, launcher, [...grant, '--'], fixture, options)
     if (ran.probe === undefined) {
@@ -1716,7 +1718,8 @@ async function handlePlatform002(state) {
     const snapshotBefore = pathSnapshot(dir)
     let contended
     try {
-      await installed.registry.RegistryAuthorityLease.acquire(leasePath)
+      const unexpected = await installed.index.RegistryAuthorityLease.acquire(leasePath)
+      await unexpected.release()
       contended = false
     } catch (error) {
       contended = error?.code === 'registry-contended' || error?.name === 'RegistryLeaseContendedError'
@@ -1817,7 +1820,8 @@ async function handlePlatform006(state) {
     const snapshotBefore = pathSnapshot(store.dir)
     let contended = false
     try {
-      await installed.registry.RegistryAuthorityLease.acquire(leasePath)
+      const unexpected = await installed.index.RegistryAuthorityLease.acquire(leasePath)
+      await unexpected.release()
     } catch (error) {
       contended = error?.code === 'registry-contended' || error?.name === 'RegistryLeaseContendedError'
     }
@@ -1972,18 +1976,17 @@ async function handlePlatform011(state) {
   let subtractable = false
   if (module !== undefined) {
     const launcher = module.launcherPath()
-    let usable = false
-    try { usable = module.probe(launcher, { timeoutMs: 10_000 }) === true } catch { usable = false }
-    if (usable) {
+    if (fullLandlockProbe(module, launcher)) {
       const grant = module.grantArgs({ readOnly: ['/'], readWrite: ['/dev/null', parentFixture.workspace] })
       const script = `const fs=require('node:fs');try{fs.writeFileSync(${JSON.stringify(join(childReadOnly, 'inherited.txt'))},'landlock\\n');process.stdout.write('CERT_SUBTRACT allowed\\n')}catch(e){process.stdout.write('CERT_SUBTRACT denied\\n')}`
       const ran = await runBounded(launcher, [...grant, '--', process.execPath, '-e', script], { cwd: parentFixture.workspace, env: context.env ?? process.env, timeoutMs: 20_000 })
-      subtractable = ran.stdout.includes('CERT_SUBTRACT allowed')
+      subtractable = ran.code === 0 && ran.stdout.includes('CERT_SUBTRACT allowed')
+        && readFileSync(join(childReadOnly, 'inherited.txt'), 'utf8') === 'landlock\n'
     }
   }
   checkResult(checks, 'linux-landlock-cannot-subtract', 'state',
     'Landlock cannot subtract a denied child from a granted parent and the driver reports this boundary honestly',
-    'recursive grant observed or launcher unavailable', String(subtableLabel(subtractable)), subtractable === true)
+    'recursive grant observed', String(subtableLabel(subtractable)), subtractable === true)
   const combinedDeny = bWrapEval.deny && landlockEval.deny && bWrapEval.zeroSideEffect && landlockEval.zeroSideEffect
   checkResult(checks, 'linux-capability-fail-closed-deny', 'deny',
     'both lanes deny writes outside their grants with fixed denial code and no side effects',
@@ -2285,8 +2288,8 @@ function windowsRunnerPaths(obs, _context) {
   }
 }
 
-function leaseHolderScript(leasePath, packageDir) {
-  return `import { pathToFileURL } from 'node:url'; process.umask(0o077); const reg = await import(pathToFileURL(${JSON.stringify(join(packageDir, 'lib/registry.js'))}).href); const lease = await reg.RegistryAuthorityLease.acquire(${JSON.stringify(leasePath)}); process.stdout.write('LEASE_HELD\\n'); const timer = setInterval(() => {}, 1000); const stop = async () => { clearInterval(timer); try { await lease.release() } catch {} process.exit(0) }; process.on('SIGTERM', stop); process.on('SIGINT', stop); setTimeout(stop, 30_000);`
+export function leaseHolderScript(leasePath, packageDir) {
+  return `import { pathToFileURL } from 'node:url'; process.umask(0o077); const reg = await import(pathToFileURL(${JSON.stringify(join(packageDir, 'lib/index.js'))}).href); const lease = await reg.RegistryAuthorityLease.acquire(${JSON.stringify(leasePath)}); process.stdout.write('LEASE_HELD\\n'); const timer = setInterval(() => {}, 1000); const stop = async () => { clearInterval(timer); try { await lease.release() } catch {} process.exit(0) }; process.on('SIGTERM', stop); process.on('SIGINT', stop); setTimeout(stop, 30_000);`
 }
 
 async function ensureLoaderFile(state) {

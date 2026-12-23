@@ -76,7 +76,7 @@ date: 2026-12-22
 
 ### 重构分支手动取证
 
-手动 CI 对三平台 CLI 逐一复算双包覆盖。Windows 只在 GitHub 托管的临时 runner 上准备 WSL2 和只读 SFTP 样本。原生 OpenSSH 与已安装 Bridge 分别读取、尝试删除并重读校验；Bridge 还必须拒绝过期绑定。缺少后端或没有实际拒绝证据时不得通过。
+手动 CI 对三平台 CLI 逐一复算双包覆盖。Windows 只在 GitHub 托管的临时 runner 上准备 WSL2 和只读 SFTP 样本。正式包和别名包都从当前模块所属的安装目录读取 Bridge 启动脚本与部署文件，禁止从相邻包回退加载。原生 OpenSSH 与已安装 Bridge 分别读取、尝试删除并重读校验；Bridge 还必须拒绝过期绑定。缺少后端或没有实际拒绝证据时不得通过。
 
 重构分支的独立任务从冻结需求读取 Linux、Windows Web 和 TUI 的 Native 用例，使用同一候选双包、rc.5 CLI、Chromium 与摘要固定的 TUI 发布包。Windows 通过 ConPTY 运行 TUI，在同一临时虚拟机上按包摘要关联 B9 安装前的启动拒绝和安装后的受限写入。Linux 取证目录在 /tmp 以外，避免被 bwrap 隐藏或被 Landlock 临时写权限覆盖。Web 先验证无会话界面，再创建会话验证授权。任务保存逐例结果与封存记录，BLOCKED 不计覆盖，FAIL 阻止 gate。独立任务的结果需另行合并复算，不改变 TUI 源码映射、Enhanced 激活及正式认证条件。
 

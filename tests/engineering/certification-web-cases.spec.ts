@@ -20,6 +20,8 @@ import {
   evaluatePlatformProbe,
   extractClientDictionaries,
   inspectPackedTarball,
+  fullLandlockProbe,
+  leaseHolderScript,
   parseWebEntryUrl,
   preflight as webPreflight,
   runCase as webRunCase,
@@ -450,5 +452,20 @@ describe('Web driver helpers and negative preflight paths', () => {
     })
     expect(supportCaseNoMatrixVersion.status).toBe('blocked')
     expect(supportCaseNoMatrixVersion.observation).toMatch(/29-version support matrix/u)
+  })
+})
+
+describe('Web platform probe contracts', () => {
+  it('requires full Landlock enforcement for both probes', () => {
+    for (const value of ['full', 'partial', 'unusable', true, undefined]) {
+      expect(fullLandlockProbe({ probe: () => value }, 'launcher')).toBe(value === 'full')
+    }
+    expect(fullLandlockProbe({ probe: () => { throw new Error('missing') } }, 'launcher')).toBe(false)
+  })
+
+  it('loads the lease from the installed bundle entry in the child', () => {
+    const script = leaseHolderScript('store.lease', 'installed')
+    expect(script).toContain(JSON.stringify(join('installed', 'lib/index.js')))
+    expect(script).toContain('RegistryAuthorityLease.acquire')
   })
 })
