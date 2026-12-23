@@ -239,14 +239,19 @@ describe('CI workflow gates', () => {
     expect(commands).toContain('sudo rmdir -- "$scratch"')
     expect(commands).not.toContain('export TMPDIR="$RUNNER_TEMP"')
     const check = steps.find((step: { run?: string }) => step.run?.includes('!lane?.certified'))
-    expect(check.if).toContain("matrix.platform == 'darwin' || matrix.platform == 'linux'")
+    expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')")
+    expect(commands).toContain('--windows-guest')
+    const native = parse(read('.github/workflows/ci.yml')).jobs['s66-native']
+    expect(native.strategy.matrix.include.map((entry: { platform: string }) => entry.platform)).toEqual(['linux', 'win32'])
+    expect(native.if).toContain("github.ref_name == 'feat/refactor-distribution-certification'")
+    expect(JSON.stringify(native.steps)).toContain('buildCertificationRequirements')
     expect(check.run).toContain("'CT-cli-' + process.platform + '-rc5'")
     expect(check.run).toContain('verdict.covered !== verdict.required')
   })
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
     const gate = parse(read('.github/workflows/ci.yml')).jobs.gate
-    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform', 'authority', 's66'])
+    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform', 'authority', 's66', 's66-native'])
     expect(gate.steps[0].env.AUTHORITY_RESULT).toBe('${{ needs.authority.result }}')
     expect(gate.steps[0].run).toBe('test "$AUTHORITY_RESULT" = success')
     expect(gate.if).toBe('always()')

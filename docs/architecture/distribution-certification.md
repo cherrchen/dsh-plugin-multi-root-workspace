@@ -74,6 +74,12 @@ date: 2026-12-22
 - 未执行的阶段必需资源：Linux/Windows/support-matrix 运行时、真实 Windows B/C 与 WSL Bridge、真实 SSH 主机与凭据、真实 TUI 源码映射；Enhanced 激活入口未提供，Native-only 证据不得外推为 Enhanced。以上缺口使 S6-6 保持 BLOCKED，驱动抽查与部分封存记录不构成 19 个目标认证。
 - TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策。npm [发布证明](https://registry.npmjs.org/-/npm/v1/attestations/@deepseek-harness-tui%2fdsh-tui@0.20.2)指向 `55b33aea793f34e3cab48a5579f3e7595031e72e`，与 ACC-HOST-017 的源码基线 `cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0` [相差 82 个提交](https://github.com/ccch1mneyyy/dsh-TUI/compare/55b33aea793f34e3cab48a5579f3e7595031e72e...cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0)。发布来源可核对，仍不能以该基线替代 npm 包。S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。TUI 0.20.2 的八语面板责任不等同于要求宿主产生八种翻译：`zh`/`en` 必须显示本地化文案，其他 locale 必须安全降级且无裸键或崩溃。
 
+### 重构分支手动取证
+
+手动 CI 对三平台 CLI 逐一复算双包覆盖。Windows 只在 GitHub 托管的临时 runner 上准备 WSL2 和只读 SFTP 样本。原生 OpenSSH 与已安装 Bridge 分别读取、尝试删除并重读校验；Bridge 还必须拒绝过期绑定。缺少后端或没有实际拒绝证据时不得通过。
+
+重构分支的独立任务从冻结需求读取 Linux、Windows Web 和 TUI 的 Native 用例，使用同一候选双包、rc.5 CLI、Chromium 与摘要固定的 TUI 发布包。Windows 通过 ConPTY 运行 TUI。任务保存逐例结果与封存记录，BLOCKED 不计覆盖，FAIL 阻止 gate。独立任务的结果需另行合并复算，不改变 TUI 源码映射、Enhanced 激活及正式认证条件。
+
 ## 代码与验证入口
 
 - 核心实现：[`packages/distribution/src/internal/certification.ts`](../../packages/distribution/src/internal/certification.ts)、[`scripts/lib/certification.mjs`](../../scripts/lib/certification.mjs)、[`scripts/lib/certification-requirements.mjs`](../../scripts/lib/certification-requirements.mjs)、[`scripts/lib/certification-execution.mjs`](../../scripts/lib/certification-execution.mjs)、[`scripts/certify-host.mjs`](../../scripts/certify-host.mjs)、[`scripts/run-certification.mjs`](../../scripts/run-certification.mjs)、[`scripts/check-certification.mjs`](../../scripts/check-certification.mjs)、[`scripts/lib/capability-inputs.mjs`](../../scripts/lib/capability-inputs.mjs)、[`scripts/lib/capability-catalog.mjs`](../../scripts/lib/capability-catalog.mjs)、[`scripts/check-capabilities.mjs`](../../scripts/check-capabilities.mjs)、[`scripts/check-formal-certification.mjs`](../../scripts/check-formal-certification.mjs)、[`scripts/ci/verify-s66-evidence.mjs`](../../scripts/ci/verify-s66-evidence.mjs).

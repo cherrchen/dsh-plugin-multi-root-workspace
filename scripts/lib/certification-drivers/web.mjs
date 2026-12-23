@@ -1658,7 +1658,7 @@ async function handlePlatform001(state) {
   for (const lane of ['bwrap', 'landlock']) {
     const ran = await runPosixWriteProbe(context, obs.runtimeEntry, 'linux', fixture, { lane })
     if (ran.unavailable === true) return { blockedReason: ran.reason }
-    const evaluation = confinementEvaluation(ran.probe, snapshotUnchanged(fixture), 'operation-not-permitted')
+    const evaluation = confineEvaluation(ran.probe, snapshotUnchanged(fixture), 'operation-not-permitted')
     results.push({ lane, ran, evaluation })
   }
   const allAllow = results.every(item => item.evaluation.allow)
@@ -2063,7 +2063,7 @@ async function handlePlatform013(state) {
 }
 
 async function handlePlatform014(state) {
-  const { obs, checks } = state
+  const { context, obs, checks } = state
   const installed = await ensureInstalledApi(state)
   if (!installed.ok) return { blockedReason: `installed compatibility surface cannot be loaded under the exact runtime: ${installed.reason}` }
   const supported = installed.version.supportedDsh
@@ -2195,7 +2195,7 @@ async function handlePlatform016(state) {
 }
 
 async function handlePlatform017(state) {
-  const { obs, checks } = state
+  const { context, obs, checks } = state
   const status = await sshSettingsCall(obs.base, obs.cookie, 'status', {})
   const initiator = status.result?.ok === true ? status.result.value?.initiator : undefined
   checkResult(checks, 'windows-initiator-projection-present', 'allow',
@@ -2220,7 +2220,7 @@ async function handlePlatform017(state) {
 }
 
 async function handlePlatform018(state) {
-  const { obs, checks } = state
+  const { context, obs, checks } = state
   const installed = await ensureInstalledApi(state)
   if (!installed.ok) return { blockedReason: `installed SSH compatibility surface cannot be loaded under the exact runtime: ${installed.reason}` }
   const supportedDsh = installed.version.supportedDsh

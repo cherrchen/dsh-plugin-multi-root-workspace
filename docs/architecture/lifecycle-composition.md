@@ -44,7 +44,7 @@ date: 2026-12-19
 
 **激活与迁移。** 文件存储的取消、过期与 claim 按 intent 独占转换，取得锁后重读 pending；独占 claim 文件和对应的转换锁永久保留防重事实，竞争者在读取意图前后均检查 claim，generation 只在编号冲突时重试。异常退出残留的锁不自动抢占，需另建意图。同进程的[启动引用表](../../packages/distribution/src/internal/boot.ts)只接受由受控子进程继承的私有 IPC 在本次启动登记的对象，按 Profile、epoch、Host、run、安装、Core 摘要和代际只装配一次；磁盘状态重读仅用于查询。启动失败不写成功 marker 或不变量。迁移状态默认无偏好为 Native，保留旧模式偏好，对无法等价迁移的项只通知一次且继续可查询；回滚兼容按四维检查并要求冷启动。
 
-**受控冷启。** [启动器](../../packages/distribution/src/internal/supervisor.ts)在独立的受保护 activation-v1 目录使用 SQLite 串行登记运行实例、意图、代际及卸载记录。只有同时收到清理回执并观测到所持子进程正常关闭，前驱才可交接。按 Profile、Store、绑定代际、Host、安装快照、版本、有效期和前驱状态原子消费 Enhanced 意图。文件协调器的独立 claim 不能装配 Enhanced。卸载先确认并登记 closing、取消待办，再停止实例。清理失败或仍有未确认实例时不签发回执。重装重新核验安装并一次性消费独立确认，不恢复授权。
+**受控冷启。** [启动器](../../packages/distribution/src/internal/supervisor.ts)在独立的受保护 activation-v1 目录使用 SQLite 串行登记运行实例、意图、代际及卸载记录。管理端调用 `activateEnhanced` 时，启动器要求可信回调确认具体 Host、原进程、安装快照和偏好版本，在确认返回、消费意图及就绪时复核偏好。子进程须消费私有启动凭据并复验同代 Provider 对。缺少确认回调或偏好版本时拒绝激活。只有同时收到清理回执并观测到所持子进程正常关闭，前驱才可交接。按 Profile、Store、绑定代际、Host、安装快照、版本、有效期和前驱状态原子消费 Enhanced 意图。文件协调器的独立 claim 不能装配 Enhanced。卸载先确认并登记 closing、取消待办，再停止实例。清理失败或仍有未确认实例时不签发回执。重装重新核验安装并一次性消费独立确认，不恢复授权。
 
 **受管派发。** `mountManagedDispatch` 校验加载版本、原生构造器或 Enhanced 配对与当前服务引用，挂接 DSH 的 `tools.guard` 和 `tools/execute`。由 Host 根据实际执行请求提供操作需求与事实，在准入前和调用下游前重读，操作身份变化即拒绝。工具拒绝入口挂在独立于 Provider 依赖图的 HostRun 上。依赖解绑使旧组合失效，拒绝入口留到 Host 释放，避免撤换期间工具恢复执行。
 

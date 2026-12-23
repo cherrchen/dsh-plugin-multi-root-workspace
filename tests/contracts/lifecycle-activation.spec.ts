@@ -462,7 +462,9 @@ describe('migration and lifecycle shared contract', () => {
 
 
 describe('private child protocol', () => {
-  it.each([true, false])('reports clean only after disposal and release (cleanup succeeds: %s)', async success => {
+  it.each(['clean', 'failed', 'unconsumed'])('checks disposal, release and Enhanced boot consumption (%s)', async outcome => {
+    const success = outcome === 'clean'
+    const mode = outcome === 'unconsumed' ? 'enhanced' : 'native'
     vi.resetModules()
     const { serveManagedChild } = await import('@dsh-plugin-multi-root-workspace/distribution/launcher')
     const events: string[] = []
@@ -479,16 +481,16 @@ describe('private child protocol', () => {
       disconnect() { channel.connected = false },
     })
     const assemble: Parameters<typeof serveManagedChild>[0] = async input => {
-      if (!input.boot || !Object.isFrozen(input.boot)) throw new Error('expected immutable boot')
+      if (mode === 'enhanced' && (!input.boot || !Object.isFrozen(input.boot))) throw new Error('expected immutable boot')
       return {
         host: {
           binding: { hostRun: predecessorRun }, hostKind: 'cli',
-          currentState: () => ({ ready: true, effective: 'enhanced' }),
+          currentState: () => ({ ready: true, effective: mode }), providers: { fs: {}, sandbox: {} },
           dispose: async () => { events.push('dispose') },
         } as unknown as import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').ManagedHost,
         async release() {
           events.push('release')
-          if (!success) throw new Error('incomplete')
+          if (outcome === 'failed') throw new Error('incomplete')
         },
       }
     }
@@ -496,14 +498,14 @@ describe('private child protocol', () => {
     try {
       const serving = serveManagedChild(assemble)
       channel.emit('message', {
-        profile: { run: predecessorRun, id: profileId }, host: 'cli', mode: 'enhanced',
-        claim: { boot: {}, activation: profileId, generation: '1' },
+        profile: { run: predecessorRun, id: profileId }, host: 'cli', mode,
+        claim: mode === 'enhanced' ? { boot: {}, activation: profileId, generation: '1' } : undefined,
       })
       await serving
     } finally {
       vi.unstubAllGlobals()
     }
-    expect(events).toEqual(['ready', 'dispose', 'release', success ? 'clean' : 'failed'])
+    expect(events).toEqual(mode === 'enhanced' ? ['dispose', 'release', 'failed'] : ['ready', 'dispose', 'release', success ? 'clean' : 'failed'])
     expect(channel.connected).toBe(false)
     expect(channel.exitCode).toBe(success ? 0 : 1)
     expect(channel.listenerCount('message')).toBe(0)

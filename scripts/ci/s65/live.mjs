@@ -2,7 +2,7 @@
 // the runner's private scratch directory or anonymous pipes.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -143,7 +143,7 @@ usermod -aG docker admin65
   }
 }
 
-async function bridge(dir, suite, record) {
+async function bridge(dir, suite, record, observe) {
   const created = []
   const guest = (d, script, root = false) => command(d + ' guest provisioning', wsl,
     ['-d', d, ...(root ? ['-u', 'root'] : []), '--exec', '/bin/bash', '-se'], script)
@@ -229,6 +229,14 @@ ssh fixture test -f /home/fixture/work/fixture.txt
       return { node, ssh: '/usr/bin/ssh', bridge: JSON.parse(pin) }
     }
     const ubuntu = install('Ubuntu')
+    if (observe) {
+      const nonce = randomBytes(32).toString('hex')
+      const sample = '/var/lib/s66-readonly/' + nonce
+      const content = randomBytes(32).toString('hex')
+      guest('Ubuntu', "install -d -m755 /var/lib/s66-readonly; printf %s '" + content + "' > " + sample + "; chmod 444 " + sample, true)
+      return await observe({ config: b.config, hostKey: b.hostKey, port, ubuntu, sample,
+        digest: createHash('sha256').update(content).digest('hex') })
+    }
     const output = join(dir, 'installed.json')
     if (suite('helper', helperSuite, { S65_OUTPUT: output, S65_GUEST: JSON.stringify(ubuntu), DSH_TEST_WINDOWS_OPENSSH_FIXTURE: JSON.stringify(b) }, 1, 'installs pinned Helper')) {
       const fixture = { distribution: 'Ubuntu', node, npmCli, ssh: '/usr/bin/ssh', alias: 'fixture',
@@ -264,5 +272,19 @@ export async function live(lane, dir, suite, record) {
   } catch (error) {
     record('blocked', { status: 'NOT_RUN', reason: error.constructor === Error ? error.message : error.name })
     process.exitCode ||= 1
+  }
+}
+
+// Only a manual run on a fresh hosted VM may provision this disposable guest.
+export async function withCertificationGuest(observe) {
+  check('disposable hosted Windows runner required', process.platform === 'win32'
+    && process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+    && process.env.S66_RUNNER === 'github-hosted' && process.env.RUNNER_OS === 'Windows')
+  const dir = mkdtempSync(join(process.env.RUNNER_TEMP, 's66-guest-'))
+  try {
+    command('protect scratch', 'icacls.exe', [dir, '/inheritance:r', '/grant:r', process.env.USERNAME + ':(OI)(CI)F'])
+    return await bridge(dir, undefined, () => {}, observe)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }

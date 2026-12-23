@@ -141,6 +141,8 @@ describe('S6-4 real activation and migration', () => {
     mkdirSync(join(base, 'ipc'), { mode: 0o700 })
     let allow = false
     let installed = true
+    let restart = false
+    let desired = asU64('3')
     let overlay = overlayDigest
     const options = {
       root: base, profile: host.profile, host: 'cli' as const,
@@ -148,6 +150,11 @@ describe('S6-4 real activation and migration', () => {
       args: [base], execArgv: NODE_SOURCE_ARGS,
       inspect: () => installed ? { install, coreDigest, overlayDigest: overlay, artifact: sha256Hex('cli') } : undefined,
       confirm: async () => allow,
+      desiredEnhancedVersion: () => desired,
+      confirmRestart: async (plan: { host: string; version: string }) => {
+        expect(plan).toMatchObject({ host: 'cli', version: desired, mode: 'enhanced', overlayDigest: overlay })
+        return restart
+      },
     }
     let supervisor = await openLaunchSupervisor(options)
     try {
@@ -156,11 +163,17 @@ describe('S6-4 real activation and migration', () => {
       expect(readFileSync(join(base, first.run + '.cli'), 'utf8')).toContain('/add-dirs')
       const version = asU64('3')
       const expiry = Date.now() + 60_000
-      expect(() => supervisor.request(first.run, version, 0)).toThrow('invalid-intent')
-      const cancelled = supervisor.request(first.run, version, expiry)
+      await expect(supervisor.request(first.run, version, 0)).rejects.toThrow('invalid-intent')
+      await expect(supervisor.activateEnhanced(first.run, version, expiry)).rejects.toThrow('confirmation-required')
+      restart = true
+      const stale = supervisor.request(first.run, version, expiry)
+      desired = asU64('4')
+      await expect(stale).rejects.toThrow('desired-version-changed')
+      desired = version
+      const cancelled = await supervisor.request(first.run, version, expiry)
       expect(supervisor.cancel(cancelled.id)).toBe(true)
       expect(supervisor.cancel(cancelled.id)).toBe(false)
-      const pending = supervisor.request(first.run, version, expiry)
+      const pending = await supervisor.request(first.run, version, expiry)
       expect(() => supervisor.start(pending)).toThrow('intent-not-claimable')
       expect(() => supervisor.start()).toThrow('pending-activation')
       expect(await first.stop()).toBe(true)
@@ -170,7 +183,7 @@ describe('S6-4 real activation and migration', () => {
       overlay = overlayDigest
       expect(() => supervisor.start()).toThrow('pending-activation')
       expect(() => supervisor.start(cancelled)).toThrow('intent-not-claimable')
-      expect(() => supervisor.start({ ...pending, version: asU64('4') })).toThrow('intent-not-claimable')
+      expect(() => supervisor.start({ ...pending, version: asU64('4') })).toThrow('desired-version-changed')
       const second = supervisor.start(pending)
       expect(await second.ready).toBe(true)
       expect(second.run).not.toBe(first.run)
@@ -193,6 +206,11 @@ describe('S6-4 real activation and migration', () => {
       await expect(supervisor.reinstall(restorePlan)).rejects.toThrow('retirement-incomplete')
       const third = supervisor.start()
       expect(await third.ready).toBe(true)
+      const activation = supervisor.activateEnhanced(third.run, version, Date.now() + 60_000)
+      await expect(supervisor.request(third.run, version, Date.now() + 60_000)).rejects.toThrow('invalid-intent')
+      const fourth = await activation
+      expect(fourth.run).not.toBe(third.run)
+      expect(await third.exited).toBe(true)
       writeFileSync(join(base, 'fail-cleanup'), '')
       await expect(supervisor.uninstall(asId(randomUUID()))).rejects.toThrow('retirement-incomplete')
       expect(supervisor.removal()?.phase).toBe('closing')

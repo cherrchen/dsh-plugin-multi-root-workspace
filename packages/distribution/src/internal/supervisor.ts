@@ -8,6 +8,8 @@ import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { HostKind, StartupClaim } from '../launcher.ts'
 import type { ManagedHost } from '../bootstrap.ts'
+import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
+import { parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { liveBoots } from './boot.ts'
 
 type Installation = Readonly<{ install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
@@ -35,6 +37,11 @@ export type SupervisorOptions = {
   execArgv?: readonly string[]
   /** Resolve exactly one compatible installation and validate the actual patch. */
   inspect(): Installation | undefined
+  /** Both callbacks belong to the trusted management surface, never to the child. */
+  desiredEnhancedVersion?(): U64 | undefined
+  confirmRestart?(plan: Readonly<Installation & {
+    profile: Profile; host: HostKind; version: U64; expires: number; mode: 'enhanced'
+  }>): Promise<boolean>
   /** A trusted management callback, never the panel's confirmation flag. */
   confirm(action: 'uninstall' | 'reinstall', plan: Id): Promise<boolean>
 }
@@ -68,6 +75,7 @@ export async function serveManagedChild(
   if (!process.connected) stop.resolve()
   try {
     const claim = launch.claim
+    if ((launch.mode === 'enhanced') !== Boolean(claim)) throw new Error('claim-mode-mismatch')
     if (claim) {
       const boot = Object.freeze(claim.boot)
       liveBoots.set(boot, {
@@ -83,6 +91,12 @@ export async function serveManagedChild(
       const state = instance.host.currentState()
       if (instance.host.binding.hostRun !== run || instance.host.hostKind !== launch.host
         || !state.ready || state.effective !== launch.mode) throw new Error('assembly-mismatch')
+      if (claim) {
+        const pair = validateEnhancedPair(instance.host.providers.fs, instance.host.providers.sandbox)
+        if (!liveBoots.get(claim.boot)?.consumed || !pair.ok || pair.value.boot !== claim.boot
+          || pair.value.activation !== claim.activation || pair.value.generation !== claim.generation
+          || pair.value.artifact !== launch.artifact) throw new Error('provider-pair-mismatch')
+      }
       await report('ready')
       await stop.promise
     } finally {
@@ -154,6 +168,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     if (row && (row.phase !== 'confirmed' || row.installation !== installation)) throw new Error('installation-inert')
   }
   const sessions = new Map<Id, Session>()
+  const requireDesired = (version: U64) => {
+    if (!parseCanonicalU64(version).ok || options.desiredEnhancedVersion?.() !== version) throw new Error('desired-version-changed')
+  }
   const start = (intent?: { id: Id; version: U64 }): Session => {
     const installation = inspect()
     const snapshot = JSON.stringify(installation)
@@ -166,6 +183,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         throw new Error('pending-activation')
       }
       if (intent) {
+        requireDesired(intent.version)
         const now = Date.now()
         const row = db.prepare(`UPDATE intents SET state='claimed', claimedBy=?
           WHERE id=? AND version=? AND state='pending' AND expires>? AND installation=?
@@ -217,6 +235,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         try {
           if (JSON.stringify(inspect()) !== snapshot) throw new Error('installation-changed')
           checkActive(snapshot)
+          if (intent) requireDesired(intent.version)
           db.prepare("UPDATE runs SET phase='active' WHERE run=?").run(run)
         } catch {
           failed = true
@@ -248,21 +267,58 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     }
     return session
   }
-  return {
-    start,
-    request(run: Id, version: U64, expires: number) {
-      const id = randomUUID() as Id
-      const snapshot = JSON.stringify(inspect())
+  const requesting = new Set<Id>()
+  const transitioning = new Set<Id>()
+  const request = async (run: Id, version: U64, expires: number) => {
+    if (!sessions.has(run) || requesting.has(run) || !Number.isSafeInteger(expires) || expires <= Date.now()) throw new Error('invalid-intent')
+    requireDesired(version)
+    const installation = inspect()
+    const snapshot = JSON.stringify(installation)
+    const id = randomUUID() as Id
+    requesting.add(run)
+    try {
+      const plan = Object.freeze({ ...installation, profile: Object.freeze({ ...profile, run }), host, version, expires, mode: 'enhanced' as const })
+      if (await options.confirmRestart?.(plan) !== true) throw new Error('confirmation-required')
       transaction(() => {
+        requireDesired(version)
+        if (JSON.stringify(inspect()) !== snapshot) throw new Error('installation-continuity-unknown')
         checkActive(snapshot)
         const row = db.prepare("SELECT run FROM runs WHERE run=? AND owner=? AND host=? AND phase='active' AND installation=?")
           .get(run, owner, host, snapshot)
-        if (!row || !sessions.has(run) || !Number.isSafeInteger(expires) || expires <= Date.now()) throw new Error('invalid-intent')
+        if (!row || !sessions.has(run) || expires <= Date.now()) throw new Error('invalid-intent')
         db.prepare("UPDATE intents SET state='cancelled' WHERE predecessor=? AND state='pending'").run(run)
         db.prepare("INSERT INTO intents(id,predecessor,version,expires,installation,state) VALUES(?,?,?,?,?,'pending')")
           .run(id, run, version, expires, snapshot)
       })
-      return { id, version }
+      return Object.freeze({ id, version })
+    } finally {
+      requesting.delete(run)
+    }
+  }
+  return {
+    start,
+    async request(run: Id, version: U64, expires: number) {
+      if (transitioning.has(run)) throw new Error('invalid-intent')
+      return request(run, version, expires)
+    },
+    async activateEnhanced(run: Id, version: U64, expires: number) {
+      const predecessor = sessions.get(run)
+      if (!predecessor || transitioning.has(run)) throw new Error('invalid-intent')
+      transitioning.add(run)
+      let intent: Awaited<ReturnType<typeof request>> | undefined
+      try {
+        intent = await request(run, version, expires)
+        if (!await predecessor.stop()) throw new Error('unclean-predecessor')
+        const successor = start(intent)
+        if (!await successor.ready) {
+          await successor.stop()
+          throw new Error('activation-failed')
+        }
+        return successor
+      } finally {
+        transitioning.delete(run)
+        if (intent) db.prepare("UPDATE intents SET state='cancelled' WHERE id=? AND state='pending'").run(intent.id)
+      }
     },
     cancel(id: Id) {
       return db.prepare(`UPDATE intents SET state='cancelled' WHERE id=? AND state='pending'

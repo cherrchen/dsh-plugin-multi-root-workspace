@@ -349,7 +349,6 @@ export async function preflight(context = {}) {
     reasons.push(`context hostArtifact must be ${TUI_ARTIFACT}, got ${JSON.stringify(context.hostArtifact)}`)
   }
   if (target.platform !== platform) reasons.push(`TUI target platform ${JSON.stringify(target.platform)} does not match host ${platform}`)
-  if (platform === 'win32') reasons.push('TUI PTY bridge requires macOS or Linux; Windows PTY bridge tools are unavailable')
   const normalizedVersion = normalizeTargetVersion(target.dshVersion)
   if (normalizedVersion !== TUI_VERSION) {
     reasons.push(`TUI target requires exact version tui-${TUI_VERSION}, got ${JSON.stringify(target.dshVersion)}`)
@@ -390,9 +389,9 @@ export async function preflight(context = {}) {
     requestedSourceMapping,
   })
   reasons.push(...inspect.reasons)
-  const python3 = findOnPath('python3', env, platform)
-  if (python3 === undefined) reasons.push('required PTY tool python3 is missing')
-  const bridgePath = join(root, 'scripts/lib/tui-registry-soak/bridge.py')
+  const python3 = platform === 'win32' ? undefined : findOnPath('python3', env, platform)
+  if (platform !== 'win32' && python3 === undefined) reasons.push('required PTY tool python3 is missing')
+  const bridgePath = join(root, 'scripts/lib/tui-registry-soak', platform === 'win32' ? 'conpty.mjs' : 'bridge.py')
   const preloadPath = join(root, 'scripts/lib/tui-registry-soak/preload.mjs')
   if (!existsSync(bridgePath)) reasons.push(`PTY bridge is missing: ${bridgePath}`)
   if (!existsSync(preloadPath)) reasons.push(`TUI home preload helper is missing: ${preloadPath}`)
@@ -1949,7 +1948,7 @@ function addProfileBundle(home, profile, packageName) {
 }
 
 function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh-tui-pty' }) {
-  const child = spawn(python3, [bridgePath, process.execPath, entry], {
+  const child = spawn(process.platform === 'win32' ? process.execPath : python3, [bridgePath, process.execPath, entry], {
     cwd,
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -2288,7 +2287,7 @@ export async function runCase(context = {}) {
   }
   const runtimeMissing = []
   if (typeof runtime.tarballPath !== 'string' || !existsSync(runtime.tarballPath)) runtimeMissing.push('exact TUI npm tarball')
-  if (typeof runtime.python3 !== 'string' || !existsSync(runtime.python3)) runtimeMissing.push('python3 PTY tool')
+  if (process.platform !== 'win32' && (typeof runtime.python3 !== 'string' || !existsSync(runtime.python3))) runtimeMissing.push('python3 PTY tool')
   if (typeof runtime.bridgePath !== 'string' || !existsSync(runtime.bridgePath)) runtimeMissing.push('PTY bridge helper')
   if (typeof runtime.preloadPath !== 'string' || !existsSync(runtime.preloadPath)) runtimeMissing.push('TUI home preload helper')
   if (typeof runtime.dshCliPath !== 'string' || !existsSync(runtime.dshCliPath)) runtimeMissing.push('DSH CLI')

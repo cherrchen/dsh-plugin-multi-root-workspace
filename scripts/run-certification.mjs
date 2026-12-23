@@ -35,13 +35,14 @@ function parseArgs(args) {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === '--json') options.json = true
+    else if (arg === '--windows-guest') options.windowsGuest = true
     else if (arg === '--branch-plan') options.branchPlan = true
     else if (arg === '--require-certified') options.requireCertified = true
     else if (arg === '--lane') options.lane = args[++index]
     else if (arg === '--commit') options.commit = args[++index]
     else if (arg === '--report') options.report = args[++index]
     else if (arg === '--help') {
-      console.log('usage: node scripts/run-certification.mjs [--lane artifact|status|lanes] [--json] [--commit <rev>] [--require-certified] [--branch-plan]')
+      console.log('usage: node scripts/run-certification.mjs [--lane artifact|status|lanes] [--json] [--commit <rev>] [--require-certified] [--branch-plan] [--windows-guest]')
       process.exit(0)
     } else throw new Error(`unknown argument: ${arg}`)
   }
@@ -454,9 +455,14 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
           ? { ...lane, env: { ...lane.env, DSH_CERT_DSH_CLI: process.env.S66_RC5 } }
           : lane
         const execute = command => laneReport(root, command, manifest, identity)
-        results.push(options.branchPlan && process.platform === 'win32' && target?.id === 'CT-cli-win32-rc5'
-          ? await runArtifactLanes(selected, execute)
-          : await execute(selected))
+        if (options.branchPlan && process.platform === 'win32' && target?.id === 'CT-cli-win32-rc5') {
+          if (options.windowsGuest) {
+            const { withCertificationGuest } = await import('./ci/s65/live.mjs')
+            results.push(await withCertificationGuest(guest => runArtifactLanes({
+              ...selected, env: { ...selected.env, S66_WINDOWS_GUEST: JSON.stringify(guest) },
+            }, execute)))
+          } else results.push(await runArtifactLanes(selected, execute))
+        } else results.push(await execute(selected))
       } catch (error) {
         results.push({
           targetId: Array.isArray(lane.targets) ? lane.targets[0] : lane.id,

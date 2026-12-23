@@ -255,6 +255,16 @@ describe('certification execution', () => {
       expect(await supplementalBackendProof(sftp, evidence)).toMatchObject({ status: 'not-run' })
     }
     expect(await supplementalBackendProof(sftp, [read, deny])).toMatchObject({ status: 'pass' })
+    const win = { ...context, target: { id: 'CT-cli-win32-rc5', host: 'cli', platform: 'win32' }, caseId: 'ACC-HOST-005' }
+    const bridge = { ...win, backend: 'wsl-bridge' }
+    const stale = { ...deny, id: 'packed-wsl-stale', denialCode: 'binding-changed' }
+    const direct = [{ ...read, id: 'packed-ssh-sftp-read' }, { ...deny, id: 'packed-ssh-sftp-deny' }]
+    const viaGuest = [{ ...read, id: 'packed-wsl-bridge-read' }, { ...deny, id: 'packed-wsl-bridge-deny' }]
+    expect(await supplementalBackendProof({ ...win, backend: 'ssh-sftp' }, direct)).toMatchObject({ status: 'pass' })
+    for (const evidence of [direct, [...direct, stale], viaGuest, [...viaGuest, { ...stale, zeroSideEffect: false }]]) {
+      expect(await supplementalBackendProof(bridge, evidence)).toMatchObject({ status: 'not-run' })
+    }
+    expect(await supplementalBackendProof(bridge, [...viaGuest, stale])).toMatchObject({ status: 'pass' })
     const foreign = process.platform === 'darwin' ? 'linux' : 'darwin'
     expect(await supplementalBackendProof({ ...context, target: { platform: foreign }, backend: 'flock' })).toMatchObject({ status: 'not-run' })
   })

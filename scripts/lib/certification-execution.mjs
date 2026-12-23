@@ -737,6 +737,16 @@ export async function supplementalBackendProof({ backend, target, scratchRoot, e
     const probe = await probePlatformForCase({ platform: target.platform, backend, scratchRoot, env })
     return evaluatePlatformProbe(probe)
   }
+  if (target.id === 'CT-cli-win32-rc5' && target.platform === 'win32' && target.host === 'cli'
+    && ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend)
+    && checks.some(c => c.id === 'packed-' + backend + '-read' && c.kind === 'allow' && c.result === 'pass')
+    && checks.some(c => c.id === 'packed-' + backend + '-deny' && c.kind === 'deny' && c.result === 'pass'
+      && c.denialCode === 'sftp-permission-denied' && c.zeroSideEffect === true)
+    && (backend !== 'wsl-bridge' || checks.some(c => c.id === 'packed-wsl-stale' && c.kind === 'deny'
+      && c.result === 'pass' && c.denialCode === 'binding-changed' && c.zeroSideEffect === true))) {
+    return { status: 'pass', details: { transport: backend === 'wsl-bridge' ? 'WSL2 Bridge' : 'Windows OpenSSH',
+      version: 3, read: true, removeDenied: true } }
+  }
   if (backend === 'openssh' && target.host === 'cli' && ['ACC-PLAT-017', 'ACC-PLAT-018'].includes(caseId)) {
     // These CLI cases exercise the OpenSSH binary, exact peers and a refused
     // connection. They establish neither SFTP transfer nor WSL bridge use.

@@ -1214,23 +1214,67 @@ async function taskCompat(ctx, agentHandle) {
   return observations
 }
 
+async function installedExport(prefix, name) {
+  const files = readdirSync(join(input.pluginRoot, 'lib')).filter(file =>
+    file.startsWith(prefix + '-') && /^[\w-]+\.js$/u.test(file))
+  if (files.length !== 1) throw new Error('ambiguous installed chunk: ' + prefix)
+  const mod = await import(pathToFileURL(join(input.pluginRoot, 'lib', files[0])).href)
+  const found = Object.values(mod).filter(value => typeof value === 'function' && value.name === name)
+  if (found.length !== 1) throw new Error('installed export unavailable: ' + name)
+  return found[0]
+}
+
 async function taskSftp(ctx) {
   if (!ctx.get('multiRootWorktrees')?.compositionMounted) throw new Error('composition unavailable')
-  const chunks = readdirSync(join(input.pluginRoot, 'lib')).filter(name => /^ssh-environment-[\w-]+\.js$/u.test(name))
-  if (chunks.length !== 1) throw new Error('ambiguous installed SSH module')
-  const ssh = await import(pathToFileURL(join(input.pluginRoot, 'lib', chunks[0])).href)
-  const clients = Object.values(ssh).filter(value => typeof value === 'function' && value.name === 'SftpClient')
-  if (clients.length !== 1) throw new Error('installed SFTP client unavailable')
-  const client = clients[0].connect('s66-local', { ssh: '/usr/bin/ssh', configFile: input.configFile })
+  const guest = input.guest
+  const windows = process.platform === 'win32'
+  if (windows && (!guest || !/^\/var\/lib\/s66-readonly\/[0-9a-f]{64}$/u.test(input.sample))) {
+    throw new Error('disposable Windows sample required')
+  }
+  let bridge, client, version, staleDenied
   try {
-    const { version } = await client.init()
-    const handle = await client.open(input.sample, 1)
-    let read
-    try { read = await client.read(handle, 0, 128) } finally { await client.close(handle) }
+    if (input.backend === 'wsl-bridge') {
+      const probe = await installedExport('wsl-deployment', 'probeWslRuntime')
+      const create = await installedExport('wsl-bridge-runtime', 'createWslInitiator')
+      const convert = await installedExport('windows-credentials', 'toDeploymentManifest')
+      const digest = await installedExport('ssh-environment', 'environmentDigest')
+      const facts = await probe({ distribution: 'Ubuntu', node: guest.ubuntu.node, ssh: guest.ubuntu.ssh })
+      const environmentId = 'fixture-box'
+      const { manifest } = convert({ schemaVersion: 2, revision: 1, bindings: [], environments: [{
+        environmentId, platform: 'linux', endpoint: { hostname: '127.0.0.1', port: guest.port, user: 'fixture' },
+        credential: { kind: 'ssh-config', alias: 'fixture' }, hostKey: guest.hostKey, helper: null,
+      }] }, '<isolated-s66>', facts.identity)
+      bridge = create({ facts, pin: guest.ubuntu.bridge, logger: { debug() {}, warn() {} } }).runtime
+      await bridge.rebind(manifest)
+      if (!bridge.capability.eligible) throw new Error('missing WSL Bridge ACK')
+      const expected = digest(manifest.environments[0])
+      try { await bridge.openSftp(environmentId, undefined, '0'.repeat(64)) }
+      catch (error) { staleDenied = error.code === 'binding-changed' && bridge.sftpGenerationOf(environmentId) === 'stale' }
+      const opened = await bridge.openSftp(environmentId, undefined, expected)
+      client = opened.client
+      version = opened.version.version
+    } else {
+      const Client = await installedExport('ssh-environment', 'SftpClient')
+      client = Client.connect(windows ? 'fixture' : 's66-local', {
+        ssh: windows ? join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe') : '/usr/bin/ssh',
+        configFile: windows ? guest.config : input.configFile,
+      })
+      version = (await client.init()).version
+    }
+    const readDigest = async () => {
+      const handle = await client.open(input.sample, 1)
+      try { return createHash('sha256').update(await client.read(handle, 0, 128)).digest('hex') }
+      finally { await client.close(handle) }
+    }
+    const digest = await readDigest()
+    if (windows && digest !== guest.digest) throw new Error('wrong guest sample')
     let denial
     try { await client.remove(input.sample) } catch (error) { denial = error.code }
-    return { version, digest: createHash('sha256').update(read).digest('hex'), denial }
-  } finally { await client.dispose() }
+    return { version, digest, denial, staleDenied, unchanged: await readDigest() === digest }
+  } finally {
+    if (bridge) await bridge.disposeAll()
+    else await client?.dispose()
+  }
 }
 
 async function taskBaseline(ctx, agentHandle) {
@@ -2801,6 +2845,29 @@ export async function runCase(contextInput) {
     }
     // Preserve the case outcome independently. An unrelated backend probe
     // cannot supply a missing allow or denial for the Host case itself.
+    if (!blockedReason && target.id === 'CT-cli-win32-rc5' && process.platform === 'win32'
+      && ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend) && env.S66_WINDOWS_GUEST
+      && env.GITHUB_ACTIONS === 'true' && env.S66_RUNNER === 'github-hosted' && env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+      const hostChecks = [...checks, ...extraChecks]
+      if (!hostChecks.some(c => c.kind === 'allow' && c.result === 'pass')
+        || !hostChecks.some(c => c.kind === 'deny' && c.result === 'pass' && c.zeroSideEffect && c.denialCode)) {
+        throw new Error('missing independent Host allow/deny evidence')
+      }
+      const guest = JSON.parse(env.S66_WINDOWS_GUEST)
+      const probe = await runProbe(context, runtime, 'sftp', {
+        pluginRoot: context.pluginRoot, backend, guest, sample: guest.sample,
+      }, env, policy)
+      const obs = probe.output?.observations
+      const read = probe.ok && probe.run.code === 0 && obs?.version === 3 && obs.digest === guest.digest
+      extraChecks.push(check('packed-' + backend + '-read', 'allow', 'installed Windows backend reads pinned SFTP data',
+        'SFTP v3 and matching bytes', read ? 'matched' : 'unverified', read ? 'pass' : 'fail'))
+      extraChecks.push(denyCheck('packed-' + backend + '-deny', 'protected guest sample cannot be removed',
+        'SSH_FX_PERMISSION_DENIED', String(obs?.denial), obs?.denial === 3, 'sftp-permission-denied', obs?.unchanged === true))
+      if (backend === 'wsl-bridge') {
+        extraChecks.push(denyCheck('packed-wsl-stale', 'ACKed Bridge refuses a stale binding before opening a session',
+          'binding-changed', String(obs?.staleDenied), obs?.staleDenied === true, 'binding-changed', obs?.staleDenied === true))
+      }
+    }
     if (!blockedReason && ['CT-cli-darwin-rc5', 'CT-cli-linux-rc5'].includes(target.id)
       && (backend === 'ssh-sftp' || backend === 'openssh')) {
       const hostChecks = [...checks, ...extraChecks]

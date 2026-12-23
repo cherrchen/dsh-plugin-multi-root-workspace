@@ -404,6 +404,8 @@ jobs:
           }
           JS
       - name: Run executable certification lanes honestly
+        env:
+          S66_RUNNER: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail
@@ -419,9 +421,13 @@ jobs:
             trap cleanup_s66_scratch EXIT
             export TMPDIR="$scratch"
           fi
-          node scripts/run-certification.mjs --lane lanes --branch-plan --json > s66-evidence/certification-lanes.json
-      - name: Require native Darwin and Linux CLI coverage on the shared pair
-        if: (matrix.platform == 'darwin' || matrix.platform == 'linux') && github.event_name == 'workflow_dispatch'
+          args=()
+          if [ "$RUNNER_OS" = Windows ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF_NAME" = feat/refactor-distribution-certification ]; then
+            args+=(--windows-guest)
+          fi
+          node scripts/run-certification.mjs --lane lanes --branch-plan "${args[@]}" --json > s66-evidence/certification-lanes.json
+      - name: Require native three-platform CLI coverage on the shared pair
+        if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')
         shell: bash
         run: |
           set -euo pipefail
@@ -484,8 +490,141 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  s66-native:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
+    name: s66 native Web and TUI (${{ matrix.platform }})
+    needs: releases
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux
+            os: ubuntu-latest
+            platform: linux
+          - id: win32
+            os: windows-latest
+            platform: win32
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: 'true'
+      FORCE_COLOR: '0'
+      TERM: dumb
+      DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+      DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - if: runner.os == 'Linux'
+        name: Install the bwrap kernel runner
+        timeout-minutes: 5
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - if: runner.os == 'Linux'
+        name: Prepare native ext4 Authority fixture volume
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(mktemp)
+          volume=$(mktemp -d /tmp/m.XXXXXX)
+          truncate -s 512M "$image"
+          mkfs.ext4 -q "$image"
+          sudo mount -o loop,nodev,nosuid "$image" "$volume"
+          sudo chown "$(id -u):$(id -g)" "$volume"
+          echo "DSH_AUTHORITY_FIXTURE_ROOT=$volume" >> "$GITHUB_ENV"
+          echo "DSH_EXT4_ACCEPTANCE=1" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        name: Install the B9 deny-token broker
+        shell: pwsh
+        run: ./scripts/windows-broker/install.ps1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm workspace:build
+      - uses: actions/download-artifact@v4
+        with:
+          name: s66-candidate
+          path: ${{ runner.temp }}/pair
+      - name: Prepare isolated rc.5 Web and pinned TUI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p s66-evidence
+          node scripts/ci/shared-pair.mjs "$RUNNER_TEMP/pair" > s66-evidence/artifacts-build.json
+          pnpm exec playwright install chromium
+          runtime=$(mktemp -d)
+          npm install --prefix "$runtime" --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.2-rc.5
+          cli="$runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
+          tarball="$runtime/$(npm pack --silent --ignore-scripts --pack-destination "$runtime" @deepseek-harness-tui/dsh-tui@0.20.2)"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cli=$(cygpath -w "$cli")
+            tarball=$(cygpath -w "$tarball")
+          fi
+          echo "DSH_CERT_TUI_TARBALL=$tarball" >> "$GITHUB_ENV"
+          echo "DSH_CERT_DSH_CLI=$cli" >> "$GITHUB_ENV"
+          echo "DSH_CLI=$cli" >> "$GITHUB_ENV"
+      - name: Collect Native cases from both installed artifacts
+        shell: bash
+        env:
+          DSH_CERT_TUI_NON_DSH_BACKEND: codex
+          DSH_CERT_TUI_SHA256: f289a94805d4e233c64ff5faa3be3dc2f3652581bf73f0f906182ec3a7449ba3
+        run: |
+          node --input-type=module <<'JS'
+          import { writeFileSync } from 'node:fs'
+          import { main } from './scripts/certify-host.mjs'
+          import { buildCertificationRequirements } from './scripts/lib/certification-requirements.mjs'
+          const windows = process.platform === 'win32'
+          const { requirements } = buildCertificationRequirements()
+          for (const target of [`CT-web-${process.platform}-rc5`, `CT-tui-${process.platform}-0202`]) {
+            const cases = requirements.filter(r => r.targetId === target && r.caseId)
+            if (!cases.length) throw new Error('missing cases for ' + target)
+            for (const { caseId } of cases) {
+              const backend = ({
+                'ACC-HOST-001': 'sqlite-wal', 'ACC-HOST-003': 'sqlite-wal',
+                'ACC-HOST-010': windows ? 'named-pipe' : 'flock',
+                'ACC-HOST-007': windows ? 'named-pipe' : 'flock',
+                'ACC-PLAT-005': 'windows-job', 'ACC-PLAT-008': 'unix-socket',
+                'ACC-PLAT-011': 'landlock',
+              })[caseId] ?? (windows ? 'windows-acl' : 'bwrap')
+              const { report, exitCode } = await main(['--target', target, '--case', caseId, '--backend', backend, '--mode', 'native', '--json'])
+              writeFileSync(`s66-evidence/${target}-${caseId}.json`, JSON.stringify(report))
+              console.log(target, caseId, backend, report.status, report.records.length)
+              if (exitCode) process.exitCode = exitCode
+            }
+          }
+          JS
+      - if: always()
+        shell: bash
+        run: node scripts/check-certification.mjs --json > s66-evidence/native-check.json
+      - if: always() && runner.os == 'Windows'
+        name: Uninstall the B9 broker and revoke installation rights
+        shell: pwsh
+        run: ./scripts/windows-broker/install.ps1 -Uninstall
+      - name: Preserve sealed records even when a later check fails
+        if: always()
+        shell: bash
+        run: |
+          if [ -f .engineering/certification/index.json ]; then
+            mkdir -p s66-evidence
+            cp -R .engineering/certification s66-evidence/certification
+          fi
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s66-native-${{ matrix.platform }}
+          path: s66-evidence
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
+
   gate:
-    needs: [releases, verify, node26, platform, authority, s66]
+    needs: [releases, verify, node26, platform, authority, s66, s66-native]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -493,6 +632,11 @@ jobs:
         env:
           AUTHORITY_RESULT: ${{ needs.authority.result }}
         run: test "$AUTHORITY_RESULT" = success
+      - name: Require successful Native evidence collection on refactor dispatch
+        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
+        env:
+          NATIVE_RESULT: ${{ needs.s66-native.result }}
+        run: test "$NATIVE_RESULT" = success
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
