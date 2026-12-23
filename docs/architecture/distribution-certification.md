@@ -41,7 +41,7 @@ date: 2026-12-22
 
 ## 数据流与生命周期
 
-**手动 CI 专项。** 手动调度 CI 时，三平台 `s66` 在隔离目录安装精确 DSH 0.2.2-rc.5，分别执行 Darwin Seatbelt（ACC-PLAT-010）、Linux bwrap（ACC-PLAT-001）、Windows ACL（ACC-PLAT-004）。每个平台的两种包名均须有封存 PASS，单项结果写入 `cli-rc5.json`。证据包随附存在的认证索引和逐例归档。汇总时另从完整 lane 核对两个包名各自的 ACC-HOST-005 封存记录，防止隔离预检全部阻塞时仅靠单项冒烟通过。Linux 使用真实 HOME 外且祖先目录受保护的临时目录。单项成功不代表整个目标通过。
+**手动 CI 专项。** 手动调度 CI 时，三平台 `s66` 在隔离目录安装精确 DSH 0.2.2-rc.5，分别执行 Darwin Seatbelt（ACC-PLAT-010）、Linux bwrap（ACC-PLAT-001）、Windows ACL（ACC-PLAT-004）。每个平台的两种包名均须有封存 PASS，单项结果写入 `cli-rc5.json`。证据包随附存在的认证索引和逐例归档。汇总时另从完整 lane 核对两个包名各自的 ACC-HOST-005 封存记录，防止隔离预检全部阻塞时仅靠单项冒烟通过。Linux 使用真实 HOME 外且祖先目录受保护的临时目录。Windows 的 rc.5 CLI 按包名串行执行两个完整计划，各自遵守单命令时限并共享追加式注册表。任一命令失败即失败，只有两个计划全部封存通过且联合复算完成才能认证。单项成功不代表整个目标通过。
 
 **要求与执行。** `buildCertificationRequirements` 从冻结矩阵、`scripts/acceptance/certification.json`、`scripts/acceptance/stage-6.json` 与验收用例生成确定性要求槽位。`runCertifyHost` 校验目标、当前 commit/tree（dirty 即拒绝）、当前双制品 manifest 中两个制品的 tarball SHA-256/字节数/source commit/tree、精确 DSH 运行时、驱动导出（`HOST`、`SUPPORTED_CASES`、`preflight`、`runCase`）与要求覆盖。每个用例在隔离短路径 staging 中安装真实 packed 制品并执行真实探测，得到 allow/deny/zeroSideEffect 等检查项后经 `persistCertificationRecord` 逐例封存到 `.engineering/certification/`；覆盖按当前封存记录与要求槽位重新计算。
 
@@ -53,13 +53,14 @@ date: 2026-12-22
 
 **能力注册表。** 默认生成器以 `checkCertificationRegistry` 的逐目标裁定为准。未认证目标的部分 PASS 保留上下文、原始证据和链接，规则仍为 UNVERIFIED。只有正式分母全部通过且输入无错误时，才从同一已认证目标的证据生成正向规则。单平台可保留已认证目标的裁定和证据链接，不能发布全局支持声明。 `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI 未验证源码映射记录保持未验证上下文。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
 
-**Darwin 和 Linux CLI。** 手动 CI 对两个已安装包执行 Native 案例和实际后端检查。选择 OpenSSH 或 ssh-sftp 时，各案例先独立验证自身允许、拒绝与零副作用，再验证本机 OpenSSH、四个精确版本 SSH peer 及连接拒绝。ACC-PLAT-018 的 Seatbelt 检查仍只在 Darwin 执行。ssh-sftp 观察在私有临时目录中创建一次性密钥，仅允许本机回环、固定主机密钥和只读 SFTP 子系统。由已安装包的客户端读取随机内容、验证摘要，拒绝删除后复验文件，停止子进程并清理目录。仅有 peer 解析或 OpenSSH 拒绝记录不能计为 SFTP 传输，也不能替代 Windows、Web 或远端工具授权证据。
+**Darwin 和 Linux CLI。** 手动 CI 对两个已安装包执行 Native 案例和实际后端检查，完整执行计划和独立复算均须通过该平台的 CLI 目标。选择 OpenSSH 或 ssh-sftp 时，各案例先独立验证自身允许、拒绝与零副作用，再验证本机 OpenSSH、四个精确版本 SSH peer 及连接拒绝。ACC-PLAT-018 的 Seatbelt 检查仍只在 Darwin 执行。ssh-sftp 观察在私有临时目录中创建一次性密钥，仅允许本机回环、固定主机密钥和只读 SFTP 子系统。由已安装包的客户端读取随机内容、验证摘要，拒绝删除后复验文件，停止子进程并清理目录。仅有 peer 解析或 OpenSSH 拒绝记录不能计为 SFTP 传输，也不能替代 Windows、Web 或远端工具授权证据。
 
 **正式门禁与 CI 证据。** `check-formal-certification.mjs` 重新校验 Git 身份、双制品 manifest、19/19 认证覆盖与能力六关/证据链接，不写任何文件。CI 的 `releases` 在 Linux 只构建一次双制品。构建与工具链平台保留 Linux，执行平台由运行进程和封存记录分别核验。三平台 `s66` 在校验提交、树、字节数与 SHA-256 后重定位制品路径，复验隔离、安装、真实生产组合与卸载。汇总时还要逐包比对三平台原始字节摘要。总门禁的 `--aggregate` 逐条复验索引、不可变记录、事件归档、构建摘要及 CLI 探测引用，按冻结槽位重算各分片裁定与联合覆盖，上传 `s66-coverage`。按[分支基线](../development/verification-gates.md)运行，重构分支将非 rc.5 的 DSH 目标记为 NOT_RUN，保留独立 TUI 及正式认证分母。执行认证车道后生成诚实能力目录与门禁报告，再由 `verify-s66-evidence.mjs` 校验三平台同提交证据：只接受带真实封存记录引用的诚实部分认证，拒绝伪造认证、跨提交/树、缺失或过期证据及能力门禁失败时的 `SUPPORTED` 声明。
 
 ## 失败与安全边界
 
 - **身份与工作树。** dirty 树、提交/tree 不匹配、过期或缺失双制品 manifest、tarball SHA-256/字节数/来源不匹配、运行时身份不符均前置拒绝；封存前复核身份，避免运行期间树变化导致跨身份记录。
+- **Desktop 单实例。** 比较两次启动前后的进程、监听端口和配置摘要。仅计入实例进程树和 POSIX 启动进程组的 TCP 监听端点。两次均须观察到原实例的 CDP 监听，进程号不作为端口。
 - **子进程隔离。** 制品 staging 使用短路径临时目录；子进程环境删除凭据/令牌变量并禁止重新引入；驱动在缺少真实 Desktop/TUI/平台/制品前置条件时返回 blocked/not-run/UNVERIFIED，不伪造 PASS。
 - **记录与覆盖真实性。** 记录摘要规范化并校验检查项形状（deny 需拒绝码、side-effect 需零副作用）；跨目标、跨 commit/tree、跨制品或陈旧记录被拒绝；覆盖从槽位重新计算，不允许部分记录外推为整个目标认证。
 - **能力声明约束。** 无封存 PASS 证据时所有能力保持 UNVERIFIED；`SOURCE_MAPPING_UNVERIFIED` 上下文永不 SUPPORTED/CONDITIONAL；已知 UNSUPPORTED 不能被无证据规则覆盖；正式门禁拒绝 dirty 树、非 19/19、能力门禁失败或证据链接不匹配的声明。

@@ -21,6 +21,7 @@ import { evaluateDumpConfig, verifyCliInstalledPlugin } from '../../scripts/lib/
 import {
   extractLastJsonObject,
   laneReport,
+  runArtifactLanes,
   main as runCertificationMain,
   validateLanes,
 } from '../../scripts/run-certification.mjs'
@@ -167,6 +168,30 @@ function testChecks(id: string) {
 }
 
 describe('certification lanes', () => {
+  it('keeps all Windows CLI combinations and rejects a failed, blocked or unsealed first package', async () => {
+    for (const state of ['complete', 'fail', 'blocked', 'unsealed']) {
+      const names: string[] = []
+      const result = await runArtifactLanes({ id: 'lane', command: ['certify', '--all-required'] }, async ({ command }: { command: string[] }) => {
+        const name = command[3]!
+        expect(command.slice(0, 3)).toEqual(['certify', '--all-required', '--artifact'])
+        names.push(name)
+        const first = names.length === 1
+        const record = { artifactName: name, runId: name, status: 'PASS' }
+        return {
+          status: first ? state === 'fail' ? 'FAIL' : 'BLOCKED' : 'PASS', reasons: ['pending'],
+          result: {
+            records: [record], certified: !first, coverage: { verdict: { certified: !first } },
+            payload: { executions: [{ ...record, status: first && state === 'blocked' ? 'blocked' : 'pass', sealed: !first || state !== 'unsealed' }] },
+          },
+        }
+      })
+      expect(names).toEqual([SCOPED, 'dsh-plugin-multi-root-workspace'])
+      expect(result.status).toBe(state === 'complete' ? 'PASS' : state === 'fail' ? 'FAIL' : 'BLOCKED')
+      expect(result.result.certified).toBe(state === 'complete')
+      expect(result.result.records).toHaveLength(2)
+    }
+  })
+
   it('declares 19 executable exact lanes covering all certification targets', () => {
     const document = JSON.parse(readFileSync('scripts/certification/lanes.json', 'utf8'))
     const targets = JSON.parse(readFileSync('scripts/acceptance/certification.json', 'utf8')).targets

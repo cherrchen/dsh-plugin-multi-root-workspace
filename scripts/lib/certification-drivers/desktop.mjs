@@ -1185,15 +1185,38 @@ function backendPids(rows, rootPid) {
   return [...new Set(rows.map(row => Number(row.pid)).filter(pid => Number.isInteger(pid) && pid > 0 && pid !== rootPid))]
 }
 
-async function listListeningPorts() {
-  if (process.platform === 'win32') return []
-  try {
-    const result = await captureCommand('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-F', 'p'], { timeoutMs: 5000 })
-    if (result.code !== 0) return []
-    return [...String(result.stdout ?? '').matchAll(/^p(\d+)$/gmu)].map(match => Number(match[1])).filter(Number.isInteger)
-  } catch {
-    return []
+// lsof p/g identify the process and process group. Only n contains an endpoint.
+export function desktopListeningPorts(output, pids, groups) {
+  const ports = new Set()
+  let pid, group
+  for (const line of output.split(/\r?\n/u)) {
+    if (line.startsWith('p')) {
+      pid = Number(line.slice(1))
+      group = undefined
+    } else if (line.startsWith('g')) {
+      group = Number(line.slice(1))
+    } else if (line.startsWith('n') && (pids.has(pid) || groups.has(group))) {
+      const port = Number(/:(\d+)$/u.exec(line)?.[1])
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid Desktop TCP endpoint')
+      ports.add(port)
+    }
   }
+  return [...ports]
+}
+
+async function listListeningPorts(launch, descendants, secondPid) {
+  const groups = new Set([launch.child.pid, secondPid].filter(pid => Number.isInteger(pid) && pid > 0))
+  const pids = new Set([...groups, ...descendants])
+  const windows = process.platform === 'win32'
+  const result = windows
+    ? await captureCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-NetTCPConnection -State Listen -ErrorAction Stop | ForEach-Object { "p$($_.OwningProcess)"; "n:$($_.LocalPort)" }',
+    ], { timeoutMs: 10000 })
+    : await captureCommand('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-F', 'pgn'], { timeoutMs: 5000 })
+  if (result.code !== 0) throw new Error('Desktop TCP observation failed')
+  const ports = desktopListeningPorts(result.stdout, pids, groups)
+  if (!ports.includes(launch.port)) throw new Error('Missing live Desktop CDP listener')
+  return ports
 }
 
 async function terminateOwned(child, graceMs) {
@@ -2744,7 +2767,7 @@ export async function runCase(context = {}) {
     ))
 
     const descendantsBefore = backendPids(processRows, launch.child.pid ?? 0)
-    const portsBefore = await listListeningPorts()
+    const portsBefore = await listListeningPorts(launch, descendantsBefore)
     const profileBefore = profileDigest(dshHome, profile)
     const secondOutput = { text: '' }
     secondChild = spawn(runtime.executable, [
@@ -2783,7 +2806,7 @@ export async function runCase(context = {}) {
     }
     const rowsAfter = launch.child.pid === undefined ? [] : await ownedDescendants(launch.child.pid).catch(() => [])
     const descendantsAfter = backendPids(rowsAfter, launch.child.pid ?? 0)
-    const portsAfter = await listListeningPorts()
+    const portsAfter = await listListeningPorts(launch, [...descendantsBefore, ...descendantsAfter], secondChild.pid)
     const profileAfter = profileDigest(dshHome, profile)
     const firstAlive = launch.child.exitCode === null && launch.child.signalCode === null
     const single = evaluateSingleInstance({

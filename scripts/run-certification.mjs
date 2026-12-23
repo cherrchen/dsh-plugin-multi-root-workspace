@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
+  CERTIFICATION_ARTIFACTS,
   CERTIFICATION_ROOT,
   REPO_ROOT,
   checkCertificationRegistry,
@@ -289,6 +290,39 @@ export async function laneReport(root, lane, manifest, identity, options = {}) {
   return { target, targetId, laneId: lane.id, status, reasons: [...new Set(reasons)], result }
 }
 
+// One command budget per installed name, sequentially sharing the append-only
+// registry. The first command alone cannot certify a two-name target.
+export async function runArtifactLanes(lane, execute) {
+  const parts = []
+  for (const name of CERTIFICATION_ARTIFACTS) {
+    const part = await execute({ ...lane, command: [...lane.command, '--artifact', name] })
+    parts.push({ name, part })
+  }
+  const last = parts.at(-1).part
+  const records = parts.flatMap(({ part }) => part.result?.records ?? [])
+  const failed = parts.some(({ part }) => part.status === 'FAIL')
+  const complete = parts.every(({ name, part }) => {
+    const executions = part.result?.payload?.executions
+    return ['BLOCKED', 'PASS'].includes(part.status) && Array.isArray(executions) && executions.length > 0
+      && executions.every(e => e.artifactName === name && e.status === 'pass' && e.sealed === true
+        && part.result.records.some(r => r.runId === e.runId && r.artifactName === name && r.status === 'PASS'))
+  })
+  const certified = complete && last.status === 'PASS' && last.result?.certified === true
+    && last.result?.coverage?.verdict?.certified === true
+  return {
+    targetId: last.targetId, laneId: lane.id,
+    status: failed ? 'FAIL' : certified ? 'PASS' : 'BLOCKED',
+    reasons: certified ? [] : parts.flatMap(({ name, part }) => part.reasons.map(reason => name + ': ' + reason)),
+    result: {
+      records, certified, coverage: last.result?.coverage, recordRunId: last.result?.recordRunId,
+      commands: parts.map(({ name, part }) => ({
+        name, status: part.status, seconds: part.result?.captured?.seconds,
+        stdoutSha256: part.result?.captured?.stdoutSha256, stderrSha256: part.result?.captured?.stderrSha256,
+      })),
+    },
+  }
+}
+
 function resultForReport(laneResult) {
   const result = laneResult.result
   return {
@@ -296,6 +330,7 @@ function resultForReport(laneResult) {
     targetId: laneResult.targetId,
     status: laneResult.status,
     reasons: laneResult.reasons,
+    ...(result?.commands ? { commands: result.commands } : {}),
     seconds: result?.captured?.seconds,
     stdoutSha256: result?.captured?.stdoutSha256,
     stderrSha256: result?.captured?.stderrSha256,
@@ -418,7 +453,10 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
         const selected = options.branchPlan && process.env.S66_RC5 && target?.dshVersion === 'dsh-' + REFACTOR_DSH
           ? { ...lane, env: { ...lane.env, DSH_CERT_DSH_CLI: process.env.S66_RC5 } }
           : lane
-        results.push(await laneReport(root, selected, manifest, identity))
+        const execute = command => laneReport(root, command, manifest, identity)
+        results.push(options.branchPlan && process.platform === 'win32' && target?.id === 'CT-cli-win32-rc5'
+          ? await runArtifactLanes(selected, execute)
+          : await execute(selected))
       } catch (error) {
         results.push({
           targetId: Array.isArray(lane.targets) ? lane.targets[0] : lane.id,

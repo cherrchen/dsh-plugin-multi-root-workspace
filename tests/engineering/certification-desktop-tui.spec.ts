@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   HOST as DESKTOP_HOST,
   SUPPORTED_CASES as DESKTOP_CASES,
+  desktopListeningPorts,
   evaluateNativeObservation,
   evaluateSingleInstance,
   inspectDesktopApp,
@@ -242,6 +243,15 @@ describe('Desktop certification driver', () => {
       portsBefore: [],
       portsAfter: [],
     }).ok).toBe(false)
+  })
+
+  it('attributes listening endpoints to the Desktop processes and detached launch groups', () => {
+    const pids = new Set([86085])
+    const groups = new Set([91111])
+    const lines = ['p86085', 'g86085', 'n127.0.0.1:9222', 'p41', 'g91111', 'n[::1]:9333', 'p42', 'n*:1234']
+    expect(desktopListeningPorts(lines.join('\n'), pids, groups)).toEqual([9222, 9333])
+    expect(desktopListeningPorts('p86085\r\nn:9222\r\n', pids, groups)).toEqual([9222])
+    expect(() => desktopListeningPorts('p86085\nn*:86085', pids, groups)).toThrow('Invalid Desktop TCP')
   })
 
   it('reads exact Darwin bundle and runtime identity from a fake bundle layout', async () => {

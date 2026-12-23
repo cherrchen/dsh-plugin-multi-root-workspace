@@ -230,6 +230,18 @@ describe('CI workflow gates', () => {
     expect(runner).toContain("['smoke:packed'], 15")
   })
 
+  it('requires isolated POSIX CLI execution, matching cleanup and an independent verdict', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.s66
+    const commands = steps.map((step: { run?: string }) => step.run ?? '').join('\n')
+    expect(commands).toContain('sudo mktemp -d /var/lib/s66.')
+    expect(commands).toContain('sudo rmdir -- "$scratch"')
+    expect(commands).not.toContain('export TMPDIR="$RUNNER_TEMP"')
+    const check = steps.find((step: { run?: string }) => step.run?.includes('!lane?.certified'))
+    expect(check.if).toContain("matrix.platform == 'darwin' || matrix.platform == 'linux'")
+    expect(check.run).toContain("'CT-cli-' + process.platform + '-rc5'")
+    expect(check.run).toContain('verdict.covered !== verdict.required')
+  })
+
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
     const gate = parse(read('.github/workflows/ci.yml')).jobs.gate
     expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform', 'authority', 's66'])

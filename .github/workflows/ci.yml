@@ -411,24 +411,24 @@ jobs:
             # OpenSSH needs protected ancestors, and the driver rejects real HOME.
             scratch=$(sudo mktemp -d /var/lib/s66.XXXXXX)
             sudo chown "$(id -u):$(id -g)" "$scratch"
-            trap 'rmdir "$scratch"' EXIT
+            trap 'sudo rmdir -- "$scratch"' EXIT
             export TMPDIR="$scratch"
           fi
           node scripts/run-certification.mjs --lane lanes --branch-plan --json > s66-evidence/certification-lanes.json
-      - name: Require native Darwin CLI coverage on the shared pair
-        if: matrix.platform == 'darwin' && github.event_name == 'workflow_dispatch'
+      - name: Require native Darwin and Linux CLI coverage on the shared pair
+        if: (matrix.platform == 'darwin' || matrix.platform == 'linux') && github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/check-certification.mjs --json > s66-evidence/darwin-cli-check.json
+          node scripts/check-certification.mjs --json > s66-evidence/native-cli-check.json
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs'
           const read = file => JSON.parse(readFileSync('s66-evidence/' + file + '.json', 'utf8'))
-          const target = row => row.targetId === 'CT-cli-darwin-rc5'
+          const target = row => row.targetId === 'CT-cli-' + process.platform + '-rc5'
           const lane = read('certification-lanes').results.find(target)
-          const verdict = read('darwin-cli-check').verdicts.find(target)
+          const verdict = read('native-cli-check').verdicts.find(target)
           if (!lane?.certified || lane.status !== 'PASS' || !verdict?.certified || verdict.covered !== verdict.required) {
-            throw new Error('Darwin CLI incomplete')
+            throw new Error(process.platform + ' CLI incomplete')
           }
           JS
       - name: Generate honest capability catalog
