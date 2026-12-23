@@ -61,8 +61,8 @@ date: 2026-12-22
 ## 兼容性与限制
 
 - 未修改上游 deepseek-harness、公开 exports、默认关闭状态、兼容 allowlist、授权模型、存储格式或冻结验收分母；认证设施不进入产品运行授权路径。
-- 当前仓库无真实封存认证上下文/通过证据：`certification:check` 为 0/19 目标与 0/559 槽位，`acceptance:evidence` 为 `NOT_RUN`、`certification=false`；`capabilities:check` 保持 0 SUPPORTED / 55 UNVERIFIED；`certification:gate` 因 dirty 树与 0/19 预期失败。
-- 本机仅有 Darwin arm64 与 DSH `0.2.3-alpha.4` 环境：真实 Desktop `dsh-electron` 应用/profile、精确 TUI `0.20.2` npm tarball/PTY（含 win32 PTY bridge）、`0.2.2-rc.5`、29 版本 support-matrix、Windows/Linux 与真实 SSH 主机不可用；驱动抽查只是工程证据，不构成 19 个目标认证。
+- 在候选提交 `a2f45b16294e30bdd7fa8aff4f427f3cef04e680`（Git tree `149294b31f614886e146c039f806204b73f9a8c6`）上，已封存 Darwin 精确目标的 40 条真实 PASS 记录（native/seatbelt/scoped）：Web 11/11、Desktop 10/10、TUI 13/13、CLI 6/6。`certification:check` 当前有效记录 40 条，0/19 目标认证、52/559 槽位覆盖（Web 14/21、Desktop 13/18、TUI 16/21、CLI 9/15）；缺失槽位是 Enhanced、alias 制品与其他声明后端，不能外推为整目标认证。`acceptance:evidence` 仍为 `NOT_RUN`、0/287、`certification=false`；`capabilities:generate` 已生成 4 个上下文、220 条规则与 7 条证据，能力四态仍为 55 UNVERIFIED，六关因 completeness/consistency 失败；`certification:gate` 因非 19/19 预期失败。
+- 未执行的阶段必需资源：Linux/Windows/support-matrix 运行时、真实 Windows B/C 与 WSL Bridge、真实 SSH 主机与凭据、真实 TUI 源码映射；Enhanced 激活入口未提供，Native-only 证据不得外推为 Enhanced。以上缺口使 S6-6 保持 BLOCKED，驱动抽查与部分封存记录不构成 19 个目标认证。
 - TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策；S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。TUI 0.20.2 的八语面板责任不等同于要求宿主产生八种翻译：`zh`/`en` 必须显示本地化文案，其他 locale 必须安全降级且无裸键或崩溃。
 
 ## 代码与验证入口
