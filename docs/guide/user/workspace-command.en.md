@@ -4,8 +4,8 @@ id: guide-workspace-command
 type: guide
 status: current
 lang: en
-date: 2026-12-08
-source_sha256: f18d980ac6a01fb682b083880e3553ba282e48139b3a2e7e7d8869adb7e98d8b
+date: 2026-12-23
+source_sha256: 6e31d5d0d45ed1ee89963b2dd68ce9e13f18f9787938c86e515cacfc688d2540
 ---
 
 # Command: managing additional roots
@@ -25,11 +25,16 @@ source_sha256: f18d980ac6a01fb682b083880e3553ba282e48139b3a2e7e7d8869adb7e98d8b
 /workspace-folders add <absolute path> [--inherit|--read-only|--read-write] # no path opens the directory picker; new roots default to inherit
 /add-dirs [absolute path] [--inherit|--read-only|--read-write]              # shortcut for /workspace-folders add
 /workspace-folders remove <n|path>                                          # n is the number list prints
+/workspace-folders revoke <n|path>                                          # revoke the root grant through the same write path as remove
 /workspace-folders access <n|path> inherit|read-only|read-write             # switch access
 /workspace-folders alias <n|path> [name]                                    # omitting the name clears the alias
 /workspace-folders alias-id <n|path> <kebab-case>                           # edit the stable Skills namespace
 /workspace-folders skills <n|path> on|off                                   # toggle this root's Skills
+/workspace-folders sort <n|path> [before <n|path>]                          # reorder additional roots
 /workspace-folders reveal <n|path>                                          # show it in the file manager
+/workspace-folders restore <selection>                                      # submit a trusted selection; refused without local interaction
+/workspace-folders confirm <plan>                                           # only a trusted Host interaction may confirm a plan
+/workspace-folders cancel <plan>                                            # refuse an unknown plan with zero side effects
 /workspace-folders isolate-profiles [--apply]                               # inspect (--apply writes) profile import methods
 /workspace-folders help                                                     # show the command help
 ```
@@ -42,12 +47,13 @@ source_sha256: f18d980ac6a01fb682b083880e3553ba282e48139b3a2e7e7d8869adb7e98d8b
 
 ### Referring to a root
 
-`remove`, `access`, `alias`, `alias-id`, `skills`, and `reveal` accept `n|path`: the number `list` prints, or the path (quoted if needed).
+`remove`, `revoke`, `access`, `alias`, `alias-id`, `skills`, `sort`, and `reveal` accept `n|path`: the number `list` prints, or the path (quoted if needed).
 
 - `alias` changes the display name only; omitting the name clears it.
 - `alias-id` changes the prefix used for Skills. It must be unique, kebab-case, and at most 48 characters.
 - `skills` only controls whether the root offers Skills; it does not change write access.
 - `access` switches the level; widening (to `inherit` or `read-write`) requires the root to be available right now.
+- The TUI keyboard command surface shares the same Registry as Web and Desktop: `confirm`/`restore` never confirm a plan without a trusted local interaction, and `cancel` refuses an unknown plan with a fixed error and no write; these refusals leave the root list and Profile unchanged.
 
 ## Behavior and limitations
 

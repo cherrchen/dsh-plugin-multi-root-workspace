@@ -101,6 +101,7 @@ export function HeroWorkspaceEntry(props: HeroWorkspaceEntryProps): ReactNode {
           className="mrfw-heroEntry"
           title={props.t('action.title')}
           aria-label={props.t('action.label')}
+          data-multi-root-mode="native"
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => { setOpen(value => !value) }}

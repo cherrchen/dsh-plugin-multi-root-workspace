@@ -212,7 +212,7 @@ describe('parseFoldersCommand', () => {
   })
 
   it('accepts every subcommand', () => {
-    for (const verb of ['list', 'add', 'remove', 'alias', 'alias-id', 'skills', 'access', 'reveal', 'isolate-profiles', 'help']) {
+    for (const verb of ['list', 'add', 'remove', 'revoke', 'alias', 'alias-id', 'skills', 'access', 'reveal', 'sort', 'restore', 'confirm', 'cancel', 'isolate-profiles', 'help']) {
       expect(parseFoldersCommand(`${verb} x`).verb).toBe(verb)
     }
     expect(parseFoldersCommand('isolate-profiles --apply')).toEqual({ verb: 'isolate-profiles', rest: '--apply' })
@@ -480,7 +480,19 @@ describe('the /workspace-folders command', () => {
     expect(text).toContain('/workspace-folders add')
     expect(text).toContain('/add-dirs')
     expect(text).toContain('alias')
+    expect(text).toContain('revoke')
+    expect(text).toContain('sort')
+    expect(text).toContain('restore')
+    expect(text).toContain('confirm')
+    expect(text).toContain('cancel')
     expect(text).toContain('isolate-profiles')
+  })
+
+  it('refuses confirm without a trusted local interaction', async () => {
+    await mount()
+    const answer = await run('confirm forged-plan')
+    expect(answer.kind).toBe('error')
+    expect(answer.text).toContain('/workspace-folders: confirmation-required:')
   })
 
   it('isolate-profiles reports the home, the profiles, and the scan counts — read-only by default', async () => {

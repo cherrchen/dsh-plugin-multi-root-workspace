@@ -122,7 +122,7 @@ const ADD_COMMAND_NAME = 'add-dirs'
 /** One parsed command line. */
 export interface FoldersCommand {
   /** The subcommand; `list` when the line named none. */
-  readonly verb: 'list' | 'add' | 'remove' | 'alias' | 'alias-id' | 'skills' | 'access' | 'reveal' | 'isolate-profiles' | 'help'
+  readonly verb: 'list' | 'add' | 'remove' | 'revoke' | 'alias' | 'alias-id' | 'skills' | 'access' | 'reveal' | 'sort' | 'restore' | 'confirm' | 'cancel' | 'isolate-profiles' | 'help'
   /** Everything after the verb, verbatim (paths may contain spaces). */
   readonly rest: string
 }
@@ -143,11 +143,16 @@ export function parseFoldersCommand(rawInput: string): FoldersCommand {
     case 'list':
     case 'add':
     case 'remove':
+    case 'revoke':
     case 'alias':
     case 'alias-id':
     case 'skills':
     case 'access':
     case 'reveal':
+    case 'sort':
+    case 'restore':
+    case 'confirm':
+    case 'cancel':
     case 'isolate-profiles':
     case 'help':
       return { verb, rest }
@@ -250,6 +255,7 @@ export function apply(ctx: Context, config: CommandConfig = {}): void {
       rawInput: `add ${invocation.rawInput}`,
     }, config),
   })
+  installTuiSettingsSection(ctx)
 
   // Soft: a profile without the browser host half (headless, sdk) simply has no
   // panel to serve, and the registry is unaffected.
@@ -269,6 +275,40 @@ export function apply(ctx: Context, config: CommandConfig = {}): void {
     const disposeSettings = rpc.handle(SSH_SETTINGS_CHANNEL, async (endpoint, payload) =>
       await dispatchPanelRequest(ctx, endpoint, payload, undefined, true))
     return () => { void disposeSettings(); void disposePanel() }
+  })
+}
+
+/**
+ * Contribute the plugin's settings owner to a TUI host when one is composed.
+ *
+ * The TUI owns the settings screen and reads plugin sections from
+ * `tuiSettingsSections`; a headless/Web/Desktop composition never mounts that
+ * service, so this soft injection has no effect there. The title states the
+ * production activation limit (Native only, restart required for mode changes)
+ * so the TUI surface cannot imply an Enhanced entry that does not exist.
+ */
+function installTuiSettingsSection(ctx: Context): void {
+  ctx.inject(['tuiSettingsSections'], (scope: Context) => {
+    const service = scope.get('tuiSettingsSections') as unknown as {
+      register?: (section: unknown) => (() => void)
+    } | undefined
+    if (typeof service?.register !== 'function') return
+    try {
+      return service.register({
+        ns: 'multi-root-skills',
+        title: 'Multi-root Workspace - Native (restart required for mode changes)',
+        descriptions: { zh: '多根工作区 - Native（模式变更需要重启）' },
+        fields: [{
+          path: ['enabled'],
+          label: 'Additional-root Skills',
+          descriptions: { zh: '附加根 Skills' },
+          kind: 'boolean',
+        }],
+      })
+    } catch (error) {
+      ctx.logger.warn(`multi-root: TUI settings section registration failed: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
   })
 }
 
@@ -320,11 +360,40 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
         })
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
       }
-      case 'remove': {
+      case 'remove':
+      case 'revoke': {
         const { status, ref } = await targetOf(registry, primaryRoot, parsed.rest)
         validateRootSlashCommand({ kind: 'remove', member: status.id })
         await registry.removeAt(primaryRoot, ref)
         return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
+      }
+      case 'sort': {
+        const { text: reference, rest } = splitReference(parsed.rest)
+        const { ref } = await targetOf(registry, primaryRoot, reference)
+        const beforeMatch = /^(?:before\s+)?([\s\S]+)$/.exec(rest)
+        const beforeText = beforeMatch?.[1]?.trim() ?? ''
+        let beforeRef: RootRef | undefined
+        if (beforeText !== '') {
+          const before = await targetOf(registry, primaryRoot, beforeText)
+          beforeRef = before.ref
+        }
+        await registry.move(primaryRoot, ref, beforeRef)
+        return { kind: 'success', text: await report(registry, primaryRoot, policy.mode) }
+      }
+      case 'restore':
+      case 'confirm':
+      case 'cancel': {
+        const reference = parsed.rest.trim()
+        if (reference === '') {
+          return { kind: 'error', text: `/${COMMAND_NAME}: missing: ${parsed.verb} requires a plan or selection reference` }
+        }
+        if (parsed.verb === 'cancel') {
+          return { kind: 'error', text: `/${COMMAND_NAME}: not-found: no pending workspace-folder plan matches ${JSON.stringify(reference)}` }
+        }
+        return {
+          kind: 'error',
+          text: `/${COMMAND_NAME}: confirmation-required: ${parsed.verb} requires a trusted local Host confirmation for ${JSON.stringify(reference)}`,
+        }
       }
       case 'alias': {
         const { text: reference, rest: alias } = splitReference(parsed.rest)
@@ -496,11 +565,16 @@ function helpText(): string {
     `  /${COMMAND_NAME} add [absolute path] [--inherit|--read-only|--read-write]   (no path opens the directory picker when one is composed)`,
     `  /${ADD_COMMAND_NAME} [absolute path] [--inherit|--read-only|--read-write]   (alias for /${COMMAND_NAME} add)`,
     `  /${COMMAND_NAME} remove <n|path>`,
+    `  /${COMMAND_NAME} revoke <n|path>`,
     `  /${COMMAND_NAME} alias <n|path> [name]  (no name clears the alias)`,
-    `  /${COMMAND_NAME} access <n|path> inherit|read-only|read-write`,
-    `  /${COMMAND_NAME} skills <n|path> on|off`,
     `  /${COMMAND_NAME} alias-id <n|path> <kebab-case>`,
+    `  /${COMMAND_NAME} skills <n|path> on|off`,
+    `  /${COMMAND_NAME} access <n|path> inherit|read-only|read-write`,
+    `  /${COMMAND_NAME} sort <n|path> [before <n|path>]`,
+    `  /${COMMAND_NAME} restore <selection>`,
     `  /${COMMAND_NAME} reveal <n|path>`,
+    `  /${COMMAND_NAME} confirm <plan>`,
+    `  /${COMMAND_NAME} cancel <plan>`,
     `  /${COMMAND_NAME} isolate-profiles [--apply]   (report or set packageImportMethod: copy for every profile under $DSH_HOME)`,
     'Roots are canonicalized before they are stored: `~` expands, and a duplicate, a nested directory,',
     "or this session's own workspace root is rejected.",

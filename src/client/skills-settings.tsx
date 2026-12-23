@@ -238,6 +238,24 @@ function EnabledSshManagementSetting({ client, revision, takeEnableRequest, t }:
   </>
 }
 
+/**
+ * Read-only activation truth for the production Host: this build exposes only
+ * Native activation; Enhanced has no entry and a future mode change requires
+ * a restart. Keep this declaration in the same card as the plugin switches so
+ * the UI never promises an activation path the Host cannot perform.
+ */
+function LifecycleModeDeclaration({ t }: { t: Translate }) {
+  const lifecycle = { desiredMode: 'native' as const, enhancedAvailable: false }
+  return (
+    <div className="mrfw-skillsSettings mrfw-lifecycleMode" data-multi-root-mode={lifecycle.desiredMode}>
+      <div className="mrfw-skillsSettingsText">
+        <div className="mrfw-skillsSettingsTitle">{t('lifecycle.desiredMode')}: {t('lifecycle.modeNative')}</div>
+        <div className="mrfw-skillsSettingsDescription">{t('lifecycle.modeNativeOnly')} {t('lifecycle.restartGuidance')}</div>
+      </div>
+    </div>
+  )
+}
+
 interface SkillsCardProps { form: SkillsForm; worktreeForm?: SkillsForm | undefined; t: Translate }
 
 /** The plugin-detail card: root Skills and worktree suggestions, one cell. */
@@ -266,6 +284,7 @@ export function BundleSettingsCard({ form, worktreeForm, autoReviewForm, opsForm
 }) {
   const [enableRequest, setEnableRequest] = useState(0)
   return <>
+    <LifecycleModeDeclaration t={t} />
     {remoteForm === undefined || sshSettings === undefined ? null
       : <SshManagementSetting form={remoteForm} client={sshSettings} enableRequest={enableRequest} t={t} />}
     {form === undefined

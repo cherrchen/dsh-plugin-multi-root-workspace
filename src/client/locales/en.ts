@@ -688,4 +688,8 @@ export const en = {
   'preview.folderHide': 'Hide file tree',
   'preview.retry': 'Retry',
   'preview.folder': 'Folder',
+  'lifecycle.desiredMode': 'Desired Mode',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'This Host exposes Native activation only; Enhanced has no entry in this build.',
+  'lifecycle.restartGuidance': 'A mode change requires a restart.',
 } satisfies Record<Key, string>

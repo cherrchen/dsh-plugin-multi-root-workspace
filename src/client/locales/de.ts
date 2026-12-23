@@ -688,4 +688,8 @@ export const de = {
   'preview.folderHide': 'Dateibaum ausblenden',
   'preview.retry': 'Erneut versuchen',
   'preview.folder': 'Ordner',
+  'lifecycle.desiredMode': 'Gewünschter Modus',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'Dieser Host bietet nur Native-Aktivierung; Enhanced hat in diesem Build keinen Eintrag.',
+  'lifecycle.restartGuidance': 'Ein Moduswechsel erfordert einen Neustart.',
 } satisfies Record<Key, string>

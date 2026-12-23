@@ -688,4 +688,8 @@ export const pt = {
   'preview.folderHide': 'Ocultar árvore de arquivos',
   'preview.retry': 'Tentar novamente',
   'preview.folder': 'Pasta',
+  'lifecycle.desiredMode': 'Modo desejado',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'Este Host expõe apenas ativação Native; Enhanced não tem entrada nesta compilação.',
+  'lifecycle.restartGuidance': 'Alterar o modo requer reiniciar.',
 } satisfies Record<Key, string>

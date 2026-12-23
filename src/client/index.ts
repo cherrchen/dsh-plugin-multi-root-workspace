@@ -52,7 +52,7 @@ import { createFilesPageNoticeSource, installFilesPageNotice } from './files-pag
 import { installWorkspaceMenu, type UiWorkspaceClient, type WorkspacesClient } from './workspace-menu.ts'
 import { RootSwitcher } from './RootSwitcher.tsx'
 import { WorkspaceFoldersAction, type Translate } from './WorkspaceFoldersAction.tsx'
-import { OPEN_IN_APP_NS, createOpenInAppAdapter } from './open-in-app/adapter.tsx'
+import { OPEN_IN_APP_NS, createOpenInAppAdapter, type OpenInAppAdapter } from './open-in-app/adapter.tsx'
 import { OpenInAppToast } from './open-in-app/open-toast.tsx'
 import { FILES_TREE_NS, createFilesTreeSeats, createFilesTreeSurface } from './files-tree/adapter.tsx'
 import { createSearchFailureDescriber } from './files-tree/describe-failure.ts'
@@ -202,6 +202,7 @@ export function apply(ctx: ClientContext): void {
     worktreePromptEnabled: worktreeSettings.enabled,
     subscribeRemoteSettings: worktreeSettings.subscribeRemote,
     remoteEnabled: worktreeSettings.remoteEnabled,
+    openInApp: undefined as OpenInAppAdapter | undefined,
   }
   installSkillsClient(ctx, t, listener => subscribeCurrentSession(readService(ctx, 'sessions'), listener))
   // The worktree confirmation is a shell-level overlay: it must be able to
@@ -230,6 +231,7 @@ export function apply(ctx: ClientContext): void {
     t: ctx.locale.bind(OPEN_IN_APP_NS) as unknown as (key: string, params?: Record<string, unknown>) => string,
     shortcuts: readService<{ catalog?: ObservableSnapshot<readonly ShortcutCatalogEntry[]> }>(ctx, 'shortcuts')?.catalog,
   })
+  dialogDeps.openInApp = openInApp?.adapter
   // The toast entry mirrors upstream's own `shell.overlay` registration so a
   // native-open failure (and a mobile handoff) announces from the shell even
   // after this panel unmounts; absent adapter means the fork cannot render.

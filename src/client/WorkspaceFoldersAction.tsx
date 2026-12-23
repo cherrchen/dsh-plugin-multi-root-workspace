@@ -30,8 +30,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { createPortal } from 'react-dom'
 import { sshLocation } from '../remote/ssh-location.ts'
 import { Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import {
-  IconAccessInherit,
+import { OpenInAppAction, type OpenInAppAdapter } from './open-in-app/adapter.tsx'
+import { IconAccessInherit,
   IconAccessReadOnly,
   IconAccessReadWrite,
   IconEdit,
@@ -114,6 +114,8 @@ export interface WorkspaceFoldersActionProps {
    * (older hosts without the settings form) keeps the entry visible.
    */
   readonly worktreePromptEnabled?: (() => boolean) | undefined
+  /** Upstream open-in-app adapter when the Host provides local applications. */
+  readonly openInApp?: OpenInAppAdapter | undefined
 }
 
 /** A skill is a reusable instruction document; the star denotes its capability. */
@@ -260,6 +262,7 @@ export function WorkspaceFoldersAction(props: WorkspaceFoldersActionProps): Reac
           className={props.compact ? 'mrfw-btn mrfw-btnGhost mrfw-iconBtn' : rail ? 'mrfw-trigger mrfw-triggerRail' : 'mrfw-trigger'}
           title={props.t('action.title')}
           aria-label={props.compact === true ? props.t('action.title') : undefined}
+          data-multi-root-mode="native"
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => {
@@ -957,6 +960,11 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                         label={t('panel.skills')}
                         hint={t(root.skillsEnabled ? 'panel.skillsEnabled' : 'panel.skillsDisabled')}
                       />
+                    )}
+                    {cleanable || root.state !== 'available' || props.openInApp === undefined ? null : (
+                      <span className="mrfw-openInApp">
+                        <OpenInAppAction {...props.openInApp} absolutePath={root.path} />
+                      </span>
                     )}
                     {cleanable ? (
                       // The row's primary action: a red delete that opens the same

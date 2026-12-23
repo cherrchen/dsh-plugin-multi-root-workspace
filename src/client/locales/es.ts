@@ -688,4 +688,8 @@ export const es = {
   'preview.folderHide': 'Ocultar árbol de archivos',
   'preview.retry': 'Reintentar',
   'preview.folder': 'Carpeta',
+  'lifecycle.desiredMode': 'Modo deseado',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'Este Host solo expone la activación Native; Enhanced no tiene entrada en esta compilación.',
+  'lifecycle.restartGuidance': 'Cambiar el modo requiere reiniciar.',
 } satisfies Record<Key, string>

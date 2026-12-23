@@ -4,7 +4,7 @@ id: guide-workspace-command
 type: guide
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-23
 ---
 
 # 命令：管理附加根
@@ -22,11 +22,16 @@ date: 2026-12-08
 /workspace-folders add <absolute path> [--inherit|--read-only|--read-write] # 不带路径时打开目录选择器；新登记默认 inherit
 /add-dirs [absolute path] [--inherit|--read-only|--read-write]              # /workspace-folders add 的快捷命令
 /workspace-folders remove <order|path>                                      # 序号即 list 输出的编号
+/workspace-folders revoke <order|path>                                      # 撤销该根的授予（与 remove 同一写路径）
 /workspace-folders access <order|path> inherit|read-only|read-write         # 切换访问级别
 /workspace-folders alias <order|path> [alias]                               # 不带别名则清除已有别名
 /workspace-folders alias-id <order|path> <kebab-case>                       # 编辑 Skills 的稳定命名空间
 /workspace-folders skills <order|path> on|off                               # 单独开关该根的 Skills
+/workspace-folders sort <order|path> [before <order|path>]                  # 调整附加根顺序
 /workspace-folders reveal <order|path>                                      # 在文件管理器中显示
+/workspace-folders restore <selection>                                      # 受信选择提交；无本地交互时拒绝
+/workspace-folders confirm <plan>                                           # 仅受信 Host 交互可确认计划
+/workspace-folders cancel <plan>                                            # 取消未知计划并保持零副作用
 /workspace-folders isolate-profiles [--apply]                               # 检查（--apply 则写入）profile 的依赖导入方式
 /workspace-folders help                                                     # 查看命令帮助
 ```
@@ -39,12 +44,13 @@ date: 2026-12-08
 
 ### 引用某个根
 
-`remove`、`access`、`alias`、`alias-id`、`skills`、`reveal` 都接受 `序号|路径`。序号就是 `list` 输出的编号，路径可以带引号。
+`remove`、`revoke`、`access`、`alias`、`alias-id`、`skills`、`sort`、`reveal` 都接受 `序号|路径`。序号就是 `list` 输出的编号，路径可以带引号。
 
 - `alias` 修改显示别名，仅影响列表展示；不带别名参数时清除。
 - `alias-id` 修改 Skills 的调用前缀，必须唯一、kebab-case、最长 48 字符。
 - `skills` 只控制该根是否提供 Skills，不改变写权限。
 - `access` 切换访问级别；扩权（改成 `inherit` 或 `read-write`）要求该根此刻可用。
+- TUI 的键盘命令面与 Web/Desktop 共用同一 Registry：`confirm`/`restore` 在没有受信本地交互时不会确认计划，`cancel` 对未知计划返回固定错误且不写入；这些拒绝不改动根列表或 Profile。
 
 ## 行为与限制
 

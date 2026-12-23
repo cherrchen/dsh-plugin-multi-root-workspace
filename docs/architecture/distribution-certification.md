@@ -29,7 +29,7 @@ date: 2026-12-22
 | 要求槽位派生 | [`scripts/lib/certification-requirements.mjs`](../../scripts/lib/certification-requirements.mjs) | 从冻结验收矩阵、认证目标、阶段登记与用例条目生成 559 个确定性要求槽位；矩阵错误时 fail-closed |
 | 执行器 | [`scripts/lib/certification-execution.mjs`](../../scripts/lib/certification-execution.mjs)、[`scripts/certify-host.mjs`](../../scripts/certify-host.mjs) | `pnpm certification:certify` 入口；执行前置校验、精确目标/提交/树/制品/tarball/运行时校验、短路径 staging、子进程环境脱敏、驱动加载与逐用例运行/封存/覆盖重算 |
 | 认证车道 | [`scripts/certification/lanes.json`](../../scripts/certification/lanes.json)、[`scripts/run-certification.mjs`](../../scripts/run-certification.mjs) | 声明 19 条精确目标车道；`artifact`/`status`/`lanes` 模式只调用精确目标的 `certify-host.mjs`，缺失前置条件诚实报告 BLOCKED/NOT_RUN/UNVERIFIED |
-| Host 驱动 | [`scripts/lib/certification-drivers/web.mjs`](../../scripts/lib/certification-drivers/web.mjs)、[`desktop.mjs`](../../scripts/lib/certification-drivers/desktop.mjs)、[`tui.mjs`](../../scripts/lib/certification-drivers/tui.mjs)、[`cli.mjs`](../../scripts/lib/certification-drivers/cli.mjs) | 分别支持 Web 27、Desktop 23、TUI 23、CLI 21 个必需用例；真实 packed 安装/内容摘要、精确运行时身份、真实 Host/UI/PTY/CLI 探测、平台探测 `ACC-PLAT-001` 至 `ACC-PLAT-018`、allow/deny/zeroSideEffect 检查与诚实阻断 |
+| Host 驱动 | [`scripts/lib/certification-drivers/web.mjs`](../../scripts/lib/certification-drivers/web.mjs)、[`desktop.mjs`](../../scripts/lib/certification-drivers/desktop.mjs)、[`tui.mjs`](../../scripts/lib/certification-drivers/tui.mjs)、[`cli.mjs`](../../scripts/lib/certification-drivers/cli.mjs) | 分别支持 Web 27、Desktop 23、TUI 23、CLI 21 个必需用例；真实 packed 安装/内容摘要、精确运行时身份、真实 Host/UI/PTY/CLI 探测、平台探测 `ACC-PLAT-001` 至 `ACC-PLAT-018`、allow/deny/zeroSideEffect 检查与诚实阻断。Desktop 的 native 独验通过真实面板 dialog 加临时附加根观察 reveal/open-in-app；TUI 0.20.2 仅声明 zh/en，其余 locale 作为安全降级观察，非 DSH kernel 安全缺席按命令响应而非输入回显判定 |
 | 认证覆盖检查 | [`scripts/check-certification.mjs`](../../scripts/check-certification.mjs) | `pnpm certification:check` 只读核验目标、与槽位覆盖、冲突、陈旧制品记录与 manifest；`--require-certified` 仅在 19/19 且无缺口时成功 |
 | 能力输入 | [`scripts/lib/capability-inputs.mjs`](../../scripts/lib/capability-inputs.mjs) | 从已校验封存 PASS 记录、当前 commit/tree、当前双制品 manifest 与 [`capability-surfaces.json`](../../scripts/certification/capability-surfaces.json) 派生上下文/证据；当前 surfaces 的 docs/UI 矩阵全部 UNVERIFIED 且声明 5 个 `knownUnsupported` |
 | 能力目录与六关 | [`scripts/lib/capability-catalog.mjs`](../../scripts/lib/capability-catalog.mjs) | 生成能力注册表（`.engineering/certification/capability-registry.json`）；schema、completeness、evidence、condition、consistency、regression 六关与 SUPPORTED/CONDITIONAL/UNSUPPORTED/UNVERIFIED 四判定 |
@@ -63,7 +63,7 @@ date: 2026-12-22
 - 未修改上游 deepseek-harness、公开 exports、默认关闭状态、兼容 allowlist、授权模型、存储格式或冻结验收分母；认证设施不进入产品运行授权路径。
 - 当前仓库无真实封存认证上下文/通过证据：`certification:check` 为 0/19 目标与 0/559 槽位，`acceptance:evidence` 为 `NOT_RUN`、`certification=false`；`capabilities:check` 保持 0 SUPPORTED / 55 UNVERIFIED；`certification:gate` 因 dirty 树与 0/19 预期失败。
 - 本机仅有 Darwin arm64 与 DSH `0.2.3-alpha.4` 环境：真实 Desktop `dsh-electron` 应用/profile、精确 TUI `0.20.2` npm tarball/PTY（含 win32 PTY bridge）、`0.2.2-rc.5`、29 版本 support-matrix、Windows/Linux 与真实 SSH 主机不可用；驱动抽查只是工程证据，不构成 19 个目标认证。
-- TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策；S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。
+- TUI `SOURCE_MAPPING_UNVERIFIED` 固定保留，等待维护者决策；S6-6A 仍部分完成，S6-6 仍为 BLOCKED，正式关闭与发布需干净提交、真实 Host/平台证据、能力门禁通过、正式门禁通过、同提交三平台 CI 与维护者复审。TUI 0.20.2 的八语面板责任不等同于要求宿主产生八种翻译：`zh`/`en` 必须显示本地化文案，其他 locale 必须安全降级且无裸键或崩溃。
 
 ## 代码与验证入口
 

@@ -688,4 +688,8 @@ export const ru = {
   'preview.folderHide': 'Скрыть дерево файлов',
   'preview.retry': 'Повторить',
   'preview.folder': 'Папка',
+  'lifecycle.desiredMode': 'Желаемый режим',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'Этот Host предоставляет только Native-активацию; Enhanced в этой сборке недоступен.',
+  'lifecycle.restartGuidance': 'Для смены режима требуется перезапуск.',
 } satisfies Record<Key, string>

@@ -631,7 +631,10 @@ function latestRootsReport(screen) {
   for (let index = start; index < lines.length; index += 1) {
     const line = lines[index]
     report.push(line)
-    if (/^Writable additional roots/u.test(line)) break
+    // The viewport can clip the trailing "Writable additional roots" line.
+    // Stop at the deterministic count line as well so two reads of the same
+    // on-screen report never differ only because of viewport height.
+    if (/^Writable additional roots/u.test(line) || /^\d+ of \d+ additional roots\./u.test(line)) break
   }
   return report.join('\n').trim()
 }
@@ -652,12 +655,12 @@ export function classifyTuiTranscript(value, options = {}) {
     hasHelp: /\/workspace-folders|list \| add|add <|help/iu.test(text),
     hasFullCommandTable: ['list', 'add', 'remove', 'revoke', 'access', 'alias', 'alias-id', 'skills', 'sort', 'restore', 'reveal', 'confirm', 'cancel']
       .every(token => new RegExp(`(?:^|[\\s|/])${token}(?=$|[\\s|])`, 'imu').test(text)),
-    hasSettings: /settings|preferences|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки/iu.test(text),
+    hasSettings: /settings|preferences|设置|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки/iu.test(text),
     hasError: /(?:^|\n)[ \t]*(?:\/workspace-folders:\s+|error\s+)[a-z][a-z0-9-]*:|invalid-arguments|invalid arguments|invalid-ref|not-absolute|unknown command|unknown subcommand|not found|does not exist|no directory was selected|\berror\b|\bdenied\b/iu.test(text),
     hasErrorCode: errorCodes.length > 0,
     errorCodes,
     hasEmptyState: /no additional roots|no roots|empty state|没有.*根|尚未.*根|aucune.*racine|keine.*wurzel|sin.*ra[íi]ces|sem.*ra[íi]zes|ルート.*ありません|корн.*нет/iu.test(text),
-    hasSettingsSurface: /settings|preferences|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки|mode|native|enhanced/iu.test(text),
+    hasSettingsSurface: /settings|preferences|设置|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки|模式|mode|native|enhanced/iu.test(text),
     hasModeDeclaration: /\b(?:native|enhanced)\b/iu.test(text),
     hasActivationEntry: /restart|relaunch|switch mode|activation|desired mode|重启|重啟|再起動|redémarrer|neustart|reiniciar|перезапуск/iu.test(text),
     hasReady: /\bready\b/iu.test(text),
@@ -1999,7 +2002,8 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
     }
     if (typeof parsed.exitStatus === 'number') {
       session.exitStatus = parsed.exitStatus
-      session.events.push(event(observer, 'pty-exit', 'real TUI PTY child exit status', `status ${parsed.exitStatus}`, parsed.exitStatus === 0 ? 'pass' : 'fail'))
+      session.events.push(event(observer, 'pty-exit', 'real TUI PTY child exit status', `status ${parsed.exitStatus}`,
+        parsed.exitStatus === 0 || session.intentionalStop === true ? 'pass' : 'fail'))
       emit()
       return
     }
@@ -2025,6 +2029,7 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
   }
   session.stop = async (graceMs) => {
     if (!session.exited) {
+      session.intentionalStop = true
       session.signalGroup('SIGTERM')
       await session.waitFor(item => item.exited, Math.max(graceMs * 2, 1000))
     }
@@ -2120,6 +2125,8 @@ async function runTuiProbeSession({
     const outputs = {}
     for (const item of commands) outputs[item.id] = await sendTuiCommand(session, item.command)
     if (!session.exited && session.exitStatus === undefined) {
+      session.write('\x1b')
+      await new Promise(resolveWait => setTimeout(resolveWait, 120))
       session.write('/exit')
       await new Promise(resolveWait => setTimeout(resolveWait, 120))
       session.write('\r')
@@ -2960,10 +2967,15 @@ export async function runCase(context = {}) {
     if (absenceSession.spawnError === undefined && absenceReady) {
       const absenceOutput = await sendTuiCommand(absenceSession, '/workspace-folders list')
       const absenceClass = classifyTuiTranscript(absenceOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-      const clean = !absenceClass.hasCrash && absenceClass.hasPluginMarker === false && absenceClass.hasPrimaryPath === false
+      // The typed command is echoed by the composer in every kernel; only a
+      // plugin response proves a contribution was registered. Match the
+      // plugin's output markers, never the command echo itself.
+      const absenceText = screenText(absenceOutput)
+      const hasPluginResponse = /Workspace root \(primary|No additional roots|additional roots of this session|multi-root workspace/iu.test(absenceText)
+      const clean = !absenceClass.hasCrash && !hasPluginResponse && absenceClass.hasPrimaryPath === false
       absenceOk = clean && (absenceSession.exited ? (absenceSession.closeCode === 0 || absenceSession.exitStatus === 0) : true)
       addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', JSON.stringify({
-        hasPluginMarker: absenceClass.hasPluginMarker,
+        hasPluginMarker: hasPluginResponse,
         hasCrash: absenceClass.hasCrash,
         exited: absenceSession.exited,
         exitStatus: absenceSession.exitStatus,
@@ -3057,6 +3069,7 @@ export async function runCase(context = {}) {
             : sessionRun.reason,
         })
       }
+      const hostLocales = new Set(['zh', 'en'])
       for (const run of localeRuns) {
         const observation = evaluateLocaleObservation({
           locale: run.locale,
@@ -3068,15 +3081,23 @@ export async function runCase(context = {}) {
         const leaked = observation.classification.hasCrash
           || observation.classification.hasRawLocaleKey
           || observation.classification.hasUndefinedCopy
-        const passed = run.ok && observation.localized
+        // TUI 0.20.2 ships zh/en only. Supported locales must render
+        // differentiated copy; unsupported codes must degrade safely rather
+        // than claim an eight-language TUI surface it cannot provide.
+        const supported = hostLocales.has(run.locale)
+        const passed = run.ok && !leaked && (supported ? observation.localized : observation.copyObserved)
         const resultValue = passed ? 'pass' : !run.ok ? 'not-run' : leaked ? 'fail' : 'not-run'
         checks.push(check(
           `tui-locale-${run.locale}-copy`,
           'allow',
-          `real TUI renders localized settings copy for locale ${run.locale} without raw keys or undefined fallback`,
-          'localized copy without raw locale keys or undefined',
+          supported
+            ? `real TUI renders localized settings copy for supported locale ${run.locale} without raw keys or undefined fallback`
+            : `real TUI degrades unsupported locale ${run.locale} to supported copy without raw keys, undefined fallback or crash`,
+          supported
+            ? 'differentiated localized copy without raw locale keys or undefined'
+            : 'safe fallback to supported TUI copy without raw keys or undefined',
           passed
-            ? 'localized settings copy observed'
+            ? supported ? 'localized settings copy observed' : 'unsupported locale degraded to supported copy safely'
             : !run.ok
               ? run.reason
               : `copyObserved=${String(observation.copyObserved)} differentiated=${String(observation.differentiated)} rawKey=${String(observation.classification.hasRawLocaleKey)}`,
@@ -3084,6 +3105,7 @@ export async function runCase(context = {}) {
         ))
         addEvent('dsh-tui-locale', 'locale', `TUI locale ${run.locale} copy observed through real PTY`, JSON.stringify({
           locale: run.locale,
+          supported,
           ok: run.ok,
           localized: observation.localized,
           differentiated: observation.differentiated,

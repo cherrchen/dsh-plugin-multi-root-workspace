@@ -688,4 +688,8 @@ export const ja = {
   'preview.folderHide': 'ファイルツリーを非表示',
   'preview.retry': '再試行',
   'preview.folder': 'フォルダー',
+  'lifecycle.desiredMode': '希望モード',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'この Host は Native 有効化のみを公開しています。このビルドに Enhanced の入口はありません。',
+  'lifecycle.restartGuidance': 'モードの変更には再起動が必要です。',
 } satisfies Record<Key, string>

@@ -687,6 +687,10 @@ export const zh = {
   'preview.folderHide': '隐藏文件树',
   'preview.retry': '重试',
   'preview.folder': '文件夹',
+  'lifecycle.desiredMode': '期望模式',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': '当前 Host 仅提供 Native 激活；此构建未提供 Enhanced 入口。',
+  'lifecycle.restartGuidance': '更改模式需要重启。',
 } satisfies Record<string, string>
 
 /** The canonical key set. */

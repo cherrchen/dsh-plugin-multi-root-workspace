@@ -688,4 +688,8 @@ export const fr = {
   'preview.folderHide': "Masquer l'arborescence des fichiers",
   'preview.retry': 'Réessayer',
   'preview.folder': 'Dossier',
+  'lifecycle.desiredMode': 'Mode souhaité',
+  'lifecycle.modeNative': 'Native',
+  'lifecycle.modeNativeOnly': 'Cet Host n’expose que l’activation Native ; Enhanced n’a pas d’entrée dans cette version.',
+  'lifecycle.restartGuidance': 'Changer de mode nécessite un redémarrage.',
 } satisfies Record<Key, string>

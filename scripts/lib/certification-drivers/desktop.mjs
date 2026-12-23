@@ -667,15 +667,16 @@ export function evaluateNativeObservation(observation) {
     || selectors['.mrfw-triggerRow'] === true
     || selectors['.mrfw-rootSwitcher'] === true
     || /workspace folders|workspace-folders|multi-root/i.test(uiText)
-  const directoryPicker = /choose|browse|select (?:a )?folder|pick (?:a )?folder|add folder/i.test(uiText)
+  const directoryPicker = /choose|browse|select (?:a )?folder|pick (?:a )?folder|add folder|选择工作区|选择文件夹|添加文件夹/i.test(uiText)
     || hasBridge(/chooseDirectory|pickDirectory|selectDirectory|showOpenDialog/i)
     || hasPickerBridge
-  const reveal = /reveal|show in folder|open in file manager/i.test(uiText)
+  const reveal = /reveal|show in folder|open in file manager|在文件管理器中显示|在文件夹显示|显示文件位置/i.test(uiText)
     || hasBridge(/reveal/i)
-  const nativeSave = /\bsave\b|save as/i.test(uiText)
+  const nativeSave = /\bsave\b|save as|保存/i.test(uiText)
     || hasBridge(/nativeSave|saveFile|showSaveDialog|saveAs|fileActions\.save/i)
-  const openInApp = /open in app|open with/i.test(uiText)
+  const openInApp = /open in app|open with|在应用中打开|打开方式/i.test(uiText)
     || hasBridge(/openInApp/i)
+    || selectors['[data-open-target="directory"]'] === true
   const windowCapability = selectors['[data-multi-root-window]'] === true || hasBridge(/window/i)
   const mode = typeof observation?.mode === 'string' && observation.mode !== '' ? observation.mode : null
   const directoryPickerBackend = typeof observation?.globals?.directoryPickerBackend === 'string'
@@ -739,7 +740,7 @@ async function waitForCdp({ port, child, output, deadline }) {
 
 const OBSERVE_EXPRESSION = `(() => {
   const text = (document.body && document.body.innerText ? document.body.innerText : '').slice(0, 20000)
-  const selectorList = ['.mrfw-trigger', '.mrfw-triggerRow', '.mrfw-rootSwitcher', '[data-slot="sidebar.footer.action"]', '[data-multi-root-mode]', '[data-multi-root-window]']
+  const selectorList = ['.mrfw-trigger', '.mrfw-triggerRow', '.mrfw-rootSwitcher', '[data-slot="sidebar.footer.action"]', '[data-multi-root-mode]', '[data-multi-root-window]', '[data-open-target="directory"]']
   const selectors = {}
   for (const selector of selectorList) {
     try { selectors[selector] = document.querySelector(selector) !== null } catch { selectors[selector] = false }
@@ -1388,6 +1389,93 @@ async function settleProcessTree(rootPid, { quietMs = 1000, maxMs = 15_000 } = {
     await new Promise(resolveWait => setTimeout(resolveWait, 200))
   }
   return rows
+}
+
+/**
+ * Open the plugin's real manager dialog with one temporary available root so
+ * the Desktop renderer exposes its reveal and open-in-app entries. This is a
+ * real UI probe (panel RPC add, trigger click, DOM observation), used only
+ * for the native-integration case; it runs after the wire-denial digest check
+ * so the deliberate registration cannot mask a forged-request side effect.
+ */
+async function probeNativeSurface(renderer, extraRootPath, deadline) {
+  if (renderer === undefined || renderer === null || typeof renderer.evaluate !== 'function') return undefined
+  const extraLiteral = JSON.stringify(extraRootPath)
+  const expression = `(async () => {
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const transport = window.__DSH_TRANSPORT__ ?? {}
+  const canFetch = typeof transport.fetch === 'function' || typeof window.fetch === 'function'
+  const makeId = () => (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function')
+    ? globalThis.crypto.randomUUID()
+    : ('cert-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2))
+  async function call(endpoint, payload) {
+    if (!canFetch) return { resultOk: false, code: 'no-transport' }
+    const id = makeId()
+    const init = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: id, method: endpoint, payload }),
+    }
+    try {
+      const route = 'multi-root-workspace/' + endpoint
+      const response = typeof transport.fetch === 'function'
+        ? await transport.fetch(route, init)
+        : await window.fetch('/' + route, init)
+      const body = await response.json().catch(() => null)
+      const result = body && typeof body === 'object' ? body.result : null
+      return {
+        resultOk: result && result.ok === true,
+        code: result && result.ok === false && result.error && typeof result.error.code === 'string' ? result.error.code : null,
+      }
+    } catch (error) {
+      return { resultOk: false, code: String(error && error.message ? error.message : error) }
+    }
+  }
+  let liveSessionId = null
+  try {
+    const element = document.querySelector('[data-session-id]')
+    if (element && typeof element.getAttribute === 'function') liveSessionId = element.getAttribute('data-session-id')
+    if (!liveSessionId && typeof window.__DSH_SESSION_ID__ === 'string' && window.__DSH_SESSION_ID__ !== '') liveSessionId = window.__DSH_SESSION_ID__
+    if (!liveSessionId) {
+      const selected = document.querySelector('[data-row-key^="session:"][aria-selected="true"]')
+      const key = selected ? selected.getAttribute('data-row-key') : null
+      if (typeof key === 'string' && key.startsWith('session:')) liveSessionId = key.slice('session:'.length)
+    }
+  } catch {}
+  let add = { resultOk: false, code: 'no-session' }
+  if (liveSessionId) add = await call('add', { sessionId: liveSessionId, path: ${extraLiteral} })
+  try {
+    const trigger = Array.from(document.querySelectorAll('.mrfw-trigger, .mrfw-heroEntry'))
+      .find(element => element.getClientRects().length > 0 && typeof element.click === 'function')
+    if (trigger) trigger.click()
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      await sleep(150)
+      const dialog = document.querySelector('.mrfw-dialog')
+      if (dialog && typeof dialog.innerText === 'string' && dialog.innerText.includes(${extraLiteral})) break
+    }
+  } catch {}
+  const observation = ${OBSERVE_EXPRESSION}
+  observation.nativeExtraRootAdd = add
+  try {
+    const close = document.querySelector('.mrfw-dialog .mrfw-close')
+    if (close && typeof close.click === 'function') close.click()
+  } catch {}
+  return observation
+})()`
+  const until = Math.min(deadline, Date.now() + 30_000)
+  let last
+  while (Date.now() < until) {
+    try {
+      const observation = await renderer.evaluate(expression)
+      if (observation !== null && typeof observation === 'object') {
+        last = observation
+        if (Array.isArray(observation.buttons)
+          && observation.buttons.some(label => /reveal|在文件管理器中显示|显示文件位置/i.test(String(label)))) return observation
+      }
+    } catch { /* Dialog may still be loading; retry within the bounded window. */ }
+    await new Promise(resolveWait => setTimeout(resolveWait, 500))
+  }
+  return last
 }
 
 async function observeRenderer(renderer, deadline) {
@@ -2612,7 +2700,8 @@ export async function runCase(context = {}) {
       })
     }
     const observation = await observeRenderer(launch.renderer, deadline)
-    const native = evaluateNativeObservation(observation)
+    let nativeObservation = observation
+    let native = evaluateNativeObservation(observation)
     addEvent('dsh-electron-renderer', 'panel', 'plugin panel is present in the real Desktop renderer', JSON.stringify({
       url: observation?.url,
       panelObserved: native.panelObserved,
@@ -2934,6 +3023,19 @@ export async function runCase(context = {}) {
       ))
     }
 
+    if (caseId === 'ACC-HOST-014') {
+      const extraRoot = join(scratchBase, 'native-extra-root')
+      try { mkdirSync(extraRoot, { recursive: true }) } catch { /* scratch cleanup owns the path */ }
+      const surfaceObservation = await probeNativeSurface(launch.renderer, extraRoot, deadline)
+      if (surfaceObservation !== undefined) {
+        nativeObservation = surfaceObservation
+        native = evaluateNativeObservation(surfaceObservation)
+        addEvent('dsh-electron-renderer', 'native-surface', 'native Desktop entries observed with the real manager dialog open', JSON.stringify({
+          extraRootAdd: surfaceObservation.nativeExtraRootAdd ?? null,
+          buttons: Array.isArray(surfaceObservation.buttons) ? surfaceObservation.buttons.slice(0, 80) : [],
+        }), 'pass')
+      }
+    }
     const lifecycleCase = ['ACC-HOST-011', 'ACC-HOST-012', 'ACC-HOST-013'].includes(context.caseId)
     const needsNative = context.caseId === 'ACC-HOST-002' || context.caseId === 'ACC-HOST-014' || context.caseId === 'ACC-HOST-018'
     const nativeChecks = []
@@ -2957,11 +3059,12 @@ export async function runCase(context = {}) {
         nativeSave: native.nativeSave,
         openInApp: native.openInApp,
         bridgeExposed: native.bridgeExposed,
-        bridgeGlobals: native.bridgeGlobals,
-        bridgeNames: native.bridgeNames,
+        bridgeGlobals: native.bridgeGlobals.slice(0, 40),
+        bridgeNames: native.bridgeNames.filter(name => /reveal|open|save|window|directory|picker/i.test(name)).slice(0, 40),
+        bridgeNameCount: native.bridgeNames.length,
         pickerBridgeGlobals: native.pickerBridgeGlobals,
-        buttons: Array.isArray(observation?.buttons) ? observation.buttons.slice(0, 40) : [],
-      }), nativeChecks.every(item => item.result === 'pass') ? 'pass' : 'not-run', observation?.textSample)
+        buttons: Array.isArray(nativeObservation?.buttons) ? nativeObservation.buttons.slice(0, 80) : [],
+      }), nativeChecks.every(item => item.result === 'pass') ? 'pass' : 'not-run', nativeObservation?.textSample)
     }
 
     const modeObserved = native.mode === (context.mode ?? 'native')
