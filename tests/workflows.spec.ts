@@ -241,10 +241,15 @@ describe('CI workflow gates', () => {
     const check = steps.find((step: { run?: string }) => step.run?.includes('!lane?.certified'))
     expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')")
     expect(commands).toContain('--windows-guest')
+    expect(commands).toContain('args=(--lane lanes --branch-plan)')
     const native = parse(read('.github/workflows/ci.yml')).jobs['s66-native']
     expect(native.strategy.matrix.include.map((entry: { platform: string }) => entry.platform)).toEqual(['linux', 'win32'])
     expect(native.if).toContain("github.ref_name == 'feat/refactor-distribution-certification'")
     expect(JSON.stringify(native.steps)).toContain('buildCertificationRequirements')
+    const collect = native.steps.find((step: { run?: string }) => step.run?.includes('await observeMissingBroker')).run
+    expect(collect).toContain('sudo mktemp -d /var/lib/s66.')
+    expect(collect).toContain('trap cleanup_s66_scratch EXIT')
+    expect(collect.indexOf('scripts/windows-broker/install.ps1')).toBeGreaterThan(collect.indexOf('await observeMissingBroker'))
     expect(check.run).toContain("'CT-cli-' + process.platform + '-rc5'")
     expect(check.run).toContain('verdict.covered !== verdict.required')
   })

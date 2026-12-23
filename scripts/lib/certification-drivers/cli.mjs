@@ -1234,22 +1234,27 @@ async function taskSftp(ctx) {
   let bridge, client, version, staleDenied
   try {
     if (input.backend === 'wsl-bridge') {
+      output.stage = 'bridge-load'
       const probe = await installedExport('wsl-deployment', 'probeWslRuntime')
       const create = await installedExport('wsl-bridge-runtime', 'createWslInitiator')
       const convert = await installedExport('windows-credentials', 'toDeploymentManifest')
       const digest = await installedExport('ssh-environment', 'environmentDigest')
+      output.stage = 'bridge-runtime'
       const facts = await probe({ distribution: 'Ubuntu', node: guest.ubuntu.node, ssh: guest.ubuntu.ssh })
       const environmentId = 'fixture-box'
       const { manifest } = convert({ schemaVersion: 2, revision: 1, bindings: [], environments: [{
         environmentId, platform: 'linux', endpoint: { hostname: '127.0.0.1', port: guest.port, user: 'fixture' },
         credential: { kind: 'ssh-config', alias: 'fixture' }, hostKey: guest.hostKey, helper: null,
+        transfer: { maxBytes: 1024 * 1024, timeoutMs: 30_000 },
       }] }, '<isolated-s66>', facts.identity)
+      output.stage = 'bridge-rebind'
       bridge = create({ facts, pin: guest.ubuntu.bridge, logger: { debug() {}, warn() {} } }).runtime
       await bridge.rebind(manifest)
       if (!bridge.capability.eligible) throw new Error('missing WSL Bridge ACK')
       const expected = digest(manifest.environments[0])
       try { await bridge.openSftp(environmentId, undefined, '0'.repeat(64)) }
       catch (error) { staleDenied = error.code === 'binding-changed' && bridge.sftpGenerationOf(environmentId) === 'stale' }
+      output.stage = 'bridge-open'
       const opened = await bridge.openSftp(environmentId, undefined, expected)
       client = opened.client
       version = opened.version.version
@@ -1266,9 +1271,11 @@ async function taskSftp(ctx) {
       try { return createHash('sha256').update(await client.read(handle, 0, 128)).digest('hex') }
       finally { await client.close(handle) }
     }
+    output.stage = 'sftp-read'
     const digest = await readDigest()
     if (windows && digest !== guest.digest) throw new Error('wrong guest sample')
     let denial
+    output.stage = 'sftp-deny-and-reread'
     try { await client.remove(input.sample) } catch (error) { denial = error.code }
     return { version, digest, denial, staleDenied, unchanged: await readDigest() === digest }
   } finally {
@@ -2859,8 +2866,10 @@ export async function runCase(contextInput) {
       }, env, policy)
       const obs = probe.output?.observations
       const read = probe.ok && probe.run.code === 0 && obs?.version === 3 && obs.digest === guest.digest
+      const code = probe.output?.error?.code
+      const diagnostic = [probe.output?.stage ?? 'no-output', /^[a-z0-9_-]{1,64}$/i.test(String(code)) ? code : 'unknown'].join('/')
       extraChecks.push(check('packed-' + backend + '-read', 'allow', 'installed Windows backend reads pinned SFTP data',
-        'SFTP v3 and matching bytes', read ? 'matched' : 'unverified', read ? 'pass' : 'fail'))
+        'SFTP v3 and matching bytes', read ? 'matched' : diagnostic, read ? 'pass' : 'fail'))
       extraChecks.push(denyCheck('packed-' + backend + '-deny', 'protected guest sample cannot be removed',
         'SSH_FX_PERMISSION_DENIED', String(obs?.denial), obs?.denial === 3, 'sftp-permission-denied', obs?.unchanged === true))
       if (backend === 'wsl-bridge') {

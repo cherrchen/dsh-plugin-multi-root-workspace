@@ -334,11 +334,15 @@ describe('TUI preflight and runCase negative paths', () => {
     expect(missingCli.reasons.join('\n')).toMatch(/missing DSH CLI/u)
 
     const missingPython = await tuiPreflight({
-      ...base,
+      ...base, root,
       env: { ...process.env, PATH: '', DSH_CERT_TUI_TARBALL: tarball },
     })
     expect(missingPython.ok).toBe(false)
-    expect(missingPython.reasons.join('\n')).toMatch(/python3 is missing/u)
+    if (process.platform === 'win32') {
+      expect(missingPython.details.python3).toBeNull()
+      expect(missingPython.details.bridgePath).toBe(join(root, 'scripts/lib/tui-registry-soak/conpty.mjs'))
+      expect(missingPython.reasons.join('\n')).toMatch(/PTY bridge is missing/u)
+    } else expect(missingPython.reasons.join('\n')).toMatch(/python3 is missing/u)
 
     const missingTarball = await tuiPreflight({
       ...base,

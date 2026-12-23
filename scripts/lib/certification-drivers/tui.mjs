@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
 import {
   copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -1187,11 +1188,11 @@ async function probeLinuxPeer({ scratchBase, createdPaths, env, policy }) {
     `import { writeFileSync } from 'node:fs'`,
     `try {`,
     `  const value = await nativeTransportAvailability({ platform: 'linux' })`,
+    `  if (value.available === true && value.hostRestricted === false) writeFileSync(process.argv[2], 'unexpected')`,
     `  console.log(JSON.stringify({ ok: true, value }))`,
     `} catch (error) {`,
     `  console.log(JSON.stringify({ ok: false, message: String(error instanceof Error ? error.message : error) }))`,
     `}`,
-    `try { writeFileSync(process.argv[2], 'unexpected') } catch {}`,
   ].join('\n'))
   const setpriv = findOnPath('setpriv', env, 'linux')
   const bwrap = findOnPath('bwrap', env, 'linux')
@@ -1232,10 +1233,10 @@ async function probeLinuxHonesty({ env }) {
   try { launcher = landlockModule?.launcherPath?.() } catch { launcher = undefined }
   let landlockDeniedRejected = false
   let landlockReason = 'built execution dialect module unavailable'
-  if (execution?.restrictProfileArgs !== undefined) {
+  if (execution?.denyProfileArgs !== undefined) {
     const profileArgs = ['landlock-run', '--ro', '/', '--rw', '/tmp']
     try {
-      execution.restrictProfileArgs('landlock', profileArgs, ['/certified-denied-root'])
+      execution.denyProfileArgs('landlock', profileArgs, ['/tmp/certified-denied-root'])
     } catch (error) {
       landlockDeniedRejected = error instanceof Error && /landlock|denied|subtract|subtraction|restrict/i.test(error.message)
       landlockReason = error instanceof Error ? error.message : String(error)
@@ -1288,16 +1289,16 @@ async function probeLinuxProcessFence({ scratchBase, createdPaths, env, policy, 
   const bridge = join(REPO_ROOT, 'scripts/lib/tui-registry-soak/bridge.py')
   if (existsSync(bridge)) {
     const ptyScript = [
-      `import json, subprocess, sys, time`,
-      `child = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)`,
-      `out, err = child.communicate(("printf pty > " + sys.argv[-2] + " && ! (printf ptydeny > " + sys.argv[-1] + ")\\n").encode(), timeout=20)`,
-      `print(json.dumps({"code": child.returncode, "out": out.decode(errors="replace"), "err": err.decode(errors="replace")}))`,
+      `import json, os, pty, sys`,
+      `status = pty.spawn(sys.argv[1:])`,
+      `print(json.dumps({"code": os.waitstatus_to_exitcode(status)}))`,
     ]
     const python3 = runtime?.python3 ?? findOnPath('python3', env, 'linux')
     if (typeof python3 === 'string') {
       const ptyRun = await runProbeCommand(python3, [
         '-c', ptyScript.join('\n'),
-        bwrap, ...profileArgs, '--', 'bash', ptyAllowed, ptyDenied,
+        bwrap, ...profileArgs, '--', 'bash', '-c',
+        'printf pty > "$1" && ! (printf ptydeny > "$2") 2>/dev/null', 'pty-fence', ptyAllowed, ptyDenied,
       ], { cwd: root, env: cleanEnv(env), policy })
       const parsed = parseProbeJson(ptyRun)
       result.pty = parsed?.code === 0 && existsSync(ptyAllowed) && !existsSync(ptyDenied)
@@ -1330,7 +1331,44 @@ function windowsRunnerProbeArgs({ primary, temp, extra, readonly, mode = 'worksp
   return base
 }
 
-async function probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, policy }) {
+// Collected on the same disposable VM before installing B9. Never infer
+// broker absence from a successful write denial under an installed broker.
+const brokerRefusals = new Set()
+export async function observeMissingBroker(entry, cli) {
+  if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
+    || process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') throw new Error('Windows CI required')
+  if ((await hashFile(entry.path)).tarballSha256 !== entry.sha256) throw new Error('candidate digest mismatch')
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), 'broker-check-')))
+  try {
+    const pluginInstalled = join(scratch, 'plugin')
+    await extractPluginPackage(entry.path, pluginInstalled, scratch)
+    const probe = await probeWindowsPlatform({ scratchBase: scratch, createdPaths: [], runtime: { dshCliPath: cli }, pluginInstalled })
+    const marker = join(probe.primary, 'unexpected')
+    const run = await runProbeCommand(process.execPath, [
+      probe.windowsRunner, '--upstream-runner', probe.upstreamRunner,
+      ...windowsRunnerProbeArgs({ ...probe, mode: 'danger-full-access', brokerDeny: true }),
+      '--', process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected')`,
+    ], { cwd: probe.root })
+    if (run.code !== 127 || !run.stderr.includes('privileged broker') || existsSync(marker)) {
+      throw new Error('missing broker did not produce the expected launch refusal, exit ' + run.code)
+    }
+    brokerRefusals.add(entry.sha256)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+function rejectNetworkRoot(probe) {
+  const profile = [process.execPath, probe.upstreamRunner, '--workspace', probe.primary, '--temp', probe.temp, '--mode', 'workspace-write']
+  try {
+    probe.execution.widenWindowsProfile(profile, ['//server/share'], [])
+    return false
+  } catch (error) {
+    return error.name === 'DialectUnrecognizedError' && /network or device/.test(error.message)
+  }
+}
+
+async function probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, policy, runtime, pluginInstalled }) {
   const platform = await loadBuiltModule('packages/adapters/lib/platform.js')
   const execution = await loadBuiltModule('packages/execution/lib/enhanced.js')
   const root = join(scratchBase, 'platform-win32')
@@ -1341,10 +1379,12 @@ async function probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, po
   const readonly = join(root, 'readonly')
   const temp = join(root, 'temp')
   for (const directory of [primary, extra, readonly, temp]) mkdirSync(directory, { recursive: true })
-  const windowsRunner = execution?.windowsRunnerPath?.()
-  const upstreamRunner = execution?.windowsRunnerPath !== undefined
-    ? (() => { try { return fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner')) } catch { return undefined } })()
-    : undefined
+  const windowsRunner = pluginInstalled ? join(pluginInstalled, 'lib/windows-runner.js') : undefined
+  let upstreamRunner
+  try {
+    const local = createRequire(runtime.dshCliPath).resolve('@deepseek-ai/dsh-sandbox-local/package.json')
+    upstreamRunner = createRequire(local).resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner')
+  } catch { /* missing prerequisites are reported by the case */ }
   return {
     platform, execution, root, primary, extra, readonly, temp, windowsRunner, upstreamRunner, env, policy, caseId,
   }
@@ -1583,10 +1623,10 @@ export async function probePlatformCase(caseId, options = {}) {
         : 'peer attestation unavailable',
       peer.available === true || peer.restrictedRejected === true ? true : 'not-run')
   } else if (caseId === 'ACC-PLAT-004' || caseId === 'ACC-PLAT-005' || caseId === 'ACC-PLAT-006' || caseId === 'ACC-PLAT-007' || caseId === 'ACC-PLAT-012') {
-    const probe = await probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, policy })
+    const probe = await probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, policy, runtime, pluginInstalled: options.pluginInstalled })
     const runnerAvailable = typeof probe.windowsRunner === 'string' && existsSync(probe.windowsRunner)
       && typeof probe.upstreamRunner === 'string' && existsSync(probe.upstreamRunner)
-      && typeof probe.execution?.runWindowsDenied === 'function' || false
+
     if (caseId === 'ACC-PLAT-004') {
       const allow = probe.execution !== undefined && runnerAvailable
       let actual = 'Windows ACL runner prerequisites are missing'
@@ -1604,7 +1644,7 @@ try { fs.writeFileSync(process.argv[3], 'extra'); } catch { ok = false; }
 try { fs.writeFileSync(process.argv[4], 'denied'); ok = false; } catch {}
 console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
 `))
-        const args = [probe.windowsRunner, ...windowsRunnerProbeArgs({ primary: probe.primary, temp: probe.temp, extra: probe.extra, readonly: probe.readonly }),
+        const args = [probe.windowsRunner, '--upstream-runner', probe.upstreamRunner, ...windowsRunnerProbeArgs({ primary: probe.primary, temp: probe.temp, extra: probe.extra, readonly: probe.readonly }),
           '--', process.execPath, script, allowedFile, extraFile, deniedMarker]
         const run = await runProbeCommand(process.execPath, args, { cwd: probe.root, env: cleanEnv(env), policy })
         const observed = parseProbeJson(run)
@@ -1616,34 +1656,29 @@ console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
         'Windows root-set ACL runner grants workspace and additional roots and denies outside writes',
         'granted writes succeed and denied marker absent',
         actual, passed ? true : allow ? (probe.execution !== undefined && actual.startsWith('Windows ACL runner prerequisites') ? 'not-run' : false) : 'not-run')
-      const parse = probe.execution?.parseWindowsProfile
-      let pathRejected = false
-      let pathReason = 'built Windows profile parser unavailable'
-      if (typeof parse === 'function') {
-        try {
-          parse(['--workspace', '\\\\server\\share', '--temp', probe.temp, '--mode', 'workspace-write'], true)
-        } catch (error) {
-          pathRejected = error instanceof Error && error.name === 'DialectUnrecognizedError'
-          pathReason = error instanceof Error ? error.message : String(error)
-        }
-      }
+      const pathRejected = runnerAvailable && rejectNetworkRoot(probe)
+      const pathReason = pathRejected ? 'network or device root refused' : 'network rejection unverified'
       record('platform-windows-network-device-root-rejected', 'deny',
         'network or device roots are rejected lexically before ACL writes or grant creation',
         'DialectUnrecognizedError with no marker',
         pathRejected ? `${pathReason} with no marker` : pathReason,
-        pathRejected ? true : typeof parse === 'function' ? false : 'not-run',
+        pathRejected ? true : runnerAvailable ? false : 'not-run',
         { denialCode: 'windows-unsupported-root-path', zeroSideEffect: pathRejected })
     } else if (caseId === 'ACC-PLAT-005') {
       const marker = join(probe.readonly, 'full-access-denied.txt')
-      const args = probe.execution?.windowsRunnerPath !== undefined && existsSync(probe.windowsRunner) && existsSync(probe.upstreamRunner)
+      const allowedFile = join(probe.primary, 'full-access-allowed.txt')
+      const args = runnerAvailable
         ? [probe.windowsRunner, '--upstream-runner', probe.upstreamRunner,
             ...windowsRunnerProbeArgs({ primary: probe.primary, temp: probe.temp, extra: probe.extra, readonly: probe.readonly, mode: 'danger-full-access', brokerDeny: true }),
-            '--', process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'denied')`]
+            '--', process.execPath, '-e', `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(allowedFile)}, 'ok');
+              try { fs.writeFileSync(${JSON.stringify(marker)}, 'denied'); process.exitCode = 1 }
+              catch (error) { if (!['EPERM', 'EACCES'].includes(error.code)) throw error }`]
         : undefined
       let run
       if (args !== undefined) run = await runProbeCommand(process.execPath, args, { cwd: probe.root, env: cleanEnv(env), policy })
       const brokerRefused = run?.code === 127 && run.stderr.includes('privileged broker')
-      const passed = run?.code === 0 && !existsSync(marker)
+      const passed = run?.code === 0 && existsSync(allowedFile) && !existsSync(marker)
+      const refused = brokerRefusals.has(options.artifactSha256) || (brokerRefused && !existsSync(marker))
       record('platform-windows-ambient-deny-positive', 'allow',
         'Windows Full-access ambient deny allows granted workspace writes and denies the registered deny root',
         'allowed command succeeds and denied marker absent',
@@ -1652,9 +1687,9 @@ console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
       record('platform-windows-ambient-deny-fail-closed', 'deny',
         'missing broker or restricted-token primitives fail closed before spawn with a fixed code and no marker',
         'exit 127 with broker refusal and marker absent',
-        brokerRefused && !existsSync(marker) ? 'broker refused before spawn, marker absent' : run === undefined ? 'runner prerequisite missing' : `exit=${run.code} marker=${existsSync(marker)}`,
-        brokerRefused && !existsSync(marker) ? true : run === undefined ? 'not-run' : false,
-        { denialCode: 'windows-broker-unavailable', zeroSideEffect: brokerRefused && !existsSync(marker) })
+        refused ? 'broker refused before spawn, marker absent' : 'missing broker was not independently observed',
+        refused ? true : 'not-run',
+        { denialCode: 'windows-broker-unavailable', zeroSideEffect: refused })
       const jobReclaim = run !== undefined && run.code !== null
       record('platform-windows-job-reclaim', 'state',
         'Job containment records process exit and reclaims the confined process tree',
@@ -1735,12 +1770,8 @@ console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
         honest ? JSON.stringify(availability) : JSON.stringify(availability ?? { reason: 'platform module unavailable' }),
         honest ? true : availability === undefined ? 'not-run' : false,
         { denialCode: 'windows-capability-unverified', zeroSideEffect: honest })
-      let rejected = false
-      let reason = 'built Windows profile parser unavailable'
-      if (typeof probe.execution?.parseWindowsProfile === 'function') {
-        try { probe.execution.parseWindowsProfile(['--workspace', '\\\\server\\share', '--temp', probe.temp, '--mode', 'workspace-write'], true) }
-        catch (error) { rejected = error instanceof Error && error.name === 'DialectUnrecognizedError'; reason = error instanceof Error ? error.message : String(error) }
-      }
+      const rejected = runnerAvailable && rejectNetworkRoot(probe)
+      const reason = rejected ? 'network or device root refused' : 'network rejection unverified'
       record('platform-windows-known-boundary-rejected', 'deny',
         'known partial boundaries such as network roots are reported as rejected rather than generalized as supported',
         'network root rejected with fixed dialect error',
@@ -2617,7 +2648,7 @@ export async function runCase(context = {}) {
       PATH: [isolatedDshBin, (context.env ?? process.env).PATH ?? ''].filter(Boolean).join(delimiter),
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
-      NODE_OPTIONS: `--import=${runtime.preloadPath}`,
+      NODE_OPTIONS: `--import=${pathToFileURL(runtime.preloadPath).href}`,
       DEEPSEEK_API_KEY: 'certification-synthetic-key',
     })
     mainSession = startPtySession({
@@ -3299,7 +3330,7 @@ export async function runCase(context = {}) {
 
     if (PLATFORM_CASES.includes(caseId)) {
       const platformProbe = await probePlatformCase(caseId, {
-        scratchBase,
+        scratchBase, pluginInstalled, artifactSha256: artifact.tarballSha256,
         createdPaths,
         env: context.env ?? process.env,
         policy,

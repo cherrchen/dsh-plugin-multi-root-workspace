@@ -421,11 +421,11 @@ jobs:
             trap cleanup_s66_scratch EXIT
             export TMPDIR="$scratch"
           fi
-          args=()
+          args=(--lane lanes --branch-plan)
           if [ "$RUNNER_OS" = Windows ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF_NAME" = feat/refactor-distribution-certification ]; then
             args+=(--windows-guest)
           fi
-          node scripts/run-certification.mjs --lane lanes --branch-plan "${args[@]}" --json > s66-evidence/certification-lanes.json
+          node scripts/run-certification.mjs "${args[@]}" --json > s66-evidence/certification-lanes.json
       - name: Require native three-platform CLI coverage on the shared pair
         if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')
         shell: bash
@@ -541,10 +541,6 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$volume"
           echo "DSH_AUTHORITY_FIXTURE_ROOT=$volume" >> "$GITHUB_ENV"
           echo "DSH_EXT4_ACCEPTANCE=1" >> "$GITHUB_ENV"
-      - if: runner.os == 'Windows'
-        name: Install the B9 deny-token broker
-        shell: pwsh
-        run: ./scripts/windows-broker/install.ps1
       - run: pnpm install --frozen-lockfile
       - run: pnpm workspace:build
       - uses: actions/download-artifact@v4
@@ -575,11 +571,39 @@ jobs:
           DSH_CERT_TUI_NON_DSH_BACKEND: codex
           DSH_CERT_TUI_SHA256: f289a94805d4e233c64ff5faa3be3dc2f3652581bf73f0f906182ec3a7449ba3
         run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Keep probes outside /tmp, which bwrap masks and Landlock grants.
+            scratch=$(sudo mktemp -d /var/lib/s66.XXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$scratch"
+            cleanup_s66_scratch() {
+              # Cases verify their own teardown. Remove tool caches without privilege.
+              find "$scratch" -xdev -mindepth 1 -delete
+              sudo rmdir -- "$scratch"
+            }
+            trap cleanup_s66_scratch EXIT
+            export TMPDIR="$scratch"
+          fi
           node --input-type=module <<'JS'
-          import { writeFileSync } from 'node:fs'
+          import { writeFileSync, realpathSync, readFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+          import { observeMissingBroker } from './scripts/lib/certification-drivers/tui.mjs'
+          import { tmpdir } from 'node:os'
           import { main } from './scripts/certify-host.mjs'
           import { buildCertificationRequirements } from './scripts/lib/certification-requirements.mjs'
           const windows = process.platform === 'win32'
+          if (windows) {
+            process.env.TMP = process.env.TEMP = realpathSync.native(tmpdir())
+            const pair = JSON.parse(readFileSync('s66-evidence/artifacts-build.json', 'utf8'))
+            for (const entry of [pair.scoped, pair.alias]) {
+              try { await observeMissingBroker(entry, process.env.DSH_CERT_DSH_CLI) }
+              catch (error) {
+                console.error('Missing-broker preflight failed', entry.tarball, error.code ?? error.name)
+                process.exitCode = 1
+              }
+            }
+            execFileSync('pwsh', ['-NoProfile', '-File', './scripts/windows-broker/install.ps1'], { stdio: 'inherit' })
+          }
           const { requirements } = buildCertificationRequirements()
           for (const target of [`CT-web-${process.platform}-rc5`, `CT-tui-${process.platform}-0202`]) {
             const cases = requirements.filter(r => r.targetId === target && r.caseId)

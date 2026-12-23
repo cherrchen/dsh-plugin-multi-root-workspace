@@ -991,7 +991,7 @@ async function runPosixWriteProbe(context, runtimeEntry, platform, fixture, opti
     }
     const launcher = module.launcherPath()
     let usable = false
-    try { usable = module.probe(launcher, { timeoutMs: options.timeoutMs ?? 10_000 }) === true } catch { usable = false }
+    try { usable = module.probe(launcher, { timeoutMs: options.timeoutMs ?? 10_000 }) === 'full' } catch { usable = false }
     if (!usable) return { unavailable: true, reason: 'the Landlock launcher probe failed on this Linux kernel/host' }
     const grant = module.grantArgs({ readOnly: ['/'], readWrite: ['/dev/null', fixture.workspace, fixture.writable] })
     const ran = await runConfinementProbe(context, launcher, [...grant, '--'], fixture, options)
@@ -1685,7 +1685,7 @@ async function handlePlatform002(state) {
   const dir = join(context.scratchRoot, 'plat-002-store')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const leasePath = join(dir, 'store.lease')
-  const host = startSupervisedProcess(process.execPath, ['--import', await ensureLoaderFile(state), '--input-type=module', '-e', leaseHolderScript(leasePath)], {
+  const host = startSupervisedProcess(process.execPath, ['--import', await ensureLoaderFile(state), '--input-type=module', '-e', leaseHolderScript(leasePath, obs.packageDir)], {
     cwd: dir,
     env: { ...(context.env ?? process.env), DSH_PROBE_CLI: obs.runtimeEntry.cli, DSH_PROBE_PACKAGE_DIR: obs.packageDir },
     maxBytes: 1024 * 1024,
@@ -1799,7 +1799,7 @@ async function handlePlatform006(state) {
   if (!installed.ok) return { blockedReason: `installed registry surface cannot be loaded under the exact runtime: ${installed.reason}` }
   const store = makeProbeFile(context, 'plat-006-store', 'private\n')
   const leasePath = join(store.dir, 'store.lease')
-  const host = startSupervisedProcess(process.execPath, ['--import', await ensureLoaderFile(state), '--input-type=module', '-e', leaseHolderScript(leasePath)], {
+  const host = startSupervisedProcess(process.execPath, ['--import', await ensureLoaderFile(state), '--input-type=module', '-e', leaseHolderScript(leasePath, obs.packageDir)], {
     cwd: store.dir,
     env: { ...(context.env ?? process.env), DSH_PROBE_CLI: obs.runtimeEntry.cli, DSH_PROBE_PACKAGE_DIR: obs.packageDir },
     maxBytes: 1024 * 1024,
@@ -2285,8 +2285,8 @@ function windowsRunnerPaths(obs, _context) {
   }
 }
 
-function leaseHolderScript(leasePath) {
-  return `import { pathToFileURL } from 'node:url'; process.umask(0o077); const reg = await import(pathToFileURL(${JSON.stringify(join(process.env.DSH_PROBE_PACKAGE_DIR, 'lib/registry.js'))}).href); const lease = await reg.RegistryAuthorityLease.acquire(${JSON.stringify(leasePath)}); process.stdout.write('LEASE_HELD\\n'); const timer = setInterval(() => {}, 1000); const stop = async () => { clearInterval(timer); try { await lease.release() } catch {} process.exit(0) }; process.on('SIGTERM', stop); process.on('SIGINT', stop); setTimeout(stop, 30_000);`
+function leaseHolderScript(leasePath, packageDir) {
+  return `import { pathToFileURL } from 'node:url'; process.umask(0o077); const reg = await import(pathToFileURL(${JSON.stringify(join(packageDir, 'lib/registry.js'))}).href); const lease = await reg.RegistryAuthorityLease.acquire(${JSON.stringify(leasePath)}); process.stdout.write('LEASE_HELD\\n'); const timer = setInterval(() => {}, 1000); const stop = async () => { clearInterval(timer); try { await lease.release() } catch {} process.exit(0) }; process.on('SIGTERM', stop); process.on('SIGINT', stop); setTimeout(stop, 30_000);`
 }
 
 async function ensureLoaderFile(state) {
@@ -2312,8 +2312,8 @@ async function ensureLoaderFile(state) {
       '',
     ].join('\n'))
   }
-  state.loaderPath = path
-  return path
+  state.loaderPath = pathToFileURL(path).href
+  return state.loaderPath
 }
 
 async function buildVariantProfile(state, installed, variant, versionOverride) {
@@ -2609,7 +2609,7 @@ async function ensureUiLiveSessionSelected(page, preferredSessionId) {
   return { ok: false, overlays }
 }
 
-async function driveUi(state, authUrl, artifact) {
+async function driveUi(state, authUrl, artifact, createLiveSession) {
   const { obs, events } = state
   const chromiumResult = await loadPlaywrightChromium()
   if (!chromiumResult.ok) return { unavailable: true, reason: chromiumResult.reason }
@@ -2662,6 +2662,7 @@ async function driveUi(state, authUrl, artifact) {
     obs.noSessionSafe = noSessionSafe
     obs.noSessionDialogOpened = noSessionDialogOpened
     obs.noSessionRootListAbsent = noSessionRootListAbsent
+    await createLiveSession()
 
     let dialogOpened = false
     let liveUiRootList = false
@@ -2990,49 +2991,61 @@ export async function runCase(contextInput) {
       deniedSideEffectFree ? 'pass' : 'fail',
       JSON.stringify({ empty: emptySession.result?.error?.code ?? emptySession.status, forged: forgedPayload.result?.error?.code ?? forgedPayload.status, unknown: forgedCall.result?.error?.code ?? forgedCall.status, sideEffectFree: deniedSideEffectFree })))
 
-    const canonicalWorkspace = realpathSync(workspace)
-    const createdWorkspace = await apiCall(base, cookie, 'workspace/create', { request: { path: canonicalWorkspace } })
-    const workspaceId = createdWorkspace?.workspace?.workspaceId
-    const sessionId = `cert-web-${Date.now().toString(36)}`
-    const createdSession = await apiCall(base, cookie, 'session/create', { request: { workspaceId, sessionId } })
-    const liveSessionId = createdSession?.sessionId ?? sessionId
-    events.push(event('http', 'live Workspace/Session created through real Host API', `session=${liveSessionId}`, 'pass',
-      JSON.stringify({ workspaceId, sessionId: liveSessionId })))
-
-    const liveList = await panelCall(base, cookie, 'list', { sessionId: liveSessionId })
-    const liveView = liveList.result?.ok === true ? liveList.result.value : undefined
-    const livePrimary = typeof liveView?.primaryRoot === 'string' ? liveView.primaryRoot : undefined
-    const liveRoots = Array.isArray(liveView?.roots) ? liveView.roots.map(root => root?.path).filter(value => typeof value === 'string') : []
-    // `roots` lists additional roots only; the primary root is a separate field.
-    const livePrimaryOk = livePrimary === canonicalWorkspace && Array.isArray(liveView?.roots)
-    events.push(event('http', 'authenticated list derives primary root from live sessionId', livePrimaryOk ? livePrimary : JSON.stringify({ status: liveList.status, code: liveList.result?.error?.code, primary: livePrimary }),
-      livePrimaryOk ? 'pass' : 'fail', JSON.stringify({ primaryRoot: livePrimary, roots: liveRoots })))
-
-    const snapshotForgedBefore = sideEffectSnapshot(context, workspace)
-    const forgedLive = await panelCall(base, cookie, 'list', { sessionId: liveSessionId, primaryRoot: '/tmp/forged-primary-root' })
-    const forgedLiveCode = forgedLive.result?.error?.code ?? `http-${forgedLive.status}`
-    const snapshotForgedAfter = sideEffectSnapshot(context, workspace)
-    const forgedLiveSideEffectFree = snapshotForgedBefore === snapshotForgedAfter
-    events.push(event('http', 'client-supplied primaryRoot on live session is rejected', forgedLiveCode,
-      forgedLiveCode === 'panel/bad-request' ? 'pass' : 'fail',
-      JSON.stringify({ code: forgedLiveCode, sideEffectFree: forgedLiveSideEffectFree })))
-
+    const canonicalWorkspace = realpathSync.native(workspace)
     const obs = {
       target, artifact, caseId, backend, mode, workspace, canonicalWorkspace, profileDir, packageDir,
       runtimeEntry, staged, installed, hostStartOutput, authUrl, base, cookie,
-      cookieMinted: cookie !== undefined, unauthResponse, emptySession, forgedPayload, forgedCall,
-      deniedSideEffectFree, workspaceId, sessionId: liveSessionId, liveSessionId, liveList, liveView,
-      livePrimary, liveRoots, livePrimaryOk, forgedLive, forgedLiveCode, forgedLiveSideEffectFree,
+      cookieMinted: cookie !== undefined, unauthResponse, emptySession, forgedPayload, forgedCall, deniedSideEffectFree,
     }
     state.obs = obs
+    const createLiveSession = async () => {
+      const createdWorkspace = await apiCall(base, cookie, 'workspace/create', { request: { path: canonicalWorkspace } })
+      const workspaceId = createdWorkspace?.workspace?.workspaceId
+      const sessionId = `cert-web-${Date.now().toString(36)}`
+      const createdSession = await apiCall(base, cookie, 'session/create', { request: { workspaceId, sessionId } })
+      const liveSessionId = createdSession?.sessionId ?? sessionId
+      events.push(event('http', 'live Workspace/Session created through real Host API', `session=${liveSessionId}`, 'pass',
+        JSON.stringify({ workspaceId, sessionId: liveSessionId })))
+
+      const liveList = await panelCall(base, cookie, 'list', { sessionId: liveSessionId })
+      const liveView = liveList.result?.ok === true ? liveList.result.value : undefined
+      const livePrimary = typeof liveView?.primaryRoot === 'string' ? liveView.primaryRoot : undefined
+      const liveRoots = Array.isArray(liveView?.roots) ? liveView.roots.map(root => root?.path).filter(value => typeof value === 'string') : []
+      // `roots` lists additional roots only; the primary root is a separate field.
+      const livePrimaryOk = livePrimary === canonicalWorkspace && Array.isArray(liveView?.roots)
+      events.push(event('http', 'authenticated list derives primary root from live sessionId', livePrimaryOk ? livePrimary : JSON.stringify({ status: liveList.status, code: liveList.result?.error?.code, primary: livePrimary }),
+        livePrimaryOk ? 'pass' : 'fail', JSON.stringify({ primaryRoot: livePrimary, roots: liveRoots })))
+
+      // Wait for the legitimate session creation to finish persisting before
+      // taking the denial baseline. Never retry a rejected operation.
+      let snapshotForgedBefore = sideEffectSnapshot(context, workspace)
+      for (let i = 0; i < 10; i++) {
+        await delay(200)
+        const current = sideEffectSnapshot(context, workspace)
+        if (snapshotForgedBefore === current) break
+        snapshotForgedBefore = current
+      }
+      const forgedLive = await panelCall(base, cookie, 'list', { sessionId: liveSessionId, primaryRoot: '/tmp/forged-primary-root' })
+      const forgedLiveCode = forgedLive.result?.error?.code ?? `http-${forgedLive.status}`
+      const snapshotForgedAfter = sideEffectSnapshot(context, workspace)
+      const forgedLiveSideEffectFree = snapshotForgedBefore === snapshotForgedAfter
+      events.push(event('http', 'client-supplied primaryRoot on live session is rejected', forgedLiveCode,
+        forgedLiveCode === 'panel/bad-request' ? 'pass' : 'fail',
+        JSON.stringify({ code: forgedLiveCode, sideEffectFree: forgedLiveSideEffectFree })))
+
+      Object.assign(obs, {
+        workspaceId, sessionId: liveSessionId, liveSessionId, liveList, liveView,
+        livePrimary, liveRoots, livePrimaryOk, forgedLive, forgedLiveCode, forgedLiveSideEffectFree,
+      })
+    }
 
     if (UI_CASES.has(caseId)) {
-      const ui = await driveUi(state, authUrl, artifact)
+      const ui = await driveUi(state, authUrl, artifact, createLiveSession)
       if (ui.unavailable === true) {
         return await finalize({ ...blockedResult(ui.reason, events, caseId), status: 'blocked' })
       }
       browser = state.browser
-    }
+    } else await createLiveSession()
     if (caseId === 'ACC-HOST-025') {
       const loaded = await loadInstalledArtifact(packageDir, cli)
       state.installedApi = loaded
@@ -3054,7 +3067,7 @@ export async function runCase(contextInput) {
       status: validPass ? 'pass' : (failed ? 'fail' : 'blocked'),
       checks,
       events,
-      observation: `real Web Host on ${target.id} (${artifact.name}@${artifact.version}, ${mode}/${backend}) executed ${caseId}; trigger=${obs.triggerVisible}; liveSession=${liveSessionId}`,
+      observation: `real Web Host on ${target.id} (${artifact.name}@${artifact.version}, ${mode}/${backend}) executed ${caseId}; trigger=${obs.triggerVisible}; liveSession=${obs.liveSessionId}`,
       sourceMapping: 'verified',
       environment: { backend },
     })

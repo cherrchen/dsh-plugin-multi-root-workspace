@@ -508,7 +508,11 @@ describe('TUI certification driver', () => {
       env: { PATH: '', DSH_CERT_TUI_TARBALL: file },
     })
     expect(missingPython.ok).toBe(false)
-    expect(missingPython.reasons.join('\n')).toMatch(/python3 is missing/u)
+    if (process.platform === 'win32') {
+      expect(missingPython.details.python3).toBeNull()
+      expect(missingPython.details.bridgePath).toBe(join(root, 'scripts/lib/tui-registry-soak/conpty.mjs'))
+      expect(missingPython.reasons.join('\n')).toMatch(/PTY bridge is missing/u)
+    } else expect(missingPython.reasons.join('\n')).toMatch(/python3 is missing/u)
 
     const promotion = await tuiPreflight({
       ...base,
