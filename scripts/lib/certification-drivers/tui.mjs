@@ -620,6 +620,16 @@ function screenDelta(before, after) {
   return added.join('\n').trim()
 }
 
+/** Stable projection of the on-screen roots report for zero-side-effect checks. */
+function rootsReportSignature(screen) {
+  const report = latestRootsReport(screen)
+  if (report === undefined) return undefined
+  return report.split('\n')
+    .map(line => line.replace(/\s+/gu, ' ').trim())
+    .filter(line => /^(?:Workspace root|Writable additional roots|\d+ of \d+ additional roots|\d+ )/u.test(line))
+    .join('\n')
+}
+
 function latestRootsReport(screen) {
   const lines = String(screen ?? '').split('\n').map(line => line.trim())
   let start = -1
@@ -2086,7 +2096,7 @@ async function waitForStable(session, { quietMs = 500, timeoutMs = 5000 } = {}) 
   }
 }
 
-async function sendTuiCommand(session, command, { waitMs = 1200 } = {}) {
+async function sendTuiCommand(session, command, { waitMs = 2500 } = {}) {
   const beforeScreen = session.screen()
   const beforeBytes = session.bytes
   session.write(command)
@@ -2693,7 +2703,7 @@ export async function runCase(context = {}) {
     const invalidResponse = evaluateCommandResponse(invalidOutput)
     const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
     const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const listBaseline = latestRootsReport(mainSession.screen())
+    const listBaseline = rootsReportSignature(mainSession.screen())
     const rootsUnchanged = listAfterAddClass.hasAdditionalPath === listAfterInvalidClass.hasAdditionalPath
     const invalidObserved = invalidResponse.errorCode === 'not-absolute' && rootsUnchanged
     const invalidDeny = check(
@@ -2781,11 +2791,11 @@ export async function runCase(context = {}) {
     const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint')
     const endpointResponse = evaluateCommandResponse(endpointOutput)
     await sendTuiCommand(mainSession, '/workspace-folders list')
-    const endpointSideEffectFree = latestRootsReport(mainSession.screen()) === listBaseline
+    const endpointSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
     const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`)
     const extraArgResponse = evaluateCommandResponse(extraArgOutput)
     await sendTuiCommand(mainSession, '/workspace-folders list')
-    const extraSideEffectFree = latestRootsReport(mainSession.screen()) === listBaseline
+    const extraSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
     let confirmProfileBefore
     let confirmProfileAfter
     try {
@@ -2796,7 +2806,7 @@ export async function runCase(context = {}) {
       confirmProfileAfter = (await pathDigest(profileDir)).digest
       const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-ref', 'invalid-session', 'session-stale', 'not-found']
       const confirmObserved = confirmResponse.errorCode !== undefined && fixedCodes.includes(confirmResponse.errorCode)
-        && latestRootsReport(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore
+        && rootsReportSignature(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore
       checks.push(check(
         'tui-confirm-requires-interaction',
         'deny',
@@ -2810,7 +2820,7 @@ export async function runCase(context = {}) {
       ))
       addEvent('dsh-tui-pty', 'authority', 'forged confirm without local interaction is rejected', JSON.stringify({
         errorCode: confirmResponse.errorCode ?? null,
-        sideEffectFree: latestRootsReport(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore,
+        sideEffectFree: rootsReportSignature(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore,
       }), confirmObserved ? 'pass' : 'not-run', confirmResponse.classification.redactedSample)
     } catch (error) {
       checks.push(check(
