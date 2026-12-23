@@ -251,6 +251,11 @@ DSH `0.2.0`（复现于 `0.2.0-rc.2`）上插件报 `gateway/service-unavailable
 - **矩阵扩展**：支持地板仍为 `0.2.0`（不声明 `0.1.*`）；`SUPPORTED_DSH_RELEASES` 与全部 DSH `peerDependencies` 追加 `0.3.0-rc.4`，当前精确矩阵为 `0.2.0-rc.1` 至 `0.3.0-rc.4` 的 **27 个精确版本**。Auto Review current 集合同步追加该发布（联合集合 19 个，编译 pin `0.3.0-rc.4`）。
 - **上游差异**：`rc.3 → rc.4` 仅把 `tool-bash` 的 `description` 入参改为执行期可选并调整终端卡片模型；本插件消费的服务端 `src` 树（含 `experimental/auto-review` 与五个 SSH 可选包）逐字节未变，无适配分支。证据见[接口审查](../reference/dsh-0.3.0-migration.md#030rc4-增量审查2026-12-18)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md#dsh-030-rc4-兼容提升2026-12-18)。
 
+## 修订（2026-12-23）：纳入 `0.3.0-rc.5`
+
+- **矩阵扩展**：支持地板仍为 `0.2.0`（不声明 `0.1.*`）；`SUPPORTED_DSH_RELEASES` 与全部 DSH `peerDependencies` 追加 `0.3.0-rc.5`，当前精确矩阵为 `0.2.0-rc.1` 至 `0.3.0-rc.5` 的 **28 个精确版本**。SSH 地板随之扩到 **14 个发布**（`0.2.2-rc.1` 至 `0.3.0-rc.5`）；Auto Review current 集合同步追加该发布（联合集合 20 个，编译 pin `0.3.0-rc.5`）。
+- **上游差异**：`rc.4 → rc.5` 仅把 `tool-pwsh` 的 `description` 入参改为执行期可选，并调整终端卡片对转入后台任务的 shell 的状态判断；本插件消费的服务端 `src` 树（含 `experimental/auto-review` 与五个 SSH 可选包）逐字节未变，无适配分支。证据见[接口审查](../reference/dsh-0.3.0-migration.md#030rc5-增量审查2026-12-23)与[路线账本](../plans/active/2026-09-12-multi-root-workspace.md#dsh-030-rc5-兼容提升2026-12-23)。
+
 ## Related Documents
 
 - [ADR-0002：上游耦合策略](./ADR-0002-upstream-coupling-policy.md)（本 ADR 收紧了其中第 4 条关于 `peerDependencies` 范围的部分）

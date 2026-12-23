@@ -9,6 +9,7 @@
 | `dsh-v0.3.0-rc.2` | `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | `694d792285` | `next` / `latest` |
 | `dsh-v0.3.0-rc.3` | `181d6850adc0aee018af2e4d66def7f42f23e3be` | `1f07cdf5ed` | `next` / `latest` |
 | `dsh-v0.3.0-rc.4` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` | `8039a8d2a7` | `next` / `latest` |
+| `dsh-v0.3.0-rc.5` | `42235f1263a2e7bd2e07617d27f498dcbb77a261` | `70e4c2ebb9` | `next` / `latest` |
 
 ## 发布边界
 
@@ -173,3 +174,17 @@ root `engines` 与 `0.2.3` 线一致（`^24.22.3 || >=26.13.1`），CI 的 0.3.0
 **分类与插件处理**：`tool-bash` 的 `description` 只在执行入参上放宽，模型可见 schema 与工具结果结构保持原有要求可满足；本插件既不 subclass 该工具也不构造 bash 工具参数，故**无适配分支**。终端卡片模型变化属客户端展示层，插件不消费其内部模型。**结论**：`rc.4` 不引入需要适配的接缝；插件把 allowlist 扩到 **27 个精确发布**（支持地板为 `0.2.0`，`0.1.*` 不在矩阵内），SSH floor 扩到 **13 个**，Auto Review 联合集合扩到 **19 个**、编译 pin 前移到 `0.3.0-rc.4`（冻结副本不重冻、`fork.patch` 不改），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.4`。
 
 **边界**：本发布是补齐 `bash` 工具 `description` 可选行为的补丁发布；不改变授权、沙箱、进程围栏或 SSH 语义。
+
+## `0.3.0-rc.5` 增量审查（2026-12-23）
+
+上游 tag `dsh-v0.3.0-rc.5` → `42235f1263a2e7bd2e07617d27f498dcbb77a261`（发布提交 `70e4c2ebb9`，npm `next` / `latest`，2026-12-23 14:40:44 +0800；`latest` 此时仍为 rc.4）。`rc.4 → rc.5` 共 7 个提交（2 个 merge）、472 个文件，其中 450 个 `package.json` 只改 `version` 字段（1 行插入 / 1 行删除），不新增或删除任何包；`packages/**/src` 只有 **3 个文件**变化，其余 19 个非 `package.json` 改动是 `tool-pwsh` / `ui-tool` / `webworker-runtime` 的 README、`i18n.yaml`、测试、展示夹具与两份快照。
+
+- `packages/shell/tool-pwsh/src/index.ts`：`description` 入参从必填变为**执行时可选**（保留模型 schema 的 `required: ['description', 'command']`，执行与回放接受省略；与 rc.4 对 bash 的放宽对称）；
+- `packages/client/ui-tool/src/client/tool/models/terminal-card-model.ts`：one-shot 判定扩到 pwsh（同样按记录的 `cwd` 识别）；新增 `isStatuslessShellCall`，把超时后转入后台任务的 shell 输出视为无终态，原 `isSpilledShellCall` 的更名影响 `bash-sample.tsx`；
+- `packages/client/ui-tool/src/client/tool/toolviews/bash-sample.tsx`：随更名更新，行为不变。
+
+**逐树核对（`git rev-parse <tag>:<path>/src`，`rc.4` → `rc.5`）**：本插件消费的全部服务端包（`dsh-fs*`、`dsh-sandbox*`、`dsh-tools*`、`dsh-agent*`、`dsh-session*`、`dsh-storage*`、`dsh-skill*`、`dsh-lsp*`、`dsh-terminal*`、`dsh-subprocess*`、`experimental/auto-review`）的 `src` 树与 rc.4 逐字节相同；`packages/experimental/auto-review/src` 为 `1975d8c6…`（与 rc.2/rc.3/rc.4 及 `0.2.3-alpha.4` 一致），`locales.ts` 不变。五个 SSH 可选包（`dsh-ssh`、`dsh-fs-ssh`、`dsh-sandbox-ssh`、`dsh-subprocess-ssh`、`dsh-ssh-helper-runtime`）的 `src` 树也与 rc.4 逐字节相同。`engines` 仍为 `^24.22.3 || >=26.13.1`，cordis `4.2.1` / schemastery `3.20.1` / koffi `3.1.1` 均不变。
+
+**分类与插件处理**：`tool-pwsh` 只放宽执行期入参，模型 schema 与工具结果结构可满足性不变；本插件不 subclass pwsh/bash 工具、不构造其参数，故**无适配分支**。终端卡片与 webworker 展示夹具属客户端展示层，插件不消费其内部模型。**结论**：`rc.5` 不引入需要适配的接缝；插件把 allowlist 扩到 **28 个精确发布**，SSH floor 扩到 **14 个**，Auto Review 联合集合扩到 **20 个**、编译 pin 前移到 `0.3.0-rc.5`（冻结副本不重冻、`fork.patch` 不改），dev pin 与全部 DSH peers 前移到 `0.3.0-rc.5`。
+
+**边界**：本发布把 rc.4 对 bash 的 `description` 执行期放宽补齐到 pwsh 并修正转入后台任务的 shell 卡片状态；不改变授权、沙箱、进程围栏或 SSH 语义。
