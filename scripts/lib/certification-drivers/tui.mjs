@@ -1956,6 +1956,9 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
     detached: process.platform !== 'win32',
     windowsHide: true,
   })
+  // The bridge can exit before cleanup writes its last signal; that close is
+  // normal teardown, not an unhandled stream error in the certification host.
+  child.stdin?.on('error', () => { /* bridge already closed */ })
   const terminal = createTerminalScreen()
   const session = {
     child,
@@ -2026,13 +2029,19 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
     emit()
   })
   session.write = text => {
-    if (session.child.exitCode !== null || session.child.stdin.destroyed) return false
-    session.child.stdin.write(`${JSON.stringify({ write: text })}\n`)
-    return true
+    if (session.child.exitCode !== null || session.child.stdin.destroyed || session.child.stdin.writableEnded) return false
+    try {
+      session.child.stdin.write(`${JSON.stringify({ write: text })}\n`)
+      return true
+    } catch {
+      return false
+    }
   }
   session.signalGroup = signal => {
-    if (session.child.exitCode !== null || session.child.stdin.destroyed) return
-    session.child.stdin.write(`${JSON.stringify({ signalGroup: signal })}\n`)
+    if (session.child.exitCode !== null || session.child.stdin.destroyed || session.child.stdin.writableEnded) return
+    try {
+      session.child.stdin.write(`${JSON.stringify({ signalGroup: signal })}\n`)
+    } catch { /* bridge already closed */ }
   }
   session.waitFor = async (predicate, timeoutMs) => {
     const deadline = Date.now() + timeoutMs
