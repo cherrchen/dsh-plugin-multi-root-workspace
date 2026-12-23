@@ -2649,7 +2649,11 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
       if (!opened.ok) throw new Error(`plugin trigger could not be opened: ${opened.reason}`)
       await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 15_000 })
       noSessionDialogOpened = true
-      const note = page.locator('.mrfw-dialog .mrfw-note').first()
+      // The first render has a loading section. The no-session branch
+      // replaces it with a direct note and no root list.
+      const note = page.locator('.mrfw-dialog .mrfw-body > .mrfw-note').first()
+      await note.waitFor({ state: 'visible', timeout: 5000 })
+      await page.locator('.mrfw-dialog .mrfw-rootList').waitFor({ state: 'detached', timeout: 5000 })
       const noteVisible = await note.isVisible({ timeout: 5_000 }).catch(() => false)
       const noteText = noteVisible ? (await note.innerText()).trim() : ''
       const rootListCount = await page.locator('.mrfw-dialog .mrfw-rootList').count()

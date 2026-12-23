@@ -1,5 +1,6 @@
 /** WSL Bridge deployment substrate: pure command construction and synthetic installer ports, no WSL processes. */
-import { readFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -50,6 +51,41 @@ describe('wsl deployment error exports', () => {
 })
 
 describe('wslBridgeLaunch', () => {
+  it('uses only the owning Bridge bootstrap when both built package names are present', () => {
+    const parent = resolve('.engineering', 'tmp')
+    mkdirSync(parent, { recursive: true })
+    const scratch = mkdtempSync(join(parent, 'wsl-owner-'))
+    const scoped = '@dsh-electron/dsh-plugin-multi-root-workspace'
+    const alias = 'dsh-plugin-multi-root-workspace'
+    try {
+      for (const name of [scoped, alias]) {
+        const root = join(scratch, 'node_modules', name)
+        mkdirSync(join(root, 'runtime', 'wsl-bridge'), { recursive: true })
+        cpSync('lib', join(root, 'lib'), {
+          recursive: true, filter: file => file === 'lib' || file.endsWith('.js'),
+        })
+        writeFileSync(join(root, 'package.json'), JSON.stringify({
+          name, type: 'module', exports: { './package.json': './package.json' },
+        }))
+        writeFileSync(join(root, 'runtime', 'wsl-bridge', 'bootstrap.cjs'), name)
+      }
+      const probe = (name: string) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { wslBridgeLaunch } from './node_modules/${name}/lib/wsl-deployment.js'
+        try {
+          const launch = wslBridgeLaunch(${JSON.stringify(facts)}, ${JSON.stringify({ id, treeSha256 })})
+          process.stdout.write(launch.args[10])
+        } catch (error) {
+          process.stdout.write(error.code)
+        }
+      `], { cwd: scratch, encoding: 'utf8', env: { ...process.env, SystemRoot: process.env.SystemRoot ?? 'C:\\Windows' } })
+      for (const name of [scoped, alias]) expect(probe(name)).toMatchObject({ status: 0, stdout: name })
+      unlinkSync(join(scratch, 'node_modules', alias, 'runtime', 'wsl-bridge', 'bootstrap.cjs'))
+      expect(probe(alias)).toMatchObject({ status: 0, stdout: 'wsl-deployment-unavailable' })
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
+    }
+  })
+
   it('builds a System32 wsl argv that launches trusted bootstrap bytes in the exact distribution', () => {
     vi.stubEnv('SystemRoot', 'C:\\Windows')
     try {

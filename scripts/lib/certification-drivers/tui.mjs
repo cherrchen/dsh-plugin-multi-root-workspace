@@ -3023,6 +3023,26 @@ export async function runCase(context = {}) {
       hasError: listClass.hasError,
     }), emptyStateObserved ? 'pass' : 'not-run', listClass.redactedSample)
 
+    // The two launchers use the same profile. Finish the DSH session
+    // before the absence probe opens the profile and takes its baseline.
+    const exitedGracefully = await requestTuiExit(mainSession, Math.min(policy.timeoutMs, 15_000))
+    const stoppedMain = await mainSession.stop(policy.cleanupGraceMs)
+    const mainExitOk = exitedGracefully && stoppedMain.survivors.length === 0
+      && mainSession.exitStatus === 0
+    checks.push(check(
+      'tui-cleanup-exit',
+      'sequence',
+      'TUI /exit disposes the contribution and cleans up the PTY process',
+      '/exit with status 0 and no surviving process',
+      mainExitOk ? `/exit status ${mainSession.exitStatus ?? mainSession.closeCode} with no survivors` : `exit observed=${exitedGracefully} status=${mainSession.exitStatus ?? mainSession.closeCode} survivors=${stoppedMain.survivors.join(',')}`,
+      mainExitOk ? 'pass' : 'fail',
+    ))
+    addEvent('dsh-tui-pty', 'cleanup', 'TUI /exit cleans up PTY process', JSON.stringify({
+      exited: mainSession.exited,
+      exitStatus: mainSession.exitStatus,
+      survivors: stoppedMain.survivors,
+    }), mainExitOk ? 'pass' : 'fail', mainSession.transcript.slice(-1000))
+
     const nonDshBackend = (context.env ?? process.env).DSH_CERT_TUI_NON_DSH_BACKEND
     const absenceEnv = cleanEnv({
       ...ptyEnvBase,
@@ -3072,23 +3092,6 @@ export async function runCase(context = {}) {
     )
     checks.push(absenceDeny)
 
-    const exitedGracefully = await requestTuiExit(mainSession, Math.min(policy.timeoutMs, 15_000))
-    const stoppedMain = await mainSession.stop(policy.cleanupGraceMs)
-    const mainExitOk = exitedGracefully && stoppedMain.survivors.length === 0
-      && mainSession.exitStatus === 0
-    checks.push(check(
-      'tui-cleanup-exit',
-      'sequence',
-      'TUI /exit disposes the contribution and cleans up the PTY process',
-      '/exit with status 0 and no surviving process',
-      mainExitOk ? `/exit status ${mainSession.exitStatus ?? mainSession.closeCode} with no survivors` : `exit observed=${exitedGracefully} status=${mainSession.exitStatus ?? mainSession.closeCode} survivors=${stoppedMain.survivors.join(',')}`,
-      mainExitOk ? 'pass' : 'fail',
-    ))
-    addEvent('dsh-tui-pty', 'cleanup', 'TUI /exit cleans up PTY process', JSON.stringify({
-      exited: mainSession.exited,
-      exitStatus: mainSession.exitStatus,
-      survivors: stoppedMain.survivors,
-    }), mainExitOk ? 'pass' : 'fail', mainSession.transcript.slice(-1000))
     if (absenceSession !== undefined) {
       if (!absenceSession.exited) {
         absenceSession.write('/exit')

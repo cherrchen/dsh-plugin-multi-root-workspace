@@ -7,9 +7,8 @@
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { findPackageJSON } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { isWslUserDistribution, wslExecutable } from './wsl.ts'
 import { probeWslRuntime, supportsWslNode, type WslRuntimeFacts } from './wsl-runtime.ts'
 import { isWslDistributionName, windowsInitiatorIdentitySchema } from './identity.ts'
@@ -72,11 +71,12 @@ function validateFacts(facts: WslRuntimeFacts): void {
 function packageRoot(): string {
   // A name-based lookup from an alias can silently select a neighbouring
   // scoped installation. Only accept the manifest owning this exact module.
-  const file = fileURLToPath(import.meta.url)
-  const manifest = findPackageJSON(import.meta.url)
-  if (manifest !== undefined) {
-    const root = dirname(manifest)
-    if (dirname(file) === join(root, 'lib') || dirname(file) === join(root, 'src', 'remote', 'initiator')) return root
+  const directory = dirname(fileURLToPath(import.meta.url))
+  const built = basename(directory) === 'lib'
+  const root = built ? dirname(directory) : join(directory, '..', '..', '..')
+  if (built || directory === join(root, 'src', 'remote', 'initiator')) {
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: unknown }
+    if (manifest.name === '@dsh-electron/dsh-plugin-multi-root-workspace' || manifest.name === 'dsh-plugin-multi-root-workspace') return root
   }
   throw new WslDeploymentError('wsl-deployment-unavailable', 'the WSL Bridge package root is unavailable')
 }

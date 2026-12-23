@@ -23,7 +23,7 @@ function command(step, file, args, input, timeout = 600000) {
   const r = spawnSync(file, args, { input, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
   if (r.status !== 0) {
     const reason = (String(r.stderr) + String(r.stdout)).replaceAll('\0', '').match(
-      /0x[\da-f]{8}|WSL_E_[A-Z_]+|HCS_E_[A-Z_]+|ETIMEDOUT|ENOTFOUND|Permission denied|Host key verification failed|Connection refused|No such file or directory|Could not resolve|HTTP error \d+|too many requests|toomanyrequests|pull rate limit|TLS handshake timeout|no matching manifest|no space left|permission denied|failed to fetch|failed to solve|cannot connect to the docker daemon|network is unreachable|dockerfile parse error|unknown flag|command not found|no installation candidate|temporary failure/i)
+      /0x[\da-f]{8}|WSL_E_[A-Z_]+|wsl-(?:deployment-unavailable|deployment-invalid|install-failed|probe-unavailable|distribution-unavailable|runtime-probe-failed|runtime-invalid|runtime-incompatible)|HCS_E_[A-Z_]+|ETIMEDOUT|ENOTFOUND|Permission denied|Host key verification failed|Connection refused|No such file or directory|Could not resolve|HTTP error \d+|too many requests|toomanyrequests|pull rate limit|TLS handshake timeout|no matching manifest|no space left|permission denied|failed to fetch|failed to solve|cannot connect to the docker daemon|network is unreachable|dockerfile parse error|unknown flag|command not found|no installation candidate|temporary failure/i)
     throw new Error([step, r.error?.code ?? r.status, reason?.[0]].filter(Boolean).join(' '))
   }
   return r.stdout.toString('utf8').replaceAll('\0', '').trim()
