@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { nodeForRelease } from './plan.mjs'
+import { nodeForRelease, planMatrix, refactorLane } from './plan.mjs'
 import { resolveResourcePolicy } from '../lib/resource-policy.mjs'
 import { atomicWriteJson, aggregateTestReports, readTestReport } from '../lib/test-evidence.mjs'
 import { REQUIRED_COMMANDS, verifyFoundationEvidence } from './platform-lanes.mjs'
@@ -71,6 +71,13 @@ export function verifyResults(plan, sha, records, reports) {
   return records.length
 }
 
+export function verifyProductionCases(artifact, cases) {
+  const composition = cases.filter(item => item.file.replaceAll('\\', '/') === 'tests/integration/production-composition.integration.spec.ts')
+  if (new Set(composition.map(item => item.name)).size < 6 || composition.some(item => item.state !== 'passed')) {
+    throw new Error('Missing or unsuccessful production composition tests: ' + artifact)
+  }
+}
+
 export function aggregateResults(plan, sha, reports) {
   const byVersion = new Map()
   for (const { artifact, version, report } of reports) {
@@ -123,6 +130,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   parseFoundationEvidenceLine(readFileSync(CI_FOUNDATION_EVIDENCE, 'utf8').trim())
   verifyFoundationResults(GITHUB_SHA, Object.entries(foundation.commands ?? {}).map(([command, result]) => ({ command, ...result })), [foundation])
   const plan = JSON.parse(CI_MATRIX).include
+  if (process.argv.includes('--branch-plan')) {
+    const expectedPlan = planMatrix(process.env.DSH_WINDOWS_CI === '1', refactorLane())
+    if (JSON.stringify(plan) !== JSON.stringify(expectedPlan)) throw new Error('CI matrix differs from branch contract')
+    if (refactorLane()) console.log('Refactor regression only. Full release compatibility remains unverified.')
+  }
   const artifacts = new Map(plan.map(entry => [artifactName(entry), entry]))
   const records = []
   const reports = []
@@ -139,6 +151,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const extras = readdirSync(dir).filter(artifact => !artifacts.has(artifact))
   if (extras.length > 0) throw new Error(`Unexpected CI artifacts: ${extras.join(', ')}`)
   const count = verifyResults(plan, GITHUB_SHA, records, reports)
+  if (process.argv.includes('--branch-plan') && refactorLane()) {
+    for (const { artifact, report } of reports) verifyProductionCases(artifact, report.cases)
+  }
   for (const aggregate of aggregateResults(plan, GITHUB_SHA, reports)) {
     atomicWriteJson(join(dir, aggregate.version, 'vitest-cases.json'), aggregate)
   }

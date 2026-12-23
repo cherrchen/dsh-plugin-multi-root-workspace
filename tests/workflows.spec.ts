@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest'
 import { SUPPORTED_DSH_RELEASES } from '../src/compat/dsh-version.ts'
 import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
 import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
-import { planMatrix, nodeForRelease, versionLanePolicy } from '../scripts/ci/plan.mjs'
-import { artifactName, platformForImage, verifyResults } from '../scripts/ci/gate.mjs'
+import { planMatrix, nodeForRelease, versionLanePolicy, coverageVersion, refactorLane } from '../scripts/ci/plan.mjs'
+import { artifactName, platformForImage, verifyProductionCases, verifyResults } from '../scripts/ci/gate.mjs'
 import { REQUIRED_COMMANDS } from '../scripts/ci/platform-lanes.mjs'
 import { atomicWriteJson } from '../scripts/lib/test-evidence.mjs'
 import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
@@ -16,6 +16,30 @@ import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
 const read = (path: string): string => readFileSync(path, 'utf8')
 
 describe('CI workflow gates', () => {
+  it('chooses the PR destination and keeps main and unknown refs on full compatibility', () => {
+    const branch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/feat/refactor-distribution-certification' }
+    expect(refactorLane(branch)).toBe(true)
+    expect(coverageVersion(branch)).toBe('0.2.2-rc.5')
+    expect(refactorLane({ ...branch, GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main' })).toBe(false)
+    expect(refactorLane({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'develop' })).toBe(true)
+    for (const ref of ['refs/heads/main', 'refs/tags/develop', 'refs/heads/other', '']) {
+      expect(refactorLane({ ...branch, GITHUB_REF: ref })).toBe(false)
+    }
+    const plan = planMatrix(true, true)
+    expect(plan.map(entry => entry.os)).toEqual(['ubuntu-latest', 'ubuntu-22.04', 'macos-latest', 'windows-latest'])
+    for (const entry of plan) expect(entry).toMatchObject({ versions: ['0.2.2-rc.5'], node: '24.9.0' })
+  })
+
+  it('requires the complete production composition suite on each refactor image', () => {
+    const cases = Array.from({ length: 6 }, (_, i) => ({
+      file: 'tests/integration/production-composition.integration.spec.ts', name: String(i), state: 'passed',
+    }))
+    verifyProductionCases('image', cases)
+    expect(() => verifyProductionCases('image', cases.slice(1))).toThrow('production composition')
+    cases[0]!.state = 'skipped'
+    expect(() => verifyProductionCases('image', cases)).toThrow('production composition')
+  })
+
   it.each([true, false])('schedules each exact release once per enabled image (Windows: %s)', windows => {
     const matrix = planMatrix(windows)
     const images = ['ubuntu-latest', 'ubuntu-22.04', 'macos-latest', ...(windows ? ['windows-latest'] : [])]
@@ -58,7 +82,7 @@ describe('CI workflow gates', () => {
       .toBe('26.13.1')
     const node26Commands = node26.steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(node26Commands).toEqual([
-      'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm imports:check', 'pnpm typecheck',
+      'node scripts/ci/install-runtime.mjs', 'pnpm compat:check', 'pnpm imports:check', 'pnpm typecheck',
       'pnpm build', 'pnpm test --reporter=default', 'pnpm smoke',
     ])
     const upgrade = read('.github/workflows/upgrade.yml')
@@ -97,10 +121,11 @@ describe('CI workflow gates', () => {
     const commands = steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(commands).toEqual([
       'node scripts/ci/plan.mjs', 'pnpm ci:platform-lanes', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
-      'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm exec playwright install --with-deps chromium',
-      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser', 'pnpm resources:check',
+      'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm resources:check',
       ...REQUIRED_COMMANDS.map(command => `pnpm ${command}`),
-      'pnpm resources:gate -- --static',
+      'pnpm resources:gate -- --static', expect.stringContaining('node scripts/build-artifacts.mjs --json'),
+      'node scripts/ci/install-runtime.mjs --already-installed', 'pnpm exec playwright install --with-deps chromium',
+      'pnpm test:panel-browser', 'pnpm test:remote-tree-browser',
     ])
     const ratchet = ci.jobs.releases.steps.find((step: { name?: string }) => step.name === 'Enforce deletion-only legacy ratchet against PR base')
     expect(ratchet.if).toBe("github.event_name == 'pull_request'")
@@ -131,9 +156,9 @@ describe('CI workflow gates', () => {
     expect(read('scripts/ci/run-group.mjs')).toContain('versionLanePolicy(policy, versions.length).testMaxWorkers')
   })
 
-  it('measures coverage only on the full image development-pin lane', () => {
+  it('measures coverage only on the full image branch baseline', () => {
     const runner = read('scripts/ci/run-group.mjs')
-    expect(runner).toContain('const coverage = full && version === pin')
+    expect(runner).toContain('const coverage = full && version === coverageVersion()')
     expect(runner).toContain("coverage ? 'test:coverage' : 'test'")
     expect(runner).toContain("DSH_COVERAGE_DIR: join(output, 'coverage')")
     const ci = parse(read('.github/workflows/ci.yml'))
@@ -210,6 +235,7 @@ describe('CI workflow gates', () => {
     expect(gate.steps[0].run).toBe('test "$AUTHORITY_RESULT" = success')
     expect(gate.if).toBe('always()')
     expect(gate.steps.at(-1).env).toEqual({
+      DSH_WINDOWS_CI: '${{ vars.DSH_WINDOWS_CI }}',
       CI_MATRIX: '${{ needs.releases.outputs.matrix }}',
       PLAN_RESULT: '${{ needs.releases.result }}',
       VERIFY_RESULT: '${{ needs.verify.result }}',

@@ -27,7 +27,7 @@ import { fileSha256 } from './lib/pack.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 import { removeScratchTree } from './lib/smoke-cleanup.mjs'
 import { runCommand } from './lib/spawn-child.mjs'
-import { REPO_ROOT, resolvePluginIdentity } from './lib/dsh-runtime.mjs'
+import { REPO_ROOT, resolveDshCliPath, resolvePluginIdentity } from './lib/dsh-runtime.mjs'
 
 const USAGE = `Usage: node scripts/smoke-packed-dual-behavior.mjs [--json] [--scoped <tgz>] [--alias <tgz>] [--help]
 
@@ -175,6 +175,7 @@ async function runBehaviorTarget({ kind, tarball, entry }, keep) {
       if (value !== undefined && !key.startsWith('DSH_')) childEnv[key] = value
     }
     Object.assign(childEnv, {
+      DSH_CLI: resolveDshCliPath(),
       HOME: childHome,
       USERPROFILE: childHome,
       npm_config_cache: join(scratchRoot, 'npm-cache'),

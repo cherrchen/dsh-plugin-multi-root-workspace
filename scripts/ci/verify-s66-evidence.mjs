@@ -1364,6 +1364,7 @@ export function verifyS66Evidence(directory, options = {}) {
       const manifest = readJson(join(seen.get(platform), 'dual-manifest.json'))
       return {
         platform,
+        raw: EXPECTED_PACKAGES.map(entry => createHash('sha256').update(readFileSync(join(seen.get(platform), entry.tarball))).digest('hex')),
         inputDigest: manifest.build?.inputDigest,
         libDigest: manifest.build?.libDigest,
         toolchainInputDigest: manifest.provenance?.toolchain?.inputDigest,
@@ -1375,6 +1376,7 @@ export function verifyS66Evidence(directory, options = {}) {
       }
     })
     const fields = [
+      ...EXPECTED_PACKAGES.map((entry, index) => [entry.tarball + ' SHA-256', identity => identity.raw[index]]),
       ['inputDigest', identity => identity.inputDigest],
       ['libDigest', identity => identity.libDigest],
       ['provenance.toolchain.inputDigest', identity => identity.toolchainInputDigest],

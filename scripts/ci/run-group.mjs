@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
-import { nodeForRelease, versionLanePolicy } from './plan.mjs'
+import { nodeForRelease, versionLanePolicy, coverageVersion } from './plan.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
 import { policyEnvironment, policySummary, resolveResourcePolicy } from '../lib/resource-policy.mjs'
 import { runCommand, runLocalBin } from '../lib/spawn-child.mjs'
@@ -111,6 +111,8 @@ async function verify(version) {
       appendFileSync(join(cwd, 'pnpm-workspace.yaml'), '\nminimumReleaseAge: 0\n')
     }
     await step('install', 'pnpm', ['install', version === pin ? '--frozen-lockfile' : '--no-frozen-lockfile'])
+    await step('runtime-version', process.execPath, ['-e',
+      "require('node:assert/strict').equal(require('@deepseek-ai/dsh/package.json').version, process.argv[1])", version])
     await step('compat', 'pnpm', ['compat:check'])
     if (full) await step('typecheck', 'pnpm', ['typecheck'])
     if (full && jointRelease) await step('auto-review-fork', 'pnpm', ['auto-review:fork'])
@@ -130,9 +132,7 @@ async function verify(version) {
       env.DSH_PROBE_VERIFIED_DIALECTS = match[1]
       record.dialects = match[1].split(',')
     }
-    // Coverage is measured once, on the full image's development-pin lane: it
-    // is the release input tree, and other lanes only prove version support.
-    const coverage = full && version === pin
+    const coverage = full && version === coverageVersion()
     // Version lanes multiply inside the test runner as well as across CI
     // groups. Divide the unit cap so the process tree stays within policy.
     const testEnv = { ...env, DSH_TEST_MAX_WORKERS: String(versionLanePolicy(policy, versions.length).testMaxWorkers) }

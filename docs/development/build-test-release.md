@@ -84,7 +84,7 @@ CI 的 `releases` job 只运行 `resources:check`、静态 `resources:gate -- --
 | --- | --- | --- |
 | `pnpm verify:all` | 单机完整行为链：文档、lint、导入图、类型、构建、许可、内核探测、四个 Node 测试分组、三个 smoke、单次打包、安装后 behavior、双制品 parity/隔离/行为/生命周期、Auto Review fork 与四车道 | 覆盖率阈值、两个真实 Chromium 套件、`compat:check`、CI 的逐版本矩阵 |
 | `pnpm test:coverage` | 四个 Node 分组各自采集、合并后的全局与安全关键分组覆盖率阈值（数值唯一 owner：[验证门禁](./verification-gates.md)） | 行为 smoke、打包/安装、浏览器、跨版本矩阵 |
-| CI `gate` | 合并/发布前的完整验收：静态检查、29 个精确版本 × 3 个 POSIX 镜像、条件 Windows、Node 26 lane、两个浏览器套件与逐版本产物 | 本机环境或未设置 `DSH_WINDOWS_CI` 时不会覆盖 Windows |
+| CI `gate` | 按[分支基线](./verification-gates.md)执行工程回归。发布需同提交 main 完整兼容性矩阵 | 本机环境或未设置 `DSH_WINDOWS_CI` 时不会覆盖 Windows |
 
 因此“本机 `verify:all` 通过”不等于“CI 完整验收通过”，也不等于“覆盖率门禁通过”。发布判断以 CI `gate` 对同一提交的完整成功记录为准；本机结果只是证据之一。
 

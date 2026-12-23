@@ -17,7 +17,7 @@ date: 2026-12-08
 
 - Node `24.22.3`（`0.2.3` 行）或 CI 的 `26.13.1` 兼容车道；pnpm `11.25.0`。
 - `pnpm install --frozen-lockfile` 完成；覆盖率与冒烟需要先 `pnpm build`。
-- 覆盖率只在完整 Ubuntu 开发 pin 车道执行；其他版本/平台 lane 不重复测量。
+- 覆盖率只在 ubuntu-latest 上按下述分支基线执行；其他版本/平台 lane 不重复测量。
 
 ## 操作流程
 
@@ -73,12 +73,13 @@ execution 的 Native、Enhanced、runtime 及共享内部实现进入 core-auth�
 
 CI：
 
-- 29 个精确版本 × 3 个 POSIX 镜像（ubuntu-latest、ubuntu-22.04、macos-latest）是主矩阵；Windows 由 `DSH_WINDOWS_CI=1` 追加。
+- [矩阵计划](../../scripts/ci/plan.mjs)按 PR 目标分支或 push、手动运行所在分支选择。develop 和 `feat/refactor-*` 仅测 DSH `0.2.2-rc.5`。main、指向 main 的 PR、其他分支和未知来源保持 29 个精确版本。两者均覆盖 ubuntu-latest、ubuntu-22.04、macos-latest，Windows 由 `DSH_WINDOWS_CI=1` 追加。触发条件见 [CI](../../.github/workflows/ci.yml)。
+- 重构分支的覆盖率、浏览器、Authority 和 Node 26 使用 rc.5，其他分支使用开发 pin。构建工具、锁文件、许可清单和唯一候选双包仍按开发 pin 校验。运行时在临时 checkout 中按精确版本安装并复核解析结果，不改发布支持表。各重构镜像须执行生产组合集成套件，实际安装的行为冒烟还要确认 Worktrees 行接入共享组合。
 - `releases` job 在安装 Playwright Chromium 后依次运行 `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser`；两者都是真实浏览器证据，不进入 Node 覆盖率。
 - `releases` job 还运行 `pnpm resources:check`、静态 `pnpm resources:gate -- --static`，并在 PR 上用 PR Base 做独立资源 Ratchet 比较。该步骤只证明静态资源治理；动态资源证据门禁要等维护者接受预算后由 Development Pin 车道接入，不能用 CI 绿灯替代资源验收。
-- `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行开发 pin 的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；`pnpm test` 使用同一分组运行器，不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
+- `node26` job 在 `ubuntu-latest` / Node `26.13.1` 上运行分支基线的 `compat:check`、`imports:check`、`typecheck`、`build`、`test` 与 `smoke`；`pnpm test` 使用同一分组运行器，不复制 29 版本矩阵。Node 26 只做 type stripping，子进程 fixture 的参数属性由 dev-only `tsx` loader 转换（见 `tests/support/node-ts.ts`）；该 lane 设置 `NODE_OPTIONS=--no-experimental-webstorage`，避免 Node 26 的实验性全局 WebStorage 遮蔽 jsdom 的 `window.localStorage`。`tests/helper-entry-integrity.spec.ts` 在两条 Node lane 都运行：fixture 保留 pnpm 依赖链接并复制真实 dsh-ssh，Node 26 不再按版本跳过。
 - `kernel:probe`、三个 smoke、`pack:check` 与 `smoke:packed` 是每个 OS 的强制门禁；Windows 通过 pwsh 原生运行它们，不以 POSIX 结果替代。
-- 最终 `gate` 要求 `releases`、`verify` 与 `node26` 三者都成功；任一失败即阻断 release。
+- 最终 `gate` 重算分支计划，核对逐版本报告及 `releases`、`verify`、`node26`、`platform`、`authority`、`s66`。重构回归通过不产生全版本支持声明，发布仍须同提交 main 全量门禁。
 
 ## 检查与预期结果
 

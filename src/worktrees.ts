@@ -226,6 +226,11 @@ export class MultiRootWorktrees extends Service {
     return configValue(this.settingsRead?.() ?? this.config.enabled) === true
   }
 
+  /** @internal Live distribution wiring, independent of the user-facing switch. */
+  get compositionMounted(): boolean {
+    return worktreeFeatureGate(this.ctx) !== undefined
+  }
+
   /** A monotonic generation for diagnostics and settings invalidation. */
   get generation(): number { return this.revision }
 

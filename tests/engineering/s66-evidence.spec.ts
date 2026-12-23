@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { stagePair } from '../../scripts/ci/shared-pair.mjs'
 import { verifyS66Evidence } from '../../scripts/ci/verify-s66-evidence.mjs'
 
 const SHA = 'a'.repeat(40)
@@ -35,6 +36,7 @@ interface FixtureOptions {
   capabilitySupportedOnFailure?: boolean
   certificationWithoutTargets?: boolean
   divergentWindowsLib?: boolean
+  divergentBytes?: boolean
   divergentWindowsInput?: boolean
   divergentWindowsDependencyGraph?: boolean
   divergentIsolation?: boolean
@@ -94,8 +96,8 @@ function fixture(options: FixtureOptions = {}): string {
   for (const platform of ['darwin', 'linux', 'win32']) {
     const directory = join(root, `s66-evidence-${platform}`)
     mkdirSync(directory, { recursive: true })
-    const scoped = Buffer.from(`scoped-${platform}`)
-    const alias = Buffer.from(`alias-${platform}`)
+    const scoped = Buffer.from(options.divergentBytes && platform === 'linux' ? 'other' : 'scoped')
+    const alias = Buffer.from('alias')
     const scopedSha = hash(scoped)
     const aliasSha = hash(alias)
     const inputDigest = options.divergentWindowsInput === true && platform === 'win32' ? '0'.repeat(64) : 'd'.repeat(64)
@@ -599,6 +601,26 @@ describe('S6-6 same-commit evidence gate', () => {
     expect(result.errors).toEqual([])
   })
 
+  it('relocates only a clean same-tree pair after checking both raw digests', () => {
+    const dir = scratch()
+    const packages = ['scoped.tgz', 'alias.tgz'].map(tarball => {
+      const bytes = Buffer.from(tarball)
+      writeFileSync(join(dir, tarball), bytes)
+      return { tarball, bytes: bytes.length, sha256: hash(bytes), path: 'from-builder' }
+    })
+    const manifest = {
+      packages, build: { key: hash('candidate') },
+      provenance: { source: { commit: SHA, tree: TREE, dirty: false, complete: true } },
+    }
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest))
+    expect(() => stagePair(dir, scratch(), SHA, SHA)).toThrow('clean checkout')
+    const staged = stagePair(dir, scratch(), SHA, TREE)
+    expect(readFileSync(join(staged.directory, 'alias.tgz'), 'utf8')).toBe('alias.tgz')
+    expect(readFileSync(staged.manifest, 'utf8')).not.toContain('from-builder')
+    writeFileSync(join(dir, 'alias.tgz'), 'alias.bad')
+    expect(() => stagePair(dir, scratch(), SHA, TREE)).toThrow('Invalid shared artifact')
+  })
+
   it('rejects a tampered tarball, a missing platform and a cross-commit report', () => {
     const tampered = verifyS66Evidence(fixture({ tamperTarball: true }), { sha: SHA, tree: TREE })
     expect(tampered.ok).toBe(false)
@@ -723,6 +745,8 @@ describe('S6-6 same-commit evidence gate', () => {
     expect(dependencyDivergent.ok).toBe(false)
     expect(dependencyDivergent.errors.join('\n')).toMatch(/cross-platform provenance\.dependencyGraph\.digest mismatch/u)
 
+    const bytes = verifyS66Evidence(fixture({ divergentBytes: true }), { sha: SHA, tree: TREE })
+    expect(bytes.errors.join('\n')).toContain('cross-platform scoped.tgz SHA-256 mismatch')
     const inputDivergent = verifyS66Evidence(fixture({ divergentWindowsInput: true }), { sha: SHA, tree: TREE })
     expect(inputDivergent.ok).toBe(false)
     expect(inputDivergent.errors.join('\n')).toMatch(/cross-platform inputDigest mismatch/u)

@@ -67,9 +67,6 @@ jobs:
             git show "$BASE_SHA:.agent/docs-policy/agents-baseline.json" > /tmp/base-agents-baseline.json
             node scripts/check-agents.mjs --base-baseline /tmp/base-agents-baseline.json
           fi
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:panel-browser
-      - run: pnpm test:remote-tree-browser
       - run: pnpm resources:check
       - run: pnpm acceptance:check
       - run: pnpm acceptance:test
@@ -106,6 +103,25 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           node scripts/check-resource-baseline.mjs --static --base "$BASE_SHA"
+
+      - name: Build one clean candidate pair for every platform
+        run: |
+          pnpm licenses:check
+          mkdir -p "$RUNNER_TEMP/pair"
+          node scripts/build-artifacts.mjs --json > "$RUNNER_TEMP/pair/build.json"
+          dir=$(node -p "require(process.env.RUNNER_TEMP + '/pair/build.json').directory")
+          cp "$dir"/{manifest.json,scoped.tgz,alias.tgz} "$RUNNER_TEMP/pair/"
+          cp -R .engineering/metafile "$RUNNER_TEMP/pair/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s66-candidate
+          path: ${{ runner.temp }}/pair
+          if-no-files-found: error
+          retention-days: 7
+      - run: node scripts/ci/install-runtime.mjs --already-installed
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:panel-browser
+      - run: pnpm test:remote-tree-browser
 
   verify:
     name: verify (${{ matrix.os }}, group ${{ matrix.group }}, Node ${{ matrix.node }})
@@ -156,7 +172,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if node -e 'process.exit(JSON.parse(process.env.CI_GROUP).versions.includes(require("./package.json").devDependencies["@deepseek-ai/dsh"]) ? 0 : 1)'; then
+          if node --input-type=module -e 'import { coverageVersion } from "./scripts/ci/plan.mjs"; process.exit(JSON.parse(process.env.CI_GROUP).versions.includes(coverageVersion()) ? 0 : 1)'; then
             image=$(mktemp)
             volume=$(mktemp -d /tmp/m.XXXXXX)
             cleanup() {
@@ -192,11 +208,11 @@ jobs:
           retention-days: 7
 
   # Release checks this job on the same commit's main push run.
-  # One development-pin lane for the other upstream engine alternative
+  # One branch-baseline lane for the other upstream engine alternative
   # (`>=26.13.1`). It does not repeat the 29-release matrix; its purpose is to
   # prove the current tree still loads, builds, tests and smokes on Node 26.
   node26:
-    name: verify (Node 26.13.1, development pin)
+    name: verify (Node 26.13.1, branch baseline)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -220,7 +236,7 @@ jobs:
         with:
           node-version: 26.13.1
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: node scripts/ci/install-runtime.mjs
       - run: pnpm compat:check
       - run: pnpm imports:check
       - run: pnpm typecheck
@@ -334,12 +350,28 @@ jobs:
         run: ./scripts/windows-broker/install.ps1
       - run: pnpm install --frozen-lockfile
       - run: pnpm workspace:build
-      - name: Build and verify both complete artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: s66-candidate
+          path: ${{ runner.temp }}/pair
+      - name: Install exact rc.5 test host
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(mktemp -d)
+          npm install --prefix "$runtime" --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.2-rc.5
+          cli="$runtime/node_modules/@deepseek-ai/dsh/lib/bin.js"
+          if [ "$RUNNER_OS" = Windows ]; then cli=$(cygpath -w "$cli"); fi
+          echo "S66_RC5=$cli" >> "$GITHUB_ENV"
+          node --input-type=module -e 'import {refactorLane} from "./scripts/ci/plan.mjs"; if (refactorLane()) for (const name of ["DSH_CLI", "DSH_CERT_DSH_CLI"]) console.log(name + "=" + process.argv[1])' "$cli" >> "$GITHUB_ENV"
+      - name: Verify both complete shared artifacts
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p s66-evidence
-          node scripts/build-artifacts.mjs --json > s66-evidence/artifacts-build.json
+          mkdir -p .engineering/metafile
+          cp -R "$RUNNER_TEMP/pair/metafile/." .engineering/metafile/
+          node scripts/ci/shared-pair.mjs "$RUNNER_TEMP/pair" > s66-evidence/artifacts-build.json
           node scripts/check-artifact-parity.mjs --json > s66-evidence/artifact-parity.json
           node scripts/check-production-isolation.mjs --json > s66-evidence/production-isolation.json
           node scripts/smoke-packed-dual.mjs --json > s66-evidence/packed-dual.json
@@ -347,18 +379,14 @@ jobs:
           node scripts/verify-packed-lifecycle.mjs --json > s66-evidence/packed-lifecycle.json
           node scripts/run-certification.mjs --lane artifact --json > s66-evidence/certification-report.json
       - name: Exercise both packed names on an isolated rc.5 CLI
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
-          runtime=$(mktemp -d)
-          npm install --prefix "$runtime" --no-audit --no-fund --save-exact @deepseek-ai/dsh@0.2.2-rc.5
-          export DSH_CERT_DSH_CLI="$runtime/node_modules/@deepseek-ai/dsh"
+          export DSH_CERT_DSH_CLI="$S66_RC5"
           case "${{ matrix.platform }}" in
             darwin) probe=ACC-PLAT-010 backend=seatbelt ;;
             linux) probe=ACC-PLAT-001 backend=bwrap ;;
-            win32) probe=ACC-PLAT-004 backend=windows-acl
-                   export DSH_CERT_DSH_CLI="$(cygpath -w "$DSH_CERT_DSH_CLI")" ;;
+            win32) probe=ACC-PLAT-004 backend=windows-acl ;;
           esac
           node scripts/certify-host.mjs --target "CT-cli-${{ matrix.platform }}-rc5" \
             --case "$probe" --backend "$backend" --mode native --json > s66-evidence/cli-rc5.json
@@ -473,6 +501,7 @@ jobs:
           node scripts/ci/verify-s66-evidence.mjs s66-evidence
       - name: Require exact success for every planned image and version
         env:
+          DSH_WINDOWS_CI: ${{ vars.DSH_WINDOWS_CI }}
           CI_MATRIX: ${{ needs.releases.outputs.matrix }}
           PLAN_RESULT: ${{ needs.releases.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
@@ -480,5 +509,5 @@ jobs:
           PLATFORM_RESULT: ${{ needs.platform.result }}
           CI_FOUNDATION_EVIDENCE: foundation-evidence/foundation-checks.jsonl
         run: |
-          node scripts/ci/gate.mjs ci-results
+          node scripts/ci/gate.mjs ci-results --branch-plan
           pnpm ci:platform-evidence ci-platform-evidence

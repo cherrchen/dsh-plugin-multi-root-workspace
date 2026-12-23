@@ -147,6 +147,7 @@ describe('production worktree settings gate', () => {
 
     expect(feature.isEnabled()).toBe(false)
     const isEnabled = vi.spyOn(feature, 'isEnabled')
+    expect(world.worktrees.compositionMounted).toBe(true)
     expect(world.worktrees.enabled).toBe(false)
     expect(isEnabled).toHaveBeenCalled()
     isEnabled.mockRestore()

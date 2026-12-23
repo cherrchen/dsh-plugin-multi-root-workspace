@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 24.22.3
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: node scripts/ci/install-runtime.mjs
       - name: Exercise the actual filesystem, lease and peer on this runner
         env:
           DSH_EXT4_ACCEPTANCE: '1'
@@ -127,7 +127,7 @@ jobs:
         with:
           node-version: 24.22.3
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: node scripts/ci/install-runtime.mjs
       - name: Run NTFS Authority fixtures
         shell: bash
         run: |

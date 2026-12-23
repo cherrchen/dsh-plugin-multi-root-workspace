@@ -23,6 +23,7 @@ import {
   runCapabilityCheck,
 } from './lib/certification.mjs'
 import { redactText, redactValue, runBounded } from './lib/certification-execution.mjs'
+import { refactorLane, REFACTOR_DSH } from './ci/plan.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 
 const LANES_FILE = 'scripts/certification/lanes.json'
@@ -408,6 +409,11 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
   if (errors.length === 0) {
     for (const lane of lanes) {
       try {
+        const target = targets.find(item => item.id === lane.targets[0])
+        if (refactorLane() && target && target.host !== 'tui' && target.dshVersion !== 'dsh-' + REFACTOR_DSH) {
+          results.push({ targetId: target.id, laneId: lane.id, status: 'NOT_RUN', reasons: ['Outside refactor DSH baseline'] })
+          continue
+        }
         results.push(await laneReport(root, lane, manifest, identity))
       } catch (error) {
         results.push({

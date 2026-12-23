@@ -818,6 +818,8 @@ function identitiesOf(profile, ctx) {
   check.equal(names.sandbox, plugin ? 'MultiRootSandboxProvider' : 'LocalSandboxProvider', `${profile}: ctx.sandbox provider identity`)
   check.equal(names.shell, SHELL.executor, `${profile}: ctx.shell stays upstream`)
   check.equal(names.scope, plugin ? 'MultiRootScopeService' : 'undefined', `${profile}: scope service presence`)
+  check.equal(ctx.get('multiRootWorktrees')?.compositionMounted, plugin ? true : undefined,
+    `${profile}: live distribution composition is attached to the installed Worktrees row`)
   if (plugin && PLUGIN_SOURCE === undefined) {
     check.ok(ctx.get('fs') instanceof MultiRootFileSystem, 'ctx.fs is this plugin\'s class')
     check.ok(ctx.get('sandbox') instanceof MultiRootSandboxProvider, 'ctx.sandbox is this plugin\'s class')
