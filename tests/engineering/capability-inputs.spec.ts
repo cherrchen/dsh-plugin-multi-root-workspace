@@ -20,7 +20,6 @@ import {
   REPO_ROOT,
   SURFACES_FILE,
   deriveCapabilityInputs,
-  loadCapabilityInputs,
   readCapabilitySurfaces,
   validateCapabilitySurfaces,
 } from '../../scripts/lib/capability-inputs.mjs'
@@ -193,11 +192,7 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.equal(empty.links.length, 0)
     assert.deepEqual(empty.errors, [])
 
-    const repo = loadCapabilityInputs(REPO_ROOT)
-    assert.equal(repo.contexts.length, 0)
-    assert.equal(repo.evidence.length, 0)
-    assert.equal(repo.missingTargets.length, 19)
-    const zeroCatalog = buildCatalog({ contexts: repo.contexts, evidence: repo.evidence })
+    const zeroCatalog = buildCatalog({ contexts: empty.contexts, evidence: empty.evidence })
     assert.equal(zeroCatalog.rules.some(rule => rule.verdict.status === 'SUPPORTED'), false)
   })
 

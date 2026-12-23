@@ -284,7 +284,6 @@ export function BundleSettingsCard({ form, worktreeForm, autoReviewForm, opsForm
 }) {
   const [enableRequest, setEnableRequest] = useState(0)
   return <>
-    <LifecycleModeDeclaration t={t} />
     {remoteForm === undefined || sshSettings === undefined ? null
       : <SshManagementSetting form={remoteForm} client={sshSettings} enableRequest={enableRequest} t={t} />}
     {form === undefined
@@ -294,6 +293,7 @@ export function BundleSettingsCard({ form, worktreeForm, autoReviewForm, opsForm
     {autoReviewForm !== undefined ? <AutoReviewSettingsCard form={autoReviewForm} t={t} /> : null}
     {opsForm !== undefined ? <OpsCompatibilitySettingsCard form={opsForm} t={t} /> : null}
     {remoteForm !== undefined ? <RemoteSwitchRow form={remoteForm} t={t} onEnabled={() => setEnableRequest(value => value + 1)} /> : null}
+    <LifecycleModeDeclaration t={t} />
   </>
 }
 
