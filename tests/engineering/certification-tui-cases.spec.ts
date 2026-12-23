@@ -181,6 +181,12 @@ describe('TUI required case coverage and helpers', () => {
       isError: false,
       shapeOk: false,
     })
+    expect(evaluateCommandResponse('/workspace-folders: invalid-ref: unknown\n/workspace-folders: invalid-ref: unknown')).toMatchObject({
+      isError: true,
+      errorCode: 'invalid-ref',
+      shapeOk: true,
+    })
+    expect(classifyTuiTranscript('No additional roots. Add one with /workspace-folders add <absolute path>.').hasError).toBe(false)
     expect(evaluateCommandResponse('uncaught exception in panel')).toMatchObject({ shapeOk: false })
     const classification = classifyTuiTranscript('error invalid-arguments: mystery\nworkspace-folders help')
     expect(classification.errorCodes).toEqual(['invalid-arguments'])

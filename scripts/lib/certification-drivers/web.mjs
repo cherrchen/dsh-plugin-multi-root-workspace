@@ -927,7 +927,20 @@ async function runConfinementProbe(context, command, argsBeforeCommand, fixture,
 }
 
 function seatbeltProfile(fixture) {
-  const allow = [fixture.workspace, fixture.writable].map(path => `(subpath "${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}")`).join(' ')
+  // The temporary directory may spell the same tree as /var and /private/var.
+  // Seatbelt matches literal kernel paths, so allow both the requested and the
+  // canonical spelling rather than denying writes the process actually makes.
+  const spellings = [fixture.workspace, fixture.writable].flatMap(path => {
+    try {
+      const canonical = realpathSync(path)
+      return canonical === path ? [path] : [path, canonical]
+    } catch {
+      return [path]
+    }
+  })
+  const allow = [...new Set(spellings)]
+    .map(path => `(subpath "${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}")`)
+    .join(' ')
   return `(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null") ${allow})`
 }
 
@@ -1491,7 +1504,7 @@ async function handleHost020(state) {
 }
 
 async function handleHost024(state) {
-  const { context, obs, checks } = state
+  const { obs, checks } = state
   const second = await createWorkspaceAndSession(state, obs.base, obs.cookie, 'workspace-b', 'cert-web-b')
   const [listA, listB] = await Promise.all([
     panelCall(obs.base, obs.cookie, 'list', { sessionId: obs.liveSessionId }),
@@ -1510,11 +1523,17 @@ async function handleHost024(state) {
   checkResult(checks, 'ready-never-authorizes', 'state',
     'the view protocol carries no Ready/grant authority field that could be reused across instances',
     'no ready/grant field', JSON.stringify(Object.keys(liveView ?? {})), !viewHasReady)
-  const snapshotBefore = sideEffectSnapshot(context, obs.workspace, [second.dir])
+  const snapshotBefore = pathSnapshot(obs.workspace, second.dir)
   const forgedB = await panelCall(obs.base, obs.cookie, 'list', { sessionId: second.sessionId, primaryRoot: obs.canonicalWorkspace })
   const unknown = await panelCall(obs.base, obs.cookie, 'list', { sessionId: 'forged-late-session' })
-  const snapshotAfter = sideEffectSnapshot(context, obs.workspace, [second.dir])
+  const snapshotAfter = pathSnapshot(obs.workspace, second.dir)
+  const [listAAfter, listBAfter] = await Promise.all([
+    panelCall(obs.base, obs.cookie, 'list', { sessionId: obs.liveSessionId }),
+    panelCall(obs.base, obs.cookie, 'list', { sessionId: second.sessionId }),
+  ])
   const zeroSideEffect = snapshotBefore === snapshotAfter
+    && primaryOf(listAAfter) === primaryA
+    && primaryOf(listBAfter) === primaryB
   const forgedCode = forgedB.result?.error?.code ?? `http-${forgedB.status}`
   checkResult(checks, 'forged-session-b-view-rejected', 'deny',
     'a forged primaryRoot on the second live session is rejected without mutating either view',
@@ -2402,7 +2421,8 @@ async function probeLocaleRenders(state, dictionaries) {
       const page = await context.newPage()
       await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 60_000 })
       await page.locator('.mrfw-trigger').first().waitFor({ state: 'visible', timeout: 90_000 })
-      await page.locator('.mrfw-trigger:visible').first().click()
+      const opened = await clickPanelTrigger(page, 20_000)
+      if (!opened.ok) throw new Error(`plugin trigger could not be opened: ${opened.reason}`)
       await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 20_000 })
       const lang = await page.evaluate(() => document.documentElement.lang || '')
       const title = await page.locator('.mrfw-dialog .mrfw-title').first().innerText()
@@ -2419,23 +2439,122 @@ async function probeLocaleRenders(state, dictionaries) {
   return { ok: results.every(item => item.match === true && item.bareKey === false), results }
 }
 
+/** Accessible labels of host onboarding modals that dismiss without accepting a credential or sign-in. */
+export const OVERLAY_DISMISS_LABEL_PATTERN = /^(?:Continue|继续|続ける|Continuar|Continuer|Weiter|Продолжить|Close|关闭|閉じる|Cerrar|Fermer|Schließen|Закрыть|Fechar|Skip|Cancel|Not now|Dismiss|Later|Got it|OK)$/iu
+
+async function visibleBlockingOverlay(page) {
+  const dialog = page.locator('[role="dialog"]:not(.mrfw-dialog):visible').first()
+  if (await dialog.isVisible().catch(() => false)) return { kind: 'dialog', locator: dialog }
+  const mask = page.locator('[class*="_mask"]:visible').first()
+  if (await mask.isVisible().catch(() => false)) return { kind: 'mask', locator: mask }
+  return { kind: 'none' }
+}
+
 async function dismissAppOverlay(page) {
-  const visibleMask = page.locator('[class*="_mask"]:visible').first()
-  if (!(await visibleMask.isVisible({ timeout: 500 }).catch(() => false))) return { blocked: false, detail: '' }
-  await page.keyboard.press('Escape').catch(() => {})
-  await delay(300)
-  if (!(await visibleMask.isVisible({ timeout: 500 }).catch(() => false))) return { blocked: false, detail: 'closed by Escape' }
-  for (const name of ['Continue', 'Close', 'Skip', 'Cancel', 'Not now', 'Dismiss', 'Later', 'Got it', 'OK']) {
-    const button = page.getByRole('button', { name, exact: true }).first()
-    if (await button.isVisible({ timeout: 300 }).catch(() => false)) {
-      await button.click({ timeout: 3_000 }).catch(() => {})
-      await delay(300)
-      if (!(await visibleMask.isVisible({ timeout: 500 }).catch(() => false))) return { blocked: false, detail: `closed by ${name}` }
+  let dismissed = 0
+  let lastDetail = ''
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const overlay = await visibleBlockingOverlay(page)
+    if (overlay.kind === 'none') {
+      return { blocked: false, dismissed, detail: dismissed > 0 ? `dismissed ${dismissed} host overlay(s)` : '' }
+    }
+    if (overlay.kind === 'mask') {
+      await page.keyboard.press('Escape').catch(() => {})
+      await delay(250)
+      if ((await visibleBlockingOverlay(page)).kind === 'none') {
+        return { blocked: false, dismissed: dismissed + 1, detail: 'closed by Escape' }
+      }
+      continue
+    }
+    // Host onboarding/preview modals can chain (preview notice -> sign-in
+    // prompt); dismiss each one before checking whether another replaced it.
+    const overlayText = await overlay.locator.innerText({ timeout: 1_000 }).catch(() => '')
+    const names = await overlay.locator.locator('button:visible').evaluateAll(buttons => buttons.map(button => {
+      const text = (button.textContent ?? '').trim()
+      return text !== '' ? text : (button.getAttribute('aria-label') ?? '')
+    })).catch(() => [])
+    lastDetail = `${overlayText.slice(0, 200)} buttons=${names.slice(0, 10).join('|')}`
+    const safe = overlay.locator.getByRole('button', { name: OVERLAY_DISMISS_LABEL_PATTERN }).first()
+    let clicked = false
+    if (await safe.isVisible().catch(() => false)) {
+      await safe.click({ timeout: 2_000 }).catch(() => {})
+      clicked = true
+    } else {
+      const iconClose = overlay.locator.locator('button[aria-label]:visible').first()
+      if (await iconClose.isVisible().catch(() => false)) {
+        await iconClose.click({ timeout: 2_000 }).catch(() => {})
+        clicked = true
+      }
+    }
+    if (clicked) dismissed++
+    else await page.keyboard.press('Escape').catch(() => {})
+    await delay(350)
+  }
+  const remaining = await visibleBlockingOverlay(page)
+  if (remaining.kind === 'none') {
+    return { blocked: false, dismissed, detail: dismissed > 0 ? `dismissed ${dismissed} host overlay(s)` : '' }
+  }
+  return { blocked: true, dismissed, detail: lastDetail !== '' ? lastDetail : 'host overlay remained after dismissal attempts' }
+}
+
+async function clickPanelTrigger(page, timeoutMs = 15_000, attemptTimeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs
+  let lastError = ''
+  while (Date.now() < deadline) {
+    await dismissAppOverlay(page)
+    const remaining = Math.max(200, deadline - Date.now())
+    try {
+      await page.locator('.mrfw-trigger:visible').first().click({ timeout: Math.min(attemptTimeoutMs, remaining) })
+      return { ok: true }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message.slice(0, 400) : String(error).slice(0, 400)
+      await delay(200)
     }
   }
-  const overlayText = await page.locator('[role="dialog"]:not(.mrfw-dialog)').first().innerText({ timeout: 500 }).catch(() => '')
-  const buttons = await page.locator('[role="dialog"]:not(.mrfw-dialog) button:visible').allInnerTexts().catch(() => [])
-  return { blocked: true, detail: `${overlayText.slice(0, 200)} buttons=${buttons.slice(0, 10).join('|')}` }
+  return { ok: false, reason: lastError }
+}
+
+async function ensureUiLiveSessionSelected(page, preferredSessionId) {
+  const preferred = page.locator(`[data-row-key=${JSON.stringify(`session:${preferredSessionId}`)}]`)
+  const anySession = page.locator('[data-row-key^="session:"]')
+  const legacyRow = page.locator('[aria-label="Sessions"] [data-row-key]:not([data-row-key="empty"]), [aria-label="Sessions"] [role="treeitem"]')
+  const newSession = page.locator('[data-row-key^="workspace:"] button[aria-label*="session" i], button[aria-label="New session" i], button[aria-label="New Session" i]')
+  const started = Date.now()
+  const deadline = started + 45_000
+  let clickedNew = false
+  let overlays = 0
+  while (Date.now() < deadline) {
+    overlays += (await dismissAppOverlay(page)).dismissed
+    let row
+    for (const candidate of [preferred, anySession, legacyRow]) {
+      const first = candidate.first()
+      if (await first.isVisible().catch(() => false)) { row = first; break }
+    }
+    if (row !== undefined) {
+      const selected = await row.evaluate(element => element.getAttribute('aria-selected') === 'true'
+        || /(?:^|[\s_-])selected(?:$|[\s_-])/u.test(element.className)).catch(() => false)
+      if (selected) return { ok: true, clicked: false, overlays }
+      await row.click({ timeout: 10_000 }).catch(() => {})
+      await delay(300)
+      const aria = await row.getAttribute('aria-selected').catch(() => null)
+      if (aria === null) return { ok: true, clicked: true, overlays }
+      for (let attempt = 0; attempt < 15; attempt++) {
+        if (await row.getAttribute('aria-selected').catch(() => null) === 'true') return { ok: true, clicked: true, overlays }
+        await delay(200)
+      }
+      return { ok: true, clicked: true, overlays }
+    }
+    if (!clickedNew && Date.now() - started > 8_000) {
+      const button = newSession.first()
+      if (await button.isVisible().catch(() => false)) {
+        await dismissAppOverlay(page)
+        await button.click({ timeout: 10_000 }).catch(() => {})
+        clickedNew = true
+      }
+    }
+    await delay(250)
+  }
+  return { ok: false, overlays }
 }
 
 async function driveUi(state, authUrl, artifact) {
@@ -2471,8 +2590,8 @@ async function driveUi(state, authUrl, artifact) {
     let noSessionDialogOpened = false
     let noSessionRootListAbsent = false
     try {
-      await dismissAppOverlay(page)
-      await page.locator('.mrfw-trigger:visible').first().click({ timeout: 15_000 })
+      const opened = await clickPanelTrigger(page, 8_000, 1_000)
+      if (!opened.ok) throw new Error(`plugin trigger could not be opened: ${opened.reason}`)
       await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 15_000 })
       noSessionDialogOpened = true
       const note = page.locator('.mrfw-dialog .mrfw-note').first()
@@ -2500,31 +2619,40 @@ async function driveUi(state, authUrl, artifact) {
     try {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
       await page.locator('.mrfw-trigger').first().waitFor({ state: 'visible', timeout: 90_000 })
-      const continueButton = page.getByRole('button', { name: 'Continue', exact: true }).first()
-      if (await continueButton.isVisible({ timeout: 4_000 }).catch(() => false)) await continueButton.click({ timeout: 5_000 }).catch(() => {})
-      const sessionRow = page.locator('[aria-label="Sessions"] [data-row-key]:not([data-row-key="empty"]), [aria-label="Sessions"] [role="treeitem"]').first()
-      if (await sessionRow.isVisible({ timeout: 20_000 }).catch(() => false)) await sessionRow.click({ timeout: 10_000 }).catch(() => {})
-      await delay(1000)
+      const session = await ensureUiLiveSessionSelected(page, obs.liveSessionId)
+      if (!session.ok) throw new Error(`the real Web UI did not expose an active session for ${obs.liveSessionId}`)
       const overlay = await dismissAppOverlay(page)
-      if (overlay.blocked) {
-        events.push(event('ui', 'host application overlay is dismissible before opening the plugin panel', overlay.detail, 'pass', overlay.detail))
+      if (overlay.blocked || overlay.dismissed > 0 || session.overlays > 0) {
+        const detail = overlay.detail !== '' ? overlay.detail : `dismissed ${session.overlays} host overlay(s)`
+        events.push(event('ui', 'host application overlay is dismissible before opening the plugin panel',
+          detail, overlay.blocked ? 'fail' : 'pass', detail))
       }
-      await page.locator('.mrfw-trigger:visible').first().click({ timeout: 15_000 })
+      const opened = await clickPanelTrigger(page, 20_000)
+      if (!opened.ok) throw new Error(`plugin trigger could not be opened: ${opened.reason}`)
       await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 20_000 })
       dialogOpened = true
       const rootList = page.locator('.mrfw-dialog .mrfw-rootList').first()
       liveUiRootList = await rootList.isVisible({ timeout: 20_000 }).catch(() => false)
       if (!liveUiRootList && await page.locator('.mrfw-dialog .mrfw-note').first().isVisible().catch(() => false)) {
         await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 3_000 }).catch(() => {})
-        if (await sessionRow.isVisible({ timeout: 5_000 }).catch(() => false)) await sessionRow.click({ timeout: 10_000 }).catch(() => {})
-        await delay(1200)
-        await dismissAppOverlay(page)
-        await page.locator('.mrfw-trigger:visible').first().click({ timeout: 15_000 })
-        await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 10_000 })
-        liveUiRootList = await page.locator('.mrfw-dialog .mrfw-rootList').first().isVisible({ timeout: 15_000 }).catch(() => false)
+        await ensureUiLiveSessionSelected(page, obs.liveSessionId)
+        await delay(800)
+        const reopened = await clickPanelTrigger(page, 15_000)
+        if (reopened.ok) {
+          await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 10_000 })
+          liveUiRootList = await page.locator('.mrfw-dialog .mrfw-rootList').first().isVisible({ timeout: 15_000 }).catch(() => false)
+        }
       }
-      const dialogText = liveUiRootList ? await page.locator('.mrfw-dialog').first().innerText() : ''
       const workspaceName = basename(obs.canonicalWorkspace)
+      const readDialogText = async () => liveUiRootList ? await page.locator('.mrfw-dialog').first().innerText() : ''
+      let dialogText = await readDialogText()
+      // The root list mounts before the panel's list answer renders; wait for
+      // the live workspace path/name to replace the loading placeholder.
+      const rootDeadline = Date.now() + 20_000
+      while (liveUiRootList && !(dialogText.includes(obs.canonicalWorkspace) || dialogText.includes(workspaceName)) && Date.now() < rootDeadline) {
+        await delay(250)
+        dialogText = await readDialogText()
+      }
       liveUiShowsRoot = liveUiRootList && (dialogText.includes(obs.canonicalWorkspace) || dialogText.includes(workspaceName))
       liveDialogTitle = await page.locator('.mrfw-dialog .mrfw-title').first().innerText().catch(() => '')
       liveEmptyNote = await page.locator('.mrfw-rootList .mrfw-note').first().innerText().catch(() => '')

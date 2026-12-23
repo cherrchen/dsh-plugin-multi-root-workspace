@@ -9,13 +9,16 @@ import {
   HOST,
   SUPPORTED_CASES,
   buildCliChildEnv,
+  cleanCliEnv,
   digestFileMap,
   evaluateDumpConfig,
   evaluateEnglishCommandText,
   findExecutable,
   preflight,
+  probeSshRefusal,
   readTarballFilesSync,
   runCase,
+  runInspect,
   runtimeEntryFor,
   stageArtifactTarball,
   verifyCliInstalledPlugin,
@@ -387,6 +390,59 @@ describe('CLI command output evaluator', () => {
     ].join('\n')
     expect(evaluateDumpConfig(PLUGIN, dump)).toEqual({ ok: true, missing: [] })
     expect(evaluateDumpConfig('other-plugin', dump).ok).toBe(false)
+  })
+})
+
+describe('CLI installed probe resolution and ssh probe', () => {
+  it('resolves installed plugin peer imports from the exact runtime in inspect probes', async () => {
+    const root = scratch()
+    const runtimeDir = join(root, 'runtime')
+    mkdirSync(join(runtimeDir, 'lib'), { recursive: true })
+    writeFileSync(join(runtimeDir, 'package.json'), `${JSON.stringify({ name: '@deepseek-ai/dsh', version: DSH_VERSION, type: 'module' })}\n`)
+    writeFileSync(join(runtimeDir, 'lib', 'bin.js'), 'process.exit(0)\n')
+    const peerDir = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-test-peer')
+    mkdirSync(peerDir, { recursive: true })
+    writeFileSync(join(peerDir, 'package.json'), `${JSON.stringify({ name: '@deepseek-ai/dsh-test-peer', version: '1.0.0', type: 'module', main: 'index.js' })}\n`)
+    writeFileSync(join(peerDir, 'index.js'), 'export const peerValue = 42\n')
+
+    const pluginDir = join(root, 'profiles', 'headless', 'node_modules', '@dsh-electron', 'dsh-plugin-multi-root-workspace')
+    mkdirSync(join(pluginDir, 'lib'), { recursive: true })
+    writeFileSync(join(pluginDir, 'package.json'), `${JSON.stringify({ name: PLUGIN, version: VERSION, type: 'module' })}\n`)
+    writeFileSync(
+      join(pluginDir, 'lib', 'registry.js'),
+      "import { peerValue } from '@deepseek-ai/dsh-test-peer'\nexport async function nativeHostAvailability() { return { available: peerValue === 42, peerValue } }\n",
+    )
+
+    const scratchRoot = join(root, 'scratch')
+    const home = join(scratchRoot, 'home')
+    mkdirSync(home, { recursive: true })
+    const inspect = await runInspect(
+      { scratchRoot, home, workspace: scratchRoot, pluginRoot: pluginDir },
+      { cli: join(runtimeDir, 'lib', 'bin.js'), packageRoot: runtimeDir, version: DSH_VERSION },
+      join(pluginDir, 'lib', 'registry.js'),
+      'nativeHostAvailability',
+      cleanCliEnv(process.env),
+      { timeoutMs: 30_000, maxLogBytes: 1024 * 1024 },
+    )
+    expect(inspect.ok).toBe(true)
+    expect(inspect.output?.observations).toEqual({ available: true, peerValue: 42 })
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses an unresolvable ssh peer without duplicate mkdir failure', async () => {
+    const root = scratch()
+    const scratchRoot = join(root, 'scratch')
+    const home = join(scratchRoot, 'home')
+    mkdirSync(home, { recursive: true })
+    const fakeSsh = join(root, 'fake-ssh')
+    writeFileSync(fakeSsh, '#!/bin/sh\nprintf "ssh: Could not resolve hostname\\n" >&2\nexit 255\n')
+    chmodSync(fakeSsh, 0o755)
+    const refusal = await probeSshRefusal(
+      { scratchRoot, home },
+      fakeSsh,
+      cleanCliEnv(process.env),
+      { timeoutMs: 10_000, maxLogBytes: 1024 * 1024 },
+    )
+    expect(refusal).toEqual(expect.objectContaining({ refused: true, code: 255, zeroSideEffect: true }))
   })
 })
 

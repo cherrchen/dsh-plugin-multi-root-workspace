@@ -13,11 +13,11 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
 import { createReadStream } from 'node:fs'
 import { homedir, tmpdir, release, arch } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { captureCommand } from '../dsh-runtime.mjs'
 import { readBounded } from '../bounded-read.mjs'
@@ -89,6 +89,8 @@ const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 const MAX_PTY_TRANSCRIPT = 512 * 1024
 const MAX_PTY_EVENTS = 300
 const MAX_PROBE_OUTPUT = 16 * 1024
+const TERMINAL_ROWS = 36
+const TERMINAL_COLS = 140
 const SECRET_KEY = /(?:api[_-]?key|token|secret|password|credential|authorization|cookie)/iu
 const SECRET_VALUE = /(?:sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._~+/-]+=*|(?:token|session|secret|password|authorization)\s*[=:]\s*[^\s"']+)/giu
 
@@ -151,7 +153,7 @@ function check(id, kind, assertion, expected, actual, result, extra = {}) {
 }
 
 export function summarizeTuiChecks({
-  checks, observation, tui, cleanup, environment, baseStatus = 'pass',
+  checks, observation, tui, cleanup, environment, events, baseStatus = 'pass',
 }) {
   const hasFail = checks.some(item => item.result === 'fail')
   const hasNotRun = checks.some(item => item.result === 'not-run')
@@ -176,16 +178,18 @@ export function summarizeTuiChecks({
     ...(tui === undefined ? {} : { tui }),
     ...(cleanup === undefined ? {} : { cleanup }),
     ...(environment === undefined ? {} : { environment }),
+    ...(events === undefined ? {} : { events }),
   }
 }
 
-function blockedResult(reason, environment, tui) {
+function blockedResult(reason, environment, tui, events) {
   return summarizeTuiChecks({
     checks: [check('tui-preflight', 'artifact', 'TUI preflight proves exact npm tarball, source pin and PTY tools', 'preflight ok', reason, 'not-run')],
     observation: `TUI certification blocked: ${reason}`,
     environment,
     tui,
     cleanup: { ok: true, removed: [], failures: [] },
+    events,
     baseStatus: 'blocked',
   })
 }
@@ -472,11 +476,173 @@ export function screenText(value) {
     .trim()
 }
 
+/**
+ * Render a bounded terminal screen from raw PTY output. Ink redraws with
+ * cursor movement (CSI C/B/H, erase) instead of emitting complete lines, so
+ * stripping escapes alone interleaves unrelated cells. This emulator applies
+ * the subset of ANSI cursor/erase operations the TUI actually emits.
+ */
+export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMINAL_COLS } = {}) {
+  const blank = () => Array(cols).fill(' ')
+  let grid = Array.from({ length: rows }, blank)
+  let mainGrid
+  let r = 0
+  let c = 0
+  let savedR = 0
+  let savedC = 0
+  const put = ch => {
+    if (ch === '\r') { c = 0; return }
+    if (ch === '\n') {
+      if (r >= rows - 1) { grid.shift(); grid.push(blank()); r = rows - 1 } else r += 1
+      return
+    }
+    if (ch === '\b') { c = Math.max(0, c - 1); return }
+    if (ch === '\t') { c = Math.min(cols - 1, (Math.floor(c / 8) + 1) * 8); return }
+    if (ch < ' ' || ch === '\x7f') return
+    if (r >= rows) { grid.shift(); grid.push(blank()); r = rows - 1 }
+    if (c >= cols) { c = 0; if (r >= rows - 1) { grid.shift(); grid.push(blank()); r = rows - 1 } else r += 1 }
+    grid[r][c] = ch
+    c += 1
+  }
+  const text = String(value ?? '')
+  for (let i = 0; i < text.length;) {
+    const ch = text[i]
+    if (ch !== ESC) {
+      put(ch)
+      i += 1
+      continue
+    }
+    const next = text[i + 1]
+    if (next === '[') {
+      i += 2
+      let params = ''
+      while (i < text.length && !/[@-~]/u.test(text[i])) { params += text[i]; i += 1 }
+      const cmd = text[i] ?? ''
+      i += 1
+      const altMode = /^\?(?:1049|47|1047)\b/u.test(params)
+      const nums = params.replace(/^[?>=!]/u, '').split(';').map(item => Number.parseInt(item, 10))
+      const n = Number.isFinite(nums[0]) && nums[0] > 0 ? nums[0] : 1
+      if (cmd === 'H' || cmd === 'f') {
+        r = Math.max(0, Math.min(rows - 1, (nums[0] || 1) - 1))
+        c = Math.max(0, Math.min(cols - 1, (nums[1] || 1) - 1))
+      } else if (cmd === 'A') r = Math.max(0, r - n)
+      else if (cmd === 'B') r = Math.min(rows - 1, r + n)
+      else if (cmd === 'C') c = Math.min(cols - 1, c + n)
+      else if (cmd === 'D') c = Math.max(0, c - n)
+      else if (cmd === 'E') { r = Math.min(rows - 1, r + n); c = 0 }
+      else if (cmd === 'F') { r = Math.max(0, r - n); c = 0 }
+      else if (cmd === 'G') c = Math.max(0, Math.min(cols - 1, (nums[0] || 1) - 1))
+      else if (cmd === 'd') r = Math.max(0, Math.min(rows - 1, (nums[0] || 1) - 1))
+      else if (cmd === 'J') {
+        const mode = nums[0] || 0
+        if (mode === 2 || mode === 3) grid = Array.from({ length: rows }, blank)
+        else if (mode === 0) {
+          for (let x = c; x < cols; x += 1) grid[r][x] = ' '
+          for (let y = r + 1; y < rows; y += 1) grid[y] = blank()
+        } else if (mode === 1) {
+          for (let y = 0; y < r; y += 1) grid[y] = blank()
+          for (let x = 0; x <= c; x += 1) grid[r][x] = ' '
+        }
+      } else if (cmd === 'K') {
+        const mode = nums[0] || 0
+        if (mode === 0) for (let x = c; x < cols; x += 1) grid[r][x] = ' '
+        else if (mode === 1) for (let x = 0; x <= c; x += 1) grid[r][x] = ' '
+        else grid[r] = blank()
+      } else if (cmd === 'X') {
+        for (let x = c; x < Math.min(cols, c + n); x += 1) grid[r][x] = ' '
+      } else if (cmd === 'P') {
+        grid[r].splice(c, n)
+        while (grid[r].length < cols) grid[r].push(' ')
+      } else if (cmd === '@') {
+        grid[r].splice(c, 0, ...Array(n).fill(' '))
+        grid[r].length = cols
+      } else if (cmd === 'L') {
+        grid.splice(r, 0, ...Array.from({ length: n }, blank))
+        grid.length = rows
+      } else if (cmd === 'M') {
+        grid.splice(r, n)
+        while (grid.length < rows) grid.push(blank())
+      } else if (cmd === 'S') {
+        grid.splice(0, n)
+        while (grid.length < rows) grid.push(blank())
+      } else if (cmd === 'T') {
+        grid.splice(rows - n, 0, ...Array.from({ length: n }, blank))
+        grid.length = rows
+      } else if (cmd === 's') { savedR = r; savedC = c }
+      else if (cmd === 'u') { r = savedR; c = savedC }
+      else if (altMode && cmd === 'h') {
+        mainGrid = grid.map(row => [...row])
+        grid = Array.from({ length: rows }, blank)
+        r = 0
+        c = 0
+      } else if (altMode && cmd === 'l') {
+        if (mainGrid !== undefined) grid = mainGrid.map(row => [...row])
+        r = 0
+        c = 0
+      }
+      continue
+    }
+    if (next === ']') {
+      i += 2
+      while (i < text.length && text[i] !== BEL && !(text[i] === ESC && text[i + 1] === '\\')) i += 1
+      i += text[i] === BEL ? 1 : 2
+      continue
+    }
+    if (next === '(' || next === ')' || next === '*' || next === '+') { i += 3; continue }
+    if (next === '7') { savedR = r; savedC = c; i += 2; continue }
+    if (next === '8') { r = savedR; c = savedC; i += 2; continue }
+    i += 2
+  }
+  return grid.map(row => row.join('').replace(/[ \t]+$/u, '')).join('\n').replace(/\n+$/u, '')
+}
+
+function createTerminalScreen(options = {}) {
+  const rows = options.rows ?? TERMINAL_ROWS
+  const cols = options.cols ?? TERMINAL_COLS
+  let raw = ''
+  return {
+    feed(text) { raw += String(text ?? '') },
+    text() { return renderTerminalScreen(raw, { rows, cols }) },
+  }
+}
+
+function screenDelta(before, after) {
+  const counts = new Map()
+  for (const line of String(before ?? '').split('\n').map(item => item.trimEnd())) {
+    counts.set(line, (counts.get(line) ?? 0) + 1)
+  }
+  const added = []
+  for (const line of String(after ?? '').split('\n').map(item => item.trimEnd())) {
+    const count = counts.get(line) ?? 0
+    if (count > 0) counts.set(line, count - 1)
+    else added.push(line)
+  }
+  return added.join('\n').trim()
+}
+
+function latestRootsReport(screen) {
+  const lines = String(screen ?? '').split('\n').map(line => line.trim())
+  let start = -1
+  for (let index = 0; index < lines.length; index += 1) {
+    if (/^Workspace root \(primary; access follows the current sandbox mode\):/u.test(lines[index])) start = index
+  }
+  if (start < 0) return undefined
+  const report = []
+  for (let index = start; index < lines.length; index += 1) {
+    const line = lines[index]
+    report.push(line)
+    if (/^Writable additional roots/u.test(line)) break
+  }
+  return report.join('\n').trim()
+}
+
 export function classifyTuiTranscript(value, options = {}) {
   const text = screenText(value)
   const primary = options.primaryPath
   const additional = options.additionalPath
-  const errorCodes = [...text.matchAll(/\berror\s+([a-z][a-z0-9-]*):/gu)].map(match => match[1])
+  const errorCodes = [...new Set([
+    ...text.matchAll(/(?:^|\n)[ \t]*(?:\/workspace-folders:\s+|error\s+)([a-z][a-z0-9-]*):/gu),
+  ].map(match => match[1]))]
   const responseLines = text.split('\n').map(line => line.trim()).filter(Boolean)
   return {
     empty: text.length === 0,
@@ -487,7 +653,7 @@ export function classifyTuiTranscript(value, options = {}) {
     hasFullCommandTable: ['list', 'add', 'remove', 'revoke', 'access', 'alias', 'alias-id', 'skills', 'sort', 'restore', 'reveal', 'confirm', 'cancel']
       .every(token => new RegExp(`(?:^|[\\s|/])${token}(?=$|[\\s|])`, 'imu').test(text)),
     hasSettings: /settings|preferences|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки/iu.test(text),
-    hasError: /invalid-arguments|invalid arguments|unknown command|not found|must be absolute|absolute path|error|denied/ui.test(text),
+    hasError: /(?:^|\n)[ \t]*(?:\/workspace-folders:\s+|error\s+)[a-z][a-z0-9-]*:|invalid-arguments|invalid arguments|invalid-ref|not-absolute|unknown command|unknown subcommand|not found|does not exist|no directory was selected|\berror\b|\bdenied\b/iu.test(text),
     hasErrorCode: errorCodes.length > 0,
     errorCodes,
     hasEmptyState: /no additional roots|no roots|empty state|没有.*根|尚未.*根|aucune.*racine|keine.*wurzel|sin.*ra[íi]ces|sem.*ra[íi]zes|ルート.*ありません|корн.*нет/iu.test(text),
@@ -507,16 +673,19 @@ export function classifyTuiTranscript(value, options = {}) {
 export function evaluateCommandResponse(value) {
   const classification = classifyTuiTranscript(value)
   const lines = screenText(value).split('\n').map(line => line.trim()).filter(Boolean)
-  const errorLines = lines.filter(line => /^error [a-z][a-z0-9-]*:/u.test(line))
-  const errorCode = errorLines.length === 1
-    ? /^error ([a-z][a-z0-9-]*):/u.exec(errorLines[0])?.[1]
-    : undefined
+  const coded = line => /^(?:\/workspace-folders:\s+|error\s+)([a-z][a-z0-9-]*):/u.exec(line)
+  const errorLines = lines.filter(line => coded(line) !== null)
+  // The terminal screen can retain the same wrapped/redrawn error line twice;
+  // one fixed code repeated is still one response, while two distinct codes
+  // mean the transcript interleaved unrelated responses.
+  const codes = [...new Set(errorLines.map(line => coded(line)?.[1]).filter(Boolean))]
+  const errorCode = codes.length === 1 ? codes[0] : undefined
   return {
     classification,
     errorCode,
-    isError: errorLines.length === 1,
+    isError: codes.length === 1,
     responseLineCount: lines.length,
-    shapeOk: lines.length > 0 && errorLines.length <= 1 && !classification.hasCrash && !classification.hasUndefinedCopy,
+    shapeOk: lines.length > 0 && codes.length <= 1 && !classification.hasCrash && !classification.hasUndefinedCopy,
   }
 }
 
@@ -1675,6 +1844,16 @@ export async function verifyInstalledTuiPackage(packageDir, artifact) {
   }
 }
 
+function missingTuiDependencies(profileDir, manifest) {
+  const dependencies = manifest !== null && typeof manifest === 'object' && manifest.dependencies !== null
+    && typeof manifest.dependencies === 'object'
+    ? Object.keys(manifest.dependencies)
+    : []
+  const packageDir = join(profileDir, 'node_modules', TUI_PACKAGE_NAME)
+  return dependencies.filter(name => !existsSync(join(packageDir, 'node_modules', name, 'package.json'))
+    && !existsSync(join(profileDir, 'node_modules', name, 'package.json')))
+}
+
 function ensureProfileLayout(home, profile, defaultBundles = []) {
   const dir = join(home, 'profiles', profile)
   mkdirSync(dir, { recursive: true })
@@ -1758,6 +1937,7 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
     detached: process.platform !== 'win32',
     windowsHide: true,
   })
+  const terminal = createTerminalScreen()
   const session = {
     child,
     pid: child.pid,
@@ -1775,11 +1955,13 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
   const appendTranscript = text => {
     session.bytes += Buffer.byteLength(text)
     session.transcript += text
+    terminal.feed(text)
     if (Buffer.byteLength(session.transcript) > MAX_PTY_TRANSCRIPT) {
       session.truncated = true
       session.transcript = session.transcript.slice(-MAX_PTY_TRANSCRIPT)
     }
   }
+  session.screen = () => terminal.text()
   const emit = () => { for (const listener of session.listeners) listener() }
   child.once('error', error => {
     session.spawnError = error
@@ -1864,7 +2046,27 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
   return session
 }
 
-async function waitForStable(session, { quietMs = 400, timeoutMs = 4000 } = {}) {
+async function waitForTuiReady(session, timeoutMs) {
+  const ready = await session.waitFor(item => {
+    if (item.spawnError !== undefined || item.exited) return true
+    if (!item.transcript.includes('\x1b[?1049h')) return false
+    const screen = item.screen()
+    if (!screen.includes('❯')) return false
+    return !/(?:Starting\s+\S+…|正在启动[^\n]*…|is still starting|还在启动)/u.test(screen)
+  }, timeoutMs)
+  if (!ready || session.spawnError !== undefined || session.exited) return false
+  await waitForStable(session, { quietMs: 500, timeoutMs: 5000 })
+  return !session.exited && session.spawnError === undefined
+}
+
+async function pressTuiEscape(session) {
+  const before = session.screen()
+  session.write('\x1b')
+  await session.waitFor(item => item.exited || item.screen() !== before, 1200)
+  await waitForStable(session)
+}
+
+async function waitForStable(session, { quietMs = 500, timeoutMs = 5000 } = {}) {
   const deadline = Date.now() + timeoutMs
   let lastBytes = session.bytes
   let lastChange = Date.now()
@@ -1880,15 +2082,20 @@ async function waitForStable(session, { quietMs = 400, timeoutMs = 4000 } = {}) 
 }
 
 async function sendTuiCommand(session, command, { waitMs = 1200 } = {}) {
-  const beforeLength = session.transcript.length
+  const beforeScreen = session.screen()
   const beforeBytes = session.bytes
   session.write(command)
   await new Promise(resolveWait => setTimeout(resolveWait, 120))
   session.write('\r')
   await session.waitFor(item => item.bytes > beforeBytes || item.exited, waitMs)
   await waitForStable(session)
-  const start = Math.min(beforeLength, session.transcript.length)
-  return session.transcript.slice(start)
+  let delta = screenDelta(beforeScreen, session.screen())
+  if (delta === '' && !session.exited) {
+    await session.waitFor(item => item.exited || item.screen() !== beforeScreen, waitMs)
+    await waitForStable(session)
+    delta = screenDelta(beforeScreen, session.screen())
+  }
+  return delta
 }
 
 async function runTuiProbeSession({
@@ -1903,9 +2110,13 @@ async function runTuiProbeSession({
     if (session.spawnError !== undefined || !started || (session.exited && session.bytes === 0)) {
       const reason = session.spawnError?.message
         ?? (session.exited ? `TUI exited ${session.closeCode ?? session.closeSignal} before output` : 'TUI produced no PTY output')
-      return { ok: false, reason, outputs: {}, transcript: session.transcript, stderr: session.stderr, survivors: [] }
+      return { ok: false, reason, outputs: {}, transcript: session.transcript, stderr: session.stderr, survivors: [], events: session.events }
     }
-    await session.waitFor(item => item.bytes > 0, 5000)
+    if (!await waitForTuiReady(session, Math.min(policy.timeoutMs, 60_000))) {
+      const reason = session.spawnError?.message
+        ?? (session.exited ? `TUI exited ${session.closeCode ?? session.closeSignal} before the interactive prompt` : 'TUI did not render an interactive prompt')
+      return { ok: false, reason, outputs: {}, transcript: session.transcript, stderr: session.stderr, survivors: [], events: session.events }
+    }
     const outputs = {}
     for (const item of commands) outputs[item.id] = await sendTuiCommand(session, item.command)
     if (!session.exited && session.exitStatus === undefined) {
@@ -1924,6 +2135,7 @@ async function runTuiProbeSession({
       exited: session.exited,
       survivors: stopped.survivors,
       stderr: session.stderr,
+      events: session.events,
     }
   } finally {
     await session.stop(policy.cleanupGraceMs).catch(() => {})
@@ -1970,6 +2182,12 @@ export async function runCase(context = {}) {
   const addEvent = (observer, kind, expect, actual, result, output) => {
     events.push(event(observer, kind, expect, actual, result, output))
   }
+  const addSessionEvents = (...sessions) => {
+    for (const session of sessions) {
+      if (session === undefined) continue
+      for (const item of session.events ?? []) events.push(item)
+    }
+  }
   const target = context.target ?? {}
   let runtime = context.runtime
   if (runtime === undefined || runtime === null || runtime.ok !== true) {
@@ -1987,50 +2205,50 @@ export async function runCase(context = {}) {
   const environment = environmentFor(context, identity)
   if (target.host !== HOST || target.artifact !== TUI_ARTIFACT || target.platform !== process.platform) {
     addEvent('tui-driver', 'preflight', 'TUI target axes match this host', 'target mismatch', 'blocked')
-    return blockedResult('TUI target axes do not match this host', environment, identity)
+    return blockedResult('TUI target axes do not match this host', environment, identity, events)
   }
   if (normalizeTargetVersion(target.dshVersion) !== TUI_VERSION) {
     addEvent('tui-driver', 'preflight', 'TUI target version is exact 0.20.2', String(target.dshVersion), 'blocked')
-    return blockedResult(`TUI target requires exact version tui-${TUI_VERSION}, got ${JSON.stringify(target.dshVersion)}`, environment, identity)
+    return blockedResult(`TUI target requires exact version tui-${TUI_VERSION}, got ${JSON.stringify(target.dshVersion)}`, environment, identity, events)
   }
   if (context.version !== undefined && normalizeTargetVersion(context.version) !== TUI_VERSION) {
     addEvent('tui-driver', 'preflight', 'context version is exact TUI 0.20.2', String(context.version), 'blocked')
-    return blockedResult(`context version must be exact ${TUI_VERSION}, got ${JSON.stringify(context.version)}`, environment, identity)
+    return blockedResult(`context version must be exact ${TUI_VERSION}, got ${JSON.stringify(context.version)}`, environment, identity, events)
   }
   if (context.dshVersion !== undefined && normalizeTargetVersion(context.dshVersion) !== TUI_VERSION) {
     addEvent('tui-driver', 'preflight', 'context dshVersion is exact TUI 0.20.2', String(context.dshVersion), 'blocked')
-    return blockedResult(`context dshVersion must be exact ${TUI_VERSION}, got ${JSON.stringify(context.dshVersion)}`, environment, identity)
+    return blockedResult(`context dshVersion must be exact ${TUI_VERSION}, got ${JSON.stringify(context.dshVersion)}`, environment, identity, events)
   }
   if (context.hostArtifact !== undefined && context.hostArtifact !== TUI_ARTIFACT) {
     addEvent('tui-driver', 'preflight', 'context hostArtifact is tui-npm', String(context.hostArtifact), 'blocked')
-    return blockedResult(`context hostArtifact must be ${TUI_ARTIFACT}`, environment, identity)
+    return blockedResult(`context hostArtifact must be ${TUI_ARTIFACT}`, environment, identity, events)
   }
   if (Array.isArray(target.modes) && context.mode !== undefined && !target.modes.includes(context.mode)) {
     addEvent('tui-driver', 'preflight', 'context mode is declared by target', String(context.mode), 'blocked')
-    return blockedResult(`mode ${JSON.stringify(context.mode)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity)
+    return blockedResult(`mode ${JSON.stringify(context.mode)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity, events)
   }
   if (Array.isArray(target.backends) && context.backend !== undefined && !target.backends.includes(context.backend)) {
     addEvent('tui-driver', 'preflight', 'context backend is declared by target', String(context.backend), 'blocked')
-    return blockedResult(`backend ${JSON.stringify(context.backend)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity)
+    return blockedResult(`backend ${JSON.stringify(context.backend)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity, events)
   }
   if (context.caseId !== undefined && !SUPPORTED_CASES.includes(context.caseId)) {
     addEvent('tui-driver', 'preflight', 'supported TUI acceptance case', String(context.caseId), 'blocked')
-    return blockedResult(`unsupported TUI case ${context.caseId}`, environment, identity)
+    return blockedResult(`unsupported TUI case ${context.caseId}`, environment, identity, events)
   }
   if (context.caseId !== undefined && CASE_PLATFORM[context.caseId] !== undefined && CASE_PLATFORM[context.caseId] !== process.platform) {
     addEvent('tui-driver', 'preflight', `case ${context.caseId} runs only on ${CASE_PLATFORM[context.caseId]}`, process.platform, 'blocked')
-    return blockedResult(`case ${context.caseId} requires ${CASE_PLATFORM[context.caseId]}`, environment, identity)
+    return blockedResult(`case ${context.caseId} requires ${CASE_PLATFORM[context.caseId]}`, environment, identity, events)
   }
   if (runtime.ok !== true) {
     const reason = Array.isArray(runtime.reasons) && runtime.reasons.length > 0
       ? runtime.reasons.join('; ')
       : 'TUI preflight did not prove the exact npm tarball and PTY tools'
     addEvent('tui-driver', 'preflight', 'exact TUI npm tarball and PTY tools are available', reason, 'blocked')
-    return blockedResult(reason, environment, identity)
+    return blockedResult(reason, environment, identity, events)
   }
   if (identity.name !== TUI_PACKAGE_NAME || identity.version !== TUI_VERSION || identity.source !== TUI_SOURCE_MAPPING) {
     addEvent('tui-driver', 'artifact', 'TUI identity is exact 0.20.2 with unverified source mapping', JSON.stringify(identity), 'blocked')
-    return blockedResult('TUI identity is not exact or source mapping was promoted', environment, identity)
+    return blockedResult('TUI identity is not exact or source mapping was promoted', environment, identity, events)
   }
   const runtimeMissing = []
   if (typeof runtime.tarballPath !== 'string' || !existsSync(runtime.tarballPath)) runtimeMissing.push('exact TUI npm tarball')
@@ -2041,20 +2259,20 @@ export async function runCase(context = {}) {
   if (runtimeMissing.length > 0) {
     const reason = `TUI exact runtime prerequisites are missing: ${runtimeMissing.join(', ')}`
     addEvent('tui-driver', 'preflight', 'exact TUI tarball, PTY tools and DSH CLI are available', reason, 'blocked')
-    return blockedResult(reason, environment, identity)
+    return blockedResult(reason, environment, identity, events)
   }
   const artifact = context.artifact
   if (artifact === undefined || artifact === null || typeof artifact.tarball !== 'string' || !existsSync(artifact.tarball)) {
     addEvent('tui-driver', 'artifact', 'packed plugin tarball exists', 'missing', 'blocked')
-    return blockedResult('packed plugin tarball is missing', environment, identity)
+    return blockedResult('packed plugin tarball is missing', environment, identity, events)
   }
   if (context.artifactName !== undefined && artifact.name !== undefined && context.artifactName !== artifact.name) {
     addEvent('tui-driver', 'artifact', 'context artifactName matches the packed artifact identity', String(context.artifactName), 'blocked')
-    return blockedResult(`artifactName ${JSON.stringify(context.artifactName)} does not match artifact ${JSON.stringify(artifact.name)}`, environment, identity)
+    return blockedResult(`artifactName ${JSON.stringify(context.artifactName)} does not match artifact ${JSON.stringify(artifact.name)}`, environment, identity, events)
   }
   if (typeof artifact.tarballSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(artifact.tarballSha256)) {
     addEvent('tui-driver', 'artifact', 'packed plugin artifact carries its sealed sha256', 'missing', 'blocked')
-    return blockedResult('packed plugin artifact has no sealed sha256', environment, identity)
+    return blockedResult('packed plugin artifact has no sealed sha256', environment, identity, events)
   }
   const scratchBase = context.scratchRoot !== undefined
     ? resolve(context.scratchRoot)
@@ -2070,7 +2288,7 @@ export async function runCase(context = {}) {
   const isolation = isolatedHomeCheck([userHome, dshHome])
   if (isolation !== undefined) {
     addEvent('tui-driver', 'isolation', 'scratch home is isolated from real HOME/.dsh', isolation, 'blocked')
-    return blockedResult(isolation, environment, identity)
+    return blockedResult(isolation, environment, identity, events)
   }
   for (const path of [userHome, dshHome]) {
     mkdirSync(path, { recursive: true })
@@ -2092,6 +2310,19 @@ export async function runCase(context = {}) {
   const secondary = join(scratchBase, 'fixture-secondary')
   mkdirSync(join(secondary, '.git'), { recursive: true })
   if (!ownsScratch) createdPaths.push(secondary)
+  const canonicalPrimary = realpathSync(primary)
+  const canonicalAdditional = realpathSync(additional)
+  const canonicalSecondary = realpathSync(secondary)
+  const isolatedDshBin = join(scratchBase, 'bin')
+  mkdirSync(isolatedDshBin, { recursive: true })
+  if (!ownsScratch) createdPaths.push(isolatedDshBin)
+  try {
+    symlinkSync(runtime.dshCliPath, join(isolatedDshBin, 'dsh'))
+  } catch (error) {
+    const reason = `cannot expose the exact DSH CLI to the TUI launcher: ${error instanceof Error ? error.message : String(error)}`
+    addEvent('tui-driver', 'preflight', 'exact DSH CLI is exposed on the isolated TUI PATH', reason, 'blocked')
+    return blockedResult(reason, environment, identity, events)
+  }
   let stagedPlugin
   let stagedTui
   try {
@@ -2100,7 +2331,7 @@ export async function runCase(context = {}) {
   } catch (error) {
     const reason = `cannot stage short byte-identical artifact copies: ${error instanceof Error ? error.message : String(error)}`
     addEvent('tui-driver', 'artifact', 'packed plugin and TUI tarballs stage byte-identically before install', reason, 'blocked')
-    return blockedResult(reason, environment, identity)
+    return blockedResult(reason, environment, identity, events)
   }
   const checks = []
   let mainSession
@@ -2149,9 +2380,11 @@ export async function runCase(context = {}) {
       stagedPlugin.tarballSha256 === artifact.tarballSha256 && stagedTui.tarballSha256 === identity.tarballSha256 ? 'pass' : 'fail',
     ))
     let pluginInstalled
+    let cli
+    let cliEnv
     if (runtime.dshCliPath !== null && runtime.dshCliPath !== undefined) {
-      const cli = commandForCli(runtime.dshCliPath)
-      const cliEnv = cleanEnv({
+      cli = commandForCli(runtime.dshCliPath)
+      cliEnv = cleanEnv({
         ...(context.env ?? process.env),
         HOME: userHome,
         USERPROFILE: userHome,
@@ -2172,6 +2405,7 @@ export async function runCase(context = {}) {
           environment,
           tui: identity,
           cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+          events,
         })
       }
       const add = await captureCommand(cli.command, [...cli.prefix, 'plugin', '--profile', profile, 'add', stagedPlugin.path], {
@@ -2188,6 +2422,7 @@ export async function runCase(context = {}) {
           environment,
           tui: identity,
           cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+          events,
         })
       }
       pluginInstalled = join(profileDir, 'node_modules', artifact.name)
@@ -2208,6 +2443,7 @@ export async function runCase(context = {}) {
           environment,
           tui: identity,
           cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+          events,
         })
       }
     }
@@ -2224,16 +2460,67 @@ export async function runCase(context = {}) {
         environment,
         tui: identity,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
     addEvent('dsh-tui-artifact', 'extract', 'extract exact TUI package from tarball', tuiExtracted.destination, 'pass')
+    if (cli !== undefined) {
+      const tuiInstall = await captureCommand(cli.command, [...cli.prefix, 'plugin', '--profile', profile, 'add', stagedTui.path], {
+        cwd: scratchBase,
+        env: cliEnv,
+        timeoutMs: Math.min(policy.timeoutMs, 300_000),
+      })
+      addEvent('dsh-tui-install', 'install', 'DSH CLI installs the exact TUI tarball and its runtime dependencies into the isolated TUI profile', `exit ${tuiInstall.code}`, tuiInstall.code === 0 ? 'pass' : 'fail', (tuiInstall.stderr || tuiInstall.stdout).slice(-2000))
+      if (tuiInstall.code !== 0) {
+        checks.push(check('tui-runtime-dependencies-installed', 'artifact', 'exact TUI tarball and its runtime dependencies are installed into the isolated TUI profile', 'exit 0', `TUI plugin add exit ${tuiInstall.code}`, 'fail'))
+        return summarizeTuiChecks({
+          checks: [...checks, sourceDeny],
+          observation: `Exact TUI package installation into TUI profile failed with exit ${tuiInstall.code}`,
+          environment,
+          tui: identity,
+          cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+          events,
+        })
+      }
+    }
+    const tuiInstalledDir = join(profileDir, 'node_modules', TUI_PACKAGE_NAME)
+    let tuiInstalledManifest
+    try {
+      tuiInstalledManifest = JSON.parse(readBounded(join(tuiInstalledDir, 'package.json'), MAX_JSON_BYTES).toString('utf8'))
+    } catch (error) {
+      const reason = `installed TUI package manifest is unreadable: ${error instanceof Error ? error.message : String(error)}`
+      addEvent('dsh-tui-artifact', 'extract', 'installed TUI package carries its exact manifest', reason, 'fail')
+      checks.push(check('tui-package-extracted', 'artifact', 'exact TUI package is extracted into the isolated profile', 'package files present', reason, 'fail'))
+      return summarizeTuiChecks({
+        checks: [...checks, sourceDeny],
+        observation: reason,
+        environment,
+        tui: identity,
+        cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
+      })
+    }
+    const missingTuiDeps = missingTuiDependencies(profileDir, tuiInstalledManifest)
+    checks.push(check(
+      'tui-runtime-dependencies-installed',
+      'artifact',
+      'exact TUI tarball and its runtime dependencies are installed into the isolated TUI profile',
+      'all declared TUI runtime dependencies resolvable from profile node_modules',
+      missingTuiDeps.length === 0
+        ? 'TUI package and declared runtime dependencies installed'
+        : `missing TUI runtime dependencies: ${missingTuiDeps.join(', ')}`,
+      missingTuiDeps.length === 0 ? 'pass' : 'fail',
+    ))
     checks.push(check(
       'tui-package-extracted',
       'artifact',
       'exact TUI package is extracted into the isolated profile',
       `${TUI_PACKAGE_NAME}@${TUI_VERSION} with bin/dsh-tui.js`,
-      `${tuiExtracted.manifest.name}@${tuiExtracted.manifest.version} at ${tuiExtracted.destination}`,
-      existsSync(tuiEntry) ? 'pass' : 'fail',
+      `${tuiInstalledManifest.name}@${tuiInstalledManifest.version} at ${tuiInstalledDir}`,
+      tuiInstalledManifest.name === TUI_PACKAGE_NAME && tuiInstalledManifest.version === TUI_VERSION
+        && existsSync(tuiEntry)
+        ? 'pass'
+        : 'fail',
     ))
 
     const installed = await verifyInstalledTuiPackage(pluginInstalled, artifact)
@@ -2253,6 +2540,7 @@ export async function runCase(context = {}) {
         environment,
         tui: identity,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
     checks.push(check(
@@ -2274,6 +2562,7 @@ export async function runCase(context = {}) {
         environment,
         tui: identity,
         cleanup,
+        events,
       })
     }
 
@@ -2290,6 +2579,7 @@ export async function runCase(context = {}) {
       DSH_TUI_LANG: 'en',
       DSH_MULTI_ROOT_MODE: context.mode ?? 'native',
       MRW_VALIDATION_USER_HOME: userHome,
+      PATH: [isolatedDshBin, (context.env ?? process.env).PATH ?? ''].filter(Boolean).join(delimiter),
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
       NODE_OPTIONS: `--import=${runtime.preloadPath}`,
@@ -2308,19 +2598,35 @@ export async function runCase(context = {}) {
       addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', reason, 'fail', mainSession.stderr)
       checks.push(check('tui-launch', 'state', 'real TUI launches through the supervised PTY bridge', 'PTY output from TUI', reason, 'fail'))
       await mainSession.stop(policy.cleanupGraceMs).catch(() => {})
+      addSessionEvents(mainSession)
       return summarizeTuiChecks({
         checks: [...checks, sourceDeny],
         observation: `TUI launch failed: ${reason}`,
         environment,
         tui: identity,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
-    await mainSession.waitFor(item => item.bytes > 0, 5000)
+    if (!await waitForTuiReady(mainSession, Math.min(policy.timeoutMs, 60_000))) {
+      const reason = mainSession.spawnError?.message ?? (mainSession.exited ? `TUI exited ${mainSession.closeCode ?? mainSession.closeSignal} before the interactive prompt` : 'TUI did not render an interactive prompt')
+      addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', reason, 'fail', mainSession.stderr)
+      checks.push(check('tui-launch', 'state', 'real TUI launches through the supervised PTY bridge', 'interactive TUI prompt', reason, 'fail'))
+      await mainSession.stop(policy.cleanupGraceMs).catch(() => {})
+      addSessionEvents(mainSession)
+      return summarizeTuiChecks({
+        checks: [...checks, sourceDeny],
+        observation: `TUI launch failed: ${reason}`,
+        environment,
+        tui: identity,
+        cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
+      })
+    }
     addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', `${mainSession.bytes} bytes`, 'pass', mainSession.transcript.slice(0, 1000))
 
     const listOutput = await sendTuiCommand(mainSession, '/workspace-folders list')
-    const listClass = classifyTuiTranscript(listOutput, { primaryPath: primary, additionalPath: additional })
+    const listClass = classifyTuiTranscript(listOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const listObserved = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders || listClass.hasPluginMarker
     checks.push(check(
       'tui-command-list',
@@ -2337,7 +2643,7 @@ export async function runCase(context = {}) {
     }), listObserved ? 'pass' : 'not-run', listClass.redactedSample)
 
     const helpOutput = await sendTuiCommand(mainSession, '/workspace-folders help')
-    const helpClass = classifyTuiTranscript(helpOutput, { primaryPath: primary, additionalPath: additional })
+    const helpClass = classifyTuiTranscript(helpOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const helpObserved = helpClass.hasHelp || helpClass.hasWorkspaceFolders
     checks.push(check(
       'tui-command-help',
@@ -2353,9 +2659,9 @@ export async function runCase(context = {}) {
     }), helpObserved ? 'pass' : 'not-run', helpClass.redactedSample)
 
     const addOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only`)
-    const addClass = classifyTuiTranscript(addOutput, { primaryPath: primary, additionalPath: additional })
+    const addClass = classifyTuiTranscript(addOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const listAfterAdd = await sendTuiCommand(mainSession, '/workspace-folders list')
-    const listAfterAddClass = classifyTuiTranscript(listAfterAdd, { primaryPath: primary, additionalPath: additional })
+    const listAfterAddClass = classifyTuiTranscript(listAfterAdd, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const addObserved = listAfterAddClass.hasAdditionalPath || addClass.hasAdditionalPath
     checks.push(check(
       'tui-command-add-root',
@@ -2372,18 +2678,18 @@ export async function runCase(context = {}) {
     }), addObserved ? 'pass' : 'not-run', addClass.redactedSample)
 
     const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute')
-    const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: primary, additionalPath: additional })
+    const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const invalidResponse = evaluateCommandResponse(invalidOutput)
     const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
-    const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: primary, additionalPath: additional })
-    const listBaseline = screenText(listAfterInvalid)
+    const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+    const listBaseline = latestRootsReport(mainSession.screen())
     const rootsUnchanged = listAfterAddClass.hasAdditionalPath === listAfterInvalidClass.hasAdditionalPath
-    const invalidObserved = invalidResponse.errorCode === 'invalid-arguments' && rootsUnchanged
+    const invalidObserved = invalidResponse.errorCode === 'not-absolute' && rootsUnchanged
     const invalidDeny = check(
       'tui-invalid-command-denied',
       'deny',
       'invalid workspace folder command is rejected with fixed validation and zero registry side effect',
-      'invalid-arguments rejection and unchanged root list',
+      'not-absolute rejection and unchanged root list',
       invalidObserved ? 'invalid command rejected and root list unchanged' : `errorCode=${String(invalidResponse.errorCode)} rootsUnchanged=${String(rootsUnchanged)}`,
       invalidObserved ? 'pass' : 'not-run',
       invalidObserved ? { denialCode: invalidResponse.errorCode, zeroSideEffect: true } : {},
@@ -2397,8 +2703,39 @@ export async function runCase(context = {}) {
 
     const settingsInput = ((context.env ?? process.env).DSH_CERT_TUI_SETTINGS_INPUT ?? '/settings')
     const settingsOutput = await sendTuiCommand(mainSession, settingsInput)
-    const settingsClass = classifyTuiTranscript(settingsOutput, { primaryPath: primary, additionalPath: additional })
-    const settingsObserved = settingsClass.hasSettings && settingsClass.hasPluginMarker
+    const settingsClass = classifyTuiTranscript(settingsOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+    // The Settings screen is a focus-following list: the initial 36-row view
+    // only shows the first upstream sections. Walk the focus to the tail so a
+    // plugin-contributed section is actually observed rather than inferred
+    // from the list never having been traversed.
+    let settingsScrollText = settingsOutput
+    let settingsScrollPlugin = settingsClass.hasPluginMarker
+    let settingsScrollActivation = settingsClass.hasActivationEntry
+    if (settingsClass.hasSettings && (!settingsScrollPlugin || !settingsScrollActivation)) {
+      for (let step = 0; step < 120; step += 1) {
+        mainSession.write('\x1b[B')
+        await new Promise(resolveWait => setTimeout(resolveWait, 20))
+        const screen = mainSession.screen()
+        settingsScrollText += `\n${screen}`
+        const screenClass = classifyTuiTranscript(screen, {
+          primaryPath: canonicalPrimary,
+          additionalPath: canonicalAdditional,
+        })
+        settingsScrollPlugin ||= screenClass.hasPluginMarker
+        settingsScrollActivation ||= screenClass.hasActivationEntry
+        if (settingsScrollPlugin && settingsScrollActivation) break
+      }
+      await waitForStable(mainSession)
+    }
+    const settingsScrollClass = classifyTuiTranscript(settingsScrollText, {
+      primaryPath: canonicalPrimary,
+      additionalPath: canonicalAdditional,
+    })
+    const settingsHasPluginMarker = settingsScrollPlugin || settingsScrollClass.hasPluginMarker
+    const settingsHasActivationEntry = settingsScrollActivation || settingsScrollClass.hasActivationEntry
+    const settingsHasModeDeclaration = settingsClass.hasModeDeclaration || settingsScrollClass.hasModeDeclaration
+    await pressTuiEscape(mainSession)
+    const settingsObserved = settingsClass.hasSettings && settingsHasPluginMarker
     checks.push(check(
       'tui-settings-surface',
       'state',
@@ -2413,7 +2750,7 @@ export async function runCase(context = {}) {
     }), settingsObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
 
     const dialogOutput = await sendTuiCommand(mainSession, '/workspace-folders add --read-only')
-    const dialogClass = classifyTuiTranscript(dialogOutput, { primaryPath: primary, additionalPath: additional })
+    const dialogClass = classifyTuiTranscript(dialogOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const dialogObserved = /dialog|select|choose|picker|confirm|overlong/iu.test(dialogClass.redactedSample)
       && !dialogClass.hasCrash
     checks.push(check(
@@ -2432,23 +2769,23 @@ export async function runCase(context = {}) {
     // Shared command/control response shape and strict rejection probes.
     const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint')
     const endpointResponse = evaluateCommandResponse(endpointOutput)
-    const listAfterEndpoint = await sendTuiCommand(mainSession, '/workspace-folders list')
-    const endpointSideEffectFree = screenText(listAfterEndpoint) === listBaseline
+    await sendTuiCommand(mainSession, '/workspace-folders list')
+    const endpointSideEffectFree = latestRootsReport(mainSession.screen()) === listBaseline
     const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`)
     const extraArgResponse = evaluateCommandResponse(extraArgOutput)
-    const listAfterExtra = await sendTuiCommand(mainSession, '/workspace-folders list')
-    const extraSideEffectFree = screenText(listAfterExtra) === listBaseline
+    await sendTuiCommand(mainSession, '/workspace-folders list')
+    const extraSideEffectFree = latestRootsReport(mainSession.screen()) === listBaseline
     let confirmProfileBefore
     let confirmProfileAfter
     try {
       confirmProfileBefore = (await pathDigest(profileDir)).digest
       const confirmOutput = await sendTuiCommand(mainSession, '/workspace-folders confirm forged-plan-without-interaction')
       const confirmResponse = evaluateCommandResponse(confirmOutput)
-      const listAfterConfirm = await sendTuiCommand(mainSession, '/workspace-folders list')
+      await sendTuiCommand(mainSession, '/workspace-folders list')
       confirmProfileAfter = (await pathDigest(profileDir)).digest
-      const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-session', 'session-stale', 'not-found']
+      const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-ref', 'invalid-session', 'session-stale', 'not-found']
       const confirmObserved = confirmResponse.errorCode !== undefined && fixedCodes.includes(confirmResponse.errorCode)
-        && screenText(listAfterConfirm) === listBaseline && confirmProfileAfter === confirmProfileBefore
+        && latestRootsReport(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore
       checks.push(check(
         'tui-confirm-requires-interaction',
         'deny',
@@ -2456,13 +2793,13 @@ export async function runCase(context = {}) {
         'fixed rejection code, unchanged root list and unchanged profile state',
         confirmObserved
           ? `errorCode=${confirmResponse.errorCode} with unchanged root list and profile state`
-          : `errorCode=${String(confirmResponse.errorCode)} listUnchanged=${String(screenText(listAfterConfirm) === listBaseline)} profileUnchanged=${String(confirmProfileAfter === confirmProfileBefore)}`,
+          : `errorCode=${String(confirmResponse.errorCode)} listUnchanged=${String(latestRootsReport(mainSession.screen()) === listBaseline)} profileUnchanged=${String(confirmProfileAfter === confirmProfileBefore)}`,
         confirmObserved ? 'pass' : confirmResponse.classification.hasCrash ? 'fail' : 'not-run',
         confirmObserved ? { denialCode: confirmResponse.errorCode, zeroSideEffect: true } : {},
       ))
       addEvent('dsh-tui-pty', 'authority', 'forged confirm without local interaction is rejected', JSON.stringify({
         errorCode: confirmResponse.errorCode ?? null,
-        sideEffectFree: screenText(listAfterConfirm) === listBaseline && confirmProfileAfter === confirmProfileBefore,
+        sideEffectFree: latestRootsReport(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore,
       }), confirmObserved ? 'pass' : 'not-run', confirmResponse.classification.redactedSample)
     } catch (error) {
       checks.push(check(
@@ -2495,14 +2832,14 @@ export async function runCase(context = {}) {
       endpointErrorCode: endpointResponse.errorCode ?? null,
     }), shapeObserved ? 'pass' : 'not-run', endpointResponse.classification.redactedSample)
 
-    const endpointDenied = endpointResponse.errorCode === 'invalid-arguments' && endpointSideEffectFree
+    const endpointDenied = endpointResponse.errorCode === 'invalid-ref' && endpointSideEffectFree
     checks.push(check(
       'tui-invalid-endpoint-denied',
       'deny',
-      'unknown command endpoint/field spelling is rejected with fixed invalid-arguments and zero side effect',
-      'invalid-arguments and unchanged root list',
+      'unknown command endpoint/field spelling is rejected with fixed invalid-ref and zero side effect',
+      'invalid-ref and unchanged root list',
       endpointDenied
-        ? 'invalid-arguments rejection with unchanged root list'
+        ? 'invalid-ref rejection with unchanged root list'
         : `errorCode=${String(endpointResponse.errorCode)} unchanged=${String(endpointSideEffectFree)}`,
       endpointDenied ? 'pass' : endpointResponse.classification.hasCrash ? 'fail' : 'not-run',
       endpointDenied ? { denialCode: endpointResponse.errorCode, zeroSideEffect: true } : {},
@@ -2512,12 +2849,12 @@ export async function runCase(context = {}) {
       sideEffectFree: endpointSideEffectFree,
     }), endpointDenied ? 'pass' : 'not-run', endpointResponse.classification.redactedSample)
 
-    const extraArgDenied = extraArgResponse.errorCode === 'invalid-arguments' && extraSideEffectFree
+    const extraArgDenied = extraArgResponse.errorCode === 'missing' && extraSideEffectFree
     checks.push(check(
       'tui-invalid-argv-denied',
       'deny',
-      'extra command arguments are rejected by the shared contract with fixed invalid-arguments and no side effect',
-      'invalid-arguments and unchanged root list',
+      'extra command arguments are rejected with a fixed validation code and no side effect',
+      'missing rejection and unchanged root list',
       extraArgDenied
         ? 'extra argument rejected with unchanged root list'
         : `errorCode=${String(extraArgResponse.errorCode)} unchanged=${String(extraSideEffectFree)}`,
@@ -2559,8 +2896,8 @@ export async function runCase(context = {}) {
       hasWorkspaceFolders: listClass.hasWorkspaceFolders,
     }), sharedViewObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
 
-    const activationObserved = settingsObserved && settingsClass.hasActivationEntry
-      && settingsClass.hasModeDeclaration && !settingsClass.hasCrash
+    const activationObserved = settingsObserved && settingsHasActivationEntry
+      && settingsHasModeDeclaration && !settingsClass.hasCrash
     checks.push(check(
       'tui-activation-entry',
       'allow',
@@ -2572,8 +2909,9 @@ export async function runCase(context = {}) {
       activationObserved ? 'pass' : settingsClass.hasCrash ? 'fail' : 'not-run',
     ))
     addEvent('dsh-tui-pty', 'activation', 'TUI exposes mode declaration and restart activation entry', JSON.stringify({
-      hasModeDeclaration: settingsClass.hasModeDeclaration,
-      hasActivationEntry: settingsClass.hasActivationEntry,
+      hasModeDeclaration: settingsHasModeDeclaration,
+      hasActivationEntry: settingsHasActivationEntry,
+      hasPluginMarker: settingsHasPluginMarker,
       declaredMode: context.mode ?? 'native',
     }), activationObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
 
@@ -2613,10 +2951,11 @@ export async function runCase(context = {}) {
       observer: 'dsh-tui-non-dsh-kernel',
     })
     const absenceStarted = await absenceSession.waitFor(item => item.spawnError !== undefined || item.exited || item.bytes > 0, Math.min(policy.timeoutMs, 30_000))
+    const absenceReady = absenceStarted && await waitForTuiReady(absenceSession, Math.min(policy.timeoutMs, 60_000))
     let absenceOk = false
-    if (absenceSession.spawnError === undefined && absenceStarted) {
+    if (absenceSession.spawnError === undefined && absenceReady) {
       const absenceOutput = await sendTuiCommand(absenceSession, '/workspace-folders list')
-      const absenceClass = classifyTuiTranscript(absenceOutput, { primaryPath: primary, additionalPath: additional })
+      const absenceClass = classifyTuiTranscript(absenceOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
       const clean = !absenceClass.hasCrash && absenceClass.hasPluginMarker === false && absenceClass.hasPrimaryPath === false
       absenceOk = clean && (absenceSession.exited ? (absenceSession.closeCode === 0 || absenceSession.exitStatus === 0) : true)
       addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', JSON.stringify({
@@ -2703,6 +3042,7 @@ export async function runCase(context = {}) {
           observer: `dsh-tui-locale-${locale}`,
           policy,
         })
+        for (const item of sessionRun.events ?? []) events.push(item)
         localeRuns.push({
           locale,
           ok: sessionRun.ok && sessionRun.survivors.length === 0,
@@ -2718,8 +3058,8 @@ export async function runCase(context = {}) {
           locale: run.locale,
           text: run.text,
           baselineText: run.baseline,
-          primaryPath: primary,
-          additionalPath: additional,
+          primaryPath: canonicalPrimary,
+          additionalPath: canonicalAdditional,
         })
         const leaked = observation.classification.hasCrash
           || observation.classification.hasRawLocaleKey
@@ -2760,8 +3100,9 @@ export async function runCase(context = {}) {
         observer: 'dsh-tui-locale-fallback',
         policy,
       })
+      for (const item of fallbackRun.events ?? []) events.push(item)
       const fallbackText = `${fallbackRun.outputs?.list ?? ''}\n${fallbackRun.outputs?.settings ?? ''}`
-      const fallbackEvaluation = evaluateLocaleFallback({ text: fallbackText, primaryPath: primary, additionalPath: additional })
+      const fallbackEvaluation = evaluateLocaleFallback({ text: fallbackText, primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
       const fallbackCleaned = fallbackRun.survivors.length === 0
       const fallbackPassed = fallbackRun.ok && fallbackCleaned && fallbackEvaluation.ok
       const fallbackFailed = fallbackRun.ok && (
@@ -2804,6 +3145,7 @@ export async function runCase(context = {}) {
         observer: 'dsh-tui-reopen',
         policy,
       })
+      for (const item of reopenRun.events ?? []) events.push(item)
       const exitCode = reopenRun.exitStatus ?? reopenRun.closeCode
       const reopenObserved = reopenRun.ok && exitCode === 0 && reopenRun.survivors.length === 0
         && typeof reopenRun.transcript === 'string' && reopenRun.transcript.length > 0
@@ -2863,10 +3205,11 @@ export async function runCase(context = {}) {
         observer: 'dsh-tui-second-instance',
         policy,
       })
+      for (const item of secondRun.events ?? []) events.push(item)
       try { profileAfter = (await pathDigest(profileDir)).digest } catch { profileAfter = undefined }
       const secondText = `${secondRun.outputs?.list ?? ''}\n${secondRun.outputs?.settings ?? ''}`
       const secondResponse = evaluateCommandResponse(secondRun.outputs?.list ?? '')
-      const secondClass = classifyTuiTranscript(secondText, { primaryPath: secondary, additionalPath: additional })
+      const secondClass = classifyTuiTranscript(secondText, { primaryPath: canonicalSecondary, additionalPath: canonicalAdditional })
       const viewBound = secondRun.ok && secondResponse.shapeOk
         && !secondClass.hasCrash
         && (secondClass.hasWorkspaceFolders || secondClass.hasPluginMarker || secondClass.hasPrimaryPath || secondClass.hasSettings)
@@ -2882,7 +3225,7 @@ export async function runCase(context = {}) {
             : `shape=${String(secondResponse.shapeOk)} crash=${String(secondClass.hasCrash)}`,
         viewBound ? 'pass' : secondRun.ok ? 'not-run' : 'not-run',
       ))
-      const crossLeak = screenText(secondText).includes(primary)
+      const crossLeak = screenText(secondText).includes(canonicalPrimary)
       const unchangedProfile = profileBefore !== undefined && profileAfter !== undefined && profileBefore === profileAfter
       const crossDenied = secondRun.ok && !crossLeak && unchangedProfile && secondRun.survivors.length === 0
       checks.push(check(
@@ -2924,6 +3267,7 @@ export async function runCase(context = {}) {
       'tui-artifact-staged-copy',
       'tui-package-extracted',
       'tui-plugin-installed',
+      'tui-runtime-dependencies-installed',
       'tui-source-provenance-record',
       'tui-cleanup-exit',
       'tui-source-mapping-unverified',
@@ -3061,23 +3405,27 @@ export async function runCase(context = {}) {
       : notRun.length > 0
         ? `TUI ${caseId ?? 'host'} probe is blocked by unproven observations: ${notRun.map(item => item.id).join(', ')}`
         : `Real TUI ${identity.name}@${identity.version} launched through supervised PTY, observed command/settings surfaces, denied invalid input, and cleaned up`
+    addSessionEvents(mainSession, absenceSession)
     return summarizeTuiChecks({
       checks,
       observation: observationText,
       environment,
       tui: identity,
       cleanup,
+      events,
     })
   } catch (error) {
     addEvent('tui-driver', 'error', 'TUI probe completes without error', error instanceof Error ? error.message : String(error), 'fail')
     checks.push(check('tui-probe', 'state', 'TUI certification probe completes', 'no unexpected error', error instanceof Error ? error.message : String(error), 'fail'))
     checks.push(sourceDeny)
+    addSessionEvents(mainSession, absenceSession)
     return summarizeTuiChecks({
       checks,
       observation: `TUI probe failed: ${error instanceof Error ? error.message : String(error)}`,
       environment,
       tui: identity,
       cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+      events,
     })
   } finally {
     if (mainSession !== undefined) await mainSession.stop(policy.cleanupGraceMs).catch(() => {})

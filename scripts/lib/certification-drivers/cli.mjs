@@ -873,8 +873,8 @@ async function installPackedArtifact(context, runtimeEntry, policy, events) {
 // ---------------------------------------------------------------------------
 
 const PROBE_SCRIPT = String.raw`
-import { createRequire } from 'node:module'
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync } from 'node:fs'
+import { createRequire, registerHooks } from 'node:module'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -925,6 +925,36 @@ function findAnchor(runtime) {
 
 function profileContextOverlays() {
   return { overlays: [], overlayPaths: [] }
+}
+
+let pluginResolutionInstalled = false
+function installPluginResolution(pluginRoot) {
+  if (pluginResolutionInstalled || typeof registerHooks !== 'function') return
+  if (typeof pluginRoot !== 'string' || pluginRoot === '') return
+  pluginResolutionInstalled = true
+  const anchor = findAnchor(input.runtime)
+  const resolver = createRequire(anchor)
+  const prefixes = new Set([pathToFileURL(pluginRoot).href + '/'])
+  try { prefixes.add(pathToFileURL(realpathSync(pluginRoot)).href + '/') } catch {}
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context)
+      } catch (error) {
+        if (context.parentURL !== undefined
+          && !specifier.startsWith('.') && !specifier.startsWith('/')
+          && !specifier.startsWith('file:') && !specifier.startsWith('node:') && !specifier.startsWith('#')) {
+          for (const prefix of prefixes) {
+            if (!context.parentURL.startsWith(prefix)) continue
+            try {
+              return { url: pathToFileURL(resolver.resolve(specifier)).href, shortCircuit: true }
+            } catch { /* fall through to original resolution error */ }
+          }
+        }
+        throw error
+      }
+    },
+  })
 }
 
 async function bootProfile(input) {
@@ -1205,6 +1235,7 @@ async function taskBaseline(ctx, agentHandle) {
 }
 
 async function main() {
+  installPluginResolution(input.pluginRoot)
   if (input.task === 'inspect') {
     const mod = await import(pathToFileURL(input.modulePath).href)
     const fn = mod[input.exportName]
@@ -1305,8 +1336,9 @@ function resolveFromRuntime(runtimeEntry, specifier) {
   return createRequire(anchor).resolve(specifier)
 }
 
-async function runInspect(context, runtimeEntry, modulePath, exportName, env, policy) {
-  return await runProbe(context, runtimeEntry, 'inspect', { modulePath, exportName }, env, policy)
+/** Run an installed plugin export inside a spawned probe with exact runtime resolution. */
+export async function runInspect(context, runtimeEntry, modulePath, exportName, env, policy) {
+  return await runProbe(context, runtimeEntry, 'inspect', { modulePath, exportName, pluginRoot: context.pluginRoot }, env, policy)
 }
 
 async function probeLinuxDialects(context, runtimeEntry, env, policy) {
@@ -1531,11 +1563,11 @@ async function probeSshPeers(context, runtimeEntry, env, policy) {
   }
 }
 
-async function probeSshRefusal(context, sshPath, env, policy) {
+/** Probe real OpenSSH refusal of an unresolvable peer inside an isolated home. */
+export async function probeSshRefusal(context, sshPath, env, policy) {
   const nullDevice = process.platform === 'win32' ? 'NUL' : '/dev/null'
   const base = isolatedProbeDir(context, 'ssh-probe')
   const home = join(base, 'home')
-  mkdirSync(base)
   mkdirSync(home)
   const before = snapshotDirectory(base)
   const run = await runBounded(sshPath, [
@@ -1696,26 +1728,18 @@ async function probeDarwinSeatbelt(context, env, policy) {
   }
 }
 
-async function probeNamedPipe(context, _runtimeEntry, _env, _policy) {
+async function probeNamedPipe(context, runtimeEntry, env, policy) {
   const pluginRoot = context.pluginRoot
-  let registryModule
-  try {
-    registryModule = await import(pathToFileURL(join(pluginRoot, 'lib', 'registry.js')).href)
-  } catch (error) {
-    return { ok: false, blockedReason: `installed plugin registry module unavailable: ${errorText(error)}` }
+  const inspect = await runInspect(context, runtimeEntry, join(pluginRoot, 'lib', 'registry.js'), 'nativeHostAvailability', env, policy)
+  if (!inspect.ok) {
+    const err = inspect.output?.error
+    return { ok: false, blockedReason: `installed plugin nativeHostAvailability probe is unavailable: ${err?.message ?? `exit ${inspect.run.code}`}` }
   }
-  if (typeof registryModule.nativeHostAvailability !== 'function') {
-    return { ok: false, blockedReason: 'installed plugin does not export nativeHostAvailability' }
+  const availability = inspect.output.observations
+  if (availability?.available !== true) {
+    return { ok: false, blockedReason: `native named-pipe peer host is unavailable: ${availability?.reason ?? 'unknown'}` }
   }
-  try {
-    const availability = await registryModule.nativeHostAvailability()
-    if (availability?.available !== true) {
-      return { ok: false, blockedReason: `native named-pipe peer host is unavailable: ${availability?.reason ?? 'unknown'}` }
-    }
-    return { ok: true, availability }
-  } catch (error) {
-    return { ok: false, blockedReason: `native host availability probe failed: ${errorText(error)}` }
-  }
+  return { ok: true, availability }
 }
 
 export function evaluateEnglishCommandText(text, options = {}) {

@@ -214,7 +214,7 @@ function check(id, kind, assertion, expected, actual, result, extra = {}) {
 }
 
 export function summarizeDriverChecks({
-  checks, observation, sourceMapping, tui, cleanup, environment, baseStatus = 'pass',
+  checks, observation, sourceMapping, tui, cleanup, environment, events, baseStatus = 'pass',
 }) {
   const hasFail = checks.some(item => item.result === 'fail')
   const hasNotRun = checks.some(item => item.result === 'not-run')
@@ -239,6 +239,7 @@ export function summarizeDriverChecks({
     ...(tui === undefined ? {} : { tui }),
     ...(cleanup === undefined ? {} : { cleanup }),
     ...(environment === undefined ? {} : { environment }),
+    ...(events === undefined ? {} : { events }),
   }
 }
 
@@ -248,6 +249,7 @@ function blockedResult(events, reason, environment, cleanup) {
     observation: `Desktop certification blocked: ${reason}`,
     environment,
     cleanup,
+    events,
     baseStatus: 'blocked',
   })
 }
@@ -649,19 +651,29 @@ export function evaluateNativeObservation(observation) {
   const selectors = observation?.selectors ?? {}
   const buttons = Array.isArray(observation?.buttons) ? observation.buttons : []
   const bridge = observation?.bridge ?? {}
+  const bridgeGlobals = Object.keys(bridge)
   const bridgeNames = Object.values(bridge).flat().map(String)
   const uiText = buttons.join('\n')
   const hasBridge = (pattern) => bridgeNames.some(name => pattern.test(name))
+  // A preload-exposed directory-picker object (for example the Desktop
+  // carrier's `__DSH_DIRECTORY_PICKER__`) is a real native surface even though
+  // its only method is named `pick`.
+  const hasPickerBridge = bridgeGlobals.some(globalName => {
+    if (!/directory[_-]?picker/i.test(globalName)) return false
+    const members = Array.isArray(bridge[globalName]) ? bridge[globalName].map(String) : []
+    return members.some(member => /^pick$/i.test(member) || /pick|choose|select|dialog/i.test(member))
+  })
   const panelObserved = selectors['.mrfw-trigger'] === true
     || selectors['.mrfw-triggerRow'] === true
     || selectors['.mrfw-rootSwitcher'] === true
     || /workspace folders|workspace-folders|multi-root/i.test(uiText)
   const directoryPicker = /choose|browse|select (?:a )?folder|pick (?:a )?folder|add folder/i.test(uiText)
     || hasBridge(/chooseDirectory|pickDirectory|selectDirectory|showOpenDialog/i)
+    || hasPickerBridge
   const reveal = /reveal|show in folder|open in file manager/i.test(uiText)
     || hasBridge(/reveal/i)
   const nativeSave = /\bsave\b|save as/i.test(uiText)
-    || hasBridge(/nativeSave|saveFile|showSaveDialog/i)
+    || hasBridge(/nativeSave|saveFile|showSaveDialog|saveAs|fileActions\.save/i)
   const openInApp = /open in app|open with/i.test(uiText)
     || hasBridge(/openInApp/i)
   const windowCapability = selectors['[data-multi-root-window]'] === true || hasBridge(/window/i)
@@ -679,7 +691,9 @@ export function evaluateNativeObservation(observation) {
     mode,
     directoryPickerBackend,
     bridgeExposed: bridgeNames.length > 0,
+    bridgeGlobals,
     bridgeNames,
+    pickerBridgeGlobals: bridgeGlobals.filter(globalName => /directory[_-]?picker/i.test(globalName)),
   }
 }
 
@@ -738,8 +752,19 @@ const OBSERVE_EXPRESSION = `(() => {
   for (const key of windowKeys) {
     try {
       const value = window[key]
-      if (value && typeof value === 'object') bridge[key] = Object.keys(value).slice(0, 50)
-      else if (typeof value === 'function') bridge[key] = ['function']
+      if (value && typeof value === 'object') {
+        const members = []
+        for (const member of Object.keys(value).slice(0, 50)) {
+          members.push(member)
+          try {
+            const nested = value[member]
+            if (nested && typeof nested === 'object') {
+              for (const child of Object.keys(nested).slice(0, 50)) members.push(member + '.' + child)
+            }
+          } catch { /* inaccessible nested property */ }
+        }
+        bridge[key] = members.slice(0, 200)
+      } else if (typeof value === 'function') bridge[key] = ['function']
     } catch { /* inaccessible window property */ }
   }
   const modeElement = document.querySelector('[data-multi-root-mode]')
@@ -1345,8 +1370,30 @@ async function observeProcessCommand(pid) {
   }
 }
 
+async function settleProcessTree(rootPid, { quietMs = 1000, maxMs = 15_000 } = {}) {
+  if (!Number.isInteger(rootPid) || rootPid <= 0) return []
+  const until = Date.now() + maxMs
+  let lastKey
+  let stableSince = 0
+  let rows = []
+  while (Date.now() < until) {
+    rows = await ownedDescendants(rootPid).catch(() => [])
+    const key = backendPids(rows, rootPid).sort((a, b) => a - b).join(',')
+    if (key === lastKey) {
+      if (Date.now() - stableSince >= quietMs) return rows
+    } else {
+      lastKey = key
+      stableSince = Date.now()
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 200))
+  }
+  return rows
+}
+
 async function observeRenderer(renderer, deadline) {
-  const until = Math.min(deadline, Date.now() + 30_000)
+  // A cold packaged Electron launch under host load can take far longer than
+  // 30 seconds before the plugin panel mounts; wait while the app is alive.
+  const until = Math.min(deadline, Date.now() + 120_000)
   let last
   while (Date.now() < until) {
     try {
@@ -1428,6 +1475,11 @@ export function makePanelProbeExpression(artifactName) {
     const element = document.querySelector('[data-session-id]')
     if (element && typeof element.getAttribute === 'function') liveSessionId = element.getAttribute('data-session-id')
     if (!liveSessionId && typeof window.__DSH_SESSION_ID__ === 'string' && window.__DSH_SESSION_ID__ !== '') liveSessionId = window.__DSH_SESSION_ID__
+    if (!liveSessionId) {
+      const selected = document.querySelector('[data-row-key^="session:"][aria-selected="true"]')
+      const key = selected ? selected.getAttribute('data-row-key') : null
+      if (typeof key === 'string' && key.startsWith('session:')) liveSessionId = key.slice('session:'.length)
+    }
   } catch {}
   probes.liveList = liveSessionId ? await call('list', { sessionId: liveSessionId }) : null
   const globals = { directoryPickerBackend: null, hasTransport: false, bootEntries: [], windowBridgeKeys: [] }
@@ -1464,17 +1516,29 @@ export function makePanelProbeExpression(artifactName) {
     }
   }
   let triggerFound = false
+  let triggerSelector = null
   let dialogOpened = false
   let dialog = snapshot()
   try {
-    const trigger = document.querySelector('.mrfw-trigger, .mrfw-triggerRow, .mrfw-rootSwitcher, .mrfw-heroEntry')
+    // Prefer the real button; wrapper rows do not own the click handler.
+    const triggerSelectors = ['.mrfw-trigger', '.mrfw-heroEntry']
+    let trigger = null
+    for (const selector of triggerSelectors) {
+      const candidate = Array.from(document.querySelectorAll(selector))
+        .find(element => element.getClientRects().length > 0 && typeof element.click === 'function')
+      if (candidate) { trigger = candidate; triggerSelector = selector; break }
+    }
     if (trigger) {
       triggerFound = true
       trigger.click()
-      for (let attempt = 0; attempt < 20; attempt += 1) {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
         await sleep(150)
         dialog = snapshot()
-        if (dialog.dialogPresent) break
+        const settled = dialog.dialogPresent && (
+          (!dialog.rootListPresent && typeof dialog.noteText === 'string' && dialog.noteText.length > 0)
+          || (dialog.rootListPresent && Number(dialog.rowCount) > 0)
+        )
+        if (settled) break
       }
       dialogOpened = dialog.dialogPresent
       if (dialogOpened) {
@@ -1488,12 +1552,23 @@ export function makePanelProbeExpression(artifactName) {
   const bootHasPlugin = globals.bootEntries.some(entry =>
     entry.includes(artifactName) || entry.includes('multi-root-workspace'))
   const modeElement = document.querySelector('[data-multi-root-mode]')
+  const sessionRows = []
+  try {
+    for (const row of Array.from(document.querySelectorAll('[data-row-key^="session:"]')).slice(0, 50)) {
+      sessionRows.push({
+        key: row.getAttribute('data-row-key'),
+        selected: row.getAttribute('aria-selected') === 'true',
+      })
+    }
+  } catch {}
   return {
     probes,
     globals,
     bootHasPlugin,
     liveSessionId,
+    sessionRows,
     triggerFound,
+    triggerSelector,
     dialogOpened,
     dialog,
     mode: modeElement ? modeElement.getAttribute('data-multi-root-mode') : null,
@@ -2329,6 +2404,7 @@ export async function runCase(context = {}) {
         observation: `Packed desktop artifact staging failed: ${staged.reasons.join('; ')}`,
         environment,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
     createdPaths.push(staged.details.path)
@@ -2351,6 +2427,7 @@ export async function runCase(context = {}) {
         observation: `Desktop profile initialization failed with exit ${init.code}`,
         environment,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
     const add = await captureCommand(cliPath, ['plugin', '--profile', profile, 'add', stagedArtifact.tarball], {
@@ -2366,6 +2443,7 @@ export async function runCase(context = {}) {
         observation: `Packed plugin installation failed with exit ${add.code}`,
         environment,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
     const packageDir = join(dshHome, 'profiles', profile, 'node_modules', artifact.name)
@@ -2385,6 +2463,7 @@ export async function runCase(context = {}) {
         observation: `Installed desktop plugin failed identity/hash verification: ${installed.reasons.join('; ')}`,
         environment,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
 
@@ -2529,6 +2608,7 @@ export async function runCase(context = {}) {
         observation: `Desktop app launch failed: ${launchError}`,
         environment,
         cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+        events,
       })
     }
     const observation = await observeRenderer(launch.renderer, deadline)
@@ -2547,7 +2627,7 @@ export async function runCase(context = {}) {
       native.panelObserved ? 'pass' : 'fail',
     ))
 
-    const processRows = launch.child.pid === undefined ? [] : await ownedDescendants(launch.child.pid).catch(() => [])
+    const processRows = launch.child.pid === undefined ? [] : await settleProcessTree(launch.child.pid)
     const profileUnderScratch = existsSync(join(dshHome, 'profiles', profile))
     const processEnv = await observeProcessEnvironment(launch.child.pid)
     const envIsolated = processEnv.readable
@@ -2602,7 +2682,10 @@ export async function runCase(context = {}) {
     })
     secondChild.stdout?.on('data', chunk => { secondOutput.text = `${secondOutput.text}${String(chunk)}`.slice(-8192) })
     secondChild.stderr?.on('data', chunk => { secondOutput.text = `${secondOutput.text}${String(chunk)}`.slice(-8192) })
-    const secondExited = await waitForExit(secondChild, Math.min(Math.max(policy.cleanupGraceMs * 5, 3000), 15_000))
+    // A second Electron process still has to boot far enough to prove the
+    // single-instance refusal under host load; 5s was shorter than a cold
+    // Darwin launch. A genuine second instance stays alive past this bound.
+    const secondExited = await waitForExit(secondChild, Math.min(Math.max(policy.cleanupGraceMs * 15, 10_000), 20_000))
     if (!secondExited) {
       const terminated = await terminateOwned(secondChild, policy.cleanupGraceMs)
       addEvent('dsh-electron-main', 'single-instance', 'second launch exits without creating a second backend', `still alive; terminated=${terminated.ok}`, 'fail', secondOutput.text)
@@ -2643,7 +2726,24 @@ export async function runCase(context = {}) {
       const profileBeforePanel = profileDigest(dshHome, profile)
       const panelProbe = await probeRendererPanels(launch.renderer, deadline, artifact.name)
       const profileAfterPanel = profileDigest(dshHome, profile)
-      addEvent('dsh-electron-renderer', 'panel-probe', 'real Desktop panel RPC and DOM behaviour are observed', panelProbe.ok ? 'observed' : panelProbe.reason, panelProbe.ok ? 'pass' : 'not-run')
+      const panelObservation = panelProbe.observation
+      addEvent('dsh-electron-renderer', 'panel-probe', 'real Desktop panel RPC and DOM behaviour are observed',
+        panelProbe.ok
+          ? JSON.stringify({
+            url: panelObservation?.url,
+            title: panelObservation?.title,
+            bootHasPlugin: panelObservation?.bootHasPlugin,
+            triggerFound: panelObservation?.triggerFound,
+            triggerSelector: panelObservation?.triggerSelector,
+            dialogOpened: panelObservation?.dialogOpened,
+            dialog: panelObservation?.dialog,
+            liveSessionId: panelObservation?.liveSessionId,
+            sessionRows: panelObservation?.sessionRows,
+            mode: panelObservation?.mode,
+          })
+          : panelProbe.reason,
+        panelProbe.ok ? 'pass' : 'not-run',
+        panelProbe.ok ? JSON.stringify({ globals: panelObservation?.globals, buttons: panelObservation?.dialog?.buttons }) : '')
       if (!panelProbe.ok) {
         if (caseId === 'ACC-HOST-004') {
           checks.push(check('desktop-panel-response-shape', 'allow', 'the real Desktop panel channel answers one response shape per endpoint', 'valid server-response envelope and stable error codes', panelProbe.reason, 'not-run'))
@@ -2743,12 +2843,15 @@ export async function runCase(context = {}) {
             wirePass ? { denialCode: 'desktop-panel-wire-denied', zeroSideEffect: true } : {},
           ))
         } else if (caseId === 'ACC-HOST-024') {
-          const noStalePass = panel.noSessionSafe && panel.responseShapeOk
+          // A fresh Desktop profile may auto-select a live session; both the
+          // no-session safe note and a live roots view bound to that session
+          // prove the view is not carrying another instance's Ready state.
+          const noStalePass = panel.responseShapeOk && (panel.noSessionSafe || panel.liveViewOk)
           checks.push(check(
             'desktop-view-binding-no-stale',
             'allow',
             'the plugin view does not reuse Ready or roots across Desktop instances/sessions',
-            'no-session safe note without a stale root list',
+            'no-session safe note or live roots view bound to this Desktop instance',
             JSON.stringify({
               noSessionSafe: panel.noSessionSafe,
               dialogOpened: panel.dialogOpened,
@@ -2854,7 +2957,11 @@ export async function runCase(context = {}) {
         nativeSave: native.nativeSave,
         openInApp: native.openInApp,
         bridgeExposed: native.bridgeExposed,
-      }), nativeChecks.every(item => item.result === 'pass') ? 'pass' : 'not-run')
+        bridgeGlobals: native.bridgeGlobals,
+        bridgeNames: native.bridgeNames,
+        pickerBridgeGlobals: native.pickerBridgeGlobals,
+        buttons: Array.isArray(observation?.buttons) ? observation.buttons.slice(0, 40) : [],
+      }), nativeChecks.every(item => item.result === 'pass') ? 'pass' : 'not-run', observation?.textSample)
     }
 
     const modeObserved = native.mode === (context.mode ?? 'native')
@@ -2976,6 +3083,7 @@ export async function runCase(context = {}) {
       observation: observationText,
       environment,
       cleanup,
+      events,
     })
   } catch (error) {
     addEvent('desktop-driver', 'error', 'desktop probe completes without error', error instanceof Error ? error.message : String(error), 'fail')
@@ -2985,6 +3093,7 @@ export async function runCase(context = {}) {
       observation: `Desktop probe failed: ${error instanceof Error ? error.message : String(error)}`,
       environment,
       cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
+      events,
     })
   } finally {
     if (secondChild !== undefined && secondChild.exitCode === null) await terminateOwned(secondChild, policy.cleanupGraceMs)

@@ -8,6 +8,7 @@ import { buildCertificationRequirements } from '../../scripts/lib/certification-
 import {
   CASE_PLATFORMS,
   CASE_VERSIONS,
+  OVERLAY_DISMISS_LABEL_PATTERN,
   SUPPORTED_CASES,
   WEB_ALPHA4_VERSION,
   WEB_RC5_VERSION,
@@ -159,6 +160,18 @@ describe('Web required case coverage and exact axes', () => {
 })
 
 describe('Web driver helpers and negative preflight paths', () => {
+  it('dismisses only non-committing host onboarding labels across the eight locales', () => {
+    for (const label of ['Continue', '继续', '続ける', 'Continuar', 'Continuer', 'Weiter', 'Продолжить']) {
+      expect(OVERLAY_DISMISS_LABEL_PATTERN.test(label), label).toBe(true)
+    }
+    for (const label of ['Close', '关闭', '閉じる', 'Cerrar', 'Fermer', 'Schließen', 'Закрыть', 'Fechar']) {
+      expect(OVERLAY_DISMISS_LABEL_PATTERN.test(label), label).toBe(true)
+    }
+    for (const label of ['Sign in', 'Add API Key', '登录', '添加 API Key', 'Continue ', '', 'Review']) {
+      expect(OVERLAY_DISMISS_LABEL_PATTERN.test(label), label).toBe(false)
+    }
+  })
+
   it('stages the packed artifact with exact sha256/bytes and rejects tampered copies', async () => {
     const root = scratch('cert-web-stage-')
     const artifact = makeArtifact(root)

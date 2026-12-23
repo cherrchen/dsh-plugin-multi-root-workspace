@@ -12,14 +12,17 @@ import {
   SUPPORTED_CASES,
   casePlatforms,
   caseVersions,
+  evaluateNativeObservation,
   evaluatePanelBehaviour,
   evaluatePlatformProbe,
+  event,
   inspectDesktopApp,
   normalizeTargetVersion,
   preflight as desktopPreflight,
   probePlatformForCase,
   runCase as desktopRunCase,
   stageArtifactTarball,
+  summarizeDriverChecks,
   validateDesktopRuntime,
 } from '../../scripts/lib/certification-drivers/desktop.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
@@ -623,5 +626,79 @@ describe('Desktop helpers and preflight negative paths', () => {
     })
     expect(rejected.ok).toBe(false)
     expect(rejected.reasons.join('\n')).toMatch(/does not match target 0\.2\.2-rc\.5/u)
+  })
+
+  it('propagates redacted driver events through blocked and passing summaries', () => {
+    const allow = { id: 'a', kind: 'allow', assertion: 'x', expected: 'y', actual: 'y', result: 'pass' }
+    const deny = {
+      id: 'd', kind: 'deny', assertion: 'x', expected: 'y', actual: 'y', result: 'pass',
+      denialCode: 'code', zeroSideEffect: true,
+    }
+    const events = [event('desktop-driver', 'probe', 'secret output stays redacted', 'observed', 'pass', 'Bearer abcdef.ghi-jkl')]
+    expect(events[0].output).toBe('[REDACTED]')
+    const blocked = summarizeDriverChecks({ checks: [allow, deny], observation: 'x', events, baseStatus: 'blocked' })
+    expect(blocked.status).toBe('blocked')
+    expect(blocked.checks.every(item => item.result === 'not-run')).toBe(true)
+    expect(blocked.events).toEqual(events)
+    const missingProof = summarizeDriverChecks({ checks: [allow], observation: 'x', events })
+    expect(missingProof.status).toBe('blocked')
+    expect(missingProof.events).toEqual(events)
+    const passed = summarizeDriverChecks({ checks: [allow, deny], observation: 'x', events })
+    expect(passed.status).toBe('pass')
+    expect(passed.checks.map(item => item.result)).toEqual(['pass', 'pass'])
+    expect(passed.events).toEqual(events)
+  })
+
+  it('includes observed events on a preflight-blocked run result', async () => {
+    const root = scratch('cert-desktop-events-')
+    const artifact = pluginArtifact(root)
+    const result = await desktopRunCase({
+      root,
+      target: desktopTarget(),
+      artifactName: artifact.name,
+      artifact,
+      version: DESKTOP_RC5_VERSION,
+      mode: 'native',
+      caseId: 'ACC-HOST-001',
+      backend: (desktopTarget().backends as string[])[0],
+      scratchRoot: join(root, 'scratch'),
+      env: process.env,
+      runtime: { ok: false, reasons: ['missing real desktop app'] },
+    })
+    expect(result.status).toBe('blocked')
+    expect(Array.isArray(result.events)).toBe(true)
+    expect(result.events.some((item: { kind?: string }) => item.kind === 'preflight')).toBe(true)
+  })
+
+  it('recognizes the real Desktop preload directory-picker bridge without inventing one', () => {
+    const real = evaluateNativeObservation({
+      selectors: { '.mrfw-trigger': true },
+      buttons: [],
+      bridge: { __DSH_DIRECTORY_PICKER__: ['pick'], dshDesktop: ['protocolVersion', 'fileActions'] },
+    })
+    expect(real).toMatchObject({
+      panelObserved: true,
+      directoryPicker: true,
+      bridgeExposed: true,
+      pickerBridgeGlobals: ['__DSH_DIRECTORY_PICKER__'],
+    })
+    const nestedSave = evaluateNativeObservation({
+      selectors: { '.mrfw-trigger': true },
+      buttons: [],
+      bridge: { dshDesktop: ['protocolVersion', 'fileActions', 'fileActions.save', 'fileActions.readClipboardImage'] },
+    })
+    expect(nestedSave).toMatchObject({ nativeSave: true, bridgeExposed: true })
+    const unrelated = evaluateNativeObservation({
+      selectors: { '.mrfw-trigger': true },
+      buttons: [],
+      bridge: { somethingElse: ['pick'] },
+    })
+    expect(unrelated.directoryPicker).toBe(false)
+    const emptyPicker = evaluateNativeObservation({
+      selectors: { '.mrfw-trigger': true },
+      buttons: [],
+      bridge: { __DSH_DIRECTORY_PICKER__: [] },
+    })
+    expect(emptyPicker.directoryPicker).toBe(false)
   })
 })
