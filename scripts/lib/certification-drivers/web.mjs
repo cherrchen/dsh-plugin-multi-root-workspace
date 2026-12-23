@@ -2705,6 +2705,9 @@ export async function runCase(contextInput) {
   const checks = []
   const policy = resolveResourcePolicy(env)
 
+  if (mode === 'enhanced') {
+    return blockedResult('Enhanced activation is not exposed by the real Web Host; only Native mode can be certified', events, caseId)
+  }
   if (!SUPPORTED_CASES.includes(caseId)) return blockedResult(`unsupported web case ${caseId}`, events, caseId)
   if (target.host !== HOST) return blockedResult(`target host ${JSON.stringify(target.host)} is not ${HOST}`, events, caseId)
   const platforms = casePlatforms(caseId)

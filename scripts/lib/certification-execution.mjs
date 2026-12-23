@@ -138,6 +138,7 @@ function parseArgs(args) {
     artifact: null,
     mode: null,
     version: null,
+    backend: null,
     help: false,
   }
   for (let index = 0; index < args.length; index += 1) {
@@ -155,6 +156,7 @@ function parseArgs(args) {
     else if (arg === '--artifact') options.artifact = next()
     else if (arg === '--mode') options.mode = next()
     else if (arg === '--version') options.version = next()
+    else if (arg === '--backend') options.backend = next()
     else if (arg === '--help') options.help = true
     else throw new Error(`unknown argument: ${arg}`)
   }
@@ -164,7 +166,7 @@ function parseArgs(args) {
 export { parseArgs as parseCertifyArgs }
 
 export function certifyUsage() {
-  return 'usage: node scripts/certify-host.mjs --target <id> [--all-required] [--json] [--preflight-only] [--case ID] [--artifact NAME] [--mode M] [--version V] [--help]'
+  return 'usage: node scripts/certify-host.mjs --target <id> [--all-required] [--json] [--preflight-only] [--case ID] [--artifact NAME] [--mode M] [--version V] [--backend B] [--help]'
 }
 
 /** Run a finite child command with bounded output and supervised teardown. */
@@ -880,6 +882,9 @@ export async function runCertifyHost(options = {}, overrides = {}) {
   if (options.mode !== null && options.mode !== undefined && !availableModes.includes(options.mode)) {
     preflightReasons.push(`mode ${options.mode} is not a required mode for target ${target.id}`)
   }
+  if (options.backend !== null && options.backend !== undefined && !availableBackends.includes(options.backend)) {
+    preflightReasons.push(`backend ${options.backend} is not a required backend for target ${target.id}`)
+  }
   if (options.artifact !== null && options.artifact !== undefined && !CERTIFICATION_ARTIFACTS.includes(options.artifact)) {
     preflightReasons.push(`unknown certification artifact ${JSON.stringify(options.artifact)}`)
   }
@@ -1043,6 +1048,7 @@ export async function runCertifyHost(options = {}, overrides = {}) {
   const supported = new Set(driver.SUPPORTED_CASES)
   const filterMode = options.mode === null || options.mode === undefined ? undefined : options.mode
   const filterVersion = options.version === null || options.version === undefined ? undefined : normalizeVersion(String(options.version))
+  const filterBackend = options.backend === null || options.backend === undefined ? undefined : options.backend
   const plan = []
   const unexecuted = []
   for (const slot of caseSlots) {
@@ -1063,6 +1069,7 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       for (const artifactName of selectedArtifacts) {
         if (!validatedArtifacts.has(artifactName)) continue
         for (const backend of availableBackends) {
+          if (filterBackend !== undefined && backend !== filterBackend) continue
           plan.push({
             caseId: slot.caseId,
             version: slot.version,

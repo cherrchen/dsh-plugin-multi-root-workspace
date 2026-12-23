@@ -2227,6 +2227,10 @@ export async function runCase(context = {}) {
     addEvent('tui-driver', 'preflight', 'context mode is declared by target', String(context.mode), 'blocked')
     return blockedResult(`mode ${JSON.stringify(context.mode)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity, events)
   }
+  if (context.mode === 'enhanced') {
+    addEvent('tui-driver', 'preflight', 'Enhanced activation is exposed by the real TUI Host', 'missing activation entry', 'blocked')
+    return blockedResult('Enhanced activation is not exposed by the real TUI Host; only Native mode can be certified', environment, identity, events)
+  }
   if (Array.isArray(target.backends) && context.backend !== undefined && !target.backends.includes(context.backend)) {
     addEvent('tui-driver', 'preflight', 'context backend is declared by target', String(context.backend), 'blocked')
     return blockedResult(`backend ${JSON.stringify(context.backend)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity, events)

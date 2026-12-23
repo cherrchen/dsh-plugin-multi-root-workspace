@@ -2593,6 +2593,7 @@ export async function runCase(contextInput) {
   }
   const validation = validateRunContext(context)
   if (validation.length > 0) return blockedResult(validation.join('; '), events, environment)
+  if (mode === 'enhanced') return blockedResult('Enhanced activation is not exposed by the real CLI Host; only Native mode can be certified', events, environment)
   const runtime = runtimeEntryFor(context)
   if (runtime === undefined) return blockedResult(`exact DSH CLI runtime for ${context.version} is unavailable`, events, environment)
   if (!existsSync(runtime.cli)) return blockedResult(`exact DSH CLI entry is missing: ${runtime.cli}`, events, environment)
