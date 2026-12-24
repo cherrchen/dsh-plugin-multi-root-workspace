@@ -2690,11 +2690,14 @@ async function waitForStable(session, { quietMs = 500, timeoutMs = 5000 } = {}) 
 
 async function sendTuiCommand(session, command, { waitMs = 2500 } = {}) {
   const beforeScreen = session.screen()
-  const beforeBytes = session.bytes
   session.write(command)
   await new Promise(resolveWait => setTimeout(resolveWait, 120))
+  const beforeEnterBytes = session.bytes
+  const beforeEnterScreen = session.screen()
   session.write('\r')
-  await session.waitFor(item => item.bytes > beforeBytes || item.exited, waitMs)
+  // Ignore the typed-command echo while waiting for the command response.
+  await session.waitFor(item => item.exited || item.bytes > beforeEnterBytes
+    || item.screen() !== beforeEnterScreen, waitMs)
   await waitForStable(session)
   let delta = screenDelta(beforeScreen, session.screen())
   if (delta === '' && !session.exited) {
