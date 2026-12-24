@@ -82,7 +82,15 @@ export function verifyTuiProvenance(raw, options = {}) {
   if (typeof digest !== 'string' || digest.length === 0) {
     reasons.push('SLSA attestation has no subject sha512')
   }
-  if (options.expectedIntegrity !== undefined && digest !== options.expectedIntegrity) {
+  let expectedHex = options.expectedIntegrity
+  if (typeof expectedHex === 'string' && expectedHex.startsWith('sha512-')) {
+    try {
+      expectedHex = Buffer.from(expectedHex.slice('sha512-'.length), 'base64').toString('hex')
+    } catch {
+      expectedHex = undefined
+    }
+  }
+  if (options.expectedIntegrity !== undefined && digest !== expectedHex) {
     reasons.push(`SLSA subject sha512 ${String(digest)} does not match measured TUI integrity`)
   }
   if (digest !== TUI_NPM_INTEGRITY_SHA512) {
