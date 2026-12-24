@@ -1600,6 +1600,10 @@ async function stopLaunch(launch, graceMs) {
     }
     if (processSurvivor(child.pid)) survivors.push(child.pid)
     if (survivors.length > 0) survivors = await waitForGone(survivors, Math.max(graceMs * 3, 2000))
+    if (process.platform === 'win32' && survivors.length > 0) {
+      for (const pid of survivors) await terminateOwned({ pid }, graceMs)
+      survivors = await waitForGone(survivors, Math.max(graceMs * 2, 1000))
+    }
   }
   return { rendererClosed, processExited: exited, survivors, termination }
 }
@@ -3124,6 +3128,10 @@ export async function runCase(context = {}) {
     // Electron renderer/GPU/crashpad helpers are not a Desktop backend; keep
     // detecting a new backend process while ignoring focus-induced helpers.
     for (const pid of newCandidates) {
+      if (!processSurvivor(pid)) {
+        descendantsAfter = descendantsAfter.filter(item => item !== pid)
+        continue
+      }
       const command = await observeProcessCommand(pid)
       if (typeof command === 'string' && /(?:^|\s)--type=(?:renderer|gpu-process|utility|crashpad-handler)\b/u.test(command)) {
         descendantsAfter = descendantsAfter.filter(item => item !== pid)
