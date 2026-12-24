@@ -315,7 +315,6 @@ jobs:
       TERM: dumb
       DSH_CI_VERSION_LANE_CONCURRENCY: '1'
       DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
-      S66_RUNNER: ${{ runner.environment }}
       DSH_CERT_TUI_SHA256: f289a94805d4e233c64ff5faa3be3dc2f3652581bf73f0f906182ec3a7449ba3
       DSH_CERT_TUI_NON_DSH_BACKEND: codex
     steps:
@@ -477,6 +476,8 @@ jobs:
           fi
       - name: Collect native certification matrix
         if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
+        env:
+          S66_RUNNER: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail
