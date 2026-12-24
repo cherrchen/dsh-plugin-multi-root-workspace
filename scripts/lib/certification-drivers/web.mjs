@@ -2989,6 +2989,9 @@ export async function runCase(contextInput) {
   const isolation = isolatedHomeReason(context)
   if (isolation !== undefined) return blockedResult(isolation, events, caseId)
   if (!context.scratchRoot) return blockedResult('isolated scratch root is missing', events, caseId)
+  if (process.platform === 'win32') {
+    try { context.scratchRoot = realpathSync.native(context.scratchRoot) } catch { /* keep the resolved spelling */ }
+  }
 
   const runtimeEntry = runtimeEntryFor(context)
   if (runtimeEntry === undefined) return blockedResult(`exact DSH CLI runtime for ${context.version} is unavailable`, events, caseId)

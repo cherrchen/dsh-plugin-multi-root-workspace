@@ -109,7 +109,7 @@ describe('certification records', () => {
   it('recomputes cross-platform coverage and rejects changed archives and unsupported claims', () => {
     const root = mkdtempSync(join(tmpdir(), 'shards-'))
     const dirs = new Map<string, string>()
-    const plan = buildCertificationRequirements()
+    const plan = buildCertificationRequirements(undefined, { profile: 'full' })
     const digest = (text: string) => createHash('sha256').update(text).digest('hex')
     const row = input()
     const packages = [row.artifact.name, 'dsh-plugin-multi-root-workspace' as const].map((name, i) => ({
@@ -149,20 +149,20 @@ describe('certification records', () => {
           verdicts: assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) }),
         })
       }
-      expect(aggregateSealedEvidence(dirs, COMMIT, TREE)).toMatchObject({ records: 12, certified: 0, targets: 19, covered: 18 })
+      expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toMatchObject({ records: 12, certified: 0, targets: 19, covered: 18 })
       const lane = join(root, 'linux', 'certification-lanes.json')
       const original = readFileSync(lane)
       writeFileSync(lane, JSON.stringify({ results: [] }))
-      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('missing sealed Registry lane')
+      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toThrow('missing sealed Registry lane')
       writeFileSync(lane, original)
       writeFileSync(archive, '[]\n')
-      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('archive sha256 mismatch')
+      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toThrow('archive sha256 mismatch')
       writeFileSync(archive, '{}\n')
       const file = join(root, 'linux', 'certification-check.json')
       const forged = JSON.parse(readFileSync(file, 'utf8'))
       forged.verdicts[0].certified = true
       writeFileSync(file, JSON.stringify(forged))
-      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE)).toThrow('Invalid shard verdict')
+      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toThrow('Invalid shard verdict')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 

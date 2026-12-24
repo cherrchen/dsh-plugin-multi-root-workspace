@@ -1583,16 +1583,23 @@ async function stopLaunch(launch, graceMs) {
     exited = await waitForExit(child, graceMs * 2)
   }
   const termination = exited ? { ok: true, survivors: [] } : await terminateOwned(child, graceMs)
+  if (!exited) {
+    // `taskkill` on Windows returns after the kill request; wait for the exit
+    // event (or for the PID to disappear) before reporting processExited.
+    exited = await waitForExit(child, Math.max(graceMs * 3, 3000))
+    if (!exited && child.pid !== undefined && !processSurvivor(child.pid)) exited = true
+  }
   if (!exited && process.platform !== 'win32' && child.pid !== undefined) {
     try { process.kill(child.pid, 'SIGKILL') } catch { /* already gone */ }
     exited = await waitForExit(child, graceMs)
   }
-  const survivors = []
+  let survivors = []
   if (child.pid !== undefined) {
     for (const pid of backendPids(await ownedDescendants(child.pid).catch(() => []), child.pid)) {
       if (processSurvivor(pid)) survivors.push(pid)
     }
     if (processSurvivor(child.pid)) survivors.push(child.pid)
+    if (survivors.length > 0) survivors = await waitForGone(survivors, Math.max(graceMs * 3, 2000))
   }
   return { rendererClosed, processExited: exited, survivors, termination }
 }
@@ -2224,13 +2231,13 @@ async function probeWindowsAcl(options) {
   const negative = join(deniedDir, 'denied.txt')
   writeFileSync(negative, 'original')
   const principal = '*S-1-1-0'
-  const applied = await captureCommand(icacls, [deniedDir, '/deny', `${principal}:(OI)(CI)(W)`], { env, timeoutMs: 15_000 })
+  const applied = await captureCommand(icacls, [negative, '/deny', `${principal}:(W)`], { env, timeoutMs: 15_000 })
   if (applied.code !== 0) return unavailableProbe(`icacls could not apply the deny ACE: ${redactOutput(applied.stderr || applied.stdout)}`, 'windows-acl')
   let result
   try {
     result = await captureCommand(process.execPath, ['-e', probeScript(positive, negative)], { env, timeoutMs: 20_000 })
   } finally {
-    await captureCommand(icacls, [deniedDir, '/remove:d', principal], { env, timeoutMs: 15_000 }).catch(() => undefined)
+    await captureCommand(icacls, [negative, '/remove:d', principal], { env, timeoutMs: 15_000 }).catch(() => undefined)
   }
   const parsed = parseProbeJson(result.stdout)
   if (parsed === undefined) return unavailableProbe(`Windows ACL probe produced no result: ${redactOutput(result.stderr || result.stdout)}`, 'windows-acl')
@@ -2272,13 +2279,16 @@ public static class JobProbe {
   [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
   [DllImport("kernel32.dll")] public static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
   [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+  public static bool SetKillOnClose(IntPtr job) {
+    var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+    info.BasicLimitInformation.LimitFlags = 0x2000;
+    return SetInformationJobObject(job, 9, ref info, (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)));
+  }
 }
 "@
 $job = [JobProbe]::CreateJobObject([IntPtr]::Zero, $null)
 if ($job -eq [IntPtr]::Zero) { throw 'CreateJobObject failed' }
-$info = New-Object JobProbe+JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-$info.BasicLimitInformation.LimitFlags = 0x2000
-if (-not [JobProbe]::SetInformationJobObject($job, 9, [ref]$info, [uint32][System.Runtime.InteropServices.Marshal]::SizeOf($info))) { throw 'SetInformationJobObject failed' }
+if (-not [JobProbe]::SetKillOnClose($job)) { throw 'SetInformationJobObject failed' }
 $child = Start-Process -FilePath '${process.execPath.replaceAll("'", "''")}' -ArgumentList '-e','setInterval(()=>{},1000)' -PassThru -WindowStyle Hidden
 try {
   $handle = [System.Diagnostics.Process]::GetProcessById($child.Id).Handle
@@ -2287,8 +2297,7 @@ try {
   if (-not [JobProbe]::IsProcessInJob($handle, $job, [ref]$inJob) -or -not $inJob) { throw 'IsProcessInJob false' }
   Set-Content -Path '${marker.replaceAll("'", "''")}' -Value 'assigned'
   [void][JobProbe]::CloseHandle($job)
-  Start-Sleep -Milliseconds 800
-  if (-not $child.HasExited) { $child.Kill(); throw 'job close did not terminate child' }
+  if (-not $child.WaitForExit(3000)) { $child.Kill(); throw 'job close did not terminate child' }
   exit 0
 } catch {
   try { if (-not $child.HasExited) { $child.Kill() } } catch {}
@@ -3022,7 +3031,9 @@ export async function runCase(context = {}) {
       native.panelObserved ? 'pass' : 'fail',
     ))
 
-    const processRows = launch.child.pid === undefined ? [] : await settleProcessTree(launch.child.pid)
+    const processRows = launch.child.pid === undefined
+      ? []
+      : await settleProcessTree(launch.child.pid, { quietMs: 2000, maxMs: 15_000 })
     const profileUnderScratch = existsSync(join(dshHome, 'profiles', profile))
     const processEnv = await observeProcessEnvironment(launch.child.pid)
     const envIsolated = processEnv.readable
@@ -3094,9 +3105,31 @@ export async function runCase(context = {}) {
     } else {
       addEvent('dsh-electron-main', 'single-instance', 'second launch exits without creating a second backend', `exit ${secondChild.exitCode ?? secondChild.signalCode ?? 0}`, 'pass', secondOutput.text)
     }
-    const rowsAfter = launch.child.pid === undefined ? [] : await ownedDescendants(launch.child.pid).catch(() => [])
-    const descendantsAfter = backendPids(rowsAfter, launch.child.pid ?? 0)
-    const portsAfter = await listListeningPorts(launch, [...descendantsBefore, ...descendantsAfter], secondChild.pid)
+    let rowsAfter = launch.child.pid === undefined ? [] : await ownedDescendants(launch.child.pid).catch(() => [])
+    let descendantsAfter = backendPids(rowsAfter, launch.child.pid ?? 0)
+    let newCandidates = descendantsAfter.filter(pid => !descendantsBefore.includes(pid))
+    if (newCandidates.length > 0) {
+      // A second launch or a late Electron helper may briefly create children
+      // in the first app's tree; persistent additional processes still fail.
+      const remaining = await waitForGone(newCandidates, Math.max(4000, policy.cleanupGraceMs * 4))
+      if (remaining.length === 0) {
+        rowsAfter = launch.child.pid === undefined
+          ? []
+          : await settleProcessTree(launch.child.pid, { quietMs: 250, maxMs: 3000 })
+        descendantsAfter = backendPids(rowsAfter, launch.child.pid ?? 0)
+        newCandidates = descendantsAfter.filter(pid => !descendantsBefore.includes(pid))
+      }
+    }
+    const observedDescendantsAfter = [...descendantsAfter]
+    // Electron renderer/GPU/crashpad helpers are not a Desktop backend; keep
+    // detecting a new backend process while ignoring focus-induced helpers.
+    for (const pid of newCandidates) {
+      const command = await observeProcessCommand(pid)
+      if (typeof command === 'string' && /(?:^|\s)--type=(?:renderer|gpu-process|utility|crashpad-handler)\b/u.test(command)) {
+        descendantsAfter = descendantsAfter.filter(item => item !== pid)
+      }
+    }
+    const portsAfter = await listListeningPorts(launch, [...descendantsBefore, ...observedDescendantsAfter], secondChild.pid)
     const profileAfter = profileDigest(dshHome, profile)
     const firstAlive = launch.child.exitCode === null && launch.child.signalCode === null
     const single = evaluateSingleInstance({

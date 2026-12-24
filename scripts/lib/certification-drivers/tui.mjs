@@ -2709,17 +2709,19 @@ async function requestTuiExit(session, timeoutMs) {
   const exited = item => item.exited || item.exitStatus !== undefined
   if (exited(session)) return false
   session.write('/exit')
-  await new Promise(resolveWait => setTimeout(resolveWait, 120))
-  const offset = session.transcript.length
-  session.write('\r')
+  // Let the TUI finish rendering the command before submitting it; ConPTY can
+  // otherwise consume the carriage return while the command menu is opening.
+  await waitForStable(session, { quietMs: 250, timeoutMs: Math.min(timeoutMs, 3000) })
   const deadline = Date.now() + timeoutMs
-  if (process.platform === 'win32') {
+  for (let attempt = 0; attempt < 4 && !exited(session) && Date.now() < deadline; attempt += 1) {
+    const offset = session.transcript.length
+    session.write('\r')
+    await session.waitFor(item => exited(item)
+      || item.transcript.slice(offset).includes('\x1b[?1049l'), Math.min(3000, Math.max(0, deadline - Date.now())))
+    if (exited(session)) break
     // ConPTY can leave a cooked console read pending after the application
-    // restores the normal screen. Only finish the line after leaving the UI.
-    await session.waitFor(item => exited(item) || item.transcript.slice(offset).includes('\x1b[?1049l'), timeoutMs)
-    if (!exited(session) && session.transcript.slice(offset).includes('\x1b[?1049l')) {
-      if (!await session.waitFor(exited, 750)) session.write('\r')
-    }
+    // restores the normal screen; finish the line once it has left the UI.
+    await waitForStable(session, { quietMs: 200, timeoutMs: Math.min(1500, Math.max(0, deadline - Date.now())) })
   }
   return session.waitFor(exited, Math.max(0, deadline - Date.now()))
 }
@@ -2932,12 +2934,15 @@ export async function runCase(context = {}) {
     addEvent('tui-driver', 'artifact', 'packed plugin artifact carries its sealed sha256', 'missing', 'blocked')
     return blockedResult('packed plugin artifact has no sealed sha256', environment, identity, events)
   }
-  const scratchBase = context.scratchRoot !== undefined
+  let scratchBase = context.scratchRoot !== undefined
     ? resolve(context.scratchRoot)
     : resolve(tmpdir(), `dsh-cert-tui-${process.pid}-${Date.now()}`)
   const ownsScratch = context.scratchRoot === undefined
   const createdPaths = []
   mkdirSync(scratchBase, { recursive: true })
+  if (process.platform === 'win32') {
+    try { scratchBase = realpathSync.native(scratchBase) } catch { /* keep the resolved spelling */ }
+  }
   if (ownsScratch) createdPaths.push(scratchBase)
   const userHome = join(scratchBase, 'user-home')
   const dshHome = context.home !== undefined && isWithin(scratchBase, context.home)
@@ -2968,9 +2973,9 @@ export async function runCase(context = {}) {
   const secondary = join(scratchBase, 'fixture-secondary')
   mkdirSync(join(secondary, '.git'), { recursive: true })
   if (!ownsScratch) createdPaths.push(secondary)
-  const canonicalPrimary = realpathSync(primary)
-  const canonicalAdditional = realpathSync(additional)
-  const canonicalSecondary = realpathSync(secondary)
+  const canonicalPrimary = process.platform === 'win32' ? realpathSync.native(primary) : realpathSync(primary)
+  const canonicalAdditional = process.platform === 'win32' ? realpathSync.native(additional) : realpathSync(additional)
+  const canonicalSecondary = process.platform === 'win32' ? realpathSync.native(secondary) : realpathSync(secondary)
   const isolatedDshBin = join(scratchBase, 'bin')
   mkdirSync(isolatedDshBin, { recursive: true })
   if (!ownsScratch) createdPaths.push(isolatedDshBin)
