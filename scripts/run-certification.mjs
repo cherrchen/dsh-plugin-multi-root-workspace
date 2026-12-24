@@ -508,6 +508,15 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
           results.push({ targetId: target.id, laneId: lane.id, status: 'NOT_RUN', reasons: ['Outside refactor DSH baseline'] })
           continue
         }
+        if (options.branchPlan && refactorLane() && target && target.host !== 'cli') {
+          results.push({
+            targetId: target.id,
+            laneId: lane.id,
+            status: 'NOT_RUN',
+            reasons: ['Covered by the native certification matrix in this shard'],
+          })
+          continue
+        }
         const selected = options.branchPlan && process.env.S66_RC5 && target?.dshVersion === 'dsh-' + REFACTOR_DSH
           ? { ...lane, env: { ...lane.env, DSH_CERT_DSH_CLI: process.env.S66_RC5 } }
           : lane

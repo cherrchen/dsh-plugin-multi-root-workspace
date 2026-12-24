@@ -714,7 +714,9 @@ describe('certification lane execution', () => {
       expect(scoped.report.results).toHaveLength(19)
       for (const target of targets) {
         const row = scoped.report.results.find((r: { targetId: string }) => r.targetId === target.id)
-        const planned = target.host === 'tui' || target.dshVersion === 'dsh-0.2.2-rc.5'
+        // Non-CLI targets are covered by the native certification matrix in
+        // the same shard; only CLI lanes run here.
+        const planned = target.host === 'cli' && target.dshVersion === 'dsh-0.2.2-rc.5'
         if (process.platform === 'win32' && target.id === 'CT-cli-win32-rc5') {
           // Both fixture commands returned PASS without any sealed executions.
           expect(row.commands).toMatchObject([{ name: SCOPED, status: 'PASS' }, { name: ALIAS, status: 'PASS' }])
