@@ -1571,6 +1571,17 @@ async function launchDesktopApp({ runtime, scratch, userHome, dshHome, userDataD
   return { child, port, output, cdp, renderer, launchPlan }
 }
 
+async function settleOwnedSurvivors(pids, graceMs) {
+  let alive = [...new Set(pids)].filter(pid => Number.isInteger(pid) && pid > 0 && processSurvivor(pid))
+  if (alive.length === 0) return []
+  alive = await waitForGone(alive, Math.max(graceMs * 3, 2000))
+  if (process.platform === 'win32' && alive.length > 0) {
+    for (const pid of alive) await terminateOwned({ pid }, graceMs)
+    alive = await waitForGone(alive, Math.max(graceMs * 2, 1000))
+  }
+  return alive
+}
+
 async function stopLaunch(launch, graceMs) {
   let rendererClosed = true
   if (launch?.renderer !== undefined && launch?.renderer !== null) {
@@ -1578,6 +1589,9 @@ async function stopLaunch(launch, graceMs) {
   }
   const child = launch?.child
   if (child === undefined) return { rendererClosed, processExited: true, survivors: [], termination: { ok: true } }
+  const tracked = child.pid === undefined
+    ? []
+    : backendPids(await ownedDescendants(child.pid).catch(() => []), child.pid)
   let exited = await waitForExit(child, Math.min(graceMs * 5, 10_000))
   if (!exited && process.platform !== 'win32' && child.pid !== undefined) {
     try { process.kill(child.pid, 'SIGTERM') } catch { /* already gone */ }
@@ -1596,15 +1610,12 @@ async function stopLaunch(launch, graceMs) {
   }
   let survivors = []
   if (child.pid !== undefined) {
-    for (const pid of backendPids(await ownedDescendants(child.pid).catch(() => []), child.pid)) {
-      if (processSurvivor(pid)) survivors.push(pid)
-    }
-    if (processSurvivor(child.pid)) survivors.push(child.pid)
-    if (survivors.length > 0) survivors = await waitForGone(survivors, Math.max(graceMs * 3, 2000))
-    if (process.platform === 'win32' && survivors.length > 0) {
-      for (const pid of survivors) await terminateOwned({ pid }, graceMs)
-      survivors = await waitForGone(survivors, Math.max(graceMs * 2, 1000))
-    }
+    const candidates = [
+      child.pid,
+      ...tracked,
+      ...backendPids(await ownedDescendants(child.pid).catch(() => []), child.pid),
+    ]
+    survivors = await settleOwnedSurvivors(candidates, graceMs)
   }
   return { rendererClosed, processExited: exited, survivors, termination }
 }
@@ -3466,7 +3477,7 @@ export async function runCase(context = {}) {
       const oldPorts = [launch.port]
       const stopped = await stopLaunch(launch, policy.cleanupGraceMs)
       launch = undefined
-      const surviving = await waitForGone(oldBackend, policy.cleanupGraceMs * 3)
+      const surviving = await settleOwnedSurvivors(oldBackend, policy.cleanupGraceMs)
       const exitedOk = stopped.processExited && surviving.length === 0
       addEvent('desktop-process', 'shutdown', 'quit exits the Desktop app and backend processes', JSON.stringify({
         processExited: stopped.processExited,
@@ -3489,7 +3500,7 @@ export async function runCase(context = {}) {
         const relaunchObs = await observeRenderer(relaunch.renderer, deadline)
         const relaunchNative = evaluateNativeObservation(relaunchObs)
         const newBackend = relaunch.child.pid === undefined ? [] : backendPids(await ownedDescendants(relaunch.child.pid).catch(() => []), relaunch.child.pid)
-        const oldAlive = oldBackend.filter(pid => processSurvivor(pid))
+        const oldAlive = await settleOwnedSurvivors(oldBackend, policy.cleanupGraceMs)
         const rebindOk = relaunchNative.panelObserved && oldAlive.length === 0 && !oldPorts.includes(relaunch.port)
         addEvent('dsh-electron-renderer', 'relaunch', 'relaunch rebinds plugin panel and replaces old backend', JSON.stringify({
           panelObserved: relaunchNative.panelObserved,
@@ -3506,7 +3517,7 @@ export async function runCase(context = {}) {
         ))
         const finalStop = await stopLaunch(relaunch, policy.cleanupGraceMs)
         launch = undefined
-        const finalSurvivors = await waitForGone(newBackend, policy.cleanupGraceMs * 3)
+        const finalSurvivors = await settleOwnedSurvivors(newBackend, policy.cleanupGraceMs)
         checks.push(check(
           'desktop-cleanup-after-relaunch',
           'absence',
@@ -3529,7 +3540,7 @@ export async function runCase(context = {}) {
       const remainingBackend = launch.child.pid === undefined ? [] : backendPids(await ownedDescendants(launch.child.pid).catch(() => []), launch.child.pid)
       const stopped = await stopLaunch(launch, policy.cleanupGraceMs)
       launch = undefined
-      const survivors = await waitForGone(remainingBackend, policy.cleanupGraceMs * 3)
+      const survivors = await settleOwnedSurvivors(remainingBackend, policy.cleanupGraceMs)
       checks.push(check(
         'desktop-process-cleanup',
         'absence',

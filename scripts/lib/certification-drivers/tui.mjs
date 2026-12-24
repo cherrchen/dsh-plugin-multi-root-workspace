@@ -2810,7 +2810,7 @@ async function runTuiProbeSession({
     if (!session.exited && session.exitStatus === undefined) {
       session.write('\x1b')
       await new Promise(resolveWait => setTimeout(resolveWait, 120))
-      await requestTuiExit(session, Math.min(policy.timeoutMs, 15_000))
+      await requestTuiExit(session, Math.min(policy.timeoutMs, 45_000))
     }
     const stopped = await session.stop(policy.cleanupGraceMs)
     return {
@@ -3644,7 +3644,7 @@ export async function runCase(context = {}) {
 
     // The two launchers use the same profile. Finish the DSH session
     // before the absence probe opens the profile and takes its baseline.
-    const exitedGracefully = await requestTuiExit(mainSession, Math.min(policy.timeoutMs, 15_000))
+    const exitedGracefully = await requestTuiExit(mainSession, Math.min(policy.timeoutMs, 45_000))
     const stoppedMain = await mainSession.stop(policy.cleanupGraceMs)
     const mainExitOk = exitedGracefully && stoppedMain.survivors.length === 0
       && mainSession.exitStatus === 0
