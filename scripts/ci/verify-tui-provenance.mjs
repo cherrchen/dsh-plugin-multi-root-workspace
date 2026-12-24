@@ -11,9 +11,9 @@
  * non-zero and never produces a verified provenance file.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { captureCommand } from '../lib/dsh-runtime.mjs'
 import {
@@ -38,18 +38,37 @@ function parseArgs(argv) {
   return options
 }
 
-async function run(command, args, cwd, timeoutMs = 180_000) {
+function resolveNpmInvocation() {
+  if (process.platform !== 'win32') return { command: 'npm', prefix: [] }
+  const nodeDir = dirname(process.execPath)
+  const candidates = [
+    join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    join(nodeDir, '..', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ]
+  const cli = candidates.find(candidate => existsSync(candidate))
+  return cli === undefined ? { command: 'npm.cmd', prefix: [] } : { command: process.execPath, prefix: [cli] }
+}
+
+async function run(invocation, args, cwd, timeoutMs = 180_000) {
   const env = { ...process.env, npm_config_audit: 'false', npm_config_fund: 'false', npm_config_update_notifier: 'false' }
   try {
-    const result = await captureCommand(command, args, { cwd, env, timeoutMs })
+    const result = await captureCommand(invocation.command, [...invocation.prefix, ...args], { cwd, env, timeoutMs })
     return { status: result.code, stdout: result.stdout, stderr: result.stderr }
   } catch (error) {
     return { status: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error), error }
   }
 }
 
+function boundedErrorOutput(text) {
+  const value = String(text ?? '').trim()
+  if (value.length <= 800) return value
+  return `${value.slice(0, 400)} … ${value.slice(-400)}`
+}
+
 export async function verifyTuiProvenanceWithNpm(options = {}) {
-  const npm = options.npm ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm')
+  const npm = typeof options.npm === 'string'
+    ? { command: options.npm, prefix: [] }
+    : options.npm ?? resolveNpmInvocation()
   const root = mkdtempSync(join(tmpdir(), 'dsh-tui-provenance-'))
   try {
     writeFileSync(join(root, 'package.json'), `${JSON.stringify({
@@ -59,11 +78,11 @@ export async function verifyTuiProvenanceWithNpm(options = {}) {
     }, null, 2)}\n`)
     const install = await run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=optional'], root)
     if (install.error !== undefined || install.status !== 0) {
-      return { ok: false, reasons: [`npm install failed: ${install.error?.message ?? install.stderr.trim().slice(-400)}`] }
+      return { ok: false, reasons: [`npm install failed: ${install.error?.message ?? boundedErrorOutput(install.stderr)}`] }
     }
     const audit = await run(npm, ['audit', 'signatures', '--omit=optional', '--json', '--include-attestations'], root)
     if (audit.error !== undefined || audit.status !== 0) {
-      return { ok: false, reasons: [`npm audit signatures failed: ${audit.error?.message ?? `${audit.stderr.trim().slice(-400)} ${audit.stdout.trim().slice(-400)}`}`] }
+      return { ok: false, reasons: [`npm audit signatures failed: ${audit.error?.message ?? `${boundedErrorOutput(audit.stderr)} ${boundedErrorOutput(audit.stdout)}`}`] }
     }
     let parsed
     try { parsed = JSON.parse(audit.stdout) } catch (error) {
@@ -81,7 +100,7 @@ export async function verifyTuiProvenanceWithNpm(options = {}) {
     }
     return { ok: true, reasons: [], provenance: verification.provenance, output: compact }
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    try { rmSync(root, { recursive: true, force: true }) } catch { /* best-effort temporary cleanup */ }
   }
 }
 

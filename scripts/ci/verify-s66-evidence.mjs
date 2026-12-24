@@ -6,13 +6,18 @@
  * explicit S6-6 stage exit, passing dual-artifact checks, provenance and
  * isolation evidence, artifact-parity and packed-dual reports, and an honest
  * capability/certification report. A report that claims certification without
- * all 19 exact targets is rejected.
+ * all exact profile targets is rejected; aggregate verification recomputes
+ * coverage, capability gates, and formal certification from the merged sealed
+ * records across the three shards.
  */
 
 import { assessCertificationCoverage } from '../../packages/distribution/src/internal/certification.ts'
 import { REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
 import { resolveCertificationProfile, targetsForProfile } from '../lib/certification-profile.mjs'
+import { loadCapabilityInputs, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
+import { buildCatalog, runSixGates } from '../lib/capability-catalog.mjs'
+import { readSupportVersions } from '../lib/acceptance-matrix.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
@@ -1414,11 +1419,92 @@ export function aggregateSealedEvidence(directories, sha, tree, options = {}) {
   }
   const verdicts = assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest })
   if (verdicts.some(v => v.status === 'FAIL')) throw new Error('Conflicting cross-platform certification evidence')
+  const certifiedTargets = verdicts.filter(v => v.certified === true && v.status === 'PASS').length
+  const allCertified = verdicts.length > 0 && certifiedTargets === verdicts.length
+  let capabilitySummary = { ok: false, counts: null, verdicts: null, gates: {}, unverifiedSourceSupported: 0, errors: [] }
+  try {
+    const inputs = loadCapabilityInputs(root, {
+      records,
+      identity: { testedCommit: sha, testedTree: tree, dirty: false },
+      manifest: artifactManifest,
+      targets: plan.targets,
+      supportVersions: readSupportVersions(root).local,
+    })
+    const certifiedEvidenceIds = allCertified ? new Set(inputs.evidence.map(item => item.id)) : new Set()
+    const catalog = buildCatalog({
+      contexts: inputs.contexts,
+      evidence: inputs.evidence,
+      certifiedEvidenceIds,
+    })
+    const surfaces = readCapabilitySurfaces(root)
+    const gates = runSixGates({
+      catalog,
+      targets: plan.targets,
+      root,
+      docs: surfaces.docs,
+      ui: surfaces.ui,
+      knownUnsupported: surfaces.knownUnsupported,
+      expectedReports: inputs.expectedReports,
+      certificationRecords: inputs.records,
+      requireCertificationLinks: true,
+    })
+    const unverifiedContextIds = new Set(inputs.contexts.filter(context => context.source === 'SOURCE_MAPPING_UNVERIFIED').map(context => context.id))
+    let unverifiedSourceSupported = 0
+    for (const [contextId, compiled] of Object.entries(gates.compiled ?? {})) {
+      if (!unverifiedContextIds.has(contextId)) continue
+      for (const verdict of Object.values(compiled ?? {})) {
+        if (verdict?.status === 'SUPPORTED' || verdict?.status === 'CONDITIONAL') unverifiedSourceSupported += 1
+      }
+    }
+    const gateSummary = Object.fromEntries(Object.entries(gates.gates ?? {}).map(([name, gate]) => [
+      name,
+      { ok: gate.ok === true, code: gate.code, issues: Array.isArray(gate.issues) ? gate.issues.slice(0, 12) : [] },
+    ]))
+    capabilitySummary = {
+      ok: gates.ok === true && inputs.errors.length === 0 && unverifiedSourceSupported === 0,
+      counts: gates.counts ?? null,
+      verdicts: gates.verdicts ?? null,
+      gates: gateSummary,
+      unverifiedSourceSupported,
+      errors: inputs.errors,
+      contexts: inputs.contexts.length,
+      evidence: inputs.evidence.length,
+      links: inputs.links.length,
+    }
+  } catch (error) {
+    capabilitySummary = {
+      ...capabilitySummary,
+      errors: [`aggregate capability computation failed: ${error instanceof Error ? error.message : String(error)}`],
+    }
+  }
+  const formalErrors = []
+  if (!allCertified) formalErrors.push(`certified target count ${certifiedTargets}/${verdicts.length} is incomplete`)
+  if (capabilitySummary.ok !== true) {
+    const failedGates = Object.entries(capabilitySummary.gates ?? {})
+      .filter(([, gate]) => gate?.ok !== true)
+      .map(([name, gate]) => `${name}: ${(gate.issues ?? []).map(issue => issue.reason).slice(0, 3).join('; ') || gate.code || 'failed'}`)
+    const inputErrors = Array.isArray(capabilitySummary.errors) && capabilitySummary.errors.length > 0
+      ? capabilitySummary.errors.slice(0, 3).join('; ')
+      : ''
+    formalErrors.push(`aggregate capability gates are not all green${failedGates.length > 0 ? ` (${failedGates.join(' | ')})` : ''}${inputErrors === '' ? '' : ` (${inputErrors})`}`)
+  }
+  const formal = {
+    ok: formalErrors.length === 0,
+    certified: certifiedTargets,
+    targets: verdicts.length,
+    requirements: plan.requirements.length,
+    covered: verdicts.reduce((n, v) => n + v.covered, 0),
+    capability: capabilitySummary.ok === true,
+    supported: capabilitySummary.counts?.SUPPORTED ?? 0,
+    errors: formalErrors,
+  }
   return {
     schema: 1, sha, tree, shards, records: records.length, targets: verdicts.length,
-    certified: verdicts.filter(v => v.certified).length,
-    covered: verdicts.reduce((n, v) => n + v.covered, 0),
+    certified: certifiedTargets,
+    covered: formal.covered,
     requirements: plan.requirements.length, verdicts,
+    capability: capabilitySummary,
+    formal,
   }
 }
 
@@ -1489,11 +1575,16 @@ export function verifyS66Evidence(directory, options = {}) {
       }
     }
   }
+  let aggregateSummary
   if (!errors.length && options.aggregate) {
-    const summary = aggregateSealedEvidence(seen, sha, tree, { profile: targetContext.profile.id })
-    writeFileSync(options.aggregate, JSON.stringify(summary, null, 2) + '\n')
+    aggregateSummary = aggregateSealedEvidence(seen, sha, tree, { profile: targetContext.profile.id })
+    writeFileSync(options.aggregate, JSON.stringify(aggregateSummary, null, 2) + '\n')
+    if (options.requireCertified && aggregateSummary.formal?.ok !== true) {
+      const detail = Array.isArray(aggregateSummary.formal?.errors) ? aggregateSummary.formal.errors.join('; ') : 'aggregate formal certification failed'
+      errors.push(`aggregate formal certification is not complete: ${detail}`)
+    }
   }
-  return { schema: 1, sha, tree, platforms: [...seen.keys()].sort(), results, errors, ok: errors.length === 0 }
+  return { schema: 1, sha, tree, platforms: [...seen.keys()].sort(), results, errors, ok: errors.length === 0, ...(aggregateSummary === undefined ? {} : { aggregate: aggregateSummary }) }
 }
 
 function currentTree(sha) {
@@ -1519,6 +1610,7 @@ function main(args) {
   let directory
   let aggregate
   let profile
+  let requireCertified = false
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === '--aggregate') {
@@ -1529,6 +1621,8 @@ function main(args) {
       const value = args[++index]
       if (!value) throw new Error('--profile requires a profile id')
       profile = value
+    } else if (arg === '--require-certified') {
+      requireCertified = true
     } else if (arg.startsWith('--')) {
       throw new Error(`unknown argument: ${arg}`)
     } else if (directory === undefined) {
@@ -1537,10 +1631,11 @@ function main(args) {
       throw new Error(`unexpected argument: ${arg}`)
     }
   }
-  if (!directory) throw new Error('usage: node scripts/ci/verify-s66-evidence.mjs [--write-meta <dir> <platform>] [<evidence-dir>] [--aggregate <file>] [--profile <id>]')
+  if (!directory) throw new Error('usage: node scripts/ci/verify-s66-evidence.mjs [--write-meta <dir> <platform>] [<evidence-dir>] [--aggregate <file>] [--profile <id>] [--require-certified]')
   const result = verifyS66Evidence(directory, {
     ...(aggregate === undefined ? {} : { aggregate }),
     ...(profile === undefined ? {} : { profile }),
+    requireCertified,
   })
   console.log(JSON.stringify(result, null, 2))
   if (!result.ok) {

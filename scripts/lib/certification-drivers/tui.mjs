@@ -2754,7 +2754,7 @@ async function waitForStable(session, { quietMs = 500, timeoutMs = 5000 } = {}) 
   }
 }
 
-async function sendTuiCommand(session, command, { waitMs = 2500 } = {}) {
+async function sendTuiCommand(session, command, { waitMs = 2500, quietMs = 500, expectError = false } = {}) {
   const beforeScreen = session.screen()
   session.write(command)
   await new Promise(resolveWait => setTimeout(resolveWait, 120))
@@ -2764,12 +2764,21 @@ async function sendTuiCommand(session, command, { waitMs = 2500 } = {}) {
   // Ignore the typed-command echo while waiting for the command response.
   await session.waitFor(item => item.exited || item.bytes > beforeEnterBytes
     || item.screen() !== beforeEnterScreen, waitMs)
-  await waitForStable(session)
+  await waitForStable(session, { quietMs })
   let delta = screenDelta(beforeScreen, session.screen())
   if (delta === '' && !session.exited) {
     await session.waitFor(item => item.exited || item.screen() !== beforeScreen, waitMs)
-    await waitForStable(session)
+    await waitForStable(session, { quietMs })
     delta = screenDelta(beforeScreen, session.screen())
+  }
+  if (expectError && !session.exited && evaluateCommandResponse(delta, { latest: true }).errorCode === undefined) {
+    const deadline = Date.now() + 8000
+    while (Date.now() < deadline && !session.exited) {
+      await new Promise(resolveWait => setTimeout(resolveWait, 150))
+      const current = screenDelta(beforeScreen, session.screen())
+      if (current !== '') delta = current
+      if (evaluateCommandResponse(delta, { latest: true }).errorCode !== undefined) break
+    }
   }
   return delta
 }
@@ -3414,7 +3423,7 @@ export async function runCase(context = {}) {
       error: addClass.hasError,
     }), addObserved ? 'pass' : 'not-run', addClass.redactedSample)
 
-    const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute')
+    const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute', { waitMs: 6000, quietMs: 800, expectError: true })
     const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const invalidResponse = evaluateCommandResponse(invalidOutput, { latest: true })
     const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
@@ -3504,11 +3513,11 @@ export async function runCase(context = {}) {
     }), dialogObserved ? 'pass' : 'not-run', dialogClass.redactedSample)
 
     // Shared command/control response shape and strict rejection probes.
-    const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint')
+    const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint', { waitMs: 6000, quietMs: 800, expectError: true })
     const endpointResponse = evaluateCommandResponse(endpointOutput, { latest: true })
     await sendTuiCommand(mainSession, '/workspace-folders list')
     const endpointSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
-    const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`)
+    const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`, { waitMs: 6000, quietMs: 800, expectError: true })
     const extraArgResponse = evaluateCommandResponse(extraArgOutput, { latest: true })
     await sendTuiCommand(mainSession, '/workspace-folders list')
     const extraSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
@@ -3516,7 +3525,7 @@ export async function runCase(context = {}) {
     let confirmProfileAfter
     try {
       confirmProfileBefore = (await pathDigest(profileDir)).digest
-      const confirmOutput = await sendTuiCommand(mainSession, '/workspace-folders confirm forged-plan-without-interaction')
+      const confirmOutput = await sendTuiCommand(mainSession, '/workspace-folders confirm forged-plan-without-interaction', { waitMs: 6000, quietMs: 800, expectError: true })
       const confirmResponse = evaluateCommandResponse(confirmOutput, { latest: true })
       await sendTuiCommand(mainSession, '/workspace-folders list')
       confirmProfileAfter = (await pathDigest(profileDir)).digest

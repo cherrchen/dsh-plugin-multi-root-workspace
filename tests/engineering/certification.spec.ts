@@ -149,7 +149,10 @@ describe('certification records', () => {
           verdicts: assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) }),
         })
       }
-      expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toMatchObject({ records: 12, certified: 0, targets: 19, covered: 18 })
+      const aggregate = aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })
+      expect(aggregate).toMatchObject({ records: 12, certified: 0, targets: 19, covered: 18 })
+      expect(aggregate.formal).toMatchObject({ ok: false, certified: 0, targets: 19 })
+      expect(aggregate.capability.ok).toBe(false)
       const lane = join(root, 'linux', 'certification-lanes.json')
       const original = readFileSync(lane)
       writeFileSync(lane, JSON.stringify({ results: [] }))

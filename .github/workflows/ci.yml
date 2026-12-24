@@ -454,9 +454,9 @@ jobs:
           tarball="$runtime/$(npm pack --silent --ignore-scripts --pack-destination "$runtime" @deepseek-harness-tui/dsh-tui@0.20.2)"
           if [ "$RUNNER_OS" = Windows ]; then tarball=$(cygpath -w "$tarball"); fi
           echo "DSH_CERT_TUI_TARBALL=$tarball" >> "$GITHUB_ENV"
-          provenance="$RUNNER_TEMP/tui-provenance.json"
-          node scripts/ci/verify-tui-provenance.mjs --out "$provenance"
+          provenance="$PWD/s66-evidence/tui-provenance.json"
           if [ "$RUNNER_OS" = Windows ]; then provenance=$(cygpath -w "$provenance"); fi
+          node scripts/ci/verify-tui-provenance.mjs --out "$provenance"
           echo "DSH_CERT_TUI_PROVENANCE_FILE=$provenance" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" != Linux ]; then
             node scripts/ci/provision-desktop.mjs --dest "$RUNNER_TEMP/desktop" --env-file "$GITHUB_ENV"
@@ -602,7 +602,9 @@ jobs:
           S66_RESULT: ${{ needs.s66.result }}
         run: |
           test "$S66_RESULT" = success
-          node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate s66-coverage.json
+          extra=()
+          if [ "${DSH_CERT_MATRIX_PROFILE:-}" = "dsh-0.2.2-rc.5" ]; then extra+=(--require-certified); fi
+          node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate s66-coverage.json "${extra[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: s66-coverage

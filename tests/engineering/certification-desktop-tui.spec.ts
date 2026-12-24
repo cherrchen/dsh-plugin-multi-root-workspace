@@ -33,6 +33,12 @@ import {
   stripAnsi,
   summarizeTuiChecks,
 } from '../../scripts/lib/certification-drivers/tui.mjs'
+import {
+  TUI_NPM_INTEGRITY_SHA512,
+  TUI_RELEASE_COMMIT,
+  TUI_RELEASE_REF,
+  verifyTuiProvenance,
+} from '../../scripts/lib/tui-provenance.mjs'
 
 const roots: string[] = []
 afterEach(() => {
@@ -529,6 +535,54 @@ describe('TUI certification driver', () => {
     expect(promotion.details.sourceMapping).toBe('SOURCE_MAPPING_UNVERIFIED')
     expect(promotion.details.identity.source).toBe('SOURCE_MAPPING_UNVERIFIED')
     expect(promotion.details.ignoredSourcePromotion).toBe(true)
+  })
+
+  it('verifies exact TUI npm SLSA provenance and rejects mismatched or incomplete attestations', () => {
+    const integrityBase64 = `sha512-${Buffer.from(TUI_NPM_INTEGRITY_SHA512, 'hex').toString('base64')}`
+    const payload = {
+      subject: [{ name: 'pkg:npm/%40deepseek-harness-tui/dsh-tui@0.20.2', digest: { sha512: TUI_NPM_INTEGRITY_SHA512 } }],
+      predicate: {
+        buildDefinition: {
+          externalParameters: {
+            workflow: { ref: TUI_RELEASE_REF, repository: 'https://github.com/ccch1mneyyy/dsh-TUI' },
+          },
+          resolvedDependencies: [{
+            uri: `git+https://github.com/ccch1mneyyy/dsh-TUI@${TUI_RELEASE_REF}`,
+            digest: { gitCommit: TUI_RELEASE_COMMIT },
+          }],
+        },
+      },
+    }
+    const audit = (overrides: Record<string, unknown> = {}) => ({
+      verified: [{
+        name: '@deepseek-harness-tui/dsh-tui',
+        version: '0.20.2',
+        registry: 'https://registry.npmjs.org/',
+        attestationBundles: [{
+          predicateType: 'https://slsa.dev/provenance/v1',
+          bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(payload)).toString('base64') } },
+        }],
+      }],
+      invalid: [],
+      missing: [],
+      ...overrides,
+    })
+    const verified = verifyTuiProvenance(audit(), { expectedIntegrity: integrityBase64 })
+    expect(verified.ok).toBe(true)
+    expect(verified.provenance).toMatchObject({
+      sourceCommit: TUI_RELEASE_COMMIT,
+      sourceRef: TUI_RELEASE_REF,
+      repository: 'https://github.com/ccch1mneyyy/dsh-TUI',
+    })
+    expect(verified.provenance?.provenanceDigest).toMatch(/^[0-9a-f]{64}$/u)
+    expect(verifyTuiProvenance(audit(), { expectedIntegrity: `sha512-${Buffer.alloc(64).toString('base64')}` }).ok).toBe(false)
+    expect(verifyTuiProvenance(audit({ invalid: [{ name: 'bad' }] })).ok).toBe(false)
+    expect(verifyTuiProvenance(audit({ missing: [{ name: 'missing' }] })).ok).toBe(false)
+    const wrongCommit = structuredClone(payload)
+    wrongCommit.predicate.buildDefinition.resolvedDependencies[0]!.digest.gitCommit = '0'.repeat(40)
+    const wrongAudit = audit()
+    wrongAudit.verified[0]!.attestationBundles[0]!.bundle.dsseEnvelope.payload = Buffer.from(JSON.stringify(wrongCommit)).toString('base64')
+    expect(verifyTuiProvenance(wrongAudit).ok).toBe(false)
   })
 
   it('parses PTY bridge lines, strips ANSI and classifies real TUI output', () => {
