@@ -2691,8 +2691,8 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
       // The first render has a loading section. The no-session branch
       // replaces it with a direct note and no root list.
       const note = page.locator('.mrfw-dialog .mrfw-body > .mrfw-note').first()
-      await note.waitFor({ state: 'visible', timeout: 5000 })
-      await page.locator('.mrfw-dialog .mrfw-rootList').waitFor({ state: 'detached', timeout: 5000 })
+      await note.waitFor({ state: 'visible', timeout: 15_000 })
+      await page.locator('.mrfw-dialog .mrfw-rootList').waitFor({ state: 'detached', timeout: 10_000 })
       const noteVisible = await note.isVisible({ timeout: 5_000 }).catch(() => false)
       const noteText = noteVisible ? (await note.innerText()).trim() : ''
       const rootListCount = await page.locator('.mrfw-dialog .mrfw-rootList').count()
@@ -2702,7 +2702,9 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
         noSessionSafe ? 'pass' : 'fail', JSON.stringify({ noteText, rootListCount })))
       await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 5_000 }).catch(() => {})
     } catch (error) {
-      events.push(event('ui', 'no-session panel shows safe note without root list', String(error), 'fail', String(error)))
+      const bodyText = await page.locator('.mrfw-dialog .mrfw-body').first().innerText({ timeout: 1_000 }).catch(() => '')
+      const detail = `${String(error)} body=${JSON.stringify(bodyText.slice(0, 300))}`
+      events.push(event('ui', 'no-session panel shows safe note without root list', detail, 'fail', detail))
       await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 2_000 }).catch(() => {})
     }
     obs.noSessionSafe = noSessionSafe

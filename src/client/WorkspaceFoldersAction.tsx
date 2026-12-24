@@ -467,6 +467,16 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   }
 
   const refresh = useCallback(async () => {
+    const base = requestBase()
+    if (base === undefined) {
+      setState({
+        view: undefined,
+        error: panel === undefined ? new PanelError('unavailable', 'no connection') : undefined,
+        busy: false,
+        noSession: true,
+      })
+      return
+    }
     if (panel === undefined) {
       setState({
         view: undefined,
@@ -474,11 +484,6 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         busy: false,
         noSession: false,
       })
-      return
-    }
-    const base = requestBase()
-    if (base === undefined) {
-      setState({ view: undefined, error: undefined, busy: false, noSession: true })
       return
     }
     const epoch = ++requestEpoch.current
@@ -492,7 +497,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       // 第二十次修订 §3.2). The overlay only checks on a session activation.
     } catch (error: unknown) {
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
-      setState({ view: undefined, error: asPanelError(error), busy: false, noSession: false })
+      const failure = asPanelError(error)
+      const noLiveSession = failure.code === 'session-not-found' || failure.code === 'session-not-live'
+      setState({ view: undefined, error: failure, busy: false, noSession: noLiveSession })
     }
   }, [panel, requestBase])
 
@@ -843,6 +850,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
           </button>
         </div>
         <div className="mrfw-body">
+          <PanelErrorToast error={state.error} t={t} />
           {state.noSession ? (
             <p className="mrfw-note">{t('panel.noSession')}</p>
           ) : (
@@ -851,8 +859,6 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
             : (state.view?.cappedTools?.length ?? 0) > 0 ? <p className="mrfw-note">
               {t('panel.toolCaps', { tools: state.view!.cappedTools!.join(', ') })}
             </p> : null}
-
-          <PanelErrorToast error={state.error} t={t} />
           <ErrorToast error={state.view?.unavailable} format={message => message} />
           <section className="mrfw-section">
             <div className="mrfw-sectionTitleRow">

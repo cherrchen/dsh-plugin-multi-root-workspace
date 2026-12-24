@@ -110,6 +110,8 @@ function catalogSnapshot(rows: readonly { id: string; mainView?: number }[]): {
 interface MountOptions {
   /** The Files-tab actions slot exists and the fork may mount. */
   readonly filesActions?: boolean
+  /** Simulate a client composition whose host connection service is absent. */
+  readonly noConnection?: boolean
   /** The New Session hero options slot exists (0.2.1-alpha.3+). */
   readonly heroOptions?: boolean
   /** A `multi-root-remote-tools` config form exists, so the panel reads the switch. */
@@ -275,7 +277,7 @@ function mount(options: MountOptions = {}): Harness {
       },
     },
     get: (name: string) => {
-      if (name === 'connection') return connection
+      if (name === 'connection') return options.noConnection === true ? undefined : connection
       if (name === 'uiWorkspace') return { pickDirectory: async () => picked }
       if (name === 'configForms') return options.remoteForm === true
         ? { get: (entryId: string) => entryId === 'multi-root-remote-tools' ? remoteForm : undefined }
@@ -773,6 +775,28 @@ describe('the panel dialog', () => {
     // The add row sits out entirely: with no session there is nothing it could
     // name, and the session listener owns the reload once one appears.
     expect(screen.queryByRole('button', { name: `${NS}.panel.add` })).toBeNull()
+  })
+
+  it('shows No active session without a host connection when no session is current', async () => {
+    const harness = mount({ noConnection: true })
+    harness.setSession(undefined)
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+
+    await waitFor(() => { expect(screen.getByText(`${NS}.panel.noSession`)).toBeTruthy() })
+    expect(document.querySelector('.mrfw-rootList')).toBeNull()
+    expect(harness.calls).toHaveLength(0)
+  })
+
+  it('treats a host-rejected stale session as no active session without keeping the root list', async () => {
+    const harness = mount()
+    harness.setFailure({ code: 'session-not-found', message: 'gone' })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+
+    await waitFor(() => { expect(screen.getByText(`${NS}.panel.noSession`)).toBeTruthy() })
+    expect(document.querySelector('.mrfw-rootList')).toBeNull()
+    await waitFor(() => { expect(screen.getByRole('status').textContent).toContain(`${NS}.error.session-not-found`) })
   })
 
   it('calls the host after a session appears', async () => {

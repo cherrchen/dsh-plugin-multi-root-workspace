@@ -1046,11 +1046,14 @@ async function connectRenderer(cdp) {
   try {
     const playwright = await import('playwright')
     const browser = await playwright.chromium.connectOverCDP(cdp.httpUrl)
-    const pages = browser.contexts().flatMap(context => context.pages())
     const evaluate = async (expression) => {
+      // The cold packaged window can appear (or replace its initial page)
+      // after the CDP endpoint opens; re-enumerate live pages on every probe.
+      const pages = browser.contexts().flatMap(context => context.pages())
       for (const page of pages) {
         try {
-          return await page.evaluate(expression)
+          const value = await page.evaluate(expression)
+          if (value !== undefined) return value
         } catch { /* Try the next page. */ }
       }
       return undefined
