@@ -2374,6 +2374,49 @@
         "macos",
         "windows"
       ]
+    },
+    {
+      "id": "ci:provision-desktop",
+      "script": "ci/provision-desktop.mjs",
+      "class": "ci",
+      "level": "heavy",
+      "dependsOn": [],
+      "outputs": [
+        "official Desktop rc.5 app root"
+      ],
+      "sideEffects": [
+        "download, verify and extract or silently install the official Desktop artifact under the caller-provided scratch directory"
+      ],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": true,
+      "platforms": [
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:run-native-certification",
+      "script": "ci/run-native-certification.mjs",
+      "class": "ci",
+      "level": "heavy",
+      "dependsOn": [
+        "build:artifacts",
+        "certification:certify"
+      ],
+      "outputs": [
+        ".engineering/certification/",
+        "native-matrix evidence"
+      ],
+      "sideEffects": [
+        "install packed artifacts in isolated profiles and run real Host processes"
+      ],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": true,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
     }
   ]
 }
