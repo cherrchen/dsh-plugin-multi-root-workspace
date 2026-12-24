@@ -18,7 +18,8 @@ date: 2026-12-24
 - 认证要求槽位与覆盖以冻结验收矩阵/认证目标为唯一来源；不删减、不合并、不扩大排除。冻结矩阵展开 6,150 项、19 个目标、559 个要求槽位，保留供 main 与历史审计使用；当前重构分支通过 [`scripts/acceptance/certification-profiles.json`](../../scripts/acceptance/certification-profiles.json) 的 `dsh-0.2.2-rc.5` profile 收敛为 11 个目标、215 个要求槽位（8 个 rc.5 Host 目标 + 3 个 pinned TUI 0.20.2 目标）；`CT-desktop-linux-rc5` 因上游不提供官方 Linux Desktop 制品而不在 rc.5 profile 中，仍保留在 `full` 历史矩阵中。profile 固定显式目标列表、期望数量与冻结输入 SHA-256，摘要或目标选择不符时 fail-closed；main/未知 ref 仍选择 `full`。
 - 只有通过校验并绑定当前 commit、当前 Git tree 与当前双制品 manifest 的封存 PASS 记录才能成为能力证据或 `SUPPORTED`/`CONDITIONAL` 判定；不从历史绿测、源码夹具、共享逻辑或设计登记推导认证。
 - 工作树 dirty 时认证执行器拒绝执行与封存，正式门禁同时拒绝 dirty 树；TUI 默认记录 `SOURCE_MAPPING_UNVERIFIED`，只有 CI 中 [`scripts/ci/verify-tui-provenance.mjs`](../../scripts/ci/verify-tui-provenance.mjs) 用 npm `audit signatures --omit=optional --include-attestations` 验证精确 tarball 的 SLSA attestation 指向 `refs/tags/v0.20.2` / `55b33aea…` 后，驱动才记录 `verified`；任何选项、环境变量或手工字段都不能提升源码映射。
-- 本页描述的是“设施现在如何工作”，不声明 S6-6 已关闭。当前真实证据、能力注册表与正式门禁结果以本轮报告和同提交 CI 为准；Enhanced 激活与 Linux Desktop 等外部前置缺口仍在“兼容性与限制”中单列。
+- 本页描述的是“设施现在如何工作”，不声明 S6-6 已关闭。当前真实证据、能力注册表与正式门禁结果以本轮报告和同提交 CI 为准；Linux Desktop 等外部前置缺口仍在“兼容性与限制”中单列。
+- 每个真实 Host 的 `store.private` 检查先对 home 与 scratch root 执行 `realpathSync.native()`，再按目标平台的路径边界语义比较规范化结果；Windows 识别盘符、分隔符与大小写等价，POSIX 保持大小写敏感。8.3 短名与长名指向同一隔离目录时不会误拒，符号链接逃逸、兄弟前缀和越界路径仍失败；平台专有的权限/DACL 探针继续独立判定。
 
 ## 组件与依赖
 

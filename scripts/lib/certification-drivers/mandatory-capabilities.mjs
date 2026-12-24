@@ -11,7 +11,7 @@
  */
 
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { sep } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { MANDATORY_CAPABILITIES } from '../capability-catalog.mjs'
 
 const ASSERTIONS = Object.freeze({
@@ -51,6 +51,27 @@ export function mandatoryCapabilityChecks(facts, details = {}) {
 }
 
 /**
+ * Compare canonical paths using the target platform's path boundary semantics.
+ * @param {string} home - canonical home path.
+ * @param {string} scratchRoot - canonical scratch root path.
+ * @param {'win32' | 'posix'} [platform] - comparison dialect, defaulting to the
+ *   host. Windows spelling equivalence follows realpath canonicalization.
+ * @returns {boolean} whether home is the scratch root or one of its descendants.
+ */
+export function canonicalPathWithin(home, scratchRoot, platform = process.platform) {
+  const path = platform === 'win32' ? win32 : posix
+  const root = path.normalize(scratchRoot).replace(/[\\/]+$/, '')
+  const candidate = path.normalize(home)
+  if (platform === 'win32') {
+    const canonicalRoot = root.toLowerCase()
+    const canonicalCandidate = candidate.toLowerCase()
+    return canonicalCandidate === canonicalRoot
+      || canonicalCandidate.startsWith(canonicalRoot ? `${canonicalRoot}${path.sep}` : path.sep)
+  }
+  return candidate === root || candidate.startsWith(root ? `${root}${path.sep}` : path.sep)
+}
+
+/**
  * Verify that an isolated Host store directory exists inside the scratch root
  * and is not a symlink escape. The platform-specific private-mode/DACL probes
  * remain authoritative where a target declares store.private; this common
@@ -59,16 +80,15 @@ export function mandatoryCapabilityChecks(facts, details = {}) {
 export function isolatedStorePrivate(scratchRoot, home) {
   try {
     if (typeof scratchRoot !== 'string' || typeof home !== 'string') return false
-    if (home !== scratchRoot && !home.startsWith(`${scratchRoot}/`) && !home.startsWith(`${scratchRoot}\\`)) return false
     const storage = `${home}${process.platform === 'win32' ? '\\' : '/'}storages`
     const realHome = realpathSync.native(home)
     const realScratch = realpathSync.native(scratchRoot)
-    const homeIsolated = (realHome === realScratch || realHome.startsWith(`${realScratch}${sep}`))
-      && statSync(realHome).isDirectory()
+    const homeIsolated = canonicalPathWithin(realHome, realScratch) && statSync(realHome).isDirectory()
     if (!homeIsolated) return false
     if (!existsSync(storage)) return true
     const realStorage = realpathSync.native(storage)
-    return realStorage.startsWith(`${realHome}${sep}`) && statSync(realStorage).isDirectory()
+    return realStorage.length > realHome.length && canonicalPathWithin(realStorage, realHome)
+      && statSync(realStorage).isDirectory()
   } catch {
     return false
   }

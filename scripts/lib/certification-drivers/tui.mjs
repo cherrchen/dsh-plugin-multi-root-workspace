@@ -2783,14 +2783,39 @@ async function sendTuiCommand(session, command, { waitMs = 2500, quietMs = 500, 
   return delta
 }
 
-async function requestTuiExit(session, timeoutMs) {
+export function evaluateTuiCleanup(exitObserved, exitStatus, survivors = []) {
+  return exitObserved === true && exitStatus === 0 && survivors.length === 0
+}
+
+export function tuiExitBlockingLayer(screen) {
+  const text = screenText(screen)
+  if (/(?:Welcome to dsh-TUI|欢迎使用 dsh-TUI|Accounts and models|账号与模型接入|Language and theme|语言与主题|Model and workspace|模型与工作区|Shortcuts and commands|快捷键与招式|Step \d+ of \d+|第 \d+ \/ \d+ 步)/u.test(text)) return 'onboarding'
+  if (/(?:Plugin settings|插件设置|Permission preset|Permission mode|权限预设|权限模式)/u.test(text)) return 'modal'
+  return undefined
+}
+
+export async function requestTuiExit(session, timeoutMs) {
   const exited = item => item.exited || item.exitStatus !== undefined
   if (exited(session)) return false
+  // First-run onboarding and modal dialogs own every key while visible. Close
+  // one observed layer through the real UI before submitting the command;
+  // otherwise /exit is only draft input and the retries echo blank lines.
+  // One Escape per layer is deliberate: nested model/provider pickers need
+  // their own dismissal, while repeated blind input could submit a dialog.
+  const deadline = Date.now() + timeoutMs
+  for (let layer = 0; layer < 3 && !exited(session) && Date.now() < deadline; layer += 1) {
+    if (tuiExitBlockingLayer(session.screen()) === undefined) break
+    const before = session.screen()
+    session.write('\x1b')
+    await session.waitFor(item => item.screen() !== before, Math.min(1200, Math.max(0, deadline - Date.now())))
+    if (!exited(session)) {
+      await new Promise(resolveWait => setTimeout(resolveWait, Math.min(120, Math.max(0, deadline - Date.now()))))
+    }
+  }
   // Submit as one line so ConPTY's whole-line path cannot strand a separate
   // carriage return behind the command menu.
   session.write('/exit\r')
-  await waitForStable(session, { quietMs: 250, timeoutMs: Math.min(timeoutMs, 3000) })
-  const deadline = Date.now() + timeoutMs
+  await waitForStable(session, { quietMs: 250, timeoutMs: Math.min(3000, Math.max(0, deadline - Date.now())) })
   for (let attempt = 0; attempt < 4 && !exited(session) && Date.now() < deadline; attempt += 1) {
     const offset = session.transcript.length
     session.write('\r')
@@ -3684,8 +3709,7 @@ export async function runCase(context = {}) {
     // before the absence probe opens the profile and takes its baseline.
     const exitedGracefully = await requestTuiExit(mainSession, Math.min(policy.timeoutMs, 45_000))
     const stoppedMain = await mainSession.stop(policy.cleanupGraceMs)
-    const mainExitOk = exitedGracefully && stoppedMain.survivors.length === 0
-      && mainSession.exitStatus === 0
+    const mainExitOk = evaluateTuiCleanup(exitedGracefully, mainSession.exitStatus, stoppedMain.survivors)
     checks.push(check(
       'tui-cleanup-exit',
       'sequence',
