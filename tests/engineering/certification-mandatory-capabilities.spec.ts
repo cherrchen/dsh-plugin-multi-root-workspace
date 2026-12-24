@@ -45,17 +45,11 @@ describe('canonicalPathWithin', () => {
     expect(canonicalPathWithin(home, scratch, 'win32')).toBe(true)
   })
 
-  it('accepts a Windows 8.3 spelling after realpath expands it to the long name', () => {
-    const shortScratch = String.raw`C:\Users\RUNNER~1\AppData\Local\Temp\dsh-scratch`
-    const longHome = String.raw`C:\Users\runneradmin\AppData\Local\Temp\dsh-scratch\home`
-
-    // On Windows, realpathSync.native(shortScratch) produces the long spelling.
-    // The alias-directory case below exercises the same ordering with real fs
-    // paths on every platform, without mocking the realpath boundary.
-    const canonicalScratch = process.platform === 'win32'
-      ? realpathSync.native(shortScratch)
-      : String.raw`C:\Users\runneradmin\AppData\Local\Temp\dsh-scratch`
-    expect(canonicalPathWithin(longHome, canonicalScratch, 'win32')).toBe(true)
+  it('resolves the actual temp root including Windows short names before containment checks', () => {
+    const root = scratch()
+    const home = realpathSync.native(directory(root, 'home'))
+    expect(canonicalPathWithin(home, realpathSync.native(root), process.platform)).toBe(true)
+    expect(isolatedStorePrivate(root, home)).toBe(true)
   })
 
   it('accepts the Windows scratch root and drive root but rejects sibling prefixes and traversal', () => {

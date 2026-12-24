@@ -19,6 +19,7 @@ date: 2026-12-24
 - 只有通过校验并绑定当前 commit、当前 Git tree 与当前双制品 manifest 的封存 PASS 记录才能成为能力证据或 `SUPPORTED`/`CONDITIONAL` 判定；不从历史绿测、源码夹具、共享逻辑或设计登记推导认证。
 - 工作树 dirty 时认证执行器拒绝执行与封存，正式门禁同时拒绝 dirty 树；TUI 默认记录 `SOURCE_MAPPING_UNVERIFIED`，只有 CI 中 [`scripts/ci/verify-tui-provenance.mjs`](../../scripts/ci/verify-tui-provenance.mjs) 用 npm `audit signatures --omit=optional --include-attestations` 验证精确 tarball 的 SLSA attestation 指向 `refs/tags/v0.20.2` / `55b33aea…` 后，驱动才记录 `verified`；任何选项、环境变量或手工字段都不能提升源码映射。
 - 本页描述的是“设施现在如何工作”，不声明 S6-6 已关闭。当前真实证据、能力注册表与正式门禁结果以本轮报告和同提交 CI 为准；Linux Desktop 等外部前置缺口仍在“兼容性与限制”中单列。
+- TUI 在设置与对话框取得焦点前连续执行拒绝探测。根列表基线和拒绝后的列表均须具有完整计数与对应数量的根条目，缺失或截断不得证明零副作用。
 - 每个真实 Host 的 `store.private` 检查先对 home 与 scratch root 执行 `realpathSync.native()`，再按目标平台的路径边界语义比较规范化结果；Windows 识别盘符、分隔符与大小写等价，POSIX 保持大小写敏感。8.3 短名与长名指向同一隔离目录时不会误拒，符号链接逃逸、兄弟前缀和越界路径仍失败；平台专有的权限/DACL 探针继续独立判定。
 
 ## 组件与依赖

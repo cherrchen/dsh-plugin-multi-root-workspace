@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   evaluateTuiCleanup,
+  rootsReportSignature,
   requestTuiExit,
   tuiExitBlockingLayer,
 } from '../../scripts/lib/certification-drivers/tui.mjs'
@@ -145,5 +146,18 @@ describe('TUI cleanup exit lifecycle', () => {
     expect(evaluateTuiCleanup(true, 1, [])).toBe(false)
     expect(evaluateTuiCleanup(true, 15, [])).toBe(false)
     expect(evaluateTuiCleanup(true, 0, [123])).toBe(false)
+  })
+})
+
+describe('TUI denial baseline', () => {
+  it('requires the latest list to include all counted roots', () => {
+    const header = 'Workspace root (primary; access follows the current sandbox mode): /ws'
+    const row = '1 /extra (read-only)'
+    const count = '1 of 4 additional roots.'
+    const full = [header, row, count].join('\n')
+    expect(rootsReportSignature(full)).toBe(full)
+    expect(rootsReportSignature([full, header, row].join('\n'))).toBeUndefined()
+    expect(rootsReportSignature([header, count].join('\n'))).toBeUndefined()
+    expect(rootsReportSignature(full.replace('/extra', '/other'))).not.toBe(full)
   })
 })

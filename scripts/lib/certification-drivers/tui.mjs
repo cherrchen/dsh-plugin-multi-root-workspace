@@ -752,9 +752,11 @@ function screenDelta(before, after) {
 }
 
 /** Stable projection of the on-screen roots report for zero-side-effect checks. */
-function rootsReportSignature(screen) {
+export function rootsReportSignature(screen) {
   const report = latestRootsReport(screen)
-  if (report === undefined) return undefined
+  if (!report) return undefined
+  const count = /^(\d+) of \d+ additional roots\.$/mu.exec(report)
+  if (!count || Number(count[1]) !== (report.match(/^\d+ (?!of )/gmu) ?? []).length) return undefined
   return report.split('\n')
     .map(line => line.replace(/\s+/gu, ' ').trim())
     .filter(line => /^(?:Workspace root|Writable additional roots|\d+ of \d+ additional roots|\d+ )/u.test(line))
@@ -3453,7 +3455,9 @@ export async function runCase(context = {}) {
     const invalidResponse = evaluateCommandResponse(invalidOutput, { latest: true })
     const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
     const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+    // Keep the denial sequence together before settings/dialogs take keyboard focus.
     const listBaseline = rootsReportSignature(mainSession.screen())
+    const listUnchanged = () => listBaseline !== undefined && rootsReportSignature(mainSession.screen()) === listBaseline
     const rootsUnchanged = listAfterAddClass.hasAdditionalPath === listAfterInvalidClass.hasAdditionalPath
     const invalidObserved = invalidResponse.errorCode === 'not-absolute' && rootsUnchanged
     const invalidDeny = check(
@@ -3472,80 +3476,15 @@ export async function runCase(context = {}) {
       rootsUnchanged,
     }), invalidObserved ? 'pass' : 'not-run', invalidClass.redactedSample)
 
-    const settingsInput = ((context.env ?? process.env).DSH_CERT_TUI_SETTINGS_INPUT ?? '/settings')
-    const settingsOutput = await sendTuiCommand(mainSession, settingsInput)
-    const settingsClass = classifyTuiTranscript(settingsOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    // The Settings screen is a focus-following list: the initial 36-row view
-    // only shows the first upstream sections. Walk the focus to the tail so a
-    // plugin-contributed section is actually observed rather than inferred
-    // from the list never having been traversed.
-    let settingsScrollText = settingsOutput
-    let settingsScrollPlugin = settingsClass.hasPluginMarker
-    let settingsScrollActivation = settingsClass.hasActivationEntry
-    if (settingsClass.hasSettings && (!settingsScrollPlugin || !settingsScrollActivation)) {
-      for (let step = 0; step < 120; step += 1) {
-        mainSession.write('\x1b[B')
-        await new Promise(resolveWait => setTimeout(resolveWait, 20))
-        const screen = mainSession.screen()
-        settingsScrollText += `\n${screen}`
-        const screenClass = classifyTuiTranscript(screen, {
-          primaryPath: canonicalPrimary,
-          additionalPath: canonicalAdditional,
-        })
-        settingsScrollPlugin ||= screenClass.hasPluginMarker
-        settingsScrollActivation ||= screenClass.hasActivationEntry
-        if (settingsScrollPlugin && settingsScrollActivation) break
-      }
-      await waitForStable(mainSession)
-    }
-    const settingsScrollClass = classifyTuiTranscript(settingsScrollText, {
-      primaryPath: canonicalPrimary,
-      additionalPath: canonicalAdditional,
-    })
-    const settingsHasPluginMarker = settingsScrollPlugin || settingsScrollClass.hasPluginMarker
-    const settingsHasActivationEntry = settingsScrollActivation || settingsScrollClass.hasActivationEntry
-    const settingsHasModeDeclaration = settingsClass.hasModeDeclaration || settingsScrollClass.hasModeDeclaration
-    await pressTuiEscape(mainSession)
-    const settingsObserved = settingsClass.hasSettings && settingsHasPluginMarker
-    checks.push(check(
-      'tui-settings-surface',
-      'state',
-      'real TUI settings surface shows the workspace folders contribution',
-      'settings output with plugin marker',
-      settingsObserved ? 'settings surface observed' : 'settings surface not observed',
-      settingsObserved ? 'pass' : 'not-run',
-    ))
-    addEvent('dsh-tui-pty', 'settings', 'settings surface shows plugin contribution', JSON.stringify({
-      hasSettings: settingsClass.hasSettings,
-      hasPluginMarker: settingsClass.hasPluginMarker,
-    }), settingsObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
-
-    const dialogOutput = await sendTuiCommand(mainSession, '/workspace-folders add --read-only')
-    const dialogClass = classifyTuiTranscript(dialogOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const dialogObserved = /dialog|select|choose|picker|confirm|overlong/iu.test(dialogClass.redactedSample)
-      && !dialogClass.hasCrash
-    checks.push(check(
-      'tui-managed-dialog',
-      'state',
-      'real TUI managed dialog/picker path is observed for workspace folder selection',
-      'dialog or picker interaction observed',
-      dialogObserved ? 'managed dialog interaction observed' : 'managed dialog interaction not observed',
-      dialogObserved ? 'pass' : 'not-run',
-    ))
-    addEvent('dsh-tui-pty', 'dialog', 'managed dialog path observed', JSON.stringify({
-      dialogObserved,
-      hasError: dialogClass.hasError,
-    }), dialogObserved ? 'pass' : 'not-run', dialogClass.redactedSample)
-
     // Shared command/control response shape and strict rejection probes.
     const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint', { waitMs: 6000, quietMs: 800, expectError: true })
     const endpointResponse = evaluateCommandResponse(endpointOutput, { latest: true })
     await sendTuiCommand(mainSession, '/workspace-folders list')
-    const endpointSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
+    const endpointSideEffectFree = listUnchanged()
     const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`, { waitMs: 6000, quietMs: 800, expectError: true })
     const extraArgResponse = evaluateCommandResponse(extraArgOutput, { latest: true })
     await sendTuiCommand(mainSession, '/workspace-folders list')
-    const extraSideEffectFree = rootsReportSignature(mainSession.screen()) === listBaseline
+    const extraSideEffectFree = listUnchanged()
     let confirmProfileBefore
     let confirmProfileAfter
     try {
@@ -3556,7 +3495,7 @@ export async function runCase(context = {}) {
       confirmProfileAfter = (await pathDigest(profileDir)).digest
       const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-ref', 'invalid-session', 'session-stale', 'not-found']
       const confirmObserved = confirmResponse.errorCode !== undefined && fixedCodes.includes(confirmResponse.errorCode)
-        && rootsReportSignature(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore
+        && listUnchanged() && confirmProfileAfter === confirmProfileBefore
       checks.push(check(
         'tui-confirm-requires-interaction',
         'deny',
@@ -3564,13 +3503,13 @@ export async function runCase(context = {}) {
         'fixed rejection code, unchanged root list and unchanged profile state',
         confirmObserved
           ? `errorCode=${confirmResponse.errorCode} with unchanged root list and profile state`
-          : `errorCode=${String(confirmResponse.errorCode)} listUnchanged=${String(latestRootsReport(mainSession.screen()) === listBaseline)} profileUnchanged=${String(confirmProfileAfter === confirmProfileBefore)}`,
+          : `errorCode=${String(confirmResponse.errorCode)} listUnchanged=${String(listUnchanged())} profileUnchanged=${String(confirmProfileAfter === confirmProfileBefore)}`,
         confirmObserved ? 'pass' : confirmResponse.classification.hasCrash ? 'fail' : 'not-run',
         confirmObserved ? { denialCode: confirmResponse.errorCode, zeroSideEffect: true } : {},
       ))
       addEvent('dsh-tui-pty', 'authority', 'forged confirm without local interaction is rejected', JSON.stringify({
         errorCode: confirmResponse.errorCode ?? null,
-        sideEffectFree: rootsReportSignature(mainSession.screen()) === listBaseline && confirmProfileAfter === confirmProfileBefore,
+        sideEffectFree: listUnchanged() && confirmProfileAfter === confirmProfileBefore,
       }), confirmObserved ? 'pass' : 'not-run', confirmResponse.classification.redactedSample)
     } catch (error) {
       checks.push(check(
@@ -3636,6 +3575,71 @@ export async function runCase(context = {}) {
       errorCode: extraArgResponse.errorCode ?? null,
       sideEffectFree: extraSideEffectFree,
     }), extraArgDenied ? 'pass' : 'not-run', extraArgResponse.classification.redactedSample)
+
+    const settingsInput = ((context.env ?? process.env).DSH_CERT_TUI_SETTINGS_INPUT ?? '/settings')
+    const settingsOutput = await sendTuiCommand(mainSession, settingsInput)
+    const settingsClass = classifyTuiTranscript(settingsOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+    // The Settings screen is a focus-following list: the initial 36-row view
+    // only shows the first upstream sections. Walk the focus to the tail so a
+    // plugin-contributed section is actually observed rather than inferred
+    // from the list never having been traversed.
+    let settingsScrollText = settingsOutput
+    let settingsScrollPlugin = settingsClass.hasPluginMarker
+    let settingsScrollActivation = settingsClass.hasActivationEntry
+    if (settingsClass.hasSettings && (!settingsScrollPlugin || !settingsScrollActivation)) {
+      for (let step = 0; step < 120; step += 1) {
+        mainSession.write('\x1b[B')
+        await new Promise(resolveWait => setTimeout(resolveWait, 20))
+        const screen = mainSession.screen()
+        settingsScrollText += `\n${screen}`
+        const screenClass = classifyTuiTranscript(screen, {
+          primaryPath: canonicalPrimary,
+          additionalPath: canonicalAdditional,
+        })
+        settingsScrollPlugin ||= screenClass.hasPluginMarker
+        settingsScrollActivation ||= screenClass.hasActivationEntry
+        if (settingsScrollPlugin && settingsScrollActivation) break
+      }
+      await waitForStable(mainSession)
+    }
+    const settingsScrollClass = classifyTuiTranscript(settingsScrollText, {
+      primaryPath: canonicalPrimary,
+      additionalPath: canonicalAdditional,
+    })
+    const settingsHasPluginMarker = settingsScrollPlugin || settingsScrollClass.hasPluginMarker
+    const settingsHasActivationEntry = settingsScrollActivation || settingsScrollClass.hasActivationEntry
+    const settingsHasModeDeclaration = settingsClass.hasModeDeclaration || settingsScrollClass.hasModeDeclaration
+    await pressTuiEscape(mainSession)
+    const settingsObserved = settingsClass.hasSettings && settingsHasPluginMarker
+    checks.push(check(
+      'tui-settings-surface',
+      'state',
+      'real TUI settings surface shows the workspace folders contribution',
+      'settings output with plugin marker',
+      settingsObserved ? 'settings surface observed' : 'settings surface not observed',
+      settingsObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'settings', 'settings surface shows plugin contribution', JSON.stringify({
+      hasSettings: settingsClass.hasSettings,
+      hasPluginMarker: settingsClass.hasPluginMarker,
+    }), settingsObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
+
+    const dialogOutput = await sendTuiCommand(mainSession, '/workspace-folders add --read-only')
+    const dialogClass = classifyTuiTranscript(dialogOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+    const dialogObserved = /dialog|select|choose|picker|confirm|overlong/iu.test(dialogClass.redactedSample)
+      && !dialogClass.hasCrash
+    checks.push(check(
+      'tui-managed-dialog',
+      'state',
+      'real TUI managed dialog/picker path is observed for workspace folder selection',
+      'dialog or picker interaction observed',
+      dialogObserved ? 'managed dialog interaction observed' : 'managed dialog interaction not observed',
+      dialogObserved ? 'pass' : 'not-run',
+    ))
+    addEvent('dsh-tui-pty', 'dialog', 'managed dialog path observed', JSON.stringify({
+      dialogObserved,
+      hasError: dialogClass.hasError,
+    }), dialogObserved ? 'pass' : 'not-run', dialogClass.redactedSample)
 
     const fullTableObserved = helpObserved && helpClass.hasFullCommandTable
     checks.push(check(
@@ -4255,7 +4259,7 @@ export async function runCase(context = {}) {
     const observationText = failed.length > 0
       ? `TUI ${caseId ?? 'host'} probe observed failure: ${failed.map(item => item.id).join(', ')}`
       : notRun.length > 0
-        ? `TUI ${caseId ?? 'host'} probe is blocked by unproven observations: ${notRun.map(item => item.id).join(', ')}`
+        ? `TUI ${caseId ?? 'host'} probe is blocked by unproven observations: ${notRun.map(item => ['tui-invalid-endpoint-denied', 'tui-invalid-argv-denied'].includes(item.id) ? item.id + ' (' + item.actual + ')' : item.id).join(', ')}`
         : `Real TUI ${identity.name}@${identity.version} launched through supervised PTY, observed command/settings surfaces, denied invalid input, and cleaned up`
     addSessionEvents(mainSession, absenceSession)
     return summarizeTuiChecks({
