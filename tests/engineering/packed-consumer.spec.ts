@@ -373,6 +373,7 @@ describe('packed consumer hardening', () => {
     const scopedBytes = readFileSync(scopedTarball)
     const aliasBytes = readFileSync(aliasTarball)
     const verification = verifyArtifactPairFromMaps(scopedFiles, aliasFiles)
+    const source = { commit: '1'.repeat(40), tree: '2'.repeat(40), dirty: false }
     const manifest: Record<string, any> = {
       schema: 1,
       build,
@@ -411,37 +412,48 @@ describe('packed consumer hardening', () => {
           allowedDifferences: verification.allowedDifferences,
         },
         requireMetafiles: true,
+        sourceIdentity: source,
       }),
       createdAt: new Date().toISOString(),
     }
     const manifestFile = join(root, 'manifest.json')
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`)
-    const verified = await verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT })
+    const verified = await verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT, sourceIdentity: source })
     expect(verified.provenance.ok).toBe(true)
-    const required = await verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT, requireMetafiles: true })
+    const required = await verifyArtifactPair(scopedTarball, aliasTarball, {
+      root: REPO_ROOT, requireMetafiles: true, sourceIdentity: source,
+    })
     expect(required.provenance.metafilesRequired).toBe(true)
 
     const badHash = structuredClone(manifest)
     badHash.packages[0].sha256 = '0'.repeat(64)
     writeFileSync(manifestFile, `${JSON.stringify(badHash, null, 2)}\n`)
-    await expect(verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT }))
+    await expect(verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT, sourceIdentity: source }))
       .rejects.toThrow(/sha256 .* != actual|artifact provenance verification failed/u)
 
     const crossIdentity = structuredClone(manifest)
     crossIdentity.provenance.artifacts.scoped.sha256 = '1'.repeat(64)
     writeFileSync(manifestFile, `${JSON.stringify(crossIdentity, null, 2)}\n`)
-    await expect(verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT }))
+    await expect(verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT, sourceIdentity: source }))
       .rejects.toThrow(/provenance\.artifacts\.scoped\.sha256/u)
 
     const noProvenance = structuredClone(manifest)
     delete noProvenance.provenance
     writeFileSync(manifestFile, `${JSON.stringify(noProvenance, null, 2)}\n`)
-    await expect(verifyArtifactPair(scopedTarball, aliasTarball, { root: REPO_ROOT, requireMetafiles: true }))
+    await expect(verifyArtifactPair(scopedTarball, aliasTarball, {
+      root: REPO_ROOT, requireMetafiles: true, sourceIdentity: source,
+    }))
       .rejects.toThrow(/provenance is required|build metafiles are required/u)
   }, 60_000)
 
   it('verifies packed types for the latest retained real alias artifact when present', async () => {
-    const pair = findLatestDualArtifacts({ root: REPO_ROOT })
+    let pair: ReturnType<typeof findLatestDualArtifacts>
+    try {
+      pair = findLatestDualArtifacts({ root: REPO_ROOT })
+    } catch (error) {
+      if (error instanceof Error && /stale dual artifacts/u.test(error.message)) return
+      throw error
+    }
     if (pair === undefined) return
     const result = await verifyPackedTypes(pair.aliasTarball, { expectedPackageName: ALIAS_PACKAGE_NAME })
     expect(result.packageName).toBe(ALIAS_PACKAGE_NAME)

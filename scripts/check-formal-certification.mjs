@@ -17,7 +17,6 @@ import {
   CATALOG_FILE,
   REPO_ROOT,
   buildCatalog,
-  loadReleaseTargets,
   normalizeTargetVersion,
   runSixGates,
   targetMatchesContext,
@@ -25,6 +24,7 @@ import {
 } from './lib/capability-catalog.mjs'
 import { loadCapabilityInputs, readCapabilitySurfaces } from './lib/capability-inputs.mjs'
 import { readSupportVersions } from './lib/acceptance-matrix.mjs'
+import { resolveCertificationProfile } from './lib/certification-profile.mjs'
 import {
   checkCertificationRegistry,
   fileSha256,
@@ -35,7 +35,7 @@ import {
   readTargets,
 } from './lib/certification.mjs'
 
-const USAGE = 'usage: node scripts/check-formal-certification.mjs [--json] [--root <dir>] [--manifest <file>]'
+const USAGE = 'usage: node scripts/check-formal-certification.mjs [--json] [--root <dir>] [--manifest <file>] [--profile <id>]'
 
 function parseArgs(argv) {
   const options = { json: false }
@@ -44,7 +44,11 @@ function parseArgs(argv) {
     if (arg === '--json') options.json = true
     else if (arg === '--root') options.root = argv[++index]
     else if (arg === '--manifest') options.manifest = argv[++index]
-    else if (arg === '--help' || arg === '-h') options.help = true
+    else if (arg === '--profile') {
+      const value = argv[++index]
+      if (value === undefined || value.trim().length === 0) throw new Error('--profile requires a profile id')
+      options.profile = value
+    } else if (arg === '--help' || arg === '-h') options.help = true
     else throw new Error(`unknown argument ${arg}`)
   }
   return options
@@ -140,19 +144,20 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     }
   }
 
-  let targets = []
+  let profile
   try {
-    targets = Array.isArray(options.targets) ? options.targets : loadReleaseTargets(root)
+    profile = resolveCertificationProfile(root, { profile: options.profile })
+  } catch (error) {
+    errors.push(`certification profile unavailable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  let declaredTargets = []
+  try {
+    declaredTargets = readTargets(root, profile === undefined ? { profile: options.profile } : { profile: profile.id })
   } catch (error) {
     errors.push(`release targets unavailable: ${error instanceof Error ? error.message : String(error)}`)
   }
-  let expectedTargetCount = targets.length
-  try {
-    const declared = readTargets(root)
-    expectedTargetCount = declared.length
-  } catch (error) {
-    if (manifest !== undefined) errors.push(`certification targets unavailable: ${error instanceof Error ? error.message : String(error)}`)
-  }
+  const targets = Array.isArray(options.targets) ? options.targets : declaredTargets
+  const expectedTargetCount = profile?.expectedTargets ?? 0
 
   const certificationResult = emptyCertification(identity, manifestLabel)
   if (manifest === undefined) {
@@ -161,7 +166,11 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     certificationResult.manifestPresent = true
     let check
     try {
-      check = checkCertificationRegistry(root, { manifest })
+      const registryProfile = profile?.id ?? options.profile
+      check = checkCertificationRegistry(root, {
+        manifest,
+        ...(registryProfile === undefined ? {} : { profile: registryProfile }),
+      })
     } catch (error) {
       errors.push(`certification registry invalid: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -199,8 +208,9 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
       certificationResult.verdicts = verdicts
 
       if (!certificationResult.certification) errors.push('certification registry does not certify all targets for the current commit/tree')
-      if (expectedTargetCount !== 19) errors.push(`expected 19 frozen certification targets, found ${expectedTargetCount}`)
-      if (certificationResult.targets !== expectedTargetCount) errors.push(`certification target count ${certificationResult.targets} does not match frozen targets ${expectedTargetCount}`)
+      if (profile === undefined) errors.push('certification profile is unavailable')
+      else if (declaredTargets.length !== profile.expectedTargets) errors.push(`expected ${profile.expectedTargets} profile certification targets, found ${declaredTargets.length}`)
+      if (certificationResult.targets !== expectedTargetCount) errors.push(`certification target count ${certificationResult.targets} does not match profile targets ${expectedTargetCount}`)
       if (certificationResult.certified !== expectedTargetCount) errors.push(`certified target count ${certificationResult.certified}/${expectedTargetCount} is incomplete`)
       if (certificationResult.staleRecords !== 0) errors.push(`certification registry has ${certificationResult.staleRecords} stale record(s)`)
       if (Number.isInteger(check.staleArtifactRecords) && check.staleArtifactRecords !== 0) {
@@ -225,6 +235,7 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
       manifest,
       targets,
       supportVersions,
+      ...(options.profile === undefined && profile === undefined ? {} : { profile: options.profile ?? profile?.id }),
       ...(options.cases === undefined ? {} : { cases: options.cases }),
       ...(options.records === undefined ? {} : { records: options.records }),
     })
@@ -255,7 +266,7 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     catalogValue = buildCatalog({ contexts: [] })
   }
 
-  const targetsForGates = targets.length > 0 ? targets : loadReleaseTargets(root)
+  const targetsForGates = targets.length > 0 ? targets : declaredTargets
   const result = runSixGates({
     catalog: catalogValue,
     targets: targetsForGates,
@@ -396,7 +407,8 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     && certificationResult.conflicts.length === 0
     && certificationResult.staleRecords === 0
     && verifiedTargetCount === expectedTargetCount
-    && expectedTargetCount === 19
+    && profile !== undefined
+    && expectedTargetCount === profile.expectedTargets
     && capability.ok === true
     && result.ok === true
   return {
@@ -427,7 +439,10 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
   const effectiveRoot = options.root === undefined ? root : resolve(root, options.root)
   let result
   try {
-    result = checkFormalCertification(effectiveRoot, options.manifest === undefined ? {} : { manifest: options.manifest })
+    result = checkFormalCertification(effectiveRoot, {
+      ...(options.manifest === undefined ? {} : { manifest: options.manifest }),
+      ...(options.profile === undefined ? {} : { profile: options.profile }),
+    })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     result = {

@@ -24,7 +24,7 @@ import { ENGINEERING_ROOT, recordEngineeringEvent } from './engineering-ledger.m
 import { fileSha256, packTarball } from './pack.mjs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
 import { removeScratchTree } from './smoke-cleanup.mjs'
-import { sourceIdentity, toolchainIdentity } from './source-identity.mjs'
+import { sourceIdentity as readSourceIdentity, toolchainIdentity } from './source-identity.mjs'
 import { runCommand } from './spawn-child.mjs'
 import { openTarGz } from './tar.mjs'
 
@@ -836,7 +836,9 @@ async function readTarballEntries(tarball, { contentPaths = ALLOWED_DIFF_MEMBERS
 export async function verifyArtifactPair(scopedTarball, aliasTarball, {
   root = REPO_ROOT,
   manifest,
+  requireManifest = false,
   requireMetafiles = false,
+  sourceIdentity: sourceIdentityOverride,
 } = {}) {
   const scopedPath = resolve(root, scopedTarball)
   const aliasPath = resolve(root, aliasTarball)
@@ -855,10 +857,13 @@ export async function verifyArtifactPair(scopedTarball, aliasTarball, {
       aliasTarball: aliasPath,
       verification: summary,
       requireMetafiles,
+      sourceIdentity: sourceIdentityOverride,
     })
-  } else if (requireMetafiles) {
+  } else if (requireManifest || requireMetafiles) {
     throw failureError('[artifact-parity] artifact provenance verification failed', [
-      'provenance manifest is required when build metafiles are enforced',
+      requireManifest
+        ? 'provenance manifest is required to verify artifact freshness; run build:artifacts'
+        : 'provenance manifest is required when build metafiles are enforced',
     ])
   }
   return {
@@ -875,6 +880,69 @@ export async function verifyArtifactPair(scopedTarball, aliasTarball, {
 
 const METAFILE_DIRECTORY_REL = '.engineering/metafile'
 const HEX64_PATTERN = /^[0-9a-f]{64}$/u
+const GIT_HEX_PATTERN = /^[0-9a-f]{40}$/u
+
+function normalizeExplicitSourceIdentity(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('[artifact-parity] sourceIdentity must be an object or return an object')
+  }
+  const commit = typeof value.commit === 'string' ? value.commit : ''
+  const tree = typeof value.tree === 'string' ? value.tree : ''
+  const dirty = typeof value.dirty === 'boolean' ? value.dirty : false
+  const valid = GIT_HEX_PATTERN.test(commit) && GIT_HEX_PATTERN.test(tree)
+  const complete = typeof value.complete === 'boolean' ? value.complete : valid
+  const providedDigest = typeof value.sourceDigest === 'string' && HEX64_PATTERN.test(value.sourceDigest)
+    ? value.sourceDigest
+    : null
+  return {
+    version: 1,
+    commit,
+    tree,
+    dirty,
+    complete,
+    sourceDigest: complete && valid ? providedDigest ?? sha256Hex(`source-identity\0${commit}\0${tree}`) : providedDigest,
+  }
+}
+
+function resolveSourceIdentity(root, override) {
+  if (typeof override === 'function') return normalizeExplicitSourceIdentity(override(root))
+  if (override !== undefined && override !== null) return normalizeExplicitSourceIdentity(override)
+  return readSourceIdentity(root)
+}
+
+/**
+ * Return why a retained manifest's provenance does not bind the current
+ * checkout, if any. Missing or incomplete provenance fails closed.
+ * @param manifest - parsed dual-artifact manifest.
+ * @param currentIdentity - current checkout source identity.
+ * @returns an explicit stale/incomplete message or `undefined` when fresh.
+ */
+export function artifactFreshnessIssue(manifest, currentIdentity) {
+  const source = manifest?.provenance?.source
+  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+    return 'stale dual artifacts: manifest provenance source is missing; run build:artifacts'
+  }
+  const commit = typeof source.commit === 'string' ? source.commit : ''
+  const tree = typeof source.tree === 'string' ? source.tree : ''
+  if (source.dirty !== false) {
+    return `stale dual artifacts: built from dirty checkout ${commit}/${tree}; run build:artifacts`
+  }
+  if (!GIT_HEX_PATTERN.test(commit) || !GIT_HEX_PATTERN.test(tree)) {
+    return `stale dual artifacts: built from incomplete source identity ${commit}/${tree}; run build:artifacts`
+  }
+  if (currentIdentity === null || typeof currentIdentity !== 'object' || Array.isArray(currentIdentity)) {
+    return 'stale dual artifacts: current checkout identity is unavailable; run build:artifacts'
+  }
+  const currentCommit = typeof currentIdentity.commit === 'string' ? currentIdentity.commit : ''
+  const currentTree = typeof currentIdentity.tree === 'string' ? currentIdentity.tree : ''
+  if (!GIT_HEX_PATTERN.test(currentCommit) || !GIT_HEX_PATTERN.test(currentTree)) {
+    return `stale dual artifacts: current checkout identity is incomplete (${currentCommit}/${currentTree}); run build:artifacts`
+  }
+  if (commit !== currentCommit || tree !== currentTree) {
+    return `stale dual artifacts: built from ${commit}/${tree} but checkout is ${currentCommit}/${currentTree}; run build:artifacts`
+  }
+  return undefined
+}
 
 function metafileDigest(files) {
   const rows = files.map(entry => ({
@@ -1070,12 +1138,13 @@ export function buildArtifactProvenance({
   artifacts,
   normalized,
   requireMetafiles = false,
+  sourceIdentity: sourceIdentityOverride,
 } = {}) {
   if (build === null || typeof build !== 'object') {
     throw new Error('[artifact-parity] provenance requires build metadata')
   }
   const rootAbs = resolve(root)
-  const source = sourceIdentity(rootAbs)
+  const source = resolveSourceIdentity(rootAbs, sourceIdentityOverride)
   const toolchainBase = toolchainIdentity(rootAbs)
   const normalizedInput = normalized ?? {}
   const coreDigest = normalizedInput.comparisonDigest ?? normalizedInput.normalizedDigest ?? null
@@ -1357,6 +1426,7 @@ export async function verifyArtifactProvenance(manifest, {
   aliasTarball,
   verification,
   requireMetafiles = false,
+  sourceIdentity: sourceIdentityOverride,
 } = {}) {
   const failures = []
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
@@ -1396,11 +1466,14 @@ export async function verifyArtifactProvenance(manifest, {
       }
     }
     if (manifest.provenance === undefined) {
+      failures.push('manifest provenance is required to verify artifact freshness; run build:artifacts')
       if (requireMetafiles) {
-        failures.push('manifest provenance is required when build metafiles are enforced')
+        failures.push('build metafiles are required but manifest provenance records none')
       }
     } else {
       validateProvenanceObject({ manifest, provenance: manifest.provenance, verification, failures })
+      const freshnessIssue = artifactFreshnessIssue(manifest, resolveSourceIdentity(root, sourceIdentityOverride))
+      if (freshnessIssue !== undefined) failures.push(freshnessIssue)
       if (requireMetafiles && manifest.provenance?.metafiles?.present !== true) {
         failures.push('build metafiles are required but manifest provenance records none')
       }
@@ -1645,12 +1718,16 @@ function packageEntryFromManifest(manifest, name) {
 }
 
 /**
- * Find the most recent retained dual-artifact directory.
- * @param options - `{ root }`.
+ * Find the most recent retained dual-artifact directory and require its
+ * provenance to match the current checkout. The newest retained manifest is
+ * authoritative: stale or dirty provenance is rejected instead of silently
+ * falling back to an older directory.
+ * @param options - `{ root, sourceIdentity }`.
  * @returns resolved artifact metadata or undefined.
  */
-export function findLatestDualArtifacts({ root = REPO_ROOT } = {}) {
-  const dualRoot = join(resolve(root), '.engineering', 'artifacts', 'dual')
+export function findLatestDualArtifacts({ root = REPO_ROOT, sourceIdentity: sourceIdentityOverride } = {}) {
+  const rootAbs = resolve(root)
+  const dualRoot = join(rootAbs, '.engineering', 'artifacts', 'dual')
   if (!existsSync(dualRoot)) return undefined
   let entries
   try {
@@ -1677,6 +1754,8 @@ export function findLatestDualArtifacts({ root = REPO_ROOT } = {}) {
   rows.sort((left, right) => right.mtime - left.mtime)
   const latest = rows[0]
   if (latest === undefined) return undefined
+  const freshnessIssue = artifactFreshnessIssue(latest.manifest, resolveSourceIdentity(rootAbs, sourceIdentityOverride))
+  if (freshnessIssue !== undefined) throw new Error(`[artifact-parity] ${freshnessIssue}`)
   const scopedEntry = packageEntryFromManifest(latest.manifest, SCOPED_PACKAGE_NAME)
   const aliasEntry = packageEntryFromManifest(latest.manifest, ALIAS_PACKAGE_NAME)
   if (scopedEntry === undefined || aliasEntry === undefined) return undefined
@@ -1722,6 +1801,7 @@ export async function createDualArtifacts({
   fresh = false,
   keep = process.env.DSH_ENGINEERING_KEEP === '1',
   requireMetafiles = false,
+  sourceIdentity: sourceIdentityOverride,
 } = {}) {
   if (policy === undefined) throw new Error('[artifact-parity] a resolved resource policy is required')
   const rootAbs = resolve(root)
@@ -1745,6 +1825,7 @@ export async function createDualArtifacts({
       && existing.build.inputDigest === build.inputDigest
       && existing.build.libDigest === build.libDigest
       && existing.provenance !== undefined
+      && artifactFreshnessIssue(existing, resolveSourceIdentity(rootAbs, sourceIdentityOverride)) === undefined
       && await artifactFilesMatch(existing, outputDir)) {
       const scopedEntry = packageEntryFromManifest(existing, SCOPED_PACKAGE_NAME)
       const aliasEntry = packageEntryFromManifest(existing, ALIAS_PACKAGE_NAME)
@@ -1753,6 +1834,7 @@ export async function createDualArtifacts({
       const verification = await verifyArtifactPair(scopedTarball, aliasTarball, {
         root: rootAbs,
         requireMetafiles,
+        ...(sourceIdentityOverride === undefined ? {} : { sourceIdentity: sourceIdentityOverride }),
       })
       recordEngineeringEvent('dual-artifact', {
         result: 'reused', key: artifact.key, inputDigest: build.inputDigest, libDigest: build.libDigest,
@@ -1868,6 +1950,7 @@ export async function createDualArtifacts({
             allowedDifferences: verification.allowedDifferences,
           },
           requireMetafiles,
+          ...(sourceIdentityOverride === undefined ? {} : { sourceIdentity: sourceIdentityOverride }),
         }),
         createdAt: new Date().toISOString(),
       }

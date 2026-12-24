@@ -36,6 +36,16 @@ import {
   startSupervisedProcess,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
+import {
+  findExecutable,
+  findSshClient,
+  guestFixtureFor,
+  loopbackSftpPrerequisite,
+  probeGuestSftp,
+  probePackedSftp,
+  probeSshPeers,
+  probeSshRefusal,
+} from './remote-fixtures.mjs'
 
 export const HOST = 'web'
 export const WEB_RC5_VERSION = '0.2.2-rc.5'
@@ -112,6 +122,49 @@ export function cleanWebChildEnv(env = process.env) {
     result[key] = value
   }
   return result
+}
+
+const REMOTE_BACKENDS = Object.freeze(['openssh', 'ssh-sftp', 'wsl-bridge'])
+
+/** Fixed check IDs emitted by the selected remote backend proof. */
+export const WEB_BACKEND_CHECKS = Object.freeze({
+  openssh: Object.freeze(['web-backend-openssh-available', 'web-backend-openssh-peer-refused']),
+  'ssh-sftp': Object.freeze(['web-backend-ssh-sftp-read', 'web-backend-ssh-sftp-deny']),
+  'wsl-bridge': Object.freeze(['web-backend-wsl-bridge-read', 'web-backend-wsl-bridge-deny', 'web-backend-wsl-bridge-stale']),
+})
+
+/** Fixed check IDs for one remote backend, empty for non-remote backends. */
+export function webBackendCheckIds(backend) {
+  return WEB_BACKEND_CHECKS[backend] ?? []
+}
+
+/** Missing real prerequisite for the selected remote backend, or undefined. */
+export function webBackendPrerequisite(context, env = context?.env ?? process.env) {
+  const backend = context?.backend
+  const target = context?.target
+  const platform = target?.platform ?? process.platform
+  if (!REMOTE_BACKENDS.includes(backend)) return undefined
+  if (backend === 'openssh') {
+    if (findSshClient(env, platform) === undefined) return `backend openssh requires a real OpenSSH ssh client on ${platform}`
+    return undefined
+  }
+  if (backend === 'ssh-sftp') {
+    if (platform === 'win32') {
+      const fixture = guestFixtureFor(env, backend)
+      return fixture.ok ? undefined : `backend ssh-sftp requires a real Windows guest fixture: ${fixture.reason}`
+    }
+    const reason = loopbackSftpPrerequisite(env, platform)
+    return reason === undefined ? undefined : `backend ssh-sftp requires ${reason}`
+  }
+  if (backend === 'wsl-bridge') {
+    if (platform !== 'win32') return `backend wsl-bridge requires win32, got ${platform}`
+    if (findExecutable('wsl.exe', env, platform) === undefined && findExecutable('wsl', env, platform) === undefined) {
+      return 'backend wsl-bridge requires wsl.exe on PATH'
+    }
+    const fixture = guestFixtureFor(env, backend)
+    return fixture.ok ? undefined : `backend wsl-bridge requires a real Windows guest fixture: ${fixture.reason}`
+  }
+  return undefined
 }
 
 function now() { return new Date().toISOString() }
@@ -620,22 +673,6 @@ export function evaluatePlatformProbe(probe) {
   }
 }
 
-function findExecutable(name, env = process.env, platform = process.platform) {
-  const path = env.PATH ?? env.Path ?? ''
-  const separator = platform === 'win32' ? ';' : ':'
-  const suffixes = platform === 'win32' ? ['.cmd', '.exe', '.bat', ''] : ['']
-  for (const directory of path.split(separator)) {
-    if (directory === '') continue
-    for (const suffix of suffixes) {
-      const candidate = join(directory, `${name}${suffix}`)
-      try {
-        if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
-      } catch { /* skip unreadable PATH entry */ }
-    }
-  }
-  return undefined
-}
-
 function runtimeEntryFor(context) {
   const runtime = context.runtime ?? {}
   const versions = runtime.versions ?? runtime.runtime?.versions ?? {}
@@ -1106,6 +1143,8 @@ export async function preflight(context) {
     const result = platformPrerequisite({ ...context, env })
     if (result !== undefined) reasons.push(result)
   }
+  const backendReason = webBackendPrerequisite({ ...context, target }, env)
+  if (backendReason !== undefined) reasons.push(backendReason)
 
   const playwright = await probePlaywright()
   if (!playwright.ok) reasons.push(playwright.reason)
@@ -2749,6 +2788,157 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Remote backend proof                                                       */
+/* -------------------------------------------------------------------------- */
+
+function webBackendNotRunChecks(backend, reason) {
+  return webBackendCheckIds(backend).map(id => {
+    const deny = id.endsWith('-deny') || id.endsWith('-stale') || id.endsWith('-peer-refused')
+    return {
+      id,
+      kind: deny ? 'deny' : 'allow',
+      assertion: `real ${backend} backend proof prerequisites are satisfied`,
+      expected: deny ? `${backend} denial evidence` : `${backend} allow evidence`,
+      actual: reason,
+      result: 'not-run',
+      ...(deny ? { denialCode: null, zeroSideEffect: false } : {}),
+    }
+  })
+}
+
+async function probeWebBackend(state) {
+  const { context, obs } = state
+  const backend = context.backend
+  if (!REMOTE_BACKENDS.includes(backend)) return { checks: [], events: [] }
+  const env = context.env ?? process.env
+  const policy = resolveResourcePolicy(env)
+  const runtime = obs.runtimeEntry
+  const platform = context.target?.platform ?? process.platform
+  const events = []
+  const checks = []
+  const ids = WEB_BACKEND_CHECKS[backend]
+
+  if (backend === 'openssh') {
+    const peers = await probeSshPeers(context, runtime, env, policy)
+    const peersOk = peers.sshOk && peers.missing.length === 0 && peers.mismatched.length === 0
+    events.push(event('backend', `SSH client and exact peer packages resolve on ${platform}`,
+      JSON.stringify({ ssh: peers.sshVersion, resolved: peers.resolved, missing: peers.missing, mismatched: peers.mismatched }),
+      peersOk ? 'pass' : 'fail', JSON.stringify(peers)))
+    if (!peers.sshOk) {
+      const reason = `OpenSSH client is unavailable on this host: ${peers.sshPath ?? 'ssh not found'}`
+      return { checks: webBackendNotRunChecks(backend, reason), events, blockedReason: reason }
+    }
+    if (peers.missing.length > 0 || peers.mismatched.length > 0) {
+      const reason = `SSH peer packages are unavailable or mismatched for ${context.version}: missing=[${peers.missing.join(', ')}] mismatched=[${peers.mismatched.join(', ')}]`
+      return { checks: webBackendNotRunChecks(backend, reason), events, blockedReason: reason }
+    }
+    checks.push({
+      id: ids[0],
+      kind: 'allow',
+      assertion: 'real OpenSSH client and all four exact SSH peer packages resolve for the target version',
+      expected: 'OpenSSH client and 4 exact peers',
+      actual: JSON.stringify({ openSsh: peers.sshVersion, peers: peers.resolved.map(item => `${item.name}@${item.version}`) }),
+      result: 'pass',
+    })
+    const refusal = await probeSshRefusal(context, peers.sshPath, env, policy)
+    const refusedOk = refusal.refused && refusal.zeroSideEffect === true
+    events.push(event('backend', 'real OpenSSH invocation refuses an unknown peer without filesystem side effects',
+      JSON.stringify({ code: refusal.code, zeroSideEffect: refusal.zeroSideEffect }),
+      refusedOk ? 'pass' : 'fail', `${refusal.stdoutTail}\n${refusal.stderrTail}`))
+    checks.push({
+      id: ids[1],
+      kind: 'deny',
+      assertion: 'an unresolvable SSH peer is refused with no home/known_hosts side effect',
+      expected: 'nonzero exit; isolated home unchanged',
+      actual: JSON.stringify({ refused: refusal.refused, code: refusal.code, zeroSideEffect: refusal.zeroSideEffect }),
+      result: refusedOk ? 'pass' : 'fail',
+      denialCode: 'ssh-peer-refused',
+      zeroSideEffect: refusedOk,
+    })
+    return { checks, events }
+  }
+
+  if (backend === 'ssh-sftp' && platform !== 'win32') {
+    const result = await probePackedSftp(context, runtime, env, policy, {
+      pluginRoot: obs.packageDir,
+      direct: true,
+      platform,
+      checkIds: { read: ids[0], deny: ids[1] },
+    })
+    if (result.blockedReason !== undefined) {
+      return { checks: webBackendNotRunChecks(backend, result.blockedReason), events, blockedReason: result.blockedReason }
+    }
+    const passed = result.checks.every(item => item.result === 'pass')
+    events.push(event('backend', 'loopback sshd SFTP fixture proves installed SFTP v3 read and removal denial',
+      JSON.stringify(result.checks.map(item => [item.id, item.result])),
+      passed ? 'pass' : 'fail', JSON.stringify(result.checks)))
+    return { checks: result.checks, events }
+  }
+
+  if (backend === 'ssh-sftp' || backend === 'wsl-bridge') {
+    if (platform !== 'win32') {
+      const reason = `backend ${backend} requires a Windows guest fixture on win32, got ${platform}`
+      return { checks: webBackendNotRunChecks(backend, reason), events, blockedReason: reason }
+    }
+    const fixture = guestFixtureFor(env, backend)
+    if (!fixture.ok) {
+      return { checks: webBackendNotRunChecks(backend, fixture.reason), events, blockedReason: fixture.reason }
+    }
+    const proof = await probeGuestSftp(context, runtime, env, policy, {
+      backend,
+      guest: fixture.guest,
+      pluginRoot: obs.packageDir,
+      direct: true,
+    })
+    if (proof.blockedReason !== undefined) {
+      return { checks: webBackendNotRunChecks(backend, proof.blockedReason), events, blockedReason: proof.blockedReason }
+    }
+    const guestObs = proof.obs
+    const readOk = proof.read === true
+    const deniedOk = guestObs?.denial === 3 && guestObs?.unchanged === true
+    checks.push({
+      id: ids[0],
+      kind: 'allow',
+      assertion: backend === 'wsl-bridge'
+        ? 'installed WSL Bridge runtime reads the pinned Windows guest SFTP sample'
+        : 'installed SFTP v3 reads the pinned Windows guest fixture over OpenSSH',
+      expected: 'SFTP v3 and matching bytes',
+      actual: readOk ? 'matched' : proof.diagnostic,
+      result: readOk ? 'pass' : 'fail',
+    })
+    checks.push({
+      id: ids[1],
+      kind: 'deny',
+      assertion: 'protected guest sample cannot be removed and retains identical bytes',
+      expected: 'SSH_FX_PERMISSION_DENIED',
+      actual: String(guestObs?.denial),
+      result: deniedOk ? 'pass' : 'fail',
+      denialCode: 'sftp-permission-denied',
+      zeroSideEffect: deniedOk,
+    })
+    if (backend === 'wsl-bridge') {
+      const staleOk = guestObs?.staleDenied === true
+      checks.push({
+        id: ids[2],
+        kind: 'deny',
+        assertion: 'ACKed WSL Bridge refuses a stale binding before opening a session',
+        expected: 'binding-changed',
+        actual: String(guestObs?.staleDenied),
+        result: staleOk ? 'pass' : 'fail',
+        denialCode: 'binding-changed',
+        zeroSideEffect: staleOk,
+      })
+    }
+    events.push(event('backend', `real ${backend} SFTP fixture proof on Windows guest completes`,
+      JSON.stringify(checks.map(item => [item.id, item.result])),
+      checks.every(item => item.result === 'pass') ? 'pass' : 'fail', JSON.stringify(checks)))
+    return { checks, events }
+  }
+
+  return { checks, events }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Run one case                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -2792,6 +2982,8 @@ export async function runCase(contextInput) {
   }
   const platformReason = platformPrerequisite({ ...context, env })
   if (platformReason !== undefined) return blockedResult(platformReason, events, caseId)
+  const backendReason = webBackendPrerequisite({ ...context, target }, env)
+  if (backendReason !== undefined) return blockedResult(backendReason, events, caseId)
   const isolation = isolatedHomeReason(context)
   if (isolation !== undefined) return blockedResult(isolation, events, caseId)
   if (!context.scratchRoot) return blockedResult('isolated scratch root is missing', events, caseId)
@@ -3063,6 +3255,19 @@ export async function runCase(contextInput) {
     const outcome = await handler(state)
     if (outcome !== undefined && typeof outcome === 'object' && typeof outcome.blockedReason === 'string') {
       return await finalize(blockedResult(outcome.blockedReason, events, caseId))
+    }
+    const backendProof = await probeWebBackend(state)
+    events.push(...backendProof.events)
+    checks.push(...backendProof.checks)
+    if (backendProof.blockedReason !== undefined) {
+      return await finalize({
+        status: 'blocked',
+        checks,
+        events,
+        observation: `real Web Host on ${target.id} (${artifact.name}@${artifact.version}, ${mode}/${backend}) blocked by ${backend} backend prerequisite: ${backendProof.blockedReason}`,
+        sourceMapping: 'verified',
+        environment: { backend },
+      })
     }
 
     const failed = checks.some(check => check.result !== 'pass')

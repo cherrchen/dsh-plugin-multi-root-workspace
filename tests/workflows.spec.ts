@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { SUPPORTED_DSH_RELEASES } from '../src/compat/dsh-version.ts'
 import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
 import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
-import { planMatrix, nodeForRelease, versionLanePolicy, coverageVersion, refactorLane } from '../scripts/ci/plan.mjs'
+import { planMatrix, nodeForRelease, versionLanePolicy, coverageVersion, refactorLane, certificationProfile } from '../scripts/ci/plan.mjs'
 import { artifactName, platformForImage, productionCases, verifyProductionCases, verifyResults } from '../scripts/ci/gate.mjs'
 import { REQUIRED_COMMANDS } from '../scripts/ci/platform-lanes.mjs'
 import { atomicWriteJson } from '../scripts/lib/test-evidence.mjs'
@@ -20,6 +20,8 @@ describe('CI workflow gates', () => {
     const branch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/feat/refactor-distribution-certification' }
     expect(refactorLane(branch)).toBe(true)
     expect(coverageVersion(branch)).toBe('0.2.2-rc.5')
+    expect(certificationProfile(branch)).toBe('dsh-0.2.2-rc.5')
+    expect(certificationProfile({ ...branch, GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main' })).toBe('full')
     expect(refactorLane({ ...branch, GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main' })).toBe(false)
     expect(refactorLane({ GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'develop' })).toBe(true)
     for (const ref of ['refs/heads/main', 'refs/tags/develop', 'refs/heads/other', '']) {
@@ -242,21 +244,30 @@ describe('CI workflow gates', () => {
     expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')")
     expect(commands).toContain('--windows-guest')
     expect(commands).toContain('args=(--lane lanes --branch-plan)')
-    const native = parse(read('.github/workflows/ci.yml')).jobs['s66-native']
-    expect(native.strategy.matrix.include.map((entry: { platform: string }) => entry.platform)).toEqual(['linux', 'win32'])
-    expect(native.if).toContain("github.ref_name == 'feat/refactor-distribution-certification'")
-    expect(JSON.stringify(native.steps)).toContain('buildCertificationRequirements')
-    const collect = native.steps.find((step: { run?: string }) => step.run?.includes('await observeMissingBroker')).run
-    expect(collect).toContain('sudo mktemp -d /var/lib/s66.')
-    expect(collect).toContain('trap cleanup_s66_scratch EXIT')
-    expect(collect.indexOf('scripts/windows-broker/install.ps1')).toBeGreaterThan(collect.indexOf('await observeMissingBroker'))
+    const s66 = parse(read('.github/workflows/ci.yml')).jobs.s66
+    expect(s66.strategy.matrix.include.map((entry: { platform: string }) => entry.platform)).toEqual(['darwin', 'linux', 'win32'])
+    expect(JSON.stringify(s66.steps)).toContain('scripts/ci/run-native-certification.mjs')
+    expect(JSON.stringify(s66.steps)).toContain('scripts/ci/provision-desktop.mjs')
+    const observe = s66.steps.findIndex((step: { name?: string }) => step.name === 'Observe missing broker behavior before installation')
+    const install = s66.steps.findIndex((step: { name?: string }) => step.name === 'Install the B9 deny-token broker')
+    const collectStep = s66.steps.findIndex((step: { run?: string }) => step.run?.includes('run-native-certification.mjs'))
+    expect(observe).toBeGreaterThan(-1)
+    expect(install).toBeGreaterThan(observe)
+    expect(collectStep).toBeGreaterThan(install)
+    const collect = s66.steps[observe].run
+    expect(collect).toContain('await observeMissingBroker')
+    expect(collect).toContain('realpathSync.native')
+    const matrixRun = s66.steps[collectStep].run
+    expect(matrixRun).toContain('sudo mktemp -d /var/lib/s66.')
+    expect(matrixRun).toContain('trap cleanup_s66_scratch EXIT')
+    expect(matrixRun).toContain('--windows-guest')
     expect(check.run).toContain("'CT-cli-' + process.platform + '-rc5'")
     expect(check.run).toContain('verdict.covered !== verdict.required')
   })
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
     const gate = parse(read('.github/workflows/ci.yml')).jobs.gate
-    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform', 'authority', 's66', 's66-native'])
+    expect(gate.needs).toEqual(['releases', 'verify', 'node26', 'platform', 'authority', 's66'])
     expect(gate.steps[0].env.AUTHORITY_RESULT).toBe('${{ needs.authority.result }}')
     expect(gate.steps[0].run).toBe('test "$AUTHORITY_RESULT" = success')
     expect(gate.if).toBe('always()')

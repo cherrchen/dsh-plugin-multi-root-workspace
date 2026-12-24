@@ -9,7 +9,7 @@
  * real TUI runtime.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
@@ -94,6 +94,16 @@ const TERMINAL_ROWS = 36
 const TERMINAL_COLS = 140
 const SECRET_KEY = /(?:api[_-]?key|token|secret|password|credential|authorization|cookie)/iu
 const SECRET_VALUE = /(?:sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._~+/-]+=*|(?:token|session|secret|password|authorization)\s*[=:]\s*[^\s"']+)/giu
+// Raw dictionary keys that must never reach a TUI screen. Plugin namespaces
+// plus the TUI keys exercised by the locale probes.
+const TUI_RAW_LOCALE_KEY = new RegExp(
+  '(?:multiRootWorkspace|workspaceFolders|ssh)\\.[A-Za-z0-9_.-]+'
+  + '|(?:^|[\\s:])(?:settings-title|settings-empty|settings-unavailable|settings-section-unavailable|settings-badge-restart'
+  + '|status-model|status-state|status-session|status-dir|status-working|status-idle'
+  + '|lang-current|lang-switch-hint|lang-persist-hint|lang-unknown'
+  + '|command-not-found|migrate-confirm-title|doctor-unknown)(?=$|[\\s:])',
+  'u',
+)
 
 export function normalizeTargetVersion(value) {
   const text = String(value ?? '').trim()
@@ -327,6 +337,48 @@ export async function inspectTuiTarball(tarballPath, options = {}) {
   }
 }
 
+function resolveImportFrom(basePath, specifier) {
+  if (typeof basePath !== 'string' || basePath === '' || !existsSync(basePath)) return undefined
+  try {
+    const resolved = createRequire(basePath).resolve(specifier)
+    return existsSync(resolved) ? resolved : undefined
+  } catch { return undefined }
+}
+
+/**
+ * Resolve the ConPTY bridge's node-pty dependency from the exact DSH runtime
+ * first, then from the repository bridge helper itself. Windows preflight
+ * blocks when neither route reaches a real module file.
+ */
+export function resolveWindowsConpty({ dshCliPath, bridgePath } = {}) {
+  const attempts = []
+  if (typeof dshCliPath === 'string' && dshCliPath !== '' && existsSync(dshCliPath)) {
+    const local = resolveImportFrom(dshCliPath, '@deepseek-ai/dsh-subprocess-local')
+    if (local !== undefined) {
+      const nodePty = resolveImportFrom(local, 'node-pty')
+      if (nodePty !== undefined) return { ok: true, source: 'runtime', subprocessLocal: local, nodePty }
+      attempts.push('runtime node-pty is unresolved through @deepseek-ai/dsh-subprocess-local')
+    } else attempts.push('runtime @deepseek-ai/dsh-subprocess-local is unresolved')
+  } else if (typeof dshCliPath === 'string' && dshCliPath !== '') {
+    attempts.push('DSH CLI path does not exist')
+  } else attempts.push('DSH CLI path is missing')
+  if (typeof bridgePath === 'string' && bridgePath !== '' && existsSync(bridgePath)) {
+    const local = resolveImportFrom(bridgePath, '@deepseek-ai/dsh-subprocess-local')
+    if (local !== undefined) {
+      const nodePty = resolveImportFrom(local, 'node-pty')
+      if (nodePty !== undefined) return { ok: true, source: 'bridge', subprocessLocal: local, nodePty }
+      attempts.push('bridge node-pty is unresolved through @deepseek-ai/dsh-subprocess-local')
+    } else attempts.push('bridge @deepseek-ai/dsh-subprocess-local is unresolved')
+  } else if (typeof bridgePath === 'string' && bridgePath !== '') {
+    attempts.push('PTY bridge helper does not exist')
+  } else attempts.push('PTY bridge helper path is missing')
+  return {
+    ok: false,
+    reason: `Windows node-pty/ConPTY is not resolvable from the exact runtime or bridge helper: ${attempts.join('; ')}`,
+    attempts,
+  }
+}
+
 function commandForCli(path) {
   try {
     const stat = statSync(path)
@@ -409,6 +461,10 @@ export async function preflight(context = {}) {
     dshCliPath = findOnPath('dsh', env, platform)
     if (dshCliPath === undefined) reasons.push('missing DSH CLI (DSH_CERT_DSH_CLI, DSH_CLI or dsh on PATH)')
   }
+  const conpty = platform === 'win32'
+    ? resolveWindowsConpty({ dshCliPath, bridgePath })
+    : undefined
+  if (conpty !== undefined && conpty.ok !== true) reasons.push(conpty.reason)
   const details = {
     ok: reasons.length === 0,
     reasons: [...reasons],
@@ -424,6 +480,7 @@ export async function preflight(context = {}) {
     bridgePath,
     preloadPath,
     dshCliPath: dshCliPath ?? null,
+    conpty: conpty ?? null,
     mode: context.mode ?? null,
     backend: context.backend ?? null,
     targetId: target.id ?? null,
@@ -674,7 +731,7 @@ export function classifyTuiTranscript(value, options = {}) {
     hasModeDeclaration: /\b(?:native|enhanced)\b/iu.test(text),
     hasActivationEntry: /restart|relaunch|switch mode|activation|desired mode|重启|重啟|再起動|redémarrer|neustart|reiniciar|перезапуск/iu.test(text),
     hasReady: /\bready\b/iu.test(text),
-    hasRawLocaleKey: /(?:multiRootWorkspace|workspaceFolders|ssh)\.[A-Za-z0-9_.-]+/u.test(text),
+    hasRawLocaleKey: TUI_RAW_LOCALE_KEY.test(text),
     hasUndefinedCopy: /\b(?:undefined|\[object Object\]|NaN)\b/u.test(text),
     hasCrash: /uncaught|unhandled|stack trace|segmentation fault|core dumped|panic/iu.test(text),
     hasPluginMarker: /mrfw|multi-root|workspace-folders/iu.test(text),
@@ -739,19 +796,107 @@ export function evaluateLocaleObservation({
   }
 }
 
-export function evaluateLocaleFallback({ text, primaryPath, additionalPath } = {}) {
+export function evaluateLocaleFallback({
+  text, primaryPath, additionalPath, locale = TUI_FALLBACK_LOCALE,
+} = {}) {
   const classification = classifyTuiTranscript(text, { primaryPath, additionalPath })
   const screen = screenText(text)
   const safe = !classification.empty && !classification.hasCrash
     && !classification.hasRawLocaleKey && !classification.hasUndefinedCopy
-  const diagnostic = /(?:fallback|unsupported|unknown|invalid|default(?:ed)?|locale|locale\s+fallback)/iu.test(screen)
-  const validFallback = safe && !classification.hasError
+  const escaped = String(locale ?? '').replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  const unknown = escaped.length > 0 && new RegExp(
+    `(?:Unknown language\\s+"${escaped}"|未知语言「${escaped}」)`, 'u',
+  ).test(screen)
+  const recovery = screen.includes('/lang') && /(?:view all|查看全部)/iu.test(screen)
+  const hasReadyClaim = classification.hasReady
+  const diagnostic = unknown && recovery
+  const validFallback = safe && !classification.hasError && !hasReadyClaim
   return {
     classification,
+    unknown,
+    recovery,
+    hasReadyClaim,
     diagnostic,
     safe,
     validFallback,
     ok: diagnostic && validFallback,
+  }
+}
+
+const SUPPORTED_TUI_LOCALES = new Set(['zh', 'en'])
+
+function englishStatusCopy(text) {
+  const screen = screenText(text)
+  return ['Model', 'Status', 'Session', 'Directory']
+    .every(label => new RegExp(`(?:^|\\n)[^\\n]*\\b${label}\\s{2,}`, 'u').test(screen))
+}
+
+function chineseStatusCopy(text) {
+  const screen = screenText(text)
+  return ['模型', '状态', '会话', '目录']
+    .every(label => new RegExp(`(?:^|\\n)[^\\n]*${label}\\s{2,}`, 'u').test(screen))
+}
+
+/**
+ * Evaluate one locale's real TUI outputs across the command, settings, error,
+ * confirmation and diagnostic surfaces. `zh` and `en` are the shipped TUI
+ * locales and must render their own copy; other locales must degrade to one
+ * consistent shipped language without raw keys, undefined copy or crashes.
+ */
+export function evaluateLocaleSurfaceProbe({
+  locale, outputs = {}, primaryPath, additionalPath,
+}) {
+  const listText = outputs.list ?? ''
+  const statusText = outputs.status ?? ''
+  const settingsText = outputs.settings ?? ''
+  const errorText = outputs.error ?? ''
+  const confirmText = outputs.confirm ?? ''
+  const diagnosticText = outputs.diagnostic ?? ''
+  const combined = [listText, statusText, settingsText, errorText, confirmText, diagnosticText].join('\n')
+  const classification = classifyTuiTranscript(combined, { primaryPath, additionalPath })
+  const listClassification = classifyTuiTranscript(listText, { primaryPath, additionalPath })
+  const surfaces = {
+    listEnglish: /Workspace root \(primary/u.test(screenText(listText))
+      && /No additional roots\. Add one with \/workspace-folders add <absolute path>\./u.test(screenText(listText))
+      && !listClassification.hasError,
+    settingsEnglish: /Plugin settings/u.test(screenText(settingsText))
+      && /(?:Multi-root Workspace|Additional-root Skills|Multi-root)/iu.test(settingsText),
+    settingsChinese: /插件设置/u.test(screenText(settingsText))
+      && /(?:多根工作区|附加根)/u.test(settingsText),
+    statusEnglish: englishStatusCopy(statusText),
+    statusChinese: chineseStatusCopy(statusText),
+    errorEnglish: /Unknown language "no-such-cert-locale" · \/lang to view all \(en \/ zh\)/u.test(screenText(errorText)),
+    errorChinese: /未知语言「no-such-cert-locale」· \/lang 查看全部（en \/ zh）/u.test(screenText(errorText)),
+    confirmEnglish: /\/workspace-folders: confirmation-required:/u.test(screenText(confirmText)),
+    diagnosticEnglish: /\/workspace-folders isolate-profiles — pnpm import isolation for the DSH home/u.test(screenText(diagnosticText))
+      && /DSH home:/u.test(screenText(diagnosticText))
+      && /Home scan: scanned/u.test(screenText(diagnosticText))
+      && /This was a read-only check/u.test(screenText(diagnosticText)),
+  }
+  const leaked = classification.hasCrash || classification.hasRawLocaleKey || classification.hasUndefinedCopy
+  const commandEnglish = surfaces.listEnglish && surfaces.confirmEnglish && surfaces.diagnosticEnglish
+  const supported = SUPPORTED_TUI_LOCALES.has(locale)
+  const fallbackEn = surfaces.settingsEnglish && surfaces.statusEnglish && surfaces.errorEnglish
+  const fallbackZh = surfaces.settingsChinese && surfaces.statusChinese && surfaces.errorChinese
+  const localized = locale === 'en'
+    ? fallbackEn
+    : locale === 'zh'
+      ? fallbackZh
+      : false
+  const fallback = fallbackEn ? 'en' : fallbackZh ? 'zh' : null
+  const surfacesOk = supported
+    ? localized && commandEnglish
+    : (fallbackEn || fallbackZh) && commandEnglish
+  return {
+    locale,
+    supported,
+    classification,
+    surfaces,
+    leaked,
+    commandEnglish,
+    localized,
+    fallback,
+    ok: !leaked && surfacesOk,
   }
 }
 
@@ -1390,6 +1535,354 @@ async function probeWindowsPlatform({ caseId, scratchBase, createdPaths, env, po
   }
 }
 
+function parsePrefixedJson(stdout, prefix) {
+  if (typeof stdout !== 'string') return undefined
+  for (const line of stdout.split(/\r?\n/u)) {
+    if (!line.startsWith(`${prefix} `)) continue
+    try { return JSON.parse(line.slice(prefix.length + 1)) } catch { /* try another line */ }
+  }
+  return undefined
+}
+
+function writeWindowsProbeLoader({ root }) {
+  const path = join(root, 'probe-loader.mjs')
+  if (!existsSync(path)) {
+    writeFileSync(path, [
+      "import { createRequire, registerHooks } from 'node:module'",
+      "import { pathToFileURL } from 'node:url'",
+      "const hostRequire = createRequire(process.env.DSH_PROBE_CLI)",
+      "const pkgPrefix = pathToFileURL(process.env.DSH_PROBE_PACKAGE_DIR).href + '/'",
+      "registerHooks({",
+      "  resolve(specifier, context, nextResolve) {",
+      "    try { return nextResolve(specifier, context) }",
+      "    catch (error) {",
+      "      if (context.parentURL && context.parentURL.startsWith(pkgPrefix) && !specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.startsWith('node:') && !specifier.startsWith('file:') && !specifier.startsWith('#')) {",
+      "        try { return { url: pathToFileURL(hostRequire.resolve(specifier)).href, shortCircuit: true } } catch {}",
+      "      }",
+      "      throw error",
+      "    }",
+      "  },",
+      "})",
+      '',
+    ].join('\n'))
+  }
+  return pathToFileURL(path).href
+}
+
+function readStreamUntil(stream, expected, timeoutMs = 5000) {
+  return new Promise((resolveRead, rejectRead) => {
+    let text = ''
+    const timer = setTimeout(() => {
+      cleanup()
+      rejectRead(new Error(`named-pipe transcript timed out waiting for ${JSON.stringify(expected)}`))
+    }, timeoutMs)
+    const onData = chunk => {
+      text += String(chunk)
+      if (text.includes(expected)) { cleanup(); resolveRead(text) }
+    }
+    const onError = error => {
+      cleanup()
+      rejectRead(error instanceof Error ? error : new Error(String(error)))
+    }
+    const cleanup = () => {
+      clearTimeout(timer)
+      stream.off('data', onData)
+      stream.off('error', onError)
+    }
+    stream.on('data', onData)
+    stream.on('error', onError)
+  })
+}
+
+async function probeWindowsNamedPipePeer() {
+  const modulePath = join(REPO_ROOT, 'packages/adapters/lib/ipc/native.js')
+  if (!existsSync(modulePath)) {
+    return { prerequisiteMissing: true, reason: `built adapters native IPC module is missing: ${modulePath}` }
+  }
+  let ipc
+  try {
+    ipc = await import(pathToFileURL(modulePath).href)
+  } catch (error) {
+    return { prerequisiteMissing: true, reason: `built adapters native IPC module could not be imported: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (typeof ipc.loadNativeIpc !== 'function' || typeof ipc.nativeTransportAvailability !== 'function') {
+    return { prerequisiteMissing: true, reason: 'built adapters native IPC module does not export the Windows peer API' }
+  }
+  let availability
+  try {
+    availability = await ipc.nativeTransportAvailability({ platform: 'win32' })
+  } catch (error) {
+    return { prerequisiteMissing: true, reason: `Windows pipe attestation availability failed: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (availability?.available !== true || availability?.hostRestricted !== false) {
+    return {
+      prerequisiteMissing: true,
+      availability,
+      reason: `Windows named-pipe attestation is unavailable: ${availability?.reason ?? 'host is restricted or native bindings are missing'}`,
+    }
+  }
+  const pipeName = `\\\\.\\pipe\\dsh-cert-tui-${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`
+  let api
+  let server
+  let client
+  let accepted
+  let clientStream
+  let serverStream
+  let clientAttestation
+  let serverAttestation
+  try {
+    api = await ipc.loadNativeIpc('win32', { expectedUid: -1 })
+    server = api.open()
+    if (!api.listen(server, pipeName, 4)) throw new Error('cannot create the Windows named pipe')
+    client = api.open()
+    if (!api.connect(client, pipeName)) throw new Error('cannot connect to the Windows named pipe')
+    clientAttestation = api.attest(client)
+    for (let attempt = 0; attempt < 200 && accepted === undefined; attempt += 1) {
+      accepted = api.accept(server)
+      if (accepted === undefined) await new Promise(resolveWait => setTimeout(resolveWait, 10))
+    }
+    if (accepted === undefined) throw new Error('Windows named pipe accept produced no peer')
+    serverAttestation = api.attest(accepted)
+    const selfInstance = api.selfProcessInstance()
+    const identityMatch = typeof selfInstance === 'string' && selfInstance.length > 0
+      && clientAttestation.processInstance === selfInstance
+      && serverAttestation.processInstance === selfInstance
+      && clientAttestation.pid === process.pid
+      && serverAttestation.pid === process.pid
+    const nonce = `cert-nonce-${randomBytes(12).toString('hex')}`
+    clientStream = api.wrap(client)
+    client = undefined
+    serverStream = api.wrap(accepted)
+    accepted = undefined
+    const serverReceived = readStreamUntil(serverStream, nonce)
+    if (!clientStream.write(nonce)) throw new Error('named-pipe client write failed')
+    await serverReceived
+    const clientReceived = readStreamUntil(clientStream, `ack:${nonce}`)
+    if (!serverStream.write(`ack:${nonce}`)) throw new Error('named-pipe server write failed')
+    await clientReceived
+    return {
+      available: true,
+      attested: true,
+      identityMatch,
+      transcript: true,
+      pid: serverAttestation.pid,
+      processInstance: serverAttestation.processInstance,
+    }
+  } catch (error) {
+    return {
+      available: true,
+      attested: false,
+      identityMatch: false,
+      transcript: false,
+      reason: error instanceof Error ? error.message : String(error),
+    }
+  } finally {
+    try { clientAttestation?.release?.() } catch { /* already released */ }
+    try { serverAttestation?.release?.() } catch { /* already released */ }
+    try { clientStream?.destroy() } catch { /* stream already closed */ }
+    try { serverStream?.destroy() } catch { /* stream already closed */ }
+    for (const fd of [accepted, client, server]) {
+      if (fd === undefined) continue
+      try { api?.closeFd(fd) } catch { /* already closed */ }
+    }
+  }
+}
+
+export function evaluateRestrictedPeerObservation({ result, markerAbsent } = {}) {
+  const rejected = result?.available === false
+    && typeof result.reason === 'string'
+    && /(?:restricted|refuses|refused)/iu.test(result.reason)
+  const zeroSideEffect = markerAbsent === true && result?.markerWrote !== true
+  return {
+    rejected,
+    zeroSideEffect,
+    markerAbsent: markerAbsent === true,
+    denialCode: rejected && zeroSideEffect ? 'peer-rejected' : undefined,
+  }
+}
+
+async function probeWindowsRestrictedPeer({ env, policy, runtime, pluginInstalled, probe }) {
+  const runnerAvailable = typeof probe.windowsRunner === 'string' && existsSync(probe.windowsRunner)
+    && typeof probe.upstreamRunner === 'string' && existsSync(probe.upstreamRunner)
+  if (!runnerAvailable) {
+    return { prerequisiteMissing: true, reason: 'Windows ACL runner prerequisites are missing' }
+  }
+  if (typeof pluginInstalled !== 'string' || !existsSync(join(pluginInstalled, 'lib/registry.js'))) {
+    return { prerequisiteMissing: true, reason: 'installed plugin registry is missing for the restricted peer probe' }
+  }
+  if (typeof runtime?.dshCliPath !== 'string' || !existsSync(runtime.dshCliPath)) {
+    return { prerequisiteMissing: true, reason: 'exact DSH CLI is missing for the restricted peer probe loader' }
+  }
+  let canonicalPlugin = pluginInstalled
+  try { canonicalPlugin = realpathSync(pluginInstalled) } catch { /* keep the installed spelling */ }
+  const marker = join(probe.readonly, 'restricted-peer-marker')
+  try { if (existsSync(marker)) rmSync(marker, { force: true }) } catch { /* fresh fixture */ }
+  const registryUrl = pathToFileURL(join(canonicalPlugin, 'lib/registry.js')).href
+  const loaderUrl = writeWindowsProbeLoader({ root: probe.root })
+  const script = [
+    "import { writeFileSync } from 'node:fs'",
+    `let value`,
+    `try {`,
+    `  const registry = await import(${JSON.stringify(registryUrl)})`,
+    `  value = await registry.nativeHostAvailability()`,
+    `} catch (error) {`,
+    `  value = { available: null, error: error instanceof Error ? error.message : String(error) }`,
+    `}`,
+    `let markerWrote = false`,
+    `let markerError = null`,
+    `try { writeFileSync(${JSON.stringify(marker)}, 'side-effect'); markerWrote = true } catch (error) { markerError = error && error.code || String(error) }`,
+    `console.log('PEER_ATTEST ' + JSON.stringify({ ...value, markerWrote, markerError }))`,
+  ].join('\n')
+  const run = await runProbeCommand(process.execPath, [
+    probe.windowsRunner, '--upstream-runner', probe.upstreamRunner,
+    '--workspace', probe.primary, '--temp', probe.temp, '--mode', 'workspace-write',
+    '--', process.execPath, '--import', loaderUrl, '--input-type=module', '-e', script,
+  ], {
+    cwd: probe.primary,
+    env: cleanEnv({
+      ...env,
+      DSH_PROBE_CLI: runtime.dshCliPath,
+      DSH_PROBE_PACKAGE_DIR: canonicalPlugin,
+    }),
+    policy,
+  })
+  const parsed = parsePrefixedJson(run.stdout, 'PEER_ATTEST')
+  const markerAbsent = !existsSync(marker)
+  if (!markerAbsent) { try { rmSync(marker, { force: true }) } catch { /* fixture cleanup best effort */ } }
+  if (parsed === undefined) {
+    return {
+      prerequisiteMissing: true,
+      result: undefined,
+      markerAbsent,
+      reason: `restricted-token peer child did not report native availability: ${`${run.stderr}\n${run.stdout}`.slice(0, 400)}`,
+    }
+  }
+  return {
+    prerequisiteMissing: false,
+    result: parsed,
+    markerAbsent,
+    runCode: run.code,
+    detail: JSON.stringify(parsed),
+  }
+}
+
+async function probeWindowsHumanTerminalPath({ env, policy, probe }) {
+  const runnerAvailable = typeof probe.windowsRunner === 'string' && existsSync(probe.windowsRunner)
+    && typeof probe.upstreamRunner === 'string' && existsSync(probe.upstreamRunner)
+  if (!runnerAvailable) {
+    return { prerequisiteMissing: true, available: false, reason: 'Windows ACL runner prerequisites are missing' }
+  }
+  const root = join(probe.root, 'human-terminal')
+  const workspace = join(root, 'workspace')
+  const outside = join(root, 'outside')
+  const temp = join(root, 'temp')
+  for (const directory of [workspace, outside, temp]) mkdirSync(directory, { recursive: true })
+  const scriptPath = join(root, 'terminal-probe.cjs')
+  writeFileSync(scriptPath, probeScriptSource(`
+const fs = require('node:fs');
+const result = {
+  marker: Object.prototype.hasOwnProperty.call(process.env, 'DSH_PTY_SESSION_ID') ? process.env.DSH_PTY_SESSION_ID : null,
+  workspaceWrite: false,
+  deniedWrite: false,
+  deniedError: null,
+};
+try { fs.writeFileSync(process.argv[2], 'ok'); result.workspaceWrite = true; } catch (error) { result.workspaceError = error && error.code || String(error); }
+try { fs.writeFileSync(process.argv[3], 'probe'); result.deniedWrite = true; } catch (error) { result.deniedError = error && error.code || String(error); }
+console.log('TERMINAL_PROBE ' + JSON.stringify(result));
+`))
+  const ptyMarker = 'cert-agent-pty'
+  const userRun = await runProbeCommand(process.execPath, [
+    scriptPath, join(workspace, 'user.txt'), join(outside, 'user-outside.txt'),
+  ], {
+    cwd: workspace,
+    env: cleanEnv({ ...env, DSH_SESSION_ID: 'cert-user-session', DSH_PTY_SESSION_ID: undefined }),
+    policy,
+  })
+  const userParsed = parsePrefixedJson(userRun.stdout, 'TERMINAL_PROBE')
+  const agentRun = await runProbeCommand(process.execPath, [
+    probe.windowsRunner, '--upstream-runner', probe.upstreamRunner,
+    '--workspace', workspace, '--temp', temp, '--mode', 'workspace-write',
+    '--', process.execPath, scriptPath, join(workspace, 'agent.txt'), join(outside, 'agent-outside.txt'),
+  ], {
+    cwd: workspace,
+    env: cleanEnv({ ...env, DSH_SESSION_ID: 'cert-agent-session', DSH_PTY_SESSION_ID: ptyMarker }),
+    policy,
+  })
+  const agentParsed = parsePrefixedJson(agentRun.stdout, 'TERMINAL_PROBE')
+  if (userParsed === undefined || agentParsed === undefined) {
+    return {
+      prerequisiteMissing: true,
+      available: false,
+      userParsed,
+      agentParsed,
+      reason: `terminal path probes did not report: user=${`${userRun.stderr}\n${userRun.stdout}`.slice(0, 200)} agent=${`${agentRun.stderr}\n${agentRun.stdout}`.slice(0, 200)}`,
+    }
+  }
+  const userPath = userParsed.marker === null
+    && userParsed.workspaceWrite === true
+    && userParsed.deniedWrite === true
+  const agentPty = agentParsed.marker === ptyMarker
+    && agentParsed.workspaceWrite === true
+    && agentParsed.deniedWrite === false
+    && !existsSync(join(outside, 'agent-outside.txt'))
+  return {
+    prerequisiteMissing: false,
+    available: true,
+    userPath,
+    agentPty,
+    userParsed,
+    agentParsed,
+  }
+}
+
+/**
+ * Build the three ACC-PLAT-007 checks from observed Windows probe facts.
+ * Exported so unit tests can exercise every pass/fail/not-run selector
+ * without spawning a real Windows process or ConPTY.
+ */
+export function buildWindowsPlatform007Checks({ pipe, restricted, human } = {}) {
+  const checks = []
+  const pipeObserved = pipe?.attested === true && pipe.identityMatch === true && pipe.transcript === true
+  platformCheck(
+    checks,
+    'platform-windows-named-pipe-peer',
+    'allow',
+    'Windows named-pipe listener/connect attests same-user peer identity and exchanges a real transcript',
+    'attested peer identity matching the host process and a verified pipe transcript',
+    pipeObserved
+      ? `attested pid=${String(pipe.pid)} identity=match transcript=verified`
+      : pipe?.reason ?? `attested=${String(pipe?.attested)} identity=${String(pipe?.identityMatch)} transcript=${String(pipe?.transcript)}`,
+    pipeObserved ? 'pass' : pipe?.prerequisiteMissing === true ? 'not-run' : 'fail',
+  )
+  const restrictedEval = evaluateRestrictedPeerObservation(restricted)
+  const denyObserved = restrictedEval.rejected && restrictedEval.zeroSideEffect
+  platformCheck(
+    checks,
+    'platform-windows-restricted-peer-rejected',
+    'deny',
+    'a restricted-token Windows peer is rejected by native peer attestation before authorization frames with no side effect',
+    'unavailable/rejected with fixed denialCode peer-rejected and zeroSideEffect:true',
+    denyObserved
+      ? `restricted peer unavailable (${restricted.result.reason}) and marker absent`
+      : restricted?.reason ?? `rejected=${String(restrictedEval.rejected)} markerAbsent=${String(restrictedEval.markerAbsent)} result=${restricted?.detail ?? 'missing'}`,
+    denyObserved ? 'pass' : restricted?.prerequisiteMissing === true ? 'not-run' : 'fail',
+    { denialCode: 'peer-rejected', zeroSideEffect: true },
+  )
+  const humanObserved = human?.available === true && human.userPath === true && human.agentPty === true
+  platformCheck(
+    checks,
+    'platform-windows-human-terminal-path',
+    'state',
+    'a spawn without DSH_PTY_SESSION_ID follows the unconfined user terminal path while a valid agent PTY marker is confined',
+    'separate user-path and confined agent-PTY observations from real process spawn and runner facts',
+    humanObserved
+      ? 'user terminal path unconfined without marker and agent PTY confined with valid marker'
+      : human?.reason ?? `available=${String(human?.available)} userPath=${String(human?.userPath)} agentPty=${String(human?.agentPty)}`,
+    humanObserved ? 'pass' : human?.prerequisiteMissing === true ? 'not-run' : 'fail',
+  )
+  return checks
+}
+
 export async function probePlatformCase(caseId, options = {}) {
   const checks = []
   const events = []
@@ -1737,28 +2230,37 @@ console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
         privateOk ? 'protected DACL verified' : detail,
         privateOk ? true : allow ? false : 'not-run')
     } else if (caseId === 'ACC-PLAT-007') {
-      const ipc = await loadBuiltModule('packages/adapters/lib/ipc.js')
-      let availability
-      if (ipc?.nativeTransportAvailability !== undefined) {
-        try { availability = await ipc.nativeTransportAvailability({ platform: 'win32' }) } catch (error) { availability = { available: false, hostRestricted: true, reason: error instanceof Error ? error.message : String(error) } }
-      }
-      const allow = availability?.available === true && availability?.hostRestricted === false
-      record('platform-windows-named-pipe-peer', 'allow',
-        'Windows named-pipe peer attestation verifies same-user non-restricted peers',
-        'available=true hostRestricted=false',
-        allow ? 'available=true hostRestricted=false' : JSON.stringify(availability ?? { reason: 'ipc module unavailable' }),
-        allow ? true : availability === undefined ? 'not-run' : 'not-run')
-      record('platform-windows-restricted-peer-rejected', 'deny',
-        'a restricted, low-integrity or forged Windows pipe peer is rejected without grants or DB open',
-        'restricted peer rejected with fixed code and no marker',
-        'Windows named-pipe peer handshake probe not performed in this run',
-        'not-run',
-        { denialCode: 'windows-peer-rejected', zeroSideEffect: true })
-      record('platform-windows-human-terminal-path', 'state',
-        'human Terminal and agent helper named-pipe paths are recorded separately',
-        'separate path labels with no strict policy relaxation',
-        'separate Windows peer paths require a real interactive Terminal host',
-        'not-run')
+      const pipe = await probeWindowsNamedPipePeer()
+      const restricted = await probeWindowsRestrictedPeer({
+        env, policy, runtime, pluginInstalled: options.pluginInstalled, probe,
+      })
+      const human = await probeWindowsHumanTerminalPath({ env, policy, probe })
+      addEvent('tui-platform', 'named-pipe', 'Windows named-pipe peer attestation and transcript are observed', JSON.stringify({
+        available: pipe.available ?? false,
+        attested: pipe.attested ?? false,
+        identityMatch: pipe.identityMatch ?? false,
+        transcript: pipe.transcript ?? false,
+        prerequisiteMissing: pipe.prerequisiteMissing === true,
+        reason: pipe.reason === undefined ? null : String(pipe.reason).slice(0, 200),
+      }), pipe.attested && pipe.identityMatch && pipe.transcript ? 'pass' : pipe.prerequisiteMissing ? 'not-run' : 'fail')
+      const restrictedEvaluation = evaluateRestrictedPeerObservation(restricted)
+      addEvent('tui-platform', 'restricted-peer', 'restricted-token peer is rejected by Windows native peer attestation', JSON.stringify({
+        prerequisiteMissing: restricted.prerequisiteMissing === true,
+        rejected: restrictedEvaluation.rejected,
+        markerAbsent: restrictedEvaluation.markerAbsent,
+        result: restricted.result ?? null,
+        reason: restricted.reason === undefined ? null : String(restricted.reason).slice(0, 200),
+      }), restrictedEvaluation.rejected && restrictedEvaluation.zeroSideEffect ? 'pass' : restricted.prerequisiteMissing ? 'not-run' : 'fail')
+      addEvent('tui-platform', 'human-terminal', 'user terminal and agent PTY Windows paths are recorded separately', JSON.stringify({
+        prerequisiteMissing: human.prerequisiteMissing === true,
+        available: human.available === true,
+        userPath: human.userPath === true,
+        agentPty: human.agentPty === true,
+        userMarker: human.userParsed?.marker ?? null,
+        agentMarker: human.agentParsed?.marker ?? null,
+        reason: human.reason === undefined ? null : String(human.reason).slice(0, 200),
+      }), human.available && human.userPath && human.agentPty ? 'pass' : human.prerequisiteMissing ? 'not-run' : 'fail')
+      checks.push(...buildWindowsPlatform007Checks({ pipe, restricted, human }))
     } else if (caseId === 'ACC-PLAT-012') {
       const availability = probe.platform?.platformAvailability !== undefined
         ? probe.platform.platformAvailability('win32')
@@ -2197,7 +2699,29 @@ async function runTuiProbeSession({
       return { ok: false, reason, outputs: {}, transcript: session.transcript, stderr: session.stderr, survivors: [], events: session.events }
     }
     const outputs = {}
-    for (const item of commands) outputs[item.id] = await sendTuiCommand(session, item.command)
+    for (const item of commands) {
+      let output = await sendTuiCommand(session, item.command)
+      if (item.scrollDown === true && !session.exited) {
+        // Settings is a focus-following list: reach the plugin-contributed
+        // section below the initial viewport before judging its localized copy.
+        let seenPlugin = classifyTuiTranscript(output).hasPluginMarker
+        let seenActivation = classifyTuiTranscript(output).hasActivationEntry
+        if (!(seenPlugin && seenActivation)) {
+          for (let step = 0; step < 120; step += 1) {
+            session.write('\x1b[B')
+            await new Promise(resolveWait => setTimeout(resolveWait, 20))
+            const screen = session.screen()
+            output += `\n${screen}`
+            const screenClass = classifyTuiTranscript(screen)
+            seenPlugin ||= screenClass.hasPluginMarker
+            seenActivation ||= screenClass.hasActivationEntry
+            if (seenPlugin && seenActivation) break
+          }
+          await waitForStable(session)
+        }
+      }
+      outputs[item.id] = output
+    }
     if (!session.exited && session.exitStatus === undefined) {
       session.write('\x1b')
       await new Promise(resolveWait => setTimeout(resolveWait, 120))
@@ -2338,6 +2862,13 @@ export async function runCase(context = {}) {
   if (typeof runtime.bridgePath !== 'string' || !existsSync(runtime.bridgePath)) runtimeMissing.push('PTY bridge helper')
   if (typeof runtime.preloadPath !== 'string' || !existsSync(runtime.preloadPath)) runtimeMissing.push('TUI home preload helper')
   if (typeof runtime.dshCliPath !== 'string' || !existsSync(runtime.dshCliPath)) runtimeMissing.push('DSH CLI')
+  if (process.platform === 'win32') {
+    const conpty = runtime.conpty ?? resolveWindowsConpty({
+      dshCliPath: runtime.dshCliPath,
+      bridgePath: runtime.bridgePath,
+    })
+    if (conpty.ok !== true) runtimeMissing.push(`node-pty/ConPTY (${conpty.reason ?? 'unresolved'})`)
+  }
   if (runtimeMissing.length > 0) {
     const reason = `TUI exact runtime prerequisites are missing: ${runtimeMissing.join(', ')}`
     addEvent('tui-driver', 'preflight', 'exact TUI tarball, PTY tools and DSH CLI are available', reason, 'blocked')
@@ -3119,20 +3650,23 @@ export async function runCase(context = {}) {
 
     const caseId = context.caseId
     if (caseId === 'ACC-HOST-021') {
-      const baselineSettings = settingsOutput
+      const localeCommands = [
+        { id: 'list', command: '/workspace-folders list' },
+        { id: 'diagnostic', command: '/workspace-folders isolate-profiles' },
+        { id: 'confirm', command: '/workspace-folders confirm forged-plan-without-interaction' },
+        { id: 'status', command: '/status' },
+        { id: 'error', command: '/lang no-such-cert-locale' },
+        { id: 'settings', command: settingsInput, scrollDown: true },
+      ]
       const localeRuns = []
       for (const locale of TUI_LOCALES) {
-        if (locale === 'en') {
-          localeRuns.push({ locale, ok: true, text: baselineSettings, baseline: undefined, reason: undefined })
-          continue
-        }
         const sessionRun = await runTuiProbeSession({
           python3: runtime.python3,
           bridgePath: runtime.bridgePath,
           entry: tuiEntry,
           cwd: primary,
           env: cleanEnv({ ...ptyEnvBase, DSH_TUI_LANG: locale }),
-          commands: [{ id: 'settings', command: settingsInput }],
+          commands: localeCommands,
           observer: `dsh-tui-locale-${locale}`,
           policy,
         })
@@ -3140,57 +3674,80 @@ export async function runCase(context = {}) {
         localeRuns.push({
           locale,
           ok: sessionRun.ok && sessionRun.survivors.length === 0,
-          text: sessionRun.outputs?.settings ?? '',
-          baseline: baselineSettings,
+          outputs: sessionRun.outputs ?? {},
           reason: sessionRun.ok && sessionRun.survivors.length > 0
             ? `locale PTY cleanup left survivors: ${sessionRun.survivors.join(',')}`
             : sessionRun.reason,
         })
       }
-      const hostLocales = new Set(['zh', 'en'])
+      const localeEvaluations = []
       for (const run of localeRuns) {
-        const observation = evaluateLocaleObservation({
+        const probe = evaluateLocaleSurfaceProbe({
           locale: run.locale,
-          text: run.text,
-          baselineText: run.baseline,
+          outputs: run.outputs,
           primaryPath: canonicalPrimary,
           additionalPath: canonicalAdditional,
         })
-        const leaked = observation.classification.hasCrash
-          || observation.classification.hasRawLocaleKey
-          || observation.classification.hasUndefinedCopy
-        // TUI 0.20.2 ships zh/en only. Supported locales must render
-        // differentiated copy; unsupported codes must degrade safely rather
-        // than claim an eight-language TUI surface it cannot provide.
-        const supported = hostLocales.has(run.locale)
-        const passed = run.ok && !leaked && (supported ? observation.localized : observation.copyObserved)
-        const resultValue = passed ? 'pass' : !run.ok ? 'not-run' : leaked ? 'fail' : 'not-run'
+        localeEvaluations.push({ run, probe })
+        // TUI 0.20.2 ships zh/en only. Supported locales must render their own
+        // Settings/Status/error copy; other codes must degrade to one shipped
+        // language while plugin command/diagnostic output stays English.
+        const passed = run.ok && probe.ok
+        const resultValue = passed ? 'pass' : !run.ok ? 'not-run' : probe.leaked ? 'fail' : 'not-run'
         checks.push(check(
           `tui-locale-${run.locale}-copy`,
           'allow',
-          supported
-            ? `real TUI renders localized settings copy for supported locale ${run.locale} without raw keys or undefined fallback`
-            : `real TUI degrades unsupported locale ${run.locale} to supported copy without raw keys, undefined fallback or crash`,
-          supported
-            ? 'differentiated localized copy without raw locale keys or undefined'
-            : 'safe fallback to supported TUI copy without raw keys or undefined',
+          probe.supported
+            ? `real TUI renders Settings, Status, confirmation, error and English command/diagnostic output for supported locale ${run.locale} without raw keys or undefined fallback`
+            : `real TUI degrades unsupported locale ${run.locale} to one shipped TUI language with English command/diagnostic output and no raw keys or undefined fallback`,
+          probe.supported
+            ? 'locale-specific settings/status/error copy with English command and diagnostic output'
+            : 'safe fallback to en or zh copy with English command and diagnostic output',
           passed
-            ? supported ? 'localized settings copy observed' : 'unsupported locale degraded to supported copy safely'
+            ? `localized=${String(probe.localized)} fallback=${String(probe.fallback)} surfaces=${JSON.stringify(probe.surfaces)}`
             : !run.ok
               ? run.reason
-              : `copyObserved=${String(observation.copyObserved)} differentiated=${String(observation.differentiated)} rawKey=${String(observation.classification.hasRawLocaleKey)}`,
+              : `surfaces=${JSON.stringify(probe.surfaces)} leaked=${String(probe.leaked)} fallback=${String(probe.fallback)}`,
           resultValue,
         ))
-        addEvent('dsh-tui-locale', 'locale', `TUI locale ${run.locale} copy observed through real PTY`, JSON.stringify({
+        addEvent('dsh-tui-locale', 'locale', `TUI locale ${run.locale} surfaces observed through real PTY`, JSON.stringify({
           locale: run.locale,
-          supported,
+          supported: probe.supported,
           ok: run.ok,
-          localized: observation.localized,
-          differentiated: observation.differentiated,
-          hasRawLocaleKey: observation.classification.hasRawLocaleKey,
-          hasCrash: observation.classification.hasCrash,
-        }), passed ? 'pass' : resultValue, observation.classification.redactedSample)
+          localized: probe.localized,
+          fallback: probe.fallback,
+          commandEnglish: probe.commandEnglish,
+          surfaces: probe.surfaces,
+          hasRawLocaleKey: probe.classification.hasRawLocaleKey,
+          hasCrash: probe.classification.hasCrash,
+        }), passed ? 'pass' : resultValue, probe.classification.redactedSample)
       }
+      const commandOk = localeRuns.length === TUI_LOCALES.length
+        && localeEvaluations.every(({ run, probe }) => run.ok && probe.commandEnglish && !probe.leaked)
+      const commandFailed = localeRuns.some((run, index) => run.ok
+        && (!localeEvaluations[index].probe.commandEnglish || localeEvaluations[index].probe.leaked))
+      const commandResult = commandOk ? 'pass' : commandFailed ? 'fail' : 'not-run'
+      checks.push(check(
+        'tui-locale-command-diagnostic-english',
+        'state',
+        'real TUI command, confirmation and diagnostic output stays English across every locale without raw keys or crash',
+        'English list/empty state, confirmation fixed code and isolate-profiles diagnostic in every locale',
+        commandOk
+          ? 'English command and diagnostic output observed across all eight locales'
+          : localeEvaluations
+            .filter(({ run, probe }) => !run.ok || !probe.commandEnglish || probe.leaked)
+            .map(({ run, probe }) => `${run.locale}:ok=${String(run.ok)},commandEnglish=${String(probe.commandEnglish)},leaked=${String(probe.leaked)}`)
+            .join('; '),
+        commandResult,
+      ))
+      addEvent('dsh-tui-locale', 'commands', 'command and diagnostic output remains English across locales', JSON.stringify({
+        commandOk,
+        locales: localeRuns.map((run, index) => ({
+          locale: run.locale,
+          ok: run.ok,
+          commandEnglish: localeEvaluations[index].probe.commandEnglish,
+        })),
+      }), commandOk ? 'pass' : commandResult)
       const fallbackRun = await runTuiProbeSession({
         python3: runtime.python3,
         bridgePath: runtime.bridgePath,
@@ -3198,6 +3755,7 @@ export async function runCase(context = {}) {
         cwd: primary,
         env: cleanEnv({ ...ptyEnvBase, DSH_TUI_LANG: TUI_FALLBACK_LOCALE }),
         commands: [
+          { id: 'lang', command: `/lang ${TUI_FALLBACK_LOCALE}` },
           { id: 'list', command: '/workspace-folders list' },
           { id: 'settings', command: settingsInput },
         ],
@@ -3205,8 +3763,13 @@ export async function runCase(context = {}) {
         policy,
       })
       for (const item of fallbackRun.events ?? []) events.push(item)
-      const fallbackText = `${fallbackRun.outputs?.list ?? ''}\n${fallbackRun.outputs?.settings ?? ''}`
-      const fallbackEvaluation = evaluateLocaleFallback({ text: fallbackText, primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+      const fallbackText = `${fallbackRun.outputs?.lang ?? ''}\n${fallbackRun.outputs?.list ?? ''}\n${fallbackRun.outputs?.settings ?? ''}`
+      const fallbackEvaluation = evaluateLocaleFallback({
+        text: fallbackText,
+        primaryPath: canonicalPrimary,
+        additionalPath: canonicalAdditional,
+        locale: TUI_FALLBACK_LOCALE,
+      })
       const fallbackCleaned = fallbackRun.survivors.length === 0
       const fallbackPassed = fallbackRun.ok && fallbackCleaned && fallbackEvaluation.ok
       const fallbackFailed = fallbackRun.ok && (
@@ -3214,23 +3777,28 @@ export async function runCase(context = {}) {
         || fallbackEvaluation.classification.hasCrash
         || fallbackEvaluation.classification.hasRawLocaleKey
         || fallbackEvaluation.classification.hasUndefinedCopy
+        || fallbackEvaluation.hasReadyClaim
+        || fallbackEvaluation.classification.hasError
       )
       const fallbackResult = fallbackPassed ? 'pass' : !fallbackRun.ok ? 'not-run' : fallbackFailed ? 'fail' : 'not-run'
       checks.push(check(
         'tui-locale-fallback-diagnostic',
         'deny',
-        'an unsupported TUI locale degrades safely with a diagnosable fallback and no raw-key crash or side effect',
-        'fallback diagnostic with valid copy and no side effect',
+        'an unsupported TUI locale degrades safely with unknown-language recovery wording, no Ready claim, no raw keys or side effects',
+        'fallback diagnostic showing unknown locale and /lang recovery without a Ready claim',
         fallbackPassed
-          ? 'locale fallback diagnosed safely'
+          ? 'locale fallback showed unknown language and recovery path without Ready claim'
           : !fallbackRun.ok
             ? fallbackRun.reason
-            : `diagnostic=${String(fallbackEvaluation.diagnostic)} safe=${String(fallbackEvaluation.validFallback)}`,
+            : `unknown=${String(fallbackEvaluation.unknown)} recovery=${String(fallbackEvaluation.recovery)} readyClaim=${String(fallbackEvaluation.hasReadyClaim)} safe=${String(fallbackEvaluation.validFallback)}`,
         fallbackResult,
         fallbackPassed ? { denialCode: 'locale-fallback-diagnostic', zeroSideEffect: true } : {},
       ))
-      addEvent('dsh-tui-locale', 'fallback', 'unsupported locale degrades safely with diagnostic', JSON.stringify({
+      addEvent('dsh-tui-locale', 'fallback', 'unsupported locale degrades safely with unknown/recovery diagnostic and no Ready claim', JSON.stringify({
         ok: fallbackRun.ok,
+        unknown: fallbackEvaluation.unknown,
+        recovery: fallbackEvaluation.recovery,
+        hasReadyClaim: fallbackEvaluation.hasReadyClaim,
         diagnostic: fallbackEvaluation.diagnostic,
         validFallback: fallbackEvaluation.validFallback,
         hasRawLocaleKey: fallbackEvaluation.classification.hasRawLocaleKey,
@@ -3407,7 +3975,7 @@ export async function runCase(context = {}) {
       ],
       'ACC-HOST-021': [
         'tui-command-list', 'tui-command-response-shape', 'tui-empty-state-safe',
-        'tui-locale-fallback-diagnostic',
+        'tui-locale-command-diagnostic-english', 'tui-locale-fallback-diagnostic',
         ...TUI_LOCALES.map(locale => `tui-locale-${locale}-copy`),
       ],
       'ACC-HOST-023': [

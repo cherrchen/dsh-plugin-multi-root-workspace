@@ -91,8 +91,10 @@ function capabilityGate(name: string, ok: boolean) {
   }
 }
 
-function fixture(options: FixtureOptions = {}): string {
+function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): string {
   const root = scratch()
+  const fixtureTargets = options.targets ?? TARGETS
+  const fixtureTargetIds = fixtureTargets.map(target => target.id)
   for (const platform of ['darwin', 'linux', 'win32']) {
     const directory = join(root, `s66-evidence-${platform}`)
     mkdirSync(directory, { recursive: true })
@@ -335,7 +337,7 @@ function fixture(options: FixtureOptions = {}): string {
       ],
       certification: options.certificationWithoutTargets === true,
       certified: 0,
-      targets: 19,
+      targets: fixtureTargetIds.length,
       status: options.certificationWithoutTargets === true ? 'FAIL' : 'NOT_RUN',
     }))
     let capability
@@ -354,7 +356,7 @@ function fixture(options: FixtureOptions = {}): string {
     }
     writeFileSync(join(directory, 'capability-check.json'), JSON.stringify(capability))
 
-    let lanesResults: Array<Record<string, unknown>> = TARGETS.map(target => ({
+    let lanesResults: Array<Record<string, unknown>> = fixtureTargets.map(target => ({
       lane: `lane-${target.id.toLowerCase()}`,
       targetId: target.id,
       status: 'BLOCKED',
@@ -375,7 +377,7 @@ function fixture(options: FixtureOptions = {}): string {
     }
     if (options.lanesForgedCertified === true) {
       lanesCertification = true
-      lanesCertifiedTargets = TARGET_IDS.length - 1
+      lanesCertifiedTargets = fixtureTargetIds.length - 1
       lanesResults[0] = { ...lanesResults[0]!, status: 'PASS', certified: true, reasons: ['fabricated lane pass'] }
     }
     if (options.lanesAllPassClaim === true) {
@@ -394,7 +396,7 @@ function fixture(options: FixtureOptions = {}): string {
       const runId = '11111111-1111-4111-8111-111111111111'
       lanesCertifiedTargets = 1
       lanesCertifiedCount = 1
-      lanesCoverage = { certification: false, certified: 1, targets: TARGET_IDS.length }
+      lanesCoverage = { certification: false, certified: 1, targets: fixtureTargetIds.length }
       lanesResults[0] = {
         ...lanesResults[0]!,
         status: 'PASS',
@@ -406,8 +408,8 @@ function fixture(options: FixtureOptions = {}): string {
         coverage: {
           certification: false,
           certified: 1,
-          targets: TARGET_IDS.length,
-          verdict: { targetId: TARGET_IDS[0], status: 'PASS', certified: true, runId },
+          targets: fixtureTargetIds.length,
+          verdict: { targetId: fixtureTargetIds[0], status: 'PASS', certified: true, runId },
         },
       }
     }
@@ -425,13 +427,13 @@ function fixture(options: FixtureOptions = {}): string {
         coverage: {
           certification: false,
           certified: 1,
-          targets: TARGET_IDS.length,
-          verdict: { targetId: TARGET_IDS[0], status: 'PASS', certified: true, runId: '33333333-3333-4333-8333-333333333333' },
+          targets: fixtureTargetIds.length,
+          verdict: { targetId: fixtureTargetIds[0], status: 'PASS', certified: true, runId: '33333333-3333-4333-8333-333333333333' },
         },
       }
     }
     if (options.lanesTuiSourceUnverifiedPass === true) {
-      const index = TARGETS.findIndex(target => target.host === 'tui')
+      const index = fixtureTargets.findIndex(target => target.host === 'tui')
       lanesResults[index] = {
         ...lanesResults[index]!,
         status: 'PASS',
@@ -440,7 +442,7 @@ function fixture(options: FixtureOptions = {}): string {
       }
     }
     if (options.lanesTuiPassWithoutReason === true) {
-      const index = TARGETS.findIndex(target => target.host === 'tui')
+      const index = fixtureTargets.findIndex(target => target.host === 'tui')
       lanesResults[index] = {
         ...lanesResults[index]!,
         status: 'PASS',
@@ -469,8 +471,8 @@ function fixture(options: FixtureOptions = {}): string {
 
     let checkCertification = false
     let checkCertified = 0
-    let checkTargets = TARGET_IDS.length
-    let checkVerdicts: { targetId: string; status: string; certified: boolean; reason?: string }[] = TARGET_IDS.map(targetId => ({
+    let checkTargets = fixtureTargetIds.length
+    let checkVerdicts: { targetId: string; status: string; certified: boolean; reason?: string }[] = fixtureTargetIds.map(targetId => ({
       targetId,
       status: 'NOT_RUN',
       certified: false,
@@ -478,13 +480,13 @@ function fixture(options: FixtureOptions = {}): string {
     }))
     if (options.certificationCheckCertificationWithoutTargets === true) {
       checkCertification = true
-      checkCertified = TARGET_IDS.length - 1
-      checkVerdicts = checkVerdicts.map((verdict, index) => index < TARGET_IDS.length - 1
+      checkCertified = fixtureTargetIds.length - 1
+      checkVerdicts = checkVerdicts.map((verdict, index) => index < fixtureTargetIds.length - 1
         ? { ...verdict, status: 'PASS', certified: true }
         : verdict)
     }
     if (options.certificationCheckTargetMismatch === true) {
-      checkTargets = TARGET_IDS.length - 1
+      checkTargets = fixtureTargetIds.length - 1
       checkVerdicts = checkVerdicts.slice(0, -1)
     }
     if (options.certificationCheckMissingVerdict === true) {
@@ -503,7 +505,7 @@ function fixture(options: FixtureOptions = {}): string {
       targets: checkTargets,
       certified: checkCertified,
       distributions: { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: checkTargets, UNVERIFIED: 0 },
-      missing: [...TARGET_IDS],
+      missing: [...fixtureTargetIds],
       conflicts: [],
       verdicts: checkVerdicts,
     }
@@ -518,14 +520,14 @@ function fixture(options: FixtureOptions = {}): string {
       contexts: 0,
       rules: 0,
       evidence: 0,
-      missingTargets: TARGET_IDS.length,
+      missingTargets: fixtureTargetIds.length,
       completeness: {
         gate: 'completeness',
         ok: false,
         code: 'capability-incomplete',
         issues: [],
         positive: 0,
-        negative: TARGET_IDS.length,
+        negative: fixtureTargetIds.length,
       },
     }
     if (options.missingCapabilityGenerate !== true) {
@@ -535,7 +537,7 @@ function fixture(options: FixtureOptions = {}): string {
     const formalComplete = options.forgedFormalCapabilityOk === true
     const formalCapabilityOk = options.forgedFormalCapabilityOk === true
     const supportedCount = options.formalSupportedOnFailure === true ? 1 : 0
-    const coverageVerdicts = TARGET_IDS.map(targetId => formalComplete
+    const coverageVerdicts = fixtureTargetIds.map(targetId => formalComplete
       ? { targetId, status: 'PASS', certified: true, required: 1, covered: 1 }
       : { targetId, status: 'NOT_RUN', certified: false, reason: 'no exact certification evidence' })
     const formalCertification = {
@@ -545,16 +547,16 @@ function fixture(options: FixtureOptions = {}): string {
       status: formalComplete ? 'PASS' : 'NOT_RUN',
       testedCommit: options.formalCommitMismatch === true ? 'c'.repeat(40) : SHA,
       testedTree: options.formalTreeMismatch === true ? 'd'.repeat(40) : TREE,
-      targets: TARGET_IDS.length,
-      certified: formalComplete ? TARGET_IDS.length : 0,
-      records: formalComplete ? TARGET_IDS.length : 0,
-      currentRecords: formalComplete ? TARGET_IDS.length : 0,
+      targets: fixtureTargetIds.length,
+      certified: formalComplete ? fixtureTargetIds.length : 0,
+      records: formalComplete ? fixtureTargetIds.length : 0,
+      currentRecords: formalComplete ? fixtureTargetIds.length : 0,
       staleRecords: 0,
-      missing: formalComplete ? [] : [...TARGET_IDS],
+      missing: formalComplete ? [] : [...fixtureTargetIds],
       conflicts: [],
       distributions: formalComplete
-        ? { PASS: TARGET_IDS.length, FAIL: 0, BLOCKED: 0, NOT_RUN: 0, UNVERIFIED: 0 }
-        : { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: TARGET_IDS.length, UNVERIFIED: 0 },
+        ? { PASS: fixtureTargetIds.length, FAIL: 0, BLOCKED: 0, NOT_RUN: 0, UNVERIFIED: 0 }
+        : { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: fixtureTargetIds.length, UNVERIFIED: 0 },
       verdicts: coverageVerdicts,
     }
     const formalGates = Object.fromEntries(FORMAL_GATES.map(name => [
@@ -578,7 +580,7 @@ function fixture(options: FixtureOptions = {}): string {
     const formalOk = options.forgedFormalOk === true || options.forgedFormalCapabilityOk === true
     const formalReport = {
       ok: formalOk,
-      errors: formalOk ? [] : ['certification incomplete: 0/19 targets certified', 'capability gates failed: completeness'],
+      errors: formalOk ? [] : [`certification incomplete: 0/${fixtureTargetIds.length} targets certified`, 'capability gates failed: completeness'],
       testedCommit: options.formalCommitMismatch === true ? 'c'.repeat(40) : SHA,
       testedTree: options.formalTreeMismatch === true ? 'd'.repeat(40) : TREE,
       supported: supportedCount,
@@ -993,5 +995,24 @@ describe('S6-6 same-commit evidence gate', () => {
     const capabilityCheckSupported = verifyS66Evidence(fixture({ capabilitySupportedWhileFormalFails: true }), { sha: SHA, tree: TREE })
     expect(capabilityCheckSupported.ok).toBe(false)
     expect(capabilityCheckSupported.errors.join('\n')).toMatch(/formal certification gate is not ok and cannot report SUPPORTED capabilities/u)
+  })
+
+  it('verifies evidence against the selected certification profile target count and ids', () => {
+    const rc5Targets = (TARGETS as Array<{ id: string; host: string; dshVersion?: string }>)
+      .filter(target => target.host === 'tui'
+        ? target.dshVersion === 'tui-0.20.2'
+        : target.dshVersion === 'dsh-0.2.2-rc.5')
+    expect(rc5Targets).toHaveLength(12)
+    const result = verifyS66Evidence(fixture({ targets: rc5Targets }), {
+      sha: SHA,
+      tree: TREE,
+      profile: 'dsh-0.2.2-rc.5',
+    })
+    expect(result.errors).toEqual([])
+    expect(result.ok).toBe(true)
+
+    const mismatch = verifyS66Evidence(fixture(), { sha: SHA, tree: TREE, profile: 'dsh-0.2.2-rc.5' })
+    expect(mismatch.ok).toBe(false)
+    expect(mismatch.errors.join('\n')).toMatch(/certification check target count mismatch: 19 != 12/u)
   })
 })

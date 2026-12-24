@@ -139,6 +139,7 @@ function parseArgs(args) {
     mode: null,
     version: null,
     backend: null,
+    profile: null,
     help: false,
   }
   for (let index = 0; index < args.length; index += 1) {
@@ -157,6 +158,7 @@ function parseArgs(args) {
     else if (arg === '--mode') options.mode = next()
     else if (arg === '--version') options.version = next()
     else if (arg === '--backend') options.backend = next()
+    else if (arg === '--profile') options.profile = next()
     else if (arg === '--help') options.help = true
     else throw new Error(`unknown argument: ${arg}`)
   }
@@ -166,7 +168,7 @@ function parseArgs(args) {
 export { parseArgs as parseCertifyArgs }
 
 export function certifyUsage() {
-  return 'usage: node scripts/certify-host.mjs --target <id> [--all-required] [--json] [--preflight-only] [--case ID] [--artifact NAME] [--mode M] [--version V] [--backend B] [--help]'
+  return 'usage: node scripts/certify-host.mjs --target <id> [--all-required] [--json] [--preflight-only] [--case ID] [--artifact NAME] [--mode M] [--version V] [--backend B] [--profile ID] [--help]'
 }
 
 /** Run a finite child command with bounded output and supervised teardown. */
@@ -737,6 +739,28 @@ export async function supplementalBackendProof({ backend, target, scratchRoot, e
     const probe = await probePlatformForCase({ platform: target.platform, backend, scratchRoot, env })
     return evaluatePlatformProbe(probe)
   }
+  if (target.host === 'web' && ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend)) {
+    // The Web driver proves the selected remote backend with real protocol
+    // operations after the case's own checks. Its check IDs are stable and
+    // platform-agnostic; a missing or not-run proof never passes here.
+    const passed = (id, kind, denialCode, stale) => checks.some(item => item.id === id
+      && item.kind === kind && item.result === 'pass'
+      && (denialCode === undefined || (item.denialCode === denialCode && item.zeroSideEffect === true))
+      && (!stale || item.zeroSideEffect === true))
+    if (backend === 'openssh' && passed('web-backend-openssh-available', 'allow')
+      && passed('web-backend-openssh-peer-refused', 'deny', 'ssh-peer-refused')) {
+      return { status: 'pass', details: { host: 'web', client: 'OpenSSH', peers: 4, refused: true } }
+    }
+    if (backend === 'ssh-sftp' && passed('web-backend-ssh-sftp-read', 'allow')
+      && passed('web-backend-ssh-sftp-deny', 'deny', 'sftp-permission-denied')) {
+      return { status: 'pass', details: { host: 'web', transport: 'SFTP', version: 3, read: true, removeDenied: true } }
+    }
+    if (backend === 'wsl-bridge' && passed('web-backend-wsl-bridge-read', 'allow')
+      && passed('web-backend-wsl-bridge-deny', 'deny', 'sftp-permission-denied')
+      && passed('web-backend-wsl-bridge-stale', 'deny', 'binding-changed', true)) {
+      return { status: 'pass', details: { host: 'web', transport: 'WSL2 Bridge', version: 3, read: true, removeDenied: true, staleBindingDenied: true } }
+    }
+  }
   if (target.id === 'CT-cli-win32-rc5' && target.platform === 'win32' && target.host === 'cli'
     && ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend)
     && checks.some(c => c.id === 'packed-' + backend + '-read' && c.kind === 'allow' && c.result === 'pass')
@@ -820,16 +844,19 @@ export async function runCertifyHost(options = {}, overrides = {}) {
 
   // Requirement/target resolution is fatal when the frozen matrix itself errors.
   let built
+  const buildOptions = options.profile === undefined || options.profile === null || options.profile === ''
+    ? {}
+    : { profile: options.profile }
   try {
     built = overrides.buildRequirements !== undefined
-      ? await overrides.buildRequirements(root, {})
-      : buildCertificationRequirements(root)
+      ? await overrides.buildRequirements(root, buildOptions)
+      : buildCertificationRequirements(root, buildOptions)
   } catch (error) {
     reasons.push(`certification requirements are unavailable: ${error instanceof Error ? error.message : String(error)}`)
     return emptyReport(targetId, null, platform, 'BLOCKED')
   }
   const targets = Array.isArray(built?.targets) && built.targets.length > 0 ? built.targets : (() => {
-    try { return readTargets(root) } catch { return [] }
+    try { return readTargets(root, buildOptions) } catch { return [] }
   })()
   const target = targets.find(item => item?.id === targetId)
   if (target === undefined) throw new Error(`unknown certification target: ${targetId}`)
@@ -1420,6 +1447,7 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       supportMatrix,
       manifest,
       identity,
+      ...buildOptions,
     }
     coverage = overrides.checkCertificationRegistry !== undefined
       ? await overrides.checkCertificationRegistry(root, coverageOptions)

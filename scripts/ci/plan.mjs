@@ -48,6 +48,10 @@ export function coverageVersion(env = process.env) {
   return refactorLane(env) ? REFACTOR_DSH : JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).devDependencies['@deepseek-ai/dsh']
 }
 
+export function certificationProfile(env = process.env) {
+  return refactorLane(env) ? 'dsh-0.2.2-rc.5' : 'full'
+}
+
 export function planMatrix(windows, refactor = false) {
   const list = fileURLToPath(new URL('../list-dsh-releases.mjs', import.meta.url))
   const releases = JSON.parse(execFileSync(process.execPath, [list], { encoding: 'utf8' }))

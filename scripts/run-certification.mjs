@@ -26,12 +26,17 @@ import {
 import { redactText, redactValue, runBounded } from './lib/certification-execution.mjs'
 import { refactorLane, REFACTOR_DSH } from './ci/plan.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
+import {
+  profileMetadata,
+  readAllCertificationTargets,
+  resolveCertificationProfile,
+} from './lib/certification-profile.mjs'
 
 const LANES_FILE = 'scripts/certification/lanes.json'
 const EXPECTED_LANE_COUNT = 19
 
 function parseArgs(args) {
-  const options = { lane: 'artifact', json: false, requireCertified: false, commit: 'HEAD', report: `${CERTIFICATION_ROOT}/report.json` }
+  const options = { lane: 'artifact', json: false, requireCertified: false, commit: 'HEAD', report: `${CERTIFICATION_ROOT}/report.json`, profile: undefined }
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === '--json') options.json = true
@@ -41,8 +46,12 @@ function parseArgs(args) {
     else if (arg === '--lane') options.lane = args[++index]
     else if (arg === '--commit') options.commit = args[++index]
     else if (arg === '--report') options.report = args[++index]
-    else if (arg === '--help') {
-      console.log('usage: node scripts/run-certification.mjs [--lane artifact|status|lanes] [--json] [--commit <rev>] [--require-certified] [--branch-plan] [--windows-guest]')
+    else if (arg === '--profile') {
+      const value = args[++index]
+      if (value === undefined || value.trim() === '') throw new Error('--profile requires a profile id')
+      options.profile = value
+    } else if (arg === '--help') {
+      console.log('usage: node scripts/run-certification.mjs [--lane artifact|status|lanes] [--json] [--commit <rev>] [--profile <id>] [--require-certified] [--branch-plan] [--windows-guest]')
       process.exit(0)
     } else throw new Error(`unknown argument: ${arg}`)
   }
@@ -200,7 +209,8 @@ export async function laneReport(root, lane, manifest, identity, options = {}) {
   if (!Array.isArray(lane.targets)) throw new Error(`lane ${lane.id} requires targets`)
   const targetId = lane.targets.find(id => typeof id === 'string' && id.startsWith('CT-'))
   if (targetId === undefined) throw new Error(`lane ${lane.id} requires an exact CT target`)
-  const target = readTargets(root).find(item => item.id === targetId)
+  const target = readTargets(root, options.profile === undefined ? {} : { profile: options.profile })
+    .find(item => item.id === targetId)
   if (target === undefined) throw new Error(`lane ${lane.id} names unknown target ${targetId}`)
   const platform = options.platform ?? process.platform
   if (lane.platform !== target.platform || lane.host !== target.host) {
@@ -220,9 +230,14 @@ export async function laneReport(root, lane, manifest, identity, options = {}) {
     if (existsSync(command) || command === process.execPath || lane.allowPathCommand === true) {
       const policy = resolveResourcePolicy(lane.env ?? {})
       const maxBytes = Math.min(policy.maxLogBytes, 16 * 1024 * 1024)
+      const childEnv = {
+        ...process.env,
+        ...(options.profile === undefined ? {} : { DSH_CERT_MATRIX_PROFILE: options.profile }),
+        ...(lane.env ?? {}),
+      }
       const captured = await runBounded(command, args, {
         cwd: root,
-        env: lane.env === undefined ? { ...process.env } : { ...process.env, ...lane.env },
+        env: childEnv,
         maxBytes,
         timeoutMs: options.timeoutMs ?? policy.timeoutMs,
       })
@@ -343,9 +358,14 @@ function resultForReport(laneResult) {
   }
 }
 
-function safeCoverage(root, commit) {
+function safeCoverage(root, commit, profile) {
   try {
-    return { coverage: checkCertificationRegistry(root, { commit }) }
+    return {
+      coverage: checkCertificationRegistry(root, {
+        commit,
+        ...(profile === undefined ? {} : { profile }),
+      }),
+    }
   } catch (error) {
     return { coverage: undefined, error: error instanceof Error ? error.message : String(error) }
   }
@@ -353,15 +373,40 @@ function safeCoverage(root, commit) {
 
 export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
   const options = parseArgs(args)
+  let profile
+  try {
+    profile = resolveCertificationProfile(root, options.profile === undefined ? {} : { profile: options.profile })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (options.json) {
+      console.log(JSON.stringify({
+        schema: 1,
+        lane: options.lane,
+        status: 'FAIL',
+        certification: false,
+        certified: 0,
+        certifiedTargets: 0,
+        targets: 0,
+        results: [],
+        errors: [message],
+      }, null, 2))
+    } else console.error(`[certification] ${message}`)
+    return 1
+  }
+  const expectedTargets = profile.expectedTargets
+  const selectedProfile = profile.source === 'file' ? profile.id : undefined
   const identity = gitIdentity(root, options.commit)
-  const targets = readTargets(root)
+  const targets = readTargets(root, selectedProfile === undefined ? {} : { profile: selectedProfile })
   let manifest
   try { manifest = readDualArtifactManifest(root) } catch { manifest = undefined }
 
   if (options.lane === 'artifact') {
     const artifact = runArtifactChecks(root)
-    const capability = runCapabilityCheck(root)
-    const coverage = checkCertificationRegistry(root, { commit: options.commit })
+    const capability = runCapabilityCheck(root, selectedProfile === undefined ? {} : { env: { DSH_CERT_MATRIX_PROFILE: selectedProfile } })
+    const coverage = checkCertificationRegistry(root, {
+      commit: options.commit,
+      ...(selectedProfile === undefined ? {} : { profile: selectedProfile }),
+    })
     const artifactFailed = artifact.checks.some(check => check.result === 'fail')
     const report = {
       schema: 1,
@@ -386,10 +431,11 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
         stderrTail: capability.result.stderrTail.slice(-2000),
       },
       coverage,
+      profile: coverage.profile ?? profileMetadata(profile),
       certification: coverage.certification,
       certified: coverage.certified,
       status: artifactFailed ? 'FAIL' : 'NOT_RUN',
-      targets: targets.length,
+      targets: expectedTargets,
       generatedAt: new Date().toISOString(),
     }
     const path = join(root, options.lane === 'artifact' ? `${CERTIFICATION_ROOT}/report.json` : options.report)
@@ -405,7 +451,10 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
   }
 
   if (options.lane === 'status') {
-    const coverage = checkCertificationRegistry(root, { commit: options.commit })
+    const coverage = checkCertificationRegistry(root, {
+      commit: options.commit,
+      ...(selectedProfile === undefined ? {} : { profile: selectedProfile }),
+    })
     const report = {
       schema: 1,
       lane: 'status',
@@ -435,11 +484,19 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
   let lanes = []
   if (lanesDocument !== undefined) {
     try {
-      const validation = validateLanes(lanesDocument, targets)
+      const fullTargets = readAllCertificationTargets(root)
+      const validation = validateLanes(lanesDocument, fullTargets)
       errors.push(...validation.errors)
       lanes = validation.lanes
     } catch (error) {
       errors.push(`lanes validation failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const profileTargetIds = new Set(profile.targetIds)
+  if (errors.length === 0) {
+    lanes = lanes.filter(lane => Array.isArray(lane.targets) && profileTargetIds.has(lane.targets[0]))
+    if (lanes.length !== expectedTargets) {
+      errors.push(`profile ${profile.id} must select exactly ${expectedTargets} lanes, got ${lanes.length}`)
     }
   }
   const results = []
@@ -454,7 +511,7 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
         const selected = options.branchPlan && process.env.S66_RC5 && target?.dshVersion === 'dsh-' + REFACTOR_DSH
           ? { ...lane, env: { ...lane.env, DSH_CERT_DSH_CLI: process.env.S66_RC5 } }
           : lane
-        const execute = command => laneReport(root, command, manifest, identity)
+        const execute = command => laneReport(root, command, manifest, identity, selectedProfile === undefined ? {} : { profile: selectedProfile })
         if (options.branchPlan && process.platform === 'win32' && target?.id === 'CT-cli-win32-rc5') {
           if (options.windowsGuest) {
             const { withCertificationGuest } = await import('./ci/s65/live.mjs')
@@ -474,12 +531,12 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
     }
   }
   const reported = results.map(resultForReport)
-  const coverageResult = safeCoverage(root, options.commit)
+  const coverageResult = safeCoverage(root, options.commit, selectedProfile)
   const coverage = coverageResult.coverage
   if (coverageResult.error !== undefined) errors.push(`coverage recomputation failed: ${coverageResult.error}`)
   const anyFail = reported.some(result => result.status === 'FAIL') || coverageResult.error !== undefined
-  const allPass = reported.length === targets.length && reported.length > 0 && reported.every(result => result.status === 'PASS')
-  const certification = coverage?.certification === true && !anyFail
+  const allPass = reported.length === expectedTargets && reported.length > 0 && reported.every(result => result.status === 'PASS')
+  const certification = coverage?.certification === true && coverage?.targets === expectedTargets && !anyFail
   const overallStatus = anyFail ? 'FAIL' : (allPass && certification ? 'PASS' : 'NOT_RUN')
   const report = {
     schema: 1,
@@ -489,10 +546,11 @@ export async function main(args = process.argv.slice(2), root = REPO_ROOT) {
     dirty: identity.dirty,
     results: reported,
     coverage: coverage ?? null,
+    profile: coverage?.profile ?? profileMetadata(profile),
     certification,
     certified: coverage?.certified ?? 0,
     certifiedTargets: coverage?.certified ?? 0,
-    targets: coverage?.targets ?? targets.length,
+    targets: coverage?.targets ?? expectedTargets,
     status: overallStatus,
     executed: reported.length,
     ...(errors.length > 0 ? { errors } : {}),

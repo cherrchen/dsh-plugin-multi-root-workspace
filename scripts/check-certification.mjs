@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { REPO_ROOT, checkCertificationRegistry } from './lib/certification.mjs'
 
 function parseArgs(args) {
-  const options = { json: false, requireCertified: false, requireArtifactManifest: false, commit: 'HEAD' }
+  const options = { json: false, requireCertified: false, requireArtifactManifest: false, commit: 'HEAD', profile: undefined }
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === '--json') options.json = true
@@ -15,8 +15,12 @@ function parseArgs(args) {
       const value = args[++index]
       if (value === undefined || value.length === 0) throw new Error('--commit requires a revision')
       options.commit = value
+    } else if (arg === '--profile') {
+      const value = args[++index]
+      if (value === undefined || value.trim().length === 0) throw new Error('--profile requires a profile id')
+      options.profile = value
     } else if (arg === '--help') {
-      console.log('usage: node scripts/check-certification.mjs [--json] [--commit <rev>] [--require-certified] [--require-artifact-manifest]')
+      console.log('usage: node scripts/check-certification.mjs [--json] [--commit <rev>] [--profile <id>] [--require-certified] [--require-artifact-manifest]')
       process.exit(0)
     } else throw new Error(`unknown argument: ${arg}`)
   }
@@ -30,10 +34,13 @@ function printBounded(label, values, limit = 20) {
 
 export function main(args = process.argv.slice(2), root = REPO_ROOT) {
   const options = parseArgs(args)
-  const result = checkCertificationRegistry(root, { commit: options.commit })
+  const result = checkCertificationRegistry(root, {
+    commit: options.commit,
+    ...(options.profile === undefined ? {} : { profile: options.profile }),
+  })
   if (options.json) console.log(JSON.stringify(result, null, 2))
   else {
-    console.log(`[certification:check] commit=${result.testedCommit.slice(0, 12)} records=${result.records} current=${result.currentRecords} stale=${result.staleRecords} certified=${result.certified}/${result.targets} certification=${result.certification}`)
+    console.log(`[certification:check] commit=${result.testedCommit.slice(0, 12)} profile=${result.profile?.id ?? 'full'} records=${result.records} current=${result.currentRecords} stale=${result.staleRecords} certified=${result.certified}/${result.targets} certification=${result.certification}`)
     console.log(`[certification:check] requirements=${result.requirements} covered=${result.covered} missing=${result.missing.length} conflicts=${result.conflicts.length} missingSlots=${result.missingRequirements.length} conflictSlots=${result.conflictRequirements.length} staleArtifacts=${result.staleArtifactRecords} manifest=${result.artifactManifest === null ? 'missing' : 'present'}`)
     console.log(`[certification:check] distribution=${JSON.stringify(result.distributions)}`)
     for (const verdict of result.verdicts) {
@@ -55,9 +62,10 @@ export function main(args = process.argv.slice(2), root = REPO_ROOT) {
     console.error('[certification:check] a current dual-artifact manifest is required')
     return 1
   }
+  const expectedTargets = result.profile?.expectedTargets ?? 19
   const required = result.certification === true
-    && result.targets === 19
-    && result.certified === 19
+    && result.targets === expectedTargets
+    && result.certified === expectedTargets
     && result.artifactManifest !== null
     && result.missing.length === 0
     && result.conflicts.length === 0

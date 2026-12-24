@@ -10,8 +10,9 @@
  */
 
 import { assessCertificationCoverage } from '../../packages/distribution/src/internal/certification.ts'
-import { normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
+import { REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
+import { resolveCertificationProfile, targetsForProfile } from '../lib/certification-profile.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
@@ -36,13 +37,27 @@ const REQUIRED_ARTIFACT_CHECKS = Object.freeze([
   'scripts/verify-packed-lifecycle.mjs',
 ])
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u
-const CERTIFICATION_TARGETS = Object.freeze(
-  JSON.parse(readFileSync(new URL('../../scripts/acceptance/certification.json', import.meta.url), 'utf8')).targets ?? [],
-)
-const CERTIFICATION_TARGET_IDS = Object.freeze(CERTIFICATION_TARGETS.map(target => target.id))
-const CERTIFICATION_TARGET_BY_ID = new Map(CERTIFICATION_TARGETS.map(target => [target.id, target]))
 const CERTIFICATION_STATUSES = Object.freeze(['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN', 'UNVERIFIED'])
 const FORMAL_CAPABILITY_GATES = Object.freeze(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression'])
+
+function certificationTargetContext(options = {}) {
+  const profile = resolveCertificationProfile(CERTIFICATION_REPO_ROOT, {
+    profile: options.profile,
+    env: options.env,
+  })
+  const targets = targetsForProfile(CERTIFICATION_REPO_ROOT, profile)
+  return {
+    profile: {
+      id: profile.id,
+      expectedTargets: profile.expectedTargets,
+      expectedSlots: profile.expectedSlots,
+    },
+    targets,
+    targetIds: targets.map(target => target.id),
+    targetById: new Map(targets.map(target => [target.id, target])),
+    expectedCount: targets.length,
+  }
+}
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -585,9 +600,9 @@ function verifyPackedLifecycleReport(report, manifest, meta, errors) {
   }
 }
 
-function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree, errors) {
+function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree, errors, targetContext) {
   const label = meta.platform
-  const expectedCount = CERTIFICATION_TARGET_IDS.length
+  const expectedCount = targetContext.expectedCount
   if (!isPlainObject(report)) {
     errors.push(`${label}: certification-lanes.json must be a JSON object`)
     return
@@ -625,7 +640,7 @@ function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree,
       continue
     }
     const targetId = typeof result.targetId === 'string' && result.targetId.length > 0 ? result.targetId : undefined
-    const target = targetId === undefined ? undefined : CERTIFICATION_TARGET_BY_ID.get(targetId)
+    const target = targetId === undefined ? undefined : targetContext.targetById.get(targetId)
     if (targetId === undefined || target === undefined) {
       errors.push(`${label}: certification lane ${index} has unknown targetId ${JSON.stringify(result.targetId)}`)
     } else {
@@ -674,7 +689,7 @@ function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree,
       errors.push(`${label}: certification lane ${targetId ?? index} was blocked by the dirty-worktree guard; evidence must be produced from a clean candidate`)
     }
   }
-  for (const targetId of CERTIFICATION_TARGET_IDS) {
+  for (const targetId of targetContext.targetIds) {
     if (!seen.has(targetId)) errors.push(`${label}: certification-lanes.json is missing target ${targetId}`)
   }
   const claimedCertified = typeof report.certifiedTargets === 'number'
@@ -767,9 +782,9 @@ function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree,
   }
 }
 
-function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree, errors) {
+function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree, errors, targetContext) {
   const label = meta.platform
-  const expectedCount = CERTIFICATION_TARGET_IDS.length
+  const expectedCount = targetContext.expectedCount
   if (!isPlainObject(report)) {
     errors.push(`${label}: certification-check.json must be a JSON object`)
     return
@@ -818,7 +833,7 @@ function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree,
           continue
         }
         const targetId = typeof verdict.targetId === 'string' ? verdict.targetId : undefined
-        const target = targetId === undefined ? undefined : CERTIFICATION_TARGET_BY_ID.get(targetId)
+        const target = targetId === undefined ? undefined : targetContext.targetById.get(targetId)
         if (target === undefined) {
           errors.push(`${label}: certification check verdict ${index} has unknown targetId ${JSON.stringify(verdict.targetId)}`)
         } else {
@@ -851,7 +866,7 @@ function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree,
           }
         }
       }
-      for (const targetId of CERTIFICATION_TARGET_IDS) {
+      for (const targetId of targetContext.targetIds) {
         if (!seen.has(targetId)) errors.push(`${label}: certification check is missing target ${targetId}`)
       }
       if (isFiniteCount(report.certified) && certifiedVerdicts !== report.certified) {
@@ -924,9 +939,9 @@ function verifyCapabilityGenerateReport(report, meta, errors) {
   }
 }
 
-function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree, errors) {
+function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree, errors, targetContext) {
   const label = meta.platform
-  const expectedCount = CERTIFICATION_TARGET_IDS.length
+  const expectedCount = targetContext.expectedCount
   const summary = { present: true, ok: false, certificationComplete: false, capabilityOk: false, supported: 0 }
   if (!isPlainObject(report)) {
     errors.push(`${label}: formal-certification.json must be a JSON object`)
@@ -1001,7 +1016,7 @@ function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree
             continue
           }
           const targetId = typeof verdict.targetId === 'string' ? verdict.targetId : undefined
-          if (targetId === undefined || !CERTIFICATION_TARGET_BY_ID.has(targetId)) {
+          if (targetId === undefined || !targetContext.targetById.has(targetId)) {
             errors.push(`${label}: formal certification verdict ${index} has unknown targetId ${JSON.stringify(verdict.targetId)}`)
             allCertified = false
             continue
@@ -1013,14 +1028,14 @@ function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree
             allCertified = false
           }
           if (verdict.status === 'PASS' && verdict.certified === true) {
-            if (CERTIFICATION_TARGET_BY_ID.get(targetId)?.host === 'tui') {
+            if (targetContext.targetById.get(targetId)?.host === 'tui') {
               errors.push(`${label}: formal certification TUI verdict ${targetId} cannot be certified`)
             }
           } else {
             allCertified = false
           }
         }
-        for (const targetId of CERTIFICATION_TARGET_IDS) {
+        for (const targetId of targetContext.targetIds) {
           if (!seen.has(targetId)) {
             errors.push(`${label}: formal certification is missing target ${targetId}`)
             allCertified = false
@@ -1141,7 +1156,7 @@ function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree
   return summary
 }
 
-function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
+function verifyPlatformArtifact(directory, expectedSha, expectedTree, targetContext) {
   const errors = []
   const meta = readJson(join(directory, 's66-meta.json'))
   if (meta.schema !== 1) errors.push('s66-meta schema must be 1')
@@ -1276,7 +1291,7 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
       }
     }
     if (report.certification === true) {
-      const expectedCount = CERTIFICATION_TARGET_IDS.length
+      const expectedCount = targetContext.expectedCount
       if (report.certified !== expectedCount || report.targets !== expectedCount) {
         errors.push(`${meta.platform}: certification=true requires ${expectedCount}/${expectedCount} exact targets`)
       }
@@ -1288,12 +1303,12 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
 
   const lanesFile = join(directory, 'certification-lanes.json')
   const lanesReport = readEvidenceJson(lanesFile, `${meta.platform}: missing certification-lanes.json`, errors)
-  if (lanesReport !== undefined) verifyCertificationLanesReport(lanesReport, meta, expectedSha, expectedTree, errors)
+  if (lanesReport !== undefined) verifyCertificationLanesReport(lanesReport, meta, expectedSha, expectedTree, errors, targetContext)
 
   const certificationCheckFile = join(directory, 'certification-check.json')
   const certificationCheckReport = readEvidenceJson(certificationCheckFile, `${meta.platform}: missing certification-check.json`, errors)
   if (certificationCheckReport !== undefined) {
-    verifyCertificationCheckReport(certificationCheckReport, meta, expectedSha, expectedTree, errors)
+    verifyCertificationCheckReport(certificationCheckReport, meta, expectedSha, expectedTree, errors, targetContext)
   }
 
   const capabilityGenerateFile = join(directory, 'capability-generate.json')
@@ -1304,7 +1319,7 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
   const formalReport = readEvidenceJson(formalFile, `${meta.platform}: missing formal-certification.json`, errors)
   const formalSummary = formalReport === undefined
     ? undefined
-    : verifyFormalCertificationReport(formalReport, meta, expectedSha, expectedTree, errors)
+    : verifyFormalCertificationReport(formalReport, meta, expectedSha, expectedTree, errors, targetContext)
 
   const capabilityFile = join(directory, 'capability-check.json')
   if (!existsSync(capabilityFile)) errors.push(`${meta.platform}: missing capability-check.json`)
@@ -1335,8 +1350,10 @@ function verifyPlatformArtifact(directory, expectedSha, expectedTree) {
 // A report reference alone cannot establish a target. Re-open the immutable
 // files and event archives, then evaluate the frozen requirements once across
 // the three shards. Cross-platform tarball equality is checked by the caller.
-export function aggregateSealedEvidence(directories, sha, tree) {
-  const plan = buildCertificationRequirements()
+export function aggregateSealedEvidence(directories, sha, tree, options = {}) {
+  const settings = typeof options === 'string' ? { profile: options } : (options ?? {})
+  const root = settings.root ?? CERTIFICATION_REPO_ROOT
+  const plan = buildCertificationRequirements(root, settings.profile === undefined ? {} : { profile: settings.profile })
   if (plan.errors.length) throw new Error(plan.errors.join('; '))
   const records = []
   let artifactManifest
@@ -1405,6 +1422,7 @@ export function aggregateSealedEvidence(directories, sha, tree) {
 export function verifyS66Evidence(directory, options = {}) {
   const root = resolve(directory)
   if (!existsSync(root)) throw new Error(`evidence directory is missing: ${root}`)
+  const targetContext = certificationTargetContext(options)
   const sha = options.sha ?? process.env.GITHUB_SHA
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/u.test(sha)) throw new Error('GITHUB_SHA must be a full lowercase commit SHA')
   let tree = options.tree
@@ -1429,7 +1447,7 @@ export function verifyS66Evidence(directory, options = {}) {
       errors.push(`missing platform artifact for ${platform}`)
       continue
     }
-    const result = verifyPlatformArtifact(directory, sha, tree)
+    const result = verifyPlatformArtifact(directory, sha, tree, targetContext)
     results.push(result)
     errors.push(...result.errors)
   }
@@ -1469,7 +1487,7 @@ export function verifyS66Evidence(directory, options = {}) {
     }
   }
   if (!errors.length && options.aggregate) {
-    const summary = aggregateSealedEvidence(seen, sha, tree)
+    const summary = aggregateSealedEvidence(seen, sha, tree, { profile: targetContext.profile.id })
     writeFileSync(options.aggregate, JSON.stringify(summary, null, 2) + '\n')
   }
   return { schema: 1, sha, tree, platforms: [...seen.keys()].sort(), results, errors, ok: errors.length === 0 }
@@ -1495,10 +1513,32 @@ function main(args) {
     console.log(JSON.stringify(meta))
     return 0
   }
-  const directory = args[0]
-  if (!directory) throw new Error('usage: node scripts/ci/verify-s66-evidence.mjs [--write-meta <dir> <platform>] [<evidence-dir>]')
-  if (args[1] === '--aggregate' && !args[2]) throw new Error('--aggregate requires an output file')
-  const result = verifyS66Evidence(directory, { aggregate: args[1] === '--aggregate' ? args[2] : undefined })
+  let directory
+  let aggregate
+  let profile
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (arg === '--aggregate') {
+      const value = args[++index]
+      if (!value) throw new Error('--aggregate requires an output file')
+      aggregate = value
+    } else if (arg === '--profile') {
+      const value = args[++index]
+      if (!value) throw new Error('--profile requires a profile id')
+      profile = value
+    } else if (arg.startsWith('--')) {
+      throw new Error(`unknown argument: ${arg}`)
+    } else if (directory === undefined) {
+      directory = arg
+    } else {
+      throw new Error(`unexpected argument: ${arg}`)
+    }
+  }
+  if (!directory) throw new Error('usage: node scripts/ci/verify-s66-evidence.mjs [--write-meta <dir> <platform>] [<evidence-dir>] [--aggregate <file>] [--profile <id>]')
+  const result = verifyS66Evidence(directory, {
+    ...(aggregate === undefined ? {} : { aggregate }),
+    ...(profile === undefined ? {} : { profile }),
+  })
   console.log(JSON.stringify(result, null, 2))
   if (!result.ok) {
     for (const error of result.errors) console.error(`[ci:s66-evidence] ${error}`)

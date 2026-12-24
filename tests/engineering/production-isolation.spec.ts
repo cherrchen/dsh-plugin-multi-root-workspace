@@ -525,7 +525,13 @@ describe('build metafile audit', () => {
 })
 
 describe('real retained artifacts and metafiles', () => {
-  const pair = findLatestDualArtifacts({ root: REPO_ROOT })
+  let pair: ReturnType<typeof findLatestDualArtifacts>
+  try {
+    pair = findLatestDualArtifacts({ root: REPO_ROOT })
+  } catch (error) {
+    if (error instanceof Error && /stale dual artifacts/u.test(error.message)) pair = undefined
+    else throw error
+  }
   const metafileRoot = join(REPO_ROOT, '.engineering', 'metafile')
   const ready = pair !== undefined && ['host', 'wsl-bridge', 'client'].every(face => existsSync(join(metafileRoot, `${face}.json`)))
 

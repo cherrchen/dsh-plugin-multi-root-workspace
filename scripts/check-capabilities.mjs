@@ -24,14 +24,13 @@ import {
   buildCatalog,
   gateCompleteness,
   gateEvidence,
-  loadReleaseTargets,
   runSixGates,
   stableJson,
   summarizeCapabilityState,
   validateCatalogSchema,
 } from './lib/capability-catalog.mjs'
 import { SURFACES_FILE, loadCapabilityInputs, readCapabilitySurfaces } from './lib/capability-inputs.mjs'
-import { checkCertificationRegistry } from './lib/certification.mjs'
+import { checkCertificationRegistry, readTargets } from './lib/certification.mjs'
 
 const USAGE = `Usage:
   node scripts/check-capabilities.mjs [generate|check|verify] [options]
@@ -50,6 +49,7 @@ Options:
   --contexts <file>       JSON array of explicit Certification contexts (or {contexts:[...]}).
   --input <file>          JSON object with explicit contexts, evidence/reports, targets,
                           docs/ui/knownUnsupported matrices, baseline, approvedChanges, or filters.
+  --profile <id>          Certification matrix profile for default targets/inputs (default: full).
   --json                  Emit the machine-readable result instead of human summary lines.
   --allow-not-run         For generate: permit exit 0 when no verified evidence exists so the
                           honest UNVERIFIED catalog can still be written explicitly.
@@ -68,7 +68,11 @@ function parseArgs(argv) {
     else if (arg === '--output') options.output = args.shift()
     else if (arg === '--contexts') options.contexts = args.shift()
     else if (arg === '--input') options.input = args.shift()
-    else throw new Error(`unknown argument ${arg}`)
+    else if (arg === '--profile') {
+      const value = args.shift()
+      if (value === undefined || value.trim() === '') throw new Error('--profile requires a profile id')
+      options.profile = value
+    } else throw new Error(`unknown argument ${arg}`)
   }
   return options
 }
@@ -98,14 +102,16 @@ function loadExplicitInputs(options, root) {
 function loadCommandInputs(options, root) {
   const usingDefaults = options.input === undefined && options.contexts === undefined
   if (!usingDefaults) return { usingDefaults, input: loadExplicitInputs(options, root), defaults: undefined }
-  const defaults = loadCapabilityInputs(root)
+  const defaults = loadCapabilityInputs(root, {
+    ...(options.profile === undefined ? {} : { profile: options.profile }),
+  })
   const input = {
     contexts: defaults.contexts,
     evidence: defaults.evidence,
     expectedReports: defaults.expectedReports,
     certificationRecords: defaults.records,
     requireCertificationLinks: true,
-    targets: loadReleaseTargets(root),
+    targets: defaults.targets,
     _defaults: defaults,
   }
   return { usingDefaults, input, defaults }
@@ -179,13 +185,13 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
 
   if (options.command === 'generate') {
     const contexts = Array.isArray(input.contexts) ? input.contexts : []
-    const targets = input.targets ?? loadReleaseTargets(root)
+    const targets = input.targets ?? readTargets(root, options.profile === undefined ? {} : { profile: options.profile })
     // A sealed case can be retained as evidence without certifying its target.
     // A platform shard can certify an individual target. Preserve the verdict
     // and its links, but only a complete registry can publish support rules.
     let certifiedEvidenceIds
     if (defaults !== undefined) {
-      const registry = checkCertificationRegistry(root)
+      const registry = checkCertificationRegistry(root, options.profile === undefined ? {} : { profile: options.profile })
       const certified = new Set(registry.verdicts.filter(v => v.certified === true && v.status === 'PASS').map(v => v.targetId))
       certifiedEvidenceIds = registry.certification === true && inputErrors.length === 0
         ? new Set(defaults.links.filter(link => certified.has(link.targetId)).map(link => link.evidenceId))
@@ -297,7 +303,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     catalogMissing = true
     catalog = buildCatalog({ contexts: [] })
   }
-  const targets = input.targets ?? loadReleaseTargets(root)
+  const targets = input.targets ?? readTargets(root, options.profile === undefined ? {} : { profile: options.profile })
   const certificationRecords = input.certificationRecords ?? input.records
   const result = runSixGates({
     ...publicInput(input),

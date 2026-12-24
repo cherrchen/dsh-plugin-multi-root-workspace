@@ -15,12 +15,16 @@ import {
   TUI_SOURCE_MAPPING,
   TUI_SOURCE_PIN,
   TUI_VERSION,
+  buildWindowsPlatform007Checks,
   classifyTuiTranscript,
   evaluateCommandResponse,
   evaluateLocaleFallback,
   evaluateLocaleObservation,
+  evaluateLocaleSurfaceProbe,
+  evaluateRestrictedPeerObservation,
   preflight as tuiPreflight,
   probePlatformCase,
+  resolveWindowsConpty,
   runCase as tuiRunCase,
   stageArtifactCopy,
 } from '../../scripts/lib/certification-drivers/tui.mjs'
@@ -228,18 +232,185 @@ describe('TUI required case coverage and helpers', () => {
     })
     expect(undefinedCopy.copyObserved).toBe(false)
 
-    expect(evaluateLocaleFallback({ text: 'Settings\nlocale fallback to en' })).toMatchObject({
-      diagnostic: true, safe: true, ok: true,
+    expect(evaluateLocaleFallback({
+      text: 'Settings\nUnknown language "xx-certification" · /lang to view all (en / zh)',
+    })).toMatchObject({
+      unknown: true, recovery: true, hasReadyClaim: false, diagnostic: true, safe: true, ok: true,
+    })
+    expect(evaluateLocaleFallback({
+      text: '设置\n未知语言「xx-certification」· /lang 查看全部（en / zh）',
+    })).toMatchObject({
+      unknown: true, recovery: true, diagnostic: true, ok: true,
+    })
+    expect(evaluateLocaleFallback({ text: 'Settings\nFollow backend (default)' })).toMatchObject({
+      unknown: false, recovery: false, diagnostic: false, ok: false,
+    })
+    expect(evaluateLocaleFallback({
+      text: 'Unknown language "xx-certification" without a recovery command',
+    })).toMatchObject({
+      unknown: true, recovery: false, diagnostic: false, ok: false,
+    })
+    expect(evaluateLocaleFallback({
+      text: 'Unknown language "xx-certification" · /lang to view all\nReady',
+    })).toMatchObject({
+      unknown: true, recovery: true, hasReadyClaim: true, ok: false,
     })
     expect(evaluateLocaleFallback({ text: 'multiRootWorkspace.title' })).toMatchObject({
       safe: false, ok: false,
     })
-    expect(evaluateLocaleFallback({ text: 'Settings only' })).toMatchObject({
-      diagnostic: false, ok: false,
-    })
     expect(evaluateLocaleFallback({ text: 'uncaught panic' })).toMatchObject({
       safe: false, ok: false,
     })
+  })
+
+  it('classifies raw TUI dictionary keys separately from ordinary hyphenated copy', () => {
+    expect(classifyTuiTranscript('settings-title\nPlugin settings').hasRawLocaleKey).toBe(true)
+    expect(classifyTuiTranscript('Unknown ... lang-unknown').hasRawLocaleKey).toBe(true)
+    expect(classifyTuiTranscript('multiRootWorkspace.title').hasRawLocaleKey).toBe(true)
+    expect(classifyTuiTranscript('Multi-root Workspace - Native\n/workspace-folders isolate-profiles').hasRawLocaleKey).toBe(false)
+  })
+
+  it('evaluates localized TUI surfaces and safe fallback for unsupported locales', () => {
+    const primary = '/tmp/primary'
+    const additional = '/tmp/extra'
+    const english = {
+      list: `Workspace root (primary; access follows the current sandbox mode): ${primary}\nNo additional roots. Add one with /workspace-folders add <absolute path>.\nWritable additional roots under the current mode: 0 of 0.`,
+      status: 'Model   deepseek\nStatus   idle\nSession   s-1\nDirectory   /tmp/primary',
+      settings: 'Plugin settings\nMulti-root Workspace - Native (restart required for mode changes)\nAdditional-root Skills',
+      error: 'Unknown language "no-such-cert-locale" · /lang to view all (en / zh)',
+      confirm: '/workspace-folders: confirmation-required: confirm requires a trusted local Host confirmation for "forged-plan-without-interaction"',
+      diagnostic: `/workspace-folders isolate-profiles — pnpm import isolation for the DSH home\nDSH home: /tmp/home\n  dsh-tui: packageImportMethod: copy — isolated on the next install\nHome scan: scanned 10 dirs/4 files, 0 multi-link files, 0 uninspectable\nThis was a read-only check; run /workspace-folders isolate-profiles --apply to write packageImportMethod: copy into every fixable profile.`,
+    }
+    const chinese = {
+      ...english,
+      status: '模型   deepseek\n状态   空闲\n会话   s-1\n目录   /tmp/primary',
+      settings: '插件设置\n多根工作区 - Native（模式变更需要重启）\n附加根 Skills',
+      error: '未知语言「no-such-cert-locale」· /lang 查看全部（en / zh）',
+    }
+    const en = evaluateLocaleSurfaceProbe({ locale: 'en', outputs: english, primaryPath: primary, additionalPath: additional })
+    expect(en).toMatchObject({ supported: true, localized: true, fallback: 'en', leaked: false, ok: true })
+    expect(en.commandEnglish).toBe(true)
+    const zh = evaluateLocaleSurfaceProbe({ locale: 'zh', outputs: chinese, primaryPath: primary, additionalPath: additional })
+    expect(zh).toMatchObject({ supported: true, localized: true, fallback: 'zh', leaked: false, ok: true })
+    const jaEn = evaluateLocaleSurfaceProbe({ locale: 'ja', outputs: english, primaryPath: primary, additionalPath: additional })
+    expect(jaEn).toMatchObject({ supported: false, fallback: 'en', ok: true })
+    const jaZh = evaluateLocaleSurfaceProbe({ locale: 'ja', outputs: chinese, primaryPath: primary, additionalPath: additional })
+    expect(jaZh).toMatchObject({ supported: false, fallback: 'zh', ok: true })
+    const mixed = evaluateLocaleSurfaceProbe({
+      locale: 'ja',
+      outputs: { ...english, status: chinese.status },
+      primaryPath: primary,
+      additionalPath: additional,
+    })
+    expect(mixed.ok).toBe(false)
+    const wrongZh = evaluateLocaleSurfaceProbe({ locale: 'zh', outputs: english, primaryPath: primary, additionalPath: additional })
+    expect(wrongZh.ok).toBe(false)
+    const wrongEn = evaluateLocaleSurfaceProbe({ locale: 'en', outputs: { ...english, status: chinese.status }, primaryPath: primary, additionalPath: additional })
+    expect(wrongEn.ok).toBe(false)
+    const rawKey = evaluateLocaleSurfaceProbe({
+      locale: 'en', outputs: { ...english, settings: 'settings-title\nPlugin settings' }, primaryPath: primary, additionalPath: additional,
+    })
+    expect(rawKey).toMatchObject({ leaked: true, ok: false })
+    const undefinedCopy = evaluateLocaleSurfaceProbe({
+      locale: 'en', outputs: { ...english, status: 'Model   undefined\nStatus   idle\nSession   s\nDirectory   /tmp/primary' }, primaryPath: primary, additionalPath: additional,
+    })
+    expect(undefinedCopy).toMatchObject({ leaked: true, ok: false })
+    const crash = evaluateLocaleSurfaceProbe({
+      locale: 'ja', outputs: { ...english, status: 'uncaught exception' }, primaryPath: primary, additionalPath: additional,
+    })
+    expect(crash).toMatchObject({ leaked: true, ok: false })
+    const englishCommandsFallback = evaluateLocaleSurfaceProbe({
+      locale: 'ja', outputs: { ...english, diagnostic: `${english.diagnostic}\n页面已本地化` }, primaryPath: primary, additionalPath: additional,
+    })
+    expect(englishCommandsFallback.commandEnglish).toBe(true)
+    const chineseDiagnostic = evaluateLocaleSurfaceProbe({
+      locale: 'ja', outputs: { ...english, diagnostic: '/workspace-folders isolate-profiles — 已本地化\nDSH home: /tmp/home\nHome scan: scanned 1 dirs/0 files\nThis was a read-only check' }, primaryPath: primary, additionalPath: additional,
+    })
+    expect(chineseDiagnostic.commandEnglish).toBe(false)
+    const commandFailure = evaluateLocaleSurfaceProbe({
+      locale: 'en', outputs: { ...english, diagnostic: 'isolate report without the command heading' }, primaryPath: primary, additionalPath: additional,
+    })
+    expect(commandFailure.commandEnglish).toBe(false)
+    expect(commandFailure.ok).toBe(false)
+  })
+
+  it('builds ACC-PLAT-007 checks from real-pipe, restricted-peer and human-terminal observations', () => {
+    const pipe = { attested: true, identityMatch: true, transcript: true, pid: 42, processInstance: 'abc123' }
+    const restricted = {
+      result: { available: false, reason: 'registry pipe refuses restricted or foreign-user token', markerWrote: false },
+      markerAbsent: true,
+      prerequisiteMissing: false,
+      detail: 'restricted',
+    }
+    const human = {
+      available: true,
+      userPath: true,
+      agentPty: true,
+      userParsed: { marker: null },
+      agentParsed: { marker: 'cert-agent-pty' },
+    }
+    const passed = buildWindowsPlatform007Checks({ pipe, restricted, human })
+    expect(passed.map((item: { id: string; result: string }) => [item.id, item.result])).toEqual([
+      ['platform-windows-named-pipe-peer', 'pass'],
+      ['platform-windows-restricted-peer-rejected', 'pass'],
+      ['platform-windows-human-terminal-path', 'pass'],
+    ])
+    expect(passed[1]).toMatchObject({ denialCode: 'peer-rejected', zeroSideEffect: true })
+
+    const notRun = buildWindowsPlatform007Checks({
+      pipe: { prerequisiteMissing: true, reason: 'native module missing' },
+      restricted: { prerequisiteMissing: true, reason: 'runner missing' },
+      human: { prerequisiteMissing: true, reason: 'runner missing' },
+    })
+    expect(notRun.every((item: { result: string }) => item.result === 'not-run')).toBe(true)
+
+    const failed = buildWindowsPlatform007Checks({
+      pipe: { available: true, attested: false, identityMatch: false, transcript: false, reason: 'handshake failed' },
+      restricted: { result: { available: true, markerWrote: false }, markerAbsent: true, prerequisiteMissing: false, detail: '{"available":true}' },
+      human: { available: true, userPath: true, agentPty: false, prerequisiteMissing: false },
+    })
+    expect(failed.every((item: { result: string }) => item.result === 'fail')).toBe(true)
+
+    expect(evaluateRestrictedPeerObservation({ result: restricted.result, markerAbsent: false })).toMatchObject({
+      rejected: true, zeroSideEffect: false, denialCode: undefined,
+    })
+    expect(evaluateRestrictedPeerObservation({ result: { available: false, reason: 'restricted token', markerWrote: false }, markerAbsent: true })).toMatchObject({
+      rejected: true, zeroSideEffect: true, denialCode: 'peer-rejected',
+    })
+    expect(evaluateRestrictedPeerObservation({ result: { available: true }, markerAbsent: true })).toMatchObject({
+      rejected: false, zeroSideEffect: true, denialCode: undefined,
+    })
+  })
+
+  it('resolves node-pty for Windows ConPTY from the runtime or bridge helper and blocks when absent', () => {
+    const writePackage = (root: string, name: string): void => {
+      const dir = join(root, 'node_modules', ...name.split('/'))
+      mkdirSync(join(dir, 'lib'), { recursive: true })
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, main: 'lib/index.js' }))
+      writeFileSync(join(dir, 'lib/index.js'), 'module.exports = {}\n')
+    }
+    const runtimeRoot = scratch('cert-tui-conpty-runtime-')
+    const cli = join(runtimeRoot, 'bin/dsh.js')
+    mkdirSync(join(runtimeRoot, 'bin'), { recursive: true })
+    writeFileSync(cli, '')
+    writePackage(runtimeRoot, '@deepseek-ai/dsh-subprocess-local')
+    writePackage(runtimeRoot, 'node-pty')
+    const fromRuntime = resolveWindowsConpty({ dshCliPath: cli, bridgePath: join(runtimeRoot, 'missing-bridge.mjs') })
+    expect(fromRuntime).toMatchObject({ ok: true, source: 'runtime' })
+    expect(fromRuntime.nodePty.includes('node-pty')).toBe(true)
+
+    const bridgeRoot = scratch('cert-tui-conpty-bridge-')
+    const bridge = join(bridgeRoot, 'scripts/lib/tui-registry-soak/conpty.mjs')
+    mkdirSync(join(bridgeRoot, 'scripts/lib/tui-registry-soak'), { recursive: true })
+    writeFileSync(bridge, '')
+    writePackage(bridgeRoot, '@deepseek-ai/dsh-subprocess-local')
+    writePackage(bridgeRoot, 'node-pty')
+    const fromBridge = resolveWindowsConpty({ dshCliPath: join(bridgeRoot, 'missing-cli.js'), bridgePath: bridge })
+    expect(fromBridge).toMatchObject({ ok: true, source: 'bridge' })
+
+    const missing = resolveWindowsConpty({ dshCliPath: join(bridgeRoot, 'missing-cli.js'), bridgePath: join(bridgeRoot, 'missing-bridge.mjs') })
+    expect(missing.ok).toBe(false)
+    expect(missing.reason).toMatch(/node-pty\/ConPTY is not resolvable/u)
   })
 
   it('stages byte-identical artifact copies on short scratch paths and rejects hash mismatches', async () => {
@@ -309,6 +480,7 @@ describe('TUI preflight and runCase negative paths', () => {
     expect(result.details.python3).toBe(join(bin, 'python3'))
     expect(result.details.dshCliPath).toBe(cli)
     expect(result.details.contextVersion).toBe(TUI_VERSION)
+    expect(result.details.conpty).toBeNull()
   })
 
   it('blocks preflight on missing DSH CLI, python3, tarball, wrong version and target axes', async () => {

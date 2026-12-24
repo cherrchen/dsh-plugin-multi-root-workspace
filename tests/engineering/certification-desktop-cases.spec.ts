@@ -12,6 +12,8 @@ import {
   SUPPORTED_CASES,
   casePlatforms,
   caseVersions,
+  desktopAppArgs,
+  evaluateLinuxDesktopPreflight,
   evaluateNativeObservation,
   evaluatePanelBehaviour,
   evaluatePlatformProbe,
@@ -20,12 +22,24 @@ import {
   normalizeTargetVersion,
   preflight as desktopPreflight,
   probePlatformForCase,
+  resolveDesktopLaunch,
   runCase as desktopRunCase,
+  sandboxDisabledByOptIn,
   stageArtifactTarball,
   summarizeDriverChecks,
   validateDesktopRuntime,
 } from '../../scripts/lib/certification-drivers/desktop.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
+import {
+  DESKTOP_ARTIFACTS as PROVISIONED_DESKTOP_ARTIFACTS,
+  DESKTOP_VERSION as PROVISION_DESKTOP_VERSION,
+  UPSTREAM_SUPPORTED_TARGETS,
+  discoverProvisionedAppRoot,
+  installDesktop,
+  parseProvisionArgs,
+  resolveArtifact,
+  sha256File,
+} from '../../scripts/ci/provision-desktop.mjs'
 
 const roots: string[] = []
 afterEach(() => {
@@ -133,6 +147,34 @@ function fakeDesktopApp(root: string, options: { platform?: string; version?: st
     JSON.stringify({ name: '@deepseek-ai/dsh', version }),
   )
   return app
+}
+
+function provisioningToolDirectory(root: string): string {
+  const dir = join(root, 'provision-tools')
+  mkdirSync(dir, { recursive: true })
+  for (const tool of ['plutil', 'ps', 'lsof', 'powershell.exe', 'taskkill.EXE']) {
+    writeFileSync(join(dir, tool), '#!/bin/sh\nexit 0\n')
+  }
+  return dir
+}
+
+function fakeWindowsProvisionedApp(
+  root: string,
+  options: { nested?: boolean; executable?: string; version?: string } = {},
+): { installRoot: string; appRoot: string; executable: string; cliPath: string } {
+  const version = options.version ?? DESKTOP_RC5_VERSION
+  const installRoot = join(root, 'desktop-install')
+  const appRoot = options.nested === false ? installRoot : join(installRoot, 'DeepSeek Harness')
+  mkdirSync(join(appRoot, 'resources/runtime/cli/bin'), { recursive: true })
+  const executable = join(appRoot, options.executable ?? 'DeepSeek Harness.exe')
+  writeFileSync(executable, '')
+  const cliPath = join(appRoot, 'resources/runtime/cli/bin/dsh.cmd')
+  writeFileSync(cliPath, '@echo off\n')
+  writeFileSync(
+    join(appRoot, 'resources/runtime/cli/package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh', version }),
+  )
+  return { installRoot, appRoot, executable, cliPath }
 }
 
 function desktopTarget(platform = process.platform, version = DESKTOP_RC5_VERSION): Record<string, unknown> {
@@ -700,5 +742,486 @@ describe('Desktop helpers and preflight negative paths', () => {
       bridge: { __DSH_DIRECTORY_PICKER__: [] },
     })
     expect(emptyPicker.directoryPicker).toBe(false)
+  })
+})
+
+describe('Desktop provisioning helper and launch readiness', () => {
+  it('parses provisioning flags, env fallbacks and rejects invalid options', () => {
+    const root = scratch('cert-desktop-provision-parse-')
+    const dest = join(root, 'dest')
+    const sha = 'A'.repeat(64)
+    const parsed = parseProvisionArgs([
+      '--platform', 'win32',
+      '--arch=x64',
+      '--dest', dest,
+      '--sha256', sha,
+      '--url', 'https://example.test/setup.exe',
+      '--mode', 'extract',
+      '--check-only',
+      '--env-file', join(root, 'env'),
+      '--json',
+    ], {})
+    expect(parsed).toMatchObject({
+      platform: 'win32',
+      arch: 'x64',
+      dest,
+      sha256: sha,
+      url: 'https://example.test/setup.exe',
+      mode: 'extract',
+      checkOnly: true,
+      envFile: join(root, 'env'),
+      json: true,
+      help: false,
+    })
+    expect(parseProvisionArgs(['--help'], {})).toMatchObject({ help: true })
+    expect(parseProvisionArgs(['--check-only'], {
+      DSH_CERT_DESKTOP_DEST: dest,
+      DSH_CERT_DESKTOP_SHA256: 'b'.repeat(64),
+      DSH_CERT_DESKTOP_ARCHIVE: join(root, 'local.zip'),
+      DSH_CERT_DESKTOP_PLATFORM: 'darwin',
+      DSH_CERT_DESKTOP_ARCH: 'arm64',
+    })).toMatchObject({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest,
+      sha256: 'b'.repeat(64),
+      archive: join(root, 'local.zip'),
+      checkOnly: true,
+    })
+    expect(() => parseProvisionArgs(['--unknown'], {})).toThrow(/unknown option/u)
+    expect(() => parseProvisionArgs(['--dest'], {})).toThrow(/missing value for --dest/u)
+    expect(() => parseProvisionArgs(['--url', 'https://example.test/a.zip', '--archive', join(root, 'a.zip')], {})).toThrow(/mutually exclusive/u)
+    expect(() => parseProvisionArgs(['--mode', 'other'], {})).toThrow(/unsupported --mode/u)
+  })
+
+  it('resolves official rc.5 URLs, paths and rejects Linux or unverified inputs', () => {
+    const root = scratch('cert-desktop-provision-resolve-')
+    const sha = 'a'.repeat(64)
+    const darwinDest = join(root, 'darwin')
+    const darwin = resolveArtifact({ platform: 'darwin', arch: 'arm64', dest: darwinDest, sha256: sha })
+    expect(darwin.ok).toBe(true)
+    expect(PROVISION_DESKTOP_VERSION).toBe(DESKTOP_RC5_VERSION)
+    expect(UPSTREAM_SUPPORTED_TARGETS).toEqual(['darwin-arm64', 'darwin-x64', 'win32-x64'])
+    expect(darwin.plan).toMatchObject({
+      targetKey: 'darwin-arm64',
+      kind: 'zip',
+      mode: 'extract',
+      url: PROVISIONED_DESKTOP_ARTIFACTS['darwin-arm64'].url,
+      bytes: 362851939,
+      expectedSha256: sha,
+      archiveName: 'deepseek-harness-0.2.2-rc.5-mac-arm64.zip',
+      archivePath: join(darwinDest, 'deepseek-harness-0.2.2-rc.5-mac-arm64.zip'),
+      appRoot: join(darwinDest, 'app'),
+      envName: 'DSH_CERT_DESKTOP_APP_DARWIN',
+    })
+    const winDest = join(root, 'win')
+    const win = resolveArtifact({ platform: 'win32', arch: 'x64', dest: winDest, sha256: sha })
+    expect(win.ok).toBe(true)
+    expect(win.plan).toMatchObject({
+      targetKey: 'win32-x64',
+      kind: 'nsis',
+      mode: 'install',
+      url: PROVISIONED_DESKTOP_ARTIFACTS['win32-x64'].url,
+      archiveName: 'deepseek-harness-0.2.2-rc.5-win-x64.exe',
+      archivePath: join(winDest, 'deepseek-harness-0.2.2-rc.5-win-x64.exe'),
+      appRoot: join(winDest, 'app'),
+      envName: 'DSH_CERT_DESKTOP_APP_WIN32',
+    })
+    const extractMode = resolveArtifact({ platform: 'win32', arch: 'x64', dest: winDest, sha256: sha, mode: 'extract' })
+    expect(extractMode.ok).toBe(true)
+    expect(extractMode.plan.mode).toBe('extract')
+    const overridden = resolveArtifact({
+      platform: 'darwin',
+      arch: 'x64',
+      dest: join(root, 'mac-x64'),
+      sha256: sha,
+      url: 'https://example.test/mac-x64.zip',
+    })
+    expect(overridden.ok).toBe(true)
+    expect(overridden.plan).toMatchObject({
+      targetKey: 'darwin-x64',
+      url: 'https://example.test/mac-x64.zip',
+      archiveName: 'mac-x64.zip',
+      bytes: undefined,
+    })
+    const noUrl = resolveArtifact({ platform: 'darwin', arch: 'x64', sha256: sha })
+    expect(noUrl.ok).toBe(false)
+    expect(noUrl.reasons.join('\n')).toMatch(/no verified official .* artifact URL/u)
+    const localArchive = join(root, 'local.zip')
+    writeFileSync(localArchive, 'local')
+    const local = resolveArtifact({ platform: 'darwin', arch: 'arm64', dest: join(root, 'local'), archive: localArchive, sha256: sha })
+    expect(local.ok).toBe(true)
+    expect(local.plan).toMatchObject({
+      archiveProvided: true,
+      archivePath: localArchive,
+      archiveName: 'local.zip',
+      url: null,
+      bytes: undefined,
+    })
+    const linux = resolveArtifact({ platform: 'linux', arch: 'x64', dest: join(root, 'linux'), sha256: sha })
+    expect(linux.ok).toBe(false)
+    expect(linux.code).toBe('ERR_UNSUPPORTED_PLATFORM')
+    expect(linux.reasons.join('\n')).toMatch(/unsupported platform linux/u)
+    expect(linux.reasons.join('\n')).toMatch(/mac-arm64, mac-x64 and win-x64/u)
+    expect(linux.reasons.join('\n')).toMatch(/no official Linux artifact/u)
+    const wrongArch = resolveArtifact({ platform: 'win32', arch: 'arm64', sha256: sha })
+    expect(wrongArch.ok).toBe(false)
+    expect(wrongArch.reasons.join('\n')).toMatch(/win32-arm64/u)
+    const badSha = resolveArtifact({ platform: 'win32', arch: 'x64', sha256: 'not-a-digest' })
+    expect(badSha.ok).toBe(false)
+    expect(badSha.reasons.join('\n')).toMatch(/SHA-256/u)
+    const insecure = resolveArtifact({ platform: 'win32', arch: 'x64', sha256: sha, url: 'http://example.test/setup.exe' })
+    expect(insecure.ok).toBe(false)
+    expect(insecure.reasons.join('\n')).toMatch(/must use https/u)
+  })
+
+  it('downloads, verifies and unpacks a macOS artifact without network access', async () => {
+    const root = scratch('cert-desktop-provision-mac-')
+    const bytes = Buffer.from('fake-mac-desktop-archive')
+    const expected = createHash('sha256').update(bytes).digest('hex')
+    const dest = join(root, 'provision')
+    const calls: { download?: string; extract?: string; destination?: string } = {}
+    const result = await installDesktop({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest,
+      url: 'https://example.test/desktop-mac.zip',
+      sha256: expected,
+    }, {
+      download: async ({ url, destination }: { url: string; destination: string }) => {
+        calls.download = url
+        writeFileSync(destination, bytes)
+      },
+      extract: async ({ archive, destination }: { archive: string; destination: string }) => {
+        calls.extract = archive
+        calls.destination = destination
+        const app = join(destination, 'DeepSeek Harness.app')
+        mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+        writeFileSync(join(app, 'Contents/Info.plist'), plistXml(DESKTOP_RC5_VERSION))
+      },
+    })
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('installed')
+    expect(calls.download).toBe('https://example.test/desktop-mac.zip')
+    expect(calls.extract).toBe(join(dest, 'desktop-mac.zip'))
+    expect(calls.destination).toBe(join(dest, 'app'))
+    expect(result.archive).toMatchObject({
+      path: join(dest, 'desktop-mac.zip'),
+      sha256: expected,
+      bytes: bytes.length,
+      reused: false,
+    })
+    expect(result.appRoot).toBe(join(dest, 'app', 'DeepSeek Harness.app'))
+    expect(result.envName).toBe('DSH_CERT_DESKTOP_APP_DARWIN')
+    expect(result.env).toEqual({ DSH_CERT_DESKTOP_APP_DARWIN: result.appRoot })
+    expect(await sha256File(result.archive.path)).toMatchObject({ sha256: expected, bytes: bytes.length })
+
+    const reusedCalls: string[] = []
+    const reused = await installDesktop({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest,
+      url: 'https://example.test/desktop-mac.zip',
+      sha256: expected,
+    }, {
+      download: async () => { reusedCalls.push('download') },
+      extract: async ({ destination }: { destination: string }) => {
+        reusedCalls.push('extract')
+        mkdirSync(join(destination, 'Reused.app'), { recursive: true })
+      },
+    })
+    expect(reused.ok).toBe(true)
+    expect(reused.archive.reused).toBe(true)
+    expect(reusedCalls).toEqual(['extract'])
+  })
+
+  it('supports check-only, local archives, Windows install discovery and fails closed', async () => {
+    const root = scratch('cert-desktop-provision-fail-')
+    const bytes = Buffer.from('fake-nsis-installer')
+    const sha = createHash('sha256').update(bytes).digest('hex')
+    const dest = join(root, 'check')
+    let calls = 0
+    const checkOnly = await installDesktop({
+      platform: 'win32',
+      arch: 'x64',
+      dest,
+      url: 'https://example.test/setup.exe',
+      sha256: sha,
+      checkOnly: true,
+    }, {
+      download: async () => { calls += 1 },
+      extract: async () => { calls += 1 },
+      install: async () => { calls += 1 },
+    })
+    expect(checkOnly).toMatchObject({ ok: true, status: 'check-only', envName: 'DSH_CERT_DESKTOP_APP_WIN32' })
+    expect(calls).toBe(0)
+    const pinned = await installDesktop({
+      platform: 'win32',
+      arch: 'x64',
+      dest,
+      url: 'https://example.test/setup.exe',
+      checkOnly: true,
+    })
+    expect(pinned.ok).toBe(true)
+    expect(pinned.plan.expectedSha256).toBe('6482e4cab56c389c9dfa643a8e1dbc8c051d8e73944c6fca4a649234de4a5a2d')
+    expect(calls).toBe(0)
+
+    const badDest = join(root, 'bad-sha')
+    let extractCalls = 0
+    const bad = await installDesktop({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest: badDest,
+      url: 'https://example.test/desktop-mac.zip',
+      sha256: '0'.repeat(64),
+    }, {
+      download: async ({ destination }: { destination: string }) => { writeFileSync(destination, bytes) },
+      extract: async () => { extractCalls += 1 },
+    })
+    expect(bad.ok).toBe(false)
+    expect(bad.phase).toBe('verify')
+    expect(bad.reasons.join('\n')).toMatch(/sha256/u)
+    expect(extractCalls).toBe(0)
+    expect(existsSync(join(badDest, 'app'))).toBe(false)
+    expect(existsSync(join(badDest, 'desktop-mac.zip.part'))).toBe(false)
+
+    const winDest = join(root, 'win')
+    const win = await installDesktop({
+      platform: 'win32',
+      arch: 'x64',
+      dest: winDest,
+      url: 'https://example.test/setup.exe',
+      sha256: sha,
+    }, {
+      download: async ({ destination }: { destination: string }) => { writeFileSync(destination, bytes) },
+      install: async ({ destination }: { destination: string }) => {
+        const nested = join(destination, 'DeepSeek Harness')
+        mkdirSync(join(nested, 'resources/runtime/cli/bin'), { recursive: true })
+        writeFileSync(join(nested, 'DeepSeek Harness.exe'), '')
+        writeFileSync(join(nested, 'resources/runtime/cli/bin/dsh.cmd'), '@echo off\n')
+        writeFileSync(
+          join(nested, 'resources/runtime/cli/package.json'),
+          JSON.stringify({ name: '@deepseek-ai/dsh', version: DESKTOP_RC5_VERSION }),
+        )
+      },
+    })
+    expect(win.ok).toBe(true)
+    expect(win.appRoot).toBe(join(winDest, 'app', 'DeepSeek Harness'))
+    expect(win.envName).toBe('DSH_CERT_DESKTOP_APP_WIN32')
+    expect(win.envValue).toBe(win.appRoot)
+
+    const localRoot = scratch('cert-desktop-provision-local-')
+    const localArchive = join(localRoot, 'provided.zip')
+    writeFileSync(localArchive, bytes)
+    let downloadCalls = 0
+    const local = await installDesktop({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest: join(localRoot, 'dest'),
+      archive: localArchive,
+      sha256: sha,
+    }, {
+      download: async () => { downloadCalls += 1 },
+      extract: async ({ destination }: { destination: string }) => {
+        mkdirSync(join(destination, 'Local.app'), { recursive: true })
+      },
+    })
+    expect(local.ok).toBe(true)
+    expect(downloadCalls).toBe(0)
+    expect(local.archive.path).toBe(localArchive)
+
+    const failDest = join(root, 'extract-fail')
+    const failed = await installDesktop({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest: failDest,
+      url: 'https://example.test/desktop-mac.zip',
+      sha256: sha,
+    }, {
+      download: async ({ destination }: { destination: string }) => { writeFileSync(destination, bytes) },
+      extract: async () => { throw new Error('boom') },
+    })
+    expect(failed.ok).toBe(false)
+    expect(failed.phase).toBe('extract')
+    expect(failed.reasons.join('\n')).toMatch(/extraction failed: boom/u)
+
+    const emptyDest = join(root, 'empty-extract')
+    const missingApp = await installDesktop({
+      platform: 'darwin',
+      arch: 'arm64',
+      dest: emptyDest,
+      url: 'https://example.test/desktop-mac.zip',
+      sha256: sha,
+    }, {
+      download: async ({ destination }: { destination: string }) => { writeFileSync(destination, bytes) },
+      extract: async () => {},
+      maxWaitMs: 0,
+    })
+    expect(missingApp.ok).toBe(false)
+    expect(missingApp.phase).toBe('discover')
+    expect(missingApp.reasons.join('\n')).toMatch(/no macOS \.app bundle/u)
+    expect(discoverProvisionedAppRoot(join(emptyDest, 'app'), 'darwin').ok).toBe(false)
+  })
+
+  it('discovers provisioned macOS and Windows app layouts while keeping version checks strict', async () => {
+    const root = scratch('cert-desktop-provision-discovery-')
+    const macRoot = join(root, 'mac-unpack')
+    mkdirSync(macRoot, { recursive: true })
+    const macApp = fakeDesktopApp(macRoot, { platform: 'darwin', version: DESKTOP_RC5_VERSION })
+    const toolDir = provisioningToolDirectory(root)
+    const plist = {
+      CFBundleShortVersionString: DESKTOP_RC5_VERSION,
+      CFBundleExecutable: 'Fake',
+      CFBundleIdentifier: 'com.example.dsh-cert-fake',
+    }
+    const runPlutil = async (_plistPath: string, key: string) => ({ ok: true, output: plist[key as keyof typeof plist] })
+    const fromMacParent = await inspectDesktopApp({
+      appPath: macRoot,
+      platform: 'darwin',
+      targetVersion: DESKTOP_RC5_VERSION,
+      env: { PATH: toolDir },
+      runPlutil,
+    })
+    expect(fromMacParent.ok).toBe(true)
+    expect(fromMacParent.details.appPath).toBe(macRoot)
+    expect(fromMacParent.details.appRoot).toBe(macApp)
+    expect(fromMacParent.details.appVersion).toBe(DESKTOP_RC5_VERSION)
+    expect(fromMacParent.details.executable).toBe(join(macApp, 'Contents/MacOS/Fake'))
+    expect(fromMacParent.details.cliPath).toBe(join(macApp, 'Contents/Resources/runtime/cli/bin/dsh'))
+
+    const fromMacExecutable = await inspectDesktopApp({
+      appPath: join(macApp, 'Contents/MacOS/Fake'),
+      platform: 'darwin',
+      targetVersion: DESKTOP_RC5_VERSION,
+      env: { PATH: toolDir },
+      runPlutil,
+    })
+    expect(fromMacExecutable.ok).toBe(true)
+    expect(fromMacExecutable.details.appRoot).toBe(macApp)
+    expect(fromMacExecutable.details.appVersion).toBe(DESKTOP_RC5_VERSION)
+
+    const wrongMacRoot = scratch('cert-desktop-provision-discovery-wrong-')
+    const wrongMacApp = fakeDesktopApp(wrongMacRoot, { platform: 'darwin', version: '0.9.9' })
+    const wrongFromExecutable = await inspectDesktopApp({
+      appPath: join(wrongMacApp, 'Contents/MacOS/Fake'),
+      platform: 'darwin',
+      targetVersion: DESKTOP_RC5_VERSION,
+      env: { PATH: toolDir },
+      runPlutil: async (_plistPath: string, key: string) => {
+        if (key === 'CFBundleShortVersionString') return { ok: true, output: '0.9.9' }
+        return runPlutil(_plistPath, key)
+      },
+    })
+    expect(wrongFromExecutable.ok).toBe(false)
+    expect(wrongFromExecutable.reasons.join('\n')).toMatch(/does not match target 0\.2\.2-rc\.5/u)
+
+    const winFixture = fakeWindowsProvisionedApp(root, { nested: true })
+    const winEnv = { PATH: toolDir, PATHEXT: '.EXE;.CMD;.BAT;.COM' }
+    const fromWinInstallRoot = await inspectDesktopApp({
+      appPath: winFixture.installRoot,
+      platform: 'win32',
+      targetVersion: DESKTOP_RC5_VERSION,
+      env: winEnv,
+    })
+    expect(fromWinInstallRoot.ok).toBe(true)
+    expect(fromWinInstallRoot.details.appPath).toBe(winFixture.installRoot)
+    expect(fromWinInstallRoot.details.appRoot).toBe(winFixture.appRoot)
+    expect(fromWinInstallRoot.details.executable).toBe(winFixture.executable)
+    expect(fromWinInstallRoot.details.cliPath).toBe(winFixture.cliPath)
+    const fromWinExecutable = await inspectDesktopApp({
+      appPath: winFixture.executable,
+      platform: 'win32',
+      targetVersion: DESKTOP_RC5_VERSION,
+      env: winEnv,
+    })
+    expect(fromWinExecutable.ok).toBe(true)
+    expect(fromWinExecutable.details.executable).toBe(winFixture.executable)
+    expect(fromWinExecutable.details.cliPath).toBe(winFixture.cliPath)
+    const legacyRoot = scratch('cert-desktop-provision-discovery-win-legacy-')
+    const legacyFixture = fakeWindowsProvisionedApp(legacyRoot, { nested: false, executable: 'dsh-electron.exe' })
+    const legacy = await inspectDesktopApp({
+      appPath: legacyFixture.appRoot,
+      platform: 'win32',
+      targetVersion: DESKTOP_RC5_VERSION,
+      env: winEnv,
+    })
+    expect(legacy.ok).toBe(true)
+    expect(legacy.details.executable).toBe(legacyFixture.executable)
+  })
+
+  it('resolves Linux headless launch preflight and keeps --no-sandbox opt-in only', () => {
+    const root = scratch('cert-desktop-linux-hooks-')
+    const bin = join(root, 'bin')
+    mkdirSync(bin, { recursive: true })
+    for (const tool of ['lsof', 'xvfb-run']) {
+      const path = join(bin, tool)
+      writeFileSync(path, '#!/bin/sh\nexit 0\n')
+      chmodSync(path, 0o755)
+    }
+    const display = resolveDesktopLaunch({
+      executable: '/opt/dsh/desktop',
+      args: ['--remote-debugging-port=9222'],
+      env: { PATH: bin, DISPLAY: ':99' },
+      platform: 'linux',
+    })
+    expect(display).toMatchObject({
+      ok: true,
+      command: '/opt/dsh/desktop',
+      args: ['--remote-debugging-port=9222'],
+      linux: { mode: 'display', display: ':99', xvfbRun: null },
+    })
+    const headless = resolveDesktopLaunch({
+      executable: '/opt/dsh/desktop',
+      args: ['--remote-debugging-port=9222'],
+      env: { PATH: bin },
+      platform: 'linux',
+    })
+    expect(headless.ok).toBe(true)
+    expect(headless.command).toBe(join(bin, 'xvfb-run'))
+    expect(headless.args).toEqual(['-a', '/opt/dsh/desktop', '--remote-debugging-port=9222'])
+    expect(headless.linux).toMatchObject({ mode: 'xvfb-run', display: null, xvfbRun: join(bin, 'xvfb-run') })
+
+    const bareBin = join(root, 'bare-bin')
+    mkdirSync(bareBin, { recursive: true })
+    const missing = resolveDesktopLaunch({
+      executable: '/opt/dsh/desktop',
+      env: { PATH: bareBin, DISPLAY: '   ' },
+      platform: 'linux',
+    })
+    expect(missing.ok).toBe(false)
+    expect(missing.reasons.join('\n')).toMatch(/DISPLAY or xvfb-run/u)
+
+    const preflight = evaluateLinuxDesktopPreflight({ env: { PATH: bin } })
+    expect(preflight.ok).toBe(true)
+    expect(preflight.details).toMatchObject({
+      platform: 'linux',
+      lsof: join(bin, 'lsof'),
+      xvfbRun: join(bin, 'xvfb-run'),
+      launchMode: 'xvfb-run',
+    })
+    const noLsof = evaluateLinuxDesktopPreflight({ env: { PATH: bareBin, DISPLAY: ':99' } })
+    expect(noLsof.ok).toBe(false)
+    expect(noLsof.reasons.join('\n')).toMatch(/lsof is missing/u)
+    const onlyLsof = join(root, 'only-lsof')
+    mkdirSync(onlyLsof, { recursive: true })
+    writeFileSync(join(onlyLsof, 'lsof'), '')
+    const noDisplay = evaluateLinuxDesktopPreflight({ env: { PATH: onlyLsof } })
+    expect(noDisplay.ok).toBe(false)
+    expect(noDisplay.reasons.join('\n')).toMatch(/DISPLAY or xvfb-run/u)
+
+    const userDataDir = join(root, 'user-data')
+    const defaultArgs = desktopAppArgs({ port: 9222, userDataDir, env: {} })
+    expect(defaultArgs).toEqual([
+      '--remote-debugging-port=9222',
+      `--user-data-dir=${userDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+    ])
+    expect(defaultArgs).not.toContain('--no-sandbox')
+    const optInArgs = desktopAppArgs({ port: 9222, userDataDir, env: { DSH_CERT_DESKTOP_NO_SANDBOX: '1' } })
+    expect(optInArgs.filter(arg => arg === '--no-sandbox')).toHaveLength(1)
+    expect(desktopAppArgs({ port: 9222, userDataDir, env: { DSH_CERT_DESKTOP_NO_SANDBOX: 'true' } })).not.toContain('--no-sandbox')
+    expect(sandboxDisabledByOptIn({ DSH_CERT_DESKTOP_NO_SANDBOX: '1' })).toBe(true)
+    expect(sandboxDisabledByOptIn({})).toBe(false)
   })
 })

@@ -641,7 +641,7 @@ describe('certification lane execution', () => {
     mkdirSync(join(root, 'src/compat'), { recursive: true })
     writeFileSync(join(root, 'package.json'), `${JSON.stringify({ name: 'fixture', version: VERSION }, null, 2)}\n`)
     writeFileSync(join(root, '.gitignore'), '/.engineering/certification/\n/node_modules/\n')
-    for (const file of ['model.json', 'certification.json', 'stage-6.json', 'obligations.json']) {
+    for (const file of ['model.json', 'certification.json', 'stage-6.json', 'obligations.json', 'certification-profiles.json']) {
       cpSync(join('scripts/acceptance', file), join(root, 'scripts/acceptance', file))
     }
     cpSync(join('scripts/acceptance/cases'), join(root, 'scripts/acceptance/cases'), { recursive: true })
@@ -730,6 +730,17 @@ describe('certification lane execution', () => {
 
     const required = await capture(['--lane', 'lanes', '--json', '--require-certified'])
     expect(required.code).toBe(1)
+
+    const rc5 = await capture(['--lane', 'lanes', '--profile', 'dsh-0.2.2-rc.5', '--json'])
+    expect(rc5.code).toBe(0)
+    expect(rc5.report?.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 12, expectedSlots: 233 })
+    expect(rc5.report?.targets).toBe(12)
+    expect(rc5.report?.results).toHaveLength(12)
+    const rc5Expected = targets
+      .filter(target => target.host === 'tui' ? target.dshVersion === 'tui-0.20.2' : target.dshVersion === 'dsh-0.2.2-rc.5')
+      .map(target => String(target.id))
+      .sort()
+    expect(rc5.report.results.map((result: Record<string, unknown>) => String(result.targetId)).sort()).toEqual(rc5Expected)
 
     const failDocument = JSON.parse(readFileSync(join(root, 'scripts/certification/lanes.json'), 'utf8'))
     const failIndex = failDocument.lanes.findIndex((lane: Record<string, unknown>) => {

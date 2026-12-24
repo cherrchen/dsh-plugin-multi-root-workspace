@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { findLatestDualArtifacts } from './lib/artifact-parity.mjs'
+import { findLatestDualArtifacts, verifyArtifactPair } from './lib/artifact-parity.mjs'
 import { fileSha256 } from './lib/pack.mjs'
 import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 import { removeScratchTree } from './lib/smoke-cleanup.mjs'
@@ -98,6 +98,7 @@ function resolveTargets(options) {
       { kind: 'scoped', tarball: resolve(scopedPath), entry: scopedEntry },
       { kind: 'alias', tarball: resolve(aliasPath), entry: aliasEntry },
     ],
+    manifest: pair?.manifest,
     source: {
       mode,
       pairDirectory: pair?.dir,
@@ -317,8 +318,13 @@ async function main() {
     cleanup: { kept: keep },
   }
   try {
-    const { targets, source } = resolveTargets(options)
+    const { targets, source, manifest } = resolveTargets(options)
     result.source = source
+    await verifyArtifactPair(targets[0].tarball, targets[1].tarball, {
+      root: REPO_ROOT,
+      requireManifest: true,
+      ...(manifest === undefined ? {} : { manifest }),
+    })
     for (const target of targets) {
       const outcome = await runBehaviorTarget(target, keep)
       result.packages.push(outcome)

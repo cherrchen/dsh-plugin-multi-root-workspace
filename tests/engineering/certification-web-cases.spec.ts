@@ -11,6 +11,7 @@ import {
   OVERLAY_DISMISS_LABEL_PATTERN,
   SUPPORTED_CASES,
   WEB_ALPHA4_VERSION,
+  WEB_BACKEND_CHECKS,
   WEB_RC5_VERSION,
   WEB_SUPPORT_MATRIX,
   casePlatforms,
@@ -27,6 +28,8 @@ import {
   runCase as webRunCase,
   stageArtifactTarball,
   verifyInstalledPlugin,
+  webBackendCheckIds,
+  webBackendPrerequisite,
 } from '../../scripts/lib/certification-drivers/web.mjs'
 
 const roots: string[] = []
@@ -452,6 +455,125 @@ describe('Web driver helpers and negative preflight paths', () => {
     })
     expect(supportCaseNoMatrixVersion.status).toBe('blocked')
     expect(supportCaseNoMatrixVersion.observation).toMatch(/29-version support matrix/u)
+  })
+})
+
+describe('Web remote backend proof contracts', () => {
+  it('selects only the requested remote backend and maps fixed check IDs', () => {
+    expect(WEB_BACKEND_CHECKS).toEqual({
+      openssh: ['web-backend-openssh-available', 'web-backend-openssh-peer-refused'],
+      'ssh-sftp': ['web-backend-ssh-sftp-read', 'web-backend-ssh-sftp-deny'],
+      'wsl-bridge': ['web-backend-wsl-bridge-read', 'web-backend-wsl-bridge-deny', 'web-backend-wsl-bridge-stale'],
+    })
+    expect(webBackendCheckIds('openssh')).toEqual(['web-backend-openssh-available', 'web-backend-openssh-peer-refused'])
+    expect(webBackendCheckIds('ssh-sftp')).toEqual(['web-backend-ssh-sftp-read', 'web-backend-ssh-sftp-deny'])
+    expect(webBackendCheckIds('wsl-bridge')).toEqual([
+      'web-backend-wsl-bridge-read', 'web-backend-wsl-bridge-deny', 'web-backend-wsl-bridge-stale',
+    ])
+    for (const backend of ['bwrap', 'landlock', 'sqlite-wal', 'windows-acl', 'named-pipe', undefined]) {
+      expect(webBackendCheckIds(backend as string | undefined)).toEqual([])
+    }
+  })
+
+  it('requires real tools, guest fixtures and platforms for remote backend preflight', () => {
+    const root = scratch('cert-web-backend-prereq-')
+    const bin = join(root, 'bin')
+    const wslBin = join(root, 'wsl-bin')
+    const emptyBin = join(root, 'empty-bin')
+    for (const directory of [bin, wslBin, emptyBin]) mkdirSync(directory)
+    for (const tool of ['ssh', 'sshd', 'ssh-keygen']) writeFileSync(join(bin, tool), '#!/bin/sh\nexit 0\n')
+    writeFileSync(join(wslBin, 'wsl.exe'), 'binary')
+
+    expect(webBackendPrerequisite({ backend: 'bwrap', target: { platform: 'linux' } }, { PATH: '' })).toBeUndefined()
+    expect(webBackendPrerequisite({ backend: 'openssh', target: { platform: 'linux' } }, { PATH: '' }))
+      .toMatch(/OpenSSH ssh client on linux/u)
+    expect(webBackendPrerequisite({ backend: 'ssh-sftp', target: { platform: 'linux' } }, { PATH: '' }))
+      .toMatch(/OpenSSH loopback tools unavailable/u)
+    expect(webBackendPrerequisite({ backend: 'wsl-bridge', target: { platform: 'linux' } }, { PATH: '' }))
+      .toMatch(/requires win32/u)
+    if (process.platform !== 'win32') {
+      // POSIX PATH separators cannot be simulated with Windows drive paths.
+      expect(webBackendPrerequisite({ backend: 'openssh', target: { platform: 'linux' } }, { PATH: bin })).toBeUndefined()
+      expect(webBackendPrerequisite({ backend: 'ssh-sftp', target: { platform: 'linux' } }, { PATH: bin })).toBeUndefined()
+    }
+
+    const winTarget = { platform: 'win32' }
+    expect(webBackendPrerequisite({ backend: 'openssh', target: winTarget }, { PATH: bin })).toBeUndefined()
+    expect(webBackendPrerequisite({ backend: 'ssh-sftp', target: winTarget }, { PATH: bin }))
+      .toMatch(/Windows guest fixture: S66_WINDOWS_GUEST/u)
+    expect(webBackendPrerequisite({ backend: 'ssh-sftp', target: winTarget }, { PATH: bin, S66_WINDOWS_GUEST: '{not json' }))
+      .toMatch(/not valid JSON/u)
+    const guest = {
+      config: '/tmp/guest-config',
+      sample: '/var/lib/s66-readonly/' + 'a'.repeat(64),
+      digest: 'b'.repeat(64),
+      hostKey: 'SHA256:fixture',
+      port: 32223,
+    }
+    expect(webBackendPrerequisite({ backend: 'ssh-sftp', target: winTarget }, { PATH: bin, S66_WINDOWS_GUEST: JSON.stringify(guest) }))
+      .toBeUndefined()
+    expect(webBackendPrerequisite({ backend: 'ssh-sftp', target: winTarget }, { PATH: bin, S66_WINDOWS_GUEST: JSON.stringify({ ...guest, sample: '/tmp/not-readonly' }) }))
+      .toMatch(/guest\.sample/u)
+
+    expect(webBackendPrerequisite({ backend: 'wsl-bridge', target: winTarget }, { PATH: wslBin, S66_WINDOWS_GUEST: JSON.stringify(guest) }))
+      .toMatch(/guest\.ubuntu/u)
+    const bridgeGuest = {
+      ...guest,
+      ubuntu: { node: '/usr/local/bin/node', ssh: '/usr/bin/ssh', bridge: { configured: true } },
+    }
+    expect(webBackendPrerequisite({ backend: 'wsl-bridge', target: winTarget }, { PATH: wslBin, S66_WINDOWS_GUEST: JSON.stringify(bridgeGuest) }))
+      .toBeUndefined()
+    expect(webBackendPrerequisite({ backend: 'wsl-bridge', target: winTarget }, { PATH: emptyBin, S66_WINDOWS_GUEST: JSON.stringify(bridgeGuest) }))
+      .toMatch(/wsl\.exe/u)
+  })
+
+  it('reports missing remote prerequisites through web preflight and blocks runCase', async () => {
+    const root = scratch('cert-web-backend-preflight-')
+    const artifact = makeArtifact(root)
+    const target = { ...webTarget(), backends: ['openssh', 'ssh-sftp', 'wsl-bridge'] }
+    const base = {
+      target,
+      artifactName: artifact.name,
+      artifact,
+      version: WEB_RC5_VERSION,
+      dshVersion: WEB_RC5_VERSION,
+      mode: 'native',
+      backend: 'openssh',
+      env: { PATH: '' },
+      runtime: { versions: {} },
+    }
+    const opensshPreflight = await webPreflight(base)
+    expect(opensshPreflight.ok).toBe(false)
+    expect(opensshPreflight.reasons).toEqual(expect.arrayContaining([
+      expect.stringMatching(/backend openssh requires a real OpenSSH ssh client/u),
+    ]))
+    const sftpPreflight = await webPreflight({ ...base, backend: 'ssh-sftp' })
+    expect(sftpPreflight.reasons.join('\n')).toMatch(process.platform === 'win32'
+      ? /backend ssh-sftp requires a real Windows guest fixture/u
+      : /backend ssh-sftp requires OpenSSH loopback tools unavailable/u)
+    const bridgePreflight = await webPreflight({ ...base, backend: 'wsl-bridge' })
+    expect(bridgePreflight.reasons.join('\n')).toMatch(process.platform === 'win32'
+      ? /S66_WINDOWS_GUEST|wsl\.exe/u
+      : /backend wsl-bridge requires win32, got/u)
+
+    const blockedCase = await webRunCase({
+      root,
+      target,
+      artifactName: artifact.name,
+      artifact,
+      version: WEB_RC5_VERSION,
+      dshVersion: WEB_RC5_VERSION,
+      mode: 'native',
+      caseId: 'ACC-PLAT-018',
+      backend: 'openssh',
+      scratchRoot: join(root, 'scratch'),
+      home: join(root, 'home'),
+      env: { PATH: '' },
+      runtime: { versions: {} },
+    })
+    expect(blockedCase.status).toBe('blocked')
+    expect(blockedCase.checks.every(item => item.result !== 'pass')).toBe(true)
+    expect(blockedCase.observation).toMatch(/backend openssh requires a real OpenSSH ssh client/u)
   })
 })
 

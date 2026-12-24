@@ -13,7 +13,7 @@
  */
 
 import { join, resolve } from 'node:path'
-import { findLatestDualArtifacts } from './lib/artifact-parity.mjs'
+import { findLatestDualArtifacts, verifyArtifactPair } from './lib/artifact-parity.mjs'
 import {
   runPackedPackageLifecycle, writeJsonAtomic,
 } from './lib/packed-lifecycle.mjs'
@@ -86,6 +86,7 @@ function resolveTargets(options) {
       { kind: 'scoped', tarball: resolve(scopedPath), entry: scopedEntry },
       { kind: 'alias', tarball: resolve(aliasPath), entry: aliasEntry },
     ],
+    manifest: pair?.manifest,
     source: {
       mode,
       pairDirectory: pair?.dir,
@@ -156,8 +157,13 @@ async function main() {
     failures: [],
   }
   try {
-    const { targets, source } = resolveTargets(options)
+    const { targets, source, manifest } = resolveTargets(options)
     report.source = source
+    await verifyArtifactPair(targets[0].tarball, targets[1].tarball, {
+      root: REPO_ROOT,
+      requireManifest: true,
+      ...(manifest === undefined ? {} : { manifest }),
+    })
     for (const target of targets) {
       const packageResult = await runPackedPackageLifecycle({
         kind: target.kind,

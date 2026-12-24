@@ -141,6 +141,7 @@ async function main() {
     }
     const verification = await verifyArtifactPair(pair.scopedTarball, pair.aliasTarball, {
       root: REPO_ROOT,
+      requireManifest: true,
       requireMetafiles: true,
     })
     const isolation = await verifyIsolation(pair)

@@ -512,7 +512,10 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
   let targets = options.targets
   if (targets === undefined) {
     try {
-      targets = readTargets(root)
+      targets = readTargets(root, {
+        profile: options.profile,
+        ...(options.env === undefined ? {} : { env: options.env }),
+      })
     } catch (error) {
       errors.push(`release targets unavailable: ${error instanceof Error ? error.message : String(error)}`)
       targets = []
@@ -539,7 +542,7 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
     }
   }
 
-  return deriveCapabilityInputs({
+  const derived = deriveCapabilityInputs({
     records,
     identity,
     manifest,
@@ -548,4 +551,5 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
     cases,
     errors,
   })
+  return { ...derived, targets }
 }

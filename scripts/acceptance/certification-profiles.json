@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "frozen": {
+    "algorithm": "sha256",
+    "digest": "d6769183bba8c800e53304af5b9c6f41fa46ff7381188f651324940795193b88",
+    "files": [
+      "scripts/acceptance/cases/5f-a-gov.json",
+      "scripts/acceptance/cases/5f-b-core.json",
+      "scripts/acceptance/cases/5f-c-feature.json",
+      "scripts/acceptance/cases/5f-d-host.json",
+      "scripts/acceptance/cases/5f-e-eng.json",
+      "scripts/acceptance/certification.json",
+      "scripts/acceptance/model.json",
+      "scripts/acceptance/stage-6.json"
+    ]
+  },
+  "profiles": {
+    "full": {
+      "description": "Complete frozen acceptance certification matrix (all 19 targets, 559 requirement slots).",
+      "targetIds": [
+        "CT-web-darwin-rc5",
+        "CT-web-linux-rc5",
+        "CT-web-win32-rc5",
+        "CT-web-darwin-alpha4",
+        "CT-web-linux-supportmatrix",
+        "CT-desktop-darwin-rc5",
+        "CT-desktop-linux-rc5",
+        "CT-desktop-win32-rc5",
+        "CT-desktop-darwin-alpha4",
+        "CT-desktop-win32-alpha4",
+        "CT-tui-darwin-0202",
+        "CT-tui-linux-0202",
+        "CT-tui-win32-0202",
+        "CT-cli-darwin-rc5",
+        "CT-cli-linux-rc5",
+        "CT-cli-win32-rc5",
+        "CT-cli-linux-alpha4",
+        "CT-cli-darwin-supportmatrix",
+        "CT-cli-win32-supportmatrix"
+      ],
+      "expectedTargets": 19,
+      "expectedSlots": 559
+    },
+    "dsh-0.2.2-rc.5": {
+      "description": "DSH 0.2.2-rc.5 refactor certification matrix: 9 rc5 non-TUI targets plus 3 TUI-0.20.2 targets (233 slots).",
+      "dshBaseline": "0.2.2-rc.5",
+      "targetIds": [
+        "CT-web-darwin-rc5",
+        "CT-web-linux-rc5",
+        "CT-web-win32-rc5",
+        "CT-desktop-darwin-rc5",
+        "CT-desktop-linux-rc5",
+        "CT-desktop-win32-rc5",
+        "CT-tui-darwin-0202",
+        "CT-tui-linux-0202",
+        "CT-tui-win32-0202",
+        "CT-cli-darwin-rc5",
+        "CT-cli-linux-rc5",
+        "CT-cli-win32-rc5"
+      ],
+      "expectedTargets": 12,
+      "expectedSlots": 233
+    }
+  }
+}

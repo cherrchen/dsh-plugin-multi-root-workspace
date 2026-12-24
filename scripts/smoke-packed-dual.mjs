@@ -67,7 +67,10 @@ async function main() {
       pair = await createDualArtifacts({ root: REPO_ROOT, policy: resolveResourcePolicy() })
       source = 'built'
     }
-    const verification = await verifyArtifactPair(pair.scopedTarball, pair.aliasTarball, { root: REPO_ROOT })
+    const verification = await verifyArtifactPair(pair.scopedTarball, pair.aliasTarball, {
+      root: REPO_ROOT,
+      requireManifest: true,
+    })
     const consumption = await verifyPackedConsumption(pair.scopedTarball, pair.aliasTarball, {
       root: REPO_ROOT,
       keep: process.env.DSH_ENGINEERING_KEEP === '1',

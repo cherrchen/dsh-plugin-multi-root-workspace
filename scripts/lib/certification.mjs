@@ -24,6 +24,11 @@ import {
 } from '../../packages/distribution/src/internal/certification.ts'
 import { resolveResourcePolicy } from './resource-policy.mjs'
 import { buildCertificationRequirements } from './certification-requirements.mjs'
+import {
+  profileMetadata,
+  resolveCertificationProfile,
+  targetsForProfile,
+} from './certification-profile.mjs'
 
 export const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 export const CERTIFICATION_ROOT = '.engineering/certification'
@@ -68,11 +73,9 @@ function canonicalJson(value) {
   throw new Error('archive line is not JSON-serializable')
 }
 
-export function readTargets(root = REPO_ROOT) {
-  const file = join(root, 'scripts/acceptance/certification.json')
-  const parsed = JSON.parse(readFileSync(file, 'utf8'))
-  if (!Array.isArray(parsed.targets) || parsed.targets.length === 0) throw new Error('certification.json has no targets')
-  return parsed.targets
+export function readTargets(root = REPO_ROOT, options = {}) {
+  const profile = resolveCertificationProfile(root, options)
+  return targetsForProfile(root, profile)
 }
 
 function git(root, args) {
@@ -286,7 +289,11 @@ export function runArtifactChecks(root = REPO_ROOT, options = {}) {
 export function runCapabilityCheck(root = REPO_ROOT, options = {}) {
   const script = join(root, 'scripts/check-capabilities.mjs')
   if (!existsSync(script)) return { available: false, result: { code: 1, stdoutTail: '', stderrTail: 'scripts/check-capabilities.mjs is missing' } }
-  const captured = captureCommand(process.execPath, [script, 'check', '--json'], { cwd: root, timeoutMs: options.timeoutMs })
+  const captured = captureCommand(process.execPath, [script, 'check', '--json'], {
+    cwd: root,
+    timeoutMs: options.timeoutMs,
+    ...(options.env === undefined ? {} : { env: options.env }),
+  })
   return { available: true, result: captured }
 }
 
@@ -379,16 +386,28 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
   let targets
   let requirements
   let supportMatrix
+  let profile
   if (Object.hasOwn(options, 'requirements') || Object.hasOwn(options, 'targets') || Object.hasOwn(options, 'supportMatrix')) {
-    targets = options.targets ?? readTargets(root)
+    const fallbackTargets = Array.isArray(options.targets) ? options.targets : undefined
+    profile = resolveCertificationProfile(root, {
+      profile: options.profile,
+      env: options.env,
+      ...(fallbackTargets === undefined ? {} : { fallbackTargets }),
+    })
+    targets = options.targets ?? targetsForProfile(root, profile)
     requirements = options.requirements ?? []
     supportMatrix = options.supportMatrix ?? []
+    profile = profileMetadata(profile, profile.source === 'file' ? profile.expectedSlots : requirements.length)
   } else {
-    const built = buildCertificationRequirements(root, options.requirementsOptions ?? {})
+    const requirementsOptions = { ...(options.requirementsOptions ?? {}) }
+    if (options.profile !== undefined) requirementsOptions.profile = options.profile
+    if (options.env !== undefined) requirementsOptions.env = options.env
+    const built = buildCertificationRequirements(root, requirementsOptions)
     if (built.errors.length > 0) throw new Error(`invalid certification requirements: ${built.errors.join('; ')}`)
     targets = built.targets
     requirements = built.requirements
     supportMatrix = built.supportMatrix
+    profile = built.profile
   }
   const records = readValidatedCertificationRecords(root)
   const identity = options.identity ?? gitIdentity(root, options.commit ?? 'HEAD')
@@ -465,6 +484,7 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
     covered,
     missing,
     conflicts,
+    profile,
     missingRequirements,
     conflictRequirements,
     frozen: {

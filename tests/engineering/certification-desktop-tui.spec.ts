@@ -145,7 +145,7 @@ function fakeDesktopApp(root: string, options: { platform?: string; version?: st
 function fakeToolDirectory(root: string): string {
   const dir = join(root, 'bin')
   mkdirSync(dir, { recursive: true })
-  for (const tool of ['plutil', 'ps']) {
+  for (const tool of ['plutil', 'ps', 'lsof']) {
     const path = join(dir, tool)
     writeFileSync(path, '#!/bin/sh\nexit 0\n')
     chmodSync(path, 0o755)
@@ -369,16 +369,24 @@ describe('Desktop certification driver', () => {
     const root = scratch('cert-desktop-ok-')
     const artifact = pluginArtifact(root)
     const app = fakeDesktopApp(root, { platform: process.platform, version: TARGET_VERSION })
+    const env = process.platform === 'linux'
+      ? { ...process.env, PATH: fakeToolDirectory(root), DISPLAY: ':99', DSH_CERT_DESKTOP_APP: app }
+      : { ...process.env, DSH_CERT_DESKTOP_APP: app }
     const result = await desktopPreflight({
       target: desktopTarget(),
       mode: 'native',
       backend: (desktopTarget().backends as string[])[0],
       artifactName: artifact.name,
       artifact,
-      env: { ...process.env, DSH_CERT_DESKTOP_APP: app },
+      env,
     })
     expect(result.ok).toBe(true)
     expect(result.details.executable).toContain('Fake')
+    expect(result.details.noSandbox).toBe(false)
+    if (process.platform === 'linux') {
+      expect(result.details.linux).toMatchObject({ launchMode: 'display', display: ':99' })
+      expect(result.details.tools.lsof).not.toBeNull()
+    }
   })
 
   it('does not invent native capabilities without real renderer or bridge evidence', () => {

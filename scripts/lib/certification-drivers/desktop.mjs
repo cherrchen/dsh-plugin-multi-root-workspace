@@ -119,6 +119,21 @@ export function caseVersions(caseId) {
 }
 
 const PLATFORMS = new Set(['darwin', 'linux', 'win32'])
+const MAX_APP_DISCOVERY_DEPTH = 4
+const MAX_APP_DISCOVERY_ENTRIES = 400
+const WINDOWS_APP_EXECUTABLES = Object.freeze([
+  'DeepSeek Harness.exe',
+  'DeepSeekHarness.exe',
+  'deepseek-harness.exe',
+  'dsh-electron.exe',
+  'electron.exe',
+])
+const LINUX_APP_EXECUTABLES = Object.freeze([
+  'dsh-electron',
+  'electron',
+  'deepseek-harness',
+  'deepseek harness',
+])
 const MAX_JSON_BYTES = 1024 * 1024
 const MAX_EVENT_OUTPUT = 2048
 const MAX_INSTALLED_BYTES = 256 * 1024 * 1024
@@ -275,6 +290,82 @@ export function findOnPath(command, env = process.env, platform = process.platfo
   return undefined
 }
 
+export function sandboxDisabledByOptIn(env = process.env) {
+  return env?.DSH_CERT_DESKTOP_NO_SANDBOX === '1'
+}
+
+export function desktopAppArgs({ port, userDataDir, env = process.env } = {}) {
+  const args = [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+  ]
+  if (sandboxDisabledByOptIn(env)) args.push('--no-sandbox')
+  return args
+}
+
+function linuxDisplay(env) {
+  const display = env?.DISPLAY
+  return typeof display === 'string' && display.trim() !== '' ? display.trim() : null
+}
+
+function detectLinuxLaunch({ env = process.env, lookup = findOnPath } = {}) {
+  const display = linuxDisplay(env)
+  if (display !== null) return { mode: 'display', display, xvfbRun: null, reasons: [] }
+  const xvfbRun = lookup('xvfb-run', env, 'linux') ?? null
+  if (xvfbRun !== null) return { mode: 'xvfb-run', display: null, xvfbRun, reasons: [] }
+  return {
+    mode: null,
+    display: null,
+    xvfbRun: null,
+    reasons: ['Linux Desktop launch requires DISPLAY or xvfb-run on PATH'],
+  }
+}
+
+export function evaluateLinuxDesktopPreflight({ env = process.env, lookup = findOnPath } = {}) {
+  const reasons = []
+  const lsof = lookup('lsof', env, 'linux') ?? null
+  if (lsof === null) reasons.push('required platform tool lsof is missing')
+  const launch = detectLinuxLaunch({ env, lookup })
+  reasons.push(...launch.reasons)
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    details: {
+      platform: 'linux',
+      lsof,
+      display: launch.display,
+      xvfbRun: launch.xvfbRun,
+      launchMode: launch.mode,
+    },
+  }
+}
+
+export function resolveDesktopLaunch({
+  executable,
+  args = [],
+  env = process.env,
+  platform = process.platform,
+  lookup = findOnPath,
+} = {}) {
+  const reasons = []
+  if (typeof executable !== 'string' || executable === '') reasons.push('missing Desktop executable path')
+  let command = executable
+  let fullArgs = [...args]
+  let linux = null
+  if (platform === 'linux') {
+    const detected = detectLinuxLaunch({ env, lookup })
+    reasons.push(...detected.reasons)
+    linux = { mode: detected.mode, display: detected.display, xvfbRun: detected.xvfbRun }
+    if (detected.mode === 'xvfb-run') {
+      command = detected.xvfbRun
+      fullArgs = ['-a', executable, ...args]
+    }
+  }
+  return { ok: reasons.length === 0, reasons, command, args: fullArgs, executable, linux }
+}
+
 async function defaultRunPlutil(plistPath, key, env = process.env) {
   const result = await captureCommand('plutil', ['-extract', key, 'raw', '-o', '-', plistPath], {
     env: cleanEnv(env),
@@ -329,6 +420,8 @@ function runtimeRootCandidates(appRoot, platform) {
   }
   return [
     join(appRoot, 'resources/runtime'),
+    join(appRoot, 'resources/app/runtime'),
+    join(appRoot, 'resources/app.asar.unpacked/runtime'),
     join(appRoot, 'runtime'),
     join(appRoot, 'Contents/Resources/runtime'),
   ]
@@ -336,31 +429,152 @@ function runtimeRootCandidates(appRoot, platform) {
 
 function executableCandidates(appRoot, platform) {
   const base = basename(appRoot)
+  const stem = base.replace(/\.app$/iu, '')
   if (platform === 'win32') {
-    const stem = base.replace(/\.app$/iu, '')
-    return [
+    return [...new Set([
+      join(appRoot, 'DeepSeek Harness.exe'),
+      join(appRoot, 'DeepSeekHarness.exe'),
+      join(appRoot, 'deepseek-harness.exe'),
       join(appRoot, 'dsh-electron.exe'),
       join(appRoot, 'electron.exe'),
       join(appRoot, 'bin/dsh-electron.exe'),
       join(appRoot, `${stem}.exe`),
-    ]
+    ])]
   }
   if (platform === 'darwin') {
-    const stem = base.replace(/\.app$/iu, '')
-    return [join(appRoot, 'Contents/MacOS', stem)]
+    return [...new Set([join(appRoot, 'Contents/MacOS', stem), join(appRoot, 'Contents/MacOS/DeepSeek Harness')])]
   }
-  const stem = base.replace(/\.app$/iu, '')
-  return [
+  return [...new Set([
     join(appRoot, 'dsh-electron'),
     join(appRoot, 'electron'),
+    join(appRoot, 'deepseek-harness'),
     join(appRoot, 'bin/dsh-electron'),
     join(appRoot, stem),
-  ]
+  ])]
 }
 
 function cliCandidates(runtimeRoot, platform) {
   const names = platform === 'win32' ? ['dsh.cmd', 'dsh.exe', 'dsh'] : ['dsh', 'dsh.js']
-  return names.map(name => join(runtimeRoot, 'cli/bin', name))
+  const directories = ['cli/bin', 'bin', 'cli']
+  return directories.flatMap(directory => names.map(name => join(runtimeRoot, directory, name)))
+}
+
+function discoveryEntries(directory) {
+  try {
+    return readdirSync(directory, { withFileTypes: true }).slice(0, MAX_APP_DISCOVERY_ENTRIES)
+  } catch {
+    return []
+  }
+}
+
+function executableInDirectory(directory, platform) {
+  const names = platform === 'win32' ? WINDOWS_APP_EXECUTABLES : LINUX_APP_EXECUTABLES
+  for (const name of names) {
+    const candidate = join(directory, name)
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
+    } catch { /* Unreadable candidate is not proof. */ }
+  }
+  for (const entry of discoveryEntries(directory)) {
+    if (!entry.isFile()) continue
+    const lower = entry.name.toLowerCase()
+    if (names.some(name => name.toLowerCase() === lower)) return join(directory, entry.name)
+  }
+  return undefined
+}
+
+function preferNamedDiscovered(items, pattern, key = item => item) {
+  const preferred = items.filter(item => pattern.test(basename(key(item))))
+  return preferred.length > 0 ? preferred : items
+}
+
+function discoverMacAppRoot(root) {
+  if (/\.app$/iu.test(basename(root))) return { appRoot: root, found: true, reasons: [] }
+  if (existsSync(join(root, 'Contents/Info.plist'))) return { appRoot: root, found: true, reasons: [] }
+  const hits = []
+  const queue = [{ directory: root, depth: 0 }]
+  let visited = 0
+  while (queue.length > 0 && visited < MAX_APP_DISCOVERY_ENTRIES) {
+    const { directory, depth } = queue.shift()
+    for (const entry of discoveryEntries(directory)) {
+      visited += 1
+      if (visited > MAX_APP_DISCOVERY_ENTRIES) break
+      if (entry.isSymbolicLink()) continue
+      const path = join(directory, entry.name)
+      if (entry.isDirectory() && /\.app$/iu.test(entry.name)) {
+        if (!hits.includes(path)) hits.push(path)
+        continue
+      }
+      if (entry.isDirectory() && depth < MAX_APP_DISCOVERY_DEPTH && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
+        queue.push({ directory: path, depth: depth + 1 })
+      }
+    }
+  }
+  if (hits.length === 0) {
+    return { appRoot: root, found: false, reasons: [`no macOS Desktop .app bundle found under ${root}`] }
+  }
+  const preferred = hits.length > 1 ? preferNamedDiscovered(hits, /deepseek.*harness.*\.app$/iu) : hits
+  if (preferred.length > 1) {
+    return {
+      appRoot: preferred[0],
+      found: true,
+      reasons: [`ambiguous macOS Desktop app bundles under ${root}: ${preferred.join(', ')}`],
+    }
+  }
+  return { appRoot: preferred[0], found: true, reasons: [] }
+}
+
+function discoverExecutableRoot(root, platform) {
+  const direct = executableInDirectory(root, platform)
+  if (direct !== undefined) return { appRoot: root, executable: direct, found: true, reasons: [] }
+  const hits = []
+  const queue = [{ directory: root, depth: 0 }]
+  let visited = 0
+  while (queue.length > 0 && visited < MAX_APP_DISCOVERY_ENTRIES) {
+    const { directory, depth } = queue.shift()
+    if (depth >= MAX_APP_DISCOVERY_DEPTH) continue
+    for (const entry of discoveryEntries(directory)) {
+      visited += 1
+      if (visited > MAX_APP_DISCOVERY_ENTRIES) break
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'resources' || entry.name === 'locales') continue
+      const path = join(directory, entry.name)
+      const executable = executableInDirectory(path, platform)
+      if (executable !== undefined) {
+        if (!hits.some(hit => hit.appRoot === path)) hits.push({ appRoot: path, executable })
+        continue
+      }
+      queue.push({ directory: path, depth: depth + 1 })
+    }
+  }
+  if (hits.length === 0) {
+    return { appRoot: root, found: false, reasons: [`desktop app executable is missing under ${root}`] }
+  }
+  let preferred = hits
+  if (hits.length > 1) {
+    const near = preferNamedDiscovered(hits, /deepseek|harness|dsh/iu, item => item.appRoot)
+    preferred = near
+  }
+  if (preferred.length > 1) {
+    return {
+      appRoot: preferred[0].appRoot,
+      executable: preferred[0].executable,
+      found: true,
+      reasons: [`ambiguous desktop app directories under ${root}: ${preferred.map(hit => hit.appRoot).join(', ')}`],
+    }
+  }
+  return { appRoot: preferred[0].appRoot, executable: preferred[0].executable, found: true, reasons: [] }
+}
+
+function findEnclosingAppBundle(filePath) {
+  let current = dirname(filePath)
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (/\.app$/iu.test(basename(current))) return current
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return undefined
 }
 
 /**
@@ -385,14 +599,17 @@ export async function inspectDesktopApp(options = {}) {
     tools: {},
   }
   if (!PLATFORMS.has(platform)) {
-    reasons.push(`unsupported desktop platform ${platform}`)
+    reasons.push(`unsupported desktop platform ${platform}; supported platforms are darwin, linux and win32`)
     return { ok: false, reasons, details }
   }
   if (!isSemver(targetVersion)) {
     reasons.push(`desktop target requires an exact DSH version, got ${JSON.stringify(options.targetVersion ?? '')}`)
   }
   const platformEnvName = `DSH_CERT_DESKTOP_APP_${platform.toUpperCase()}`
-  const rawAppPath = options.appPath ?? env.DSH_CERT_DESKTOP_APP ?? env[platformEnvName]
+  const rawAppPath = options.appPath ?? env[platformEnvName] ?? env.DSH_CERT_DESKTOP_APP
+  const explicitExecutableEnv = typeof env.DSH_CERT_DESKTOP_EXECUTABLE === 'string' && env.DSH_CERT_DESKTOP_EXECUTABLE !== ''
+    ? resolve(env.DSH_CERT_DESKTOP_EXECUTABLE)
+    : undefined
   if (typeof rawAppPath !== 'string' || rawAppPath.trim() === '') {
     reasons.push(`missing explicit desktop app path (${platformEnvName} or DSH_CERT_DESKTOP_APP)`)
     return { ok: false, reasons, details }
@@ -404,7 +621,32 @@ export async function inspectDesktopApp(options = {}) {
     return { ok: false, reasons, details }
   }
   const appStat = statSync(appPath)
-  const appRoot = appStat.isFile() ? dirname(appPath) : appPath
+  let appRoot = appPath
+  let explicitFileExecutable
+  let discoveredExecutable
+  if (appStat.isFile()) {
+    explicitFileExecutable = appPath
+    if (platform === 'darwin') {
+      appRoot = findEnclosingAppBundle(appPath) ?? dirname(appPath)
+    } else {
+      appRoot = dirname(appPath)
+    }
+  } else if (appStat.isDirectory()) {
+    if (platform === 'darwin') {
+      const discovered = discoverMacAppRoot(appPath)
+      reasons.push(...discovered.reasons)
+      appRoot = discovered.appRoot
+    } else {
+      const discovered = discoverExecutableRoot(appPath, platform)
+      if (explicitExecutableEnv === undefined) reasons.push(...discovered.reasons)
+      appRoot = discovered.found ? discovered.appRoot : appPath
+      discoveredExecutable = discovered.executable
+    }
+  } else {
+    reasons.push(`desktop app path is neither a file nor a directory: ${appPath}`)
+  }
+  details.appRoot = appRoot
+  details.discovered = appRoot !== appPath
 
   const tools = details.tools
   if (platform === 'darwin') {
@@ -425,15 +667,13 @@ export async function inspectDesktopApp(options = {}) {
   }
 
   let executable
-  if (typeof env.DSH_CERT_DESKTOP_EXECUTABLE === 'string' && env.DSH_CERT_DESKTOP_EXECUTABLE !== '') {
-    executable = resolve(env.DSH_CERT_DESKTOP_EXECUTABLE)
+  if (explicitExecutableEnv !== undefined) {
+    executable = explicitExecutableEnv
     if (!existsSync(executable) || !statSync(executable).isFile()) reasons.push(`DSH_CERT_DESKTOP_EXECUTABLE is not a file: ${executable}`)
-  } else if (appStat.isFile()) {
-    executable = appPath
   } else if (platform === 'darwin') {
-    const plistPath = join(appPath, 'Contents/Info.plist')
+    const plistPath = join(appRoot, 'Contents/Info.plist')
     if (!existsSync(plistPath)) {
-      reasons.push(`darwin app bundle has no Contents/Info.plist: ${appPath}`)
+      reasons.push(`darwin app bundle has no Contents/Info.plist: ${appRoot}`)
     } else {
       const runPlutil = options.runPlutil ?? defaultRunPlutil
       const version = await runPlutil(plistPath, 'CFBundleShortVersionString', env)
@@ -446,17 +686,29 @@ export async function inspectDesktopApp(options = {}) {
       }
       const bundleId = await runPlutil(plistPath, 'CFBundleIdentifier', env)
       if (bundleId.ok) details.bundleId = bundleId.output
-      const execName = await runPlutil(plistPath, 'CFBundleExecutable', env)
-      const name = execName.ok && execName.output !== '' ? execName.output : basename(appPath, '.app')
-      executable = join(appPath, 'Contents/MacOS', name)
+      if (explicitFileExecutable !== undefined) {
+        executable = explicitFileExecutable
+      } else {
+        const execName = await runPlutil(plistPath, 'CFBundleExecutable', env)
+        const name = execName.ok && execName.output !== '' ? execName.output : basename(appRoot, '.app')
+        executable = join(appRoot, 'Contents/MacOS', name)
+      }
       if (!existsSync(executable) || !statSync(executable).isFile()) {
         reasons.push(`darwin app executable is missing: ${executable}`)
       }
     }
+  } else if (explicitFileExecutable !== undefined) {
+    executable = explicitFileExecutable
+    if (!existsSync(executable) || !statSync(executable).isFile()) reasons.push(`desktop app executable is missing: ${executable}`)
   } else {
-    const found = executableCandidates(appRoot, platform).find(candidate => existsSync(candidate) && statSync(candidate).isFile())
-    if (found === undefined) reasons.push(`desktop app executable is missing under ${appRoot}`)
-    else executable = found
+    const found = discoveredExecutable !== undefined && existsSync(discoveredExecutable) && statSync(discoveredExecutable).isFile()
+      ? discoveredExecutable
+      : executableCandidates(appRoot, platform).find(candidate => existsSync(candidate) && statSync(candidate).isFile())
+    if (found === undefined) {
+      if (!reasons.some(reason => reason.includes('desktop app executable is missing'))) {
+        reasons.push(`desktop app executable is missing under ${appRoot}`)
+      }
+    } else executable = found
   }
   details.executable = executable
 
@@ -471,7 +723,7 @@ export async function inspectDesktopApp(options = {}) {
       if (!existsSync(cliPath) || !statSync(cliPath).isFile()) reasons.push(`DSH_CERT_DESKTOP_CLI is not a file: ${cliPath}`)
     } else {
       cliPath = cliCandidates(runtimeRoot, platform).find(candidate => existsSync(candidate) && statSync(candidate).isFile())
-      if (cliPath === undefined) reasons.push(`bundled desktop CLI is missing under ${join(runtimeRoot, 'cli/bin')}`)
+      if (cliPath === undefined) reasons.push(`bundled desktop CLI is missing under ${runtimeRoot}`)
     }
     details.cliPath = cliPath
 
@@ -568,8 +820,17 @@ export async function preflight(context = {}) {
     env,
   })
   reasons.push(...inspect.reasons)
+  let linux
+  if (platform === 'linux') {
+    const linuxPreflight = evaluateLinuxDesktopPreflight({ env })
+    reasons.push(...linuxPreflight.reasons)
+    linux = linuxPreflight.details
+  }
+  const noSandbox = sandboxDisabledByOptIn(env)
   const details = {
     ...inspect.details,
+    ...(linux === undefined ? {} : { tools: { ...inspect.details.tools, lsof: linux.lsof }, linux }),
+    noSandbox,
     ok: reasons.length === 0,
     reasons: [...reasons],
     platform,
@@ -1268,13 +1529,18 @@ async function launchDesktopApp({ runtime, scratch, userHome, dshHome, userDataD
     DSH_MULTI_ROOT_COMPAT: 'enforce',
   })
   mkdirSync(userDataDir, { recursive: true })
-  const args = [
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-  ]
-  const child = spawn(runtime.executable, args, {
+  const platformEnv = env ?? process.env
+  const args = desktopAppArgs({ port, userDataDir, env: platformEnv })
+  const launchPlan = resolveDesktopLaunch({
+    executable: runtime.executable,
+    args,
+    env: platformEnv,
+    platform: process.platform,
+  })
+  if (!launchPlan.ok) {
+    return { child: undefined, port, output, cdp: null, error: launchPlan.reasons.join('; '), launchPlan }
+  }
+  const child = spawn(launchPlan.command, launchPlan.args, {
     cwd: scratch,
     env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -1292,13 +1558,13 @@ async function launchDesktopApp({ runtime, scratch, userHome, dshHome, userDataD
   const cdp = await waitForCdp({ port, child, output, deadline })
   if (cdp === null) {
     const error = spawnError?.message ?? (child.exitCode !== null ? `app exited ${child.exitCode}` : 'CDP endpoint did not appear')
-    return { child, port, output, cdp: null, error }
+    return { child, port, output, cdp: null, error, launchPlan }
   }
   const renderer = await connectRenderer(cdp)
   if (renderer === undefined) {
-    return { child, port, output, cdp, renderer: null, error: 'could not connect to the Desktop renderer over CDP' }
+    return { child, port, output, cdp, renderer: null, error: 'could not connect to the Desktop renderer over CDP', launchPlan }
   }
-  return { child, port, output, cdp, renderer }
+  return { child, port, output, cdp, renderer, launchPlan }
 }
 
 async function stopLaunch(launch, graceMs) {
@@ -2357,6 +2623,8 @@ export async function probePlatformForCase({ platform, backend, caseId, scratchR
 }
 
 function environmentFor(context) {
+  const env = context.env ?? process.env
+  const noSandbox = sandboxDisabledByOptIn(env)
   return {
     platform: process.platform,
     arch: arch(),
@@ -2368,6 +2636,8 @@ function environmentFor(context) {
     dshVersion: normalizeTargetVersion(context.target?.dshVersion),
     hostArtifact: DESKTOP_ARTIFACT,
     backend: context.backend ?? (context.target?.backends?.[0] ?? 'unknown'),
+    noSandbox,
+    sandbox: noSandbox ? 'disabled-by-explicit-opt-in' : 'default',
   }
 }
 
@@ -2697,6 +2967,16 @@ export async function runCase(context = {}) {
       }
     }
 
+    const noSandbox = sandboxDisabledByOptIn(context.env ?? process.env)
+    if (noSandbox) {
+      addEvent(
+        'desktop-driver',
+        'sandbox',
+        'Electron sandbox remains enabled unless a test runner explicitly opts out',
+        'DSH_CERT_DESKTOP_NO_SANDBOX=1 adds --no-sandbox for this run',
+        'observed',
+      )
+    }
     const launchOptions = {
       runtime,
       scratch: scratchBase,
@@ -2770,12 +3050,19 @@ export async function runCase(context = {}) {
     const portsBefore = await listListeningPorts(launch, descendantsBefore)
     const profileBefore = profileDigest(dshHome, profile)
     const secondOutput = { text: '' }
-    secondChild = spawn(runtime.executable, [
-      `--remote-debugging-port=${await freePort()}`,
-      `--user-data-dir=${userDataDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-    ], {
+    const secondArgs = desktopAppArgs({
+      port: await freePort(),
+      userDataDir,
+      env: context.env ?? process.env,
+    })
+    const firstLinux = launch.launchPlan?.linux
+    const secondCommand = firstLinux?.mode === 'xvfb-run' && firstLinux.xvfbRun !== null
+      ? firstLinux.xvfbRun
+      : runtime.executable
+    const secondCommandArgs = secondCommand === runtime.executable
+      ? secondArgs
+      : ['-a', runtime.executable, ...secondArgs]
+    secondChild = spawn(secondCommand, secondCommandArgs, {
       cwd: scratchBase,
       env: cleanEnv({
         ...(context.env ?? process.env),

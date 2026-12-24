@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto'
 import {
-  mkdirSync, rmSync, symlinkSync, writeFileSync,
+  mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   ALIAS_PACKAGE_NAME, ALLOWED_DIFF_MEMBERS, REQUIRED_MEMBERS, SCOPED_PACKAGE_NAME,
-  compareNormalizedMembers, detectInstallationConflicts, normalizeTarball,
+  buildArtifactProvenance, compareNormalizedMembers, detectInstallationConflicts,
+  findLatestDualArtifacts, normalizeTarball,
   transformAliasClient, transformAliasCordisPatch, transformAliasFiles, transformAliasPackageJson,
-  verifyArtifactPairFromMaps, verifyPackedConsumption,
+  verifyArtifactPair, verifyArtifactPairFromMaps, verifyPackedConsumption,
 } from '../../scripts/lib/artifact-parity.mjs'
 import { packTarball } from '../../scripts/lib/pack.mjs'
 import { openTarGz } from '../../scripts/lib/tar.mjs'
@@ -408,6 +409,115 @@ describe('installation conflict detection', () => {
     const missingResult = detectInstallationConflicts({ consumerRoot: missing, expectedPackageName: SCOPED_PACKAGE_NAME })
     expect(missingResult.ok).toBe(false)
     expect(missingResult.failures.join('\n')).toContain('missing')
+  })
+})
+
+describe('artifact freshness', () => {
+  interface SourceIdentity {
+    commit: string
+    tree: string
+    dirty: boolean
+  }
+
+  function writePairArtifacts(root: string, relativeDir: string, source: SourceIdentity) {
+    const dir = join(root, ...relativeDir.split('/'))
+    mkdirSync(dir, { recursive: true })
+    const scopedTarball = join(dir, 'scoped.tgz')
+    const aliasTarball = join(dir, 'alias.tgz')
+    const scopedFiles = fixtureFiles()
+    const aliasFiles = transformAliasFiles(scopedFiles)
+    writeTarFromFiles(scopedTarball, scopedFiles)
+    writeTarFromFiles(aliasTarball, aliasFiles)
+    const scopedBytes = readFileSync(scopedTarball)
+    const aliasBytes = readFileSync(aliasTarball)
+    const verification = verifyArtifactPairFromMaps(scopedFiles, aliasFiles)
+    const build = {
+      key: sha256('freshness-build-key'),
+      inputDigest: sha256('freshness-input-digest'),
+      libDigest: sha256('freshness-lib-digest'),
+      platform: process.platform,
+      arch: process.arch,
+      node: process.versions.node,
+    }
+    const artifacts = [
+      { name: SCOPED_PACKAGE_NAME, version: '0.1.0', sha256: sha256(scopedBytes), bytes: scopedBytes.length },
+      { name: ALIAS_PACKAGE_NAME, version: '0.1.0', sha256: sha256(aliasBytes), bytes: aliasBytes.length },
+    ]
+    const normalized = {
+      memberCount: verification.memberCount,
+      scopedDigest: verification.scopedDigest,
+      aliasDigest: verification.aliasDigest,
+      comparisonDigest: verification.comparisonDigest,
+      normalizedDigest: verification.normalizedDigest,
+      allowedDifferences: verification.allowedDifferences,
+    }
+    const manifest = {
+      schema: 1,
+      build,
+      packages: [
+        {
+          name: SCOPED_PACKAGE_NAME, version: '0.1.0', sha256: artifacts[0].sha256,
+          bytes: artifacts[0].bytes, tarball: 'scoped.tgz',
+        },
+        {
+          name: ALIAS_PACKAGE_NAME, version: '0.1.0', sha256: artifacts[1].sha256,
+          bytes: artifacts[1].bytes, tarball: 'alias.tgz',
+        },
+      ],
+      normalized,
+      provenance: buildArtifactProvenance({
+        root, build, artifacts, normalized, sourceIdentity: source,
+      }),
+    }
+    const manifestFile = join(dir, 'manifest.json')
+    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`)
+    return { dir, manifestFile, manifest, scopedTarball, aliasTarball }
+  }
+
+  const current: SourceIdentity = { commit: 'a'.repeat(40), tree: 'b'.repeat(40), dirty: false }
+  const stale: SourceIdentity = { commit: 'c'.repeat(40), tree: 'd'.repeat(40), dirty: false }
+
+  it('accepts current matching provenance and rejects stale or dirty manifests', async () => {
+    const currentRoot = scratchRoot('freshness-current')
+    const currentPair = writePairArtifacts(currentRoot, '.engineering/artifacts/dual/current', current)
+    const verified = await verifyArtifactPair(currentPair.scopedTarball, currentPair.aliasTarball, {
+      root: currentRoot, sourceIdentity: current,
+    })
+    expect(verified.provenance.ok).toBe(true)
+
+    const latest = findLatestDualArtifacts({ root: currentRoot, sourceIdentity: current })
+    expect(latest?.dir).toBe(currentPair.dir)
+
+    const staleRoot = scratchRoot('freshness-stale')
+    const stalePair = writePairArtifacts(staleRoot, '.engineering/artifacts/dual/stale', stale)
+    await expect(verifyArtifactPair(stalePair.scopedTarball, stalePair.aliasTarball, {
+      root: staleRoot, sourceIdentity: current,
+    })).rejects.toThrow(
+      new RegExp(`stale dual artifacts: built from ${stale.commit}/${stale.tree} but checkout is ${current.commit}/${current.tree}; run build:artifacts`, 'u'),
+    )
+    expect(() => findLatestDualArtifacts({ root: staleRoot, sourceIdentity: current }))
+      .toThrow(/stale dual artifacts: built from .* but checkout is .*; run build:artifacts/u)
+
+    const dirtyRoot = scratchRoot('freshness-dirty')
+    const dirtyIdentity = { commit: current.commit, tree: current.tree, dirty: true }
+    const dirtyPair = writePairArtifacts(dirtyRoot, '.engineering/artifacts/dual/dirty', dirtyIdentity)
+    await expect(verifyArtifactPair(dirtyPair.scopedTarball, dirtyPair.aliasTarball, {
+      root: dirtyRoot, sourceIdentity: current,
+    })).rejects.toThrow(/stale dual artifacts: built from dirty checkout/u)
+    expect(() => findLatestDualArtifacts({ root: dirtyRoot, sourceIdentity: current }))
+      .toThrow(/stale dual artifacts: built from dirty checkout/u)
+  }, 60_000)
+
+  it('rejects stale newest manifest instead of falling back to an older current manifest', () => {
+    const root = scratchRoot('freshness-fallback')
+    const olderCurrent = writePairArtifacts(root, '.engineering/artifacts/dual/a-current', current)
+    const newerStale = writePairArtifacts(root, '.engineering/artifacts/dual/z-stale', stale)
+    const oldTime = new Date(Date.now() - 60_000)
+    const newTime = new Date()
+    utimesSync(olderCurrent.manifestFile, oldTime, oldTime)
+    utimesSync(newerStale.manifestFile, newTime, newTime)
+    expect(() => findLatestDualArtifacts({ root, sourceIdentity: current }))
+      .toThrow(/stale dual artifacts: built from .* but checkout is .*; run build:artifacts/u)
   })
 })
 

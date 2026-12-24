@@ -3,8 +3,27 @@ import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
 
 if (process.platform !== 'win32') throw new Error('ConPTY requires Windows')
-const require = createRequire(import.meta.url)
-const pty = createRequire(require.resolve('@deepseek-ai/dsh-subprocess-local'))('node-pty')
+function loadPty() {
+  const attempts = []
+  const cli = process.env.DSH_CERT_DSH_CLI || process.env.DSH_CLI
+  if (typeof cli === 'string' && cli !== '') {
+    try {
+      const local = createRequire(cli).resolve('@deepseek-ai/dsh-subprocess-local')
+      return createRequire(local)('node-pty')
+    } catch (error) {
+      attempts.push(`runtime ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  try {
+    const require = createRequire(import.meta.url)
+    const local = require.resolve('@deepseek-ai/dsh-subprocess-local')
+    return createRequire(local)('node-pty')
+  } catch (error) {
+    attempts.push(`bridge ${error instanceof Error ? error.message : String(error)}`)
+  }
+  throw new Error(`node-pty is not resolvable for ConPTY: ${attempts.join('; ')}`)
+}
+const pty = loadPty()
 const terminal = pty.spawn(process.argv[2], process.argv.slice(3), {
   cwd: process.cwd(), env: process.env, cols: 140, rows: 36, useConpty: true, useConptyDll: true, name: 'xterm-256color',
 })

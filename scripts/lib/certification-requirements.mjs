@@ -14,6 +14,11 @@ import {
 } from '../../packages/distribution/src/internal/certification.ts'
 import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
 import { caseEntries } from './acceptance-migration.mjs'
+import {
+  profileMetadata,
+  resolveCertificationProfile,
+  scopeCertificationInputs,
+} from './certification-profile.mjs'
 
 const ACCEPTANCE_ROOT = 'scripts/acceptance'
 
@@ -86,6 +91,28 @@ export function buildCertificationRequirements(root = process.cwd(), options = {
       errors.push(`acceptance cases: ${errorMessage(error)}`)
     }
   }
+  let profile
+  try {
+    profile = resolveCertificationProfile(root, {
+      profile: options.profile,
+      env: options.env,
+      ...(Array.isArray(certification?.targets) ? { fallbackTargets: certification.targets } : {}),
+    })
+  } catch (error) {
+    return {
+      requirements: [],
+      targets: [],
+      supportMatrix: [],
+      errors: [...errors, `certification profile: ${errorMessage(error)}`],
+      profile: undefined,
+    }
+  }
+  if (options.certification === undefined || options.stage === undefined || options.cases === undefined) {
+    const scoped = scopeCertificationInputs({ certification, stage, cases, profile })
+    if (options.certification === undefined) certification = scoped.certification
+    if (options.stage === undefined) stage = scoped.stage
+    if (options.cases === undefined) cases = scoped.cases
+  }
   let supportVersions
   try {
     supportVersions = readSupportVersions(root)
@@ -103,16 +130,16 @@ export function buildCertificationRequirements(root = process.cwd(), options = {
   if (targets.length === 0) errors.push('certification.json has no targets')
   if (!Array.isArray(cases) || cases.length === 0) errors.push('acceptance cases are missing')
   if (supportMatrix.length === 0) errors.push('support matrix has no supported DSH releases')
-  if (errors.length > 0) return { requirements: [], targets, supportMatrix, errors }
+  if (errors.length > 0) return { requirements: [], targets, supportMatrix, errors, profile: profileMetadata(profile) }
 
   let expansion
   try {
     expansion = expandMatrix({ root, model, certification, cases, stage, matrix })
   } catch (error) {
-    return { requirements: [], targets, supportMatrix, errors: [`matrix expansion failed: ${errorMessage(error)}`] }
+    return { requirements: [], targets, supportMatrix, errors: [`matrix expansion failed: ${errorMessage(error)}`], profile: profileMetadata(profile) }
   }
   for (const error of expansion.errors ?? []) errors.push(String(error))
-  if (errors.length > 0) return { requirements: [], targets, supportMatrix, errors }
+  if (errors.length > 0) return { requirements: [], targets, supportMatrix, errors, profile: profileMetadata(profile) }
 
   const caseById = new Map()
   for (const item of cases) {
@@ -149,9 +176,34 @@ export function buildCertificationRequirements(root = process.cwd(), options = {
     for (const artifactName of CERTIFICATION_ARTIFACTS) add({ targetId: target.id, artifactName })
     for (const backend of Array.isArray(target.backends) ? target.backends : []) add({ targetId: target.id, backend })
   }
-  if (rowErrors.length > 0) return { requirements: [], targets, supportMatrix, errors: rowErrors }
+  if (rowErrors.length > 0) {
+    return { requirements: [], targets, supportMatrix, errors: rowErrors, profile: profileMetadata(profile) }
+  }
   const requirements = [...requirementByKey.entries()]
     .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
     .map(([, requirement]) => requirement)
-  return { requirements, targets, supportMatrix, errors: [] }
+  if (profile.source === 'file') {
+    if (targets.length !== profile.expectedTargets) {
+      errors.push(`certification profile ${profile.id} expects ${profile.expectedTargets} targets, got ${targets.length}`)
+    }
+    if (requirements.length !== profile.expectedSlots) {
+      errors.push(`certification profile ${profile.id} expects ${profile.expectedSlots} requirement slots, got ${requirements.length}`)
+    }
+    if (errors.length > 0) {
+      return {
+        requirements: [],
+        targets,
+        supportMatrix,
+        errors,
+        profile: profileMetadata(profile),
+      }
+    }
+  }
+  return {
+    requirements,
+    targets,
+    supportMatrix,
+    errors: [],
+    profile: profileMetadata(profile, profile.source === 'file' ? profile.expectedSlots : requirements.length),
+  }
 }
