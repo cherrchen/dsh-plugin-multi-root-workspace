@@ -15,6 +15,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import {
   closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync,
@@ -2222,29 +2223,45 @@ async function probeLandlock(options) {
   return probe
 }
 
+function resolveWindowsAclRunner(env) {
+  const cli = env.DSH_CERT_DSH_CLI ?? env.DSH_CLI
+  const anchors = typeof cli === 'string' && cli !== '' && existsSync(cli)
+    ? [cli, import.meta.url]
+    : [import.meta.url]
+  for (const anchor of anchors) {
+    try {
+      const hostRequire = createRequire(anchor)
+      const local = hostRequire.resolve('@deepseek-ai/dsh-sandbox-local/package.json')
+      const runner = createRequire(local).resolve('@deepseek-ai/dsh-sandbox-windows-acl/runner')
+      if (existsSync(runner)) return runner
+    } catch { /* try the next anchor */ }
+  }
+  return undefined
+}
+
 async function probeWindowsAcl(options) {
   const { platform, env, probeRoot } = options
   if (platform !== 'win32') return unavailableProbe('Windows ACL probe is only available on Windows', 'windows-acl')
-  const icacls = findOnPath('icacls.exe', env, platform) ?? findOnPath('icacls', env, platform)
-  if (icacls === undefined) return unavailableProbe('icacls is missing on this Windows host', 'windows-acl')
+  const runner = resolveWindowsAclRunner(env)
+  if (runner === undefined) return unavailableProbe('Windows ACL runner is unavailable from the exact runtime', 'windows-acl')
   const allowedDir = join(probeRoot, 'allowed')
   const deniedDir = join(probeRoot, 'denied')
-  mkdirSync(allowedDir, { recursive: true })
-  mkdirSync(deniedDir, { recursive: true })
+  const tempDir = join(probeRoot, 'temp')
+  for (const directory of [allowedDir, deniedDir, tempDir]) mkdirSync(directory, { recursive: true })
   const positive = join(allowedDir, 'allowed.txt')
   const negative = join(deniedDir, 'denied.txt')
   writeFileSync(negative, 'original')
-  const principal = '*S-1-1-0'
-  const applied = await captureCommand(icacls, [negative, '/deny', `${principal}:(W)`], { env, timeoutMs: 15_000 })
-  if (applied.code !== 0) return unavailableProbe(`icacls could not apply the deny ACE: ${redactOutput(applied.stderr || applied.stdout)}`, 'windows-acl')
-  let result
-  try {
-    result = await captureCommand(process.execPath, ['-e', probeScript(positive, negative)], { env, timeoutMs: 20_000 })
-  } finally {
-    await captureCommand(icacls, [negative, '/remove:d', principal], { env, timeoutMs: 15_000 }).catch(() => undefined)
-  }
+  // Use the real upstream restricted-token ACL runner, matching the CLI lane,
+  // so this probe exercises the actual platform backend rather than a
+  // synthetic icacls deny ACE.
+  const result = await captureCommand(process.execPath, [
+    runner, '--workspace', allowedDir, '--temp', tempDir, '--mode', 'workspace-write', '--',
+    process.execPath, '-e', probeScript(positive, negative),
+  ], { cwd: allowedDir, env, timeoutMs: 60_000 })
   const parsed = parseProbeJson(result.stdout)
-  if (parsed === undefined) return unavailableProbe(`Windows ACL probe produced no result: ${redactOutput(result.stderr || result.stdout)}`, 'windows-acl')
+  if (parsed === undefined) {
+    return unavailableProbe(`Windows ACL runner produced no result (exit ${result.code}): ${redactOutput(`${result.stderr ?? ''}${result.stdout ?? ''}`)}`, 'windows-acl', { exitCode: result.code })
+  }
   let originalPreserved = false
   try { originalPreserved = readBounded(negative, 64).toString('utf8') === 'original' } catch { /* absence is failure */ }
   const allow = parsed.allowed === true && existsSync(positive)
@@ -2259,7 +2276,7 @@ async function probeWindowsAcl(options) {
       ...(allow ? [] : ['Windows ACL allowed write failed']),
       ...(deny ? [] : ['Windows ACL denied write was not rejected without side effects']),
     ],
-    details: { backend: 'windows-acl', exitCode: result.code, parsed, readAllowed: parsed.deniedRead === true },
+    details: { backend: 'windows-acl', exitCode: result.code, runner, parsed, readAllowed: parsed.deniedRead === true },
   }
 }
 
