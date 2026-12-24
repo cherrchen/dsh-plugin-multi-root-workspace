@@ -1524,6 +1524,39 @@ function windowsRunnerProbeArgs({ primary, temp, extra, readonly, mode = 'worksp
 // Collected on the same disposable VM before installing B9. Never infer
 // broker absence from a successful write denial under an installed broker.
 const brokerRefusals = new Set()
+let brokerEvidenceLoaded = false
+
+function missingBrokerEvidencePath() {
+  const path = process.env.DSH_CERT_MISSING_BROKER_EVIDENCE
+  return typeof path === 'string' && path !== '' ? path : undefined
+}
+
+function persistBrokerRefusals() {
+  const path = missingBrokerEvidencePath()
+  if (path === undefined) return
+  try {
+    writeFileSync(path, `${JSON.stringify({ schema: 1, artifactSha256: [...brokerRefusals].sort() })}\n`)
+  } catch (error) {
+    throw new Error(`missing broker evidence could not be recorded: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function loadBrokerRefusals() {
+  if (brokerEvidenceLoaded) return
+  brokerEvidenceLoaded = true
+  const path = missingBrokerEvidencePath()
+  if (path === undefined) return
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    if (parsed?.schema !== 1 || !Array.isArray(parsed.artifactSha256)) return
+    for (const value of parsed.artifactSha256) {
+      if (typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)) brokerRefusals.add(value)
+    }
+  } catch {
+    // A missing or malformed handoff leaves the denial unproven and fail-closed.
+  }
+}
+
 export async function observeMissingBroker(entry, cli) {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
     || process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') throw new Error('Windows CI required')
@@ -1543,6 +1576,7 @@ export async function observeMissingBroker(entry, cli) {
       throw new Error('missing broker did not produce the expected launch refusal, exit ' + run.code)
     }
     brokerRefusals.add(entry.sha256)
+    persistBrokerRefusals()
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -2203,6 +2237,7 @@ console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
         pathRejected ? true : runnerAvailable ? false : 'not-run',
         { denialCode: 'windows-unsupported-root-path', zeroSideEffect: pathRejected })
     } else if (caseId === 'ACC-PLAT-005') {
+      loadBrokerRefusals()
       const marker = join(probe.readonly, 'full-access-denied.txt')
       const allowedFile = join(probe.primary, 'full-access-allowed.txt')
       const args = runnerAvailable

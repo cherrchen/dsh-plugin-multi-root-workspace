@@ -386,6 +386,8 @@ jobs:
       - if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification' && runner.os == 'Windows'
         name: Observe missing broker behavior before installation
         shell: bash
+        env:
+          DSH_CERT_MISSING_BROKER_EVIDENCE: ${{ runner.temp }}/missing-broker-evidence.json
         run: |
           set -euo pipefail
           node --input-type=module <<'JS'
@@ -459,6 +461,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
         env:
           S66_RUNNER: ${{ runner.environment }}
+          DSH_CERT_MISSING_BROKER_EVIDENCE: ${{ runner.temp }}/missing-broker-evidence.json
         shell: bash
         run: |
           set -euo pipefail
