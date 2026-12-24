@@ -4,7 +4,7 @@ id: index-docs-reports
 type: index
 status: current
 lang: zh
-date: 2026-12-22
+date: 2026-12-25
 ---
 
 # 验证报告（Reports）
@@ -17,6 +17,7 @@ date: 2026-12-22
 
 ## 文档索引
 
+- [S6-6 三平台正式认证复验（待维护者复审）](./2026-12-25-stage-6-distribution-certification-recheck.md)
 - [S6-6 首轮同提交 CI 整改报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-ci-remediation.md)
 - [S6-6A 剩余生产入口迁移与兼容边界收敛实施报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-production-entry-convergence.md)
 - [S6-6 制品与认证最终候选独立审计报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-final-audit.md)
