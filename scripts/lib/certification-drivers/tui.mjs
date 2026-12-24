@@ -3303,20 +3303,6 @@ export async function runCase(context = {}) {
       ))
     }
 
-    if (context.caseId === 'ACC-HOST-017') {
-      checks.push(sourceDeny)
-      const cleanupResult = removeOwnedPaths(createdPaths)
-      cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
-      return summarizeTuiChecks({
-        checks,
-        observation: `TUI artifact ${identity.name}@${identity.version} identity ${identity.tarballSha256} verified with ${identity.source}`,
-        environment,
-        tui: identity,
-        cleanup,
-        events,
-      })
-    }
-
     const ptyEnvBase = cleanEnv({
       ...(context.env ?? process.env),
       HOME: userHome,
@@ -4125,6 +4111,10 @@ export async function runCase(context = {}) {
       ],
       'ACC-HOST-009': [
         'tui-command-list', 'tui-command-help', 'tui-non-dsh-kernel-absent',
+      ],
+      'ACC-HOST-017': [
+        'tui-command-list', 'tui-command-add-root',
+        'tui-invalid-command-denied', 'tui-command-response-shape',
       ],
       'ACC-HOST-018': [
         'tui-command-list', 'tui-command-help', 'tui-settings-surface',
