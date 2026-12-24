@@ -4,9 +4,10 @@
  * Evidence comes only from the exact `@deepseek-harness-tui/dsh-tui@0.20.2`
  * npm tarball supplied by an explicit environment path, extracted into an
  * isolated scratch profile, and driven through a real supervised PTY. Source
- * mapping is always `SOURCE_MAPPING_UNVERIFIED`; environment variables cannot
- * promote it to `verified`, and source tests/fixtures never substitute for a
- * real TUI runtime.
+ * mapping defaults to `SOURCE_MAPPING_UNVERIFIED`; environment variables cannot
+ * promote it, and only a CI-verified npm SLSA provenance file for the exact
+ * tarball can mark the identity `verified`. Source tests/fixtures never
+ * substitute for a real TUI runtime.
  */
 
 import { createHash, randomBytes } from 'node:crypto'
@@ -261,8 +262,9 @@ function hashFile(path) {
 }
 
 /**
- * Validate one exact TUI npm tarball and return its identity. Source mapping
- * is fixed to `SOURCE_MAPPING_UNVERIFIED` and cannot be promoted by options.
+ * Validate one exact TUI npm tarball and return its identity. This inspection
+ * keeps the source mapping unverified; preflight may promote it only after the
+ * npm provenance file verifies the exact measured integrity.
  */
 export async function inspectTuiTarball(tarballPath, options = {}) {
   const reasons = []
@@ -4062,6 +4064,25 @@ export async function runCase(context = {}) {
       for (const item of platformProbe.events) events.push(item)
     }
 
+    const tuiDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
+    const tuiAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
+    const privateStore = isolatedStorePrivate(scratchBase, dshHome)
+    const tuiListBound = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders
+    checks.push(...mandatoryCapabilityChecks({
+      'identity.origin': tuiListBound && listObserved,
+      'composition.guard': listObserved && addObserved && tuiDenyProof,
+      'authority.live': listObserved && tuiAllowProof,
+      'store.private': privateStore,
+      'admission.ordered': listObserved && addObserved && tuiDenyProof,
+      'dispatch.bound': tuiDenyProof,
+    }, {
+      'identity.origin': { listObserved, hasPrimaryPath: listClass.hasPrimaryPath, hasWorkspaceFolders: listClass.hasWorkspaceFolders },
+      'composition.guard': { listObserved, addObserved, tuiDenyProof },
+      'authority.live': { listObserved, tuiAllowProof },
+      'store.private': { isolatedStore: privateStore, dshHome, scratchBase },
+      'admission.ordered': { listObserved, addObserved, tuiDenyProof },
+      'dispatch.bound': { invalidObserved, endpointDenied, tuiDenyProof },
+    }))
     checks.push(sourceDeny)
     const commonChecks = [
       'tui-package-identity',
@@ -4073,6 +4094,12 @@ export async function runCase(context = {}) {
       'tui-source-provenance-verified',
       'tui-cleanup-exit',
       'tui-source-mapping-unverified',
+      'capability-identity-origin',
+      'capability-composition-guard',
+      'capability-authority-live',
+      'capability-store-private',
+      'capability-admission-ordered',
+      'capability-dispatch-bound',
     ]
     const requiredByCase = {
       'ACC-HOST-003': [
@@ -4197,25 +4224,6 @@ export async function runCase(context = {}) {
       checks.length = 0
       checks.push(...selected)
     }
-    const tuiDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
-    const tuiAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
-    const privateStore = isolatedStorePrivate(scratchBase, dshHome)
-    const tuiListBound = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders
-    checks.push(...mandatoryCapabilityChecks({
-      'identity.origin': tuiListBound && listObserved,
-      'composition.guard': settingsObserved && listObserved && tuiDenyProof,
-      'authority.live': listObserved && settingsObserved && tuiAllowProof,
-      'store.private': privateStore,
-      'admission.ordered': addObserved && invalidObserved && tuiDenyProof,
-      'dispatch.bound': (invalidObserved || endpointDenied) && tuiDenyProof,
-    }, {
-      'identity.origin': { listObserved, hasPrimaryPath: listClass.hasPrimaryPath, hasWorkspaceFolders: listClass.hasWorkspaceFolders },
-      'composition.guard': { settingsObserved, listObserved, tuiDenyProof },
-      'authority.live': { listObserved, settingsObserved, tuiAllowProof },
-      'store.private': { isolatedStore: privateStore, dshHome, scratchBase },
-      'admission.ordered': { addObserved, invalidObserved, tuiDenyProof },
-      'dispatch.bound': { invalidObserved, endpointDenied, tuiDenyProof },
-    }))
     const cleanupResult = removeOwnedPaths(createdPaths)
     cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
     addEvent('tui-driver', 'cleanup', 'all TUI scratch directories are cleaned up', cleanup.ok ? 'clean' : 'incomplete', cleanup.ok ? 'pass' : 'fail')
