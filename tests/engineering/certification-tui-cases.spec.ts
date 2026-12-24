@@ -24,6 +24,7 @@ import {
   evaluateRestrictedPeerObservation,
   preflight as tuiPreflight,
   probePlatformCase,
+  renderTerminalScreen,
   resolveWindowsConpty,
   runCase as tuiRunCase,
   stageArtifactCopy,
@@ -332,6 +333,42 @@ describe('TUI required case coverage and helpers', () => {
     })
     expect(commandFailure.commandEnglish).toBe(false)
     expect(commandFailure.ok).toBe(false)
+  })
+
+  it('renders East Asian wide glyphs by display columns and evaluates observed locale layouts', () => {
+    expect(renderTerminalScreen('中文\r\x1b[5CX')).toBe('中文 X')
+    expect(renderTerminalScreen('中文\rX')).toBe('X 文')
+    const primary = '/tmp/primary'
+    const additional = '/tmp/extra'
+    const zh = evaluateLocaleSurfaceProbe({
+      locale: 'zh',
+      primaryPath: primary,
+      additionalPath: additional,
+      outputs: {
+        list: [
+          `Workspace root (primary; access follows the current sandbox mode): ${primary}`,
+          `  1 ${additional} (read-only)`,
+          '1 of 1 additional roots.',
+          'Writable additional roots under the current mode: 0 of 1.',
+        ].join('\n'),
+        status: [
+          '模型 deepseek-flash · Max effort',
+          '状态 空闲',
+          '会话 s-1',
+          `目录 ${primary}`,
+        ].join('\n'),
+        settings: '插件设置\n多根工作区 - Native\n附加根 Skills',
+        error: '未知语言「no-such-cert-locale」· /lang 查看全部（en / zh）',
+        confirm: '/workspace-folders: confirmation-required: confirm requires a trusted local Host confirmation for "forged-plan-without-interaction"',
+        diagnostic: [
+          '/workspace-folders isolate-profiles — pnpm import isolation for the DSH home',
+          'DSH home: /tmp/home',
+          'Home scan: scanned 1 dirs/0 files, 0 multi-link files, 0 uninspectable',
+          'This was a read-only check',
+        ].join('\n'),
+      },
+    })
+    expect(zh).toMatchObject({ ok: true, localized: true, fallback: 'zh', leaked: false, commandEnglish: true })
   })
 
   it('builds ACC-PLAT-007 checks from real-pipe, restricted-peer and human-terminal observations', () => {

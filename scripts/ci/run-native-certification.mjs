@@ -179,7 +179,7 @@ async function executeRun({ root, evidence, profile, target, run }) {
         : execution?.status === 'not-run'
           ? 'NOT_RUN'
           : report.status
-  const file = join(evidence, `${safeName(target.id)}-${safeName(run.caseId)}-${run.mode}-${run.artifactName}-${run.backend}.json`)
+  const file = join(evidence, `${safeName(target.id)}-${safeName(run.caseId)}-${run.mode}-${safeName(run.artifactName)}-${run.backend}.json`)
   try { writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`) } catch { /* evidence directory checked by caller */ }
   return {
     ...run,

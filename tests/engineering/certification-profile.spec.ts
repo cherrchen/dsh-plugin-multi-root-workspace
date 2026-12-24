@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -231,9 +232,13 @@ describe('certification gates honor profiles', () => {
   })
 
   it('passes the selected profile through check-certification and check-formal-certification', () => {
+    const root = acceptanceFixtureRoot()
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['add', '-A'], { cwd: root })
+    execFileSync('git', ['-c', 'user.email=fixture@example.invalid', '-c', 'user.name=fixture', 'commit', '-q', '-m', 'fixture'], { cwd: root })
     const output: string[] = []
     vi.spyOn(console, 'log').mockImplementation((...values: unknown[]) => { output.push(values.map(String).join(' ')) })
-    const code = checkCertificationMain(['--profile', 'dsh-0.2.2-rc.5', '--json'], REPO_ROOT)
+    const code = checkCertificationMain(['--profile', 'dsh-0.2.2-rc.5', '--json'], root)
     expect(code).toBe(0)
     const report = JSON.parse(output.join('\n'))
     expect(report.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 12, expectedSlots: 233 })

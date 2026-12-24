@@ -547,7 +547,36 @@ export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMI
   let c = 0
   let savedR = 0
   let savedC = 0
-  const put = ch => {
+  const isWideCodePoint = cp => cp >= 0x1100 && (
+    (cp <= 0x115f)
+    || (cp >= 0x2e80 && cp <= 0x303e)
+    || (cp >= 0x3041 && cp <= 0x33ff)
+    || (cp >= 0x3400 && cp <= 0x4dbf)
+    || (cp >= 0x4e00 && cp <= 0xa4cf)
+    || (cp >= 0xac00 && cp <= 0xd7a3)
+    || (cp >= 0xf900 && cp <= 0xfaff)
+    || (cp >= 0xfe10 && cp <= 0xfe19)
+    || (cp >= 0xfe30 && cp <= 0xfe6f)
+    || (cp >= 0xff00 && cp <= 0xff60)
+    || (cp >= 0xffe0 && cp <= 0xffe6)
+    || (cp >= 0x1f300 && cp <= 0x1faff)
+    || (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+  const isWideCell = cell => typeof cell === 'string' && cell !== '' && isWideCodePoint(cell.codePointAt(0))
+  const clearCell = (row, col) => {
+    const current = grid[row][col]
+    if (current === '') {
+      if (col > 0) grid[row][col - 1] = ' '
+    } else if (isWideCell(current) && col + 1 < cols && grid[row][col + 1] === '') {
+      grid[row][col + 1] = ' '
+    }
+    grid[row][col] = ' '
+  }
+  const advanceLine = () => {
+    c = 0
+    if (r >= rows - 1) { grid.shift(); grid.push(blank()); r = rows - 1 } else r += 1
+  }
+  const put = (ch, cp) => {
     if (ch === '\r') { c = 0; return }
     if (ch === '\n') {
       if (r >= rows - 1) { grid.shift(); grid.push(blank()); r = rows - 1 } else r += 1
@@ -556,17 +585,31 @@ export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMI
     if (ch === '\b') { c = Math.max(0, c - 1); return }
     if (ch === '\t') { c = Math.min(cols - 1, (Math.floor(c / 8) + 1) * 8); return }
     if (ch < ' ' || ch === '\x7f') return
+    if (/\p{Mark}/u.test(ch) || cp === 0x200d) {
+      if (c > 0) {
+        const target = Math.max(0, c - 1)
+        const cell = grid[r][target]
+        if (cell !== ' ' && cell !== '') grid[r][target] = `${cell}${ch}`
+      }
+      return
+    }
+    const width = isWideCodePoint(cp) ? 2 : 1
     if (r >= rows) { grid.shift(); grid.push(blank()); r = rows - 1 }
-    if (c >= cols) { c = 0; if (r >= rows - 1) { grid.shift(); grid.push(blank()); r = rows - 1 } else r += 1 }
+    if (c + width > cols) advanceLine()
+    clearCell(r, c)
+    if (width === 2) clearCell(r, c + 1)
     grid[r][c] = ch
-    c += 1
+    if (width === 2) grid[r][c + 1] = ''
+    c += width
   }
   const text = String(value ?? '')
   for (let i = 0; i < text.length;) {
     const ch = text[i]
     if (ch !== ESC) {
-      put(ch)
-      i += 1
+      const cp = text.codePointAt(i)
+      const glyph = String.fromCodePoint(cp)
+      put(glyph, cp)
+      i += glyph.length
       continue
     }
     const next = text[i + 1]
@@ -828,13 +871,13 @@ const SUPPORTED_TUI_LOCALES = new Set(['zh', 'en'])
 function englishStatusCopy(text) {
   const screen = screenText(text)
   return ['Model', 'Status', 'Session', 'Directory']
-    .every(label => new RegExp(`(?:^|\\n)[^\\n]*\\b${label}\\s{2,}`, 'u').test(screen))
+    .every(label => new RegExp(`(?:^|\\n)[^\\n]*\\b${label}[ \\t]+`, 'u').test(screen))
 }
 
 function chineseStatusCopy(text) {
   const screen = screenText(text)
   return ['模型', '状态', '会话', '目录']
-    .every(label => new RegExp(`(?:^|\\n)[^\\n]*${label}\\s{2,}`, 'u').test(screen))
+    .every(label => new RegExp(`(?:^|\\n)[^\\n]*${label}[ \\t]+`, 'u').test(screen))
 }
 
 /**
@@ -855,9 +898,11 @@ export function evaluateLocaleSurfaceProbe({
   const combined = [listText, statusText, settingsText, errorText, confirmText, diagnosticText].join('\n')
   const classification = classifyTuiTranscript(combined, { primaryPath, additionalPath })
   const listClassification = classifyTuiTranscript(listText, { primaryPath, additionalPath })
+  const listScreen = screenText(listText)
   const surfaces = {
-    listEnglish: /Workspace root \(primary/u.test(screenText(listText))
-      && /No additional roots\. Add one with \/workspace-folders add <absolute path>\./u.test(screenText(listText))
+    listEnglish: /Workspace root \(primary/u.test(listScreen)
+      && (/No additional roots\. Add one with \/workspace-folders add <absolute path>\./u.test(listScreen)
+        || /Writable additional roots(?: under the current mode)?: \d+ of \d+\./u.test(listScreen))
       && !listClassification.hasError,
     settingsEnglish: /Plugin settings/u.test(screenText(settingsText))
       && /(?:Multi-root Workspace|Additional-root Skills|Multi-root)/iu.test(settingsText),
