@@ -2746,9 +2746,9 @@ async function sendTuiCommand(session, command, { waitMs = 2500 } = {}) {
 async function requestTuiExit(session, timeoutMs) {
   const exited = item => item.exited || item.exitStatus !== undefined
   if (exited(session)) return false
-  session.write('/exit')
-  // Let the TUI finish rendering the command before submitting it; ConPTY can
-  // otherwise consume the carriage return while the command menu is opening.
+  // Submit as one line so ConPTY's whole-line path cannot strand a separate
+  // carriage return behind the command menu.
+  session.write('/exit\r')
   await waitForStable(session, { quietMs: 250, timeoutMs: Math.min(timeoutMs, 3000) })
   const deadline = Date.now() + timeoutMs
   for (let attempt = 0; attempt < 4 && !exited(session) && Date.now() < deadline; attempt += 1) {
