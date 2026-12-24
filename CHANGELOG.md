@@ -8,6 +8,12 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
+## [0.1.31] - 2026-12-24
+
+### Changed
+
+- **精确支持 DSH `0.3.0-rc.5`**：精确 DSH 合同从 `0.2.0-rc.1` 至 `0.3.0-rc.4` 的 27 个发布扩至 `0.2.0-rc.1` 至 `0.3.0-rc.5` 的 28 个，SSH 支持矩阵扩至 14 个精确发布，Auto Review 联合集合扩至 20 个，current 编译 pin 前移到 `0.3.0-rc.5`。上游 `rc.4 → rc.5` 只把 PowerShell 工具 `description` 入参改为执行期可选，并对齐终端卡片状态；插件消费的全部服务端 `src`（含 reviewer 与五个 SSH 包）逐字节相同，因此不新增适配分支、配置或默认行为。SSH 仍为实验性、默认关闭，OPS 仍仅覆盖 `0.2.*`。
+
 ## [0.1.30] - 2026-12-21
 
 ### Fixed
@@ -622,7 +628,8 @@ English: [CHANGELOG.en.md](./CHANGELOG.en.md)
 
 - 发布前外部评审提出的 8 项发现（其中 3 项发布阻断）全部修复，每项各带一个回归测试：登记目录被替换为符号链接后授权转移（引入 `recordedPath`，**重新解析路径不等于重新授权**）、并发修改注册表丢写或复活已撤销的授权（每个主根的变更串行）、刷新不重新检查目录、手输路径被目录选择器覆盖、`reveal` 的应答契约与失败码、重复 id 未校验、主根未纳入嵌套校验、CI 先测后构建。
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28

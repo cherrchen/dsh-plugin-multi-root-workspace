@@ -1,6 +1,6 @@
 # 多执行环境 G1a：远端控制面参考
 
-> **当前开放范围（2026-11-21）**：公开构建仅提供个人 SSH。下文的团队与硬化模式及 Broker 部署步骤是历史设计和内部验证记录。当前启用与旧配置处理见 [SSH 远端环境参考](./ssh-remote-environments.md)。
+> **当前开放范围（2026-12-24）**：公开构建仅提供个人 SSH，随 `v0.1.31` 支持 DSH `0.3.0-rc.5`，SSH 精确支持矩阵为 14 个发布；SSH 仍为实验性、默认关闭。下文的团队与硬化模式及 Broker 部署步骤是历史设计和内部验证记录。当前启用与旧配置处理见 [SSH 远端环境参考](./ssh-remote-environments.md)。
 
 本文记录 [G1a](../plans/active/2026-11-06-multi-environment-gates.md) 的控制面合同与实验部署，覆盖部署清单、远端记录域、`remote-2` 协议及 Host 准入接口。架构合同见 [ADR-0030](../decisions/ADR-0030-environment-and-root-identity.md)，关卡状态和验证结果见[路线图总账](../plans/active/2026-09-12-multi-root-workspace.md#多执行环境-g1a-控制面2026-11-07)。
 

@@ -110,6 +110,8 @@ The `v0.1.1` hardening batch (**H1–H4**) landed on 2026-09-15 on `fix/v0.1.1-h
 
 `v0.1.30` is the Skills long-polling fix for Issue #102: the client keeps one `skillsChanges` watch for the active Session in the main view only, inactive Sessions read Slash candidates through a short `skillsList`, switching Sessions invalidates caches and replaces the watch after the old one settles, and a globally disabled catalog answers immediately with no client cache or polling; the Host Catalog, pre-step, load, and invocation invalidation semantics are unchanged. The DSH support contract, configuration, protocol, and default behavior are unchanged; SSH stays experimental and off by default, and OPS stays `0.2.*`-only.
 
+`v0.1.31` is the DSH `0.3.0-rc.5` compatibility release (PR #104): the exact DSH contract covers 28 releases from `0.2.0-rc.1` through `0.3.0-rc.5`, the SSH matrix covers 14 releases, and the Auto Review joint set covers 20 releases; the current development and Auto Review compilation pins move to `0.3.0-rc.5`. The plugin-consumed server `src` trees, including reviewer and all five optional SSH packages, are byte-identical between `rc.4` and `rc.5`; the upstream delta is the pwsh tool's optional runtime `description` and terminal-card status handling. No adapter branch, configuration, protocol, or default behavior changes were added: SSH stays experimental and off by default, and OPS stays `0.2.*`-only.
+
 The batch's four items:
 
 - **H1 (= M4) — one Registry Authority Process per store.** A store-wide kernel lease beside the JSON document; a contended process is fail-closed and takes over via `refresh()`. See `docs/decisions/ADR-0007-registry-authority-lease.md`.

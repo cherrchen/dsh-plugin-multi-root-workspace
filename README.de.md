@@ -28,7 +28,7 @@ Nicht jedes Projekt ist ein Monorepo. Ein Entwicklungsprojekt besteht häufig au
 - **SSH-Remote-Umgebungen (experimentell, standardmäßig deaktiviert)** – Aktiviere persönliches SSH auf der Plugin-Detailseite, um `remote_copy` und `remote_bash` für registrierte Remote-Verzeichnisse zu verwenden. Verbindungen und Arbeitsbereichsbindungen werden getrennt verwaltet. Die Registry prüft jeden Aufruf. Registrierte Remote-Verzeichnisse lassen sich außerdem schreibgeschützt im Files-Tab durchsuchen und in einer Vorschau anzeigen (pro Bindung aktivierbar, standardmäßig deaktiviert).
 - **Ohne Registrierung wie nicht installiert**: Ohne zusätzliche Wurzel verhält sich das Plugin genau wie ein nicht installiertes Plugin; eine fehlerhafte Konfiguration meldet einen Fehler, statt stillschweigend herabzustufen.
 
-Die aktuelle Veröffentlichung ist `v0.1.30`. Die benutzersichtbaren Änderungen der einzelnen Versionen stehen im [CHANGELOG](./CHANGELOG.en.md); Fortschritt und Release-Status in der [Fortschrittsübersicht der Roadmap](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
+Die aktuelle Veröffentlichung ist `v0.1.31`. Die benutzersichtbaren Änderungen der einzelnen Versionen stehen im [CHANGELOG](./CHANGELOG.en.md); Fortschritt und Release-Status in der [Fortschrittsübersicht der Roadmap](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账).
 
 ## Schnellstart
 
@@ -95,8 +95,8 @@ Dabei werden die vorgefertigten Artefakte installiert.
 ```sh
 pnpm pack @dsh-electron/dsh-plugin-multi-root-workspace
 # oder aus den Assets des GitHub-Releases herunterladen, zum Beispiel:
-# https://github.com/cherrchen/dsh-plugin-multi-root-workspace/releases/download/v0.1.30/dsh-electron-dsh-plugin-multi-root-workspace-0.1.30.tgz
-dsh plugin --profile web add ./dsh-electron-dsh-plugin-multi-root-workspace-0.1.30.tgz
+# https://github.com/cherrchen/dsh-plugin-multi-root-workspace/releases/download/v0.1.31/dsh-electron-dsh-plugin-multi-root-workspace-0.1.31.tgz
+dsh plugin --profile web add ./dsh-electron-dsh-plugin-multi-root-workspace-0.1.31.tgz
 ```
 
 Ebenfalls vorgefertigte Artefakte, geeignet für die Auslieferung in internen Netzen oder Offline-Umgebungen.
@@ -116,10 +116,10 @@ allowBuilds:
   '@dsh-electron/dsh-plugin-multi-root-workspace@github:cherrchen/dsh-plugin-multi-root-workspace#<commit>': true
 ```
 
-Empfohlen ist das Pinnen einer Version (z. B. `#v0.1.30`), damit spätere Pushes nicht stillschweigend ändern, was tatsächlich läuft:
+Empfohlen ist das Pinnen einer Version (z. B. `#v0.1.31`), damit spätere Pushes nicht stillschweigend ändern, was tatsächlich läuft:
 
 ```sh
-dsh plugin --profile web add github:cherrchen/dsh-plugin-multi-root-workspace#v0.1.30
+dsh plugin --profile web add github:cherrchen/dsh-plugin-multi-root-workspace#v0.1.31
 ```
 
 #### Installation aus einem lokalen Checkout
@@ -213,12 +213,12 @@ DeepSeek Harness Desktop kann im Anwendungsmenü unter „dsh-Befehl verwalten�
 1. Beenden Sie Desktop vollständig, einschließlich des Tray-Symbols.
 2. Neuinstallation:
    ```sh
-   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.30
+   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.31
    ```
 3. Bereits installiert, aber der Bundle-Eintrag fehlt: erst `remove`, dann `add` (ein erneutes `add` allein trägt den Eintrag nicht nach):
    ```sh
    dsh plugin --profile desktop remove @dsh-electron/dsh-plugin-multi-root-workspace
-   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.30
+   dsh plugin --profile desktop add @dsh-electron/dsh-plugin-multi-root-workspace@0.1.31
    ```
 4. Öffnen Sie `$DSH_HOME/profiles/desktop/package.json` (ohne gesetztes `DSH_HOME` normalerweise `~/.dsh/profiles/desktop/package.json`) und prüfen Sie, ob `dsh.profile.bundles` dieses Paket enthält.
 5. Starten Sie Desktop erneut (Kaltstart).

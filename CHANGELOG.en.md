@@ -8,6 +8,12 @@ This file records the user-visible changes of every **released** version.
 - For installation sources, the supported upstream runtimes, and known limitations, see the [README](./README.en.md).
 - The evidence, numbering, and release state of each version live in the [roadmap progress ledger](./docs/plans/active/2026-09-12-multi-root-workspace.md#进度总账). The body of each GitHub Release is generated from the commit history by `scripts/release-notes.mjs` and is the complete raw list behind this file.
 
+## [0.1.31] - 2026-12-24
+
+### Changed
+
+- **Exact support for DSH `0.3.0-rc.5`**: the exact DSH contract grows from 27 releases (`0.2.0-rc.1` through `0.3.0-rc.4`) to 28 through `0.3.0-rc.5`, the SSH support matrix grows to 14 exact releases, and the Auto Review joint set grows to 20, with the current compile pin moving to `0.3.0-rc.5`. Upstream `rc.4 → rc.5` only makes the PowerShell tool's `description` argument optional at execution time and aligns the terminal-card state; every server `src` tree the plugin consumes (including reviewer and the five SSH packages) is byte-identical, so no adapter branch, configuration, or default behavior is added. SSH remains experimental and off by default, and OPS still covers only `0.2.*`.
+
 ## [0.1.30] - 2026-12-21
 
 ### Fixed
@@ -622,7 +628,8 @@ This file records the user-visible changes of every **released** version.
 
 - All eight findings of the pre-release external review (three of them release-blocking) are fixed, each with a regression test: a registered directory replaced by a symlink transplanting its authority (which introduced `recordedPath` — **re-resolving a path is not re-authorizing it**), concurrent registry mutations losing a write or reviving a revoked grant (per-primary-root mutations are serialized), a refresh not re-checking directories, a typed path being overwritten by the directory picker, the `reveal` response contract and failure code, duplicate ids not validated, the primary root missing from nesting validation, and CI testing before building.
 
-[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/cherrchen/dsh-plugin-multi-root-workspace/compare/v0.1.27...v0.1.28
