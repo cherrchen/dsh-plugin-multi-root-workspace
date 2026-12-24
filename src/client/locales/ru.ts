@@ -690,6 +690,8 @@ export const ru = {
   'preview.folder': 'Папка',
   'lifecycle.desiredMode': 'Желаемый режим',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Активен Native. Эта версия только сохраняет выбор. Перезапуск не активирует Enhanced.',
   'lifecycle.restartGuidance': 'Для смены режима требуется перезапуск.',
+  'lifecycle.restartRequiredTitle': 'Требуется перезапуск',
+  'lifecycle.restartRequiredDescription': 'Enhanced сохранён как предпочтение. Перезапустите DSH Host, чтобы применить его.',
+  'lifecycle.restartRequiredConfirm': 'Понятно',
 } satisfies Record<Key, string>

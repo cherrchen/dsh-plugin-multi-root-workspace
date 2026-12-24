@@ -735,10 +735,11 @@ describe('certification lane execution', () => {
 
     const rc5 = await capture(['--lane', 'lanes', '--profile', 'dsh-0.2.2-rc.5', '--json'])
     expect(rc5.code).toBe(0)
-    expect(rc5.report?.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 12, expectedSlots: 233 })
-    expect(rc5.report?.targets).toBe(12)
-    expect(rc5.report?.results).toHaveLength(12)
+    expect(rc5.report?.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 11, expectedSlots: 215 })
+    expect(rc5.report?.targets).toBe(11)
+    expect(rc5.report?.results).toHaveLength(11)
     const rc5Expected = targets
+      .filter(target => target.id !== 'CT-desktop-linux-rc5')
       .filter(target => target.host === 'tui' ? target.dshVersion === 'tui-0.20.2' : target.dshVersion === 'dsh-0.2.2-rc.5')
       .map(target => String(target.id))
       .sort()

@@ -42,14 +42,13 @@
       "expectedSlots": 559
     },
     "dsh-0.2.2-rc.5": {
-      "description": "DSH 0.2.2-rc.5 refactor certification matrix: 9 rc5 non-TUI targets plus 3 TUI-0.20.2 targets (233 slots).",
+      "description": "DSH 0.2.2-rc.5 refactor certification matrix: 8 rc5 non-TUI targets plus 3 TUI-0.20.2 targets (215 slots); Linux Desktop is excluded because upstream publishes no official Linux Desktop artifact.",
       "dshBaseline": "0.2.2-rc.5",
       "targetIds": [
         "CT-web-darwin-rc5",
         "CT-web-linux-rc5",
         "CT-web-win32-rc5",
         "CT-desktop-darwin-rc5",
-        "CT-desktop-linux-rc5",
         "CT-desktop-win32-rc5",
         "CT-tui-darwin-0202",
         "CT-tui-linux-0202",
@@ -58,8 +57,8 @@
         "CT-cli-linux-rc5",
         "CT-cli-win32-rc5"
       ],
-      "expectedTargets": 12,
-      "expectedSlots": 233
+      "expectedTargets": 11,
+      "expectedSlots": 215
     }
   }
 }

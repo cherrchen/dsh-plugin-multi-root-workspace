@@ -690,6 +690,8 @@ export const es = {
   'preview.folder': 'Carpeta',
   'lifecycle.desiredMode': 'Modo deseado',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Native está activo. Esta versión solo guarda la preferencia. Reiniciar no activa Enhanced.',
   'lifecycle.restartGuidance': 'Cambiar el modo requiere reiniciar.',
+  'lifecycle.restartRequiredTitle': 'Reinicio necesario',
+  'lifecycle.restartRequiredDescription': 'Enhanced se guardó como preferencia. Reinicia el DSH Host para aplicarlo.',
+  'lifecycle.restartRequiredConfirm': 'Entendido',
 } satisfies Record<Key, string>

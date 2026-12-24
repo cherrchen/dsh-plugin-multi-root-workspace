@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { WarningOutlineIcon } from '../compat/client-icons.ts'
-import { Button, Switch, Tag, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Modal, Switch, Tag, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '@deepseek-ai/cordis'
 import { bindSettingsForm, bindSkillsForm, clientBundleKey, clientInject, type SkillsForm } from '../compat/skills-client.ts'
 import { installAutoReviewSettings, type AutoReviewForm } from '../compat/auto-review-client.ts'
@@ -241,28 +241,42 @@ function LifecycleModeSetting({ form, t }: { form: SkillsForm; t: Translate }) {
   const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot())
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [restartPrompt, setRestartPrompt] = useState(false)
   const desiredMode = snapshot.value?.preferEnhanced === true ? 'enhanced' : 'native'
   return (
-    <div className="mrfw-skillsSettings mrfw-lifecycleMode" data-multi-root-mode="native">
-      <div className="mrfw-skillsSettingsText">
-        <div className="mrfw-skillsSettingsTitle">{t('lifecycle.desiredMode')}</div>
-        <div className="mrfw-skillsSettingsDescription">{t('lifecycle.modeNativeOnly')}</div>
-        {failed && <div role="alert">{t('skills.settingsFailed')}</div>}
+    <>
+      <div className="mrfw-skillsSettings mrfw-lifecycleMode" data-multi-root-mode="native">
+        <div className="mrfw-skillsSettingsText">
+          <div className="mrfw-skillsSettingsTitle">{t('lifecycle.desiredMode')}</div>
+          <div className="mrfw-skillsSettingsDescription">{t('lifecycle.restartGuidance')}</div>
+          {failed && <div role="alert">{t('skills.settingsFailed')}</div>}
+        </div>
+        <select aria-label={t('lifecycle.desiredMode')} value={desiredMode}
+          disabled={busy || snapshot.status !== 'ready' || !snapshot.writable || snapshot.revision === undefined}
+          onChange={event => {
+            const value = event.currentTarget.value === 'enhanced'
+            setBusy(true)
+            setFailed(false)
+            void form.mutate([{ op: 'set', path: ['preferEnhanced'], value }], snapshot.revision)
+              .then(ok => {
+                if (!ok) { setFailed(true); return }
+                setRestartPrompt(true)
+              }, () => setFailed(true))
+              .finally(() => setBusy(false))
+          }}>
+          <option value="native">{t('lifecycle.modeNative')}</option>
+          <option value="enhanced">Enhanced</option>
+        </select>
       </div>
-      <select aria-label={t('lifecycle.desiredMode')} value={desiredMode}
-        disabled={busy || snapshot.status !== 'ready' || !snapshot.writable || snapshot.revision === undefined}
-        onChange={event => {
-          const value = event.currentTarget.value === 'enhanced'
-          setBusy(true)
-          setFailed(false)
-          void form.mutate([{ op: 'set', path: ['preferEnhanced'], value }], snapshot.revision)
-            .then(ok => setFailed(!ok), () => setFailed(true))
-            .finally(() => setBusy(false))
-        }}>
-        <option value="native">{t('lifecycle.modeNative')}</option>
-        <option value="enhanced">Enhanced</option>
-      </select>
-    </div>
+      <Modal
+        open={restartPrompt}
+        onClose={() => { setRestartPrompt(false) }}
+        title={t('lifecycle.restartRequiredTitle')}
+        description={t('lifecycle.restartRequiredDescription')}
+        closeLabel={t('panel.close')}
+        footer={<Button variant="primary" size="sm" onClick={() => { setRestartPrompt(false) }}>{t('lifecycle.restartRequiredConfirm')}</Button>}
+      />
+    </>
   )
 }
 

@@ -690,6 +690,8 @@ export const de = {
   'preview.folder': 'Ordner',
   'lifecycle.desiredMode': 'Gewünschter Modus',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Native ist aktiv. Diese Version speichert nur die Auswahl. Auch ein Neustart aktiviert Enhanced nicht.',
   'lifecycle.restartGuidance': 'Ein Moduswechsel erfordert einen Neustart.',
+  'lifecycle.restartRequiredTitle': 'Neustart erforderlich',
+  'lifecycle.restartRequiredDescription': 'Enhanced wurde als Präferenz gespeichert. Starten Sie den DSH Host neu, damit die Änderung wirksam wird.',
+  'lifecycle.restartRequiredConfirm': 'Verstanden',
 } satisfies Record<Key, string>

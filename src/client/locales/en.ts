@@ -690,6 +690,8 @@ export const en = {
   'preview.folder': 'Folder',
   'lifecycle.desiredMode': 'Desired Mode',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Native is active. This build saves your preference. Restarting cannot activate Enhanced.',
   'lifecycle.restartGuidance': 'A mode change requires a restart.',
+  'lifecycle.restartRequiredTitle': 'Restart required',
+  'lifecycle.restartRequiredDescription': 'Enhanced mode is saved as your preference. Restart the DSH host to apply it.',
+  'lifecycle.restartRequiredConfirm': 'Got it',
 } satisfies Record<Key, string>

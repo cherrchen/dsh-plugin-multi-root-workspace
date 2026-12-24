@@ -36,6 +36,7 @@ import {
   startSupervisedProcess,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
+import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
 import {
   findExecutable,
   findSshClient,
@@ -1429,22 +1430,49 @@ async function handleHost016(state) {
   return {}
 }
 
-// The rc.5 probe uses the en-US browser context created by driveUi.
-async function probeModePreference(page) {
+const RESTART_PROMPT_TITLE = /^(?:Restart required|需要重启|Neustart erforderlich|Reinicio necesario|Redémarrage requis|再起動が必要です|Reinício necessário|Требуется перезапуск)$/iu
+const RESTART_PROMPT_CONFIRM = /^(?:Got it|知道了|Verstanden|Entendido|Compris|了解|Entendi|Понятно|Close|关闭|Schließen|Cerrar|Fermer|閉じる|Fechar|Закрыть)$/iu
+
+async function dismissRestartPrompt(page, dialog) {
+  const confirm = dialog.getByRole('button', { name: RESTART_PROMPT_CONFIRM }).first()
+  if (await confirm.isVisible().catch(() => false)) {
+    await confirm.click({ timeout: 5_000 }).catch(() => {})
+  } else {
+    await page.keyboard.press('Escape').catch(() => {})
+  }
+  await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {})
+}
+
+async function openModeSettings(page) {
   const selector = '.mrfw-lifecycleMode select'
-  const field = page.locator(selector)
   const onboarding = page.getByRole('dialog', { name: /^(?:Preview Notice|Get started)$/u })
   await page.addLocatorHandler(onboarding, async dialog => {
     await dialog.getByRole('button', { name: /^(?:Continue|Close)$/u }).first().click()
   }, { noWaitAfter: true })
-  const open = async () => {
-    await page.locator('.mrfw-trigger').first().waitFor({ timeout: 30_000 })
-    const close = page.locator('.mrfw-dialog .mrfw-close').first()
-    if (await close.isVisible()) await close.click()
-    await page.getByRole('button', { name: 'Plugins', exact: true }).click({ timeout: 15_000 })
-    await page.getByRole('button', { name: 'View Multi-root workspace', exact: true }).click({ timeout: 15_000 })
-    await page.locator(selector + ':enabled').waitFor({ timeout: 10_000 })
-  }
+  await page.locator('.mrfw-trigger').first().waitFor({ timeout: 30_000 })
+  const close = page.locator('.mrfw-dialog .mrfw-close').first()
+  if (await close.isVisible().catch(() => false)) await close.click()
+  const restart = page.getByRole('dialog', { name: RESTART_PROMPT_TITLE })
+  if (await restart.isVisible().catch(() => false)) await dismissRestartPrompt(page, restart)
+  await page.getByRole('button', { name: 'Plugins', exact: true }).click({ timeout: 15_000 })
+  await page.getByRole('button', { name: 'View Multi-root workspace', exact: true }).click({ timeout: 15_000 })
+  await page.locator(selector + ':enabled').waitFor({ timeout: 10_000 })
+  return selector
+}
+
+async function waitForRestartPrompt(page) {
+  const dialog = page.getByRole('dialog', { name: RESTART_PROMPT_TITLE })
+  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+  const title = await dialog.locator('h1,h2,h3,[role="heading"]').first().innerText().catch(() => '')
+  const description = await dialog.innerText().catch(() => '')
+  await dismissRestartPrompt(page, dialog)
+  return { title, description }
+}
+
+// The rc.5 probe uses the en-US browser context created by driveUi.
+async function probeModePreference(page) {
+  const selector = await openModeSettings(page)
+  const field = page.locator(selector)
   const expectMode = async desired => {
     await page.waitForFunction(({ selector, desired }) => {
       const input = document.querySelector(selector)
@@ -1452,15 +1480,30 @@ async function probeModePreference(page) {
         && input.closest('[data-multi-root-mode]')?.dataset.multiRootMode === 'native'
     }, { selector, desired }, { timeout: 10_000 })
   }
-  await open()
   await expectMode('native')
   await field.selectOption('enhanced')
+  const enhanced = await waitForRestartPrompt(page)
   await expectMode('enhanced')
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await open()
+  await openModeSettings(page)
   await expectMode('enhanced')
   await field.selectOption('native')
+  const native = await waitForRestartPrompt(page)
   await expectMode('native')
+  return { enhanced, native }
+}
+
+async function probeEnhancedRestartPrompt(page) {
+  const selector = await openModeSettings(page)
+  const field = page.locator(selector)
+  const current = await field.inputValue()
+  if (current === 'native') {
+    await field.selectOption('enhanced')
+    const prompt = await waitForRestartPrompt(page)
+    await page.waitForFunction(selector => document.querySelector(selector)?.value === 'enhanced', selector, { timeout: 10_000 })
+    return prompt
+  }
+  return undefined
 }
 
 async function handleHost018(state) {
@@ -1482,8 +1525,10 @@ async function handleHost018(state) {
     coldStart)
   const desiredModeSurface = /desiredMode/u.test(clientSource) && /requestRestart|pendingRestart|restartGuidance/u.test(clientSource)
   let preferenceVerified = false
+  let restartPromptObserved = false
   try {
-    await probeModePreference(state.page)
+    const prompt = await probeModePreference(state.page)
+    restartPromptObserved = prompt.enhanced.title !== '' || prompt.enhanced.description.length > 0
     preferenceVerified = true
   } catch (error) {
     state.events.push(event('ui', 'persist and restore mode preference', error.name, 'fail'))
@@ -1492,6 +1537,10 @@ async function handleHost018(state) {
     'the installed settings card persists Enhanced across reload and restores Native without changing the active mode',
     'Native -> Enhanced -> reload -> Native, effective Native throughout',
     preferenceVerified ? 'round trip verified' : 'preference round trip failed', preferenceVerified)
+  checkResult(checks, 'web-host-enhanced-restart-prompt', 'state',
+    'selecting Enhanced in the real Web settings card opens the restart-required modal without restarting the host',
+    'restart-required modal shown after selecting Enhanced',
+    restartPromptObserved ? 'restart prompt shown' : 'restart prompt not observed', restartPromptObserved)
   checkResult(checks, 'web-host-desired-mode-and-restart-surface', 'state',
     'the real Web Host client exposes the Desired Mode setting and restart guidance',
     'desiredMode + restart guidance in served client bundle',
@@ -2957,9 +3006,6 @@ export async function runCase(contextInput) {
   const checks = []
   const policy = resolveResourcePolicy(env)
 
-  if (mode === 'enhanced') {
-    return blockedResult('Enhanced activation is not exposed by the real Web Host; only Native mode can be certified', events, caseId)
-  }
   if (!SUPPORTED_CASES.includes(caseId)) return blockedResult(`unsupported web case ${caseId}`, events, caseId)
   if (target.host !== HOST) return blockedResult(`target host ${JSON.stringify(target.host)} is not ${HOST}`, events, caseId)
   const platforms = casePlatforms(caseId)
@@ -3261,6 +3307,25 @@ export async function runCase(contextInput) {
     if (outcome !== undefined && typeof outcome === 'object' && typeof outcome.blockedReason === 'string') {
       return await finalize(blockedResult(outcome.blockedReason, events, caseId))
     }
+    if (mode === 'enhanced' && caseId !== 'ACC-HOST-018') {
+      let enhancedPrompt = false
+      let promptDetail = 'restart prompt not observed'
+      try {
+        const prompt = await probeEnhancedRestartPrompt(state.page)
+        enhancedPrompt = prompt !== undefined
+        promptDetail = prompt === undefined ? 'settings already enhanced without a fresh prompt' : `${prompt.title} ${prompt.description.slice(0, 160)}`
+      } catch (error) {
+        promptDetail = error instanceof Error ? error.message.slice(0, 240) : String(error)
+      }
+      checks.push({
+        id: 'web-enhanced-restart-prompt',
+        kind: 'state',
+        assertion: 'selecting Enhanced in the real Web settings card opens the restart-required modal without restarting the host',
+        expected: 'restart-required modal shown after selecting Enhanced',
+        actual: promptDetail,
+        result: enhancedPrompt ? 'pass' : 'fail',
+      })
+    }
     const backendProof = await probeWebBackend(state)
     events.push(...backendProof.events)
     checks.push(...backendProof.checks)
@@ -3275,6 +3340,27 @@ export async function runCase(contextInput) {
       })
     }
 
+    const denyProof = checks.some(check => check.kind === 'deny' && check.result === 'pass'
+      && typeof check.denialCode === 'string' && check.denialCode !== '' && check.zeroSideEffect === true)
+    const allowProof = checks.some(check => check.kind === 'allow' && check.result === 'pass')
+    const livePanel = obs.liveList?.result?.ok === true && obs.liveView?.primaryRoot === obs.canonicalWorkspace
+    const privateStore = isolatedStorePrivate(context.scratchRoot, context.home)
+    const mandatoryFacts = {
+      'identity.origin': obs.livePrimaryOk === true && obs.liveView?.primaryRoot === obs.canonicalWorkspace,
+      'composition.guard': obs.installed?.contentDigest?.ok === true && livePanel && denyProof,
+      'authority.live': livePanel,
+      'store.private': privateStore,
+      'admission.ordered': livePanel && allowProof && denyProof && obs.deniedSideEffectFree === true,
+      'dispatch.bound': obs.forgedLiveCode === 'panel/bad-request' && obs.forgedLiveSideEffectFree === true,
+    }
+    checks.push(...mandatoryCapabilityChecks(mandatoryFacts, {
+      'identity.origin': { livePrimaryOk: obs.livePrimaryOk, primaryRoot: obs.liveView?.primaryRoot },
+      'composition.guard': { installedDigest: obs.installed?.contentDigest?.ok === true, livePanel, denyProof },
+      'authority.live': { livePanel, roots: obs.liveRoots },
+      'store.private': { isolatedStore: privateStore, home: context.home, scratchRoot: context.scratchRoot },
+      'admission.ordered': { livePanel, allowProof, denyProof, deniedSideEffectFree: obs.deniedSideEffectFree },
+      'dispatch.bound': { forgedLiveCode: obs.forgedLiveCode, forgedLiveSideEffectFree: obs.forgedLiveSideEffectFree },
+    }))
     const failed = checks.some(check => check.result !== 'pass')
     const allowed = checks.some(check => check.kind === 'allow' && check.result === 'pass')
     const denied = checks.some(check => check.kind === 'deny' && check.result === 'pass'

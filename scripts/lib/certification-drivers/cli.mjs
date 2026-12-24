@@ -46,6 +46,7 @@ import {
   startSupervisedProcess,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
+import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
 import {
   findExecutable,
   probeGuestSftp,
@@ -2212,6 +2213,25 @@ export async function runCase(contextInput) {
     })
   }
   checks.push(...extraChecks)
+  const cliAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
+  const cliDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
+  const privateStore = isolatedStorePrivate(context.scratchRoot, context.home)
+  const workspaceBound = typeof context.workspace === 'string' && existsSync(context.workspace)
+  checks.push(...mandatoryCapabilityChecks({
+    'identity.origin': install.ok === true && workspaceBound,
+    'composition.guard': install.ok === true && cliAllowProof && cliDenyProof,
+    'authority.live': install.ok === true && cliAllowProof && privateStore,
+    'store.private': privateStore,
+    'admission.ordered': install.ok === true && cliAllowProof && cliDenyProof,
+    'dispatch.bound': cliDenyProof,
+  }, {
+    'identity.origin': { installed: install.ok === true, workspaceBound, workspace: context.workspace },
+    'composition.guard': { installed: install.ok === true, cliAllowProof, cliDenyProof },
+    'authority.live': { installed: install.ok === true, cliAllowProof, isolatedStore: privateStore },
+    'store.private': { isolatedStore: privateStore, home: context.home, scratchRoot: context.scratchRoot },
+    'admission.ordered': { installed: install.ok === true, cliAllowProof, cliDenyProof },
+    'dispatch.bound': { cliDenyProof, denyCount: checks.filter(item => item.kind === 'deny' && item.result === 'pass').length },
+  }))
   const failed = checks.some(item => item.result !== 'pass')
   const hasAllow = checks.some(item => item.kind === 'allow' && item.result === 'pass')
   const denies = checks.filter(item => item.kind === 'deny' && item.result === 'pass')

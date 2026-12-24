@@ -26,13 +26,23 @@ import { openTarGz } from '../tar.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
 import { terminateGroup } from '../spawn-child.mjs'
 import { processSurvivor, superviseTermination } from '../process-supervisor.mjs'
+import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
+import {
+  TUI_ADAPTATION_BASELINE,
+  TUI_RELEASE_COMMIT,
+  TUI_RELEASE_REF,
+  readTuiProvenanceFile,
+} from '../tui-provenance.mjs'
 
 export const HOST = 'tui'
 export const TUI_ARTIFACT = 'tui-npm'
 export const TUI_PACKAGE_NAME = '@deepseek-harness-tui/dsh-tui'
 export const TUI_VERSION = '0.20.2'
-export const TUI_SOURCE_PIN = 'cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0'
+export const TUI_SOURCE_PIN = TUI_ADAPTATION_BASELINE
 export const TUI_SOURCE_MAPPING = 'SOURCE_MAPPING_UNVERIFIED'
+export const TUI_SOURCE_VERIFIED = 'verified'
+export const TUI_RELEASE_SOURCE_COMMIT = TUI_RELEASE_COMMIT
+export const TUI_RELEASE_SOURCE_REF = TUI_RELEASE_REF
 export const SUPPORTED_CASES = Object.freeze([
   'ACC-HOST-003',
   'ACC-HOST-004',
@@ -185,7 +195,7 @@ export function summarizeTuiChecks({
     status,
     checks: normalized,
     observation,
-    sourceMapping: TUI_SOURCE_MAPPING,
+    sourceMapping: tui?.source === TUI_SOURCE_VERIFIED ? TUI_SOURCE_VERIFIED : TUI_SOURCE_MAPPING,
     ...(tui === undefined ? {} : { tui }),
     ...(cleanup === undefined ? {} : { cleanup }),
     ...(environment === undefined ? {} : { environment }),
@@ -442,6 +452,25 @@ export async function preflight(context = {}) {
     requestedSourceMapping,
   })
   reasons.push(...inspect.reasons)
+  let provenance
+  if (inspect.ok) {
+    const provenancePath = env.DSH_CERT_TUI_PROVENANCE_FILE
+    if (typeof provenancePath === 'string' && provenancePath.trim() !== '') {
+      const verified = readTuiProvenanceFile(provenancePath, { expectedIntegrity: inspect.identity.integrity })
+      if (verified.ok) provenance = verified.provenance
+      else reasons.push(...verified.reasons.map(reason => `TUI npm provenance verification failed: ${reason}`))
+    }
+    if (provenance !== undefined) {
+      inspect.identity.source = TUI_SOURCE_VERIFIED
+      inspect.identity.provenanceVerified = true
+      inspect.identity.sourceCommit = provenance.sourceCommit
+      inspect.identity.sourceRef = provenance.sourceRef
+      inspect.identity.repository = provenance.repository
+      inspect.identity.provenanceDigest = provenance.provenanceDigest
+      inspect.details.sourceMapping = TUI_SOURCE_VERIFIED
+      inspect.details.provenance = provenance
+    }
+  }
   const python3 = platform === 'win32' ? undefined : findOnPath('python3', env, platform)
   if (platform !== 'win32' && python3 === undefined) reasons.push('required PTY tool python3 is missing')
   const bridgePath = join(root, 'scripts/lib/tui-registry-soak', platform === 'win32' ? 'conpty.mjs' : 'bridge.py')
@@ -472,7 +501,7 @@ export async function preflight(context = {}) {
     targetVersion: normalizedVersion,
     contextVersion: context.version === undefined ? null : normalizeTargetVersion(context.version),
     identity: inspect.identity,
-    sourceMapping: TUI_SOURCE_MAPPING,
+    sourceMapping: provenance === undefined ? TUI_SOURCE_MAPPING : TUI_SOURCE_VERIFIED,
     sourcePin: TUI_SOURCE_PIN,
     tarballPath: tarballEnv,
     tarballDetails: inspect.details,
@@ -2914,10 +2943,6 @@ export async function runCase(context = {}) {
     addEvent('tui-driver', 'preflight', 'context mode is declared by target', String(context.mode), 'blocked')
     return blockedResult(`mode ${JSON.stringify(context.mode)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity, events)
   }
-  if (context.mode === 'enhanced') {
-    addEvent('tui-driver', 'preflight', 'Enhanced activation is exposed by the real TUI Host', 'missing activation entry', 'blocked')
-    return blockedResult('Enhanced activation is not exposed by the real TUI Host; only Native mode can be certified', environment, identity, events)
-  }
   if (Array.isArray(target.backends) && context.backend !== undefined && !target.backends.includes(context.backend)) {
     addEvent('tui-driver', 'preflight', 'context backend is declared by target', String(context.backend), 'blocked')
     return blockedResult(`backend ${JSON.stringify(context.backend)} is not declared by target ${JSON.stringify(target.id)}`, environment, identity, events)
@@ -2937,9 +2962,15 @@ export async function runCase(context = {}) {
     addEvent('tui-driver', 'preflight', 'exact TUI npm tarball and PTY tools are available', reason, 'blocked')
     return blockedResult(reason, environment, identity, events)
   }
-  if (identity.name !== TUI_PACKAGE_NAME || identity.version !== TUI_VERSION || identity.source !== TUI_SOURCE_MAPPING) {
-    addEvent('tui-driver', 'artifact', 'TUI identity is exact 0.20.2 with unverified source mapping', JSON.stringify(identity), 'blocked')
-    return blockedResult('TUI identity is not exact or source mapping was promoted', environment, identity, events)
+  const verifiedProvenance = identity.source === TUI_SOURCE_VERIFIED
+    && identity.provenanceVerified === true
+    && identity.sourceCommit === TUI_RELEASE_COMMIT
+    && identity.sourceRef === TUI_RELEASE_REF
+    && typeof identity.provenanceDigest === 'string' && /^[0-9a-f]{64}$/u.test(identity.provenanceDigest)
+  if (identity.name !== TUI_PACKAGE_NAME || identity.version !== TUI_VERSION
+    || (identity.source !== TUI_SOURCE_MAPPING && !verifiedProvenance)) {
+    addEvent('tui-driver', 'artifact', 'TUI identity is exact 0.20.2 with unverified or npm-provenance verified source mapping', JSON.stringify(identity), 'blocked')
+    return blockedResult('TUI identity is not exact or source mapping was promoted without npm provenance', environment, identity, events)
   }
   const runtimeMissing = []
   if (typeof runtime.tarballPath !== 'string' || !existsSync(runtime.tarballPath)) runtimeMissing.push('exact TUI npm tarball')
@@ -3048,10 +3079,10 @@ export async function runCase(context = {}) {
   const sourceDeny = check(
     'tui-source-mapping-unverified',
     'deny',
-    'TUI source mapping cannot be promoted to verified by environment input',
-    TUI_SOURCE_MAPPING,
-    TUI_SOURCE_MAPPING,
-    'pass',
+    'TUI source mapping cannot be promoted by environment input; only npm provenance verification can promote it',
+    `${TUI_SOURCE_MAPPING} or npm-provenance verified`,
+    `${identity.source}${verifiedProvenance ? ` ${identity.sourceCommit} ${identity.sourceRef}` : ''}`,
+    (identity.source === TUI_SOURCE_MAPPING || verifiedProvenance) && identity.sourcePin === TUI_SOURCE_PIN ? 'pass' : 'fail',
     { denialCode: 'source-mapping-unverified', zeroSideEffect: true },
   )
   try {
@@ -3254,11 +3285,21 @@ export async function runCase(context = {}) {
     checks.push(check(
       'tui-source-provenance-record',
       'allow',
-      'artifact identity records exact measured tarball sha256 and SOURCE_MAPPING_UNVERIFIED together',
-      `${TUI_PACKAGE_NAME}@${TUI_VERSION} ${identity.tarballSha256} ${TUI_SOURCE_MAPPING}`,
-      `${identity.name}@${identity.version} ${identity.tarballSha256} ${identity.source}`,
-      identity.source === TUI_SOURCE_MAPPING && identity.sourcePin === TUI_SOURCE_PIN ? 'pass' : 'fail',
+      'artifact identity records exact measured tarball sha256 and either SOURCE_MAPPING_UNVERIFIED or npm-provenance verified source together',
+      `${TUI_PACKAGE_NAME}@${TUI_VERSION} ${identity.tarballSha256} ${TUI_SOURCE_MAPPING} or verified ${TUI_RELEASE_COMMIT} ${TUI_RELEASE_REF}`,
+      `${identity.name}@${identity.version} ${identity.tarballSha256} ${identity.source}${verifiedProvenance ? ` ${identity.sourceCommit} ${identity.sourceRef} ${identity.provenanceDigest}` : ''}`,
+      ((identity.source === TUI_SOURCE_MAPPING) || verifiedProvenance) && identity.sourcePin === TUI_SOURCE_PIN ? 'pass' : 'fail',
     ))
+    if (verifiedProvenance) {
+      checks.push(check(
+        'tui-source-provenance-verified',
+        'allow',
+        'npm SLSA provenance binds the exact TUI 0.20.2 tarball to release tag v0.20.2 and commit 55b33aea',
+        `${TUI_PACKAGE_NAME}@${TUI_VERSION} ${TUI_RELEASE_REF} ${TUI_RELEASE_COMMIT}`,
+        `${identity.name}@${identity.version} ${identity.sourceRef} ${identity.sourceCommit} ${identity.provenanceDigest}`,
+        'pass',
+      ))
+    }
 
     if (context.caseId === 'ACC-HOST-017') {
       checks.push(sourceDeny)
@@ -3266,7 +3307,7 @@ export async function runCase(context = {}) {
       cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
       return summarizeTuiChecks({
         checks,
-        observation: `TUI artifact ${identity.name}@${identity.version} identity ${identity.tarballSha256} verified with ${TUI_SOURCE_MAPPING}`,
+        observation: `TUI artifact ${identity.name}@${identity.version} identity ${identity.tarballSha256} verified with ${identity.source}`,
         environment,
         tui: identity,
         cleanup,
@@ -3931,7 +3972,7 @@ export async function runCase(context = {}) {
       }), reopenObserved ? 'pass' : 'not-run', reopenRun.transcript.slice(-1000))
       const substituteRejected = identity.name === TUI_PACKAGE_NAME
         && identity.version === TUI_VERSION
-        && identity.source === TUI_SOURCE_MAPPING
+        && (identity.source === TUI_SOURCE_MAPPING || verifiedProvenance)
         && typeof identity.tarballSha256 === 'string'
         && /^[0-9a-f]{64}$/u.test(identity.tarballSha256)
         && !identity.tarballSha256.startsWith('6284c3ae')
@@ -4029,6 +4070,7 @@ export async function runCase(context = {}) {
       'tui-plugin-installed',
       'tui-runtime-dependencies-installed',
       'tui-source-provenance-record',
+      'tui-source-provenance-verified',
       'tui-cleanup-exit',
       'tui-source-mapping-unverified',
     ]
@@ -4155,6 +4197,25 @@ export async function runCase(context = {}) {
       checks.length = 0
       checks.push(...selected)
     }
+    const tuiDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
+    const tuiAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
+    const privateStore = isolatedStorePrivate(scratchBase, dshHome)
+    const tuiListBound = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders
+    checks.push(...mandatoryCapabilityChecks({
+      'identity.origin': tuiListBound && listObserved,
+      'composition.guard': settingsObserved && listObserved && tuiDenyProof,
+      'authority.live': listObserved && settingsObserved && tuiAllowProof,
+      'store.private': privateStore,
+      'admission.ordered': addObserved && invalidObserved && tuiDenyProof,
+      'dispatch.bound': (invalidObserved || endpointDenied) && tuiDenyProof,
+    }, {
+      'identity.origin': { listObserved, hasPrimaryPath: listClass.hasPrimaryPath, hasWorkspaceFolders: listClass.hasWorkspaceFolders },
+      'composition.guard': { settingsObserved, listObserved, tuiDenyProof },
+      'authority.live': { listObserved, settingsObserved, tuiAllowProof },
+      'store.private': { isolatedStore: privateStore, dshHome, scratchBase },
+      'admission.ordered': { addObserved, invalidObserved, tuiDenyProof },
+      'dispatch.bound': { invalidObserved, endpointDenied, tuiDenyProof },
+    }))
     const cleanupResult = removeOwnedPaths(createdPaths)
     cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
     addEvent('tui-driver', 'cleanup', 'all TUI scratch directories are cleaned up', cleanup.ok ? 'clean' : 'incomplete', cleanup.ok ? 'pass' : 'fail')

@@ -5,6 +5,7 @@ import { describe, it } from 'vitest'
 import { createCertificationRecord } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import {
   ACTIVE_CAPABILITIES,
+  MANDATORY_CAPABILITIES,
   buildCatalog,
   canonicalJson,
   defaultDefinitions,
@@ -222,7 +223,15 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.equal(context.source, 'verified')
     assert.equal(context.id, stableId(`context|${canonicalJson({
       targetId: record.targetId,
-      environment: record.environment,
+      mode: record.environment.mode,
+      host: record.environment.host,
+      dsh: record.environment.dshVersion,
+      hostVersion: record.environment.dshVersion,
+      os: record.environment.platform,
+      osBuild: record.environment.osBuild,
+      arch: record.environment.arch,
+      node: record.environment.node,
+      abi: record.environment.abi,
       packageName: record.artifact.name,
       version: record.artifact.version,
       tarball: record.artifact.tarballSha256,
@@ -412,7 +421,7 @@ describe('capability inputs: sealed-record derivation', () => {
 })
 
 describe('capability surfaces, consistency and requirement closure', () => {
-  it('declares every active capability UNVERIFIED in docs/UI and lists known unsupported capabilities', () => {
+  it('declares mandatory capabilities SUPPORTED and remaining active capabilities UNVERIFIED in docs/UI', () => {
     const path = join(REPO_ROOT, SURFACES_FILE)
     assert.equal(existsSync(path), true)
     const surfaces = readCapabilitySurfaces(REPO_ROOT)
@@ -420,8 +429,9 @@ describe('capability surfaces, consistency and requirement closure', () => {
     assert.equal(Object.keys(surfaces.docs).length, ACTIVE_CAPABILITIES.length)
     assert.equal(Object.keys(surfaces.ui).length, ACTIVE_CAPABILITIES.length)
     for (const cap of ACTIVE_CAPABILITIES) {
-      assert.equal(surfaces.docs[cap], 'UNVERIFIED')
-      assert.equal(surfaces.ui[cap], 'UNVERIFIED')
+      const expected = MANDATORY_CAPABILITIES.includes(cap) ? 'SUPPORTED' : 'UNVERIFIED'
+      assert.equal(surfaces.docs[cap], expected)
+      assert.equal(surfaces.ui[cap], expected)
     }
     assert.deepEqual(surfaces.knownUnsupported, [
       'grant.fixed.readonly',
@@ -445,15 +455,24 @@ describe('capability surfaces, consistency and requirement closure', () => {
   it('rejects docs/UI drift and knownUnsupported overrides without evidence', () => {
     const surfaces = readCapabilitySurfaces(REPO_ROOT)
     const zeroCatalog = buildCatalog({ contexts: [] })
+    const unverifiedSurfaces = {
+      docs: Object.fromEntries(Object.keys(surfaces.docs).map(cap => [cap, 'UNVERIFIED'])),
+      ui: Object.fromEntries(Object.keys(surfaces.ui).map(cap => [cap, 'UNVERIFIED'])),
+    }
+    assert.equal(gateConsistency(zeroCatalog, {
+      docs: unverifiedSurfaces.docs,
+      ui: unverifiedSurfaces.ui,
+      knownUnsupported: surfaces.knownUnsupported,
+    }).ok, true)
     assert.equal(gateConsistency(zeroCatalog, {
       docs: surfaces.docs,
       ui: surfaces.ui,
       knownUnsupported: surfaces.knownUnsupported,
-    }).ok, true)
+    }).ok, false)
 
     const drift = gateConsistency(zeroCatalog, {
-      docs: { ...surfaces.docs, 'files.local': 'SUPPORTED' },
-      ui: surfaces.ui,
+      docs: { ...unverifiedSurfaces.docs, 'files.local': 'SUPPORTED' },
+      ui: unverifiedSurfaces.ui,
       knownUnsupported: surfaces.knownUnsupported,
     })
     assert.ok(drift.issues.some(issue => issue.reason.includes('docs status')))

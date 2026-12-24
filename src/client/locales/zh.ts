@@ -689,8 +689,10 @@ export const zh = {
   'preview.folder': '文件夹',
   'lifecycle.desiredMode': '期望模式',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': '当前生效的是 Native。此版本仅保存偏好，重启也不会启用 Enhanced。',
   'lifecycle.restartGuidance': '更改模式需要重启。',
+  'lifecycle.restartRequiredTitle': '需要重启',
+  'lifecycle.restartRequiredDescription': 'Enhanced 模式已保存为偏好。请重启 DSH Host 使其生效。',
+  'lifecycle.restartRequiredConfirm': '知道了',
 } satisfies Record<string, string>
 
 /** The canonical key set. */

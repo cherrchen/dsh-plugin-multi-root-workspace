@@ -30,6 +30,7 @@ import { openTarGz } from '../tar.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
 import { runCommand } from '../spawn-child.mjs'
 import { ownedDescendants, processSurvivor, superviseTermination } from '../process-supervisor.mjs'
+import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
 
 export const HOST = 'desktop'
 export const DESKTOP_ARTIFACT = 'dsh-electron'
@@ -2020,6 +2021,61 @@ export function evaluatePanelBehaviour(observation) {
   }
 }
 
+async function probeRendererEnhancedPrompt(renderer) {
+  if (renderer === undefined || renderer === null || typeof renderer.evaluate !== 'function') {
+    return { observed: false, reason: 'Desktop renderer is unavailable for mode prompt probe' }
+  }
+  const expression = `(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const textOf = el => String(el && (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent) || '').trim()
+    const findButton = pattern => Array.from(document.querySelectorAll('button,[role="button"],a'))
+      .find(el => pattern.test(textOf(el)) && el.getClientRects().length > 0 && typeof el.click === 'function')
+    const closePanel = document.querySelector('.mrfw-dialog .mrfw-close')
+    if (closePanel && typeof closePanel.click === 'function') closePanel.click()
+    await sleep(250)
+    const plugins = findButton(/^Plugins$/i)
+    if (!plugins) return { observed: false, reason: 'Plugins settings entry is not visible' }
+    plugins.click()
+    await sleep(600)
+    const view = findButton(/View Multi-root workspace/i)
+    if (!view) return { observed: false, reason: 'plugin settings card entry is not visible' }
+    view.click()
+    await sleep(600)
+    const select = document.querySelector('.mrfw-lifecycleMode select')
+    if (!select) return { observed: false, reason: 'Desired Mode selector is not visible' }
+    const before = select.value
+    if (before !== 'enhanced') {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+      if (typeof setter === 'function') setter.call(select, 'enhanced')
+      else select.value = 'enhanced'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    await sleep(1200)
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
+    const prompt = dialogs.find(dialog => /Restart required|需要重启|Neustart erforderlich|Reinicio necesario|Redémarrage requis|再起動が必要です|Reinício necessário|Требуется перезапуск/iu.test(dialog.textContent || ''))
+    const observed = prompt !== undefined
+    if (prompt) {
+      const confirm = Array.from(prompt.querySelectorAll('button')).find(button => /Got it|知道了|Verstanden|Entendido|Compris|了解|Entendi|Понятно|Close|关闭|Schließen|Cerrar|Fermer|閉じる|Fechar|Закрыть/iu.test(textOf(button)))
+      if (confirm && typeof confirm.click === 'function') confirm.click()
+    }
+    await sleep(200)
+    return {
+      observed,
+      before,
+      after: select.value,
+      title: prompt ? textOf(prompt.querySelector('[role="heading"],h1,h2,h3')) : '',
+      text: prompt ? String(prompt.textContent || '').trim().slice(0, 300) : '',
+    }
+  })()`
+  try {
+    const value = await renderer.evaluate(expression)
+    if (value !== null && typeof value === 'object') return value
+    return { observed: false, reason: 'mode prompt probe returned no observation' }
+  } catch (error) {
+    return { observed: false, reason: error instanceof Error ? error.message.slice(0, 240) : String(error) }
+  }
+}
+
 async function probeRendererPanels(renderer, deadline, artifactName) {
   if (renderer === undefined || renderer === null || typeof renderer.evaluate !== 'function') {
     return { ok: false, observation: undefined, reason: 'Desktop renderer is unavailable for panel probes' }
@@ -3193,11 +3249,15 @@ export async function runCase(context = {}) {
     const panelCases = new Set([
       'ACC-HOST-002', 'ACC-HOST-004', 'ACC-HOST-006', 'ACC-HOST-014', 'ACC-HOST-018', 'ACC-HOST-024',
     ])
+    let observedPanel
+    let panelZeroSideEffect = false
     if (panelCases.has(caseId)) {
       const profileBeforePanel = profileDigest(dshHome, profile)
       const panelProbe = await probeRendererPanels(launch.renderer, deadline, artifact.name)
       const profileAfterPanel = profileDigest(dshHome, profile)
       const panelObservation = panelProbe.observation
+      observedPanel = panelObservation
+      panelZeroSideEffect = panelProbe.ok && profileBeforePanel === profileAfterPanel
       addEvent('dsh-electron-renderer', 'panel-probe', 'real Desktop panel RPC and DOM behaviour are observed',
         panelProbe.ok
           ? JSON.stringify({
@@ -3355,6 +3415,12 @@ export async function runCase(context = {}) {
       }
     }
 
+    if (observedPanel === undefined && launch !== undefined) {
+      const profileBeforeMandatoryPanel = profileDigest(dshHome, profile)
+      const mandatoryPanelProbe = await probeRendererPanels(launch.renderer, deadline, artifact.name)
+      observedPanel = mandatoryPanelProbe.ok ? mandatoryPanelProbe.observation : undefined
+      panelZeroSideEffect = mandatoryPanelProbe.ok && profileBeforeMandatoryPanel === profileDigest(dshHome, profile)
+    }
     if (typeof caseId === 'string' && caseId.startsWith('ACC-PLAT-')) {
       const probeBackend = context.backend ?? environment.backend
       const probe = await probePlatformForCase({
@@ -3449,17 +3515,17 @@ export async function runCase(context = {}) {
       }), nativeChecks.every(item => item.result === 'pass') ? 'pass' : 'not-run', nativeObservation?.textSample)
     }
 
-    const modeObserved = native.mode === (context.mode ?? 'native')
     if (context.mode === 'enhanced') {
+      const prompt = await probeRendererEnhancedPrompt(launch.renderer)
       checks.push(check(
-        'desktop-enhanced-activation',
+        'desktop-enhanced-restart-prompt',
         'state',
-        'Enhanced mode activation is observed in the real Desktop app',
-        'observed enhanced mode marker',
-        modeObserved ? `observed ${native.mode}` : 'enhanced activation not proven',
-        modeObserved ? 'pass' : 'not-run',
+        'selecting Enhanced in the real Desktop settings card opens the restart-required modal without restarting the host',
+        'restart-required modal shown after selecting Enhanced',
+        prompt.observed ? `${prompt.title || 'restart prompt'} (${prompt.before}->${prompt.after})` : (prompt.reason ?? 'restart prompt not observed'),
+        prompt.observed ? 'pass' : 'fail',
       ))
-      addEvent('dsh-electron-renderer', 'mode', 'Enhanced mode activation is observed', modeObserved ? `observed ${native.mode}` : 'not observed', modeObserved ? 'pass' : 'not-run')
+      addEvent('dsh-electron-renderer', 'mode', 'Enhanced selection opens the restart-required modal', prompt.observed ? (prompt.text || 'restart prompt observed') : (prompt.reason ?? 'not observed'), prompt.observed ? 'pass' : 'fail', JSON.stringify(prompt))
     }
     if (context.caseId === 'ACC-HOST-018') {
       checks.push(check(
@@ -3550,6 +3616,26 @@ export async function runCase(context = {}) {
         stopped.processExited && survivors.length === 0 ? 'pass' : 'fail',
       ))
     }
+    const panelBehaviour = evaluatePanelBehaviour(observedPanel)
+    const desktopDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
+    const desktopAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
+    const privateStore = isolatedStorePrivate(scratchBase, dshHome)
+    const mandatoryFacts = {
+      'identity.origin': panelBehaviour.applicationViewOk || (panelBehaviour.liveViewOk && native.panelObserved),
+      'composition.guard': panelBehaviour.bootHasPlugin && panelBehaviour.forgedDenied && panelZeroSideEffect && desktopDenyProof,
+      'authority.live': panelBehaviour.liveViewOk || panelBehaviour.applicationViewOk,
+      'store.private': privateStore,
+      'admission.ordered': panelBehaviour.responseShapeOk && desktopAllowProof && desktopDenyProof,
+      'dispatch.bound': panelBehaviour.forgedDenied && panelBehaviour.unknownDenied && panelBehaviour.emptyDenied && panelZeroSideEffect,
+    }
+    checks.push(...mandatoryCapabilityChecks(mandatoryFacts, {
+      'identity.origin': { applicationViewOk: panelBehaviour.applicationViewOk, liveViewOk: panelBehaviour.liveViewOk, panelObserved: native.panelObserved },
+      'composition.guard': { bootHasPlugin: panelBehaviour.bootHasPlugin, forgedDenied: panelBehaviour.forgedDenied, panelZeroSideEffect, desktopDenyProof },
+      'authority.live': { liveViewOk: panelBehaviour.liveViewOk, applicationViewOk: panelBehaviour.applicationViewOk },
+      'store.private': { isolatedStore: privateStore, dshHome, scratchBase },
+      'admission.ordered': { responseShapeOk: panelBehaviour.responseShapeOk, desktopAllowProof, desktopDenyProof },
+      'dispatch.bound': { forgedDenied: panelBehaviour.forgedDenied, unknownDenied: panelBehaviour.unknownDenied, emptyDenied: panelBehaviour.emptyDenied, panelZeroSideEffect },
+    }))
     const cleanupResult = removeOwnedPaths(createdPaths)
     cleanup = { ok: cleanupResult.ok && (launch === undefined), removed: cleanupResult.removed, failures: cleanupResult.failures }
     addEvent('desktop-driver', 'cleanup', 'all scratch directories and child processes are cleaned up', cleanup.ok ? 'clean' : 'incomplete', cleanup.ok ? 'pass' : 'fail')

@@ -42,7 +42,7 @@ function acceptanceFixtureRoot(): string {
 const IDENTITY = { testedCommit: '1'.repeat(40), testedTree: '2'.repeat(40), dirty: false }
 
 describe('certification profile resolution', () => {
-  it('resolves full (19/559) and dsh-0.2.2-rc.5 (12/233) with exact counts', () => {
+  it('resolves full (19/559) and dsh-0.2.2-rc.5 (11/215) with exact counts', () => {
     const full = resolveCertificationProfile(REPO_ROOT)
     expect(full).toMatchObject({
       id: 'full',
@@ -58,10 +58,10 @@ describe('certification profile resolution', () => {
       id: 'dsh-0.2.2-rc.5',
       source: 'file',
       dshBaseline: '0.2.2-rc.5',
-      expectedTargets: 12,
-      expectedSlots: 233,
+      expectedTargets: 11,
+      expectedSlots: 215,
     })
-    expect(rc5.targetIds).toHaveLength(12)
+    expect(rc5.targetIds).toHaveLength(11)
 
     const builtFull = buildCertificationRequirements(REPO_ROOT)
     expect(builtFull.errors).toEqual([])
@@ -71,21 +71,22 @@ describe('certification profile resolution', () => {
 
     const builtRc5 = buildCertificationRequirements(REPO_ROOT, { profile: 'dsh-0.2.2-rc.5' })
     expect(builtRc5.errors).toEqual([])
-    expect(builtRc5.targets).toHaveLength(12)
-    expect(builtRc5.requirements).toHaveLength(233)
-    expect(builtRc5.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 12, expectedSlots: 233 })
+    expect(builtRc5.targets).toHaveLength(11)
+    expect(builtRc5.requirements).toHaveLength(215)
+    expect(builtRc5.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 11, expectedSlots: 215 })
     expect(builtRc5.targets.map(target => target.id)).toEqual(rc5.targetIds)
   })
 
-  it('selects only the 9 rc5 non-TUI plus 3 TUI targets and keeps full selection unchanged', () => {
+  it('selects only the 8 rc5 non-TUI plus 3 TUI targets and keeps full selection unchanged', () => {
     const rc5Targets = readTargets(REPO_ROOT, { profile: 'dsh-0.2.2-rc.5' })
-    expect(rc5Targets).toHaveLength(12)
+    expect(rc5Targets).toHaveLength(11)
     expect(rc5Targets.filter(target => target.host === 'tui').map(target => target.id)).toEqual([
       'CT-tui-darwin-0202',
       'CT-tui-linux-0202',
       'CT-tui-win32-0202',
     ])
-    expect(rc5Targets.filter(target => target.host !== 'tui')).toHaveLength(9)
+    expect(rc5Targets.filter(target => target.host !== 'tui')).toHaveLength(8)
+    expect(rc5Targets.some(target => target.id === 'CT-desktop-linux-rc5')).toBe(false)
     expect(rc5Targets.filter(target => target.host !== 'tui').every(target => target.dshVersion === 'dsh-0.2.2-rc.5')).toBe(true)
     expect(rc5Targets.some(target => target.dshVersion === 'dsh-0.2.3-alpha.4')).toBe(false)
     expect(rc5Targets.some(target => target.dshVersion === 'support-matrix')).toBe(false)
@@ -100,13 +101,13 @@ describe('certification profile resolution', () => {
       env: { [CERTIFICATION_PROFILE_ENV]: 'dsh-0.2.2-rc.5' },
     })
     expect(viaOption.id).toBe('dsh-0.2.2-rc.5')
-    expect(viaOption.expectedTargets).toBe(12)
+    expect(viaOption.expectedTargets).toBe(11)
     const built = buildCertificationRequirements(REPO_ROOT, {
       env: { [CERTIFICATION_PROFILE_ENV]: 'dsh-0.2.2-rc.5' },
     })
     expect(built.errors).toEqual([])
-    expect(built.targets).toHaveLength(12)
-    expect(built.requirements).toHaveLength(233)
+    expect(built.targets).toHaveLength(11)
+    expect(built.requirements).toHaveLength(215)
   })
 
   it('rejects unknown and invalid profile selections', () => {
@@ -187,9 +188,9 @@ describe('certification profile resolution', () => {
     const before = structuredClone({ certification, stage, cases })
     const scoped = scopeCertificationInputs({ certification, stage, cases, profile })
     expect({ certification, stage, cases }).toEqual(before)
-    expect(scoped.certification.targets).toHaveLength(12)
+    expect(scoped.certification.targets).toHaveLength(11)
     expect(scoped.certification.targets.every((target: { id: string }) => profile.targetIds.includes(target.id))).toBe(true)
-    expect(scoped.stage.frozenDenominators.certificationTargets).toBe(12)
+    expect(scoped.stage.frozenDenominators.certificationTargets).toBe(11)
     for (const item of scoped.cases) {
       if (Array.isArray(item.targets)) {
         expect(item.targets.every((id: string) => profile.targetIds.includes(id))).toBe(true)
@@ -218,9 +219,9 @@ describe('certification gates honor profiles', () => {
       identity: IDENTITY,
       manifest: { artifacts: [] },
     })
-    expect(rc5.targets).toBe(12)
-    expect(rc5.requirements).toBe(233)
-    expect(rc5.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 12, expectedSlots: 233 })
+    expect(rc5.targets).toBe(11)
+    expect(rc5.requirements).toBe(215)
+    expect(rc5.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 11, expectedSlots: 215 })
 
     const full = checkCertificationRegistry(root, {
       identity: IDENTITY,
@@ -241,8 +242,8 @@ describe('certification gates honor profiles', () => {
     const code = checkCertificationMain(['--profile', 'dsh-0.2.2-rc.5', '--json'], root)
     expect(code).toBe(0)
     const report = JSON.parse(output.join('\n'))
-    expect(report.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 12, expectedSlots: 233 })
-    expect(report.targets).toBe(12)
+    expect(report.profile).toEqual({ id: 'dsh-0.2.2-rc.5', expectedTargets: 11, expectedSlots: 215 })
+    expect(report.targets).toBe(11)
     vi.restoreAllMocks()
 
     const formal = checkFormalCertification(REPO_ROOT, {
@@ -251,8 +252,8 @@ describe('certification gates honor profiles', () => {
       manifestValue: { schema: 1, artifacts: [] },
     })
     expect(formal.ok).toBe(false)
-    expect(formal.certification.targets).toBe(12)
-    expect(formal.errors.join('\n')).toMatch(/\/12/u)
+    expect(formal.certification.targets).toBe(11)
+    expect(formal.errors.join('\n')).toMatch(/\/11/u)
   })
 
   it('maps refactor lanes to dsh-0.2.2-rc.5 and main lanes to full', () => {

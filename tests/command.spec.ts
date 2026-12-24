@@ -380,7 +380,7 @@ describe('the /workspace-folders command', () => {
       ns: 'multi-root-skills',
       fields: [
         expect.objectContaining({ path: ['enabled'], kind: 'boolean' }),
-        expect.objectContaining({ path: ['preferEnhanced'], kind: 'boolean', label: expect.stringContaining('Native remains active') }),
+        expect.objectContaining({ path: ['preferEnhanced'], kind: 'boolean', label: expect.stringContaining('restart required'), hint: expect.stringContaining('restarting the DSH host') }),
       ],
     }))
     await tui.dispose()

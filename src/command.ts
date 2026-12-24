@@ -305,8 +305,10 @@ function installTuiSettingsSection(ctx: Context): void {
           kind: 'boolean',
         }, {
           path: ['preferEnhanced'],
-          label: 'Prefer Enhanced (preference only, Native remains active)',
-          descriptions: { zh: '期望使用 Enhanced（仅保存偏好，当前仍为 Native）' },
+          label: 'Prefer Enhanced (restart required)',
+          descriptions: { zh: '期望使用 Enhanced（需要重启）' },
+          hint: 'Changing this preference requires restarting the DSH host.',
+          hintDescriptions: { zh: '更改此偏好需要重启 DSH Host。' },
           kind: 'boolean',
         }],
       })

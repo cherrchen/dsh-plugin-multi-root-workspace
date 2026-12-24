@@ -660,7 +660,10 @@ function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree,
     if (result.status === 'PASS') {
       if (result.certified === true) {
         if (target?.host === 'tui') {
-          errors.push(`${label}: certification lane ${targetId ?? index} TUI target cannot be certified`)
+          const records = Array.isArray(result.records) ? result.records : []
+          if (records.length === 0 || records.some(record => record?.sourceMapping !== 'verified')) {
+            errors.push(`${label}: certification lane ${targetId ?? index} TUI target cannot be certified without verified source mapping records`)
+          }
         }
         certifiedCount += 1
         if (!hasSealedRecordReference(result)) {
@@ -1028,9 +1031,9 @@ function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree
             allCertified = false
           }
           if (verdict.status === 'PASS' && verdict.certified === true) {
-            if (targetContext.targetById.get(targetId)?.host === 'tui') {
-              errors.push(`${label}: formal certification TUI verdict ${targetId} cannot be certified`)
-            }
+            // A TUI target may certify only when its sealed records carry
+            // npm-provenance verified source mapping; schema validation and
+            // capability context checks enforce that identity.
           } else {
             allCertified = false
           }

@@ -454,6 +454,10 @@ jobs:
           tarball="$runtime/$(npm pack --silent --ignore-scripts --pack-destination "$runtime" @deepseek-harness-tui/dsh-tui@0.20.2)"
           if [ "$RUNNER_OS" = Windows ]; then tarball=$(cygpath -w "$tarball"); fi
           echo "DSH_CERT_TUI_TARBALL=$tarball" >> "$GITHUB_ENV"
+          provenance="$RUNNER_TEMP/tui-provenance.json"
+          node scripts/ci/verify-tui-provenance.mjs --out "$provenance"
+          if [ "$RUNNER_OS" = Windows ]; then provenance=$(cygpath -w "$provenance"); fi
+          echo "DSH_CERT_TUI_PROVENANCE_FILE=$provenance" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" != Linux ]; then
             node scripts/ci/provision-desktop.mjs --dest "$RUNNER_TEMP/desktop" --env-file "$GITHUB_ENV"
           fi

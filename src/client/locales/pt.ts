@@ -690,6 +690,8 @@ export const pt = {
   'preview.folder': 'Pasta',
   'lifecycle.desiredMode': 'Modo desejado',
   'lifecycle.modeNative': 'Native',
-  'lifecycle.modeNativeOnly': 'Native está ativo. Esta versão só salva a preferência. Reiniciar não ativa Enhanced.',
   'lifecycle.restartGuidance': 'Alterar o modo requer reiniciar.',
+  'lifecycle.restartRequiredTitle': 'Reinício necessário',
+  'lifecycle.restartRequiredDescription': 'Enhanced foi salvo como preferência. Reinicie o DSH Host para aplicar.',
+  'lifecycle.restartRequiredConfirm': 'Entendi',
 } satisfies Record<Key, string>

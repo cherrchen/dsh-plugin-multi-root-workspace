@@ -111,7 +111,7 @@
       "sourceMapping": "SOURCE_MAPPING_UNVERIFIED",
       "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-tui-darwin-0202", "--all-required", "--json"],
       "markers": [],
-      "notes": ["real TUI Host lane for exact target CT-tui-darwin-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED and can never produce certified SUPPORTED capability evidence"]
+      "notes": ["real TUI Host lane for exact target CT-tui-darwin-0202 (tui-0.20.2); source mapping is npm-provenance verified only when the exact tarball attestation verifies, otherwise SOURCE_MAPPING_UNVERIFIED and never certified"]
     },
     {
       "id": "lane-ct-tui-linux-0202",
@@ -122,7 +122,7 @@
       "sourceMapping": "SOURCE_MAPPING_UNVERIFIED",
       "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-tui-linux-0202", "--all-required", "--json"],
       "markers": [],
-      "notes": ["real TUI Host lane for exact target CT-tui-linux-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED and can never produce certified SUPPORTED capability evidence"]
+      "notes": ["real TUI Host lane for exact target CT-tui-linux-0202 (tui-0.20.2); source mapping is npm-provenance verified only when the exact tarball attestation verifies, otherwise SOURCE_MAPPING_UNVERIFIED and never certified"]
     },
     {
       "id": "lane-ct-tui-win32-0202",
@@ -133,7 +133,7 @@
       "sourceMapping": "SOURCE_MAPPING_UNVERIFIED",
       "command": ["{node}", "{root}/scripts/certify-host.mjs", "--target", "CT-tui-win32-0202", "--all-required", "--json"],
       "markers": [],
-      "notes": ["real TUI Host lane for exact target CT-tui-win32-0202 (tui-0.20.2); TUI source mapping remains SOURCE_MAPPING_UNVERIFIED and can never produce certified SUPPORTED capability evidence"]
+      "notes": ["real TUI Host lane for exact target CT-tui-win32-0202 (tui-0.20.2); source mapping is npm-provenance verified only when the exact tarball attestation verifies, otherwise SOURCE_MAPPING_UNVERIFIED and never certified"]
     },
     {
       "id": "lane-ct-cli-darwin-rc5",

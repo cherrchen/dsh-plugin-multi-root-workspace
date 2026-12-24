@@ -5,8 +5,9 @@
  * the native mode slot, the scoped artifact slot and the selected backend.
  * A representative case with the alias artifact covers the second artifact
  * slot; every declared backend gets at least one execution. Enhanced mode is
- * only planned when explicitly requested and must still pass the real Host
- * driver (missing activation is reported BLOCKED, never PASS).
+ * planned by default for targets that declare it and must still pass the real
+ * Host restart-prompt probe (missing activation is reported BLOCKED, never
+ * PASS).
  *
  * The script never fabricates coverage: it calls the exact `certify-host`
  * executor, which enforces clean Git identity, the dual-artifact manifest,
@@ -44,6 +45,11 @@ const ARTIFACT_CASES = Object.freeze({
   desktop: 'ACC-HOST-015',
   tui: 'ACC-HOST-017',
 })
+const ENHANCED_CASES = Object.freeze({
+  web: ['ACC-HOST-018', 'ACC-HOST-001'],
+  desktop: ['ACC-HOST-018', 'ACC-HOST-002'],
+  tui: ['ACC-HOST-018', 'ACC-HOST-003'],
+})
 
 function parseArgs(argv) {
   const options = {
@@ -51,7 +57,7 @@ function parseArgs(argv) {
     profile: undefined,
     hosts: ['web', 'desktop', 'tui'],
     targets: [],
-    modes: ['native'],
+    modes: ['native', 'enhanced'],
     enhancedCase: 'ACC-HOST-018',
     windowsGuest: false,
     json: false,
@@ -93,7 +99,7 @@ function caseSlotsFor(requirements, targetId) {
 }
 
 /** Deterministic plan covering every required slot class for one target. */
-export function planTargetRuns({ target, requirements, platform, modes = ['native'], enhancedCase = 'ACC-HOST-018' }) {
+export function planTargetRuns({ target, requirements, platform, modes = ['native', 'enhanced'], enhancedCase = 'ACC-HOST-018' }) {
   const caseSlots = caseSlotsFor(requirements, target.id)
   if (caseSlots.length === 0) throw new Error(`target ${target.id} has no required case slots`)
   for (const mode of modes) {
@@ -133,7 +139,10 @@ export function planTargetRuns({ target, requirements, platform, modes = ['nativ
   const aliasCase = caseSlots.find(slot => slot.caseId === ARTIFACT_CASES[target.host]) ?? caseSlots[0]
   add(aliasCase.caseId, 'native', aliasArtifact, chooseBackend(aliasCase.caseId))
   if (modes.includes('enhanced')) {
-    const enhancedSlot = caseSlots.find(slot => slot.caseId === enhancedCase) ?? caseSlots[0]
+    const preferred = [enhancedCase, ...(ENHANCED_CASES[target.host] ?? [])]
+    const enhancedSlot = preferred
+      .map(caseId => caseSlots.find(slot => slot.caseId === caseId))
+      .find(slot => slot !== undefined) ?? caseSlots[0]
     add(enhancedSlot.caseId, 'enhanced', scopedArtifact, primary)
   }
   return { primary, runs }
@@ -212,11 +221,13 @@ export async function collectNativeCertification(options, root = process.cwd(), 
   const runAll = async () => {
     const results = []
     for (const target of targets) {
+      const targetModes = options.modes.filter(mode => target.modes.includes(mode))
+      if (targetModes.length === 0) throw new Error(`no requested mode is declared by target ${target.id}`)
       const planned = planTargetRuns({
         target,
         requirements: built.requirements,
         platform,
-        modes: options.modes,
+        modes: targetModes,
         enhancedCase: options.enhancedCase,
       })
       for (const run of planned.runs) {

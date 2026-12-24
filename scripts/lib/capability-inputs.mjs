@@ -311,9 +311,21 @@ export function deriveCapabilityInputs({
       return
     }
 
+    // The frozen Certification schema has no backend/hostArtifact field; those
+    // axes belong to target/requirement coverage, not the capability context.
+    // Keeping them out of the seed prevents duplicate contexts with identical
+    // public fields for different backends or host artifacts.
     const contextSeed = {
       targetId: record.targetId,
-      environment,
+      mode: environment.mode,
+      host: environment.host,
+      dsh: environment.dshVersion,
+      hostVersion: environment.dshVersion,
+      os: environment.platform,
+      osBuild: environment.osBuild,
+      arch: environment.arch,
+      node: environment.node,
+      abi: environment.abi,
       packageName: artifact.name,
       version: artifact.version,
       tarball,
@@ -351,7 +363,8 @@ export function deriveCapabilityInputs({
       errors.push(`${label}: acceptance case ${record.caseId} was not found; no capability evidence produced`)
       return
     }
-    const rawCaps = Array.isArray(caseItem.capabilities) ? caseItem.capabilities : []
+    const checkCaps = record.checks.flatMap(check => Array.isArray(check.capabilities) ? check.capabilities : [])
+    const rawCaps = [...new Set([...(Array.isArray(caseItem.capabilities) ? caseItem.capabilities : []), ...checkCaps])]
     if (rawCaps.length === 0) return
     const unknownCaps = rawCaps.filter(cap => !ACTIVE_SET.has(cap))
     if (unknownCaps.length > 0) errors.push(`${label}: acceptance case ${record.caseId} declares non-active capabilities ${unknownCaps.join(', ')}`)

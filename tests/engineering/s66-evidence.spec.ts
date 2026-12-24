@@ -958,8 +958,7 @@ describe('S6-6 same-commit evidence gate', () => {
     }
     const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
     expect(result.ok).toBe(false)
-    expect(result.errors.join('\n')).toMatch(/TUI target cannot be certified/u)
-    expect(result.errors.join('\n')).toMatch(/formal certification TUI verdict CT-tui-/u)
+    expect(result.errors.join('\n')).toMatch(/TUI target cannot be certified without verified source mapping records/u)
   })
 
   it('rejects forged certification checks and SUPPORTED capabilities under failing formal gates', () => {
@@ -999,10 +998,11 @@ describe('S6-6 same-commit evidence gate', () => {
 
   it('verifies evidence against the selected certification profile target count and ids', () => {
     const rc5Targets = (TARGETS as Array<{ id: string; host: string; dshVersion?: string }>)
+      .filter(target => target.id !== 'CT-desktop-linux-rc5')
       .filter(target => target.host === 'tui'
         ? target.dshVersion === 'tui-0.20.2'
         : target.dshVersion === 'dsh-0.2.2-rc.5')
-    expect(rc5Targets).toHaveLength(12)
+    expect(rc5Targets).toHaveLength(11)
     const result = verifyS66Evidence(fixture({ targets: rc5Targets }), {
       sha: SHA,
       tree: TREE,
@@ -1013,6 +1013,6 @@ describe('S6-6 same-commit evidence gate', () => {
 
     const mismatch = verifyS66Evidence(fixture(), { sha: SHA, tree: TREE, profile: 'dsh-0.2.2-rc.5' })
     expect(mismatch.ok).toBe(false)
-    expect(mismatch.errors.join('\n')).toMatch(/certification check target count mismatch: 19 != 12/u)
+    expect(mismatch.errors.join('\n')).toMatch(/certification check target count mismatch: 19 != 11/u)
   })
 })

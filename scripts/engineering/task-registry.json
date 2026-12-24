@@ -2334,6 +2334,27 @@
       ]
     },
     {
+      "id": "ci:tui-provenance",
+      "class": "ci",
+      "level": "standard",
+      "entry": "node scripts/ci/verify-tui-provenance.mjs",
+      "dependsOn": [],
+      "outputs": [
+        "compact npm provenance attestation JSON"
+      ],
+      "sideEffects": [
+        "temporary npm install under the system temporary directory",
+        "npm registry network access"
+      ],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "ci:install-runtime",
       "script": "ci/install-runtime.mjs",
       "class": "ci",

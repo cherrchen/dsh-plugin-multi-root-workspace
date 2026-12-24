@@ -608,6 +608,9 @@ function normalizeCheck(raw, fallbackId, env) {
   }
   if (typeof check.denialCode === 'string') normalized.denialCode = redactText(check.denialCode, env)
   if (typeof check.zeroSideEffect === 'boolean') normalized.zeroSideEffect = check.zeroSideEffect
+  if (Array.isArray(check.capabilities) && check.capabilities.every(value => typeof value === 'string')) {
+    normalized.capabilities = [...new Set(check.capabilities)]
+  }
   return normalized
 }
 
@@ -646,13 +649,25 @@ function tuiIdentityFrom(result, env, target) {
   const environment = ensureObject(result?.environment)
   const candidate = direct ?? ensureObject(environment?.tui)
   if (candidate === undefined) return undefined
+  const source = target.host === 'tui' ? String(candidate.source ?? 'SOURCE_MAPPING_UNVERIFIED') : String(candidate.source ?? 'verified')
+  if (!['verified', 'SOURCE_MAPPING_UNVERIFIED'].includes(source)) {
+    throw new Error(`TUI identity source ${JSON.stringify(source)} is invalid`)
+  }
   const identity = {
     name: String(candidate.name ?? ''),
     version: String(candidate.version ?? ''),
     tarballSha256: String(candidate.tarballSha256 ?? ''),
     integrity: String(candidate.integrity ?? ''),
     sourcePin: String(candidate.sourcePin ?? ''),
-    source: target.host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : String(candidate.source ?? 'verified'),
+    source,
+  }
+  if (target.host === 'tui' && source === 'verified') {
+    for (const key of ['sourceCommit', 'sourceRef', 'repository', 'provenanceDigest']) {
+      if (typeof candidate[key] !== 'string' || candidate[key].length === 0) {
+        throw new Error(`verified TUI identity is missing ${key}`)
+      }
+      identity[key] = candidate[key]
+    }
   }
   return redactValue(identity, env)
 }
@@ -685,11 +700,19 @@ function sanitizeResult(result, target, entry, context, env) {
   if (typeof backend !== 'string' || !target.backends.includes(backend)) {
     throw new Error(`requested backend ${JSON.stringify(backend)} is not a target backend`)
   }
-  const sourceMapping = target.host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : (raw.sourceMapping ?? 'verified')
+  const tui = target.host === 'tui' ? tuiIdentityFrom(raw, env, target) : undefined
+  const sourceMapping = target.host === 'tui'
+    ? String(raw.sourceMapping ?? tui?.source ?? 'SOURCE_MAPPING_UNVERIFIED')
+    : String(raw.sourceMapping ?? 'verified')
+  if (!['verified', 'SOURCE_MAPPING_UNVERIFIED'].includes(sourceMapping)) {
+    throw new Error(`sourceMapping ${JSON.stringify(sourceMapping)} is invalid`)
+  }
   if (target.host !== 'tui' && sourceMapping !== 'verified') {
     throw new Error(`sourceMapping ${JSON.stringify(sourceMapping)} is only legal for TUI targets`)
   }
-  const tui = target.host === 'tui' ? tuiIdentityFrom(raw, env, target) : undefined
+  if (target.host === 'tui' && tui !== undefined && sourceMapping !== tui.source) {
+    throw new Error(`sourceMapping ${JSON.stringify(sourceMapping)} must match TUI identity source ${JSON.stringify(tui.source)}`)
+  }
   if (target.host === 'tui' && (status === 'pass' || status === 'fail') && tui === undefined) {
     throw new Error('TUI driver result must include exact npm TUI identity')
   }
@@ -1491,8 +1514,9 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     }
     reasons.push(missingSummary(verdict, unexecuted))
   }
-  if (host === 'tui' && !reasons.includes('SOURCE_MAPPING_UNVERIFIED')) {
-    reasons.push('TUI source mapping remains SOURCE_MAPPING_UNVERIFIED')
+  if (host === 'tui' && certified !== true && verdict?.reason === 'SOURCE_MAPPING_UNVERIFIED'
+    && !reasons.includes('SOURCE_MAPPING_UNVERIFIED')) {
+    reasons.push('SOURCE_MAPPING_UNVERIFIED')
   }
 
   return {

@@ -76,7 +76,7 @@ describe('namespaced Web Skills', () => {
     expect(calls).toEqual([])
   })
 
-  it('saves only the desired mode with CAS and never advertises activation', async () => {
+  it('saves the desired mode with CAS and prompts for a restart', async () => {
     const writes: unknown[] = []
     let snapshot = { value: { enabled: false, preferEnhanced: false }, status: 'ready', writable: true, revision: 7 }
     const form = { getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async (...args: unknown[]) => { writes.push(args); return writes.length === 1 } }
@@ -85,6 +85,8 @@ describe('namespaced Web Skills', () => {
     expect(select.value).toBe('native')
     fireEvent.change(select, { target: { value: 'enhanced' } })
     await waitFor(() => expect(select.disabled).toBe(false))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(screen.getByText('lifecycle.restartRequiredTitle')).toBeTruthy()
     snapshot = { ...snapshot, value: { enabled: false, preferEnhanced: true }, revision: 8 }
     view.rerender(<SkillsSettingsCard form={form} t={t} />)
     expect(select.value).toBe('enhanced')

@@ -52,6 +52,10 @@ export type CertificationEnvironment = Readonly<{
     integrity: string
     sourcePin: string
     source: 'verified' | 'SOURCE_MAPPING_UNVERIFIED'
+    sourceCommit?: string
+    sourceRef?: string
+    repository?: string
+    provenanceDigest?: string
   }>
 }>
 
@@ -82,6 +86,8 @@ export type CertificationCheck = Readonly<{
   result: 'pass' | 'fail' | 'not-run'
   denialCode?: string
   zeroSideEffect?: boolean
+  /** Capability ids this exact host check proves, when it is a capability attestation. */
+  capabilities?: readonly string[]
 }>
 
 export type CertificationArchive = Readonly<{
@@ -178,6 +184,7 @@ const INPUT_REQUIRED_KEYS = RECORD_KEYS.filter(key => key !== 'digest' && key !=
 const ARTIFACT_KEYS = ['name', 'version', 'tarballSha256', 'bytes', 'sourceCommit', 'sourceTree', 'coreDigest', 'packageDigest']
 const ENVIRONMENT_KEYS = ['platform', 'arch', 'osBuild', 'node', 'abi', 'host', 'mode', 'dshVersion', 'hostArtifact', 'backend']
 const TUI_KEYS = ['name', 'version', 'tarballSha256', 'integrity', 'sourcePin', 'source']
+const TUI_PROVENANCE_KEYS = ['sourceCommit', 'sourceRef', 'repository', 'provenanceDigest']
 const BUILD_KEYS = ['lockfileSha256', 'compiler', 'flagsDigest', 'libDigest', 'inputDigest']
 const ARCHIVE_KEYS = ['path', 'sha256', 'bytes']
 
@@ -251,13 +258,31 @@ function validateEnvironment(value: unknown): void {
   for (const key of ['arch', 'osBuild', 'node', 'abi', 'dshVersion', 'hostArtifact', 'backend']) requireString(env[key], `/environment/${key}`)
   if (env.host === 'tui') {
     if (!plainRecord(env.tui)) throw new CertificationError('/environment/tui', 'TUI records require exact npm artifact identity')
-    const tui = requireExactKeys(env.tui, '/environment/tui', TUI_KEYS)
+    const tui = requireExactKeys(env.tui, '/environment/tui', TUI_KEYS, TUI_PROVENANCE_KEYS)
     for (const key of ['name', 'version', 'integrity', 'sourcePin']) requireString(tui[key], `/environment/tui/${key}`)
     requireDigest(tui.tarballSha256, '/environment/tui/tarballSha256')
     if (tui.name !== '@deepseek-harness-tui/dsh-tui') throw new CertificationError('/environment/tui/name', 'must be the exact TUI npm package')
     if (tui.version !== '0.20.2') throw new CertificationError('/environment/tui/version', 'must be exact 0.20.2')
-    if (tui.source !== 'SOURCE_MAPPING_UNVERIFIED') {
-      throw new CertificationError('/environment/tui/source', 'must be SOURCE_MAPPING_UNVERIFIED')
+    if (tui.source !== 'SOURCE_MAPPING_UNVERIFIED' && tui.source !== 'verified') {
+      throw new CertificationError('/environment/tui/source', 'must be SOURCE_MAPPING_UNVERIFIED or verified')
+    }
+    if (tui.source === 'verified') {
+      if (tui.sourceCommit !== '55b33aea793f34e3cab48a5579f3e7595031e72e') {
+        throw new CertificationError('/environment/tui/sourceCommit', 'must be the exact npm-published release commit')
+      }
+      if (tui.sourceRef !== 'refs/tags/v0.20.2') {
+        throw new CertificationError('/environment/tui/sourceRef', 'must be refs/tags/v0.20.2')
+      }
+      if (tui.repository !== 'https://github.com/ccch1mneyyy/dsh-TUI') {
+        throw new CertificationError('/environment/tui/repository', 'must be the exact npm provenance repository')
+      }
+      if (typeof tui.provenanceDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(tui.provenanceDigest)) {
+        throw new CertificationError('/environment/tui/provenanceDigest', 'must be a sha256 digest')
+      }
+    } else {
+      for (const key of TUI_PROVENANCE_KEYS) {
+        if (Object.hasOwn(tui, key)) throw new CertificationError(`/environment/tui/${key}`, 'provenance fields require verified source')
+      }
     }
   } else if (Object.hasOwn(env, 'tui')) {
     throw new CertificationError('/environment/tui', 'only a TUI record may carry TUI identity')
@@ -278,7 +303,7 @@ function validateChecks(value: unknown): readonly CertificationCheck[] {
   const seen = new Set<string>()
   for (const [index, raw] of value.entries()) {
     const pointer = `/checks/${index}`
-    const check = requireExactKeys(raw, pointer, ['id', 'kind', 'assertion', 'expected', 'actual', 'result'], ['denialCode', 'zeroSideEffect'])
+    const check = requireExactKeys(raw, pointer, ['id', 'kind', 'assertion', 'expected', 'actual', 'result'], ['denialCode', 'zeroSideEffect', 'capabilities'])
     const id = requireString(check.id, `${pointer}/id`)
     if (seen.has(id)) throw new CertificationError(`${pointer}/id`, `duplicate check id ${id}`)
     seen.add(id)
@@ -291,6 +316,12 @@ function validateChecks(value: unknown): readonly CertificationCheck[] {
     if (check.denialCode !== undefined) requireString(check.denialCode, `${pointer}/denialCode`)
     if (check.zeroSideEffect !== undefined && typeof check.zeroSideEffect !== 'boolean') {
       throw new CertificationError(`${pointer}/zeroSideEffect`, 'must be a boolean')
+    }
+    if (check.capabilities !== undefined) {
+      if (!Array.isArray(check.capabilities) || check.capabilities.length === 0
+        || check.capabilities.some(value => typeof value !== 'string' || !/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/u.test(value))) {
+        throw new CertificationError(`${pointer}/capabilities`, 'must be a non-empty array of capability ids')
+      }
     }
     if (check.kind === 'deny' && check.result === 'pass') {
       if (!text(check.denialCode)) throw new CertificationError(`${pointer}/denialCode`, 'passing deny checks require a fixed denial code')
@@ -337,10 +368,7 @@ function validateInputShape(input: unknown): CertificationRecordInput {
   }
   const env = record.environment as CertificationEnvironment
   if (env.host === 'tui') {
-    if (record.sourceMapping !== 'SOURCE_MAPPING_UNVERIFIED') {
-      throw new CertificationError('/sourceMapping', 'TUI records must remain SOURCE_MAPPING_UNVERIFIED')
-    }
-    if (env.tui !== undefined && record.sourceMapping !== env.tui.source) {
+    if (record.sourceMapping !== env.tui?.source) {
       throw new CertificationError('/sourceMapping', 'must match the TUI identity source state')
     }
   }
@@ -807,18 +835,6 @@ export function assessCertificationCoverage(
       })
     }
     if (verifiedCovered === slots.length) {
-      if (target.host === 'tui') {
-        return strictVerdict(target, {
-          status: 'PASS',
-          certified: false,
-          ...(recordRunId === undefined ? {} : { recordRunId }),
-          reason: 'SOURCE_MAPPING_UNVERIFIED',
-          required: slots.length,
-          covered,
-          missing: [],
-          conflicts: [],
-        })
-      }
       return strictVerdict(target, {
         status: 'PASS',
         certified: true,
