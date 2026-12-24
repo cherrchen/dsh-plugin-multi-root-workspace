@@ -166,15 +166,30 @@ async function executeRun({ root, evidence, profile, target, run }) {
     }
   }
   const report = result.report
+  const execution = Array.isArray(report.executions)
+    ? report.executions.find(item => item.caseId === run.caseId && item.mode === run.mode
+      && item.artifactName === run.artifactName && item.backend === run.backend)
+    : undefined
+  const caseStatus = execution?.status === 'pass' && execution.sealed === true
+    ? 'PASS'
+    : execution?.status === 'fail'
+      ? 'FAIL'
+      : execution?.status === 'blocked'
+        ? 'BLOCKED'
+        : execution?.status === 'not-run'
+          ? 'NOT_RUN'
+          : report.status
   const file = join(evidence, `${safeName(target.id)}-${safeName(run.caseId)}-${run.mode}-${run.artifactName}-${run.backend}.json`)
   try { writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`) } catch { /* evidence directory checked by caller */ }
   return {
     ...run,
-    status: report.status,
+    status: caseStatus,
+    targetStatus: report.status,
     exitCode: result.exitCode,
     certified: report.certified === true,
     records: Array.isArray(report.records) ? report.records.length : 0,
     reasons: Array.isArray(report.reasons) ? report.reasons.slice(0, 12) : [],
+    ...(execution?.reason === undefined ? {} : { reason: execution.reason }),
     file,
   }
 }

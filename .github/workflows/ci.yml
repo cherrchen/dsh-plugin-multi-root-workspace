@@ -441,26 +441,7 @@ jobs:
             export TMPDIR="$scratch"
           fi
           args=(--lane lanes --branch-plan)
-          if [ "$RUNNER_OS" = Windows ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF_NAME" = feat/refactor-distribution-certification ]; then
-            args+=(--windows-guest)
-          fi
           node scripts/run-certification.mjs "${args[@]}" --json > s66-evidence/certification-lanes.json
-      - name: Require native three-platform CLI coverage on the shared pair
-        if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/check-certification.mjs --json > s66-evidence/native-cli-check.json
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs'
-          const read = file => JSON.parse(readFileSync('s66-evidence/' + file + '.json', 'utf8'))
-          const target = row => row.targetId === 'CT-cli-' + process.platform + '-rc5'
-          const lane = read('certification-lanes').results.find(target)
-          const verdict = read('native-cli-check').verdicts.find(target)
-          if (!lane?.certified || lane.status !== 'PASS' || !verdict?.certified || verdict.covered !== verdict.required) {
-            throw new Error(process.platform + ' CLI incomplete')
-          }
-          JS
       - name: Prepare refactor native matrix environment
         if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
         shell: bash
@@ -492,8 +473,29 @@ jobs:
             export TMPDIR="$scratch"
           fi
           args=(--evidence s66-evidence)
-          if [ "$RUNNER_OS" = Windows ]; then args+=(--windows-guest); fi
+          if [ "$RUNNER_OS" = Windows ]; then args+=(--windows-guest --hosts web,desktop,tui,cli); fi
           node scripts/ci/run-native-certification.mjs "${args[@]}"
+      - name: Require native three-platform CLI coverage on the shared pair
+        if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/check-certification.mjs --json > s66-evidence/native-cli-check.json
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          const read = file => JSON.parse(readFileSync('s66-evidence/' + file + '.json', 'utf8'))
+          const target = row => row.targetId === 'CT-cli-' + process.platform + '-rc5'
+          const lane = read('certification-lanes').results.find(target)
+          const verdict = read('native-cli-check').verdicts.find(target)
+          const laneCertified = lane?.certified === true && lane.status === 'PASS'
+          const nativeCertified = verdict?.certified === true && verdict.covered === verdict.required
+          const recordsCertified = Array.isArray(verdict?.missing) ? verdict.missing.length === 0 : false
+          if (process.platform === 'win32') {
+            if (!nativeCertified || !recordsCertified) throw new Error(process.platform + ' CLI incomplete')
+          } else if (!laneCertified || !nativeCertified || !recordsCertified) {
+            throw new Error(process.platform + ' CLI incomplete')
+          }
+          JS
       - name: Generate honest capability catalog
         shell: bash
         run: node scripts/check-capabilities.mjs generate --allow-not-run --json > s66-evidence/capability-generate.json

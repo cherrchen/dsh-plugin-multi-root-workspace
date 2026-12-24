@@ -69,6 +69,7 @@ result: blocked
 - **Enhanced 真实激活闭环未完成**：Web、Desktop、TUI 三个正式 Host 都没有可用的真实激活入口。出树插件无法替换上游启动控制：Node 宿主 CLI 没有向插件暴露受控重启/子进程启动接口；Desktop 的 host child 由 Electron shell 以自有 `ipc` 通道启动并校验事件形状（上游 `apps/desktop/src/host-process.ts`），插件无法注入私有 boot claim。按 `activation-v1` 与 ADR-0058，环境变量、磁盘 effective 文件、symbol 名称或普通重启都不能充当激活依据，因此未伪造 Enhanced 记录；该能力需要上游提供重启/插件启动接缝或维护者调整产品语义。
 - **Linux Desktop 不可认证**：上游 `apps/desktop/scripts/desktop-publish-targets.ts` 与 `desktop-build-paths.mjs` 只支持 `mac-arm64`、`mac-x64`、`win-x64`，官方下载源也没有 Linux 制品；`CT-desktop-linux-rc5` 保持 BLOCKED，需维护者裁定该平台范围或上游增加 Linux 打包。
 - **TUI 源码映射**：`SOURCE_MAPPING_UNVERIFIED` 固定保留；npm 发布证明提交 `55b33aea…` 与 ACC-HOST-017 基线 `cf77b3ee…` 相差 82 个提交，需要维护者发布前 ALIGN，不能由本 Agent 改名。
+- **P5 审计残留边界**：Host 入口、安装、用例与能力调用均使用安装后的 packed 制品；但 Desktop/TUI 的若干平台补充探针仍从 workspace 构建的 `packages/adapters/lib/*` 加载底层平台适配器，而不是从 packed 内部 chunk 解析。它们不构成旧实现回退（缺少模块时 fail-closed），但未直接绑定当前 artifact 字节；后续应改为经由安装制品公开入口或显式 artifact 解析。
 - **未完成的运行证据**：Enhanced 槽位（Web/Desktop/TUI 各平台）、Linux Desktop、Windows Desktop 与 macOS Desktop 的真实 native 结果依赖最终 CI 实际执行；本轮未把任何 BLOCKED/NOT_RUN 记录计为覆盖。
 - **认证门禁状态**：当前 rc.5 profile 仍缺 Enhanced / Linux Desktop / TUI 认证，能力 completeness/consistency 与 formal certification 预期失败；`acceptance:evidence` 仍为非 PASS。`main` 全量 19 目标兼容矩阵与历史归档未改动。
 

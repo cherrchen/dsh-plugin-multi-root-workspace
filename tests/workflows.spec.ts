@@ -240,7 +240,7 @@ describe('CI workflow gates', () => {
     expect(commands).toContain('trap cleanup_s66_scratch EXIT')
     expect(commands).toContain('sudo rmdir -- "$scratch"')
     expect(commands).not.toContain('export TMPDIR="$RUNNER_TEMP"')
-    const check = steps.find((step: { run?: string }) => step.run?.includes('!lane?.certified'))
+    const check = steps.find((step: { run?: string }) => step.run?.includes('native-cli-check.json') && step.run?.includes('verdict.covered === verdict.required'))
     expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')")
     expect(commands).toContain('--windows-guest')
     expect(commands).toContain('args=(--lane lanes --branch-plan)')
@@ -262,7 +262,7 @@ describe('CI workflow gates', () => {
     expect(matrixRun).toContain('trap cleanup_s66_scratch EXIT')
     expect(matrixRun).toContain('--windows-guest')
     expect(check.run).toContain("'CT-cli-' + process.platform + '-rc5'")
-    expect(check.run).toContain('verdict.covered !== verdict.required')
+    expect(check.run).toContain('verdict.covered === verdict.required')
   })
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
