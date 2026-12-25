@@ -13,6 +13,7 @@ const stage = JSON.parse(readFileSync(new URL('../scripts/acceptance/stage-6.jso
 const stagePlan = () => {
   const plan = structuredClone(stage.stagePlan)
   // Reproduce the S6-1 exit with the generated, pre-S6-2 migration map.
+  delete plan.accepted['S6-6']
   delete plan.accepted['S6-5']
   delete plan.accepted['S6-4']
   delete plan.accepted['S6-3']
@@ -33,6 +34,7 @@ const domainDueAssertion = stage.stagePlan.stages['S6-1'].dueAssertions[0]
 const stageExitFixture = ({ completeMappings = true } = {}) => {
   const plan = structuredClone(stage.stagePlan)
   plan.current = 'S6-2'
+  delete plan.accepted['S6-6']
   delete plan.accepted['S6-5']
   delete plan.accepted['S6-4']
   delete plan.accepted['S6-3']
@@ -198,10 +200,10 @@ test('entry migration keeps 1218 historical mappings and stage-level due stages'
   assert.equal(migration.mappings.filter(row => row.status === 'pending' && row.dueStage === 'S6-5').length, 0)
   const s66 = migration.additions.filter(row => row.dueStage === 'S6-6')
   assert.equal(s66.length, 1)
-  assert.ok(s66.every(row => row.status === 'migrated' && row.migrationCommit === null && row.targetEntry === 'packages/distribution/src/internal/certification.ts' && row.targetTestPath === 'tests/engineering/certification.spec.ts' && row.targetTestNames.length === 3))
+  assert.ok(s66.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-6'] && row.targetEntry === 'packages/distribution/src/internal/certification.ts' && row.targetTestPath === 'tests/engineering/certification.spec.ts' && row.targetTestNames.length === 3))
   const s66Mappings = migration.mappings.filter(row => row.dueStage === 'S6-6')
   assert.equal(s66Mappings.length, 41)
-  assert.ok(s66Mappings.every(row => row.status === 'migrated' && row.migrationCommit === null))
+  assert.ok(s66Mappings.every(row => row.status === 'migrated' && row.migrationCommit === stage.stagePlan.accepted['S6-6']))
   assert.equal(migration.mappings.filter(row => row.status === 'pending').length, 0)
 })
 
@@ -364,7 +366,8 @@ test('checkDueContracts requires exactly one passed report result per due assert
     'tests/contracts/features-remote.spec.ts',
     'tests/contracts/features-review.spec.ts',
     'tests/contracts/features-worktrees.spec.ts',
-  ], {})
+  ], { stage: 'S6-5' })
+  checkReport('S6-6', ['tests/engineering/certification.spec.ts'], {})
 })
 
 test('due-stage corrections route S6-2 responsibility edges and keep 1218 mappings', () => {
@@ -558,7 +561,7 @@ test('explicit stage exit rejects wrong, future and unknown stages', () => {
   const current = stage.stagePlan.current
   const currentRank = STAGE_ORDER.indexOf(current)
   const accepted = Object.keys(stage.stagePlan.accepted).sort((left, right) => STAGE_ORDER.indexOf(left) - STAGE_ORDER.indexOf(right))
-  const latestAccepted = accepted.at(-1)
+  const latestAccepted = accepted.filter(id => id !== current).at(-1)
   if (latestAccepted && latestAccepted !== current) {
     const wrong = runStageExit(process.cwd(), { stage: latestAccepted })
     assert.equal(wrong.status, 'FAIL')
@@ -592,7 +595,7 @@ test('daily migration gate stays on the latest accepted stage and never claims c
   assert.ok(cli.stdout.includes('mode=daily-regression'))
   assert.ok(cli.stdout.includes('current=' + current))
   assert.ok(cli.stdout.includes('candidate-stage-exit=NOT_RUN'))
-  assert.ok(!cli.stdout.includes('stage=' + current))
+  assert.equal(cli.stdout.includes('stage=' + current), expectedDaily === current)
   const rejected = spawnSync(process.execPath, [migrationScript, '--stage', 'S6-2'], { cwd: process.cwd(), encoding: 'utf8' })
   assert.equal(rejected.status, 1)
   assert.match(rejected.stderr, /acceptance:stage-exit/)
@@ -742,4 +745,17 @@ test('S6-5 stage exit report requires 175 mappings, real runtime obligations and
     mutate(bad)
     assert.ok(validateStageExitReport(bad, { platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux' }).errors.length > 0, JSON.stringify(mutate))
   }
+})
+
+test('only the terminal stage can remain current after acceptance and every terminal migration stays pinned', () => {
+  const plan = structuredClone(stage.stagePlan)
+  const migration = migrationFile()
+  plan.current = 'S6-5'
+  delete plan.accepted['S6-6']
+  assert.ok(validateStageExit({ migration, stagePlan: plan }).errors.some(message => message.includes('S6-5 must precede current')))
+  for (const rows of [migration.mappings, migration.additions]) {
+    rows.find(row => row.dueStage === 'S6-6').migrationCommit = null
+  }
+  const result = validateStageExit({ migration, stagePlan: stage.stagePlan })
+  assert.equal(result.errors.filter(message => message.includes('terminal migration must be pinned')).length, 2)
 })

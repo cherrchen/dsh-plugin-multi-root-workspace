@@ -4,7 +4,7 @@ id: index-docs-plans
 type: index
 status: current
 lang: zh
-date: 2026-12-20
+date: 2026-12-25
 ---
 
 # 开发计划（Plans）
@@ -19,7 +19,7 @@ date: 2026-12-20
 
 ## 文档索引
 
-[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。Stage 6 进行中，S6-0 至 S6-5 已关闭。见 [S6-5 关闭报告](../reports/2026-12-21-stage-6-features-remote-closure.md)。S6-6 已授权开发，见 [S6-6 制品与认证实施计划](./active/2026-12-21-stage-6-distribution-certification-plan.md)。
+[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。S6-0 至 S6-6 已关闭，Stage 6 独立产品验收登记仍为 NOT_RUN。见 [S6-6 关闭复核](../reports/2026-12-25-stage-6-distribution-certification-closure.md)。
 
 - [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -32,7 +32,6 @@ date: 2026-12-20
 
 active：
 
-- [S6-6 制品与认证实施计划](./active/2026-12-21-stage-6-distribution-certification-plan.md)
 
 - [开发路径文档：Multi-root Workspace（历史进度总账）](./active/2026-09-12-multi-root-workspace.md)
 - [多 Host 共享 Registry：完整实施与后续演进](./active/2026-10-30-shared-registry-authority.md)
@@ -68,6 +67,7 @@ completed：
 - [Stage 6 S6-2 Authority 与存储实施计划](./completed/2026-12-16-stage-6-authority-storage-plan.md)
 - [S6-3 执行适配实施计划](./completed/2026-12-19-stage-6-execution-adapter-plan.md)
 - [S6-4 生命周期与装配实施计划](./completed/2026-12-19-stage-6-lifecycle-plan.md)
+- [S6-6 制品与认证实施计划](./completed/2026-12-21-stage-6-distribution-certification-plan.md)
 - [S6-5 业务与远端实施计划](./completed/2026-12-20-stage-6-features-remote-plan.md)
 - [Rebaseline 收尾与 Legacy 清理（阶段 4.5）](./completed/2026-12-08-rebaseline-closure-and-legacy-cleanup.md)
 - [AGENTS.md 精简与 ADR Schema 治理收口](./completed/2026-12-08-agents-adr-governance-consolidation.md)

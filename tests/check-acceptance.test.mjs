@@ -181,8 +181,10 @@ test('Stage 6 enforces stage plan, stage exit and migration additions', () => {
     'S6-3': '0c023a574e4e3e8dcf0fb139e53a14b193ac1572',
     'S6-4': '9b7818727ce50b56c65dae78eb882889725c87e8',
     'S6-5': '6e9312d94b1e544afd364a3f5be9c5fe948e76cf',
+    'S6-6': '3106e51af72ade97fe92b66d70d39627fcd36181',
   })
   const plan = structuredClone(stage.stagePlan)
+  delete plan.accepted['S6-6']
   delete plan.accepted['S6-5']
   delete plan.accepted['S6-4']
   delete plan.accepted['S6-3']

@@ -68,7 +68,7 @@ Host panel feature request (feature, endpoint, sessionId, body)
 
 - 会话替换、Host 销毁、Provider 撤换、Registry 撤权/换根、远端 grant 撤权/租约变化、OPS 代次变化或异步等待期间 incarnation 变化时，迟到结果丢弃或资源过期；拒绝路径不产生文件、网络或工具副作用。本地原子/无覆盖写入在取消或错误后关闭句柄并清理临时/部分文件。Worktree 与 Review 的迟到回调在交付前复核当前 scope；Remote 授权列表/撤销与 Windows 选择确认均要求活 origin 准入。
 - 所有外部错误映射到固定词表，不泄漏原始 SSH stderr、凭据、路径凭据或内部诊断；错误分类区分权限/撤销终止类与连接/超时/取消等非终止类。
-- Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 本地阶段退出结果与正式验收分开记录，保持 `certification: false`；S6-6 的 41 条后续映射继续 pending。
+- Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 本地阶段退出结果与正式验收分开记录，保持 `certification: false`；后续映射见 [S6-6 关闭复核](../reports/2026-12-25-stage-6-distribution-certification-closure.md)。
 
 ## 兼容性与限制
 

@@ -13,7 +13,7 @@ result: pass-with-limitations
 
 ## 范围与结论
 
-[候选 CI](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/51635291883) 16/16 个作业成功，含最终 gate。重构分支的 `dsh-0.2.2-rc.5` 正式认证通过，11/11 目标、215/215 槽位。按维护者要求，[计划](../plans/active/2026-12-21-stage-6-distribution-certification-plan.md)保留 pending，等待本人复审。
+[候选 CI](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/51635291883) 16/16 个作业成功，含最终 gate。重构分支的 `dsh-0.2.2-rc.5` 正式认证通过，11/11 目标、215/215 槽位。按维护者要求，[计划](../plans/completed/2026-12-21-stage-6-distribution-certification-plan.md)保留 pending，等待本人复审。
 
 ## 验证环境
 

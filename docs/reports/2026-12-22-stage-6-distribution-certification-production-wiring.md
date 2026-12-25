@@ -15,7 +15,7 @@ result: blocked
 
 本轮在分支 `feat/refactor-distribution-certification`、基线 `f7e1e99e90062709c82f233a5e5871cb3e879d36` 的未提交工作树上推进 S6-6A（生产入口切换与组合根）和 S6-6D（41 条到期迁移复核）：新增 `src/production/` 根包适配层与共享运行时，补齐 14 条此前部分接线的 package seam 与行为等价测试，逐条复核 13 个历史来源路径的 41 条迁移映射。
 
-**阶段结论仍为 BLOCKED。** S6-6A 仍为部分完成（非迁移根入口尚待替换）；S6-6D 的 41 条映射生产 seam 与行为断言本轮收口（41/41 已具备真实生产路径与专项正/负向测试，0 条未接线）；S6-6 其余工作包状态见[实施计划](../plans/active/2026-12-21-stage-6-distribution-certification-plan.md)。本轮未提交、未推送、未合并、未打 Tag、未发布，未将 S6-6 写入 `accepted`，也未修改冻结目标、已接受 ADR、验收分母、`migrationCommit`、上游 deepseek-harness、公开 exports、默认关闭状态、存储格式或兼容范围。
+**阶段结论仍为 BLOCKED。** S6-6A 仍为部分完成（非迁移根入口尚待替换）；S6-6D 的 41 条映射生产 seam 与行为断言本轮收口（41/41 已具备真实生产路径与专项正/负向测试，0 条未接线）；S6-6 其余工作包状态见[实施计划](../plans/completed/2026-12-21-stage-6-distribution-certification-plan.md)。本轮未提交、未推送、未合并、未打 Tag、未发布，未将 S6-6 写入 `accepted`，也未修改冻结目标、已接受 ADR、验收分母、`migrationCommit`、上游 deepseek-harness、公开 exports、默认关闭状态、存储格式或兼容范围。
 
 ## 验证环境
 

@@ -509,7 +509,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": "creates workspace keys preserving bytes and rejects bad spellings",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -589,7 +589,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": "keeps independent grants for the same physical root across two WorkspaceKeys (VOR-04)",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -637,7 +637,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": "validates session origins and keeps effectiveCwd separate from the key",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -781,7 +781,7 @@
       "targetTestPath": "tests/integration/profile-identity.spec.ts",
       "targetTestName": "consumes confirmed fork and rebind plans in the receiving Store transaction",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -829,7 +829,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": "keeps independent grants for the same physical root across workspaces and stores",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -1021,7 +1021,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": "decodes exactly one grant field and ignores a separate access property",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -1101,7 +1101,7 @@
       "targetTestPath": "tests/integration/authority-owner.spec.ts",
       "targetTestName": "refreshes classification without writing the database or advancing the revision",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -1373,7 +1373,7 @@
       "targetTestPath": "tests/integration/lifecycle-composition.integration.spec.ts",
       "targetTestName": "refreshes without writing and keeps the session origin distinct from effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -2685,7 +2685,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": "withholds protected-path before primary-overlap while retaining the recorded boundary",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -2973,7 +2973,7 @@
       "targetTestPath": "tests/contracts/domain.spec.ts",
       "targetTestName": "withholds pending anchors and never follows a redirected membership",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -3037,7 +3037,7 @@
       "targetTestPath": "tests/integration/physical-identity.spec.ts",
       "targetTestName": "pins a real APFS directory with canonical path, volume UUID, FileID and capability evidence",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -3069,7 +3069,7 @@
       "targetTestPath": "tests/integration/physical-identity.spec.ts",
       "targetTestName": "pins ext4 export handles and detects directory replacement",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -3101,7 +3101,7 @@
       "targetTestPath": "tests/integration/windows-authority.spec.ts",
       "targetTestName": "binds NTFS volume, full FileIdInfo and USN evidence and detects replacement",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -3133,7 +3133,7 @@
       "targetTestPath": "tests/integration/physical-identity.spec.ts",
       "targetTestName": "reports changed evidence after rename, replacement and symlink retargeting",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -3197,7 +3197,7 @@
       "targetTestPath": "tests/integration/physical-identity.spec.ts",
       "targetTestName": "reports root-missing after deletion and missing from a held descriptor",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -5101,7 +5101,7 @@
       "targetTestPath": "tests/integration/execution-runtime.integration.spec.ts",
       "targetTestName": "installs and restores public process entry points without bypassing admission",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -5165,7 +5165,7 @@
       "targetTestPath": "tests/integration/execution-runtime.integration.spec.ts",
       "targetTestName": "agent PTY launch is admitted once and subsequent input stays bound to its session owner",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -8093,7 +8093,7 @@
       "targetTestPath": "tests/integration/features-context.integration.spec.ts",
       "targetTestName": "ACC-CTX-003 delivers top-level AGENTS.md then CLAUDE.md as user instructions messages before the first step, never in topology",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -8157,7 +8157,7 @@
       "targetTestPath": "tests/integration/features-context.integration.spec.ts",
       "targetTestName": "ACC-CTX-004 successful read/write/edit touch parent and ancestor chains while failed and non-whitelisted calls do not trigger discovery",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -8845,7 +8845,7 @@
       "targetTestPath": "tests/contracts/features-files.spec.ts",
       "targetTestName": "ACC-FILES-001 keys node identity by root reference, validated relative path, pane/tab, session and authorization incarnation",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -9581,7 +9581,7 @@
       "targetTestPath": "tests/integration/features-files.integration.spec.ts",
       "targetTestName": "ACC-FILES-013 reports capability-missing for absent viewer, local/remote ports and menu seats instead of fabricating controls",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -9869,7 +9869,7 @@
       "targetTestPath": "tests/contracts/features-remote.spec.ts",
       "targetTestName": "uses exact SSH allowlist membership and the allowlist is a suffix of the DSH list",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -10781,7 +10781,7 @@
       "targetTestPath": "tests/contracts/features-remote.spec.ts",
       "targetTestName": "fails closed without altering the local support verdict when SSH is absent",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -11949,7 +11949,7 @@
       "targetTestPath": "tests/contracts/features-worktrees.spec.ts",
       "targetTestName": "defaults off: missing settings, false and non-true values cause zero discovery, prompts, watchers or sidecar writes",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -12781,7 +12781,7 @@
       "targetTestPath": "tests/contracts/features-review.spec.ts",
       "targetTestName": "defaults off and never creates a settings entry without the Settings service",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -12845,7 +12845,7 @@
       "targetTestPath": "tests/contracts/features-review.spec.ts",
       "targetTestName": "matches the root contract literals, partitions releases and stays a subset of ordinary support",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13069,7 +13069,7 @@
       "targetTestPath": "tests/integration/features-review.integration.spec.ts",
       "targetTestName": "restores the official owner only when the bundle stays selected and original config allows it",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13149,7 +13149,7 @@
       "targetTestPath": "tests/integration/features-review.integration.spec.ts",
       "targetTestName": "refreshes the Registry with session.header.cwd while keeping a moved effective cwd",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13277,7 +13277,7 @@
       "targetTestPath": "tests/integration/features-review.integration.spec.ts",
       "targetTestName": "supports the enable -> build context -> review -> close -> official restore sequence",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13373,7 +13373,7 @@
       "targetTestPath": "tests/contracts/features-review.spec.ts",
       "targetTestName": "maps every contract release to exactly one baseline and reproduces the root helpers",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13453,7 +13453,7 @@
       "targetTestPath": "tests/contracts/features-ops.spec.ts",
       "targetTestName": "accepts only modern DSH 0.2.* releases",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13613,7 +13613,7 @@
       "targetTestPath": "tests/contracts/features-ops.spec.ts",
       "targetTestName": "denies WW/RO calls with any deny boundary before the OPS body",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13805,7 +13805,7 @@
       "targetTestPath": "tests/contracts/features-ops.spec.ts",
       "targetTestName": "retains entered-call protection through disable and rejects new calls after close",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13885,7 +13885,7 @@
       "targetTestPath": "tests/integration/features-ops.integration.spec.ts",
       "targetTestName": "observes real file activity without mutating the result or leaking file content in warnings",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -13981,7 +13981,7 @@
       "targetTestPath": "tests/contracts/features-ops.spec.ts",
       "targetTestName": "discloses the experimental subset, off-risk and delayed capabilities without forbidden claims",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -14029,7 +14029,7 @@
       "targetTestPath": "tests/integration/features-ops.integration.spec.ts",
       "targetTestName": "handles off/on/off over a real read-only root while preserving setting publication and native independence",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -14109,7 +14109,7 @@
       "targetTestPath": "tests/contracts/features-ops.spec.ts",
       "targetTestName": "publishes an editable Settings field only for 0.2.* with a live modern service",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -14173,7 +14173,7 @@
       "targetTestPath": "tests/contracts/lifecycle-hosts.spec.ts",
       "targetTestName": "exposes experimental feature switches default-off with shared validation and CAS updates",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -14317,7 +14317,7 @@
       "targetTestPath": "tests/contracts/features-ops.spec.ts",
       "targetTestName": "returns allow without adaptation when off and leaves native fences untouched",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -16333,7 +16333,7 @@
       "targetTestPath": "tests/integration/execution-fs.integration.spec.ts",
       "targetTestName": "rejects denied roots, redirected parents and symlink escapes before writes",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -17581,7 +17581,7 @@
       "targetTestPath": "tests/production-remote-ssh.spec.ts",
       "targetTestName": "reports absent SSH packages without altering the local verdict",
       "testNameStatus": "resolved",
-      "migrationCommit": null,
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181",
       "status": "migrated",
       "dueStage": "S6-6",
       "relation": "identity"
@@ -20640,7 +20640,7 @@
       ],
       "status": "migrated",
       "dueStage": "S6-6",
-      "migrationCommit": null
+      "migrationCommit": "3106e51af72ade97fe92b66d70d39627fcd36181"
     }
   ]
 }

@@ -687,7 +687,20 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
   else for (const [id, commit] of Object.entries(accepted)) {
     if (stageRank(id) === -1) issue('stage plan accepted stage ' + id + ' is not in order')
     if (typeof commit !== 'string' || !SHA.test(commit)) issue('stage plan accepted stage ' + id + ' requires a full lowercase commit SHA')
-    if (stageRank(current) !== -1 && stageRank(id) !== -1 && stageRank(id) >= stageRank(current)) issue('stage plan accepted stage ' + id + ' must precede current stage ' + current)
+    // The terminal stage stays current for explicit reruns after acceptance.
+    if (id === current && id === STAGE_ORDER.at(-1)) {
+      for (const prior of STAGE_ORDER.slice(0, -1)) {
+        if (!Object.hasOwn(accepted, prior)) issue('terminal acceptance requires accepted prerequisite ' + prior)
+      }
+      for (const rows of [map?.mappings, map?.additions]) {
+        if (!Array.isArray(rows)) continue
+        for (const row of rows) {
+          if (row?.dueStage === id && (row.status !== 'migrated' || row.migrationCommit !== commit)) {
+            issue('terminal migration must be pinned to accepted stage ' + id)
+          }
+        }
+      }
+    } else if (stageRank(current) !== -1 && stageRank(id) !== -1 && stageRank(id) >= stageRank(current)) issue('stage plan accepted stage ' + id + ' must precede current stage ' + current)
   }
   const latestAccepted = latestAcceptedStage(plan)
   const targetStage = stageExitTarget(plan, stage)
@@ -726,17 +739,23 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
       }
     }
   }
-  const declaredStageGate = stageRank(targetStage) >= stageRank(RUNTIME_OBLIGATION_STAGE)
-  if (declaredStageGate && (!object(targetPlan) || targetPlan.requiredEntries === undefined)) issue('stage ' + targetStage + ' must declare non-empty requiredEntries')
-  if (object(targetPlan) && targetPlan.requiredEntries !== undefined) {
-    if (!Array.isArray(targetPlan.requiredEntries) || (declaredStageGate && targetPlan.requiredEntries.length === 0)) issue('stage ' + targetStage + ' requiredEntries must be a ' + (declaredStageGate ? 'non-empty ' : '') + 'array of [entry, test] pairs')
-    else for (const pair of targetPlan.requiredEntries) {
-      if (!Array.isArray(pair) || pair.length !== 2 || !text(pair[0]) || !text(pair[1])) {
-        issue('stage ' + targetStage + ' requiredEntries must be [entry, test] pairs')
-        continue
+  const requiredStages = targetStage === STAGE_ORDER.at(-1) && latestAccepted === targetStage
+    ? STAGE_ORDER.slice(1)
+    : [targetStage]
+  for (const requiredStage of requiredStages) {
+    const requiredPlan = stages?.[requiredStage]
+    const declaredStageGate = stageRank(requiredStage) >= stageRank(RUNTIME_OBLIGATION_STAGE)
+    if (declaredStageGate && (!object(requiredPlan) || requiredPlan.requiredEntries === undefined)) issue('stage ' + requiredStage + ' must declare non-empty requiredEntries')
+    if (object(requiredPlan) && requiredPlan.requiredEntries !== undefined) {
+      if (!Array.isArray(requiredPlan.requiredEntries) || (declaredStageGate && requiredPlan.requiredEntries.length === 0)) issue('stage ' + requiredStage + ' requiredEntries must be a ' + (declaredStageGate ? 'non-empty ' : '') + 'array of [entry, test] pairs')
+      else for (const pair of requiredPlan.requiredEntries) {
+        if (!Array.isArray(pair) || pair.length !== 2 || !text(pair[0]) || !text(pair[1])) {
+          issue('stage ' + requiredStage + ' requiredEntries must be [entry, test] pairs')
+          continue
+        }
+        if (!existsSync(join(root, pair[0]))) issue('stage ' + requiredStage + ' required entry missing: ' + pair[0])
+        if (!existsSync(join(root, pair[1]))) issue('stage ' + requiredStage + ' required test missing: ' + pair[1])
       }
-      if (!existsSync(join(root, pair[0]))) issue('stage ' + targetStage + ' required entry missing: ' + pair[0])
-      if (!existsSync(join(root, pair[1]))) issue('stage ' + targetStage + ' required test missing: ' + pair[1])
     }
   }
   const trees = new Map()

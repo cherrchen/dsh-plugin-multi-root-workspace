@@ -2,17 +2,18 @@
 schema: 1
 id: plan-2026-12-21-stage-6-distribution-certification-plan
 type: plan
-status: active
+status: completed
 lang: zh
 date: 2026-12-21
-acceptance: pending
+acceptance: accepted
+closure_report: report-2026-12-25-stage-6-distribution-certification-closure
 ---
 
 # S6-6 制品与认证实施计划
 
 ## 目标与范围
 
-在已验收的 S6-0 至 S6-5 基础上完成 Stage 6 冻结设计的“制品与认证”责任：VOR-08 Web/Desktop 独立真实运行，VOR-09 TUI 真实交互与清理，VOR-10 TUI 精确 npm 制品身份与源码映射，VOR-13 双完整制品与全量回归，VOR-19 生产/测试隔离和 packed 安全，VOR-25 能力注册表及六关认证。开发分支 `feat/refactor-distribution-certification`，起点 `develop@fa4e3de0fe761a7aca2429c01018d4c50288e391`。总目标与冻结输入见 [Stage 6 实施计划](./2026-12-14-stage-6-implementation-plan.md)、[Stage 5E 运行义务](./2026-12-12-stage-5e-obligations.md)、15 份冻结目标与 [Stage 6 工程基础](../../reference/stage-6-engineering-foundation.md)。
+在已验收的 S6-0 至 S6-5 基础上完成 Stage 6 冻结设计的“制品与认证”责任：VOR-08 Web/Desktop 独立真实运行，VOR-09 TUI 真实交互与清理，VOR-10 TUI 精确 npm 制品身份与源码映射，VOR-13 双完整制品与全量回归，VOR-19 生产/测试隔离和 packed 安全，VOR-25 能力注册表及六关认证。开发分支 `feat/refactor-distribution-certification`，起点 `develop@fa4e3de0fe761a7aca2429c01018d4c50288e391`。总目标与冻结输入见 [Stage 6 实施计划](../active/2026-12-14-stage-6-implementation-plan.md)、[Stage 5E 运行义务](../active/2026-12-12-stage-5e-obligations.md)、15 份冻结目标与 [Stage 6 工程基础](../../reference/stage-6-engineering-foundation.md)。
 
 本阶段交付两个完整可消费 npm 制品 `@dsh-electron/dsh-plugin-multi-root-workspace` 与 `dsh-plugin-multi-root-workspace`、真实生产入口接线、41 条到期迁移、能力注册表生成与六关、正式认证执行器/证据归档、packed 正负测试、升级/回滚检查、S6-6 三平台 CI 阶段退出工作流及自审报告。本阶段授权不包括修改上游 deepseek-harness、改写冻结目标/已接受 ADR/冻结分母、改变公开合同、默认值或兼容范围，不包括合并 develop/main、写入 accepted、发布 npm/Tag/Release；Desktop/TUI 缺失的真实制品或宿主必须保留 `UNVERIFIED`/`NOT_RUN`，不得用替代品认证。
 
@@ -82,4 +83,4 @@ S6-6-PRE 已完成并直接进入正式开发；S6-6A/D 已接入生产适配层
 
 2026-12-24 进展：引入 `scripts/acceptance/certification-profiles.json` 与 `scripts/lib/certification-profile.mjs`，重构分支正式认证范围收敛为 `dsh-0.2.2-rc.5` profile 的 11 个目标/215 个槽位（Linux Desktop 因上游无官方制品从该 profile 排除，保留在 `full` 19/559 供 main 与历史审计）；Web/CLI 共用真实 OpenSSH/SFTP/WSL Bridge 夹具，Windows TUI 的 ACC-PLAT-007/ACC-HOST-021 改为真实命名管道/受限 token/语言诊断探测；每个真实 Host 运行输出六个强制能力检查，`capability-surfaces.json` 的 docs/UI 强制能力声明为 SUPPORTED；TUI 默认 `SOURCE_MAPPING_UNVERIFIED`，CI 通过 `scripts/ci/verify-tui-provenance.mjs` 验证精确 tarball 的 npm SLSA provenance 后才记录 `verified`；`s66` 作业在重构分支 dispatch 同时收集三平台 CLI 与 Web/Desktop/TUI native/Enhanced 证据（含 macOS/Windows 官方 Desktop rc.5 制品 provisioning），并拒绝 stale 双制品；`gate` 合并三平台封存记录重算能力六关与 aggregate formal certification，重构 profile 要求全部认证。仍为 BLOCKED 的原因与源码依据见[收敛报告](../../reports/2026-12-24-stage-6-distribution-certification-rc5-convergence.md)。阶段尚未满足退出条件，停留在 `feat/refactor-distribution-certification`，等待在干净候选提交上取得真实 Host/平台证据并封存记录、重新生成能力注册表使六关通过、运行正式门禁与同提交三平台 CI、接受维护者独立复审；保留的兼容适配器边界不降低真实认证要求。不合并 `develop`/`main`，不将 S6-6 写入 accepted，不发布、不打 Tag。
 
-2026-12-25 进展：候选 `3106e51a` 的三平台 CI 和 rc.5 联合正式认证通过，详见[复验报告](../../reports/2026-12-25-stage-6-distribution-certification-recheck.md)。按维护者要求保留 pending，等待本人复审。
+2026-12-25 进展：候选 `3106e51a` 的三平台 CI 和 rc.5 联合正式认证通过，详见[复验报告](../../reports/2026-12-25-stage-6-distribution-certification-recheck.md)。复审后接受该候选并关闭本阶段，见[关闭复核](../../reports/2026-12-25-stage-6-distribution-certification-closure.md)。以上各轮阻塞与授权范围均为当时记录。

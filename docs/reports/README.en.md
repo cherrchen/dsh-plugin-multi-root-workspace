@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-25
-source_sha256: 93b8994d0c6c5cfc2e3a3374c00ddbcd834de8bea48290cda486dcb04a19330f
+source_sha256: 4064e7482e6e30308051b6497cafdfeefc034f0ddbde0e3153cccf9bbe9b89b5
 ---
 
 # Reports
@@ -18,7 +18,8 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
-- [S6-6 cross-platform certification recheck (pending maintainer review)](./2026-12-25-stage-6-distribution-certification-recheck.md)
+- [S6-6 distribution and certification closure](./2026-12-25-stage-6-distribution-certification-closure.md)
+- [S6-6 cross-platform certification recheck](./2026-12-25-stage-6-distribution-certification-recheck.md)
 - [S6-6 first same-commit CI remediation report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-ci-remediation.md)
 - [S6-6A remaining production-entry migration and compatibility-boundary convergence report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-production-entry-convergence.md)
 - [S6-6 final candidate independent audit report for distribution and certification (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-final-audit.md)
