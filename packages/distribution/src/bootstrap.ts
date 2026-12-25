@@ -269,7 +269,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   }
   const legacy = installation?.legacy
   const verified = () => {
-    try { return installation?.verify() === true } catch { return false }
+    try { return installation?.verify() === true && (!mediumGuard || mediumGuard.current() === true) } catch { return false }
   }
   let published: IdentityBinding | undefined
   const invalidate = async (): Promise<Result<never>> => {

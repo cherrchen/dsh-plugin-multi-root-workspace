@@ -416,6 +416,28 @@ describe('Store transaction fault boundaries', () => {
       expect(store.quarantined).toBe(true)
     })
 
+  it.each(['changed', 'unavailable'])('rolls back an in-flight mutation when the old medium is %s', async reason => {
+    let current = true
+    const store = take(await fixture.open({ mediumCurrent: () => {
+      if (!current && reason === 'unavailable') throw new Error('medium detached')
+      return current
+    } }))
+    opened.push(store)
+    const lease = fixture.createLease()
+    const { gen } = take(await store.recover(lease, fixture.budget()))
+    const before = take(store.info(lease))
+    const result = await store.mutate(lease, gen, tx => {
+      tx.setBindingEpoch(asU64('2'))
+      current = false
+      return ok(true)
+    }, fixture.budget())
+    denied(result, 'legacy-writer-not-isolated')
+    denied(store.info(lease), 'legacy-writer-not-isolated')
+    current = true
+    expect(take(store.info(lease))).toEqual(before)
+    expect(take(store.commitsForGen(lease))).toEqual([])
+  })
+
   it('rolls back a real SQLite mutation if its lease is lost inside the write callback', async () => {
     const { store, lease, gen } = await live()
     const before = take(store.info(lease))

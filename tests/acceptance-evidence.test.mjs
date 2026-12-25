@@ -642,6 +642,10 @@ test('product review rejects mixed identities, self review, unobserved denials a
     }
   }
   assert.equal(verify([slot]), true)
+  const reviewed = [{ caseId: item.id, runId: run.runId, status: 'PARTIAL' },
+    { caseId: item.id, runId: randomUUID(), status: 'PARTIAL' }]
+  assert.equal(verifyCombinations(item, { status: 'PASS', level: item.evidence.level, combinations: [slot] },
+    [run], reviewed, validAxes), false)
   for (const combinations of [[], [slot, slot],
     [slot, { kind: 'excluded', basis: 'conflicting', targetId: slot.targetId, axes: slot.axes }],
     [slot, { kind: 'optional', basis: 'missing axes', targetId: slot.targetId, axes: {} }],
@@ -730,4 +734,68 @@ test('product artifact provenance rejects absent, dirty and mismatched sources b
   writeFileSync(join(dir, 'build.json'), JSON.stringify({ key: '../other' }))
   await assert.rejects(check(), /invalid build key/)
   assert.equal((await verifyProductArtifacts(root, { ...candidate, dirty: true }, graph)).status, 'NOT_RUN')
+})
+
+test('rejects padded self-review, reserved fields and invalid review timestamps', t => {
+  const root = rootWith(t)
+  for (const reviewer of ['self', 'FIXTURE', ' tests/registry.test.mjs ']) {
+    assert.throws(() => record(root, { review: { status: 'accepted', reviewer, time: '2026-12-14T00:01:00Z' } }), /independent reviewer/)
+  }
+  assert.throws(() => record(root, { __root: null }), /__root/)
+  assert.throws(() => record(root, { review: { status: 'accepted', reviewer: 'independent', time: 'unknown' } }), /independent reviewer/)
+})
+
+test('only intact prior records support retries and each reopen rechecks the specification', t => {
+  const root = rootWith(t)
+  const prior = record(root, { review: { status: 'rejected' } })
+  record(root, { retryOf: prior.runId })
+  assert.equal(checkEvidence({ root }).summary.accepted, 1)
+  const file = join(root, '.engineering/acceptance/runs', prior.runId + '-run.json')
+  writeFileSync(file, JSON.stringify({ ...prior, __root: 'injected' }))
+  const result = checkEvidence({ root })
+  assert.equal(result.summary.accepted, 0)
+  assert.match(result.errors[0].message, /immutable run file differ/)
+  assert.match(result.errors[1].message, /existing retained run/)
+  writeFileSync(file, JSON.stringify(prior))
+  const model = join(root, 'scripts/acceptance/model.json')
+  writeFileSync(model, readFileSync(model, 'utf8') + '\n')
+  const reopened = checkEvidence({ root })
+  assert.equal(reopened.summary.accepted, 0)
+  assert.match(reopened.errors[0].message, /current acceptance specification/)
+})
+
+test('review attachments pin a single gate and exclude execution identities across combinations', async t => {
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const run = record(root)
+  const candidate = { commit: run.testedCommit, tree: run.runtime.testedTree, dirty: false }
+  const file = join(root, 'review.json')
+  const hash = value => createHash('sha256').update(value).digest('hex')
+  mkdirSync(join(root, 'blobs'))
+  const blob = value => {
+    const body = JSON.stringify(value)
+    writeFileSync(join(root, 'blobs', hash(body)), body)
+    return hash(body)
+  }
+  const gate = { name: 'gate', conclusion: 'success' }
+  const ci = { databaseId: 123, headSha: candidate.commit, workflowName: 'CI', conclusion: 'success', jobs: [gate] }
+  const review = {
+    schema: 1, candidate, historySha256: hash(JSON.stringify([run])), waivers: [], openIssues: [],
+    reviews: Object.fromEntries(['architecture', 'security', 'hosts', 'evidence'].map(domain => [domain,
+      { status: 'PASS', reviewer: 'review-' + domain, reportSha256: blob({ domain }) }])),
+    ci: { commit: candidate.commit, tree: candidate.tree, gate: 'success', runId: '123', evidenceSha256: blob(ci) },
+  }
+  const verify = (changes = {}) => {
+    const body = JSON.stringify({ ...review, ...changes })
+    writeFileSync(file, body)
+    return readReview(file, hash(body), candidate, [run])
+  }
+  assert.deepEqual(verify(), review)
+  for (const jobs of [[], [gate, { ...gate, conclusion: 'failure' }]]) {
+    assert.throws(() => verify({ ci: { ...review.ci, evidenceSha256: blob({ ...ci, jobs }) } }), /gate receipt/)
+  }
+  assert.throws(() => verify({ cases: { other: { combinations: [{ executor: run.review.reviewer }] } } }), /executor cannot/)
+  assert.throws(() => verify({ reviews: { ...review.reviews, hosts: { ...review.reviews.hosts, reviewer: 'self' } } }), /independent review/)
+  writeFileSync(join(root, 'blobs', review.reviews.hosts.reportSha256), 'replaced')
+  assert.throws(() => verify(), /attachment mismatch/)
 })

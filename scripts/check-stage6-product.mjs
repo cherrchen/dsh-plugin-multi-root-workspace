@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadRegistry, validateAcceptance, validateStage6 } from './check-acceptance.mjs'
-import { checkEvidence, decisionAxesValidator, readBounded, readEvidenceRegistry, sha256 } from './lib/acceptance-evidence.mjs'
+import { decisionAxesValidator, readBounded, verifiedEvidenceRuns, sha256 } from './lib/acceptance-evidence.mjs'
 import { expandMatrix } from './lib/acceptance-matrix.mjs'
 import { checkCertificationRegistry } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
@@ -78,6 +78,9 @@ export function readReview(file, digest, candidate, runs) {
   for (const item of Object.values(review.cases ?? {})) {
     for (const slot of item.combinations ?? []) if (slot.executor) executors.add(slot.executor)
   }
+  for (const run of runs) {
+    if (run.review.status === 'accepted' && executors.has(run.review.reviewer)) throw new Error('executor cannot review evidence')
+  }
   const checked = new Set()
   const dir = join(dirname(file), 'blobs')
   function verifyBlob(hash) {
@@ -103,7 +106,7 @@ export function readReview(file, digest, candidate, runs) {
     const receipt = review.reviews?.[domain]
     verifyBlob(receipt?.reportSha256)
     if (receipt?.status !== 'PASS' || typeof receipt.reviewer !== 'string' || !receipt.reviewer.trim()
-      || receipt.reviewer !== receipt.reviewer.trim() || executors.has(receipt.reviewer) || !/^[a-f0-9]{64}$/u.test(receipt.reportSha256)) throw new Error('missing independent review: ' + domain)
+      || receipt.reviewer !== receipt.reviewer.trim() || executors.has(receipt.reviewer) || ['fixture', 'self'].includes(receipt.reviewer.toLowerCase()) || !/^[a-f0-9]{64}$/u.test(receipt.reportSha256)) throw new Error('missing independent review: ' + domain)
   }
   if (review.ci?.commit !== candidate.commit || review.ci?.tree !== candidate.tree ||
     review.ci?.gate !== 'success' || !/^[1-9][0-9]+$/u.test(review.ci?.runId)) throw new Error('invalid same-commit gate')
@@ -111,7 +114,8 @@ export function readReview(file, digest, candidate, runs) {
   const ci = JSON.parse(readBounded(join(dir, review.ci.evidenceSha256)))
   if (String(ci.databaseId) !== String(review.ci.runId) || ci.headSha !== candidate.commit ||
       ci.workflowName !== 'CI' || ci.conclusion !== 'success' ||
-      !ci.jobs?.some(job => job.name === 'gate' && job.conclusion === 'success')) throw new Error('CI gate receipt mismatch')
+      !Array.isArray(ci.jobs) || ci.jobs.filter(job => job.name === 'gate').length !== 1 ||
+      ci.jobs.find(job => job.name === 'gate').conclusion !== 'success') throw new Error('CI gate receipt mismatch')
   return review
 }
 
@@ -154,7 +158,8 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
     }
     matched.add(run.runId)
   }
-  return matched.size > 0 && [...declared].every(id => accounted.has(id))
+  return matched.size > 0 && [...declared].every(id => accounted.has(id)) &&
+    history.every(row => row.caseId !== item.id || row.status !== 'PARTIAL' || matched.has(row.runId))
 }
 
 // Only a reviewed same-combination retry can resolve its own ancestors.
@@ -208,9 +213,7 @@ export async function reconcile(root = process.cwd(), file, digest) {
   if (matrix.expansions.length !== 6150 || obligations.length !== 228) throw new Error('matrix or obligation denominator drift')
   const certification = checkCertificationRegistry(root, { profile, specCommit: candidate.commit })
   if (certification.targets !== 11 || certification.requirements !== 215) throw new Error('profile drift')
-  const checked = checkEvidence({ root })
-  if (checked.errors.length) throw new Error(checked.errors[0].message)
-  const runs = readEvidenceRegistry(root).runs
+  const runs = verifiedEvidenceRuns({ root })
   const review = readReview(file, digest, candidate, runs)
   const history = runs.map(run => ({
     caseId: run.caseId, runId: run.runId, retryOf: run.retryOf, target: run.targetId, axes: run.axes,

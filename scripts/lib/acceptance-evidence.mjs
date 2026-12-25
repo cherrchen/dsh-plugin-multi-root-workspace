@@ -156,8 +156,11 @@ function testedCommitTree(root, testedCommit) {
   return tree.stdout.trim()
 }
 
-function validateIdentity(run, item, root) {
-  validateSpecCommit(root, run.specCommit)
+function validateIdentity(run, item, root, batch) {
+  if (!batch?.specs.has(run.specCommit)) {
+    validateSpecCommit(root, run.specCommit)
+    batch?.specs.add(run.specCommit)
+  }
   if (!STAGES.includes(run.stage) || run.stage === '5f') fail('stage is not runtime evidence for this case')
   if (item.evidence.level === 'static') fail('static level is not runtime evidence for this case')
   const requiredStage = item.verification?.implementation_stage
@@ -165,7 +168,8 @@ function validateIdentity(run, item, root) {
   if (STAGES.indexOf(run.stage) < STAGES.indexOf(requiredStage)) fail('run stage precedes the case implementation stage')
   const runtime = run.runtime
   if (!object(runtime) || ![runtime.hostRun, runtime.cpuArch, runtime.build, runtime.variant].every(text)) fail('missing runtime identity')
-  const expectedTree = testedCommitTree(root, run.testedCommit)
+  const expectedTree = batch?.trees.get(run.testedCommit) ?? testedCommitTree(root, run.testedCommit)
+  batch?.trees.set(run.testedCommit, expectedTree)
   if (!text(runtime.testedTree) || !SHA.test(runtime.testedTree)) fail('missing runtime tree identity: runtime.testedTree must be the tested commit tree')
   if (runtime.testedTree !== expectedTree) fail('runtime.testedTree does not match testedCommit tree')
   if (Object.hasOwn(runtime, 'artifactSha256')) {
@@ -244,11 +248,16 @@ export function decisionAxesValidator(root) {
   }
 }
 
-function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false, evidenceRoot = root } = {}) {
+function independent(name, entry) {
+  return text(name) && name === name.trim() && name !== entry.trim() && !['self', 'fixture'].includes(name.toLowerCase())
+}
+
+function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false, evidenceRoot = root, batch } = {}) {
   if (!object(run) || run.schema !== EVIDENCE_SCHEMA) fail('run schema must be 1')
   for (const key of ['caseId', 'spec', 'specCommit', 'runtime', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'verificationClass', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'envelopePath', 'envelopeSha256', 'reproduction', 'review']) {
     if (!Object.hasOwn(run, key)) fail('missing field ' + key)
   }
+  if (Object.hasOwn(run, '__root')) fail('__root is not record input')
   if (run.fixture === true) fail('fixtures never count as certification evidence')
   if (!VERIFICATION_CLASSES.includes(run.verificationClass)) fail('verificationClass must be one of ' + VERIFICATION_CLASSES.join(', '))
   const item = caseById.get(run.caseId)
@@ -256,10 +265,10 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (!text(run.spec) || run.spec !== item.id + ': ' + item.title) fail('spec must exactly match case id and title')
   if (!SHA.test(run.testedCommit)) fail('testedCommit must be a full lowercase commit SHA')
   if (!ID.test(run.runId)) fail('runId must be a UUID v4')
-  if (checkNewRunId && registry.runs.some(other => other.runId === run.runId)) fail('immutable runId already exists: ' + run.runId)
+  if (checkNewRunId && (batch ? batch.prior.has(run.runId) : registry.runs.some(other => other.runId === run.runId))) fail('immutable runId already exists: ' + run.runId)
   if (run.retryOf === run.runId) fail('retryOf cannot reference itself')
   if (run.retryOf !== null && !ID.test(run.retryOf)) fail('retryOf must be null or a UUID v4')
-  const prior = run.retryOf === null ? undefined : registry.runs.find(other => other.runId === run.retryOf)
+  const prior = run.retryOf === null ? undefined : batch ? batch.prior.get(run.retryOf) : registry.runs.find(other => other.runId === run.retryOf)
   if (run.retryOf !== null) {
     if (!prior) fail('retryOf must reference an existing retained run')
     if (prior.review?.status === 'accepted') fail('accepted run cannot be retried')
@@ -269,7 +278,7 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (typeof run.time !== 'string' || !Number.isFinite(Date.parse(run.time))) fail('time must be a recorded ISO timestamp')
   if (!text(run.entry)) fail('entry must identify the executed entry')
   if (run.stage === '5f') fail('5F design records are not runtime evidence')
-  validateIdentity(run, item, root)
+  validateIdentity(run, item, root, batch)
   validateAxes(run, item, certification, model, root)
   if (!strings(run.assertions) || !unique(run.assertions)) fail('assertions must be unique expected/actual strings')
   if (!Array.isArray(run.assertionObjects) || run.assertionObjects.length !== (item.verification?.assertions ?? []).length) fail('assertionObjects must cover every assertion')
@@ -305,8 +314,8 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   for (const event of entries) {
     if (!object(event) || !sameIdentity(run, event)) fail('evidence event identity mismatch')
     if (event.fixture === true) fail('fixtures never count as certification evidence')
-    if (!text(event.observer) || event.observer === run.entry || event.observer === 'self' || event.observer === 'fixture') fail('observation must be independent')
-    if (!text(event.time) || !text(event.output)) fail('runtime event requires observer, time and output')
+    if (!independent(event.observer, run.entry)) fail('observation must be independent')
+    if (!text(event.time) || !Number.isFinite(Date.parse(event.time)) || !text(event.output)) fail('runtime event requires observer, time and output')
   }
   for (const [index, assertion] of item.verification.assertions.entries()) {
     const actual = run.assertionObjects[index]
@@ -316,13 +325,12 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   }
   const review = run.review
   if (!object(review) || !['pending', 'accepted', 'rejected'].includes(review.status)) fail('invalid review')
-  if (review.status === 'accepted' && (!text(review.reviewer) || review.reviewer === run.entry || !text(review.time))) fail('accepted review requires independent reviewer and time')
+  if (review.status === 'accepted' && (!independent(review.reviewer, run.entry) || review.reviewer === run.runtime.hostRun || !text(review.time) || !Number.isFinite(Date.parse(review.time)))) fail('accepted review requires independent reviewer and time')
 }
 
 export function recordEvidence({ root = process.cwd(), input }) {
   root = resolve(root)
   const run = structuredClone(input)
-  if (run.__root) fail('__root is not record input')
   if (input.axes && run.axes) run.axes = structuredClone(input.axes)
   const registry = readEvidenceRegistry(root)
   const { model, caseById } = loadModelAndCases(root)
@@ -342,16 +350,41 @@ export function recordEvidence({ root = process.cwd(), input }) {
   return run
 }
 
-export function checkEvidence({ root = process.cwd(), evidenceRoot = root } = {}) {
+export function checkEvidence(options) {
+  const { errors, summary } = inspectEvidence(options)
+  return { errors, summary }
+}
+
+export function verifiedEvidenceRuns(options) {
+  const { errors, runs } = inspectEvidence(options)
+  if (errors.length) fail(errors[0].message)
+  return runs
+}
+
+function inspectEvidence({ root = process.cwd(), evidenceRoot = root } = {}) {
   root = resolve(root)
   const registry = readEvidenceRegistry(evidenceRoot)
   const { model, caseById } = loadModelAndCases(root)
   const certification = loadCertification(root)
   const errors = []
   const runs = []
+  // Share only Git lookups inside this verification. Every record, including
+  // each immutable predecessor, still has to pass its own integrity checks.
+  const batch = { specs: new Set(), trees: new Map(), prior: new Map() }
   for (const run of registry.runs) {
-    try { validateRun(run, { runs }, model, certification, caseById, root, { checkNewRunId: true, evidenceRoot }); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
+    try {
+      validateRun(run, { runs }, model, certification, caseById, root, { checkNewRunId: true, evidenceRoot, batch })
+      const runPath = join(evidenceRoot, DEFAULT_RUNS, run.runId + '-run.json')
+      if (!existsSync(runPath)) fail('missing append-only run file')
+      const stored = JSON.parse(readBounded(runPath))
+      if (!isDeepStrictEqual(stored, run)) fail('index and immutable run file differ')
+      batch.prior.set(run.runId, run)
+      runs.push(run)
+    } catch (error) {
+      errors.push({ runId: run?.runId, message: error.message })
+    }
   }
+  for (const commit of batch.specs) validateSpecCommit(root, commit)
   const acceptedKeys = new Map()
   for (const run of runs) {
     if (run.review?.status !== 'accepted') continue
@@ -360,17 +393,8 @@ export function checkEvidence({ root = process.cwd(), evidenceRoot = root } = {}
     if (existing !== undefined) errors.push({ runId: run.runId, message: 'duplicate accepted run for combination (conflicts with ' + existing + ')' })
     else acceptedKeys.set(key, run.runId)
   }
-  for (const run of runs) {
-    const runPath = join(evidenceRoot, DEFAULT_RUNS, run.runId + '-run.json')
-    if (!existsSync(runPath)) errors.push({ runId: run.runId, message: 'missing append-only run file' })
-    else {
-      const stored = JSON.parse(readBounded(runPath, MAX_INDEX_BYTES))
-      const { __root, ...portable } = stored
-      if (stable(portable) !== stable(run)) errors.push({ runId: run.runId, message: 'index and immutable run file differ' })
-    }
-  }
   const invalid = new Set(errors.map(error => error.runId))
-  return { errors, summary: summarizeEvidence(runs.filter(run => !invalid.has(run.runId)), caseById) }
+  return { runs, errors, summary: summarizeEvidence(runs.filter(run => !invalid.has(run.runId)), caseById) }
 }
 
 export function summarizeEvidence(runs, caseById) {

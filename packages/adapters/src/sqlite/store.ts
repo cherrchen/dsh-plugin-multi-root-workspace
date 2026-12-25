@@ -1628,7 +1628,13 @@ export class SqliteRegistryStore implements AuthorityStore {
     if (lease.store !== this.store) {
       return fail('store-mismatch', `lease belongs to Store ${String(lease.store)}, not ${this.store}`)
     }
-    if (this.mediumCurrent && !this.mediumCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed')
+    if (this.mediumCurrent) {
+      try {
+        if (this.mediumCurrent() !== true) return fail('legacy-writer-not-isolated', 'installation medium changed')
+      } catch {
+        return fail('legacy-writer-not-isolated', 'installation medium unavailable')
+      }
+    }
     const held = lease.assertHeld()
     if (!held.ok) return held
     return ok(true)

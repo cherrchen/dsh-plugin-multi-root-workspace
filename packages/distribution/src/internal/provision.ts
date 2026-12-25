@@ -35,6 +35,11 @@ export async function provisionAuthorityStore(input: {
   if (!input.operation || epoch !== '1' || budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
     return fail('identity-invalid', 'fresh installation requires a live initial operation')
   }
+  const proofCurrent = () => {
+    try { return input.verifyInstallation ? input.verifyInstallation() === true : input.medium === undefined }
+    catch { return false }
+  }
+  if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium unavailable')
   const { legacy } = input
   if (legacy && (legacy.profile !== profile.id || legacy.store !== store || legacy.epoch !== epoch)) {
     return fail('profile-mismatch', 'legacy installation belongs to another Profile')
@@ -55,7 +60,7 @@ export async function provisionAuthorityStore(input: {
   if (!pinned.ok) return pinned
   const published: IdentityBinding = { ...reservation, phase: 'active', operation: bindMedium(pinned.value) }
   const publish = (index: import('@dsh-plugin-multi-root-workspace/application/ports').IdentityIndex) => {
-    if (input.verifyInstallation && !input.verifyInstallation()) return fail('legacy-writer-not-isolated', 'installation proof lost before publication')
+    if (!proofCurrent()) return fail('legacy-writer-not-isolated', 'installation proof lost before publication')
     return index.update(published, reservation)
   }
   let initial: boolean
@@ -71,6 +76,7 @@ export async function provisionAuthorityStore(input: {
   let replay = false
   if (!index.ok) return index
   try {
+    if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before reservation')
     const current = index.value.binding(profile.id)
     if (!current.ok) return current
     if (current.value === null) {
@@ -92,7 +98,9 @@ export async function provisionAuthorityStore(input: {
   const acquired = await createPlatformLeaseProvider({ directory, store }).acquire(profile, budget)
   if (!acquired.ok) return acquired
   try {
+    if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before opening Store')
     const opened = await openSqliteStore({
+      ...(input.medium ? { mediumCurrent: proofCurrent } : {}),
       store, directory, identityDirectory, ...(replay ? { attach: published } : { reservation }), resolveProof: () => undefined,
     })
     if (!opened.ok) return opened
@@ -160,6 +168,7 @@ export async function provisionAuthorityStore(input: {
       }
       const held = acquired.value.assertHeld()
       if (!held.ok) return held
+      if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before checkpoint')
       const mark = identity.advanceHighWater({ store, gen: '0' as U64, rev: '0' as U64, receiptDigest: sha256Hex('') })
       if (!mark.ok) return mark
       if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {

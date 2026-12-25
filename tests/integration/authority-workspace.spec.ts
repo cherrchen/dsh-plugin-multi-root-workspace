@@ -1,4 +1,4 @@
-import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -127,7 +127,14 @@ it(`isolates a shared physical directory across WorkspaceKeys on downgrade, redi
   const owner = await start(directory('a'))
   const follower = await start(directory('b'), owner)
   expect(follower.authorityHost.role).toBe('follower')
-  must(await owner.addRoot(alias, 'read-write'))
+  // NTFS does not admit reparse points. Check refusal before granting the
+  // original directory, then replace the actual bound directory below.
+  const ntfs = process.platform === 'win32'
+  if (ntfs) {
+    expect(await owner.addRoot(alias, 'read-write')).toMatchObject({ error: { code: 'identity-unverified' } })
+    expect(must(await owner.list()).rows).toEqual([])
+  }
+  must(await owner.addRoot(ntfs ? shared : alias, 'read-write'))
   must(await follower.addRoot(shared, 'read-write'))
   const a = must(await owner.list()).rows[0]!.id
   const b = must(await follower.list()).rows[0]!.id
@@ -163,7 +170,12 @@ it(`isolates a shared physical directory across WorkspaceKeys on downgrade, redi
   const beforeSwap = grants()
   unlinkSync(alias)
   link(other)
-  expect(must(await owner.refresh()).rows[0]?.state).toBe('redirected')
+  if (ntfs) {
+    expect(await owner.addRoot(alias, 'read-write')).toMatchObject({ error: { code: 'identity-unverified' } })
+    expect(must(await owner.refresh()).rows).toMatchObject([{ id: a, state: 'available', access: 'read-only' }])
+  } else {
+    expect(must(await owner.refresh()).rows[0]?.state).toBe('redirected')
+  }
   expect(must(await follower.refresh()).rows[0]).toMatchObject({ state: 'available', access: 'read-write' })
   expect(grants()).toEqual(beforeSwap)
   must(await writeB('after-swap'))
@@ -175,6 +187,15 @@ it(`isolates a shared physical directory across WorkspaceKeys on downgrade, redi
   expect(readdirSync(shared).sort()).toEqual(files)
   for (const name of files) expect(readFileSync(join(shared, name), 'utf8')).toBe(name)
   expect(readdirSync(other)).toEqual([])
+
+  const displaced = join(base, 'displaced')
+  renameSync(shared, displaced)
+  mkdirSync(shared, { mode: 0o700 })
+  expect(must(await follower.refresh()).rows).toMatchObject([{ id: b, state: 'redirected' }])
+  expect(await writeB('replacement')).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+  expect(grants()).toEqual([originalB])
+  expect(readdirSync(shared)).toEqual([])
+  expect(readdirSync(displaced).sort()).toEqual(files)
 })
 
 
@@ -328,4 +349,36 @@ it.each(['watermark', 'epoch', 'index'])('rejects lost or inconsistent %s before
   db = new DatabaseSync(paths.database, { readOnly: true })
   expect(db.prepare('SELECT gen, phase, owner_instance FROM meta').get())
     .toEqual({ gen: 0, phase: 'pending', owner_instance: '' })
+})
+
+it('requires both the original medium and installation proof before creating a bound Store', async () => {
+  const { root, budget, endpointDirectory } = installation()
+  const dir = directory('profile')
+  const plan = must(await planProfileInstallation(dir, budget))
+  const { profile, locator, operation } = plan
+  const launch = { root, endpointDirectory, profile, locator, budget, activation: profile.bindingEpoch,
+    artifact: sha256Hex('artifact'), install: sha256Hex('install'), health: sha256Hex('health') }
+  const digest = sha256Hex('medium')
+  expect(await provisionAuthorityStore({ ...plan, root, budget, medium: digest }))
+    .toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  for (const current of [() => false, () => { throw new Error('lost lock') }]) {
+    const result = await attachInstalledAuthority(dir, launch, { operation, verify: () => true },
+      { digest, current, acquire: async () => true })
+    expect(result).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+    expect(existsSync(root)).toBe(false)
+  }
+})
+
+it('does not checkpoint or publish a reservation if the medium disappears while acquiring the lease', async () => {
+  const input = { ...installation(), medium: sha256Hex('medium') }
+  const { identityDirectory } = authorityStorePaths(input.root, input.profile.store)
+  let checks = 0
+  const result = await provisionAuthorityStore({ ...input, verifyInstallation: () => ++checks < 3 })
+  expect(result).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  const index = must(await openSqliteIdentityIndex({ identityDirectory, requireInitialized: true }))
+  try {
+    expect(must(index.binding(input.profile.id))?.phase).toBe('reserved')
+    expect(must(index.highWater(input.profile.store))).toBeNull()
+  } finally { await index.dispose() }
+  expect(must(await provisionAuthorityStore({ ...input, verifyInstallation: () => true })).phase).toBe('active')
 })
