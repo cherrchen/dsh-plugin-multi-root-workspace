@@ -189,6 +189,13 @@ export function renderRootsReport(
   limit?: number,
   mode?: SandboxMode,
 ): string {
+  return renderReport(primaryRoot, statuses, unavailable, limit, mode, true)
+}
+
+function renderReport(
+  primaryRoot: string, statuses: readonly RootStatus[], unavailable: string | undefined,
+  limit: number | undefined, mode: SandboxMode | undefined, executionAvailable: boolean,
+): string {
   const lines = [`Workspace root (primary; access follows the current sandbox mode): ${primaryRoot}`]
   if (unavailable !== undefined) {
     lines.push(`Root registry unavailable: ${unavailable}`)
@@ -222,7 +229,8 @@ export function renderRootsReport(
   // "Writable" is mode-relative under the three-state contract (B9): an
   // `inherit` root is writable only when the session is not read-only, while
   // a fixed `read-write` root stays writable under every mode.
-  const writable = statuses.filter(status => status.state === 'available'
+  if (!executionAvailable) lines.push('Registered access only. Additional-root execution is unavailable.')
+  const writable = statuses.filter(status => executionAvailable && status.state === 'available'
     && status.access !== 'read-only'
     && (mode !== 'read-only' || status.access === 'read-write')).length
   lines.push(`Writable additional roots${mode === undefined ? '' : ' under the current mode'}: ${writable} of ${statuses.length}.`)
@@ -361,9 +369,9 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
           const session = invocation.agent.session
           if (ctx.get('sessions')?.get(session.id) !== session) throw new RootValidationError('session-not-found', 'the command session is stale')
           const view = await rootsViewOf(ctx, registry, primaryRoot, { endpoint: 'list', sessionId: session.id })
-          return { kind: 'success', text: renderRootsReport(view.primaryRoot, view.roots.map(row => ({
+          return { kind: 'success', text: renderReport(view.primaryRoot, view.roots.map(row => ({
             ...row, id: row.id as RootStatus['id'],
-          })), view.unavailable, view.limit, policy.mode) }
+          })), view.unavailable, view.limit, policy.mode, false) }
         }
         const reportText = await report(registry, primaryRoot, policy.mode)
         await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot)
@@ -849,7 +857,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoo
       const badge = worktreeInfo?.badges.get(status.id)
       return {
         ...toRootView(status, index),
-        effectiveAccess: status.state === 'available' ? effectiveRootAccess(status.access, policy.mode) : 'unavailable',
+        effectiveAccess: !managed && status.state === 'available' ? effectiveRootAccess(status.access, policy.mode) : 'unavailable',
         ...(badge === undefined ? {} : { worktree: badge }),
       }
     }),

@@ -48,6 +48,8 @@ Follower 的解绑与远端登记读取只发送 session、epoch 与 hostRun。�
 
 **安装与运行分离。** 受控 Registry 持有显式安装操作时核对配置介质。新装需安装器持续证明无旧域，并实查本地及远端 JSON 均不存在。旧装核对介质、安装摘要与认领后持同一把旧锁，导入、Owner 附着与封存共用只读源，直到 Host 关闭后释放。缺少安装操作时只可附着已绑定 Store。
 
+新装在旧介质上持有排他租约直到 Host 关闭，租约文件保留稳定 inode。发布前同步复核停写证明和当前介质，不通过则保留不可附着的预留状态。旧装在 Index 的操作标识内绑定迁移操作与源摘要，复用和接管前必须找到对应的合法导入或封存游标。相同代次与修订不能替代此检查。
+
 **旧域。** [只读源](../../src/production/legacy-source.ts)逐次调用安装侧核验，要求同一介质、旧锁、非空显式认领和摘要。POSIX 旧锁不截断文件，拒绝符号链接与多链接。迁移先导入，再发布绑定。未 sealed 时禁止使用附加授权。安装者须持续排除旧写入方，持锁本身不能证明未来启动已受控。
 
 **启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。

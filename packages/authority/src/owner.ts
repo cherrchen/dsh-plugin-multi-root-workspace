@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { migrationAllowsOpen, prepareMigrationSeal, type MigrationSource, verifyHighWater } from './migration.ts'
+import { verifyInstalledMigration, migrationAllowsOpen, prepareMigrationSeal, type MigrationSource, verifyHighWater } from './migration.ts'
 import {
   classifyRoots,
   isSamePath,
@@ -565,6 +565,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const snapshot = store.snapshot(lease)
     if (!snapshot.ok) return snapshot
+    const binding = store.identity.binding(o.profile.id)
+    if (!binding.ok) return binding
+    if (!binding.value) return fail('binding-stale', 'active binding disappeared')
+    const migrationCheck = verifyInstalledMigration(binding.value.operation, snapshot.value.migrations)
+    if (!migrationCheck.ok) return migrationCheck
     if (!sealing) {
       for (const migration of snapshot.value.migrations) {
         const allowed = migrationAllowsOpen(migration)
@@ -2691,7 +2696,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     bindSelection: (selection: BoundSelection, b: Budget) => Promise.resolve(doBindSelection(o.selfConnection, selection, b)),
     bindInteraction: (planId: Id, b: Budget) => Promise.resolve(doBindInteraction(o.selfConnection, planId, b)),
     bindOrigin: (origin: Origin, b: Budget) => Promise.resolve(doBindOrigin(o.selfConnection, origin, b)),
-    unbindOrigin: (originRef: OriginRef, b: Budget) => Promise.resolve(doUnbindOrigin(o.selfConnection, originRef, b)),
+    unbindOrigin: async (originRef, b) => {
+      const result = doUnbindOrigin(o.selfConnection, originRef, b)
+      if (!result.ok && result.error.code !== 'invalid-ref') resetSelfConnection()
+      return result
+    },
     disconnect: async (): Promise<void> => {
       resetSelfConnection()
     },

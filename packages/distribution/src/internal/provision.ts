@@ -1,5 +1,5 @@
 /** Installer-only creation of a fresh Store. Attachment never enters this path. */
-import { importLegacyRegistry, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
+import { importLegacyRegistry, migrationOperation, verifyInstalledMigration, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
 import { lstatSync } from 'node:fs'
 import type { Budget, Hash, Id, IdentityBinding, Profile, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -18,6 +18,8 @@ export async function provisionAuthorityStore(input: {
   locator: Hash
   operation: Id
   budget: Budget
+  /** The installer keeps the old medium locked across the final Index CAS. */
+  verifyInstallation?: () => boolean
   legacy?: Readonly<{
     profile: Id
     store: Profile['store']
@@ -46,7 +48,14 @@ export async function provisionAuthorityStore(input: {
   const reservation: IdentityBinding = {
     profile: profile.id, locator, anchor, store, epoch, phase: 'reserved', sourceStore: null, operation,
   }
-  const published: IdentityBinding = { ...reservation, phase: 'active' }
+  const published: IdentityBinding = {
+    ...reservation, phase: 'active',
+    operation: source?.isolation ? migrationOperation(input.operation, source.isolation.sourceDigest, operation) : operation,
+  }
+  const publish = (index: import('@dsh-plugin-multi-root-workspace/application/ports').IdentityIndex) => {
+    if (input.verifyInstallation && !input.verifyInstallation()) return fail('legacy-writer-not-isolated', 'installation proof lost before publication')
+    return index.update(published, reservation)
+  }
   let initial: boolean
   try {
     initial = !lstatSync(root, { throwIfNoEntry: false })
@@ -96,6 +105,10 @@ export async function provisionAuthorityStore(input: {
         }
         const lease = acquired.value
         if (replay) {
+          const rows = opened.value.installationMigrations(lease)
+          if (!rows.ok) return rows
+          const verified = verifyInstalledMigration(published.operation, rows.value)
+          if (!verified.ok) return verified
           const mark = identity.highWater(store)
           if (!mark.ok) return mark
           if (!mark.value || mark.value.gen !== meta.gen || mark.value.rev !== meta.rev ||
@@ -126,7 +139,7 @@ export async function provisionAuthorityStore(input: {
         if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
           return fail('authority-unavailable', 'migration stopped before publication')
         }
-        return identity.update(published, reservation)
+        return publish(identity)
       }
       if (meta.gen !== '0' || meta.rev !== '0' || meta.bindingEpoch !== epoch || meta.phase !== 'pending') {
         return fail('store-mismatch', 'reserved Store is no longer pristine')
@@ -146,7 +159,7 @@ export async function provisionAuthorityStore(input: {
       if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
         return fail('authority-unavailable', 'installation stopped before publication')
       }
-      return identity.update(published, reservation)
+      return publish(identity)
     } finally {
       await opened.value.dispose()
     }

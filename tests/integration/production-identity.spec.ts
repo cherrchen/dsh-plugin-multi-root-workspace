@@ -2,6 +2,7 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import * as CommandModule from '../../src/command.ts'
 import { PANEL_CHANNEL } from '../../src/contract.ts'
 import type { U64 } from '@dsh-plugin-multi-root-workspace/domain'
+import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -264,8 +265,10 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
         domains: [{ key: view.key, scope: sha256Hex(dir), version: '0' as U64, use: 'grant',
           routes: [{ id: asId('ordered'), class: 'ordered' }] }],
       }, budget))
+      const oldLock = join(first.storeRoot, 'multi_root_workspace.lock')
+      await expect(RegistryAuthorityLease.acquire(oldLock)).rejects.toMatchObject({ code: 'registry-contended' })
       const candidate = must(await facade.bindCandidate(additional, budget))
-      const intent = must(await facade.propose({ kind: 'add', candidate, access: 'read-only', origin: ref }, budget))
+      const intent = must(await facade.propose({ kind: 'add', candidate, access: 'read-write', origin: ref }, budget))
       const interaction = must(await facade.bindInteraction(intent.id, budget))
       const token = must(await facade.approve(intent.id, interaction, budget))
       const receipt = must(await facade.submit(intent.id, token, asId('request'), budget))
@@ -287,14 +290,15 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
         commandId: 'list', agent: { session }, rawInput: 'list', attachments: [], signal,
       } as never)
       expect(answer).toMatchObject({ kind: 'success', text: expect.stringContaining(additional) })
+      expect(answer).toMatchObject({ text: expect.stringContaining(': 0 of 1.') })
       const panel = panels.get(PANEL_CHANNEL)!
       const response = await panel('list', { sessionId: id }, signal)
-      expect(response).toMatchObject({ ok: true, value: { count: 1, roots: [{ path: additional, access: 'read-only' }] } })
+      expect(response).toMatchObject({ ok: true, value: { count: 1, roots: [{ path: additional, access: 'read-write', effectiveAccess: 'unavailable' }] } })
       expect(response).not.toHaveProperty('value.version')
       expect(await panel('list', { sessionId: id, storePath: dir }, signal)).toMatchObject({ ok: false, error: { code: 'invalid-arguments' } })
       const refreshed = must(await rootRootsView(first.ctx, request))
       expect(refreshed.version.rev).toBe(receipt.rev)
-      expect(refreshed.rows).toMatchObject([{ path: additional, access: 'read-only' }])
+      expect(refreshed.rows).toMatchObject([{ path: additional, access: 'read-write', effectiveAccess: 'unavailable' }])
       expect(refreshed.writableRoots).toEqual([])
     } finally { leave() }
     expect(await readInstalledRoots(first.ctx, ref, budget, 'list')).toMatchObject(stale)
@@ -303,7 +307,7 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     expect(await getProductionRuntime(first.ctx)).toMatchObject({ error: { code: 'authority-unavailable' } })
     expect(() => createRootAuthorityFacade(first.ctx)).toThrow('supervised authority unavailable')
     expect(existsSync(first.storeFile)).toBe(false)
-    expect(existsSync(join(first.storeRoot, 'multi_root_workspace.lock'))).toBe(false)
+    await (await RegistryAuthorityLease.acquire(join(first.storeRoot, 'multi_root_workspace.lock'))).release()
   } finally { await first.dispose() }
   expect(installedAuthority(first.ctx)?.host).toBeUndefined()
   renameSync(dir, dir + '-old')
@@ -314,6 +318,6 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     await changed.registry.refresh(dir)
     expect(installedAuthority(changed.ctx)?.host).toBeUndefined()
     expect(existsSync(changed.storeFile)).toBe(false)
-    expect(existsSync(join(changed.storeRoot, 'multi_root_workspace.lock'))).toBe(false)
+    await (await RegistryAuthorityLease.acquire(join(changed.storeRoot, 'multi_root_workspace.lock'))).release()
   } finally { await changed.dispose() }
 })

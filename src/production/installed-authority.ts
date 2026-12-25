@@ -8,6 +8,7 @@ import {
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { existingStoreIdentity } from '../authority/native.ts'
+import { RegistryAuthorityLease } from '../registry-lease.ts'
 import { lockLegacySource } from './legacy-source.ts'
 import { type Hash, type Id } from '@dsh-plugin-multi-root-workspace/domain'
 import { installProductionIdentity, profileDirectory, retireProductionIdentity, type ProductionIdentity } from './identity.ts'
@@ -32,6 +33,7 @@ type Startup = {
   consumed: boolean
   host?: AuthorityHost
   legacy?: LockedLegacy
+  freshLease?: RegistryAuthorityLease
 }
 
 const starts = new WeakMap<Context, Startup>()
@@ -61,7 +63,12 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   if (installation && !legacyRoot) return 'legacy-writer-not-isolated'
   const medium = installation && legacyRoot ? existingStoreIdentity(legacyRoot) : undefined
   let legacy: LockedLegacy | undefined
+  let freshLease: RegistryAuthorityLease | undefined
   try {
+    if (installation?.kind === 'fresh') {
+      if (!medium || installation.verifyNoLegacy() !== true) return 'legacy-writer-not-isolated'
+      freshLease = await RegistryAuthorityLease.acquire(join(medium.root, 'multi_root_workspace.lock'))
+    }
     if (installation?.kind === 'legacy') {
       const { claim, verify } = installation
       if (claim.isolation.medium.identity !== medium?.id || claim.isolation.medium.legacyRoot !== medium.root ||
@@ -71,7 +78,7 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
     const proof = installation?.kind === 'fresh'
       ? { operation: installation.operation, verify: () => {
         try {
-          if (!medium || !legacyRoot || existingStoreIdentity(legacyRoot).id !== medium.id) return false
+          if (startup.retired || !freshLease?.isCurrent() || !medium || !legacyRoot || existingStoreIdentity(legacyRoot).id !== medium.id) return false
           return installation.verifyNoLegacy() === true && ['multi_root_workspace.json', 'multi_root_workspace_remote.json']
             .every(name => !lstatSync(join(medium.root, name), { throwIfNoEntry: false }))
         } catch { return false }
@@ -80,13 +87,14 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
     if (installation && !proof) return 'legacy-writer-not-isolated'
     const result = await attachInstalledAuthority(dir, startup.launch, proof)
     if (!result.ok) return result.error.code
-    return await publish(ctx, startup, dir, result.value, legacy)
+    return await publish(ctx, startup, dir, result.value, legacy, freshLease)
   } finally {
+    if (freshLease && startup.freshLease !== freshLease) await freshLease.release()
     if (legacy && startup.legacy !== legacy) await legacy.dispose()
   }
 }
 
-async function publish(ctx: Context, startup: Startup, dir: string, host: AuthorityHost, legacy?: LockedLegacy): Promise<string | undefined> {
+async function publish(ctx: Context, startup: Startup, dir: string, host: AuthorityHost, legacy?: LockedLegacy, freshLease?: RegistryAuthorityLease): Promise<string | undefined> {
   if (startup.retired || profileDirectory(ctx) !== dir || startup.launch.budget.signal.aborted) {
     await host.dispose()
     return 'profile-mismatch'
@@ -102,6 +110,7 @@ async function publish(ctx: Context, startup: Startup, dir: string, host: Author
   }
   startup.identity = identity
   if (legacy) startup.legacy = legacy
+  if (freshLease) startup.freshLease = freshLease
   startup.host = host
   return undefined
 }
@@ -117,5 +126,10 @@ export async function disposeInstalledAuthority(ctx: Context): Promise<void> {
   delete startup.identity
   const legacy = startup.legacy
   delete startup.legacy
-  try { await host.dispose() } finally { await legacy?.dispose() }
+  const freshLease = startup.freshLease
+  delete startup.freshLease
+  try { await host.dispose() } finally {
+    await freshLease?.release()
+    await legacy?.dispose()
+  }
 }

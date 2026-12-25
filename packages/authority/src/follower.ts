@@ -609,7 +609,10 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (f.channel === null || f.fenced) return disconnected()
     ref = originRefOf(ref)
     const result = await send<'unbound'>('unbind-origin', { origin: ref }, b, false)
-    if (!result.ok) return result
+    if (!result.ok) {
+      await disconnect()
+      return result
+    }
     const existing = f.origins.get(ref.session)
     if (existing !== undefined && existing.epoch === ref.epoch && existing.hostRun === ref.hostRun) {
       f.origins.delete(ref.session)

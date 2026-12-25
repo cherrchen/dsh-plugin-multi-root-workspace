@@ -12,7 +12,7 @@ import { lockLegacySource } from '../../src/production/legacy-source.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { mountRegistryStack } from '../support/registry-stack.ts'
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
-import { provisionAuthorityStore, authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { startAuthorityHost, provisionAuthorityStore, authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
@@ -409,6 +409,43 @@ describe('legacy JSON migration on real SQLite', () => {
     await (await RegistryAuthorityLease.acquire(isolation.lock.path)).release()
     const reopened = await openStore(profile.store, authorityStorePaths(root, profile.store))
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
+  })
+
+  it('rejects lost migration cursors on replay and on takeover before advancing the term', async () => {
+    const root = join(base, 'authority')
+    const endpointDirectory = join(base, 'endpoints')
+    mkdirSync(endpointDirectory, { mode: 0o700 })
+    const b = budget()
+    const planned = await planProfileInstallation(base, b)
+    if (!planned.ok) throw new Error(planned.error.code)
+    const { profile, operation: op, locator } = planned.value
+    const local = localDocument({ [base]: { roots: [] } })
+    const isolation = isolationFor(sha256(local), false, process.platform as Platform)
+    const legacyRoot = isolation.medium.legacyRoot
+    mkdirSync(legacyRoot, { mode: 0o700 })
+    writeFileSync(join(legacyRoot, 'multi_root_workspace.json'), local)
+    const claim = {
+      profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, claims: [{ primarySpelling: base }], op,
+      isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
+    }
+    const legacy = await lockLegacySource(legacyRoot, profile, claim, () => true)
+    try {
+      const input = { profile, root, locator, operation: op, legacy, budget: b }
+      const first = await provisionAuthorityStore(input)
+      expect(first.ok).toBe(true)
+      expect(await provisionAuthorityStore(input)).toEqual(first)
+      const database = authorityStorePaths(root, profile.store).database
+      const db = new DatabaseSync(database)
+      const header = () => db.prepare('SELECT gen,rev FROM meta').get()
+      const before = header()
+      try {
+        expect(db.prepare('DELETE FROM migration WHERE op=?').run(op).changes).toBe(1)
+        expect(await provisionAuthorityStore(input)).toMatchObject({ error: { code: 'migration-conflict' } })
+        expect(await startAuthorityHost({ profile, root, locator, endpointDirectory, budget: b }))
+          .toMatchObject({ error: { code: 'migration-conflict' } })
+        expect(header()).toEqual(before)
+      } finally { db.close() }
+    } finally { await legacy.dispose() }
   })
 
   it('imports locked JSON before publication, then seals through the Owner and verifies the receipt', async () => {

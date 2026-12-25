@@ -1941,6 +1941,14 @@ export class SqliteRegistryStore implements AuthorityStore {
     })
   }
 
+  /** Check installation continuity under the kernel lease before adopting a new term. */
+  installationMigrations(lease: Lease): Result<readonly MigrationRecord[]> {
+    const held = this.requireLeaseHeld(lease)
+    if (!held.ok) return held
+    return this.runRead(db => ok(allRows(db,
+      'SELECT op, source_digest, source_rev, stage, cursor, evidence_digest FROM migration ORDER BY op').map(decodeMigrationRow)))
+  }
+
   info(lease: Lease): Result<StoreMeta> {
     const held = this.requireLeaseHeld(lease)
     if (!held.ok) return held

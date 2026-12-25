@@ -17,7 +17,7 @@
  *   (call id, snapshot hash, rights, deny), never a second grant source.
  */
 
-import { installedAuthority } from './installed-authority.ts'
+import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -182,7 +182,9 @@ function sessionsOf(ctx: Context): RootSessionStore | undefined {
         const ref = { session: session.id as unknown as Id, epoch, hostRun: host.profile.run }
         void host.facade.unbindOrigin(ref, {
           signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
-        }).catch(() => host.facade.disconnect())
+        }).then(async result => {
+          if (!result.ok) await host.facade.disconnect()
+        }, () => host.facade.disconnect()).catch(() => disposeInstalledAuthority(ctx))
       }
     }, { global: true })
     observedRoots.add(ctx)
@@ -817,7 +819,7 @@ export async function rootRootsView(ctx: Context, context: HostRequestContext): 
       key, version, primaryRoot: live.value.primaryRoot, effectiveCwd: live.value.effectiveCwd,
       mode: 'native', sessionMode: live.value.policy.mode, authority: 'available',
       rows: rows.map(({ member, path, addedAt, aliasId, skillsEnabled }, index) => ({
-        ...member, path, addedAt, skillsEnabled, ordinal: index + 1,
+        ...member, path, addedAt, skillsEnabled, ordinal: index + 1, effectiveAccess: 'unavailable' as const,
         ...(aliasId === undefined ? {} : { aliasId }),
       })),
       writableRoots: [], deniedRoots: [], limit: registry.limit, count: rows.length,

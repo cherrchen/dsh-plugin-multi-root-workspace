@@ -12,6 +12,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { verifyInstalledMigration } from '@dsh-plugin-multi-root-workspace/authority/owner'
 import { provisionAuthorityStore } from './internal/provision.ts'
 import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
@@ -262,7 +263,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   if (installation) {
     if (!installation.verify()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
     const prepared = await provisionAuthorityStore({
-      profile, root, locator, budget, operation: installation.operation, ...(legacy ? { legacy } : {}),
+      profile, root, locator, budget, operation: installation.operation, verifyInstallation: installation.verify, ...(legacy ? { legacy } : {}),
     })
     if (!prepared.ok) return prepared
     if (!installation.verify()) return fail('legacy-writer-not-isolated', 'installation proof expired')
@@ -383,6 +384,19 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
       id: newId,
     })
     if (!opened.ok) return opened
+    const bound = opened.value.identity.binding(profile.id)
+    if (!bound.ok || !bound.value) {
+      await opened.value.dispose()
+      return bound.ok ? fail('binding-stale', 'missing Profile binding') : bound
+    }
+    if (bound.value.operation?.startsWith('legacy-v1:')) {
+      const records = opened.value.installationMigrations(lease)
+      const verified = records.ok ? verifyInstalledMigration(bound.value.operation, records.value) : records
+      if (!verified.ok) {
+        await opened.value.dispose()
+        return verified
+      }
+    }
     heldLease = lease
     openedStore = opened.value
     return opened

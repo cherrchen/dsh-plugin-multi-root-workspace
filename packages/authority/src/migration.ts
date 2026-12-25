@@ -1056,6 +1056,25 @@ export function migrationAllowsOpen(record: MigrationRecord | null): Result<true
   )
 }
 
+// An Index operation survives a rollback of the Registry DB. Bind the exact
+// migration independently of the generation and revision (both can be equal
+// on either side of the initial import).
+export function migrationOperation(op: Id, digest: Hash, reservation: Id): Id {
+  return asId('legacy-v1:' + sha256Hex(canonicalJson({ op, digest })) + ':' + reservation)
+}
+
+export function verifyInstalledMigration(operation: Id | null, records: readonly MigrationRecord[]): Result<true> {
+  if (!operation?.startsWith('legacy-v1:')) return ok(true)
+  const reservation = operation.slice(-64)
+  if (!isHash(reservation)) return fail('migration-conflict', 'invalid migration reservation')
+  const record = records.find(row => migrationOperation(row.op, row.sourceDigest, asId(reservation)) === operation)
+  if (!record || !isHash(record.evidenceDigest) || (record.stage !== 'imported' && record.stage !== 'sealed') ||
+    parseCursor(record.cursor)?.phase !== record.stage) {
+    return fail('migration-conflict', 'the published migration is absent or inconsistent')
+  }
+  return ok(true)
+}
+
 async function recordConflict(
   input: Readonly<{
     store: AuthorityStore

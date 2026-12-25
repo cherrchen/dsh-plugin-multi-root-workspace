@@ -207,6 +207,31 @@ function installation() {
   }
 }
 
+it('keeps an expired installation reservation inert until the original proof returns', async () => {
+  const input = installation()
+  expect(await provisionAuthorityStore({ ...input, verifyInstallation: () => false }))
+    .toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  expect((await startAuthorityHost(input)).ok).toBe(false)
+  const paths = authorityStorePaths(input.root, input.profile.store)
+  const index = must(await openSqliteIdentityIndex({ identityDirectory: paths.identityDirectory, requireInitialized: true }))
+  try {
+    expect(must(index.binding(input.profile.id))).toMatchObject({ phase: 'reserved' })
+  } finally { await index.dispose() }
+  expect(must(await provisionAuthorityStore({ ...input, verifyInstallation: () => true })).phase).toBe('active')
+})
+
+it('retires the connection and refuses stale reads when unbinding exceeds the budget', async () => {
+  const primary = directory('primary')
+  const owner = await start(primary)
+  const follower = await start(primary, owner)
+  for (const { facade, origin, budget } of [follower, owner]) {
+    const denied = await facade.unbindOrigin(origin, { ...budget, deadlineMonoMs: 0 })
+    expect(denied.ok).toBe(false)
+    expect((await facade.management(origin, budget)).ok).toBe(false)
+    expect((await facade.list(origin, budget)).ok).toBe(false)
+  }
+})
+
 it('refuses missing media and empty protected placeholders without initializing either database', async () => {
   const input = installation()
   expect((await startAuthorityHost(input)).ok).toBe(false)
