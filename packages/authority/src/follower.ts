@@ -130,7 +130,7 @@ async function safeDispose(owned: Owned | null): Promise<void> {
   }
 }
 
-function originRefOf(origin: Origin): OriginRef {
+function originRefOf(origin: OriginRef): OriginRef {
   return { session: origin.session, epoch: origin.epoch, hostRun: origin.hostRun }
 }
 
@@ -606,6 +606,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   async function doUnbindOrigin(ref: OriginRef, b: Budget): Promise<Result<'unbound'>> {
     if (f.channel === null || f.fenced) return disconnected()
+    ref = originRefOf(ref)
     const result = await send<'unbound'>('unbind-origin', { origin: ref }, b, false)
     if (!result.ok) return result
     const existing = f.origins.get(ref.session)
@@ -617,6 +618,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   }
 
   async function doBindCandidate(path: string, b: Budget): Promise<Result<Opaque>> {
+    if (f.fenced || f.disposePromise !== null) return disconnected()
     const within = checkBudget(b)
     if (!within.ok) return within
     if (typeof path !== 'string' || path.length === 0 || path.length > 4096 || !isLosslessText(path)) {
@@ -628,6 +630,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   }
 
   async function doBindEdit(edit: RootEdit, b: Budget): Promise<Result<Opaque>> {
+    if (f.fenced || f.disposePromise !== null) return disconnected()
     const within = checkBudget(b)
     if (!within.ok) return within
     const validated = validateRootEdit(edit)
@@ -638,6 +641,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   }
 
   async function doBindSelection(selection: BoundSelection, b: Budget): Promise<Result<Opaque>> {
+    if (f.fenced || f.disposePromise !== null) return disconnected()
     const within = checkBudget(b)
     if (!within.ok) return within
     const normalized = normalizeSelection(selection)
@@ -784,7 +788,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     cancel: doCancel,
     bindCandidate: doBindCandidate,
     bindEdit: doBindEdit,
-    readRemoteGrants: (origin, b) => send<readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]>('remote-grants', { origin }, b, false),
+    readRemoteGrants: (origin, b) => send<readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]>('remote-grants', { origin: originRefOf(origin) }, b, false),
     bindSelection: doBindSelection,
     bindInteraction: doBindInteraction,
     bindOrigin: doBindOrigin,

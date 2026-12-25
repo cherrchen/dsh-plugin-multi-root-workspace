@@ -170,6 +170,22 @@ it(`isolates a shared physical directory across WorkspaceKeys on downgrade, redi
 })
 
 
+it('projects full origins onto the reference wire and refuses new references after disconnect', async () => {
+  const primary = directory('primary')
+  const owner = await start(primary)
+  const follower = await start(primary, owner)
+  const { facade, origin, budget } = follower
+  expect(must(await facade.readRemoteGrants(origin, budget))).toEqual([])
+  expect(must(await facade.unbindOrigin(origin, budget))).toBe('unbound')
+  expect(await facade.list(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
+  await facade.disconnect()
+  for (const result of [
+    await facade.bindCandidate(primary, budget),
+    await facade.bindEdit({ kind: 'skills', member: origin.session, skillsEnabled: false }, budget),
+    await facade.bindSelection({ kind: 'restore', members: [] }, budget),
+  ]) expect(result).toMatchObject({ error: { code: 'authority-changed' } })
+})
+
 function installation() {
   const profile: Profile = {
     id: 'new-profile' as Id, store: 'new-store' as Profile['store'], bindingEpoch: '1' as Profile['bindingEpoch'],
