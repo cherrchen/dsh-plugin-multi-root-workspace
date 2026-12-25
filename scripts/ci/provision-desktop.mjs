@@ -544,7 +544,7 @@ async function defaultNsisInstall({ archive, destination, plan, env, deps }) {
   })
 }
 
-function defaultDownload({ url, destination, plan }) {
+export function defaultDownload({ url, destination, plan }, { get = httpsGet, open = createWriteStream } = {}) {
   return new Promise((resolveDownload, rejectDownload) => {
     let settled = false
     let redirectsLeft = 5
@@ -570,7 +570,7 @@ function defaultDownload({ url, destination, plan }) {
         fail(new Error(`refusing non-https download URL ${target}`))
         return
       }
-      const request = httpsGet(parsed, {
+      const request = get(parsed, {
         headers: { 'user-agent': `dsh-certification-provisioning/${DESKTOP_VERSION}` },
         timeout: 120_000,
       }, response => {
@@ -603,7 +603,7 @@ function defaultDownload({ url, destination, plan }) {
         }
         const hash = createHash('sha256')
         let bytes = 0
-        const output = createWriteStream(destination, { mode: 0o600 })
+        const output = open(destination, { mode: 0o600 })
         const abort = error => {
           response.destroy()
           output.destroy()
@@ -623,8 +623,14 @@ function defaultDownload({ url, destination, plan }) {
           }
           hash.update(chunk)
         })
-        output.on('finish', () => {
+        // A Windows executable cannot be started while its writer is open.
+        // A premature close or an error during close must not publish a digest.
+        output.once('close', () => {
           if (settled) return
+          if (!output.writableFinished || !response.readableEnded) {
+            abort(new Error('desktop archive closed before transfer completed'))
+            return
+          }
           if (plan.bytes !== undefined && bytes !== plan.bytes) {
             fail(new Error(`downloaded ${bytes} bytes but expected ${plan.bytes}`))
             return

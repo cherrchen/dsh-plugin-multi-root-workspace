@@ -82,6 +82,12 @@ result: blocked
 
 [同提交 CI](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/51847921635) 的 Linux 非 CLI 车道 27/29 通过。HOST-010 的列表交换未匹配，HOST-020 缺少实际观察值。隔离双会话复现驱动选中另一空白会话。修复等待被延后的创建响应完成，关闭空态页面，在新浏览器上下文只认目标会话选中行，保留精确 RPC 和主根校验。空态文字缺失仍判失败。工作树使用该提交 CI 包复验 Web 010、020 和 018 Enhanced 通过，专项 34 项通过。不能据此断定当次 Linux 失败的唯一原因。
 
+### 5208bef8 与安装器交接
+
+本机 `stage-6-r-round20.zip` SHA-256 为 `a10ba8e7c9fab00cc51a1dec19c52d731e1b623015bfa2f3da7ab3a74e2cbdf9`，在 5208bef8 解压复验 152 项摘要。覆盖率运行 4,954 通过、449 跳过。本地与 CI 两组双包的 16 次 Web 诊断通过 252 项，4 次 Desktop 诊断通过 64 项，受管正向 Ready 仍为 capability-missing。[同提交 CI](https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/51852872403) 的 Linux 29/29 和 Darwin 46/46 通过。首轮 Windows 在启动 Desktop 安装器时报告 spawn EBUSY，未生成 native-matrix 和 s66-meta。归档时同提交 Windows 重试尚在进行。
+
+在独立副本延后写句柄关闭，复现写流 finish 时 closed 为 false 而下载摘要已经交付。改用 close，并核对读取及写入均结束。提前关闭和关闭错误均拒绝。专项 67 项通过。以本机固定摘要的官方 macOS 包作输入流，362,851,939 字节全部落盘且文件描述符释放后才交付，重命名后重读摘要一致。该试验未判定 Windows 文件占用的唯一成因。
+
 ## 限制与未验证项
 
 离线停写保证、普通安装、执行投影和强制能力仍缺完整证明。现有工作流仅在旧重构分支触发原生认证，导致 develop 手动运行遗漏非 CLI 车道。后续工作流沿用批准的 rc.5 选择和严格门禁，在 develop 手动运行时加入这些车道。旧运行不能证明修改后的结果。

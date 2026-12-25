@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter, once } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -36,6 +38,7 @@ import {
   DESKTOP_ARTIFACTS as PROVISIONED_DESKTOP_ARTIFACTS,
   DESKTOP_VERSION as PROVISION_DESKTOP_VERSION,
   UPSTREAM_SUPPORTED_TARGETS,
+  defaultDownload,
   discoverProvisionedAppRoot,
   installDesktop,
   parseProvisionArgs,
@@ -751,6 +754,64 @@ describe('Desktop helpers and preflight negative paths', () => {
       bridge: { __DSH_DIRECTORY_PICKER__: [] },
     })
     expect(emptyPicker.directoryPicker).toBe(false)
+  })
+})
+
+describe('Desktop installer download handoff', () => {
+  function transfer(output: Writable) {
+    const response = Object.assign(new PassThrough(), { statusCode: 200, headers: {} })
+    const pending = defaultDownload({
+      url: 'https://example.test/setup.exe', destination: 'isolated', plan: { bytes: 3 },
+    }, {
+      get(_url: URL, _options: unknown, receive: (stream: PassThrough) => void) {
+        receive(response)
+        return new EventEmitter()
+      },
+      open: () => output,
+    })
+    return { response, pending }
+  }
+
+  it('does not publish an executable until its write handle closes', async () => {
+    const close = Promise.withResolvers<void>()
+    const output = new Writable({
+      write(_chunk, _encoding, next) { next() },
+      destroy(error, next) { void close.promise.then(() => next(error)) },
+    })
+    const finished = once(output, 'finish')
+    const { response, pending } = transfer(output)
+    let published = false
+    const result = pending.then(value => { published = true; return value })
+    response.end('abc')
+    await finished
+    await new Promise(resolve => setImmediate(resolve))
+    try {
+      expect(output.closed).toBe(false)
+      expect(published).toBe(false)
+    } finally {
+      close.resolve()
+    }
+    await expect(result).resolves.toEqual({ bytes: 3, sha256: createHash('sha256').update('abc').digest('hex') })
+    expect(output.closed).toBe(true)
+  })
+
+  it('rejects premature close even after receiving the requested byte count', async () => {
+    const output = new Writable({ write(_chunk, _encoding, next) { next() } })
+    const { response, pending } = transfer(output)
+    response.write('abc')
+    output.destroy()
+    await expect(pending).rejects.toThrow('closed before transfer completed')
+    expect(response.destroyed).toBe(true)
+  })
+
+  it('rejects errors reported while closing a finished download', async () => {
+    const output = new Writable({
+      write(_chunk, _encoding, next) { next() },
+      destroy(_error, next) { next(new Error('close failed')) },
+    })
+    const { response, pending } = transfer(output)
+    response.end('abc')
+    await expect(pending).rejects.toThrow('close failed')
   })
 })
 
