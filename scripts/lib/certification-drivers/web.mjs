@@ -22,7 +22,7 @@ import {
 } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
 import { homedir, release, tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
@@ -1595,7 +1595,7 @@ async function probeEnhancedRestartPrompt(page) {
 // chunks, lazy imports, comments and string literals cannot supply evidence.
 export function inspectRuntimeLifecycle(lib) {
   const ts = createRequire(import.meta.url)('typescript')
-  const required = new Set(['desiredMode', 'requestRestart', 'composeLifecycleView'])
+  const required = new Set(['desiredMode', 'requestRestart', 'lifecycleDefinition', 'lifecycleCall'])
   const visited = new Set()
   const result = present => ({ runtimeChunks: [...visited], present })
   try {
@@ -1618,7 +1618,16 @@ export function inspectRuntimeLifecycle(lib) {
           pending.push(spec.slice(2))
         } else {
           const visit = child => {
-            if (ts.isIdentifier(child)) required.delete(child.text)
+            if (ts.isPropertyAssignment(child) && ts.isIdentifier(child.name)) {
+              if (child.name.text === 'desiredMode') required.delete('desiredMode')
+              if (child.name.text === 'requestRestart' && ts.isPropertyAccessExpression(child.initializer) &&
+                child.initializer.name.text === 'requestRestart') required.delete('requestRestart')
+            }
+            if (ts.isFunctionDeclaration(child) && child.name?.text === 'composeLifecycleView' &&
+              child.body?.statements.some(item => ts.isReturnStatement(item) && item.expression &&
+                ts.isCallExpression(item.expression))) required.delete('lifecycleDefinition')
+            if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) &&
+              child.expression.text === 'composeLifecycleView' && child.arguments.length) required.delete('lifecycleCall')
             ts.forEachChild(child, visit)
           }
           visit(node)
@@ -1653,8 +1662,8 @@ async function handleHost018(state) {
     state.events.push(event('ui', 'persist and restore mode preference', error.name, 'fail'))
   }
   checkResult(checks, 'web-host-mode-preference-roundtrip', 'state',
-    'the installed settings card persists Enhanced across reload and restores Native without changing the active mode',
-    'Native -> Enhanced -> reload -> Native, effective Native throughout',
+    'the installed settings card persists Enhanced across reload and restores Native while the displayed mode marker remains Native',
+    'Native -> Enhanced -> reload -> Native, Native marker throughout',
     preferenceVerified ? 'round trip verified' : 'preference round trip failed', preferenceVerified)
   checkResult(checks, 'web-host-enhanced-restart-prompt', 'state',
     'selecting Enhanced in the real Web settings card opens the restart-required modal without restarting the host',
@@ -2818,6 +2827,15 @@ async function ensureUiLiveSessionSelected(page, preferredSessionId) {
   return { ok: false, overlays }
 }
 
+export function matchesLivePanelList(request, status, body, sessionId, primaryRoot) {
+  return typeof sessionId === 'string' && sessionId.length > 0 &&
+    typeof primaryRoot === 'string' && primaryRoot.length > 0 &&
+    request?.type === 'client-request' && request.method === 'list' &&
+    request.payload?.sessionId === sessionId && typeof request.rpcId === 'string' && request.rpcId.length > 0 &&
+    status === 200 && body?.type === 'server-response' && body.rpcId === request.rpcId &&
+    body.result?.ok === true && body.result.value?.primaryRoot === primaryRoot && Array.isArray(body.result.value.roots)
+}
+
 async function driveUi(state, authUrl, artifact, createLiveSession) {
   const { obs, events } = state
   const chromiumResult = await loadPlaywrightChromium()
@@ -2908,33 +2926,27 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
         events.push(event('ui', 'host application overlay is dismissible before opening the plugin panel',
           detail, overlay.blocked ? 'fail' : 'pass', detail))
       }
+      const listUrl = new URL('/multi-root-workspace/list', obs.base).href
+      const panelReply = page.waitForResponse(response => response.url() === listUrl &&
+        response.request().method() === 'POST', { timeout: 40_000 }).catch(() => undefined)
       const opened = await clickPanelTrigger(page, 20_000)
       if (!opened.ok) throw new Error(`plugin trigger could not be opened: ${opened.reason}`)
       await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 20_000 })
       dialogOpened = true
       const rootList = page.locator('.mrfw-dialog .mrfw-rootList').first()
-      liveUiRootList = await rootList.isVisible({ timeout: 20_000 }).catch(() => false)
-      if (!liveUiRootList && await page.locator('.mrfw-dialog .mrfw-note').first().isVisible().catch(() => false)) {
-        await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 3_000 }).catch(() => {})
-        await ensureUiLiveSessionSelected(page, obs.liveSessionId)
-        await delay(800)
-        const reopened = await clickPanelTrigger(page, 15_000)
-        if (reopened.ok) {
-          await page.locator('.mrfw-dialog').first().waitFor({ state: 'visible', timeout: 10_000 })
-          liveUiRootList = await page.locator('.mrfw-dialog .mrfw-rootList').first().isVisible({ timeout: 15_000 }).catch(() => false)
-        }
+      await rootList.waitFor({ state: 'visible', timeout: 20_000 })
+      liveUiRootList = true
+      const response = await panelReply
+      const request = response?.request().postDataJSON()
+      const body = await response?.json()
+      if (!matchesLivePanelList(request, response?.status(), body, obs.liveSessionId, obs.canonicalWorkspace)) {
+        throw new Error('the browser list exchange did not match the created session and primary root')
       }
-      const workspaceName = basename(obs.canonicalWorkspace)
-      const readDialogText = async () => liveUiRootList ? await page.locator('.mrfw-dialog').first().innerText() : ''
-      let dialogText = await readDialogText()
-      // The root list mounts before the panel's list answer renders; wait for
-      // the live workspace path/name to replace the loading placeholder.
-      const rootDeadline = Date.now() + 20_000
-      while (liveUiRootList && !(dialogText.includes(obs.canonicalWorkspace) || dialogText.includes(workspaceName)) && Date.now() < rootDeadline) {
-        await delay(250)
-        dialogText = await readDialogText()
-      }
-      liveUiShowsRoot = liveUiRootList && (dialogText.includes(obs.canonicalWorkspace) || dialogText.includes(workspaceName))
+      const primaryPath = page.locator('.mrfw-dialog .mrfw-section').first().locator('.mrfw-rootPath')
+      await page.waitForFunction(expected =>
+        document.querySelector('.mrfw-dialog .mrfw-section .mrfw-rootPath')?.getAttribute('title') === expected,
+      obs.canonicalWorkspace, { timeout: 20_000 })
+      liveUiShowsRoot = await primaryPath.isVisible() && await primaryPath.getAttribute('title') === obs.canonicalWorkspace
       liveDialogTitle = await page.locator('.mrfw-dialog .mrfw-title').first().innerText().catch(() => '')
       liveEmptyNote = await page.locator('.mrfw-rootList .mrfw-note').first().innerText().catch(() => '')
       events.push(event('ui', 'real Web dialog exposes root list and live workspace root',

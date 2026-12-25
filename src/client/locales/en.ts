@@ -77,7 +77,7 @@ export const en = {
   'panel.additional': 'Secondary working directories',
   'panel.limitReached': 'The additional-folder limit is reached; remove one before adding another.',
   'panel.empty': 'No secondary working directories yet.',
-  'panel.emptyHint': 'Once added, the agent can use the folder in this session, including confined shells and terminals.',
+  'panel.emptyHint': 'The agent’s read and write access depends on the current session’s effective permissions and tool restrictions.',
   'panel.noSession': 'No active session',
   'panel.loading': 'Loading…',
   'panel.retry': 'Retry',

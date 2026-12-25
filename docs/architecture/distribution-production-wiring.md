@@ -20,7 +20,7 @@ date: 2026-12-22
 - 公开 exports、Web client 裸包名图锚点、默认关闭状态、兼容 allowlist、存储格式和上游 deepseek-harness 均未改变。
 - 本页不声明 S6-6B/C/E/F/G/H 已完成：正式认证仍为 0/19、`acceptance:evidence` 为 `NOT_RUN`、`certification=false`。
 
-受控分支的命令与面板列表共用 [Host 视图](../../src/command.ts)，经[会话核验](../../src/production/root-gate.ts)读取[私有管理投影](authority-storage.md)。受控列表沿用调用方取消信号，绑定前、读取前与发布前检查预算、HostRun、连接与代次。中途取消或断连不得返回已取得的投影。公开字段不增加版本或授权凭据。内部 withheld 在旧面板映射为 invalid 并保留原因。显示路径不参与执行准入，不从管理投影发布可写权限。执行投影未就绪时仍展示原登记级别，面板有效权限为 unavailable，命令列出零个可写附加根。会话解绑没有成功回执时清除连接级引用。
+受控分支的命令与面板列表共用 [Host 视图](../../src/command.ts)，经[会话核验](../../src/production/root-gate.ts)读取[私有管理投影](authority-storage.md)。受控列表沿用调用方取消信号，绑定前、读取前与发布前检查预算、HostRun、连接与代次。读取绑定到实际 Owner 自连接或 Follower 通道。中途取消、断连或同任期重建连接均不得返回已取得的投影。公开字段不增加版本或授权凭据。内部 withheld 在旧面板映射为 invalid 并保留原因。显示路径不参与执行准入，不从管理投影发布可写权限。执行投影未就绪时仍展示原登记级别，面板有效权限为 unavailable，命令列出零个可写附加根。会话解绑没有成功回执时清除连接级引用。
 
 两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，与 Registry 共享启动记录。该文件不在公开 exports 或默认加载行中。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
 

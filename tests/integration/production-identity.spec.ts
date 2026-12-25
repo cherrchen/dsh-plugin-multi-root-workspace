@@ -322,6 +322,20 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       expect(refreshed.version.rev).toBe(receipt.rev)
       expect(refreshed.rows).toMatchObject([{ path: additional, access: 'read-write', effectiveAccess: 'unavailable' }])
       expect(refreshed.writableRoots).toEqual([])
+      const self = host!.facade
+      const management = self.management.bind(self)
+      const interrupted = vi.spyOn(self, 'management').mockImplementationOnce(async (origin, input) => {
+        const result = await management(origin, input)
+        expect(result.ok).toBe(true)
+        await self.disconnect()
+        return result
+      })
+      try {
+        expect(await readInstalledRoots(first.ctx, ref, budget, 'management'))
+          .toMatchObject({ ok: false, error: { code: 'authority-changed' } })
+        expect(host!.connected).toBe(true)
+        expect(must(await readInstalledRoots(first.ctx, ref, budget, 'management')).rows).toHaveLength(1)
+      } finally { interrupted.mockRestore() }
     } finally { leave() }
     expect(await readInstalledRoots(first.ctx, ref, budget, 'list')).toMatchObject(stale)
     await disposeProductionRuntime(first.ctx)

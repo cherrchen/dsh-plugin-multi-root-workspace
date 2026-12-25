@@ -56,6 +56,7 @@ import {
   type WireEnvelope,
   type WireValue,
 } from './protocol.ts'
+import { sameOrigin } from './references.ts'
 import { asId, asOpaque, nextU64, normalizeSelection, ZERO_U64 } from './plans.ts'
 
 /** Call kinds whose loss must be reported as an unknown outcome rather than fence-only. */
@@ -86,6 +87,7 @@ export type AuthorityFollowerOptions = {
 export type AuthorityFollower = Owned & {
   readonly facade: AuthorityControlFacade
   readonly connected: boolean
+  captureConnection(): () => boolean
   readonly generation: U64
   connect(b: Budget): Task<{ gen: U64 }>
 }
@@ -138,12 +140,6 @@ function originRefOf(origin: OriginRef): OriginRef {
 
 function originKeyOf(ref: OriginRef): string {
   return ref.session + '\u0000' + ref.epoch + '\u0000' + ref.hostRun
-}
-
-function sameOrigin(left: Origin, right: Origin): boolean {
-  return left.session === right.session && left.epoch === right.epoch && left.hostRun === right.hostRun
-    && left.key.store === right.key.store && left.key.primarySpelling === right.key.primarySpelling
-    && left.agent === right.agent && left.cwd === right.cwd && left.policy === right.policy
 }
 
 function cloneOrigin(origin: Origin): Origin {
@@ -814,6 +810,10 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   return {
     facade,
+    captureConnection() {
+      const channel = f.channel
+      return () => channel !== null && f.channel === channel && !f.fenced
+    },
     get connected() { return f.connected && !f.fenced && f.channel !== null && !f.disposePromise },
     get generation(): U64 {
       return f.generation

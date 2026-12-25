@@ -77,7 +77,7 @@ export const es = {
   'panel.additional': 'Directorios de trabajo secundarios',
   'panel.limitReached': 'Se alcanzó el límite de carpetas adicionales; elimine una antes de añadir otra.',
   'panel.empty': 'Aún no hay directorios de trabajo secundarios.',
-  'panel.emptyHint': 'Una vez añadida, el Agent podrá usar la carpeta en esta sesión, incluidos los shells y terminales confinados.',
+  'panel.emptyHint': 'Los permisos efectivos y las restricciones de las herramientas de la sesión actual determinan si el agente puede leer y escribir.',
   'panel.noSession': 'No hay ninguna sesión activa',
   'panel.loading': 'Cargando…',
   'panel.retry': 'Reintentar',

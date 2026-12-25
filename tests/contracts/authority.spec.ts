@@ -1241,6 +1241,26 @@ describe('S6-2 Authority shared logic', () => {
       } finally { await h.owner.dispose() }
     })
 
+    it.each(['retired', 'rebinding'] as const)('rejects remote reads under a changed Index binding (%s)', async phase => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const ref = originRef(h.origin)
+      try {
+        const active = requireValue(h.store.identity.binding(h.profile.id))!
+        expect(requireValue(await api.readRemoteGrants(ref, h.budget()))).toEqual([])
+        const snapshot = h.store.snapshot.bind(h.store)
+        h.store.snapshot = lease => {
+          const result = snapshot(lease)
+          requireValue(h.store.identity.update({ ...active, phase }))
+          return result
+        }
+        const pending = api.readRemoteGrants(ref, h.budget())
+        const expected = { ok: false, error: { code: 'binding-stale' } }
+        expect(await pending).toMatchObject(expected)
+        expect(await api.readRemoteGrants(ref, h.budget())).toMatchObject(expected)
+      } finally { await h.owner.dispose() }
+    })
+
     it('propagates snapshot loss to reads, planning and confirmation without committing', async () => {
       const h = await startHarness()
       const api = h.owner.facade
@@ -1261,6 +1281,30 @@ describe('S6-2 Authority shared logic', () => {
         expect(await api.approve(second.id, interaction, b)).toMatchObject(denial)
         expect(await api.submit(first.id, token, asId(randomUUID()), b)).toMatchObject(denial)
         expect(h.store.commits).toHaveLength(0)
+      } finally { await h.owner.dispose() }
+    })
+
+    it('keeps an overlapping read live for identical binds but fences a policy change', async () => {
+      const h = await startHarness()
+      const api = h.owner.facade
+      const b = h.budget()
+      try {
+        requireValue(await protoAdd(h, '/project', 'read-write'))
+        const pin = h.physical.pin.bind(h.physical)
+        const first = requireValue(await api.bindOrigin(h.origin, b))
+        const changed = { ...h.origin, policy: fakeHash('updated-policy') }
+        let next = h.origin
+        let version: U64 | undefined
+        h.physical.pin = async (...args) => {
+          version = requireValue(await api.bindOrigin({ ...next, key: { ...next.key } }, b))
+          return pin(...args)
+        }
+        expect(await api.list(h.origin, b)).toMatchObject({ ok: true })
+        expect(version).toBe(first)
+        next = changed
+        expect(await api.management(h.origin, b)).toMatchObject({ error: { code: 'session-stale' } })
+        expect(version).not.toBe(first)
+        expect(await api.refresh(changed, b)).toMatchObject({ ok: true })
       } finally { await h.owner.dispose() }
     })
 

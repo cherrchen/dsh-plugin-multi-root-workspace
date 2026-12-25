@@ -376,12 +376,13 @@ export async function readInstalledRoots(
   const host = startup?.host
   if (!host || startup.identity !== productionIdentity(root)) return fail('authority-unavailable', 'managed HostRun unavailable')
   const identity = startup.identity
+  const sameConnection = host.captureConnection()
   const currentHost = (): Result<true> => {
     const remaining = checkBudget(budget)
     if (!remaining.ok) return remaining
     if (startup.retired || startup.host !== host || startup.identity !== identity ||
       productionIdentity(root) !== identity || host.profile.run !== identity.hostRun ||
-      host.generation !== identity.generation || !host.connected) {
+      host.generation !== identity.generation || !host.connected || !sameConnection()) {
       return fail('authority-changed', 'the managed HostRun is no longer connected to the original Authority')
     }
     return ok(true)

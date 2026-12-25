@@ -24,6 +24,7 @@ import {
   extractClientDictionaries,
   inspectPackedTarball,
   inspectRuntimeLifecycle,
+  matchesLivePanelList,
   fullLandlockProbe,
   leaseHolderScript,
   parseWebEntryUrl,
@@ -46,8 +47,23 @@ function scratch(prefix: string): string {
   return root
 }
 
+it('binds the browser list to its exact live Session, RPC and full primary path', () => {
+  const request = { type: 'client-request', rpcId: 'r1', method: 'list', payload: { sessionId: 'target' } }
+  const response = { type: 'server-response', rpcId: 'r1', result: { ok: true, value: { primaryRoot: '/a/ws', roots: [] } } }
+  expect(matchesLivePanelList(request, 200, response, 'target', '/a/ws')).toBe(true)
+  expect(matchesLivePanelList(request, 200, response, 'other', '/a/ws')).toBe(false)
+  expect(matchesLivePanelList(request, 200, response, 'target', '/b/ws')).toBe(false)
+  expect(matchesLivePanelList(request, 200, { ...response, rpcId: 'r2' }, 'target', '/a/ws')).toBe(false)
+  expect(matchesLivePanelList({ ...request, method: 'add' }, 200, response, 'target', '/a/ws')).toBe(false)
+  expect(matchesLivePanelList(request, 403, response, 'target', '/a/ws')).toBe(false)
+  expect(matchesLivePanelList(request, 200, undefined, 'target', '/a/ws')).toBe(false)
+})
+
 describe('installed Web runtime lifecycle', () => {
-  const implementation = 'function composeLifecycleView(state) { return state.requestRestart(state.desiredMode) }'
+  const implementation = `
+    function composeLifecycleView(state) { return toView(state) }
+    const view = composeLifecycleView({ desiredMode: mode, requestRestart: bridge.requestRestart })
+  `
   it('follows static imports and re-exports once, even across a cycle', () => {
     const root = scratch('web-runtime-')
     writeFileSync(join(root, 'runtime-a.js'), 'import "./bridge.js"')
@@ -59,6 +75,7 @@ describe('installed Web runtime lifecycle', () => {
   })
 
   it.each([
+    'const names = [desiredMode, requestRestart, composeLifecycleView]',
     'import("./owner.js")', '/* import "./owner.js" */', JSON.stringify(implementation),
     'import "./missing.js"; import "./owner.js"', 'import "./owner.js"; import "../escape.js"',
     'import "./owner.js"; function (',

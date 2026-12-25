@@ -46,6 +46,7 @@ import type {
   Hash,
   HostRegistration,
   HostRetirement,
+  IdentityBinding,
   HostRunRecord,
   HostRuntime,
   Id,
@@ -140,6 +141,8 @@ import {
   resolveConnectionReference,
   resolveLiveOrigin,
   resolveSingleLiveOrigin,
+  sameOrigin,
+  sameOriginRef,
   unbindConnectionOrigin,
   type ConnectionState,
   type PlanRecord,
@@ -213,6 +216,7 @@ export type AuthorityOwnerOptions = {
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
   readonly connected: boolean
+  captureConnection(): () => boolean
   readonly generation: U64
   start(b: Budget): Task<{ gen: U64 }>
 }
@@ -329,19 +333,6 @@ async function safeDispose(owned: Owned | null): Promise<void> {
   } catch (error) {
     void messageOf(error)
   }
-}
-
-function sameOriginRef(left: OriginRef, right: OriginRef): boolean {
-  return left.session === right.session && left.epoch === right.epoch && left.hostRun === right.hostRun
-}
-
-function sameOrigin(left: Origin, right: Origin): boolean {
-  return sameOriginRef(left, right)
-    && left.key.store === right.key.store
-    && left.key.primarySpelling === right.key.primarySpelling
-    && left.agent === right.agent
-    && left.cwd === right.cwd
-    && left.policy === right.policy
 }
 
 function originRefOf(origin: Origin): OriginRef {
@@ -544,20 +535,21 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!o.started || o.store === null || o.lease === null || o.reconstruction === null) {
       return fail('authority-unavailable', 'the Authority Owner is not started')
     }
-    return activeBinding(o.store)
+    const binding = activeBinding(o.store)
+    return binding.ok ? ok(true) : binding
   }
 
-  function activeBinding(store: AuthorityStore): Result<true> {
+  function activeBinding(store: AuthorityStore): Result<IdentityBinding> {
     if (options.mediumCurrent && !options.mediumCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed')
     const bound = store.identity.binding(o.profile.id)
     if (!bound.ok) return bound
     const binding = bound.value
-    if (!binding || (options.locator !== undefined && binding.locator !== options.locator) ||
+    if (!binding || binding.profile !== o.profile.id || (options.locator !== undefined && binding.locator !== options.locator) ||
       binding.phase !== 'active' || binding.epoch !== o.profile.bindingEpoch ||
       binding.store !== o.profile.store || binding.anchor !== o.profile.anchor) {
       return fail('binding-stale', 'the Profile no longer owns this active Index binding')
     }
-    return ok(true)
+    return ok(binding)
   }
 
   function fetchSnapshot(sealing = false): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
@@ -568,9 +560,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const snapshot = store.snapshot(lease)
     if (!snapshot.ok) return snapshot
-    const binding = store.identity.binding(o.profile.id)
+    // The Index can change independently while the Store snapshot is read.
+    const binding = activeBinding(store)
     if (!binding.ok) return binding
-    if (!binding.value) return fail('binding-stale', 'active binding disappeared')
     const migrationCheck = verifyInstalledMigration(binding.value.operation, snapshot.value.migrations)
     if (!migrationCheck.ok) return migrationCheck
     if (!sealing) {
@@ -2887,6 +2879,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   return {
     facade,
+    captureConnection() {
+      const connection = o.selfConnection
+      return () => o.selfConnection === connection && !connection.closed
+    },
     get connected() { return ready().ok && o.lease?.assertHeld().ok === true },
     get generation(): U64 {
       return o.generation

@@ -188,6 +188,7 @@ export type AuthorityHost = {
   readonly profile: Profile
   readonly facade: AuthorityControlFacade
   readonly connected: boolean
+  captureConnection(): () => boolean
   readonly generation: U64
   readonly references: AuthorityReferences
   dispose(): Promise<void>
@@ -349,6 +350,12 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     get role() { return stateView().role },
     profile,
     get facade() { return stateView().facade },
+    captureConnection() {
+      const peer = state.owner ?? state.follower
+      if (!peer) return () => false
+      const current = peer.captureConnection()
+      return () => peer === (state.owner ?? state.follower) && current()
+    },
     get connected() {
       const peer = state.owner ?? state.follower
       return peer !== undefined && peer.generation === state.generation && peer.connected

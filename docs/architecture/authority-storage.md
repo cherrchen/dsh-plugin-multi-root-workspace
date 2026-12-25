@@ -42,7 +42,7 @@ date: 2026-12-16
 
 ## 数据流与生命周期
 
-Follower 的解绑与远端登记读取只发送 session、epoch 与 hostRun。首次连接前可在本地准备候选，断连围栏生效后拒绝新候选、编辑和选择引用。同一连接的 Session 在同一 epoch 内不得更换 WorkspaceKey。换代后保留旧 epoch 墓碑，解绑只撤销该来源的计划。Owner 在异步重验返回后检查绑定、预算与计划，避免失效请求发布视图、签发批准或写入 Store。已经准入的操作仍遵循原撤权时点。见[会话与工作区隔离回归](../../tests/integration/authority-workspace.spec.ts)。
+Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定位、锚点、Store 和绑定代次。相同来源的重复绑定保留原对象和版本，来源变化仍使在途观察失效。Follower 的解绑与远端登记读取只发送 session、epoch 与 hostRun。首次连接前可在本地准备候选，断连围栏生效后拒绝新候选、编辑和选择引用。同一连接的 Session 在同一 epoch 内不得更换 WorkspaceKey。换代后保留旧 epoch 墓碑，解绑只撤销该来源的计划。Owner 在异步重验返回后检查绑定、预算与计划，避免失效请求发布视图、签发批准或写入 Store。已经准入的操作仍遵循原撤权时点。见[会话与工作区隔离回归](../../tests/integration/authority-workspace.spec.ts)。
 
 **受控安装。** [安装计划](../../packages/distribution/src/internal/profile-authority.ts)分别计算平台与 Profile 目录原拼写的 locator、目录物理锚，随机分配 Profile、Store、操作和运行标识。安装器须持久化计划，核实旧域归属后调用[建库入口](../../packages/distribution/src/internal/provision.ts)。先预留 Index 行，退出索引事务，再取 Store 租约。只允许与预留完全一致的初始操作建库。高水位建立后比较预留行并发布 active，保留操作摘要用于首个答复丢失时的重试。已有协调目录中的空 Index 拒绝初始化。
 

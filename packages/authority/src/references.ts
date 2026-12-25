@@ -194,11 +194,24 @@ export function validateOriginForConnection(connection: ConnectionState, origin:
   return ok(true)
 }
 
+export function sameOriginRef(left: OriginRef, right: OriginRef): boolean {
+  return left.session === right.session && left.epoch === right.epoch && left.hostRun === right.hostRun
+}
+
+export function sameOrigin(left: Origin, right: Origin): boolean {
+  return sameOriginRef(left, right)
+    && left.key.store === right.key.store
+    && left.key.primarySpelling === right.key.primarySpelling
+    && left.agent === right.agent
+    && left.cwd === right.cwd
+    && left.policy === right.policy
+}
+
 /**
  * Bind or refresh one live origin on a connection and return its binding version.
  * @param connection connection receiving the binding.
  * @param origin live origin frame.
- * @returns the incremented binding version.
+ * @returns the current version, advanced only for a changed binding.
  */
 export function bindConnectionOrigin(connection: ConnectionState, origin: Origin): Result<U64> {
   const valid = validateOriginForConnection(connection, origin)
@@ -222,6 +235,8 @@ export function bindConnectionOrigin(connection: ConnectionState, origin: Origin
     if (existing.origin.epoch === origin.epoch && existing.origin.key.primarySpelling !== origin.key.primarySpelling) {
       return fail('session-stale', 'the WorkspaceKey cannot change within a session epoch')
     }
+    // In-flight observations retain the exact object as their validity witness.
+    if (sameOrigin(existing.origin, copy)) return ok(existing.version)
     const next = nextOriginVersion(existing.version)
     if (!next.ok) return next
     if (existing.origin.epoch !== origin.epoch) {

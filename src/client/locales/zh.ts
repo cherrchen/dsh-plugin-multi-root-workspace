@@ -76,7 +76,7 @@ export const zh = {
   'panel.additional': '附属工作目录',
   'panel.limitReached': '已达到附加目录数量上限，请先移除一个再添加。',
   'panel.empty': '还没有附属工作目录。',
-  'panel.emptyHint': '添加后，Agent 可在同一会话中读写该目录，受限 shell 和终端同步生效。',
+  'panel.emptyHint': 'Agent 能否读写目录，取决于当前会话的有效权限和工具限制。',
   'panel.noSession': '当前没有活动会话',
   'panel.loading': '正在读取…',
   'panel.retry': '重试',

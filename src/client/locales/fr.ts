@@ -77,7 +77,7 @@ export const fr = {
   'panel.additional': 'Répertoires de travail secondaires',
   'panel.limitReached': 'La limite de dossiers supplémentaires est atteinte ; supprimez-en un avant d’en ajouter un autre.',
   'panel.empty': 'Aucun répertoire de travail secondaire pour l’instant.',
-  'panel.emptyHint': 'Une fois ajouté, l’Agent peut utiliser ce dossier dans cette session, y compris avec les shells et terminaux confinés.',
+  'panel.emptyHint': 'Les autorisations effectives et les restrictions des outils de la session en cours déterminent si l’agent peut lire et écrire.',
   'panel.noSession': 'Aucune session active',
   'panel.loading': 'Chargement…',
   'panel.retry': 'Réessayer',

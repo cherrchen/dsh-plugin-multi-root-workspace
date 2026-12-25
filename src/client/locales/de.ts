@@ -77,7 +77,7 @@ export const de = {
   'panel.additional': 'Sekundäre Arbeitsverzeichnisse',
   'panel.limitReached': 'Das Limit für zusätzliche Ordner ist erreicht; entfernen Sie zuerst einen Ordner, bevor Sie einen weiteren hinzufügen.',
   'panel.empty': 'Noch keine sekundären Arbeitsverzeichnisse.',
-  'panel.emptyHint': 'Nach dem Hinzufügen kann der Agent diesen Ordner in dieser Sitzung nutzen, auch in eingeschränkten Shells und Terminals.',
+  'panel.emptyHint': 'Ob der Agent lesen und schreiben darf, hängt von den wirksamen Berechtigungen und Werkzeugbeschränkungen der aktuellen Sitzung ab.',
   'panel.noSession': 'Keine aktive Sitzung',
   'panel.loading': 'Laden…',
   'panel.retry': 'Erneut versuchen',

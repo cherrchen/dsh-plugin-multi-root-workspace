@@ -77,7 +77,7 @@ export const ja = {
   'panel.additional': '追加の作業ディレクトリ',
   'panel.limitReached': '追加フォルダーの上限に達しました。追加する前に1つ削除してください。',
   'panel.empty': '追加の作業ディレクトリはまだありません。',
-  'panel.emptyHint': '追加すると、Agent はこのセッションでそのフォルダーを読み書きでき、制限されたシェルとターミナルからも利用できます。',
+  'panel.emptyHint': 'エージェントが読み書きできるかどうかは、現在のセッションで有効な権限とツールの制限によって決まります。',
   'panel.noSession': 'アクティブなセッションがありません',
   'panel.loading': '読み込み中…',
   'panel.retry': '再試行',

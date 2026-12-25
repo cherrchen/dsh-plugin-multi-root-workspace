@@ -77,7 +77,7 @@ export const pt = {
   'panel.additional': 'Diretórios de trabalho secundários',
   'panel.limitReached': 'O limite de pastas adicionais foi atingido; remova uma antes de adicionar outra.',
   'panel.empty': 'Ainda não há diretórios de trabalho secundários.',
-  'panel.emptyHint': 'Depois de adicionada, o Agent pode usar a pasta nesta sessão, inclusive shells e terminais confinados.',
+  'panel.emptyHint': 'As permissões efetivas e as restrições das ferramentas da sessão atual determinam se o agente pode ler e gravar.',
   'panel.noSession': 'Nenhuma sessão ativa',
   'panel.loading': 'Carregando…',
   'panel.retry': 'Tentar novamente',
