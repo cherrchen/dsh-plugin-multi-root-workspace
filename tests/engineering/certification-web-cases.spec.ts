@@ -23,6 +23,7 @@ import {
   evaluatePlatformProbe,
   extractClientDictionaries,
   inspectPackedTarball,
+  inspectRuntimeLifecycle,
   fullLandlockProbe,
   leaseHolderScript,
   parseWebEntryUrl,
@@ -44,6 +45,30 @@ function scratch(prefix: string): string {
   roots.push(root)
   return root
 }
+
+describe('installed Web runtime lifecycle', () => {
+  const implementation = 'function composeLifecycleView(state) { return state.requestRestart(state.desiredMode) }'
+  it('follows static imports and re-exports once, even across a cycle', () => {
+    const root = scratch('web-runtime-')
+    writeFileSync(join(root, 'runtime-a.js'), 'import "./bridge.js"')
+    writeFileSync(join(root, 'bridge.js'), 'export * from "./owner.js"')
+    writeFileSync(join(root, 'owner.js'), `import "./bridge.js"; ${implementation}`)
+    expect(inspectRuntimeLifecycle(root)).toEqual({
+      present: true, runtimeChunks: ['runtime-a.js', 'bridge.js', 'owner.js'],
+    })
+  })
+
+  it.each([
+    'import("./owner.js")', '/* import "./owner.js" */', JSON.stringify(implementation),
+    'import "./missing.js"; import "./owner.js"', 'import "./owner.js"; import "../escape.js"',
+    'import "./owner.js"; function (',
+  ])('rejects incomplete or disconnected evidence in %s', source => {
+    const root = scratch('web-runtime-')
+    writeFileSync(join(root, 'runtime-a.js'), source)
+    writeFileSync(join(root, 'owner.js'), implementation)
+    expect(inspectRuntimeLifecycle(root).present).toBe(false)
+  })
+})
 
 const REQUIRED_WEB_CASES = [
   'ACC-HOST-001', 'ACC-HOST-004', 'ACC-HOST-006', 'ACC-HOST-010', 'ACC-HOST-016', 'ACC-HOST-018',

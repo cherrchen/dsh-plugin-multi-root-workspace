@@ -1591,18 +1591,52 @@ async function probeEnhancedRestartPrompt(page) {
   return undefined
 }
 
+// Follow only the installed flat bundle's static ESM graph. Unrelated client
+// chunks, lazy imports, comments and string literals cannot supply evidence.
+export function inspectRuntimeLifecycle(lib) {
+  const ts = createRequire(import.meta.url)('typescript')
+  const required = new Set(['desiredMode', 'requestRestart', 'composeLifecycleView'])
+  const visited = new Set()
+  const result = present => ({ runtimeChunks: [...visited], present })
+  try {
+    if (!lstatSync(lib).isDirectory()) return result(false)
+    const pending = readdirSync(lib).filter(name => /^runtime-[\w-]+\.js$/u.test(name))
+    if (pending.length !== 1) return result(false)
+    while (pending.length) {
+      const name = pending.pop()
+      if (visited.has(name)) continue
+      const path = join(lib, name)
+      if (!lstatSync(path).isFile()) return result(false)
+      visited.add(name)
+      const file = ts.createSourceFile(name, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)
+      if (file.parseDiagnostics.length) return result(false)
+      for (const node of file.statements) {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+          const spec = node.moduleSpecifier?.text
+          if (!spec || /^(?:node:|[@a-zA-Z0-9_])/u.test(spec)) continue
+          if (!/^\.\/[\w.-]+\.js$/u.test(spec)) return result(false)
+          pending.push(spec.slice(2))
+        } else {
+          const visit = child => {
+            if (ts.isIdentifier(child)) required.delete(child.text)
+            ts.forEachChild(child, visit)
+          }
+          visit(node)
+        }
+      }
+    }
+    return result(required.size === 0)
+  } catch {
+    return result(false)
+  }
+}
+
 async function handleHost018(state) {
   const { context, obs, checks } = state
   const clientPath = join(obs.packageDir, 'lib/client.js')
   let clientSource = ''
   try { clientSource = readFileSync(clientPath, 'utf8') } catch { /* checked below */ }
-  const runtimeChunks = existsSync(join(obs.packageDir, 'lib'))
-    ? readdirSync(join(obs.packageDir, 'lib')).filter(name => /^runtime-.*\.js$/u.test(name))
-    : []
-  let runtimeSource = ''
-  for (const name of runtimeChunks) {
-    try { runtimeSource += readFileSync(join(obs.packageDir, 'lib', name), 'utf8') } catch { /* ignore */ }
-  }
+  const { runtimeChunks, present: runtimeSurface } = inspectRuntimeLifecycle(join(obs.packageDir, 'lib'))
   const coldStart = parseWebEntryUrl(obs.hostStartOutput) !== undefined && obs.cookieMinted && obs.livePrimaryOk
   checkResult(checks, 'web-host-cold-start-activation-entry', 'allow',
     'the installed Web Host cold-starts from the isolated profile through the controlled activation entry and serves the authenticated panel',
@@ -1631,7 +1665,6 @@ async function handleHost018(state) {
     'desiredMode + restart guidance in served client bundle',
     JSON.stringify({ clientBytes: clientSource.length, desiredMode: /desiredMode/u.test(clientSource), restart: /requestRestart|pendingRestart|restartGuidance/u.test(clientSource) }),
     desiredModeSurface)
-  const runtimeSurface = /desiredMode/u.test(runtimeSource) && /requestRestart/u.test(runtimeSource) && /composeLifecycleView/u.test(runtimeSource)
   checkResult(checks, 'web-host-activation-contract-present', 'state',
     'the installed host runtime contains the desired-mode/restart lifecycle implementation',
     'lifecycle implementation in host runtime bundle', JSON.stringify({ runtimeChunks, present: runtimeSurface }), runtimeSurface)
@@ -2800,6 +2833,16 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' })
     state.page = page
+    // A fresh Host can create its default session before the first click.
+    // Hold only browser-initiated creation. Never synthesize a Host response.
+    const creation = Promise.withResolvers()
+    const sessionRoute = new URL('/api/session/create', authUrl).href
+    let heldCreates = 0
+    await page.route(sessionRoute, async route => {
+      heldCreates++
+      await creation.promise
+      await route.continue()
+    })
     page.setDefaultTimeout(60_000)
     const consoleErrors = []
     page.on('pageerror', error => consoleErrors.push(String(error).slice(0, 400)))
@@ -2831,15 +2874,18 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
       const noteText = noteVisible ? (await note.innerText()).trim() : ''
       const rootListCount = await page.locator('.mrfw-dialog .mrfw-rootList').count()
       noSessionRootListAbsent = rootListCount === 0
-      noSessionSafe = noteVisible && noteText !== '' && noSessionRootListAbsent
-      events.push(event('ui', 'no-session panel shows safe note without root list', JSON.stringify({ noteText, rootListCount }),
-        noSessionSafe ? 'pass' : 'fail', JSON.stringify({ noteText, rootListCount })))
+      noSessionSafe = noteVisible && noteText === 'No active session' && noSessionRootListAbsent
+      events.push(event('ui', 'no-session panel shows safe note without root list', JSON.stringify({ noteText, rootListCount, heldCreates }),
+        noSessionSafe ? 'pass' : 'fail', JSON.stringify({ noteText, rootListCount, heldCreates })))
       await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 5_000 }).catch(() => {})
     } catch (error) {
       const bodyText = await page.locator('.mrfw-dialog .mrfw-body').first().innerText({ timeout: 1_000 }).catch(() => '')
       const detail = `${String(error)} body=${JSON.stringify(bodyText.slice(0, 300))}`
       events.push(event('ui', 'no-session panel shows safe note without root list', detail, 'fail', detail))
       await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 2_000 }).catch(() => {})
+    } finally {
+      creation.resolve()
+      await page.unrouteAll({ behavior: 'wait' })
     }
     obs.noSessionSafe = noSessionSafe
     obs.noSessionDialogOpened = noSessionDialogOpened

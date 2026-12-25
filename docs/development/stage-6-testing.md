@@ -67,6 +67,10 @@ node scripts/harness/platform-safety.mjs
 - 设施测试：`tests/engineering/process-harness.spec.ts`、`tests/engineering/port-contract-harness.spec.ts`、`tests/engineering/gate-foundation.spec.ts`。
 - S6-6 设施：`scripts/build-artifacts.mjs`、`scripts/check-artifact-parity.mjs`、`scripts/check-production-isolation.mjs`、`scripts/lib/build-metafile.mjs`、`scripts/lib/production-isolation.mjs`、`scripts/lib/packed-lifecycle.mjs`、`scripts/verify-packed-lifecycle.mjs`、`scripts/smoke-packed-dual-behavior.mjs`、`scripts/lib/coverage-denominator.mjs`、`scripts/check-coverage-denominator.mjs`、`scripts/check-capabilities.mjs`、`scripts/lib/capability-inputs.mjs`、`scripts/lib/capability-catalog.mjs`、`scripts/run-certification.mjs`、`scripts/certify-host.mjs`、`scripts/check-certification.mjs`、`scripts/check-formal-certification.mjs`、`scripts/lib/certification.mjs`、`scripts/lib/certification-requirements.mjs`、`scripts/lib/certification-execution.mjs`、`scripts/lib/certification-drivers/{web,desktop,tui,cli}.mjs`、`scripts/certification/{lanes.json,capability-surfaces.json}`、`scripts/ci/verify-s66-evidence.mjs`；测试见 `tests/engineering/artifact-parity.spec.ts`、`packed-consumer.spec.ts`、`production-isolation.spec.ts`、`packed-lifecycle.spec.ts`、`coverage-denominator.spec.ts`、`coverage-map.spec.ts`、`capability-catalog.spec.ts`、`capability-inputs.spec.ts`、`certification.spec.ts`、`certification-execution.spec.ts`、`certification-coverage.spec.ts`、`certification-{web,desktop,tui,cli}-cases.spec.ts`、`s66-evidence.spec.ts`。
 
+Web 认证在隔离的 en-US 浏览器中先暂缓同源 `/api/session/create`，记录等待请求数，要求面板显示精确的无会话文案且根列表不存在。关闭面板后放行原请求，等待路由处理完成，再通过 Host API 创建测试会话。不得伪造响应或用已选中的默认会话替代无会话观察。
+
+HOST-018 的安装面检查从唯一的 `runtime-*.js` 沿平铺目录中的静态 ESM 导入和转出解析标识符。缺件、越界、链接、歧义入口或解析失败均拒绝。该检查仅补充冷启动、偏好保存、重启提示及伪造请求拒绝的真实观察。
+
 ## 失败处理
 
 本机目标测试只证明当前主机上的设施行为；Windows Job Object 和另外两个平台仍须由对应 CI 实跑。平台矩阵不运行昂贵的完整认证，也不改变产品版本矩阵或覆盖率阈值。
