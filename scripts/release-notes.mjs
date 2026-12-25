@@ -1,6 +1,7 @@
 /** Generate categorized release notes from conventional commits: `node scripts/release-notes.mjs <tag>`. */
 
 import { readFileSync } from 'node:fs'
+import { notesBase, releasePolicy } from './release-policy.mjs'
 import { spawnSync } from 'node:child_process'
 
 const USAGE = 'Usage: node scripts/release-notes.mjs <tag>   (e.g. v0.1.0; prints markdown to stdout)'
@@ -25,8 +26,18 @@ function runGit(args) {
 
 function previousTag(tag) {
   // The newest existing tag that is not the released one; empty for the first release.
-  const tags = runGit(['tag', '--sort=-creatordate']).split('\n').map((t) => t.trim()).filter((t) => t !== '' && t !== tag)
-  return tags[0] ?? ''
+  const version = tag.slice(1)
+  const line = releasePolicy(version, tag)
+  const ref = 'refs/tags/' + tag
+  const target = runGit(['rev-parse', '--verify', ref + '^{commit}']).trim()
+  const rows = runGit(['for-each-ref', '--merged', target,
+    '--format=%(refname:strip=2) %(tag) %(*objecttype) %(*objectname)', 'refs/tags/v*'])
+  const ancestors = []
+  for (const row of rows.split('\n')) {
+    const [name, internal, type, sha] = row.split(' ')
+    if (name === internal && type === 'commit' && sha !== target) ancestors.push(name)
+  }
+  return notesBase(line, version, ancestors)
 }
 
 function repositoryUrl() {
@@ -78,13 +89,13 @@ function main() {
   if (tag === undefined || tag === '' || process.argv.includes('--help')) throw new Error(USAGE)
 
   const previous = previousTag(tag)
-  const range = previous === '' ? tag : `${previous}..${tag}`
+  const range = previous === null ? 'refs/tags/' + tag : `refs/tags/${previous}..refs/tags/${tag}`
   const list = commits(range)
   if (list.length === 0) throw new Error(`No commits found in range ${range}`)
 
   const repoUrl = repositoryUrl()
   let notes = render(tag, repoUrl, list)
-  if (previous !== '') {
+  if (previous !== null) {
     notes += `\n**Full Changelog**: ${repoUrl}/compare/${previous}...${tag}\n`
   }
   process.stdout.write(notes)

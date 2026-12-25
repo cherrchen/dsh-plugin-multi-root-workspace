@@ -1,18 +1,13 @@
 /** Bump package.json version: `pnpm release <patch|minor|major|prerelease|<version>> [--pre <id>] [--tag]`. */
 
 import { readFileSync, writeFileSync } from 'node:fs'
+import { releasePolicy } from './release-policy.mjs'
 import { spawnSync } from 'node:child_process'
 
 const USAGE = `Usage:
   node scripts/bump-version.mjs <patch|minor|major|prerelease|<semver>> [--pre <id>] [--tag]
 
-Examples:
-  node scripts/bump-version.mjs patch              # 0.1.0 -> 0.1.1
-  node scripts/bump-version.mjs minor              # 0.1.0 -> 0.2.0
-  node scripts/bump-version.mjs 1.2.3              # set an exact version
-  node scripts/bump-version.mjs prerelease --pre rc  # 0.2.0 -> 0.2.0-rc.1
-  node scripts/bump-version.mjs patch --tag        # bump, then commit + tag v<version>`
-
+Only versions allowed by the active release policy can be prepared on this branch.`
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.[0-9a-zA-Z-]+)*))?$/
 
 function runGit(args) {
@@ -71,6 +66,7 @@ function nextVersion(current, bump, pre) {
     return `${major}.${minor}.${patch}${suffix}`
   }
 
+  if (pre !== undefined) throw new Error('Do not combine --pre with an exact version')
   if (!SEMVER.test(bump)) {
     throw new Error(`Invalid version or bump kind: ${bump}\n\n${USAGE}`)
   }
@@ -88,7 +84,7 @@ function rewriteVersion(newVersion) {
   writeFileSync(manifestPath, replaced)
 }
 
-function commitAndTag(version) {
+function commitAndTag(version, branch) {
   // Only the release rewrite may be dirty, and untracked files are never
   // committed (they cannot ride along into the release commit).
   const status = runGit(['status', '--porcelain'])
@@ -106,7 +102,7 @@ function commitAndTag(version) {
   runGit(['commit', '-m', `chore(release): ${tag}`])
   runGit(['tag', '-a', tag, '-m', tag])
   console.log(`Committed the release manifests and created annotated tag ${tag}.`)
-  console.log(`Publish it with: git push origin main --follow-tags`)
+  console.log(`Run git push --no-follow-tags origin ${branch}, wait for its push CI gate, then git push --no-follow-tags origin refs/tags/${tag}`)
 }
 
 function main() {
@@ -115,6 +111,12 @@ function main() {
     ;({ bump, pre, tag } = parseArgs(process.argv.slice(2)))
     const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     const updated = nextVersion(manifest.version, bump, pre)
+    const branch = runGit(['branch', '--show-current']).trim()
+    const line = releasePolicy(updated, 'v' + updated, branch)
+    const current = line.pattern.exec(manifest.version)
+    if (!current || line.order(updated) <= line.order(manifest.version)) {
+      throw new Error('Expected a newer version on the active line')
+    }
     if (tag) {
       // Fail before touching the file if the tag is taken.
       const tagToCheck = `v${updated}`
@@ -124,8 +126,8 @@ function main() {
     }
     rewriteVersion(updated)
     console.log(`${manifest.version} -> ${updated}`)
-    if (tag) commitAndTag(updated)
-    else console.log('package.json updated (not committed). Next: commit, then tag v' + updated + ' or rerun with --tag.')
+    if (tag) commitAndTag(updated, branch)
+    else console.log('package.json updated (not committed). Next: commit, then tag v' + updated + ' after push CI succeeds.')
   } catch (error) {
     console.error(String(error instanceof Error ? error.message : error))
     process.exitCode = 1

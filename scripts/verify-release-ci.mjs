@@ -1,4 +1,4 @@
-/** Read-only verification of the main push CI for an annotated tag's commit. */
+/** Read-only verification of the branch push CI for an annotated tag's commit. */
 import { appendFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -23,7 +23,7 @@ async function list(get, path, key, params = new URLSearchParams()) {
   throw new Error(`Could not read all Actions API results for ${path}`)
 }
 
-export async function waitForMainCI(commit, {
+export async function waitForCI(commit, branch, {
   get,
   report = console.log,
   pause = () => sleep(30_000),
@@ -31,6 +31,7 @@ export async function waitForMainCI(commit, {
   timeoutMs = 90 * 60_000,
 }) {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error('Expected a full commit SHA')
+  if (!branch) throw new Error('Missing policy branch')
   const deadline = now() + timeoutMs
   const workflow = await get('/actions/workflows/ci.yml')
   if (workflow.path !== workflowPath || !Number.isSafeInteger(workflow.id)) {
@@ -39,16 +40,16 @@ export async function waitForMainCI(commit, {
   const matches = run => run.workflow_id === workflow.id
     && run.path?.split('@')[0] === workflowPath
     && run.event === 'push'
-    && run.head_branch === 'main'
+    && run.head_branch === branch
     && run.head_sha === commit
 
   let runId
   let reportedAttempt
-  report(`Looking for ci.yml push to main at ${commit}`)
+  report(`Looking for ci.yml push to ${branch} at ${commit}`)
   while (now() < deadline) {
     let run
     if (runId === undefined) {
-      const params = new URLSearchParams({ branch: 'main', event: 'push', head_sha: commit })
+      const params = new URLSearchParams({ branch, event: 'push', head_sha: commit })
       const runs = await list(get, `/actions/workflows/${workflow.id}/runs`, 'workflow_runs', params)
       run = runs.filter(matches).sort((a, b) => b.id - a.id)[0]
     } else {
@@ -90,7 +91,7 @@ export async function waitForMainCI(commit, {
     }
     await pause()
   }
-  throw new Error(`Timed out waiting for successful main push CI at ${commit}${runId === undefined ? '' : ` (run ${runId})`}`)
+  throw new Error(`Timed out waiting for successful ${branch} push CI at ${commit}${runId === undefined ? '' : ` (run ${runId})`}`)
 }
 
 async function main() {
@@ -104,7 +105,7 @@ async function main() {
     if (!response.ok) throw new Error(`Actions API ${path}: HTTP ${response.status}`)
     return response.json()
   }
-  await waitForMainCI(process.argv[2], {
+  await waitForCI(process.argv[2], process.argv[3], {
     get,
     report(message) {
       console.log(message)

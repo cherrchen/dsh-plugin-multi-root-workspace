@@ -37,10 +37,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
-      - name: Wait for the exact main push CI and its gate
-        run: node scripts/verify-release-ci.mjs "$TAG_COMMIT"
+      - name: Validate the release policy and annotated tag
+        id: policy
+        run: node scripts/release-channel.mjs >> "$GITHUB_OUTPUT"
+      - name: Wait for the exact branch push CI and its gate
+        run: node scripts/verify-release-ci.mjs "$TAG_COMMIT" "$TARGET_BRANCH"
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: ${{ steps.policy.outputs.branch }}
           TAG_COMMIT: ${{ steps.tag.outputs.commit }}
 
   publish:
@@ -63,18 +67,12 @@ jobs:
           node-version: 24.22.3
           cache: pnpm
 
-      - name: Check that the tag matches package.json
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          version="v$(node -p "require('./package.json').version")"
-          if [ "$tag" != "$version" ]; then
-            echo "::error::Tag $tag does not match the package.json version $version"
-            exit 1
-          fi
-
       - name: Resolve the npm dist-tag and release channel
         id: publish
         run: node scripts/release-channel.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Generate the release notes
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -105,9 +103,6 @@ jobs:
         env:
           NPM_DIST_TAG: ${{ steps.publish.outputs.tag }}
         run: pnpm publish --no-git-checks --provenance --tag "$NPM_DIST_TAG"
-
-      - name: Generate the release notes
-        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
 
       # A prerelease is published as a GitHub prerelease and never becomes the
       # repository's "latest release", which stays on the stable line.

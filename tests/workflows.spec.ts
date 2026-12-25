@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { SUPPORTED_DSH_RELEASES } from '../src/compat/dsh-version.ts'
-import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
-import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
+import { waitForCI } from '../scripts/verify-release-ci.mjs'
+import { releasePolicy } from '../scripts/release-policy.mjs'
 import { planMatrix, nodeForRelease } from '../scripts/ci/plan.mjs'
 import { artifactName, verifyResults } from '../scripts/ci/gate.mjs'
 import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
@@ -206,8 +206,13 @@ describe('release workflow gating', () => {
       .find((step: { id?: string }) => step.id === 'tag') as { run: string }
     expect(resolveTag.run).toContain('git fetch --force --no-tags origin')
     expect(resolveTag.run).toContain('${GITHUB_REF}^{tag}')
-    expect(release.jobs.verify.steps.some((step: { run?: string }) =>
-      step.run?.includes('node scripts/verify-release-ci.mjs'))).toBe(true)
+    const verify = release.jobs.verify.steps
+    expect(verify.find((step: { id?: string }) => step.id === 'policy').run)
+      .toContain('node scripts/release-channel.mjs')
+    const ci = verify.find((step: { run?: string }) => step.run?.includes('verify-release-ci.mjs'))
+    expect(ci.run).toContain('node scripts/verify-release-ci.mjs "$TAG_COMMIT" "$TARGET_BRANCH"')
+    expect(ci.env.TARGET_BRANCH).toBe('${{ steps.policy.outputs.branch }}')
+    expect(ci.env.TAG_COMMIT).toBe('${{ steps.tag.outputs.commit }}')
     expect(release.jobs.publish.steps[0].with.ref).toBe('${{ needs.verify.outputs.commit }}')
     expect(release.jobs.publish.permissions).toEqual({ contents: 'write', 'id-token': 'write' })
     expect(release.jobs.publish.needs).toBe('verify')
@@ -219,16 +224,8 @@ describe('release workflow gating', () => {
     expect(read('scripts/check-pack.mjs')).toContain('package/lib/windows-runner.js')
   })
 
-  it('publishes prereleases under their own dist-tag and marks them a GitHub prerelease', () => {
-    expect(distTagFor('0.1.24-beta.1')).toBe('beta')
-    expect(distTagFor('0.2.0-rc.2')).toBe('rc')
-    expect(distTagFor('0.1.23')).toBe('latest')
-    // A numeric prerelease identifier cannot be an npm dist-tag.
-    expect(distTagFor('1.0.0-0.2')).toBe('next')
-    expect(isPrerelease('0.1.24-beta.1')).toBe(true)
-    expect(isPrerelease('0.1.24')).toBe(false)
-    expect(() => distTagFor('not-a-version')).toThrow('Not a valid semver version')
-
+  it('passes only policy channels to npm and GitHub', () => {
+    expect(releasePolicy('0.1.23', 'v0.1.23', 'main')).toMatchObject({ tag: 'latest', prerelease: false })
     const release = parse(read('.github/workflows/release.yml'))
     const steps = release.jobs.publish.steps as Array<{
       id?: string, name?: string, run?: string, env?: Record<string, string>
@@ -242,6 +239,9 @@ describe('release workflow gating', () => {
     const githubRelease = steps.find(step => step.name === 'Create the GitHub release')
     expect(githubRelease?.run).toContain('args+=(--prerelease --latest=false)')
     expect(githubRelease?.env?.RELEASE_PRERELEASE).toBe('${{ steps.publish.outputs.prerelease }}')
+    const notes = steps.findIndex(step => step.run?.includes('release-notes.mjs'))
+    expect(notes).toBeGreaterThan(steps.indexOf(channel!))
+    expect(notes).toBeLessThan(steps.indexOf(publish!))
     // The channel is decided before anything is published or released.
     expect(steps.indexOf(channel!)).toBeGreaterThan(-1)
     expect(steps.indexOf(channel!)).toBeLessThan(steps.indexOf(publish!))
@@ -332,7 +332,7 @@ describe('main push CI evidence for release', () => {
     let time = 0
     let listing = 0
     let detail = 0
-    const result = waitForMainCI(commit, {
+    const result = waitForCI(commit, 'main', {
       now: () => time,
       timeoutMs: 4,
       pause: async () => { time++ },
@@ -384,7 +384,7 @@ describe('main push CI evidence for release', () => {
   })
 
   it.each([[], [{ ...gate, conclusion: 'failure' }], [{ ...gate, conclusion: 'cancelled' }],
-    [{ ...gate, conclusion: 'skipped' }], [{ ...gate, run_attempt: 1 }], [gate, gate],
+    [{ ...gate, conclusion: 'skipped' }], [{ ...gate, run_attempt: 1 }], [gate, gate], [{ ...gate, run_id: 74 }], [{ ...gate, head_sha: 'b'.repeat(40) }],
   ].map(jobs => ({ jobs })))('blocks missing, unsuccessful, stale or duplicate gates ($jobs)', async ({ jobs }) => {
     await expect(fakeApi({ jobs }).result).rejects.toThrow('no successful final gate')
   })
@@ -395,7 +395,7 @@ describe('main push CI evidence for release', () => {
   })
 
   it('fails closed on an API error', async () => {
-    await expect(waitForMainCI(commit, {
+    await expect(waitForCI(commit, 'main', {
       report() {},
       async get() { throw new Error('Actions API unavailable') },
     })).rejects.toThrow('Actions API unavailable')
