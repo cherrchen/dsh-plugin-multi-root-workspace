@@ -162,6 +162,26 @@ describe('S6-4 real composition across two live Hosts', () => {
     expect(inert.currentState()).toMatchObject({ ready: false, activation: 'absent', effective: 'native' })
     expect(inert.precheck().ok).toBe(false)
     await inert.dispose()
+    let probeFailed = false
+    const checked = must(createManagedHost({
+      ...sharedOptions, profile: hostA.profile, providers: worldA, authority: hostA.facade,
+      authorityLive: () => {
+        if (probeFailed) throw new Error('probe unavailable')
+        return hostA.authorityHost.connected
+      },
+      mandatoryCapabilities: ['identity.origin'],
+    }))
+    expect(checked.currentState().refusal?.code).toBe('capability-missing')
+    const capabilities = { context: sha256Hex('fixture'), capabilityEpoch: checked.binding.capabilityEpoch,
+      enabled: ['identity.origin'] }
+    must(checked.applyChange({ capabilities }))
+    expect(checked.currentState().ready).toBe(true)
+    probeFailed = true
+    expect(checked.currentState()).toMatchObject({ ready: false, health: 'degraded' })
+    probeFailed = false
+    must(checked.applyChange({ capabilities: { ...capabilities, context: null } }))
+    expect(checked.currentState().ready).toBe(false)
+    await checked.dispose()
     const managedA = must(createManagedHost({
       ...sharedOptions,
       profile: hostA.profile,

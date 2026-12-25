@@ -187,7 +187,10 @@ it('projects full origins onto the reference wire and refuses new references aft
   expect(must(await facade.unbindOrigin(origin, budget))).toBe('unbound')
   expect(await facade.management(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
   expect(await facade.list(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
+  expect(follower.authorityHost.connected).toBe(true)
   await facade.disconnect()
+  expect(follower.authorityHost.connected).toBe(false)
+  expect(owner.authorityHost.connected).toBe(true)
   for (const result of [
     await facade.bindCandidate(primary, budget),
     await facade.bindEdit({ kind: 'skills', member: origin.session, skillsEnabled: false }, budget),

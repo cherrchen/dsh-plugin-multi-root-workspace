@@ -202,6 +202,8 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SessionStore)
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: dir })
+      await ctx.plugin(MultiRootFileSystem, { cwd: dir })
+      await ctx.plugin(MultiRootSandboxProvider, {})
       ctx.provide('profileContext', { dir } as never)
       stageAuthorityLaunch(ctx, {
         root, endpointDirectory, locator: plan.locator, profile: { ...plan.profile, run: asId(run) }, budget,
@@ -232,6 +234,13 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     const host = installedAuthority(first.ctx)?.host
     expect(host?.role, first.registry.unavailable).toBe('owner')
     expect(productionIdentity(first.ctx).store).toBe(plan.profile.store)
+    const runtime = must(await getProductionRuntime(first.ctx))
+    expect(runtime.managedHost.currentState()).toMatchObject({
+      authority: { connected: true, role: 'owner', gen: host!.generation },
+      health: 'unavailable', ready: false, refusal: { code: 'capability-missing' },
+    })
+    expect(runtime.managedHost.currentState().verified.missingMandatory).toHaveLength(6)
+    expect(first.registry.available).toBe(false)
     const facade = createRootAuthorityFacade(first.ctx)
     expect(facade.generation).toBe(host?.generation)
     expect((await facade.bindCandidate(dir, budget)).ok).toBe(true)
@@ -303,6 +312,8 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     } finally { leave() }
     expect(await readInstalledRoots(first.ctx, ref, budget, 'list')).toMatchObject(stale)
     await disposeProductionRuntime(first.ctx)
+    expect(host!.connected).toBe(false)
+    expect(runtime.managedHost.currentState().authority.connected).toBe(false)
     expect((await facade.bindCandidate(dir, budget)).ok).toBe(false)
     expect(await getProductionRuntime(first.ctx)).toMatchObject({ error: { code: 'authority-unavailable' } })
     expect(() => createRootAuthorityFacade(first.ctx)).toThrow('supervised authority unavailable')

@@ -28,7 +28,9 @@ date: 2026-12-22
 
 [受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。普通兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
 
-当前交接仅由集成夹具驱动。正式安装器尚未提供已验证的启动交接、迁移停写证明与封存交互。受管会话可按原始主根绑定并读取内部 View，完整面板投影、执行作用域和增强模式尚未贯通，旧 Registry 的授权可用性保持关闭。测试范围见[整改记录](../reports/2026-12-25-stage-6-remediation.md)。
+受控运行时每次读取生命周期都核对当前 HostRun 和任期。Owner 检查活动绑定及租约，Follower 检查已认证通道与断连状态。旧 Registry 停写不决定这条连接的健康。连接存活后仍按[强制能力](../target/architecture/capabilities-v1.md)检查上下文、能力 epoch 和逐项启用状态。缺证时报告 capability-missing，不能发布 Ready。
+
+当前交接仅由集成夹具和隔离双包驱动。正式安装器尚未提供已验证的启动交接、迁移停写证明与封存交互。受管会话可按原始主根绑定并读取内部 View，完整面板投影、执行作用域和增强模式尚未贯通，旧 Registry 的授权可用性保持关闭。测试范围见[整改记录](../reports/2026-12-25-stage-6-remediation.md)。
 
 ## 组件与依赖
 

@@ -146,8 +146,13 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const sessions = () => active() ? rootHostSessions(root) : []
   const rootsView: ProductionRuntime['rootsView'] = async context => active() ? rootRootsView(root, context) : retired()
   const authority = createRootAuthorityFacade(root)
-  const authorityConnectedNow = (): boolean => root.get('multiRootRegistry')?.available === true
-    && rootScopeAuthorityAvailable(root)
+  const installed = installedAuthority(root)
+  const authorityConnectedNow = (): boolean => {
+    if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
+    const host = installed.host
+    return !installed.retired && installed.identity === identity && host !== undefined &&
+      host.profile.run === identity.hostRun && host.generation === identity.generation && host.connected
+  }
   const initialSettings = createInitialSettings({
     effectiveMode: 'native',
     values: {
@@ -183,6 +188,11 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     authority,
     authorityGeneration: authority.generation,
     authorityConnected: authorityConnectedNow(),
+    ...(installed ? {
+      authorityLive: authorityConnectedNow,
+      // Mandatory set from capabilities-v1. No verified context means no Ready.
+      mandatoryCapabilities: ['identity.origin', 'composition.guard', 'authority.live', 'store.private', 'admission.ordered', 'dispatch.bound'],
+    } : {}),
     scopeResolver: input => authority.resolveScope(input),
     budget,
   })

@@ -211,6 +211,7 @@ export type AuthorityOwnerOptions = {
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
+  readonly connected: boolean
   readonly generation: U64
   start(b: Budget): Task<{ gen: U64 }>
 }
@@ -2883,6 +2884,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   return {
     facade,
+    get connected() { return ready().ok && o.lease?.assertHeld().ok === true },
     get generation(): U64 {
       return o.generation
     },

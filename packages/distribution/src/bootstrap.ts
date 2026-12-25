@@ -181,6 +181,7 @@ export type AuthorityHost = {
   readonly role: 'owner' | 'follower'
   readonly profile: Profile
   readonly facade: AuthorityControlFacade
+  readonly connected: boolean
   readonly generation: U64
   readonly references: AuthorityReferences
   dispose(): Promise<void>
@@ -340,6 +341,10 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     get role() { return stateView().role },
     profile,
     get facade() { return stateView().facade },
+    get connected() {
+      const peer = state.owner ?? state.follower
+      return peer !== undefined && peer.generation === state.generation && peer.connected
+    },
     get generation() { return state.generation },
     references,
     dispose: async (): Promise<void> => {
@@ -574,6 +579,9 @@ export type ManagedHostOptions = Readonly<{
   authority?: AuthorityControlFacade
   authorityGeneration?: U64
   authorityConnected?: boolean
+  /** Recheck on every lifecycle read. A prior connection never proves a later one. */
+  authorityLive?: () => boolean
+  mandatoryCapabilities?: readonly string[]
   role?: 'owner' | 'follower' | 'none'
   scopeResolver?: ScopeResolver
   budget: Budget
@@ -909,10 +917,18 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   let nativePlanA: NativePlanA | undefined
   let opsGuard: ManagedOpsGuard | undefined
 
+  const required = [...(options.mandatoryCapabilities ?? [])]
+  const authorityLive = options.authorityLive
+  const connectionAvailable = () => {
+    if (disposed || !connected) return false
+    try { return !authorityLive || authorityLive() === true } catch { return false }
+  }
   const live = (): LifecycleInput => {
     if (dispatchCheck && !invalidated) {
       try { invalidated = !dispatchCheck() } catch { invalidated = true }
     }
+    const missing = required.filter(id => verified.context === null || verified.capabilityEpoch !== binding.capabilityEpoch ||
+      !verified.enabled.includes(id))
     const liveRole = authority?.role ?? options.role ?? 'none'
     const liveGeneration = authority?.generation ?? authorityGeneration
     return {
@@ -925,11 +941,14 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       running,
       providers: { fs: providers.fs, sandbox: providers.sandbox },
       protection,
-      verified: { ...verified, capabilityEpoch: verified.capabilityEpoch ?? binding.capabilityEpoch },
+      verified: {
+        ...verified, capabilityEpoch: verified.capabilityEpoch ?? binding.capabilityEpoch,
+        ...(missing.length ? { missingMandatory: [...new Set([...(verified.missingMandatory ?? []), ...missing])] } : {}),
+      },
       authority: {
         role: liveRole,
         gen: liveGeneration,
-        connected,
+        connected: connectionAvailable(),
       },
       managed,
       ...(activationState === 'pending' ? { pendingRestart: true } : {}),

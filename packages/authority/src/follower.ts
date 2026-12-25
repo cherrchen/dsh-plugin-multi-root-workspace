@@ -85,6 +85,7 @@ export type AuthorityFollowerOptions = {
 /** Running Authority Follower handle. */
 export type AuthorityFollower = Owned & {
   readonly facade: AuthorityControlFacade
+  readonly connected: boolean
   readonly generation: U64
   connect(b: Budget): Task<{ gen: U64 }>
 }
@@ -813,6 +814,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   return {
     facade,
+    get connected() { return f.connected && !f.fenced && f.channel !== null && !f.disposePromise },
     get generation(): U64 {
       return f.generation
     },
