@@ -1720,7 +1720,7 @@ async function handleHost020(state) {
   const emptyExpected = String(activeDictionary['panel.empty'] ?? '')
   checkResult(checks, 'web-panel-empty-state', 'state',
     'with a live session and no additional roots the real panel shows the localized empty state instead of an error',
-    emptyExpected || 'localized panel.empty', emptyText, emptyText !== '' && (emptyExpected === '' || emptyText.includes(emptyExpected)))
+    emptyExpected || 'localized panel.empty', emptyText || 'empty-state text not observed', emptyText !== '' && (emptyExpected === '' || emptyText.includes(emptyExpected)))
   checkResult(checks, 'web-panel-narrow-width', 'state',
     'at a narrow viewport the real dialog remains inside the viewport with its close action reachable',
     'dialog fits narrow viewport', JSON.stringify(obs.narrowDialog ?? {}),
@@ -2784,47 +2784,24 @@ async function clickPanelTrigger(page, timeoutMs = 15_000, attemptTimeoutMs = 3_
   return { ok: false, reason: lastError }
 }
 
-async function ensureUiLiveSessionSelected(page, preferredSessionId) {
-  const preferred = page.locator(`[data-row-key=${JSON.stringify(`session:${preferredSessionId}`)}]`)
-  const anySession = page.locator('[data-row-key^="session:"]')
-  const legacyRow = page.locator('[aria-label="Sessions"] [data-row-key]:not([data-row-key="empty"]), [aria-label="Sessions"] [role="treeitem"]')
-  const newSession = page.locator('[data-row-key^="workspace:"] button[aria-label*="session" i], button[aria-label="New session" i], button[aria-label="New Session" i]')
-  const started = Date.now()
-  const deadline = started + 45_000
-  let clickedNew = false
-  let overlays = 0
-  while (Date.now() < deadline) {
-    overlays += (await dismissAppOverlay(page)).dismissed
-    let row
-    for (const candidate of [preferred, anySession, legacyRow]) {
-      const first = candidate.first()
-      if (await first.isVisible().catch(() => false)) { row = first; break }
+// rc.5 hides inactive blank sessions. Another selected tree item cannot
+// establish the identity of the session created for this observation.
+export async function ensureUiLiveSessionSelected(page, preferredSessionId, dismiss = dismissAppOverlay) {
+  if (typeof preferredSessionId !== 'string' || !preferredSessionId) return { ok: false, overlays: 0 }
+  const selector = `[data-row-key=${JSON.stringify(`session:${preferredSessionId}`)}]`
+  const row = page.locator(selector)
+  const overlays = (await dismiss(page)).dismissed
+  try {
+    await row.waitFor({ state: 'visible', timeout: 20_000 })
+    if (await row.getAttribute('aria-selected') !== 'true') {
+      await row.click({ timeout: 10_000 })
+      await page.locator(`${selector}[aria-selected="true"]`)
+        .waitFor({ state: 'visible', timeout: 10_000 })
     }
-    if (row !== undefined) {
-      const selected = await row.evaluate(element => element.getAttribute('aria-selected') === 'true'
-        || /(?:^|[\s_-])selected(?:$|[\s_-])/u.test(element.className)).catch(() => false)
-      if (selected) return { ok: true, clicked: false, overlays }
-      await row.click({ timeout: 10_000 }).catch(() => {})
-      await delay(300)
-      const aria = await row.getAttribute('aria-selected').catch(() => null)
-      if (aria === null) return { ok: true, clicked: true, overlays }
-      for (let attempt = 0; attempt < 15; attempt++) {
-        if (await row.getAttribute('aria-selected').catch(() => null) === 'true') return { ok: true, clicked: true, overlays }
-        await delay(200)
-      }
-      return { ok: true, clicked: true, overlays }
-    }
-    if (!clickedNew && Date.now() - started > 8_000) {
-      const button = newSession.first()
-      if (await button.isVisible().catch(() => false)) {
-        await dismissAppOverlay(page)
-        await button.click({ timeout: 10_000 }).catch(() => {})
-        clickedNew = true
-      }
-    }
-    await delay(250)
+    return { ok: await row.isVisible() && await row.getAttribute('aria-selected') === 'true', overlays }
+  } catch {
+    return { ok: false, overlays }
   }
-  return { ok: false, overlays }
 }
 
 export function matchesLivePanelList(request, status, body, sessionId, primaryRoot) {
@@ -2834,6 +2811,24 @@ export function matchesLivePanelList(request, status, body, sessionId, primaryRo
     request.payload?.sessionId === sessionId && typeof request.rpcId === 'string' && request.rpcId.length > 0 &&
     status === 200 && body?.type === 'server-response' && body.rpcId === request.rpcId &&
     body.result?.ok === true && body.result.value?.primaryRoot === primaryRoot && Array.isArray(body.result.value.roots)
+}
+
+export async function finishDeferredCreates(requests, timeoutMs = 20_000) {
+  if (requests.length === 0) return
+  let timer
+  try {
+    await Promise.race([
+      Promise.all(requests.map(async request => {
+        const response = await request.response()
+        if (!response?.ok() || await response.finished()) throw new Error('deferred session creation did not finish')
+      })),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('deferred session creation timed out')), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function driveUi(state, authUrl, artifact, createLiveSession) {
@@ -2849,15 +2844,16 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
   }
   state.browser = browser
   try {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' })
+    const newPage = () => browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' })
+    let page = await newPage()
     state.page = page
     // A fresh Host can create its default session before the first click.
     // Hold only browser-initiated creation. Never synthesize a Host response.
     const creation = Promise.withResolvers()
     const sessionRoute = new URL('/api/session/create', authUrl).href
-    let heldCreates = 0
+    const pendingCreates = []
     await page.route(sessionRoute, async route => {
-      heldCreates++
+      pendingCreates.push(route.request())
       await creation.promise
       await route.continue()
     })
@@ -2893,8 +2889,8 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
       const rootListCount = await page.locator('.mrfw-dialog .mrfw-rootList').count()
       noSessionRootListAbsent = rootListCount === 0
       noSessionSafe = noteVisible && noteText === 'No active session' && noSessionRootListAbsent
-      events.push(event('ui', 'no-session panel shows safe note without root list', JSON.stringify({ noteText, rootListCount, heldCreates }),
-        noSessionSafe ? 'pass' : 'fail', JSON.stringify({ noteText, rootListCount, heldCreates })))
+      events.push(event('ui', 'no-session panel shows safe note without root list', JSON.stringify({ noteText, rootListCount, heldCreates: pendingCreates.length }),
+        noSessionSafe ? 'pass' : 'fail', JSON.stringify({ noteText, rootListCount, heldCreates: pendingCreates.length })))
       await page.locator('.mrfw-dialog .mrfw-close').first().click({ timeout: 5_000 }).catch(() => {})
     } catch (error) {
       const bodyText = await page.locator('.mrfw-dialog .mrfw-body').first().innerText({ timeout: 1_000 }).catch(() => '')
@@ -2908,7 +2904,14 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
     obs.noSessionSafe = noSessionSafe
     obs.noSessionDialogOpened = noSessionDialogOpened
     obs.noSessionRootListAbsent = noSessionRootListAbsent
+    // Finish real, deferred requests before the target session is created.
+    // Retire the empty-state page so its selection cannot race the live page.
+    await finishDeferredCreates(pendingCreates)
+    await page.close()
     await createLiveSession()
+    page = await newPage()
+    state.page = page
+    page.setDefaultTimeout(60_000)
 
     let dialogOpened = false
     let liveUiRootList = false
@@ -2916,7 +2919,7 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
     let liveDialogTitle = ''
     let liveEmptyNote = ''
     try {
-      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
+      await page.goto(authUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
       await page.locator('.mrfw-trigger').first().waitFor({ state: 'visible', timeout: 90_000 })
       const session = await ensureUiLiveSessionSelected(page, obs.liveSessionId)
       if (!session.ok) throw new Error(`the real Web UI did not expose an active session for ${obs.liveSessionId}`)

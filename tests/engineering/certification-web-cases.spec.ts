@@ -25,6 +25,8 @@ import {
   inspectPackedTarball,
   inspectRuntimeLifecycle,
   matchesLivePanelList,
+  ensureUiLiveSessionSelected,
+  finishDeferredCreates,
   fullLandlockProbe,
   leaseHolderScript,
   parseWebEntryUrl,
@@ -46,6 +48,46 @@ function scratch(prefix: string): string {
   roots.push(root)
   return root
 }
+
+describe('Web session handoff', () => {
+  it.each(['absent', 'unselected', 'lost', 'selected', 'click'])('requires the exact selected row for %s', async state => {
+    let selected = state === 'selected'
+    const lookedUp: string[] = []
+    const page = {
+      locator(selector: string) {
+        lookedUp.push(selector)
+        return {
+          async waitFor() {
+            if (state === 'absent') throw new Error('only another session exists')
+          },
+          async getAttribute(name: string) { return name === 'aria-selected' && selected ? 'true' : 'false' },
+          async click() { selected = state !== 'unselected' },
+          async isVisible() { return state !== 'lost' },
+        }
+      },
+    }
+    const result = await ensureUiLiveSessionSelected(page, 'target', async () => ({ dismissed: 0 }))
+    expect(result.ok).toBe(state === 'selected' || state === 'click')
+    expect(lookedUp[0]).toBe('[data-row-key="session:target"]')
+    expect(lookedUp.every(selector => selector.startsWith('[data-row-key="session:target"]'))).toBe(true)
+  })
+
+  it('waits for every deferred response body and rejects incomplete or expired creates', async () => {
+    const body = Promise.withResolvers<null>()
+    const request = { response: async () => ({ ok: () => true, finished: () => body.promise }) }
+    const good = { response: async () => ({ ok: () => true, finished: async () => null }) }
+    let complete = false
+    const pending = finishDeferredCreates([good, request]).then(() => { complete = true })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(complete).toBe(false)
+    body.resolve(null)
+    await pending
+    expect(complete).toBe(true)
+    await expect(finishDeferredCreates([{ response: async () => null }])).rejects.toThrow('did not finish')
+    await expect(finishDeferredCreates([{ response: async () => ({ ok: () => false }) }])).rejects.toThrow('did not finish')
+    await expect(finishDeferredCreates([{ response: () => new Promise(() => {}) }], 10)).rejects.toThrow('timed out')
+  })
+})
 
 it('binds the browser list to its exact live Session, RPC and full primary path', () => {
   const request = { type: 'client-request', rpcId: 'r1', method: 'list', payload: { sessionId: 'target' } }
