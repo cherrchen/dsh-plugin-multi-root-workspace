@@ -2,7 +2,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import {
   attachInstalledAuthority,
-  takeInheritedAuthority,
   type AuthorityHost,
   type InstalledAuthority,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -36,15 +35,6 @@ type Startup = {
 }
 
 const starts = new WeakMap<Context, Startup>()
-
-export function stageInheritedAuthority(ctx: Context): void {
-  const launch = takeInheritedAuthority()
-  if (!launch) return
-  stageAuthorityLaunch(ctx, {
-    ...launch,
-    budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
-  })
-}
 
 /** Called only by trusted assembly before plugin activation. Never read from row config. */
 export function stageAuthorityLaunch(ctx: Context, launch: Launch): void {

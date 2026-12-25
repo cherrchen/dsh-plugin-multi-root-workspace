@@ -5,4 +5,16 @@
  */
 export { openLaunchSupervisor, serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 export { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-export { stageAuthorityLaunch } from './installed-authority.ts'
+import type { Context } from '@deepseek-ai/cordis'
+import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { stageAuthorityLaunch } from './installed-authority.ts'
+export { stageAuthorityLaunch }
+
+export function stageInheritedAuthority(ctx: Context): void {
+  const launch = takeInheritedAuthority()
+  if (!launch) return
+  stageAuthorityLaunch(ctx, {
+    ...launch,
+    budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
+  })
+}
