@@ -1,4 +1,6 @@
 /** Candidate reconciliation. Stage exits and design coverage never sign product acceptance. */
+import { computeMetafileDigest } from './lib/build-metafile.mjs'
+import { verifyArtifactPair } from './lib/artifact-parity.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
@@ -20,7 +22,7 @@ export function authorityGraph(meta) {
     'adapters/src/sqlite/store', 'distribution/src/bootstrap'].map(id => 'packages/' + id + '.ts')
   if (!meta) return { status: 'NOT_RUN', missing: required }
   if (meta.face !== 'host' || meta.schema !== 1 || !meta.entries.registry) throw new Error('invalid host graph')
-  if (!/^[a-f0-9]{64}$/u.test(meta.digest)) throw new Error('invalid host graph digest')
+  if (typeof meta.digest !== 'string' || computeMetafileDigest(meta) !== meta.digest) throw new Error('invalid host graph digest')
   const reachable = new Set([meta.entries.registry.file])
   for (const file of reachable) {
     const chunk = meta.chunks[file]
@@ -168,7 +170,31 @@ export function outstandingHistory(records) {
   return undefined
 }
 
-export function reconcile(root = process.cwd(), file, digest) {
+// Bind the observed graph to the clean pair, including the archive bytes,
+// source tree and build metafiles. This does not attest to process execution.
+export async function verifyProductArtifacts(root, candidate, graph) {
+  const engineering = join(root, '.engineering')
+  const build = join(engineering, 'build.json')
+  if (!existsSync(build) || candidate.dirty || graph.status !== 'PASS') return { status: 'NOT_RUN' }
+  const { key } = JSON.parse(readBounded(build))
+  if (typeof key !== 'string' || !/^[a-f0-9]{64}$/u.test(key)) throw new Error('invalid build key')
+  const pair = join(engineering, 'artifacts', 'dual', key)
+  const path = join(pair, 'manifest.json')
+  if (!existsSync(path)) return { status: 'NOT_RUN' }
+  const manifest = JSON.parse(readBounded(path))
+  const source = manifest.provenance?.source
+  if (manifest.build?.key !== key || !source || source.commit !== candidate.commit || source.tree !== candidate.tree ||
+    source.complete !== true || source.dirty !== false || manifest.isolation?.ok !== true) return { status: 'UNVERIFIED' }
+  const scoped = join(pair, 'scoped.tgz')
+  const alias = join(pair, 'alias.tgz')
+  if (![scoped, alias].every(file => lstatSync(file).isFile())) throw new Error('invalid package media')
+  await verifyArtifactPair(scoped, alias, { root, manifest, requireManifest: true, requireMetafiles: true })
+  const host = JSON.parse(readBounded(join(engineering, 'metafile', 'host.json')))
+  if (authorityGraph(host).digest !== graph.digest) throw new Error('host graph changed during verification')
+  return { status: 'PASS', key, graph: graph.digest, archives: manifest.packages.map(row => row.sha256) }
+}
+
+export async function reconcile(root = process.cwd(), file, digest) {
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
   const candidate = { commit: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}'),
     dirty: Boolean(git('status', '--porcelain', '--untracked-files=all')), spec: frozenAcceptanceDigest(root).digest,
@@ -212,7 +238,9 @@ export function reconcile(root = process.cwd(), file, digest) {
   }))
   const graphPath = join(root, '.engineering/metafile/host.json')
   const graph = authorityGraph(existsSync(graphPath) ? JSON.parse(readBounded(graphPath)) : null)
+  const artifacts = await verifyProductArtifacts(root, candidate, graph)
   const blockers = []
+  if (artifacts.status !== 'PASS') blockers.push('candidate-artifact-provenance')
   if (graph.status !== 'PASS' || graph.digest !== review?.hostGraphDigest) blockers.push('authority-production-wiring')
   if (candidate.dirty) blockers.push('working-tree')
   if (!certification.certification) blockers.push('rc5-certification')
@@ -221,7 +249,7 @@ export function reconcile(root = process.cwd(), file, digest) {
   if (detail.some(row => row.stage !== 'release' && row.status !== 'PASS')) blockers.push('incomplete-acceptance')
   if (links.some(row => row.status !== 'PASS')) blockers.push('unverified-obligations')
   const failed = detail.some(item => ['stage-6', 'ci'].includes(item.stage) && item.status === 'FAIL')
-  return { schema: 1, candidate, graph, counts, status: failed ? 'FAIL' : blockers.length ? 'BLOCKED' : 'PASS', blockers,
+  return { schema: 1, candidate, graph, artifacts, counts, status: failed ? 'FAIL' : blockers.length ? 'BLOCKED' : 'PASS', blockers,
     historySha256: sha256(JSON.stringify(runs)),
     certification: { profile, certified: certification.certified, covered: certification.covered, targets: certification.verdicts },
     history, cases: detail, obligations: links, expansions: matrix.expansions }
@@ -229,7 +257,7 @@ export function reconcile(root = process.cwd(), file, digest) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const report = reconcile(process.cwd(), process.argv[2], process.argv[3])
+    const report = await reconcile(process.cwd(), process.argv[2], process.argv[3])
     console.log(JSON.stringify(report))
     if (report.status !== 'PASS') process.exitCode = 1
   } catch (error) {

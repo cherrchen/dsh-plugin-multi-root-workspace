@@ -660,15 +660,20 @@ test('product review rejects mixed identities, self review, unobserved denials a
 
 test('a distribution barrel, a tree-shaken Owner and unreachable IPC cannot satisfy the production handoff', async () => {
   const { authorityGraph } = await import('../scripts/check-stage6-product.mjs')
+  const { computeMetafileDigest } = await import('../scripts/lib/build-metafile.mjs')
   const ids = authorityGraph(null).missing
   const chunk = { imports: [], dynamicImports: [] }
   const graph = { schema: 1, digest: 'a'.repeat(64), face: 'host', entries: { registry: { file: 'registry.js' }, unrelated: { file: 'unused.js' } },
     chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': chunk, 'unused.js': chunk },
     modules: ids.map(id => ({ id, chunk: 'boot.js', renderedLength: 100 })) }
   assert.throws(() => authorityGraph({ ...graph, digest: undefined }), /digest/)
+  assert.throws(() => authorityGraph(graph), /digest/)
+  graph.digest = computeMetafileDigest(graph)
   assert.equal(authorityGraph(graph).status, 'PASS')
   graph.modules.find(m => m.id.endsWith('/owner.ts')).renderedLength = 0
   graph.modules.find(m => m.id.endsWith('/transport.ts')).chunk = 'unused.js'
+  assert.throws(() => authorityGraph(graph), /digest/)
+  graph.digest = computeMetafileDigest(graph)
   assert.deepEqual(authorityGraph(graph).missing, ['packages/authority/src/owner.ts', 'packages/adapters/src/ipc/transport.ts'])
 })
 
@@ -701,4 +706,28 @@ test('only a matching excluded decision can account for frozen PLAT-017 targets 
       assert.equal(validate(item, { ...slot, ...patch }), false)
     }
   }
+})
+
+test('product artifact provenance rejects absent, dirty and mismatched sources before opening media', async t => {
+  const { verifyProductArtifacts } = await import('../scripts/check-stage6-product.mjs')
+  const root = makeRoot()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const candidate = { commit: 'a'.repeat(40), tree: 'b'.repeat(40), dirty: false }
+  const graph = { status: 'PASS' }
+  const check = () => verifyProductArtifacts(root, candidate, graph)
+  assert.equal((await check()).status, 'NOT_RUN')
+  const key = 'c'.repeat(64)
+  const dir = join(root, '.engineering')
+  const pair = join(dir, 'artifacts', 'dual', key)
+  mkdirSync(pair, { recursive: true })
+  writeFileSync(join(dir, 'build.json'), JSON.stringify({ key }))
+  assert.equal((await check()).status, 'NOT_RUN')
+  for (const change of [{ commit: candidate.tree }, { tree: candidate.commit }, { dirty: true }, { complete: false }]) {
+    const source = { ...candidate, complete: true, ...change }
+    writeFileSync(join(pair, 'manifest.json'), JSON.stringify({ build: { key }, provenance: { source }, isolation: { ok: true } }))
+    assert.equal((await check()).status, 'UNVERIFIED')
+  }
+  writeFileSync(join(dir, 'build.json'), JSON.stringify({ key: '../other' }))
+  await assert.rejects(check(), /invalid build key/)
+  assert.equal((await verifyProductArtifacts(root, { ...candidate, dirty: true }, graph)).status, 'NOT_RUN')
 })

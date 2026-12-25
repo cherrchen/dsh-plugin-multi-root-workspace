@@ -22,6 +22,8 @@ date: 2026-12-16
 
 ## 组件与依赖
 
+原生 IPC 从 Host 解析 Koffi。同步和异步加载共用按来源去重的入口列表，每个解析结果及其相邻模块入口顺序一致，只缓存通过接口校验的实例。
+
 依赖方向：`distribution → {hosts, features, adapters, execution, authority} → application → domain`。`authority` 只依赖 `application`、`domain` 与 Node 内置；`adapters` 只依赖 `application`、`domain`、Node 内置，以及根包已固定版本、仅在 `platform/` 使用的宿主原语 `@deepseek-ai/node-addon-system`。Koffi 由宿主提供并在 `ipc/koffi.ts` 惰性加载，不进入包依赖。
 
 | 组件 | 源码入口 | 职责 |

@@ -144,7 +144,6 @@ class HostKoffi implements KoffiModule {
 type Candidate = {
   readonly source: string
   readonly entry: string
-  readonly directory: boolean
 }
 
 const ownRequire = createRequire(import.meta.url)
@@ -180,9 +179,15 @@ function candidates(): Candidate[] {
   const list: Candidate[] = []
   const seen = new Set<string>()
   const add = (source: string, entry: string | undefined, directory = false): void => {
-    if (entry === undefined || entry === '' || seen.has(entry)) return
-    seen.add(entry)
-    list.push({ source, entry, directory })
+    if (entry === undefined || entry === '') return
+    // Resolve both CJS and its adjacent ESM facade from the same Host
+    // anchor. Both loaders consume the exact same ordered, unique entries.
+    const esm = join(directory ? entry : dirname(entry), 'index.js')
+    for (const path of [entry, esm]) {
+      if (seen.has(path)) continue
+      seen.add(path)
+      list.push({ source, entry: path })
+    }
   }
   const override = process.env.DSH_KOFFI_PATH?.trim()
   if (override !== undefined && override !== '') {
@@ -203,59 +208,6 @@ function candidates(): Candidate[] {
     }
   }
   return list
-}
-
-function siblingEntry(candidate: Candidate): string | undefined {
-  const sibling = candidate.directory
-    ? join(candidate.entry, 'index.js')
-    : join(dirname(candidate.entry), 'index.js')
-  return sibling === candidate.entry ? undefined : sibling
-}
-
-function loadSyncFrom(candidate: Candidate): HostKoffi | undefined {
-  let failure: unknown
-  try {
-    const loaded: unknown = ownRequire(candidate.entry)
-    const picked = pickKoffi(loaded)
-    if (picked !== undefined) return picked
-  } catch (error) {
-    failure = error
-  }
-  const sibling = siblingEntry(candidate)
-  if (sibling !== undefined) {
-    try {
-      const loaded: unknown = ownRequire(sibling)
-      const picked = pickKoffi(loaded)
-      if (picked !== undefined) return picked
-    } catch (error) {
-      failure = error
-    }
-  }
-  if (failure !== undefined) throw failure
-  return undefined
-}
-
-async function loadAsyncFrom(candidate: Candidate): Promise<HostKoffi | undefined> {
-  let failure: unknown
-  try {
-    const loaded: unknown = await import(pathToFileURL(candidate.entry).href)
-    const picked = pickKoffi(loaded)
-    if (picked !== undefined) return picked
-  } catch (error) {
-    failure = error
-  }
-  const sibling = siblingEntry(candidate)
-  if (sibling !== undefined) {
-    try {
-      const loaded: unknown = await import(pathToFileURL(sibling).href)
-      const picked = pickKoffi(loaded)
-      if (picked !== undefined) return picked
-    } catch (error) {
-      failure = error
-    }
-  }
-  if (failure !== undefined) throw failure
-  return undefined
 }
 
 function unavailable(tried: readonly Candidate[], lastError: unknown): Error {
@@ -285,7 +237,7 @@ export async function loadHostKoffi(): Promise<KoffiModule> {
   let lastError: unknown
   for (const candidate of tried) {
     try {
-      const koffi = loadSyncFrom(candidate)
+      const koffi = pickKoffi(ownRequire(candidate.entry))
       if (koffi !== undefined) {
         cached = { override, koffi }
         return koffi
@@ -296,7 +248,7 @@ export async function loadHostKoffi(): Promise<KoffiModule> {
   }
   for (const candidate of tried) {
     try {
-      const koffi = await loadAsyncFrom(candidate)
+      const koffi = pickKoffi(await import(pathToFileURL(candidate.entry).href))
       if (koffi !== undefined) {
         cached = { override, koffi }
         return koffi

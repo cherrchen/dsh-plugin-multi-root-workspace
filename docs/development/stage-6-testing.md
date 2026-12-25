@@ -21,6 +21,8 @@ date: 2026-12-22
 
 独立登记通过后运行 `node scripts/transfer-acceptance.mjs export <新目录>`，按平台保存输出目录和独立保管的 indexSha256。在匹配规格且没有活动登记的干净检出执行 `node scripts/transfer-acceptance.mjs import <目录> <摘要>`，可追加目录与摘要对。先校验分片、事件、回执、重试和不可变副本，再发布登记。不得覆盖已有目录。旧规格按原提交单独保存和恢复。每份证据上限 8 MiB，每片索引上限 16 MiB。移交时按顺序逐条追加，按紧凑 JSON 的实际 UTF-8 字节累计，合并索引超过 16 MiB 时停止并清理暂存。原始平台归档另留。
 
+产品对账先重算 Host 构建图摘要，再按当前构建键查找双包，核验干净提交、源码树、隔离结果、包内容与构建图来源。缺件或错代阻断验收。通过这些检查仍需真实进程调用及独立复核。
+
 运行 `node scripts/check-stage6-product.mjs` 输出逐例、逐断言、义务关联与全量设计展开。缺少正式身份或独立复核时以非零退出。可传入独立复核 JSON 路径及从独立可信渠道取得的 SHA-256，字段以[核对脚本](../../scripts/check-stage6-product.mjs)的 readReview 与 verifyCombinations 为准。复核方负责逐组合适用性、原始观察、拒绝副作用、同提交 CI 和四域报告的真实性。不得使用执行者自行生成的摘要充当授权。脚本只做对账，维护者另行签认。
 
 Stage 6 组合裁决要求显式 PASS。必需、可选及排除组合均复用登记的轴、目标与版本校验。冻结矩阵已排除的目标须以 excluded 和原 exclusionCode 对应目标及版本，不可转作运行记录。执行者和复核者字段不得带首尾空白。生产图从 registry 入口追踪，其他独立入口不能补足缺失模块。Web HOST-001 校验 HTTP 200、server-response 与请求编号对应，再核对错误与响应数据。

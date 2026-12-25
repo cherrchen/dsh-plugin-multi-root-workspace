@@ -772,19 +772,19 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
   if (invocation.kind === '') return fail('invalid-ref', 'the invocation kind must be non-empty')
   if (invocation.tool === '') return fail('invalid-ref', 'the invocation tool must be non-empty')
   if (invocation.env.kind === 'ssh') {
-    const env = invocation.env
+    const sshTarget = invocation.env
     const action = invocation.tool === 'remote_bash' && invocation.kind === 'execute' ? 'exec'
       : invocation.tool === 'remote_copy' && invocation.kind === 'transfer' ? 'write'
         : invocation.tool === 'remote_copy' && invocation.kind === 'read' ? 'read' : undefined
     if (action === undefined || invocation.targets.length || !input.remoteGrants) {
       return fail('capability-unsupported', 'unsupported SSH invocation')
     }
-    const row = input.remoteGrants.find(item => workspaceKeyEquals(item.key, key) && item.environmentId === env.environment
-      && item.digest === env.binding && item.state === 'registered' && item.actions.includes(action))
+    const row = input.remoteGrants.find(item => workspaceKeyEquals(item.key, key) && item.environmentId === sshTarget.environment
+      && item.digest === sshTarget.binding && item.state === 'registered' && item.actions.includes(action))
     if (!row || !row.target.startsWith('binding-v1:')) return fail('admission-denied', 'the remote grant is unavailable')
     const verified = verifyRemoteGrantRecord(row)
     if (!verified.ok) return fail('admission-denied', 'invalid remote grant')
-    if (verified.value.deployment !== env.deployment) {
+    if (verified.value.deployment !== sshTarget.deployment) {
       return fail('admission-denied', 'the remote deployment changed')
     }
   }

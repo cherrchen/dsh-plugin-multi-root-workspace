@@ -436,8 +436,8 @@ function parseInvocation(value: unknown, label: string): Result<Invocation> {
   if (!parent.ok) return parent
   const origin = parseOriginRef(record.value.origin, label + '.origin')
   if (!origin.ok) return origin
-  const env = parseEnv(record.value.env, label + '.env')
-  if (!env.ok) return env
+  const executionEnvironment = parseEnv(record.value.env, label + '.env')
+  if (!executionEnvironment.ok) return executionEnvironment
   const tool = text(record.value.tool, label + '.tool')
   if (!tool.ok) return tool
   const kind = text(record.value.kind, label + '.kind')
@@ -456,7 +456,7 @@ function parseInvocation(value: unknown, label: string): Result<Invocation> {
     call: call.value,
     ...(parent.value === undefined ? {} : { parent: parent.value }),
     origin: origin.value,
-    env: env.value,
+    env: executionEnvironment.value,
     tool: tool.value,
     kind: kind.value,
     args: args.value,
