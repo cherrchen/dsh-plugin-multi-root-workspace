@@ -35,6 +35,8 @@ ACC-HOST-023 需要 DSH_CERT_BARE_DSH_TARBALL 指向裸 DSH 基线包。TUI 预�
 
 同一目标和七轴组合只登记一种适用性。未审结的重试分支阻止关闭。已经独立接受的重试只结清它所引用的失败链，保留历次运行原件。
 
+Linux CI 的 Authority 正向样本使用新建 ext4 卷，避免将宿主镜像的重复 UUID 当作可信身份。版本组、Node 26 和 S6-4 各自在测试步骤内加载[卷准备脚本](../../scripts/ci/authority-volume.sh)，等待 udev 完成后使用 DSH_AUTHORITY_FIXTURE_ROOT，步骤退出时卸载卷。S6-2 的同 UUID 双卷仍须单独验证拒绝。原生认证跨步骤复用所在作业的独立卷。
+
 `releases` 在同一提交上执行 `acceptance:check`、`acceptance:test`、`acceptance:evidence`、`acceptance:migration`、`acceptance:matrix`、`workspace:check`、`workspace:build` 和 `coverage:check`。每条命令必须先成功退出，随后生成唯一 `ci-foundation-checks` 证据。`gate` 校验每个必需命令的 SHA、平台和成功状态；缺失、失败、重复、额外命令或身份不匹配均拒绝。CI 与 harness 入口统一经 `pnpm ci:platform-lanes`、`pnpm harness:platform-safety` 和 `pnpm ci:platform-evidence` 调用，避免绕过 Task Registry。`platform` 与 `gate` job 都固定安装 pnpm `11.25.0` 和 Node `24.22.3`。
 
 平台安全矩阵只声明 darwin、linux、win32 的源树安全脚手架和对应 POSIX 进程组或 Windows Job Object 后端；制品认证不因源码夹具执行而变为通过。完整认证明确保持 `NOT_RUN`；CI 只运行真实子进程的正常退出、超时回收、crash-point 和 refusal fixture，并上传逐平台证据。身份步骤校验签认设计、入口父提交和到当前提交的祖先关系，不把未配置信任签名人的 `%G?` 状态当作密码学验证。平台证据也由 `gate` 校验，不能用脚手架成功冒充认证通过。

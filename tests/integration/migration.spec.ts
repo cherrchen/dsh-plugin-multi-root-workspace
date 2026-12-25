@@ -107,7 +107,7 @@ let handles: StoreHandle[]
 const executions = new Map<Opaque, PlanExecution>()
 
 beforeEach(() => {
-  base = mkdtempSync(join(realpathSync.native(tmpdir()), 'mrw-migration-'))
+  base = mkdtempSync(join(realpathSync.native(process.env.DSH_AUTHORITY_FIXTURE_ROOT ?? tmpdir()), 'mrw-migration-'))
   handles = []
   executions.clear()
 })

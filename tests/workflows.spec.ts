@@ -87,11 +87,25 @@ describe('CI workflow gates', () => {
     const node26Commands = node26.steps.flatMap((step: { run?: string }) => step.run ? [step.run] : [])
     expect(node26Commands).toEqual([
       'node scripts/ci/install-runtime.mjs', 'pnpm compat:check', 'pnpm imports:check', 'pnpm typecheck',
-      'pnpm build', 'pnpm test --reporter=default', 'pnpm smoke',
+      'pnpm build', 'source scripts/ci/authority-volume.sh\npnpm test --reporter=default\n', 'pnpm smoke',
     ])
     const upgrade = read('.github/workflows/upgrade.yml')
     expect(upgrade).toContain('node-version: 24.22.3')
     expect(upgrade.indexOf('run: pnpm kernel:probe')).toBeLessThan(upgrade.indexOf('run: pnpm test'))
+  })
+
+  it('keeps the dedicated ext4 volume live for each Linux Authority test step', () => {
+    const mount = 'source scripts/ci/authority-volume.sh'
+    const script = read('scripts/ci/authority-volume.sh')
+    for (const required of ['mkfs.ext4', 'loop,nodev,nosuid', 'udevadm settle', 'trap cleanup_authority_volume EXIT',
+      'export DSH_CI_AUTHORITY_VOLUME=', 'export DSH_AUTHORITY_FIXTURE_ROOT=']) expect(script).toContain(required)
+    expect(read('.github/workflows/ci.yml')).toContain(mount + '\n          node scripts/ci/run-group.mjs')
+    const authority = read('.github/workflows/authority-runtime.yml')
+    const lifecycle = authority.indexOf('Regress the accepted S6-4 lifecycle suite')
+    const isolated = authority.indexOf(mount, lifecycle)
+    expect(isolated).toBeGreaterThan(lifecycle)
+    expect(isolated).toBeLessThan(authority.indexOf('node scripts/check-entry-migration.mjs', lifecycle))
+    expect(authority).toContain('DSH_DUPLICATE_')
   })
 
   it('keeps native and mixed suites, and runs all install and journey smokes on every image', () => {

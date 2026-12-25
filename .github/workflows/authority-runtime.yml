@@ -91,7 +91,9 @@ jobs:
           }
           NODE
       - name: Regress the accepted S6-4 lifecycle suite
+        shell: bash
         run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then source scripts/ci/authority-volume.sh; fi
           node scripts/check-entry-migration.mjs --json > runtime-results/migration.json
           node --input-type=module > runtime-results/lifecycle-runtime.json <<'NODE'
           import { executeDueAssertions, executeRuntimeObligations } from './scripts/lib/acceptance-migration.mjs'
