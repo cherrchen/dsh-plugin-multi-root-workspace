@@ -5,11 +5,29 @@ import { serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution
 import { createManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createCommandsHost } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import { installedAuthority } from '../../src/production/installed-authority.ts'
+import { mountRegistryStack } from './registry-stack.ts'
 import { mountDshNativeWorld, startLifecycleAuthority } from './lifecycle-fixtures.ts'
 
 const base = process.argv[2]!
 const primary = join(base, 'primary')
 await serveManagedChild(async input => {
+  if (input.authorityAddress) {
+    const stack = await mountRegistryStack(join(base, 'legacy'), {}, {
+      beforeGate: async ctx => { ctx.provide('profileContext', { dir: primary } as never) },
+    })
+    const installed = installedAuthority(stack.ctx)
+    const authority = installed?.host
+    if (!authority || !installed.identity || existsSync(stack.storeFile)) throw new Error('inherited attachment failed')
+    const world = await mountDshNativeWorld(primary)
+    const result = createManagedHost({
+      ...input, hostKind: input.host, budget: installed.launch.budget, authority: authority.facade,
+      providers: world, config: installed.identity.config, connection: installed.identity.connection,
+    })
+    if (!result.ok) throw new Error(result.error.code)
+    writeFileSync(join(base, input.profile.run + '.cli'), authority.role + ':' + authority.generation)
+    return { host: result.value, async release() { await world.dispose(); await stack.dispose() } }
+  }
   const auth = await startLifecycleAuthority({
     root: join(base, 'child-store'), endpointDirectory: join(base, 'ipc'),
     primaryRoot: primary, store: input.profile.store, profileId: input.profile.id, run: input.profile.run,

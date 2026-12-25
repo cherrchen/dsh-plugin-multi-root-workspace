@@ -11,3 +11,29 @@ export const liveBoots = new WeakMap<object, {
   store: string
   consumed: boolean
 }>()
+
+type InheritedAuthority = Omit<import('../bootstrap.ts').InstalledAuthority, 'budget'> & {
+  hostKind: HostKind
+  config: Hash
+  connection: Hash
+}
+
+// A supervised child owns one application. Keep the spent marker even after
+// retirement so a second Registry cannot silently select the legacy medium.
+let inherited: { value: InheritedAuthority; consumed: boolean } | undefined
+
+export function receiveAuthority(value: InheritedAuthority): void {
+  if (inherited) throw new Error('authority-already-selected')
+  inherited = { value: Object.freeze({ ...value, profile: Object.freeze({ ...value.profile }) }), consumed: false }
+}
+
+export function takeInheritedAuthority(): InheritedAuthority | undefined {
+  if (!inherited) return undefined
+  if (inherited.consumed) throw new Error('authority-launch-consumed')
+  inherited.consumed = true
+  return inherited.value
+}
+
+export function inheritedAuthorityConsumed(): boolean {
+  return inherited?.consumed === true
+}

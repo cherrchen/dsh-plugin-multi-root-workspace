@@ -169,6 +169,24 @@ export type View = {
   rows: readonly MemberView[]
 }
 
+// Private Host display facts. These paths never confer execution authority.
+export type ManagementRow = {
+  member: MemberView
+  incarnation: Id
+  path: string
+  aliasId?: string
+  storedAlias?: string
+  skillsEnabled: boolean
+  addedAt: string
+}
+
+export type ManagementView = {
+  kind: 'management'
+  key: Key
+  version: Stamp
+  rows: readonly ManagementRow[]
+}
+
 export type Protection = {
   origin: OriginRef
   key: Key
@@ -752,6 +770,7 @@ export interface AuthorityControlFacade extends AuthorityFacade {
   readonly generation: U64
   /** Recompute root classification and publish a fresh view without writing. */
   refresh(origin: Origin, b: Budget): Task<View>
+  management(origin: Origin, b: Budget): Task<ManagementView>
   /** Register or tombstone one live-origin binding on this connection. */
   bindOrigin(origin: Origin, b: Budget): Task<U64>
   unbindOrigin(origin: OriginRef, b: Budget): Task<'unbound'>

@@ -20,6 +20,12 @@ date: 2026-12-22
 - 公开 exports、Web client 裸包名图锚点、默认关闭状态、兼容 allowlist、存储格式和上游 deepseek-harness 均未改变。
 - 本页不声明 S6-6B/C/E/F/G/H 已完成：正式认证仍为 0/19、`acceptance:evidence` 为 `NOT_RUN`、`certification=false`。
 
+受控分支的命令与面板列表共用 [Host 视图](../../src/command.ts)，经[会话核验](../../src/production/root-gate.ts)读取[私有管理投影](authority-storage.md)。公开字段不增加版本或授权凭据。内部 withheld 在旧面板映射为 invalid 并保留原因。显示路径不参与执行准入，不从管理投影发布可写权限。
+
+两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，与 Registry 共享启动记录。该文件不在公开 exports 或默认加载行中。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
+
+[私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在 Native 子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，尚未接通 Enhanced 的品牌绑定时拒绝该切换。
+
 [受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。普通兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
 
 当前交接仅由集成夹具驱动。正式安装器尚未提供已验证的启动交接、迁移停写证明与封存交互。受管会话可按原始主根绑定并读取内部 View，完整面板投影、执行作用域和增强模式尚未贯通，旧 Registry 的授权可用性保持关闭。测试范围见[整改记录](../reports/2026-12-25-stage-6-remediation.md)。

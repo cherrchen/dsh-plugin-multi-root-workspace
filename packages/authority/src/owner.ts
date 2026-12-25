@@ -76,6 +76,7 @@ import type {
   StoreMeta,
   Task,
   U64,
+  ManagementView,
   View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { denial, fail, LocalReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -99,6 +100,7 @@ import {
   isAuthorityOp,
   MAX_CONTROL_REMAINING_MS,
   narrowBudget,
+  parseManagementView,
   parseWireRequest,
   WIRE_VERSION,
   type AuthorityOp,
@@ -1234,13 +1236,15 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
-  async function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>> {
+  function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>>
+  function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true): Promise<Result<ManagementView>>
+  async function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management = false): Promise<Result<View | ManagementView>> {
     const started = ready()
     if (!started.ok) return started
     const bound = liveBoundOrigin(connection, origin)
     if (!bound.ok) return bound
     const key = keyOfOrigin(origin)
-    return runQueued([key], async () => {
+    return runQueued<View | ManagementView>([key], async () => {
       const within = checkBudget(b)
       if (!within.ok) return within
       const snapshot = fetchSnapshot()
@@ -1273,7 +1277,21 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         rev: meta.rev,
         incarnations: keyAggregates.map(aggregate => aggregate.aggregate.grant.incarnation),
       }
-      return ok(createView(key, stamp, classified))
+      const view = createView(key, stamp, classified)
+      if (!management) return ok(view)
+      const rows = []
+      for (const [index, member] of view.rows.entries()) {
+        const aggregate = keyAggregates[index]?.aggregate
+        if (!aggregate || aggregate.membership.memberId !== member.id) return fail('authority-changed', 'management order changed')
+        const { membership, grant } = aggregate
+        rows.push({
+          member, incarnation: grant.incarnation, path: grant.canonical, addedAt: membership.addedAt,
+          skillsEnabled: membership.skillsEnabled,
+          ...(membership.alias === undefined ? {} : { storedAlias: membership.alias }),
+          ...(membership.aliasId === undefined ? {} : { aliasId: membership.aliasId }),
+        })
+      }
+      return parseManagementView({ kind: 'management', key, version: stamp, rows })
     })
   }
 
@@ -2331,6 +2349,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return dispatched(await doReadView(connection, origin.value, b), value => value)
       }
       case 'remote-grants': return dispatched(await readRemoteGrants(connection, request.origin, b), value => value)
+      case 'management': {
+        const origin = resolveLiveOrigin(connection, request.origin)
+        if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
+        return dispatched(await doReadView(connection, origin.value, b, true), value => value)
+      }
       case 'list': {
         const origin = resolveLiveOrigin(connection, request.origin)
         if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
@@ -2420,7 +2443,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const seq = nextReplySequence(connection)
     return encodeReply(connection, request, seq, replyRemainingMs(handlerBudget, request.remainingMs), {
       ok: true,
-      revision: currentRevision(),
+      revision: request.op === 'management' && typeof value === 'object' && value && 'kind' in value && value.kind === 'management'
+        ? value.version.rev : currentRevision(),
       value,
     })
   }
@@ -2649,6 +2673,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     propose: (change: Change, b: Budget) => doPropose(o.selfConnection, change, null, b),
     approve: (planId: Id, interaction: Opaque, b: Budget) => doApprove(o.selfConnection, planId, interaction, b),
     submit: (planId: Id, token: Opaque, request: Id, b: Budget) => doSubmit(o.selfConnection, planId, token, request, b),
+    management: (origin, b) => doReadView(o.selfConnection, origin, b, true),
     list: (origin: Origin, b: Budget) => doReadView(o.selfConnection, origin, b),
     refresh: (origin: Origin, b: Budget) => doReadView(o.selfConnection, origin, b),
     receipt: (origin: Origin, request: Id, b: Budget) => doReceipt(o.selfConnection, origin, request, b),

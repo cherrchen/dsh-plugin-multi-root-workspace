@@ -10,10 +10,12 @@ import type { HostKind, StartupClaim } from '../launcher.ts'
 import type { ManagedHost } from '../bootstrap.ts'
 import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
-import { liveBoots } from './boot.ts'
+import { inheritedAuthorityConsumed, liveBoots, receiveAuthority } from './boot.ts'
 
 type Installation = Readonly<{ install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
+type AuthorityAddress = Readonly<{ root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash }>
 type Launch = Installation & {
+  authorityAddress?: AuthorityAddress
   profile: Profile
   host: HostKind
   mode: 'native' | 'enhanced'
@@ -33,6 +35,8 @@ export type SupervisorOptions = {
   profile: Profile
   host: HostKind
   entry: string
+  /** Protected coordinates of an already installed Profile. No installation or migration authority. */
+  authorityAddress?: AuthorityAddress
   args?: readonly string[]
   execArgv?: readonly string[]
   /** Resolve exactly one compatible installation and validate the actual patch. */
@@ -83,11 +87,24 @@ export async function serveManagedChild(
         profile: launch.profile.id, epoch: launch.profile.bindingEpoch, host: launch.host, consumed: false,
       })
     }
+    const address = launch.authorityAddress
+    if (address) {
+      if (launch.mode !== 'native') throw new Error('managed-provider-binding-required')
+      receiveAuthority({
+        root: address.root, endpointDirectory: address.endpointDirectory, locator: address.locator,
+        config: address.config, health: address.health, hostKind: launch.host, profile: launch.profile,
+        install: launch.install, artifact: launch.artifact, activation: launch.profile.bindingEpoch,
+        connection: sha256Hex(randomUUID()),
+      })
+    }
     const instance = await assemble({
       ...launch,
       ...(claim ? { boot: claim.boot, generation: claim.generation, activation: claim.activation } : {}),
     })
     try {
+      if (address && (!inheritedAuthorityConsumed() || !instance.host.authority || instance.host.profile.id !== launch.profile.id ||
+        instance.host.profile.store !== launch.profile.store || instance.host.profile.bindingEpoch !== launch.profile.bindingEpoch ||
+        instance.host.profile.anchor !== launch.profile.anchor)) throw new Error('assembly-mismatch')
       const state = instance.host.currentState()
       if (instance.host.binding.hostRun !== run || instance.host.hostKind !== launch.host
         || !state.ready || state.effective !== launch.mode) throw new Error('assembly-mismatch')
@@ -117,6 +134,7 @@ export async function serveManagedChild(
 /** Owns the actual child handles. A recorded PID alone never proves exit. */
 export async function openLaunchSupervisor(options: SupervisorOptions) {
   const { host } = options
+  const address = options.authorityAddress ? Object.freeze({ ...options.authorityAddress }) : undefined
   const profile = Object.freeze({ ...options.profile })
   const paths = await prepareProtectedStore({ root: join(options.root, 'activation-v1'), store: profile.store })
   if (!paths.ok) throw new Error(paths.error.code)
@@ -156,7 +174,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const current = options.inspect()
     if (!current) throw new Error('installation-continuity-unknown')
     const { install, coreDigest, overlayDigest, artifact } = current
-    return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch }
+    return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch,
+      ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config])) } : {}) }
   }
   const removal = () => db.prepare('SELECT * FROM removal WHERE owner=?').get(owner)
   const checkActive = (installation: string) => {
@@ -175,7 +194,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const installation = inspect()
     const snapshot = JSON.stringify(installation)
     const run = randomUUID() as Id
-    const launch: Launch = { ...installation, profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
+    if (address && intent) throw new Error('managed-provider-binding-required')
+    const launch: Launch = { ...installation, ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
     transaction(() => {
       checkActive(snapshot)
       if (!intent && db.prepare(`SELECT id FROM intents WHERE state='pending' AND expires>?
@@ -270,6 +290,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   const requesting = new Set<Id>()
   const transitioning = new Set<Id>()
   const request = async (run: Id, version: U64, expires: number) => {
+    if (address) throw new Error('managed-provider-binding-required')
     if (!sessions.has(run) || requesting.has(run) || !Number.isSafeInteger(expires) || expires <= Date.now()) throw new Error('invalid-intent')
     requireDesired(version)
     const installation = inspect()

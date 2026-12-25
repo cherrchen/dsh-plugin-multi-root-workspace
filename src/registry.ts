@@ -58,7 +58,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './production/installed-authority.ts'
+import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority, stageInheritedAuthority } from './production/installed-authority.ts'
 import { openAuthorityStorage } from './compat/authority-storage.ts'
 import { storeIdentity } from './authority/native.ts'
 import { AuthorityClient, AuthorityServer, snapshotSchema, parseArguments, type Method, type Snapshot } from './authority/protocol.ts'
@@ -533,6 +533,7 @@ export class MultiRootRegistry extends Service {
    * @param config - the patch row's `sharedStorageRoot`, `leasePath`, and `maxAdditionalRoots`.
    */
   constructor(ctx: Context, config: Config = {}, internals: { loadRemoteManifest?: typeof loadDeploymentManifest; wslInitiatorFactory?: typeof import('./remote/initiator/wsl-bridge-runtime.ts').createWslInitiator; windowsOpenSshFactory?: typeof import('./remote/initiator/windows-openssh-runtime.ts').createWindowsOpenSshInitiator; listWslDistributions?: () => Promise<readonly string[]>; wslBridgeInitializer?: typeof import('./remote/initiator/wsl-deployment.ts').initializeWslBridge } = {}) {
+    stageInheritedAuthority(ctx)
     super(ctx, 'multiRootRegistry')
     this.authorityStorageContext = ctx
     this.leasePath = config.leasePath
@@ -2836,7 +2837,7 @@ export class MultiRootRegistry extends Service {
         // Supervised installation owns this Context even on failure. A legacy
         // caller has no live origin or confirmation port and cannot use it.
         try {
-          const failure = await activateInstalledAuthority(this.authorityStorageContext, startup)
+          const failure = await activateInstalledAuthority(this.authorityStorageContext, startup, this.sharedStorageRoot)
           this.enterStorageFailed(failure ?? 'legacy registry disabled for managed Authority', 'config')
         } catch {
           this.enterStorageFailed('managed Authority unavailable', 'config')

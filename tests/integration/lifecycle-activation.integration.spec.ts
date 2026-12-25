@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { classifyInstallationContinuity, evaluateRollbackCompatibility } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
-import { createManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { createManagedHost, planProfileInstallation, provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
@@ -136,6 +136,34 @@ function runClaimChild(script: string, config: unknown): Promise<{ child: Return
 }
 
 describe('S6-4 real activation and migration', () => {
+  it('passes the installed Profile only through child IPC and selects SQLite before the Registry opens JSON', async () => {
+    const primary = join(base, 'primary')
+    const endpointDirectory = join(base, 'ipc')
+    const root = join(base, 'store')
+    for (const path of [primary, endpointDirectory]) mkdirSync(path, { mode: 0o700 })
+    const budget = { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 60_000 }
+    const plan = must(await planProfileInstallation(primary, budget))
+    must(await provisionAuthorityStore({ root, budget, ...plan }))
+    const supervisor = await openLaunchSupervisor({
+      root: base, profile: plan.profile, host: 'cli',
+      entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
+      args: [base], execArgv: NODE_SOURCE_ARGS,
+      authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
+      inspect: () => ({ install, coreDigest, overlayDigest, artifact: sha256Hex('cli') }),
+      confirm: async () => false,
+    })
+    try {
+      for (const generation of [1, 2]) {
+        const child = supervisor.start()
+        expect(await child.ready).toBe(true)
+        expect(readFileSync(join(base, child.run + '.cli'), 'utf8')).toBe('owner:' + generation)
+        expect(await child.stop()).toBe(true)
+        expect(existsSync(join(base, 'legacy', 'multi_root_workspace.lock'))).toBe(false)
+        expect(existsSync(join(base, 'legacy', 'multi_root_workspace.json'))).toBe(false)
+      }
+    } finally { await supervisor.close() }
+  }, 60_000)
+
   it('supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall', async () => {
     const { host } = await realAuthority()
     mkdirSync(join(base, 'ipc'), { mode: 0o700 })

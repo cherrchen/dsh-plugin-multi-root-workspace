@@ -10,7 +10,9 @@
 import { existingStoreIdentity } from '../../src/authority/native.ts'
 import { lockLegacySource } from '../../src/production/legacy-source.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
-import { provisionAuthorityStore, authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { mountRegistryStack } from '../support/registry-stack.ts'
+import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
+import { provisionAuthorityStore, authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
@@ -334,6 +336,78 @@ describe('legacy JSON migration on real SQLite', () => {
       expect((await facade.submit(plan.id, token, 'other' as Id, b)).ok).toBe(false)
     } finally { await host.dispose() }
     const reopened = await openStore(store, paths.value)
+    expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
+  })
+
+  it('holds the original writer lock across Registry activation, migration approval and shutdown', async () => {
+    const dir = join(base, 'profile')
+    const root = join(base, 'store')
+    const endpointDirectory = join(base, 'ipc')
+    for (const path of [dir, endpointDirectory]) mkdirSync(path, { mode: 0o700 })
+    const b = budget()
+    function take<T>(result: { ok: true; value: T } | { ok: false; error: { code: string } }): T {
+      if (!result.ok) throw new Error(result.error.code)
+      return result.value
+    }
+    const { profile, locator, operation: op } = take(await planProfileInstallation(dir, b))
+    const local = localDocument({ [dir]: { roots: [] } })
+    const sourceDigest = sha256(local)
+    const isolation = isolationFor(sourceDigest, false, process.platform as Platform)
+    const legacyRoot = isolation.medium.legacyRoot
+    mkdirSync(legacyRoot, { mode: 0o700 })
+    const file = join(legacyRoot, 'multi_root_workspace.json')
+    writeFileSync(file, local)
+    const claim = {
+      profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, claims: [{ primarySpelling: dir }], op,
+      isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
+    }
+    let retired = false
+    const open = () => mountRegistryStack(legacyRoot, {}, { beforeGate: async ctx => {
+      ctx.provide('profileContext', { dir } as never)
+      stageAuthorityLaunch(ctx, {
+        root, endpointDirectory, profile, locator, budget: b, hostKind: 'cli',
+        config: sha256('config'), connection: sha256('connection'), artifact: sha256('artifact'),
+        install: isolation.controlledInstall.manifest, health: sha256('health'), activation: profile.bindingEpoch,
+        installation: { kind: 'legacy', claim, verify: () => retired },
+      })
+    } })
+    const blocked = await open()
+    try {
+      expect(installedAuthority(blocked.ctx)?.host).toBeUndefined()
+      expect(existsSync(root)).toBe(false)
+      expect(existsSync(isolation.lock.path)).toBe(false)
+    } finally { await blocked.dispose() }
+    retired = true
+    const active = await open()
+    try {
+      const host = installedAuthority(active.ctx)?.host
+      expect(host?.role, active.registry.unavailable).toBe('owner')
+      const api = host!.facade
+      const key = { store: profile.store, primarySpelling: dir }
+      const origin = { session: 'session' as Id, epoch: 'epoch' as Id, hostRun: profile.run,
+        key, agent: 'agent' as Id, cwd: dir, policy: sha256('policy') }
+      const one = '1' as U64
+      take(await api.register({
+        runtime: { run: profile.run, processInstance: sha256('process'), install: isolation.controlledInstall.manifest,
+          bindingEpoch: one, composition: sha256('composition'), compositionEpoch: one, capabilityEpoch: one,
+          mode: 'native', capabilities: sha256('capabilities') },
+        binding: sha256('binding'), version: '0' as U64,
+        domains: [{ key, scope: sha256(dir), version: '0' as U64, use: 'grant', routes: [{ id: 'ordered' as Id, class: 'ordered' }] }],
+      }, b))
+      take(await api.bindOrigin(origin, b))
+      expect(await api.management(origin, b)).toMatchObject({ error: { code: 'migration-pending' } })
+      await expect(RegistryAuthorityLease.acquire(isolation.lock.path)).rejects.toMatchObject({ code: 'registry-contended' })
+      const selection = take(await api.bindSelection({ kind: 'migrate', op, sourceDigest }, b))
+      const plan = take(await api.propose({ kind: 'migrate', selection }, b))
+      const token = take(await api.approve(plan.id, take(await api.bindInteraction(plan.id, b)), b))
+      const request = 'approve-migration' as Id
+      const receipt = take(await api.submit(plan.id, token, request, b))
+      expect(take(await api.receipt(origin, request, b))).toEqual(receipt)
+      expect(take(await api.management(origin, b)).version.rev).toBe(receipt.rev)
+      expect(readFileSync(file, 'utf8')).toBe(local)
+    } finally { await active.dispose() }
+    await (await RegistryAuthorityLease.acquire(isolation.lock.path)).release()
+    const reopened = await openStore(profile.store, authorityStorePaths(root, profile.store))
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
 

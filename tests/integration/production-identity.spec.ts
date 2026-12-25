@@ -1,9 +1,13 @@
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
+import * as CommandModule from '../../src/command.ts'
+import { PANEL_CHANNEL } from '../../src/contract.ts'
+import type { U64 } from '@dsh-plugin-multi-root-workspace/domain'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
-import { planProfileInstallation, provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
-import { createRootAuthorityFacade, readInstalledRoots } from '../../src/production/root-gate.ts'
+import { createRootAuthorityFacade, readInstalledRoots, rootRootsView } from '../../src/production/root-gate.ts'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -191,7 +195,7 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
   mkdirSync(endpointDirectory, { mode: 0o700 })
   const budget = { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 60_000 }
   const plan = must(await planProfileInstallation(dir, budget))
-  must(await provisionAuthorityStore({ root, budget, ...plan }))
+
   const open = async (run: string) => mountRegistryStack(join(base, 'legacy'), {}, {
     beforeGate: async ctx => {
       await ctx.plugin(SessionProjectionRegistry)
@@ -200,11 +204,28 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       ctx.provide('profileContext', { dir } as never)
       stageAuthorityLaunch(ctx, {
         root, endpointDirectory, locator: plan.locator, profile: { ...plan.profile, run: asId(run) }, budget,
+        ...(run === 'first' || run === 'blocked' || run === 'occupied' ? {
+          installation: { kind: 'fresh' as const, operation: plan.operation, verifyNoLegacy: () => run !== 'blocked' },
+        } : {}),
         hostKind: 'cli', config: sha256Hex('config'), connection: sha256Hex(run), install: sha256Hex('install'),
         artifact: sha256Hex('artifact'), health: sha256Hex('health'), activation: plan.profile.bindingEpoch,
       })
     },
   })
+  const blocked = await open('blocked')
+  try {
+    expect(installedAuthority(blocked.ctx)?.host).toBeUndefined()
+    expect(existsSync(root)).toBe(false)
+    expect(existsSync(blocked.storeFile)).toBe(false)
+  } finally { await blocked.dispose() }
+  const oldFile = join(base, 'legacy', 'multi_root_workspace_remote.json')
+  writeFileSync(oldFile, '{}')
+  const occupied = await open('occupied')
+  try {
+    expect(installedAuthority(occupied.ctx)?.host).toBeUndefined()
+    expect(existsSync(root)).toBe(false)
+    expect(existsSync(occupied.storeFile)).toBe(false)
+  } finally { await occupied.dispose(); rmSync(oldFile) }
   const first = await open('first')
   try {
     const host = installedAuthority(first.ctx)?.host
@@ -221,7 +242,60 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       const view = must(await readInstalledRoots(first.ctx, ref, budget, 'list'))
       expect(view.key).toEqual({ primarySpelling: session.header.cwd, store: plan.profile.store })
       expect(view.rows).toEqual([])
+      const display = must(await readInstalledRoots(first.ctx, ref, budget, 'management'))
+      expect(display).toEqual({ ...view, kind: 'management' })
+      const request = { run: ref.hostRun, sessionEpoch: ref.epoch, primaryRoot: dir, requestSeq: 1, incarnation: asId('instance'),
+        session: { id: ref.session, epoch: ref.epoch, header: { cwd: dir }, live: true } }
+      expect(must(await rootRootsView(first.ctx, request))).toMatchObject({
+        key: display.key, version: display.version, rows: [], writableRoots: [], authority: 'available',
+      })
+      expect(await rootRootsView(first.ctx, { ...request, primaryRoot: base })).toMatchObject(stale)
       expect(must(await readInstalledRoots(first.ctx, ref, budget, 'refresh'))).toEqual(view)
+      const additional = join(base, 'display-root')
+      mkdirSync(additional, { mode: 0o700 })
+      const one = '1' as U64
+      must(await facade.register({
+        runtime: {
+          run: ref.hostRun, processInstance: sha256Hex('process'), install: sha256Hex('install'),
+          bindingEpoch: one, composition: sha256Hex('composition'), compositionEpoch: one, capabilityEpoch: one,
+          mode: 'native', capabilities: sha256Hex('capabilities'),
+        },
+        binding: sha256Hex('binding'), version: '0' as U64,
+        domains: [{ key: view.key, scope: sha256Hex(dir), version: '0' as U64, use: 'grant',
+          routes: [{ id: asId('ordered'), class: 'ordered' }] }],
+      }, budget))
+      const candidate = must(await facade.bindCandidate(additional, budget))
+      const intent = must(await facade.propose({ kind: 'add', candidate, access: 'read-only', origin: ref }, budget))
+      const interaction = must(await facade.bindInteraction(intent.id, budget))
+      const token = must(await facade.approve(intent.id, interaction, budget))
+      const receipt = must(await facade.submit(intent.id, token, asId('request'), budget))
+      const definitions = new Map<string, CommandDefinition>()
+      type Panel = (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<unknown>
+      const panels = new Map<string, Panel>()
+      first.ctx.provide('commands', { register(def: CommandDefinition) {
+        definitions.set(def.name, def)
+        return () => definitions.delete(def.name)
+      } } as never)
+      first.ctx.provide('webServer', {} as never)
+      first.ctx.provide('connection', { rpc: { handle(key: string, handler: Panel) {
+        panels.set(key, handler)
+        return () => panels.delete(key)
+      } } } as never)
+      await first.ctx.plugin(CommandModule)
+      const signal = new AbortController().signal
+      const answer = await definitions.get('workspace-folders')!.handler({
+        commandId: 'list', agent: { session }, rawInput: 'list', attachments: [], signal,
+      } as never)
+      expect(answer).toMatchObject({ kind: 'success', text: expect.stringContaining(additional) })
+      const panel = panels.get(PANEL_CHANNEL)!
+      const response = await panel('list', { sessionId: id }, signal)
+      expect(response).toMatchObject({ ok: true, value: { count: 1, roots: [{ path: additional, access: 'read-only' }] } })
+      expect(response).not.toHaveProperty('value.version')
+      expect(await panel('list', { sessionId: id, storePath: dir }, signal)).toMatchObject({ ok: false, error: { code: 'invalid-arguments' } })
+      const refreshed = must(await rootRootsView(first.ctx, request))
+      expect(refreshed.version.rev).toBe(receipt.rev)
+      expect(refreshed.rows).toMatchObject([{ path: additional, access: 'read-only' }])
+      expect(refreshed.writableRoots).toEqual([])
     } finally { leave() }
     expect(await readInstalledRoots(first.ctx, ref, budget, 'list')).toMatchObject(stale)
     await disposeProductionRuntime(first.ctx)

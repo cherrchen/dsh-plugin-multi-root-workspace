@@ -137,6 +137,14 @@ it(`isolates a shared physical directory across WorkspaceKeys on downgrade, redi
   const grant = (id: string) => grants().find(row => row.m === id)!
   const originalA = grant(a)
   const originalB = grant(b)
+  for (const [host, grant] of [[owner, originalA], [follower, originalB]] as const) {
+    const display = must(await host.facade.management(host.origin, host.budget))
+    const view = must(await host.list())
+    expect(display.version).toEqual(view.version)
+    expect(display.key).toEqual(host.origin.key)
+    expect(display.rows).toMatchObject([{ path: shared, incarnation: grant.incarnation, member: view.rows[0] }])
+    expect(view.rows[0]).not.toHaveProperty('path')
+  }
   expect(originalA.canonical).toEqual(originalB.canonical)
   expect(originalA.incarnation).not.toBe(originalB.incarnation)
   const writeA = await writer(owner, shared)
@@ -177,6 +185,7 @@ it('projects full origins onto the reference wire and refuses new references aft
   const { facade, origin, budget } = follower
   expect(must(await facade.readRemoteGrants(origin, budget))).toEqual([])
   expect(must(await facade.unbindOrigin(origin, budget))).toBe('unbound')
+  expect(await facade.management(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
   expect(await facade.list(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
   await facade.disconnect()
   for (const result of [

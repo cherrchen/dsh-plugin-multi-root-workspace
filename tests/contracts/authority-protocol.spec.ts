@@ -55,6 +55,10 @@ const changes = [
 const examples: Record<AuthorityOp, [object[], unknown[]]> = {
   refresh: [[{ origin }], [view]],
   list: [[{ origin }], [view]],
+  management: [[{ origin }], [{ kind: 'management', key, version, rows: [{
+    member: row, incarnation: 'inc', path: '/registered', addedAt: '2026-12-25T00:00:00.000Z',
+    skillsEnabled: false, storedAlias: 'folder', aliasId: 'docs',
+  }] }]],
   'remote-grants': [[{ origin }], [[{ key, environmentId: 'env', rootId: 'root', digest: hash, incarnation: 'inc', target: '/srv', actions: ['read'], state: 'registered' }]]],
   plan: [changes.map(change => ({ origin: 'selection' in change ? null : origin, change })),
     [{ id: 'plan', version, digest: hash, summary: ['confirm'] }]],
@@ -126,6 +130,19 @@ describe('Authority v2 typed request and reply contract', () => {
       const body = { ...envelope, op, ok: true, revision: '8', remainingMs: 0, value }
       const reply = checkCodec(parseWireReply, body)
       expect(encodeWireReply(reply)).toStrictEqual({ request: envelope.requestId, body })
+    }
+  })
+
+  it('binds management metadata to its operation, store, generation, revision, run and ordered incarnations', () => {
+    const item = { member: row, incarnation: 'inc', path: '/registered', addedAt: '2026-12-25T00:00:00.000Z', skillsEnabled: false }
+    const value = { kind: 'management', key, version, rows: [item] }
+    const reply = { ...envelope, op: 'management', ok: true, revision: '8', value }
+    expect(parseWireReply(reply).ok).toBe(true)
+    for (const patch of [{ op: 'list' }, { value: view }, { gen: '4' }, { revision: '9' }, { hostRun: 'other' }, { store: 'another' },
+      { value: { ...value, rows: [] } }, { value: { ...value, rows: [item, item], version: { ...version, incarnations: ['inc', 'inc'] } } },
+      ...[{ path: '../escape' }, { incarnation: 'old' }, { storedAlias: 'wrong' }, { authorized: true }].map(change =>
+        ({ value: { ...value, rows: [{ ...item, ...change }] } }))]) {
+      expect(parseWireReply({ ...reply, ...patch })).toMatchObject({ ok: false, error: { code: 'peer-rejected' } })
     }
   })
 

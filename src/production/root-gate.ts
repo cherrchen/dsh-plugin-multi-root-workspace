@@ -53,6 +53,7 @@ import {
   type Result,
   type Stamp,
   type U64,
+  type ManagementView,
   type View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -363,9 +364,11 @@ function managedSessionOrigin(ctx: Context, live: RootLiveSession): Origin {
 }
 
 /** Resolve and bind one real Host Session. The caller supplies no workspace or policy. */
+export function readInstalledRoots(ctx: Context, ref: OriginRef, budget: Budget, method: 'management'): Promise<Result<ManagementView>>
+export function readInstalledRoots(ctx: Context, ref: OriginRef, budget: Budget, method: 'list' | 'refresh'): Promise<Result<View>>
 export async function readInstalledRoots(
-  ctx: Context, ref: OriginRef, budget: Budget, method: 'list' | 'refresh',
-): Promise<Result<View>> {
+  ctx: Context, ref: OriginRef, budget: Budget, method: 'list' | 'refresh' | 'management',
+): Promise<Result<View | ManagementView>> {
   const root = productionRootContext(ctx)
   const startup = installedAuthority(root)
   const host = startup?.host
@@ -804,6 +807,22 @@ export async function rootRootsView(ctx: Context, context: HostRequestContext): 
   if (registry === undefined) {
     return fail('authority-unavailable', 'the multi-root registry service is unavailable')
   }
+  if (installedAuthority(root)) {
+    const projection = await readInstalledRoots(root, origin, {
+      signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
+    }, 'management')
+    if (!projection.ok) return projection
+    const { key, version, rows } = projection.value
+    return ok({
+      key, version, primaryRoot: live.value.primaryRoot, effectiveCwd: live.value.effectiveCwd,
+      mode: 'native', sessionMode: live.value.policy.mode, authority: 'available',
+      rows: rows.map(({ member, path, addedAt, aliasId, skillsEnabled }, index) => ({
+        ...member, path, addedAt, skillsEnabled, ordinal: index + 1,
+        ...(aliasId === undefined ? {} : { aliasId }),
+      })),
+      writableRoots: [], deniedRoots: [], limit: registry.limit, count: rows.length,
+    })
+  }
   let snapshot: RegistrySnapshotView
   try {
     snapshot = await registry.snapshotView(live.value.sessionCwd)
@@ -869,6 +888,7 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
       ...facade,
       get generation() { return facade.generation },
       list: (origin, budget) => readInstalledRoots(root, origin, budget, 'list'),
+      management: (origin, budget) => readInstalledRoots(root, origin, budget, 'management'),
       refresh: (origin, budget) => readInstalledRoots(root, origin, budget, 'refresh'),
       resolveScope: () => fail('authority-unavailable', 'managed execution requires a verified scope projection'),
     }
@@ -915,6 +935,7 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
     })
   }
   const facade: RootAuthorityFacade = {
+    management: async () => fail('authority-unavailable', 'private management requires an installed Authority'),
     get role(): 'owner' | 'follower' {
       return authorityRegistry(root)?.authority.kind === 'follower' ? 'follower' : 'owner'
     },

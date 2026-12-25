@@ -29,6 +29,8 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/command
  */
 
+import { installedAuthority } from './production/installed-authority.ts'
+import { readInstalledRoots, rootOriginOf } from './production/root-gate.ts'
 import { sshTarget } from './remote/ssh-location.ts'
 import { AuthorityRpcError } from './authority/protocol.ts'
 import { statSync } from 'node:fs'
@@ -355,6 +357,14 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
   try {
     switch (parsed.verb) {
       case 'list': {
+        if (installedAuthority(ctx)) {
+          const session = invocation.agent.session
+          if (ctx.get('sessions')?.get(session.id) !== session) throw new RootValidationError('session-not-found', 'the command session is stale')
+          const view = await rootsViewOf(ctx, registry, primaryRoot, { endpoint: 'list', sessionId: session.id })
+          return { kind: 'success', text: renderRootsReport(view.primaryRoot, view.roots.map(row => ({
+            ...row, id: row.id as RootStatus['id'],
+          })), view.unavailable, view.limit, policy.mode) }
+        }
         const reportText = await report(registry, primaryRoot, policy.mode)
         await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot)
         return { kind: 'success', text: reportText }
@@ -796,8 +806,11 @@ async function primaryNameOf(ctx: Context, primaryRoot: string, request: PanelCa
  * currently enforces.
  */
 async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoot: string, request: PanelCall, detectWorktree = request.endpoint === 'list'): Promise<RootsView> {
-  const statuses = await registry.refresh(primaryRoot)
-  const unavailable = registry.unavailable
+  const managed = installedAuthority(ctx)
+  const origin = managed ? rootOriginOf(ctx, request.sessionId) : undefined
+  if (origin && !origin.ok) throw new RootValidationError('session-not-found', 'the management session is stale')
+  const statuses: RootStatus[] = managed ? [] : [...await registry.refresh(primaryRoot)]
+  const unavailable = managed ? undefined : registry.unavailable
   const primaryName = await primaryNameOf(ctx, primaryRoot, request)
   const session = ctx.get('sessions')?.get(request.sessionId as SessionId)
   const effectiveCwd = session === undefined ? undefined : effectiveDirectory(ctx, session)
@@ -806,6 +819,25 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoo
   const policy = ctx.sandboxPolicy.resolve({ session })
   const scope = ctx.get('multiRootScope')
   const worktreeInfo = await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
+  if (origin?.ok) {
+    const result = await readInstalledRoots(ctx, origin.value, {
+      signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
+    }, 'management')
+    if (!result.ok || result.value.key.primarySpelling !== primaryRoot) {
+      throw new RootValidationError('storage-unavailable', 'the management projection is unavailable')
+    }
+    for (const row of result.value.rows) {
+      const { member, path, addedAt, aliasId, storedAlias, skillsEnabled } = row
+      if (!isAbsolute(path)) throw new RootValidationError('storage-unavailable', 'invalid management path')
+      statuses.push({
+        id: member.id as unknown as RootStatus['id'], path, addedAt, skillsEnabled, access: member.access,
+        state: member.state === 'withheld' ? 'invalid' : member.state,
+        ...(member.reason === undefined ? {} : { detail: member.reason }),
+        ...(aliasId === undefined ? {} : { aliasId }),
+        ...(storedAlias === undefined ? {} : { alias: storedAlias }),
+      })
+    }
+  }
   return {
     primaryRoot: canonicalRoot(primaryRoot),
     ...(primaryName === undefined ? {} : { primaryName }),

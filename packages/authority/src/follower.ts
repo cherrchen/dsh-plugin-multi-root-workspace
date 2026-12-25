@@ -40,6 +40,7 @@ import type {
   RootEdit,
   Task,
   U64,
+  ManagementView,
   View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -775,6 +776,17 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     propose: doPropose,
     approve: doApprove,
     submit: doSubmit,
+    async management(origin, b) {
+      if (f.channel === null || f.fenced) return disconnected()
+      const bound = await ensureOriginBound(origin, b)
+      if (!bound.ok) return bound
+      const result = await send<ManagementView>('management', { origin: originRefOf(origin) }, b, false)
+      if (!result.ok) return result
+      const { key, version } = result.value
+      if (key.store !== origin.key.store || key.primarySpelling !== origin.key.primarySpelling ||
+        version.hostRun !== origin.hostRun || version.gen !== f.generation) return fail('authority-changed', 'management origin mismatch')
+      return result
+    },
     list: doList,
     refresh: doRefresh,
     receipt: doReceipt,

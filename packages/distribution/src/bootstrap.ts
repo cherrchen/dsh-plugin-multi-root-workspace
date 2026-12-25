@@ -12,7 +12,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { provisionAuthorityStore } from './internal/provision.ts'
 import { inspectProfileDirectory } from './internal/profile-authority.ts'
+export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
 import type {
   AuthorityControlFacade,
@@ -245,17 +247,35 @@ export type InstalledAuthority = Required<Pick<AuthorityHostOptions,
   'profile' | 'locator' | 'root' | 'endpointDirectory' | 'budget' | 'artifact' | 'install' | 'health' | 'activation'>>
 
 /** Strict attachment. No test transport, synthetic physical identity or caller-supplied key. */
-export async function attachInstalledAuthority(dir: string, launch: InstalledAuthority): Promise<Result<AuthorityHost>> {
+export async function attachInstalledAuthority(dir: string, launch: InstalledAuthority, installation?: {
+  operation: Id
+  legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
+  verify(): boolean
+}): Promise<Result<AuthorityHost>> {
   const { profile, locator, root, endpointDirectory, budget, artifact, install, health, activation } = launch
   const observed = await inspectProfileDirectory(dir, budget)
   if (!observed.ok) return observed
   if (observed.value.locator !== locator || observed.value.anchor !== profile.anchor) {
     return fail('profile-mismatch', 'Profile directory does not match the controlled installation')
   }
+  const legacy = installation?.legacy
+  if (installation) {
+    if (!installation.verify()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
+    const prepared = await provisionAuthorityStore({
+      profile, root, locator, budget, operation: installation.operation, ...(legacy ? { legacy } : {}),
+    })
+    if (!prepared.ok) return prepared
+    if (!installation.verify()) return fail('legacy-writer-not-isolated', 'installation proof expired')
+  }
   const attached = await startAuthorityHost({
     profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
+    ...(legacy ? { migrationSource: legacy.read } : {}),
   })
   if (!attached.ok) return attached
+  if (installation && (attached.value.role !== 'owner' || !installation.verify())) {
+    await attached.value.dispose()
+    return fail('legacy-writer-not-isolated', 'installation lost exclusive ownership')
+  }
   const current = await inspectProfileDirectory(dir, budget)
   if (!current.ok || current.value.anchor !== profile.anchor || current.value.locator !== locator) {
     await attached.value.dispose()

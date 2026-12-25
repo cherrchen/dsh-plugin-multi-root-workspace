@@ -9,7 +9,7 @@
  * request identifiers are rejected before any state is touched.
  */
 
-import { validateRelativeComponents } from '@dsh-plugin-multi-root-workspace/domain'
+import { validateCanonicalPath, validateRelativeComponents } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Access,
   Admission,
@@ -28,6 +28,8 @@ import type {
   Id,
   Invocation,
   Key,
+  ManagementRow,
+  ManagementView,
   MemberView,
   Mode,
   Opaque,
@@ -60,6 +62,7 @@ export const WIRE_VERSION = 2
 export const AUTHORITY_OPS = [
   'refresh',
   'list',
+  'management',
   'remote-grants',
   'plan',
   'confirm',
@@ -120,6 +123,7 @@ export type WireRequest = WireEnvelope &
   (
     | { op: 'refresh'; origin: OriginRef }
     | { op: 'list'; origin: OriginRef }
+    | { op: 'management'; origin: OriginRef }
     | { op: 'remote-grants'; origin: OriginRef }
     | { op: 'plan'; origin: OriginRef | null; change: Change }
     | { op: 'confirm'; plan: Id; interaction: Opaque }
@@ -155,6 +159,7 @@ export type WireValue =
   | readonly RemoteGrantRecord[]
   | Admission
   | View
+  | ManagementView
   | Plan
   | Opaque
   | Receipt
@@ -913,6 +918,52 @@ function parseView(value: unknown, label: string): Result<View> {
   return ok({ key: key.value, version: version.value, rows: rows.value })
 }
 
+function parseManagementRow(value: unknown, label: string): Result<ManagementRow> {
+  const row = recordOf(value, label, ['member', 'incarnation', 'path', 'skillsEnabled', 'addedAt'], ['storedAlias', 'aliasId'])
+  if (!row.ok) return row
+  const member = parseMemberView(row.value.member, label + '.member')
+  if (!member.ok) return member
+  const incarnation = id(row.value.incarnation, label + '.incarnation')
+  if (!incarnation.ok) return incarnation
+  const path = text(row.value.path, label + '.path')
+  if (!path.ok) return path
+  if (!validateCanonicalPath(path.value, 'linux').ok && !validateCanonicalPath(path.value, 'win32').ok) return reject(label + '.path is invalid')
+  const added = text(row.value.addedAt, label + '.addedAt')
+  if (!added.ok) return added
+  if (!Number.isFinite(Date.parse(added.value))) return reject(label + '.addedAt is invalid')
+  const alias = optionalOf(row.value.storedAlias, label + '.storedAlias', text)
+  if (!alias.ok) return alias
+  if (alias.value !== undefined && alias.value !== member.value.alias) return reject(label + '.storedAlias mismatch')
+  const aliasId = optionalOf(row.value.aliasId, label + '.aliasId', text)
+  if (!aliasId.ok) return aliasId
+  if (typeof row.value.skillsEnabled !== 'boolean') return reject(label + '.skillsEnabled is invalid')
+  return ok({
+    member: member.value, incarnation: incarnation.value, path: path.value, addedAt: added.value,
+    skillsEnabled: row.value.skillsEnabled,
+    ...(alias.value === undefined ? {} : { storedAlias: alias.value }),
+    ...(aliasId.value === undefined ? {} : { aliasId: aliasId.value }),
+  })
+}
+
+/** Decode the same closed projection on the self connection and across IPC. */
+export function parseManagementView(value: unknown): Result<ManagementView> {
+  const record = recordOf(value, 'management', ['kind', 'key', 'version', 'rows'])
+  if (!record.ok) return record
+  if (record.value.kind !== 'management') return reject('invalid management kind')
+  const key = parseKey(record.value.key, 'management.key')
+  if (!key.ok) return key
+  const version = parseStamp(record.value.version, 'management.version')
+  if (!version.ok) return version
+  const rows = listOf(record.value.rows, 'management.rows', parseManagementRow)
+  if (!rows.ok) return rows
+  if (new Set(rows.value.map(row => row.member.id)).size !== rows.value.length ||
+    rows.value.length !== version.value.incarnations.length ||
+    rows.value.some((row, index) => row.incarnation !== version.value.incarnations[index])) {
+    return reject('management membership does not match stamp')
+  }
+  return ok({ kind: 'management', key: key.value, version: version.value, rows: rows.value })
+}
+
 function parsePlan(value: unknown, label: string): Result<Plan> {
   const record = recordOf(value, label, ['id', 'digest', 'version', 'summary'])
   if (!record.ok) return record
@@ -1005,6 +1056,7 @@ function parseDenial(value: unknown, label: string): Result<Denial> {
 const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   refresh: ['origin'],
   list: ['origin'],
+  management: ['origin'],
   'remote-grants': ['origin'],
   plan: ['origin', 'change'],
   confirm: ['plan', 'interaction'],
@@ -1025,9 +1077,10 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   'bind-interaction': ['plan'],
 }
 
-const OP_VALUES: Readonly<Record<AuthorityOp, 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
+const OP_VALUES: Readonly<Record<AuthorityOp, 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
   refresh: 'view',
   list: 'view',
+  management: 'management',
   'remote-grants': 'remote-grants',
   plan: 'plan',
   confirm: 'opaque',
@@ -1097,6 +1150,7 @@ function parseOpFields(raw: Record<string, unknown>, op: AuthorityOp): Result<Om
   switch (op) {
     case 'refresh':
     case 'remote-grants':
+    case 'management':
     case 'list': {
       const origin = parseOriginRef(raw.origin, 'origin')
       if (!origin.ok) return origin
@@ -1259,6 +1313,16 @@ export function parseWireReply(raw: unknown): Result<WireReply> {
     if (!outcome.ok) return outcome
     return ok({ ...envelope.value, ok: false, revision: revision.value, error: error.value, outcome: outcome.value })
   }
+  if (op === 'management') {
+    const projection = parseManagementView(raw.value)
+    if (!projection.ok) return projection
+    const { version, key } = projection.value
+    if (version.rev !== revision.value || version.gen !== envelope.value.gen ||
+      key.store !== envelope.value.store || version.hostRun !== envelope.value.hostRun) {
+      return reject('management stamp differs from reply')
+    }
+    return ok({ ...envelope.value, ok: true, revision: revision.value, value: projection.value })
+  }
   const value = parseReplyValue(raw.value, op)
   if (!value.ok) return value
   return ok({ ...envelope.value, ok: true, revision: revision.value, value: value.value })
@@ -1267,6 +1331,7 @@ export function parseWireReply(raw: unknown): Result<WireReply> {
 function parseReplyValue(value: unknown, op: AuthorityOp): Result<WireValue> {
   switch (OP_VALUES[op]) {
     case 'remote-grants': return listOf(value, 'value', parseRemoteGrant)
+    case 'management': return parseManagementView(value)
     case 'view':
       return parseView(value, 'value')
     case 'plan':

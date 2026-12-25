@@ -126,6 +126,7 @@ const hostConfig: UserConfig = {
     'sandbox': 'src/sandbox.ts',
     'scope': 'src/scope.ts',
     'registry': 'src/registry.ts',
+    'authority-launcher': 'src/production/launcher.ts',
     'providers': 'src/providers.ts',
     'instructions': 'src/instructions.ts',
     'skills': 'src/skills.ts',
