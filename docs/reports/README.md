@@ -17,6 +17,7 @@ date: 2026-12-25
 
 ## 文档索引
 
+- [Stage 6-R 冷启动与跨平台复验](./2026-12-26-stage-6-cold-attachment.md)
 - [Stage 6-R 整改与生产接线复核](./2026-12-25-stage-6-remediation.md)
 - [Stage 6 产品补证与关闭复审](./2026-12-25-stage-6-product-recheck.md)
 - [Stage 6 整体验收与关闭审计](./2026-12-25-stage-6-overall-acceptance.md)

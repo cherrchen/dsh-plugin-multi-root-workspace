@@ -1,7 +1,7 @@
 /** Installer-only creation of a fresh Store. Attachment never enters this path. */
 import { importLegacyRegistry, migrationOperation, verifyInstalledMigration, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
 import { lstatSync } from 'node:fs'
-import type { Budget, Hash, Id, IdentityBinding, Profile, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { Budget, Hash, Id, IdentityBinding, Platform, Profile, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { createPlatformLeaseProvider, prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
@@ -14,12 +14,14 @@ import { openSqliteIdentityIndex, openSqliteStore } from '@dsh-plugin-multi-root
  */
 export async function provisionAuthorityStore(input: {
   root: string
+  platform?: Platform
   profile: Profile
   locator: Hash
   operation: Id
   budget: Budget
   /** The installer keeps the old medium locked across the final Index CAS. */
   verifyInstallation?: () => boolean
+  medium?: Hash
   legacy?: Readonly<{
     profile: Id
     store: Profile['store']
@@ -45,12 +47,13 @@ export async function provisionAuthorityStore(input: {
     claims: source!.claims, isolation: source!.isolation,
   } : null, kind: 'fresh', operation: input.operation, profile: profile.id,
     store, locator, anchor, epoch })) as string as Id
+  const bindMedium = (value: Id): Id => input.medium ? ('medium-v1:' + input.medium + ':' + value) as Id : value
   const reservation: IdentityBinding = {
-    profile: profile.id, locator, anchor, store, epoch, phase: 'reserved', sourceStore: null, operation,
+    profile: profile.id, locator, anchor, store, epoch, phase: 'reserved', sourceStore: null, operation: bindMedium(operation),
   }
   const pinned = source ? migrationOperation(input.operation, store, source, operation) : ok(operation)
   if (!pinned.ok) return pinned
-  const published: IdentityBinding = { ...reservation, phase: 'active', operation: pinned.value }
+  const published: IdentityBinding = { ...reservation, phase: 'active', operation: bindMedium(pinned.value) }
   const publish = (index: import('@dsh-plugin-multi-root-workspace/application/ports').IdentityIndex) => {
     if (input.verifyInstallation && !input.verifyInstallation()) return fail('legacy-writer-not-isolated', 'installation proof lost before publication')
     return index.update(published, reservation)
@@ -61,7 +64,7 @@ export async function provisionAuthorityStore(input: {
   } catch {
     return fail('store-path-unsafe', 'cannot inspect protected root')
   }
-  const layout = await prepareProtectedStore({ root, store })
+  const layout = await prepareProtectedStore({ root, store, ...(input.platform ? { platform: input.platform } : {}) })
   if (!layout.ok) return layout
   const { directory, identityDirectory, database } = layout.value
   const index = await openSqliteIdentityIndex({ identityDirectory, createIfMissing: false, requireInitialized: !initial })

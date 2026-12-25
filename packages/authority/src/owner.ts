@@ -188,6 +188,7 @@ export const MAX_COMMITTED_PLANS = 4096
 export type AuthorityOwnerOptions = {
   /** Launcher-resolved locator for a persistent Profile. */
   readonly locator?: Hash
+  readonly mediumCurrent?: () => boolean
   profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
   profile: Profile
@@ -547,6 +548,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   }
 
   function activeBinding(store: AuthorityStore): Result<true> {
+    if (options.mediumCurrent && !options.mediumCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed')
     const bound = store.identity.binding(o.profile.id)
     if (!bound.ok) return bound
     const binding = bound.value
@@ -1102,6 +1104,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   // Origin lifecycle events do not wait for the Store queue. Recheck the exact
   // binding after asynchronous work, before publishing a view, plan or grant.
   function recheckBinding(connection: ConnectionState, origin: Origin, b: Budget, record?: PlanRecord): Result<true> {
+    if (options.mediumCurrent && !options.mediumCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed')
     const current = resolveLiveOrigin(connection, originRefOf(origin))
     if (connection.closed || !current.ok || current.value !== origin) {
       return fail('session-stale', 'the origin changed during Authority validation')

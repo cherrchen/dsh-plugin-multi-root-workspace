@@ -663,6 +663,11 @@ function hostDirectory(host: AuthorityTestHost): string {
   return join(base, 'endpoints')
 }
 
+it.runIf(process.platform === 'darwin')('rejects a Linux Authority on Darwin before creating the Store', async () => {
+  await expect(ownerHost(directory('primary'), { platform: 'linux' })).rejects.toThrow(/^capability-missing:/)
+  expect(existsSync(layout().root)).toBe(false)
+})
+
 it.runIf(process.platform !== 'darwin')('rejects a Darwin Authority on a foreign host before creating the Store', async () => {
   await expect(ownerHost(directory('primary'), { platform: 'darwin' })).rejects.toThrow(/^capability-missing:/)
   expect(existsSync(layout().root)).toBe(false)

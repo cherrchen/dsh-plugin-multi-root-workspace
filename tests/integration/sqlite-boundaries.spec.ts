@@ -416,6 +416,20 @@ describe('Store transaction fault boundaries', () => {
       expect(store.quarantined).toBe(true)
     })
 
+  it('rolls back a real SQLite mutation if its lease is lost inside the write callback', async () => {
+    const { store, lease, gen } = await live()
+    const before = take(store.info(lease))
+    const result = await store.mutate(lease, gen, tx => {
+      tx.setBindingEpoch('2' as typeof before.bindingEpoch)
+      lease.release()
+      return ok(true)
+    }, fixture.budget())
+    denied(result, 'lease-lost')
+    const next = fixture.createLease()
+    take(await store.recover(next, fixture.budget()))
+    expect(take(store.info(next)).bindingEpoch).toBe(before.bindingEpoch)
+  })
+
   it('refuses lost and superseded terms on every receipt and ledger lookup', async () => {
     const { store, lease, gen } = await live()
     const request = nextUuid()

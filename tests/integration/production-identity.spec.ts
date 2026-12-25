@@ -321,6 +321,48 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     await (await RegistryAuthorityLease.acquire(join(first.storeRoot, 'multi_root_workspace.lock'))).release()
   } finally { await first.dispose() }
   expect(installedAuthority(first.ctx)?.host).toBeUndefined()
+  const lock = join(first.storeRoot, 'multi_root_workspace.lock')
+  const held = await RegistryAuthorityLease.acquire(lock)
+  try {
+    const contended = await open('contended')
+    try {
+      expect(contended.registry.unavailable).toContain('legacy-writer-not-isolated')
+      expect(installedAuthority(contended.ctx)?.host).toBeUndefined()
+    } finally { await contended.dispose() }
+  } finally { await held.release() }
+  const cold = await open('cold')
+  try {
+    const owner = installedAuthority(cold.ctx)?.host
+    expect(owner?.generation).toBe('2')
+    await expect(RegistryAuthorityLease.acquire(lock)).rejects.toMatchObject({ code: 'registry-contended' })
+    const concurrent = await open('concurrent')
+    try {
+      const peer = installedAuthority(concurrent.ctx)?.host
+      expect(peer?.role, concurrent.registry.unavailable).toBe('follower')
+      expect(peer?.generation).toBe(owner?.generation)
+    } finally { await concurrent.dispose() }
+    expect(owner?.connected).toBe(true)
+  } finally { await cold.dispose() }
+  const unexpected = join(first.storeRoot, 'multi_root_workspace.json')
+  writeFileSync(unexpected, '{}')
+  const altered = await open('altered')
+  try {
+    expect(installedAuthority(altered.ctx)?.host).toBeUndefined()
+    expect(altered.registry.unavailable).toContain('legacy-writer-not-isolated')
+  } finally { await altered.dispose(); rmSync(unexpected) }
+  const restored = await open('restored')
+  try {
+    const owner = installedAuthority(restored.ctx)?.host
+    expect(owner?.generation).toBe('3')
+    renameSync(first.storeRoot, first.storeRoot + '-moved')
+    mkdirSync(first.storeRoot, { mode: 0o700 })
+    expect(owner?.connected).toBe(false)
+    expect((await owner!.facade.bindCandidate(dir, budget)).ok).toBe(false)
+  } finally {
+    await restored.dispose()
+    rmSync(first.storeRoot, { recursive: true, force: true })
+    renameSync(first.storeRoot + '-moved', first.storeRoot)
+  }
   renameSync(dir, dir + '-old')
   mkdirSync(dir, { mode: 0o700 })
   const changed = await open('second')

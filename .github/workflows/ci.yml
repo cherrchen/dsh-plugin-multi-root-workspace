@@ -383,7 +383,7 @@ jobs:
           node scripts/smoke-packed-dual-behavior.mjs --json > s66-evidence/packed-dual-behavior.json
           node scripts/verify-packed-lifecycle.mjs --json > s66-evidence/packed-lifecycle.json
           node scripts/run-certification.mjs --lane artifact --json > s66-evidence/certification-report.json
-      - if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification' && runner.os == 'Windows'
+      - if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification') && runner.os == 'Windows'
         name: Observe missing broker behavior before installation
         shell: bash
         env:
@@ -445,7 +445,7 @@ jobs:
           args=(--lane lanes --branch-plan)
           node scripts/run-certification.mjs "${args[@]}" --json > s66-evidence/certification-lanes.json
       - name: Prepare refactor native matrix environment
-        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
+        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')
         shell: bash
         run: |
           set -euo pipefail
@@ -465,7 +465,7 @@ jobs:
             node scripts/ci/provision-desktop.mjs --dest "$RUNNER_TEMP/desktop" --env-file "$GITHUB_ENV"
           fi
       - name: Collect native certification matrix
-        if: github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/refactor-distribution-certification'
+        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')
         env:
           S66_RUNNER: ${{ runner.environment }}
           DSH_CERT_MISSING_BROKER_EVIDENCE: ${{ runner.temp }}/missing-broker-evidence.json
@@ -486,7 +486,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then args+=(--windows-guest --hosts web,desktop,tui,cli); fi
           node scripts/ci/run-native-certification.mjs "${args[@]}"
       - name: Require native three-platform CLI coverage on the shared pair
-        if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')
+        if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification'))
         shell: bash
         run: |
           set -euo pipefail

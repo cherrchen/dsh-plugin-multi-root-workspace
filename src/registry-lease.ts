@@ -70,11 +70,12 @@ export class RegistryAuthorityLease {
    * Windows never flocks the file: it holds a named kernel semaphore derived
    * from the canonical path so readers and directory removal stay free.
    * @param leasePath - absolute path of the lock file (store-wide, beside the domain JSON).
+   * @param create - cold supervised attachment only opens the existing lock.
    * @returns the held lease.
    * @throws {RegistryLeaseContendedError} while another holder keeps the lock.
    */
-  static async acquire(leasePath: string): Promise<RegistryAuthorityLease> {
-    mkdirSync(dirname(leasePath), { recursive: true, mode: 0o700 })
+  static async acquire(leasePath: string, create = true): Promise<RegistryAuthorityLease> {
+    if (create) mkdirSync(dirname(leasePath), { recursive: true, mode: 0o700 })
     if (process.platform === 'win32') {
       const { acquireWin32Lease } = await import('./registry-lease-win32.ts')
       let release: () => void
@@ -87,7 +88,7 @@ export class RegistryAuthorityLease {
       return new RegistryAuthorityLease({ kind: 'win32', release })
     }
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const fd = openSync(leasePath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+      const fd = openSync(leasePath, constants.O_RDWR | (create ? constants.O_CREAT : 0) | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
       try {
         try {
           await tryLockExclusive(fd)

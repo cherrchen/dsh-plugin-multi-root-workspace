@@ -143,6 +143,8 @@ const MAX_POSITION = 9_007_199_254_740_991
 
 /** Options for opening one Store registry database and its identity index. */
 export type OpenSqliteStoreOptions = {
+  /** Additional live exclusion check for a supervised Owner, including at COMMIT. */
+  mediumCurrent?: () => boolean
   /** Only the installer may initialize a protected placeholder for this exact reservation. */
   reservation?: IdentityBinding
   /** Runtime opens require an already active binding before touching the registry. */
@@ -1573,6 +1575,7 @@ export class SqliteRegistryStore implements AuthorityStore {
   readonly store: StoreId
   readonly identity: SqliteIdentityIndex
   private db: DatabaseSync | null
+  private readonly mediumCurrent: (() => boolean) | undefined
   private readonly registryPath: string
   private readonly resolveProof: (proof: Opaque) => PlanExecution | undefined
   private readonly newId: () => Id
@@ -1594,6 +1597,7 @@ export class SqliteRegistryStore implements AuthorityStore {
     this.registryPath = registryPath
     this.store = options.store
     this.identity = identity
+    this.mediumCurrent = options.mediumCurrent
     this.resolveProof = options.resolveProof
     this.newId = options.id ?? (() => randomUUID() as Id)
     this.nowMonoMs = options.now ?? (() => performance.now())
@@ -1624,6 +1628,7 @@ export class SqliteRegistryStore implements AuthorityStore {
     if (lease.store !== this.store) {
       return fail('store-mismatch', `lease belongs to Store ${String(lease.store)}, not ${this.store}`)
     }
+    if (this.mediumCurrent && !this.mediumCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed')
     const held = lease.assertHeld()
     if (!held.ok) return held
     return ok(true)
@@ -1848,6 +1853,12 @@ export class SqliteRegistryStore implements AuthorityStore {
         rollbackQuietly(db)
         inTransaction = false
         return fail('store-invariant', 'recovered Store meta does not match the expected live generation')
+      }
+      const currentLease = this.requireLeaseHeld(lease)
+      if (!currentLease.ok) {
+        rollbackQuietly(db)
+        inTransaction = false
+        return currentLease
       }
       committing = true
       db.exec('COMMIT')
@@ -2117,6 +2128,12 @@ export class SqliteRegistryStore implements AuthorityStore {
       }
       const finalMeta = loadMeta(db, this.store)
       validateInvariants(db, this.store, finalMeta)
+      const currentLease = this.requireLeaseHeld(lease)
+      if (!currentLease.ok) {
+        rollbackQuietly(db)
+        inTransaction = false
+        return currentLease
+      }
       committing = true
       db.exec('COMMIT')
       committing = false
@@ -2177,6 +2194,12 @@ export class SqliteRegistryStore implements AuthorityStore {
       }
       const updated = loadMeta(db, this.store)
       validateInvariants(db, this.store, updated)
+      const currentLease = this.requireLeaseHeld(lease)
+      if (!currentLease.ok) {
+        rollbackQuietly(db)
+        inTransaction = false
+        return currentLease
+      }
       committing = true
       db.exec('COMMIT')
       committing = false

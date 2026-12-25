@@ -9,7 +9,7 @@ import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { RegistryAuthorityLease } from '../registry-lease.ts'
-import { lockLegacySource } from './legacy-source.ts'
+import { lockLegacySource, observeInstallationMedium } from './legacy-source.ts'
 import { type Hash, type Id } from '@dsh-plugin-multi-root-workspace/domain'
 import { installProductionIdentity, profileDirectory, retireProductionIdentity, type ProductionIdentity } from './identity.ts'
 import { productionRootContext } from './root-context.ts'
@@ -60,7 +60,7 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   const dir = profileDirectory(ctx)
   if (!dir) return 'profile-mismatch'
   const { installation, profile, install } = startup.launch
-  if (installation && !legacyRoot) return 'legacy-writer-not-isolated'
+  if (!legacyRoot) return 'legacy-writer-not-isolated'
   const medium = installation && legacyRoot ? existingStoreIdentity(legacyRoot) : undefined
   let legacy: LockedLegacy | undefined
   let freshLease: RegistryAuthorityLease | undefined
@@ -85,7 +85,22 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
       } }
       : legacy ? { operation: legacy.op, legacy, verify: () => !!legacy?.read(legacy.op) } : undefined
     if (installation && !proof) return 'legacy-writer-not-isolated'
-    const result = await attachInstalledAuthority(dir, startup.launch, proof)
+    const observed = observeInstallationMedium(legacyRoot)
+    const current = () => {
+      try {
+        return !startup.retired && observed.current() && (legacy?.current() ?? freshLease?.isCurrent() ?? false)
+      } catch { return false }
+    }
+    const result = await attachInstalledAuthority(dir, startup.launch, proof, {
+      digest: observed.digest, current,
+      async acquire() {
+        if (!freshLease && !legacy) {
+          if (!observed.current()) return false
+          try { freshLease = await RegistryAuthorityLease.acquire(observed.lock, false) } catch { return false }
+        }
+        return current()
+      },
+    })
     if (!result.ok) return result.error.code
     return await publish(ctx, startup, dir, result.value, legacy, freshLease)
   } finally {

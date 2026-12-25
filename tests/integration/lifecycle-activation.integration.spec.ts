@@ -1,8 +1,11 @@
+import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
+import { observeInstallationMedium } from '../../src/production/legacy-source.ts'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { authorityFixtureDirectory } from '../support/authority-host.ts'
+import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { classifyInstallationContinuity, evaluateRollbackCompatibility } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
@@ -32,7 +35,7 @@ const cleanups: Array<() => void> = []
 let base: string
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'mrw-la-')))
+  base = authorityFixtureDirectory('owner')
   cleanups.push(() => rmSync(base, { recursive: true, force: true }))
 })
 
@@ -137,13 +140,21 @@ function runClaimChild(script: string, config: unknown): Promise<{ child: Return
 
 describe('S6-4 real activation and migration', () => {
   it('passes the installed Profile only through child IPC and selects SQLite before the Registry opens JSON', async () => {
+    ensureWindowsUserOwner()
     const primary = join(base, 'primary')
     const endpointDirectory = join(base, 'ipc')
     const root = join(base, 'store')
     for (const path of [primary, endpointDirectory]) mkdirSync(path, { mode: 0o700 })
     const budget = { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 60_000 }
     const plan = must(await planProfileInstallation(primary, budget))
-    must(await provisionAuthorityStore({ root, budget, ...plan }))
+    const legacy = join(base, 'legacy')
+    const oldLock = join(legacy, 'multi_root_workspace.lock')
+    const lease = await RegistryAuthorityLease.acquire(oldLock)
+    try {
+      const observed = observeInstallationMedium(legacy)
+      must(await provisionAuthorityStore({ root, budget, ...plan, medium: observed.digest,
+        verifyInstallation: () => observed.current() && lease.isCurrent() }))
+    } finally { await lease.release() }
     const supervisor = await openLaunchSupervisor({
       root: base, profile: plan.profile, host: 'cli',
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
@@ -157,8 +168,10 @@ describe('S6-4 real activation and migration', () => {
         const child = supervisor.start()
         expect(await child.ready).toBe(true)
         expect(readFileSync(join(base, child.run + '.cli'), 'utf8')).toBe('owner:' + generation)
+        await expect(RegistryAuthorityLease.acquire(oldLock)).rejects.toMatchObject({ code: 'registry-contended' })
         expect(await child.stop()).toBe(true)
-        expect(existsSync(join(base, 'legacy', 'multi_root_workspace.lock'))).toBe(false)
+        await (await RegistryAuthorityLease.acquire(oldLock)).release()
+        expect(existsSync(oldLock)).toBe(process.platform !== 'win32')
         expect(existsSync(join(base, 'legacy', 'multi_root_workspace.json'))).toBe(false)
       }
     } finally { await supervisor.close() }

@@ -1182,7 +1182,7 @@ export async function recoverProfileCopy(
 // A Profile transition may replace the operation suffix but cannot discard
 // the migration pinned by the original installation, even during recovery.
 export function transitionOperation(current: Id | null, next: Id, phase: 'rebinding' | 'active'): Id {
-  if (!current?.startsWith('legacy-v1:')) return next
+  if (!current?.startsWith('legacy-v1:') && !current?.startsWith('medium-v1:')) return next
   return asId(current.slice(0, current.lastIndexOf(':') + 1) + hashOf({ phase, next }))
 }
 

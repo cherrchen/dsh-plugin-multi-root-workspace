@@ -52,6 +52,8 @@ Follower 的解绑与远端登记读取只发送 session、epoch 与 hostRun。�
 
 **旧域。** [只读源](../../src/production/legacy-source.ts)逐次调用安装侧核验，要求同一介质、旧锁、非空显式认领和摘要。POSIX 旧锁不截断文件，拒绝符号链接与多链接。迁移先导入，再发布绑定。未 sealed 时禁止使用附加授权。安装者须持续排除旧写入方，持锁本身不能证明未来启动已受控。
 
+**受控重开。** [安装桥接](../../src/production/installed-authority.ts)将原介质目录、文档内容和文件身份的摘要纳入已有 Identity Index 操作标识，Profile 迁移保留该约束。POSIX 还绑定旧锁文件身份，Windows 延用原命名内核对象。旧开发检出中不含此约束的测试库不能自动认领。已安装的 Owner 先取得 Store 租约，再非阻塞取得原域锁，失败时不推进任期。Follower 不竞争旧锁，握手绑定同一介质摘要。运行中复核文件身份、旧锁和目录，SQLite 恢复、计划提交及内部变更在 COMMIT 前重验租约，失效则回滚。离线期间的旧程序排除仍需可信安装器保证。
+
 **启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 
 **私有管理投影。** 经维护者授权，在 Authority v2 的封闭操作表新增只读 `management`。Owner 在同一工作区队列、同次读取和物理重判内按成员顺序组合登记时路径、别名、Skills、时间及授权实例。Owner 自用与 Follower 共用严格解码，跨 Store、HostRun、代次、修订、行序或成员重复均拒绝。原 `list` 和 `refresh` 仍只返回精简视图。旧端不认识新操作时拒绝，禁止回读 JSON 拼装。

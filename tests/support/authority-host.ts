@@ -189,6 +189,7 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
   if (!statSync(paths.database, { throwIfNoEntry: false })?.size) {
     const provisioned = await provisionAuthorityStore({
       root: options.root, profile, locator, operation: asId(randomUUID()), budget,
+      ...(options.platform === undefined ? {} : { platform: options.platform }),
     })
     if (!provisioned.ok) throw new Error(provisioned.error.code + ': ' + provisioned.error.message)
   }

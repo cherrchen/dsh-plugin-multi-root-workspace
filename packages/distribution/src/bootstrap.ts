@@ -149,6 +149,12 @@ export function createAuthorityReferences(): AuthorityReferences {
 export type AuthorityHostOptions = {
   /** Trusted launcher's lexical Profile locator, distinct from its physical anchor. */
   readonly locator: Hash
+  /** Only the elected Owner holds the original writer lock. */
+  readonly mediumGuard?: {
+    digest: Hash
+    acquire(): Promise<boolean>
+    current(): boolean
+  }
   readonly profileOperation?: Parameters<typeof createAuthorityOwner>[0]['profileOperation']
   readonly migrationSource?: Parameters<typeof createAuthorityOwner>[0]['migrationSource']
   readonly profile: Profile
@@ -254,7 +260,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   operation: Id
   legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
   verify(): boolean
-}): Promise<Result<AuthorityHost>> {
+}, mediumGuard?: AuthorityHostOptions['mediumGuard']): Promise<Result<AuthorityHost>> {
   const { profile, locator, root, endpointDirectory, budget, artifact, install, health, activation } = launch
   const observed = await inspectProfileDirectory(dir, budget)
   if (!observed.ok) return observed
@@ -282,7 +288,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   if (installation) {
     if (!verified()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
     const prepared = await provisionAuthorityStore({
-      profile, root, locator, budget, operation: installation.operation, verifyInstallation: verified, ...(legacy ? { legacy } : {}),
+      profile, root, locator, budget, operation: installation.operation, verifyInstallation: verified, ...(mediumGuard ? { medium: mediumGuard.digest } : {}), ...(legacy ? { legacy } : {}),
     })
     if (!prepared.ok) return prepared
     published = prepared.value
@@ -291,6 +297,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   const attached = await startAuthorityHost({
     profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
     ...(legacy ? { migrationSource: legacy.read } : {}),
+    ...(mediumGuard ? { mediumGuard } : {}),
   })
   if (!attached.ok) return installation && !verified() ? invalidate() : attached
   const current = await inspectProfileDirectory(dir, budget)
@@ -329,6 +336,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
   const health = options.health ?? profile.anchor
   const profileBinding = sha256Hex(canonicalJson({
     profile: profile.id, epoch: profile.bindingEpoch, locator: options.locator, anchor: profile.anchor, store: profile.store,
+    ...(options.mediumGuard ? { medium: options.mediumGuard.digest } : {}),
   }))
   const state: HostState = { owner: undefined, follower: undefined, generation: ZERO_U64 }
 
@@ -386,6 +394,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     activation,
     install,
     verifyAttach: peer => {
+      if (options.mediumGuard && !options.mediumGuard.current()) return fail('legacy-writer-not-isolated', 'installation medium changed')
       if (!heldLease || !openedStore) return fail('authority-unavailable', 'Store lease unavailable')
       const meta = openedStore.info(heldLease)
       if (!meta.ok) return meta
@@ -397,7 +406,11 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     platform,
   })
   const openStore = async (resolveProof: (proof: Opaque) => PlanExecution | undefined, lease: Lease): Promise<Result<AuthorityStore>> => {
+    if (options.mediumGuard && !await options.mediumGuard.acquire()) {
+      return fail('legacy-writer-not-isolated', 'the original writer lock is not held')
+    }
     const opened = await openSqliteStore({
+      ...(options.mediumGuard ? { mediumCurrent: options.mediumGuard.current } : {}),
       attach: { profile: profile.id, epoch: profile.bindingEpoch, anchor: profile.anchor, locator: options.locator },
       store: profile.store,
       directory: paths.directory,
@@ -412,7 +425,13 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
       await opened.value.dispose()
       return bound.ok ? fail('binding-stale', 'missing Profile binding') : bound
     }
-    if (bound.value.operation?.startsWith('legacy-v1:')) {
+    const operation = bound.value.operation
+    const guard = options.mediumGuard
+    if (guard ? !operation?.startsWith('medium-v1:' + guard.digest + ':') : operation?.startsWith('medium-v1:')) {
+      await opened.value.dispose()
+      return fail('legacy-writer-not-isolated', 'installation medium does not match the published binding')
+    }
+    if (operation?.includes('legacy-v1:')) {
       const records = opened.value.installationMigrations(lease)
       const verified = records.ok ? verifyInstalledMigration(bound.value.operation, records.value) : records
       if (!verified.ok) {
@@ -425,6 +444,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     return opened
   }
   const owner = createAuthorityOwner({
+    ...(options.mediumGuard ? { mediumCurrent: options.mediumGuard.current } : {}),
     locator: options.locator,
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),

@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-25
-source_sha256: 3019fa135759aaaa6bfde67e4e4290e2c01c401090eb1a2e6ae45e0a9fb10a21
+source_sha256: 8f9c4758fb38af640056ac4ea15ba797822dc9f8f9146dfa91d9d4ae0c95a5f6
 ---
 
 # Reports
@@ -18,6 +18,7 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [Stage 6-R cold attachment and cross-platform verification](./2026-12-26-stage-6-cold-attachment.md)
 - [Stage 6-R remediation and production wiring review](./2026-12-25-stage-6-remediation.md)
 - [Stage 6 product evidence and closure recheck](./2026-12-25-stage-6-product-recheck.md)
 - [Stage 6 overall acceptance and closure audit](./2026-12-25-stage-6-overall-acceptance.md)

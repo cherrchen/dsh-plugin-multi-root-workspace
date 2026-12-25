@@ -74,6 +74,35 @@ export async function lockLegacySource(root: string, profile: Profile, claim: Cl
     throw new Error('legacy-conflict')
   }
   return Object.freeze({
-    profile: saved.profile, store: saved.store, epoch: saved.epoch, op, read, dispose: () => lease.release(),
+    profile: saved.profile, store: saved.store, epoch: saved.epoch, op, read,
+    current: () => lease.isCurrent() && trusted(), dispose: () => lease.release(),
   })
+}
+
+/** Cold attachment never creates the old medium. Bind both documents and
+ * the stable lock name to the physical directory chosen during installation.
+ * After checking bytes once, recheck the held names on each live operation. */
+export function observeInstallationMedium(root: string) {
+  const medium = existingStoreIdentity(root)
+  const lock = join(medium.root, 'multi_root_workspace.lock')
+  const documents = ['multi_root_workspace.json', 'multi_root_workspace_remote.json'].map(name => join(medium.root, name))
+  const observe = () => {
+    if (existingStoreIdentity(root).id !== medium.id) throw new Error('legacy-medium-changed')
+    return [...documents, ...(process.platform === 'win32' ? [] : [lock])].map(path => {
+      const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!entry && path !== lock) return null
+      if (!entry?.isFile() || entry.nlink !== 1n) throw new Error('legacy-source-unsafe')
+      return [entry.dev, entry.ino, entry.ctimeNs, entry.size].join(':')
+    })
+  }
+  const before = observe()
+  const current = () => {
+    try { return observe().every((value, index) => before[index] === value) } catch { return false }
+  }
+  const contents = documents.map(path => {
+    const bytes = documentAt(path)
+    return bytes ? digest(bytes) : null
+  })
+  if (!current()) throw new Error('legacy-medium-changed')
+  return { lock, current, digest: sha256Hex(canonicalJson({ medium: medium.id, contents, files: before })) }
 }

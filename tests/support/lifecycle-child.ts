@@ -5,6 +5,7 @@ import { serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution
 import { createManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createCommandsHost } from '@dsh-plugin-multi-root-workspace/hosts/commands'
+import { ensureWindowsUserOwner } from './windows.ts'
 import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { mountRegistryStack } from './registry-stack.ts'
 import { mountDshNativeWorld, startLifecycleAuthority } from './lifecycle-fixtures.ts'
@@ -13,6 +14,7 @@ const base = process.argv[2]!
 const primary = join(base, 'primary')
 await serveManagedChild(async input => {
   if (input.authorityAddress) {
+    ensureWindowsUserOwner()
     const stack = await mountRegistryStack(join(base, 'legacy'), {}, {
       beforeGate: async ctx => { ctx.provide('profileContext', { dir: primary } as never) },
     })

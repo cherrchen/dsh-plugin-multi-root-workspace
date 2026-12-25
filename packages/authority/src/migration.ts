@@ -1069,6 +1069,11 @@ export function migrationOperation(op: Id, store: StoreId, source: MigrationSour
 }
 
 export function verifyInstalledMigration(operation: Id | null, records: readonly MigrationRecord[]): Result<true> {
+  if (operation?.startsWith('medium-v1:')) {
+    const [, medium, ...tail] = operation.split(':')
+    if (!isHash(medium) || tail.length === 0) return fail('migration-conflict', 'invalid installation medium')
+    operation = asId(tail.join(':'))
+  }
   if (!operation?.startsWith('legacy-v1:')) return ok(true)
   const reservation = operation.slice(-64)
   if (!isHash(reservation)) return fail('migration-conflict', 'invalid migration reservation')

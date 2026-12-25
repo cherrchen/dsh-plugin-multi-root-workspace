@@ -241,7 +241,7 @@ describe('CI workflow gates', () => {
     expect(commands).toContain('sudo rmdir -- "$scratch"')
     expect(commands).not.toContain('export TMPDIR="$RUNNER_TEMP"')
     const check = steps.find((step: { run?: string }) => step.run?.includes('native-cli-check.json') && step.run?.includes('verdict.covered === verdict.required'))
-    expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || github.ref_name == 'feat/refactor-distribution-certification')")
+    expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification'))")
     expect(commands).toContain('--windows-guest')
     expect(commands).toContain('args=(--lane lanes --branch-plan)')
     const s66 = parse(read('.github/workflows/ci.yml')).jobs.s66
@@ -254,6 +254,11 @@ describe('CI workflow gates', () => {
     expect(observe).toBeGreaterThan(-1)
     expect(install).toBeGreaterThan(observe)
     expect(collectStep).toBeGreaterThan(install)
+    const dispatch = "github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')"
+    expect(s66.steps[observe].if).toBe(dispatch + " && runner.os == 'Windows'")
+    expect(s66.steps[collectStep].if).toBe(dispatch)
+    expect(s66.steps.find((step: { name?: string }) => step.name === 'Prepare refactor native matrix environment').if).toBe(dispatch)
+    expect(certificationProfile({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop' })).toBe('dsh-0.2.2-rc.5')
     const collect = s66.steps[observe].run
     expect(collect).toContain('await observeMissingBroker')
     expect(collect).toContain('realpathSync.native')
