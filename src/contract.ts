@@ -289,7 +289,7 @@ export interface PanelCall extends PanelRequest {
 
 /** A failure the panel renders by `code`. */
 export interface PanelFailure {
-  /** Stable code from the root vocabulary, or `panel/bad-request`. */
+  /** Stable domain code, `invalid-arguments` for list authority input, or `panel/bad-request`. */
   readonly code: string
   /** Human-readable fallback text. */
   readonly message: string

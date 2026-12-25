@@ -6,6 +6,8 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import {
+  frozenListDenial,
+  snapshotTree,
   CASE_PLATFORMS,
   CASE_VERSIONS,
   OVERLAY_DISMISS_LABEL_PATTERN,
@@ -590,4 +592,43 @@ describe('Web platform probe contracts', () => {
     expect(script).toContain(JSON.stringify(join('installed', 'lib/index.js')))
     expect(script).toContain('RegistryAuthorityLease.acquire')
   })
+})
+
+
+it('observes missing versus empty storage, equal-size rewrites and incomplete snapshot denial', () => {
+  const root = mkdtempSync(join(tmpdir(), 'web-observation-'))
+  try {
+    const store = join(root, 'registry')
+    const missing = snapshotTree(store)
+    mkdirSync(store)
+    expect(snapshotTree(store)).not.toEqual(missing)
+    const file = join(store, 'receipt')
+    writeFileSync(file, 'first')
+    const before = snapshotTree(store)
+    writeFileSync(file, 'other')
+    expect(snapshotTree(store)).not.toEqual(before)
+    mkdirSync(join(store, 'a/b/c/d/e/f/g/h'), { recursive: true })
+    expect(() => snapshotTree(store)).toThrow(/incomplete side-effect snapshot/u)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('requires the frozen list denial code and absence of authority data in the entire envelope', () => {
+  const denied = (code: string, extra = {}) => ({ status: 200, rpcId: 'request', body: { type: 'server-response', rpcId: 'request', result: { ok: false, error: { code, message: 'denied', details: {} } }, ...extra } })
+  for (const code of ['invalid-arguments', 'session-stale']) {
+    expect(frozenListDenial(denied(code))).toBe(true)
+    expect(frozenListDenial({ ...denied(code), status: 405 })).toBe(false)
+    expect(frozenListDenial(denied(code, { rpcId: 'other' }))).toBe(false)
+    expect(frozenListDenial(denied(code, { type: 'client-request' }))).toBe(false)
+    for (const error of [{ code }, { code, message: 'denied', details: [] }, { code, details: {} }]) {
+      expect(frozenListDenial(denied(code, { result: { ok: false, error } }))).toBe(false)
+    }
+    expect(frozenListDenial(denied(code, { details: { markers: [1] } }))).toBe(false)
+    for (const key of ['roots', 'rows', 'grant', 'receipt', 'marker']) {
+      expect(frozenListDenial(denied(code, { nested: { [key]: 'unexpected' } }))).toBe(false)
+    }
+  }
+  expect(frozenListDenial(denied('panel/bad-request'))).toBe(false)
+  expect(frozenListDenial({ status: 405 })).toBe(false)
 })

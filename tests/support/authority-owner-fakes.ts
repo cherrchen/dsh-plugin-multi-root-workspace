@@ -439,6 +439,7 @@ export class FakeAuthorityStore implements AuthorityStore {
     return ok({
       meta: { ...this.meta },
       aggregates,
+      migrations: [],
       remoteGrants: [...this.remoteGrants.values()],
       workspaces: [],
       hostRuns: [...this.hostRuns.values()].map(run => ({ ...run })),

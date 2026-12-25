@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
 import { VERIFICATION_CLASSES } from './acceptance-migration.mjs'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const EVIDENCE_SCHEMA = 1
@@ -28,9 +28,13 @@ const unique = values => new Set(values).size === values.length
 const stable = value => Array.isArray(value) ? '[' + value.map(stable).join(',') + ']' : JSON.stringify(value)
 
 export function readBounded(path, maxBytes = MAX_EVIDENCE_BYTES) {
-  const fd = openSync(path, 'r')
+  const initial = lstatSync(path)
+  if (!initial.isFile()) fail('evidence must be a regular file')
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
-    const size = statSync(path).size
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || initial.ino !== opened.ino || initial.dev !== opened.dev) fail('evidence changed before reading')
+    const size = opened.size
     if (size > maxBytes) fail('evidence exceeds bounded read limit: ' + path)
     const buffer = Buffer.allocUnsafe(size)
     let offset = 0
@@ -39,7 +43,9 @@ export function readBounded(path, maxBytes = MAX_EVIDENCE_BYTES) {
       if (count === 0) fail('evidence changed while reading: ' + path)
       offset += count
     }
-    return buffer.toString('utf8')
+    const end = fstatSync(fd)
+    if (size !== end.size || opened.mtimeMs !== end.mtimeMs) fail('evidence changed while reading')
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
   } finally { closeSync(fd) }
 }
 
@@ -178,7 +184,7 @@ function sameIdentity(run, record) {
     .every(key => isDeepStrictEqual(run[key], record[key]))
 }
 
-function validateCombination(run, item, certification, model, root) {
+function validateCombination(run, item, certification, model, root, exclusionCode) {
   for (const axis of AXES) if (run.axes[axis].length !== 1) fail('one actual value required for ' + axis)
   const [version] = run.axes.versions
   if (!/^(?:dsh|tui)-/u.test(version)) fail('actual version must be exact')
@@ -196,14 +202,49 @@ function validateCombination(run, item, certification, model, root) {
     }
   } else if (run.targetId !== null) fail('case without a CT requires targetId null')
   const targets = [...certification.values()]
-  const { errors, expansions } = expandMatrix({ model, cases: [item], certification: { targets }, matrix: readSupportVersions(root) })
+  const { errors, expansions, summary } = expandMatrix({ model, cases: [item], certification: { targets }, matrix: readSupportVersions(root) })
+  if (exclusionCode !== undefined) {
+    if (errors.length || !summary.targetExclusions.some(row => row.target === run.targetId
+      && row.code === exclusionCode && row.versions.includes(version))) fail('invalid frozen target exclusion')
+    return
+  }
   const exact = version.startsWith('tui-') ? version : version.slice(4)
   const expectedTarget = declaredTargets.length > 0 ? run.targetId : null
   const matches = errors.length === 0 && expansions.some(row => row.targetId === expectedTarget && row.version === exact)
   if (!matches) fail('actual target/version is outside exact matrix expansion: ' + errors.join(', '))
 }
 
-function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false } = {}) {
+function validateAxes(run, item, certification, model, root, exclusionCode) {
+  if (!object(run.axes) || Object.keys(run.axes).some(key => !AXES.includes(key))) fail('unknown actual axis')
+  for (const [axis, values] of Object.entries(run.axes)) {
+    if (!strings(values) || !unique(values) || (axis !== 'versions' && values.some(value => !(model.axes[axis] ?? []).includes(value)))) fail('invalid actual axis ' + axis)
+    if (axis === 'architectures' && values.some(value => !model.axes.architectures?.includes(value))) fail('invalid architecture axis')
+  }
+  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
+    if (!run.axes[axis]) fail('missing actual axis ' + axis)
+  }
+  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
+    if (axis !== 'versions' && item.applicability?.[axis] !== undefined && (!run.axes[axis] || run.axes[axis].some(value => !item.applicability[axis].includes(value)))) fail('record crosses case applicability.' + axis)
+  }
+  validateCombination(run, item, certification, model, root, exclusionCode)
+}
+
+// Apply the same target and version checks to decisions without a runtime record.
+export function decisionAxesValidator(root) {
+  const certification = loadCertification(root)
+  const { model } = loadModelAndCases(root)
+  return (item, slot) => {
+    try {
+      if (slot.exclusionCode !== undefined && slot.kind !== 'excluded') return false
+      validateAxes(slot, item, certification, model, root, slot.exclusionCode)
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
+function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false, evidenceRoot = root } = {}) {
   if (!object(run) || run.schema !== EVIDENCE_SCHEMA) fail('run schema must be 1')
   for (const key of ['caseId', 'spec', 'specCommit', 'runtime', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'verificationClass', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'envelopePath', 'envelopeSha256', 'reproduction', 'review']) {
     if (!Object.hasOwn(run, key)) fail('missing field ' + key)
@@ -229,18 +270,7 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (!text(run.entry)) fail('entry must identify the executed entry')
   if (run.stage === '5f') fail('5F design records are not runtime evidence')
   validateIdentity(run, item, root)
-  if (!object(run.axes) || Object.keys(run.axes).some(key => !AXES.includes(key))) fail('unknown actual axis')
-  for (const [axis, values] of Object.entries(run.axes)) {
-    if (!strings(values) || !unique(values) || (axis !== 'versions' && values.some(value => !(model.axes[axis] ?? []).includes(value)))) fail('invalid actual axis ' + axis)
-    if (axis === 'architectures' && values.some(value => !model.axes.architectures?.includes(value))) fail('invalid architecture axis')
-  }
-  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
-    if (!run.axes[axis]) fail('missing actual axis ' + axis)
-  }
-  for (const axis of ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']) {
-    if (axis !== 'versions' && item.applicability?.[axis] !== undefined && (!run.axes[axis] || run.axes[axis].some(value => !item.applicability[axis].includes(value)))) fail('record crosses case applicability.' + axis)
-  }
-  validateCombination(run, item, certification, model, root)
+  validateAxes(run, item, certification, model, root)
   if (!strings(run.assertions) || !unique(run.assertions)) fail('assertions must be unique expected/actual strings')
   if (!Array.isArray(run.assertionObjects) || run.assertionObjects.length !== (item.verification?.assertions ?? []).length) fail('assertionObjects must cover every assertion')
   for (const [index, assertion] of (item.verification?.assertions ?? []).entries()) {
@@ -253,13 +283,13 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (!text(run.negativePathAbsence)) fail('negative-path absence is required')
   if (!text(run.reproduction)) fail('reproduction is required')
   if (!text(run.evidencePath) || !DIGEST.test(run.evidenceSha256)) fail('evidence path and sha256 are required')
-  const path = repoPath(root, run.evidencePath)
-  if (!path.startsWith(resolve(root, DEFAULT_RUNS) + sep)) fail('evidence must be inside ' + DEFAULT_RUNS)
+  const path = repoPath(evidenceRoot, run.evidencePath)
+  if (!path.startsWith(resolve(evidenceRoot, DEFAULT_RUNS) + sep)) fail('evidence must be inside ' + DEFAULT_RUNS)
   if (!existsSync(path) || !statSync(path).isFile()) fail('missing evidence file')
   const evidenceText = readBounded(path)
   if (sha256(evidenceText) !== run.evidenceSha256) fail('evidence sha256 mismatch')
-  const envelopePath = repoPath(root, run.envelopePath)
-  if (!envelopePath.startsWith(resolve(root, DEFAULT_RUNS) + sep)) fail('evidence envelope must be inside ' + DEFAULT_RUNS)
+  const envelopePath = repoPath(evidenceRoot, run.envelopePath)
+  if (!envelopePath.startsWith(resolve(evidenceRoot, DEFAULT_RUNS) + sep)) fail('evidence envelope must be inside ' + DEFAULT_RUNS)
   if (!existsSync(envelopePath) || !statSync(envelopePath).isFile()) fail('missing evidence envelope')
   const envelopeText = readBounded(envelopePath)
   if (sha256(envelopeText) !== run.envelopeSha256) fail('mismatched evidence envelope sha256')
@@ -305,21 +335,22 @@ export function recordEvidence({ root = process.cwd(), input }) {
   }
   const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
   if (existsSync(runFile)) fail('immutable runId already exists: ' + run.runId)
-  atomicJson(runFile, run)
   const next = { schema: EVIDENCE_SCHEMA, runs: [...registry.runs, run] }
+  if (Buffer.byteLength(JSON.stringify(next, null, 2) + '\n') > MAX_INDEX_BYTES) fail('evidence index would exceed limit')
+  atomicJson(runFile, run)
   atomicJson(registry.file, next)
   return run
 }
 
-export function checkEvidence({ root = process.cwd() } = {}) {
+export function checkEvidence({ root = process.cwd(), evidenceRoot = root } = {}) {
   root = resolve(root)
-  const registry = readEvidenceRegistry(root)
+  const registry = readEvidenceRegistry(evidenceRoot)
   const { model, caseById } = loadModelAndCases(root)
   const certification = loadCertification(root)
   const errors = []
   const runs = []
   for (const run of registry.runs) {
-    try { validateRun(run, { runs }, model, certification, caseById, root, { checkNewRunId: true }); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
+    try { validateRun(run, { runs }, model, certification, caseById, root, { checkNewRunId: true, evidenceRoot }); runs.push(run) } catch (error) { errors.push({ runId: run.runId, message: error.message }) }
   }
   const acceptedKeys = new Map()
   for (const run of runs) {
@@ -330,7 +361,7 @@ export function checkEvidence({ root = process.cwd() } = {}) {
     else acceptedKeys.set(key, run.runId)
   }
   for (const run of runs) {
-    const runPath = join(root, DEFAULT_RUNS, run.runId + '-run.json')
+    const runPath = join(evidenceRoot, DEFAULT_RUNS, run.runId + '-run.json')
     if (!existsSync(runPath)) errors.push({ runId: run.runId, message: 'missing append-only run file' })
     else {
       const stored = JSON.parse(readBounded(runPath, MAX_INDEX_BYTES))

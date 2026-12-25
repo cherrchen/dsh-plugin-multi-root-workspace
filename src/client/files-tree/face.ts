@@ -40,17 +40,7 @@ const failureOf = (error: unknown): RemoteFailure =>
     ? error as RemoteFailure
     : new RemoteError('gateway/internal', error instanceof Error ? error.message : String(error), {})
 
-/**
- * A watch that can never produce a frame — parked on its signal for a tree
- * key whose resource mapping failed, so the level neither lists nor hangs
- * the node's task on an iterable that already ended.
- */
-const parkedWatch = (signal: AbortSignal): AsyncIterable<'ready' | 'change'> =>
-  (async function* (): AsyncGenerator<'ready' | 'change'> {
-    if (!signal.aborted) {
-      await new Promise<void>(resolve => { signal.addEventListener('abort', () => { resolve() }, { once: true }) })
-    }
-  })()
+import { parkedWatch } from './parked-watch.ts'
 
 /** The tree's injected business face, as the body receives it. */
 export interface FilesInjected {

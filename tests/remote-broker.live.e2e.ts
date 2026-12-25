@@ -164,8 +164,16 @@ liveDescribe('remote_bash and remote_copy through the broker', () => {
     await expect(run(m, { command: 'echo broker-ok > inside.txt && cat inside.txt' })).resolves.toMatchObject({
       status: 'scope-exited', scope: 'confirmed', stdout: expect.stringContaining('broker-ok'),
     })
+    const sentinelDigest = async () => {
+      const result = await run(m, { command: `sha256sum ${live.outsideSentinel}` })
+      expect(result).toMatchObject({ status: 'scope-exited', exitCode: 0 })
+      return result.status === 'scope-exited' ? /^[0-9a-f]{64}/u.exec(result.stdout)?.[0] : undefined
+    }
+    const before = await sentinelDigest()
+    expect(before).toBeDefined()
     const sentinel = await run(m, { command: `echo owned > ${live.outsideSentinel}` })
     expect(sentinel.status === 'scope-exited' || sentinel.status === 'exited' ? sentinel.exitCode !== 0 : false).toBe(true)
+    expect(await sentinelDigest()).toBe(before)
     const sibling = await run(m, { command: `echo x > ${live.workspaceLib}/escape.txt` })
     expect(sibling.status === 'scope-exited' || sibling.status === 'exited' ? sibling.exitCode !== 0 : false).toBe(true)
     await expect(run(m, { command: 'exit 7' })).resolves.toMatchObject({ status: 'scope-exited', exitCode: 7 })

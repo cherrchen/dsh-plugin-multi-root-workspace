@@ -308,6 +308,8 @@ describe('legacy JSON migration on real SQLite', () => {
       unwrap(await host.register())
       unwrap(await host.bindOrigin())
       const { facade, budget: b } = host
+      expect(await facade.list(host.origin, b)).toMatchObject({ error: { code: 'migration-pending' } })
+      expect(await facade.refresh(host.origin, b)).toMatchObject({ error: { code: 'migration-pending' } })
       const selection = unwrap(await facade.bindSelection({ kind: 'migrate', op, sourceDigest }, b))
       const plan = unwrap(await facade.propose({ kind: 'migrate', selection }, b))
       expect((await facade.approve(plan.id, 'unknown' as Opaque, b)).ok).toBe(false)
@@ -316,6 +318,7 @@ describe('legacy JSON migration on real SQLite', () => {
       const request = 'request-migrate' as Id
       const receipt = unwrap(await facade.submit(plan.id, token, request, b))
       expect(unwrap(await host.receipt(request))).toEqual(receipt)
+      expect((await facade.list(host.origin, b)).ok).toBe(true)
       expect((await facade.submit(plan.id, token, 'other' as Id, b)).ok).toBe(false)
     } finally { await host.dispose() }
     const reopened = await openStore(store, paths.value)
@@ -426,6 +429,37 @@ describe('legacy JSON migration on real SQLite', () => {
       db.exec('DROP TRIGGER stop_seal')
       expect(await sealMigration(seal)).toMatchObject({ ok: true, value: { stage: 'sealed' } })
     } finally { db.close() }
+  })
+
+  it('preserves the winning source when two pending registrations race', async () => {
+    const handle = await openStore('race-source')
+    const sources = [localDocument({ '/one': { roots: [] } }), localDocument({ '/two': { roots: [] } })]
+    const inputs = await Promise.all(sources.map(raw => migrationInput(handle, 'same-operation', raw)))
+    const results = await Promise.all(inputs.map(input => importLegacyRegistry(input)))
+    const codes = results.map(result => result.ok ? 'unexpected' : result.error.code)
+    expect(codes.slice().sort()).toEqual(['legacy-conflict', 'legacy-writer-not-isolated'])
+    const winner = codes.indexOf('legacy-writer-not-isolated')
+    expect(await rowOf(handle, 'same-operation')).toMatchObject({ stage: 'pending', sourceDigest: sha256(sources[winner]!) })
+  })
+
+  it('refuses changed isolation on direct seal and binds replay to the consumed plan', async () => {
+    const handle = await openStore('direct-seal')
+    const raw = localDocument({ '/work/primary': { roots: [rootRecord()] } })
+    const isolation = isolationFor(sha256(raw))
+    const input = await migrationInput(handle, 'op-direct', raw, { isolation })
+    const imported = await importLegacyRegistry(input)
+    if (!imported.ok) throw new Error(imported.error.code)
+    const record = imported.value.record
+    const confirmation = confirmationFor(record)
+    const changed = { ...isolation, medium: { ...isolation.medium, identity: sha256('replacement') } }
+    expect(await sealMigration({ ...input, confirmation, isolation: changed })).toMatchObject({ error: { code: 'migration-conflict' } })
+    expect(await rowOf(handle, input.op)).toEqual(record)
+    const sealed = await sealMigration({ ...input, confirmation })
+    if (!sealed.ok) throw new Error(sealed.error.code)
+    expect(migrationAllowsOpen({ ...sealed.value.record, cursor: null }).ok).toBe(false)
+    expect(await sealMigration({ ...input, confirmation: { ...confirmation, plan: 'other' as Id } }))
+      .toMatchObject({ error: { code: 'confirmation-used' } })
+    expect(await rowOf(handle, input.op)).toEqual(sealed.value.record)
   })
 
   it('binds sealing to the imported cursor, operation and source even after preparation', async () => {
@@ -868,12 +902,26 @@ describe('legacy JSON migration on real SQLite', () => {
     expect(replayEmpty.ok).toBe(false)
     if (!replayEmpty.ok) expect(replayEmpty.error.code).toBe('migration-conflict')
     const emptySnapshot = await snapshotOf(handle)
+    expect(emptySnapshot.migrations.map(row => [row.op, row.stage])).toEqual([['op-revoke', 'sealed']])
     expect(emptySnapshot.aggregates).toEqual([])
     expect(emptySnapshot.workspaces.map(row => [row.key.primarySpelling, row.legacyChecked])).toEqual([['/work/primary', true]])
   })
 })
 
 describe('high-water rollback detection on real identity.sqlite', () => {
+  it('verifies continuity across the decimal revision boundary', async () => {
+    const handle = await openStore('decimal-hw')
+    const verify = () => verifyHighWater({ store: handle.store, lease: handle.lease })
+    expect((await verify()).ok).toBe(true)
+    for (let i = 1; i <= 10; i++) {
+      const { plan, proof } = seedPlan(String(i), sha256(String(i)))
+      expect(handle.store.commit(handle.lease, handle.gen, `request-${i}` as Id, plan, proof).ok).toBe(true)
+      if (i === 9) expect(await verify()).toMatchObject({ value: { mark: { rev: '9' } } })
+    }
+    expect(await verify()).toMatchObject({ value: { verdict: { status: 'catch-up', verifiedRevisions: ['10'] } } })
+    expect(await verify()).toMatchObject({ value: { verdict: { status: 'match' } } })
+  })
+
   it('initializes, matches and catches up the high-water mark only after real receipts are verified', async () => {
     const handle = await openStore('store-hw')
     expect(EMPTY_RECEIPT_DIGEST).toBe(SQLITE_EMPTY_RECEIPT_DIGEST)
@@ -941,6 +989,17 @@ describe('high-water rollback detection on real identity.sqlite', () => {
     const recovered = await reopened.value.recover(recoverLease, budget())
     expect(recovered.ok).toBe(false)
     if (!recovered.ok) expect(recovered.error.code).toBe('store-quarantined')
+  })
+
+  it('rejects a one-term rollback before recovery can advance the generation', async () => {
+    const handle = await openStore('term-rollback')
+    expect(handle.store.identity.advanceHighWater({
+      store: handle.store.store, rev: '0' as U64, gen: String(BigInt(handle.gen) + 1n) as U64,
+      receiptDigest: EMPTY_RECEIPT_DIGEST,
+    }).ok).toBe(true)
+    const result = await handle.store.recover(new TestLease(handle.store.store), budget())
+    expect(result).toMatchObject({ error: { code: 'high-water-ahead' } })
+    expect(handle.store.quarantined).toBe(true)
   })
 
   it('quarantines a high-water mark ahead of the Store', async () => {

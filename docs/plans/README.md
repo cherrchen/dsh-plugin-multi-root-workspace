@@ -19,7 +19,7 @@ date: 2026-12-25
 
 ## 文档索引
 
-[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。S6-0 至 S6-6 已关闭，Stage 6 独立产品验收登记仍为 NOT_RUN。见 [S6-6 关闭复核](../reports/2026-12-25-stage-6-distribution-certification-closure.md)。
+[Stage 5F 已验收关闭](../reports/2026-12-14-stage-5f-closeout.md)。S6-0 至 S6-6 已关闭。[整体验收受阻](../reports/2026-12-25-stage-6-product-recheck.md)，待补独立产品运行证据。
 
 - [Stage 5F 全量验证与验收设计主计划](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F 验收模型、用例身份与证据合同](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -28,6 +28,7 @@ date: 2026-12-25
 - [Stage 5F-C Feature Regression 验收规格](./active/2026-12-14-stage-5f-feature-regression-acceptance.md)
 - [Stage 5F-D Host & Platform 认证矩阵](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E 工程与制品质量门禁验收规格](./active/2026-12-14-stage-5f-engineering-gates.md)
+- [Stage 6-R 整体验收整改](./active/2026-12-25-stage-6-remediation.md)
 - [Stage 6 实施与运行取证计划（5F-F）](./active/2026-12-14-stage-6-implementation-plan.md) · [分支增量登记](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
 
 active：

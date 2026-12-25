@@ -453,6 +453,9 @@ jobs:
           runtime=$(mktemp -d)
           tarball="$runtime/$(npm pack --silent --ignore-scripts --pack-destination "$runtime" @deepseek-harness-tui/dsh-tui@0.20.2)"
           if [ "$RUNNER_OS" = Windows ]; then tarball=$(cygpath -w "$tarball"); fi
+          bare="$runtime/$(npm pack --silent --ignore-scripts --pack-destination "$runtime" @deepseek-ai/dsh@0.2.2-rc.5)"
+          if [ "$RUNNER_OS" = Windows ]; then bare=$(cygpath -w "$bare"); fi
+          echo "DSH_CERT_BARE_DSH_TARBALL=$bare" >> "$GITHUB_ENV"
           echo "DSH_CERT_TUI_TARBALL=$tarball" >> "$GITHUB_ENV"
           provenance="$PWD/s66-evidence/tui-provenance.json"
           if [ "$RUNNER_OS" = Windows ]; then provenance=$(cygpath -w "$provenance"); fi
@@ -542,6 +545,21 @@ jobs:
             mkdir -p s66-evidence
             cp -R .engineering/certification s66-evidence/certification
           fi
+      - name: Validate and preserve product runs separately from certification
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .engineering/acceptance/index.json ]; then
+            node scripts/transfer-acceptance.mjs export stage6-product
+          fi
+      - if: always() && hashFiles('stage6-product/index.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage6-product-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: stage6-product
+          if-no-files-found: error
+          retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:

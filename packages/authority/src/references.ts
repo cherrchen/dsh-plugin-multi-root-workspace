@@ -218,8 +218,15 @@ export function bindConnectionOrigin(connection: ConnectionState, origin: Origin
   }
   const existing = connection.origins.get(origin.session)
   if (existing !== undefined) {
+    // Effective cwd may move, but the header spelling is fixed for the lifetime of a session epoch.
+    if (existing.origin.epoch === origin.epoch && existing.origin.key.primarySpelling !== origin.key.primarySpelling) {
+      return fail('session-stale', 'the WorkspaceKey cannot change within a session epoch')
+    }
     const next = nextOriginVersion(existing.version)
     if (!next.ok) return next
+    if (existing.origin.epoch !== origin.epoch) {
+      connection.tombstones.add(originCacheKey(origin.session, existing.origin.epoch))
+    }
     connection.origins.set(origin.session, { origin: copy, version: next.value })
     return ok(next.value)
   }

@@ -118,6 +118,7 @@ import {
   createFileWindowsInitiatorStore,
   createNodeRemoteLocalIo,
   createUnavailableRemoteStore,
+  createApplicationWorktreeRegistryPort,
   createWorktreeInventoryPort,
   createWorktreeSidecarStore,
   toTrustedSshHelperConnection,
@@ -883,9 +884,8 @@ export async function createFeatureComposition(
         addNew: async () => fail('worktree/unavailable', 'no application root-management bridge is attached for worktree root additions'),
         removeTracked: async () => fail('worktree/unavailable', 'no application root-management bridge is attached for worktree root removal'),
       }
-    : await (async (): Promise<WorktreeRegistryPort> => {
+    : ((): WorktreeRegistryPort => {
         const application = worktreeOptions.application!
-        const { createApplicationWorktreeRegistryPort } = await import('./feature-adapters.ts')
         return createApplicationWorktreeRegistryPort({
           authority: application.authority,
           host: application.host,

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  addedRootSignature,
   evaluateTuiCleanup,
   rootsReportSignature,
   requestTuiExit,
@@ -156,6 +157,11 @@ describe('TUI denial baseline', () => {
     const count = '1 of 4 additional roots.'
     const full = [header, row, count].join('\n')
     expect(rootsReportSignature(full)).toBe(full)
+    expect(addedRootSignature(full, '/extra')).toBe(full)
+    expect(addedRootSignature(full, '/ext')).toBeUndefined()
+    expect(addedRootSignature(full.replace('read-only', 'read-write'), '/extra')).toBeUndefined()
+    expect(addedRootSignature(full + '\n' + header + '\n/workspace-folders add /extra', '/extra')).toBeUndefined()
+    expect(rootsReportSignature(full.replace(row, row + '\nchanged alias'))).not.toBe(full)
     expect(rootsReportSignature([full, header, row].join('\n'))).toBeUndefined()
     expect(rootsReportSignature([header, count].join('\n'))).toBeUndefined()
     expect(rootsReportSignature(full.replace('/extra', '/other'))).not.toBe(full)

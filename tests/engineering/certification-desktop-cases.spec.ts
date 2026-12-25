@@ -524,7 +524,7 @@ describe('Desktop helpers and preflight negative paths', () => {
       rpcIdMatch: true,
       resultOk: false,
       detailsIsObject: true,
-      code: 'panel/bad-request',
+      code: 'invalid-arguments',
     }
     const good = evaluatePanelBehaviour({
       probes: {

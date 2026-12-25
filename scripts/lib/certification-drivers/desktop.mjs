@@ -1992,8 +1992,8 @@ export function evaluatePanelBehaviour(observation) {
   const envelopeOk = [forged, empty, unknown].every(probe =>
     probe && probe.okEnvelope === true && probe.rpcIdMatch === true && probe.resultOk === false
     && probe.detailsIsObject === true && typeof probe.code === 'string' && probe.code !== '')
-  const forgedDenied = forged.okEnvelope === true && forged.code === 'panel/bad-request'
-  const emptyDenied = empty.okEnvelope === true && empty.code === 'panel/bad-request'
+  const forgedDenied = forged.okEnvelope === true && forged.code === 'invalid-arguments'
+  const emptyDenied = empty.okEnvelope === true && empty.code === 'invalid-arguments'
   const unknownDenied = unknown.okEnvelope === true
     && (unknown.code === 'session-not-found' || unknown.code === 'session-not-live')
   const liveOk = live !== null && live !== undefined && live.okEnvelope === true && live.resultOk === true
@@ -3278,18 +3278,18 @@ export async function runCase(context = {}) {
       if (!panelProbe.ok) {
         if (caseId === 'ACC-HOST-004') {
           checks.push(check('desktop-panel-response-shape', 'allow', 'the real Desktop panel channel answers one response shape per endpoint', 'valid server-response envelope and stable error codes', panelProbe.reason, 'not-run'))
-          checks.push(check('desktop-panel-wire-denial', 'deny', 'a malformed/forged panel request is rejected with a fixed code and zero side effects', 'panel/bad-request with unchanged profile', panelProbe.reason, 'not-run'))
+          checks.push(check('desktop-panel-wire-denial', 'deny', 'a malformed/forged panel request is rejected with a fixed code and zero side effects', 'invalid-arguments with unchanged profile', panelProbe.reason, 'not-run'))
         } else if (caseId === 'ACC-HOST-006') {
           checks.push(check('desktop-host-application-view', 'allow', 'the real Desktop renderer mounts the installed plugin application view through the shared Host contract', 'plugin boot entry and application view observed', panelProbe.reason, 'not-run'))
           checks.push(check('desktop-host-no-authority', 'deny', 'the Desktop Host rejects client-supplied authority fields and forged sessions', 'authority rejected with unchanged profile', panelProbe.reason, 'not-run'))
         } else if (caseId === 'ACC-HOST-018') {
           checks.push(check('desktop-host-activation-native', 'allow', 'Desktop activates only its own native selection entry', 'native directory picker backend observed', panelProbe.reason, 'not-run'))
-          checks.push(check('desktop-panel-wire-denial', 'deny', 'a malformed/forged panel request is rejected with a fixed code and zero side effects', 'panel/bad-request with unchanged profile', panelProbe.reason, 'not-run'))
+          checks.push(check('desktop-panel-wire-denial', 'deny', 'a malformed/forged panel request is rejected with a fixed code and zero side effects', 'invalid-arguments with unchanged profile', panelProbe.reason, 'not-run'))
         } else if (caseId === 'ACC-HOST-024') {
           checks.push(check('desktop-view-binding-no-stale', 'allow', 'the plugin view does not reuse Ready or roots across Desktop instances/sessions', 'no-session safe note without stale root list', panelProbe.reason, 'not-run'))
           checks.push(check('desktop-view-binding-forged-session', 'deny', 'empty and unknown sessions are rejected before view binding', 'forged session rejected with unchanged profile', panelProbe.reason, 'not-run'))
         } else if (caseId === 'ACC-HOST-002' || caseId === 'ACC-HOST-014') {
-          checks.push(check('desktop-panel-wire-denial', 'deny', 'a malformed/forged panel request is rejected with a fixed code and zero side effects', 'panel/bad-request with unchanged profile', panelProbe.reason, 'not-run'))
+          checks.push(check('desktop-panel-wire-denial', 'deny', 'a malformed/forged panel request is rejected with a fixed code and zero side effects', 'invalid-arguments with unchanged profile', panelProbe.reason, 'not-run'))
         }
       } else {
         const panel = evaluatePanelBehaviour(panelProbe.observation)
@@ -3314,8 +3314,8 @@ export async function runCase(context = {}) {
           checks.push(check(
             'desktop-panel-wire-denial',
             'deny',
-            'a forged authority-bearing panel request is rejected with panel/bad-request and zero side effects',
-            'panel/bad-request with unchanged profile',
+            'a forged authority-bearing panel request is rejected with invalid-arguments and zero side effects',
+            'invalid-arguments with unchanged profile',
             `${forgedCode}; profileUnchanged=${zeroSideEffect}`,
             wirePass ? 'pass' : 'fail',
             wirePass ? { denialCode: 'desktop-panel-wire-denied', zeroSideEffect: true } : {},
@@ -3341,7 +3341,7 @@ export async function runCase(context = {}) {
             'desktop-host-no-authority',
             'deny',
             'the Desktop Host rejects client-supplied authority fields and forged sessions without side effects',
-            'panel/bad-request for forged authority and session-not-found|session-not-live for forged session',
+            'invalid-arguments for forged authority and session-not-found|session-not-live for forged session',
             `forged=${forgedCode}; unknownSession=${unknownCode}; profileUnchanged=${zeroSideEffect}`,
             authorityPass ? 'pass' : 'fail',
             authorityPass ? { denialCode: 'desktop-host-authority-rejected', zeroSideEffect: true } : {},
@@ -3367,8 +3367,8 @@ export async function runCase(context = {}) {
           checks.push(check(
             'desktop-panel-wire-denial',
             'deny',
-            'a forged authority-bearing panel request is rejected with panel/bad-request and zero side effects',
-            'panel/bad-request with unchanged profile',
+            'a forged authority-bearing panel request is rejected with invalid-arguments and zero side effects',
+            'invalid-arguments with unchanged profile',
             `${forgedCode}; profileUnchanged=${zeroSideEffect}`,
             wirePass ? 'pass' : 'fail',
             wirePass ? { denialCode: 'desktop-panel-wire-denied', zeroSideEffect: true } : {},
@@ -3396,7 +3396,7 @@ export async function runCase(context = {}) {
             'desktop-view-binding-forged-session',
             'deny',
             'empty and unknown sessions are rejected before view binding without side effects',
-            'panel/bad-request for empty session and session-not-found|session-not-live for unknown session',
+            'invalid-arguments for empty session and session-not-found|session-not-live for unknown session',
             `empty=${panelProbe.observation?.probes?.emptySession?.code ?? 'unobserved'}; unknown=${unknownCode}; profileUnchanged=${zeroSideEffect}`,
             forgedPass ? 'pass' : 'fail',
             forgedPass ? { denialCode: 'desktop-view-binding-session-rejected', zeroSideEffect: true } : {},
@@ -3405,8 +3405,8 @@ export async function runCase(context = {}) {
           checks.push(check(
             'desktop-panel-wire-denial',
             'deny',
-            'a forged authority-bearing panel request is rejected with panel/bad-request and zero side effects',
-            'panel/bad-request with unchanged profile',
+            'a forged authority-bearing panel request is rejected with invalid-arguments and zero side effects',
+            'invalid-arguments with unchanged profile',
             `${forgedCode}; profileUnchanged=${zeroSideEffect}`,
             wirePass ? 'pass' : 'fail',
             wirePass ? { denialCode: 'desktop-panel-wire-denied', zeroSideEffect: true } : {},

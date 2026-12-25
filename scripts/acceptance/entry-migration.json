@@ -19771,11 +19771,20 @@
       "status": "migrated",
       "dueStage": "S6-2",
       "migrationCommit": "0b97afcc6b300f0377278c05cb56b294e7b99dd2",
+      "testRevision": {
+        "commit": "e4a9bbe5050cf5a41af108894bdb03ebd0fc9d92",
+        "previous": "rejects incompatible compatibility vectors and platform capability gaps",
+        "replacements": [
+          "rejects incompatible compatibility vectors and foreign platforms",
+          "refuses loose modes and symlinked database directories"
+        ]
+      },
       "targetTestNames": [
         "creates private databases with frozen ids, DDL, compatibility vector and pragmas",
         "rejects unsafe file permissions, symlinks, hardlinks and orphan sidecars before opening",
         "rejects wrong application ids, higher user versions, tampered DDL and mismatched store ids as incompatible",
-        "rejects incompatible compatibility vectors and platform capability gaps",
+        "rejects incompatible compatibility vectors and foreign platforms",
+        "refuses loose modes and symlinked database directories",
         "fails closed when the identity index is missing or a bound registry database is missing",
         "reopens a manually quarantined store as quarantined and refuses recovery and writes",
         "round-trips physical anchors and rejects extra fields, unknown providers, short digests, bad enums and non-canonical bytes",

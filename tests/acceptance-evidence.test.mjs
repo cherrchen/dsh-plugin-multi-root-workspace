@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -566,4 +566,139 @@ test('specCommit drift is rejected while testedCommit resolves to a real commit'
   writeFileSync(join(root, 'scripts/acceptance/obligations.json'), '{"drift":true}')
   assert.throws(() => record(root, { specCommit: nextSpec }), /specCommit does not match the current acceptance specification/)
   assert.throws(() => record(root, { specCommit: 'f'.repeat(40) }), /valid commit/)
+})
+
+test('transfer pins the full history and refuses truncation, duplicate shards and replaced observations', async t => {
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const root = rootWith(t)
+  const failed = record(root, { review: { status: 'rejected' } })
+  const retry = record(root, { retryOf: failed.runId })
+  const path = join(root, 'archive')
+  const { indexSha256: digest } = transfer({ root, sources: [{ path: root }], destination: path })
+  const restore = sources => transfer({ root, importing: true, sources, destination: join(root, 'restored') })
+  assert.throws(() => restore([{ path, digest: '0'.repeat(64) }]), /digest/)
+  assert.throws(() => restore([{ path, digest }, { path, digest }]), /EEXIST/)
+  const file = join(path, 'runs', retry.runId + '.jsonl')
+  const body = readFileSync(file)
+  writeFileSync(file, body.subarray(0, -1))
+  assert.throws(() => restore([{ path, digest }]), /digest/)
+  writeFileSync(file, body)
+  const index = join(path, 'index.json')
+  const original = readFileSync(index)
+  const truncated = JSON.stringify({ schema: 1, runs: [retry] })
+  writeFileSync(index, truncated)
+  assert.throws(() => restore([{ path, digest: createHash('sha256').update(truncated).digest('hex') }]), /retryOf/)
+  writeFileSync(index, original)
+  assert.deepEqual(restore([{ path, digest }]), { runs: 2, indexSha256: digest })
+  assert.throws(() => restore([{ path, digest }]), /fresh destination/)
+})
+
+test('merges bounded shards across a retry without counting input padding as output', async t => {
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const root = rootWith(t)
+  const failed = record(root, { review: { status: 'rejected' } })
+  const retry = record(root, { retryOf: failed.runId })
+  const sources = [failed, retry].map((run, i) => {
+    const path = join(root, 'part-' + i)
+    cpSync(join(root, '.engineering/acceptance'), path, { recursive: true })
+    const body = JSON.stringify({ schema: 1, runs: [run] }).padEnd(9 * 1024 * 1024)
+    writeFileSync(join(path, 'index.json'), body)
+    return { path, digest: createHash('sha256').update(body).digest('hex') }
+  })
+  const destination = join(root, 'merged')
+  assert.throws(() => transfer({ root, sources: [...sources].reverse(), importing: true, destination }), /retryOf/)
+  assert.equal(transfer({ root, sources, importing: true, destination }).runs, 2)
+  assert.deepEqual(JSON.parse(readFileSync(join(destination, 'index.json'))).runs, [failed, retry])
+})
+
+test('product review rejects mixed identities, self review, unobserved denials and missing mandatory combinations', async t => {
+  const { assessRun, verifyCombinations, partition, readReview } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const run = record(root)
+  const hash = value => createHash('sha256').update(value).digest('hex')
+  const candidate = { commit: run.testedCommit, tree: run.runtime.testedTree, dirty: false }
+  const cert = { artifactManifest: { artifacts: [{ name: run.runtime.variant, tarballSha256: run.runtime.artifactSha256 }] }, verdicts: [{ targetId: run.targetId }] }
+  for (const invalid of [{ fixture: true }, { verificationClass: 'shared-logic' }, { testedCommit: 'a'.repeat(40) },
+    { specCommit: '0'.repeat(40) }, { runtime: { ...run.runtime, testedTree: 'b'.repeat(40) } },
+    { runtime: { ...run.runtime, artifactSha256: '1'.repeat(64) } }, { review: { status: 'accepted', reviewer: run.entry } }]) {
+    assert.equal(assessRun({ ...run, ...invalid }, candidate, cert), 'UNVERIFIED')
+  }
+  assert.throws(() => partition([]), /denominator/)
+  const item = JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases/case.json')))[0]
+  const slot = { kind: 'mandatory', basis: 'fixture', executor: 'executor', reviewer: run.review.reviewer, runId: run.runId,
+    targetId: run.targetId, axes: run.axes, verificationClass: run.verificationClass, artifactSha256: run.runtime.artifactSha256,
+    observations: run.assertionObjects.map((a, index) => ({ index, actualSha256: hash(a.actual), rawSha256: hash('raw'), absenceSha256: hash('snapshot') })) }
+  const { decisionAxesValidator } = await import('../scripts/lib/acceptance-evidence.mjs')
+  const validAxes = decisionAxesValidator(root)
+  const verify = (combinations, status = 'PASS') => verifyCombinations(item, { status, level: item.evidence.level, combinations },
+    [run], [{ runId: run.runId, status: assessRun(run, candidate, cert) }], validAxes)
+  assert.equal(verify([slot], 'FAIL'), false)
+  assert.equal(verify([{ ...slot, executor: slot.reviewer + ' ' }]), false)
+  const optional = { kind: 'optional', basis: 'additional mode', targetId: slot.targetId, axes: { ...slot.axes, modes: ['enhanced'] } }
+  assert.equal(verify([slot, optional]), true)
+  for (const kind of ['optional', 'excluded']) {
+    for (const axis of ['platforms', 'versions', 'hosts', 'artifacts', 'backends']) {
+      assert.equal(verify([slot, { ...optional, kind, axes: { ...optional.axes, [axis]: ['foreign'] } }]), false)
+    }
+  }
+  assert.equal(verify([slot]), true)
+  for (const combinations of [[], [slot, slot],
+    [slot, { kind: 'excluded', basis: 'conflicting', targetId: slot.targetId, axes: slot.axes }],
+    [slot, { kind: 'optional', basis: 'missing axes', targetId: slot.targetId, axes: {} }],
+    [{ ...slot, executor: slot.reviewer }], [{ ...slot, observations: [] }],
+    [{ ...slot, observations: [slot.observations[0], { ...slot.observations[1], absenceSha256: undefined }] }],
+    ...['hosts', 'versions', 'platforms', 'modes', 'backends'].map(axis => [{ ...slot, axes: { ...slot.axes, [axis]: ['foreign'] } }])]) {
+    assert.equal(verify(combinations), false)
+  }
+  const file = join(root, 'review.json')
+  for (const invalid of [{ openIssues: ['P0'] }, { waivers: ['temporary'] }]) {
+    const body = JSON.stringify({ schema: 1, candidate, historySha256: hash(JSON.stringify([run])), waivers: [], openIssues: [], ...invalid })
+    writeFileSync(file, body)
+    assert.throws(() => readReview(file, hash(body), candidate, [run]), /open issues/)
+  }
+})
+
+test('a distribution barrel, a tree-shaken Owner and unreachable IPC cannot satisfy the production handoff', async () => {
+  const { authorityGraph } = await import('../scripts/check-stage6-product.mjs')
+  const ids = authorityGraph(null).missing
+  const chunk = { imports: [], dynamicImports: [] }
+  const graph = { schema: 1, digest: 'a'.repeat(64), face: 'host', entries: { registry: { file: 'registry.js' }, unrelated: { file: 'unused.js' } },
+    chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': chunk, 'unused.js': chunk },
+    modules: ids.map(id => ({ id, chunk: 'boot.js', renderedLength: 100 })) }
+  assert.throws(() => authorityGraph({ ...graph, digest: undefined }), /digest/)
+  assert.equal(authorityGraph(graph).status, 'PASS')
+  graph.modules.find(m => m.id.endsWith('/owner.ts')).renderedLength = 0
+  graph.modules.find(m => m.id.endsWith('/transport.ts')).chunk = 'unused.js'
+  assert.deepEqual(authorityGraph(graph).missing, ['packages/authority/src/owner.ts', 'packages/adapters/src/ipc/transport.ts'])
+})
+
+test('only linked reviewed retries settle prior failures, with no pending siblings', async () => {
+  const { outstandingHistory } = await import('../scripts/check-stage6-product.mjs')
+  const failure = { runId: 'a', status: 'FAIL' }
+  const retry = { runId: 'b', retryOf: 'a', status: 'FAIL' }
+  const accepted = { runId: 'c', retryOf: 'b', status: 'PARTIAL' }
+  assert.equal(outstandingHistory([failure, retry, accepted]), undefined)
+  assert.equal(outstandingHistory([failure, retry, { ...accepted, retryOf: 'a' }]), 'FAIL')
+  assert.equal(outstandingHistory([failure, retry, accepted, { runId: 'd', status: 'UNVERIFIED' }]), 'UNVERIFIED')
+})
+
+test('only a matching excluded decision can account for frozen PLAT-017 targets without SSH', async () => {
+  const { decisionAxesValidator } = await import('../scripts/lib/acceptance-evidence.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { cases, certification, model } = loadRegistry()
+  const item = cases.find(row => row.id === 'ACC-PLAT-017')
+  const validate = decisionAxesValidator(process.cwd())
+  assert.equal(item.applicability.exclusions.length, 2)
+  for (const exclusion of item.applicability.exclusions) {
+    const target = certification.targets.find(row => row.id === exclusion.target)
+    const slot = { kind: 'excluded', exclusionCode: exclusion.code, targetId: target.id, axes: {
+      modes: ['native'], hosts: [target.host], platforms: [target.platform], versions: [target.dshVersion],
+      artifacts: [target.artifact], backends: [target.backends[0]], architectures: [model.axes.architectures[0]],
+    } }
+    assert.equal(validate(item, slot), true)
+    for (const patch of [{ kind: 'mandatory' }, { kind: 'optional' }, { exclusionCode: undefined },
+      { exclusionCode: 'invented' }, { axes: { ...slot.axes, versions: ['foreign'] } }]) {
+      assert.equal(validate(item, { ...slot, ...patch }), false)
+    }
+  }
 })

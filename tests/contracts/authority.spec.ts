@@ -2184,7 +2184,7 @@ describe('Follower over the Owner request dispatcher', () => {
     }
   })
 
-  it('rejects drift under the same origin reference until explicitly rebound', async () => {
+  it('requires a fresh epoch to switch WorkspaceKey and permanently retires the previous epoch', async () => {
     const { h, follower, api, b, origin, profile } = await pair()
     try {
       expect((await follower.connect(b)).ok).toBe(true)
@@ -2194,10 +2194,16 @@ describe('Follower over the Owner request dispatcher', () => {
       for (const result of [await api.list(changed, b), await api.refresh(changed, b), await api.receipt(changed, asId('req'), b)]) {
         expect(result).toMatchObject({ ok: false, error: { code: 'session-stale' } })
       }
-      expect(await api.bindOrigin(changed, b)).toEqual(ok(asU64('2')))
-      expect((await api.refresh(changed, b)).ok).toBe(true)
-      expect((await api.unbindOrigin(originRef(changed), b)).ok).toBe(true)
-      expect(await api.list(changed, b)).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+      const stale = { ok: false, error: { code: 'session-stale' } }
+      expect(await api.bindOrigin(changed, b)).toMatchObject(stale)
+      expect((await api.refresh(origin, b)).ok).toBe(true)
+      const replacement = { ...changed, epoch: asId(randomUUID()) }
+      expect(await api.bindOrigin(replacement, b)).toEqual(ok(asU64('2')))
+      expect(await api.bindOrigin(origin, b)).toMatchObject(stale)
+      expect(await api.list(origin, b)).toMatchObject(stale)
+      expect((await api.refresh(replacement, b)).ok).toBe(true)
+      expect((await api.unbindOrigin(originRef(replacement), b)).ok).toBe(true)
+      expect(await api.list(replacement, b)).toMatchObject(stale)
     } finally {
       await follower.dispose()
       await h.owner.dispose()

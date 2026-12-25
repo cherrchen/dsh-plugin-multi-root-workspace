@@ -1743,6 +1743,50 @@
       ]
     },
     {
+      "id": "acceptance:transfer",
+      "script": "transfer-acceptance.mjs",
+      "class": "verification",
+      "level": "standard",
+      "dependsOn": [
+        "acceptance:evidence"
+      ],
+      "outputs": [
+        "portable product evidence"
+      ],
+      "sideEffects": [
+        "create fresh evidence directory"
+      ],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "acceptance:product",
+      "script": "check-stage6-product.mjs",
+      "class": "verification",
+      "level": "standard",
+      "dependsOn": [
+        "acceptance:evidence",
+        "acceptance:matrix",
+        "build"
+      ],
+      "outputs": [
+        "candidate product reconciliation"
+      ],
+      "sideEffects": [],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "acceptance:migration",
       "command": "acceptance:migration",
       "class": "verification",

@@ -72,6 +72,7 @@ export type OpenSqliteIdentityIndexOptions = {
   platform?: Platform
   /** Create `identity.sqlite` when missing (default true). */
   createIfMissing?: boolean
+  requireInitialized?: boolean
 }
 
 /** Connection pragma values verified after every open. */
@@ -96,6 +97,7 @@ export type OpenPrivateDatabaseOptions = {
   createIfMissing: boolean
   missingCode: string
   missingMessage: string
+  beforeInitialize?: () => Result<void>
   initialize?: (db: DatabaseSync) => Result<void>
 }
 
@@ -568,6 +570,8 @@ export async function openPrivateDatabase(
 
   const isEmpty = applicationId === 0 && userVersion === 0 && schemaRows.length === 0
   if (isEmpty) {
+    const allowed = options.beforeInitialize?.()
+    if (allowed && !allowed.ok) return closeAndFail(db, options.path, allowed)
     try {
       db.exec('BEGIN IMMEDIATE')
       db.exec(`PRAGMA application_id = ${options.applicationId}`)
@@ -783,6 +787,9 @@ export class SqliteIdentityIndex implements IdentityIndex {
       label: 'identity index',
       platform,
       createIfMissing: options.createIfMissing ?? true,
+      ...(options.requireInitialized ? {
+        beforeInitialize: () => fail<void>('identity-missing', 'an existing registry requires an initialized identity index'),
+      } : {}),
       missingCode: 'identity-missing',
       missingMessage: `identity index database is missing: ${databasePath}`,
     })

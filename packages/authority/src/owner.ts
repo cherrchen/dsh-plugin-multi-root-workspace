@@ -13,7 +13,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { prepareMigrationSeal, type MigrationSource, verifyHighWater } from './migration.ts'
+import { migrationAllowsOpen, prepareMigrationSeal, type MigrationSource, verifyHighWater } from './migration.ts'
 import {
   classifyRoots,
   isSamePath,
@@ -538,7 +538,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!o.started || o.store === null || o.lease === null || o.reconstruction === null) {
       return fail('authority-unavailable', 'the Authority Owner is not started')
     }
-    const bound = o.store.identity.binding(o.profile.id)
+    return activeBinding(o.store)
+  }
+
+  function activeBinding(store: AuthorityStore): Result<true> {
+    const bound = store.identity.binding(o.profile.id)
     if (!bound.ok) return bound
     const binding = bound.value
     if (!binding || binding.phase !== 'active' || binding.epoch !== o.profile.bindingEpoch ||
@@ -548,7 +552,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return ok(true)
   }
 
-  function fetchSnapshot(): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
+  function fetchSnapshot(sealing = false): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
     const store = o.store
     const lease = o.lease
     if (store === null || lease === null || o.reconstruction === null) {
@@ -556,6 +560,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const snapshot = store.snapshot(lease)
     if (!snapshot.ok) return snapshot
+    if (!sealing) {
+      for (const migration of snapshot.value.migrations) {
+        const allowed = migrationAllowsOpen(migration)
+        if (!allowed.ok) return allowed
+      }
+    }
     const meta = snapshot.value.meta
     if (meta.store !== o.profile.store) return fail('store-mismatch', 'the opened Store does not match this Profile')
     if (meta.gen !== o.generation) return fail('authority-changed', 'the Store generation changed')
@@ -717,7 +727,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const { connection, change, origin, planId, budget } = input
     const within = checkBudget(budget)
     if (!within.ok) return within
-    const snapshot = fetchSnapshot()
+    const snapshot = fetchSnapshot(change.kind === 'migrate')
     if (!snapshot.ok) return snapshot
     const { meta, hostRuns } = snapshot.value
     if (input.expected !== undefined) {
@@ -1078,6 +1088,25 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return ok(bound.value)
   }
 
+  // Origin lifecycle events do not wait for the Store queue. Recheck the exact
+  // binding after asynchronous work, before publishing a view, plan or grant.
+  function recheckBinding(connection: ConnectionState, origin: Origin, b: Budget, record?: PlanRecord): Result<true> {
+    const current = resolveLiveOrigin(connection, originRefOf(origin))
+    if (connection.closed || !current.ok || current.value !== origin) {
+      return fail('session-stale', 'the origin changed during Authority validation')
+    }
+    const within = checkBudget(b)
+    if (!within.ok) return within
+    if (record !== undefined) {
+      if (connection.plans.get(record.plan.id) !== record) return fail('plan-not-found', 'the plan was withdrawn')
+      if (o.now() >= record.expiresAtMs) {
+        dropPlan(connection, record.plan.id)
+        return fail('plan-expired', 'the plan expired during validation')
+      }
+    }
+    return ready()
+  }
+
   async function runQueued<T>(keys: QueueScope, body: () => Promise<Result<T>>): Promise<Result<T>> {
     if (o.queue.pending() + o.queue.active() >= MAX_STORE_REQUESTS) {
       return fail('queue-overflow', 'the Store request budget is exhausted')
@@ -1099,7 +1128,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!started.ok) return started
     const within = checkBudget(b)
     if (!within.ok) return within
-    return bindConnectionOrigin(connection, origin)
+    const previous = connection.origins.get(origin?.session)
+    const bound = bindConnectionOrigin(connection, origin)
+    if (bound.ok && previous !== undefined && !sameOrigin(previous.origin, origin)) {
+      for (const record of connection.plans.values()) {
+        if (sameOriginRef(record.origin, previous.origin)) dropPlan(connection, record.plan.id)
+      }
+    }
+    return bound
   }
 
   function doUnbindOrigin(connection: ConnectionState, ref: OriginRef, b: Budget): Result<'unbound'> {
@@ -1110,7 +1146,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const result = unbindConnectionOrigin(connection, ref)
     if (!result.ok) return result
     for (const record of [...connection.plans.values()]) {
-      if (record.origin.session === ref.session) dropPlan(connection, record.plan.id)
+      if (sameOriginRef(record.origin, ref)) dropPlan(connection, record.plan.id)
     }
     return result
   }
@@ -1215,15 +1251,17 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
       const observationsResult = await observeAggregates(keyAggregates, b)
       if (!observationsResult.ok) return observationsResult
+      const live = recheckBinding(connection, bound.value, b)
+      if (!live.ok) return live
       const observations = observationsResult.value
       const classified = classifyFor(keyAggregates, key, observations)
       for (const row of classified) {
         noteAvailability(reconstruction, key, row.id, row.state === 'available')
       }
-      const hostRun = hostRuns.find(run => run.run === origin.hostRun)
-      const runtime = o.runtimes.get(origin.hostRun)
+      const hostRun = hostRuns.find(run => run.run === bound.value.hostRun)
+      const runtime = o.runtimes.get(bound.value.hostRun)
       const stamp: Stamp = {
-        hostRun: origin.hostRun,
+        hostRun: bound.value.hostRun,
         composition: runtime?.composition ?? ZERO_HASH,
         compositionEpoch: runtime?.compositionEpoch ?? ZERO_U64,
         capabilityEpoch: runtime?.capabilityEpoch ?? ZERO_U64,
@@ -1279,6 +1317,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const cloned = structuredClone(change)
       const built = await buildPlanFromChange({ connection, origin, change: cloned, planId, budget: b, nowMs })
       if (!built.ok) return built
+      const live = recheckBinding(connection, origin, b)
+      if (!live.ok) return live
       const record: PlanRecord = {
         plan: built.value.plan,
         canonical: built.value.canonical,
@@ -1346,7 +1386,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         dropPlan(connection, planId)
         return fail('authority-changed', 'the plan belongs to an older Authority generation')
       }
-      const snapshot = fetchSnapshot()
+      const snapshot = fetchSnapshot(record.change.kind === 'migrate')
       if (!snapshot.ok) {
         if (snapshot.error.code === 'authority-changed') dropPlan(connection, planId)
         return snapshot
@@ -1368,6 +1408,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (rebuilt.error.code === 'plan-mismatch' || rebuilt.error.code === 'authority-changed') dropPlan(connection, planId)
         return rebuilt
       }
+      const live = recheckBinding(connection, bound.value, b, record)
+      if (!live.ok) return live
       if (canonicalJson(rebuilt.value.canonical) !== canonicalJson(record.canonical)
         || canonicalJson(rebuilt.value.planned) !== canonicalJson(record.planned)
         || !verifyPlanDigest(record.plan, rebuilt.value.canonical)) {
@@ -1773,7 +1815,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       return fail('authority-changed', 'the plan belongs to an older Authority generation')
     }
     if (record.binding === null) return fail('capability-invalid', 'the plan has not been approved')
-    const snapshot = fetchSnapshot()
+    const snapshot = fetchSnapshot(record.change.kind === 'migrate')
     if (!snapshot.ok) {
       if (snapshot.error.code === 'authority-changed') dropPlan(connection, planId)
       return snapshot
@@ -1814,6 +1856,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (rebuilt.error.code === 'plan-mismatch' || rebuilt.error.code === 'authority-changed') dropPlan(connection, planId)
       return rebuilt
     }
+    const live = recheckBinding(connection, bound.value, b, record)
+    if (!live.ok) return live
     if (canonicalJson(rebuilt.value.canonical) !== canonicalJson(record.canonical)
       || canonicalJson(rebuilt.value.planned) !== canonicalJson(record.planned)
       || !verifyPlanDigest(record.plan, rebuilt.value.canonical)) {
@@ -1973,7 +2017,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const store = o.store
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
-      let result = store.receipt(lease, origin.agent, request)
+      const live = recheckBinding(connection, bound.value, b)
+      if (!live.ok) return live
+      let result = store.receipt(lease, bound.value.agent, request)
       if (!result.ok && result.error.code === 'request-conflict') {
         // Receipts are request-scoped inside one Store; a Host sharing the Profile may
         // query a request made by another connection of the same Authority. The stored
@@ -2218,9 +2264,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
       const observationsResult = await observeAggregates(keyAggregates, b)
       if (!observationsResult.ok) return observationsResult
-      const currentOrigin = resolveLiveOrigin(connection, invocation.origin)
-      if (!currentOrigin.ok) return currentOrigin
-      if (currentOrigin.value !== origin) return fail('session-stale', 'the queued origin changed during admission')
+      const live = recheckBinding(connection, origin, b)
+      if (!live.ok) return live
       const classified = classifyFor(keyAggregates, key, observationsResult.value)
       const hostRun = hostRuns.find(run => run.run === origin.hostRun)
       const runtime = o.runtimes.get(origin.hostRun)
@@ -2645,6 +2690,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!opened.ok) return opened
       store = opened.value
       if (store.store !== profile.store) return fail('store-mismatch', 'the opened Store does not match the Profile Store')
+      const binding = activeBinding(store)
+      if (!binding.ok) return binding
       const recovered = await store.recover(lease, b)
       if (!recovered.ok) return recovered
       const gen = recovered.value.gen

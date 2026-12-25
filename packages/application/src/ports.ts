@@ -680,6 +680,7 @@ export type RegistryWorkspaceRecord = {
 }
 
 export type RegistrySnapshot = {
+  migrations: readonly MigrationRecord[]
   meta: StoreMeta
   aggregates: readonly RegistryAggregate[]
   hostRuns: readonly HostRunRecord[]

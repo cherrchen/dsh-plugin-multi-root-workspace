@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 export const HISTORICAL_COMMIT = 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e'
@@ -225,11 +226,77 @@ function validateTestNames({ root, row, label, issue }) {
   if (!text(row.targetTestPath)) { issue(label + ': test name requires targetTestPath'); return }
   let testSource
   try { testSource = readTargetSource(root, row, row.targetTestPath) } catch { issue(label + ': target test path is unavailable'); return }
+  const revision = row.testRevision
+  let revisedSource
+  if (revision !== undefined) {
+    if (!object(revision) || !SHA.test(revision.commit ?? '') || !SHA.test(row.migrationCommit ?? '') ||
+        !text(revision.previous) || !containsStringLiteral(testSource, revision.previous) ||
+        !Array.isArray(revision.replacements) || !revision.replacements.length ||
+        !uniqueValues(revision.replacements) || !revision.replacements.every(name => names.includes(name))) {
+      issue(label + ': invalid test revision or missing historical test')
+      return
+    }
+    try { revisedSource = readTargetSource(root, { migrationCommit: revision.commit }, row.targetTestPath) }
+    catch { issue(label + ': test revision unavailable'); return }
+  }
   for (const name of names) {
-    if (!containsStringLiteral(testSource, name)) issue(label + ': target test name is absent from target test file')
+    const source = revision?.replacements.includes(name) ? revisedSource : testSource
+    if (!containsStringLiteral(source, name)) issue(label + ': target test name is absent from target test file')
     if (row.targetTestPath.endsWith('.test.mjs') && (row.migrationCommit ?? null) === null) {
       if (!registeredTestPassed(root, row.targetTestPath, name)) issue(label + ': target test name is not an executed test')
     }
+  }
+}
+
+// A literal in a comment or helper is not a test declaration. This checks
+// static traceability only. Actual execution and skip status come from runners.
+function declaredTests(path, source) {
+  const ts = createRequire(import.meta.url)('typescript')
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+  const names = new Map()
+  const aliases = new Set(['it', 'test'])
+  function isTest(expression) {
+    if (ts.isIdentifier(expression)) return aliases.has(expression.text)
+    if (!ts.isCallExpression(expression) || !ts.isPropertyAccessExpression(expression.expression)) return false
+    const property = expression.expression
+    return ['skipIf', 'runIf'].includes(property.name.text) && isTest(property.expression)
+  }
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isTest(node.initializer)) {
+      aliases.add(node.name.text)
+    }
+    if (ts.isCallExpression(node) && node.arguments.length >= 2 && isTest(node.expression) && ts.isStringLiteralLike(node.arguments[0])) {
+      const name = node.arguments[0].text
+      names.set(name, (names.get(name) ?? 0) + 1)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return names
+}
+
+function validateCurrentTitles({ root, plan, map, targetStageRank, issue }) {
+  const files = new Map()
+  function check(path, name) {
+    if (!text(name) || !text(path) || !path.startsWith('tests/') || path.includes('..')) {
+      issue('invalid current test reference')
+      return
+    }
+    if (!files.has(path)) {
+      try { files.set(path, declaredTests(path, readFileSync(join(root, path), 'utf8'))) }
+      catch { issue('current test source unavailable: ' + path); files.set(path, new Map()) }
+    }
+    if (files.get(path).get(name) !== 1) issue('expected one current test declaration: ' + path + ': ' + name)
+  }
+  for (const rows of [map?.mappings, map?.additions]) {
+    if (!Array.isArray(rows)) continue
+    for (const row of rows) {
+      if (text(row?.targetTestName)) check(row.targetTestPath, row.targetTestName)
+      if (Array.isArray(row?.targetTestNames)) for (const name of row.targetTestNames) check(row.targetTestPath, name)
+    }
+  }
+  for (const { row } of runtimeRowsAtOrBefore(plan, targetStageRank)) {
+    if (Array.isArray(row.testNames)) for (const name of row.testNames) check(row.testFile, name)
   }
 }
 
@@ -783,10 +850,10 @@ export function validateStageExit({ root = process.cwd(), migration, stagePlan, 
     }
   }
   validateDueAssertions({ root, plan, targetStage, targetStageRank, map, issue })
-  // Accepted predecessor registrations are historical and stay frozen; the
-  // current stage still checks its own runtime obligations and evidence class
-  // declaration against those prerequisites.
-  validateRuntimeObligations({ root, plan, stage: targetStage, targetStageRank, map, issue })
+  for (const id of requiredStages) {
+    validateRuntimeObligations({ root, plan, stage: id, targetStageRank: stageRank(id), map, issue })
+  }
+  if (targetStage === STAGE_ORDER.at(-1)) validateCurrentTitles({ root, plan, map, targetStageRank, issue })
   validateEvidenceRequirements({ plan, stage: targetStage, targetStageRank, issue })
   return { errors, stage: targetStage, current: text(current) ? current : null, latestAccepted: latestAccepted ?? null }
 }

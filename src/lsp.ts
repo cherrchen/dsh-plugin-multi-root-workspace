@@ -17,6 +17,7 @@ import {
   createRootFeatureGate,
   resolveRootLiveSession,
   rootOriginOf,
+  rootSessionEpoch,
 } from './production/root-gate.ts'
 import { productionIdentity, productionPlatform } from './production/identity.ts'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -279,12 +280,18 @@ function fallbackOrigin(scope: Context, session: Session | undefined, primary: s
   const id = typeof session?.id === 'string' && session.id.length > 0 ? session.id : `lsp:${primary}`
   return {
     session: id as unknown as OriginRef['session'],
-    epoch: id as unknown as OriginRef['epoch'],
+    epoch: (session === undefined ? undefined : rootSessionEpoch(session)) || id as unknown as OriginRef['epoch'],
     hostRun: productionIdentity(scope).hostRun,
   }
 }
 
 function resolveLspOrigin(scope: Context, session: Session | undefined, primary: string): { readonly origin: OriginRef; readonly strict: boolean } {
+  if (session !== undefined && typeof session.id === 'string' && session.id.length > 0) {
+    const store = scope.get('sessions' as never) as { get?(id: string): Session | undefined } | undefined
+    if (store?.get && store.get(session.id) !== session) {
+      throw Object.assign(new Error('the LSP caller belongs to a stale session'), { code: 'session-stale' })
+    }
+  }
   const strict = packageOrigin(scope, session)
   if (strict !== undefined) return { origin: strict, strict: true }
   const id = typeof session?.id === 'string' && session.id.length > 0 ? session.id : undefined

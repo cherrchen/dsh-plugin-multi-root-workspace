@@ -18,6 +18,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
@@ -55,7 +57,7 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import { createRootsView, type RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
 import { createExecutionScope, type ExecutionScope } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import type { HostRequestContext, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
-import { effectiveDirectory, originDirectory } from '../compat/session-directory.ts'
+import { effectiveDirectory } from '../compat/session-directory.ts'
 import type { RegistryOperationKind } from '../registry-operation.ts'
 import type { MultiRootRegistry, RegistrySnapshotView } from '../registry.ts'
 import { reservedRootBoundary, type RootStatus } from '../roots.ts'
@@ -161,8 +163,18 @@ interface RootPolicyService {
   resolve(request?: { readonly session: Session }): SandboxExecutionPolicy
 }
 
+const sessionEpochs = new WeakMap<Session, Id>()
+const observedRoots = new WeakSet<Context>()
+
 function sessionsOf(ctx: Context): RootSessionStore | undefined {
-  return ctx.get('sessions' as never) as RootSessionStore | undefined
+  const sessions = ctx.get('sessions' as never) as RootSessionStore | undefined
+  if (sessions && !observedRoots.has(ctx)) {
+    // A detached Session object can itself be entered again on newer hosts.
+    const on = ctx.on as unknown as (event: string, fn: (session: Session) => void, options: { global: boolean }) => unknown
+    on.call(ctx, 'session/disposed', session => { sessionEpochs.delete(session) }, { global: true })
+    observedRoots.add(ctx)
+  }
+  return sessions
 }
 
 function policyServiceOf(ctx: Context): RootPolicyService | undefined {
@@ -179,16 +191,19 @@ function scopeServiceOf(ctx: Context): MultiRootScopeService | undefined {
 
 /** Stable epoch for a root DSH Session (the live Session identity itself). */
 export function rootSessionEpoch(session: Session): Id {
-  const id = typeof session.id === 'string' && session.id.length > 0
-    ? session.id
-    : typeof session.header?.id === 'string' ? session.header.id : ''
-  return id as unknown as Id
+  if (typeof session.id !== 'string' || session.id.length === 0) return '' as Id
+  let epoch = sessionEpochs.get(session)
+  if (epoch === undefined) {
+    epoch = randomUUID() as Id
+    sessionEpochs.set(session, epoch)
+  }
+  return epoch
 }
 
-function rootSessionCwd(ctx: Context, session: Session): string | undefined {
+function rootSessionCwd(session: Session): string | undefined {
   try {
-    const cwd = originDirectory(ctx, session)
-    return typeof cwd === 'string' && cwd.length > 0 ? cwd : undefined
+    const cwd = session.header?.cwd
+    return typeof cwd === 'string' && isAbsolute(cwd) ? cwd : undefined
   } catch {
     return undefined
   }
@@ -216,10 +231,10 @@ export function rootHostSessions(ctx: Context): readonly HostSession[] {
   }
   const result: HostSession[] = []
   for (const session of list) {
-    const id = rootSessionEpoch(session)
-    if (id.length === 0) continue
-    const cwd = rootSessionCwd(root, session) ?? ''
-    result.push({ id, epoch: id, header: { cwd }, live: true })
+    const epoch = rootSessionEpoch(session)
+    if (epoch.length === 0) continue
+    const cwd = rootSessionCwd(session) ?? ''
+    result.push({ id: session.id as unknown as Id, epoch, header: { cwd }, live: true })
   }
   return result
 }
@@ -240,6 +255,7 @@ export function rootOriginOf(ctx: Context, sessionId: string): Result<OriginRef>
   if (session === undefined) return fail('session-stale', `session "${sessionId}" is not live`)
   const epoch = rootSessionEpoch(session)
   if (epoch.length === 0) return fail('session-stale', 'the live Session has no identity')
+  if (session.id !== sessionId) return fail('session-stale', 'the live Session id does not match the request')
   return ok({ session: session.id as unknown as Id, epoch, hostRun: productionIdentity(root).hostRun })
 }
 
@@ -266,10 +282,10 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
   }
   if (session === undefined) return fail('session-stale', 'the feature invocation does not resolve to one live Session')
   const epoch = rootSessionEpoch(session)
-  if (epoch === '' || origin.epoch !== epoch) {
+  if (epoch === '' || origin.epoch !== epoch || String(session.id) !== origin.session) {
     return fail('session-stale', 'the feature origin epoch does not match the live Session')
   }
-  const sessionCwd = rootSessionCwd(root, session)
+  const sessionCwd = rootSessionCwd(session)
   if (sessionCwd === undefined) return fail('session-stale', 'the live Session has no original cwd')
   let primaryRoot: string
   try {
@@ -297,9 +313,24 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
     origin: normalized,
     sessionCwd,
     effectiveCwd: rootSessionEffectiveCwd(root, session, sessionCwd),
-    policy,
+    policy: structuredClone(policy),
     primaryRoot,
   })
+}
+
+/** Reject stale queued work before admission or publication, never during an admitted body. */
+function recheckLiveSession(root: Context, previous: RootLiveSession): Result<RootLiveSession> {
+  const current = resolveRootLiveSession(root, previous.origin)
+  if (!current.ok) return current
+  const live = current.value
+  if (live.session !== previous.session || live.sessionCwd !== previous.sessionCwd
+    || live.effectiveCwd !== previous.effectiveCwd || live.primaryRoot !== previous.primaryRoot
+    || live.policy.mode !== previous.policy.mode || live.policy.workspaceRoot !== previous.policy.workspaceRoot
+    || live.policy.sessionId !== previous.policy.sessionId
+    || JSON.stringify(live.policy.additionalWritableRoots) !== JSON.stringify(previous.policy.additionalWritableRoots)) {
+    return fail('session-stale', 'the live Session or sandbox policy changed while awaiting the Registry')
+  }
+  return current
 }
 
 function rootWorkspaceKey(ctx: Context, sessionCwd: string): WorkspaceKey {
@@ -729,7 +760,9 @@ export async function rootRootsView(ctx: Context, context: HostRequestContext): 
   } catch (error) {
     return fail('authority-unavailable', `the root registry snapshot is unavailable: ${error instanceof Error ? error.message : String(error)}`)
   }
-  const scopeSnapshot = resolveRootScopeSnapshot(root, live.value, snapshot.roots, snapshot.available)
+  const current = recheckLiveSession(root, live.value)
+  if (!current.ok) return current
+  const scopeSnapshot = resolveRootScopeSnapshot(root, current.value, snapshot.roots, snapshot.available)
   if (!scopeSnapshot.ok) return scopeSnapshot
   const feature = deriveRootFeatureScope({
     ctx: root,
@@ -779,9 +812,12 @@ function authorityRegistry(ctx: Context): MultiRootRegistry | undefined {
  */
 export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
   const root = productionRootContext(ctx)
-  const admissionScopes = new WeakMap<Admission, { readonly live: RootLiveSession; readonly feature: FeatureScope; readonly scope: FilesystemScope; readonly statuses: readonly RootStatus[]; readonly revision: number }>()
+  const admissionScopes = new WeakMap<Admission, { readonly invocation: Invocation; readonly live: RootLiveSession; readonly feature: FeatureScope; readonly scope: FilesystemScope; readonly statuses: readonly RootStatus[]; readonly revision: number }>()
   const unavailable = (method: string) => fail('authority-unavailable', `the root compatibility authority does not implement ${method}`)
-  const sessionOrigin = (origin: OriginRef) => resolveRootLiveSession(root, origin)
+  const identity = productionIdentity(root)
+  const sessionOrigin = (origin: OriginRef) => origin.hostRun === identity.hostRun
+    ? resolveRootLiveSession(root, origin)
+    : fail<never>('session-stale', 'the request belongs to another HostRun')
   const viewOf = async (origin: OriginRef): Promise<Result<View>> => {
     const live = sessionOrigin(origin)
     if (!live.ok) return live
@@ -796,6 +832,8 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
       return fail('authority-unavailable', `the root registry snapshot is unavailable: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (!snapshot.available) return fail('authority-unavailable', 'the root registry authority is unavailable')
+    const current = recheckLiveSession(root, live.value)
+    if (!current.ok) return current
     const key = rootWorkspaceKey(root, live.value.sessionCwd)
     const rows = snapshot.roots.map(status => ({
       id: status.id as unknown as Id,
@@ -821,7 +859,8 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
     get generation(): U64 {
       return rootAuthorityGeneration(root)
     },
-    async admit(invocation, budget) {
+    async admit(request, budget) {
+      const invocation = structuredClone(request)
       const budgetCheck = checkBudget(budget)
       if (!budgetCheck.ok) return fail(budgetCheck.error.code, budgetCheck.error.message)
       const live = sessionOrigin(invocation.origin)
@@ -839,6 +878,8 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
         const admitted = await registry.withOperation(live.value.policy, kind, async operation => {
           const afterBudget = checkBudget(budget)
           if (!afterBudget.ok) return fail(afterBudget.error.code, afterBudget.error.message)
+          const current = recheckLiveSession(root, live.value)
+          if (!current.ok) return current
           const scope = operation.scope
           if (scope.authority !== 'available') {
             return fail<Admission>('authority-unavailable', 'the root registry authority is unavailable for admission')
@@ -865,6 +906,7 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
             revision: operation.identity.revision,
           })
           admissionScopes.set(admission, {
+            invocation,
             live: live.value,
             feature: feature.value,
             scope,
@@ -904,9 +946,11 @@ export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
       if (captured === undefined) {
         return fail('stale-authorization', 'the root registry snapshot for this Admission is unavailable')
       }
-      const execution = rootExecutionScopeOf(captured.feature)
       admissionScopes.delete(input.admission)
-      return ok(execution)
+      if (!isDeepStrictEqual(captured.invocation, input.invocation)) {
+        return fail('stale-authorization', 'the Admission belongs to a different invocation')
+      }
+      return ok(rootExecutionScopeOf(captured.feature))
     },
   }
   return facade
@@ -921,10 +965,11 @@ export function createRootFeatureGate(ctx: Context): FeatureGate {
   if (cached !== undefined) return cached
   const gate: FeatureGate = {
     async run<T>(
-      request: FeatureAdmissionRequest,
+      input: FeatureAdmissionRequest,
       budget: Budget,
       body: (context: FeatureGateContext) => Promise<Result<T>>,
     ): Promise<Result<T>> {
+      const request = { ...input }
       const session = resolveRootLiveSession(root, request.origin)
       if (!session.ok) return session
       const budgetCheck = checkBudget(budget)
@@ -941,6 +986,8 @@ export function createRootFeatureGate(ctx: Context): FeatureGate {
         return await registry.withOperation(session.value.policy, kind, async operation => {
           const afterBudget = checkBudget(budget)
           if (!afterBudget.ok) return afterBudget
+          const current = recheckLiveSession(root, session.value)
+          if (!current.ok) return current
           const scopeSnapshot = operation.scope
           if (scopeSnapshot.authority !== 'available') {
             return fail('authority-unavailable', 'the multi-root registry authority is unavailable')
@@ -994,7 +1041,9 @@ export function createRootFeatureGate(ctx: Context): FeatureGate {
         return fail('authority-unavailable', `the root registry snapshot is unavailable: ${error instanceof Error ? error.message : String(error)}`)
       }
       if (!snapshot.available) return fail('authority-unavailable', 'the multi-root registry authority is unavailable')
-      const projected = resolveRootScopeSnapshot(root, session.value, snapshot.roots, snapshot.available)
+      const current = recheckLiveSession(root, session.value)
+      if (!current.ok) return current
+      const projected = resolveRootScopeSnapshot(root, current.value, snapshot.roots, snapshot.available)
       if (!projected.ok) return projected
       if (projected.value.authority !== 'available') {
         return fail('authority-unavailable', 'the multi-root registry authority is unavailable')

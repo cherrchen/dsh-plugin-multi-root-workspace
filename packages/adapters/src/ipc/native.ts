@@ -95,13 +95,11 @@ type PosixPlatform = 'darwin' | 'linux'
 
 function posixPlatform(requested: Platform | undefined): PosixPlatform {
   const runtime = process.platform
+  if (requested !== undefined && requested !== runtime) {
+    throw new NativeUnavailableError('platform ' + requested + ' does not match the running ' + runtime + ' host; no native fallback')
+  }
   if (runtime !== 'darwin' && runtime !== 'linux') {
     throw new NativeUnavailableError('native peer attestation is not implemented for ' + runtime)
-  }
-  const effective: Platform = requested ?? runtime
-  if (effective === 'win32') throw new NativeUnavailableError('Windows named-pipe transport is not implemented')
-  if (effective !== runtime) {
-    throw new NativeUnavailableError('platform ' + effective + ' does not match the running ' + runtime + ' host; no native fallback')
   }
   return runtime
 }
@@ -365,8 +363,8 @@ function socketPairProbe(bindings: RawBindings): { fd: number; peer: number } {
 }
 
 /**
- * Loads the native POSIX primitives for one peer policy and verifies them with
- * a local socket-pair probe before any endpoint is touched.
+ * Loads Windows named-pipe primitives or verifies POSIX primitives with a
+ * local socket-pair probe before any endpoint is touched.
  *
  * @param requestedPlatform configured platform override, if any
  * @param policy peer acceptance policy

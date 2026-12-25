@@ -51,6 +51,24 @@ describe('withOperation and CD-A09 admission timing', () => {
     expect(authority.state.calls).toEqual([invocation])
   })
 
+  it('keeps live handles private to their creator even on collision', async () => {
+    const authority = createTestAuthority().authority
+    const scope = directScope({ primary: '/primary' })
+    const owner = createEnforcement({ authority, resolveScope: () => ok(scope) })
+    let bodies = 0
+    const result = await owner.withOperation(testInvocation(), testBudget(), async handle => {
+      const other = createEnforcement({ authority, resolveScope: () => ok(scope), newHandle: () => handle })
+      expect(other.operation(handle)).toBeUndefined()
+      expect(() => other.assertActive(handle)).toThrow(/expired/)
+      expect(await other.withOperation(testInvocation(), testBudget(), async () => ok(++bodies)))
+        .toMatchObject({ error: { code: 'stale-authorization' } })
+      expect(owner.operation(handle)).toBeDefined()
+      return ok('done')
+    })
+    expect(result).toEqual(ok('done'))
+    expect(bodies).toBe(0)
+  })
+
   it('does not start the body when admission is denied', async () => {
     const authority = createTestAuthority({ revoked: true, denyCode: 'authority-changed' })
     const scope = directScope({ primary: '/primary' })

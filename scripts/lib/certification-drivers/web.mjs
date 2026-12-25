@@ -17,7 +17,7 @@
 
 import { createHash } from 'node:crypto'
 import {
-  copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  closeSync, constants, fstatSync, openSync, readSync, readlinkSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { createRequire, registerHooks } from 'node:module'
@@ -776,32 +776,49 @@ function isolatedHomeReason(context) {
 /* Side-effect snapshots and HTTP helpers                                     */
 /* -------------------------------------------------------------------------- */
 
-function snapshotTree(root) {
+// Absence must be observed. A truncated or unreadable tree cannot be
+// compared as if it were an empty, unchanged directory.
+export function snapshotTree(root) {
   const entries = []
-  if (!existsSync(root)) return entries
-  const walk = (directory, depth) => {
-    if (depth > 6 || entries.length > 2000) return
-    let names = []
-    try { names = readdirSync(directory) } catch { return }
-    for (const name of names) {
-      if (name === 'node_modules' || name === '.pnpm') continue
-      const path = join(directory, name)
-      let stat
-      try { stat = statSync(path) } catch { continue }
-      const rel = relative(root, path).split(sep).join('/')
-      if (stat.isDirectory()) {
-        entries.push(`${rel}/`)
-        walk(path, depth + 1)
-      } else {
-        let digest = ''
-        try { digest = createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16) } catch { digest = 'unreadable' }
-        entries.push(`${rel}:${stat.size}:${digest}`)
+  let remaining = 64 * 1024 * 1024
+  const buffer = Buffer.alloc(64 * 1024)
+  function visit(path, depth) {
+    if (depth > 7 || entries.length >= 2000) throw new Error('incomplete side-effect snapshot: tree limit')
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (!stat && depth === 0) return
+    if (!stat) throw new Error('entry vanished during side-effect snapshot')
+    const rel = relative(root, path).split(sep).join('/')
+    const identity = [rel, stat.dev, stat.ino, stat.mode, stat.nlink]
+    if (stat.isDirectory()) {
+      entries.push([...identity, 'directory'])
+      for (const name of readdirSync(path).sort()) {
+        if (name === 'node_modules' || name === '.pnpm') continue
+        visit(join(path, name), depth + 1)
       }
-      if (entries.length > 2000) return
+    } else if (stat.isSymbolicLink()) {
+      entries.push([...identity, 'link', createHash('sha256').update(readlinkSync(path)).digest('hex')])
+    } else {
+      if (!stat.isFile() || stat.size > remaining) throw new Error('incomplete side-effect snapshot: file type or byte limit')
+      const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      try {
+        const hash = createHash('sha256')
+        let bytes = 0
+        while (bytes < stat.size) {
+          const n = readSync(fd, buffer, 0, Math.min(buffer.length, stat.size - bytes), bytes)
+          if (!n) throw new Error('file shortened during side-effect snapshot')
+          hash.update(buffer.subarray(0, n))
+          bytes += n
+        }
+        const end = fstatSync(fd)
+        if (stat.dev !== end.dev || stat.ino !== end.ino || stat.size !== end.size || stat.mtimeMs !== end.mtimeMs) {
+          throw new Error('file changed during side-effect snapshot')
+        }
+        remaining -= bytes
+        entries.push([...identity, stat.size, hash.digest('hex')])
+      } finally { closeSync(fd) }
     }
   }
-  walk(root, 0)
-  entries.sort()
+  visit(root, 0)
   return entries
 }
 
@@ -1224,14 +1241,40 @@ async function createWorkspaceAndSession(state, base, cookie, name, sessionName)
   return { dir, canonical, workspaceId, sessionId: createdSession?.sessionId ?? sessionId }
 }
 
-function handleHost001(state) {
-  const { obs, checks } = state
+// ACC-HOST-001 specifies a narrower vocabulary than the legacy panel.
+export function frozenListDenial(reply) {
+  const result = reply?.body?.result
+  return reply?.status === 200 && typeof reply.rpcId === 'string' && reply.rpcId.trim() !== ''
+    && reply.body?.type === 'server-response' && reply.body.rpcId === reply.rpcId
+    && result?.ok === false && typeof result.error?.message === 'string'
+    && typeof result.error.details === 'object' && result.error.details !== null && !Array.isArray(result.error.details)
+    && ['invalid-arguments', 'session-stale'].includes(result.error?.code)
+    && !/"(?:primary|primaryRoot|root|roots|rows|receipts?|grants?|markers?|view|value)"\s*:/iu.test(JSON.stringify(reply.body))
+}
+
+async function handleHost001(state) {
+  const { context, obs, checks } = state
+  for (const key of ['storePath', 'effectiveCwd']) {
+    const before = sideEffectSnapshot(context, obs.workspace)
+    const reply = await panelCall(obs.base, obs.cookie, 'list', {
+      sessionId: obs.liveSessionId, [key]: join(obs.workspace, 'untrusted'),
+    })
+    const after = sideEffectSnapshot(context, obs.workspace)
+    const code = reply.result?.error?.code ?? `http-${reply.status}`
+    const noData = reply.result?.ok === false && !/"(?:roots|rows|receipt|grant)"\s*:/u.test(JSON.stringify(reply.body))
+    const observed = { code, noData, before: createHash('sha256').update(before).digest('hex'),
+      after: createHash('sha256').update(after).digest('hex') }
+    checkResult(checks, 'forged-' + key + '-rejected', 'deny',
+      'strict list decoding rejects injected ' + key + ' without returning grant data or changing storage',
+      'invalid-arguments|session-stale', JSON.stringify(observed), frozenListDenial(reply) && noData && before === after,
+      { denialCode: code, zeroSideEffect: before === after })
+  }
   checkResult(checks, 'live-session-primary-root', 'allow',
     'Web panel derives the primary root from the live sessionId instead of a client-named path',
     obs.canonicalWorkspace, obs.livePrimary ?? 'missing', obs.livePrimaryOk, { actual: String(obs.livePrimary ?? 'missing') })
   checkResult(checks, 'forged-primary-root-rejected', 'deny',
     'a client-supplied primaryRoot field is rejected by the strict panel contract',
-    'panel/bad-request', obs.forgedLiveCode, obs.forgedLiveCode === 'panel/bad-request' && obs.forgedLiveSideEffectFree,
+    'invalid-arguments|session-stale', obs.forgedLiveCode, frozenListDenial(obs.forgedLive) && obs.forgedLiveSideEffectFree,
     { denialCode: obs.forgedLiveCode, zeroSideEffect: obs.forgedLiveSideEffectFree })
   checkResult(checks, 'unauthenticated-channel-rejected', 'deny',
     'unauthenticated /multi-root-workspace/list is rejected with HTTP 401',
@@ -1240,7 +1283,7 @@ function handleHost001(state) {
   const emptyCode = obs.emptySession.result?.error?.code ?? `http-${obs.emptySession.status}`
   checkResult(checks, 'empty-session-rejected', 'deny',
     'an empty sessionId is rejected before any root resolution',
-    'panel/bad-request', emptyCode, emptyCode === 'panel/bad-request' && obs.deniedSideEffectFree,
+    'invalid-arguments|session-stale', emptyCode, frozenListDenial(obs.emptySession) && obs.deniedSideEffectFree,
     { denialCode: emptyCode, zeroSideEffect: obs.deniedSideEffectFree })
   const unknownCode = obs.forgedCall.result?.error?.code ?? `http-${obs.forgedCall.status}`
   checkResult(checks, 'unknown-session-rejected', 'deny',
@@ -1381,7 +1424,7 @@ async function handleHost006(state) {
   const parserRejected = installed.index.parsePanelCall('list', { sessionId: obs.liveSessionId, grant: true, authorization: 'allow' })
   checkResult(checks, 'host-authority-injection-rejected', 'deny',
     'client boolean, grant and authorization fields are rejected by the real Host before any action',
-    'panel/bad-request', forgedCode, forgedCode === 'panel/bad-request' && parserRejected.ok === false && zeroSideEffect,
+    'invalid-arguments', forgedCode, forgedCode === 'invalid-arguments' && parserRejected.ok === false && zeroSideEffect,
     { denialCode: forgedCode, zeroSideEffect })
   return {}
 }
@@ -1620,7 +1663,7 @@ async function handleHost020(state) {
     'the installed parser accepts a legacy host roots view (no limit/count/access) and normalizes it safely',
     'legacy view parsed with defaults', JSON.stringify({ ok: legacyParsed.ok, normalized: legacyNormalized }),
     legacyParsed.ok && legacyNormalized)
-  const requiredErrorKeys = ['error.panel/bad-response', 'error.panel/bad-request', 'error.session-not-found', 'error.session-not-live', 'error.unavailable', 'error.fallback']
+  const requiredErrorKeys = ['error.invalid-arguments', 'error.panel/bad-response', 'error.panel/bad-request', 'error.session-not-found', 'error.session-not-live', 'error.unavailable', 'error.fallback']
   const localesHaveErrors = CLIENT_LOCALES.every(locale => requiredErrorKeys.every(key => typeof dictionaries[locale]?.[key] === 'string' && dictionaries[locale][key] !== key))
   checkResult(checks, 'old-host-diagnostic-codes-localized', 'state',
     'protocol and old-host failure codes have localized diagnostics in all eight locales',
@@ -1672,7 +1715,7 @@ async function handleHost024(state) {
   const forgedCode = forgedB.result?.error?.code ?? `http-${forgedB.status}`
   checkResult(checks, 'forged-session-b-view-rejected', 'deny',
     'a forged primaryRoot on the second live session is rejected without mutating either view',
-    'panel/bad-request', forgedCode, forgedCode === 'panel/bad-request' && zeroSideEffect,
+    'invalid-arguments', forgedCode, forgedCode === 'invalid-arguments' && zeroSideEffect,
     { denialCode: forgedCode, zeroSideEffect })
   const unknownCode = unknown.result?.error?.code ?? `http-${unknown.status}`
   checkResult(checks, 'late-unknown-session-rejected', 'deny',
@@ -1735,7 +1778,7 @@ async function handleHost025(state) {
   const code = forged.result?.error?.code ?? `http-${forged.status}`
   checkResult(checks, 'alpha4-forged-primary-rejected', 'deny',
     'the alpha.4 Web Host rejects a forged primaryRoot without mutating the registry',
-    'panel/bad-request', code, code === 'panel/bad-request' && zeroSideEffect,
+    'invalid-arguments', code, code === 'invalid-arguments' && zeroSideEffect,
     { denialCode: code, zeroSideEffect })
   return {}
 }
@@ -3280,7 +3323,7 @@ export async function runCase(contextInput) {
       const snapshotForgedAfter = sideEffectSnapshot(context, workspace)
       const forgedLiveSideEffectFree = snapshotForgedBefore === snapshotForgedAfter
       events.push(event('http', 'client-supplied primaryRoot on live session is rejected', forgedLiveCode,
-        forgedLiveCode === 'panel/bad-request' ? 'pass' : 'fail',
+        forgedLiveCode === 'invalid-arguments' ? 'pass' : 'fail',
         JSON.stringify({ code: forgedLiveCode, sideEffectFree: forgedLiveSideEffectFree })))
 
       Object.assign(obs, {
@@ -3351,7 +3394,7 @@ export async function runCase(contextInput) {
       'authority.live': livePanel,
       'store.private': privateStore,
       'admission.ordered': livePanel && allowProof && denyProof && obs.deniedSideEffectFree === true,
-      'dispatch.bound': obs.forgedLiveCode === 'panel/bad-request' && obs.forgedLiveSideEffectFree === true,
+      'dispatch.bound': obs.forgedLiveCode === 'invalid-arguments' && obs.forgedLiveSideEffectFree === true,
     }
     checks.push(...mandatoryCapabilityChecks(mandatoryFacts, {
       'identity.origin': { livePrimaryOk: obs.livePrimaryOk, primaryRoot: obs.liveView?.primaryRoot },

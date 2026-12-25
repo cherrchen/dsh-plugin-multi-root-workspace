@@ -42,7 +42,7 @@ import {
   buildRootAdmission,
   deriveRootFeatureScope,
   rootOperationKindFor,
-  rootSessionEpoch,
+  rootOriginOf,
   statusScopeRoots,
   type FeatureAdmissionRequest,
   type FeatureGate,
@@ -185,6 +185,13 @@ function createRootSkillsGate(root: Context): RootSkillsGate {
 
   const primaryFor = (origin: OriginRef): string | undefined => primaryRoots.get(origin)
 
+  const liveOrigins = new WeakSet<OriginRef>()
+  const isCurrent = (origin: OriginRef): boolean => {
+    if (origin.hostRun !== productionIdentity(root).hostRun) return false
+    const current = rootOriginOf(root, origin.session)
+    return liveOrigins.has(origin) ? current.ok && current.value.epoch === origin.epoch : !current.ok
+  }
+
   const requireAuthority = (
     origin: OriginRef,
     primaryRoot: string,
@@ -193,8 +200,8 @@ function createRootSkillsGate(root: Context): RootSkillsGate {
     readonly scopeService: MultiRootScopeService
     readonly policy: SandboxExecutionPolicy
   }> => {
-    if (origin.hostRun !== productionIdentity(root).hostRun) {
-      return fail('session-stale', 'the skills origin belongs to another HostRun')
+    if (!isCurrent(origin)) {
+      return fail('session-stale', 'the skills origin is no longer current')
     }
     const registry = registryOf(root)
     if (registry === undefined || !registry.available || typeof registry.withOperation !== 'function') {
@@ -269,6 +276,7 @@ function createRootSkillsGate(root: Context): RootSkillsGate {
       try {
         return await registry.withOperation(policy, kind, async operation => {
           if (budget.signal.aborted) return fail('cancelled', 'the skills request was cancelled')
+          if (!isCurrent(request.origin)) return fail('session-stale', 'the skills origin changed in the queue')
           const scopeSnapshot = operation.scope
           if (scopeSnapshot.authority !== 'available') {
             return authorityDenied('the multi-root registry authority is unavailable for skills')
@@ -323,6 +331,7 @@ function createRootSkillsGate(root: Context): RootSkillsGate {
       } catch (error) {
         return authorityDenied(`the multi-root registry snapshot is unavailable for skills: ${error instanceof Error ? error.message : String(error)}`)
       }
+      if (!isCurrent(origin)) return fail('session-stale', 'the skills origin changed during the snapshot')
       if (!snapshot.available) {
         return authorityDenied('the multi-root registry authority is unavailable for skills')
       }
@@ -340,21 +349,13 @@ function createRootSkillsGate(root: Context): RootSkillsGate {
   }
 
   const originFor = (primaryRoot: string, sessionId: string): OriginRef => {
-    let epoch = sessionId
-    try {
-      const session = sessionStoreOf(root)?.get?.(sessionId as SessionId)
-      if (session !== undefined) {
-        const id = rootSessionEpoch(session)
-        if (id.length > 0) epoch = id
-      }
-    } catch {
-      epoch = sessionId
-    }
-    const origin: OriginRef = Object.freeze({
+    const current = rootOriginOf(root, sessionId)
+    const origin: OriginRef = current.ok ? current.value : Object.freeze({
       session: sessionId as unknown as Id,
-      epoch: epoch as unknown as Id,
+      epoch: sessionId as unknown as Id,
       hostRun: productionIdentity(root).hostRun,
     })
+    if (current.ok) liveOrigins.add(origin)
     primaryRoots.set(origin, primaryRoot)
     return origin
   }

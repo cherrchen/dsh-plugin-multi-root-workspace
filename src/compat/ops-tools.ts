@@ -31,7 +31,7 @@ export type { OpsProtectionState } from '@dsh-plugin-multi-root-workspace/featur
 import type { FilesystemScope, MultiRootScopeService } from '../scope.ts'
 import { productionIdentity, productionPlatform } from '../production/identity.ts'
 import { getSharedOpsFeature } from '../production/ops-feature.ts'
-import type { FeatureScope } from '../production/root-gate.ts'
+import { rootOriginOf, rootSessionEpoch, type FeatureScope } from '../production/root-gate.ts'
 import type { ToolCaller } from './tool-context.ts'
 import { opsCompatibilityToken } from './ops-settings.ts'
 
@@ -143,10 +143,11 @@ function opsFeatureScope(
   scope: FilesystemScope,
   policy: SandboxExecutionPolicy,
   sessionId: string,
+  epoch: FeatureScope['sessionEpoch'],
 ): FeatureScope {
   const identity = productionIdentity(ctx)
   const session = sessionId as unknown as FeatureScope['session']
-  const origin = { session, epoch: session as unknown as FeatureScope['sessionEpoch'], hostRun: identity.hostRun }
+  const origin = { session, epoch, hostRun: identity.hostRun }
   const roots = scope.roots.map(root => ({
     id: root.id as unknown as FeatureScope['roots'][number]['id'],
     path: root.path,
@@ -223,7 +224,11 @@ export function rootOpsGuardInput(
   const session = exec.agent?.session
   if (session === undefined) return undefined
   const sessionId = String(session.id ?? policy.sessionId ?? 'session')
-  const featureScope = opsFeatureScope(ctx, scope, policy, sessionId)
+  const store = ctx.get('sessions' as never) as { get?(id: string): unknown } | undefined
+  const current = store?.get ? rootOriginOf(ctx, sessionId) : undefined
+  const epoch = rootSessionEpoch(session)
+  if (current !== undefined && (!current.ok || current.value.epoch !== epoch)) return undefined
+  const featureScope = opsFeatureScope(ctx, scope, policy, sessionId, epoch || sessionId as FeatureScope['sessionEpoch'])
   const kind = classifyOpsTool(exec.name)
   return {
     trustedDispatch: true,

@@ -120,7 +120,7 @@ describe('certification profile resolution', () => {
 
   it('rejects a tampered frozen digest or frozen input', () => {
     const digest = frozenAcceptanceDigest(REPO_ROOT)
-    expect(digest.digest).toBe('790c5a687ffe8ae0d00a0926ff4c377eb3f6da53af0eeb72ed1fa06f6a95ec5b')
+    expect(digest.digest).toBe('fc1561ebfed3eb8ec34ed65042c5dc970fa0d5231452788deda0b6b385b0a614')
     expect(digest.files).toContain('scripts/acceptance/model.json')
     expect(digest.files).toContain('scripts/acceptance/certification.json')
     expect(digest.files).toContain('scripts/acceptance/stage-6.json')

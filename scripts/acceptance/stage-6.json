@@ -365,7 +365,8 @@
               "creates private databases with frozen ids, DDL, compatibility vector and pragmas",
               "rejects unsafe file permissions, symlinks, hardlinks and orphan sidecars before opening",
               "rejects wrong application ids, higher user versions, tampered DDL and mismatched store ids as incompatible",
-              "rejects incompatible compatibility vectors and platform capability gaps",
+              "rejects incompatible compatibility vectors and foreign platforms",
+              "refuses loose modes and symlinked database directories",
               "fails closed when the identity index is missing or a bound registry database is missing",
               "reopens a manually quarantined store as quarantined and refuses recovery and writes",
               "round-trips physical anchors and rejects extra fields, unknown providers, short digests, bad enums and non-canonical bytes",
@@ -524,7 +525,7 @@
           {
             "id": "RT-IPC-02",
             "area": "ipc-peer-auth",
-            "description": "Real kernel peer attestation and mutual challenge transcript over Unix sockets, including restricted rejection.",
+            "description": "Kernel peer attestation and mutual challenge transcript over Unix sockets or Windows named pipes, including restricted rejection and denial of foreign platforms.",
             "testFile": "tests/integration/ipc-peer-auth.spec.ts",
             "testNames": [
               "accepts a separate child process over the real socket and serves its request",
@@ -537,7 +538,7 @@
               "rejects a profile for another store before connecting",
               "accepts only protocol 2 in the transport configuration",
               "fails closed with install-key-unavailable for missing, loose, linked or empty install keys",
-              "reports host restriction and fails closed on Windows or mismatched platforms"
+              "reports host restriction and fails closed on foreign platforms"
             ],
             "requires": [
               "ipc",

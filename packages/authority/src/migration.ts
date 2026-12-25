@@ -696,7 +696,7 @@ function checkIsolation(
   evidence: OldWriterIsolationEvidence | undefined,
   expected: Readonly<{ sourceDigest: Hash; remote: boolean; platform: Platform }>,
 ): IsolationCheck {
-  if (evidence === undefined) {
+  if (!isRecord(evidence)) {
     return {
       ok: false,
       missing: ['isolation'],
@@ -708,23 +708,23 @@ function checkIsolation(
   const domains: readonly string[] = Array.isArray(evidence.legacyDomains) ? evidence.legacyDomains : []
   if (!domains.includes(LEGACY_LOCAL_DOMAIN)) missing.push('legacyDomains.local')
   if (expected.remote && !domains.includes(LEGACY_REMOTE_DOMAIN)) missing.push('legacyDomains.remote')
-  if (evidence.writerStopped === undefined || typeof evidence.writerStopped !== 'object') missing.push('writerStopped')
+  if (!isRecord(evidence.writerStopped)) missing.push('writerStopped')
   else {
     if (!isHash(evidence.writerStopped.proof)) missing.push('writerStopped.proof')
     if (typeof evidence.writerStopped.stoppedAt !== 'string' || evidence.writerStopped.stoppedAt === '' || !isLosslessText(evidence.writerStopped.stoppedAt)) missing.push('writerStopped.stoppedAt')
   }
-  if (evidence.lock === undefined || typeof evidence.lock !== 'object') missing.push('lock')
+  if (!isRecord(evidence.lock)) missing.push('lock')
   else {
     if (typeof evidence.lock.path !== 'string' || !isAbsolutePath(evidence.lock.path, expected.platform)) missing.push('lock.path')
     if (evidence.lock.heldExclusive !== true) missing.push('lock.heldExclusive')
     if (!isHash(evidence.lock.attestation)) missing.push('lock.attestation')
   }
-  if (evidence.controlledInstall === undefined || typeof evidence.controlledInstall !== 'object') missing.push('controlledInstall')
+  if (!isRecord(evidence.controlledInstall)) missing.push('controlledInstall')
   else {
     if (!isHash(evidence.controlledInstall.manifest)) missing.push('controlledInstall.manifest')
     if (evidence.controlledInstall.excludesOldWriter !== true) missing.push('controlledInstall.excludesOldWriter')
   }
-  if (evidence.medium === undefined || typeof evidence.medium !== 'object') missing.push('medium')
+  if (!isRecord(evidence.medium)) missing.push('medium')
   else {
     if (typeof evidence.medium.legacyRoot !== 'string' || !isAbsolutePath(evidence.medium.legacyRoot, expected.platform)) missing.push('medium.legacyRoot')
     if (!isHash(evidence.medium.identity)) missing.push('medium.identity')
@@ -745,7 +745,7 @@ function checkConfirmation(
   confirmation: MigrationConfirmation | undefined,
   expected: Readonly<{ op: Id; sourceDigest: Hash; evidenceDigest: Hash }>,
 ): ConfirmationCheck {
-  if (confirmation === undefined) return { ok: false, message: 'a single-use confirmation is required to seal the migration' }
+  if (!isRecord(confirmation)) return { ok: false, message: 'a single-use confirmation is required to seal the migration' }
   if (typeof confirmation.plan !== 'string' || confirmation.plan === '' || !isLosslessText(confirmation.plan)) {
     return { ok: false, message: 'the confirmation plan id is missing or not lossless' }
   }
@@ -1000,9 +1000,8 @@ export function prepareMigrationSeal(input: LegacyMigrationInput, sourceDigest: 
     boundary,
     seal(tx: RegistryTransaction, plan: Id, tokenDigest: Hash): Result<{ summary: readonly string[] }> {
       const current = tx.readMigration(input.op)
-      const cursor = parseCursor(current?.cursor ?? null)
       if (current?.stage !== 'imported' || current.sourceDigest !== sourceDigest || current.evidenceDigest !== state.evidenceDigest
-        || cursor?.phase !== 'imported' || cursor.isolationDigest !== isolation.digest || cursor.stateDigest !== state.stateDigest
+        || current.cursor !== importedCursorOf(state, isolation.digest)
         || observedDigest(tx, state, input.op) !== state.stateDigest) {
         return fail('migration-conflict', 'imported state or isolation changed before confirmation')
       }
@@ -1039,7 +1038,13 @@ export async function readMigrationRecord(input: Readonly<{
  * @returns success only when admission may open.
  */
 export function migrationAllowsOpen(record: MigrationRecord | null): Result<true> {
-  if (record === null || record.stage === 'sealed') return ok(true)
+  if (record === null) return ok(true)
+  if (record.stage === 'sealed') {
+    if (!isHash(record.evidenceDigest) || parseCursor(record.cursor)?.phase !== 'sealed') {
+      return fail('migration-conflict', 'sealed migration has no valid evidence or confirmation')
+    }
+    return ok(true)
+  }
   if (record.stage === 'conflict') {
     const conflict = conflictDenialOf(record, 'migration-conflict')
     return fail(conflict.code, conflict.message, { scope: 'operation' })
@@ -1184,6 +1189,7 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
       )
     }
     if (existing.evidenceDigest === null) {
+      if (existing.stage !== 'pending') return fail('migration-conflict', 'missing migration evidence after import')
       const repaired = await writeMigrationRecord({
         store: input.store,
         lease: input.lease,
@@ -1205,6 +1211,8 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
   // A sealed migration is final: same source returns it; confirmation must be the consumed one.
   if (existing !== null && existing.stage === 'sealed') {
     const cursor = parseCursor(existing.cursor)
+    if (cursor?.phase !== 'sealed' || !cursor.confirmation || cursor.stateDigest !== state.stateDigest
+      || canonicalJson(cursor.counts) !== canonicalJson(state.counts)) return fail('migration-conflict', 'invalid sealed cursor')
     if (input.confirmation !== undefined) {
       const confirmation = checkConfirmation(input.confirmation, {
         op: input.op,
@@ -1212,7 +1220,7 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
         evidenceDigest: state.evidenceDigest,
       })
       if (!confirmation.ok) return fail('confirmation-invalid', confirmation.message)
-      if (cursor?.phase === 'sealed' && cursor.confirmation !== undefined && cursor.confirmation.tokenDigest !== confirmation.tokenDigest) {
+      if (cursor.confirmation.plan !== input.confirmation.plan || cursor.confirmation.tokenDigest !== confirmation.tokenDigest) {
         return fail('confirmation-used', 'this migration is already sealed by a different confirmation; a sealed migration cannot be re-sealed', { scope: 'operation' })
       }
     }
@@ -1222,7 +1230,7 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
       open: true,
       counts: state.counts,
       stateDigest: state.stateDigest,
-      confirmationPlan: cursor?.phase === 'sealed' && cursor.confirmation !== undefined ? cursor.confirmation.plan : null,
+      confirmationPlan: cursor.confirmation.plan,
     })
   }
 
@@ -1392,6 +1400,9 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
     })
   }
 
+  if (importedRecord.cursor !== importedCursorOf(state, isolationDigest)) {
+    return fail('migration-conflict', 'imported cursor or isolation changed before sealing')
+  }
   // Seal phase: verify counts/digest, consume the confirmation and mark sealed in one transaction.
   const confirmation = checkConfirmation(input.confirmation, {
     op: input.op,
@@ -1429,16 +1440,15 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
     if (observed !== state.stateDigest) {
       return fail('migration-conflict', 'the imported migration rows no longer match the decoded legacy source; the seal was refused')
     }
-    const cursor = parseCursor(current.cursor)
-    const storedIsolation = cursor !== null && cursor.phase !== 'conflict' && cursor.isolationDigest !== undefined
-      ? cursor.isolationDigest
-      : isolationDigest
+    if (current.cursor !== importedCursorOf(state, isolationDigest)) {
+      return fail('migration-conflict', 'imported cursor or isolation changed during sealing')
+    }
     const record: MigrationRecord = {
       op: input.op,
       sourceDigest: state.sourceDigest,
       sourceRev: current.sourceRev,
       stage: 'sealed',
-      cursor: sealedCursorOf(state, storedIsolation, { plan: input.confirmation!.plan, tokenDigest: confirmation.tokenDigest }),
+      cursor: sealedCursorOf(state, isolationDigest, { plan: input.confirmation!.plan, tokenDigest: confirmation.tokenDigest }),
       evidenceDigest: state.evidenceDigest,
     }
     tx.putMigration(record)
@@ -1463,7 +1473,11 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
   // A concurrent seal may have won the transaction; only the consumed confirmation may observe it.
   const sealedCursor = parseCursor(sealResult.value.cursor)
   const consumed = sealedCursor?.phase === 'sealed' ? sealedCursor.confirmation : undefined
-  if (consumed !== undefined && consumed.tokenDigest !== confirmation.tokenDigest) {
+  if (!consumed || sealResult.value.sourceDigest !== state.sourceDigest || sealResult.value.evidenceDigest !== state.evidenceDigest
+    || sealResult.value.cursor !== sealedCursorOf(state, isolationDigest, consumed)) {
+    return fail('migration-conflict', 'concurrent seal does not match this import')
+  }
+  if (consumed.plan !== input.confirmation.plan || consumed.tokenDigest !== confirmation.tokenDigest) {
     return fail(
       'confirmation-used',
       'this migration was sealed by a different confirmation; a sealed migration cannot be re-sealed',
@@ -1476,7 +1490,7 @@ async function advanceMigration(input: LegacyMigrationInput, options: AdvanceOpt
     open: true,
     counts: state.counts,
     stateDigest: state.stateDigest,
-    confirmationPlan: consumed?.plan ?? input.confirmation.plan,
+    confirmationPlan: consumed.plan,
   })
 }
 
@@ -1765,7 +1779,7 @@ export async function verifyHighWater(input: HighWaterVerificationInput): Promis
     if (mark !== null) {
       if (mark.rev === metaRev) {
         anchorMatches = true
-      } else if (mark.rev < metaRev) {
+      } else if (bigintOf(mark.rev) < bigintOf(metaRev)) {
         anchorMatches = receiptAt(byRev, mark.rev) === mark.receiptDigest
         continuityVerified = anchorMatches && ordered
         if (continuityVerified) {

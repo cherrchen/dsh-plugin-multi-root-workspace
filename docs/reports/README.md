@@ -17,6 +17,9 @@ date: 2026-12-25
 
 ## 文档索引
 
+- [Stage 6-R 整改与生产接线复核](./2026-12-25-stage-6-remediation.md)
+- [Stage 6 产品补证与关闭复审](./2026-12-25-stage-6-product-recheck.md)
+- [Stage 6 整体验收与关闭审计](./2026-12-25-stage-6-overall-acceptance.md)
 - [S6-6 制品与认证关闭复核](./2026-12-25-stage-6-distribution-certification-closure.md)
 - [S6-6 三平台正式认证复验](./2026-12-25-stage-6-distribution-certification-recheck.md)
 - [S6-6 首轮同提交 CI 整改报告（工作树候选，BLOCKED）](./2026-12-22-stage-6-distribution-certification-ci-remediation.md)

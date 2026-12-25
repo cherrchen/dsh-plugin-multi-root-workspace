@@ -110,6 +110,21 @@ function childOutputLine(result: SqliteChildResult, prefix: string): string {
 }
 
 describe.skipIf(process.platform === 'win32')('SQLite crash points and quarantine', () => {
+  it.each(['registry', 'identity'] as const)('rejects an empty replacement %s before schema initialization', async kind => {
+    const fixture = makeFixture()
+    const store = unwrap(await fixture.open())
+    const lease = fixture.createLease()
+    const { gen } = unwrap(await store.recover(lease, fixture.budget()))
+    unwrap(store.identity.advanceHighWater({
+      store: fixture.storeId, gen, rev: asU64('0'), receiptDigest: SQLITE_EMPTY_RECEIPT_DIGEST,
+    }))
+    await store.dispose()
+    const file = kind === 'registry' ? fixture.registryPath : fixture.identityPath
+    writeFileSync(file, '')
+    expectFailure(await fixture.open(), kind === 'registry' ? 'store-missing' : 'identity-missing')
+    expect(statSync(file).size).toBe(0)
+  })
+
   it('rolls back a child crash before commit without committing or consuming', async () => {
     const fixture = makeFixture()
     const initial = unwrap(await fixture.open())

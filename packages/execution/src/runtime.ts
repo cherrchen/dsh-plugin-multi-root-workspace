@@ -108,9 +108,10 @@ export function createEnforcement(options: EnforcementOptions): ExecutionEnforce
   const now = clockOf(options)
   const newHandle = options.newHandle ?? (() => randomUUID() as Opaque)
 
+  const owned = new WeakSet<OperationFrame>()
   const describe = (handle: Opaque): OperationView | undefined => {
     const frame = activeFrameFor(handle)
-    return frame === undefined ? undefined : viewOfFrame(frame)
+    return frame === undefined || !owned.has(frame) ? undefined : viewOfFrame(frame)
   }
 
   const assertActive = (handle: Opaque): OperationView => {
@@ -148,14 +149,17 @@ export function createEnforcement(options: EnforcementOptions): ExecutionEnforce
     if (!scopeResult.ok) return scopeResult
     const scope = freezeExecutionScope(scopeResult.value)
     const startedAtMonoMs = now()
+    const handle = newHandle()
+    if (activeFrameFor(handle)) return fail('stale-authorization', 'the operation handle is already active')
     const frame = createFrame({
-      handle: newHandle(),
+      handle,
       invocation,
       admission: admitted.value,
       scope,
       startedAtMonoMs,
       deadlineMonoMs: budget.deadlineMonoMs,
     })
+    owned.add(frame)
     try {
       return await runInFrame(frame, async () => await body(frame.handle))
     } catch (error) {

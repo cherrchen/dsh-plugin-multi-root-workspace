@@ -759,3 +759,27 @@ test('only the terminal stage can remain current after acceptance and every term
   const result = validateStageExit({ migration, stagePlan: stage.stagePlan })
   assert.equal(result.errors.filter(message => message.includes('terminal migration must be pinned')).length, 2)
 })
+
+test('terminal trace checks predecessor declarations and preserves the SQLite split at both revisions', () => {
+  const plan = structuredClone(stage.stagePlan)
+  const migration = migrationFile()
+  const runtime = Object.values(plan.stages).flatMap(item => item.runtimeObligations ?? [])
+  assert.equal(runtime.length, 33)
+  assert.equal(runtime.flatMap(item => item.testNames).length, 251)
+  assert.equal(Object.values(plan.stages).flatMap(item => item.dueAssertions ?? []).length, 137)
+  const storage = runtime.find(row => row.id === 'RT-SQLITE-01')
+  const addition = migration.additions.find(row => row.targetTestPath === storage.testFile)
+  assert.deepEqual(addition.testRevision.replacements, [
+    'rejects incompatible compatibility vectors and foreign platforms',
+    'refuses loose modes and symlinked database directories',
+  ])
+  for (const name of addition.testRevision.replacements) assert.ok(storage.testNames.includes(name))
+  assert.deepEqual(validateStageExit({ migration, stagePlan: plan }).errors, [])
+  addition.testRevision.previous = 'invented historical title'
+  storage.testNames = storage.testNames.filter(name => name !== addition.testRevision.replacements[1])
+  runtime.find(row => row.id === 'RT-IPC-02').testNames.push('native-unavailable')
+  const { errors } = validateStageExit({ migration, stagePlan: plan })
+  assert.ok(errors.some(message => message.includes('missing historical test')))
+  assert.ok(errors.some(message => message.includes('missing due assertion or runtime obligation coverage for test refuses loose modes')))
+  assert.ok(errors.some(message => message.includes('expected one current test declaration: tests/integration/ipc-peer-auth.spec.ts: native-unavailable')))
+})

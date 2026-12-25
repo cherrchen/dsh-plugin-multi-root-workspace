@@ -8,6 +8,7 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1806,7 +1807,20 @@ export class SqliteRegistryStore implements AuthorityStore {
         this.quarantineSync(`recovery integrity failure: ${integrity.error.message}`, false)
         return fail('store-corrupt', integrity.error.message)
       }
+      // Compare before incrementing. A takeover must never erase a one-term rollback.
+      const highWater = this.identity.highWater(this.store)
+      if (!highWater.ok) {
+        rollbackQuietly(db)
+        inTransaction = false
+        return highWater
+      }
       const oldGen = BigInt(meta.gen)
+      if (highWater.value && BigInt(highWater.value.gen) > oldGen) {
+        rollbackQuietly(db)
+        inTransaction = false
+        this.quarantineSync('identity generation ahead of Store before takeover', true)
+        return fail('high-water-ahead', 'identity generation ahead of Store before takeover')
+      }
       if (oldGen >= SQLITE_I64_MAX) {
         rollbackQuietly(db)
         inTransaction = false
@@ -1910,9 +1924,11 @@ export class SqliteRegistryStore implements AuthorityStore {
           .map(row => decodeWorkspaceRow(row, this.store))
         const remoteGrants = allRows(db, `${REMOTE_GRANT_SELECT} WHERE r.s = ? ORDER BY r.p ASC, r.env ASC, r.rid ASC`, [this.store])
           .map(row => decodeRemoteGrantRow(row, this.store))
+        const migrations = allRows(db, 'SELECT op, source_digest, source_rev, stage, cursor, evidence_digest FROM migration ORDER BY op')
+          .map(decodeMigrationRow)
         db.exec('COMMIT')
         begun = false
-        return ok({ meta, aggregates, hostRuns, workspaces, remoteGrants })
+        return ok({ meta, aggregates, hostRuns, workspaces, remoteGrants, migrations })
       } catch (error) {
         if (begun) rollbackQuietly(db)
         throw error
@@ -2171,6 +2187,21 @@ export class SqliteRegistryStore implements AuthorityStore {
   async recordMigration(lease: Lease, gen: U64, record: MigrationRecord, b: Budget): Promise<Result<MigrationRecord>> {
     if (!isShortIdentifier(record.op)) return fail('store-invariant', 'migration record op must be a non-empty lossless identifier')
     return this.mutate(lease, gen, tx => {
+      const previous = tx.readMigration(record.op)
+      if (previous === null && record.stage === 'pending') {
+        if (!this.db || oneRow(this.db, "SELECT op FROM migration WHERE stage IN ('imported', 'sealed') LIMIT 1")) {
+          return fail('migration-conflict', 'this Store already has a legacy import')
+        }
+      } else if (previous !== null) {
+        if (previous.sourceDigest !== record.sourceDigest ||
+          (previous.evidenceDigest !== null && previous.evidenceDigest !== record.evidenceDigest)) {
+          return fail('legacy-conflict', 'migration source or mapping changed during registration')
+        }
+        if (previous.stage === 'sealed' || previous.stage === 'conflict' ||
+          (previous.stage === 'imported' && record.stage === 'pending')) {
+          return fail('migration-conflict', 'cannot overwrite a completed migration step')
+        }
+      }
       tx.putMigration(record)
       const stored = tx.readMigration(record.op)
       if (stored === null) return fail('store-invariant', 'migration record is missing after write')
@@ -2281,27 +2312,37 @@ export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<
   if (registryExists && !identityExists) {
     return fail('identity-missing', `identity index database is missing for existing Store ${options.store}: ${identityPath}`)
   }
+  let requireInitialized = false
+  try {
+    requireInitialized = registryExists && lstatSync(registryPath).size > 0
+  } catch {
+    return fail('store-missing', 'cannot determine whether the registry has already been initialized')
+  }
   const openedIdentity = await openSqliteIdentityIndex({
+    requireInitialized,
     identityDirectory: options.identityDirectory,
     platform,
     createIfMissing: !identityExists,
   })
   if (!openedIdentity.ok) return openedIdentity
   const identity = openedIdentity.value
-  if (!registryExists) {
+  // Protected media preparation may have created a zero-byte placeholder.
+  // Check before DDL even when the registry path already exists.
+  function allowInitialization(): Result<void> {
     const bindings = identity.bindingsForStore(options.store)
-    if (!bindings.ok) {
-      await identity.dispose()
-      return bindings
-    }
+    if (!bindings.ok) return bindings
     const highWater = identity.highWater(options.store)
-    if (!highWater.ok) {
-      await identity.dispose()
-      return highWater
-    }
+    if (!highWater.ok) return highWater
     if (bindings.value.length > 0 || highWater.value !== null) {
+      return fail('store-missing', 'identity records reference a missing registry database')
+    }
+    return ok(undefined)
+  }
+  if (!registryExists) {
+    const allowed = allowInitialization()
+    if (!allowed.ok) {
       await identity.dispose()
-      return fail('store-missing', `identity records reference Store ${options.store} but its registry database is missing: ${registryPath}`)
+      return allowed
     }
   }
   try {
@@ -2317,6 +2358,7 @@ export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<
       createIfMissing: !registryExists,
       missingCode: 'store-missing',
       missingMessage: `registry database is missing: ${registryPath}`,
+      beforeInitialize: allowInitialization,
       initialize: db => {
         try {
           const nonce = encodeDigest(SQLITE_INITIAL_LEASE_NONCE)

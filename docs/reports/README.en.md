@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-25
-source_sha256: 4064e7482e6e30308051b6497cafdfeefc034f0ddbde0e3153cccf9bbe9b89b5
+source_sha256: 3019fa135759aaaa6bfde67e4e4290e2c01c401090eb1a2e6ae45e0a9fb10a21
 ---
 
 # Reports
@@ -18,6 +18,9 @@ This directory holds point-in-time verification results and evidence reports: on
 
 ## Document index
 
+- [Stage 6-R remediation and production wiring review](./2026-12-25-stage-6-remediation.md)
+- [Stage 6 product evidence and closure recheck](./2026-12-25-stage-6-product-recheck.md)
+- [Stage 6 overall acceptance and closure audit](./2026-12-25-stage-6-overall-acceptance.md)
 - [S6-6 distribution and certification closure](./2026-12-25-stage-6-distribution-certification-closure.md)
 - [S6-6 cross-platform certification recheck](./2026-12-25-stage-6-distribution-certification-recheck.md)
 - [S6-6 first same-commit CI remediation report (working-tree candidate, BLOCKED)](./2026-12-22-stage-6-distribution-certification-ci-remediation.md)

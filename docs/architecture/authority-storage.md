@@ -40,6 +40,8 @@ date: 2026-12-16
 
 ## 数据流与生命周期
 
+同一连接的 Session 在同一 epoch 内不得更换 WorkspaceKey。换代后保留旧 epoch 墓碑，解绑只撤销该来源的计划。Owner 在异步重验返回后检查绑定、预算与计划，避免失效请求发布视图、签发批准或写入 Store。已经准入的操作仍遵循原撤权时点。见[会话与工作区隔离回归](../../tests/integration/authority-workspace.spec.ts)。
+
 **启动与选主。** `startAuthorityHost` 先调用 `prepareProtectedStore` 建立或验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 打开 SQLite → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 不接触 SQLite 文件。
 
 **同一业务入口。** `AuthorityControlFacade` 扩展 `AuthorityFacade`，Owner 自用连接与 Follower 连接使用同一组 `refresh/bindOrigin/admit/propose/bindInteraction/approve/submit/cancel/receipt/register/retire/barrier/blocked/resume/bindCandidate/bindEdit/bindSelection` 方法。Application 的根管理用例不知道本地/远端角色差异；角色只决定请求经进程内连接还是认证 IPC 到达 Owner。Follower 在本地请求校验和编码成功后才推进发送序号。`list`、`refresh` 和 `receipt` 复用连接上的 Origin 时核对完整绑定，同一引用的工作区、Agent、cwd 或策略不一致时返回 `session-stale`，由 Host 显式重新绑定。
@@ -62,6 +64,8 @@ date: 2026-12-16
 - **不等待已准入 I/O。** 实现遵循 ADR-0081：提交路径只做本地事务与判定，不序列化等待已获准入的执行 I/O，不设单槽执行锁，不在每个执行步骤重新请求准入。
 - **传输与密钥。** 帧长度先校验后分配，严格拒绝重复键、未知字段、非规范整数、无效 UTF-8 与超限长度；MAC 覆盖方向、序号与正文，seq 缺口、重复请求 id 或重复帧关闭通道。安装密钥只来自受保护文件或调用方显式字节，不进入环境变量、命令行或日志。
 - **物理身份与保护创建。** 不信任可被替换的路径证据：旧文件权限/ACL/链接/owner/挂载异常一律拒绝，不以 chmod 修复；无法证明复用安全时标记 `withheld` 或 `unprovable`，不扩大授权。
+- **接管与封存。** Owner 在恢复前核对 active 绑定。SQLite 在任期递增前拒绝 Index 任期超前，跨十进制位数的 revision 按数值核验连续回执。登记并发认领时在写事务内核对来源，已导入或封存后拒绝另起操作。存在绑定或高水位时拒绝初始化空 Registry，已有非空 Registry 时拒绝初始化空 Index。快照同事务读取迁移行，普通读取、准入和计划遇未封存记录即拒绝。受控迁移计划仍可封存，直接封存也必须匹配导入游标和隔离摘要，重放同时核对计划与确认摘要。
+
 - **迁移失败隔离。** 损坏旧项、摘要不符或部分导入不宣告成功；未 sealed 的迁移、非退役 host_run、远端登记或已核验物理锚不能通过防迁移导出降级；高水位离群进入 quarantine 而非回滚。
 - **资源有界。** Store 请求上限 256、通道挂起与帧大小有界、控制期预算在每次等待/操作前按单调时钟检查；取消与超时区分，未知结果先查回执、不自动重放，也不以回执推断外部目标已发布。上述上限的准入/执行预算在 S6-3/S6-4 验收。
 

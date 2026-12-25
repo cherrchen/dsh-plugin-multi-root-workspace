@@ -28,7 +28,7 @@ import { MultiRootFileSystem } from '../fs.ts'
 import { MultiRootSandboxProvider } from '../sandbox.ts'
 import { productionWorktreeSettings, publishWorktreeFeatureGate } from '../compat/worktree-settings.ts'
 import { getSharedContextFeature } from './context-feature.ts'
-import { productionIdentity, type ProductionIdentity } from './identity.ts'
+import { productionIdentity, retireProductionIdentity, type ProductionIdentity } from './identity.ts'
 import { getSharedOpsFeature, releaseSharedOpsFeatureIfOrphaned } from './ops-feature.ts'
 import {
   createRootAuthorityFacade,
@@ -68,6 +68,7 @@ export interface ProductionRuntime {
 }
 
 interface RuntimeEntry {
+  readonly identity: ProductionIdentity
   readonly promise: Promise<Result<ProductionRuntime>>
   runtime?: ProductionRuntime
 }
@@ -126,8 +127,7 @@ function liveProviderPair(ctx: Context): {
   return { liveFs, liveSandbox, fs: liveFs, sandbox: liveSandbox }
 }
 
-async function createProductionRuntime(root: Context): Promise<Result<ProductionRuntime>> {
-  const identity = productionIdentity(root)
+async function createProductionRuntime(root: Context, identity: ProductionIdentity): Promise<Result<ProductionRuntime>> {
   const providers = liveProviderPair(root)
   const release = root.get('multiRootCompat')?.release
   const controller = new AbortController()
@@ -135,7 +135,15 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
     signal: controller.signal,
     deadlineMonoMs: Number.MAX_SAFE_INTEGER,
   }
-  const gate = createRootFeatureGate(root)
+  const active = () => !controller.signal.aborted && productionIdentity(root) === identity
+  const retired = () => fail<never>('session-stale', 'the HostRun has ended')
+  const sharedGate = createRootFeatureGate(root)
+  const gate: FeatureGate = {
+    probe: async origin => active() ? sharedGate.probe(origin) : retired(),
+    run: async (request, requestBudget, body) => active() ? sharedGate.run(request, requestBudget, body) : retired(),
+  }
+  const sessions = () => active() ? rootHostSessions(root) : []
+  const rootsView: ProductionRuntime['rootsView'] = async context => active() ? rootRootsView(root, context) : retired()
   const authority = createRootAuthorityFacade(root)
   const authorityConnectedNow = (): boolean => root.get('multiRootRegistry')?.available === true
     && rootScopeAuthorityAvailable(root)
@@ -204,8 +212,8 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
   const worktreeSettings = productionWorktreeSettings(root)
   const compositionResult = await createFeatureComposition({
     host: managedHost,
-    sessions: () => rootHostSessions(root),
-    rootsView: async context => await rootRootsView(root, context),
+    sessions,
+    rootsView,
     settings: settingsState,
     ...(release === undefined ? {} : { release }),
     context: { prebuilt: sharedContext.feature },
@@ -254,9 +262,11 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
     composition,
     opsFeature: composition.ops,
     liveProviders: { fs: providers.liveFs, sandbox: providers.liveSandbox },
-    sessions: () => rootHostSessions(root),
-    rootsView: async context => await rootRootsView(root, context),
-    originOf: sessionId => rootOriginOf(root, sessionId),
+    sessions,
+    rootsView,
+    originOf: sessionId => controller.signal.aborted || productionIdentity(root) !== identity
+      ? fail('session-stale', 'the HostRun has ended')
+      : rootOriginOf(root, sessionId),
     setAutoReviewHooks(next) {
       const token = ++hookToken
       hooks = {
@@ -273,6 +283,7 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
       disposed ??= (async () => {
         const entry = runtimes.get(root)
         if (entry?.runtime === runtime) runtimes.delete(root)
+        retireProductionIdentity(root, identity)
         controller.abort()
         for (const unsubscribe of unsubscribers.splice(0).reverse()) {
           try { unsubscribe() } catch { /* fixed cleanup */ }
@@ -283,7 +294,7 @@ async function createProductionRuntime(root: Context): Promise<Result<Production
         try { await composition.dispose() } catch { /* fixed cleanup */ }
         releaseWorktreeGate()
         try { await managedHost.dispose() } catch { /* fixed cleanup */ }
-        releaseSharedOpsFeatureIfOrphaned(root)
+        if (!runtimes.has(root)) releaseSharedOpsFeatureIfOrphaned(root)
       })()
       return disposed
     },
@@ -302,14 +313,23 @@ export async function getProductionRuntime(ctx: Context): Promise<Result<Product
   const root = productionRootContext(ctx)
   const existing = runtimes.get(root)
   if (existing !== undefined) return await existing.promise
-  const creation = createProductionRuntime(root).catch(error =>
+  let identity: ProductionIdentity
+  try {
+    identity = productionIdentity(root)
+  } catch {
+    return fail('invalid-composition', 'the production identity could not be resolved')
+  }
+  const creation = createProductionRuntime(root, identity).catch(error =>
     fail<ProductionRuntime>('invalid-composition', `the production runtime could not be created: ${error instanceof Error ? error.message : String(error)}`))
-  const entry: RuntimeEntry = { promise: creation }
+  const entry: RuntimeEntry = { promise: creation, identity }
   runtimes.set(root, entry)
   const result = await creation
   if (runtimes.get(root) === entry) {
     if (result.ok) entry.runtime = result.value
-    else runtimes.delete(root)
+    else {
+      retireProductionIdentity(root, identity)
+      runtimes.delete(root)
+    }
   }
   return result
 }
@@ -320,6 +340,7 @@ export async function disposeProductionRuntime(ctx: Context): Promise<void> {
   const pending = runtimes.get(root)
   runtimes.delete(root)
   if (pending === undefined) return
+  retireProductionIdentity(root, pending.identity)
   try {
     const result = await pending.promise
     if (result.ok) await result.value.dispose()

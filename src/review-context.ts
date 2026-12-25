@@ -172,6 +172,7 @@ export class MultiRootReviewContext extends Service {
     const liveResult = resolveRootLiveSession(this.ctx, origin)
     if (!liveResult.ok) throw new Error(liveResult.error.message)
     const live = liveResult.value
+    if (live.session !== session) throw new Error('review-context: the caller belongs to a stale session')
     const effectiveCwd = effectiveDirectory(this.ctx, session)
     const modeToken = opsCompatibilityToken(this.ctx)
     const encodedOps = (token: object | undefined): string => {

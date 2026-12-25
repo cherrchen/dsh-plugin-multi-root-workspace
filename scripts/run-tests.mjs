@@ -27,6 +27,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ensureBuild } from './lib/artifact-store.mjs'
 import { recordEngineeringEvent } from './lib/engineering-ledger.mjs'
 import { runCommand, terminateGroup } from './lib/spawn-child.mjs'
 import { policyEnvironment, resolveResourcePolicy } from './lib/resource-policy.mjs'
@@ -243,6 +244,14 @@ async function main() {
     console.log('[test] validating current-run group evidence (--report-only)')
     currentGroupReports(groups)
     process.exit(0)
+  }
+
+  // Both grouped Node tasks depend on build. Resolve it before forking
+  // workers so a cold rebuild cannot race lib consumers or consume the
+  // artifact-reuse test's 30-second assertion budget.
+  if (groups.some(group => group.name === 'unit')) {
+    const build = await ensureBuild({ policy })
+    console.log(`[test] ${build.reused ? 'reused' : 'built'} prerequisite ${build.key.slice(0, 12)}`)
   }
 
   const coverageRoot = process.env.DSH_COVERAGE_DIR ?? join(REPO_ROOT, 'coverage')

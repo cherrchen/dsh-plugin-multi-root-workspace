@@ -6,11 +6,11 @@
  * deployment as remote-ssh.live.e2e.ts.
  */
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import type { ChildProcess } from 'node:child_process'
+import { channel } from 'node:diagnostics_channel'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import Projections from '@deepseek-ai/dsh-session-projection'
 import Policy from '@deepseek-ai/dsh-sandbox-policy'
@@ -25,20 +25,35 @@ import { SessionStore as Sessions, createTestSession } from './support/session.t
 const LIVE = process.env.DSH_MULTI_ROOT_SSH_LIVE
 const liveDescribe = describe.skipIf(LIVE === undefined || process.platform === 'win32')
 const live = LIVE === undefined ? {} as never : JSON.parse(readFileSync(LIVE, 'utf8')) as {
-  hostKey: string; account: string; buildHost: string; xferHost: string
+  hostKey: string; account: string; buildHost: string; xferHost: string; xferAccount?: string
   nodePath: string; helperPath: string; helperSha256: string
   workspaceApp: string; workspaceLib: string; outsideSentinel: string
 }
 
 const logger = { debug: (m: string) => console.debug(m), warn: (m: string) => console.warn(m) }
-const exec = promisify(execFile)
 
 const base = () => mkdtempSync(join(tmpdir(), 'remote-faults-live-'))
 const sessionOf = (stack: RegistryStack, workspace: string, seq: number) =>
   createTestSession(stack.ctx, SessionId(`fault-${seq}`), { meta: { cwd: workspace } })
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms) })
-/** SIGKILL every ssh client of this initiator that talks to the build host. */
-const killBuildSsh = () => exec('pkill', ['-9', '-f', `ssh.*${live.buildHost}`]).then(() => undefined, () => undefined)
+// Keep process handles from this test only. A host alias is not ownership:
+// never signal unrelated sessions or interpret a descriptor as a regex.
+const children = new Set<ChildProcess>()
+const spawnChannel = channel('child_process')
+function observe(message: unknown) {
+  const child = (message as { process: ChildProcess }).process
+  children.add(child)
+  child.once('close', () => children.delete(child))
+}
+function killBuildSsh() {
+  const owned = [...children].filter(child => child.spawnfile === 'ssh'
+    && child.spawnargs.at(-2) === live.buildHost
+    && (child.spawnargs.includes('-M') || child.spawnargs.at(-1) === 'sftp'))
+  if (!owned.length) throw new Error('no test SSH connection to interrupt')
+  for (const child of owned) {
+    if (!child.kill('SIGKILL')) throw new Error('SSH fault injection failed')
+  }
+}
 
 function manifest(overrides: (env: Record<string, unknown>) => Record<string, unknown> = env => env): DeploymentManifest {
   const helperEnv = (environmentId: string, root: string, namespace: string) => overrides({
@@ -54,7 +69,7 @@ function manifest(overrides: (env: Record<string, unknown>) => Record<string, un
     environments: [
       helperEnv('vps-app', live.workspaceApp, 'ns-app'),
       overrides({
-        environmentId: 'vps-xfer', platform: 'linux', account: 'dshxfer',
+        environmentId: 'vps-xfer', platform: 'linux', account: live.xferAccount ?? 'dshxfer',
         hostKey: live.hostKey, namespace: 'ns-xfer', transport: 'sftp', helper: null,
         connection: { host: live.xferHost }, transfer: { maxBytes: 64 * 1024 * 1024, timeoutMs: 60_000 },
         credentialIsolation: 'unattested',
@@ -76,30 +91,35 @@ function manifest(overrides: (env: Record<string, unknown>) => Record<string, un
 const stacks: RegistryStack[] = []
 const managers: SshEnvironmentManager[] = []
 const dirs: string[] = []
-afterAll(async () => {
-  for (const stack of stacks.reverse()) await stack.dispose().catch(() => {})
-  for (const manager of managers.reverse()) await manager.disposeAll().catch(() => {})
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+beforeEach(() => { spawnChannel.subscribe(observe) })
+afterEach(async () => {
+  spawnChannel.unsubscribe(observe)
+  children.clear()
+  for (const stack of stacks.splice(0).reverse()) await stack.dispose()
+  for (const manager of managers.splice(0).reverse()) await manager.disposeAll().catch(() => {})
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
 async function mount(overrides?: (env: Record<string, unknown>) => Record<string, unknown>) {
   const root = base(); dirs.push(root)
   const workspace = join(root, 'ws'); mkdirSync(workspace)
   const m = manifest(overrides)
-  const doc = JSON.parse(JSON.stringify(m)) as { bindings: { primary: string }[] }
-  for (const binding of doc.bindings) binding.primary = workspace
-  const manifestPath = join(root, 'manifest.json'); writeFileSync(manifestPath, JSON.stringify(doc)); chmodSync(manifestPath, 0o600)
+  for (const binding of m.bindings) binding.primary = workspace
+  const manifestPath = join(root, 'manifest.json'); writeFileSync(manifestPath, JSON.stringify(m)); chmodSync(manifestPath, 0o600)
   const manager = new SshEnvironmentManager({ manifest: m, logger, allowUnattestedForTesting: true }); managers.push(manager)
   const stack = await mountRegistryStack(join(root, 'store'), {
     remoteEnvironments: { enabled: true, manifestPath },
   }, {
-    useDeploymentManifestForTesting: true,
+    // This suite creates its own private manifest as the invoking user.
+    allowUserOwnedRemoteManifestForTesting: true,
     beforeGate: async ctx => {
       await ctx.plugin(Projections); await ctx.plugin(Sessions)
       await ctx.plugin(Policy, { mode: 'workspace-write', workspaceRoot: workspace })
     },
   })
   stacks.push(stack)
+  const { state, reason } = stack.registry.remoteStatus
+  expect(state, reason?.match(/cannot listen for registry Hosts|EPERM|EACCES|EADDRINUSE|ENOENT/)?.[0]).toBe('ready')
   stack.registry.setRemoteEndpointVerifier(new SshEndpointVerifier(manager))
   const backends = new Map<string, RemoteExecutionBackend>()
   return {
@@ -123,7 +143,7 @@ async function mount(overrides?: (env: Record<string, unknown>) => Record<string
     ),
     listing: async (environmentId: string, dir: string) => {
       const env = await manager.openSftp(environmentId)
-      return (await env.client.readdir(dir).catch(() => [])).map(entry => entry.name)
+      return (await env.client.readdir(dir)).map(entry => entry.name)
     },
   }
 }
@@ -132,7 +152,6 @@ liveDescribe('real-stack fault injection and rollback', () => {
   it('host-key rotation: wrong fingerprint refuses, corrected manifest recovers', async () => {
     const wrong = await mount(env => env.environmentId === 'vps-app' ? { ...env, hostKey: `SHA256:${'C'.repeat(43)}` } : env)
     await expect(wrong.manager.open('vps-app')).rejects.toMatchObject({ code: 'host-key-mismatch' })
-    await wrong.stack.dispose()
 
     const recovered = await mount()
     await expect(recovered.manager.open('vps-app')).resolves.toBeDefined()
@@ -150,10 +169,16 @@ liveDescribe('real-stack fault injection and rollback', () => {
     expect(seeded, JSON.stringify(seeded)).toMatchObject({ status: 'scope-exited', exitCode: 0 })
 
     const generationBefore = m.manager.generationOf('vps-app')
+    let interrupted = false
     const killed = await m.copy({
       from: { environmentId: 'vps-app', rootId: 'app', relativePath: 'big.bin' },
       to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'killed-relay.bin' },
-    }, 2, async stage => { if (stage === 'staging') await killBuildSsh() })
+    }, 2, stage => {
+      if (stage !== 'staging') return
+      killBuildSsh()
+      interrupted = true
+    })
+    expect(interrupted).toBe(true)
     expect(killed.status, JSON.stringify(killed)).not.toBe('committed')
     expect(['unknown', 'failed', 'cancelled'], JSON.stringify(killed)).toContain(killed.status)
 
@@ -208,7 +233,7 @@ liveDescribe('real-stack fault injection and rollback', () => {
     await m.openBackend('vps-app')
     const orphan = m.run({ command: 'sleep 45' }, 4)
     await sleep(400)
-    await killBuildSsh()
+    killBuildSsh()
     const result = await orphan
     expect(result.status, JSON.stringify(result)).not.toBe('scope-exited')
 

@@ -84,6 +84,12 @@ const primaryRepo = join(fixtureRoot, 'repo-a')
 const additionalRepo = join(fixtureRoot, 'repo-b')
 const outsideRoot = join(fixtureRoot, 'outside')
 const keep = process.env.DSH_SMOKE_KEEP === '1'
+// This journey only uses local fixture repositories. Do not forward a parent
+// credential-helper tuple into a shell that may filter individual key/value
+// fields but retain GIT_CONFIG_COUNT, leaving Git with a malformed tuple.
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_CONFIG_(?:COUNT|PARAMETERS|(?:KEY|VALUE)_\d+)$/u.test(key)) delete process.env[key]
+}
 const check = createChecker('journey')
 
 /** The canonical spelling of a fixture path. */
@@ -750,7 +756,8 @@ try {
       // actually ran; its primary-root write is the positive control.
       check.ok(!existsSync(join(additionalRepo, 'capped-shell.txt')), `web: capped ${shellTool} could not write the additional root`)
       check.ok(existsSync(join(primaryRepo, 'shell-primary.txt')), `web: capped ${shellTool} still writes the primary root`)
-      check.contains(webRendered, 'README.md |', `web: ${shellTool} saw the other repository's diff`, webRendered.slice(-800))
+      const diffDiagnostics = [...new Set(webRendered.match(/fatal: [a-z ]+|Operation not permitted|Permission denied|command not found|not a git repository|file changed|index.lock|xcrun: error: [a-z ]+/giu) ?? [])]
+      check.ok(webRendered.includes('README.md |'), `web: ${shellTool} saw the other repository's diff`, JSON.stringify(diffDiagnostics))
       check.contains(webRendered, 'repo-b check ok', `web: ${shellTool} ran the other repository's check`, webRendered.slice(-800))
     }
     rmSync(join(primaryRepo, 'shell-primary.txt'), { force: true })

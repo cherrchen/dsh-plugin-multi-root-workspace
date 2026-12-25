@@ -53,6 +53,8 @@ pnpm resources:check       # package/verify/CI 覆盖、重复 ID、依赖、脚
 
 ### Test、Coverage 与证据
 
+[分组执行器](../../scripts/run-tests.mjs)在包含 unit 组时先按任务依赖调用 ensureBuild，再派生 worker。冷构建不占用制品复用断言的超时预算。
+
 `test:agent` 与 `run-tests` 共享 `runCommand`、worker/heavy/browser 策略和 Reporter。`scripts/lib/test-evidence.mjs` 生成 Run/Group/Platform/Version 身份并原子写入结构化报告；完整日志流式落盘并处理 backpressure，内存仅有界尾部、计数和诊断。每个分组路径独立，CI owner 汇总保持原身份；缺失、未执行、失败或身份不匹配不得通过。Agent-friendly 摘要不输出全部日志。
 
 Coverage 原始数据是 Istanbul JSON，不是原始 V8 执行数据。处理顺序为 Group Collection → Per-file Merge → Global Gate → Report Generation。`coverage-records.mjs` 流式读取，按源文件累加 statement/branch/function 命中，保留全局分母与阈值。`--no-report` 跳过渲染；`--report-only` 只生成报告；正式 `test:coverage` 仍生成 HTML/JSON/summary/LCOV。合并不使用历史残留补齐缺失分组，不平均分组百分比。

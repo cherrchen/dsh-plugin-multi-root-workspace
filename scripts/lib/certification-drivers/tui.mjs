@@ -31,10 +31,12 @@ import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-cap
 import {
   TUI_ADAPTATION_BASELINE,
   TUI_RELEASE_COMMIT,
+  TUI_NPM_INTEGRITY_SHA512,
   TUI_RELEASE_REF,
   readTuiProvenanceFile,
 } from '../tui-provenance.mjs'
 
+const officialIntegrity = 'sha512-' + Buffer.from(TUI_NPM_INTEGRITY_SHA512, 'hex').toString('base64')
 export const HOST = 'tui'
 export const TUI_ARTIFACT = 'tui-npm'
 export const TUI_PACKAGE_NAME = '@deepseek-harness-tui/dsh-tui'
@@ -454,6 +456,7 @@ export async function preflight(context = {}) {
     requestedSourceMapping,
   })
   reasons.push(...inspect.reasons)
+  if (inspect.identity.integrity !== officialIntegrity) reasons.push('TUI bytes differ from the pinned npm release')
   let provenance
   if (inspect.ok) {
     const provenancePath = env.DSH_CERT_TUI_PROVENANCE_FILE
@@ -757,10 +760,16 @@ export function rootsReportSignature(screen) {
   if (!report) return undefined
   const count = /^(\d+) of \d+ additional roots\.$/mu.exec(report)
   if (!count || Number(count[1]) !== (report.match(/^\d+ (?!of )/gmu) ?? []).length) return undefined
-  return report.split('\n')
-    .map(line => line.replace(/\s+/gu, ' ').trim())
-    .filter(line => /^(?:Workspace root|Writable additional roots|\d+ of \d+ additional roots|\d+ )/u.test(line))
-    .join('\n')
+  // Continuation lines may contain part of the path or its access mode.
+  return report
+}
+
+export function addedRootSignature(screen, path) {
+  const signature = rootsReportSignature(screen)
+  if (!signature || !path || !/^1 of \d+ additional roots\.$/mu.test(signature)) return undefined
+  const row = signature.split('\n').find(line => line.startsWith('1 '))
+  const expected = '1 ' + path + ' (read-only)'
+  return row === expected || row?.startsWith(expected + ' Skills: ') ? signature : undefined
 }
 
 function latestRootsReport(screen) {
@@ -3011,6 +3020,7 @@ export async function runCase(context = {}) {
     return blockedResult('TUI identity is not exact or source mapping was promoted without npm provenance', environment, identity, events)
   }
   const runtimeMissing = []
+  if (identity.integrity !== officialIntegrity) runtimeMissing.push('pinned TUI npm integrity')
   if (typeof runtime.tarballPath !== 'string' || !existsSync(runtime.tarballPath)) runtimeMissing.push('exact TUI npm tarball')
   if (process.platform !== 'win32' && (typeof runtime.python3 !== 'string' || !existsSync(runtime.python3))) runtimeMissing.push('python3 PTY tool')
   if (typeof runtime.bridgePath !== 'string' || !existsSync(runtime.bridgePath)) runtimeMissing.push('PTY bridge helper')
@@ -3105,6 +3115,8 @@ export async function runCase(context = {}) {
   try {
     stagedPlugin = await stageArtifactCopy(artifact.tarball, artifact.tarballSha256, scratchBase, createdPaths, 'plugin')
     stagedTui = await stageArtifactCopy(runtime.tarballPath, identity.tarballSha256, scratchBase, createdPaths, 'dsh-tui')
+    const measured = await inspectTuiTarball(stagedTui.path, { expectedIntegrity: officialIntegrity })
+    if (!measured.ok) throw new Error('staged TUI bytes differ from the pinned npm release')
   } catch (error) {
     const reason = `cannot stage short byte-identical artifact copies: ${error instanceof Error ? error.message : String(error)}`
     addEvent('tui-driver', 'artifact', 'packed plugin and TUI tarballs stage byte-identically before install', reason, 'blocked')
@@ -3435,7 +3447,8 @@ export async function runCase(context = {}) {
     const addClass = classifyTuiTranscript(addOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const listAfterAdd = await sendTuiCommand(mainSession, '/workspace-folders list')
     const listAfterAddClass = classifyTuiTranscript(listAfterAdd, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const addObserved = listAfterAddClass.hasAdditionalPath || addClass.hasAdditionalPath
+    const registered = addedRootSignature(mainSession.screen(), canonicalAdditional)
+    const addObserved = registered !== undefined
     checks.push(check(
       'tui-command-add-root',
       'allow',
@@ -3453,12 +3466,11 @@ export async function runCase(context = {}) {
     const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute', { waitMs: 6000, quietMs: 800, expectError: true })
     const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const invalidResponse = evaluateCommandResponse(invalidOutput, { latest: true })
-    const listAfterInvalid = await sendTuiCommand(mainSession, '/workspace-folders list')
-    const listAfterInvalidClass = classifyTuiTranscript(listAfterInvalid, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
+    await sendTuiCommand(mainSession, '/workspace-folders list')
     // Keep the denial sequence together before settings/dialogs take keyboard focus.
     const listBaseline = rootsReportSignature(mainSession.screen())
     const listUnchanged = () => listBaseline !== undefined && rootsReportSignature(mainSession.screen()) === listBaseline
-    const rootsUnchanged = listAfterAddClass.hasAdditionalPath === listAfterInvalidClass.hasAdditionalPath
+    const rootsUnchanged = addObserved && listBaseline === registered
     const invalidObserved = invalidResponse.errorCode === 'not-absolute' && rootsUnchanged
     const invalidDeny = check(
       'tui-invalid-command-denied',
@@ -3995,20 +4007,16 @@ export async function runCase(context = {}) {
         survivors: reopenRun.survivors,
         tarballSha256: identity.tarballSha256,
       }), reopenObserved ? 'pass' : 'not-run', reopenRun.transcript.slice(-1000))
-      const substituteRejected = identity.name === TUI_PACKAGE_NAME
-        && identity.version === TUI_VERSION
-        && (identity.source === TUI_SOURCE_MAPPING || verifiedProvenance)
-        && typeof identity.tarballSha256 === 'string'
-        && /^[0-9a-f]{64}$/u.test(identity.tarballSha256)
-        && !identity.tarballSha256.startsWith('6284c3ae')
+      const before = (await pathDigest(profileDir)).digest
+      const probes = await probeTuiSubstitutes(context, stagedTui.path, stagedPlugin.path, scratchBase)
+      const after = (await pathDigest(profileDir)).digest
+      const substituteRejected = before === after && probes.every(probe => probe.rejected)
       checks.push(check(
         'tui-runtime-substitute-rejected',
         'deny',
         'a bare DSH runtime or lab self-built artifact digest cannot substitute for the exact TUI npm artifact',
-        'exact TUI npm identity with SOURCE_MAPPING_UNVERIFIED and non-lab digest',
-        substituteRejected
-          ? `exact ${identity.name}@${identity.version} ${identity.tarballSha256} ${identity.source}`
-          : JSON.stringify(identity),
+        'all substitute inputs refused at preflight with unchanged profile metadata',
+        JSON.stringify({ probes, before, after }),
         substituteRejected ? 'pass' : 'fail',
         substituteRejected ? { denialCode: 'runtime-substitute-rejected', zeroSideEffect: true } : {},
       ))
@@ -4087,7 +4095,7 @@ export async function runCase(context = {}) {
       for (const item of platformProbe.events) events.push(item)
     }
 
-    const tuiDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
+    const tuiDenyProof = invalidObserved || endpointDenied || extraArgDenied
     const tuiAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
     const privateStore = isolatedStorePrivate(scratchBase, dshHome)
     const tuiListBound = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders
@@ -4296,3 +4304,40 @@ export async function runCase(context = {}) {
 }
 
 export const DRIVER_SOURCE = fileURLToPath(import.meta.url)
+
+
+// Run the same admission path used by certification. A missing input, broken
+// dependency or unrelated preflight failure cannot stand in for a denial.
+export async function probeTuiSubstitutes(context, official, plugin, scratch) {
+  const env = context.env ?? process.env
+  const bare = env.DSH_CERT_BARE_DSH_TARBALL
+  const dir = mkdtempSync(join(scratch, 'substitution-'))
+  try {
+    const repacked = join(dir, 'repacked.tgz')
+    if (statSync(official).size > MAX_ARCHIVE_BYTES) throw new Error('oversized TUI archive')
+    const bytes = readFileSync(official)
+    bytes[4] ^= 1 // Change the gzip timestamp, keeping the exact inner package.
+    writeFileSync(repacked, bytes, { flag: 'wx', mode: 0o600 })
+    const probes = []
+    for (const [input, file, overrides, reason] of [
+      ['bare-dsh', bare, {}, 'TUI package name "@deepseek-ai/dsh"'],
+      ['plugin', plugin, {}, 'TUI package name '],
+      ['same-name', repacked, {}, 'TUI bytes differ from the pinned npm release'],
+      ['wrong-digest', official, { DSH_CERT_TUI_SHA256: '0'.repeat(64) }, 'TUI tarball sha256 '],
+      ['wrong-source', official, { DSH_CERT_TUI_PROVENANCE_FILE: plugin }, 'TUI npm provenance verification failed:'],
+    ]) {
+      if (!file || !existsSync(file)) {
+        probes.push({ input, rejected: false, missing: true })
+        continue
+      }
+      const result = await preflight({ ...context, env: { ...env, DSH_CERT_TUI_TARBALL: file, ...overrides } })
+      probes.push({
+        input, sha256: result.details.identity.tarballSha256,
+        rejected: !result.ok && result.reasons.some(value => value.startsWith(reason)),
+      })
+    }
+    return probes
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}

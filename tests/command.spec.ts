@@ -151,12 +151,12 @@ async function provideSessions(
 }
 
 /** Run one command line through the registered definition. */
-async function run(rawInput: string, name = 'workspace-folders'): Promise<{ kind: string; text?: string }> {
+async function run(rawInput: string, name = 'workspace-folders', header: { cwd?: string } = { cwd: primary }): Promise<{ kind: string; text?: string }> {
   const definition = registered.get(name)
   if (definition === undefined) throw new Error(`the module registered no command named ${name}`)
   const result = await definition.handler({
     commandId: 'cmd-1',
-    agent: { session: { header: { cwd: primary } } },
+    agent: { session: { header } },
     rawInput,
     attachments: [],
     signal: new AbortController().signal,
@@ -292,6 +292,17 @@ describe('revealAccepted', () => {
 })
 
 describe('the /add-dirs alias', () => {
+  it('never substitutes the policy root for a missing or relative session origin', async () => {
+    const stack = await mount()
+    const add = vi.spyOn(stack.ctx.multiRootRegistry, 'add')
+    for (const header of [{}, { cwd: '' }, { cwd: 'relative' }]) {
+      expect((await run('help', 'workspace-folders', header)).kind).toBe('success')
+      expect((await run('list', 'workspace-folders', header)).kind).toBe('error')
+      expect((await run(fixture.base, 'add-dirs', header)).kind).toBe('error')
+    }
+    expect(add).not.toHaveBeenCalled()
+  })
+
   it('registers an add-only command with its own input hint', async () => {
     await mount()
     expect(registered.get('add-dirs')).toMatchObject({
@@ -553,6 +564,7 @@ describe('the /workspace-folders command', () => {
     await mount({ config: { dshHome } })
 
     const check = await run('isolate-profiles')
+    expect(await run('isolate-profiles', 'workspace-folders', {})).toEqual(check)
     expect(check.kind).toBe('success')
     expect(check.text).toContain('isolate-profiles')
     expect(check.text).toContain(canonicalPath(dshHome))
@@ -676,7 +688,7 @@ describe('the panel channel', () => {
 
     const emptyId = await callPanel('list', { sessionId: '' })
     expect(emptyId.ok).toBe(false)
-    expect(emptyId.error?.code).toBe('panel/bad-request')
+    expect(emptyId.error?.code).toBe('invalid-arguments')
 
     const unknown = await callPanel('list', { sessionId: 'unknown' })
     expect(unknown.ok).toBe(false)
@@ -684,7 +696,7 @@ describe('the panel channel', () => {
 
     const spoof = await callPanel('list', { sessionId: PANEL_SESSION, primaryRoot: primary })
     expect(spoof.ok).toBe(false)
-    expect(spoof.error?.code).toBe('panel/bad-request')
+    expect(spoof.error?.code).toBe('invalid-arguments')
   })
 
   it('answers the remote section from the control plane and refuses remote actions while it is off', async () => {
@@ -1359,7 +1371,22 @@ describe('the panel channel', () => {
     expect(wrongType.error?.code).toBe('panel/bad-request')
 
     const namedRoot = await callPanel('list', { sessionId: PANEL_SESSION, primaryRoot: primary })
-    expect(namedRoot.error?.code).toBe('panel/bad-request')
+    expect(namedRoot.error?.code).toBe('invalid-arguments')
+  })
+
+  it('rejects list authority injection before looking up even an unknown session', async () => {
+    await mount({ withConnection: true })
+    const before = await callPanel('list', { sessionId: PANEL_SESSION })
+    expect(before.ok).toBe(true)
+    for (const sessionId of [PANEL_SESSION, 'unknown']) {
+      for (const key of ['primaryRoot', 'store', 'storePath', 'effectiveCwd', 'hostRun', 'origin']) {
+        const reply = await callPanel('list', { sessionId, [key]: 'untrusted-input' })
+        expect(reply).toEqual({
+          ok: false, error: { code: 'invalid-arguments', message: 'Invalid list authority arguments.', details: {} },
+        })
+      }
+    }
+    expect(await callPanel('list', { sessionId: PANEL_SESSION })).toEqual(before)
   })
 
   it('surfaces registry failures as errors rather than an empty list', async () => {

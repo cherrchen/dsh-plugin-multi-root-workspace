@@ -326,18 +326,15 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(availability.available).toBe(true)
     expect(typeof hostRestricted).toBe('boolean')
     const fixture = makeFixture()
-    const platform = process.platform === 'win32' ? 'darwin' : 'win32'
-    const foreign = createNativeTransport(ipcConfig(fixture, allowRestricted, { platform }))
-    expect(await foreign.listen(ipcLease(), () => {}, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
-    expect(await foreign.attach(ipcProfile(), IPC_HEALTH, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
-    const report = await nativeTransportAvailability({ platform })
-    expect(report.available).toBe(false)
-    expect(report.hostRestricted).toBe(false)
-    expect(report.reason).toMatch(process.platform === 'win32' ? /not implemented for win32/u : /Windows/u)
-    if (process.platform === 'darwin') {
-      const linuxAvailability = await nativeTransportAvailability({ platform: 'linux' })
-      expect(linuxAvailability.available).toBe(false)
-      expect(linuxAvailability.reason).toMatch(/does not match/u)
+    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+      if (platform === process.platform) continue
+      const foreign = createNativeTransport(ipcConfig(fixture, allowRestricted, { platform }))
+      expect(await foreign.listen(ipcLease(), () => {}, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
+      expect(await foreign.attach(ipcProfile(), IPC_HEALTH, ipcBudget())).toMatchObject({ ok: false, error: { code: 'native-unavailable' } })
+      const report = await nativeTransportAvailability({ platform })
+      expect(report.available).toBe(false)
+      expect(report.hostRestricted).toBe(false)
+      expect(report.reason).toContain('platform ' + platform + ' does not match the running ' + process.platform + ' host')
     }
   })
 })

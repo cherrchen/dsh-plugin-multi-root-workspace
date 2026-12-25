@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-25
-source_sha256: 43f1753d78f53ebcd13c0ef476d0193beb62a2d887999ef8f062acc0c0c45bfc
+source_sha256: 1dd0171f3f045bac7bb462455c287141048072850f861ddf7e72c163184afe12
 ---
 
 # Plans
@@ -20,7 +20,7 @@ This directory holds task-level implementation plans and historical evidence: go
 
 ## Document index
 
-[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). S6-0 through S6-6 are closed. The separate Stage 6 product acceptance register remains NOT_RUN. See the [S6-6 closure report](../reports/2026-12-25-stage-6-distribution-certification-closure.md).
+[Stage 5F accepted and closed](../reports/2026-12-14-stage-5f-closeout.md). S6-0 through S6-6 are closed. [Overall acceptance is blocked](../reports/2026-12-25-stage-6-product-recheck.md) pending independent product evidence.
 
 - [Stage 5F full verification and acceptance design master plan](./active/2026-12-14-stage-5f-design.md)
 - [Stage 5F acceptance model, case identity and evidence contract](./active/2026-12-14-stage-5f-acceptance-model.md)
@@ -29,6 +29,7 @@ This directory holds task-level implementation plans and historical evidence: go
 - [Stage 5F-C feature regression acceptance specification](./active/2026-12-14-stage-5f-feature-regression-acceptance.md)
 - [Stage 5F-D host and platform certification matrix](./active/2026-12-14-stage-5f-host-platform-matrix.md)
 - [Stage 5F-E engineering and artifact quality gate specification](./active/2026-12-14-stage-5f-engineering-gates.md)
+- [Stage 6-R acceptance remediation](./active/2026-12-25-stage-6-remediation.md)
 - [Stage 6 implementation and runtime evidence plan (5F-F)](./active/2026-12-14-stage-6-implementation-plan.md) · [Delta Register](./active/2026-12-14-stage-6-implementation-plan.md#delta-register)
 
 active:

@@ -88,7 +88,7 @@ import type {} from './skills.ts'
 import type {} from './worktrees.ts'
 import { WorktreeError } from './worktrees/errors.ts'
 import type { MultiRootRegistry } from './registry.ts'
-import { effectiveDirectory, originDirectory } from './compat/session-directory.ts'
+import { effectiveDirectory } from './compat/session-directory.ts'
 import { persistedSessionExists } from './compat/session-existence.ts'
 import {
   availableRoots,
@@ -327,16 +327,33 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
   } catch (error: unknown) {
     return { kind: 'error', text: failureText(error) }
   }
+  if (parsed.verb === 'help') return { kind: 'success', text: helpText() }
+  if (parsed.verb === 'isolate-profiles') {
+    try {
+      if (parsed.rest !== '' && parsed.rest !== '--apply') {
+        throw new RootValidationError(
+          'invalid-ref',
+          `isolate-profiles accepts only --apply or nothing, got "${parsed.rest}"`,
+        )
+      }
+      const home = isolateHome(config)
+      const report = parsed.rest === '--apply' ? applyIsolateConfig(home) : isolateReport(home)
+      return { kind: 'success', text: renderIsolateReport(report) }
+    } catch (error: unknown) {
+      return { kind: 'error', text: failureText(error) }
+    }
+  }
+  const primaryRoot = invocation.agent.session.header?.cwd
+  if (typeof primaryRoot !== 'string' || !isAbsolute(primaryRoot)) {
+    return { kind: 'error', text: failureText(new RootValidationError('session-not-found', 'the session has no absolute original cwd')) }
+  }
   const policy = ctx.sandboxPolicy.resolve({ session: invocation.agent.session })
   // Every Registry call below acts on the Session origin: upstream's policy root
   // follows the effective working directory and is not a key (ADR-0012).
-  const primaryRoot = originDirectory(ctx, invocation.agent.session) ?? policy.workspaceRoot
   const registry = ctx.multiRootRegistry
 
   try {
     switch (parsed.verb) {
-      case 'help':
-        return { kind: 'success', text: helpText() }
       case 'list': {
         const reportText = await report(registry, primaryRoot, policy.mode)
         await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot)
@@ -453,17 +470,6 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
         validateRootSlashCommand({ kind: 'reveal', member: target.id })
         await revealRoot(ctx, target.path)
         return { kind: 'success', text: `revealed ${target.path}` }
-      }
-      case 'isolate-profiles': {
-        if (parsed.rest !== '' && parsed.rest !== '--apply') {
-          throw new RootValidationError(
-            'invalid-ref',
-            `isolate-profiles accepts only --apply or nothing, got "${parsed.rest}"`,
-          )
-        }
-        const home = isolateHome(config)
-        const report = parsed.rest === '--apply' ? applyIsolateConfig(home) : isolateReport(home)
-        return { kind: 'success', text: renderIsolateReport(report) }
       }
     }
   } catch (error: unknown) {
@@ -1011,8 +1017,8 @@ async function remotesViewOf(
  * The payload is validated before anything acts on it: it arrived from a
  * browser, and the host is the side that must not be surprised by a shape it
  * did not expect (see `contract.ts`, which owns the schema both halves share).
- * A malformed request is reported as `panel/bad-request` rather than throwing
- * through the channel.
+ * Invalid list authority inputs use invalid-arguments (ACC-HOST-001).
+ * Other malformed requests retain panel/bad-request.
  */
 async function dispatchPanelRequest(
   ctx: Context,
@@ -1350,6 +1356,12 @@ async function dispatchPanelRequest(
     }
     const parsed = parsePanelCall(endpoint, payload)
     if (!parsed.ok) {
+      // Reject authority injection before resolving a session. Never echo the supplied fields.
+      if (endpoint === 'list' && payload !== null && typeof payload === 'object'
+        && (('sessionId' in payload && payload.sessionId === '')
+          || ['primaryRoot', 'store', 'storePath', 'effectiveCwd', 'hostRun', 'origin'].some(key => Object.hasOwn(payload, key)))) {
+        return { ok: false, error: { code: 'invalid-arguments', message: 'Invalid list authority arguments.', details: {} } }
+      }
       return { ok: false, error: { code: 'panel/bad-request', message: parsed.message, details: {} } }
     }
     const request = parsed.value

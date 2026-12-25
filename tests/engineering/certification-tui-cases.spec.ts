@@ -483,7 +483,7 @@ describe('TUI required case coverage and helpers', () => {
 })
 
 describe('TUI preflight and runCase negative paths', () => {
-  it.runIf(process.platform !== 'win32')('passes preflight for exact fake tarball, PTY tool, bridge and DSH CLI without executing it', async () => {
+  it.runIf(process.platform !== 'win32')('rejects a same-name unofficial tarball even with PTY tool, bridge and DSH CLI', async () => {
     const root = scratch('cert-tui-preflight-ok-')
     const tarball = makeTuiTarball(root)
     const artifact = pluginArtifact(root)
@@ -506,7 +506,8 @@ describe('TUI preflight and runCase negative paths', () => {
         DSH_CERT_DSH_CLI: cli,
       },
     })
-    expect(result.ok).toBe(true)
+    expect(result.ok).toBe(false)
+    expect(result.reasons).toContain('TUI bytes differ from the pinned npm release')
     expect(result.details.sourceMapping).toBe(TUI_SOURCE_MAPPING)
     expect(result.details.identity).toMatchObject({
       name: TUI_PACKAGE_NAME,

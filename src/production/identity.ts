@@ -1,14 +1,9 @@
 /**
- * Stable production composition identity for the root multi-root workspace
- * process.
- *
- * The root plugin remains the DSH-facing compatibility adapter; the package
- * composition root, however, requires a Profile and immutable run/artifact
- * facts. Those values are derived only from the host's configured profile and
- * root context with canonical hashes: no clock, random id, mutable global or
- * second persisted store is created here.
+ * Profile and storage descriptors survive restarts. A HostRun and its connection
+ * are unique to one live composition, shared only by its scoped Cordis rows.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Hash, Id, Profile, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -60,8 +55,7 @@ function contextDescriptor(ctx: Context): Record<string, string> {
 
 /**
  * Derive the stable Profile and composition hashes for one root Context.
- * The result is cached per Context; the values depend only on configured
- * profile/storage/root context, never on time or random state.
+ * The cached HostRun is independent of the deterministic Store address.
  */
 export function productionIdentity(ctx: Context): ProductionIdentity {
   const root = productionRootContext(ctx)
@@ -72,7 +66,7 @@ export function productionIdentity(ctx: Context): ProductionIdentity {
   const storeDigest = sha256Hex(canonicalJson({ kind: 'multi-root-store', descriptor }))
   const profileId = `multi-root-profile:${digest}` as unknown as Id
   const anchor = sha256Hex(canonicalJson({ kind: 'multi-root-anchor', descriptor })) as unknown as Hash
-  const hostRun = `multi-root-run:${sha256Hex(canonicalJson({ kind: 'multi-root-run', profile: profileId, store: storeDigest }))}` as unknown as Id
+  const hostRun = `multi-root-run:${sha256Hex(canonicalJson({ kind: 'multi-root-run', profile: profileId, store: storeDigest, nonce: randomUUID() }))}` as unknown as Id
   const profile: Profile = Object.freeze({
     id: profileId,
     store: storeDigest as unknown as StoreId,
@@ -87,11 +81,17 @@ export function productionIdentity(ctx: Context): ProductionIdentity {
     artifact: sha256Hex(canonicalJson({ kind: 'multi-root-artifact', descriptor })) as unknown as Hash,
     install: sha256Hex(canonicalJson({ kind: 'multi-root-install', descriptor })) as unknown as Hash,
     config: sha256Hex(canonicalJson({ kind: 'multi-root-config', descriptor })) as unknown as Hash,
-    connection: sha256Hex(canonicalJson({ kind: 'multi-root-connection', descriptor })) as unknown as Hash,
+    connection: sha256Hex(canonicalJson({ kind: 'multi-root-connection', descriptor, hostRun })) as unknown as Hash,
     generation: '1' as U64,
   })
   identities.set(root, identity)
   return identity
+}
+
+/** A late disposer cannot invalidate a replacement HostRun. */
+export function retireProductionIdentity(ctx: Context, expected: ProductionIdentity): void {
+  const root = productionRootContext(ctx)
+  if (identities.get(root) === expected) identities.delete(root)
 }
 
 /** Canonical platform spelling used by the feature and domain layers. */

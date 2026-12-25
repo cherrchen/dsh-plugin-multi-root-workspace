@@ -2,7 +2,7 @@
 schema: 1
 id: plan-2026-12-14-stage-6-implementation-plan
 type: plan
-status: planned
+status: blocked
 lang: zh
 date: 2026-12-14
 acceptance: pending
@@ -12,9 +12,9 @@ acceptance: pending
 
 ## 目标与范围
 
-把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-5 已验收关闭（见 [S6-5 关闭报告](../../reports/2026-12-21-stage-6-features-remote-closure.md)）；S6-6 [已通过 rc.5 三平台认证并验收关闭](../../reports/2026-12-25-stage-6-distribution-certification-closure.md)，独立产品验收登记仍为 NOT_RUN。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
+把 Stage 5E 冻结设计实现为生产代码，并按 Stage 5F 验收登记完成真实运行取证。S6-0 至 S6-5 已验收关闭（见 [S6-5 关闭报告](../../reports/2026-12-21-stage-6-features-remote-closure.md)）；S6-6 [已通过 rc.5 三平台认证并验收关闭](../../reports/2026-12-25-stage-6-distribution-certification-closure.md)，独立产品验收已有部分复核记录。输入为 15 份冻结目标、ADR-0057–0083 有效修订链、25 项 VOR 的 Stage 6 执行责任、X01–X13 入口、`scripts/acceptance/` 验收登记与 `scripts/acceptance/certification.json` 认证目标。
 
-5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-2 已关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。Stage 6 整体仍为 planned，分期退出、兼容迁移与发布分别验收。
+5F-F 的计划交付已验收。S6-0 工程基础已验收，结果见[阶段报告](../../reports/2026-12-14-stage-6-foundation-acceptance.md)；S6-1 领域与应用经主体与最终整改验收通过（PASS WITH LIMITATIONS），见[领域与应用阶段报告](../../reports/2026-12-15-stage-6-domain-application-acceptance.md)与[最终整改及阶段关闭报告](../../reports/2026-12-15-stage-6-remediation.md)。S6-2 已关闭，见[关闭报告](../../reports/2026-12-19-stage-6-authority-closure.md)。Stage 6 [整体验收受阻](../../reports/2026-12-25-stage-6-overall-acceptance.md)，分期退出、兼容迁移与发布分别验收。
 
 ## 基线与非目标
 
@@ -43,6 +43,12 @@ acceptance: pending
 | MD-01 | `7ae3937c29724327668b0245167582ae5f9cfbfa` | DSH 0.3.0-alpha.1 / rc.1，工具目标 host/environment、sessionData 代际、peer 与本地/SSH/Auto Review 子集。核对非本地拒绝、上下文、Review、精确版本 CI 与 packed | 待重构后由 DSH Adapter 迁移和复验 | 未迁移，NOT_RUN |
 | MD-02 | `240616e9a3674476580c34838cc14955cf82b5de` | v0.1.27 发布准备，核对 MD-01 对应的支持说明和治理差异 | 待按迁移实况同步有效内容，保留原发布历史 | 未同步，NOT_RUN |
 | MD-03 | `c7058be9ad874eceabce10ff5c510c426b749e16` | v0.1.27 包版本，核对候选制品元数据 | 仅作 main 发布追踪，候选版本由发布流程决定 | 不移植历史版本号，依据为该提交的 package.json 差异 |
+| MD-04 | `56aa5a49`、`25b575d0`、`9afc4998`、`22f4fcf2` | DSH 0.3.0-rc.2 至 rc.5，逐版核对 Adapter、peer、能力子集与 packed | 与 MD-01 串联，保持重构对照不变 | 待迁移评估，NOT_RUN |
+| MD-05 | `1ce64e57` | 仅浏览 Host 的上游目录选择器 Factory，验证选取、取消和拒绝 | 客户端核对等价行为 | 待复验，NOT_RUN |
+| MD-06 | `318b6d81` | skillsChanges 仅轮询活跃会话，验证切换与清理时连接释放 | Skills 负责人核对生命周期 | 待复验，NOT_RUN |
+| MD-07 | `60815ca4`、`4ac82da1`、`ea459fa6`、`960b1c67`、`7a4976aa`、`8af579b5`、`5d89b203`、`1ca9bab1` | v0.1.28–31 发布准备及版本提交 | 同 MD-02/03，保留历史，按有效差异同步说明 | 不移植版本号，说明待核对 |
+
+2026-12-25 增量核对截止 main@`1ca9bab1c2132c12f960bd283d0f7396a2ea38a7`，自 MD-03 起共 14 个第一父链提交。
 
 ### 阶段划分与顺序
 
@@ -150,4 +156,4 @@ S6-3 已完成整改并通过验收，入口基线为 S6-2 正式关闭提交 `d
 
 ## 收尾
 
-S6-0 至 S6-5 已验收关闭；S6-6 [已通过 rc.5 三平台认证并验收关闭](../../reports/2026-12-25-stage-6-distribution-certification-closure.md)，独立产品验收登记仍为 NOT_RUN。
+S6-0 至 S6-6 已关闭。[产品补证与关闭复审](../../reports/2026-12-25-stage-6-product-recheck.md)记录独立运行证据缺口及复核条件。整体签认保持 pending，冻结目标继续有效。

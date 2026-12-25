@@ -15,6 +15,7 @@
  *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/client/files-tree/providers/local
  */
+import { parkedWatch } from '../parked-watch.ts'
 import type { ClientRemote, RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -236,11 +237,7 @@ export function createLocalWorkspaceProvider(
       if (!admitted(ref)) {
         // An inadmissible watch parks instead of ending: a watch that returns
         // early would leave the level's first read unanswered forever.
-        return (async function* (): AsyncGenerator<'ready' | 'change'> {
-          if (!signal.aborted) {
-            await new Promise<void>(resolve => { signal.addEventListener('abort', () => { resolve() }, { once: true }) })
-          }
-        })()
+        return parkedWatch(signal)
       }
       return ports.watch(sessionId, absolute(ref), signal)
     },

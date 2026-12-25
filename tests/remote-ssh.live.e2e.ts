@@ -114,6 +114,8 @@ async function mount(
     },
   })
   stacks.push(stack)
+  const { state, reason } = stack.registry.remoteStatus
+  expect(state, reason?.match(/cannot listen for registry Hosts|EPERM|EACCES|EADDRINUSE|ENOENT/)?.[0]).toBe('ready')
   stack.registry.setRemoteEndpointVerifier(new SshEndpointVerifier(manager))
   const backends = new Map<string, RemoteExecutionBackend>()
   const backendFor = (environmentId: string) => backends.get(environmentId)
@@ -144,6 +146,7 @@ liveDescribe('the real SSH stack behind the registry seams', () => {
       await m.stack.registry.addRemote(fixture.workspace, ref)
     }
     const snapshot = await m.stack.registry.remoteList(fixture.workspace)
+    expect(snapshot.grants).toHaveLength(2)
     for (const grant of snapshot.grants) expect(grant.verifiedTarget.kind).toBe('object')
     expect(snapshot.grants.every(grant => grant.state === 'registered')).toBe(true)
 
@@ -152,9 +155,7 @@ liveDescribe('the real SSH stack behind the registry seams', () => {
     const badAccount = await mount(env => env.environmentId === 'vps-app' ? { ...env, account: 'other' } : env)
     await expect(badAccount.manager.open('vps-app')).rejects.toMatchObject({ code: 'account-mismatch' })
     const badHelper = await mount(env => env.environmentId === 'vps-app' ? { ...env, helper: { sha256: '0'.repeat(64), protocol: 3 } } : env)
-    const helperError = await badHelper.manager.open('vps-app').catch((error: unknown) => error)
-    expect(helperError).toBeInstanceOf(Error)
-    expect((helperError as { code?: string }).code ?? (helperError as Error).message).not.toBe('host-key-mismatch')
+    await expect(badHelper.manager.open('vps-app')).rejects.toThrow(/helper digest differs/i)
   }, 120_000)
 
   it('runs confined commands, honors boundaries, truncation and timeout', async () => {
@@ -271,7 +272,8 @@ liveDescribe('the real SSH stack behind the registry seams', () => {
 })
 
 liveDescribe('remote_copy over the managed SFTP account', () => {
-  const created = new Set<string>()
+  const created = new Map<string, string>()
+  beforeEach(() => { created.clear() })
   const depsFor = (m: Awaited<ReturnType<typeof mount>>, onStage?: RemoteCopyDeps['onStage']): RemoteCopyDeps => ({ manager: m.manager, onStage })
   const copy = (m: Awaited<ReturnType<typeof mount>>, request: Record<string, unknown>, onStage?: RemoteCopyDeps['onStage'], session?: ReturnType<typeof sessionOf>) =>
     runRemoteCopy(m.stack.registry, depsFor(m, onStage), {
@@ -289,29 +291,28 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
     return Buffer.concat(chunks)
   }
   const remoteFile = (m: Awaited<ReturnType<typeof mount>>, path: string) => remoteFileOf(m, 'vps-xfer', path)
-  const cleanupRemote = async (m: Awaited<ReturnType<typeof mount>>) => {
-    for (const environmentId of ['vps-xfer', 'vps-xfer2']) {
-      const env = await m.manager.openSftp(environmentId).catch(() => undefined)
-      if (env === undefined) continue
-      for (const entry of await env.client.readdir('/import').catch(() => [])) {
-        if (entry.name.startsWith('g2-')) await env.client.remove(`/import/${entry.name}`).catch(() => {})
+  const cleanupRemote = async (m: Awaited<ReturnType<typeof mount>>, relay = false) => {
+    for (const environmentId of relay ? ['vps-xfer', 'vps-xfer2'] : ['vps-xfer']) {
+      const env = await m.manager.openSftp(environmentId)
+      const names = (await env.client.readdir('/import')).map(entry => entry.name)
+      expect(names.filter(name => name.startsWith('.dsh-staging-'))).toEqual([])
+      for (const name of names) {
+        if (created.get(name) === environmentId) {
+          await env.client.remove(`/import/${name}`)
+        }
       }
-      const staging = (await env.client.readdir('/import').catch(() => [])).map(entry => entry.name).filter(name => name.startsWith('.dsh-staging-'))
-      expect(staging).toEqual([])
     }
-    created.clear()
   }
   const seed = async (m: Awaited<ReturnType<typeof mount>>, name: string, data: Buffer | string, environmentId = 'vps-xfer') => {
     const env = await m.manager.openSftp(environmentId)
     const payload = Buffer.from(data)
-    // P_WRITE | P_CREAT | P_TRUNC: overwrite a leftover from an interrupted
-    // run, and never put more than one bounded chunk into a single WRITE frame.
-    const h = await env.client.open(`/import/${name}`, 0x02 | 0x08 | 0x10, 0o600)
+    // Exclusive creation keeps foreign and interrupted fixtures intact.
+    const h = await env.client.open(`/import/${name}`, 0x02 | 0x08 | 0x20, 0o600)
     for (let offset = 0; offset < payload.length; offset += 32 * 1024) {
       await env.client.write(h, offset, payload.subarray(offset, offset + 32 * 1024))
     }
     await env.client.close(h)
-    created.add(name)
+    created.set(name, environmentId)
   }
   const addGrants = async (m: Awaited<ReturnType<typeof mount>>, ...refs: { environmentId: string; rootId: string }[]) => {
     for (const ref of refs) await m.stack.registry.addRemote(fixture.workspace, ref)
@@ -327,7 +328,7 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
     writeFileSync(join(fixture.workspace, 'src.txt'), 'primary-payload')
     const one = await copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-primary.txt' } })
     const two = await copy(m, { from: { environmentId: 'local', rootId: 'xlib', relativePath: 'x.txt' }, to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-xlib.txt' } })
-    created.add('g2-primary.txt'); created.add('g2-xlib.txt')
+    created.set('g2-primary.txt', 'vps-xfer'); created.set('g2-xlib.txt', 'vps-xfer')
     expect(one.status).toBe('committed'); expect(two.status).toBe('committed')
     expect((await remoteFile(m, '/import/g2-primary.txt')).toString()).toBe('primary-payload')
     expect((await remoteFile(m, '/import/g2-xlib.txt')).toString()).toBe('xlib-payload')
@@ -340,12 +341,12 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
     const big = randomBytes(1024 * 1024)
     writeFileSync(join(fixture.workspace, 'src.txt'), big)
     const bigResult = await copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-big.bin' } })
-    created.add('g2-big.bin')
+    created.set('g2-big.bin', 'vps-xfer')
     expect(bigResult).toMatchObject({ status: 'committed', bytes: 1024 * 1024 })
     expect(createHash('sha256').update(await remoteFile(m, '/import/g2-big.bin')).digest('hex')).toBe(bigResult.sha256)
     writeFileSync(join(fixture.workspace, 'src.txt'), '')
     const empty = await copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-empty.bin' } })
-    created.add('g2-empty.bin')
+    created.set('g2-empty.bin', 'vps-xfer')
     expect(empty).toMatchObject({ status: 'committed', bytes: 0 })
     await cleanupRemote(m)
   }, 240_000)
@@ -368,11 +369,14 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
     symlinkSync('real.txt', join(fixture.workspace, 'src.txt'))
     const sym = await copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-sym.txt' } })
     expect(sym).toMatchObject({ status: 'failed', stage: 'source' })
-    const { rmSync } = await import('node:fs')
     rmSync(join(fixture.workspace, 'src.txt'))
     linkSync(join(fixture.workspace, 'real.txt'), join(fixture.workspace, 'src.txt'))
     const multi = await copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-multi.txt' } })
     expect(multi).toMatchObject({ status: 'failed', code: 'source-multilinked' })
+    const env = await m.manager.openSftp('vps-xfer')
+    for (const name of ['g2-sym.txt', 'g2-multi.txt']) {
+      await expect(env.client.lstat(`/import/${name}`)).rejects.toMatchObject({ code: 2 })
+    }
     await cleanupRemote(m)
   }, 120_000)
 
@@ -384,6 +388,8 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
       if (stage === 'staging') writeFileSync(join(fixture.workspace, 'src.txt'), 'after!!')
     })
     expect(result).toMatchObject({ status: 'failed', code: 'source-changed' })
+    const env = await m.manager.openSftp('vps-xfer')
+    await expect(env.client.lstat('/import/g2-mutate.txt')).rejects.toMatchObject({ code: 2 })
     await cleanupRemote(m)
   }, 120_000)
 
@@ -407,7 +413,7 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
       (() => { writeFileSync(join(fixture.workspace, 'src.txt'), 'winner-A'); return copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-race.txt' } }) })(),
       (() => { writeFileSync(join(fixture.workspace, 'src.txt'), 'winner-B'); return copy(m, { to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'g2-race.txt' } }) })(),
     ])
-    created.add('g2-race.txt')
+    created.set('g2-race.txt', 'vps-xfer')
     const statuses = [a.status, b.status].sort()
     expect(statuses).toEqual(['committed', 'failed'])
     const loser = [a, b].find(r => r.status === 'failed')!
@@ -479,6 +485,7 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
       to: { environmentId: 'vps-xfer2', rootId: 'import', relativePath: 'g2-relay.bin' },
     })
     expect(relayed).toMatchObject({ status: 'committed', bytes: payload.length, staging: 'removed' })
+    created.set('g2-relay.bin', 'vps-xfer2')
     expect((await remoteFileOf(m, 'vps-xfer2', '/import/g2-relay.bin')).equals(payload)).toBe(true)
     expect((await remoteFile(m, '/import/g2-relay-src.bin')).equals(payload)).toBe(true)
     const again = await copy(m, {
@@ -487,7 +494,7 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
     })
     expect(again).toMatchObject({ status: 'failed', code: 'target-exists', stage: 'preflight', staging: 'none' })
     expect((await remoteFileOf(m, 'vps-xfer2', '/import/g2-relay.bin')).equals(payload)).toBe(true)
-    await cleanupRemote(m)
+    await cleanupRemote(m, true)
   }, 180_000)
 
   it('detects a remote source changed during the relay and leaves no destination staging', async () => {
@@ -514,7 +521,7 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
     const names = (await env2.client.readdir('/import')).map(entry => entry.name)
     expect(names.filter(name => name.startsWith('.dsh-staging-'))).toEqual([])
     expect(names).not.toContain('g2-mutate.bin')
-    await cleanupRemote(m)
+    await cleanupRemote(m, true)
   }, 180_000)
 
   it('refuses an over-budget remote source before the stream', async () => {
@@ -527,7 +534,9 @@ liveDescribe('remote_copy over the managed SFTP account', () => {
       to: { environmentId: 'vps-xfer2', rootId: 'import', relativePath: 'g2-huge.bin' },
     })
     expect(huge).toMatchObject({ status: 'failed', code: 'source-too-large', stage: 'source' })
-    await cleanupRemote(m)
+    const env = await m.manager.openSftp('vps-xfer2')
+    await expect(env.client.lstat('/import/g2-huge.bin')).rejects.toMatchObject({ code: 2 })
+    await cleanupRemote(m, true)
   }, 180_000)
 
   it('denies a read-only session before any SFTP session opens', async () => {

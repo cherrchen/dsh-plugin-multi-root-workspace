@@ -38,6 +38,10 @@ date: 2026-12-22
 
 ## 数据流与生命周期
 
+退役实例不再枚举会话，也不能通过旧 gate、视图或授权门面接收替代 HostRun 的新请求。准入在排队前复制调用和来源。作用域领取对照完整调用，只允许一次尝试。原始主根缺失或为相对路径时拒绝，工作目录只用于执行。
+
+[运行身份](../../src/production/identity.ts)按根 Context 的一次装配分配 HostRun，连接绑定该次实例。装配失败或销毁时只清退匹配的实例。Session epoch 绑定活对象，销毁或同 ID 重建后旧引用失效。根授权翻译在 Registry 排队后重验来源和策略，见[实例回归](../../tests/integration/production-identity.spec.ts)。这些实例标识不改变既有存储寻址。
+
 **客户端安装身份。** 浏览器工厂闭包读取自身加载器条目的 `id`。插件管理器按安装包名匹配设置卡，Auto Review 按该包名下的 `/auto-review` 匹配可选行。两种包名各自只挂载一个设置卡，不跨包操作。
 
 **模式偏好与实效。** Web 和 Desktop 的插件设置卡提供 Native / Enhanced 选择，TUI 在同一分区提供布尔选项。三者复用 `multi-root-skills` 设置文档的独立字段 `preferEnhanced`（缺省 false），不改变 `enabled`。Web 和 Desktop 按表单 revision 提交单字段修改，未就绪、无版本或只读时禁止提交。生产 Settings、组合根和生命周期视图通过 `MultiRootSkills.desiredMode` 读取偏好。当前 Host 的 Effective 和客户端实效标记仍为 Native。此设置不创建重启意图，不改变 Provider、会话或授权，普通重启也不能启用 Enhanced。[冷启动验证](../target/architecture/activation-v1.md)尚未接入生产入口。

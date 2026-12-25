@@ -17,6 +17,20 @@ date: 2026-12-22
 
 ### 命令与门禁
 
+按 [CI](../../.github/workflows/ci.yml) 在仓库外独立临时目录安装精确 Host。只核对顶层 CLI 版本不足以排除混装。还需从 Host 实际入口核对可见的必需包、可选包及启动时兼容报告。遇到 405 或 TUI 命令未注册，先排查父目录依赖，保留原始失败并在独立安装中复跑，保持 enforce。
+
+独立登记通过后运行 `node scripts/transfer-acceptance.mjs export <新目录>`，按平台保存输出目录和独立保管的 indexSha256。在匹配规格且没有活动登记的干净检出执行 `node scripts/transfer-acceptance.mjs import <目录> <摘要>`，可追加目录与摘要对。先校验分片、事件、回执、重试和不可变副本，再发布登记。不得覆盖已有目录。旧规格按原提交单独保存和恢复。每份证据上限 8 MiB，每片索引上限 16 MiB。移交时按顺序逐条追加，按紧凑 JSON 的实际 UTF-8 字节累计，合并索引超过 16 MiB 时停止并清理暂存。原始平台归档另留。
+
+运行 `node scripts/check-stage6-product.mjs` 输出逐例、逐断言、义务关联与全量设计展开。缺少正式身份或独立复核时以非零退出。可传入独立复核 JSON 路径及从独立可信渠道取得的 SHA-256，字段以[核对脚本](../../scripts/check-stage6-product.mjs)的 readReview 与 verifyCombinations 为准。复核方负责逐组合适用性、原始观察、拒绝副作用、同提交 CI 和四域报告的真实性。不得使用执行者自行生成的摘要充当授权。脚本只做对账，维护者另行签认。
+
+Stage 6 组合裁决要求显式 PASS。必需、可选及排除组合均复用登记的轴、目标与版本校验。冻结矩阵已排除的目标须以 excluded 和原 exclusionCode 对应目标及版本，不可转作运行记录。执行者和复核者字段不得带首尾空白。生产图从 registry 入口追踪，其他独立入口不能补足缺失模块。Web HOST-001 校验 HTTP 200、server-response 与请求编号对应，再核对错误与响应数据。
+
+复核目录在 JSON 同级提供 blobs 子目录，以内容 SHA-256 为文件名，存放有界的 UTF-8 复核报告、原始观察、独立副作用检查和排除依据。ci.evidenceSha256 关联同提交 GitHub Actions 导出的 databaseId、headSha、workflowName、conclusion、jobs，必须包含成功的 gate。hostGraphDigest 关联实际构建的 host.json。图中只计生产入口可达且有渲染字节的模块，仍须复核真实调用。平台 CI 存在独立索引时另存 stage6-product 分片，保留运行尝试编号；没有索引时不会生成虚假运行。
+
+ACC-HOST-023 需要 DSH_CERT_BARE_DSH_TARBALL 指向裸 DSH 基线包。TUI 预检核对冻结 npm 完整性，实际传入替代包、同名改包、错误摘要及来源文件，记录各拒绝结果及配置目录前后摘要。TUI 添加根目录须从最新完整报告读取精确路径、数量和只读状态。命令拒绝比较前后报告，来源探针不能替代命令拒绝。Web 面板对客户端传入 storePath、effectiveCwd 的请求采集拒绝与操作前后状态，链接只记录目标摘要，不跟随。无法读取或截断时不得推断零副作用。
+
+同一目标和七轴组合只登记一种适用性。未审结的重试分支阻止关闭。已经独立接受的重试只结清它所引用的失败链，保留历次运行原件。
+
 `releases` 在同一提交上执行 `acceptance:check`、`acceptance:test`、`acceptance:evidence`、`acceptance:migration`、`acceptance:matrix`、`workspace:check`、`workspace:build` 和 `coverage:check`。每条命令必须先成功退出，随后生成唯一 `ci-foundation-checks` 证据。`gate` 校验每个必需命令的 SHA、平台和成功状态；缺失、失败、重复、额外命令或身份不匹配均拒绝。CI 与 harness 入口统一经 `pnpm ci:platform-lanes`、`pnpm harness:platform-safety` 和 `pnpm ci:platform-evidence` 调用，避免绕过 Task Registry。`platform` 与 `gate` job 都固定安装 pnpm `11.25.0` 和 Node `24.22.3`。
 
 平台安全矩阵只声明 darwin、linux、win32 的源树安全脚手架和对应 POSIX 进程组或 Windows Job Object 后端；制品认证不因源码夹具执行而变为通过。完整认证明确保持 `NOT_RUN`；CI 只运行真实子进程的正常退出、超时回收、crash-point 和 refusal fixture，并上传逐平台证据。身份步骤校验签认设计、入口父提交和到当前提交的祖先关系，不把未配置信任签名人的 `%G?` 状态当作密码学验证。平台证据也由 `gate` 校验，不能用脚手架成功冒充认证通过。

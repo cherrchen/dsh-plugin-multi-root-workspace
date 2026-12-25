@@ -11,7 +11,7 @@
  * remote-broker.live.e2e.ts. The watcher is deployment scaffolding outside
  * the repository.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -121,11 +121,10 @@ liveDescribe('broker-side fault injection', () => {
     }
     expect(m.manager.generationOf('vps-app')).not.toBe(generationBefore)
     // BrokerSftp proxies no readdir: prove the destination artifact is absent
-    // by lstat throwing; staging-residue coverage lives in the direct-path
+    // by SSH_FX_NO_SUCH_FILE; staging-residue coverage lives in the direct-path
     // spec on the same transfer code.
     const sftp = await m.manager.openSftp('vps-xfer')
-    const absent = await sftp.client.lstat('/import/broker-killed.bin').then(() => false, () => true)
-    expect(absent).toBe(true)
+    await expect(sftp.client.lstat('/import/broker-killed.bin')).rejects.toMatchObject({ code: 2 })
     await runRemoteCommand(m.stack.registry, m.backendFor, {
       session: m.session(), environmentId: 'vps-app', rootId: 'app',
       command: 'rm -f broker-big.bin', timeoutMs: 10_000,
@@ -135,6 +134,8 @@ liveDescribe('broker-side fault injection', () => {
   it('SIGKILLing the broker daemon severs custody: ops fail closed, re-attestation recovers', async () => {
     const m = await mount(2)
     await m.stack.registry.addRemote(live.primary, { environmentId: 'vps-xfer', rootId: 'import' })
+    const destination = join(live.primary, 'never.bin')
+    expect(() => lstatSync(destination)).toThrow(expect.objectContaining({ code: 'ENOENT' }))
     // Daemon kill → every op on this connection fails closed; no silent fallback.
     fire('broker-daemon')
     await sleep(800)
@@ -158,7 +159,7 @@ liveDescribe('broker-side fault injection', () => {
     await recovered!.stack.registry.addRemote(live.primary, { environmentId: 'vps-xfer', rootId: 'import' })
     const env = await recovered!.manager.openSftp('vps-xfer')
     expect(env.generation).toBeDefined()
-    const absent = await env.client.lstat('/import/never.bin').then(() => false, () => true)
-    expect(absent).toBe(true)
+    // The transfer targeted the local primary, not the remote import root.
+    expect(() => lstatSync(destination)).toThrow(expect.objectContaining({ code: 'ENOENT' }))
   }, 240_000)
 })
