@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -22,6 +23,7 @@ import {
   normalizeTargetVersion,
   preflight as desktopPreflight,
   probePlatformForCase,
+  probeRendererEnhancedPrompt,
   resolveDesktopLaunch,
   runCase as desktopRunCase,
   sandboxDisabledByOptIn,
@@ -527,11 +529,13 @@ describe('Desktop helpers and preflight negative paths', () => {
       code: 'invalid-arguments',
     }
     const good = evaluatePanelBehaviour({
+      liveSessionId: 'live-session',
       probes: {
         forgedAuthority: envelope,
         emptySession: envelope,
         unknownSession: { ...envelope, code: 'session-not-found' },
         liveList: {
+          status: 200, rootsView: true,
           okEnvelope: true, rpcIdMatch: true, resultOk: true, detailsIsObject: false,
           valueKeys: ['count', 'limit', 'primaryRoot', 'roots'],
         },
@@ -554,6 +558,11 @@ describe('Desktop helpers and preflight negative paths', () => {
       applicationViewOk: true,
       directoryPickerBackend: 'native',
     })
+    const liveList = { okEnvelope: true, rpcIdMatch: true, status: 200, rootsView: true, resultOk: true, valueKeys: ['primaryRoot', 'roots'] }
+    expect(evaluatePanelBehaviour({ probes: { liveList } }).liveViewOk).toBe(false)
+    for (const bad of [{ rpcIdMatch: false }, { status: 405 }, { rootsView: false }]) {
+      expect(evaluatePanelBehaviour({ liveSessionId: 'live', probes: { liveList: { ...liveList, ...bad } } }).liveViewOk).toBe(false)
+    }
     const acceptedForgery = evaluatePanelBehaviour({
       probes: {
         forgedAuthority: { ...envelope, resultOk: true, code: null, valueKeys: ['primaryRoot', 'roots'] },
@@ -1223,5 +1232,59 @@ describe('Desktop provisioning helper and launch readiness', () => {
     expect(desktopAppArgs({ port: 9222, userDataDir, env: { DSH_CERT_DESKTOP_NO_SANDBOX: 'true' } })).not.toContain('--no-sandbox')
     expect(sandboxDisabledByOptIn({ DSH_CERT_DESKTOP_NO_SANDBOX: '1' })).toBe(true)
     expect(sandboxDisabledByOptIn({})).toBe(false)
+  })
+})
+
+describe('Desktop Desired Mode probe', () => {
+  async function probe(labels: string[], stale = false, disabled = false, rollback = false) {
+    let elapsed = 0
+    let clicks = 0
+    let changes = 0
+    const visible = () => [{}]
+    const button = (name: string) => ({
+      textContent: name, getAttribute: () => null, getClientRects: visible, click: () => { clicks++ },
+    })
+    class Field {
+      value = 'native'
+      isConnected = true
+      getClientRects = visible
+      dispatchEvent() { changes++ }
+    }
+    const field = new Field()
+    const prompt = { textContent: labels[2] + ' Enhanced', getClientRects: visible, querySelector: () => ({ textContent: labels[2], getAttribute: () => null }), querySelectorAll: () => [] }
+    const document = {
+      querySelector: (selector: string) => selector.includes('select') && clicks === 2 && !disabled && elapsed > 1800 ? field : null,
+      querySelectorAll: (selector: string) => {
+        if (selector === '[role="dialog"]') return stale || (changes && elapsed > 3200) ? [prompt] : []
+        if (clicks === 0) return [button(labels[0]!)]
+        return elapsed > 1000 ? [button(labels[1]!)] : []
+      },
+    }
+    const result = await probeRendererEnhancedPrompt({
+      evaluate: (expression: string) => runInNewContext(expression, {
+        document, HTMLSelectElement: Field, Event,
+        performance: { now: () => elapsed },
+        setTimeout: (resolve: () => void, ms: number) => { elapsed += ms; if (rollback && changes && ms === 200) field.value = 'native'; resolve() },
+      }),
+    })
+    return { result, clicks, changes, elapsed }
+  }
+
+  it.each([
+    ['Plugins', 'View Multi-root workspace', 'Restart required'],
+    ['插件', '查看 多根工作区', '需要重启'],
+  ])('waits for a late %s card and prompts exactly once', async (...labels) => {
+    const observed = await probe(labels)
+    expect(observed).toMatchObject({ result: { observed: true, before: 'native', after: 'enhanced' }, clicks: 2, changes: 1 })
+    expect(observed.elapsed).toBeLessThan(5000)
+  })
+
+  it('rejects an old prompt, a disabled field and an unrelated plugin', async () => {
+    const labels = ['Plugins', 'View Multi-root workspace', 'Restart required']
+    expect((await probe(labels, false, false, true)).result.observed).toBe(false)
+    expect((await probe([...labels.slice(0, 2), 'DSH Host restart required'])).result.observed).toBe(false)
+    for (const test of [probe(labels, true), probe(labels, false, true), probe(['Plugins', 'View Multi-root workspace copy'])]) {
+      expect(await test).toMatchObject({ result: { observed: false }, changes: 0 })
+    }
   })
 })

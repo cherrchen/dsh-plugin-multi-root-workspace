@@ -1864,6 +1864,7 @@ export function makePanelProbeExpression(artifactName) {
         code: failure && typeof failure.code === 'string' ? failure.code : null,
         message: failure && typeof failure.message === 'string' ? failure.message : null,
         detailsIsObject: !!(failure && failure.details && typeof failure.details === 'object' && !Array.isArray(failure.details)),
+        rootsView: typeof value?.primaryRoot === 'string' && value.primaryRoot.length > 0 && Array.isArray(value.roots),
         valueKeys: value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value).sort() : null,
       }
     } catch (error) {
@@ -1996,7 +1997,8 @@ export function evaluatePanelBehaviour(observation) {
   const emptyDenied = empty.okEnvelope === true && empty.code === 'invalid-arguments'
   const unknownDenied = unknown.okEnvelope === true
     && (unknown.code === 'session-not-found' || unknown.code === 'session-not-live')
-  const liveOk = live !== null && live !== undefined && live.okEnvelope === true && live.resultOk === true
+  const liveOk = typeof observation?.liveSessionId === 'string' && observation.liveSessionId.length > 0
+    && live?.status === 200 && live.okEnvelope === true && live.rpcIdMatch === true && live.resultOk === true && live.rootsView === true
     && Array.isArray(live.valueKeys) && live.valueKeys.includes('primaryRoot') && live.valueKeys.includes('roots')
   const dialog = observation?.dialog ?? {}
   const noSessionSafe = observation?.dialogOpened === true
@@ -2021,44 +2023,55 @@ export function evaluatePanelBehaviour(observation) {
   }
 }
 
-async function probeRendererEnhancedPrompt(renderer) {
+export async function probeRendererEnhancedPrompt(renderer) {
   if (renderer === undefined || renderer === null || typeof renderer.evaluate !== 'function') {
     return { observed: false, reason: 'Desktop renderer is unavailable for mode prompt probe' }
   }
   const expression = `(async () => {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    // Keep the whole action inside the raw CDP five-second call budget.
+    const deadline = performance.now() + 4200
+    const waitFor = async query => {
+      while (performance.now() < deadline) {
+        const value = query()
+        if (value) return value
+        await sleep(50)
+      }
+    }
     const textOf = el => String(el && (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent) || '').trim()
     const findButton = pattern => Array.from(document.querySelectorAll('button,[role="button"],a'))
-      .find(el => pattern.test(textOf(el)) && el.getClientRects().length > 0 && typeof el.click === 'function')
+      .find(el => pattern.test(textOf(el)) && el.getClientRects().length > 0 && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && typeof el.click === 'function')
     const closePanel = document.querySelector('.mrfw-dialog .mrfw-close')
     if (closePanel && typeof closePanel.click === 'function') closePanel.click()
-    await sleep(250)
-    const plugins = findButton(/^Plugins$/i)
+    const plugins = await waitFor(() => !document.querySelector('.mrfw-dialog') && findButton(/^(?:Plugins|插件|Complementos|Плагины|Plug-ins)$/iu))
     if (!plugins) return { observed: false, reason: 'Plugins settings entry is not visible' }
     plugins.click()
-    await sleep(600)
-    const view = findButton(/View Multi-root workspace/i)
+    const view = await waitFor(() => findButton(/^(?:View Multi-root workspace|查看 多根工作区|Ver Espacio de trabajo multi-raíz|Voir Espace de travail multi-racines|Siehe Multi-Root-Arbeitsbereich|Посмотреть Рабочее пространство с несколькими корнями|Ver Espaço de trabalho multi-raiz|View マルチルートワークスペース)$/iu))
     if (!view) return { observed: false, reason: 'plugin settings card entry is not visible' }
     view.click()
-    await sleep(600)
-    const select = document.querySelector('.mrfw-lifecycleMode select')
+    const select = await waitFor(() => {
+      const field = document.querySelector('.mrfw-lifecycleMode select:enabled')
+      return field && field.getClientRects().length > 0 && field
+    })
     if (!select) return { observed: false, reason: 'Desired Mode selector is not visible' }
+    const restartPrompt = () => Array.from(document.querySelectorAll('[role="dialog"]')).find(dialog => {
+      const heading = textOf(dialog.querySelector('[role="heading"],h1,h2,h3'))
+      return dialog.getClientRects().length > 0 && /Enhanced/iu.test(dialog.textContent || '')
+        && /^(?:Restart required|需要重启|Neustart erforderlich|Reinicio necesario|Redémarrage requis|再起動が必要です|Reinício necessário|Требуется перезапуск)$/iu.test(heading)
+    })
     const before = select.value
-    if (before !== 'enhanced') {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
-      if (typeof setter === 'function') setter.call(select, 'enhanced')
-      else select.value = 'enhanced'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    }
-    await sleep(1200)
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
-    const prompt = dialogs.find(dialog => /Restart required|需要重启|Neustart erforderlich|Reinicio necesario|Redémarrage requis|再起動が必要です|Reinício necessário|Требуется перезапуск/iu.test(dialog.textContent || ''))
-    const observed = prompt !== undefined
+    if (before !== 'native' || restartPrompt()) return { observed: false, reason: 'expected Native with no restart prompt before the change' }
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    if (typeof setter === 'function') setter.call(select, 'enhanced')
+    else select.value = 'enhanced'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    const prompt = await waitFor(restartPrompt)
     if (prompt) {
       const confirm = Array.from(prompt.querySelectorAll('button')).find(button => /Got it|知道了|Verstanden|Entendido|Compris|了解|Entendi|Понятно|Close|关闭|Schließen|Cerrar|Fermer|閉じる|Fechar|Закрыть/iu.test(textOf(button)))
       if (confirm && typeof confirm.click === 'function') confirm.click()
     }
     await sleep(200)
+    const observed = prompt !== undefined && select.isConnected && !select.disabled && select.value === 'enhanced'
     return {
       observed,
       before,
@@ -3621,9 +3634,9 @@ export async function runCase(context = {}) {
     const desktopAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
     const privateStore = isolatedStorePrivate(scratchBase, dshHome)
     const mandatoryFacts = {
-      'identity.origin': panelBehaviour.applicationViewOk || (panelBehaviour.liveViewOk && native.panelObserved),
+      'identity.origin': panelBehaviour.liveViewOk && native.panelObserved,
       'composition.guard': panelBehaviour.bootHasPlugin && panelBehaviour.forgedDenied && panelZeroSideEffect && desktopDenyProof,
-      'authority.live': panelBehaviour.liveViewOk || panelBehaviour.applicationViewOk,
+      'authority.live': panelBehaviour.liveViewOk && panelBehaviour.bootHasPlugin,
       'store.private': privateStore,
       'admission.ordered': panelBehaviour.responseShapeOk && desktopAllowProof && desktopDenyProof,
       'dispatch.bound': panelBehaviour.forgedDenied && panelBehaviour.unknownDenied && panelBehaviour.emptyDenied && panelZeroSideEffect,
