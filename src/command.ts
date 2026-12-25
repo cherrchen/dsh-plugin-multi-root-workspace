@@ -370,7 +370,7 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
         if (installedAuthority(ctx)) {
           const session = invocation.agent.session
           if (ctx.get('sessions')?.get(session.id) !== session) throw new RootValidationError('session-not-found', 'the command session is stale')
-          const view = await rootsViewOf(ctx, registry, primaryRoot, { endpoint: 'list', sessionId: session.id })
+          const view = await rootsViewOf(ctx, registry, primaryRoot, { endpoint: 'list', sessionId: session.id }, invocation.signal)
           return { kind: 'success', text: renderReport(view.primaryRoot, view.roots.map(row => ({
             ...row, id: row.id as RootStatus['id'],
           })), view.unavailable, view.limit, policy.mode, false) }
@@ -815,7 +815,7 @@ async function primaryNameOf(ctx: Context, primaryRoot: string, request: PanelCa
  * command uses, so "the list the operator sees" is always the list the scope
  * currently enforces.
  */
-async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoot: string, request: PanelCall, detectWorktree = request.endpoint === 'list'): Promise<RootsView> {
+async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoot: string, request: PanelCall, signal?: AbortSignal, detectWorktree = request.endpoint === 'list'): Promise<RootsView> {
   const managed = installedAuthority(ctx)
   const origin = managed ? rootOriginOf(ctx, request.sessionId) : undefined
   if (origin && !origin.ok) throw new RootValidationError('session-not-found', 'the management session is stale')
@@ -831,7 +831,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoo
   const worktreeInfo = await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
   if (origin?.ok) {
     const result = await readInstalledRoots(ctx, origin.value, {
-      signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
     }, 'management')
     if (!result.ok || result.value.key.primarySpelling !== primaryRoot) {
       throw new RootValidationError('storage-unavailable', 'the management projection is unavailable')
@@ -936,12 +936,12 @@ export function remoteTargetOf(
  * deleted. The answer carries the refreshed roots view, so the panel never
  * needs a second round trip after a cleanup.
  */
-async function cleanupWorktreeRoots(ctx: Context, sessionId: string, rootIds: readonly string[]): Promise<WorktreeCleanupView> {
+async function cleanupWorktreeRoots(ctx: Context, sessionId: string, rootIds: readonly string[], signal?: AbortSignal): Promise<WorktreeCleanupView> {
   const worktrees = ctx.get('multiRootWorktrees')
   if (worktrees === undefined) throw new WorktreeError('worktree/not-available', 'worktree root suggestions are not mounted in this composition')
   const result = await worktrees.cleanup(sessionId, rootIds)
   const primaryRoot = resolvePanelPrimaryRoot(ctx, sessionId)
-  const roots = await rootsViewOf(ctx, ctx.multiRootRegistry, primaryRoot, { endpoint: 'list', sessionId }, false)
+  const roots = await rootsViewOf(ctx, ctx.multiRootRegistry, primaryRoot, { endpoint: 'list', sessionId }, signal, false)
   return { removed: result.removed, skipped: result.skipped, roots }
 }
 
@@ -1154,7 +1154,7 @@ async function dispatchPanelRequest(
         case 'worktreePromptReset':
           return { ok: true, value: await worktrees.reset(call.sessionId) }
         case 'worktreeRootsCleanup':
-          return { ok: true, value: await cleanupWorktreeRoots(ctx, call.sessionId, call.rootIds ?? []) }
+          return { ok: true, value: await cleanupWorktreeRoots(ctx, call.sessionId, call.rootIds ?? [], signal) }
       }
     }
     if ((SKILLS_ENDPOINTS as readonly string[]).includes(endpoint)) {
@@ -1412,7 +1412,7 @@ async function dispatchPanelRequest(
     const primaryRoot = resolvePanelPrimaryRoot(ctx, request.sessionId)
     switch (request.endpoint) {
       case 'list':
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       case 'add': {
         if (request.path === undefined || request.path === '') {
           throw new RootValidationError('missing', 'a directory path is required')
@@ -1422,29 +1422,29 @@ async function dispatchPanelRequest(
           ...(request.alias === undefined ? {} : { alias: request.alias }),
           ...(request.access === undefined ? {} : { access: request.access }),
         })
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       }
       case 'setSkillsEnabled':
         if (request.skillsEnabled === undefined) throw new RootValidationError('invalid-ref', 'skillsEnabled is required')
         await registry.setSkillsEnabled(primaryRoot, requireEntry(request), request.skillsEnabled)
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       case 'setAliasId':
         if (request.aliasId === undefined) throw new RootValidationError('invalid-alias-id', 'aliasId is required')
         await registry.setAliasId(primaryRoot, requireEntry(request), request.aliasId)
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       case 'setAccess': {
         if (request.access === undefined) {
           throw new RootValidationError('invalid-ref', 'an access level is required')
         }
         await registry.setAccess(primaryRoot, requireEntry(request), request.access)
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       }
       case 'remove':
         await registry.removeAt(primaryRoot, requireEntry(request))
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       case 'alias':
         await registry.setAlias(primaryRoot, requireEntry(request), request.alias)
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       case 'move':
         await registry.move(
           primaryRoot,
@@ -1453,7 +1453,7 @@ async function dispatchPanelRequest(
             ? entryRefOf(request.beforeEntry)
             : request.beforeId === undefined ? undefined : { kind: 'id', id: request.beforeId },
         )
-        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request) }
+        return { ok: true, value: await rootsViewOf(ctx, registry, primaryRoot, request, signal) }
       case 'reveal': {
         const ref = requireEntry(request)
         // The reference is resolved against the re-checked list, so revealing a

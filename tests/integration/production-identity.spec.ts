@@ -10,7 +10,7 @@ import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-case
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
 import { createRootAuthorityFacade, readInstalledRoots, rootRootsView } from '../../src/production/root-gate.ts'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -301,6 +301,19 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       expect(answer).toMatchObject({ kind: 'success', text: expect.stringContaining(additional) })
       expect(answer).toMatchObject({ text: expect.stringContaining(': 0 of 1.') })
       const panel = panels.get(PANEL_CHANNEL)!
+      const cancelled = AbortSignal.abort()
+      const bind = vi.spyOn(host!.facade, 'bindOrigin')
+      try {
+        expect(await panel('list', { sessionId: id }, cancelled)).toMatchObject({
+          ok: false, error: { code: 'storage-unavailable' },
+        })
+        expect(await definitions.get('workspace-folders')!.handler({
+          commandId: 'list', agent: { session }, rawInput: 'list', attachments: [], signal: cancelled,
+        } as never)).toMatchObject({ kind: 'error' })
+        expect(await readInstalledRoots(first.ctx, ref, { ...budget, deadlineMonoMs: performance.now() }, 'refresh'))
+          .toMatchObject({ ok: false, error: { code: 'timeout' } })
+        expect(bind).not.toHaveBeenCalled()
+      } finally { bind.mockRestore() }
       const response = await panel('list', { sessionId: id }, signal)
       expect(response).toMatchObject({ ok: true, value: { count: 1, roots: [{ path: additional, access: 'read-write', effectiveAccess: 'unavailable' }] } })
       expect(response).not.toHaveProperty('value.version')
@@ -340,6 +353,50 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       const peer = installedAuthority(concurrent.ctx)?.host
       expect(peer?.role, concurrent.registry.unavailable).toBe('follower')
       expect(peer?.generation).toBe(owner?.generation)
+      const session = prepareTestSession(concurrent.ctx.sessions, id, { meta: { cwd: dir } })
+      const leave = concurrent.ctx.sessions.enter(session)
+      concurrent.ctx.sessions.announce(session)
+      const ref = must(rootOriginOf(concurrent.ctx, id))
+      const control = peer!.facade
+      const management = control.management.bind(control)
+      const read = vi.spyOn(control, 'management')
+      try {
+        const stopAfterBind = new AbortController()
+        const bind = control.bindOrigin.bind(control)
+        const binding = vi.spyOn(control, 'bindOrigin').mockImplementationOnce(async (origin, input) => {
+          const result = await bind(origin, input)
+          expect(result.ok).toBe(true)
+          stopAfterBind.abort()
+          return result
+        })
+        try {
+          expect(await readInstalledRoots(concurrent.ctx, ref, { ...budget, signal: stopAfterBind.signal }, 'management'))
+            .toMatchObject({ ok: false, error: { code: 'cancelled' } })
+          expect(read).not.toHaveBeenCalled()
+        } finally { binding.mockRestore() }
+        const cancellation = new AbortController()
+        read.mockImplementationOnce(async (origin, input) => {
+          const result = await management(origin, input)
+          expect(result.ok).toBe(true)
+          cancellation.abort()
+          return result
+        })
+        expect(await readInstalledRoots(concurrent.ctx, ref, { ...budget, signal: cancellation.signal }, 'management'))
+          .toMatchObject({ ok: false, error: { code: 'cancelled' } })
+        expect(must(await readInstalledRoots(concurrent.ctx, ref, budget, 'management')).rows).toHaveLength(1)
+        read.mockImplementationOnce(async (origin, input) => {
+          const result = await management(origin, input)
+          expect(result.ok).toBe(true)
+          await control.disconnect()
+          return result
+        })
+        expect(await readInstalledRoots(concurrent.ctx, ref, budget, 'management'))
+          .toMatchObject({ ok: false, error: { code: 'authority-changed' } })
+        expect(peer!.connected).toBe(false)
+      } finally {
+        read.mockRestore()
+        leave()
+      }
     } finally { await concurrent.dispose() }
     expect(owner?.connected).toBe(true)
   } finally { await cold.dispose() }

@@ -375,18 +375,35 @@ export async function readInstalledRoots(
   const startup = installedAuthority(root)
   const host = startup?.host
   if (!host || startup.identity !== productionIdentity(root)) return fail('authority-unavailable', 'managed HostRun unavailable')
+  const identity = startup.identity
+  const currentHost = (): Result<true> => {
+    const remaining = checkBudget(budget)
+    if (!remaining.ok) return remaining
+    if (startup.retired || startup.host !== host || startup.identity !== identity ||
+      productionIdentity(root) !== identity || host.profile.run !== identity.hostRun ||
+      host.generation !== identity.generation || !host.connected) {
+      return fail('authority-changed', 'the managed HostRun is no longer connected to the original Authority')
+    }
+    return ok(true)
+  }
   const live = resolveRootLiveSession(root, ref)
   if (!live.ok) return live
+  const initial = currentHost()
+  if (!initial.ok) return initial
   const origin = managedSessionOrigin(root, live.value)
   const bound = await host.facade.bindOrigin(origin, budget)
   if (!bound.ok) return bound
   const current = recheckLiveSession(root, live.value)
   if (!current.ok) return current
+  const beforeRead = currentHost()
+  if (!beforeRead.ok) return beforeRead
   const result = await host.facade[method](origin, budget)
   if (!result.ok) return result
   const final = recheckLiveSession(root, live.value)
   if (!final.ok) return final
-  if (startup.host !== host || result.value.key.store !== origin.key.store ||
+  const beforePublish = currentHost()
+  if (!beforePublish.ok) return beforePublish
+  if (result.value.key.store !== origin.key.store ||
     result.value.key.primarySpelling !== origin.key.primarySpelling || result.value.version.gen !== host.generation ||
     result.value.version.hostRun !== origin.hostRun) return fail('authority-changed', 'the managed view belongs to a different origin')
   return result
