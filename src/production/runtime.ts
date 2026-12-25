@@ -9,6 +9,7 @@
  * wiring only, never a second authority or grant.
  */
 
+import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -166,7 +167,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const settingsState = () => settings
   const managedResult = createManagedHost({
     profile: identity.profile,
-    hostKind: 'web',
+    hostKind: installedAuthority(root)?.launch.hostKind ?? 'web',
     bridge: { settingsState },
     desired: {
       get mode() { return settings.desiredMode },
@@ -285,6 +286,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
         if (entry?.runtime === runtime) runtimes.delete(root)
         retireProductionIdentity(root, identity)
         controller.abort()
+        await disposeInstalledAuthority(root)
         for (const unsubscribe of unsubscribers.splice(0).reverse()) {
           try { unsubscribe() } catch { /* fixed cleanup */ }
         }
@@ -311,6 +313,10 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
 /** Return the one cached ProductionRuntime for this application Context. */
 export async function getProductionRuntime(ctx: Context): Promise<Result<ProductionRuntime>> {
   const root = productionRootContext(ctx)
+  const startup = installedAuthority(root)
+  if (startup && (!startup.host || startup.identity !== productionIdentity(root))) {
+    return fail('authority-unavailable', 'supervised authority is not attached')
+  }
   const existing = runtimes.get(root)
   if (existing !== undefined) return await existing.promise
   let identity: ProductionIdentity
@@ -329,6 +335,7 @@ export async function getProductionRuntime(ctx: Context): Promise<Result<Product
     else {
       retireProductionIdentity(root, identity)
       runtimes.delete(root)
+      await disposeInstalledAuthority(root)
     }
   }
   return result
@@ -339,7 +346,7 @@ export async function disposeProductionRuntime(ctx: Context): Promise<void> {
   const root = productionRootContext(ctx)
   const pending = runtimes.get(root)
   runtimes.delete(root)
-  if (pending === undefined) return
+  if (pending === undefined) { await disposeInstalledAuthority(root); return }
   retireProductionIdentity(root, pending.identity)
   try {
     const result = await pending.promise

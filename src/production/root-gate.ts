@@ -17,6 +17,7 @@
  *   (call id, snapshot hash, rights, deny), never a second grant source.
  */
 
+import { installedAuthority } from './installed-authority.ts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -46,6 +47,7 @@ import {
   type Hash,
   type Id,
   type Invocation,
+  type Origin,
   type OriginRef,
   type Relative,
   type Result,
@@ -171,7 +173,17 @@ function sessionsOf(ctx: Context): RootSessionStore | undefined {
   if (sessions && !observedRoots.has(ctx)) {
     // A detached Session object can itself be entered again on newer hosts.
     const on = ctx.on as unknown as (event: string, fn: (session: Session) => void, options: { global: boolean }) => unknown
-    on.call(ctx, 'session/disposed', session => { sessionEpochs.delete(session) }, { global: true })
+    on.call(ctx, 'session/disposed', session => {
+      const epoch = sessionEpochs.get(session)
+      sessionEpochs.delete(session)
+      const host = installedAuthority(ctx)?.host
+      if (host && epoch) {
+        const ref = { session: session.id as unknown as Id, epoch, hostRun: host.profile.run }
+        void host.facade.unbindOrigin(ref, {
+          signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
+        }).catch(() => host.facade.disconnect())
+      }
+    }, { global: true })
     observedRoots.add(ctx)
   }
   return sessions
@@ -335,6 +347,44 @@ function recheckLiveSession(root: Context, previous: RootLiveSession): Result<Ro
 
 function rootWorkspaceKey(ctx: Context, sessionCwd: string): WorkspaceKey {
   return { store: productionIdentity(ctx).store, primarySpelling: sessionCwd }
+}
+
+function managedSessionOrigin(ctx: Context, live: RootLiveSession): Origin {
+  return {
+    ...live.origin,
+    key: rootWorkspaceKey(ctx, live.sessionCwd),
+    agent: live.origin.session,
+    cwd: live.effectiveCwd,
+    policy: sha256Hex(canonicalJson({
+      mode: live.policy.mode, workspaceRoot: live.policy.workspaceRoot,
+      additionalWritableRoots: live.policy.additionalWritableRoots ?? [],
+    })),
+  }
+}
+
+/** Resolve and bind one real Host Session. The caller supplies no workspace or policy. */
+export async function readInstalledRoots(
+  ctx: Context, ref: OriginRef, budget: Budget, method: 'list' | 'refresh',
+): Promise<Result<View>> {
+  const root = productionRootContext(ctx)
+  const startup = installedAuthority(root)
+  const host = startup?.host
+  if (!host || startup.identity !== productionIdentity(root)) return fail('authority-unavailable', 'managed HostRun unavailable')
+  const live = resolveRootLiveSession(root, ref)
+  if (!live.ok) return live
+  const origin = managedSessionOrigin(root, live.value)
+  const bound = await host.facade.bindOrigin(origin, budget)
+  if (!bound.ok) return bound
+  const current = recheckLiveSession(root, live.value)
+  if (!current.ok) return current
+  const result = await host.facade[method](origin, budget)
+  if (!result.ok) return result
+  const final = recheckLiveSession(root, live.value)
+  if (!final.ok) return final
+  if (startup.host !== host || result.value.key.store !== origin.key.store ||
+    result.value.key.primarySpelling !== origin.key.primarySpelling || result.value.version.gen !== host.generation ||
+    result.value.version.hostRun !== origin.hostRun) return fail('authority-changed', 'the managed view belongs to a different origin')
+  return result
 }
 
 function revisionU64(revision: number): U64 {
@@ -812,6 +862,18 @@ function authorityRegistry(ctx: Context): MultiRootRegistry | undefined {
  */
 export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
   const root = productionRootContext(ctx)
+  const managed = installedAuthority(root)
+  if (managed?.host && managed.identity === productionIdentity(root)) {
+    const { facade } = managed.host
+    return {
+      ...facade,
+      get generation() { return facade.generation },
+      list: (origin, budget) => readInstalledRoots(root, origin, budget, 'list'),
+      refresh: (origin, budget) => readInstalledRoots(root, origin, budget, 'refresh'),
+      resolveScope: () => fail('authority-unavailable', 'managed execution requires a verified scope projection'),
+    }
+  }
+  if (managed) throw new Error('supervised authority unavailable')
   const admissionScopes = new WeakMap<Admission, { readonly invocation: Invocation; readonly live: RootLiveSession; readonly feature: FeatureScope; readonly scope: FilesystemScope; readonly statuses: readonly RootStatus[]; readonly revision: number }>()
   const unavailable = (method: string) => fail('authority-unavailable', `the root compatibility authority does not implement ${method}`)
   const identity = productionIdentity(root)

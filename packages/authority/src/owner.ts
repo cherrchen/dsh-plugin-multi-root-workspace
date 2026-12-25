@@ -184,11 +184,13 @@ export const MAX_COMMITTED_PLANS = 4096
 
 /** Options for {@link createAuthorityOwner}. */
 export type AuthorityOwnerOptions = {
+  /** Launcher-resolved locator for a persistent Profile. */
+  readonly locator?: Hash
   profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
   profile: Profile
   leaseProvider: AuthorityLease
-  openStore: (resolveProof: (proof: Opaque) => PlanExecution | undefined) => Promise<Result<AuthorityStore>>
+  openStore: (resolveProof: (proof: Opaque) => PlanExecution | undefined, lease: Lease) => Promise<Result<AuthorityStore>>
   proofs: LocalReferenceTableType<PlanExecution>
   transport: AuthorityTransport
   physical: PhysicalIdentity
@@ -545,7 +547,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const bound = store.identity.binding(o.profile.id)
     if (!bound.ok) return bound
     const binding = bound.value
-    if (!binding || binding.phase !== 'active' || binding.epoch !== o.profile.bindingEpoch ||
+    if (!binding || (options.locator !== undefined && binding.locator !== options.locator) ||
+      binding.phase !== 'active' || binding.epoch !== o.profile.bindingEpoch ||
       binding.store !== o.profile.store || binding.anchor !== o.profile.anchor) {
       return fail('binding-stale', 'the Profile no longer owns this active Index binding')
     }
@@ -2683,7 +2686,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (lease.store !== profile.store) return fail('store-mismatch', 'the acquired lease belongs to another Store')
       let opened: Result<AuthorityStore>
       try {
-        opened = await options.openStore(proof => options.proofs.resolve(proof))
+        opened = await options.openStore(proof => options.proofs.resolve(proof), lease)
       } catch (error) {
         return fail('store-unavailable', 'opening the Store failed: ' + messageOf(error))
       }
@@ -2692,6 +2695,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (store.store !== profile.store) return fail('store-mismatch', 'the opened Store does not match the Profile Store')
       const binding = activeBinding(store)
       if (!binding.ok) return binding
+      const prior = store.info(lease)
+      if (!prior.ok) return prior
+      if (prior.value.bindingEpoch !== profile.bindingEpoch) return fail('binding-stale', 'Store epoch changed before recovery')
       const recovered = await store.recover(lease, b)
       if (!recovered.ok) return recovered
       const gen = recovered.value.gen

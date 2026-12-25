@@ -886,7 +886,7 @@ async function apiCall(base, cookie, endpoint, args) {
   let body
   try { body = await response.json() } catch { body = undefined }
   const result = body?.result
-  if (response.status !== 200 || result?.ok !== true) {
+  if (response.status !== 200 || body?.type !== 'server-response' || body.rpcId !== rpcId || result?.ok !== true) {
     throw new Error(`${endpoint} failed: HTTP ${response.status} ${JSON.stringify(result?.error ?? result ?? null).slice(0, 400)}`)
   }
   return result.value
@@ -1295,6 +1295,48 @@ async function handleHost001(state) {
     'the panel shows a no-session note and no root list when no session is active',
     'no-session note; rootList absent', JSON.stringify({ noSessionSafe: obs.noSessionSafe, noSessionDialogOpened: obs.noSessionDialogOpened, noSessionRootListAbsent: obs.noSessionRootListAbsent }),
     obs.noSessionSafe && obs.noSessionDialogOpened)
+  const sessionId = obs.liveSessionId
+  const extra = makeProbeFile(context, 'shared-list-root')
+  const added = await panelCall(obs.base, obs.cookie, 'add', { sessionId, path: extra.dir, access: 'read-only' })
+  const listed = await panelCall(obs.base, obs.cookie, 'list', { sessionId })
+  const installed = await ensureInstalledApi(state)
+  if (!installed.ok) return { blockedReason: 'installed RootsView parser unavailable' }
+  const parsed = reply => reply.status === 200 && reply.body?.type === 'server-response' &&
+    reply.body.rpcId === reply.rpcId && reply.result?.ok === true &&
+    installed.index.parseRootsView(reply.result.value).ok
+  const view = parsed(listed) ? listed.result.value : undefined
+  const row = view?.roots?.[0]
+  for (const key of ['primaryRoot', 'storePath', 'effectiveCwd', 'sessionId']) {
+    const before = sideEffectSnapshot(context, obs.workspace, [extra.dir])
+    const denied = await panelCall(obs.base, obs.cookie, 'list', {
+      sessionId, [key]: key === 'sessionId' ? '' : extra.dir,
+    })
+    const after = sideEffectSnapshot(context, obs.workspace, [extra.dir])
+    const current = await panelCall(obs.base, obs.cookie, 'list', { sessionId })
+    const stable = before === after && parsed(current) && JSON.stringify(current.result.value.roots) === JSON.stringify(view?.roots)
+    const code = denied.result?.error?.code
+    checkResult(checks, 'registered-root-denial-' + key, 'deny',
+      'a rejected list cannot disclose or change an existing root', 'invalid-arguments',
+      JSON.stringify({ code, stable, populated: !!row?.id }), !!row?.id && stable && frozenListDenial(denied) &&
+        code === 'invalid-arguments' && !JSON.stringify(denied.body).includes(row.id),
+      { denialCode: code, zeroSideEffect: stable })
+  }
+  const command = await apiCall(obs.base, obs.cookie, 'commands/execute', {
+    agentId: sessionId, line: '/workspace-folders list', submittedAttachments: [],
+  })
+  const lines = command?.result?.text?.split('\n') ?? []
+  const expected = row && `  1 ${row.path} (${row.access})${row.aliasId ? ` Skills: ${row.skillsEnabled ? 'on' : 'off'} /${row.aliasId}:` : ''}`
+  const facts = {
+    added: parsed(added),
+    primary: view?.primaryRoot === obs.canonicalWorkspace && lines[0] ===
+      `Workspace root (primary; access follows the current sandbox mode): ${view.primaryRoot}`,
+    row: view?.roots?.length === 1 && row?.path === extra.dir && row.ordinal === 1 &&
+      row.state === 'available' && row.access === 'read-only' && !!row.id && row.id === added.result?.value?.roots?.[0]?.id,
+    command: command?.result?.kind === 'success' && lines[1] === expected && lines.filter(line => /^  [0-9]+ /u.test(line)).length === 1,
+  }
+  checkResult(checks, 'live-command-panel-list', 'allow',
+    'the live command and panel agree on primary, ordinal, path, access and Skills for an added root',
+    'same primary and one read-only root', JSON.stringify(facts), Object.values(facts).every(Boolean))
 }
 
 function handleHost010(state) {

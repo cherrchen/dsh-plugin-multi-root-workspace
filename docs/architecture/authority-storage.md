@@ -15,7 +15,7 @@ date: 2026-12-16
 
 边界：
 
-- 本页记录已经实现且被真实 SQLite、内核 `flock`、Unix 域套接字及 Darwin/Linux/Windows 平台原生测试验证的结构；尚未接入现有生产入口。`src/` 现有运行时、根包发布 `exports`、DSH 兼容范围与默认关闭状态保持不变，直到 S6-3–S6-5 各自实现并验收。
+- 本页记录已经实现且被真实 SQLite、内核 `flock`、Unix 域套接字及 Darwin/Linux/Windows 平台原生测试验证的结构；受控分支的接入范围见[生产装配](distribution-production-wiring.md)。普通安装仍走原入口。
 - 实现遵循 ADR-0061（单写者代际 fencing）、ADR-0068（撤销）、ADR-0069（物理身份）、ADR-0071（迁移与回滚）、ADR-0081（准入式撤销，无逐步骤准入、单槽执行锁或等待全部已准入 I/O）与 ADR-0082（路径授权）；不修改冻结目标或历史 ADR 正文。
 - 本层不实现 DSH 执行入口、文件效果适配、PTY/进程围栏、Host 生命周期装配、远端业务或发布制品；这些义务保持未到期 `NOT_RUN`，见[阶段报告](../reports/2026-12-16-stage-6-authority-storage-acceptance.md)。
 - 内存端口与共享逻辑合同测试只证明判定与顺序，不构成 Authority、IPC 或平台运行证据；本页不产生 `SUPPORTED`、平台认证或 `certification: false` 以外的结论。
@@ -36,13 +36,17 @@ date: 2026-12-16
 | Authority 内部模块 | [`queue.ts`](../../packages/authority/src/queue.ts)、[`protocol.ts`](../../packages/authority/src/protocol.ts)、[`plans.ts`](../../packages/authority/src/plans.ts)、[`references.ts`](../../packages/authority/src/references.ts)、[`restore.ts`](../../packages/authority/src/restore.ts)、[`admission.ts`](../../packages/authority/src/admission.ts) | Store 顺序器与多键预留、线上请求/应答严格校验与预算收窄、计划规范文档与选择边界摘要、每连接引用/交互/token 绑定、从提交重建 grant/availability 代次与 restore 范围、Host 登记/退役/风险域/barrier 与准入判定 |
 | Authority Follower | [`packages/authority/src/follower.ts`](../../packages/authority/src/follower.ts) | `createAuthorityFollower`：不打开数据库，经认证 IPC 使用同一 Façade；惰性绑定 Origin、翻译本地候选/编辑/选择引用、转发交互与确认 token、断连围栏、重连与旧代拒绝、不自动重放 |
 | 旧 JSON、迁移与 Profile | [`legacy-json.ts`](../../packages/authority/src/legacy-json.ts)、[`migration.ts`](../../packages/authority/src/migration.ts)、[`profile.ts`](../../packages/authority/src/profile.ts) | 旧本地/远端文档严格只读解码与隔离；`migration` 状态机、旧写者隔离证据、导入/封存、墓碑、冲突与高水位；四维回滚兼容判定与防迁移导出；Identity Index 上 Profile Copy、Rename/Rebind 与连续性证明 |
-| 组合根 | [`packages/distribution/src/bootstrap.ts`](../../packages/distribution/src/bootstrap.ts) | `startAuthorityHost`：准备受保护布局、建立 Lease/物理身份/传输，先尝试 Owner；租约被占用时仅以 Follower 身份附加，绝不打开数据库；导出 `authorityStorePaths`、`createAuthorityReferences` |
+| 组合根 | [`packages/distribution/src/bootstrap.ts`](../../packages/distribution/src/bootstrap.ts) | `startAuthorityHost`：核验既有受保护布局、建立 Lease/物理身份/传输，先尝试 Owner；租约被占用时仅以 Follower 身份附加，绝不打开数据库；导出 `authorityStorePaths`、`createAuthorityReferences` |
 
 ## 数据流与生命周期
 
 同一连接的 Session 在同一 epoch 内不得更换 WorkspaceKey。换代后保留旧 epoch 墓碑，解绑只撤销该来源的计划。Owner 在异步重验返回后检查绑定、预算与计划，避免失效请求发布视图、签发批准或写入 Store。已经准入的操作仍遵循原撤权时点。见[会话与工作区隔离回归](../../tests/integration/authority-workspace.spec.ts)。
 
-**启动与选主。** `startAuthorityHost` 先调用 `prepareProtectedStore` 建立或验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 打开 SQLite → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 不接触 SQLite 文件。
+**受控安装。** [安装计划](../../packages/distribution/src/internal/profile-authority.ts)分别计算平台与 Profile 目录原拼写的 locator、目录物理锚，随机分配 Profile、Store、操作和运行标识。安装器须持久化计划，核实旧域归属后调用[建库入口](../../packages/distribution/src/internal/provision.ts)。先预留 Index 行，退出索引事务，再取 Store 租约。只允许与预留完全一致的初始操作建库。高水位建立后比较预留行并发布 active，保留操作摘要用于首个答复丢失时的重试。已有协调目录中的空 Index 拒绝初始化。
+
+**旧域。** [只读源](../../src/production/legacy-source.ts)逐次调用安装侧核验，要求同一介质、旧锁、非空显式认领和摘要。POSIX 旧锁不截断文件，拒绝符号链接与多链接。迁移先导入，再发布绑定。未 sealed 时禁止使用附加授权。安装者须持续排除旧写入方，持锁本身不能证明未来启动已受控。
+
+**启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 
 **同一业务入口。** `AuthorityControlFacade` 扩展 `AuthorityFacade`，Owner 自用连接与 Follower 连接使用同一组 `refresh/bindOrigin/admit/propose/bindInteraction/approve/submit/cancel/receipt/register/retire/barrier/blocked/resume/bindCandidate/bindEdit/bindSelection` 方法。Application 的根管理用例不知道本地/远端角色差异；角色只决定请求经进程内连接还是认证 IPC 到达 Owner。Follower 在本地请求校验和编码成功后才推进发送序号。`list`、`refresh` 和 `receipt` 复用连接上的 Origin 时核对完整绑定，同一引用的工作区、Agent、cwd 或策略不一致时返回 `session-stale`，由 Host 显式重新绑定。
 
@@ -71,7 +75,7 @@ date: 2026-12-16
 
 ## 兼容性与限制
 
-- **生产入口未替换。** 本页所有入口位于私有包，根包 `exports`、`main/types`、DSH 兼容矩阵与现有 `src/` 运行时未变；S6-2 不构成生产启用或发布。
+- **生产入口未替换。** 受控接入仍限私有组合，根包 `exports`、`main/types`、DSH 兼容矩阵保持不变；S6-2 不构成生产启用或发布。
 - **平台范围。** Linux 仅尝试 ext4。在同一 mount namespace 以 mount ID 定位设备，核对受信 udev 唯一 UUID、块设备与原路径的完整 export handle。mount ID 不进入持久摘要。缺少这些证据时拒绝。Windows x64 的受保护布局限固定 NTFS 卷。[windows.ts](../../packages/adapters/src/platform/windows.ts) 以当前 SID 的受保护 DACL 创建目录和文件，固定父目录句柄并核验 reparse、链接数及 FileIdInfo。Lease 独占打开已有文件，SQLite 只使用预建介质并检查 sidecar。[NTFS 物理锚](../../packages/adapters/src/platform/ntfs.ts) 要求卷 GUID、完整 FileIdInfo 和可读 USN 日志。仅在日志代际与目标 USN 同时匹配时通过，否则保留不确定状态或拒绝。
 - **严格 peer。** 本地 Seatbelt 允许显式测试模式。专用 CI 要求严格同用户认证，按实际运行平台分别取证。
 - **管理操作。** Owner 从受控来源重建迁移封存计划。[Profile 计划](../../packages/authority/src/profile-plan.ts)只接受 Owner 本地管理端解析的选择。复制的确认消费和回执在目标 Store，改名与重绑在原 Store。Identity Index 单独按阶段发布，跨库没有原子提交。预留摘要绑定目标及确认，发布前比较预留行。中断后从接收库核对回执。提交前中断须匹配原预留和退出证明、确认没有提交及回执，以新请求重新确认，禁止自动恢复旧 locator。Fork 的预留重试还要求源版本、选择、目标空库、原操作者和状态摘要一致，目标库重启后使用新批准置换预留。旧 Owner 在请求与排队执行时核对 active 绑定。离线[反迁移](../../packages/authority/src/rollback.ts)要求单独的计划与确认，Store 检查运行已退役、迁移已封存，在写入 commit 后同事务落决策、消费和回执。Host UI、生产切换、remote-bind 和 SSH 执行未接线。

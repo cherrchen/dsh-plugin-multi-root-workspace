@@ -5,7 +5,7 @@
  */
 
 import { NODE_SOURCE_ARGS } from './support/node-ts.ts'
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,6 +56,26 @@ afterEach(async () => {
 })
 
 describe('RegistryAuthorityLease', () => {
+  it.skipIf(process.platform === 'win32')('does not truncate the lease on acquisition or contention', async () => {
+    writeFileSync(leasePath, 'sentinel')
+    const held = await RegistryAuthorityLease.acquire(leasePath)
+    try {
+      await expect(RegistryAuthorityLease.acquire(leasePath)).rejects.toBeInstanceOf(RegistryLeaseContendedError)
+      expect(readFileSync(leasePath, 'utf8')).toBe('sentinel')
+    } finally {
+      await held.release()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32').each(['symbolic', 'hard'])('rejects a %s link without writing its target', async kind => {
+    const target = join(storeRoot, 'other')
+    writeFileSync(target, 'sentinel')
+    if (kind === 'hard') linkSync(target, leasePath)
+    else symlinkSync(target, leasePath)
+    await expect(RegistryAuthorityLease.acquire(leasePath)).rejects.toThrow()
+    expect(readFileSync(target, 'utf8')).toBe('sentinel')
+  })
+
   it('uses one Windows semaphore name for physical and aliased store directories', () => {
     const alias = join(fixture.base, 'storage-alias')
     symlinkSync(storeRoot, alias, process.platform === 'win32' ? 'junction' : 'dir')

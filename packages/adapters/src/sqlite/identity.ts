@@ -839,10 +839,11 @@ export class SqliteIdentityIndex implements IdentityIndex {
     return decodeBindingRow(record)
   }
 
-  private selectBinding(db: DatabaseSync, profile: string): Result<IdentityBinding | null> {
+  private selectBinding(db: DatabaseSync, key: string | Uint8Array): Result<IdentityBinding | null> {
     let row: unknown
     try {
-      row = db.prepare('SELECT profile, locator, anchor, store, epoch, phase, source_store, operation FROM binding WHERE profile = ?').get(profile)
+      const column = typeof key === 'string' ? 'profile' : 'locator'
+      row = db.prepare(`SELECT profile, locator, anchor, store, epoch, phase, source_store, operation FROM binding WHERE ${column} = ?`).get(key)
     } catch (error) {
       if (isSqliteCorruption(error)) return this.failCorrupt(`identity index read failed: ${sqliteErrorText(error)}`)
       return fail('store-failed', `identity index read failed: ${sqliteErrorText(error)}`)
@@ -896,6 +897,15 @@ export class SqliteIdentityIndex implements IdentityIndex {
     if (!dbResult.ok) return dbResult
     if (!isShortIdentifier(profile)) return fail('identity-invalid', 'profile must be a non-empty lossless identifier')
     return this.selectBinding(dbResult.value, profile)
+  }
+
+  /** Resolve the trusted lexical locator without inferring a Store from the directory. */
+  bindingForLocator(locator: IdentityBinding['locator']): Result<IdentityBinding | null> {
+    const db = this.guard()
+    if (!db.ok) return db
+    const encoded = encodeDigest(locator)
+    if (!encoded.ok) return fail('identity-invalid', 'invalid Profile locator')
+    return this.selectBinding(db.value, encoded.value)
   }
 
   /** List every binding pointing at one Store, ordered by profile. */

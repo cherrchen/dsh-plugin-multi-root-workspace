@@ -109,6 +109,8 @@ export type AttachPeer = {
  * `health` from the attach arguments.
  */
 export type NativeTransportConfig = {
+  /** Shared Profile identity digest for the term key, independent of Host health. */
+  readonly profileBinding?: Hash
   /** Store locator this transport serves or attaches to. */
   readonly store: StoreId
   /** Private directory that holds the derived Unix socket endpoint. */
@@ -150,6 +152,7 @@ type InstallKeySource =
   | { readonly kind: 'path'; readonly path: string }
 
 type ResolvedConfig = {
+  readonly profileBinding: Hash | null
   readonly store: StoreId
   readonly endpointDirectory: string
   readonly installKey: InstallKeySource
@@ -283,6 +286,7 @@ function resolveConfig(config: NativeTransportConfig): ResolvedConfig {
     generation: config.generation,
     bindingEpoch: config.bindingEpoch,
     hostRun: config.hostRun,
+    profileBinding: optionalHash(config.profileBinding, 'profileBinding'),
     artifact: optionalHash(config.artifact, 'artifact'),
     activation: optionalU64(config.activation, 'activation'),
     install: optionalHash(config.install, 'install'),
@@ -714,7 +718,7 @@ class NativeTransport implements AuthorityTransport {
       socket.destroy()
       return
     }
-    const termKey = deriveTermKey(installKey, config.store, gen)
+    const termKey = deriveTermKey(installKey, config.store, gen, config.profileBinding)
     const nonceServer = createNonce()
     const serverIdentity: WireIdentity = {
       hostRun,
@@ -1018,7 +1022,7 @@ class NativeTransport implements AuthorityTransport {
         let termKey: Buffer
         try {
           hello = parseHelloFrame(decodeStrictJson(frame.payload))
-          termKey = deriveTermKey(args.installKey, hello.store, hello.gen)
+          termKey = deriveTermKey(args.installKey, hello.store, hello.gen, config.profileBinding)
           if (!verifyFrameMac('server', termKey, frame.seq, frame.payload, frame.mac)) {
             throw new ProtocolError('peer-rejected', 'the server hello MAC did not verify')
           }

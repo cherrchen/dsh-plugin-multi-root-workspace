@@ -18,13 +18,13 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/registry-lease
  */
 
-import { closeSync, fstatSync, mkdirSync, openSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
 
 /** How a held lease is represented on each platform. */
 type HeldLease =
-  | { readonly kind: 'posix'; readonly fd: number }
+  | { readonly kind: 'posix'; readonly fd: number; readonly path: string }
   | { readonly kind: 'win32'; readonly release: () => void }
 
 /** Thrown when another live process already holds the registry lease. */
@@ -87,7 +87,7 @@ export class RegistryAuthorityLease {
       return new RegistryAuthorityLease({ kind: 'win32', release })
     }
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const fd = openSync(leasePath, 'w')
+      const fd = openSync(leasePath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
       try {
         try {
           await tryLockExclusive(fd)
@@ -96,14 +96,17 @@ export class RegistryAuthorityLease {
           throw error
         }
         const held = fstatSync(fd, { bigint: true })
-        let current: ReturnType<typeof statSync> | undefined
+        let current: ReturnType<typeof lstatSync> | undefined
         try {
-          current = statSync(leasePath, { bigint: true })
+          current = lstatSync(leasePath, { bigint: true })
         } catch (error: unknown) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         }
-        if (current !== undefined && current.ino === held.ino && current.dev === held.dev) {
-          return new RegistryAuthorityLease({ kind: 'posix', fd })
+        if (!held.isFile() || held.nlink > 1n || (current && (!current.isFile() || current.nlink !== 1n))) {
+          throw new Error('registry lease requires a private regular file')
+        }
+        if (held.nlink === 1n && current !== undefined && current.ino === held.ino && current.dev === held.dev) {
+          return new RegistryAuthorityLease({ kind: 'posix', fd, path: leasePath })
         }
       } catch (error: unknown) {
         closeSync(fd)
@@ -112,6 +115,17 @@ export class RegistryAuthorityLease {
       closeSync(fd)
     }
     throw new RegistryLeaseContendedError(leasePath)
+  }
+
+  /** Recheck the locked name before reading or publishing a migration. */
+  isCurrent(): boolean {
+    if (this.released) return false
+    if (this.held.kind === 'win32') return true
+    try {
+      const held = fstatSync(this.held.fd, { bigint: true })
+      const path = lstatSync(this.held.path, { bigint: true })
+      return path.isFile() && path.nlink === 1n && held.nlink === 1n && held.dev === path.dev && held.ino === path.ino
+    } catch { return false }
   }
 
   /**

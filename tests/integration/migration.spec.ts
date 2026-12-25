@@ -7,6 +7,11 @@
  * and writes real legacy JSON files. No database, lease or process behavior is
  * mocked.
  */
+import { existingStoreIdentity } from '../../src/authority/native.ts'
+import { lockLegacySource } from '../../src/production/legacy-source.ts'
+import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
+import { provisionAuthorityStore, authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { mkdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
@@ -292,12 +297,19 @@ describe('legacy JSON migration on real SQLite', () => {
     const local = localDocument({ [primaryRoot]: { roots: [] } })
     const sourceDigest = sha256(local)
     const isolation = isolationFor(sourceDigest, false, process.platform as Platform)
+    const profileId = 'profile-migration' as Id
+    const anchor = sha256(primaryRoot)
+    expect(handle.store.identity.bind({
+      profile: profileId, store, locator: anchor, anchor, epoch: '1' as U64,
+      sourceStore: null, operation: null, phase: 'active',
+    }).ok).toBe(true)
+    expect((await verifyHighWater({ store: handle.store, lease: handle.lease })).ok).toBe(true)
     const op = 'op-owner' as Id
     const imported = await importLegacyRegistry({ ...await migrationInput(handle, op, local, { isolation }), platform: process.platform as Platform })
     if (!imported.ok) throw new Error(imported.error.message)
     await closeHandle(handle)
     const host = await startAuthorityTestHost({
-      root, store, primaryRoot, endpointDirectory: join(base, 'ipc'),
+      root, store, profileId, anchor, primaryRoot, endpointDirectory: join(base, 'ipc'),
       migrationSource: id => id === op ? { local, isolation, platform: process.platform as Platform } : undefined,
     })
     function unwrap<T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T {
@@ -322,6 +334,81 @@ describe('legacy JSON migration on real SQLite', () => {
       expect((await facade.submit(plan.id, token, 'other' as Id, b)).ok).toBe(false)
     } finally { await host.dispose() }
     const reopened = await openStore(store, paths.value)
+    expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
+  })
+
+  it('imports locked JSON before publication, then seals through the Owner and verifies the receipt', async () => {
+    const store = 'store-seal' as StoreId
+    const root = join(base, 'authority')
+    const primaryRoot = join(base, 'primary')
+    const local = localDocument({ [primaryRoot]: { roots: [] } })
+    const sourceDigest = sha256(local)
+    const op = 'op-owner' as Id
+    const profileId = 'profile-migration' as Id
+    const anchor = sha256(primaryRoot)
+    const profile = { id: profileId, store, bindingEpoch: '1' as U64, anchor, run: 'install' as Id }
+    const isolation = isolationFor(sourceDigest, false, process.platform as Platform)
+    const legacyRoot = isolation.medium.legacyRoot
+    mkdirSync(legacyRoot, { mode: 0o700 })
+    const path = join(legacyRoot, 'multi_root_workspace.json')
+    writeFileSync(path, local)
+    const claim = {
+      profile: profileId, store, epoch: profile.bindingEpoch, claims: [{ primarySpelling: primaryRoot }], op,
+      isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
+    }
+    let retired = false
+    const acquire = () => lockLegacySource(legacyRoot, profile, claim, () => retired)
+    await expect(acquire()).rejects.toThrow('legacy-writer-not-isolated')
+    expect(existsSync(isolation.lock.path)).toBe(false)
+    retired = true
+    await expect(lockLegacySource(legacyRoot, profile, { ...claim, claims: [] }, () => true))
+      .rejects.toThrow('legacy-writer-not-isolated')
+    expect(existsSync(isolation.lock.path)).toBe(false)
+    const other = await RegistryAuthorityLease.acquire(isolation.lock.path)
+    try { await expect(acquire()).rejects.toMatchObject({ code: 'registry-contended' }) }
+    finally { await other.release() }
+    const legacy = await acquire()
+    try {
+      const input = { root, profile, operation: op, budget: budget(), locator: anchor, legacy }
+      expect(await provisionAuthorityStore({ ...input, profile: { ...profile, id: 'unclaimed' as Id } }))
+        .toMatchObject({ error: { code: 'profile-mismatch' } })
+      expect(existsSync(root)).toBe(false)
+      writeFileSync(path, local + ' ')
+      expect((await provisionAuthorityStore(input)).ok).toBe(false)
+      expect(existsSync(root)).toBe(false)
+      writeFileSync(path, local)
+      unwrap(await provisionAuthorityStore(input))
+      const host = await startAuthorityTestHost({
+        root, store, profileId, anchor, primaryRoot, endpointDirectory: join(base, 'ipc'),
+        migrationSource: legacy.read,
+      })
+      function unwrap<T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T {
+        if (!result.ok) throw new Error(result.error.message)
+        return result.value
+      }
+      try {
+        unwrap(await host.register())
+        unwrap(await host.bindOrigin())
+        const { facade, budget: b } = host
+        expect(await facade.list(host.origin, b)).toMatchObject({ error: { code: 'migration-pending' } })
+        expect(await facade.refresh(host.origin, b)).toMatchObject({ error: { code: 'migration-pending' } })
+        const selection = unwrap(await facade.bindSelection({ kind: 'migrate', op, sourceDigest }, b))
+        const plan = unwrap(await facade.propose({ kind: 'migrate', selection }, b))
+        expect((await facade.approve(plan.id, 'unknown' as Opaque, b)).ok).toBe(false)
+        const interaction = unwrap(await facade.bindInteraction(plan.id, b))
+        const token = unwrap(await facade.approve(plan.id, interaction, b))
+        const request = 'request-migrate' as Id
+        const receipt = unwrap(await facade.submit(plan.id, token, request, b))
+        expect(unwrap(await host.receipt(request))).toEqual(receipt)
+        expect((await facade.list(host.origin, b)).ok).toBe(true)
+        expect((await facade.submit(plan.id, token, 'other' as Id, b)).ok).toBe(false)
+      } finally { await host.dispose() }
+      expect(readFileSync(path, 'utf8')).toBe(local)
+      retired = false
+      expect(legacy.read(op)).toBeUndefined()
+    } finally { await legacy.dispose() }
+    expect(legacy.read(op)).toBeUndefined()
+    const reopened = await openStore(store, authorityStorePaths(root, store))
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
 

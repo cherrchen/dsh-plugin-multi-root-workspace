@@ -44,9 +44,10 @@ export function createNonce(): string {
  * @param gen canonical generation string
  * @returns 32-byte term key
  */
-export function deriveTermKey(installKey: Buffer, store: string, gen: string): Buffer {
+export function deriveTermKey(installKey: Buffer, store: string, gen: string, binding: string | null = null): Buffer {
   const salt = Buffer.concat([Buffer.from(store, 'utf8'), Buffer.from([0]), Buffer.from(gen, 'utf8')])
-  return Buffer.from(hkdfSync('sha256', installKey, salt, Buffer.from('mrw-authority/2 term', 'utf8'), KEY_BYTES))
+  const info = binding === null ? 'mrw-authority/2 term' : 'mrw-authority/2 term profile:' + binding
+  return Buffer.from(hkdfSync('sha256', installKey, salt, Buffer.from(info, 'utf8'), KEY_BYTES))
 }
 
 /** Directional session keys derived for one handshake. */

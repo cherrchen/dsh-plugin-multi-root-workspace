@@ -12,6 +12,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { inspectProfileDirectory } from './internal/profile-authority.ts'
 import { liveBoots } from './internal/boot.ts'
 import type {
   AuthorityControlFacade,
@@ -21,6 +22,7 @@ import type {
   Hash,
   Id,
   Invocation,
+  Lease,
   Opaque,
   PlanExecution,
   Profile,
@@ -41,7 +43,7 @@ import {
   createPhysicalIdentity,
   createPlatformLeaseProvider,
   PLATFORM_ERROR_CODES,
-  prepareProtectedStore,
+  verifyProtectedStore,
   protectedStorePaths,
   type ProtectedStorePaths,
 } from '@dsh-plugin-multi-root-workspace/adapters/platform'
@@ -141,6 +143,8 @@ export function createAuthorityReferences(): AuthorityReferences {
 
 /** Inputs for starting one Authority host (Owner or Follower). */
 export type AuthorityHostOptions = {
+  /** Trusted launcher's lexical Profile locator, distinct from its physical anchor. */
+  readonly locator: Hash
   readonly profileOperation?: Parameters<typeof createAuthorityOwner>[0]['profileOperation']
   readonly migrationSource?: Parameters<typeof createAuthorityOwner>[0]['migrationSource']
   readonly profile: Profile
@@ -216,6 +220,7 @@ type PeerClaim = {
 function verifyPeerBinding(
   store: AuthorityStore | undefined,
   ownerProfile: Profile,
+  locator: Hash,
   peer: PeerClaim,
 ): Result<true> {
   if (store === undefined) return fail('authority-unavailable', 'the Authority is not ready for attachments')
@@ -229,33 +234,37 @@ function verifyPeerBinding(
   if (binding.store !== peer.profile.store) return fail('store-mismatch', 'the peer Profile binding names a different Store')
   if (binding.phase !== 'active') return fail('profile-mismatch', 'the peer Profile binding is not active')
   if (binding.epoch !== peer.profile.bindingEpoch) return fail('binding-stale', 'the peer Profile binding epoch is stale')
-  if (binding.anchor !== peer.profile.anchor) return fail('profile-mismatch', 'the peer Profile anchor differs from the bound anchor')
+  if (binding.locator !== locator || binding.anchor !== peer.profile.anchor) return fail('profile-mismatch', 'the peer Profile anchor differs from the bound anchor')
   return ok(true)
 }
 
-function ensureOwnerBinding(store: AuthorityStore, profile: Profile): Result<true> {
-  const current = store.identity.binding(profile.id)
-  if (!current.ok) return current
-  if (current.value === null) {
-    const bound = store.identity.bind({
-      profile: profile.id,
-      locator: profile.anchor,
-      anchor: profile.anchor,
-      store: profile.store,
-      epoch: profile.bindingEpoch,
-      phase: 'active',
-      sourceStore: null,
-      operation: null,
-    })
-    return bound.ok ? ok(true) : bound
+export { planProfileInstallation, type ProfileReservation } from './internal/profile-authority.ts'
+
+/** Only inherited launcher facts are accepted on the managed Host path. */
+export type InstalledAuthority = Required<Pick<AuthorityHostOptions,
+  'profile' | 'locator' | 'root' | 'endpointDirectory' | 'budget' | 'artifact' | 'install' | 'health' | 'activation'>>
+
+/** Strict attachment. No test transport, synthetic physical identity or caller-supplied key. */
+export async function attachInstalledAuthority(dir: string, launch: InstalledAuthority): Promise<Result<AuthorityHost>> {
+  const { profile, locator, root, endpointDirectory, budget, artifact, install, health, activation } = launch
+  const observed = await inspectProfileDirectory(dir, budget)
+  if (!observed.ok) return observed
+  if (observed.value.locator !== locator || observed.value.anchor !== profile.anchor) {
+    return fail('profile-mismatch', 'Profile directory does not match the controlled installation')
   }
-  const binding = current.value
-  if (binding.store !== profile.store) return fail('store-mismatch', 'the Profile is bound to a different Store')
-  if (binding.epoch !== profile.bindingEpoch) return fail('binding-stale', 'the Profile binding epoch is stale')
-  if (binding.anchor !== profile.anchor) return fail('profile-mismatch', 'the Profile anchor differs from the bound anchor')
-  if (binding.phase !== 'active') return fail('profile-mismatch', 'the Profile binding is not active')
-  return ok(true)
+  const attached = await startAuthorityHost({
+    profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
+  })
+  if (!attached.ok) return attached
+  const current = await inspectProfileDirectory(dir, budget)
+  if (!current.ok || current.value.anchor !== profile.anchor || current.value.locator !== locator) {
+    await attached.value.dispose()
+    return fail('profile-mismatch', 'Profile changed while attaching')
+  }
+  return attached
 }
+
+export { provisionAuthorityStore } from './internal/provision.ts'
 
 function disposeQuietly(task: () => Promise<void>): Promise<void> {
   return task().catch(() => undefined)
@@ -278,6 +287,9 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
   const install = options.install ?? sha256Hex('mrw-s6-2-install:' + profile.anchor)
   const activation = options.activation ?? ('1' as U64)
   const health = options.health ?? profile.anchor
+  const profileBinding = sha256Hex(canonicalJson({
+    profile: profile.id, epoch: profile.bindingEpoch, locator: options.locator, anchor: profile.anchor, store: profile.store,
+  }))
   const state: HostState = { owner: undefined, follower: undefined, generation: ZERO_U64 }
 
   const stateView = (): { role: 'owner' | 'follower'; facade: AuthorityControlFacade } => {
@@ -301,9 +313,14 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     },
   })
 
-  const prepared = await prepareProtectedStore({ root: options.root, store: profile.store, platform })
+  let paths: ProtectedStorePaths
+  try {
+    paths = authorityStorePaths(options.root, profile.store)
+  } catch {
+    return fail('store-path-unsafe', 'invalid protected Store location')
+  }
+  const prepared = verifyProtectedStore(paths)
   if (!prepared.ok) return prepared
-  const paths = prepared.value
   const leaseProvider = createPlatformLeaseProvider({ directory: paths.directory, store: profile.store, platform })
   const proofs = new LocalReferenceTable<PlanExecution>()
   const physical = options.physical ?? createPhysicalIdentity({
@@ -311,8 +328,10 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     platform,
   })
   let openedStore: AuthorityStore | undefined
+  let heldLease: Lease | undefined
   let listenGeneration: U64 = ZERO_U64
   const transport = createNativeTransport({
+    profileBinding,
     store: profile.store,
     endpointDirectory: options.endpointDirectory,
     installKey: options.installKey ?? paths.installKey,
@@ -322,12 +341,20 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     artifact,
     activation,
     install,
-    verifyAttach: (peer) => verifyPeerBinding(openedStore, profile, peer),
+    verifyAttach: peer => {
+      if (!heldLease || !openedStore) return fail('authority-unavailable', 'Store lease unavailable')
+      const meta = openedStore.info(heldLease)
+      if (!meta.ok) return meta
+      if (meta.value.phase !== 'live' || meta.value.gen !== owner.generation ||
+        meta.value.bindingEpoch !== profile.bindingEpoch) return fail('binding-stale', 'Store term changed')
+      return verifyPeerBinding(openedStore, profile, options.locator, peer)
+    },
     allowRestricted: options.allowRestricted === true,
     platform,
   })
-  const openStore = async (resolveProof: (proof: Opaque) => PlanExecution | undefined): Promise<Result<AuthorityStore>> => {
+  const openStore = async (resolveProof: (proof: Opaque) => PlanExecution | undefined, lease: Lease): Promise<Result<AuthorityStore>> => {
     const opened = await openSqliteStore({
+      attach: { profile: profile.id, epoch: profile.bindingEpoch, anchor: profile.anchor, locator: options.locator },
       store: profile.store,
       directory: paths.directory,
       identityDirectory: paths.identityDirectory,
@@ -336,15 +363,12 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
       id: newId,
     })
     if (!opened.ok) return opened
-    const binding = ensureOwnerBinding(opened.value, profile)
-    if (!binding.ok) {
-      await disposeQuietly(() => opened.value.dispose())
-      return binding
-    }
+    heldLease = lease
     openedStore = opened.value
     return opened
   }
   const owner = createAuthorityOwner({
+    locator: options.locator,
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
     profile,
@@ -377,6 +401,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
 
   // Another live process holds the Store lease: attach as Follower, never open the DB.
   const followerTransport = createNativeTransport({
+    profileBinding,
     store: profile.store,
     endpointDirectory: options.endpointDirectory,
     installKey: options.installKey ?? paths.installKey,

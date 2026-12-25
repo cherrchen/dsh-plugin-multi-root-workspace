@@ -1,0 +1,156 @@
+/** Installer-only creation of a fresh Store. Attachment never enters this path. */
+import { importLegacyRegistry, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
+import { lstatSync } from 'node:fs'
+import type { Budget, Hash, Id, IdentityBinding, Profile, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { createPlatformLeaseProvider, prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { openSqliteIdentityIndex, openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+
+/**
+ * Reserve a fresh Profile and publish it only after the initial high-water
+ * mark is durable. The installer persists the random identities and operation
+ * before calling, and must rule out legacy media separately.
+ */
+export async function provisionAuthorityStore(input: {
+  root: string
+  profile: Profile
+  locator: Hash
+  operation: Id
+  budget: Budget
+  legacy?: Readonly<{
+    profile: Id
+    store: Profile['store']
+    epoch: U64
+    op: Id
+    read(op: Id): MigrationSource | undefined
+  }>
+}): Promise<Result<IdentityBinding>> {
+  const { root, profile, locator, budget } = input
+  const { store, anchor, bindingEpoch: epoch } = profile
+  if (!input.operation || epoch !== '1' || budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
+    return fail('identity-invalid', 'fresh installation requires a live initial operation')
+  }
+  const { legacy } = input
+  if (legacy && (legacy.profile !== profile.id || legacy.store !== store || legacy.epoch !== epoch)) {
+    return fail('profile-mismatch', 'legacy installation belongs to another Profile')
+  }
+  const source = legacy?.read(input.operation)
+  if (legacy && (legacy.op !== input.operation || !source?.claims?.length || !source.isolation)) {
+    return fail('legacy-writer-not-isolated', 'controlled source and explicit claims required')
+  }
+  const operation = sha256Hex(canonicalJson({ legacy: legacy ? {
+    claims: source!.claims, isolation: source!.isolation,
+  } : null, kind: 'fresh', operation: input.operation, profile: profile.id,
+    store, locator, anchor, epoch })) as string as Id
+  const reservation: IdentityBinding = {
+    profile: profile.id, locator, anchor, store, epoch, phase: 'reserved', sourceStore: null, operation,
+  }
+  const published: IdentityBinding = { ...reservation, phase: 'active' }
+  let initial: boolean
+  try {
+    initial = !lstatSync(root, { throwIfNoEntry: false })
+  } catch {
+    return fail('store-path-unsafe', 'cannot inspect protected root')
+  }
+  const layout = await prepareProtectedStore({ root, store })
+  if (!layout.ok) return layout
+  const { directory, identityDirectory, database } = layout.value
+  const index = await openSqliteIdentityIndex({ identityDirectory, createIfMissing: false, requireInitialized: !initial })
+  let replay = false
+  if (!index.ok) return index
+  try {
+    const current = index.value.binding(profile.id)
+    if (!current.ok) return current
+    if (current.value === null) {
+      const high = index.value.highWater(store)
+      if (!high.ok) return high
+      if (high.value || lstatSync(database).size !== 0) return fail('store-mismatch', 'cannot claim an existing Store')
+      const bound = index.value.bind(reservation)
+      if (!bound.ok) return bound
+    } else if (canonicalJson(current.value) === canonicalJson(published)) {
+      replay = true
+    } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
+      return fail('profile-mismatch', 'installation requires the exact pending reservation')
+    }
+  } catch {
+    return fail('store-missing', 'fresh Store media unavailable')
+  } finally {
+    await index.value.dispose()
+  }
+  const acquired = await createPlatformLeaseProvider({ directory, store }).acquire(profile, budget)
+  if (!acquired.ok) return acquired
+  try {
+    const opened = await openSqliteStore({
+      store, directory, identityDirectory, ...(replay ? { attach: published } : { reservation }), resolveProof: () => undefined,
+    })
+    if (!opened.ok) return opened
+    try {
+      const { identity } = opened.value
+      const state = opened.value.info(acquired.value)
+      if (!state.ok) return state
+      const meta = state.value
+      if (legacy) {
+        if (meta.bindingEpoch !== epoch || meta.rev !== '0' || (meta.phase !== 'pending' && meta.phase !== 'live')) {
+          return fail('store-mismatch', 'legacy import requires a reserved initial Store')
+        }
+        const lease = acquired.value
+        if (replay) {
+          const mark = identity.highWater(store)
+          if (!mark.ok) return mark
+          if (!mark.value || mark.value.gen !== meta.gen || mark.value.rev !== meta.rev ||
+            mark.value.receiptDigest !== sha256Hex('') || meta.phase !== 'live') {
+            return fail('store-mismatch', 'published migration state does not match initial checkpoint')
+          }
+          return ok(published)
+        }
+        const recovered = await opened.value.recover(lease, budget)
+        if (!recovered.ok) return recovered
+        const water = await verifyHighWater({ store: opened.value, lease })
+        if (!water.ok) return water
+        const live = legacy.read(input.operation)
+        if (!live || !live.isolation || !live.claims?.length ||
+          canonicalJson(live.isolation) !== canonicalJson(source!.isolation) ||
+          canonicalJson(live.claims) !== canonicalJson(source!.claims)) {
+          return fail('legacy-conflict', 'migration source changed before import')
+        }
+        const imported = await importLegacyRegistry({
+          ...live, op: input.operation, store: opened.value, lease, budget,
+        })
+        if (!imported.ok) return imported
+        if (imported.value.stage !== 'imported' || !legacy.read(input.operation)) {
+          return fail('legacy-conflict', 'migration source unavailable at publication')
+        }
+        const held = lease.assertHeld()
+        if (!held.ok) return held
+        if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
+          return fail('authority-unavailable', 'migration stopped before publication')
+        }
+        return identity.update(published, reservation)
+      }
+      if (meta.gen !== '0' || meta.rev !== '0' || meta.bindingEpoch !== epoch || meta.phase !== 'pending') {
+        return fail('store-mismatch', 'reserved Store is no longer pristine')
+      }
+      if (replay) {
+        const mark = identity.highWater(store)
+        if (!mark.ok) return mark
+        if (mark.value?.gen !== '0' || mark.value.rev !== '0' || mark.value.receiptDigest !== sha256Hex('')) {
+          return fail('store-mismatch', 'unexpected initial high-water mark')
+        }
+        return ok(published)
+      }
+      const held = acquired.value.assertHeld()
+      if (!held.ok) return held
+      const mark = identity.advanceHighWater({ store, gen: '0' as U64, rev: '0' as U64, receiptDigest: sha256Hex('') })
+      if (!mark.ok) return mark
+      if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
+        return fail('authority-unavailable', 'installation stopped before publication')
+      }
+      return identity.update(published, reservation)
+    } finally {
+      await opened.value.dispose()
+    }
+  } finally {
+    await acquired.value.dispose()
+  }
+}

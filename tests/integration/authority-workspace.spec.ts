@@ -1,12 +1,13 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { nativeTransportAvailability } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
-import { createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { setRootAccessCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { createPlatformLeaseProvider, prepareProtectedStore, createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { ok, type Result, type Profile, type Id } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { sha256Hex, setRootAccessCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { openSqliteIdentityIndex } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { authorityStorePaths, provisionAuthorityStore, startAuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { createEnhancedFileSystem } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import { authorityFixtureDirectory, startAuthorityTestHost, type AuthorityTestHost } from '../support/authority-host.ts'
@@ -166,4 +167,94 @@ it(`isolates a shared physical directory across WorkspaceKeys on downgrade, redi
   expect(readdirSync(shared).sort()).toEqual(files)
   for (const name of files) expect(readFileSync(join(shared, name), 'utf8')).toBe(name)
   expect(readdirSync(other)).toEqual([])
+})
+
+
+function installation() {
+  const profile: Profile = {
+    id: 'new-profile' as Id, store: 'new-store' as Profile['store'], bindingEpoch: '1' as Profile['bindingEpoch'],
+    anchor: sha256Hex('physical'), run: 'initial-run' as Id,
+  }
+  return {
+    root: join(base, 'install'), profile, locator: sha256Hex('lexical'), operation: 'create' as Id,
+    budget: { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 60_000 },
+    endpointDirectory: directory('ipc'), allowRestricted: hostRestricted,
+  }
+}
+
+it('refuses missing media and empty protected placeholders without initializing either database', async () => {
+  const input = installation()
+  expect((await startAuthorityHost(input)).ok).toBe(false)
+  expect(existsSync(input.root)).toBe(false)
+  const paths = must(await prepareProtectedStore({ root: input.root, store: input.profile.store }))
+  expect(await startAuthorityHost(input)).toMatchObject({ error: { code: 'identity-missing' } })
+  for (const path of [paths.database, paths.identityDatabase]) expect(statSync(path).size).toBe(0)
+})
+
+it('resumes the exact reservation after contention and denies a different operation or locator', async () => {
+  const input = installation()
+  const { profile, root, budget, locator } = input
+  const { store } = profile
+  const paths = must(await prepareProtectedStore({ root, store }))
+  await must(await openSqliteIdentityIndex({ identityDirectory: paths.identityDirectory })).dispose()
+  const lease = must(await createPlatformLeaseProvider({ store, directory: paths.directory }).acquire(profile, budget))
+  try {
+    expect(await provisionAuthorityStore(input)).toMatchObject({ error: { code: 'registry-contended' } })
+    expect(statSync(paths.database).size).toBe(0)
+  } finally {
+    await lease.dispose()
+  }
+  expect((await provisionAuthorityStore({ ...input, operation: 'replay' as Id })).ok).toBe(false)
+  expect((await startAuthorityHost(input)).ok).toBe(false)
+  expect(statSync(paths.database).size).toBe(0)
+  const binding = must(await provisionAuthorityStore(input))
+  expect(binding).toMatchObject({ phase: 'active', locator, anchor: profile.anchor })
+  expect(must(await provisionAuthorityStore(input))).toEqual(binding)
+  expect((await provisionAuthorityStore({ ...input, operation: 'replay' as Id })).ok).toBe(false)
+  const index = must(await openSqliteIdentityIndex({ identityDirectory: paths.identityDirectory, requireInitialized: true }))
+  try {
+    expect(must(index.bindingForLocator(locator))).toEqual(binding)
+    expect(must(index.highWater(store))).toMatchObject({ gen: '0', rev: '0', receiptDigest: sha256Hex('') })
+  } finally {
+    await index.dispose()
+  }
+  const other = { ...input, locator: sha256Hex('other'), profile: { ...profile, run: 'other-run' as Id } }
+  expect(await startAuthorityHost(other)).toMatchObject({ error: { code: 'profile-mismatch' } })
+  const owner = must(await startAuthorityHost(input))
+  try {
+    expect(owner.role).toBe('owner')
+    expect((await startAuthorityHost(other)).ok).toBe(false)
+    const follower = must(await startAuthorityHost({ ...input, profile: other.profile, health: sha256Hex('different Host') }))
+    try {
+      expect(follower.role).toBe('follower')
+      expect(follower.generation).toBe(owner.generation)
+    } finally { await follower.dispose() }
+  } finally { await owner.dispose() }
+  unlinkSync(paths.database)
+  expect((await startAuthorityHost(input)).ok).toBe(false)
+  expect(existsSync(paths.database)).toBe(false)
+})
+
+it.each(['watermark', 'epoch', 'index'])('rejects lost or inconsistent %s before advancing the term', async fault => {
+  const input = installation()
+  must(await provisionAuthorityStore(input))
+  const paths = authorityStorePaths(input.root, input.profile.store)
+  if (fault === 'index') {
+    truncateSync(paths.identityDatabase)
+    const profile = { ...input.profile, id: 'second' as Id, store: 'second' as Profile['store'], anchor: sha256Hex('second') }
+    expect(await provisionAuthorityStore({ ...input, locator: sha256Hex('second-dir'), profile }))
+      .toMatchObject({ error: { code: 'identity-missing' } })
+    expect(statSync(paths.identityDatabase).size).toBe(0)
+  } else {
+    const index = new DatabaseSync(paths.identityDatabase)
+    try { index.exec(fault === 'watermark' ? 'DELETE FROM high_water' : 'UPDATE binding SET epoch=2') }
+    finally { index.close() }
+  }
+  const profile = fault === 'epoch' ? { ...input.profile, bindingEpoch: '2' as Profile['bindingEpoch'] } : input.profile
+  expect(await startAuthorityHost({ ...input, profile })).toMatchObject({
+    error: { code: fault === 'epoch' ? 'binding-stale' : 'identity-missing' },
+  })
+  db = new DatabaseSync(paths.database, { readOnly: true })
+  expect(db.prepare('SELECT gen, phase, owner_instance FROM meta').get())
+    .toEqual({ gen: 0, phase: 'pending', owner_instance: '' })
 })

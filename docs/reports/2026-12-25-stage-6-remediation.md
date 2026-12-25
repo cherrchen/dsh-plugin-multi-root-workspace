@@ -112,6 +112,16 @@ macOS arm64，Node 24.22.3，pnpm 11.25.0。工作树基于上述提交，基树
 - verify:all 运行 20261225142938-16075 前 18 步通过，build:artifacts 以未提交来源拒绝。日志外层脚本在修改过滤规则后收尾报错，保留子命令阶段摘要与失败。两诊断包各有相同的 Registry 与 runtime 分块。按 registry 单入口复算，Owner、Follower、IPC transport、SQLite Store、bootstrap 均未在可达图中找到。后两者在其他入口有渲染字节，不能证明生产调用。
 - [整体核对](../../scripts/check-stage6-product.mjs)退出 1。活动登记为零，Stage 6 的 246 例为 NOT_RUN。现有兼容门面依然固定 Web/Native，旧 JSON 写入方未退役，未实现受控同锁迁移与生产唯一真源。跨平台及人工复核、完整 CI 移交重算、正式候选与同提交 gate 仍缺。维持 BLOCKED。
 
+### 受控安装与附着复验
+
+维护者授权提交与推送后，首批开发提交 24cfec3b3537d76346d7e499eb1eceef22be5c4c 与上轮 1,666 项文件摘要一致。双包构建和隔离检查通过，归一化比较摘要为 `78b67f5e6c37453692643293b4c7fa1b1aacf618e79b4f925283064671fe7b34`。此提交的包和本轮 Web 驱动在仓库外 rc.5、macOS Seatbelt、Native 下依次通过 18、22 项检查。真实命令与面板比较主根、首行序号、路径、权限与 Skills。登记只读根后重放四类来源伪造，核对 RPC、响应、存储快照和复读。统一内部 RootsView、全端点本地化、进程及授权副作用的完整观察仍未完成。
+
+后续工作树按[存储架构](../architecture/authority-storage.md)拆分新装与附着。初次集成测试错误读取事务属性，25 项失败，改用持租约的 Store.info 后复验 89 项通过、1 项跳过。独立只读复核指出的高水位丢失、空索引、代次先后顺序、异构健康摘要、答复丢失、空认领、跨 Profile 复用和旧门面退役均补充拒绝或恢复测试。最终一组 12 个文件 203 项通过、2 项跳过。复现入口：
+
+- `pnpm exec vitest run tests/registry-lease.spec.ts tests/integration/authority-workspace.spec.ts tests/integration/migration.spec.ts tests/integration/production-identity.spec.ts`。隔离介质使用真实内核锁、SQLite、APFS Profile 和 Cordis。测试安装控制面提供停写证明，未证明正式安装器排除旧写入方。
+- `pnpm acceptance:test` 107 项通过。`pnpm acceptance:stage-exit --stage S6-6` 分期通过。当前记录为 0，矩阵展开 6,150 条，产品状态仍为 NOT_RUN。四域关闭签认、原生跨平台与人工责任没有转签。
+- [生产交接](../architecture/distribution-production-wiring.md)仍为 PARTIAL。受控分支依赖夹具显式提供启动事实，尚无已安装 Host 的正式入口。旧兼容分支仍写 JSON。缺少生产迁移确认与退役、完整 Host 登记、工具执行投影和业务门面收敛。不可依据构建图变化关闭 R1。
+
 ## 限制与未验证项
 
 本记录为工作树中间复核。R12 尚无正式同提交 CI、独立组合签认或维护者裁决。现有移交实现尚未证明完整分母规模的流式合并能力。当前不能证明全部目标、业务、平台、25 VOR 和 13 个入口闭环。

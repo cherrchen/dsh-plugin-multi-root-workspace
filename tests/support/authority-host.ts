@@ -8,7 +8,7 @@
  * constitute certification evidence.
  */
 
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { statSync, mkdtempSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -64,6 +64,8 @@ import {
   type WorkspaceKey,
 } from '@dsh-plugin-multi-root-workspace/domain'
 import {
+  authorityStorePaths,
+  provisionAuthorityStore,
   createAuthorityReferences,
   startAuthorityHost,
   type AuthorityHost,
@@ -182,7 +184,16 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     policy: options.policy ?? hash('policy'),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   })
+  const locator = profile.anchor
+  const paths = authorityStorePaths(options.root, store)
+  if (!statSync(paths.database, { throwIfNoEntry: false })?.size) {
+    const provisioned = await provisionAuthorityStore({
+      root: options.root, profile, locator, operation: asId(randomUUID()), budget,
+    })
+    if (!provisioned.ok) throw new Error(provisioned.error.code + ': ' + provisioned.error.message)
+  }
   const started = await startAuthorityHost({
+    locator,
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
     profile,

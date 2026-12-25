@@ -58,6 +58,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
+import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './production/installed-authority.ts'
 import { openAuthorityStorage } from './compat/authority-storage.ts'
 import { storeIdentity } from './authority/native.ts'
 import { AuthorityClient, AuthorityServer, snapshotSchema, parseArguments, type Method, type Snapshot } from './authority/protocol.ts'
@@ -2830,6 +2831,18 @@ export class MultiRootRegistry extends Service {
       if (this.authorityState.kind === 'config-invalid') return
       // `config` needs a row change and `quarantine` a restart: neither retries.
       if (this.authorityState.kind === 'storage-failed' && this.authorityState.recovery !== 'retryable') return
+      const startup = installedAuthority(this.authorityStorageContext)
+      if (startup) {
+        // Supervised installation owns this Context even on failure. A legacy
+        // caller has no live origin or confirmation port and cannot use it.
+        try {
+          const failure = await activateInstalledAuthority(this.authorityStorageContext, startup)
+          this.enterStorageFailed(failure ?? 'legacy registry disabled for managed Authority', 'config')
+        } catch {
+          this.enterStorageFailed('managed Authority unavailable', 'config')
+        }
+        return
+      }
       if (this.lease !== undefined) {
         // An opened domain with an unknown durable result is quarantined until
         // restart; reopening in place could grant a different memory snapshot.
@@ -3092,6 +3105,7 @@ export class MultiRootRegistry extends Service {
     this.client?.close(); this.client = undefined
     this.remotePlane.dropFollower()
     await this.serializeAuthority(async () => {
+      await disposeInstalledAuthority(this.authorityStorageContext)
       // An in-flight open may create its listener after disposal starts. Wait
       // for that acquisition, then retire its endpoint before storage/lease.
       this.server?.close(); this.server = undefined

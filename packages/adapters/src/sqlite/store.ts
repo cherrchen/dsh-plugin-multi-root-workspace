@@ -28,6 +28,7 @@ import type {
   U64,
 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
+  IdentityBinding,
   AdmissionDomain,
   AuthorityStore,
   Budget,
@@ -142,6 +143,10 @@ const MAX_POSITION = 9_007_199_254_740_991
 
 /** Options for opening one Store registry database and its identity index. */
 export type OpenSqliteStoreOptions = {
+  /** Only the installer may initialize a protected placeholder for this exact reservation. */
+  reservation?: IdentityBinding
+  /** Runtime opens require an already active binding before touching the registry. */
+  attach?: Pick<IdentityBinding, 'profile' | 'anchor' | 'locator' | 'epoch'>
   /** Store identity bound to this registry database. */
   store: StoreId
   /** Directory containing `registry.sqlite`. Created with mode 0700 when absent. */
@@ -2309,6 +2314,7 @@ export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<
   const identityPath = join(options.identityDirectory, SQLITE_IDENTITY_FILE)
   const registryExists = pathExists(registryPath)
   const identityExists = pathExists(identityPath)
+  if (options.attach && !registryExists) return fail('store-missing', 'an attachment requires a registry')
   if (registryExists && !identityExists) {
     return fail('identity-missing', `identity index database is missing for existing Store ${options.store}: ${identityPath}`)
   }
@@ -2319,13 +2325,35 @@ export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<
     return fail('store-missing', 'cannot determine whether the registry has already been initialized')
   }
   const openedIdentity = await openSqliteIdentityIndex({
-    requireInitialized,
+    requireInitialized: requireInitialized || !!options.attach || !!options.reservation,
     identityDirectory: options.identityDirectory,
     platform,
     createIfMissing: !identityExists,
   })
   if (!openedIdentity.ok) return openedIdentity
   const identity = openedIdentity.value
+  const expected = options.attach ?? options.reservation
+  if (expected) {
+    const current = identity.bindingForLocator(expected.locator)
+    const checked = current.ok && current.value
+    if (!checked || checked.profile !== expected.profile || checked.store !== options.store || checked.locator !== expected.locator ||
+      checked.anchor !== expected.anchor || checked.epoch !== expected.epoch ||
+      (options.attach ? checked.phase !== 'active' : checked.phase !== 'reserved' ||
+        !checked.operation || checked.sourceStore !== null || canonicalJson(checked) !== canonicalJson(expected))) {
+      await identity.dispose()
+      if (!current.ok) return current
+      if (checked && checked.store !== options.store) return fail('store-mismatch', 'Profile names another Store')
+      if (checked && checked.epoch !== expected.epoch) return fail('binding-stale', 'Profile epoch changed')
+      return fail('profile-mismatch', 'the requested Index binding is absent or incompatible')
+    }
+  }
+  if (options.attach) {
+    const mark = identity.highWater(options.store)
+    if (!mark.ok || !mark.value) {
+      await identity.dispose()
+      return mark.ok ? fail('identity-missing', 'active Profile requires an existing high-water mark') : mark
+    }
+  }
   // Protected media preparation may have created a zero-byte placeholder.
   // Check before DDL even when the registry path already exists.
   function allowInitialization(): Result<void> {
@@ -2333,7 +2361,9 @@ export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<
     if (!bindings.ok) return bindings
     const highWater = identity.highWater(options.store)
     if (!highWater.ok) return highWater
-    if (bindings.value.length > 0 || highWater.value !== null) {
+    const reserved = !options.attach && options.reservation && bindings.value.length === 1 &&
+      canonicalJson(bindings.value[0]) === canonicalJson(options.reservation)
+    if (options.attach || (options.reservation ? !reserved : bindings.value.length > 0) || highWater.value !== null) {
       return fail('store-missing', 'identity records reference a missing registry database')
     }
     return ok(undefined)

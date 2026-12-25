@@ -35,11 +35,17 @@ export interface PeerPolicy {
   readonly allowRestricted?: boolean
 }
 
-export function storeIdentity(root: string): { root: string; id: string; endpoint: string; remoteEndpoint?: string } {
-  mkdirSync(root, { recursive: true, mode: 0o700 })
+export function existingStoreIdentity(root: string): { root: string; id: string } {
   const physical = realpathSync.native(root)
   const info = statSync(physical, { bigint: true })
   const id = createHash('sha256').update(`${info.dev}:${info.ino}:${process.platform === 'win32' ? physical.toLowerCase() : physical}`).digest('hex')
+  if (!info.isDirectory()) throw new Error('registry medium is not a directory')
+  return { root: physical, id }
+}
+
+export function storeIdentity(root: string): { root: string; id: string; endpoint: string; remoteEndpoint?: string } {
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  const { root: physical, id } = existingStoreIdentity(root)
   if (process.platform === 'win32') {
     const endpoint = `\\\\.\\pipe\\LOCAL\\dsh-registry-${id}`
     return { root: physical, id, endpoint, remoteEndpoint: `${endpoint}-remote` }
