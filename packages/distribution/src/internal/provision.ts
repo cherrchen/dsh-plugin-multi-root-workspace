@@ -48,10 +48,9 @@ export async function provisionAuthorityStore(input: {
   const reservation: IdentityBinding = {
     profile: profile.id, locator, anchor, store, epoch, phase: 'reserved', sourceStore: null, operation,
   }
-  const published: IdentityBinding = {
-    ...reservation, phase: 'active',
-    operation: source?.isolation ? migrationOperation(input.operation, source.isolation.sourceDigest, operation) : operation,
-  }
+  const pinned = source ? migrationOperation(input.operation, store, source, operation) : ok(operation)
+  if (!pinned.ok) return pinned
+  const published: IdentityBinding = { ...reservation, phase: 'active', operation: pinned.value }
   const publish = (index: import('@dsh-plugin-multi-root-workspace/application/ports').IdentityIndex) => {
     if (input.verifyInstallation && !input.verifyInstallation()) return fail('legacy-writer-not-isolated', 'installation proof lost before publication')
     return index.update(published, reservation)
@@ -134,6 +133,10 @@ export async function provisionAuthorityStore(input: {
         if (imported.value.stage !== 'imported' || !legacy.read(input.operation)) {
           return fail('legacy-conflict', 'migration source unavailable at publication')
         }
+        const rows = opened.value.installationMigrations(lease)
+        if (!rows.ok) return rows
+        const verified = verifyInstalledMigration(published.operation, rows.value)
+        if (!verified.ok) return verified
         const held = lease.assertHeld()
         if (!held.ok) return held
         if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {

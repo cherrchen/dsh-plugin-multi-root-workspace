@@ -38,6 +38,7 @@ import {
   openSqliteStore,
   type SqliteRegistryStore,
 } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { renameProfile } from '../../packages/authority/src/profile.ts'
 import { commitRollbackExport, rollbackDraft } from '../../packages/authority/src/rollback.ts'
 import { canonicalJson, createConfirmationBinding, type ConfirmationBinding } from '../../packages/application/src/use-cases.ts'
 import {
@@ -50,6 +51,7 @@ import {
   EMPTY_RECEIPT_DIGEST,
   continueMigration,
   prepareMigrationSeal,
+  verifyInstalledMigration,
   evaluateRollbackCompatibility,
   exportForRollback,
   importLegacyRegistry,
@@ -408,7 +410,19 @@ describe('legacy JSON migration on real SQLite', () => {
     } finally { await active.dispose() }
     await (await RegistryAuthorityLease.acquire(isolation.lock.path)).release()
     const reopened = await openStore(profile.store, authorityStorePaths(root, profile.store))
-    expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
+    const sealed = await rowOf(reopened, op)
+    expect(sealed).toMatchObject({ stage: 'sealed' })
+    const newLocator = sha256('renamed')
+    const rename = () => renameProfile({
+      profile: profile.id, op: 'rename' as Id, store: reopened.store, lease: reopened.lease, budget: b, newLocator,
+      plan: { plan: 'rename-plan' as Id, token: 'confirmed', fromEpoch: profile.bindingEpoch,
+        oldLocator: locator, newLocator, oldAnchor: profile.anchor, newAnchor: profile.anchor,
+        oldLocatorExited: true, exitProof: sha256('exit'), continuityProof: sha256('continuity') },
+    })
+    const moved = take(await rename())
+    expect(take(await rename()).idempotent).toBe(true)
+    expect(verifyInstalledMigration(moved.binding.operation, [sealed!]).ok).toBe(true)
+    expect(verifyInstalledMigration(moved.binding.operation, [])).toMatchObject({ error: { code: 'migration-conflict' } })
   })
 
   it('rejects lost migration cursors on replay and on takeover before advancing the term', async () => {
@@ -439,11 +453,24 @@ describe('legacy JSON migration on real SQLite', () => {
       const header = () => db.prepare('SELECT gen,rev FROM meta').get()
       const before = header()
       try {
+        const row = db.prepare('SELECT evidence_digest,cursor FROM migration WHERE op=?').get(op)!
+        const cursor = JSON.parse(Buffer.from(row.cursor as Uint8Array).toString())
+        const denied = async () => {
+          expect(await provisionAuthorityStore(input)).toMatchObject({ error: { code: 'migration-conflict' } })
+          expect(await startAuthorityHost({ profile, root, locator, endpointDirectory, budget: b }))
+            .toMatchObject({ error: { code: 'migration-conflict' } })
+          expect(header()).toEqual(before)
+        }
+        expect(db.prepare('UPDATE migration SET evidence_digest=zeroblob(32) WHERE op=?').run(op).changes).toBe(1)
+        await denied()
+        for (const altered of [{ stateDigest: '0'.repeat(64) }, { isolationDigest: '0'.repeat(64) },
+          { counts: { ...cursor.counts, grants: cursor.counts.grants + 1 } }]) {
+          db.prepare('UPDATE migration SET evidence_digest=?,cursor=? WHERE op=?')
+            .run(row.evidence_digest!, Buffer.from(JSON.stringify({ ...cursor, ...altered })), op)
+          await denied()
+        }
         expect(db.prepare('DELETE FROM migration WHERE op=?').run(op).changes).toBe(1)
-        expect(await provisionAuthorityStore(input)).toMatchObject({ error: { code: 'migration-conflict' } })
-        expect(await startAuthorityHost({ profile, root, locator, endpointDirectory, budget: b }))
-          .toMatchObject({ error: { code: 'migration-conflict' } })
-        expect(header()).toEqual(before)
+        await denied()
       } finally { db.close() }
     } finally { await legacy.dispose() }
   })

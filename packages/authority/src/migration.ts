@@ -590,7 +590,7 @@ function verifySnapshotState(
   return { ok: true, digest }
 }
 
-function decodeSource(input: LegacyMigrationInput): Readonly<{
+function decodeSource(input: MigrationSource & { op: Id; store: Pick<AuthorityStore, 'store'> }): Readonly<{
   ok: true
   value: DecodedMigrationSource
 }> | Readonly<{
@@ -1059,20 +1059,28 @@ export function migrationAllowsOpen(record: MigrationRecord | null): Result<true
 // An Index operation survives a rollback of the Registry DB. Bind the exact
 // migration independently of the generation and revision (both can be equal
 // on either side of the initial import).
-export function migrationOperation(op: Id, digest: Hash, reservation: Id): Id {
-  return asId('legacy-v1:' + sha256Hex(canonicalJson({ op, digest })) + ':' + reservation)
+export function migrationOperation(op: Id, store: StoreId, source: MigrationSource, reservation: Id): Result<Id> {
+  const decoded = decodeSource({ ...source, op, store: { store } })
+  if (!decoded.ok || !source.isolation) return fail('migration-conflict', 'cannot bind the claimed migration source')
+  const { sourceDigest, evidenceDigest, stateDigest, counts } = decoded.value
+  const isolationDigest = hashOf(source.isolation)
+  const pin = hashOf({ op, sourceDigest, evidenceDigest, stateDigest, counts, isolationDigest })
+  return ok(asId('legacy-v1:' + pin + ':' + reservation))
 }
 
 export function verifyInstalledMigration(operation: Id | null, records: readonly MigrationRecord[]): Result<true> {
   if (!operation?.startsWith('legacy-v1:')) return ok(true)
   const reservation = operation.slice(-64)
   if (!isHash(reservation)) return fail('migration-conflict', 'invalid migration reservation')
-  const record = records.find(row => migrationOperation(row.op, row.sourceDigest, asId(reservation)) === operation)
-  if (!record || !isHash(record.evidenceDigest) || (record.stage !== 'imported' && record.stage !== 'sealed') ||
-    parseCursor(record.cursor)?.phase !== record.stage) {
-    return fail('migration-conflict', 'the published migration is absent or inconsistent')
+  for (const { op, sourceDigest, sourceRev, evidenceDigest, cursor, stage } of records) {
+    if (sourceRev !== null || !isHash(evidenceDigest) || (stage !== 'imported' && stage !== 'sealed')) continue
+    const parsed = parseCursor(cursor)
+    if (parsed?.phase !== stage) continue
+    const { stateDigest, counts, isolationDigest } = parsed
+    const pin = hashOf({ op, sourceDigest, evidenceDigest, stateDigest, counts, isolationDigest })
+    if (operation === 'legacy-v1:' + pin + ':' + reservation) return ok(true)
   }
-  return ok(true)
+  return fail('migration-conflict', 'the published migration is absent or inconsistent')
 }
 
 async function recordConflict(

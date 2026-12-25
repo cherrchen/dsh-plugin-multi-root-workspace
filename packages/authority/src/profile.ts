@@ -1179,6 +1179,13 @@ export async function recoverProfileCopy(
 }
 
 /** The transient Index operation binds the full transition without storing the confirmation token. */
+// A Profile transition may replace the operation suffix but cannot discard
+// the migration pinned by the original installation, even during recovery.
+export function transitionOperation(current: Id | null, next: Id, phase: 'rebinding' | 'active'): Id {
+  if (!current?.startsWith('legacy-v1:')) return next
+  return asId(current.slice(0, current.lastIndexOf(':') + 1) + hashOf({ phase, next }))
+}
+
 export function profileReservation(
   kind: 'rename' | 'rebind', profile: Id, store: StoreId, op: Id,
   plan: Omit<ProfileContinuityPlan, 'plan' | 'token'>,
@@ -1265,11 +1272,12 @@ export async function transitionProfileBinding(
     continuityProof: plan.continuityProof,
   }
 
-  const reservation = profileReservation(input.kind, input.profile, input.store.store, input.op, plan,
-    commit ?? { plan: plan.plan, tokenDigest: checkedPlan.value.tokenDigest })
+  const active = transitionOperation(binding.operation, input.op, 'active')
+  const reservation = transitionOperation(binding.operation, profileReservation(input.kind, input.profile, input.store.store, input.op, plan,
+    commit ?? { plan: plan.plan, tokenDigest: checkedPlan.value.tokenDigest }), 'rebinding')
 
   // Idempotent replay: the same operation already completed with this target.
-  if (binding.phase === 'active' && binding.operation === input.op) {
+  if (binding.phase === 'active' && binding.operation === active) {
     const matches = binding.locator === plan.newLocator && binding.anchor === targetAnchor
       && binding.epoch === expectedNewEpoch && metaEpoch === binding.epoch
     if (!matches) {
@@ -1301,7 +1309,7 @@ export async function transitionProfileBinding(
     // Offline reconfirmation replaces the abandoned reservation without ever
     // publishing the exited locator. The missing receipt alone is insufficient.
     const prior = profileReservation(input.kind, input.profile, input.store.store, input.op, plan, previous)
-    if (!commit || !write || binding.phase !== 'rebinding' || binding.operation !== prior ||
+    if (!commit || !write || binding.phase !== 'rebinding' || binding.operation !== transitionOperation(binding.operation, prior, 'rebinding') ||
         metaEpoch !== binding.epoch || commit.actor !== previous.actor ||
         commit.request === previous.request || commit.digest === previous.digest) {
       return fail('profile-rebind-conflict', 'the abandoned reservation needs a fresh confirmation')
@@ -1382,7 +1390,7 @@ export async function transitionProfileBinding(
     anchor: targetAnchor,
     epoch: expectedNewEpoch,
     phase: 'active',
-    operation: input.op,
+    operation: active,
   }, currentBinding)
   if (!activated.ok) {
     const mapped = mapIdentityError(activated.error, 'profile-rebind-conflict', 'the new locator or anchor is already bound to another Profile')

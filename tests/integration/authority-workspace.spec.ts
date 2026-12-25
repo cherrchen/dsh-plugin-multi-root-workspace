@@ -7,7 +7,7 @@ import { createPlatformLeaseProvider, prepareProtectedStore, createPhysicalIdent
 import { ok, type Result, type Profile, type Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex, setRootAccessCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { openSqliteIdentityIndex } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
-import { authorityStorePaths, provisionAuthorityStore, startAuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { attachInstalledAuthority, authorityStorePaths, planProfileInstallation, provisionAuthorityStore, startAuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { createEnhancedFileSystem } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import { authorityFixtureDirectory, startAuthorityTestHost, type AuthorityTestHost } from '../support/authority-host.ts'
@@ -206,6 +206,24 @@ function installation() {
     endpointDirectory: directory('ipc'), allowRestricted: hostRestricted,
   }
 }
+
+it.each([3, 4])('retires an installation when isolation expires at check %i after publication', async check => {
+  const { root, budget, endpointDirectory } = installation()
+  const dir = directory('profile')
+  const { profile, locator, operation } = must(await planProfileInstallation(dir, budget))
+  const launch = { root, endpointDirectory, profile, locator, budget, activation: profile.bindingEpoch,
+    artifact: sha256Hex('artifact'), install: sha256Hex('install'), health: sha256Hex('health') }
+  let calls = 0
+  const result = await attachInstalledAuthority(dir, launch, { operation, verify: () => ++calls < check })
+  expect(result).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  expect(calls).toBe(check)
+  const { identityDirectory } = authorityStorePaths(root, profile.store)
+  const index = must(await openSqliteIdentityIndex({ identityDirectory, requireInitialized: true }))
+  try {
+    expect(must(index.binding(profile.id))).toMatchObject({ phase: 'retired' })
+  } finally { await index.dispose() }
+  expect((await attachInstalledAuthority(dir, launch)).ok).toBe(false)
+})
 
 it('keeps an expired installation reservation inert until the original proof returns', async () => {
   const input = installation()

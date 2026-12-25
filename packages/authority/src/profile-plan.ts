@@ -6,7 +6,7 @@ import { buildPlanDraft, canonicalJson, sha256Hex, validateConfirmationSubmissio
 import { verifyHighWater } from './migration.ts'
 import { buildExecutionDocument, encodeExecutionDocument, scopeDigestOf } from './plans.ts'
 import type { Hash, Id, Profile, U64 } from '@dsh-plugin-multi-root-workspace/domain'
-import { copyProfile, planProfileCopy, profileReservation, transitionProfileBinding, type ProfileContinuityPlan, type ProfileCopyInput, type ProfileCommit } from './profile.ts'
+import { copyProfile, planProfileCopy, profileReservation, transitionOperation, transitionProfileBinding, type ProfileContinuityPlan, type ProfileCopyInput, type ProfileCommit } from './profile.ts'
 
 /** Supplied by the local management port. Neither handles nor evidence come from IPC. */
 export type ProfileOperation =
@@ -127,15 +127,16 @@ export async function recoverProfilePublication(
     return fail('profile-rebind-conflict', 'no matching transition receipt at the current Store epoch')
   }
   const { id, rev, digest } = record
-  if (binding.phase === 'active' && binding.operation === op && binding.epoch === meta.value.bindingEpoch &&
+  const active = transitionOperation(binding.operation, op, 'active')
+  if (binding.phase === 'active' && binding.operation === active && binding.epoch === meta.value.bindingEpoch &&
     binding.locator === newLocator && binding.anchor === newAnchor) return ok({ id, rev, digest, request })
   const expected = profileReservation(kind, profile, store.store, op, continuity, { actor, request, digest })
-  if (binding.phase !== 'rebinding' || binding.operation !== expected || binding.epoch !== fromEpoch ||
+  if (binding.phase !== 'rebinding' || binding.operation !== transitionOperation(binding.operation, expected, 'rebinding') || binding.epoch !== fromEpoch ||
     binding.locator !== oldLocator || binding.anchor !== oldAnchor) {
     return fail('profile-rebind-conflict', 'the Index reservation does not match this confirmation')
   }
   const published = store.identity.update({ ...binding, locator: newLocator, anchor: newAnchor,
-    epoch: meta.value.bindingEpoch, phase: 'active', operation: op }, binding)
+    epoch: meta.value.bindingEpoch, phase: 'active', operation: active }, binding)
   return published.ok ? ok({ id, rev, digest, request }) : published
 }
 
@@ -157,7 +158,7 @@ export function prepareProfileReconfirmation(
   const reserved = store.identity.binding(profile.id)
   if (!reserved.ok) return reserved
   const expected = profileReservation(operation.kind, profile.id, store.store, operation.op, operation.continuity, previous)
-  if (reserved.value?.phase !== 'rebinding' || reserved.value.operation !== expected) {
+  if (reserved.value?.phase !== 'rebinding' || reserved.value.operation !== transitionOperation(reserved.value.operation, expected, 'rebinding')) {
     return fail('profile-rebind-conflict', 'no matching interrupted reservation')
   }
   const prepared = prepareProfileOperation(operation, profile, store, lease, proofs, budget, previous)

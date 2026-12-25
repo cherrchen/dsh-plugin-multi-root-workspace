@@ -24,6 +24,7 @@ import type {
   Budget,
   Hash,
   Id,
+  IdentityBinding,
   Invocation,
   Lease,
   Opaque,
@@ -50,7 +51,7 @@ import {
   protectedStorePaths,
   type ProtectedStorePaths,
 } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { openSqliteIdentityIndex, openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import {
   createRunBinding,
   classifyInstallationVersions,
@@ -260,24 +261,41 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
     return fail('profile-mismatch', 'Profile directory does not match the controlled installation')
   }
   const legacy = installation?.legacy
+  const verified = () => {
+    try { return installation?.verify() === true } catch { return false }
+  }
+  let published: IdentityBinding | undefined
+  const invalidate = async (): Promise<Result<never>> => {
+    if (published) {
+      // Only retire this exact publication. A replacement binding is never ours.
+      const { identityDirectory } = authorityStorePaths(root, profile.store)
+      const index = await openSqliteIdentityIndex({ identityDirectory, createIfMissing: false, requireInitialized: true })
+      if (!index.ok) return index
+      try {
+        const retired = index.value.update({ ...published, phase: 'retired' }, published)
+        if (!retired.ok) return retired
+      } finally { await index.value.dispose() }
+    }
+    return fail('legacy-writer-not-isolated', 'installation proof expired')
+  }
   if (installation) {
-    if (!installation.verify()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
+    if (!verified()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
     const prepared = await provisionAuthorityStore({
-      profile, root, locator, budget, operation: installation.operation, verifyInstallation: installation.verify, ...(legacy ? { legacy } : {}),
+      profile, root, locator, budget, operation: installation.operation, verifyInstallation: verified, ...(legacy ? { legacy } : {}),
     })
     if (!prepared.ok) return prepared
-    if (!installation.verify()) return fail('legacy-writer-not-isolated', 'installation proof expired')
+    published = prepared.value
+    if (!verified()) return invalidate()
   }
   const attached = await startAuthorityHost({
     profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
     ...(legacy ? { migrationSource: legacy.read } : {}),
   })
-  if (!attached.ok) return attached
-  if (installation && (attached.value.role !== 'owner' || !installation.verify())) {
-    await attached.value.dispose()
-    return fail('legacy-writer-not-isolated', 'installation lost exclusive ownership')
-  }
+  if (!attached.ok) return installation && !verified() ? invalidate() : attached
   const current = await inspectProfileDirectory(dir, budget)
+  if (installation && (attached.value.role !== 'owner' || !verified())) {
+    try { return await invalidate() } finally { await attached.value.dispose() }
+  }
   if (!current.ok || current.value.anchor !== profile.anchor || current.value.locator !== locator) {
     await attached.value.dispose()
     return fail('profile-mismatch', 'Profile changed while attaching')

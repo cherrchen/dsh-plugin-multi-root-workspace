@@ -202,7 +202,9 @@ function renderReport(
     return lines.join('\n')
   }
   if (statuses.length === 0) {
-    lines.push(`No additional roots. Add one with /${COMMAND_NAME} add <absolute path>.`)
+    lines.push(executionAvailable
+      ? `No additional roots. Add one with /${COMMAND_NAME} add <absolute path>.`
+      : 'No additional roots. Additional-root execution is unavailable.')
     return lines.join('\n')
   }
   for (const [index, status] of statuses.entries()) {
@@ -211,7 +213,7 @@ function renderReport(
     lines.push(`  ${index + 1} ${status.path}${alias} (${status.access})${state}${typeof status.aliasId === 'string' ? ` Skills: ${status.skillsEnabled === true ? 'on' : 'off'} /${status.aliasId}:` : ''}`)
   }
   const withheld = statuses.length - availableRoots(statuses).length
-  if (withheld > 0) {
+  if (executionAvailable && withheld > 0) {
     lines.push(
       `${withheld} root(s) are registered but not writable right now;`
       + ` restore the directory and run /${COMMAND_NAME} list, or remove the entry.`,
@@ -222,7 +224,7 @@ function renderReport(
     if (statuses.length > limit) {
       lines.push(
         `Warning: the store exceeds the configured limit of ${limit};`
-        + ' every stored root stays granted, only new adds are refused.',
+        + (executionAvailable ? ' every stored root stays granted, only new adds are refused.' : ' registered roots are shown for inspection only.'),
       )
     }
   }
