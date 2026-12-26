@@ -16,6 +16,7 @@ import { makePlan, makePlanExecution } from '../support/sqlite-fixture.ts'
 import { createConfirmationBinding, type ConfirmationBinding } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { prepareProfileReconfirmation, prepareProfileOperation, recoverProfilePublication } from '../../packages/authority/src/profile-plan.ts'
 import { verifyHighWater } from '../../packages/authority/src/migration.ts'
+import { provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { LocalReferenceTable, type PlanExecution, type Result, type Opaque, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -116,6 +117,16 @@ const LOCATOR_A = sha256('/profiles/source')
 const ANCHOR_A = sha256('/anchors/source')
 const CONFIRMED_LOCATOR = sha256('/profiles/confirmed')
 const CONFIRMED_ANCHOR = sha256('/anchors/confirmed')
+
+// The source must be installed before another Store joins the same Index.
+// The target cannot supply the proof of the source's first initialization.
+async function installSource(root: string) {
+  const binding = must(await provisionAuthorityStore({
+    root, locator: ANCHOR_A, operation: 'install-source' as Id, budget: budget(),
+    profile: { id: PROFILE_A, store: SOURCE_STORE, anchor: ANCHOR_A, run: 'installer' as Id, bindingEpoch: '1' as U64 },
+  }))
+  expect(binding).toMatchObject({ phase: 'active', profile: PROFILE_A, store: SOURCE_STORE })
+}
 
 async function seedMember(
   handle: StoreHandle,
@@ -342,6 +353,7 @@ describe('Profile copy on real identity.sqlite and Store', () => {
 
   it('consumes confirmed fork and rebind plans in the receiving Store transaction', async () => {
     const root = join(base, 'owner')
+    await installSource(root)
     const agent = 'agent-management' as Id
     const proofs = new LocalReferenceTable<PlanExecution>()
     const paths = take(await prepareProtectedStore({ root, store: 'store-new' as StoreId }))
@@ -772,6 +784,7 @@ describe('Profile rename and rebind on real identity.sqlite and Store', () => {
       return result.value
     }
     const root = join(base, 'owner')
+    await installSource(root)
     const agent = 'agent-management' as Id
     const request = 'rename-request' as Id
     const other = 'other-profile' as Id

@@ -421,15 +421,17 @@ it.each(['original', 'replaced', 'empty schema', 'intact'])('requires the origin
   }
   unlinkSync(join(input.root, '.installation-v1'))
   if (fault === 'replaced') {
-    renameSync(paths.database, paths.database + '.old')
-    writeFileSync(paths.database, '', { mode: 0o600, flag: 'wx' })
+    renameSync(paths.database, join(base, 'displaced-store'))
+    const donor = must(await prepareProtectedStore({ root: join(base, 'donor'), store: input.profile.store }))
+    renameSync(donor.database, paths.database)
+    expect(statSync(paths.database).size).toBe(0)
   } else if (fault === 'empty schema') {
     const empty = new DatabaseSync(paths.database)
     try { empty.exec('VACUUM') } finally { empty.close() }
     expect(statSync(paths.database).size).toBeGreaterThan(0)
   }
   const before = readFileSync(paths.database)
-  expect((await provisionAuthorityStore(retry)).ok).toBe(false)
+  expect(await provisionAuthorityStore(retry)).toMatchObject({ error: { code: 'identity-missing' } })
   expect(readFileSync(paths.database)).toEqual(before)
   expect(existsSync(join(input.root, '.installation-v1'))).toBe(false)
 })
