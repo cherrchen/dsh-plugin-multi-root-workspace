@@ -81,9 +81,12 @@ export function reportCoverageMap(analysis) {
     console.error(`[coverage] ${analysis.issues.length} classification issue(s)`)
     return false
   }
-  const grouped = analysis.groups.filter(group => group.name !== 'global').reduce((sum, group) => sum + group.files.length, 0)
-  const excluded = analysis.nonCovered.reduce((sum, group) => sum + group.files.length, 0)
-  console.log(`[coverage] ${analysis.files.length} production files classified: ${grouped} security-grouped, ${excluded} explicitly non-covered; global denominator ${analysis.files.length}`)
+  const grouped = new Set(analysis.groups
+    .filter(group => group.name !== 'global' && group.name !== 'inherited' && group.kind === 'threshold')
+    .flatMap(group => group.files))
+  const explained = new Set(analysis.nonCovered.flatMap(group => group.files))
+  console.log(`[coverage] ${analysis.files.length} production files classified, ${grouped.size} in named threshold groups, ${explained.size} with separate coverage rationale`)
+  console.log('[coverage] Use pnpm coverage:denominator for merged coverage and actual exclusions.')
   for (const group of analysis.groups) console.log(`[coverage] ${group.name}: ${group.files.length} file(s) (${group.glob})`)
   for (const group of analysis.nonCovered) console.log(`[coverage] ${group.name}: ${group.files.length} file(s), rationale recorded`)
   return true

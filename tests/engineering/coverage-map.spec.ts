@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { analyzeCoverageMap } from '../../scripts/lib/coverage-map.mjs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { analyzeCoverageMap, reportCoverageMap } from '../../scripts/lib/coverage-map.mjs'
 import { COVERAGE_THRESHOLDS } from '../../scripts/lib/coverage-thresholds.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../../scripts/lib/auto-review-development.mjs'
 import { coverageExclusions } from '../../scripts/lib/coverage-denominator.mjs'
@@ -43,6 +43,29 @@ describe('workspace coverage map', () => {
     expect(COVERAGE_THRESHOLDS['src/client/**/*.{ts,tsx}']).toEqual({ lines: 85, statements: 82, functions: 78, branches: 72 })
     expect(COVERAGE_THRESHOLDS['packages/features/src/**/*.ts']).toEqual({ lines: 80, statements: 72, functions: 85, branches: 63 })
     expect(COVERAGE_THRESHOLDS['{src/{roots,scope,fs,sandbox,dialects,providers,registry,registry-operation,registry-lease,process-fence}.ts,packages/{domain,application}/src/**/*.{ts,tsx},packages/authority/src/*.ts,packages/adapters/src/{sqlite/*,ipc/channel,ipc/crypto,ipc/native,ipc/protocol,ipc/transport,platform/acl,platform/lease,platform/protected-store,platform/shared,dsh}.ts,packages/distribution/src/{launcher,internal/boot,internal/supervisor}.ts,packages/execution/src/{native,enhanced,runtime,internal/{brand,dialects,errors,file-effects,frame,path,scope,windows-profile}}.ts}']).toEqual({ lines: 90, statements: 88, functions: 90, branches: 78 })
+  })
+
+  it('counts named threshold files once and never treats a coverage rationale as an exclusion', () => {
+    const root = fixture()
+    writeFileSync(join(root, 'src/platform.ts'), 'export const platform = true\n')
+    const rules = {
+      groups: {
+        inherited: { kind: 'threshold', glob: 'src/**/*.ts' },
+        security: { kind: 'threshold', glob: 'src/index.ts' },
+      },
+      nonCovered: [
+        { name: 'platform', reason: 'platform-specific checks', globs: ['src/platform.ts'] },
+        { name: 'smoke', reason: 'also exercised by smoke', globs: ['src/platform.ts'] },
+      ],
+    }
+    const analysis = analyzeCoverageMap({ root, rules })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      expect(reportCoverageMap(analysis)).toBe(true)
+      expect(log).toHaveBeenCalledWith('[coverage] 2 production files classified, 1 in named threshold groups, 1 with separate coverage rationale')
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('pnpm coverage:denominator'))
+      expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/explicitly non-covered|global denominator/u))
+    } finally { log.mockRestore() }
   })
 
   it('classifies migrated domain and application sources in the core-auth group', () => {
