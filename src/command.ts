@@ -863,6 +863,7 @@ function addIntent(statuses: readonly RootStatus[], path: string, access?: RootA
 async function nativeRequest(
   ctx: Context, sessionId: string, signal: AbortSignal,
   select: (statuses: readonly RootStatus[]) => Intent | undefined,
+  surface: 'panel' | 'command' = 'command',
 ): Promise<ConnectionRpcResult<RootsView>> {
   const reject = (code: string, correlation?: string) => ({
     ok: false as const, error: { code, message: 'Workspace management request refused.', details: correlation ? { correlation } : {} },
@@ -871,7 +872,11 @@ async function nativeRequest(
   const controller = startup?.management
   if (!controller || startup?.retired || !controller.host.precheck().ok) return reject('authority-unavailable')
   const ref = rootOriginOf(ctx, sessionId)
-  if (!ref.ok) return reject('session-not-found')
+  if (!ref.ok) {
+    if (surface === 'panel' && liveSessionAbsent(ctx, sessionId) &&
+      await persistedSessionExists(ctx, sessionId, signal)) return reject('session-not-live')
+    return reject('session-not-found')
+  }
   const initial = await readInstalledRoots(ctx, ref.value, { signal, deadlineMonoMs: performance.now() + 5000 }, 'management')
   if (!initial.ok) return reject(initial.error.code)
   let committed: string | undefined
@@ -1235,7 +1240,7 @@ async function dispatchPanelRequest(
           if (call.access) return { kind: 'access', member: status.id as unknown as Id, access: call.access }
         }
         throw new RootValidationError('invalid-ref', 'unsupported managed operation')
-      })
+      }, 'panel')
       return result
     }
     if (sshSettings) {

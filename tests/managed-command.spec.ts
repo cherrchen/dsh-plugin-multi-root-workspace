@@ -36,6 +36,8 @@ async function setup() {
   const live = { mode: 'workspace-write', cwd: fixture.workspace }
   ctx.provide('sandboxPolicy', { resolve: () => ({ mode: live.mode }) } as never)
   ctx.provide('workingDirectory' as never, { get: () => live.cwd } as never)
+  const stat = vi.fn(async (_id: string) => undefined as object | undefined)
+  ctx.provide('sessionPersistence' as never, { stat } as never)
   ctx.provide('sessions', { get: (key: string) => key === sessionId ? session : undefined } as never)
   ctx.provide('webServer', {} as never)
   ctx.provide('connection', { rpc: { handle: (key: string, handler: Handler) => {
@@ -47,7 +49,7 @@ async function setup() {
     rawInput, agent: { session: current }, signal: new AbortController().signal,
   } as never)
   const panel = async (endpoint: string, fields = {}) => handlers.get(PANEL_CHANNEL)!(endpoint, { sessionId, ...fields })
-  return { live, run, panel, origin, read, change, cancel, id, path, view, startup, controller, handlers,
+  return { stat, live, run, panel, origin, read, change, cancel, id, path, view, startup, controller, handlers,
     dispose: async () => { await ctx.fiber.dispose(); fixture.dispose() } }
 }
 
@@ -76,6 +78,20 @@ it('routes managed commands and panel mutations to the same projected member', a
     expect(await h.run('cancel ' + h.id)).toMatchObject({ kind: 'success' })
     expect(h.cancel).toHaveBeenCalledTimes(1)
     expect(h.change).toHaveBeenCalledTimes(7)
+  } finally { await h.dispose() }
+})
+
+it('distinguishes a persisted inactive Session before any managed panel read or proposal', async () => {
+  const h = await setup()
+  try {
+    h.origin.mockReturnValue({ ok: false } as never)
+    h.stat.mockResolvedValueOnce({ id: 'inactive' })
+    expect(await h.panel('remove', { sessionId: 'inactive', id: h.id })).toMatchObject({ error: { code: 'session-not-live' } })
+    expect(await h.panel('list', { sessionId: 'absent' })).toMatchObject({ error: { code: 'session-not-found' } })
+    expect(await h.panel('list')).toMatchObject({ error: { code: 'session-not-found' } })
+    expect(h.stat.mock.calls.map(args => args[0])).toEqual(['inactive', 'absent'])
+    expect(h.read).not.toHaveBeenCalled()
+    expect(h.change).not.toHaveBeenCalled()
   } finally { await h.dispose() }
 })
 

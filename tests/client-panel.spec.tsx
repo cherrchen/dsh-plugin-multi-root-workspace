@@ -1003,6 +1003,54 @@ describe('the panel dialog', () => {
     expect(harness.calls.filter(call => call.endpoint === 'add')).toHaveLength(1)
   })
 
+  it('retains a late uncertain receipt on the original Session through temporary unavailability', async () => {
+    const harness = mount()
+    renderPanel(harness)
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    open()
+    await screen.findByText('/repos/payments')
+    harness.holdEndpoint('remove')
+    fireEvent.click(screen.getAllByRole('button', { name: `${NS}.panel.more` })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.remove` }))
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    open()
+    await screen.findByText('/repos/payments')
+    const correlation = '1ca05eed-d386-41d9-843e-5f8b3b0dcab7'
+    harness.setFailure({ code: 'outcome-unknown', message: 'late', details: { correlation } })
+    await act(async () => { harness.release() })
+    expect(screen.getByRole('alert').textContent).toContain(correlation)
+    const reload = () => fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.refreshRoots` }))
+    harness.setFailure({ code: 'session-not-live', message: 'resuming' })
+    reload()
+    await screen.findByText(`${NS}.panel.noSession`)
+    harness.setFailure(undefined)
+    reload()
+    await screen.findByText('/repos/payments')
+    expect(screen.getByRole('alert').textContent).toContain(correlation)
+    expect(screen.queryByRole('button', { name: `${NS}.panel.more` })).toBeNull()
+    expect(harness.calls.filter(call => call.endpoint === 'remove')).toHaveLength(1)
+  })
+
+  it('discards the old wizard and clipboard feedback on a Session round trip', async () => {
+    const harness = mount({ remoteForm: true })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await screen.findByText('/repos/payments')
+    let reject!: (reason: Error) => void
+    vi.mocked(navigator.clipboard.writeText).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    fireEvent.click(screen.getByTitle('/repos/primary'))
+    act(() => { harness.setRemoteEnabled(true) })
+    fireEvent.pointerEnter(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    fireEvent.click(await screen.findByText(`${NS}.panel.addRemote`))
+    await screen.findByRole('dialog', { name: `${NS}.wizard.title` })
+    act(() => { harness.setSession('session-2') })
+    act(() => { harness.setSession('session-1') })
+    await screen.findByText('/repos/payments')
+    await act(async () => { reject(new Error('old clipboard')) })
+    expect(screen.queryByRole('dialog', { name: `${NS}.wizard.title` })).toBeNull()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it.each(['success', 'failure', 'late', 'cleanup'])('protects an uncertain request during %s feedback', async variant => {
     const harness = mount()
     renderPanel(harness)
@@ -1965,6 +2013,25 @@ describe('the remote-environment section', () => {
     // The late disabled answer must not replace the new session's view.
     expect(screen.queryByText(/panel.remoteUnavailable/)).toBeNull()
     expect(screen.getByText(ENDPOINT_LOCATION)).toBeTruthy()
+  })
+
+  it('refreshes remote settings after an in-flight registration completes', async () => {
+    const harness = mount({ remoteForm: true })
+    harness.setRemotes({ primaryRoot: '/repos/primary', mode: 'workspace-write', custodyMode: 'personal',
+      status: { state: 'ready' }, endpoints: [ENDPOINT] })
+    harness.holdEndpoint('addRemote')
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    const row = (await screen.findByText(ENDPOINT_LOCATION)).closest('.mrfw-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: `${NS}.panel.more` }))
+    fireEvent.click(await screen.findByRole('button', { name: `${NS}.panel.remoteRegister` }))
+    const reads = () => harness.calls.filter(call => call.endpoint === 'remotes').length
+    const before = reads()
+    act(() => { harness.setRemoteEnabled(true) })
+    expect(reads()).toBe(before)
+    await act(async () => { harness.release() })
+    await screen.findByTitle(`${NS}.remote.state.registered`)
+    expect(reads()).toBe(before + 1)
   })
 
   it('submits one registration per click while the request is in flight', async () => {
