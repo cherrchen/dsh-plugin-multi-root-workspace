@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadRegistry, REPO_ROOT } from '../scripts/check-acceptance.mjs'
 import { decisionAxesValidator, MAX_EVIDENCE_BYTES, sha256 } from '../scripts/lib/acceptance-evidence.mjs'
-import { assertStage6Declaration, assertStage6Scope, stage6ProductTrace, stage6ReferenceTrace, stage6SourceTrace } from '../scripts/lib/stage6-trace.mjs'
+import { assertStage6Declaration, assertStage6Scope, stage6HistoryTrace, stage6ProductTrace, stage6ReferenceTrace, stage6SourceTrace } from '../scripts/lib/stage6-trace.mjs'
 
 const { scope, design, receipts, assertions, obligations, exclusions, profiles } = stage6ProductTrace()
 const { cases } = loadRegistry()
@@ -198,7 +198,12 @@ test('T resolves original entry labels, assertion ordinals and actual checks, ne
     }
   }
   assert.equal(shared.length, 137)
-  assert.equal(shared.filter(row => row.relation === 'context-only').length, 44)
+  assert.equal(shared.filter(row => row.relation === 'context-only').length, 46)
+  const listing = shared.filter(row => row.caseId === 'ACC-FILES-003')
+  assert.equal(listing.length, 2)
+  assert.ok(listing.every(row => row.original.index === 0 && row.relation === 'context-only'))
+  const binding = listing.find(row => row.testName.includes('read and directoryListing'))
+  assert.deepEqual(binding.observation.focus.map(ref => ref.index), [2])
   assert.equal(native.length, 43)
   assert.equal(native.filter(row => row.relation === 'context-only').length, 6)
   for (const { original, observation, relation } of [...shared, ...native]) {
@@ -319,4 +324,92 @@ test('T preserves each signed historical association, including non-test referen
   const cleanup = sourceOnly.find(row => row.caseId === 'ACC-WORKTREE-007')
   assert.equal(cleanup.relationNow, 'context-only')
   assert.match(cleanup.site.behavior, /path\/rootAddedAt/u)
+})
+
+const history = stage6HistoryTrace()
+
+test('T compares each historical association with reviewed checks without promoting a partial or adjacent link', () => {
+  assert.equal(history.length, origins.length)
+  const unnamed = history.filter(row => row.testNameStatus === 'unresolved')
+  assert.equal(unnamed.length, 774)
+  assert.equal(new Set(unnamed.flatMap(row => row.tests.map(entry =>
+    JSON.stringify([entry.testFile, entry.title, entry.branch])))).size, 570)
+  assert.equal(new Set(unnamed.map(row => row.targetTestPath)).size, 161)
+  assert.equal(new Set(unnamed.map(row => row.targetTestPath + '\0' + row.caseId)).size, 740)
+  assert.deepEqual(count(unnamed, row => row.status), { retained: 587, migrated: 187 })
+  assert.deepEqual(count(history, row => row.testNameStatus + '/' + row.relationNow), {
+    'unresolved/partial': 388, 'unresolved/context-only': 386,
+    'resolved/partial': 225, 'resolved/context-only': 105,
+    'not-applicable/source-reference': 88, 'not-applicable/context-only': 26,
+  })
+  for (const [index, row] of history.entries()) {
+    const original = origins[index]
+    for (const key of Object.keys(original)) assert.deepEqual(row[key], original[key])
+    const item = cases.find(entry => entry.id === row.caseId)
+    assert.equal(row.obligation.title, item.title)
+    assert.deepEqual(row.obligation.assertions, item.verification.assertions)
+    assert.deepEqual(row.obligation.preconditions, item.verification.preconditions)
+    assert.equal(row.obligation.level, item.evidence.level)
+    assert.equal(row.obligation.scope, item.evidence.scope)
+    if (row.testNameStatus === 'not-applicable') {
+      assert.ok(row.site && !row.tests)
+      continue
+    }
+    assert.ok(row.tests.length)
+    if (row.testNameStatus === 'resolved') {
+      assert.deepEqual(row.tests.map(entry => entry.title), [row.targetTestName])
+    } else {
+      assert.equal(row.targetTestName, null)
+    }
+    for (const entry of row.tests) {
+      assert.equal(entry.testFile, row.targetTestPath)
+      assert.ok(entry.line && entry.behavior && entry.declarationSha256)
+      assert.equal(entry.status, 'NOT_RUN')
+    }
+    const focus = row.responsibility.filter(ref => row.tests.some(entry =>
+      !entry.contextOnly && entry.focus.some(link => link.caseId === row.caseId && link.index === ref.index)))
+    assert.deepEqual(row.focus, focus)
+    assert.equal(row.relationNow, focus.length ? 'partial' : 'context-only')
+  }
+  assert.equal(history.filter(row => row.historicalLimitation).length, 3)
+  assert.ok(history.filter(row => row.caseId === 'ACC-CORE-007').every(row => !row.focus.length))
+  assert.ok(history.filter(row => row.caseId === 'ACC-CORE-072' || row.caseId === 'ACC-WORKTREE-007')
+    .every(row => row.focus.every(ref => ref.index !== 2)))
+})
+
+test('T keeps the two same-titled guarded parity checks distinct', () => {
+  const row = history.find(entry => entry.caseId === 'ACC-CORE-041' && entry.targetTestPath === 'tests/fs-parity.spec.ts')
+  const branches = row.tests.filter(entry => entry.branch)
+  assert.equal(branches.length, 2)
+  const [patch, bytes] = branches
+  assert.equal(patch.title, bytes.title)
+  assert.match(patch.branch, /patchText/u)
+  assert.match(bytes.branch, /writeBytes/u)
+  assert.notEqual(patch.proof[0].hash, bytes.proof[0].hash)
+  for (const branch of branches) assertStage6Declaration(branch)
+  assert.throws(() => assertStage6Declaration({ ...patch, branch: bytes.branch }), /declaration drift/u)
+  assert.throws(() => assertStage6Declaration({ ...patch, branch: undefined }), /declaration drift/u)
+})
+
+test('T separates exact checks from neighboring API, platform and packaging behavior', () => {
+  // Signed migration indices, zero-based. A single source may have both
+  // a useful check and a separate, explicitly adjacent declaration.
+  for (const index of [85, 149, 245, 1148, 1157, 1180, 1182, 1183, 1217]) {
+    assert.equal(history[index].relationNow, 'context-only')
+  }
+  for (const [index, expected] of [
+    [6, [1]], [52, [1]], [103, [0, 1]], [1125, [0, 1]], [1134, [0]], [1142, [1]], [1195, [1]],
+  ]) assert.deepEqual(history[index].focus.map(ref => ref.index), expected)
+  for (const [index, title] of [[6, 'target contract'], [52, 'appends after'], [1134, 'Windows cleanup']]) {
+    assert.equal(history[index].tests.find(entry => entry.title.includes(title)).contextOnly, true)
+  }
+  const grant = history[52].tests.find(entry => !entry.contextOnly)
+  assert.match(grant.title, /VOR-04/u)
+  assert.ok(grant.proof.length >= 7)
+  const removal = history[478].tests[0]
+  assert.equal(removal.declarationSha256, history[977].tests[0].declarationSha256)
+  assert.match(removal.behavior, /add-dirs/u)
+  assert.ok(removal.proof.length >= 7)
+  assert.ok(history[1184].tests[0].proof.length >= 10)
+  assert.equal(history[1184].tests[0].declarationSha256, history[1187].tests[0].declarationSha256)
 })

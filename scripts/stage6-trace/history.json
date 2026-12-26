@@ -1,0 +1,1377 @@
+{
+  "tests/apply-patch.e2e.ts": {
+    "associations": {"ACC-CORE-043": [], "ACC-EXEC-013": [], "ACC-EXEC-014": [], "ACC-EXEC-015": [], "ACC-EXEC-016": [], "ACC-EXEC-017": [0, 1], "ACC-EXEC-018": [0], "ACC-EXEC-019": [], "ACC-EXEC-034": [0, 1], "ACC-EXEC-035": [], "ACC-EXEC-053": []},
+    "observations": [
+      {"title": "executes update, delete and move in an additional root through the released tool", "focus": {"ACC-EXEC-017": [0], "ACC-EXEC-018": [0], "ACC-EXEC-034": [1]}, "seen": "实际补丁更新、删除与移动后核磁盘，未覆盖逐步撤权或分步失败", "conditions": ["it.runIf(supportsPatch)"], "checks": ["4812091edbdf36592b552d07c01d45a00995fe33b4e75f503c1b01bf3cbd9ca3", "d177ca0c3da47c9cfcaac28f91c6d8ee215711f42995ed255306f616f5e37864", "06699627af1158cbb823ddfb8eae9408fc698c1c14cd6a25a05ea9994b71d126"]},
+      {"title": "refuses the real apply_patch tool when its additional-root writes are capped", "focus": {"ACC-EXEC-017": [1], "ACC-EXEC-034": [1]}, "seen": "真实 apply_patch 拒绝并保留文件原文", "conditions": ["it.runIf(supportsPatch)"], "checks": ["12bbe56ae39d32bf10c4d66414e2c92cd24980cab51901d12df2c7b9b223ee24", "7498139dde82d1a8d6baf6497075c4597d5d0cf44b14cfd3b14229d73d6e7492", "fef407e596ad97a165d8f6cb7a0ce6a2da3a657403b958e443d5c5763f4b0008"]}
+    ]
+  },
+  "tests/authority-boundaries.spec.ts": {
+    "associations": {"ACC-CORE-007": [], "ACC-CORE-023": [], "ACC-CORE-025": [], "ACC-PLAT-003": [1], "ACC-PLAT-008": []},
+    "observations": [
+      {"title": "clamps a moved Session to its origin while authority is unknown", "focus": {"ACC-CORE-003": [0], "ACC-CORE-022": [1]}, "seen": "旧 Authority 不确定时夹紧移动 Session，不检验 v2 帧、跨通道和 peer", "checks": ["740060e629c749cde1cc48df3e8a87b643fc8ff97a01878a299be99c1dd76bdb", "be0e5084e8ab0e04809e01a06556b2117ae6cb29a0917d30f0920864c75a1fc3"]},
+      {"title": "retains Seatbelt and bwrap denies, including ancestors of temp mounts", "focus": {"ACC-PLAT-003": [1]}, "seen": "保留 Seatbelt 和 bwrap 的临时根禁写规则，不证明第一个操作的实际拒绝", "checks": ["b4c459f08e226938ffc330eca3991b8013e271856581546a50bead0bca7ef577", "a720469c997dee111f7a44797721cbaca237dc0e79352cf835ae788b072d33cc"]}
+    ]
+  },
+  "tests/authority-native.spec.ts": {
+    "associations": {"ACC-CORE-022": [], "ACC-CORE-023": [], "ACC-CORE-024": [0, 2, 3, 4], "ACC-PLAT-002": [], "ACC-PLAT-006": [], "ACC-PLAT-008": [3], "ACC-PLAT-009": [2]},
+    "observations": [
+      {"title": "authenticates a same-user unrestricted Host and bounds requests to its epoch", "focus": {"ACC-CORE-024": [0]}, "seen": "旧传输同用户非受限进程读取快照，不证明 v2 transcript", "conditions": ["it.skipIf(!availability.available)"], "checks": ["92067c1ac0f16e68f8e99f436a2fcb84972661ad962053e616603e701652eb78"]},
+      {"title": "binds the sidecar root in the handshake", "focus": {"ACC-CORE-007": [0]}, "seen": "旧握手绑定 sidecar 根，不证明新的 Profile 帧", "conditions": ["it.skipIf(!availability.available)"], "checks": ["1862354758e7b6df35f3b9f6d3f8bc1527f3b8785ebd7b798cf4c8395474b822", "dd178be92e8b23057131a1c33850f4af44d3f69a0d5ae7e19522bc849f04acc0"]},
+      {"title": "refuses a sandboxed child even when it knows the endpoint and protocol", "focus": {"ACC-PLAT-009": [1], "ACC-CORE-024": [2]}, "seen": "受限子进程不得分派，保留旧 Darwin 对照", "conditions": ["it.skipIf(!availability.available).runIf(process.platform === 'darwin')"], "checks": ["b7aab754ac47b98f9063ee9b9bd1c5c093b2a459c971e5ac14b4a1508ff98962", "75408054173141354035d9a3f2d8316b3908362027f2052b0c363a3137b8cd7c"]},
+      {"title": "refuses a same-user NoNewPrivs child before management dispatch", "focus": {"ACC-PLAT-008": [1], "ACC-CORE-024": [2]}, "seen": "同用户 NoNewPrivs 子进程不进管理分派", "conditions": ["it.skipIf(!availability.available).runIf(process.platform === 'linux')"], "checks": ["0d3a0d83fc06e29176d5b6e92598f173bc55e4a679bfbb308c9fd9574ada1d89", "c80293b50e94a833c4a7485b59f0dc90fb59e2ba476f3c045fedfe5d3c8648dc"]},
+      {"title": "refuses a real Windows ACL runner child at the IPC token boundary", "focus": {"ACC-PLAT-007": [1], "ACC-CORE-024": [2]}, "seen": "Windows ACL runner 子进程被旧 IPC 拦下，未验证私有介质", "conditions": ["it.skipIf(!availability.available).runIf(process.platform === 'win32')"], "checks": ["0d3a0d83fc06e29176d5b6e92598f173bc55e4a679bfbb308c9fd9574ada1d89", "c80293b50e94a833c4a7485b59f0dc90fb59e2ba476f3c045fedfe5d3c8648dc"]}
+    ]
+  },
+  "tests/auto-review/current/context.spec.ts": {
+    "associations": {"ACC-REVIEW-003": [1], "ACC-REVIEW-004": [2, 3], "ACC-REVIEW-005": [3, 4], "ACC-REVIEW-007": [0, 5], "ACC-REVIEW-009": [2], "ACC-OPS-002": []},
+    "observations": [
+      {"title": "refuses a missing session after local environment checks", "focus": {"ACC-REVIEW-007": [1]}, "seen": "审查缺失 Session 直接拒绝", "checks": ["041921a13903592e78128fb9ff20b8053894539340c2de95ef5569db21ac1e75"]},
+      {"title": "describes workspace-write and read-only write boundaries", "focus": {"ACC-REVIEW-003": [0]}, "seen": "只读和工作区写两种环境投影分别标示边界", "checks": ["c8e973a1ab0ff647ff7f6ba07637831a504ac0a279ec117f55117e233435ce11", "28ed82dfdd3a73c3bf8d3b9a056e62bf2fb306790e4b0450f3ccb3fd36619728"]},
+      {"title": "sends trusted topology and current nested constraints as constraints, then fences scripted allow", "focus": {"ACC-REVIEW-004": [0], "ACC-REVIEW-009": [1]}, "seen": "拓扑与嵌套指令进入审查模型约束，复核实际请求", "checks": ["05449793916d86fc8df4024047dd1ab56305306c3b433c1ad4f325d330718868", "f6172c8daf5f202dc5dc832c1bf184d6f8ccf4f8d56f7eb8c128e57007261562", "d011d6a6547a207aff0ce36586dbb1d407b670d49ad444b77e028e634216cb30"]},
+      {"title": "re-reads updates, deletion and revocation, and ignores historical prose", "focus": {"ACC-REVIEW-004": [1], "ACC-REVIEW-005": [1]}, "seen": "重读变更、删除与撤回，不保留历史指令", "checks": ["b3cfbe4eb2cb72a152832ac4f916adfbfb1366ce2b1c8ef5e29f52ee77e7da0a", "bae6c2642e91d5f7e864467a9191c65493a3882afa6de21e0dee020de0d05eaa"]},
+      {"title": "fails stale snapshots after approval and after downstream gates", "focus": {"ACC-REVIEW-005": [1]}, "seen": "审批后和下游检查后拒绝旧快照", "checks": ["a35843a0e144393249b1f4c6c7f5de0a1f1163139044a21cadcc3a22aeffd2f6"]},
+      {"title": "includes effective cwd without changing the origin or adding an ambient membership grant", "focus": {"ACC-REVIEW-007": [0]}, "seen": "有效 cwd 与 origin 分列", "checks": ["562e87effc8e23a88f58684fcc040a1f0b60265669baedda60f72ed63958be3b", "f296c5da9fde3a4f7da3c488c296a1c51e48646cf02fb75e7a4721f2b61f74c9", "6d946f1239a4a8a5f986904d78a9ca3ebfd99219ab502c3017398d05db5d1703"]}
+    ]
+  },
+  "tests/auto-review/legacy/context.spec.ts": {
+    "associations": {"ACC-REVIEW-003": [0]},
+    "observations": [
+      {"title": "sends trusted topology and current nested constraints as constraints, then fences scripted allow", "focus": {"ACC-REVIEW-003": [0]}, "seen": "旧代实际请求包含拓扑和嵌套约束，不证明新代覆盖", "checks": ["05449793916d86fc8df4024047dd1ab56305306c3b433c1ad4f325d330718868", "f6172c8daf5f202dc5dc832c1bf184d6f8ccf4f8d56f7eb8c128e57007261562", "d011d6a6547a207aff0ce36586dbb1d407b670d49ad444b77e028e634216cb30"]}
+    ]
+  },
+  "tests/auto-review/loader.spec.ts": {
+    "associations": {"ACC-REVIEW-001": [0], "ACC-REVIEW-002": [], "ACC-REVIEW-006": [0, 1], "ACC-REVIEW-008": [2], "ACC-REVIEW-009": [1], "ACC-REVIEW-010": [], "ACC-OPS-011": [], "ACC-OPS-012": []},
+    "observations": [
+      {"title": "leaves the default-disabled entry inert and drains each owner before handing over", "focus": {"ACC-REVIEW-001": [0], "ACC-REVIEW-006": [0]}, "seen": "默认关闭时不加载接管者，切换前清理旧 owner", "checks": ["0f91e0a8f505e801b9047fef256f3a9cd5b52c285f80891489236e79b628a952", "ecf0202f10496416e6d3d7ac49146b8f4033bfd5ab3d39bf01a80a110b96da05"]},
+      {"title": "preserves the official disabled preference on close and repeated re-enable", "focus": {"ACC-REVIEW-006": [1], "ACC-REVIEW-009": [3]}, "seen": "关闭保留官方已禁用状态", "checks": ["e3a63dd4a299911d2aad00f263e5cf6dcc8004c2caa6f585ffe7fb30a438c4f3", "ecf0202f10496416e6d3d7ac49146b8f4033bfd5ab3d39bf01a80a110b96da05"]},
+      {"title": "rejects legacy companion coexistence with an actionable diagnostic", "focus": {"ACC-REVIEW-008": [3]}, "seen": "旧伴侣并存显式拒绝，不证明所有冻结发布组合", "checks": ["5093d02f6a3c71204fda9c8a5d63c44ed203373137b92c5a4d70b198f7cf4cc3", "ac05c37e671bfe397adf7f5a74533a65b592054c0b13a77b55a63012e30893d8"]}
+    ]
+  },
+  "tests/auto-review/ops-context.spec.ts": {
+    "associations": {"ACC-REVIEW-005": [0], "ACC-OPS-002": [1]},
+    "observations": [
+      {"title": "refuses OPS history on a resumed session that shares events but has no live evidence", "focus": {"ACC-REVIEW-005": [2]}, "seen": "恢复会话的 OPS 历史上下文不可恢复时拒绝", "checks": ["c5a63f6b2e8c26c59f836c747c8f12dce96641947e58e07c268d04aae9a2f9c6"]},
+      {"title": "does not refuse OPS pending or history while the service is absent", "focus": {"ACC-OPS-002": [1]}, "seen": "保护活动时评估未决和历史目标，未覆盖全部代次", "checks": ["18aa6a6752d7b4418c84026f098cebddcca17534595ad5c787e440775af5ae54", "0af344fc26a68e6cc10d1d1ee1419537556c30d9bfe3d363fe430491aeef8b1f"]}
+    ]
+  },
+  "tests/auto-review/overlap.spec.ts": {
+    "associations": {"ACC-REMOTE-020": [], "ACC-REVIEW-006": [], "ACC-REVIEW-008": [], "ACC-REVIEW-009": [], "ACC-REVIEW-010": []},
+    "observations": [
+      {"title": "makes old additional-only native frames factual history and supplies one fresh constraint", "focus": {"ACC-REVIEW-004": [1]}, "seen": "旧额外根帧降为历史事实，不能证明 loader 退出或远端隔离", "checks": ["07036cabf7cc8b969510736c002a91e9339f3b53ed4b9875606052a5cd16c413", "49184c1020625070b7a13096fee846b6781195784e77ec5d5c1e6d76649be256"]},
+      {"title": "fails closed when a mixed native frame is stale or its scope cannot be established", "focus": {"ACC-REVIEW-005": [2]}, "seen": "混合原生指令缺少可信范围时拒绝", "checks": ["7317d38fc1263a544088a5c4fc8c901f2677af8e12dc55eefb9508796444e850", "1db052804ab93dd04b990862c5e58488e0863a969cb38b63cd6355ee250945da"]}
+    ]
+  },
+  "tests/b9-review-regressions.spec.ts": {
+    "associations": {"ACC-CORE-012": [], "ACC-CORE-043": [0], "ACC-CORE-045": [], "ACC-CORE-046": [], "ACC-EXEC-031": [], "ACC-EXEC-037": [], "ACC-EXEC-042": [1], "ACC-EXEC-062": [2], "ACC-EXEC-063": [], "ACC-LIFE-011": [], "ACC-OPS-005": []},
+    "observations": [
+      {"title": "enforces a contended Full-access stack as workspace-write until it takes the lease over", "focus": {"ACC-CORE-043": [0]}, "seen": "争用的 Full access 不允许旁路写", "checks": ["ca159f65a794c8e772ce77f860e73b8171877a2092a5a7c6399fa190f14d236e", "31412a03e96caeac7a417ade89726e1ed69a675db69e10bd6fd98716c1fb93d0", "03269a8f0de91aa514e78b40e38a8b1b4fdbc388f1a9f8982a9cd104b504786f"]},
+      {"title": "lets the deny win when the primary root sits inside the home", "focus": {"ACC-EXEC-042": [1]}, "seen": "主根与受保护 Home 碰撞时保留拒绝", "checks": ["0c19eab4be1d74198cf761d236c6ac913800308e422a432ac25696610797c805"]},
+      {"title": "denies writes into the recreated child while both memberships stay withheld", "focus": {"ACC-EXEC-062": [0]}, "seen": "目录重建时继续拒绝写入，保留原始内容", "checks": ["c7a1fc2d05086c42b5a9e983dba0e950391578a043f35dde62cd038005fd5d88", "085140ef9d7b68e673e13d9303c276276cd5f26a92c519a70193073177f64e81", "1ca1a77a740229d616372aeb42d66f9237e48208cd0c117acf7bafce2695b7f1"]}
+    ]
+  },
+  "tests/baseline-identity.spec.ts": {
+    "associations": {"ACC-CORE-004": [], "ACC-CORE-005": [], "ACC-CORE-011": [], "ACC-HOST-017": []},
+    "observations": [
+      {"title": "rejects a different runtime in either direction and accepts the same entry", "focus": {"ACC-HOST-017": [0]}, "seen": "旧基线运行版本不一致被拒，未核对 TUI 的三份制品", "contextOnly": true, "checks": ["b634a03c9953276acd68c72d0884c57d997d149a9e3b26f8394e19ac0a6d1a46", "55c07de7d28d51e31b79956f6254044297ae6183a48d7dc8029c4e3a3b40a217"]},
+      {"title": "hashes the actual nested snapshot, including untracked files, without borrowing parent Git identity", "focus": {"ACC-ART-012": [0]}, "seen": "老基线快照按嵌套源码变更摘要，不证明 Profile 所有权", "contextOnly": true, "checks": ["6bee94beb8240abca0a7972a6e3d7dfa5f1de8b78bd069633aff1db570dd6fd3", "700f6e0f3d69f7e692e72481acef04623aa0d080726dc381318e5753e517aaa4"]}
+    ]
+  },
+  "tests/baseline-profile-patch.spec.ts": {
+    "associations": {"ACC-CORE-061": [], "ACC-LIFE-001": [], "ACC-LIFE-002": [], "ACC-LIFE-003": [], "ACC-LIFE-004": [], "ACC-LIFE-012": [], "ACC-HOST-019": [], "ACC-HOST-025": []},
+    "observations": [
+      {"title": "patches the host and actual preset tool rows while preserving lazy YAML conditions", "focus": {"ACC-HOST-019": [0]}, "seen": "旧 profile 修补核对 Host 与工具行，不证明候选模式或精确版本实跑", "contextOnly": true, "checks": ["3017dc7598da24f91cc190bc5c4f4c90180dccde8dc51d3eaaa21989adf7a65b", "d16742e7abc2006042f267627ab1b6fc606a4a0232dfa166d30547f510d72ade"]},
+      {"title": "fails on an unknown composition instead of pretending to enable a tool", "focus": {"ACC-LIFE-001": [0]}, "seen": "旧组合名未知时拒绝，不证明当前受管安装", "contextOnly": true, "checks": ["9f8390a1712bdfe68885f43c948fc560f1c0eac351d3bac59e879feb4a3edd39", "15c9a26300e123e4ac13a363acbaf80671e41cb05a74aa387d70727ec0a62896"]}
+    ]
+  },
+  "tests/binding-resave-idempotent.spec.ts": {
+    "associations": {"ACC-LIFE-031": [], "ACC-REMOTE-012": [0, 1]},
+    "observations": [
+      {"title": "an unchanged re-save keeps the rootId, one binding, and the revision", "focus": {"ACC-REMOTE-012": [3]}, "seen": "重保同一绑定保持 rootId 和修订，不等价卸载重装", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["7c798d2753d271224c939f523e29f63e146fe37d8ef22485724bf6ba7c280eb0", "d52d9ed7ccfb4fd20e7ddfc394216bb5bf9ba6ee9c76a6a57da92af49c99aedc"]},
+      {"title": "a changed re-save updates the same binding in place", "focus": {"ACC-REMOTE-012": [3]}, "seen": "已改变绑定重保时核对新动作集合", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["92b954bc9c2b0bc447ab055cd3d3d94a0c709f9e9bf359247721c332bf00f9f3", "775e4e510393a47fb27ab68b72e53d2c4d8a952d2915a54c5f63a926f0bdac2d"]}
+    ]
+  },
+  "tests/check-acceptance.test.mjs": {
+    "associations": {"ACC-GOV-001": [0, 2], "ACC-GOV-002": [1, 5], "ACC-GOV-003": [8], "ACC-GOV-004": [3], "ACC-GOV-005": [4], "ACC-GOV-007": [], "ACC-GOV-008": [0, 1], "ACC-GOV-010": [7], "ACC-GOV-011": [], "ACC-GOV-012": [3]},
+    "observations": [
+      {"title": "Stage 6 locks 287 cases, 228 obligations and 19 CT targets without certifying", "focus": {"ACC-GOV-001": [0], "ACC-GOV-008": [0]}, "seen": "登记断言核对冻结分母并要求零结构错误", "checks": ["bfddef8b88c7310ff68eb1a31f81e34762aa98d777fa1cd4a728aabb3846eac4", "378c9a5a1f3f947734fedfeb6bc9383dc4cbb481dc0c870868bd2da11b52eaf9"]},
+      {"title": "rejects a dropped case leaving an obligation uncovered", "focus": {"ACC-GOV-002": [1], "ACC-GOV-008": [1]}, "seen": "删除唯一覆盖用例后报告孤立义务", "checks": ["cb8b29115ddc45a4cd132ad99c0a7d33990978981b6b2498e82e996ac0bd92fa"]},
+      {"title": "rejects tampered frozen denominators", "focus": {"ACC-GOV-001": [1]}, "seen": "篡改冻结分母被拒", "versions": {"3e9f8451687e14a736bd308643a5fbffb00137ff1506a5b196d719d25c8b808b": "a5c125e83ff3ffec87bf21e965fa4f41c413a88cb442f2a2348ad159f8f98796", "a2283819e8eba14213eab05b4664f1706796c92013d8355fc06073d4e9168fb5": "df436919851e7e9819d65d01535b99ed908f561fbe12e1ff70b963bf8ee2905d"}},
+      {"title": "rejects runtime evidence claims during Stage 5F", "focus": {"ACC-GOV-004": [1], "ACC-GOV-012": [0]}, "seen": "5F 运行证据宣称不得提升状态", "versions": {"a11719de8e60b045bd6e608da85e7a01d82f35b0935395de49e99ec8f7655747": "d0be960e001c25874af4b04dac4bef2d4aae4f0246fb942b0871d78694f731ce", "717fc7c5a82f2c60ecee21997af9f47ec65e2e9135834a9b76cc36583c938393": "fdec8dd0c8f8f64ac82f1cbc38d4196834bac15578732d4b3be9ca054f8e8b5b"}},
+      {"title": "rejects cross-platform inference in per-platform evidence", "focus": {"ACC-GOV-005": [1]}, "seen": "拒绝 per-platform 单项跨系统推断", "versions": {"363a238e9a07e6ec69d200d1de497d7b804b4f7f89d7e2f84033fb3ecb037c71": "2664aa0797e7765a337daec31e8570ca5f624a6310f28f2daf719809e9fe74db", "5465e74cbaa0945e145fe9a5e1964cb67216dff118e705fd518f0fe7731d3b6a": "b3a369c5085824c1f600391354abb4a5f7998c367a153b212b5c5f215af5f7e7"}},
+      {"title": "rejects a case stored under the wrong shard", "focus": {"ACC-GOV-002": [1]}, "seen": "拒绝非所属分片的登记项", "checks": ["cb46beebfa20ac1f6b1a98f0a2a08a60034abef9e99c69f58c7d1b9b56323396"]},
+      {"title": "rejects a target contract that drifts from the frozen 5E projection", "focus": {"ACC-GOV-003": [1]}, "seen": "冻结 5E 投影漂移被拒，未验展开缺字段", "checks": ["9e12a5fe921ca6dbc862fa51ef4b5f16060a405f411580ec1e26216c9a433014"], "contextOnly": true},
+      {"title": "rejects a missing model even when there are no cases to load", "focus": {"ACC-GOV-010": [1]}, "seen": "没有用例时仍拒绝缺失模型", "checks": ["4874d89ef694332eb70f787d2f88f4bff73d9816c62b95debb63ed2a5b51e677"]},
+      {"title": "requires a current contract for domain acceptance criteria", "focus": {"ACC-GOV-003": [1]}, "seen": "删去 OPS-012 的 AS-IS 合同后核 AC-LOCAL-007 缺口，未覆盖每个展开字段", "checks": ["d73ce58dc2e95af73d93cd98ac56a75ebafa6bece5146a86059f3a245fd758b7"]}
+    ]
+  },
+  "tests/check-docs-format.test.mjs": {
+    "associations": {"ACC-ENG-010": []},
+    "observations": [
+      {"title": "target revisions carry the accepted baseline and a unique predecessor", "focus": {"ACC-ENG-010": [0]}, "seen": "文档修订链检查不含大文件内存断言", "contextOnly": true, "checks": ["3844869d5e5747736beb9386d55796b564359b4d28446155c3822494f6507dce", "1569cc1636c3352d7eea6256098041acb53f8370f2090e71ea70f282efe67e51"]}
+    ]
+  },
+  "tests/check-docs.spec.ts": {
+    "associations": {"ACC-GOV-009": [0, 1]},
+    "observations": [
+      {"title": "accepts a complete eight-language root README set", "focus": {"ACC-GOV-009": [0]}, "seen": "扫描完整八语 README", "checks": ["13363047b4bb4906613e3dc2e2a24142bea67c76465c35849a88c43b6f873d2a", "7e2720ce8ad4fa89e1dac45e1ee064bf80ead9381a44feeae8ada72794897bb6"]},
+      {"title": "rejects a heading structure that diverges from the Chinese canonical README", "focus": {"ACC-GOV-009": [1]}, "seen": "标题结构漂移拒绝", "checks": ["e8784811be26c29d13015a7238580f7b10323568b370fd3fe1718355b3bffc27", "133295ea9b4de8f61b2c5386877bee491c8db9fe0b88ce5b77e8619c2ac67d0e"]}
+    ]
+  },
+  "tests/client-auto-review-settings.spec.tsx": {
+    "associations": {"ACC-REVIEW-001": [0]},
+    "observations": [
+      {"title": "stays unavailable without the pluginManager namespace and attaches when it arrives", "focus": {"ACC-REVIEW-001": [0]}, "seen": "缺少管理服务时插件卡片保持不可用和关闭", "checks": ["ca1313a0e86cd832e0dc7e822dba4eef4b73bb91fe84d6134049da9a50a8fe42", "56233a55ac14e3108ed9e72686295de6435f34c27c7b3476d81786a5d5b902f9"]}
+    ]
+  },
+  "tests/client-bundle.spec.ts": {
+    "associations": {"ACC-HOST-009": [], "ACC-HOST-015": [], "ACC-HOST-016": [], "ACC-ART-001": [], "ACC-ART-002": [1], "ACC-ART-003": [0], "ACC-ART-007": [], "ACC-ART-008": [], "ACC-ART-010": []},
+    "observations": [
+      {"title": "exists where the manifest points", "focus": {"ACC-ART-003": [0]}, "seen": "浏览器 bundle 的清单入口实际存在，不证明两包 Host 身份", "checks": ["883d839b4d5935f36f71bd144438c08f3b40b56e862507c8f006ebdbe47d7cc9", "85f6ff491c86957c331db879c7b658c266a24dca2394b37c673637d8d71defd6"]},
+      {"title": "carries no relative-module specifier anywhere — even quoted in a comment", "focus": {"ACC-ART-002": [1]}, "seen": "解析客户端依赖无相对模块，不代表整个 tarball 自包含", "checks": ["68fe8777674e2f0c3825d8f70a31534b337e67ecbf05fb4c237403a127dba8a3"]}
+    ]
+  },
+  "tests/client-files-provider.spec.ts": {
+    "associations": {"ACC-FILES-001": [0, 1]},
+    "observations": [
+      {"title": "keys a provider by session, root discriminant, and incarnation — never a path", "focus": {"ACC-FILES-001": [0, 3]}, "seen": "会话、根类别及授权代次改变 provider 键", "checks": ["eebd9006cbe0ba45bcf1969629ec8d3ef98024217a48a60c5fb090d6ee6fd0cb", "3f7456556005c32f34c309494ba07f5a1ac59e952acd5af300b8331a982cf891"]},
+      {"title": "admits only its own root's non-empty remote-relative rows", "focus": {"ACC-FILES-001": [1]}, "seen": "拒绝其他根和空资源的预览引用", "checks": ["c50c4e56080233d45b6e577b9f03e58325cc46561c297acd328ad8072c8f45fe", "3d8bd53b6908fe953d4751332d34898111737d10f1ec2bb492f81b0a9ce76e48", "fa78cfa4d52bb1a7bcc939ebc1ec9446025cf7e637d7b34ab545aebfdca8b4e2"]}
+    ]
+  },
+  "tests/client-files.spec.tsx": {
+    "associations": {"ACC-FILES-001": [3], "ACC-FILES-002": [0, 1, 2], "ACC-FILES-005": [4], "ACC-FILES-012": [0, 1, 2], "ACC-FILES-013": [5]},
+    "observations": [
+      {"title": "watches, then lists the selected root by absolute path — directories first", "focus": {"ACC-FILES-002": [0], "ACC-FILES-012": [0]}, "seen": "选中根后先订阅再列目录", "checks": ["a950baf231ee268002dee6779ed7c93c945077181082c3430d39d9bc280e7ade", "7af4975a76827b9f8e477590b0b194bfb8ef86990a8f8af932d39a1f914ad4df"]},
+      {"title": "opens a file through a session file address whose path stays absolute", "focus": {"ACC-FILES-002": [0], "ACC-FILES-012": [0]}, "seen": "以 Session 文件地址打开，路径仍为绝对拼写", "checks": ["20d89e3fbb0cd59361af30ed733e8c085310fdb3eb47ed69703646688ed0c217"]},
+      {"title": "refreshes the open tree in place through the face", "focus": {"ACC-FILES-002": [3], "ACC-FILES-012": [0]}, "seen": "展开树原地刷新", "checks": ["9aa8091e2c3a16fb947fd7d53e58e7ed7a4d012242148fd81946f6a55bf0c09f", "e58cbc415cb9315ed665a4248988fb28ee208670898772073557dd9b0917e6a1"]},
+      {"title": "forgets the bucket and closes the watch when the signal aborts", "focus": {"ACC-FILES-001": [3]}, "seen": "取消订阅时清空对应树桶", "checks": ["b074d2b16326f1b2f6ffa7b8e002883309610224c148c1cdbea0236986f78323", "976df5acbf76477a47831b265a401a4cf4a9e9e81d413a31af712427f7f751fe"]},
+      {"title": "surfaces a rejecting list as the failure row, never a stuck loading", "focus": {"ACC-FILES-005": [1]}, "seen": "列举错误仅在当前行反馈", "checks": ["10360724608219c104bb17ed8a674ef46982d6d539bcc393bee8a8258246e483", "2c3bea42c504ef7073168fc001452ffa4c18ac7cb5fd8abab86d4a93d75d0521"]},
+      {"title": "leaves rows untouched when the host has no context-menu seat", "focus": {"ACC-FILES-013": [1]}, "seen": "缺少上下文菜单服务时不附加动作", "checks": ["1d9787ca9cfd94a1493df345b604d114d277e6913a57ae384d23bfec42c2f2bd"]}
+    ]
+  },
+  "tests/client-open-in-app-toast.spec.tsx": {
+    "associations": {"ACC-HOST-014": []},
+    "observations": [
+      {"title": "announces a failed gesture with the localized path.openError copy", "focus": {"ACC-HOST-014": [0]}, "seen": "打开应用失败提示，只是界面行为而非 Desktop 系统调用", "contextOnly": true, "checks": ["94e4a81c3d09c3ba36c41b21ff9d5d3fa5cd12a477a50187b3bce928af1bba8a", "7b90814570cd31a3a93d09326e1f9e4bb4c4ef202f28749242596bb1d517b60b"]}
+    ]
+  },
+  "tests/client-open-in-app.spec.ts": {
+    "associations": {"ACC-HOST-014": []},
+    "observations": [
+      {"title": "throws when the package exports neither name", "focus": {"ACC-HOST-014": [0]}, "seen": "无兼容共享路由名时抛错，未验证原生应用操作", "contextOnly": true, "checks": ["e36696eea6ebd8111d0e7e4e88952c9a47882e5fec04e002347edc3b75c79f57"]}
+    ]
+  },
+  "tests/client-ops-settings.spec.tsx": {
+    "associations": {"ACC-OPS-001": [0], "ACC-OPS-007": [0]},
+    "observations": [
+      {"title": "keeps the setting off until the warning is acknowledged and confirmed", "focus": {"ACC-OPS-001": [0], "ACC-OPS-007": [1]}, "seen": "确认风险提示之前开关保持关闭", "checks": ["c5fc554f94f9ac596fc56eb36d1b2487be7a7b8ac5775d1624f8f7d49dbeb8ad", "94e4a81c3d09c3ba36c41b21ff9d5d3fa5cd12a477a50187b3bce928af1bba8a", "ccfc0451d615a3a83e2a4494597d0866e3368339e05b499f367d78fe3f24fe11"]}
+    ]
+  },
+  "tests/client-panel.browser.tsx": {
+    "associations": {"ACC-HOST-010": [0, 1]},
+    "observations": [
+      {"title": "caps an oversized root row and chains wheel scrolling to the add controls", "focus": {"ACC-HOST-010": [0]}, "seen": "浏览器内超高根行限制高度，检查滚轮及添加按钮可用", "checks": ["354019096d910e9957fe31cd052631dd4049c872bb06281715ad0375dfb3fe63", "00b3b1e21916290f66bcf078ee58cf3eee2c4766e4e3a06a213d63477d8529df"]},
+      {"title": "keeps the SSH section and split add menu reachable after scrolling the local list", "focus": {"ACC-HOST-010": [0]}, "seen": "SSH 区与拆分添加菜单可达", "checks": ["062b6ea661ac2b02413cf1aabae635bbcb28db87c852c35b586bbb04e33f04f7", "89a7feb4ec1c7e950cd03ba402371a027a0d69014fb670af64e0fa8fca08f984", "aa6c9fa51d44cc053b8a404fdc9dc044f4f0ff67708256516be32b32c8ae58d0"]}
+    ]
+  },
+  "tests/client-panel.spec.tsx": {
+    "associations": {"ACC-CORE-013": [3, 4], "ACC-LIFE-032": [6], "ACC-HOST-001": [0, 3], "ACC-HOST-002": [], "ACC-HOST-006": [], "ACC-HOST-010": [0, 2, 5], "ACC-HOST-011": [], "ACC-HOST-012": [], "ACC-HOST-013": [], "ACC-HOST-018": [], "ACC-HOST-020": [1, 2], "ACC-HOST-024": [3, 4, 5, 7]},
+    "observations": [
+      {"title": "opens the same session-derived panel from the optional Files actions slot", "focus": {"ACC-HOST-001": [0], "ACC-HOST-010": [0]}, "seen": "Session 面板入口共享当前会话，未执行真实浏览器", "checks": ["d3c4921d8cd5086f195b832d5f87b464c3dfbdc3ff41d7cb19a84fa3e59497f0", "ce53faa3b0bfb222eef4205f4811a55896995158dbefb6d93ee2b89dfae469b2"]},
+      {"title": "registers its dictionaries for every shipped language under its own namespace", "focus": {"ACC-HOST-020": [0]}, "seen": "注册八语面板字典，未验证实际布局", "checks": ["eb49db0fb89bc76d801882c8d670df0b4e4793802196fb12b03ef4ed0ab9b56d", "ac661c08a62e49e746150fba3dc09e05cb7280be00d806a410e59fd56915f327"]},
+      {"title": "shows No active session without a host connection when no session is current", "focus": {"ACC-HOST-010": [1], "ACC-HOST-020": [2]}, "seen": "没有活动会话则显示空态且无 Host 调用", "checks": ["4b6fb911548643803d65b43fdbf9384f5eee2a198961c33b162835930902bce0", "0c3314d383b99c30ca4847c202160c1cc0b9cb397cd28ff2ac81579228ca4546"]},
+      {"title": "reads the current session again for each request", "focus": {"ACC-CORE-013": [0], "ACC-HOST-001": [0], "ACC-HOST-024": [0]}, "seen": "每次请求重取当前 Session", "checks": ["ff4d0a0d7254891e4e7dc7ce75d5210421fcf722f70b776a53716885c1479ebf", "d3e7aa195002f34231c9190b7d5de219344e6b5ae4babb1394ef1c1d9b53eb75"]},
+      {"title": "rejects cross-endpoint, malformed and ambiguous receipt notices", "focus": {"ACC-CORE-013": [2], "ACC-HOST-024": [1]}, "seen": "拒绝跨端点及歧义回执提示", "checks": ["4d00b275cbc232f0d32fa2468420809890d7e9274cccd095a83018e21ebfae28"]},
+      {"title": "retains a late uncertain receipt on the original Session through temporary unavailability", "focus": {"ACC-HOST-010": [2], "ACC-HOST-024": [1]}, "seen": "迟到的未知回执保留在原会话", "checks": ["ed1b21bef529781e9467aed974bee6f774cac76720473cb57de99db6587acc66", "2e8a337157319bb3d97251390de95652376f445e0911fc3a20236f2de4929a5b"]},
+      {"title": "aborts pending removal on %s without replay", "focus": {"ACC-LIFE-032": [0]}, "seen": "终止待决移除且不补发，未验证完整 HMR", "conditions": ["it.each(['switch', 'close', 'unmount'])"], "checks": ["9d713587c6eaec393d3f8f6597282d0f001d9ef6ef657c28430cc7a7282dd7fc", "2e8a337157319bb3d97251390de95652376f445e0911fc3a20236f2de4929a5b"]},
+      {"title": "stops unbinding after a session change during %s", "focus": {"ACC-HOST-024": [1]}, "seen": "会话变化后终止待办解绑", "conditions": ["it.each(['removeRemote', 'sshState'])"], "checks": ["e549a5b10771090e9fd88c6e3540c8b25da04479b4632230ccf2a86ff1c941b4", "08bb482908d78ed9aae93d6fe21e7540edd8325ee0f9cde157fd7b85a0855e15", "9d713587c6eaec393d3f8f6597282d0f001d9ef6ef657c28430cc7a7282dd7fc"]}
+    ]
+  },
+  "tests/client-remote-file-preview.spec.ts": {
+    "associations": {"ACC-FILES-008": [0, 1]},
+    "observations": [
+      {"title": "serves two concurrent holds with exactly one wire call and renews only while held", "focus": {"ACC-FILES-008": [1]}, "seen": "同一预览资源并发引用只读取一次", "checks": ["5016d58edb61be491b28b601e6b7942dc42c034d03ab8a42854815f31ca9e1dd", "f19db53f96861191308ef82ec26f0a7123a4cb044699d0e8ab65c150ba9dbe0b"]},
+      {"title": "stages a replacement at capacity and keeps the old view live if routing fails", "focus": {"ACC-FILES-008": [4]}, "seen": "容量已满时替换失败保留原对象", "checks": ["442ada28a72e62b4cdfb700e27c69eb9d19d93aabab509423d4fd652f1e582d4", "a69db02525bd2c397286d3fa991e6cc8da40a7e543fa841c059570ae11f0877b", "886c44a5ab963641f0a56ffcef67dea21dbb8be0a0539d9b7f1826ee375cea73"]}
+    ]
+  },
+  "tests/client-remote-files-client.spec.ts": {
+    "associations": {"ACC-FILES-005": [1, 2], "ACC-FILES-014": [0]},
+    "observations": [
+      {"title": "admits at most the host concurrency cap and starts a queued listing only after a slot frees", "focus": {"ACC-FILES-014": [0]}, "seen": "目录请求并发上限与排队，不证明授权存在", "checks": ["05fdeae76c1857b36f6b8106512ae2f08d798a4eb250690593cb3541f667fe8b", "b09e4c3b62f85a7f0516da76613d2c5092c073e617f5fb29a05ec8e11e52dd39"]},
+      {"title": "folds %s to provider-unavailable", "focus": {"ACC-FILES-005": [1]}, "seen": "故障映射为 provider 不可用", "conditions": ["it.each([\n    ['a non-object envelope', 'junk'],\n    ['a null envelope', null],\n    ['a non-boolean ok', { ok: 'yes', value: content }],\n    ['an unknown host code', { ok: false, error: { code: 'brand-new-code' } }],\n    ['a prototype-polluting code', { ok: false, error: { code: 'toString' } }],\n  ])"], "checks": ["741e9b6f16529fb2473853005ecc285fe02bbda0eb0175f23ce5f42d070c1e5c"]},
+      {"title": "rejects a payload with %s as invalid-content", "focus": {"ACC-FILES-005": [1]}, "seen": "畸形读取内容返回固定码", "conditions": ["it.each([\n    ['missing bytes', { kind: 'file', size: 3, complete: true }],\n    ['a length mismatch', { kind: 'file', size: 4, complete: true, bytes: new Uint8Array([1]) }],\n    ['non-Uint8Array bytes', { kind: 'file', size: 3, complete: true, bytes: 'abc' }],\n    ['an extra property', { ...content, absolutePath: '/x' }],\n  ])"], "checks": ["d63ab26f26b769e2d5d4e9205b1c82121c789cc074a0f01c97caf361dcf34f7d"]}
+    ]
+  },
+  "tests/client-remote-preview-viewer.spec.tsx": {
+    "associations": {"ACC-FILES-008": [0, 1]},
+    "observations": [
+      {"title": "loads without reading before the pin, reads once on it, and expires on pin death", "focus": {"ACC-FILES-008": [1, 4]}, "seen": "单一查看器先 pin 后读取、撤销后清空", "checks": ["b40382400c66fafee316185d113feb836220cb01621e7421fcb3588834b9c479", "6dd5ed868a8173a0bf0246f9b92cf3c8c65d477a85f02f05cd3d78240bb9f8a8"]},
+      {"title": "never resurfaces parked bytes while a fresh read is still loading", "focus": {"ACC-FILES-008": [4]}, "seen": "新请求期间不再展示搁置字节", "checks": ["9c11880fd72f1ddbb91930bfd82145f16b839afd423b1e5cc55d1da682343dda", "0795daa20d7b87d43ff7569bf2300da98da23cfa71ac0eb3e82e912259be72e9"]}
+    ]
+  },
+  "tests/client-remote-row-menu.spec.ts": {
+    "associations": {"ACC-FILES-007": [1, 2], "ACC-FILES-009": [0, 1]},
+    "observations": [
+      {"title": "captures only the structured remote reference — no path, no URI, no synthetic key", "focus": {"ACC-FILES-009": [0]}, "seen": "仅捕获结构化远端引用，不暴露资源 URL", "checks": ["b0ae521b24c54b42233e73a0ba1c8a5b8b77ddbeca7a742b88730da74f638162", "365219ce3f7979ad8637a6c34e7bec05aee588fa33b54a8812a36069611ae2e4"]},
+      {"title": "uses download mode and the download label when the host cannot saveAs", "focus": {"ACC-FILES-007": [4], "ACC-FILES-009": [3]}, "seen": "客户端不支持原生保存时改显下载动作", "checks": ["7be5b407df0f66a79e6bdb3484c15304818f3baf1b533b83e1fee7ad0fb91c0a", "a67a638e4e5945acc751d8affc880dd55bfae0c45deaa69d8e888c6d91b96840"]},
+      {"title": "caps two concurrent transfers at the menu owner", "focus": {"ACC-FILES-007": [1]}, "seen": "菜单限制并发传输，未证明帧偏移或摘要", "checks": ["5297b4355249dcb4c39b7a8a7b24dae6780651743fe1ccad79be7d2533aaf549"]}
+    ]
+  },
+  "tests/client-remote-tree.browser.tsx": {
+    "associations": {"ACC-HOST-010": [0, 1]},
+    "observations": [
+      {"title": "paints the remote root through remoteFiles.list in a real browser", "focus": {"ACC-HOST-010": [0]}, "seen": "在真实浏览器渲染远端根，未证明全部面板交互", "checks": ["fed56d237e2ee32b1be21676330e12ce51fda0d9c82179567e3b4503b331df75", "575a1ef7f801388889a147d0c5d7352700f3c49bac6ba4d1db40a04202a5c5bc"]},
+      {"title": "keeps the remote disabled row unselectable when browse is withheld", "focus": {"ACC-HOST-010": [0]}, "seen": "禁用的远端行不可选择且不发起列举", "checks": ["fed56d237e2ee32b1be21676330e12ce51fda0d9c82179567e3b4503b331df75", "7bacb94a7fd61f96a569f956c1f6b7cc4dc0d385d046faf506aa3b4de9c674b2"]}
+    ]
+  },
+  "tests/client-worktree.spec.tsx": {
+    "associations": {"ACC-WORKTREE-001": [1], "ACC-WORKTREE-005": [0, 3], "ACC-WORKTREE-009": [2], "ACC-WORKTREE-010": [0, 2]},
+    "observations": [
+      {"title": "shows a non-modal notice for a non-empty fresh answer and claims the ids", "focus": {"ACC-WORKTREE-005": [2], "ACC-WORKTREE-010": [0]}, "seen": "非空发现结果只显示非模态提示", "checks": ["907d3fc56985c78f73a59448caaf7e59717eea6bc0188ec0bf0957ae5d5c5a6c", "212c8abb7a1faff2538bc55fae68f3bae85b506c861ec27371a0c82568af8e08"]},
+      {"title": "renders nothing and sends no request without a client", "focus": {"ACC-WORKTREE-001": [0]}, "seen": "缺客户端时不显示入口也不发请求", "checks": ["788cb0c50628beca35ef5faabdbc11cd1e715c4291078805491bd93afc8666ee", "914117aeeac05c78022efb78a092cb3132be910b771f9537aa5aeab679ebdbbb"]},
+      {"title": "sends the access chosen for each selected row", "focus": {"ACC-WORKTREE-009": [0], "ACC-WORKTREE-010": [0]}, "seen": "复选确认按行传送选择的权限", "checks": ["f7749f1489792ad7487900539af01109f750eda0fbec8a42231e90f485721918", "2a0900e84bfc820000d0ac70f041330fccf1c44a96236482d5f0dd86efb12604"]},
+      {"title": "closes the Dialog on a stale long poll instead of remounting it", "focus": {"ACC-WORKTREE-005": [3]}, "seen": "长轮询过期后关闭而不重挂", "checks": ["914117aeeac05c78022efb78a092cb3132be910b771f9537aa5aeab679ebdbbb", "9989b5f4e21721988282fa0ec632aeb8f2bbd5b5e78348e62b1a07906901a90b"]}
+    ]
+  },
+  "tests/command.spec.ts": {
+    "associations": {"ACC-CORE-013": [0, 1, 3, 5], "ACC-CORE-015": [], "ACC-CORE-081": [2], "ACC-HOST-001": [4, 5, 6], "ACC-HOST-002": [4], "ACC-HOST-003": [0], "ACC-HOST-004": [6], "ACC-HOST-005": [1, 2], "ACC-HOST-007": [], "ACC-HOST-019": [], "ACC-HOST-022": [], "ACC-HOST-025": []},
+    "observations": [
+      {"title": "shares quoted paths, access flags and the root table with the canonical command: %s", "focus": {"ACC-CORE-013": [0], "ACC-HOST-003": [0]}, "seen": "TUI 与命令共享引号、权限及根列表处理", "conditions": ["it.each(['', '--inherit', '--read-only', '--read-write'])"], "checks": ["5abfb47d11aa0bdab7546ff127c9eb18eb6e4092f42dd1b3efcf1942f57d6833", "87ddef501bce8769307a96ebf9d7140c180f227c4d3a568c7b7a95174f2f8a13", "d623d5d40a26b3fcf26f78750250035e889e17d22f08478e9faf10b519ed65d6"]},
+      {"title": "lists, adds, aliases, moves nothing, removes, and reveals", "focus": {"ACC-HOST-005": [0], "ACC-CORE-013": [0]}, "seen": "命令增删、别名、展示与列表回读", "checks": ["bc545a1c1c9faa6e42d4ba57abab853e344ccca9e89b1156f955b93ee8a97767", "87ddef501bce8769307a96ebf9d7140c180f227c4d3a568c7b7a95174f2f8a13"]},
+      {"title": "rejects missing and forged plan references before touching the registry", "focus": {"ACC-CORE-081": [0], "ACC-HOST-005": [1]}, "seen": "计划引用异常在旧 Registry 前拒绝", "checks": ["b990f09516410ce7154daddc031ce2f48d35b4fadf556e3f775943f786a3f2e7", "87ddef501bce8769307a96ebf9d7140c180f227c4d3a568c7b7a95174f2f8a13", "e36ae495f8c435313b58cdb8ac03bca904434c2e505ab12832f225fc7a8d04ae"]},
+      {"title": "isolate-profiles has no panel endpoint — the channel still rejects it", "focus": {"ACC-CORE-013": [4]}, "seen": "命令专用 isolate-profiles 不能经面板调用", "checks": ["43940cbfdd83549c3741caea140e017d9bdd2d9b93fdbbaee96a57221db1a576", "04a8b0fd2f001483aadd0429ac6e484b719baa83611b66db66eb3a55ab9e44a3"]},
+      {"title": "lists, adds, aliases, moves, reveals, and removes through ids", "focus": {"ACC-HOST-001": [0], "ACC-HOST-002": [0]}, "seen": "面板按 ID 增删、移动与展示，未覆盖 Electron 原生行为", "checks": ["e1d340dc3fd3bfd57f240971a342fbf4e6a25222147a5ec7559e8dab14087bb3", "72e494455a68de91b7f6fe926b7493082b167257810b2d79dc46bb5a603629ac"]},
+      {"title": "rejects a panel call when the sessions service is absent", "focus": {"ACC-CORE-013": [3], "ACC-HOST-001": [0]}, "seen": "缺会话服务时拒绝面板调用", "checks": ["879abee5c08ecbbaae4d5efacf4d2a7dd60408f370ae634d83da954b592f7640", "d43f8c3b5c8e6cd6a1d26adac959a5fb45d4e6809fdb4b88cc0becb10e4c2468"]},
+      {"title": "keeps the panel session authority and rejects an unknown wire field", "focus": {"ACC-HOST-001": [1], "ACC-HOST-004": [1]}, "seen": "面板搜索拒绝不符合协议的字段", "checks": ["bf776aea34d0e12dea0d7b958ca47c45fa1aa5bdb750905cf12cadaa77ce2fe2", "139aba6d4a6e5294b6e53faa436abead9d8814340f8571ec1a382ed711e9cb72", "3d7e5840ab35adb1191fa2bc6a84d9ca609541a046c38d655effb6fceefa1865"]}
+    ]
+  },
+  "tests/compat-files-page.spec.ts": {
+    "associations": {"ACC-FILES-013": [0, 1], "ACC-PLAT-016": []},
+    "observations": [
+      {"title": "reports absent when the service is missing or unreadable", "focus": {"ACC-FILES-013": [0]}, "seen": "Files 页面服务缺失的探测", "checks": ["ecbcbf0230a9ec8d5a7228a3e046a1133d6b4a3ee67532b3feda018409151818"]},
+      {"title": "reports a takeover for an extension band", "focus": {"ACC-FILES-013": [0]}, "seen": "受扩展接管时判断占用，不证明真实混装 Web 降级", "checks": ["15911df029300b0e6fabeffa8449785fafa0c3b3a51ae5082ffd4155c77d42a2"]}
+    ]
+  },
+  "tests/compat.spec.ts": {
+    "associations": {"ACC-CORE-046": [], "ACC-CORE-060": [2, 3, 4, 5], "ACC-CORE-061": [], "ACC-CORE-062": [], "ACC-CORE-065": [], "ACC-LIFE-002": [], "ACC-LIFE-013": [], "ACC-PLAT-010": [], "ACC-PLAT-012": [], "ACC-PLAT-013": [], "ACC-PLAT-014": [0], "ACC-PLAT-015": [3, 4, 5], "ACC-ENG-019": [0], "ACC-ART-004": [], "ACC-ART-005": [], "ACC-ART-006": []},
+    "observations": [
+      {"title": "is a non-empty list of exact versions, not ranges", "focus": {"ACC-PLAT-014": [0], "ACC-ENG-019": [0]}, "seen": "只接受精确版本列表", "checks": ["88a4da6c77d42f953a0bba75b9d72f92a699c61d124f92d70d198295c5d588ee", "a6b81ecff47a1283f71915cb9dbdbb4b3edeb6438aa8a3386c0d5aa6968d4261"]},
+      {"title": "resolves each to the same file the host package itself loads", "focus": {"ACC-ART-004": [0]}, "seen": "解析宿主已有依赖到同一实际文件，未核重复行或多 Host 连续性", "checks": ["d5a8b13793d0bd4d0d8f38c2b8d1688faef596e1a8aca76709b8b1abe6465c0b"], "contextOnly": true},
+      {"title": "stays supported when only an optional package is absent", "focus": {"ACC-CORE-060": [0]}, "seen": "仅可选包缺席不阻断基础功能", "checks": ["2773c902a7e4e5623c209f9c9b5dd636bc7ae3a49a6c29562fac17f4801c4ae9", "0eb197e171765554821f2a0aa573d62693463812e808aab1ca32910530229af6"]},
+      {"title": "is refused when two required packages disagree, and both releases are named", "focus": {"ACC-CORE-060": [2], "ACC-PLAT-015": [0]}, "seen": "核心依赖版本不一致判混装", "checks": ["e2cfe1d794f2b22377aaf97f7139dc6a42990742dfa648e894536d0017939875", "37c61a9a646bc605954ece825325b3ffd4c8d814b910fe268c6e483673ca1882"]},
+      {"title": "is injected by every widened-authority row, so none can start without it", "focus": {"ACC-CORE-060": [0], "ACC-PLAT-015": [1]}, "seen": "授权行均要求兼容门", "checks": ["83610654ecc265887a24c6048ce101d9e7b86de37dbb5de4c1c0e439f621afde", "07acdb380015d68046cc87c90dbf57c81de81bfd9bc0a67dd22b13989898dec1"]},
+      {"title": "is NOT injected by the two providers: an unverified release must degrade to the upstream fence, not to a dead profile", "focus": {"ACC-CORE-060": [0], "ACC-PLAT-015": [2]}, "seen": "fs 和 sandbox 保留上游服务，不注入兼容门", "checks": ["70c1bdb94778ed354b8457249d8540bfffe0d00427fc8ffa6344e53c1e97b6ee", "bff4e4bfacf86d0dec7d127b48b38b50384cd1752e5b911bdd80ca228b74ecbc"]}
+    ]
+  },
+  "tests/connection-rpc.spec.ts": {
+    "associations": {"ACC-FILES-010": []},
+    "observations": [
+      {"title": "owns a channel on the consumer fiber and disposes it with that fiber", "focus": {"ACC-FILES-010": [0]}, "seen": "RPC 通道由使用方持有并释放，未验证远端线协议载荷", "contextOnly": true, "checks": ["5dee4e5c223145859d8087bbb6bd5b154bb15dbf79820e73a08c88b7e51a20ea", "f15f39cb7fc6ce7e45d8f880bfd6c134538f2b141142b21ee9ac6fded351e1d8"]}
+    ]
+  },
+  "tests/contract.spec.ts": {
+    "associations": {"ACC-CORE-013": [0], "ACC-CORE-030": [], "ACC-CORE-081": [], "ACC-HOST-001": [], "ACC-HOST-002": [], "ACC-HOST-003": [], "ACC-HOST-004": [0, 1, 2], "ACC-HOST-006": [0], "ACC-HOST-007": [], "ACC-HOST-008": [], "ACC-HOST-018": [], "ACC-HOST-024": []},
+    "observations": [
+      {"title": "preserves host-derived effective permissions and rejects malformed modes", "focus": {"ACC-CORE-013": [2], "ACC-HOST-004": [0], "ACC-HOST-006": [0]}, "seen": "主机派生有效权限回读和错误载荷拒绝", "checks": ["642326766dddb9f9f83dbc5ae938570b8cdee9df9a5bdaa137a112be1f82e3c8", "a338f27af8564f6fac421c0541def77a310b565384b8b518014358acb83c326d", "f960ef0e73e939622c0fd937df6964653971d7ed17411f9eedc4383d2bc8c3ee"]},
+      {"title": "rejects malformed supplied %s instead of defaulting it", "focus": {"ACC-HOST-004": [1]}, "seen": "坏字段不按缺省值降级", "conditions": ["it.each(['limit', 'count'])"], "checks": ["20c7a2336b45bce1eb6ece1ab9d8ad268ad4435a3a4655aa3ffca1adbe3a06dc"]},
+      {"title": "validates a search request body and rejects fields the host does not know", "focus": {"ACC-HOST-004": [0]}, "seen": "校验搜索请求体并拒绝未知字段", "checks": ["717b7d084e188e361bba3a4d0f7190a72287946ae7d777d13cc22a867abc885b", "cdbc37de0e53c88ce5be5f29a4b24987d6dc2d7d20f2af582f712e28f7064521", "f5179ab45368ff389f66a930aeabdc166273b625a9bec789658516fa7cbbc303"]}
+    ]
+  },
+  "tests/contracts/application.spec.ts": {
+    "associations": {"ACC-CORE-045": [], "ACC-CORE-046": []},
+    "observations": [
+      {"title": "propagates failed facade results without rewriting them", "focus": {"ACC-CORE-045": [1]}, "seen": "应用 Facade 失败原样传递，非会话切换否决和取消时序", "contextOnly": true, "checks": ["14295b6ceda4405c5b6012a47c6516f872d2723bc58a119fa1a8a39b8d59ff15", "4604a61994c0e274292eaffde29a47dce83faa8a8037544ec398c4c00748c399", "c41f60e2a4181f7a9b456a41838ba4a18e15661e2e7417310ad5c62b23ab040a"]}
+    ]
+  },
+  "tests/contracts/authority.spec.ts": {
+    "associations": {"ACC-CORE-025": [0]},
+    "observations": [
+      {"reference": "rejects cross-channel and unknown references with cross-channel-reference and invalid-ref"}
+    ]
+  },
+  "tests/contracts/domain.spec.ts": {
+    "associations": {"ACC-CORE-043": [1], "ACC-CORE-044": [0]},
+    "observations": [
+      {"reference": "withholds protected-path before primary-overlap while retaining the recorded boundary"},
+      {"reference": "binds the approval to the current dispatch and never lifts ancestor or invalid caps"}
+    ]
+  },
+  "tests/contracts/execution-enhanced.spec.ts": {
+    "associations": {"ACC-CORE-047": [], "ACC-EXEC-001": [5], "ACC-EXEC-002": [], "ACC-EXEC-011": [], "ACC-EXEC-050": [0, 4], "ACC-EXEC-051": [1], "ACC-EXEC-052": [2], "ACC-EXEC-060": [3], "ACC-LIFE-034": [], "ACC-PLAT-001": [], "ACC-PLAT-004": [], "ACC-PLAT-005": [], "ACC-PLAT-010": [], "ACC-PLAT-011": [], "ACC-PLAT-012": [], "ACC-ENG-020": []},
+    "observations": [
+      {"reference": "widenProfileArgs extends each dialect from the observed grant spelling without duplicates"},
+      {"reference": "denyProfileArgs denies read-only boundaries and fails closed when the dialect cannot subtract"},
+      {"reference": "recognizes the Windows root-set profile and refuses network paths, nested denies and bad flags"},
+      {"reference": "creates one paired enhanced generation and refuses partial or mismatched replacement"},
+      {"reference": "fails closed for an unrecognized dialect instead of returning an unconfined argv"},
+      {"title": "requires an unambiguous writable policy anchor before extending a sandbox", "focus": {"ACC-EXEC-001": [0]}, "seen": "输出沙箱扩展要求唯一可写锚，未证明生产授权", "checks": ["3915481a62bdafb230bf7ceaed253e5493a2d0b4c0f7ecfd0ff59101a14269d8", "a34752c7d9e3efe2b4eac52bb26dbfeacb366f507e3d09aa2484b65ae2a81764"]}
+    ]
+  },
+  "tests/contracts/execution-runtime.spec.ts": {
+    "associations": {"ACC-CORE-004": [], "ACC-ART-004": []},
+    "observations": [
+      {"reference": "admits the invocation once before the body and expires the handle afterwards"}
+    ]
+  },
+  "tests/cordis-pin.spec.ts": {
+    "associations": {"ACC-ENG-019": []},
+    "observations": [
+      {"title": "keeps the exact prerelease when extracting Cordis and rejects compound ranges", "focus": {"ACC-ENG-019": [0]}, "seen": "只检查 Cordis 精确预发布版本提取，未核 allowlist", "checks": ["c21f1befd166cf3a1478171a3e6e29efc223764587bb2cfc8e6cb82fe6d5e54d", "d5aae38eddf0aee9b3b4c64c7ee08b9f61a0d9e16cd74a80132f298bd1116760"], "contextOnly": true}
+    ]
+  },
+  "tests/credential-store-lease.spec.ts": {
+    "associations": {"ACC-REMOTE-002": []},
+    "observations": [
+      {"title": "a contended write refuses credential-store-busy instead of losing the other record", "focus": {"ACC-REMOTE-002": [0]}, "seen": "凭据仓库争用写入被拒，不证明凭据隔离和输出预算", "contextOnly": true, "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["c65f8a53d4557f2bb11af2d4e65c9072a95fb749754709d4893684238af8fb48", "ec925534e827637d485676d494d2ba945231ce6690aa6a7117db4dca5eaa3553", "f83d78be192b16c23504ef5646056d88f1daef55c96d4968a66638924d8aa8cf"]}
+    ]
+  },
+  "tests/dialects.spec.ts": {
+    "associations": {"ACC-EXEC-050": [1, 3], "ACC-EXEC-051": [2, 4], "ACC-EXEC-052": [0], "ACC-EXEC-060": [0], "ACC-PLAT-001": [], "ACC-PLAT-010": [], "ACC-PLAT-011": []},
+    "observations": [
+      {"title": "recognizes each upstream profile shape", "focus": {"ACC-EXEC-052": [0], "ACC-EXEC-060": [0]}, "seen": "识别四类上游方言，未执行内核策略", "checks": ["8b4adba9d391522c0f6e13cb1ea4731aee40c78012a5c082d50cdc129efb5880", "13297a87d2c823da974b165b25a9e853afc9f19ac535e663f63bf3ce4f6921b6"]},
+      {"title": "fails loudly on a shape it does not recognize as seatbelt", "focus": {"ACC-EXEC-050": [1]}, "seen": "无法识别 Seatbelt 形状时拒绝扩展", "checks": ["befb279e940c84bcef86cb09dfe248f51363d06b3392178759f4ae5d498f1baa"]},
+      {"title": "never mistakes the read-only root mount for the writable bind", "focus": {"ACC-EXEC-051": [0]}, "seen": "只扩展 bwrap 可写绑定而非只读根", "checks": ["a2c954256b198b9df9fd95b8be5075c1b1d8bac044b4c2114260c529e6ee99af"]},
+      {"title": "pins every ancestor as a Seatbelt literal in the restricted profile", "focus": {"ACC-EXEC-050": [0]}, "seen": "Seatbelt 限制在字面量路径保护每级祖先", "checks": ["1b207396cf8be523ed5504f75c0731a92919fff9e23cd998385dbb2e4b1c6cc4"]},
+      {"title": "self-binds every ancestor before the ro-binds in the restricted bwrap profile", "focus": {"ACC-EXEC-051": [0]}, "seen": "只读绑定前逐级自绑定祖先", "checks": ["d438b1ac5aa24cc72154461d98915c45f091b98785051d4e5a8461b97b6b119c"]}
+    ]
+  },
+  "tests/e2e/authority-process.e2e.ts": {
+    "associations": {"ACC-CORE-021": [0, 1], "ACC-CORE-022": []},
+    "observations": [
+      {"reference": "serves a follower process through the authenticated transport with one Authority"},
+      {"reference": "takes over after the owner dies and fences the stale follower connection"}
+    ]
+  },
+  "tests/engineering/engineering-resource-policy.spec.ts": {
+    "associations": {"ACC-ENG-001": [4], "ACC-ENG-002": [2, 3], "ACC-ENG-003": [], "ACC-ENG-011": [0, 1, 5], "ACC-ART-009": [], "ACC-ART-011": [], "ACC-ART-012": []},
+    "observations": [
+      {"title": "separates runs, groups, platforms and versions", "focus": {"ACC-ENG-011": [0]}, "seen": "分开 run、组、平台与版本的测试输出位置", "checks": ["94605c463fe763a15836a88d06c3c278bd214aa8c3d1eee765665217ae06ca8d", "04a0454c6aac00d956d594b2accf74bf4a22c4eec6e166d8b02421d71daca547"]},
+      {"title": "rejects missing groups, incomplete reports and mismatched identity", "focus": {"ACC-ENG-011": [1]}, "seen": "拒绝缺组、未完成及身份错配的报告", "checks": ["c0a4455da9713097cc038950940aa86b2798d4387538e47fafa59e12b84d45e6", "cc547fbc6ad1d1b1f3d2e42a5f244631960fdb6a4eafe935ada80e8bd3d244ba", "b6686f6b0fdacffd2dd455aa675bb64ebc09b2331c70a2cbd2adfda536c5e1ed"]},
+      {"title": "sums hit counts instead of averaging group percentages", "focus": {"ACC-ENG-002": [0]}, "seen": "依原始命中数合并，不平均百分比", "checks": ["502108b8d5e943fbe6fc6a471dcbfc3d9c26902f22213f3f68793be2a9bd3e78", "d3a460a07a0dfe0f64b61ab0b14cd6cdf6485fe4e50b5f049e5a3422edf9efc7"]},
+      {"title": "fails when a required raw group is missing", "focus": {"ACC-ENG-002": [1]}, "seen": "必需覆盖率组缺失时报错", "checks": ["93203c872cf56d6252842aad1a5a9f34300ae3cec4c93aaee83c65e4b7f627ce"]},
+      {"title": "evaluates thresholds on the merged file set", "focus": {"ACC-ENG-001": [1]}, "seen": "合并文件集后检查阈值", "checks": ["20c04965dedde7b90073ea726b3ee3f352b48545af3d78be5a843f6e5c2872b0", "357af10b8ac5fe30a8f4ea2830ab5b93b8844a246b08f42b8be6bc7218d01da7"]},
+      {"title": "separates platforms and content changes", "focus": {"ACC-ENG-011": [2]}, "seen": "平台和内容变化使制品键分离，未证两包外部核验", "checks": ["e834ecc6050fe054ce7ad0bbe98ec44781ab699b14e60419154b356ac72697d5", "c875b71145731891a7144a32fcb471568002b08b895e9644534ef63dcce9a4c8", "8cc2f801612162b93cac05d8555c5d194bc94003db1eade1f364808f4c07bac9"]}
+    ]
+  },
+  "tests/engineering/process-lifecycle.spec.ts": {
+    "associations": {"ACC-ENG-009": [0]},
+    "observations": [
+      {"title": "reaps nested descendants after normal parent exit", "focus": {"ACC-ENG-009": [0]}, "seen": "父进程正常退出后回收多级子进程", "checks": ["6f8270725ee572a039886bdcc118218dcd9aa03586001bcc87beba9a6b4894bc", "de0561b14d1e253ff526259a008c420f6b0ac3f4aac183fa4c100e8d6fa89c4f"]},
+      {"title": "finishes Windows cleanup on an absent root without touching a live descendant", "focus": {"ACC-ENG-009": [2]}, "seen": "模拟 Windows 缺失根分支，无 Job Object 关闭实测", "checks": ["9a4d030f87e36f476b979ba16cfc3c3ec5bd31da9c3ac09a00e7e931c63483e1", "b3d6e1a04d44ec881925260a349a60053bffbf578b9b2bb35ea790a909534233"], "contextOnly": true}
+    ]
+  },
+  "tests/engineering/resource-governance.spec.ts": {
+    "associations": {"ACC-ENG-007": [0], "ACC-ENG-008": [1, 3], "ACC-ENG-009": [], "ACC-ENG-010": [], "ACC-ENG-012": [2]},
+    "observations": [
+      {"title": "covers every package and verify entry and preserves low-resource defaults", "focus": {"ACC-ENG-007": [0, 1]}, "seen": "工程任务逐项登记及 Registry 校验，核四项默认并发，未核提高并发的全部路径", "checks": ["94c5d7a275f8b1a1542f3a597127c7b83e5fa6ebe501109a7c74e67dbaa3a9c1", "aa833ad31b81742e63394da3f4846f013ddff0e998c1facf02cf8dc2df56aa2d", "36eb1574ddf6c28ce17224c355b96a973133fa7d369071b8d684f9d7b7dc10c1", "31eca126088270d67fd9a3ebdc0e6f5c4ecffce8073085183325202b50a40d67", "2291c46e9c2bfedaba5556e666c7aa4ecb90b2f512f45ca5e626f5dce1d0b665", "fc10301de2cb8757dae693f330dc6ab9e34f0a17014851f63693cd653934a9bd"]},
+      {"title": "validates the accepted-budget authority and PR-base ratchet contract", "focus": {"ACC-ENG-008": [0, 1]}, "seen": "预算授权和基线棘轮条件", "checks": ["e187ebb8cf5eb9e432e8be450599aceb15216bf4e1c9182bdc20685e49ef4a4c", "5160a5112b61a2593d1de129f0aaa98b117c0258bd2c550058bc2f5a0b911f1c", "2b80d865acee4ed6b7f1cff74264d5384503390a1a0d731df80af455da6f0e6f"]},
+      {"title": "rejects missing, invalid, failed, stale and identity-mismatched evidence", "focus": {"ACC-ENG-012": [1]}, "seen": "拒绝缺失、过期、失败及错身份的资源证据", "checks": ["3dacc2ed1f66b7e036cb87c91f765a71b386405c8c8cb18aef2fec7d19644fcb", "17758644ea6777b240b14881f60e71c3d691e102420022e6ded87336e6c246f7"]},
+      {"title": "enforces verify build/pack counts and budget/exception authority", "focus": {"ACC-ENG-008": [1]}, "seen": "构建调用次数及例外权限检查", "checks": ["467c95ea0e941e0236233de907ab24259e182fa4c7f700424a23d37aae4299aa", "5a9791ed28eb8e67f4d2f9f16146be841a8d3ce2e72c3ac2fea0e636f931c966", "ca9b5a9f1b893e85f999f9599068a10e7cc573366849e07c8b922acd1d2361b7"]}
+    ]
+  },
+  "tests/escalation-override.spec.ts": {
+    "associations": {"ACC-CORE-043": [0, 2], "ACC-EXEC-023": [], "ACC-EXEC-024": [], "ACC-EXEC-025": [], "ACC-EXEC-034": [3], "ACC-EXEC-037": [0, 1, 2, 3], "ACC-EXEC-053": [], "ACC-EXEC-062": [], "ACC-ENG-020": [0, 2]},
+    "observations": [
+      {"title": "lifts a read-only root for the one approved call", "focus": {"ACC-CORE-043": [3], "ACC-EXEC-037": [3], "ACC-ENG-020": [2]}, "seen": "审批在本次派发解除特定只读限制", "checks": ["5cb3ee1634e31dd76e05c54b6a4e25710a6b04a76ec48b0bdfbee99a816d97f8", "42541953001c3970fce090cd78a911e3238ce8cd3522b5fff8f2a51eefa3b2d9"]},
+      {"title": "keeps the protected DSH home denied exactly when the pre-override deny set was non-empty", "focus": {"ACC-EXEC-037": [0]}, "seen": "既有 Home 保护随审批边界判定", "checks": ["fd4a4ba7d5869d64cf62e2e10efac92f2b1a4baabad599ff1b508a02e6bf42c2", "746dd881c8a00c14235304a51580d971a207dea73a65d7e15f98d412f81772b3", "42541953001c3970fce090cd78a911e3238ce8cd3522b5fff8f2a51eefa3b2d9"]},
+      {"title": "does not carry the grant into the next dispatch", "focus": {"ACC-CORE-043": [3], "ACC-EXEC-037": [3], "ACC-ENG-020": [2]}, "seen": "下一次派发不沿用提权", "checks": ["becb30291eb415feb0fe0c09d59ef5a9c6b3ddcabd9e13a31e0fc8bb20054827", "5cb3ee1634e31dd76e05c54b6a4e25710a6b04a76ec48b0bdfbee99a816d97f8"]},
+      {"title": "lets the approved call write a read-only root while unapproved calls stay denied", "focus": {"ACC-EXEC-034": [1], "ACC-EXEC-037": [3]}, "seen": "对照已审批和未审批调用的实际写入", "checks": ["990a2d2b6a2e0437251e77059b7bc117c87fc3695e7054447d6fbbe7a1abe560", "596032d8dfa4e06ed063064598151af4c5d13b82740d6d9da74346c4b81f6805", "437cec0702881985abf0c62a5f7c3503b3fa83bf8112b8915e4844bd0338dd29"]}
+    ]
+  },
+  "tests/fs-parity.spec.ts": {
+    "associations": {"ACC-CORE-041": [3, 4], "ACC-CORE-047": [3, 4], "ACC-EXEC-001": [], "ACC-EXEC-010": [0, 5], "ACC-EXEC-011": [0], "ACC-EXEC-014": [], "ACC-EXEC-015": [5], "ACC-EXEC-016": [], "ACC-EXEC-017": [1, 2], "ACC-EXEC-018": [1], "ACC-EXEC-019": [], "ACC-LIFE-034": [], "ACC-OPS-004": [], "ACC-PLAT-003": [], "ACC-ENG-020": [3, 4]},
+    "observations": [
+      {"title": "keeps read-only denying an additional root", "focus": {"ACC-EXEC-011": [1], "ACC-EXEC-010": [1]}, "seen": "文件工具受附加根只读拒绝", "checks": ["0b8b698ede82c0ebeff02b92117d0ea844e1a8ab6637421efbd6e8800aa2eaf8"]},
+      {"title": "fences patch, delete and both endpoints of a move without partial writes", "focus": {"ACC-EXEC-017": [0], "ACC-EXEC-018": [0]}, "seen": "补丁、删除和移动两端授权被拒时检查原件", "conditions": ["describe.skipIf(typeof Reflect.get(SandboxedFileSystem.prototype, 'patchText') !== 'function')"], "checks": ["f5c91271dbdf622bdc08e4a56ba401cb245088cd49617f45e8ce6bb800bc755b", "483cc6de2972296e7a2061fcab4e4ca4fcff7aec834d119cca275187ae756835", "7ac23241ce9c28d40afd68c6fe4a9fcf496cff00fae7de9d1c1c802437dcfcd9"]},
+      {"title": "re-resolves stale patch targets before touching a read-only root in Full-access mode", "focus": {"ACC-EXEC-017": [1]}, "seen": "对过期补丁路径重新判定，并保留只读原件", "conditions": ["describe.skipIf(typeof Reflect.get(SandboxedFileSystem.prototype, 'patchText') !== 'function')", "context.skip()"], "checks": ["38729fdee8699344ef534c2d6933e555ffff7213f32fe9b2884f44876472a9c2", "b2b1356974c771b08f02fa0234bd1435264048b721d360a96ff4c953e3b6e6ac", "04bdf00e76bb9b88fe0b355ae4342d891e6fd2d7880006e0373e88f16ad5dd00"]},
+      {"title": "matches the upstream empty-root fence under %s", "branch": "describe.skipIf(typeof Reflect.get(SandboxedFileSystem.prototype, 'patchText') !== 'function')", "focus": {"ACC-CORE-041": [0], "ACC-CORE-047": [0], "ACC-ENG-020": [0]}, "seen": "三种沙箱模式比较上游空根 patchText 围栏，按原生可用条件执行", "conditions": ["describe.skipIf(typeof Reflect.get(SandboxedFileSystem.prototype, 'patchText') !== 'function')", "it.each(['workspace-write', 'read-only', 'danger-full-access'] as const)"], "checks": ["c11118f498b08cb7323ea4afd38fdfa96a83f77c54e1a05f9052229d02bd0ec8"]},
+      {"title": "matches the upstream empty-root fence under %s", "branch": "describe.skipIf(typeof Reflect.get(LocalFileSystem.prototype, 'writeBytes') !== 'function')", "focus": {"ACC-CORE-041": [0], "ACC-CORE-047": [0], "ACC-ENG-020": [0]}, "seen": "三种沙箱模式比较上游空根 writeBytes 围栏，按原生可用条件执行", "conditions": ["describe.skipIf(typeof Reflect.get(LocalFileSystem.prototype, 'writeBytes') !== 'function')", "it.each(['workspace-write', 'read-only', 'danger-full-access'] as const)"], "checks": ["a1d52502fb6ad6acb20cb70b3e435fec9a6de3b0d5d546c5ef0f80cdeb3481b2"]},
+      {"title": "writes an additional root and keeps a read-only root and an unregistered directory closed", "focus": {"ACC-EXEC-010": [0], "ACC-EXEC-015": [0]}, "seen": "附加根写入与只读拒绝对照，不证明冲突处理", "conditions": ["describe.skipIf(typeof Reflect.get(LocalFileSystem.prototype, 'writeBytes') !== 'function')"], "checks": ["75fe278e5322d465efde64a2f6238d096e3ee74dbe04770c17743bec8742f257", "1688c51f9af150481f8c73671f86a1a3d7335b1213ecefe291f7dfbc5f6e6534"]}
+    ]
+  },
+  "tests/import-graph.spec.ts": {
+    "associations": {"ACC-FILES-010": [], "ACC-ENG-004": [0, 6], "ACC-ENG-005": [1, 2], "ACC-ENG-006": [3, 4, 5], "ACC-ENG-010": [4], "ACC-ENG-012": [], "ACC-ENG-021": [5]},
+    "observations": [
+      {"title": "reports an unresolved dynamic relative import", "focus": {"ACC-ENG-004": [1]}, "seen": "动态相对导入无法解析时报告问题", "checks": ["0768487486ee3ac5825a7aa28f386a2730d626b9446b3406bbc53126a0c542b5"]},
+      {"title": "rejects an optional peer subpath in the host barrel", "focus": {"ACC-ENG-005": [1]}, "seen": "宿主聚合入口禁止泄露 optional peer 子路径", "checks": ["45a4c02cf00c070a38b2577379be765610109ffd929ec2f8e3e83488464f64db"]},
+      {"title": "rejects a bare Node builtin imported by the browser entry", "focus": {"ACC-ENG-005": [0]}, "seen": "浏览器入口禁止 Node builtin", "checks": ["28004ad4f63cc62f08fd2d27742a70abf414c54bc54f3c1cd3193aa498ff4dc6"]},
+      {"title": "reruns cycle and forbidden gates from cached records after environment changes", "focus": {"ACC-ENG-006": [0]}, "seen": "缓存命中后仍重算禁止边和循环", "checks": ["077821434a09365239f2e70a8a3567e557e2ec046f3278e4ab5d1d361733a3d2", "fb2188d9d37067373201a2c146f81d2cffdef41811a3d40f17e1452bc3c90989"]},
+      {"title": "reads cache state with an exact-sized bounded buffer", "focus": {"ACC-ENG-006": [1], "ACC-ENG-010": [1]}, "seen": "缓存超限回退、分配不超实际长度与重新解析", "checks": ["858529288996c5fc391fcf05ae96b1658ca9452de92c21b382e61c049b7d2513", "fbb76608b62fa6acba98758157c6ddf95c5a7c4277a645a48bd6e579158d7765", "dfb19cf564a5e75f597e8f42175c56c8f9b565c0406d1e0fafb36cd7ed41307c", "043f5ad2eca2381a24ed069c0f3216fe49fcb8c612bb0f86c4672c2370a0129c", "7650edccfee44188108dbceea76100d1d7286f34805ff926a2bea9ab2be58bd2", "c39fe5703565c11b7fd3e6c48043347105af2ed8800017e35fb76fddafe28d73", "c4bfc4ed6079e1d6d8fbf802139e4e1bb25fa175e915c9a33f6e19b0fe690696"]},
+      {"title": "recomputes workspace rules on a parse-cache hit", "focus": {"ACC-ENG-006": [2], "ACC-ENG-021": [0]}, "seen": "缓存命中后仍重算工作区依赖规则", "checks": ["c588995babe6477f6904838a0bceb0fb5e407d76bb1c58a187c368263e1ee61d", "da67cf06087a4835a3ea1a1e00dc981a023f1300e02ba284519b3027235fdafb"]},
+      {"title": "does not let a type-only edge mask a value edge with the same specifier", "focus": {"ACC-ENG-004": [0]}, "seen": "类型边不能掩盖真正的值导入环", "checks": ["d645b9cd117922caa97304942e2b14c814e24cc39494642be14bd6bfc2e67bb6"]}
+    ]
+  },
+  "tests/instruction-activity.spec.ts": {
+    "associations": {"ACC-CTX-004": [0, 1], "ACC-CTX-012": [], "ACC-REVIEW-004": []},
+    "observations": [
+      {"title": "replays native and PTC success without treating failures or uncompleted calls as work", "focus": {"ACC-CTX-004": [0]}, "seen": "成功的原生及 PTC 操作记录触碰路径", "checks": ["e96edeffa72751d749b2efb490eb178bd6aa5070cb44019959bca413a1a066f6"]},
+      {"title": "lets pure publish tools pass without evidence", "focus": {"ACC-CTX-004": [1]}, "seen": "缺少活动证明的纯发布工具不能补造触碰", "checks": ["f0febd85b3c4a3a1189ad8b4aa7e06b28b1925260b27b98b1b4ef031028e45fd"]}
+    ]
+  },
+  "tests/instructions.spec.ts": {
+    "associations": {"ACC-CTX-001": [], "ACC-CTX-002": [0], "ACC-CTX-003": [2], "ACC-CTX-004": [], "ACC-CTX-005": [3, 5, 7, 8], "ACC-CTX-006": [4, 6], "ACC-CTX-007": [], "ACC-CTX-010": [1], "ACC-CTX-011": [], "ACC-CTX-012": [0, 4, 7]},
+    "observations": [
+      {"title": "injects nothing at all, so the composition stays a passthrough", "focus": {"ACC-CTX-002": [0], "ACC-CTX-012": [0]}, "seen": "零根无附加指令消息", "checks": ["e071cbd1e7175b4d2f40fa54c218f5ebc3ae8d85399d14b617ce379987c878f4", "3537dd15e1a1ff9663fb91cdffc2a4239b64eaaa8ffa3fb2aaf9f5a834eaa8c8"]},
+      {"title": "does not replay post-resume activity through a superseded legacy cwd", "focus": {"ACC-CTX-010": [0]}, "seen": "恢复后不以旧 cwd 重放活动", "checks": ["9274773804cd089778e1890ed55ea5f95cd34f8f397886a2803ca5fba5e51863", "c4fc6ea55ea0ca0c44b90cce1b1be42979969c7c1b4c0e13c250e62fc4aa4bfc"]},
+      {"title": "tags the message as plugin-produced instruction context, in the user role", "focus": {"ACC-CTX-003": [0, 1]}, "seen": "指令身份为 user 且标记插件来源", "checks": ["ba93002f3f3d371cae29c7b079d6c602ea828eda0474c7c577d26cca411584f7", "c318d9a41cef89776574cbf46d5d8b0c0da0d43e1ec0c006564933d9fff57b90"]},
+      {"title": "sends only the root that changed, not every root again", "focus": {"ACC-CTX-005": [2]}, "seen": "仅重发内容改变的根", "checks": ["ce6a9c0dd8fe01d2d8304611271037fbfb237ff55cb34015562e5662e7804bc0", "46f7947bfccfa4cbbde97cf43d438ef066bf607eeab4904496de5341e07bf905"]},
+      {"title": "revokes a root the scope withheld, not only one the operator removed", "focus": {"ACC-CTX-006": [0], "ACC-CTX-012": [2]}, "seen": "被暂扣根明确发出撤销", "checks": ["0b2ec875406b9f84abfd7eb4804a9d23c17d560a71fd6a21cd65463504523f48"]},
+      {"title": "re-sends a nested file whose content changed, without a new touch", "focus": {"ACC-CTX-005": [2]}, "seen": "嵌套文件内容变更后无需新触碰即可再次投递", "checks": ["4d746ab375ff4f8682f1cdc6bd44dd65469371f5086d3ef7606def14668c0075", "971a10916dc8428e2c517a768318715bb7bbe1ddda1404cde3488c6dbec903ab"]},
+      {"title": "withdraws a nested file that disappeared, naming its absolute path", "focus": {"ACC-CTX-006": [1]}, "seen": "已投递的嵌套文件消失时明确撤回", "checks": ["107ef76afe45bb904ba7bc3c0a7c95b91f4cdbfc38bb6a0027f22e08de330814", "6fdb21275461834f681069d5c7cfb2b324b57696d5e3379f8d5bd1287b037165"]},
+      {"title": "is shared across every additional root rather than granted per root", "focus": {"ACC-CTX-005": [0], "ACC-CTX-012": [1]}, "seen": "多根共享总字节预算", "checks": ["97195244f5b8f5a05bf68646d30246e9a2593b2d606b57ce8730609a8c430b15", "acf4c4909d44a53130b5a5f8f75b9d6a12d18f52f443b2b0e14c44c27e0063ee"]},
+      {"title": "does not commit delivery state when cancellation arrives during message construction", "focus": {"ACC-CTX-005": [1]}, "seen": "发送阶段取消不提交已投递状态", "checks": ["cf03f204df6a8b27cb4fd347b54b43e697ecfded8d6c5e63b9289fa522e85889", "42224ccd8b676c3d9071c378f9718ae0e4613f17c607972b01055829a3c46ee1"]}
+    ]
+  },
+  "tests/integration/authority-owner.spec.ts": {
+    "associations": {"ACC-CORE-001": [], "ACC-CORE-002": [1], "ACC-CORE-006": [1], "ACC-CORE-010": [0], "ACC-CORE-011": [], "ACC-CORE-012": [], "ACC-CORE-015": [2], "ACC-CORE-016": [], "ACC-CORE-017": [], "ACC-CORE-026": [3, 5], "ACC-CORE-030": [], "ACC-CORE-031": [3], "ACC-CORE-032": [], "ACC-CORE-033": [4], "ACC-CORE-055": [], "ACC-CORE-080": []},
+    "observations": [
+      {"reference": "applies add, access, alias, order, skills, alias-id and removal mutations in order"},
+      {"reference": "keeps independent grants for the same physical root across two WorkspaceKeys (VOR-04)"},
+      {"reference": "refreshes classification without writing the database or advancing the revision"},
+      {"reference": "binds confirmation to plan drift, replay and receipt queries across Owner and Follower"},
+      {"reference": "restores selected prior-term grants after takeover and refuses unconfirmed writes"},
+      {"reference": "fences stale plans of a previous generation and returns authority-changed for old requests"},
+      {"title": "appends after %s without changing surviving grants or order", "focus": {"ACC-CORE-006": [1]}, "seen": "不同目录删除后追加，保留其他授权与顺序，未验同根授权", "conditions": ["describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))", "it.each(['removeRoot', 'revokeRoot'] as const)"], "checks": ["77af4867f1ef68df3682b2e20f9d2300e37f9c2bfda2b350e1fedee1a674274d", "65a78b46748ea3defa4c9c5f14cdb921a35fff63916a2094e0e3decf5a0ac5bc", "22485498d4025a5e47a0aa9ac6e4d4c1676adc1fa70dbae81a87e25df27cec34"], "contextOnly": true},
+      {"title": "rejects a queued runtime change and pre-disconnect seals without narrowing the SQLite risk record", "focus": {"ACC-CORE-080": [2]}, "seen": "手工登记核断连、换代与旧封印拒绝，未检真实 Host 提前登记", "conditions": ["describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || (process.platform === 'linux' && process.env.DSH_EXT4_ACCEPTANCE === '1'))"], "checks": ["0f6450b219f572ec9701d18a9c479e1a5a58c9a807569c0d2277a1155e292f73", "a3af4a56772f322f2d6bdda6a763f9e2bc38f89ae4170e3c635fd447cdf2415c", "aabed447b1ae5def32ab28798e9fe00efdaeb5fc10b99fb39d192af19be8ff31", "451e62b57105e66c24fdba6c3619eb1f68a2d673e506222238655467f9ed3184", "f4a9a0c44b36712b4138ed4f278e5886261fd5a8fd7b0ada9fdb47e0541892d8", "33aad2f924077986271458d25d89b2c3dc1b11427e5f4fbdefb5939307c2c28e", "8cdd7d57e31e7d814f08d87d256e37bca90a2e076b98406a205e01c5024983d7", "42fcd3cc022d91c2aa6a2c6ab552bc3a2e70972ac529cf32fb9c091daec04415", "33f070b9b815d5a9119f497e4040116adce3160b938754d2dd733346132425c6"], "contextOnly": true}
+    ]
+  },
+  "tests/integration/execution-authority.integration.spec.ts": {
+    "associations": {"ACC-CORE-010": [], "ACC-CORE-025": [], "ACC-CORE-026": [], "ACC-CORE-030": [], "ACC-CORE-031": [], "ACC-CORE-032": [], "ACC-CORE-042": [], "ACC-CORE-070": [], "ACC-CORE-080": [], "ACC-EXEC-010": [], "ACC-EXEC-013": [], "ACC-EXEC-014": [], "ACC-EXEC-015": [], "ACC-EXEC-016": [], "ACC-EXEC-017": [], "ACC-EXEC-018": [], "ACC-EXEC-019": [], "ACC-EXEC-030": [0, 1, 2], "ACC-EXEC-031": [1, 3], "ACC-EXEC-032": [], "ACC-EXEC-033": [], "ACC-EXEC-034": [], "ACC-EXEC-035": [], "ACC-EXEC-037": [], "ACC-EXEC-062": [], "ACC-EXEC-063": [], "ACC-LIFE-010": [], "ACC-LIFE-021": []},
+    "observations": [
+      {"reference": "admits one ordered snapshot before the body and releases it in finally"},
+      {"reference": "lets an admitted original operation finish after revocation while new admissions fail"},
+      {"reference": "checks deadlines and cancellation before admission and between admission and the body"},
+      {"reference": "re-admits nested, parallel and later calls without inheriting the parent snapshot"}
+    ]
+  },
+  "tests/integration/execution-fs.integration.spec.ts": {
+    "associations": {"ACC-CORE-040": [], "ACC-CORE-041": [], "ACC-CORE-047": [23], "ACC-EXEC-001": [], "ACC-EXEC-002": [], "ACC-EXEC-010": [16], "ACC-EXEC-011": [], "ACC-EXEC-012": [], "ACC-EXEC-013": [9], "ACC-EXEC-014": [0, 4, 11, 18], "ACC-EXEC-015": [1, 12, 21], "ACC-EXEC-016": [2, 10, 20], "ACC-EXEC-017": [2, 3, 5, 13, 16, 17], "ACC-EXEC-018": [6, 7, 10, 22, 24], "ACC-EXEC-019": [8, 14, 19], "ACC-EXEC-031": [], "ACC-EXEC-034": [], "ACC-EXEC-035": [15], "ACC-EXEC-040": [], "ACC-EXEC-042": [], "ACC-EXEC-053": [], "ACC-LIFE-010": [], "ACC-LIFE-034": [], "ACC-OPS-004": [], "ACC-PLAT-003": [9], "ACC-ENG-020": []},
+    "observations": [
+      {"reference": "creates missing parents with private staging, exclusive publish and synced content"},
+      {"reference": "rejects createIfAbsent conflicts without overwriting and preserves FS_NOT_OBSERVED"},
+      {"reference": "enforces expected version edits and patches without retrying stale content"},
+      {"reference": "honors patch anchors and EOF on moves and preserves the source basis"},
+      {"reference": "honors the caller signal until move publication"},
+      {"reference": "bounds diff presentation without rejecting a larger move or binary overwrite"},
+      {"reference": "publishes a move destination and revalidates the source before deletion"},
+      {"reference": "reports a kept source or unknown deletion result without replaying"},
+      {"reference": "cleans only owned staging residue and preserves extra entries"},
+      {"reference": "rejects denied roots, redirected parents and symlink escapes before writes"},
+      {"reference": "writes bytes, deletes with version guards and preserves existing permissions"},
+      {"reference": "rejects an aborted operation before publication and leaves no target or residue"},
+      {"reference": "keeps a pre-existing target when a createIfAbsent name is taken before publish"},
+      {"reference": "apply_patch admits each mutation separately and preserves completed, skipped and unknown results"},
+      {"reference": "serializes overlapping mutations on the same provider and sorted target keys"},
+      {"reference": "shares one admission snapshot and never inherits another call incremental roots"},
+      {"title": "keeps the original file when a guard changes at the mutation boundary", "focus": {"ACC-EXEC-010": [3], "ACC-EXEC-017": [3]}, "seen": "准入变化后不修改原件", "checks": ["92490ff9f5808c92a7281e731fde5fbc663ac187083ed314d62662a5287eb156", "33ddf800a914e8a5c1ef05433a1dfd0f2571346bc85a91b5a5000bff4ce62184", "f088072f30e7ab96cbfd6793591ffd6bfaba31aee193c92140e6bb13c9854689"]},
+      {"title": "preserves CRLF edits and rejects ambiguous or missing text without changing the file", "focus": {"ACC-EXEC-017": [0, 1]}, "seen": "CRLF 编辑与锚点歧义拒绝", "checks": ["8f15bd1ee7bcc9fd03816761597127218ed08e8bb6a7757989db1d9e7e6e2049", "4d4148d48ae109fef3910a44aab485ca605b76365b9b71f448c33816902d3ffa"]},
+      {"title": "stops publication on staging replacement (%s)", "focus": {"ACC-EXEC-014": [3]}, "seen": "暂存对象替换后停止发布且不改外来内容", "conditions": ["it.each(['file', 'directory', 'missing', 'non-directory'])"], "checks": ["562358297397ef0d7d2deeffb524dcd981daed2fbd0803f11a667dd8df008d12", "45bcc38d32e00d41805a7afceb4d9ea252d20a2b2604d2e35cba22abf60b64e2", "81668517a10393e91212f4c685de00169b20f5a51be4ee041ef46b3e732b9a44"]},
+      {"title": "reports cleanup residue after a successful publication without replay", "focus": {"ACC-EXEC-019": [2]}, "seen": "发布成功后独立报告清理残留", "checks": ["94f9db570077529eca34e851469fff7d1f517815b4392a993824b26ecae91179", "03b35d2432c39f8fa0dfd1f601a4f7b9c636354c68019927603f5b4767c1ccbc"]},
+      {"title": "requires a current version for replacement even when the target disappeared", "focus": {"ACC-EXEC-016": [1]}, "seen": "覆盖必须提交当前版本", "checks": ["ac6dc9a5c0092e7efe211915f5d98a036fd3aac1aa7b24372681fa3cabf8217e", "a0e47c9585647faa4f1d4e4f69836c477015c63b50fdb8f6b8cd1797fb6874a1", "b071e475074cd051592b8aefdfdac1e5ee8ffeaf3617ef37f2353c82e7240a74"]},
+      {"title": "rejects exclusive publication conflicts (%s)", "focus": {"ACC-EXEC-015": [1]}, "seen": "排他发布拒绝被抢占的目标", "conditions": ["it.each(['EEXIST', 'EACCES', 'directory'])"], "checks": ["104c2efc794c564ef56f4cb4d2d0881b8d3c80702b5dfd3e996b352b4fcbce73", "b270a4de8b23afbf2f687275ff0ea766880e271a5b48b2fc6a77e6b04b00ec5b"]},
+      {"title": "does not replay an unsuccessful move deletion (%s)", "focus": {"ACC-EXEC-018": [3]}, "seen": "移动删除失败不重放", "conditions": ["it.each(['denied', 'unchanged'])"], "checks": ["d2b503e14605fda626161808a92c49c63b09e74fa289103abf37973671a5f6f5", "0ec601b55f62f3c2f8d7eb828c4348e5f55617b479fb43c1de1103054ee4c968"]},
+      {"title": "writes only the primary target under an unavailable registry", "focus": {"ACC-CORE-047": [1]}, "seen": "失联时仅准入主根并拒其他写入", "checks": ["7705f0c8c3e6233747803774d05e02af885957b442bd89ce5ae356e1d39f9100", "33ddf800a914e8a5c1ef05433a1dfd0f2571346bc85a91b5a5000bff4ce62184", "b54dc9a5d01109065f4359622cbf1a61a7bcfe9f649b3d7ebdfc75ad48fbb4ac"]},
+      {"title": "rejects same-path, missing, non-file and stale moves before publication", "focus": {"ACC-EXEC-018": [1]}, "seen": "同路径、缺源、非常规对象和旧版本在发布前拒绝", "checks": ["e75aec5642449f332e491a165c439861009b3729e3980f7ed1b14946da2f7359", "f088072f30e7ab96cbfd6793591ffd6bfaba31aee193c92140e6bb13c9854689", "da8cee79562d9c3babef3aa53c1550be25afd1aa178b573124310f84776d4030"]}
+    ]
+  },
+  "tests/integration/execution-platform.integration.spec.ts": {
+    "associations": {"ACC-CORE-020": [], "ACC-PLAT-004": [], "ACC-PLAT-005": [0], "ACC-PLAT-007": [], "ACC-PLAT-012": []},
+    "observations": [
+      {"reference": "confines Windows Full writes and drains the Job after failure, cancellation and timeout"},
+      {"reference": "runs a workspace-write Windows ACL process that writes granted roots and denies other roots"},
+      {"reference": "refuses ambient deny Full profiles before spawning an unconfined child"}
+    ]
+  },
+  "tests/integration/execution-runtime.integration.spec.ts": {
+    "associations": {"ACC-CORE-043": [], "ACC-EXEC-011": [], "ACC-EXEC-012": [], "ACC-EXEC-020": [0, 4], "ACC-EXEC-021": [1], "ACC-EXEC-022": [1, 6], "ACC-EXEC-023": [], "ACC-EXEC-024": [2], "ACC-EXEC-025": [3], "ACC-EXEC-030": [5, 7], "ACC-EXEC-032": [], "ACC-EXEC-033": [], "ACC-EXEC-036": [], "ACC-EXEC-040": [], "ACC-EXEC-042": [], "ACC-EXEC-050": [], "ACC-EXEC-051": [], "ACC-EXEC-052": [], "ACC-EXEC-053": [], "ACC-EXEC-062": [], "ACC-EXEC-063": [], "ACC-LIFE-010": [], "ACC-LIFE-012": [], "ACC-LIFE-013": [], "ACC-LIFE-014": [], "ACC-OPS-003": [], "ACC-OPS-004": [], "ACC-OPS-005": [], "ACC-PLAT-003": [], "ACC-PLAT-005": []},
+    "observations": [
+      {"reference": "confined process spawn is wrapped once and reports denial as a structured failure"},
+      {"reference": "agent PTY launch is admitted once and subsequent input stays bound to its session owner"},
+      {"reference": "persistent PTC reuses one isolated owner under the same launch bound and requires explicit release"},
+      {"reference": "binds the public PTC stateOwner to the launch epoch and serializes release"},
+      {"reference": "installs and restores public process entry points without bypassing admission"},
+      {"reference": "uses a budget deadline and never admits a cancelled or expired call"},
+      {"title": "passes input once, bounds later chunks and handles a shell command without explicit argv", "focus": {"ACC-EXEC-022": [0]}, "seen": "原生会话一次注入和后续分块上限，不证明跨代授权", "checks": ["678766e4960020e7bd82e5e45c8c3d0b0f272f5a8bf470689195be22a49e05f6", "16d48e1b2782584f2626e4b75d91888b7df4d20282054e766f78ba8795a9e042"]},
+      {"title": "distinguishes deadline, cancellation and a pre-cancelled terminal", "focus": {"ACC-EXEC-030": [0]}, "seen": "准入前取消不产生 PID，区分等待期取消", "checks": ["33561b7a227e9e27903305361e543ca447122e7312a39261189d12bd8ce945eb", "901bbd83e82534e06055f8b6518b21d8c4c6e87de845ee0de8e5ba55aa18a6b5"]}
+    ]
+  },
+  "tests/integration/ipc-peer-auth.spec.ts": {
+    "associations": {"ACC-CORE-007": [], "ACC-CORE-024": [0, 1, 2, 3, 6, 8], "ACC-PLAT-009": [9]},
+    "observations": [
+      {"reference": "accepts a separate child process over the real socket and serves its request"},
+      {"reference": "accepts a same-uid unrestricted child under the strict default peer policy"},
+      {"reference": "rejects a restricted child at kernel attestation before any frame"},
+      {"reference": "rejects a same-uid child when the listener expects another uid"},
+      {"reference": "rejects a stale profile binding epoch with profile-mismatch"},
+      {"reference": "rejects a raw attach that claims another store or binding epoch"},
+      {"reference": "rejects a tampered handshake transcript proof with peer-rejected"},
+      {"reference": "rejects a profile for another store before connecting"},
+      {"reference": "fails closed with install-key-unavailable for missing, loose, linked or empty install keys"},
+      {"reference": "reports host restriction and fails closed on foreign platforms"}
+    ]
+  },
+  "tests/integration/ipc-protocol.spec.ts": {
+    "associations": {"ACC-CORE-018": [6, 7, 9, 10, 11], "ACC-CORE-023": [0, 1, 2, 3, 4, 5, 8]},
+    "observations": [
+      {"reference": "completes the mrw-authority/2 handshake, correlates request and reply, and cleans the endpoint"},
+      {"reference": "rejects a legacy v1 NDJSON frame on the v2 endpoint without dispatch"},
+      {"reference": "rejects duplicate keys, unknown fields, non-canonical integers and invalid UTF-8 in attach frames"},
+      {"reference": "rejects non-canonical integers, unknown fields and invalid UTF-8 in authenticated request frames"},
+      {"reference": "rejects a frame sequence gap and a duplicate sequence number"},
+      {"reference": "rejects a duplicate request id from the peer and stops after one dispatch"},
+      {"reference": "rejects frames whose length exceeds the limit before allocation and truncated frames"},
+      {"reference": "times out and cancels individual requests while keeping the channel open"},
+      {"reference": "rejects a second serve and serves each request once"},
+      {"reference": "bounds pending requests per channel"},
+      {"reference": "bounds in-flight bytes, outbound frame size and duplicate local request ids"},
+      {"reference": "bounds peers with maxPeers and closes established channels on listener dispose"}
+    ]
+  },
+  "tests/integration/migration.spec.ts": {
+    "associations": {"ACC-CORE-061": [], "ACC-CORE-063": [0, 1, 2, 3, 4, 5, 6, 9, 10, 17, 18, 19, 20, 21, 22], "ACC-CORE-064": [7, 8], "ACC-CORE-065": [16], "ACC-CORE-066": [11, 12, 13, 14, 15, 21, 23], "ACC-ART-006": []},
+    "observations": [
+      {"reference": "seals an imported Store through Owner confirmation, consumption and receipt lookup"},
+      {"reference": "records pending with the source digest and imports nothing until the old writer is isolated"},
+      {"reference": "imports, verifies counts and digest, and seals only after consuming a bound confirmation"},
+      {"reference": "returns legacy-conflict for a different source digest, keeps pending unchanged, and continues the same digest"},
+      {"reference": "refuses to merge a legacy import into a Store that already holds authorization rows"},
+      {"reference": "isolates corrupted entries without importing a valid sibling"},
+      {"reference": "rolls back the import transaction and records conflict when storage rejects a legacy row"},
+      {"reference": "copies canonical-key records once to the claimed spelling and keeps the old key as an empty tombstone"},
+      {"reference": "rejects a canonical copy that would merge into a spelling that already holds records"},
+      {"reference": "resumes an interrupted migration after reopening the Store and converges to one sealed copy"},
+      {"reference": "never resurrects a removed grant from an old legacy copy"},
+      {"reference": "initializes, matches and catches up the high-water mark only after real receipts are verified"},
+      {"reference": "quarantines a Store that has commits but no high-water record"},
+      {"reference": "quarantines a high-water mark ahead of the Store"},
+      {"reference": "quarantines a same-revision receipt digest conflict against a restored registry database"},
+      {"reference": "refuses to initialize an empty Store under an existing high-water StoreId"},
+      {"reference": "evaluates four-dimension rollback compatibility from the live Store vector"},
+      {"reference": "commits a separate rollback approval and recovers its decision and receipt after reopen"},
+      {"reference": "exports the latest legacy-lossless subset only with explicit confirmation and preserves tombstones"},
+      {"reference": "refuses anti-migration when migration state or deny semantics cannot be represented"},
+      {"title": "holds the original writer lock across Registry activation, migration approval and shutdown (%s)", "focus": {"ACC-CORE-063": [0]}, "seen": "原写方锁覆盖旧 Registry 激活", "conditions": ["it.each([\n    'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply', 'index unavailable',\n  ])"], "checks": ["d8d53620a1263c62ecf0285405d38e35511684d32f555faf370e02deb43c7c56", "2d4cf2b1c59d783604d176a58dc392b941a214629e9755a3bbd05616fd0df8b1", "1b5d3c648779c1a3c563c27357688bf172c3c4784f21a9b7f470a405cfdb7647"]},
+      {"title": "rejects lost migration cursors on replay and on takeover before advancing the term", "focus": {"ACC-CORE-063": [0], "ACC-CORE-066": [0]}, "seen": "缺迁移游标时重放与接管均拒绝", "checks": ["779642ab202ba73a2d5ef5055ce2bf6bdbfb9cc117b0fefd4be26005788b71dd", "0835cf78a9245496a98846f994da86d3295f496ae801995f44b192b93392f888", "f64c7b5c98cf792cbe4882fe619ab79286b72514b389d9c5f64fc5d6f9a8c8be"]},
+      {"title": "rejects incomplete isolation evidence before importing any grants", "focus": {"ACC-CORE-063": [0]}, "seen": "隔离证明不全时导入前拒绝", "checks": ["084762bbeef8592c1a7ebed33d6e7687a7eb81aea9f6b380a8406c6dc8723660", "f5e324f9fe33f195d1ad151bf69772ff77e061a0ce9d2b3085933c806764dd89"]},
+      {"title": "rejects a one-term rollback before recovery can advance the generation", "focus": {"ACC-CORE-066": [0]}, "seen": "隔离回退一代的介质，不替代四维兼容判定", "checks": ["a84e8be8f3ffc01718e51d4d8b9970676bcd07497e7f58a40bdede2613f8e428", "df936f21980d5b701fca05c9ca27f4019b6999052c9b3feb322d3b2c6f16e8dd", "2155a0ac0c598388f16d520da94718098f29877f93fb0891bad6f1b79b2af6ae"]}
+    ]
+  },
+  "tests/integration/physical-identity.spec.ts": {
+    "associations": {"ACC-CORE-050": [2, 3, 4], "ACC-CORE-054": [0, 1]},
+    "observations": [
+      {"reference": "reports root-missing after deletion and missing from a held descriptor"},
+      {"reference": "reports changed evidence after rename, replacement and symlink retargeting"},
+      {"reference": "rejects missing, non-directory and untrusted candidates with structured denials"},
+      {"reference": "compares recorded anchors as same, changed or unprovable only on matching proof fields"},
+      {"reference": "resolves relative children through the anchored descriptor and rejects escapes and links"}
+    ]
+  },
+  "tests/integration/platform-creation.spec.ts": {
+    "associations": {"ACC-CORE-014": [0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13], "ACC-CORE-019": [1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 14]},
+    "observations": [
+      {"reference": "observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks"},
+      {"reference": "creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask"},
+      {"reference": "is idempotent for a fully private existing store and preserves the installation key and inodes"},
+      {"reference": "rejects a partial store directory and leaves the missing files absent"},
+      {"reference": "rejects a partial identity directory and a partial protected root without recreating missing paths"},
+      {"reference": "rejects a mixed store directory with an unexpected entry without removing it"},
+      {"reference": "rejects a wrong-mode, symlinked, hard-linked or non-regular database without chmod or write"},
+      {"reference": "rejects unsafe root, store and identity directories and replaceable ancestors without chmod"},
+      {"reference": "accepts a private root beneath a root-owned sticky /tmp ancestor"},
+      {"reference": "rejects a replaceable ancestor during verification without changing modes"},
+      {"reference": "rejects Darwin ACL-widened protected directories and files observed through ls -lde"},
+      {"reference": "rejects symlinked protected directories without touching the link target"},
+      {"reference": "derives the same protected paths read-only before creation and across a symlinked ancestor"},
+      {"reference": "tolerates private SQLite sidecars and rejects widened or unexpected ones"},
+      {"reference": "reports protected-store availability and NOT_RUN limits per platform"}
+    ]
+  },
+  "tests/integration/platform-lease.spec.ts": {
+    "associations": {"ACC-CORE-073": [2, 3, 4], "ACC-PLAT-002": [0, 1]},
+    "observations": [
+      {"reference": "keeps the lease file inode 0600 across acquire, release and re-acquire without unlinking it"},
+      {"reference": "acquires the store.lease created by prepareProtectedStore without changing its inode or mode"},
+      {"reference": "elects one holder across real OS processes and refuses a child blocker"},
+      {"reference": "releases the kernel lock when the holder process is killed with SIGKILL"},
+      {"reference": "keeps the lock while the holder is SIGSTOPped without timing out or stealing it"}
+    ]
+  },
+  "tests/integration/profile-identity.spec.ts": {
+    "associations": {"ACC-CORE-004": [5, 7, 9, 10], "ACC-CORE-005": [0, 1, 2, 3, 4, 6, 7, 8, 9]},
+    "observations": [
+      {"reference": "recovers an empty fork after publication failure without replay"},
+      {"reference": "recovers a populated fork after publication failure without replay"},
+      {"reference": "reconfirms an interrupted reservation without reactivating the exited locator"},
+      {"reference": "consumes confirmed fork and rebind plans in the receiving Store transaction"},
+      {"reference": "copies only eligible local grants with least privilege and carries no remote or runtime authority"},
+      {"reference": "refuses a duplicate Profile, Store, locator or anchor reservation and copies never share a Store"},
+      {"reference": "recovers a confirmed rename after Index publication fails without replaying the Store commit"},
+      {"reference": "renames the locator by advancing the binding epoch and rejects the retired epoch"},
+      {"reference": "requires an explicit exit and continuity plan before renaming"},
+      {"reference": "rebinds the anchor, retires the old epoch and converges an interrupted rebinding"},
+      {"reference": "refuses a rebind to a locator already bound to another Profile and stays fail-closed"}
+    ]
+  },
+  "tests/integration/sqlite-recovery.spec.ts": {
+    "associations": {"ACC-CORE-070": [0, 1, 2], "ACC-CORE-071": [3, 7], "ACC-CORE-072": [4, 5]},
+    "observations": [
+      {"reference": "rolls back a child crash before commit without committing or consuming"},
+      {"reference": "rolls back consumed-but-uncommitted rows written by a child that dies before COMMIT"},
+      {"reference": "rolls back in-flight business rows when a child dies inside the commit callback"},
+      {"reference": "reopens after a WAL-committed lost notification and returns the original receipt without re-executing"},
+      {"reference": "quarantines a receipt mismatch during recovery and preserves the DB/WAL/SHM group without deleting the WAL"},
+      {"reference": "quarantines malformed stored rows during recovery, preserves evidence and refuses grants or commits"},
+      {"reference": "fails closed on a corrupted registry file without deleting files or accepting writes"},
+      {"reference": "reports outcome-unknown when COMMIT fails on a real disk I/O error and recovers by querying the receipt"},
+      {"reference": "cancels or times out budgeted recovery and mutation without writing"}
+    ]
+  },
+  "tests/integration/sqlite-storage.spec.ts": {
+    "associations": {"ACC-ART-005": []},
+    "observations": [
+      {"reference": "rejects wrong application ids, higher user versions, tampered DDL and mismatched store ids as incompatible"},
+      {"reference": "rejects an unknown higher user_version before switching journal mode or creating WAL sidecars"},
+      {"reference": "rejects incompatible compatibility vectors and foreign platforms"}
+    ]
+  },
+  "tests/llm-message.spec.ts": {
+    "associations": {"ACC-CTX-003": [0, 1]},
+    "observations": [
+      {"title": "keeps the shared plugin kind through session format 3", "focus": {"ACC-CTX-003": [1]}, "seen": "格式 3 使用共享 plugin 来源", "checks": ["0f2acaaf685453f0309115afeca3d4d4967182d3985617a1f5cbf291b526fcb8", "1d8c50ce09a954cc32591cc32cab6729134ddcebffa6e16ff396af227e718c98"]},
+      {"title": "uses this plugin's own kind once format 4 rejects kind plugin", "focus": {"ACC-CTX-003": [1]}, "seen": "格式 4 使用插件自己的来源种类", "checks": ["42019c44b4d04420c763fa2ad500500a5baf7665ad5ef54b1c28dd834553c524", "98ba79e50c8f4b90e41b70c92d0e998c3d62997740c8e42e03f5be7a02d71b94"]}
+    ]
+  },
+  "tests/local-transfer-authority.spec.ts": {
+    "associations": {"ACC-EXEC-013": [0, 1, 2]},
+    "observations": [
+      {"title": "grants the primary under workspace-write and every protected boundary", "focus": {"ACC-EXEC-013": [0]}, "seen": "传输本地主根按工作区写策略派生权限", "checks": ["b092af638016017d15dd08759c3d9cb176d7275fbeda9d353f86a2c765d98ea1", "056da54884a3a64ae91037872ad5dab4011341dc6e72e051e96575babe5a6da7"]},
+      {"title": "refuses unknown, missing, and invalid roots", "focus": {"ACC-EXEC-013": [0]}, "seen": "未知、缺失或失效根不得进入本地传输", "checks": ["c9dbcf42a5bae235965eadd07c8bf6b275a1c3caa267fa26170cb9068b86c6f1", "5abde643932cfd8f432fa5861d209717d886e2409dcfe1b029375f49b8088cc5"]},
+      {"title": "refuses while the local registry authority is unavailable", "focus": {"ACC-EXEC-013": [0]}, "seen": "Registry 失证后拒绝本地传输", "checks": ["4d631c7d34a9e930e2367498ec77b8672e82b8813c555ef696e0774398cc68da"]}
+    ]
+  },
+  "tests/locale-parity.spec.ts": {
+    "associations": {"ACC-HOST-020": [0, 1], "ACC-HOST-021": [0, 1], "ACC-HOST-022": []},
+    "observations": [
+      {"reference": "covers exactly the canonical keys in every language"},
+      {"title": "keeps the canonical placeholders in every translation", "focus": {"ACC-HOST-020": [1], "ACC-HOST-021": [0]}, "seen": "比较各语言占位符，不是人工阅读证明", "checks": ["a45291dbc0ea0b5795dccb6a676a3f47783d4103552315641d0be0f689977d9a"]}
+    ]
+  },
+  "tests/lsp-workspaces.e2e.ts": {
+    "associations": {"ACC-CTX-009": [0, 1, 2], "ACC-CTX-014": [0, 1, 2], "ACC-CTX-015": []},
+    "observations": [
+      {"title": "initializes and pools real stdio servers independently for the primary and additional roots", "focus": {"ACC-CTX-009": [0], "ACC-CTX-014": [0]}, "seen": "真实 stdio 服务按工作区独立复用，不以越界根查询", "checks": ["766822941f80faf1affe6de94509fc5cd679fb87e148868f22b94b74019e4e13", "a155d3eab7542095e09a13ae91651c932c605080089c92d0579e0f609f281efd"]},
+      {"title": "serves two concurrent sessions by their own primary, and pools three same-named files apart", "focus": {"ACC-CTX-009": [1], "ACC-CTX-014": [2]}, "seen": "并发 Session 以各自主根路由 LSP", "checks": ["50196e3ff3b9207db7bb956cbc718e822b3faa8f0363f42f0b4dbfdcfe3afa87", "1d6d7d944f764b6057a033d913c48a06f9c632ee9501b39fb3ee4895b55aa17c", "02295c9f31463b831c1edb9f0e4a86cf11bd54c1fa0116e0f1a7e3ee8bc9de17"]},
+      {"title": "does not route a redirected root to its new target", "focus": {"ACC-CTX-009": [2], "ACC-CTX-014": [1]}, "seen": "重定向根不跟随新目标", "conditions": ["it.skipIf(process.platform !== 'win32' && symlinkUnsupportedReason() !== undefined)"], "checks": ["65c19e4237168c80e22b3c5568ddc78f8ec6cd789a165d1bb0424063d415aab0"]}
+    ]
+  },
+  "tests/missing-deny-root.spec.ts": {
+    "associations": {"ACC-CORE-047": [], "ACC-EXEC-041": [], "ACC-EXEC-042": [0]},
+    "observations": [
+      {"title": "%s cannot skip the missing source", "focus": {"ACC-EXEC-042": [0]}, "seen": "缺失拒绝根时禁止 bwrap 静默跳过", "conditions": ["it.each(CASES)"], "checks": ["7e62f7853ecb0c88328269a07597781e5d27e27e6ca28888c7ae3bb06b682acf", "c826a6287a2c648dc8dcbe4017d11984f7cafda08538bd5dc52c4abe78003997"]}
+    ]
+  },
+  "tests/ops-activity.spec.ts": {
+    "associations": {"ACC-OPS-006": [0, 1]},
+    "observations": [
+      {"title": "delivers only the proven nested chain on the next pre-step", "focus": {"ACC-OPS-006": [0]}, "seen": "只投递已证实的 OPS 活动路径", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))"], "checks": ["b3dc56bb92337b5a5c3ffb0feb8c96574a51d86cc3605a5c461d2ef265de6f3f", "b62ba4d4bc5cca7ba02c97cc7fdea5960e803f8a9ce2c0e3ba10b19fdd1339e9"]},
+      {"title": "does not record a rejected PTC wrapper outcome", "focus": {"ACC-OPS-006": [0]}, "seen": "被拒绝的 PTC 不生成活动", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))"], "checks": ["f2cf93533d9f15d8044204b89c136dce1f9f24af7a519c4d69851e7b0cfb0a3a"]}
+    ]
+  },
+  "tests/ops-compat.spec.ts": {
+    "associations": {"ACC-REMOTE-020": [], "ACC-OPS-002": [3, 4, 5, 6], "ACC-OPS-003": [0, 1, 3], "ACC-OPS-004": [7], "ACC-OPS-005": [2, 4], "ACC-OPS-008": [], "ACC-OPS-009": [0], "ACC-OPS-010": []},
+    "observations": [
+      {"title": "refuses all capabilities before preparation ($mode, shared: $shared)", "focus": {"ACC-OPS-003": [0], "ACC-OPS-009": [1]}, "seen": "拒绝发生在 OPS 各类能力准备和派生前", "conditions": ["describe.skipIf(process.platform !== 'win32' || !opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))", "it.each([false, true].flatMap(shared =>\n    (['danger-full-access', 'workspace-write', 'read-only'] as const).map(mode => ({ shared, mode })),\n  ))"], "checks": ["84e6093c815a9ad693b53f708511ab1190262191b52bade22f1d6e22b34edfe4", "ca2216a1385067e81fa950e8a37b64bb7e75fc153d922d55d353c1b71ce11b29"]},
+      {"title": "refuses an adapted OPS call whose session/policy cannot be confirmed", "focus": {"ACC-OPS-003": [1]}, "seen": "不可确认会话策略时拒绝", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))"], "checks": ["6ab1a8ab1719ddb031e4263d23af11f87560ad152a6bcae21c9b1092b1968390"]},
+      {"title": "installs the guard in either load order", "focus": {"ACC-OPS-005": [0]}, "seen": "两种装载顺序下 guard 先于正文", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))", "it.skipIf(process.platform === 'win32')"], "checks": ["f2122487fbad0ed76577dc9ba240c0ccb2cea798dde7980c89bd9fc8399ad8cd", "c43c77ec224089c3a762e280404a316b01cd542e1ee93e4309f5f788bf957494"]},
+      {"title": "refuses a call revoked after the guard passed but before dispatch", "focus": {"ACC-OPS-002": [3], "ACC-OPS-003": [0]}, "seen": "guard 后被撤销的调用无 spawn", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))"], "checks": ["40b4a166ab8d324482e88747bca5c6047cce1ec09225660399c6ac5e02279e49", "cd69ca8ec451347845e488da715b3ad2dcceddaaf808490b5c21b1d8ac68d19d"]},
+      {"title": "drains an entered dispatch before the fence unloads; later calls refuse", "focus": {"ACC-OPS-002": [2], "ACC-OPS-005": [4]}, "seen": "先排空已进入调用再卸载，后续调用拒绝", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))", "it.skipIf(process.platform === 'win32')"], "checks": ["1de799165a47aefb20b57c9d3c9ca5f922903e6bf0dbea62ba9a02686224b14c", "32946e577bd8eadce8d8c91c0c2879afeadcc4278b4ae8cc76daa92ebd5898c9", "4a3cebf6a16f5544646a1f440bc589cda700eaf01be9ebbd0929312d2dbece68"]},
+      {"title": "refuses a dispatch when the mode toggles during prepare (re-enable: %s)", "focus": {"ACC-OPS-002": [1]}, "seen": "准备期切换与重新启用后拒绝旧请求", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))", "it.skipIf(process.platform === 'win32').each([false, true])"], "checks": ["12bbe56ae39d32bf10c4d66414e2c92cd24980cab51901d12df2c7b9b223ee24", "ca2216a1385067e81fa950e8a37b64bb7e75fc153d922d55d353c1b71ce11b29"]},
+      {"title": "keeps the entry-time profile for a body already running when the mode turns off", "focus": {"ACC-OPS-002": [2]}, "seen": "在途正文保持初始策略", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))", "it.skipIf(process.platform === 'win32')"], "checks": ["021bba01b6201116864be8a0d1f4973dd595b044ed06b022971faf323cc2d0ad", "bd9beb066f217930a6d58cb2b5a9cd4803caadeb4eb2ed3390b38a47a952024f", "c03d94b3dc2b209dded996fa36b0c50128e9c91d1aca3a33951982682ac73558"]},
+      {"title": "keeps a healthy zero-root spawn and an explicitly disabled mode unchanged", "focus": {"ACC-OPS-004": [0]}, "seen": "未启用和零根的原生行为对照", "conditions": ["describe.skipIf(!opsCompatibilityRelease(readInstalledVersion('@deepseek-ai/dsh')))"], "checks": ["3c4e5c6f64921293accefc3c106a06673649e30481c2e353f342c8476e9e6771", "8dcb6801136e3f83a114ff2e577ad92cf91d8faa5b02cf2a8df97f2ce2767217"]}
+    ]
+  },
+  "tests/ops-instruction-activity.spec.ts": {
+    "associations": {"ACC-OPS-006": [0, 1, 2]},
+    "observations": [
+      {"title": "requires a recognized receipt status for native reads", "focus": {"ACC-OPS-006": [0]}, "seen": "回执状态未知不能形成完整活动", "checks": ["3eef53cb68b61fe0c6e16d8fbdc54213ad1322ad204058903ee1d9cf673e77fd"]},
+      {"title": "records write, copy destination, and remove from real item shapes", "focus": {"ACC-OPS-006": [0]}, "seen": "按结果记录写、复制目的和删除", "checks": ["8dd641180d893e1cebb8b9e45f97c12200eb6456f9aa3971ca9ff91c7b82e096", "511091fc914d55b5245dfe8c1e31a72cac589a574a8c8a963d7ffd50e1d01510"]},
+      {"title": "honours effect-none evidence on a failed OPS call and still requires it", "focus": {"ACC-OPS-006": [2]}, "seen": "失败时核实无效果或停止上下文复原", "checks": ["84ad1b85e637e0de2a2de69aa288536fd103e7cee3d9202ed5dc066c2379df16", "dc10ad04f98791007afed8089cb414816565f0aaff1a919048fe67a69bf19721"]}
+    ]
+  },
+  "tests/ops-settings.spec.ts": {
+    "associations": {"ACC-OPS-001": [0, 2, 3, 4], "ACC-OPS-002": [1], "ACC-OPS-010": [2, 3], "ACC-OPS-011": [0], "ACC-OPS-012": [0]},
+    "observations": [
+      {"title": "defaults off and only enables on a literal true", "focus": {"ACC-OPS-001": [0, 1], "ACC-OPS-011": [0], "ACC-OPS-012": [0]}, "seen": "OPS 默认关闭，仅显式布尔真启用", "checks": ["e00fef3d56f18859a90b9b7848bff4fe6bb10aa08e549bf8b748c9c7831e6239", "fb0e914a252dac5bb52170d183cdfe3a13d2ea987f4894ce00bab091472cabc6"]},
+      {"title": "tracks modern Settings arrival/removal and regenerates the token per generation", "focus": {"ACC-OPS-002": [0, 1]}, "seen": "Settings 到达、移除和 token 换代", "checks": ["e00fef3d56f18859a90b9b7848bff4fe6bb10aa08e549bf8b748c9c7831e6239"]},
+      {"title": "keeps explicit opt-in off on ineligible or unknown DSH %s", "focus": {"ACC-OPS-001": [2], "ACC-OPS-010": [2]}, "seen": "不在允许范围的 DSH 即使显式选择也关闭", "conditions": ["it.each(['0.1.5-rc.2', '0.1.6-alpha.2', '0.1.7-rc.2', '0.3.0', ''])"], "checks": ["e00fef3d56f18859a90b9b7848bff4fe6bb10aa08e549bf8b748c9c7831e6239", "aec7a9c026c12abd01ab1d5a9bc1b7d6896a3d8165e0f9cdf84535db24e532c6"]},
+      {"title": "allows explicit opt-in on DSH %s", "focus": {"ACC-OPS-001": [1], "ACC-OPS-010": [0]}, "seen": "已支持的 DSH 上显式启用", "conditions": ["it.each(['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1'])"], "checks": ["e51f7df4a4282939d223dbdd0e501c5cf50bc35337b95695131263ddfddbcb70"]},
+      {"title": "treats a missing service as off", "focus": {"ACC-OPS-001": [0]}, "seen": "Settings 不可用时保持关闭", "checks": ["e00fef3d56f18859a90b9b7848bff4fe6bb10aa08e549bf8b748c9c7831e6239"]}
+    ]
+  },
+  "tests/optional-peers.spec.ts": {
+    "associations": {"ACC-CORE-060": [1], "ACC-CORE-065": [], "ACC-EXEC-002": [], "ACC-LIFE-004": [], "ACC-REMOTE-003": [], "ACC-REMOTE-014": [], "ACC-PLAT-018": [0, 1], "ACC-ENG-005": [0]},
+    "observations": [
+      {"title": "is not resolved while the barrel or the instruction row loads", "focus": {"ACC-ENG-005": [1], "ACC-PLAT-018": [1]}, "seen": "聚合模块与安装时不解析可选依赖，不证明 SSH 版本", "checks": ["1ac8ed82152394c321ab04771b77100f38dc6391143973d574bb172abbc9bcb7", "8899aa13787191e3a58bf689e341a99708a7983c4d670d75eb99b33740f405c4", "326d60b7aa07a9fb9c513a545ddea4e3594b4bc2eced0262c86cf58c9e3ba2ee"]},
+      {"title": "is distinguished from an installed package that fails to load", "focus": {"ACC-PLAT-018": [1], "ACC-CORE-060": [0]}, "seen": "区分缺包和安装后求值失败", "checks": ["0e18e4c4941f20d8232ef10a2d10ce83af4ba563eef37e44f7fb87f7f6649b9e", "4518713ce3aab5cdcfb7f245cb6de7ca373c14e5882903e7cc8e44febfb6b849"]}
+    ]
+  },
+  "tests/parity-matrix.spec.ts": {
+    "associations": {"ACC-EXEC-011": [0], "ACC-EXEC-012": [0], "ACC-EXEC-041": [], "ACC-EXEC-050": [0], "ACC-EXEC-051": [0], "ACC-EXEC-052": [0], "ACC-PLAT-001": [], "ACC-PLAT-011": []},
+    "observations": [
+      {"title": "never grants a root the scope does not carry, in any dialect", "focus": {"ACC-EXEC-011": [2], "ACC-EXEC-012": [0], "ACC-EXEC-050": [0], "ACC-EXEC-051": [0], "ACC-EXEC-052": [0]}, "seen": "逐方言展开对照授权根与策略参数，无内核实测", "checks": ["049edb7c3253f728df6fb0e6e7512e833c6e9f7d4abb2e86bce0e7eb693fdcbe", "42d10f9ecd38b776a8af6aaf00261e5cad4c3c029a5cc51e09be131a4e367255"]}
+    ]
+  },
+  "tests/patch.spec.ts": {
+    "associations": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0], "ACC-HOST-015": [], "ACC-HOST-016": []},
+    "observations": [
+      {"title": "ships the remote-tools row inert behind the default-off live switch", "focus": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0]}, "seen": "远端行默认惰性且不注入 Broker", "checks": ["00ac61c41bf083674af482de7354247d317306ebda8dc77cf1b4274380c332af", "8fc2825583ff0e91b51f6c687fc29c8e6a3edb2fa71071fa22041361da8b656a", "e90c2a4fcb5d505e1dc08cb967d7a1d7a9ce7b536509a13476b1eadc4c307d72"]}
+    ]
+  },
+  "tests/plugin-detail.spec.ts": {
+    "associations": {"ACC-HOST-020": [0]},
+    "observations": [
+      {"title": "ships one dictionary per DSH client language, each with a detail document", "focus": {"ACC-HOST-020": [0]}, "seen": "按 DSH 客户端语言提供插件详情字典", "checks": ["972120d7b1533ab527215cb0a51a95b3157497b0e41f9915c8a48e53a029687c", "65f092ff93f1f980120097301f13bd6d84588798aabd483d6744d2a1d1d7f414"]}
+    ]
+  },
+  "tests/process-entrypoints.spec.ts": {
+    "associations": {"ACC-EXEC-020": [0, 1], "ACC-EXEC-036": []},
+    "observations": [
+      {"title": "reports execute-only shells", "focus": {"ACC-EXEC-020": [0]}, "seen": "Shell 仅公开 execute 时识别该入口", "checks": ["186d74d3816b33e7a5ae17ac7391fc93d355e6b16e495e7c169fdcc21cfe12f4"]},
+      {"title": "reports nothing when run is absent or not a function", "focus": {"ACC-EXEC-020": [0]}, "seen": "PTC 无有效 run 则不误认入口", "checks": ["be62587861a16063fa828150f4e3a801a7fcc5837d1aa9d03d97110327e183c6", "f98a405858f80349cd68a5802a2e8f1d982804911c1bfb945d3230afc9804f85"]}
+    ]
+  },
+  "tests/process-fence.spec.ts": {
+    "associations": {"ACC-CORE-043": [0], "ACC-EXEC-011": [2], "ACC-EXEC-012": [], "ACC-EXEC-020": [], "ACC-EXEC-021": [3, 4, 5], "ACC-EXEC-022": [], "ACC-EXEC-023": [1], "ACC-EXEC-024": [], "ACC-EXEC-025": [], "ACC-EXEC-030": [], "ACC-EXEC-032": [], "ACC-EXEC-033": [], "ACC-EXEC-036": [], "ACC-EXEC-040": [], "ACC-EXEC-042": [], "ACC-EXEC-053": [0, 4], "ACC-EXEC-062": [], "ACC-EXEC-063": [], "ACC-LIFE-010": [], "ACC-LIFE-012": [], "ACC-LIFE-013": [], "ACC-LIFE-014": [], "ACC-OPS-003": [], "ACC-OPS-005": [], "ACC-OPS-009": [], "ACC-PLAT-003": [], "ACC-PLAT-005": []},
+    "observations": [
+      {"title": "confines an ambient spawn when a read-only root exists under Full-access", "focus": {"ACC-CORE-043": [0], "ACC-EXEC-053": [1]}, "seen": "Full 下只读根仍限制普通进程", "checks": ["157523ae516ae3c70f823049db09e8e71f717501ad5fb86d63412b82741ad014", "8f039d6332aad8063b16eb162e9ec98e7bc5f5e5c5c5ef968057b3d598096c77"]},
+      {"title": "confines ptcRuntime.run through the same store", "focus": {"ACC-EXEC-023": [0]}, "seen": "PTC run 复用围栏状态，不证明独立 runtime 准入", "checks": ["1987a5cb119f22f06582ab8ce8ed4b63541a70262162314306fb871f8fc1714c", "8f039d6332aad8063b16eb162e9ec98e7bc5f5e5c5c5ef968057b3d598096c77"]},
+      {"title": "limits shell execute to the primary root without shared temp grants", "focus": {"ACC-EXEC-011": [1]}, "seen": "无额外授权时 Shell 仅允许主根", "checks": ["157523ae516ae3c70f823049db09e8e71f717501ad5fb86d63412b82741ad014", "3c3cf7cabade99acd48b26fbeb7f0e701b12fe14911b3527e928412231c23a84"]},
+      {"title": "never confines a user terminal — the panel controller stamps no PTY marker, in any mode", "focus": {"ACC-EXEC-021": [1]}, "seen": "无标记的用户终端直接通过", "checks": ["f107ede12196851ff20889e3deca231c18a7c3597fafa048eb1286653d8b81c3", "813601ea80b71a69b96428e24cdcb65d217438e6c73f1b5f31acf2128fbca14e"]},
+      {"title": "confines an agent PTY under Full-access with a denied root", "focus": {"ACC-EXEC-021": [0], "ACC-EXEC-053": [1]}, "seen": "带标记 PTY 在 Full 与禁写根下仍受限", "checks": ["f107ede12196851ff20889e3deca231c18a7c3597fafa048eb1286653d8b81c3", "960c0b905714c07e50388783682a8cad73da2cf1d6e1960d332222e5d1c0484b"]},
+      {"title": "fails closed on an agent PTY whose session marker does not resolve while restrictions exist", "focus": {"ACC-EXEC-021": [2]}, "seen": "无法解析 Session 标记时拒绝 Agent PTY", "checks": ["58ef4a7e933f05f23bd2d3c9c79c165a7ba9057492f6945ac113a97679ea90fb", "540eb245c168a9e278045ea9a487411870764175ffe6bb0c5a198cb0105e6c4a"]}
+    ]
+  },
+  "tests/profile-isolation.spec.ts": {
+    "associations": {"ACC-CORE-004": [], "ACC-ART-004": []},
+    "observations": [
+      {"title": "writes the upstream template plus copy for a profile without a yaml", "focus": {"ACC-CORE-004": [0]}, "seen": "旧 Profile 模板复制不验证绑定 epoch 或授权独立性", "contextOnly": true, "checks": ["8b424652ca3f1429fa28097c0e19571c215a5c0c5cf3993d5261e0ede29f477d", "d16766e4e370d31a187360590f206f26ee2a9bbad2b80c15eb41eddfef087092"]},
+      {"title": "is a noop for a profile already importing copies", "focus": {"ACC-ART-004": [0]}, "seen": "已隔离配置复用副本，不验证真实 Core 来源", "contextOnly": true, "checks": ["27916ec522356b218ac0e0d79195b0dcfd324d7fd1cc06b1609cdac0a2a1932e", "1c8b47a6cf273fe0ac7e816e9ca9bd0d37fc689132b75891c58889bf3dbd36f7"]}
+    ]
+  },
+  "tests/prompt-context.spec.ts": {
+    "associations": {"ACC-CTX-001": [0, 1, 2], "ACC-CTX-011": []},
+    "observations": [
+      {"title": "describes configured caps in all modes, including fixed writes and Full-access inheritance", "focus": {"ACC-CTX-001": [1]}, "seen": "提示分别描述有效工具上限", "checks": ["bb96f389d06cfe2b14c1ea59bca8a9b3f4127b3520f885004c485a2c563be1be"]},
+      {"title": "states the absence of isolation under danger-full-access, except the read-only members", "focus": {"ACC-CTX-001": [1]}, "seen": "Full 中不承诺存在额外隔离", "checks": ["546efde5f04ce09223e192975329b15427a01dd532ea8b5db6777a0bdad5de10", "d87c0f217316db39a38569d456a69f85d42a8610f6c57c7bd70311736931a003"]},
+      {"title": "never promises writes for invalid toolAccess on any platform, preserving mode and empty semantics", "focus": {"ACC-CTX-001": [1]}, "seen": "非法工具配置不承诺可写", "checks": ["a6e770fba2a417b9cfaad9a640e8c44ebfcdeb19254b40b68cc69a1aa97612be", "829c5eba8cec86286766b76011d7863dd9accdbbc0ad90429bbc8f77fd8f3912"]}
+    ]
+  },
+  "tests/provider-conflict.spec.ts": {
+    "associations": {"ACC-EXEC-033": [], "ACC-EXEC-040": [0], "ACC-EXEC-060": [0, 1], "ACC-LIFE-001": [], "ACC-LIFE-003": [], "ACC-LIFE-010": [], "ACC-LIFE-021": [], "ACC-LIFE-034": [0], "ACC-PLAT-013": [], "ACC-PLAT-015": [], "ACC-PLAT-016": []},
+    "observations": [
+      {"title": "applied before this bundle leaves every widened-authority row unmounted", "focus": {"ACC-EXEC-040": [0], "ACC-EXEC-060": [1], "ACC-LIFE-034": [1]}, "seen": "外来 Provider 先装时核真实写与进程参数", "checks": ["aec3f30909c67225d38ae455fa977a688c88d4c389b7a17fe47e34d921ce8434", "335181376d796e0c0ae3dd74fa2efbfa5b97c8665afd300b87f3730ca3689cd9", "f6f74f08b834d9e0f39593a0e5eac55d2b2a44aa7895cd94358bc013ce02e1c9"]},
+      {"title": "still boots with the provider gate, the registry, and an empty scope", "focus": {"ACC-EXEC-060": [0]}, "seen": "正常成对 Provider 引导并保留拒绝", "checks": ["93d9a1517f9bc4fddf17229942d4e34def42cbd5abe3dd3bd944f1fc43299b90", "bca5ea26a8fceca7234df947d7629bb6dfaac36cf6eb0e5758e0f8211a870f31"]}
+    ]
+  },
+  "tests/pty-marker.spec.ts": {
+    "associations": {"ACC-EXEC-021": [0, 1], "ACC-EXEC-022": []},
+    "observations": [
+      {"title": "reports the installed backend stamped when its emitted code writes the marker", "focus": {"ACC-EXEC-021": [0]}, "seen": "后端标记识别及安装断言", "checks": ["18dafe66f5ffcbea8034b5d839e40ab792fa1f7eb6e62dfeb3452b0898cbeb86"]},
+      {"title": "is unverifiable when a source cannot be read — never \"absent means fine\"", "focus": {"ACC-EXEC-021": [0]}, "seen": "来源不可读则标记合同不成立，不等价后续 PTY 输入", "checks": ["87dc0d0a576714ff0f694d0c34050c56be3da05cbaecc44139b35db121c5fab5", "a949c23e278e6f1b289d78c915d5783103efc23e585bcf380ffc4c00ad37ee20"]}
+    ]
+  },
+  "tests/recovery.spec.ts": {
+    "associations": {"ACC-CORE-033": [], "ACC-CORE-063": [], "ACC-CORE-066": [], "ACC-CORE-070": [], "ACC-CORE-071": [], "ACC-CORE-072": [], "ACC-LIFE-011": [], "ACC-LIFE-014": [], "ACC-LIFE-030": [], "ACC-LIFE-031": [], "ACC-LIFE-033": [], "ACC-ART-005": [], "ACC-ART-006": []},
+    "observations": [
+      {"title": "treats a thrown run as a failed attempt and re-arms", "focus": {"ACC-LIFE-033": [1]}, "seen": "老恢复调度器捕获异常和重试次数，不读 SQLite 代际或风险域", "contextOnly": true, "checks": ["dc5a7988c7074d2f129c86b0b102379f411d20b700fb7abdbc03dcd7ed585093", "cbf3ee277240d31a9beaec1dd7ff964d625b2c18c54e1e3bce4e25127cd45864", "8f81bd9a6fe485e655415f8635424997559ed4308e8c5f9822132c48a9de34de"]}
+    ]
+  },
+  "tests/registry-lease.spec.ts": {
+    "associations": {"ACC-CORE-014": [], "ACC-CORE-019": [], "ACC-CORE-021": [0], "ACC-CORE-022": [1, 2], "ACC-CORE-073": [0], "ACC-PLAT-002": []},
+    "observations": [
+      {"title": "lets one holder acquire and a second fail closed, then a successor take over after release", "focus": {"ACC-CORE-021": [0], "ACC-CORE-073": [0]}, "seen": "旧域独占锁竞争失败、释放后继任，未测新代清点", "checks": ["7b49f71baa06f9c2b17b0858ddc9536915c2c80b68f19c7ebd04358d39148da3"]},
+      {"title": "does not open a second domain for the same store: the second stack is a follower whose reads and writes go through the owner", "focus": {"ACC-CORE-022": [0]}, "seen": "同库两个实例不重复创建授权域", "checks": ["14a25a6ca25aa662b18fb9fbfdd6a9df1580581176f951a234eb007098b07937", "f234f9ed33e255b9db64116bfe3be180870daf4835c3e7a8ee4b75768beb6a51", "c30a204c623a1f1ed34d7cf7b5cda8efab13f89f04798631ca3a8c3bc179cd4d"]},
+      {"title": "marks the scope authority through every registry state transition", "focus": {"ACC-CORE-022": [1]}, "seen": "旧 Registry 恢复后重新发布可用状态", "checks": ["3ee6820cd28be0ab331eacf0eea96c2912bbaa07c8815a7223ee660f988d974c", "4e0bb7be3e4e85cc15df5ef9eb08aab1d43f33bf73e4e34e2248b62d3e5c56d8", "bd8df7578369dafbbb9b12bfe7e690077c0f4a20085e4dd893374e1170989787"]}
+    ]
+  },
+  "tests/registry-multiprocess.e2e.ts": {
+    "associations": {"ACC-CORE-022": [0], "ACC-CORE-073": [1, 2], "ACC-LIFE-033": []},
+    "observations": [
+      {"title": "never lets the second process grant from a stale open while the first holds the lease", "focus": {"ACC-CORE-022": [0]}, "seen": "旧域第二进程不以缓存授予写权限", "checks": ["b74238065e8727751d265028255c37bdac632f2cf5e8831027c0a949901605da", "ec05b78e47284b25dbf984041a95bed9736866c629025882060e67952183732a"]},
+      {"title": "hands authority to the waiter after a clean exit, reading the last durable mutation", "focus": {"ACC-CORE-073": [2]}, "seen": "正常退出后等待者取得旧锁", "checks": ["31664c1438c50aa7a043b1e4435da670b4b99887a620ec1632d83a53fe97245b", "c21740d9917bb245649236857d69eeaa80e95854ffce65a6883ecb5652f36bfb"]},
+      {"title": "hands authority to the waiter after SIGKILL, reading the last durable mutation", "focus": {"ACC-CORE-073": [3]}, "seen": "SIGKILL 后等待者接手，未证 SQLite 风险清点", "checks": ["31664c1438c50aa7a043b1e4435da670b4b99887a620ec1632d83a53fe97245b", "c21740d9917bb245649236857d69eeaa80e95854ffce65a6883ecb5652f36bfb"]}
+    ]
+  },
+  "tests/registry-operation.spec.ts": {
+    "associations": {"ACC-CORE-010": [0], "ACC-CORE-025": [], "ACC-CORE-026": [], "ACC-CORE-030": [], "ACC-CORE-031": [], "ACC-CORE-032": [], "ACC-EXEC-030": [1], "ACC-EXEC-031": [], "ACC-EXEC-032": [], "ACC-EXEC-035": [1], "ACC-LIFE-021": []},
+    "observations": [
+      {"title": "does not serialize operation I/O or let a failed callback poison mutations", "focus": {"ACC-CORE-010": [1]}, "seen": "操作回调失败不封死后续变更，I/O 不持有整个旧队列", "checks": ["6714dfa874a439ed064e3d2f39168caa18e2f9ccf5e91eb9c99b24ddb910d4bf", "7f97ec6652effc2ad57dffb9633e9453e01ce770fb6b229446acc6130ae1f36a"]},
+      {"title": "does not let a detached async descendant use the handle after completion", "focus": {"ACC-EXEC-030": [0], "ACC-EXEC-035": [2]}, "seen": "异步脱离调用后原准入失效", "checks": ["e56ecc3e76dd844edd19dba6a71fae893957d5a9a983b49deca83533b89c3564"]}
+    ]
+  },
+  "tests/registry-recovery-soak.e2e.ts": {
+    "associations": {"ACC-CORE-066": [], "ACC-CORE-071": [], "ACC-CORE-072": []},
+    "observations": [
+      {"title": "an idle contended host stays silent and cheap across the backoff ladder", "focus": {"ACC-CORE-072": [0]}, "seen": "旧域恢复压力测空闲竞争时的沉默和内存，无 SQLite 完整性断言", "contextOnly": true, "conditions": ["it.skipIf(!availability.available)"], "checks": ["a29b9335ca03f5c72800b8d82c1c5fc9615b56fd8196dd8190bfc352e34d1d09", "f6318de45d53c1b8d41637cd1de407fe0477da9642c4db9f1092aa23cfb85e8a"]}
+    ]
+  },
+  "tests/registry-semaphore-win32.e2e.ts": {
+    "associations": {"ACC-PLAT-006": [0, 1]},
+    "observations": [
+      {"title": "recovers after the crashed holder and the paused waiter have both closed their handles", "focus": {"ACC-PLAT-006": [1]}, "seen": "旧 Windows 持有进程崩溃后恢复，未证明新介质 DACL", "conditions": ["it.runIf(process.platform === 'win32')"], "checks": ["e00bcb7a7e2aa754401adff5f3e3b4032ec86c06e709ee0de5c8f5b03f7a60e9", "9ab4f3347f68fe2aa4fee237eaae8b788e258a1e0505af2f721a1cb81ac745de"]},
+      {"title": "lets a follower take over in the background after the owner dies, no operation needed", "focus": {"ACC-PLAT-006": [1]}, "seen": "旧 Windows 后台等待者接管，仅作独占性对照", "conditions": ["it.runIf(process.platform === 'win32')"], "checks": ["d815ce307006e246be1b97c695c83e315ade555cb58321292572fca0144b3199"]}
+    ]
+  },
+  "tests/registry.spec.ts": {
+    "associations": {"ACC-CORE-001": [14], "ACC-CORE-002": [], "ACC-CORE-005": [], "ACC-CORE-006": [], "ACC-CORE-010": [4, 5], "ACC-CORE-011": [9, 10, 11], "ACC-CORE-012": [3, 13], "ACC-CORE-014": [], "ACC-CORE-015": [0, 1], "ACC-CORE-016": [14], "ACC-CORE-017": [6, 7, 8], "ACC-CORE-018": [], "ACC-CORE-019": [], "ACC-CORE-026": [], "ACC-CORE-031": [], "ACC-CORE-032": [], "ACC-CORE-033": [], "ACC-CORE-044": [12], "ACC-CORE-050": [2], "ACC-CORE-054": [], "ACC-CORE-055": [0], "ACC-CORE-063": [], "ACC-CORE-064": [11], "ACC-CORE-070": [], "ACC-LIFE-005": [], "ACC-LIFE-022": [], "ACC-HOST-005": []},
+    "observations": [
+      {"title": "withholds a root whose directory disappeared, and grants it again when it comes back", "focus": {"ACC-CORE-015": [0], "ACC-CORE-055": [0]}, "seen": "只读重判已消失目录，保留旧恢复语义供比对", "checks": ["2669fd277955c7820926b3fd369c7d81ae28705afce3880bcb97efc6aa4cded0", "64c63eb8f7b818eb7c1f6946f4b6d34b945d715632e5364fe8d9b17cdb2aaf15"]},
+      {"title": "never rewrites the store on a read-path refresh", "focus": {"ACC-CORE-015": [2]}, "seen": "读取刷新不改存储内容和 mtime", "checks": ["a496699374b6dcf1426743a6af0ae57b5dc2e625381e1d3b909dd5ec7e6cec26", "c3c6b2f67f637d3934194de49043529516574dd4d6db84770a051dc9d40b3ab0"]},
+      {"title": "withholds a root whose directory was replaced, then restores it the same way", "focus": {"ACC-CORE-050": [0]}, "seen": "替换目录被标为 redirected，未核对新物理锚", "conditions": ["context.skip()"], "checks": ["cc00ff79553abb7e91d90ea02ae43c48e2818fb8d3818197305593a10fc9c9b1", "e63c87d4382352ad87981e427bc5c5c7394235b699bf949d6570fae3b0013a6c"]},
+      {"title": "rejects an add that only passed because a restored root was still cached as missing", "focus": {"ACC-CORE-012": [0]}, "seen": "变更前读取恢复的根，拒绝依赖旧缓存的新增", "checks": ["26f41e2a6b89df0888dcf7cdf6bd04b3cc7c5ae3edfc7811e54401ebc1630372", "51ba867a0b163c2a44158d4f4f2fe1343c369b7b56873fd233acb21dec2d38a0"]},
+      {"title": "serializes a concurrent add/remove/alias/move burst with no lost write", "focus": {"ACC-CORE-010": [1]}, "seen": "多种操作并发后核对根顺序和持久化", "checks": ["677f5f185579c939cd4c0336f0329754364bc60edd9228f790132f351e4c1b14", "42176e16cce799cc24628ef6f8bc32f13e8faa6c4c4749848878bd5cfa45f33e"]},
+      {"title": "serializes follower edits on the owner and preserves the selected root after reordering", "focus": {"ACC-CORE-010": [0]}, "seen": "旧 Follower 编辑交由唯一 Owner", "checks": ["9c494d07d0ab1a8bbd4dceebbacb9e8ab0d5411c714d3aa16986151ec735debc", "0c7d75b18ba58469c2ca2c258d3a034043e3f402f11ff1e1311a93d2837d9ebf"]},
+      {"title": "refuses a NEW registration at the limit and leaves the store unchanged", "focus": {"ACC-CORE-017": [1]}, "seen": "达上限时拒绝新增且保留存储", "checks": ["1732f23d3beb9d7f1f9bc03d8eb8e14ce56741f77bfbc90e620b01890faa4dd7", "03df8b4531fb36690dae83fd36b9f77df05cdc97ad6555b082ed041c1ad35bca"]},
+      {"title": "fails closed on the invalid limit %s and grants nothing", "focus": {"ACC-CORE-017": [2]}, "seen": "非法上限时不开放授权", "conditions": ["it.each([0, -3, 1.5, 65, null])"], "checks": ["9731dffe660deb01c25b84f2f43587fc968146411dfa4d823acfd38b0eb2cd3e", "c0ead6cffa72c293b5521470be3dc7f36b858e956386b0c9223aff1da36ab0df", "2456cbf14c800a5e36b7cfb007b90e5d5ce36f75192771caeed12dc07dff3c13"]},
+      {"title": "keeps a historical over-limit store fully classified and granted, refusing only new adds", "focus": {"ACC-CORE-017": [0]}, "seen": "历史超限根仍可读取及处理", "checks": ["36daf3fe88151655835117e0c29a96b94c249b5520c82ac6b5c1665fdd84a05a", "6aa0502ab31916d8a19dce771d7ccacac5b051d02022a09bde7c129c84a7bdbf"]},
+      {"title": "round-trips a read-only registration as readOnlyRecordedPath, never recordedPath", "focus": {"ACC-CORE-011": [0]}, "seen": "旧只读字段 round trip 后写集合为空", "checks": ["e3c905fec92e8593eb0cb96d1cfc6ecdf6d7edd27c11839b7755e7fae53b8d5b", "f672ebaf86ba38ad37fa449cdba316c6729a226bd7160c26463f4e7f6bae4528"]},
+      {"title": "reports a record carrying more than one grant field as invalid (ambiguous access)", "focus": {"ACC-CORE-011": [1]}, "seen": "多字段记录判无效不授予写入", "checks": ["fd9f7c062d193e7c381ea6f8839a72116bf91d28dfd6b482a40816fa14f071a7", "f672ebaf86ba38ad37fa449cdba316c6729a226bd7160c26463f4e7f6bae4528"]},
+      {"title": "cannot be escalated by a downgrade: the old schema reads a read-only record as ungrantable", "focus": {"ACC-CORE-011": [2], "ACC-CORE-064": [0]}, "seen": "旧版读取只读记录不得提升为写", "checks": ["a279da3432fce920f2f3065e5d7b0cf6a5c3679f6a75709a4268c8407ccf4066", "5e1eda7f268df0842a9fac3a685c5c7e235dabf24220cd6bcf2e4db2bc88c2fd"]},
+      {"title": "refuses to register the parent of a missing read-only root — and lets the exact row revive", "focus": {"ACC-CORE-044": [0]}, "seen": "待恢复的只读子根阻止父目录新增", "checks": ["26f41e2a6b89df0888dcf7cdf6bd04b3cc7c5ae3edfc7811e54401ebc1630372", "a38c1d881d9e8d52b8ece198b542be77fe6be359fe9b87c2cc165085451b2572", "cbb5cc903fa8bcd10b12f43665e1b9e9ac92cdac1dbd7cad2ddebc1e7568d7e4"]},
+      {"title": "refuses a redirected revive at every grant encoding, leaving store bytes and grant fields untouched", "focus": {"ACC-CORE-012": [1]}, "seen": "重定向 revive 失败时保留旧记录", "conditions": ["context.skip()"], "checks": ["c902dec4be5fe6238598e3264e0dbdbc8712f2344e5deb4d3b7960d8e3ce4d31", "2faa72edd5dbf442a26a50a1a418b456d9054ce4e71b02ee8e258e90530813c8"]},
+      {"title": "migrates a canonical-keyed store forward on first serialized access", "focus": {"ACC-CORE-016": [3], "ACC-CORE-001": [1]}, "seen": "旧 canonical 主键首次串行访问迁移，不是 SQLite 新键实证", "conditions": ["context.skip()"], "checks": ["fe036e4135035512d2dc11eaa6cb831002485cae2b7921c2582839441d78ef98", "b6c2d487604522c0078d69278f65debdde358bb26c75e89af7d2d4800d5f1957"]}
+    ]
+  },
+  "tests/remote-copy.spec.ts": {
+    "associations": {"ACC-REMOTE-006": [0, 1, 2], "ACC-REMOTE-016": [0, 1, 2], "ACC-REMOTE-025": [0, 3, 4]},
+    "observations": [
+      {"title": "refuses an existing target before staging", "focus": {"ACC-REMOTE-006": [1], "ACC-REMOTE-016": [1], "ACC-REMOTE-025": [1]}, "seen": "目标已存在时暂存前拒绝且原件不变", "checks": ["c914c2cdeed9ac1658471c122557f260ebcdac82a76c492fa7ee71e73ff0fa3a", "76f21fb5a93360fc8c56138d7214f8f1c197ed98504e34b257654a581fecd806"]},
+      {"title": "reports verify-mismatch and removes staging when the staged bytes were replaced", "focus": {"ACC-REMOTE-006": [3], "ACC-REMOTE-016": [0]}, "seen": "校验字节不匹配时清理暂存，目标未创建", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["930f544a530d8bb2305f6760339d989e567733c553489434da065ee857de5278", "f5897901bb445c93bd1c1e93126f4941be901f75fa4fad1ec8e7bcab43a6020e"]},
+      {"title": "relays the source bytes into the destination staging and publishes", "focus": {"ACC-REMOTE-006": [3], "ACC-REMOTE-016": [0]}, "seen": "复制后比对目的字节和无暂存残留", "checks": ["2b80211d886df127e9024a5aa7bbf58a715851c5f739bfa977de2335a5026094", "5a1eb1a3eebd3a07503d8f3968f09547e2cda74aef9d5d66814d54f8dc8be05a"]},
+      {"title": "reports unknown when the hardlink reply is lost", "focus": {"ACC-REMOTE-025": [3]}, "seen": "丢失硬链接响应记为未知，一次发布", "checks": ["5b3799257acceb83dd5f472ae9a3fa8b808c538ce3f697aab507038cbf1efd13", "6847eef0ac3423c165f3ee8f0c05f0cb0e341457efff7f5d729a2d8e237f0110"]},
+      {"title": "cancels one upload with a pending write while another upload shares its SFTP channel", "focus": {"ACC-REMOTE-025": [0]}, "seen": "并发上传独立取消，不干扰其余请求", "checks": ["a7b011c4cef44736db860337d19ee736b9708623bf463c5131f22e23be02db18", "c21a4261cf89be98ebdc9d971e02450d233b7410145f5222e2b90e031fa8d11f"]}
+    ]
+  },
+  "tests/remote-exec-root-identity.spec.ts": {
+    "associations": {"ACC-REMOTE-007": [0], "ACC-REMOTE-023": [0, 1]},
+    "observations": [
+      {"title": "launches when the live probe still reports the registered identity", "focus": {"ACC-REMOTE-007": [0], "ACC-REMOTE-023": [1]}, "seen": "启动前重验已登记对象和 cwd", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["b90f16c661138ea407124578dfe4380e6638bd9194daa6447e49606a8422c79c", "820202ec3ab9818c44382671d2b69d9d8871a2b9ad367c97c72f3a2c5ddad650"]},
+      {"title": "withholds when the live probe reports a different dev:ino — no spawn", "focus": {"ACC-REMOTE-023": [1]}, "seen": "实际对象身份改变时 withheld，不自动重绑", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["b90f16c661138ea407124578dfe4380e6638bd9194daa6447e49606a8422c79c", "6b4d0b92620092f7207ab8866302cded788cee260f2b8673fe2ace193b2a9c78"]}
+    ]
+  },
+  "tests/remote-exec.spec.ts": {
+    "associations": {"ACC-REMOTE-005": [0], "ACC-REMOTE-007": [0, 1, 3, 4], "ACC-REMOTE-015": [2], "ACC-REMOTE-024": [0, 1], "ACC-REMOTE-026": [1, 2, 3, 4]},
+    "observations": [
+      {"title": "spawns through B only when nothing changed since A", "focus": {"ACC-REMOTE-005": [0], "ACC-REMOTE-007": [0], "ACC-REMOTE-024": [0]}, "seen": "二次准入仍绑定原会话才可启动", "checks": ["042bcfb33fb2439acd88d463d6e22cd17c926e8f9bd48c483ddcc5c52005c487", "e3f1e561ca4e9148bae405e622664eef501baf538d55617e0ff4e0ce68645f8b"]},
+      {"title": "refuses the launch admission when the initiator reference moved to an equal spelling during preparation", "focus": {"ACC-REMOTE-007": [0], "ACC-REMOTE-024": [1], "ACC-REMOTE-026": [2]}, "seen": "发起端变更拒绝最终启动，未产生调用", "checks": ["042bcfb33fb2439acd88d463d6e22cd17c926e8f9bd48c483ddcc5c52005c487", "a57d9bb4ca956fdc2b38e8ca9627ffb9c193a96934f2d027b6335092cc2ef27a"]},
+      {"title": "refuses unverified sandbox, read-only mode, capped tools, and bad inputs", "focus": {"ACC-REMOTE-015": [1], "ACC-REMOTE-026": [2]}, "seen": "沙箱、只读与工具封顶异常时零启动", "checks": ["40589c8b428df2466774e3c7a9d7a7d355b07b3f91e4c77b3ac8ffef57c30099", "a3cda15c2734cec276520c2dc0bfce198a80eb053add60f6f88f82d5f4261032"]},
+      {"title": "reports exit, truncation, timeout and connection loss", "focus": {"ACC-REMOTE-007": [1], "ACC-REMOTE-026": [0, 1]}, "seen": "退出、截断、超时与连接丢失分列", "checks": ["023970dd2b3f7a331c49bf3b796f6d87d46818c32f995e467fa6c98bec68756a", "481a9f09d08e8c50fb1b571a5d7a7ac0ab370449d5ea8ae9c9cd6e06b8663e84"]},
+      {"title": "terminates once on timeout and once on repeated cancel", "focus": {"ACC-REMOTE-007": [3], "ACC-REMOTE-026": [1]}, "seen": "超时或重复取消只终止一次", "checks": ["9a3777b4bdae21e0b1c61f280e0707f39fbfe05bee9b98647a316c37b7c012a6", "9e2ebd8f1567dd4daa2b3ed80b0b730c7fb7e2f7f6c759f264a2c5bed0aeec13"]}
+    ]
+  },
+  "tests/remote-faults.live.e2e.ts": {
+    "associations": {"ACC-REMOTE-005": [0, 1]},
+    "observations": [
+      {"title": "host-key rotation: wrong fingerprint refuses, corrected manifest recovers", "focus": {"ACC-REMOTE-005": [0]}, "seen": "真实远端密钥变更演练，错误指纹不建立连接", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["aa98cd7139682886a57703330daaae4e6c452921c2b197d4dd011391aa2eb901", "77f9e86b5627df8551257f431cf0f208c64901e2d7362d0cd9e8415bb28512a5"]},
+      {"title": "in-flight abort: cancelling mid-transfer never commits and cleans staging", "focus": {"ACC-REMOTE-005": [2]}, "seen": "真实复制中取消后清点暂存，无发布残留", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["c988806541d99c0a035b8ef30fa5af6c00a222106ad13f7440664a99de060b17", "88632ba48da1663791d7fe2da622ca2abac8a1d9fb1767c6aed1b4bf07ce3431", "f29e543b27381427829960b6a7c43d78d34405c2b3fe283d06d1b874681de48d"]}
+    ]
+  },
+  "tests/remote-file-preview-contract.spec.ts": {
+    "associations": {"ACC-FILES-008": [0, 1]},
+    "observations": [
+      {"title": "accepts the listing identity with a nonempty file path, including POSIX name bytes", "focus": {"ACC-FILES-008": [0]}, "seen": "预览请求携带列举身份和非空路径", "checks": ["0e91a22dbd4978734dc1c6e6df2e3043234ac12d9b91dc13e86dfb90c0cc917e"]},
+      {"title": "rejects an incomplete envelope (%s)", "focus": {"ACC-FILES-008": [1]}, "seen": "拒绝不完整内容帧", "conditions": ["it.each([\n    ['missing', { kind: 'file', size: 3 }],\n    ['false', { kind: 'file', size: 3, complete: false }],\n  ])"], "checks": ["0345b9cc811ff1a117183870028036c98f6551787ed7c1e7e33765fc1def837f"]}
+    ]
+  },
+  "tests/remote-files-search.spec.ts": {
+    "associations": {"ACC-FILES-003": [], "ACC-FILES-006": [0, 1], "ACC-REMOTE-017": []},
+    "observations": [
+      {"title": "matches basenames case-insensitively and sorts shallow-first by depth then path", "focus": {"ACC-FILES-006": [2]}, "seen": "basename 大小写匹配与截断标志", "checks": ["175561ccb1ace2a861f1e5ec7683eaa1f4d4cc1d47f0d72a30071dc0c60bfc17", "abfe7fc5451cd9db3e72eb48738f371b4480cccd9993b7348711efffdd8a2a43", "b41c459e8a298a9d11533fe19c3355cd492f94d597cb16848d7738edce6bbc7d"]},
+      {"title": "rejects high-complexity rules as incomplete while keeping the valid lines", "focus": {"ACC-FILES-006": [2, 3]}, "seen": "高复杂度忽略规则保留 incomplete", "checks": ["a94d3fe4fdb3b83db4db6676fb8b9352c2f3cdf5dc38814c74ed0a768393d442", "6c8f60d6d18a9af4925ee45520158de2aaab248f4d0c59c3833af901e80cc2d0"]}
+    ]
+  },
+  "tests/remote-files-service.spec.ts": {
+    "associations": {"ACC-FILES-003": [0, 1, 2], "ACC-FILES-004": [3, 4, 5], "ACC-FILES-007": [8, 9, 10], "ACC-FILES-014": [0, 1, 2], "ACC-REMOTE-008": [1, 6, 7], "ACC-REMOTE-017": [0, 6, 7, 8]},
+    "observations": [
+      {"title": "mints browseAuthorization only for an opted-in registered path grant", "focus": {"ACC-FILES-003": [2], "ACC-FILES-014": [0], "ACC-REMOTE-017": [0]}, "seen": "仅显式启用且已授权绑定生成浏览令牌", "checks": ["c796eb68db279c26ac6ba5d76ce8f903675e9a85bb70336dd359fcc5281098ee", "673a798fde47e25cf7f325d6be688a512614ee0726f5d7794e615c4f23508369"]},
+      {"title": "rejects a stale authorization token before any I/O", "focus": {"ACC-FILES-003": [0], "ACC-FILES-014": [1], "ACC-REMOTE-008": [1]}, "seen": "过期令牌在远端 I/O 前拒绝", "checks": ["6e561fcbd70aff0d00bbdc12f24743612f23bb5a96bb0d47cabc2d0d8a0bf8c5", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "a grant removed during the listing discards the result at the final admission", "focus": {"ACC-FILES-003": [0], "ACC-FILES-014": [1]}, "seen": "列举期间撤销于最终准入丢弃结果", "checks": ["4c3e13efdcfe228833dd4b49bfbf1eeda57cf5099410ff2561a2705d76debc70"]},
+      {"title": "an unchanged grant resolves only after the 15s lease expires, with zero channel opens", "focus": {"ACC-FILES-004": [0, 1]}, "seen": "元数据未变时租约超时，远端零打开", "checks": ["8ecba5560809a2a27d263682cbafdfe918e03beb5189f0c518104b481a032591", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "a removed grant aborts the lease with the auth code, not a network loss", "focus": {"ACC-FILES-004": [3]}, "seen": "授权撤销返回固定码且无额外连接", "checks": ["3028e5031b6dc03f3990a9fa34710ce0276a3f33219791cad1946fd4f6d7b294", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "admits 16 leases and rejects the seventeenth with no queue", "focus": {"ACC-FILES-004": [2]}, "seen": "租约独立并发上限，超限不入队", "checks": ["744c84b5622ffea130aaf3316ce2efeaf58843afa042e8d78aa8f3b4368e0649", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "preview-not-authorized when the binding opts into listing but not filePreview", "focus": {"ACC-REMOTE-008": [1], "ACC-REMOTE-017": [1]}, "seen": "仅授权目录不能预览", "checks": ["e61a5d62661c40930dacc589389c49d097920560cab0256ff6d7ece003dffeae", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "refuses a search without the opt-in as search-not-authorized before any I/O", "focus": {"ACC-REMOTE-008": [1], "ACC-REMOTE-017": [1]}, "seen": "缺搜索授权时不访问远端", "checks": ["62e14e1afb023202378eeb3a403dbb3c7b4abb3ba2cde5b7c016f46ccf241087", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "download-not-authorized without the opt-in, and capability-unsupported while the flag is off", "focus": {"ACC-FILES-007": [0], "ACC-REMOTE-017": [1]}, "seen": "缺下载授权和缺能力分列", "checks": ["72b01b3605c3395d061fe0c5cd8c2894ebec2c9af3b6c06e64f6548925cbdfbf", "22fbbf8a69cfa4578288e08671eb84d3254020a17e00e673e01ab7af1aecc765"]},
+      {"title": "streams a >2 MiB file exactly and verifies sha256 while preview stays 2 MiB-capped", "focus": {"ACC-FILES-007": [1, 3]}, "seen": "大于预览预算的文件按帧读取并验证摘要", "checks": ["115f5a0d50d9b6dbb7cd17dda7b38edf35f498a6580952fd8f2606c9ab9e3e2e", "5e609ebe2b84f5ba483931966267a780ee1ab2a100c5c479bf82f89efa79d33d"]},
+      {"title": "rejects wrong offsets, foreign identities and unknown transfers before reading", "focus": {"ACC-FILES-007": [2]}, "seen": "错偏移、异身份和未知传输被拒", "checks": ["f1bfac994cb234a5a10dea9faaaef286ad5cbf9ad8d25ef4228d1dc4079e29c4", "9828c8a7021ab2fe53d80768c596b60d327e64c29b1504e0e620db59bf92963e"]}
+    ]
+  },
+  "tests/remote-journey.e2e.ts": {
+    "associations": {"ACC-REMOTE-005": [0], "ACC-REMOTE-006": [0], "ACC-REMOTE-015": [1], "ACC-REMOTE-024": [0]},
+    "observations": [
+      {"title": "copies both sources, builds remotely, relays the artifact, and refuses a transfer-only device", "focus": {"ACC-REMOTE-005": [0], "ACC-REMOTE-006": [3], "ACC-REMOTE-024": [0]}, "seen": "远端构建及双向传输旅程关注结果字节和调用次数", "checks": ["402c0ea9eb4f2d2906d3322cd438617a4a4bc4b467967ba0a5fa8f1fc5449ed6", "0b68a84f243dd6246db59db9d7061ded0921af0af857eb4a6f0141c3e159f5e6"]},
+      {"title": "refuses execution when the deployment grants the action but no backend exists", "focus": {"ACC-REMOTE-015": [0]}, "seen": "部署未授予执行时拒绝远端命令", "checks": ["6fb09decf1abf3f94e9d76497a6f43927063a1f92c7a52d26243006750b2bbb5"]}
+    ]
+  },
+  "tests/remote-local-source-redirect.spec.ts": {
+    "associations": {"ACC-REMOTE-023": [0, 1]},
+    "observations": [
+      {"title": "local→remote refuses local-root-redirected and writes nothing remotely", "focus": {"ACC-REMOTE-023": [2]}, "seen": "本地重定向源不得复制到远端", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["d9f5b2f016fdccec240d1756f36681ecc435e58fa94e1720c5b0730fc400fec5", "f8740813c95c6cce12cc1bd9169e4c53571f35e002b11c070229a5c249c35d87"]},
+      {"title": "remote→local into the same redirected root IS refused", "focus": {"ACC-REMOTE-023": [2]}, "seen": "反向写入同一重定向目的也在预检被拒", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["2853a3c03c78da7d2650f724990d93279c24f9bedcb992fc1365d984a68dc10b"]}
+    ]
+  },
+  "tests/remote-local-transfer-admission.spec.ts": {
+    "associations": {"ACC-REMOTE-006": [0], "ACC-REMOTE-015": [0], "ACC-REMOTE-025": []},
+    "observations": [
+      {"title": "admits the local root, refuses once the owner removes it, and mints authority only from the record", "focus": {"ACC-REMOTE-006": [0], "ACC-REMOTE-015": [1]}, "seen": "本地授权丢失后拒绝传输", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["f7690014af6b8f6dc7ae30549c6a282c90f1dfb3953ef35d3a5f02b22546a741", "1b5eedaa060a0ccc106b61175a2ced41efe370cc7d51b0951316a0e9cd6ee310", "1c9552d2cb6c8aeff29222f72da18e8f70629337db0a881e9370e0e9ca02bd8e"]}
+    ]
+  },
+  "tests/remote-personal-ops.spec.ts": {
+    "associations": {"ACC-REMOTE-012": [0, 2], "ACC-REMOTE-022": [0, 1, 3]},
+    "observations": [
+      {"title": "R4: an ssh-config save resolves the endpoint through ssh -G, not the draft", "focus": {"ACC-REMOTE-012": [0], "ACC-REMOTE-022": [0]}, "seen": "连接配置按实际解析结果保存", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["c1b140b2045dffa131e3b52a2f35c0b924a5248daf92ba009556c8cc3aed463c", "a0e85ff952347df7b6c24d2bc57dd06c6db3639e6153d697acdad56d1d3e83f4"]},
+      {"title": "refuses to commit an ssh-config save when the effective initiator changed mid-flight", "focus": {"ACC-REMOTE-022": [0]}, "seen": "解析期间有效发起端改变则不提交", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["fe88d3e28db9ad2fb14a2876515f397fefa1cb1ae56bca4024d96f60015e4516", "445dc7ee94589ada925f97649e914009342773af9fe0b9b390315e952d33c0e1"]},
+      {"title": "an alias scan returns the known_hosts fingerprint and the resolved endpoint", "focus": {"ACC-REMOTE-012": [0]}, "seen": "别名扫描返回 known_hosts 指纹和实际端点", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["0d932d1baf10f41213a3963e32bcfc364d04714a3107a4671411af5cf65ac725", "c9f73926ed53eee7a375f9fb7ad8d37dbc2c86bd949fcf4ffaa148a3070914e6"]},
+      {"title": "runs the real preflight, npm wrapper, digest and atomic entry scripts in a temporary server home", "focus": {"ACC-REMOTE-022": [1]}, "seen": "Helper 安装预检与校验摘要", "conditions": ["describe.skipIf(process.platform === 'win32')", "it.skipIf(remoteNodeVersionStatus(process.version) !== 'ok')"], "checks": ["19360d8f9543cfc4c103fe6158e006c9c39fe0378132c573bbe0a539ed094db2", "ac71cb7a7d9268f0abadb943c1cf17560a1688f44a893fca65cbb9390bc7cfa6"]}
+    ]
+  },
+  "tests/remote-personal-stat-cache.spec.ts": {
+    "associations": {"ACC-REMOTE-023": [0, 1]},
+    "observations": [
+      {"title": "a missing store reloads instead of serving the cache", "focus": {"ACC-REMOTE-023": [0]}, "seen": "存储缺失时清空缓存授权视图，不代替目标复验", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["80189e6f8b6a38b4d09b8781792643f87e31b4cb877b2e2247bbca78b9c06160", "b9a87d0e9b47fa8178e13272843aa25b7ccf5f43e6833b1be84441af639449b5"]},
+      {"title": "keys even an empty manifest by path and effective initiator", "focus": {"ACC-REMOTE-023": [0]}, "seen": "空清单仍按存放位置和有效身份分键", "checks": ["fb8bc8e8da35ba5389811f55941ee0a4fd55fc3ce03bed8c441f3b550ca84057", "d182b455bcdf3b548ccd76a2dd3223f4199e0791286fe288cefa7b308048a968"]}
+    ]
+  },
+  "tests/remote-personal.spec.ts": {
+    "associations": {"ACC-REMOTE-002": [0], "ACC-REMOTE-011": [1], "ACC-REMOTE-019": [0]},
+    "observations": [
+      {"title": "password credentials list metadata only — never the secret", "focus": {"ACC-REMOTE-002": [0], "ACC-REMOTE-019": [1]}, "seen": "凭据列表只投影元数据", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["931527dcd5e084e1412241fb18ba5bcf5d0b64a68a0a0c012e970580b664e13a", "90e265a3747056784a748fefe9a6d16cab37ba66c917ca200c64c4512338d0f3"]},
+      {"title": "HostKeyScans feeds the scanned key line to `ssh-keygen -lf -` via stdin", "focus": {"ACC-REMOTE-011": [0]}, "seen": "只把已扫描公钥交给指纹核对程序", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["1ff4024600e42cf264984dcabe9745e6dda6f0b87c9055366cdda300c1a32099", "87a5bbe6a0650927b8d7879945089bcabfaf0b673f6f6970f0f8f3d4cbd16ee2"]}
+    ]
+  },
+  "tests/remote-preview-presentation.spec.ts": {
+    "associations": {"ACC-FILES-008": [0, 1]},
+    "observations": [
+      {"title": "parses the safe subset: ATX 1–3, fenced code, lists, quotes and paragraphs", "focus": {"ACC-FILES-008": [2]}, "seen": "Markdown 仅解析受限展示子集", "checks": ["c86a39335bb8441f487700f8a87e1f91a84bac6cecce608aed469fc7bd49ba12"]},
+      {"title": "rejects malformed UTF-8, NUL and C1 controls as unsupported", "focus": {"ACC-FILES-008": [1]}, "seen": "异常编码和控制字符不作普通文本展示", "checks": ["40a8a83a241021532c1228a93dc47e1b6cebf768471cb76bf2f1942c8c46f70c", "02696397233f5f35c2d7bb73a903c24246c3fb97889fe7d47ba184d98b4c193e"]}
+    ]
+  },
+  "tests/remote-protocol.spec.ts": {
+    "associations": {"ACC-FILES-010": [], "ACC-REMOTE-010": [0, 1, 2], "ACC-REMOTE-028": []},
+    "observations": [
+      {"title": "hello binds store, epoch and digest; a digest mismatch is an explicit error", "focus": {"ACC-REMOTE-010": [0]}, "seen": "旧远端握手绑定 store、代次和摘要，非当前 Files 请求校验", "conditions": ["it.skipIf(!availability.available)"], "checks": ["f4d067d604ba8db899eb6379ca1db241b3a2fa0227482cd75bc32a62a3fa7ba9", "b7f8fed81fbe9a9d1de37d0677849ce6b2b39a2fdca8fc10a0de029de7610536"]},
+      {"title": "an unknown domain gets an explicit error reply and the channel survives", "focus": {"ACC-REMOTE-010": [0]}, "seen": "未知域显式错误响应", "conditions": ["it.skipIf(!availability.available || process.platform === 'win32')"], "checks": ["fe7365ef1a4be0973024e24f432958804f61544e1a975d39b98b91620071a956", "c8b24cb34e30855c05d4dc5aba5bda268a82fdf2b503f7cfd4191a7ea20a0320"]},
+      {"title": "a lost mutation reply rejects authority-disconnected and never replays", "focus": {"ACC-REMOTE-010": [0]}, "seen": "请求答复丢失分类为断连", "conditions": ["it.skipIf(!availability.available || process.platform === 'win32')"], "checks": ["7641a95ed4f2b6182216aea03db4494a6ec6af412a0a8a0cf39d8ca5b199db66", "6fb7809f7a9bc61434736fcf1b54a236ff9d5f9f02bf42d237ac257ce8ccda2c"]}
+    ]
+  },
+  "tests/remote-reason-sanitize.spec.ts": {
+    "associations": {"ACC-REMOTE-010": [0], "ACC-REMOTE-019": [0]},
+    "observations": [
+      {"title": "renders the structured state without copying arbitrary host diagnostics", "focus": {"ACC-REMOTE-010": [2], "ACC-REMOTE-019": [0]}, "seen": "诊断只呈现结构化状态，去除原路径", "checks": ["4cad0db270d7ec56e99f91b55d623ab986208224bb92472ce00760a3964cd781", "f1032341cfe4d251feb6eb0541f0888aa0535552d25ac8d767fc25c82e131e8f"]}
+    ]
+  },
+  "tests/remote-registry.spec.ts": {
+    "associations": {"ACC-REMOTE-023": [0]},
+    "observations": [
+      {"title": "refuses an add whose binding moved while the verifier ran", "focus": {"ACC-REMOTE-023": [1]}, "seen": "准入等待中绑定改变拒绝新增授权", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["b7fab3c0a79bb5bdf3bacc6ca94a6cbbd4484ff1800b6cfe978987abefa9b0be", "352022c2dbf7e62c6f21197cf66af60505650d0d8ba4c5d3004a9b8bbda0a94b"]}
+    ]
+  },
+  "tests/remote-result-guidance.spec.ts": {
+    "associations": {"ACC-REMOTE-028": [0, 1, 2]},
+    "observations": [
+      {"title": "filters by the session primary, live registration, direction, action and known peer", "focus": {"ACC-REMOTE-028": [3]}, "seen": "结果建议按会话主根与 live 登记筛选", "checks": ["6162421b6624a27d4b9f71490ccd8cef3e6d8ed249baf9cc8207d0ef1573f000", "8e90818c5ee06192e92257a0515af3885ebddc4abf008e77c12abcf82a33868e"]},
+      {"title": "preserves uncertainty instead of recommending a blind retry", "focus": {"ACC-REMOTE-028": [3]}, "seen": "结果未知不提示自动重放", "checks": ["361d655d95b7e89649e5b0984f80d092e4db3214b98d298404ddbde1930c3891", "6807f18a3ccd9419cd8a8a85ba1bfe4d1efbd6a7803b92f02f7c9318c5fcb63d"]},
+      {"title": "bounds generated text", "focus": {"ACC-REMOTE-028": [3]}, "seen": "生成文案有长度上限", "checks": ["c867ee4371e722a232ab0b7a77277912b3a2b684d59d3e64a8a89678c7e3ad47", "c669e0bc51eb821e9ef859a6b51797b2c57b8867c72db81b157352670194b040"]}
+    ]
+  },
+  "tests/remote-ssh.live.e2e.ts": {
+    "associations": {"ACC-REMOTE-005": [1, 4], "ACC-REMOTE-006": [2, 3, 4], "ACC-REMOTE-007": [0, 1], "ACC-REMOTE-016": [2, 3]},
+    "observations": [
+      {"title": "runs confined commands, honors boundaries, truncation and timeout", "focus": {"ACC-REMOTE-007": [1, 2]}, "seen": "实际后端受限命令、截断和超时对照，需外部环境", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["25e89e3aec0522df375d8c22d7e9f51c23874d9a82350afca4745c51f053b638", "d3e688edf59c5438496e1ca50f928d0c358ec2f17afe70f3cf477d51c7e59a6d", "41356ec4e23bcba4f6a9d901e32d26c05f88baa55210afd0ec56c2d0788951ae"]},
+      {"title": "denies a mid-admission revocation on the real backend with zero spawns", "focus": {"ACC-REMOTE-005": [0], "ACC-REMOTE-007": [0]}, "seen": "后端准入期撤权，零启动", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["ddbdb3f0f7a6aa48968c3d543fc01d58a56056ebc8be07d7480fce026589288a", "f4aad9e1749f58650c13b47229bbfa707480f2dcca76e4d3b4e094f69d22a066"]},
+      {"title": "round-trips a 0-byte file and a 1 MiB random binary", "focus": {"ACC-REMOTE-006": [3], "ACC-REMOTE-016": [0]}, "seen": "在真实后端往返空文件与 1 MiB 随机内容", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["2ae2a0ab4b90ec51991f49729d4b2c2c523849400f7f922366572213e3353bd3", "3a65048170424d3529b7c3052687eaadcfc637e82d4ebb90e50968e907f0cd47"]},
+      {"title": "refuses an existing target before staging and leaves it untouched", "focus": {"ACC-REMOTE-006": [1], "ACC-REMOTE-016": [1]}, "seen": "暂存前拒绝覆盖已有目标，原字节不变", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["d6862ea3ed4c2033b9d67fd6c3ee07f7c3814a754caf46a8fa7999abeafeb945", "df5e6654697e80fb8480d9c49ab69064d39ad8772ac5af861840a782bbbe9b8f"]},
+      {"title": "cancels when the binding is revoked between staging and publish", "focus": {"ACC-REMOTE-005": [2], "ACC-REMOTE-006": [1]}, "seen": "暂存后发布前撤销绑定，无新目标", "conditions": ["describe.skipIf(LIVE === undefined || process.platform === 'win32')"], "checks": ["cae6d1c4da90e3de25977fedff3bd8ac49e8425a577e3d108bedf50c0fbac7df", "b2735a170fbe9bf904aebaf7b05f2f5a845a6fca2624ac31feb25f8cdd314760"]}
+    ]
+  },
+  "tests/remote-tools-switch.spec.ts": {
+    "associations": {"ACC-REMOTE-001": [0, 1], "ACC-REMOTE-020": [0], "ACC-REMOTE-021": [0], "ACC-PLAT-018": []},
+    "observations": [
+      {"title": "stays inert while the switch is off: nothing registers and the plane is disabled", "focus": {"ACC-REMOTE-001": [0], "ACC-REMOTE-020": [2], "ACC-REMOTE-021": [3]}, "seen": "开关关闭不提供活动工具", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["293b9975d7ac99f7e1079395bd7c5711e83b222360c2335d7ebf1cbd2440f3a9", "b634e64ad3d97284b968081bd5e94ca68f4f3e199b62b31df271f5f1e0f7f056", "e7232d7895bf7bbc5cc540e0af8b7e6fb6c8e7063237ed1a7fe8be7537bdcade"]},
+      {"title": "refuses an implicit legacy broker profile", "focus": {"ACC-REMOTE-001": [3]}, "seen": "隐式旧 Broker 配置不能回退个人模式", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["bcf750783a99790d92124b3aa2c8b4829dbeb5b42ac566242b19146cd10fcbe8", "6c3c0b9c9c6e5834b4d906161ba959257d78b1fd0647f7958366aedd5d5e7651"]}
+    ]
+  },
+  "tests/remote-tools.spec.ts": {
+    "associations": {"ACC-REMOTE-001": [0, 1, 2], "ACC-REMOTE-002": [], "ACC-REMOTE-004": [0, 3], "ACC-REMOTE-013": [3], "ACC-REMOTE-019": [], "ACC-REMOTE-021": [1], "ACC-OPS-011": [3], "ACC-OPS-012": [3]},
+    "observations": [
+      {"title": "registers both tools only in a composition that mounts the row", "focus": {"ACC-REMOTE-001": [1], "ACC-REMOTE-004": [1]}, "seen": "工具注册依赖组合完整，缺失时不可用", "checks": ["b2af4620635c58ceab718ec8cee668d1b41c337e2a577313f3161d822f686fbe", "c8ab232dd72735d4e8d8319c33da6d3aca25ba7e14ebab903fa5afcb2bdce1e6"]},
+      {"title": "stops new calls and reports interrupted staging before the tools row is removed", "focus": {"ACC-REMOTE-001": [2], "ACC-REMOTE-021": [1]}, "seen": "停新调用并区分在途暂存中断", "checks": ["aee3d48e5fd58697701b65228523d12fa97e48d149c2571d6a423db3a3bd9571", "ea8f28acaaa049f78d21eef514d0dd730e86ee49e97cbc8fba4ffef4f1651a67", "fb0e8867079ad69cc0c1abdc3b624ade38144e940c24abb22295640dc3c135f5"]},
+      {"title": "refuses an enabled hardened profile before opening the plane", "focus": {"ACC-REMOTE-001": [3]}, "seen": "hardened 配置不打开个人控制面", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["358790c1f3bff93c5085738149b1ae7177f1e7ef4976c6866eedfc824c11a7cf", "905398027d0d6d716c93ad85cafad3239a6035570b9300d67e58740c61d9ad30"]},
+      {"title": "ships in the default patch behind the default-off live switch", "focus": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0], "ACC-OPS-011": [0], "ACC-OPS-012": [0]}, "seen": "默认补丁含未启用的远端行，不证明其余实验能力", "checks": ["c2c8507d2742d0ae32731bb8b20b1b581021e0c3009a060509fd117c079d308c", "d875a996a48120509b93e3a0e88fc6a130e38a720c47ec2a68bc6f75470f6abd"]}
+    ]
+  },
+  "tests/roots.spec.ts": {
+    "associations": {"ACC-CORE-001": [], "ACC-CORE-003": [], "ACC-CORE-006": [0], "ACC-CORE-016": [4], "ACC-CORE-044": [0, 2, 3], "ACC-CORE-050": [1], "ACC-CORE-051": [], "ACC-CORE-052": [], "ACC-CORE-053": [], "ACC-CORE-054": [], "ACC-CORE-055": []},
+    "observations": [
+      {"title": "treats a symlink alias as the same root", "focus": {"ACC-CORE-006": [0], "ACC-CORE-044": [0]}, "seen": "符号别名与已有根碰撞被拒", "conditions": ["context.skip()"], "checks": ["0fd1391439acde3607d96528b555dc8318fd97cc8600332309bc0b358605b715", "6aa69f3821854ca4a30c8e8530a8ef4a833056363a912c5eafb819572c73572b"]},
+      {"title": "flags a record whose path now resolves elsewhere as redirected, not granted", "focus": {"ACC-CORE-050": [0]}, "seen": "把改指记录归类为 redirected，未测卷和对象标识", "checks": ["eec06e97aec758b87cee8ca048a0905654c4c729fe5c2d7655ffadd193380dc8", "60ca8c944426eecb162f1711394e53853efba35327d032d8806bb437f719f96e"]},
+      {"title": "refuses a registry-medium directory outside the home the same way", "focus": {"ACC-CORE-044": [0]}, "seen": "注册介质即使在 Home 外也受保护", "checks": ["d61eda66da66ad7c50f3f515e53d7f31b1256dd3809b637c742a620198b16767", "ecd4e685be30e7928852a1f6cb0ca792861ae7afb929a428571ea3eefa0f95ee"]},
+      {"title": "re-applies protected, primary and membership rules to non-canonical spellings", "focus": {"ACC-CORE-044": [0]}, "seen": "非规范记录重判受保护路径、主根和成员冲突", "checks": ["1adf08851b4c6ce1e0c02bef5034840b60ebfd526a6be6c4b2726a779b1519bc", "1017533b51b52698afd1aad29652ab108e879a6aa0eabd46a648dac38bfcee67"]},
+      {"title": "case-folds on Windows and nowhere else", "focus": {"ACC-CORE-016": [0]}, "seen": "仅 Windows 在旧主键处理中折叠大小写，不证明原生文件对象相等", "checks": ["a71bdac140ad4790964d2c9f51376fbb14b3f0ee5aebe7d5f084b3a190020189", "21fab629192aeed25fdb137ec086f7136031943c3761206e5fe989a5fd1b7ece"]}
+    ]
+  },
+  "tests/sandbox-multi-root.spec.ts": {
+    "associations": {"ACC-EXEC-001": [], "ACC-EXEC-010": [], "ACC-EXEC-011": [3], "ACC-EXEC-050": [0], "ACC-EXEC-051": [1, 2], "ACC-EXEC-052": [4], "ACC-EXEC-060": [], "ACC-PLAT-001": [], "ACC-PLAT-010": [], "ACC-PLAT-011": []},
+    "observations": [
+      {"title": "extends the Seatbelt allow form inside the profile the upstream provider built", "focus": {"ACC-EXEC-050": [0]}, "seen": "Seatbelt 的允许项限定附加根", "conditions": ["describe.skipIf(!posixRunner)"], "checks": ["a633b52740ac055c118c607d5aa7582c0d6188d018ed0c7f082cbd138a53a190", "30518b6fe3c2a5cf62877d0939124f797423539d5bb2c1a06f3fa3d2cd28e916"]},
+      {"title": "binds each additional root after the upstream bind (bwrap)", "focus": {"ACC-EXEC-051": [0]}, "seen": "bwrap 绑定跟随上游项", "conditions": ["describe.skipIf(!posixRunner)"], "checks": ["5f85608c87d0127beac106e0d5352a8037c8fb82523faa4b47ac563178e3172f", "390cb0b95ecd0a39916b0af16758b6b3ee6a014d532a8708c2abc2965483d40c"]},
+      {"title": "appends a read-write grant per additional root (Landlock)", "focus": {"ACC-EXEC-051": [1]}, "seen": "Landlock 增加逐根写许可，未实际执行方言", "conditions": ["describe.skipIf(!posixRunner)"], "checks": ["eb71ae7140235ec1e6080010725abf0b329e7ef970a4cd81cb8f05b505bd3776", "390cb0b95ecd0a39916b0af16758b6b3ee6a014d532a8708c2abc2965483d40c"]},
+      {"title": "grants nothing under read-only when the members inherit", "focus": {"ACC-EXEC-011": [1]}, "seen": "只读模式下继承根不扩大权限", "conditions": ["describe.skipIf(!posixRunner)"], "checks": ["df72aa303ec938b734a116f532dda6376fbd373d7023cd57a94c3c05cfd56850", "cad82c8ecdcfdf26f061edfc25b73f0bcce5b6fc0e74b0a18553651239f4be44"]},
+      {"title": "selects the plugin runner and preserves enforcement and payload", "focus": {"ACC-EXEC-052": [0]}, "seen": "选择 Windows runner 并保留命令参数", "checks": ["d46b65684c0523646ef95427d4ddde2525cef5a75a8eea054116c82ae4fffa98", "4ea91fb7f2eec3ac3285db2d63ece79f6b885cc2db634405a926de1d82ddf736"]}
+    ]
+  },
+  "tests/sandbox-passthrough.spec.ts": {
+    "associations": {"ACC-CORE-041": [0], "ACC-CORE-047": [0], "ACC-ENG-020": [0, 1]},
+    "observations": [
+      {"title": "confines the PTY shape (program plus arguments, no -c) identically", "focus": {"ACC-CORE-041": [0], "ACC-CORE-047": [0], "ACC-ENG-020": [0]}, "seen": "比较零根时上下游 PTY 命令形态", "checks": ["e718650e61f3e0a542d74d597334f135f1fbeb47975fade2ec8538cb5f8d24a5"]},
+      {"title": "honours the operator runnerCommand configuration like upstream", "focus": {"ACC-ENG-020": [0]}, "seen": "保留操作方指定的 runner 命令", "checks": ["6785f7c3292d8421b33d750736bfef7ae34ab19cf3285b78f8065c749a59240f", "df1a5c7ab5cec6c95fb6f4a38a243deeb2fe469d608793f287e2a64ccec0b5d8"]}
+    ]
+  },
+  "tests/scope.spec.ts": {
+    "associations": {"ACC-CORE-002": [], "ACC-CORE-003": [0], "ACC-CORE-040": [1, 2], "ACC-CORE-045": [], "ACC-CORE-080": [], "ACC-EXEC-001": [], "ACC-EXEC-002": [], "ACC-EXEC-063": [], "ACC-LIFE-005": [], "ACC-LIFE-020": [], "ACC-HOST-006": []},
+    "observations": [
+      {"title": "reports the policy root as primary and no additional roots when none are registered", "focus": {"ACC-CORE-003": [0]}, "seen": "以原会话策略根为主根", "checks": ["160085aa941e51a25bd21a09b107c6fd9e019cfb16aff9579849b53bdef9d52e", "b20c16d9bd0bcb041ee0d667dfaaa20b134676d062ec29f8bb49c2126a43b20a"]},
+      {"title": "keeps a read-only root a member while excluding it from the writable set", "focus": {"ACC-CORE-040": [0]}, "seen": "保留只读成员，剔除其写权限", "checks": ["44f9b156408eba85cd05897ab864e9d58a8869a434d6d17f0a5edb3518f875cb", "b32386787ae11f13d59dc5899549844e0bcb5585d672facb7b4d9551747e1100"]},
+      {"title": "answers an empty writable set when every member is read-only", "focus": {"ACC-CORE-040": [0]}, "seen": "全只读时写集合为空", "checks": ["ce8139ceb6ed671e7039313425d59906f1a2d9d8cb3f80e71c462dc11e54b5a8", "29627e89e1ef2e12598ddf55c4212f497a051e99bc009cbd0895e6a5b5d967ff"]}
+    ]
+  },
+  "tests/shared-registry-multiprocess.e2e.ts": {
+    "associations": {"ACC-CORE-007": [], "ACC-CORE-018": [], "ACC-CORE-021": [0, 1], "ACC-PLAT-002": [1]},
+    "observations": [
+      {"title": "serializes concurrent mutations from separate heaps without losing either primary", "focus": {"ACC-CORE-021": [0]}, "seen": "旧服务跨进程变更串行与存储清点", "conditions": ["it.skipIf(!availability.available)"], "checks": ["e3da92e4cb445bf27c32ef25c9cc41cbd152506c264bdf882633238464804e11", "54e110922887242e9e27dc70f2a38ff12dbc5cb7c5cf941a91b8d52be3c1e2eb"]},
+      {"title": "never steals a lease from a stopped authority", "focus": {"ACC-CORE-021": [0], "ACC-PLAT-002": [0]}, "seen": "持锁服务暂停期间后继者不得夺锁", "conditions": ["it.skipIf(!availability.available).runIf(process.platform !== 'win32')"], "checks": ["69c9d9a8e1124355f037c98328f079035c151d973550155e0e4cb9f718baf509", "ca64cb319a11fcd5fd1d552705889e35b08a51ccf3d13cb78c655ddab39d099d"]}
+    ]
+  },
+  "tests/shared-registry.spec.ts": {
+    "associations": {"ACC-CORE-080": [0, 1], "ACC-LIFE-020": [0, 2], "ACC-LIFE-022": [1]},
+    "observations": [
+      {"title": "lets two Hosts use the same registered roots while opening only one domain", "focus": {"ACC-CORE-080": [0], "ACC-LIFE-020": [0]}, "seen": "旧域两个 Host 独立使用同一登记", "conditions": ["it.skipIf(!availability.available)"], "checks": ["6c547b6ba06b2a3efca15799a009e25336aaef2b8f29907beaf7ac6a51358da4", "195e5d6d868c874a1ac56c0b87dc752fd8766ab5716554e180c70e851a68564a", "363226006426b2585fceec6ba8b6d5326ed86c2d5ce89006c3e222fac6ee5d2d"]},
+      {"title": "refuses new shared grants after a disconnect and retains withheld paths", "focus": {"ACC-CORE-080": [3], "ACC-LIFE-022": [0]}, "seen": "旧服务失联后不扩大共享授权，保留拒绝", "conditions": ["it.skipIf(!availability.available)"], "checks": ["70e22022c1f0468f178588bc7a72e89aae0b344c71d72c89e871a6b45aad0fee", "8ea78de0bd6179e52fabcb504582bd2f0644be7341afc3916f88b96b16bffa33", "8e6657f7205721e3d1f5c2df9ddeb620c4e100866d26891e7dea5209cae9398d"]},
+      {"title": "withholds a root inside a follower's own home even while the owner grants it", "focus": {"ACC-LIFE-020": [2]}, "seen": "Follower 按其本地 Home 限制重新判定", "conditions": ["it.skipIf(!availability.available)"], "checks": ["1875bca629402a405e7e58215b600926b1e342f4ee2b153264d155ab0377a045", "1688c51f9af150481f8c73671f86a1a3d7335b1213ecefe291f7dfbc5f6e6534"]}
+    ]
+  },
+  "tests/skills-authority.spec.ts": {
+    "associations": {"ACC-CTX-013": []},
+    "observations": [
+      {"title": "stays quiet on repeated storage failures, retains its lease, and restores Skills after repair", "focus": {"ACC-CTX-013": [1]}, "seen": "Skills 在存储故障时抑制重复更新，不是技能调用权限验证", "contextOnly": true, "checks": ["b5c40d3b5e8b5ea031224d84bf19449678f8bd45c2660fc69d7e78fdffad1745", "9caef0ff02af53f0557910c2892d0a06ac7e4e3fb0f62d8762a571e17f45108d", "b3a8026f5aa340497a615d2da5dafe66d0ca0f54290c5089a963a7876c57a5ec"]}
+    ]
+  },
+  "tests/skills-discovery.spec.ts": {
+    "associations": {"ACC-CTX-008": [0, 1]},
+    "observations": [
+      {"title": "isolates concurrent Origins sharing cwd and advertises metadata on the first native pre-step", "focus": {"ACC-CTX-008": [3]}, "seen": "相同 cwd 的不同 origin 并发发现时隔离技能", "checks": ["43c40eee105505ac151f3f9bdffd3b071cb5b5899bd9b179968118da3b0153ae", "769cc0b6550acc6094e476b094f6a7c06b37c6aa88794aad59cea1898ff5f0ee"]},
+      {"title": "reproduces bare native discovery and blocks it for live and cold Session reads", "focus": {"ACC-CTX-008": [0]}, "seen": "复核原生发现与拦截边界", "checks": ["40d75d67b8e6a9377b07e6e12838fe2374811feeddcaa73669ae9a77523d7f78", "873d072bddcb0d004e1c2ee8cf06be68c9991bb24e2b5a87031b457fec8b9fa3"]}
+    ]
+  },
+  "tests/skills-invocation.spec.ts": {
+    "associations": {"ACC-CTX-008": [0, 2], "ACC-CTX-013": [0, 1], "ACC-CTX-015": [1]},
+    "observations": [
+      {"title": "runs the real native tool dispatcher with fresh model/user invocation policy", "focus": {"ACC-CTX-013": [0], "ACC-CTX-008": [1]}, "seen": "通过原生派发器处理模型和用户的技能调用", "checks": ["b69ec5c4b0765a026883ad7da33ddf8f97c2c800ca08f0023f3e295b8d39234e", "6afa0eee022738c36038df7811d37c16fd82ac0db851cc389ecb30d59b2b5c83"]},
+      {"title": "discards the batch if its generation changes during the final admission checks", "focus": {"ACC-CTX-013": [1], "ACC-CTX-015": [1]}, "seen": "末次复核发现换代时丢弃整批结果", "checks": ["2419f44523ede25ceff0ca592e3841ca3380c456e16bc806827434ec02123c1d", "d7077b18f4ef2598135629fd361046f8d4f3dbae26a984b5883e9f7a1ff2cebe"]},
+      {"title": "retains a native exact-name winner instead of overriding it", "focus": {"ACC-CTX-008": [3]}, "seen": "原生命名获胜时不替换已有技能", "checks": ["be81ca0c2befd41e15e23d64fc9c7a8eec623bfe2cdf7eedf28a94ca942b97cb", "44f143cc3d4594afb9b73a9dd055da455648900017154b8c5fc3123eb8105636"]}
+    ]
+  },
+  "tests/skills-settings.spec.ts": {
+    "associations": {"ACC-CTX-008": [0, 1], "ACC-CTX-013": [0, 1]},
+    "observations": [
+      {"title": "supports legacy installSection arrival/removal and invalidates native cached catalogs", "focus": {"ACC-CTX-008": [2], "ACC-CTX-013": [1]}, "seen": "旧设置服务挂载和卸载时更新 Skills", "checks": ["3652a1a453468cf220b8033b920f51ca7ad0de76ad1af16bcc97cf7c037b0bb0", "6e2f1982ee59e8096753acc34ac107bae9a6308c860bcf858c7a75b62b952743", "856cf90b87c579038da2efb6c52c9e04a0edde9ad235119cecf71a9b080459e0"]},
+      {"title": "maps real Loader/Settings edits to the Skills row, without remounting it or editing Registry", "focus": {"ACC-CTX-008": [2], "ACC-CTX-013": [1]}, "seen": "真实设置写入后重新计算技能许可", "conditions": ["it.skipIf(configEditorPath === undefined)"], "checks": ["71855a14afc6667ec74d2a6a2547ae4956585e83d4688584bba29d82b05aaded", "75d42f447efa21055e175a53dd21024db393f9e4806d78091ef69e936b5450e7", "4053a05ab074f504d6737fe57860a7cb94b397add14f73c254b3cc77258dcb7b"]}
+    ]
+  },
+  "tests/smoke-cleanup.spec.ts": {
+    "associations": {"ACC-LIFE-030": [], "ACC-LIFE-032": []},
+    "observations": [
+      {"title": "removes a directory link without following it outside the scratch tree", "focus": {"ACC-LIFE-030": [0]}, "seen": "临时目录清理不跟随链接，不证明卸载标记或注册项撤除", "contextOnly": true, "checks": ["1b21e0583de8c8cf4a257b99ec28d53068260f76b41c1f4ede77d4cce7ba2a27"]},
+      {"title": "bounds cleanup of a real mapped addon in a deep installed tree (%s)", "focus": {"ACC-LIFE-032": [0]}, "seen": "设置映射插件清理时限，不代表真实窗口 HMR", "contextOnly": true, "conditions": ["it.skipIf(process.platform !== 'win32').each(['defer', 'strict'])"], "checks": ["2783b0753f1f8307d77d76848928ffba4a3fb8bd9a36b8e056382af6d33ebd96", "1b5d3c648779c1a3c563c27357688bf172c3c4784f21a9b7f470a405cfdb7647", "9777d56f8baefc9e52e454891beef2412e45587150217a719017df38bd19e0ea"]}
+    ]
+  },
+  "tests/ssh-compat.spec.ts": {
+    "associations": {"ACC-REMOTE-003": [0, 1, 2], "ACC-REMOTE-014": [0, 1], "ACC-REMOTE-028": [0, 1], "ACC-PLAT-014": [], "ACC-PLAT-018": [0, 1, 2]},
+    "observations": [
+      {"title": "is eligible on win32 and platform-deferred on other non-POSIX initiators", "focus": {"ACC-REMOTE-003": [0], "ACC-REMOTE-014": [1], "ACC-REMOTE-028": [2], "ACC-PLAT-018": [0]}, "seen": "不同发起端分别报告 SSH 适用性", "checks": ["bd0966140dbb8282f60772ccf2512d552d1b5114c650cd1609fdb680b9ac8662", "1b6b5a4a10069c1af518c4ea549f74508a377aa6f356ce4cd51aba49ff3bc60e"]},
+      {"title": "is host-below-floor on a supported-but-older host — and the local verdict stays supported", "focus": {"ACC-REMOTE-003": [1], "ACC-REMOTE-014": [2], "ACC-REMOTE-028": [0], "ACC-PLAT-018": [0]}, "seen": "本地版本支持不能代替独立 SSH 最低版本", "checks": ["512dc117b70658394d5325e59fc57ef92d4f8fb6f6b23f9fccdeeed0de6f33da", "dcc3c75319e11689166d2f71ba913f7a308b689d979c17ec0f6d99e764bcd85a"]},
+      {"title": "refuses a non-eligible gate before touching any module", "focus": {"ACC-REMOTE-003": [1], "ACC-PLAT-018": [1]}, "seen": "兼容门未通过不加载 SSH 包", "checks": ["41a366116fb18b5ff20eade72b12caccdd765c59b2b4ab43d888b1c2b720f1e1", "61e69e388b83cf879667cf54e0e65c88433e351ae9887874708af2a5a035b8ad"]}
+    ]
+  },
+  "tests/ssh-config-link-symlink.spec.ts": {
+    "associations": {"ACC-REMOTE-012": []},
+    "observations": [
+      {"title": "keeps the symlink, writes the Include into the target, and backs it up beside the target", "focus": {"ACC-REMOTE-012": [0]}, "seen": "配置 Include 经链接写入且保留链接，不验证主机密钥绑定", "contextOnly": true, "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["489b3788645384e7da721968cc580c80f7fb1276fbf1d03b090600a09f6e6191", "7f936a6c6f2cf2ecf69ba153608fe6e4042ebc56ffddf0ad277d615a972bfc5e"]}
+    ]
+  },
+  "tests/ssh-dependency-operation.spec.ts": {
+    "associations": {"ACC-REMOTE-022": [0, 1, 2]},
+    "observations": [
+      {"title": "realigns the fixed four exact Host-release packages, then reports restart-required and stays idempotent", "focus": {"ACC-REMOTE-022": [1]}, "seen": "依赖修复只选择四个精确版本目标", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["db281849586a0c672e3f061175ffd355bdd78a1f22e44869d418e838db6dc816", "4651eb04c8de650cb035603a01c55b81405375408ea6c57ddd9209e3a5cdbabb"]},
+      {"title": "times out a hung write and lets a later repair attempt use the queue again", "focus": {"ACC-REMOTE-022": [2]}, "seen": "写入挂起超时后允许独立重试", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["599c6172db0d6795e7547db548f1fa06da7a1ff50c54beb149bcf3af31d01e7d", "b3fde488d3b76c7ec1f963261997657b5acd0a2864364ece82898ff7432eb631"]},
+      {"title": "admits no caller-controlled package, version, argv, cwd, or profile fields", "focus": {"ACC-REMOTE-022": [1]}, "seen": "拒绝外部提供安装包或版本", "conditions": ["describe.skipIf(process.platform === 'win32')"], "checks": ["7062414c1bbf8b221d9696bfdcc7c344b9251ae7ce12f710522bcdeb9acc60d5", "c1ff4421234b39fd5a2f8cae4bf55b293fda67247ff03ef13efefa6dd680d5e7"]}
+    ]
+  },
+  "tests/ssh-environment.spec.ts": {
+    "associations": {"ACC-REMOTE-012": [0, 1], "ACC-REMOTE-022": []},
+    "observations": [
+      {"title": "parses the fields that bind the host identity", "focus": {"ACC-REMOTE-012": [0]}, "seen": "解析最终主机身份字段，不能代替保存确认", "checks": ["4e8798d4151f638c472e0ea26886cdae6496ff93cca7e0e0df861cfd7b311725", "9dae57f3508f4de4bd0e0c1d02ca4989b92fdae789862364102c037b8bdc5fab"]},
+      {"title": "refuses account and host-key drift after ssh -G but before loading modules", "focus": {"ACC-REMOTE-012": [1]}, "seen": "已保存账号或主机密钥变化后拒绝打开", "checks": ["add601126cb99b3c38dbc4e87f567cb847432c1ed6b81ba77a85abd789b0fb3a", "576306119aa8fa663779168355a5f85016fad332fbd2a6c67c70c232660f5f34"]}
+    ]
+  },
+  "tests/ssh-loopback.e2e.ts": {
+    "associations": {"ACC-REMOTE-007": [], "ACC-REMOTE-026": []},
+    "observations": [
+      {"title": "reads a seeded file byte-exact through SftpClient preview primitives", "focus": {"ACC-REMOTE-026": [0]}, "seen": "真实 loopback 仅逐字节读取 SFTP 文件，不覆盖命令输出和退出", "contextOnly": true, "conditions": ["describe.skipIf(!ON || SSHD === undefined || process.platform === 'win32')"], "checks": ["b57d0068a8c1bc0ef744f7f99ff2b21fe61b034e4321f292ccb8473ab53a2e03", "700641905c40bd637accf97a38dc07df0fa485864bbe02753b145b114fc1ed30"]}
+    ]
+  },
+  "tests/static-ssh-imports.spec.ts": {
+    "associations": {"ACC-FILES-010": [], "ACC-ENG-005": [0, 1], "ACC-ART-007": [0], "ACC-ART-010": []},
+    "observations": [
+      {"title": "rejects static SSH imports and re-exports including public subpaths", "focus": {"ACC-ENG-005": [2], "ACC-ART-007": [1]}, "seen": "检查静态 SSH 导入和再导出，未运行 tarball 检查", "checks": ["c5f248c109a33bd85f027d1420a5e8c0c2a6e7ea3c22d1728facc9477df767ab"]},
+      {"title": "rejects static optional-peer imports from the manifest set", "focus": {"ACC-ENG-005": [1]}, "seen": "检查清单可选 peer 的静态依赖", "checks": ["97af2ef88cfe39109064783c8001d1da2766392455998d0a32d4ae652093ff84"]}
+    ]
+  },
+  "tests/test-agent.spec.ts": {
+    "associations": {"ACC-ENG-011": []},
+    "observations": [
+      {"title": "builds counts and bounded failures from structured cases", "focus": {"ACC-ENG-011": [0]}, "seen": "结构化记录生成计数和有界失败摘录，未验分组隔离或制品键", "checks": ["f74cc2c59ff8254fead65ced66291de6c624f4098a0ddfdf1dd52dea4109f71c", "df43d36b942362324e703ea0e89dbacb2b5444982cf854cffc9f36b2d3419c0d", "843132f442ab23afa7f739c0a3d24f9db25108380b81fc477f27d7677e2ae5d7"], "contextOnly": true},
+      {"title": "runs a real filtered wrapper and keeps a complete structured log", "focus": {"ACC-ENG-011": [0]}, "seen": "一次过滤执行保留原始记录，未验双组路径或制品键", "checks": ["bc93bec832ccf0f42984f1b6b790fe4e637e59db0ab39a5a3db47a4b4bb7a6f0", "06e7c2dee61b54cb515f7689af4c18231e18b7b9184dbae3e0114de4483af8a9"], "contextOnly": true}
+    ]
+  },
+  "tests/tool-access.spec.ts": {
+    "associations": {"ACC-CORE-040": [1], "ACC-CORE-042": [1, 3, 4], "ACC-EXEC-010": [2], "ACC-EXEC-012": [1, 2], "ACC-EXEC-034": [0], "ACC-EXEC-037": [0, 3]},
+    "observations": [
+      {"title": "caps every new patch mutation inside an apply_patch dispatch", "focus": {"ACC-EXEC-034": [3], "ACC-EXEC-037": [0]}, "seen": "每次后续补丁操作仍受工具权限上限", "conditions": ["context.skip()"], "checks": ["991bba03903e34bffd6e3a13235d899713e534ce16afe75d9333d5a768e1b404", "b69acb42a70b424c2edf0c1e68cf5071c94fde81326129ca9886703e5464f58c"]},
+      {"title": "caps every root policy in all three modes, including Full-access inheritance and fixed read-write", "focus": {"ACC-CORE-040": [0], "ACC-CORE-042": [0], "ACC-EXEC-012": [0]}, "seen": "三模式及 Full 均按当前工具权限封顶", "checks": ["f9a7db4beb3dca88943fde575767e805b3f3717f21ad804f37553602596b5822", "171c1577b5a4249806ab5e584c2ff33c5ebd3bdb4a9b2d4795aa6e1fdc32134c"]},
+      {"title": "refuses additional-root writes inside a capped dispatch — fence and kernel agree", "focus": {"ACC-EXEC-010": [1], "ACC-EXEC-012": [2]}, "seen": "限权派发拒绝附加根写且不误伤主根", "conditions": ["context.skip()"], "checks": ["6a7b99e32bd194e51a48043093a362539304a1d3f9b4c529d86f9330da85648a", "ccca603dd77c715345f7fe6ba529bb3444ebdebbcba668bbca36fec535feea34", "d4d525f4f55d2dfff4131f65941c57ff2e4956e3e1d117d6dedcf0f0933cd9ab"]},
+      {"title": "keeps sibling dispatches on their own cap when their awaits interleave", "focus": {"ACC-CORE-042": [0], "ACC-EXEC-037": [0]}, "seen": "并行兄弟调用保持各自上限", "checks": ["627d844704c78efad0ba34c08552fb40099b9c63216ba06a8ab231f6e291e1c0"]},
+      {"title": "is fail-closed outside any dispatch: a non-empty config caps, an empty one does not", "focus": {"ACC-CORE-042": [0]}, "seen": "无派发上下文时按配置收紧", "checks": ["f640dc014b37b6fa6bac776a0307ac34b20e0a1cbd224b20ba35a3562e154a1a", "d14c3bd080977377b46f2871d3faa6b47fdb90dd3e83c8dad741575327b5d653"]}
+    ]
+  },
+  "tests/windows-access-key.spec.ts": {
+    "associations": {"ACC-CORE-020": []},
+    "observations": [
+      {"title": "cleans every exact staged object when management authority is stale before transport use", "focus": {"ACC-CORE-020": [0]}, "seen": "Windows 临时 SSH 对象定向清理，不是 Authority 受保护数据库", "contextOnly": true, "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["1bab0180685de64d3af1f9b3f80f10b1aed6d4a5559c0913f4aac69556532938", "af135a4956c02487e6de11151db53022684d74d62d2eac33b4b67e1723a4b077"]}
+    ]
+  },
+  "tests/windows-broker.spec.ts": {
+    "associations": {"ACC-PLAT-006": [], "ACC-PLAT-007": []},
+    "observations": [
+      {"title": "refuses an ACK without a valid kernel handle: %j", "focus": {"ACC-PLAT-007": [0]}, "seen": "Broker ACK 要求内核句柄，不能证明 Authority 命名管道认证", "contextOnly": true, "conditions": ["it.each(['OK\\n', 'OK|0\\n', 'OK|-1\\n', 'OK|18446744073709551616\\n', 'ERROR:unauthorized\\n'])"], "checks": ["853628e63d84da133229bac256114df44fc8b4fde279e05dbe8f4b4831196aad", "c08769bf61a4570338d520a5f52011ce4b988557cb5a0442c38d790f68391301"]}
+    ]
+  },
+  "tests/windows-multi-root.spec.ts": {
+    "associations": {"ACC-PLAT-004": [0, 1, 2], "ACC-PLAT-012": []},
+    "observations": [
+      {"title": "uses a separate stable per-root deny identity", "focus": {"ACC-PLAT-004": [0]}, "seen": "按根拒绝 SID 与工作区根集 SID 分开", "checks": ["6be6585e9a52a0287fb0583d9ac0220f2ccca694ac4cc83a23a76a100e43b11a", "2fbc116a92b176efbfbeb265782d55fe66c84779718db305ffdaeeacb33fc8d0"]},
+      {"title": "fails closed when a denied root sits inside a granted directory (B9)", "focus": {"ACC-PLAT-004": [1]}, "seen": "不可安全表达的嵌套拒绝根阻断扩展", "checks": ["de5a78669bc407a58e439524bdc4ad486932b23142b79b855045eb8e59c9ff22", "8303d6cdded8c21b918d97252a1500411481c3674a9c53e162c58bfe0b87fc80"]},
+      {"title": "widens the SID when a member becomes writable", "focus": {"ACC-PLAT-004": [0]}, "seen": "成员变可写后重新计算根集身份", "checks": ["cb01f28934dcbdcac8e3ef1b2c6da8415505e9016510a14dff052054f92bd819"]}
+    ]
+  },
+  "tests/windows-native-adapter.spec.ts": {
+    "associations": {"ACC-CORE-024": [], "ACC-PLAT-007": [], "ACC-PLAT-012": [0, 1]},
+    "observations": [
+      {"title": "rejects UNC, device, and relative roots before touching the filesystem", "focus": {"ACC-PLAT-012": [0]}, "seen": "UNC、设备与相对根在接触介质前拒绝", "checks": ["ff15da9c547553ae5da4000ec012bf28c07e09631aa773bfce75cea9a890fc3f", "691cbf118d791bc82afcfe43aa05092367f8c2034ad274abee50a442512985f2"]},
+      {"title": "verifyHandle refuses a missing snapshot, an attribute change, a replaced object, and a new link", "focus": {"ACC-PLAT-012": [2]}, "seen": "缺快照或对象改变拒绝使用旧句柄", "conditions": ["it.skipIf(!onWindows)"], "checks": ["8fde4425a59544049038d6dd62f956c16fee6c1a250bba84ca3800c2aa76b64f", "18139488ec25f0aca5d2f3366a7e4c402cf6269de16f0fbeabac6be79b51f044"]}
+    ]
+  },
+  "tests/windows-native.e2e.ts": {
+    "associations": {"ACC-PLAT-004": [1], "ACC-PLAT-005": [0]},
+    "observations": [
+      {"title": "denies overwrite, delete, rename, ACL edits and activation of weakened tokens, including protected descendant ACLs", "focus": {"ACC-PLAT-005": [0]}, "seen": "Windows 上拒绝覆盖、删除、改名与 ACL 修改并保留原字节", "conditions": ["describe.runIf(process.platform === 'win32')"], "checks": ["bc93bec832ccf0f42984f1b6b790fe4e637e59db0ab39a5a3db47a4b4bb7a6f0", "0a9a8bd65c7ad705da97af48ea27d47871b96a20dee1df272392fe8f96bd9d40", "e11827a41ec780d79f8de85590d5f7f8890f12b96b37bb4a21be014dfc9f36a2"]},
+      {"title": "confines four children under two root sets with private temps each", "focus": {"ACC-PLAT-004": [0]}, "seen": "Windows 双根集进程的临时目录各自隔离", "conditions": ["describe.runIf(process.platform === 'win32')"], "checks": ["bc93bec832ccf0f42984f1b6b790fe4e637e59db0ab39a5a3db47a4b4bb7a6f0", "2121d35df8c06bad6325c5bc93d894a7588b77f127fafc40c8bc1fce83e36e4b", "40eab995e134d20f6659b0fda42aab21a5452d4f32042defdb38bc3827b5ae1c"]}
+    ]
+  },
+  "tests/windows-openssh-runtime.spec.ts": {
+    "associations": {"ACC-REMOTE-009": [0, 1], "ACC-REMOTE-011": [1]},
+    "observations": [
+      {"title": "verifies the account/host/key first and uses one Windows argv shape for -G and connection test", "focus": {"ACC-REMOTE-009": [0]}, "seen": "原生 Windows OpenSSH 先核对账号与主机密钥", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["4474d5c00f18a51e407a5af110b3c452666065455ba2100a7fc6720b1bc2e7a2", "54637b3e218944fb3e2885abb3b17a6431eb7c551f18000a056ac1b5fc4ad5fb"]},
+      {"title": "scans host keys through fixed System32 keyscan and sibling keygen without exposing lines", "focus": {"ACC-REMOTE-011": [0], "ACC-REMOTE-009": [0]}, "seen": "固定 Windows 工具路径执行扫描及核对指纹，不证明 WSL", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["016ff8fd9017d1fa3439025fe25e2f6b1c515d998848f59cb3c6a97915bab766", "a57b467af6918cb6d52452e097babd142c722b465753a853f720482a6f069155"]}
+    ]
+  },
+  "tests/windows-personal-store-first-start.spec.ts": {
+    "associations": {"ACC-CORE-020": []},
+    "observations": [
+      {"title": "treats a missing plugin store as empty/unset without creating anything", "focus": {"ACC-CORE-020": [0]}, "seen": "Windows 个人设置缺失按空存储处理，未涉及真实 SQLite DACL", "contextOnly": true, "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["906256773e6e73d947d1bd71e4b9f5500ec75ebebb62314feeb96540cb4d92ee", "c9f1c2cfa779b921226eca6fcfb7b3879610296d809638f0a0f58a66f9af937c", "164f69e0f64b30e5056eb8bfcaedeec9d8b4239d10de085fb3ba22001dab0f18"]}
+    ]
+  },
+  "tests/windows-ssh-environment-save.spec.ts": {
+    "associations": {"ACC-REMOTE-012": [0, 1, 2]},
+    "observations": [
+      {"title": "creates a managed environment with a scan token, password metadata, and exact derived trust files", "focus": {"ACC-REMOTE-012": [0]}, "seen": "扫描后创建个人受管环境并写入修订", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["03a501158ffaedf5ab95982a4a0f6138d00535fd77d46795fb3b5cbbc01cae59", "9f561c5d700ad7630db1f05ffb703ca3df5116f7a521f8a6143d20e5460f4ec6"]},
+      {"title": "rejects alias endpoint drift without a fresh token and accepts authoritative drift with one", "focus": {"ACC-REMOTE-012": [1]}, "seen": "别名端点变化后拒绝沿用旧扫描授权", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["432e2718b74f0eac652ba4fc4134067a5b710e6ffcc2e31d5a3d070ac2468e4b", "03d0a518d40417cbfc424e13a445fc49166e32dc6c64d8bf43f3ea99f5cee4b5"]},
+      {"title": "refuses a scan token when the initiator reference changed", "focus": {"ACC-REMOTE-012": [1]}, "seen": "发起端变化后令牌不可用于写 known_hosts", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["d362e119bdff4df069bef27043f00bd8c1234a88f6c8b7d63bbfcfb918301e29", "58103261544c656d20393dd1d4765ddd7957a26b8ee895615787ce18ee3f8d27"]}
+    ]
+  },
+  "tests/windows-ssh-helper-install.spec.ts": {
+    "associations": {"ACC-REMOTE-022": [0, 1]},
+    "observations": [
+      {"title": "commits a verified B helper exactly once, preserves identity and access-key custody, and returns the incremented state", "focus": {"ACC-REMOTE-022": [0]}, "seen": "Windows B 侧经核验 Helper 只提交一次", "conditions": ["describe.skipIf(process.platform !== 'win32' || !(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))"], "checks": ["fd9df5e51b6552e4b95b0359d3435bff6689be5785fa3614347de134c8bd4c9c", "0c75aa2bdfd801e454f6f94d6295881236c06de17f3022de043960f883a5e9e7"]},
+      {"title": "does not commit when the protected config changes after a verified remote install", "focus": {"ACC-REMOTE-022": [2]}, "seen": "保护配置改变，中止提交", "conditions": ["describe.skipIf(process.platform !== 'win32' || !(SUPPORTED_SSH_RELEASES as readonly string[]).includes(classifyInstallation().release ?? ''))"], "checks": ["35ba28d9512ad452058e750b41ce41b86bad63e9250b934fd0dd1e6215e1d7d7", "cd868a5f34d8c529678c03bb6fee8ded82ef997c9656939c972d900d128d0f80"]}
+    ]
+  },
+  "tests/windows-ssh-host-key-scan.spec.ts": {
+    "associations": {"ACC-REMOTE-011": [0, 1]},
+    "observations": [
+      {"title": "scans a direct B target without writes and returns no known_hosts line", "focus": {"ACC-REMOTE-011": [0, 3]}, "seen": "Windows 扫描候选不写入、不泄露原公钥文本", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["82c2a03f989a9b2261827baade4b9ce5325740febb78a91a7d45003895df7e32", "240530ba52a35a6c1abfcd547be19b75e1af6cf529a5207ed14a8754c4d29aea"]},
+      {"title": "deletes and refuses a token when initiator, paths, or selection revision shifted", "focus": {"ACC-REMOTE-011": [3]}, "seen": "切换发起端后旧令牌被拒且清除", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["23b5ef656fd8b6f441e912c7d2631270ef4e2386d70796547350893aff78cbbc", "1eec7bd6848a98954f92d0cb08099a17085f66b244728c23f812eb339d500605"]}
+    ]
+  },
+  "tests/windows-ssh-initiator-host.spec.ts": {
+    "associations": {"ACC-REMOTE-009": [0, 1]},
+    "observations": [
+      {"title": "projects a sanitized state projection for workspace and settings callers", "focus": {"ACC-REMOTE-009": [0]}, "seen": "状态投影脱敏，未测真实双后端连通", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["daa1d73fdd228c94bc0af5a94f533658e0d5c08d6169d3ccafa4152bd87d7f39", "a22391a585baae2731ffd0c59e7f9be9f629da2388561635b0a090ff1a8e547a"]},
+      {"title": "resolves both explicitly configured WSL distributions with the native probe", "focus": {"ACC-REMOTE-009": [0]}, "seen": "按显式设置解析 WSL 发行版", "conditions": ["describe.skipIf(process.platform !== 'win32')", "it.runIf(nativePaths !== undefined)"], "checks": ["718ab4f018a50bea2d001a2aefeec8c23e3e0144ea3bde68d556c5e4ee1e5125", "54212e578cce698e8baf4ca1dae0fcbb43bf54742e39d753b20b46028edf37c3"]}
+    ]
+  },
+  "tests/windows-ssh-initiator-selection.spec.ts": {
+    "associations": {"ACC-REMOTE-027": [0, 1, 2, 3], "ACC-PLAT-017": [1, 2]},
+    "observations": [
+      {"title": "refuses an absent, blank, or non-string personal path without touching the store", "focus": {"ACC-REMOTE-027": [1]}, "seen": "缺少有效选择时拒绝且不探测", "checks": ["fdab45741296f24c0e043b11983677f47006ef5773d643da7e39cfb33e2a3f41", "6d7ebbde979423fbdf2b16801d752bb05118c4b102778fb3835ad14f271d9b7a"]},
+      {"title": "probes only the exact selected distribution through the trusted runtime override", "focus": {"ACC-REMOTE-027": [0], "ACC-PLAT-017": [0]}, "seen": "只探测所选发行版，未测真实 B/C 切换", "checks": ["63932053cb8397d9cf04a28d605652c44a7f78ff6b7ff673486fef687b10348f", "324ddc7c25a444fb8b4954c7806b352c2f59eb1a5b24a9054495b6c94635148d"]},
+      {"title": "refuses a probe identity that is not the selected distribution", "focus": {"ACC-REMOTE-027": [1], "ACC-PLAT-017": [0]}, "seen": "探测返回身份不符时拒绝", "checks": ["71c6dcec049d6700677cc50406d6c6ce5f8330f8943063a8656c1423d3bc39d0"]},
+      {"title": "revalidates the sidecar after the probe and refuses a superseded selection", "focus": {"ACC-REMOTE-027": [1]}, "seen": "复核 sidecar 拒绝已失效选择", "checks": ["3785e2831204e3021ade2c502148c630f9157b72f0f1375e08ff615bebeaecd0", "7c614c255ab411d8beab269de913d36bd59c48811e0a564f8490be371bac6d0d"]}
+    ]
+  },
+  "tests/windows-ssh-initiator.spec.ts": {
+    "associations": {"ACC-REMOTE-009": [0], "ACC-REMOTE-018": [1], "ACC-REMOTE-027": []},
+    "observations": [
+      {"title": "resolves the bundled OpenSSH tools under a drive-letter SystemRoot", "focus": {"ACC-REMOTE-009": [0]}, "seen": "Windows OpenSSH 使用受信系统目录", "checks": ["05df5823fc50d62396707c0c3738a9f19846385e7aa45f79b32301ef27ea4c3b", "dcc41212cb1163f0268f1d4aae73d3410a9fb595f7cff82475d87cf26ad7389d"]},
+      {"title": "refuses duplicates, malformed rows, extra columns, absent selections and bad versions", "focus": {"ACC-REMOTE-018": [0]}, "seen": "格式异常或重复的 WSL 发行版清单被拒，未覆盖实机切换", "checks": ["a3ff3d52e6f6e6516ec7c2179a7d78976184d4f2c5fe3240aae96d1939079e75"]}
+    ]
+  },
+  "tests/windows-wsl-init.spec.ts": {
+    "associations": {"ACC-PLAT-017": [0, 1, 2]},
+    "observations": [
+      {"title": "offers installed and trusted distributions once each and keeps pins out of the projection", "focus": {"ACC-PLAT-017": [0]}, "seen": "只呈现安装且可信的发行版", "checks": ["0aeba351b7b606372cb2515d536c3d1cf49fdb49d7f46354245ab9f89f75b22c", "3b4b49d2c47b0249fbf3e5ae900e459aa9dd05234d46c76ae9245dd9e81d119d"]},
+      {"title": "refuses a distribution outside the installed and trusted sets, and a system distribution", "focus": {"ACC-PLAT-017": [0]}, "seen": "不在可信安装交集时拒绝", "checks": ["096bc19709ed55cc4be02ca1031dd8f890cdfea11f0362fb29bd3b4ef8fa3158", "9eb25b5de0f60f553820d6936f4a02e846a994491f0813822e73e7ea2153a006"]},
+      {"title": "maps an installer or runtime refusal to its fixed code and writes nothing", "focus": {"ACC-PLAT-017": [0]}, "seen": "安装器拒绝时返回稳定错误码", "checks": ["2c377f919550d91268bd93fef2a1d36c86044c48a0a814ba89307be31ba97709", "45fddb7445c7f89f13562a5af41817bb0f5cf52f60eee0e9cbae684d7c4bc0ce", "3dde36ce0bf7e0a19a155961eaf3cd25760d3011fc5ea1240da078b38598ee55"]}
+    ]
+  },
+  "tests/workflows.spec.ts": {
+    "associations": {"ACC-ENG-021": [], "ACC-ART-009": [1, 3], "ACC-ART-011": [0, 2, 3]},
+    "observations": [
+      {"title": "schedules each exact release once per enabled image (Windows: %s)", "focus": {"ACC-ART-011": [0]}, "seen": "每个启用镜像精确枚举版本，不证明新候选实际执行", "conditions": ["it.each([true, false])"], "checks": ["b7662c66d13d4c11b37215ecee028031154b2df90916f232e1e5ffcb5dee9423", "b78800271cb522ab43b0f1d67fefc23e5272978a6e04b0990f81198746fdedd9"]},
+      {"title": "ends with an always-run gate requiring success of both jobs and every planned combination", "focus": {"ACC-ART-009": [0]}, "seen": "末级 gate 检查所需前置条件", "checks": ["0850fc4a747d1162fbad9aa9db0d7e058f8991b562b56b5716627567490f1ec7", "21f49e84ce542aa602b6dced49fa8927b8b7dcbf58ede5469200f90fd15e933f", "8a5f3588641cfde1b9616afc92127fd9b328594d22707268a409d0305fb2dcff"]},
+      {"title": "reads nested CI artifacts and writes the final per-version aggregate", "focus": {"ACC-ART-011": [0]}, "seen": "CI 原件按版本聚合，缺件报错", "checks": ["792f5cc68d1f8fc58d4e3977b936fc5f3785873ef7b10069c202e6b84ddb3be4", "22c5663f6f601ae1799dd14f956ac14a364e06fd22804fdc099629dcb79b3eb3"]},
+      {"title": "rejects other SHAs, PRs, dispatches, branches and workflows even if the API returns them", "focus": {"ACC-ART-009": [1], "ACC-ART-011": [2]}, "seen": "排除异 SHA 与其他工作流结果", "checks": ["b9c5a1243f59c42b6964f67113d67c986c3bd22cca7189f9e6b4a84e3e5d625a", "151ae1ec5a85b8e361848fbd4d6bd06b94c1c0577ea0e3fdf40399a9f8dedc3d"]}
+    ]
+  },
+  "tests/working-directory.e2e.ts": {
+    "associations": {"ACC-CTX-014": [0], "ACC-REVIEW-007": [0], "ACC-HOST-019": []},
+    "observations": [
+      {"title": "keeps origin grants and registry identity while the policy root follows the effective cwd", "focus": {"ACC-CTX-014": [2], "ACC-REVIEW-007": [0]}, "seen": "cwd 改动时保留 origin 登记与权限，只是审查所依赖的键语义", "conditions": ["it.runIf(directoryModule !== undefined)", "context.skip()"], "checks": ["e38852766f7f98c0739efce0e32526a6a84969cb38147f6f50c9fadb27ef058f", "c59c15becb4aa1b98a96bc4a7baf1e157ac210b052c2ea31aafae7ae7fd4125b"]}
+    ]
+  },
+  "tests/workspace-routing.spec.ts": {
+    "associations": {"ACC-CTX-015": [0, 2], "ACC-FILES-002": [0, 1, 2], "ACC-FILES-011": [3, 4], "ACC-FILES-012": []},
+    "observations": [
+      {"title": "routes absolute and ../ paths to the additional workspace, leaving relative names primary", "focus": {"ACC-FILES-002": [0], "ACC-CTX-015": [0]}, "seen": "绝对和相对路径路由到授权根", "checks": ["257e7a12864eb270ff63ae7850169106c2d24ed7dcd0b3a179f561bc5c9d7565", "fed4c1af2396eee53f2897087a7a629cf4a53911c176180b35f1b179616e2be7"]},
+      {"title": "rejects removed roots and restores upstream confinement on unload", "focus": {"ACC-FILES-002": [1]}, "seen": "移除根后拒绝，卸载后恢复上游边界", "checks": ["1f93f498a2e9b7b17eb59d045924e1368149b13013d139df0c8c8e78aafc0eb9", "93453bbab42ec8740abc10f9390ef961f34904a76db971ecbc7495df2c3e8285"]},
+      {"title": "routes a path watch and interrupts an idle stream when its root is removed", "focus": {"ACC-FILES-002": [3], "ACC-CTX-015": [1]}, "seen": "已订阅路径撤权后中断空闲流", "checks": ["0341b25a58a68a7a83bfdd871efafeda04f99a05af3a0bdf240a879350bb9b62", "fa3ef1901528f683d69900564c8612c66f13a88540f3b288135d0a0468cd5648"]},
+      {"title": "serves reads under a live additional root and refuses them once the grant is withheld", "focus": {"ACC-FILES-011": [2]}, "seen": "每次读重新验证活动根", "checks": ["76f564075078666c7f656b31e1824990f7de5680bc5448ad4fd46f5db39562a3", "8b7cd5e20dc9e13fef0bd54d19a5e76de476ae82fe08cb60453a44907b07d2a9"]},
+      {"title": "lists a granted additional root while the primary resolves inside a withheld registration", "focus": {"ACC-FILES-011": [1]}, "seen": "主根受限时仍列举独立授权根", "conditions": ["it.skipIf(symlinkUnsupportedReason() !== undefined)"], "checks": ["edad9b97f42044efbdc0b1f654749119e555de5eeacc5bfd71257d50c45ef0de"]}
+    ]
+  },
+  "tests/worktrees-audit-regressions.spec.ts": {
+    "associations": {"ACC-REMOTE-020": [], "ACC-WORKTREE-008": [0, 2], "ACC-WORKTREE-011": [1, 2]},
+    "observations": [
+      {"title": "re-reads the owner switch inside the serialized queue before persisting", "focus": {"ACC-WORKTREE-008": [2]}, "seen": "在旧 Owner 串行队列重读开关", "checks": ["ee3d77acc98b8cf6010b1aaf031727b207db33b1af9370cbc7f393bb50f5b6c7", "bf097a47e605bcb0071de4dc09525ba2e87af0b5dbcba99bb007732c993c3905"]},
+      {"title": "refuses to delete an untracked manual root that happens to be missing", "focus": {"ACC-WORKTREE-011": [3]}, "seen": "不删除非跟踪手动根", "checks": ["3c7865c40775820680ff1e4dd715a09a3ec3a61804a5f22279baadb732d1254f", "b66d9b9ff3637138b1ba0ed66cc783feb8af31ed7a201304fd670ec190737f1b"]},
+      {"title": "cancels a suspended inventory when the setting is disabled", "focus": {"ACC-WORKTREE-008": [0], "ACC-WORKTREE-011": [2]}, "seen": "关闭时取消正在等待的清点", "checks": ["ee3d77acc98b8cf6010b1aaf031727b207db33b1af9370cbc7f393bb50f5b6c7", "d04d129f433f86669448786eb032e522067226d259d4a6aaaba8040a191cbc14"]}
+    ]
+  },
+  "tests/worktrees-common-owner.spec.ts": {
+    "associations": {"ACC-WORKTREE-003": [0, 1, 2]},
+    "observations": [
+      {"title": "creates an ordinary inherit registration for the main checkout, with no cleanup mapping", "focus": {"ACC-WORKTREE-003": [1]}, "seen": "主 checkout 按普通 inherit 根创建，不进跟踪清理表", "checks": ["73e813c4b9ca13fe424cbed16c6ce6bda36022f0bc76fd34b394beab376caf16", "2e5d102dafdbfe176b7f9f0cdf041e4ec94caec319be1f52061f9cfb133f6a5d"]},
+      {"title": "refuses a candidate that is another checkout common", "focus": {"ACC-WORKTREE-003": [2]}, "seen": "跨仓库候选不登记", "checks": ["f618d8ea12d374ef2951087962e4fa5b2072041acc4246e253920f6c2c156490"]},
+      {"title": "keeps an A root registered when the linked checkout is removed", "focus": {"ACC-WORKTREE-003": [1]}, "seen": "链接工作树消失不删除 A 类根", "checks": ["066f0864f5e78563dadc2837d6896f59b2562db8eea6ad225ea7bf8b56aa1059", "7712f7e5299dc21975ce3382dce94567c57ee190da6368f5f74227356dd03d18"]}
+    ]
+  },
+  "tests/worktrees-common.spec.ts": {
+    "associations": {"ACC-WORKTREE-003": [0, 1]},
+    "observations": [
+      {"title": "offers the main checkout root of an external linked checkout", "focus": {"ACC-WORKTREE-003": [1]}, "seen": "只提示可证明归属的主 checkout", "checks": ["a0f0de80d4ae823253dc7f67dc38dc49fda9c41a2aba98f0ac7ede30539ca188", "6b0ecb781776d8c8567ff894da2256b86d41c2c6aea13d13b6817dc06c08e0d8"]},
+      {"title": "drops the A prompt when the linked checkout loses its back-pointer", "focus": {"ACC-WORKTREE-003": [0]}, "seen": "关联失效后撤销提示", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["3deedfb6b682a82000c3b600c9af08ad99f4e8332c981ddfd189f36fb6f2bd00"]}
+    ]
+  },
+  "tests/worktrees-contract.spec.ts": {
+    "associations": {"ACC-WORKTREE-009": [0, 1, 2]},
+    "observations": [
+      {"title": "accepts every documented branch", "focus": {"ACC-WORKTREE-009": [2]}, "seen": "核对等待响应的每个文档分支", "checks": ["728c71ec88ab50aebd612a6c2992664a28ea96363395566c41308a692819fad5"]},
+      {"title": "carries per-row access only on the add action", "focus": {"ACC-WORKTREE-009": [0, 1]}, "seen": "仅 add 动作允许逐行权限", "checks": ["66dd2b69d96d608eecc51cbad46de82bb581567f42abe31ab59ee0a1f26e5a9e", "c7867ac8f3e2a611bc20f33128c8be1185d9ebcafaa750bcd1b3653104f8c38c"]},
+      {"title": "still refuses a value the root table does not support", "focus": {"ACC-WORKTREE-009": [1]}, "seen": "非根登记支持的访问值被拒", "checks": ["7a7cc1aa7e0bb4a304f60b6058b29a92b4ec6dcf60df85e3881f7bd6b3879427"]}
+    ]
+  },
+  "tests/worktrees-discovery.spec.ts": {
+    "associations": {"ACC-WORKTREE-001": [1, 2], "ACC-WORKTREE-002": [], "ACC-WORKTREE-005": [0], "ACC-WORKTREE-011": [2], "ACC-OPS-011": [1], "ACC-OPS-012": [1]},
+    "observations": [
+      {"title": "offers an external linked worktree and reports the session effective access", "focus": {"ACC-WORKTREE-005": [0]}, "seen": "外部工作树仅按激活发现和提示", "checks": ["9bd70946b82555ff35e54fe52f85397c7b91ee760c089f752e52d8bb24ff272c", "18d78c336db2fdc6253bac3a33710c2cf3380d10e47a82b8ca19001a26a6a138"]},
+      {"title": "defaults the live switch to off and performs no discovery or write", "focus": {"ACC-WORKTREE-001": [0, 2], "ACC-OPS-011": [0], "ACC-OPS-012": [0]}, "seen": "Worktree 开关默认关闭，未触发发现或写入", "checks": ["ade69300872cc5bc839f079db1cba3419c6e2a7784b11a89b3df3f2d97ecbdef", "bf097a47e605bcb0071de4dc09525ba2e87af0b5dbcba99bb007732c993c3905"]},
+      {"title": "refuses new requests while disabled and recovers when switched back on", "focus": {"ACC-WORKTREE-001": [3], "ACC-WORKTREE-011": [2]}, "seen": "关闭时拒绝新请求，重新启用后另行发现", "checks": ["c1c43123b0f7cb8fb8b0607a0e8b68e6697eefa424c329f640c32b64845f20bb"]}
+    ]
+  },
+  "tests/worktrees-git.e2e.ts": {
+    "associations": {"ACC-WORKTREE-006": [0], "ACC-WORKTREE-010": [0, 1]},
+    "observations": [
+      {"title": "fails before A and commits after it, and now permits the main source tree", "focus": {"ACC-WORKTREE-006": [1], "ACC-WORKTREE-010": [0]}, "seen": "真实 Git 对照 A 类登记前后的提交结果", "conditions": ["describe.skipIf(process.platform === 'win32')", "context.skip()"], "checks": ["8baac0658b70a43f7c2a429e9cbbb232e1abebbf62d2231b01dbfa7cd0e02842", "4dd73a0b067d7cbe791a4b2eb3445caa7f10485bdc40be13e792c37bbe729319", "ef77457f23093d0fce62283660e7712adb39cea4c08cad6b53a4aca7d28774a5"]},
+      {"title": "does not offer A for a default-pool checkout, so Git writes stay refused", "focus": {"ACC-WORKTREE-010": [2]}, "seen": "默认池不额外提示 A 类根", "conditions": ["describe.skipIf(process.platform === 'win32')", "context.skip()"], "checks": ["8baac0658b70a43f7c2a429e9cbbb232e1abebbf62d2231b01dbfa7cd0e02842", "50925994e821e16d7941118dc13c5adb248a866705c9d999c0237798c36b23c0"]}
+    ]
+  },
+  "tests/worktrees-metadata.spec.ts": {
+    "associations": {"ACC-WORKTREE-002": [1, 2], "ACC-WORKTREE-003": [0]},
+    "observations": [
+      {"title": "accepts a main checkout root but not one of its subdirectories or a plain directory", "focus": {"ACC-WORKTREE-003": [1]}, "seen": "只接受主 checkout 根而非内部子目录", "checks": ["f57dd7aa8caa5c7caeb0841295df93a9e14ab7656a2e6500a2ff08dd7687c07e", "4eeefddf384b25380359f2d340ac19e686cf5cfff760812ba031858b1770fe30"]},
+      {"title": "parses literal entries and refuses split/sparse/directory layouts", "focus": {"ACC-WORKTREE-002": [2]}, "seen": "配置拆分或布局不可证时拒绝元数据", "checks": ["49e8555c8579a9a5eaf06cdab0710b558ba342fa5a986e0386cde071a5237aa1", "bd9157266a005967bcea6c35b995a14668b5ec106f06b6e12980ba13c0cda71a", "2bc588c1064cf12ece16f0edbb2943f7b19dbf41f085cd0ef6a132b161e2995e"]},
+      {"title": "never runs a fsmonitor program", "focus": {"ACC-WORKTREE-002": [0]}, "seen": "证明读取元数据未运行 fsmonitor 程序", "checks": ["219d486ccaa8969810cda36c3df37cbf36b17a61103dfc7265e1988c241b12b1"]}
+    ]
+  },
+  "tests/worktrees-owner.spec.ts": {
+    "associations": {"ACC-WORKTREE-004": [0, 2], "ACC-WORKTREE-006": [0, 3], "ACC-WORKTREE-007": [], "ACC-WORKTREE-008": [1]},
+    "observations": [
+      {"title": "creates only the inherit record the expectation describes, with its B mapping", "focus": {"ACC-WORKTREE-004": [1], "ACC-WORKTREE-006": [0]}, "seen": "旧 Owner 按候选预期创建 inherit 根", "checks": ["c840478a4acbaefc7d3c6fcdb670f9f8a4e3c92b79bf735c0d541d68f5e31e31", "5dfeedbd7ab86095b0ae2b8c986d1d719d4cec1d2f62e831c650490efbda1a37"]},
+      {"title": "refuses when the live worktree switch is off", "focus": {"ACC-WORKTREE-008": [2]}, "seen": "关闭时 Owner 拒绝候选且无新成员", "checks": ["0a59f1f15623d3a4ceae5be1a5044cbb2c4e59ba832a11bd72ec7f87d4f90e95", "bf097a47e605bcb0071de4dc09525ba2e87af0b5dbcba99bb007732c993c3905"]},
+      {"title": "refuses a same-path delete-and-rebuild (same admin, new directory identity)", "focus": {"ACC-WORKTREE-004": [2]}, "seen": "同名目录被重新创建时不登记", "checks": ["1071f8b65fbb77641982b302c6e44c8d6a95ea0d2ffc0a3024ffc499f0845339", "ad2d1caa463b1fbdc592c4f5e4d8ec83a7c3a5db6ffaca8af71eb87a3c4c13d4", "a796196e2b463fa9948132f4e6f1305d91f5802bc2db9f4f90d1b4bd11e90f20"]},
+      {"title": "registers a %s root through the owner IPC and persists its grant fields", "focus": {"ACC-WORKTREE-006": [0]}, "seen": "旧 Owner IPC 按逐行权限登记", "conditions": ["it.skipIf(!availability.available).each(['read-only', 'read-write'] as const)"], "checks": ["1b0b83ccf56d706d09dd16ce4901deb0e6cb577a8e282a0b5d5812c19143bd9b", "114a6eae5a3375091dedea118ea5f9aeb1bd14724fbfe793e23e0b3bc7bc02a8"]}
+    ]
+  },
+  "tests/worktrees-sidecar.spec.ts": {
+    "associations": {"ACC-WORKTREE-007": [0, 1, 2]},
+    "observations": [
+      {"title": "round-trips follower mappings and verifies the deleted worktree on the owner", "focus": {"ACC-WORKTREE-007": [1]}, "seen": "旧 Follower 映射与已删除工作树清理，不证明新 Owner 事务", "checks": ["9c494d07d0ab1a8bbd4dceebbacb9e8ab0d5411c714d3aa16986151ec735debc", "b37d24ef354041f702c45670693cd54d5073da1de4c4dc15256de9126af44e6e"]},
+      {"title": "prunes a mapping only when the full owner snapshot no longer matches it", "focus": {"ACC-WORKTREE-007": [1]}, "seen": "仅完整旧快照不再匹配时移除侧表映射", "checks": ["b39506c74ebcca7c1e736ea326ee145f303ea99748becc6b6e847c8173ca44c4"]},
+      {"title": "drops a mapping when a revive changed the record addedAt binding", "focus": {"ACC-WORKTREE-007": [1]}, "seen": "恢复改变 addedAt 后丢弃旧映射，不证明新队列复验", "checks": ["fdc16a869658384e63c4258bbb1b2a714446e323a17d047f343cf77870f779ff", "4bcd296d255d8cc879ccf671bc33c0c232f4b0174e932f720da731475fae487b"]}
+    ]
+  },
+  "tests/worktrees-write.spec.ts": {
+    "associations": {"ACC-WORKTREE-001": [], "ACC-WORKTREE-004": [0, 1], "ACC-WORKTREE-006": [0], "ACC-WORKTREE-010": [0, 1]},
+    "observations": [
+      {"title": "registers an inherit root, writes the B mapping, and retires the prompt", "focus": {"ACC-WORKTREE-004": [1], "ACC-WORKTREE-006": [0], "ACC-WORKTREE-010": [0]}, "seen": "确认后登记 B 类根并更新侧表", "checks": ["4b1982b60d863eb829181a33566bd7fd87e2a27b1603ad9131b78e898fd4f0ec", "6e18bf586a550eb83c89b614a21b925c3f5f79bad7fd36aff225e995f142db59", "483e479c810745ee27dee482e35daac56fdf398d9c375ea266a91dde1f3669ad"]},
+      {"title": "badges a deleted tracked root and cleans up only after an explicit request", "focus": {"ACC-WORKTREE-004": [3], "ACC-WORKTREE-010": [0]}, "seen": "已删受跟踪根清理后清点映射", "checks": ["5e0661147e21ab5e1fa652777e5de1638ea1b351c01a0e83e21215c94e6dcd18", "34f30d30ea673dfc92914cbbb39f4b8049980af8c1dd9c52cba0a3908259c387"]}
+    ]
+  },
+  "tests/wsl-bridge-runtime.spec.ts": {
+    "associations": {"ACC-REMOTE-009": [0, 1]},
+    "observations": [
+      {"title": "launches the real child with writable stdin and closes it when channel construction fails", "focus": {"ACC-REMOTE-009": [0]}, "seen": "WSL Bridge 的进程输入流与参数，不证明全部真实部署", "conditions": ["it.skipIf(process.platform !== 'win32')"], "checks": ["29cd3bdd57f5065d823173132895d0da0511ea84e39456f2e573a460ade4eb4e", "3c0ce9b12a88058d5cda8abb772c0410aa1a8e49eae9c480cd3a872f86673ddd"]},
+      {"title": "binds the private adapter to the guest manifest, Files, transfer and single-use confined Helper tickets", "focus": {"ACC-REMOTE-009": [3]}, "seen": "适配器绑定 guest 清单代际", "checks": ["db3b3bf4dd39951aa30d8ded512643015a578780c067197811d0399330bd35d4", "85828a24a3d2f7e7f43a2a379557784bba033e3c4d664392b6bc301628645d56", "c285eab228096cfa76b829359f4aa9d3652ddae6f83df42946416257e5f4b669"]}
+    ]
+  },
+  "tests/wsl-deployment.spec.ts": {
+    "associations": {"ACC-REMOTE-009": [0, 1, 2], "ACC-REMOTE-018": [0, 1, 4], "ACC-REMOTE-027": [3], "ACC-PLAT-017": [2]},
+    "observations": [
+      {"title": "accepts only a strict generation id and digest pair", "focus": {"ACC-REMOTE-018": [2], "ACC-REMOTE-009": [3]}, "seen": "WSL 部署标识和摘要严格解析", "checks": ["a7e70d34a25b700c1bce45e368fafacedff4a35b5ac76e7a62cb3cc3cec810e2", "a9e2712496893d7f5058b304f5d578f59a40204dd8e61ea90f832532634d6a10"]},
+      {"title": "refuses malformed pins and runtime facts before constructing a launcher", "focus": {"ACC-REMOTE-018": [2], "ACC-REMOTE-009": [1]}, "seen": "启动前拒绝无效部署 pin 和运行事实", "checks": ["cd55f3b00424a8d891efe77c0fc81e67b6913cff4b4ed83c97c9e33c6cf55a05", "12abb0d7a982f6b3b460760c450df4730aba43270e4ce5bddcfccb8ee9377296"]},
+      {"title": "probes once, writes one bounded UTF-8 installer envelope and validates the strict receipt", "focus": {"ACC-REMOTE-009": [0], "ACC-PLAT-017": [0]}, "seen": "WSL 探测与安装指令使用明确系统路径，不覆盖 B", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["92307a421e8b144f061069d420eeb0aa625eaa549fd26db85a7c79683959a8fa", "1afbcfe3b5abafaca538eeadad827fc913ba262c114fec9ce2e9241becf69059"]},
+      {"title": "uses the selection captured before await and rejects an injected distribution mismatch", "focus": {"ACC-REMOTE-027": [1]}, "seen": "捕获原发行版选择后拒绝外部替换", "conditions": ["describe.skipIf(process.platform !== 'win32')"], "checks": ["88a6c51133216543cbc1b1978e0e7c77586ed89ea6a0b65dc6a1877e038b8058", "d1765e66aecd4bcc2ee669cae1df35159db5a987c6ece2d62a2e3a3942fe5216"]},
+      {"title": "pins exactly one Linux runtime release without CLI or root-tree dependency drift", "focus": {"ACC-REMOTE-018": [2]}, "seen": "仅固定 Linux runtime 依赖，不替代安装后实测", "checks": ["5f326837cd813d34213b05c263f12761b65919c0dcdc957b67f32ea98db2810a", "9b2bec380fde12565a1b417162bd443a376fdc4431264e0c5d4cd0f137bec1f5"]}
+    ]
+  }
+}

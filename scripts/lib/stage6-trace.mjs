@@ -363,13 +363,23 @@ function witnessKey(path, title) {
   return path + '\0' + title
 }
 
+// Two parity checks have the same literal title. Each belongs to a
+// different feature guard and exercises a different filesystem method.
+function sameDeclaration(entry, row) {
+  return entry.title === row.title && (!row.branch || entry.conditions[0] === row.branch)
+}
+
+function observationKey(path, row) {
+  return witnessKey(path, row.title) + (row.branch ? '\0' + row.branch : '')
+}
+
 // Pin the reviewed checks separately from the digest of the entire live
 // declaration. New adjacent checks can be added without relabelling a test.
 // Delegated cases without an inline assertion pin the exact invocation.
 export function assertStage6Declaration(observation, root = REPO_ROOT) {
-  const { testFile, title, declarationSha256, conditions, proof } = observation
+  const { testFile, declarationSha256, conditions, proof } = observation
   check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
-  const matches = traceDeclarations(root, testFile).filter(entry => entry.title === title)
+  const matches = traceDeclarations(root, testFile).filter(entry => sameDeclaration(entry, observation))
   check(matches.length === 1 && matches[0].digest === declarationSha256 &&
     isDeepStrictEqual(matches[0].conditions, conditions) && Array.isArray(proof) &&
     (proof.length > 0 || !matches[0].assertions.length) && proof.every(claim =>
@@ -381,9 +391,9 @@ function observations(root, table, cases, declarations, observed) {
     check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
     if (!declarations.has(testFile)) declarations.set(testFile, traceDeclarations(root, testFile))
     for (const row of rows) {
-      const id = witnessKey(testFile, row.title)
+      const id = observationKey(testFile, row)
       const label = testFile + ' ' + row.title
-      const matches = declarations.get(testFile).filter(entry => entry.title === row.title)
+      const matches = declarations.get(testFile).filter(entry => sameDeclaration(entry, row))
       check(matches.length === 1 && !observed.has(id), 'missing or duplicate test ' + label)
       const [current] = matches
       check(isDeepStrictEqual(row.conditions ?? [], current.conditions), 'test condition changed ' + label)
@@ -391,8 +401,16 @@ function observations(root, table, cases, declarations, observed) {
       if (row.delegation) {
         check(!row.checks && current.digest === row.delegation, 'delegated check changed ' + label)
       } else {
-        check(row.checks?.length && new Set(row.checks).size === row.checks.length, 'missing reviewed checks ' + label)
-        for (const hash of row.checks) {
+        // Three governance checks gained explicit observation logging
+        // during remediation. Keep the exact callback and check paired.
+        let checks = row.checks
+        if (row.versions) {
+          check(!checks && Object.keys(row.versions).length === 2 && Object.hasOwn(row.versions, current.digest),
+            'unreviewed governance revision ' + label)
+          checks = [row.versions[current.digest]]
+        }
+        check(checks?.length && new Set(checks).size === checks.length, 'missing reviewed checks ' + label)
+        for (const hash of checks) {
           const found = current.assertions.find(assertion => assertion.hash === hash)
           check(found, 'reviewed assertion changed ' + label)
           proof.push(found)
@@ -403,6 +421,7 @@ function observations(root, table, cases, declarations, observed) {
       check(row.seen?.trim() && focus.length > 0, 'missing behavior review ' + label)
       observed.set(id, {
         testFile, title: row.title, line: current.line, conditions: current.conditions,
+        ...(row.branch ? { branch: row.branch } : {}),
         declarationSha256: current.digest, proof, behavior: row.seen, focus,
         contextOnly: row.contextOnly === true, status: 'NOT_RUN',
       })
@@ -550,7 +569,7 @@ function priorSkip(row) {
 function traceReferences(input) {
   const { root, byId, migration, stages, declarations, observed } = input
   observations(root, read(root, 'scripts/stage6-trace/observations.json',
-    '4372275b5237556d5d77ee6209fa2e3396472fbbb28353b1d435906dbc7a9938'), byId, declarations, observed)
+    'ce57bcf6b8623d20a408e7d2112ce2bda6a513a3e6d828722ffb65ca1e2bac1c'), byId, declarations, observed)
   const seen = new Set()
   function locate(path, title) {
     const key = witnessKey(path, title)
@@ -673,4 +692,70 @@ export function stage6SourceTrace(root = REPO_ROOT) {
   const input = historicalInputs(root)
   const origins = historicalRows(input)
   return { origins, sourceOnly: nonTestReferences(root, origins) }
+}
+
+// One target can replace several historical paths. Review the target once,
+// retain every original association and never infer a match from a path.
+function unnamedTests(input, rows) {
+  const { root, byId, declarations, observed } = input
+  const tables = read(root, 'scripts/stage6-trace/history.json',
+    'c96b4f44158f4bd1af091a4066183aaa84c26387bca4671885f65c8fe0098bac')
+  const links = new Map()
+  let declarationsReviewed = 0
+  for (const [path, table] of Object.entries(tables)) {
+    const registered = rows.filter(row => row.testNameStatus === 'unresolved' && row.targetTestPath === path)
+    check(registered.length && isDeepStrictEqual(new Set(registered.map(row => row.caseId)),
+      new Set(Object.keys(table.associations))), 'unreviewed historical association ' + path)
+    observations(root, { [path]: table.observations.filter(row => !row.reference) }, byId, declarations, observed)
+    const reviewed = table.observations.map(row => observed.get(row.reference
+      ? witnessKey(path, row.reference) : observationKey(path, row)))
+    check(reviewed.length && reviewed.every(Boolean) && new Set(reviewed).size === reviewed.length,
+      'missing or repeated historical observation ' + path)
+    declarationsReviewed += reviewed.length
+    for (const [caseId, indices] of Object.entries(table.associations)) {
+      const related = reviewed.flatMap((entry, index) =>
+        !entry.contextOnly && entry.focus.some(ref => ref.caseId === caseId) ? [index] : [])
+      check(isDeepStrictEqual(related, indices), 'changed historical focus ' + path + ' ' + caseId)
+      // Empty indices retain the reviewed file context, with no assertion
+      // credited. A link in a different file never repairs this one.
+      // When a file also contains a partial match, retain its explicit
+      // context-only neighbors (e.g. the recovery budget) without credit.
+      const tests = indices.length
+        ? reviewed.filter(entry => entry.focus.some(ref => ref.caseId === caseId))
+        : reviewed
+      links.set(witnessKey(path, caseId), tests)
+    }
+  }
+  check(Object.keys(tables).length === 161 && links.size === 740 && declarationsReviewed === 570 &&
+    observed.size === 908, 'historical test partition')
+  return links
+}
+
+/** Project all 1,218 source associations in the original order. Static
+ * overlap is only a review pointer. Keep every assertion due, even when
+ * each has a related check, and preserve the signed testNameStatus. */
+export function stage6HistoryTrace(root = REPO_ROOT) {
+  const input = historicalInputs(root)
+  const rows = historicalRows(input)
+  traceReferences(input)
+  const sources = new Map(nonTestReferences(root, rows).map(row => [row.index, row]))
+  const unnamed = unnamedTests(input, rows)
+  return rows.map(row => {
+    const item = input.byId.get(row.caseId)
+    const obligation = {
+      title: item.title, level: item.evidence.level, scope: item.evidence.scope,
+      preconditions: item.verification.preconditions, assertions: item.verification.assertions,
+    }
+    const source = sources.get(row.index)
+    if (source) return { ...source, obligation }
+    const tests = row.testNameStatus === 'resolved'
+      ? [input.observed.get(witnessKey(row.targetTestPath, row.targetTestName))]
+      : unnamed.get(witnessKey(row.targetTestPath, row.caseId))
+    check(tests?.length && tests.every(Boolean), 'missing reviewed history ' + row.index)
+    const focus = row.responsibility.filter(ref => tests.some(test => relation(test, ref) === 'partial'))
+    return {
+      ...row, ...priorSkip(row), obligation, tests, focus,
+      relationNow: focus.length ? 'partial' : 'context-only',
+    }
+  })
 }
