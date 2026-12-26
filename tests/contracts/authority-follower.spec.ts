@@ -106,6 +106,39 @@ async function lifecycle(api: AuthorityControlFacade) {
 }
 
 describe('Follower connection lifetime and error contracts', () => {
+  it.each(['refusal', 'disconnect', 'cancel'] as const)('keeps a reconnect fenced through %s and discards late channels', async reason => {
+    const { follower, transport, api, b } = fixture()
+    value(await follower.connect(b))
+    const old = follower.captureConnection()
+    await api.disconnect()
+    const attach = transport.attach
+    const resume = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    const { c } = channel()
+    transport.attach = async () => {
+      await resume.promise
+      return reason === 'refusal' ? fail('peer-rejected', 'no peer') : ok(c)
+    }
+    const pending = follower.connect({ ...b, signal: abort.signal })
+    const during = await api.bindCandidate('/during', b)
+    if (reason === 'disconnect') await api.disconnect()
+    if (reason === 'cancel') abort.abort()
+    resume.resolve()
+    const result = await pending
+    expect(result).toMatchObject({ error: { code: reason === 'refusal' ? 'peer-rejected'
+      : reason === 'disconnect' ? 'authority-changed' : 'cancelled' } })
+    if (reason !== 'refusal') expect(c.disposed).toBe(true)
+    expect(follower.connected).toBe(false)
+    for (const r of [during, await api.bindCandidate('/after', b), await api.bindEdit(edit, b), await api.bindSelection(selection, b)]) {
+      expect(r).toMatchObject({ error: { code: 'authority-changed' } })
+    }
+    transport.attach = attach
+    value(await follower.connect(b))
+    expect(old()).toBe(false)
+    expect(follower.connected).toBe(true)
+    await follower.dispose()
+  })
+
   it('refuses every remote operation before connect and after loss without sending', async () => {
     const { follower, api, b, channels } = fixture()
     for (const code of ['authority-unavailable', 'authority-changed']) {

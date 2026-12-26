@@ -702,24 +702,34 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     return ok(true)
   }
 
+  let connectionEpoch = Symbol()
   async function doConnect(b: Budget): Promise<Result<{ gen: U64 }>> {
     const within = checkBudget(b)
     if (!within.ok) return within
+    const epoch = connectionEpoch
+    const current = () => {
+      if (f.disposePromise !== null) return fail('authority-unavailable', 'the Authority Follower is disposed')
+      if (epoch !== connectionEpoch) return disconnected()
+      return checkBudget(b)
+    }
+    f.fenced = true
     if (f.channel !== null) {
       const stale = f.channel
       f.channel = null
       f.connected = false
       clearOwnerSide()
       await safeDispose(stale)
+      const valid = current()
+      if (!valid.ok) return valid
     }
     clearOwnerSide()
-    f.fenced = false
     const attached = await f.transport.attach(f.profile, f.health, b)
     if (!attached.ok) return attached
     const channel = attached.value
-    if (f.disposePromise !== null) {
+    const valid = current()
+    if (!valid.ok) {
       await safeDispose(channel)
-      return fail('authority-unavailable', 'the Authority Follower is disposed')
+      return valid
     }
     const attested = channel.generation
     if (attested === undefined) {
@@ -770,6 +780,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   let closeFailed = false
   async function disconnect(): Promise<void> {
+    connectionEpoch = Symbol()
     const channel = f.channel
     f.channel = null
     f.connected = false
