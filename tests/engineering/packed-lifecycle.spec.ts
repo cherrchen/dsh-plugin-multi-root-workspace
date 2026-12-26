@@ -1,7 +1,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { manageInstalledProfile, verifyInstalledDistribution } from '../../scripts/lib/managed-installation.mjs'
-import { tmpdir } from 'node:os'
+import { manageCertifiedProfile, manageInstalledProfile, verifyApprovedSelection, verifyInstalledDistribution } from '../../scripts/lib/managed-installation.mjs'
+import { release, tmpdir, type as osType } from 'node:os'
+import { canonicalJson, stableJson } from '../../scripts/lib/capability-catalog.mjs'
+import { certificationFlagsDigest } from '../../scripts/lib/certification.mjs'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -304,6 +306,44 @@ describe('packed lifecycle isolation guard', () => {
 })
 
 describe('trusted installed distribution', () => {
+  it('rejects expired management before inspecting the candidate or contacting deployment', async () => {
+    await expect(manageCertifiedProfile(scratchRoot(), {}, { kind: 'open' },
+      { signal: AbortSignal.abort(), deadlineMonoMs: performance.now() + 1000 })).rejects.toThrow('installation-continuity-unknown')
+  })
+
+  it.each(['cli', 'tui'])('binds the approved %s modes to exactly one current runtime and Core per mode', async host => {
+    const hash = (input: string) => createHash('sha256').update(input).digest('hex')
+    const name = '@dsh-electron/dsh-plugin-multi-root-workspace'
+    const artifact = hash('archive')
+    const coreDigest = hash('normalized')
+    const manifest = { buildKey: hash('key'), inputDigest: hash('inputs'), libDigest: hash('lib'),
+      provenance: { normalized: { coreDigest } }, artifacts: [{ name, version: '1.2.3', tarballSha256: artifact, coreDigest }] }
+    const common = { host, dsh: '0.2.2-rc.5', hostVersion: host === 'tui' ? '0.20.2' : '0.2.2-rc.5',
+      os: process.platform, osBuild: osType() + ' ' + release(), arch: process.arch, node: process.versions.node,
+      abi: process.versions.modules, source: 'verified', packageName: name, version: '1.2.3',
+      adapter: manifest.inputDigest, provider: manifest.inputDigest, runtime: certificationFlagsDigest(manifest),
+      core: coreDigest, tarball: artifact }
+    const native = { ...common, mode: 'native', id: 'first' }
+    const enhanced = { ...common, mode: 'enhanced', id: 'second' }
+    const bytes = stableJson({ contexts: [native, enhanced] })
+    const pin = (row: typeof native) => ({ catalog: hash(bytes), certification: hash(canonicalJson(row)),
+      packageName: name, version: row.version, dsh: row.dsh, adapter: row.adapter, provider: row.provider, runtime: row.runtime })
+    const approval = { host, coreDigest, artifact, evidencePin: pin(native), enhancedEvidencePin: pin(enhanced) }
+    await verifyApprovedSelection(approval, manifest, bytes)
+    for (const change of [{ host: 'desktop' }, { artifact: hash('different') }, { coreDigest: manifest.libDigest },
+      { evidencePin: pin(enhanced) }, { enhancedEvidencePin: pin(native) }]) {
+      await expect(verifyApprovedSelection({ ...approval, ...change }, manifest, bytes)).rejects.toThrow('installation-continuity-unknown')
+    }
+    await expect(verifyApprovedSelection(approval, { ...manifest, buildKey: hash('other') }, bytes)).rejects.toThrow()
+    for (const contexts of [[native], [enhanced], [native, enhanced, { ...native, id: 'third' }]]) {
+      const changed = stableJson({ contexts })
+      const rebound = { ...approval, evidencePin: { ...pin(native), catalog: hash(changed) },
+        enhancedEvidencePin: { ...pin(enhanced), catalog: hash(changed) } }
+      await expect(verifyApprovedSelection(rebound, manifest, changed)).rejects.toThrow('installation-continuity-unknown')
+    }
+  })
+
+
   it.each(['@dsh-electron/dsh-plugin-multi-root-workspace', 'dsh-plugin-multi-root-workspace'])(
     'pins every installed member before loading %s and rejects drift', async packageName => {
       const base = realpathSync.native(scratchRoot())

@@ -203,7 +203,7 @@ export function assertionReport(item, status, records, byId) {
 
 // Bind the observed graph to the clean pair, including the archive bytes,
 // source tree and build metafiles. This does not attest to process execution.
-async function candidatePair(root, candidate, graph) {
+export async function candidatePair(root, candidate, graph) {
   const engineering = join(root, '.engineering')
   const build = join(engineering, 'build.json')
   if (!existsSync(build) || candidate.dirty || graph.status !== 'PASS') return { artifacts: { status: 'NOT_RUN' }, manifest: null }

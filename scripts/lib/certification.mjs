@@ -194,18 +194,22 @@ export function manifestProvenanceIssue(manifest, identity, options = {}) {
   return undefined
 }
 
-function buildIdentity(root, gitInfo, manifest, artifact) {
-  const build = manifest ?? readBuildManifest(root)
-  const lockfile = join(root, 'pnpm-lock.yaml')
-  const lockDigest = existsSync(lockfile) ? fileSha256(lockfile) : sha256('missing-lockfile')
-  const compiler = `typescript@${readJsonIfPresent(join(root, 'node_modules/typescript/package.json'))?.version ?? 'unknown'}`
-  const flagsDigest = sha256(JSON.stringify({
+export function certificationFlagsDigest(build) {
+  return sha256(JSON.stringify({
     node: process.versions.node,
     abi: process.versions.modules,
     platform: process.platform,
     arch: process.arch,
     buildKey: build.key ?? build.buildKey ?? null,
   }))
+}
+
+function buildIdentity(root, gitInfo, manifest, artifact) {
+  const build = manifest ?? readBuildManifest(root)
+  const lockfile = join(root, 'pnpm-lock.yaml')
+  const lockDigest = existsSync(lockfile) ? fileSha256(lockfile) : sha256('missing-lockfile')
+  const compiler = `typescript@${readJsonIfPresent(join(root, 'node_modules/typescript/package.json'))?.version ?? 'unknown'}`
+  const flagsDigest = certificationFlagsDigest(build)
   const libDigest = build.libDigest ?? manifest?.libDigest
   const inputDigest = build.inputDigest ?? manifest?.inputDigest
   if (typeof libDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(libDigest)) throw new Error('build manifest has no valid libDigest')

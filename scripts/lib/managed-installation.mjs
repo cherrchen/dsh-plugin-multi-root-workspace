@@ -101,6 +101,8 @@ async function confirmTerminal(action, details, signal) {
  * patch, installed package, certification approvals and exclusive writer policy.
  */
 export async function manageInstalledProfile(deployment, action, budget) {
+  action = Object.freeze({ ...action })
+  budget = Object.freeze({ ...budget })
   if (!['install', 'recover', 'open'].includes(action.kind) || budget.signal.aborted) refuse()
   const remaining = Math.ceil(budget.deadlineMonoMs - performance.now())
   if (!Number.isSafeInteger(remaining) || remaining <= 0) refuse()
@@ -155,4 +157,85 @@ export async function manageInstalledProfile(deployment, action, budget) {
       } }
     },
   })
+}
+
+/**
+ * Check independently approved pins against a verified pair and the live
+ * runtime. Never select an alternative context on behalf of the installer.
+ */
+export async function verifyApprovedSelection(approved, manifest, bytes) {
+  const { certificationFlagsDigest } = await import('./certification.mjs')
+  const { canonicalJson, stableJson } = await import('./capability-catalog.mjs')
+  const { sha256, MAX_EVIDENCE_BYTES } = await import('./acceptance-evidence.mjs')
+  const { type, release } = await import('node:os')
+  if (typeof bytes !== 'string' || Buffer.byteLength(bytes) > MAX_EVIDENCE_BYTES) refuse()
+  const catalog = JSON.parse(bytes)
+  if (stableJson(catalog) !== bytes || !Array.isArray(catalog.contexts)) refuse()
+  const { evidencePin, enhancedEvidencePin, host, coreDigest, artifact } = approved
+  const matching = manifest.artifacts.filter(row => row.name === evidencePin?.packageName && row.tarballSha256 === artifact)
+  const entry = matching[0]
+  if (!names.includes(entry?.name) || !['cli', 'web', 'desktop', 'tui'].includes(host) || !digest.test(artifact) ||
+    matching.length !== 1 || !digest.test(coreDigest) || coreDigest !== manifest.provenance?.normalized?.coreDigest ||
+    entry.coreDigest !== coreDigest || !digest.test(manifest.inputDigest) || !digest.test(manifest.buildKey)) refuse()
+  const runtime = certificationFlagsDigest(manifest)
+  const pins = [['native', evidencePin]]
+  if (enhancedEvidencePin !== undefined) pins.push(['enhanced', enhancedEvidencePin])
+  for (const [mode, pin] of pins) {
+    const rows = catalog.contexts.filter(row => row.mode === mode && row.host === host &&
+      row.os === process.platform && row.arch === process.arch && row.osBuild === type() + ' ' + release() &&
+      row.node === process.versions.node && row.abi === process.versions.modules && row.source === 'verified' &&
+      row.dsh === '0.2.2-rc.5' && row.hostVersion === (host === 'tui' ? '0.20.2' : row.dsh) &&
+      row.packageName === entry.name && row.version === entry.version && row.tarball === artifact &&
+      row.core === coreDigest && row.adapter === manifest.inputDigest && row.runtime === runtime &&
+      row.provider === (entry.packageDigest ?? manifest.inputDigest))
+    if (rows.length !== 1) refuse()
+    const row = rows[0]
+    if (!isDeepStrictEqual(pin, {
+      catalog: sha256(bytes), certification: sha256(canonicalJson(row)),
+      packageName: row.packageName, version: row.version, dsh: row.dsh,
+      adapter: row.adapter, provider: row.provider, runtime: row.runtime,
+    })) refuse()
+  }
+}
+
+/**
+ * Private deployment entry for a certified Stage 6 checkout. The independently
+ * attached deployment authority still owns inspection, writer exclusion and
+ * per-reservation approval. No argv, configuration row or terminal input can
+ * substitute for that authority.
+ */
+export async function manageCertifiedProfile(root, deployment, action, budget) {
+  action = Object.freeze({ ...action })
+  budget = Object.freeze({ ...budget })
+  const { authorityGraph, candidatePair } = await import('../check-stage6-product.mjs')
+  const { gitIdentity } = await import('./certification.mjs')
+  const { readBounded } = await import('./acceptance-evidence.mjs')
+  const { CATALOG_FILE } = await import('./capability-catalog.mjs')
+  const { checkFormalCertification } = await import('../check-formal-certification.mjs')
+  const live = () => !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
+  if (!live()) refuse()
+  const initial = gitIdentity(root)
+  if (initial.dirty) refuse()
+  const approved = structuredClone(deployment.inspect())
+  if (!approved?.evidencePin) refuse()
+  const graph = authorityGraph(JSON.parse(readBounded(join(root, '.engineering/metafile/host.json'))))
+  const { manifest } = await candidatePair(root, {
+    commit: initial.testedCommit, tree: initial.testedTree, dirty: initial.dirty,
+  }, graph)
+  if (!manifest || !live()) refuse()
+  const file = join(root, CATALOG_FILE)
+  const bytes = readBounded(file)
+  if (bytes !== deployment.readVerifiedCatalog()) refuse()
+  await verifyApprovedSelection(approved, manifest, bytes)
+  const result = checkFormalCertification(root, { profile: 'dsh-0.2.2-rc.5', manifestValue: manifest })
+  if (!result.ok || result.testedCommit !== initial.testedCommit || result.testedTree !== initial.testedTree ||
+    !live() || !isDeepStrictEqual(initial, gitIdentity(root)) || bytes !== readBounded(file)) refuse()
+  // Pin the approved snapshot, including program, argv and Profile coordinates,
+  // across the asynchronous import, confirmation and every cold launch.
+  return manageInstalledProfile({
+    inspect: () => isDeepStrictEqual(deployment.inspect(), approved) ? structuredClone(approved) : undefined,
+    readVerifiedCatalog: () => deployment.readVerifiedCatalog() === bytes ? bytes : undefined,
+    authorize: plan => deployment.authorize(plan),
+    desiredEnhancedVersion: (dir, host) => deployment.desiredEnhancedVersion?.(dir, host),
+  }, action, budget)
 }
