@@ -1174,6 +1174,44 @@ describe('S6-2 Authority shared logic', () => {
       } finally { await h.owner.dispose() }
     })
 
+    it.each(['management', 'admission'])('withholds in-flight %s when another key loses its high-water update', async kind => {
+      const h = await startHarness({ domains: [{
+        key: keyOf(), scope: fakeHash('grant'), version: ZERO_U64, use: 'grant',
+        routes: [{ id: asId('ordered'), class: 'ordered' }],
+      }] })
+      const api = h.owner.facade
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      try {
+        requireValue(await protoAdd(h, '/project', 'read-write'))
+        const member = requireValue(await api.list(h.origin, h.budget())).rows[0]!.id
+        const key = keyOf('/second')
+        const origin = originOf(h.profile, key)
+        requireValue(await api.bindOrigin(origin, h.budget()))
+        const pin = h.physical.pin.bind(h.physical)
+        h.physical.pin = async (...args) => {
+          h.physical.pin = pin
+          entered.resolve()
+          await resume.promise
+          return pin(...args)
+        }
+        const pending = kind === 'management' ? api.management(h.origin, h.budget()) : api.admit({
+          call: asId(randomUUID()), origin: originRef(h.origin), env: { kind: 'local', namespace: fakeHash('namespace') },
+          tool: 'tool', kind: 'read', args: fakeHash('args'), policy: h.origin.policy, limits: fakeHash('limits'),
+          targets: [{ member, components: [] }],
+        }, h.budget())
+        await entered.promise
+        h.store.identity.advanceHighWater = () => fail('store-unavailable', 'index unavailable')
+        const attempted = await protoAdd({ ...h, key, origin }, '/second-extra', 'read-only')
+        expect(attempted).toMatchObject({ error: { code: 'outcome-unknown' } })
+        resume.resolve()
+        const result = await pending
+        expect(result).toMatchObject({ error: { code: 'outcome-unknown' } })
+        expect(result).not.toHaveProperty('error.correlation')
+        expect(h.store.commits).toHaveLength(2)
+      } finally { resume.resolve(); await h.owner.dispose() }
+    })
+
     it('releases the lease on each recovered header mismatch before publishing the owner', async () => {
       for (const [field, code] of [
         ['store', 'store-mismatch'], ['bindingEpoch', 'binding-stale'], ['gen', 'authority-changed'],

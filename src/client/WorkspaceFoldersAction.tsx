@@ -283,6 +283,7 @@ export function WorkspaceFoldersAction(props: WorkspaceFoldersActionProps): Reac
 
 /** State of one dialog instance. */
 interface DialogState {
+  readonly change?: PanelError['change']
   readonly view: RootsView | undefined
   readonly error: PanelError | undefined
   readonly busy: boolean
@@ -493,7 +494,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       // A list can refresh the display, but cannot prove a missing receipt.
       setState(previous => ({
-        view, error: previous.error?.change?.state === 'unknown' ? previous.error : undefined,
+        view, error: undefined, change: previous.change?.state === 'unknown' ? previous.change : undefined,
         busy: false, noSession: false,
       }))
       // NOTE: an explicit list is also the host's explicit re-activation
@@ -503,7 +504,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       const failure = asPanelError(error)
       const noLiveSession = failure.code === 'session-not-found' || failure.code === 'session-not-live'
-      setState(previous => previous.error?.change && !noLiveSession
+      setState(previous => previous.change && !noLiveSession
         ? { ...previous, busy: false }
         : { view: undefined, error: failure, busy: false, noSession: noLiveSession })
     }
@@ -637,7 +638,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    *   the input it came from).
    */
   const mutate = useCallback(async (endpoint: 'add' | 'remove' | 'alias' | 'move' | 'setAccess' | 'setAliasId' | 'setSkillsEnabled', payload: Record<string, unknown>): Promise<boolean> => {
-    if (panel === undefined) return false
+    if (state.change || panel === undefined) return false
     const base = requestBase()
     if (base === undefined) {
       setState({ view: undefined, error: undefined, busy: false, noSession: true })
@@ -655,11 +656,11 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       const failure = asPanelError(error)
       if (failure.change) {
         setAddCandidate(undefined)
-        setState({ view: undefined, error: failure, busy: false, noSession: false })
+        setState({ view: undefined, error: undefined, change: failure.change, busy: false, noSession: false })
       } else setState(previous => ({ ...previous, error: failure, busy: false }))
       return false
     }
-  }, [panel, requestBase])
+  }, [panel, requestBase, state.change])
 
   /**
    * Open the shared cleanup confirmation for exactly these ids. Any other
@@ -699,7 +700,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    */
   const runCleanup = useCallback(async (ids: readonly string[]) => {
     const worktrees = props.worktrees
-    if (worktrees === undefined || ids.length === 0) return
+    if (state.change || worktrees === undefined || ids.length === 0) return
     const base = requestBase()
     if (base === undefined) {
       setState({ view: undefined, error: undefined, busy: false, noSession: true })
@@ -726,7 +727,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         setState(previous => ({ ...previous, error: failure, busy: false }))
       }
     }
-  }, [props.worktrees, props.sessionId, requestBase, clearCleanupIfCurrent])
+  }, [props.worktrees, props.sessionId, requestBase, clearCleanupIfCurrent, state.change])
 
   /**
    * Open the composed picker and stage whatever it returns for the trust
@@ -815,7 +816,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const roots = state.view?.roots ?? []
   // The host refuses the add as `root-limit-reached` anyway; disabling here is
   // what makes the refusal explain itself before the operator clicks.
-  const needsRefresh = state.error?.change
+  const needsRefresh = state.change
   const atLimit = state.view !== undefined && state.view.count >= state.view.limit
   // The settings switch alone picks the `+` control's form — a missing form
   // reads as off, and the remote item additionally needs both clients to run.
@@ -909,7 +910,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
               <span className="mrfw-sectionTitle">{t('panel.additional')}</span>
               {/* The batch entry sits on its own section's title: it acts on
                   the rows right below it, and the footer keeps its width. */}
-              {(state.view?.worktreeCleanupCount ?? 0) > 0 ? (
+              {!needsRefresh && (state.view?.worktreeCleanupCount ?? 0) > 0 ? (
                 <span className="mrfw-sectionAction">
                   <Action
                     variant="danger"

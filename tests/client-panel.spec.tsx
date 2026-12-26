@@ -987,6 +987,36 @@ describe('the panel dialog', () => {
     expect(harness.calls.filter(call => call.endpoint === 'add')).toHaveLength(1)
   })
 
+  it.each(['success', 'failure', 'late', 'cleanup'])('protects an uncertain request during %s feedback', async variant => {
+    const harness = mount()
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await screen.findByText('/repos/payments')
+    let release!: () => void
+    const copy = () => fireEvent.click(screen.getByTitle('/repos/primary'))
+    if (variant === 'late') {
+      vi.mocked(navigator.clipboard.writeText).mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+      copy()
+    }
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    const dialog = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    const correlation = '1ca05eed-d386-41d9-843e-5f8b3b0dcab7'
+    harness.setFailure({ code: 'outcome-unknown', message: 'host', details: { correlation } })
+    fireEvent.click(within(dialog).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    await screen.findByText(correlation)
+    harness.setFailure(undefined)
+    harness.setView({ primaryRoot: '/repos/primary', roots: [ROOT_A], limit: 16, count: 1, worktreeCleanupCount: variant === 'cleanup' ? 1 : 0 })
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.refreshRoots` }))
+    await screen.findByText('/repos/payments')
+    if (variant === 'failure') vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('clipboard refused'))
+    if (variant === 'cleanup') expect(screen.queryByRole('button', { name: `${NS}.worktree.cleanupBatch` })).toBeNull()
+    else await act(async () => { if (variant === 'late') release(); else copy() })
+    expect(screen.getByRole('alert').textContent).toContain(correlation)
+    expect(screen.queryByRole('button', { name: `${NS}.panel.more` })).toBeNull()
+    expect(screen.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(true)
+    expect(harness.calls.filter(call => call.endpoint === 'add')).toHaveLength(1)
+  })
+
   it.each(['pending', 'returned', 'round-trip', 'upgrade'])('discards %s local consent on session switch', async stage => {
     let finish!: (path: string) => void
     const pick = new Promise<string>(resolve => { finish = resolve })

@@ -70,6 +70,8 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **恢复与越权防护。** 接管时新 Owner 恢复 Store 并在新 gen 下继续；未退役的旧 host_run 标为 `uncertain`，旧连接与旧确认凭证失效。旧代已授予而本代尚未恢复的授权不能直接写：restore 计划以接管时仍在库的 grant incarnation 作为待恢复范围（含可产生附加写的 `inherit`），把规范选择清单写入执行文档，经新一次确认消费后才重新准入；未选项保持锁定，已撤销或目标已变化返回 `revive-target-changed`。风险域登记以 CAS 推进版本；缩域或部分退役按实际移除的路由、版本和绑定校验封印，保留未退役域语义及已结束版本的高水位；ordered-only 域无本地受限路由，退役不要求本地路由封印。收紧提交需要匹配的 barrier 与 blocked 封印，生效期间影响键的准入被阻断，`resume` 依已记录提交或中止基线解除。本层只输出准入权利与拒绝边界，不执行具体 I/O。
 
+**提交回执与高水位。** Registry 事务完成后，Owner 必须成功推进 Identity Index 高水位才能正常确认。若推进失败，保留可查询的原回执并返回 `outcome-unknown`。当前 Owner 停止提供依赖 Store 快照的视图、变更与执行准入，其他请求不携带该提交的请求号。重新选主时按[恢复约束](../target/architecture/storage-v1.md)验证连续提交与历史摘要后才能追平。受管变更与安装迁移在提交应答丢失时还要核对同代管理视图是否已覆盖回执修订，不能仅凭回执报告成功或自动重提。
+
 **迁移与 Profile。** 旧 JSON 以严格只读解码进入 `pending` 记录；导入前须有绑定源摘要的旧写者停止与受控安装证据，`mutate` 事务内导入本地/远端登记并复核摘要，损坏/重复项按索引与源摘要隔离且不部分导入；相同确认只在原摘要下幂等，旧 canonical-key 导入到原拼写并留空墓碑，已撤销授权不被旧副本复活；组合根经 `migrationSource` 提供受控来源。Owner 对 `migrate` 预留整个 Store，在提案、批准与提交时核对源和隔离证明，事务内重读导入行并复算摘要，同步封存、消费与写入回执。高水位以 `identity.sqlite` 中的 Store 绑定与 receipt 链判定，离群/冲突/quarantine 不被当作可回滚。Profile Copy/Rename/Rebind 提供绑定保留、最低权限筛选、连续性计划与旧 epoch 拒绝，由测试与后续 Host 装配调用。
 
 **平台与传输。** POSIX 下 `prepareProtectedStore` 在独立子进程固定 `umask 077` 后创建私有布局，父进程在创建前/后以私有根路径逐段 lstat/打开校验、最终文件 `O_NOFOLLOW` 与 inode 核对，不事后 chmod 补救；外部 owner、宽 ACL、symlink/hardlink、意外 sidecar 或不可证明的私有性均拒绝打开。创建子进程从根目录 fd 逐段 `openat`，以 `mkdirat` 创建缺失目录，核对名字与句柄的 dev/ino 后同步父目录。Linux 检查 default ACL，无法核对时拒绝创建。物理锚在 Darwin 上记录卷 UUID、FileID、canonical、挂载归属与取证能力位；缺失、替换、重命名后重定向或不可证明分别映射 `missing`/`redirected`/`unprovable`。IPC 端点位于私有目录，握手前核验安装密钥与对端内核身份，双方以 32 字节 nonce 与方向标记做规范 transcript 的 HMAC-SHA256 认证，任何帧的 MAC/seq/规范编码失败即关闭通道；受限对端在严格模式下被拒绝，`allowRestricted` 只用于本机测试模式。

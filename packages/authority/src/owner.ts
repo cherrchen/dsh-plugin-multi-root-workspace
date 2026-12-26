@@ -554,7 +554,15 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return ok(binding)
   }
 
+  // A receipt proves a Store commit, not persistence of its independent
+  // rollback anchor. Preserve receipt queries but fence this Owner until
+  // takeover verifies the whole chain and catches up the Identity Index.
+  let unanchored = false
+  const pendingAnchor = (request?: Id) => fail<never>('outcome-unknown',
+    'the committed Store requires high-water recovery before use', request ? { correlation: request } : {})
+
   function fetchSnapshot(sealing = false): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
+    if (unanchored) return pendingAnchor()
     const store = o.store
     const lease = o.lease
     if (store === null || lease === null || o.reconstruction === null) {
@@ -1098,6 +1106,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   // Origin lifecycle events do not wait for the Store queue. Recheck the exact
   // binding after asynchronous work, before publishing a view, plan or grant.
   function recheckBinding(connection: ConnectionState, origin: Origin, b: Budget, record?: PlanRecord): Result<true> {
+    const live = recheckOrigin(connection, origin, b, record)
+    return live.ok && unanchored ? pendingAnchor() : live
+  }
+
+  function recheckOrigin(connection: ConnectionState, origin: Origin, b: Budget, record?: PlanRecord): Result<true> {
     if (options.mediumCurrent && !options.mediumCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed')
     const current = resolveLiveOrigin(connection, originRefOf(origin))
     if (connection.closed || !current.ok || current.value !== origin) {
@@ -1930,6 +1943,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         plan: record.plan, payload: record.canonical, effects: { grants: [] },
       }))
       const outcome = await built.profileOperation.commit({ ...common, planCanonical }, token, request)
+        .catch(() => pendingAnchor(request))
+      // Fork commits to its own receiving Store. That Store must recover
+      // under its own lease. A rebind instead affects this Owner's Store.
+      if (!outcome.ok && outcome.error.code === 'outcome-unknown' && record.change.kind !== 'fork') unanchored = true
       dropPlan(connection, planId)
       if (outcome.ok) {
         o.committedPlans.set(planId, { request, receipt: outcome.value })
@@ -1985,15 +2002,17 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.committedPlans.delete(oldest.value)
     }
     dropPlan(connection, planId)
-    const highWater = store.identity.advanceHighWater({
-      store: o.profile.store,
-      gen: o.generation,
-      rev: receipt.rev,
-      receiptDigest: receipt.digest,
-    })
-    if (!highWater.ok) {
-      return fail('outcome-unknown', 'the commit succeeded but the rollback high-water mark could not be advanced; query the receipt', { correlation: request })
-    }
+    unanchored = true
+    try {
+      const highWater = store.identity.advanceHighWater({
+        store: o.profile.store,
+        gen: o.generation,
+        rev: receipt.rev,
+        receiptDigest: receipt.digest,
+      })
+      if (!highWater.ok) return pendingAnchor(request)
+    } catch { return pendingAnchor(request) }
+    unanchored = false
     return ok(receipt)
   }
 
@@ -2041,7 +2060,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const store = o.store
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
-      const live = recheckBinding(connection, bound.value, b)
+      const live = recheckOrigin(connection, bound.value, b)
       if (!live.ok) return live
       let result = store.receipt(lease, bound.value.agent, request)
       if (!result.ok && result.error.code === 'request-conflict') {
@@ -2781,6 +2800,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         }
         return highWater
       }
+      unanchored = false
       const marked = await store.mutate(lease, gen, tx => {
         if (tx.meta.gen !== gen || tx.meta.store !== profile.store
           || tx.meta.bindingEpoch !== profile.bindingEpoch || tx.meta.phase !== 'live') {

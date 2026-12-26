@@ -15,6 +15,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { makePlan, makePlanExecution } from '../support/sqlite-fixture.ts'
 import { createConfirmationBinding, type ConfirmationBinding } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { prepareProfileReconfirmation, prepareProfileOperation, recoverProfilePublication } from '../../packages/authority/src/profile-plan.ts'
+import { verifyHighWater } from '../../packages/authority/src/migration.ts'
 import { startAuthorityTestHost } from '../support/authority-host.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { LocalReferenceTable, type PlanExecution, type Result, type Opaque, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -243,11 +244,12 @@ function must<T>(result: Result<T>): T {
 }
 
 describe('Profile copy on real identity.sqlite and Store', () => {
-  async function interruptedFork(empty: boolean) {
+  async function interruptedFork(empty: boolean, indexFault = false) {
     const { source, identityDirectory, availability } = await setupSource()
     const proofs = new LocalReferenceTable<PlanExecution>()
     const directory = join(base, 'fork')
     const target = await openStore('fork', directory, identityDirectory, proofs)
+    if (indexFault) must(await verifyHighWater({ store: target.store, lease: target.lease }))
     const profile = { id: PROFILE_A, store: SOURCE_STORE, run: 'source-run' as Id, anchor: ANCHOR_A, bindingEpoch: '1' as U64 }
     const operation = {
       kind: 'fork' as const, op: 'op-fork' as Id, targetStore: target.store, targetLease: target.lease, targetProofs: proofs,
@@ -265,9 +267,12 @@ describe('Profile copy on real identity.sqlite and Store', () => {
     })
     const index = new DatabaseSync(join(identityDirectory, 'identity.sqlite'))
     try {
-      index.exec("CREATE TRIGGER pause BEFORE UPDATE ON binding WHEN NEW.phase='active' BEGIN SELECT RAISE(ABORT,'pause'); END")
+      index.exec(indexFault
+        ? "CREATE TRIGGER pause BEFORE UPDATE ON high_water WHEN NEW.rev=1 BEGIN SELECT RAISE(ABORT,'pause'); END"
+        : "CREATE TRIGGER pause BEFORE UPDATE ON binding WHEN NEW.phase='active' BEGIN SELECT RAISE(ABORT,'pause'); END")
       expect(await prepared.commit(execution, 'confirmed' as Opaque, request)).toMatchObject({ error: { code: 'outcome-unknown' } })
-      expect(must(target.store.identity.binding(operation.targetProfile))?.phase).toBe('reserved')
+      expect(must(target.store.identity.binding(operation.targetProfile))?.phase).toBe(indexFault ? 'active' : 'reserved')
+      if (indexFault) expect(must(target.store.identity.highWater(target.store.store))?.rev).toBe('0')
       expect(prepare()).toMatchObject({ error: { code: 'profile-copy-conflict' } })
     } finally { index.exec('DROP TRIGGER IF EXISTS pause'); index.close() }
     await target.store.dispose()
@@ -278,8 +283,10 @@ describe('Profile copy on real identity.sqlite and Store', () => {
     expect(must(await recover())).toEqual(receipt)
     expect(must(await recover())).toEqual(receipt)
     expect(must(store.commitsForGen(lease))).toHaveLength(1)
+    expect(must(store.identity.highWater(store.store))?.rev).toBe('1')
     expect(must(store.identity.binding(operation.targetProfile))?.phase).toBe('active')
   }
+  it('recovers the receiving Store after a fork high-water failure without replay', () => interruptedFork(false, true))
   it('recovers an empty fork after publication failure without replay', () => interruptedFork(true))
   it('recovers a populated fork after publication failure without replay', () => interruptedFork(false))
 
@@ -791,6 +798,7 @@ describe('Profile rename and rebind on real identity.sqlite and Store', () => {
       const plan = take(await facade.propose({ kind: 'rebind', selection: 'rename' as Opaque }, b))
       const token = take(await facade.approve(plan.id, take(await facade.bindInteraction(plan.id, b)), b))
       expect(await facade.submit(plan.id, token, request, b)).toMatchObject({ ok: false, error: { code: 'outcome-unknown' } })
+      expect(await facade.management(host.origin, b)).toMatchObject({ error: { code: 'binding-stale' } })
       expect(take(target.store.identity.binding(PROFILE_A))).toMatchObject({ phase: 'rebinding', epoch: '1' })
     } finally { await host.dispose() }
     take(target.store.identity.update({ ...occupied, locator: sha256('released') }))

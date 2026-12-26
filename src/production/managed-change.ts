@@ -113,6 +113,12 @@ export async function changeInstalledRoot(
     }
     if (!receipt.ok || !receipt.value || BigInt(receipt.value.rev) !== BigInt(plan.version.rev) + 1n || receipt.value.request !== request || receipt.value.digest !== plan.digest ||
       (submitted.ok && canonicalJson(receipt.value) !== canonicalJson(submitted.value)) || !current()) return unknown()
+    if (!submitted.ok) {
+      const recovered = await api.management(origin, cleanup())
+      if (!recovered.ok || recovered.value.version.gen !== plan.version.gen ||
+        BigInt(recovered.value.version.rev) < BigInt(receipt.value.rev) || !current() || startup.retired ||
+        !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
+    }
     return ok(receipt.value)
   } catch {
     return active.submitting ? fail('outcome-unknown', 'verify the original receipt', { correlation: request })

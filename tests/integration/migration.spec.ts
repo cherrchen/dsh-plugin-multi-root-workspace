@@ -350,7 +350,7 @@ describe('legacy JSON migration on real SQLite', () => {
   })
 
   it.each([
-    'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply',
+    'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply', 'index unavailable',
   ])('holds the original writer lock across Registry activation, migration approval and shutdown (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
@@ -376,7 +376,7 @@ describe('legacy JSON migration on real SQLite', () => {
     let retired = false
     let decision = 'cancel'
     const plans: Id[] = []
-    const open = () => mountRegistryStack(legacyRoot, {}, { beforeGate: async ctx => {
+    const open = (cold = false) => mountRegistryStack(legacyRoot, {}, { beforeGate: async ctx => {
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SessionStore)
       await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: dir })
@@ -388,16 +388,16 @@ describe('legacy JSON migration on real SQLite', () => {
       ctx.sessions.announce(session)
       ctx.effect(() => exit, 'installer fixture session')
       stageAuthorityLaunch(ctx, {
-        root, endpointDirectory, profile, locator, budget: b, hostKind: 'cli',
+        root, endpointDirectory, profile: cold ? { ...profile, run: crypto.randomUUID() as Id } : profile, locator, budget: b, hostKind: 'cli',
         config: sha256('config'), connection: sha256('connection'), artifact: sha256('artifact'),
         install: isolation.controlledInstall.manifest, health: sha256('health'), activation: profile.bindingEpoch,
-        installation: { kind: 'legacy', claim, verify: () => retired, async confirm(input) {
+        ...(cold ? {} : { installation: { kind: 'legacy', claim, verify: () => retired, async confirm(input) {
           plans.push(input.plan)
           expect(input).toMatchObject({ operation: op, source: sourceDigest, profile: profile.id, claims: claim.claims })
           if (decision === 'changed') retired = false
           if (decision === 'cancel') return null
           return { plan: input.plan, digest: decision === 'stale' ? sha256('stale') : input.digest, request: input.request }
-        } },
+        } } }),
       })
     } })
     const blocked = await open()
@@ -437,7 +437,7 @@ describe('legacy JSON migration on real SQLite', () => {
         const result = await submit(...args)
         if (result.ok && variant === 'timeout after commit') return fail('timeout', 'reply timed out')
         if (result.ok && variant === 'wrong reply') return ok({ ...result.value, id: 'mismatched' as Id })
-        if (variant !== 'normal' && result.ok) throw new Error('reply lost after commit')
+        if (variant !== 'normal' && variant !== 'index unavailable' && result.ok) throw new Error('reply lost after commit')
         return result
       })
       const bound = managedSessionOrigin(active.ctx, take(resolveRootLiveSession(active.ctx, origin)))
@@ -451,8 +451,22 @@ describe('legacy JSON migration on real SQLite', () => {
         if (variant === 'wrong revision') return ok({ ...found.value, rev: '2' as typeof found.value.rev })
         return found
       })
-      const result = await confirmInstalledMigration(active.ctx, 'installer', b)
-      const uncertain = variant === 'lost receipt' || variant.startsWith('wrong')
+      const blockedIndex = variant === 'index unavailable'
+      const index = blockedIndex ? new DatabaseSync(authorityStorePaths(root, profile.store).identityDatabase) : undefined
+      const result = await (async () => {
+        try {
+          index?.exec("CREATE TRIGGER fail_advance BEFORE UPDATE ON high_water BEGIN SELECT RAISE(ABORT, 'index offline'); END")
+          return await confirmInstalledMigration(active.ctx, 'installer', b)
+        } finally {
+          if (index) {
+            try {
+              index.exec('DROP TRIGGER fail_advance')
+              expect(index.prepare('SELECT rev FROM high_water').get()?.rev).toBe(0)
+            } finally { index.close() }
+          }
+        }
+      })()
+      const uncertain = blockedIndex || variant === 'lost receipt' || variant.startsWith('wrong')
       const lookups = observed.mock.calls.length
       observed.mockRestore()
       expect(attempts).toHaveBeenCalledTimes(1)
@@ -465,11 +479,25 @@ describe('legacy JSON migration on real SQLite', () => {
       attempts.mockRestore()
       expect(new Set(plans).size).toBe(4)
       expect(take(await api.receipt(bound, receipt.request, b))).toEqual(receipt)
-      expect(take(await view()).version.rev).toBe(receipt.rev)
+      if (blockedIndex) expect(await view()).toMatchObject({ error: { code: 'outcome-unknown' } })
+      else expect(take(await view()).version.rev).toBe(receipt.rev)
       expect(readFileSync(file, 'utf8')).toBe(local)
     } finally { await active.dispose() }
     await (await RegistryAuthorityLease.acquire(isolation.lock.path)).release()
+    if (variant === 'index unavailable') {
+      const recovered = await open(true)
+      try {
+        expect(installedAuthority(recovered.ctx)?.host?.role, recovered.registry.unavailable).toBe('owner')
+        const ref = take(rootOriginOf(recovered.ctx, 'installer'))
+        expect(take(await readInstalledRoots(recovered.ctx, ref, b, 'management')).version.rev).toBe('1')
+        expect(plans).toHaveLength(4)
+      } finally { await recovered.dispose() }
+    }
     const reopened = await openStore(profile.store, authorityStorePaths(root, profile.store))
+    if (variant === 'index unavailable') {
+      expect(take(reopened.store.identity.highWater(profile.store))?.rev).toBe('1')
+      expect(take(reopened.store.commitsForGen(reopened.lease))).toHaveLength(1)
+    }
     const sealed = await rowOf(reopened, op)
     expect(sealed).toMatchObject({ stage: 'sealed' })
     const newLocator = sha256('renamed')

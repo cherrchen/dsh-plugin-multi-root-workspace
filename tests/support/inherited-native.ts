@@ -1,4 +1,5 @@
 /** Isolated real DSH services. The supervised plugin owns all admission and dispatch. */
+import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
 import Commands from '@deepseek-ai/dsh-commands'
@@ -12,7 +13,7 @@ import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
-import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { authorityStorePaths, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import Scope from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
@@ -29,7 +30,7 @@ export async function inheritedNativeFixture(base: string) {
   let phase = 'load-services'
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (process.argv[5] === 'native-fixture' && phase !== 'complete') {
+    if (['native-fixture', 'index-fault'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
@@ -152,6 +153,12 @@ export async function inheritedNativeFixture(base: string) {
           !unchanged.ok || unchanged.value.count !== 0 || cancellations !== 1) throw new Error('submission cleanup missing')
       } finally { api.submit = submit; api.cancel = cancel }
       phase = 'submission-after-commit'
+      if (process.argv[5] === 'index-fault') {
+        const index = new DatabaseSync(authorityStorePaths(join(base, 'store'), host.profile.store).identityDatabase)
+        try {
+          index.exec("CREATE TRIGGER fail_anchor BEFORE UPDATE ON high_water WHEN NEW.rev=1 BEGIN SELECT RAISE(ABORT, 'index offline'); END")
+        } finally { index.close() }
+      }
       let attempts = 0
       api.submit = async (...args) => {
         attempts++
@@ -162,6 +169,15 @@ export async function inheritedNativeFixture(base: string) {
       const addedRoot = await add().finally(() => { api.submit = submit })
       if (attempts !== 1) throw new Error('submission replayed')
       const view = await list()
+      if (process.argv[5] === 'index-fault') {
+        phase = 'unanchored-' + addedRoot.kind + '-' + (view.ok ? 'view' : view.error.code)
+        if (addedRoot.kind !== 'error' || !addedRoot.text.includes('outcome-unknown') ||
+          view.ok || view.error.code !== 'outcome-unknown' || !(await write(file, 'unanchored')).isError) {
+          throw new Error('unanchored commit became available')
+        }
+        phase = 'complete'
+        return
+      }
       if (addedRoot.kind !== 'success' || !view.ok || view.value.count !== 1 ||
         view.value.roots[0]?.path !== extra || view.value.roots[0]?.effectiveAccess !== 'read-write' ||
         !addedRoot.text.includes('Native write available')) throw new Error('command and panel disagree')

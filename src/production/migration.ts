@@ -96,6 +96,13 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
             (!submitted.ok || (submitted.value.id === saved.id && submitted.value.request === request &&
               submitted.value.rev === saved.rev && submitted.value.digest === digest)) &&
             current() && host.connected && !startup.retired && startup.host === host) {
+            if (!submitted.ok) {
+              const view = await api.management(origin, cleanupBudget())
+              if (!view.ok || view.value.version.gen !== proposed.value.version.gen ||
+                BigInt(view.value.version.rev) < BigInt(saved.rev) || !current() || startup.retired || !host.connected) {
+                return fail('outcome-unknown', 'the migration is awaiting recovery', { correlation: request })
+              }
+            }
             return { ok: true, value: saved }
           }
         }

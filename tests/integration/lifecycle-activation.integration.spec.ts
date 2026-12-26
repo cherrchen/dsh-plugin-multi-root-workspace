@@ -162,7 +162,7 @@ describe('S6-4 real activation and migration', () => {
     return { plan, root, endpointDirectory, oldLock, legacy }
   }
 
-  it.each(['native-fixture', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+  it.each(['native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const { plan, root, endpointDirectory, legacy } = await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -263,7 +263,19 @@ describe('S6-4 real activation and migration', () => {
         expect(existsSync(join(legacy, 'multi_root_workspace.json'))).toBe(false)
         return
       }
-      if (variant === 'native-fixture') {
+      if (variant === 'index-fault') {
+        const ready = await child.ready
+        const checkpoint = join(base, 'native-phase')
+        expect(ready, existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : 'before Native setup').toBe(true)
+        expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(false)
+        expect(await child.stop()).toBe(true)
+        expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 }, counts: { rev: 1, grants: 1, receipts: 1 } })
+        const index = new DatabaseSync(authorityStorePaths(root, plan.profile.store).identityDatabase)
+        try {
+          index.exec('DROP TRIGGER fail_anchor')
+          expect(index.prepare('SELECT rev FROM high_water').get()?.rev).toBe(0)
+        } finally { index.close() }
+      } else if (variant === 'native-fixture') {
         const ready = await child.ready
         if (!ready) {
           await child.exited
