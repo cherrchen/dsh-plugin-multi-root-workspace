@@ -400,6 +400,11 @@ describe('S6-4 real activation and migration', () => {
       evidencePin = pin
       changeOnApproval = changeAt !== 0
       const child = supervisor.start()
+      if (cold && variant === 'shared-owner-first') {
+        const concurrent = await openInstalledSupervisor(cold)
+        try { expect(() => concurrent.start()).toThrow('activation-in-progress') }
+        finally { await concurrent.close() }
+      }
       const observe = () => {
         const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
         try {
@@ -439,6 +444,23 @@ describe('S6-4 real activation and migration', () => {
           expect(await successor.exited).toBe(false)
           expect(existsSync(path)).toBe(false)
           expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
+          if (variant === 'loss-mode') {
+            const recovery = supervisor.start()
+            expect(await recovery.ready).toBe(true)
+            const closing = supervisor.close()
+            expect(supervisor.close()).toBe(closing)
+            expect(() => supervisor.start()).toThrow('supervisor-closing')
+            await closing
+            expect(await recovery.exited).toBe(true)
+            const history = new DatabaseSync(authorityStorePaths(join(installerDirectory(legacy), 'activation-v1'),
+              plan.profile.store).database, { readOnly: true })
+            try {
+              const state = history.prepare('SELECT phase FROM runs WHERE run=?')
+              expect(state.get(successor.run)?.phase).toBe('uncertain')
+              expect(state.get(recovery.run)?.phase).toBe('clean')
+              expect(history.prepare('SELECT count(*) AS n FROM removal').get()?.n).toBe(0)
+            } finally { history.close() }
+          }
           return
         }
         expect(ready).toBe(true)

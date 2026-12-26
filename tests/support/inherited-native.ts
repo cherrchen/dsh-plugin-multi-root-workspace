@@ -35,7 +35,9 @@ export async function inheritedNativeFixture(base: string) {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
-    writeFileSync(join(base, process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'), 'yes', { flag: 'wx' })
+    const marker = process.argv[5]?.endsWith('-mode') ? 'restored-' + process.pid
+      : process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'
+    writeFileSync(join(base, marker), 'yes', { flag: 'wx' })
     await world.dispose()
     await ctx.fiber.dispose()
   }
