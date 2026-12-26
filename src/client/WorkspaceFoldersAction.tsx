@@ -276,7 +276,7 @@ export function WorkspaceFoldersAction(props: WorkspaceFoldersActionProps): Reac
           {rail || props.compact === true ? null : <span className="mrfw-triggerLabel">{props.t('action.label')}</span>}
         </button>
       </div>
-      {open ? <WorkspaceFoldersDialog {...props} sessionId={dialogSessionId} onClose={close} /> : null}
+      {open ? <WorkspaceFoldersDialog key={targetSessionId === undefined ? 'follow' : 'pinned:' + targetSessionId} {...props} sessionId={dialogSessionId} onClose={close} /> : null}
     </>
   )
 }
@@ -491,7 +491,11 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     try {
       const view = await panel.call('list', base)
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
-      setState({ view, error: undefined, busy: false, noSession: false })
+      // A list can refresh the display, but cannot prove a missing receipt.
+      setState(previous => ({
+        view, error: previous.error?.change?.state === 'unknown' ? previous.error : undefined,
+        busy: false, noSession: false,
+      }))
       // NOTE: an explicit list is also the host's explicit re-activation
       // request, but it must NOT pop a notice or re-open the Dialog (ADR-0039
       // 第二十次修订 §3.2). The overlay only checks on a session activation.
@@ -499,7 +503,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       const failure = asPanelError(error)
       const noLiveSession = failure.code === 'session-not-found' || failure.code === 'session-not-live'
-      setState({ view: undefined, error: failure, busy: false, noSession: noLiveSession })
+      setState(previous => previous.error?.change && !noLiveSession
+        ? { ...previous, busy: false }
+        : { view: undefined, error: failure, busy: false, noSession: noLiveSession })
     }
   }, [panel, requestBase])
 
@@ -598,6 +604,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       const current = props.sessionId?.()
       if (current === previous) return
       previous = current
+      setAddCandidate(undefined)
+      setUpgradeFor(undefined)
+      setAddMenuOpen(false)
       requestEpoch.current += 1
       remoteEpoch.current += 1
       setState({ view: undefined, error: undefined, busy: false, noSession: current === undefined })
@@ -643,7 +652,11 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       return true
     } catch (error: unknown) {
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return false
-      setState(previous => ({ ...previous, error: asPanelError(error), busy: false }))
+      const failure = asPanelError(error)
+      if (failure.change) {
+        setAddCandidate(undefined)
+        setState({ view: undefined, error: failure, busy: false, noSession: false })
+      } else setState(previous => ({ ...previous, error: failure, busy: false }))
       return false
     }
   }, [panel, requestBase])
@@ -721,15 +734,19 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
    * dismissed picker or an uncomposed one stages nothing.
    */
   const addViaPicker = useCallback(async () => {
-    if (props.pickDirectory === undefined) return
+    const session = props.sessionId?.()
+    if (!session || props.pickDirectory === undefined) return
+    const epoch = requestEpoch.current
+    const current = () => mounted.current && epoch === requestEpoch.current && session === props.sessionId?.()
     let picked: string | null = null
     try {
       picked = await props.pickDirectory()
     } catch (error: unknown) {
+      if (!current()) return
       setState(previous => ({ ...previous, error: asPanelError(error) }))
       return
     }
-    if (picked === null || picked.trim() === '') return
+    if (!current() || picked === null || picked.trim() === '') return
     setAddCandidate(picked)
   }, [props])
 
@@ -798,6 +815,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   const roots = state.view?.roots ?? []
   // The host refuses the add as `root-limit-reached` anyway; disabling here is
   // what makes the refusal explain itself before the operator clicks.
+  const needsRefresh = state.error?.change
   const atLimit = state.view !== undefined && state.view.count >= state.view.limit
   // The settings switch alone picks the `+` control's form — a missing form
   // reads as off, and the remote item additionally needs both clients to run.
@@ -850,7 +868,13 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
           </button>
         </div>
         <div className="mrfw-body">
-          <PanelErrorToast error={state.error} t={t} />
+          {needsRefresh ? (
+            <div className="mrfw-note" role="alert">
+              {t(needsRefresh.state === 'committed' ? 'panel.committed' : 'panel.unknownOutcome')}
+              {' '}<code>{needsRefresh.request}</code>{' '}
+              <Action pending={state.busy} onClick={() => { void refresh() }}>{t('panel.refreshRoots')}</Action>
+            </div>
+          ) : <PanelErrorToast error={state.error} t={t} />}
           {state.noSession ? (
             <p className="mrfw-note">{t('panel.noSession')}</p>
           ) : (
@@ -902,7 +926,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
               ) : null}
             </div>
             <div className="mrfw-rootList" ref={rootListRef}>
-              {state.view === undefined ? <p className="mrfw-note">{t('panel.loading')}</p> : null}
+              {state.view === undefined && !needsRefresh ? <p className="mrfw-note">{t('panel.loading')}</p> : null}
               {state.view !== undefined && roots.length === 0 ? (
                 <p className="mrfw-note">
                   {t('panel.empty')} {t('panel.emptyHint')}
@@ -910,6 +934,11 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
               ) : null}
               {roots.map(root => {
                 const key = rowKey(root)
+                if (needsRefresh) return (
+                  <p key={key} className="mrfw-note">
+                    <code>{root.path}</code>{' '}{t(accessKey(root.access))}{' '}{t(`state.${root.state}`)}
+                  </p>
+                )
                 const IconAccess = root.access === 'read-only' ? IconAccessReadOnly
                   : root.access === 'read-write' ? IconAccessReadWrite : IconAccessInherit
                 // Only a confirmed-missing tracked worktree may be cleaned up;
@@ -1203,7 +1232,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                       id: 'local',
                       label: t('panel.addLocal'),
                       icon: <IconFolderOpen />,
-                      disabled: state.busy || atLimit || props.pickDirectory === undefined,
+                      disabled: state.busy || !!needsRefresh || atLimit || props.pickDirectory === undefined,
                     },
                     {
                       id: 'remote',
@@ -1239,7 +1268,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
                 className="mrfw-btn mrfw-btnOutline mrfw-addBtn"
                 aria-label={atLimit ? t('panel.limitReached') : t('panel.add')}
                 aria-busy={state.busy || undefined}
-                disabled={state.busy || atLimit || props.pickDirectory === undefined}
+                disabled={state.busy || !!needsRefresh || atLimit || props.pickDirectory === undefined}
                 onClick={() => { void addViaPicker() }}
               >
                 <IconPlus />

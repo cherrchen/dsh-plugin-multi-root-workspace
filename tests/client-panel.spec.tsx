@@ -16,6 +16,7 @@ import { createElement, StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PANEL_CHANNEL, type PanelRequest, type RevealedView, type RootView, type RootsView } from '../src/contract.ts'
+import { createPanelClient } from '../src/client/panel-client.ts'
 import type { RemoteEndpointView, RemotesView } from '../src/remote/panel-contract.ts'
 import type { SshStateView } from '../src/remote/personal-contract.ts'
 import * as client from '../src/client/index.ts'
@@ -54,7 +55,7 @@ interface Harness {
    * the legacy selection snapshot until `setSession` is called again.
    */
   setCatalog: (rows: readonly { id: string; mainView?: number }[]) => void
-  setFailure: (failure: { code: string; message: string } | undefined) => void
+  setFailure: (failure: { code: string; message: string; details?: object } | undefined) => void
   /** What the next `reveal` answers (the real host answers a `RevealedView`). */
   setRevealed: (value: unknown) => void
   /** What the remote section reads (and re-reads after add/remove). */
@@ -108,6 +109,7 @@ function catalogSnapshot(rows: readonly { id: string; mainView?: number }[]): {
 
 /** Which optional slots this harness's runtime declares. */
 interface MountOptions {
+  readonly pickDirectory?: () => Promise<string | null>
   /** The Files-tab actions slot exists and the fork may mount. */
   readonly filesActions?: boolean
   /** Simulate a client composition whose host connection service is absent. */
@@ -134,7 +136,7 @@ function mount(options: MountOptions = {}): Harness {
   let currentSession: string | undefined = 'session-1'
   // Undefined keeps the 0.1.5 / 0.1.6-alpha.1 selection snapshot (`current`).
   let catalog: readonly { id: string; mainView?: number }[] | undefined
-  let failure: { code: string; message: string } | undefined
+  let failure: { code: string; message: string; details?: object } | undefined
   let revealed: unknown = { revealed: '/repos/payments' } satisfies RevealedView
   let remoteView: RemotesView = { primaryRoot: '/repos/primary', mode: 'workspace-write', status: { state: 'disabled' }, endpoints: [] }
   // The personal SSH state the menu's unbind flow CAS-writes against. The
@@ -278,7 +280,7 @@ function mount(options: MountOptions = {}): Harness {
     },
     get: (name: string) => {
       if (name === 'connection') return options.noConnection === true ? undefined : connection
-      if (name === 'uiWorkspace') return { pickDirectory: async () => picked }
+      if (name === 'uiWorkspace') return { pickDirectory: options.pickDirectory ?? (async () => picked) }
       if (name === 'configForms') return options.remoteForm === true
         ? { get: (entryId: string) => entryId === 'multi-root-remote-tools' ? remoteForm : undefined }
         : undefined
@@ -933,6 +935,85 @@ describe('the panel dialog', () => {
     await waitFor(() => { expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull() })
   })
 
+  it('rejects cross-endpoint, malformed and ambiguous receipt notices', async () => {
+    const correlation = '1ca05eed-d386-41d9-843e-5f8b3b0dcab7'
+    const committed = { correlation, committed: true }
+    for (const [endpoint, code, details] of [
+      ['list', 'storage-unavailable', committed],
+      ['add', 'outcome-unknown', committed],
+      ['remove', 'storage-unavailable', { ...committed, extra: true }],
+      ['setAccess', 'storage-unavailable', { ...committed, committed: false }],
+      ['add', 'outcome-unknown', { correlation: 'host prose' }],
+    ] as const) {
+      const rpc = { call: async () => ({ ok: false, error: { code, message: 'fallback', details } }) }
+      const panel = createPanelClient({ rpc } as unknown as Parameters<typeof createPanelClient>[0])
+      await expect(panel.call(endpoint, { sessionId: 'session-1' })).rejects.toMatchObject({ code, change: undefined })
+    }
+  })
+
+  it.each([
+    ['storage-unavailable', 'panel.committed', { committed: true }],
+    ['outcome-unknown', 'panel.unknownOutcome', {}],
+  ] as const)('preserves the %s request across failed refresh without replay', async (code, label, details) => {
+    const harness = mount()
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await screen.findByText('/repos/payments')
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    const dialog = await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    const correlation = '1ca05eed-d386-41d9-843e-5f8b3b0dcab7'
+    harness.setFailure({ code, message: 'host fallback', details: { ...details, correlation } })
+    fireEvent.click(within(dialog).getByRole('button', { name: `${NS}.panel.addConfirm` }))
+    const notice = await screen.findByRole('alert')
+    expect(notice.textContent).toContain(`${NS}.${label}`)
+    expect(notice.textContent).toContain(correlation)
+    expect(notice.textContent).not.toContain('host fallback')
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+    expect(screen.queryByText('/repos/payments')).toBeNull()
+    const reload = () => fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.refreshRoots` }))
+    harness.setFailure({ code: 'storage-unavailable', message: 'still offline' })
+    const before = harness.calls.length
+    reload()
+    await waitFor(() => expect(harness.calls.length).toBeGreaterThan(before))
+    expect(screen.getByRole('alert').textContent).toContain(correlation)
+    harness.setFailure(undefined)
+    reload()
+    await screen.findByText('/repos/payments')
+    if (code === 'outcome-unknown') {
+      expect(screen.getByRole('alert').textContent).toContain(correlation)
+      expect(screen.queryByRole('button', { name: `${NS}.panel.more` })).toBeNull()
+      expect(screen.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(true)
+    } else expect(screen.queryByRole('alert')).toBeNull()
+    expect(harness.calls.filter(call => call.endpoint === 'add')).toHaveLength(1)
+  })
+
+  it.each(['pending', 'returned', 'round-trip', 'upgrade'])('discards %s local consent on session switch', async stage => {
+    let finish!: (path: string) => void
+    const pick = new Promise<string>(resolve => { finish = resolve })
+    const harness = mount({ pickDirectory: () => pick })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await screen.findByText('/repos/payments')
+    const title = stage === 'upgrade' ? 'accessUpgradeTitle' : 'addTrustTitle'
+    const modal = () => screen.queryByRole('dialog', { name: `${NS}.panel.${title}` })
+    if (stage === 'upgrade') {
+      fireEvent.click(screen.getAllByRole('button', { name: `${NS}.panel.more` })[1]!)
+      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.accessReadWrite` }))
+      expect(modal()).toBeTruthy()
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+      if (stage === 'returned') {
+        await act(async () => { finish('/repos/picked') })
+        expect(modal()).toBeTruthy()
+      }
+    }
+    act(() => { harness.setSession('session-2') })
+    if (stage === 'round-trip') act(() => { harness.setSession('session-1') })
+    await act(async () => { finish('/repos/picked') })
+    expect(modal()).toBeNull()
+    expect(harness.calls.some(call => ['add', 'setAccess'].includes(call.endpoint))).toBe(false)
+  })
+
   it('keeps the trust dialog open when the host rejects the add', async () => {
     const harness = mount()
     renderPanel(harness)
@@ -1406,7 +1487,7 @@ describe('the panel dialog', () => {
  * the external open path the workspace menu uses.
  * @param options - omit the owner wiring for the compact launcher.
  */
-function renderFoldersAction(options: { owner?: boolean; compact?: boolean } = {}): {
+function renderFoldersAction(options: { owner?: boolean; compact?: boolean; pickDirectory?: () => Promise<string> } = {}): {
   readonly calls: Call[]
   readonly controller: ReturnType<typeof createWorkspaceFoldersDialogController>
 } {
@@ -1421,7 +1502,7 @@ function renderFoldersAction(options: { owner?: boolean; compact?: boolean } = {
   const controller = createWorkspaceFoldersDialogController()
   render(createElement(WorkspaceFoldersAction, {
     panel: panel as never,
-    pickDirectory: undefined,
+    pickDirectory: options.pickDirectory,
     t: (key: string) => `${NS}.${key}`,
     sessionId: () => 'session-1',
     ...(options.owner === false ? {} : { dialogController: controller, dialogOwner: true }),
@@ -1498,6 +1579,18 @@ describe('the footer-owned dialog and external opens', () => {
       expect(calls.some(call => call.endpoint === 'list' && call.payload.sessionId === 'session-10')).toBe(true)
     })
     expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  it('drops the old trust prompt when an external caller retargets the open dialog', async () => {
+    const { calls, controller } = renderFoldersAction({ pickDirectory: async () => '/repos/first' })
+    act(() => { controller.open('session-9') })
+    await screen.findByText('/repos/primary')
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.add` }))
+    await screen.findByRole('dialog', { name: `${NS}.panel.addTrustTitle` })
+    act(() => { controller.open('session-10') })
+    await waitFor(() => expect(calls.at(-1)?.payload.sessionId).toBe('session-10'))
+    expect(screen.queryByRole('dialog', { name: `${NS}.panel.addTrustTitle` })).toBeNull()
+    expect(calls.every(call => call.endpoint === 'list')).toBe(true)
   })
 
   it('clears the pinned target when the dialog closes', async () => {

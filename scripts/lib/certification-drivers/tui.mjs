@@ -14,6 +14,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { createInterface } from 'node:readline'
+import { StringDecoder } from 'node:string_decoder'
 import {
   copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
@@ -549,11 +550,12 @@ export function parsePtyBridgeLine(line) {
   }
 }
 
-export function decodePtyBridgeLine(line) {
+export function decodePtyBridgeLine(line, decoder) {
   const parsed = parsePtyBridgeLine(line)
   if (parsed === null || typeof parsed.data !== 'string') return null
   try {
-    return Buffer.from(parsed.data, 'base64').toString('utf8')
+    const bytes = Buffer.from(parsed.data, 'base64')
+    return decoder ? decoder.write(bytes) : bytes.toString('utf8')
   } catch {
     return null
   }
@@ -2602,7 +2604,7 @@ function addProfileBundle(home, profile, packageName) {
   if (!existsSync(patch)) writeFileSync(patch, '# dsh profile patch\n[]\n')
 }
 
-function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh-tui-pty' }) {
+export function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh-tui-pty' }) {
   const child = spawn(process.platform === 'win32' ? process.execPath : python3, [bridgePath, process.execPath, entry], {
     cwd,
     env,
@@ -2652,6 +2654,16 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
     session.closeSignal = signal
     emit()
   })
+  // PTY reads are byte ranges. Keep a partial character until the next
+  // frame so a redraw cannot overwrite the prompt with replacement cells.
+  const decoder = new StringDecoder('utf8')
+  const recordOutput = text => {
+    if (!text) return
+    appendTranscript(text)
+    if (session.events.length >= MAX_PTY_EVENTS) session.events.shift()
+    session.events.push(event(observer, 'pty-output', 'bounded PTY output from real TUI', `${Buffer.byteLength(text)} bytes`, 'pass', text))
+    emit()
+  }
   const lines = createInterface({ input: child.stdout })
   lines.on('line', line => {
     const parsed = parsePtyBridgeLine(line)
@@ -2666,14 +2678,11 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
       return
     }
     if (typeof parsed.data === 'string') {
-      const text = decodePtyBridgeLine(line) ?? ''
-      appendTranscript(text)
-      if (session.events.length >= MAX_PTY_EVENTS) session.events.shift()
-      session.events.push(event(observer, 'pty-output', 'bounded PTY output from real TUI', `${Buffer.byteLength(text)} bytes`, 'pass', text))
-      emit()
+      recordOutput(decodePtyBridgeLine(line, decoder))
       return
     }
     if (typeof parsed.exitStatus === 'number') {
+      recordOutput(decoder.end())
       session.exitStatus = parsed.exitStatus
       session.events.push(event(observer, 'pty-exit', 'real TUI PTY child exit status', `status ${parsed.exitStatus}`,
         parsed.exitStatus === 0 || session.intentionalStop === true ? 'pass' : 'fail'))
@@ -2682,6 +2691,7 @@ function startPtySession({ python3, bridgePath, entry, cwd, env, observer = 'dsh
     }
     emit()
   })
+  lines.once('close', () => recordOutput(decoder.end()))
   session.write = text => {
     if (session.child.exitCode !== null || session.child.stdin.destroyed || session.child.stdin.writableEnded) return false
     try {

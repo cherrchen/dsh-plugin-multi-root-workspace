@@ -25,6 +25,8 @@ import {
   TUI_VERSION,
   classifyTuiTranscript,
   decodePtyBridgeLine,
+  renderTerminalScreen,
+  startPtySession,
   inspectTuiTarball,
   parsePtyBridgeLine,
   preflight as tuiPreflight,
@@ -583,6 +585,51 @@ describe('TUI certification driver', () => {
     const wrongAudit = audit()
     wrongAudit.verified[0]!.attestationBundles[0]!.bundle.dsseEnvelope.payload = Buffer.from(JSON.stringify(wrongCommit)).toString('base64')
     expect(verifyTuiProvenance(wrongAudit).ok).toBe(false)
+  })
+
+  it('keeps UTF-8 intact at every PTY bridge split and across cursor redraws', async () => {
+    const { StringDecoder } = await import('node:string_decoder')
+    const example = '\x1b[?1049h\x1b[32;7H❯\x1b[34;4H正在启动…\x1b[34;4H\x1b[K就緒 🐋\x1b[32;7H❯'
+    const bytes = Buffer.from(example)
+    const packet = (chunk: Buffer) => JSON.stringify({ data: chunk.toString('base64') })
+    const screen = renderTerminalScreen(example)
+    expect(screen).toContain('❯')
+    expect(screen).toContain('就緒 🐋')
+    for (let at = 1; at < bytes.length; at++) {
+      const decoder = new StringDecoder('utf8')
+      const a = decodePtyBridgeLine(packet(bytes.subarray(0, at)), decoder)
+      const b = decodePtyBridgeLine(packet(bytes.subarray(at)), decoder)
+      const text = String(a) + String(b) + decoder.end()
+      expect(text).toBe(example)
+      expect(renderTerminalScreen(text)).toBe(screen)
+    }
+    const one = new StringDecoder('utf8')
+    const two = new StringDecoder('utf8')
+    const prompt = Buffer.from('❯')
+    expect(decodePtyBridgeLine(packet(prompt.subarray(0, 1)), one)).toBe('')
+    expect(decodePtyBridgeLine(packet(Buffer.from('日本語')), two)).toBe('日本語')
+    expect(two.end()).toBe('')
+    expect(one.end()).toBe('�')
+  })
+
+  it('decodes one byte per PTY event and flushes an unfinished character only once on exit and close', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'tui-event-test-'))
+    roots.push(cwd)
+    const bridgePath = join(cwd, 'fixture.cjs')
+    const display = '\x1b[?1049h\x1b[32;7H❯\x1b[34;4H日本語 🐋'
+    const packets = Array.from(Buffer.from(display), byte => ({ data: Buffer.from([byte]).toString('base64') }))
+    packets.push({ data: Buffer.from([0xe2]).toString('base64') })
+    const lines = [...packets, { exitStatus: 0 }].map(row => JSON.stringify(row)).join('\n') + '\n'
+    writeFileSync(bridgePath, 'process.stdout.write(' + JSON.stringify(lines) + ')')
+    const session = startPtySession({ python3: process.execPath, cwd, bridgePath, entry: bridgePath, env: process.env })
+    try {
+      expect(await session.waitFor((item: { exited: boolean }) => item.exited, 5000)).toBe(true)
+      expect(session.exitStatus).toBe(0)
+      expect(session.transcript).toBe(display + '�')
+      expect(session.screen()).toContain('❯')
+      expect(session.screen()).toContain('日本語 🐋�')
+      expect(session.events.at(-1)?.kind).toBe('pty-exit')
+    } finally { await session.stop(500) }
   })
 
   it('parses PTY bridge lines, strips ANSI and classifies real TUI output', () => {

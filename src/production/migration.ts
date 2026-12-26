@@ -79,25 +79,34 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
     let submitted: Result<Receipt>
     try { submitted = await api.submit(plan, approved.value, request, budget) }
     catch { submitted = fail('outcome-unknown', 'installer submission interrupted') }
-    if (submitted.ok) pendingPlan = undefined
-    else if (submitted.error.code === 'outcome-unknown') {
-      if (current()) {
-        try {
-          const receipt = await api.receipt(origin, request, cleanupBudget())
-          if (receipt.ok && receipt.value) {
-            pendingPlan = undefined
-            return { ok: true, value: receipt.value }
-          }
-        } catch { /* Preserve uncertainty and the original request for recovery. */ }
-      }
-      return fail('outcome-unknown', 'check the original installer receipt before retrying', { correlation: request })
+    if (!submitted.ok && !['outcome-unknown', 'authority-unavailable', 'timeout', 'cancelled'].includes(submitted.error.code)) {
+      return submitted
     }
-    return submitted
+    // A transport failure can arrive after the seal. Never submit twice, or
+    // infer success from the current migration stage without this plan's receipt.
+    if (submitted.ok) pendingPlan = undefined
+    try {
+      if (current() && host.connected && !startup.retired && startup.host === host) {
+        const receipt = await api.receipt(origin, request, cleanupBudget())
+        if (receipt.ok && receipt.value) {
+          pendingPlan = undefined
+          const saved = receipt.value
+          if (saved.request === request && saved.digest === digest &&
+            saved.rev === String(BigInt(proposed.value.version.rev) + 1n) &&
+            (!submitted.ok || (submitted.value.id === saved.id && submitted.value.request === request &&
+              submitted.value.rev === saved.rev && submitted.value.digest === digest)) &&
+            current() && host.connected && !startup.retired && startup.host === host) {
+            return { ok: true, value: saved }
+          }
+        }
+      }
+    } catch { /* Preserve uncertainty and the original request for recovery. */ }
+    return fail('outcome-unknown', 'check the original installer receipt before retrying', { correlation: request })
   } catch {
     return fail('authority-unavailable', 'migration confirmation interrupted')
   } finally {
     clearInterval(monitor)
-    release()
+    try { release() } catch { /* Always release the pending slot. */ }
     done.abort()
     try {
       if (pendingPlan && current()) {

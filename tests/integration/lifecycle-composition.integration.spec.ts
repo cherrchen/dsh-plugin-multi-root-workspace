@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -98,6 +98,24 @@ async function bindHost(host: LifecycleAuthorityHost): Promise<string> {
   must(await host.bindOrigin())
   return version
 }
+
+it('rejects direct Native activation without inherited proof before touching providers or storage', async () => {
+  const world = await mountDshNativeWorld(primary)
+  worlds.push(world)
+  const { openNative, nativeBinding } = await import('../../src/production/native.ts')
+  const { installedAuthority } = await import('../../src/production/installed-authority.ts')
+  const fs = world.fs as typeof world.ctx.fs
+  const sandbox = world.sandbox as typeof world.ctx.sandbox
+  const original = { write: fs.writeText, confine: sandbox.confine }
+  const legacy = join(base, 'unselected')
+  await expect(openNative(world.ctx, legacy)).rejects.toThrow('private-launch-required')
+  expect(() => nativeBinding(world.ctx, '0.2.2-rc.5')).toThrow('invalid-composition')
+  expect(installedAuthority(world.ctx)).toBeUndefined()
+  expect(fs.writeText).toBe(original.write)
+  expect(sandbox.confine).toBe(original.confine)
+  expect(existsSync(legacy)).toBe(false)
+  expect(existsSync(authorityPaths().root)).toBe(false)
+})
 
 describe('S6-4 real composition across two live Hosts', () => {
   it('keeps independent enforcement bindings across two live Hosts sharing one profile', async () => {

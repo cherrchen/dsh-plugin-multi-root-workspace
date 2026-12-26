@@ -349,7 +349,9 @@ describe('legacy JSON migration on real SQLite', () => {
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
 
-  it.each(['normal', 'lost reply', 'lost receipt'])('holds the original writer lock across Registry activation, migration approval and shutdown (%s)', async variant => {
+  it.each([
+    'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply',
+  ])('holds the original writer lock across Registry activation, migration approval and shutdown (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
     const endpointDirectory = join(base, 'ipc')
@@ -433,20 +435,33 @@ describe('legacy JSON migration on real SQLite', () => {
       const submit = api.submit.bind(api)
       const attempts = vi.spyOn(api, 'submit').mockImplementation(async (...args) => {
         const result = await submit(...args)
+        if (result.ok && variant === 'timeout after commit') return fail('timeout', 'reply timed out')
+        if (result.ok && variant === 'wrong reply') return ok({ ...result.value, id: 'mismatched' as Id })
         if (variant !== 'normal' && result.ok) throw new Error('reply lost after commit')
         return result
       })
       const bound = managedSessionOrigin(active.ctx, take(resolveRootLiveSession(active.ctx, origin)))
-      const unavailable = variant === 'lost receipt'
-        ? vi.spyOn(api, 'receipt').mockRejectedValueOnce(new Error('receipt interrupted')) : undefined
+      const lookup = api.receipt.bind(api)
+      const observed = vi.spyOn(api, 'receipt').mockImplementationOnce(async (...args) => {
+        if (variant === 'lost receipt') throw new Error('receipt interrupted')
+        const found = await lookup(...args)
+        if (!found.ok || !found.value) return found
+        if (variant === 'wrong request') return ok({ ...found.value, request: 'unrelated' as Id })
+        if (variant === 'wrong digest') return ok({ ...found.value, digest: sha256('unrelated') })
+        if (variant === 'wrong revision') return ok({ ...found.value, rev: '2' as typeof found.value.rev })
+        return found
+      })
       const result = await confirmInstalledMigration(active.ctx, 'installer', b)
-      unavailable?.mockRestore()
+      const uncertain = variant === 'lost receipt' || variant.startsWith('wrong')
+      const lookups = observed.mock.calls.length
+      observed.mockRestore()
       expect(attempts).toHaveBeenCalledTimes(1)
-      if (variant === 'lost receipt') {
+      if (uncertain) {
         expect(result).toMatchObject({ ok: false, error: { code: 'outcome-unknown', correlation: attempts.mock.calls[0]![2] } })
       }
       const receipt = result.ok ? result.value : take(await api.receipt(bound, result.error.correlation!, b))!
-      if (variant !== 'lost receipt') expect(result.ok).toBe(true)
+      if (!uncertain) expect(result.ok).toBe(true)
+      expect(lookups).toBe(1)
       attempts.mockRestore()
       expect(new Set(plans).size).toBe(4)
       expect(take(await api.receipt(bound, receipt.request, b))).toEqual(receipt)

@@ -42,13 +42,31 @@ type ChannelResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly error: unknown }
 
+type ChangeNotice = { readonly state: 'committed' | 'unknown'; readonly request: string }
+
+/** Only local management mutations can supply this private receipt correlation. */
+function changeNotice(endpoint: PanelEndpoint, code: string, error: unknown): ChangeNotice | undefined {
+  if (endpoint !== 'add' && endpoint !== 'remove' && endpoint !== 'setAccess') return
+  if (!error || typeof error !== 'object' || !Object.hasOwn(error, 'details') || !('details' in error)) return
+  const details = error.details
+  if (!details || typeof details !== 'object' || Array.isArray(details) ||
+    !Object.hasOwn(details, 'correlation') || !('correlation' in details)) return
+  const request = details.correlation
+  if (typeof request !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(request)) return
+  const keys = Object.keys(details).sort().join(',')
+  if (code === 'outcome-unknown' && keys === 'correlation') return { state: 'unknown', request }
+  if (code === 'storage-unavailable' && keys === 'committed,correlation' && 'committed' in details && details.committed === true) {
+    return { state: 'committed', request }
+  }
+}
+
 /** A failure the panel renders from its `code`. */
 export class PanelError extends Error {
   /**
    * @param code - stable code from the root vocabulary, or a transport code.
    * @param message - the host's fallback text.
    */
-  constructor(readonly code: string, message: string, readonly ssh?: SshFailureDetails) {
+  constructor(readonly code: string, message: string, readonly ssh?: SshFailureDetails, readonly change?: ChangeNotice) {
     super(message)
     this.name = 'PanelError'
   }
@@ -139,7 +157,7 @@ export function createPanelClient(connection: ConnectionHandle): PanelClient {
         const failure = parseErrorView(result.error)
         throw failure === undefined
           ? new PanelError('unavailable', 'the host answered with an unreadable failure')
-          : new PanelError(failure.code, failure.message, failure.ssh)
+          : new PanelError(failure.code, failure.message, failure.ssh, changeNotice(endpoint, failure.code, result.error))
       }
       return expectShape(endpoint, result.value)
     },

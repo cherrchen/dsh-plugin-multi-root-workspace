@@ -870,13 +870,24 @@ async function nativeRequest(
     if (!submitted.ok) return reject(submitted.error.code, submitted.error.correlation)
     committed = submitted.value.request
   }
-  try {
+  const invalidated = () => {
+    if (signal.aborted) return 'cancelled'
     const current = rootOriginOf(ctx, sessionId)
-    if (current.ok && current.value.hostRun === ref.value.hostRun && current.value.epoch === ref.value.epoch && !signal.aborted) {
-      const value = await rootsViewOf(ctx, undefined, initial.value.key.primarySpelling, { endpoint: 'list', sessionId }, signal)
-      if (!signal.aborted && controller.host.precheck().ok) return { ok: true, value }
+    if (!current.ok || current.value.hostRun !== ref.value.hostRun || current.value.epoch !== ref.value.epoch) {
+      return 'session-not-found'
     }
-    if (!committed) return reject(signal.aborted ? 'cancelled' : 'session-not-found')
+    if (!startup || startup.retired || installedAuthority(ctx) !== startup ||
+      startup.management !== controller || !controller.host.precheck().ok) return 'authority-unavailable'
+    return undefined
+  }
+  try {
+    let refusal = invalidated()
+    if (!refusal) {
+      const value = await rootsViewOf(ctx, undefined, initial.value.key.primarySpelling, { endpoint: 'list', sessionId }, signal)
+      refusal = invalidated()
+      if (!refusal) return { ok: true, value }
+    }
+    if (!committed) return reject(refusal)
   } catch (error) {
     if (!committed) throw error
   }
@@ -940,10 +951,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
   const unavailable = managed ? undefined : registry?.unavailable
   const primaryName = await primaryNameOf(ctx, primaryRoot, request)
   const session = ctx.get('sessions')?.get(request.sessionId as SessionId)
-  const effectiveCwd = session === undefined ? undefined : effectiveDirectory(ctx, session)
-  // Session origin and policy are host-derived; the request carries neither.
   if (session === undefined) throw new RootValidationError('session-not-found', 'the panel session closed during the request')
-  const policy = ctx.sandboxPolicy.resolve({ session })
   const scope = ctx.get('multiRootScope')
   const worktreeInfo = await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
   if (origin?.ok) {
@@ -955,6 +963,9 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
     }
     statuses.push(...managementStatuses(result.value))
   }
+  // Read both Host-derived values after the final asynchronous projection.
+  const effectiveCwd = effectiveDirectory(ctx, session)
+  const policy = ctx.sandboxPolicy.resolve({ session })
   const nativeWrite = managed?.management?.canOfferWrite(request.sessionId) === true
   return {
     primaryRoot: canonicalRoot(primaryRoot),
