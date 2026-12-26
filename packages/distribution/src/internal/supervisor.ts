@@ -92,14 +92,31 @@ export async function serveManagedChild(
 ): Promise<void> {
   if (received || !process.send || !process.connected) throw new Error('private-launch-required')
   received = true
-  const wire = await new Promise<Launch & { catalogBytes?: string }>((resolve, reject) => {
-    const lost = () => reject(new Error('launcher-disconnected'))
-    process.once('disconnect', lost)
-    process.once('message', (message: Launch & { catalogBytes?: string }) => {
+  const wire = await new Promise<(Launch & { catalogBytes?: string }) | undefined>(resolve => {
+    const clear = () => {
+      clearTimeout(timer)
       process.off('disconnect', lost)
+      process.off('message', receive)
+    }
+    const lost = () => {
+      clear()
+      resolve(undefined)
+    }
+    const receive = (message: Launch & { catalogBytes?: string }) => {
+      clear()
       resolve(message)
-    })
+    }
+    const timer = setTimeout(() => {
+      lost()
+      if (process.connected) process.disconnect()
+    }, 15_000)
+    process.once('disconnect', lost)
+    process.once('message', receive)
   })
+  if (!wire) {
+    process.exitCode = 1
+    return
+  }
   const { catalogBytes, ...launch } = wire
   const run = launch.profile.run
   const report = (phase: Receipt['phase'], follower = false) => new Promise<void>((resolve, reject) => {
@@ -431,6 +448,19 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     let serving = false
     let failed = false
     let cleaned = false
+    let abortTimer: NodeJS.Timeout | undefined
+    const abortHandoff = () => {
+      if (!sessions.has(run) || abortTimer) return
+      failed = stopping = true
+      ready.resolve(false)
+      // A timeout can only report failure. Keep the starting row and the
+      // process handle until the child's exit or close event.
+      abortTimer = setTimeout(() => exited.resolve(false), 15_000)
+      if (!active && !approved) {
+        try { if (child.kill()) return } catch { /* Close IPC below. */ }
+      }
+      try { if (child.connected) child.disconnect() } catch { /* No clean receipt. */ }
+    }
     const session: Session = {
       run, ready: ready.promise, exited: exited.promise,
       stop() {
@@ -542,7 +572,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       if (message.phase === 'failed') failed = true
     })
     child.on('error', () => { failed = true; ready.resolve(false) })
-    child.once('close', (code, signal) => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (!sessions.has(run)) return
+      clearTimeout(abortTimer)
       let clean = !failed && cleaned && code === 0 && signal === null
       try {
         if (clean && address?.journalDigest) {
@@ -557,19 +589,21 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       sessions.delete(run)
       ready.resolve(false)
       exited.resolve(clean)
-    })
+    }
+    // Disconnecting IPC before the child opens its receive loop can omit
+    // close. Only a failed handoff may finish on exit without a drained IPC.
+    child.once('exit', (code, signal) => { if (abortTimer) finish(code, signal) })
+    child.once('close', finish)
     if (child.pid) {
       try {
         const saved = db.prepare(`UPDATE runs SET pid=? WHERE run=? AND owner=? AND host=?
           AND installation=? AND phase='starting' AND pid IS NULL`).run(child.pid, run, owner, host, snapshot)
         if (saved.changes !== 1) throw new Error('activation-state-lost')
-        child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes })
+        child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes }, error => {
+          if (error) abortHandoff()
+        })
       } catch {
-        // No launch was handed off. A stop message would be interpreted as
-        // the initial launch. Keep the handle tracked through its close event.
-        failed = stopping = true
-        ready.resolve(false)
-        child.kill()
+        abortHandoff()
       }
     }
     return session

@@ -7,13 +7,13 @@ import { installerDirectory, observeInstallationMedium } from '../../src/product
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { classifyInstallationContinuity, evaluateRollbackCompatibility } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import { DatabaseSync } from 'node:sqlite'
 import { authorityStorePaths, createManagedHost, planProfileInstallation, provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -38,6 +38,11 @@ import {
 import { asHash, asId, asU64 } from '../support/application-memory.ts'
 import { NODE_CHILD_WARNING_ARGS, NODE_SOURCE_ARGS, SOURCE_LOADER_PATH } from '../support/node-ts.ts'
 import { startLifecycleAuthority, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
+
+vi.mock('node:child_process', async importOriginal => {
+  const original = await importOriginal<typeof import('node:child_process')>()
+  return { ...original, fork: vi.fn(original.fork) }
+})
 
 const hosts: LifecycleAuthorityHost[] = []
 const cleanups: Array<() => void> = []
@@ -266,8 +271,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -417,7 +422,34 @@ describe('S6-4 real activation and migration', () => {
           db.exec(`CREATE TRIGGER refuse_pid BEFORE UPDATE OF pid ON runs BEGIN SELECT RAISE(${action}); END`)
         } finally { db.close() }
       }
-      const child = supervisor.start()
+      const handoff = variant.startsWith('handoff-')
+      const child = await (async () => {
+        if (!handoff) return supervisor.start()
+        const original = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+        const send = vi.fn()
+        const kill = vi.fn()
+        vi.mocked(fork).mockImplementationOnce((entry, args, options) => {
+          const process = original.fork(entry, args, options)
+          const terminate = process.kill.bind(process)
+          process.send = send.mockImplementation((...params: unknown[]) => {
+            const callback = params.at(-1)
+            if (typeof callback !== 'function') throw new Error('missing IPC callback')
+            queueMicrotask(() => callback(new Error('launch delivery failed')))
+            return false
+          })
+          process.kill = kill.mockImplementation(() => {
+            if (variant === 'handoff-kill') return false
+            if (variant === 'handoff-throw') throw new Error('kill failed')
+            return terminate()
+          })
+          return process
+        })
+        const failed = supervisor.start()
+        expect(await failed.ready).toBe(false)
+        expect(send).toHaveBeenCalledTimes(1)
+        expect(kill).toHaveBeenCalledTimes(1)
+        return failed
+      })()
       if (cold && variant === 'shared-owner-first') {
         const concurrent = await openInstalledSupervisor(cold)
         try { expect(() => concurrent.start()).toThrow('activation-in-progress') }
@@ -432,12 +464,12 @@ describe('S6-4 real activation and migration', () => {
           }
         } finally { db.close() }
       }
-      if (cold && variant.startsWith('pid-')) {
+      if (cold && (variant.startsWith('pid-') || handoff)) {
         expect(await child.ready).toBe(false)
         expect(await child.exited).toBe(false)
         const db = new DatabaseSync(activationPath, { readOnly: true })
         try {
-          expect(db.prepare('SELECT phase, pid FROM runs WHERE run=?').get(child.run)).toEqual({ phase: 'uncertain', pid: null })
+          expect(db.prepare('SELECT phase, pid FROM runs WHERE run=?').get(child.run)).toEqual({ phase: 'uncertain', pid: handoff ? expect.any(Number) : null })
         } finally { db.close() }
         expect(observe().run).toBeUndefined()
         expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
