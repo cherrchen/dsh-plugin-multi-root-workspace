@@ -21,7 +21,7 @@ import {
   closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { createReadStream } from 'node:fs'
-import { homedir, tmpdir, release, arch } from 'node:os'
+import { homedir, tmpdir, release, arch, type as osType } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { captureCommand } from '../dsh-runtime.mjs'
@@ -2741,7 +2741,7 @@ function environmentFor(context) {
   return {
     platform: process.platform,
     arch: arch(),
-    osBuild: release(),
+    osBuild: osType() + ' ' + release(),
     node: process.versions.node,
     abi: process.versions.modules,
     host: HOST,

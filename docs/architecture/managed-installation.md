@@ -19,7 +19,7 @@ date: 2026-12-26
 
 受信安装检查可同时固定已核验的[能力目录](distribution-certification.md)原件和对应模式认证上下文的 SHA-256，以及安装器实测的包名、版本、DSH、适配器、Provider 和运行摘要。监督器只从独立读取端接收生成器原件。父子进程核对目录、平台、Host、制品和必需能力，父进程在接受 Ready 前再次比对安装与原件。同一受管安装的不同 Host 共享包、能力目录原件和 Authority 地址，各自固定程序与认证上下文。安装器负责核验封存报告和回归审批。可选的 Enhanced 上下文须与 Native 共用同一份目录原件、包、版本、Host、DSH、制品与 Core，分别核对模式、认证行和各自 Provider 摘要。只提供 Native 证据不证明 Enhanced。
 
-[私有交接](../../packages/distribution/src/internal/launch-evidence.ts)只向受管组合根传递一次性票据，绑定 Profile、HostRun、Host、模式、安装、制品、配置和连接。实载 DSH 不匹配时在打开介质前拒绝。受管工具必须使用该绑定内的操作要求和能力目录。缺少所选模式的真实 Provider 组合或工具调度时不启用能力，不能从测试确认、外部目录或客户端标记恢复 Ready。
+[私有交接](../../packages/distribution/src/internal/launch-evidence.ts)只向受管组合根传递一次性票据，绑定 Profile、HostRun、Host、模式、安装、制品、配置和连接。Desktop 和 TUI 驱动与受管启动按同一格式记录操作系统类型、空格及内核发行号，核验时不改写已有认证记录。实载 DSH 不匹配时在打开介质前拒绝。受管工具必须使用该绑定内的操作要求和能力目录。缺少所选模式的真实 Provider 组合或工具调度时不启用能力，不能从测试确认、外部目录或客户端标记恢复 Ready。
 
 ## 数据流与生命周期
 

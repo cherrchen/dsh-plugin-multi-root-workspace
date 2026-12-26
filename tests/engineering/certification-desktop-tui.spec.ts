@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, release, type as osType } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -437,6 +437,7 @@ describe('Desktop certification driver', () => {
       runtime: { ok: false, reasons: ['missing desktop app'] },
     })
     expect(result.status).toBe('blocked')
+    expect(result.environment.osBuild).toBe(osType() + ' ' + release())
     expect(result.checks.every(check => check.result !== 'pass')).toBe(true)
   })
 })
@@ -683,6 +684,7 @@ describe('TUI certification driver', () => {
       runtime: { ok: false, reasons: ['missing TUI tarball'] },
     })
     expect(result.status).toBe('blocked')
+    expect(result.environment.osBuild).toBe(osType() + ' ' + release())
     expect(result.sourceMapping).toBe('SOURCE_MAPPING_UNVERIFIED')
     expect(result.checks.every(check => check.result !== 'pass')).toBe(true)
   })
