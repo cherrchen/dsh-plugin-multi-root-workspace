@@ -128,7 +128,7 @@
   "icon": "./public/multi-root-mark.svg",
   "scripts": {
     "acceptance:check": "node scripts/check-acceptance.mjs",
-    "acceptance:test": "node --test tests/check-acceptance.test.mjs tests/acceptance-evidence.test.mjs tests/acceptance-matrix.test.mjs tests/entry-migration.test.mjs",
+    "acceptance:test": "node --test tests/check-acceptance.test.mjs tests/acceptance-evidence.test.mjs tests/acceptance-matrix.test.mjs tests/entry-migration.test.mjs tests/stage6-trace.test.mjs",
     "acceptance:evidence": "node scripts/check-acceptance-evidence.mjs",
     "acceptance:migration": "node scripts/check-entry-migration.mjs",
     "acceptance:matrix": "node scripts/check-acceptance-matrix.mjs",

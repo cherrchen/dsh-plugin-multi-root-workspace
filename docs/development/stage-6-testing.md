@@ -29,6 +29,14 @@ date: 2026-12-22
 
 正式候选复核按[独立运行证据](../reference/stage-6-engineering-foundation.md#独立运行证据)核对逐组合清单、同次 CI 和独立身份。旧尝试、已撤销记录与失败分支仍须保留。复核附件由外部保管，另行固定摘要。
 
+### 运行前核对组合与测试位置
+
+先按[逐例选择表](../../scripts/stage6-trace/product.json)和冻结登记核对适用范围。[追踪模块](../../scripts/lib/stage6-trace.mjs)的 `stage6ProductTrace()` 分别返回设计展开、断言、义务、伴随原件要求和 `scope`。独立复核人核对原始前提和七轴选择，以 `JSON.stringify(scope)` 的 UTF-8 字节保存清单，不追加换行，另行保管摘要。执行方用 `assertStage6Scope(scope)` 比对原件。两包分别取证，无直接 CT 的用例保留空目标。检查清单一致性不能代替逐例的真实观察和独立复核。
+
+`stage6ReferenceTrace()` 按[观察索引](../../scripts/stage6-trace/observations.json)定位新增入口、共享断言、运行义务、原生观察与已定位的历史测试。`assertStage6Declaration(observation)` 可重验声明、条件和选定的断言。检查源代码的结果只用于定位，`partial` 仍需补齐观察，`context-only` 仅提供相邻行为的线索。修改相关测试后运行 `pnpm acceptance:test`。若定位失效，须复查实际行为及平台条件，保留原关联和差异依据。
+
+历史来源核对需要完整 Git 历史。`stage6SourceTrace()` 从原签认树读取入口对象，逐项核对冻结关联和[非测试来源](../../scripts/stage6-trace/sources.json)的当前锚点。保留原路径、对象、断言和当前来源摘要。来源引用不能证明产品行为已执行。
+
 运行 `node scripts/check-stage6-product.mjs` 输出逐例、逐断言、义务关联与全量设计展开。缺少正式身份或独立复核时以非零退出。可传入独立复核 JSON 路径及从独立可信渠道取得的 SHA-256，字段以[核对脚本](../../scripts/check-stage6-product.mjs)的 `readReview`、`verifyScope` 与 `verifyCombinations` 为准。复核方负责逐组合适用性、原始观察、拒绝副作用、同提交 CI 和四域报告的真实性。不得使用执行者自行生成的摘要充当授权。脚本只做对账，维护者另行签认。
 
 Stage 6 组合裁决要求显式 PASS。必需、可选及排除组合均复用登记的轴、目标与版本校验。冻结矩阵已排除的目标须以 excluded 和原 exclusionCode 对应目标及版本，不可转作运行记录。同一目标及轴下，按已校验的验证类别、运行变体和制品摘要区分双包观察，不得重复同一组合或与可选、排除裁决重叠。逐断言输出运行编号、观察摘要、结果与重试覆盖状态。用例失败只标记实际失败的断言，其他断言必须经过完整复核才能通过。执行者和复核者字段不得带首尾空白。生产图从 registry 入口追踪，其他独立入口不能补足缺失模块。Web HOST-001 校验 HTTP 200、server-response 与请求编号对应，再核对错误与响应数据。

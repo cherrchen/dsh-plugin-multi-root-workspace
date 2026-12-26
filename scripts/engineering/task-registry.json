@@ -169,7 +169,7 @@
       "command": "acceptance:test",
       "class": "docs",
       "level": "lightweight",
-      "entry": "node --test tests/check-acceptance.test.mjs tests/acceptance-evidence.test.mjs tests/acceptance-matrix.test.mjs tests/entry-migration.test.mjs",
+      "entry": "node --test tests/check-acceptance.test.mjs tests/acceptance-evidence.test.mjs tests/acceptance-matrix.test.mjs tests/entry-migration.test.mjs tests/stage6-trace.test.mjs",
       "dependsOn": [
         "acceptance:check"
       ],

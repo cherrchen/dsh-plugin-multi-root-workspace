@@ -1,0 +1,676 @@
+/**
+ * Planning projection only. The frozen registry owns all case text, stages,
+ * axes and assertions. The reviewed choices in stage6-trace/product.json
+ * select actual observations before collection. Never read an evidence run,
+ * infer coverage, sign an inventory or rewrite a historical record here.
+ */
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { join, posix } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { CERTIFICATION_ARTIFACTS } from '../../packages/distribution/src/internal/certification.ts'
+import { loadRegistry, REPO_ROOT } from '../check-acceptance.mjs'
+import { MAX_EVIDENCE_BYTES, sha256 } from './acceptance-evidence.mjs'
+import { HISTORICAL_COMMIT } from './acceptance-migration.mjs'
+import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
+import { frozenAcceptanceDigest } from './certification-profile.mjs'
+
+const baseline = 'dsh-0.2.2-rc.5'
+const tui = 'tui-0.20.2'
+const governance = 'ACC-GOV-008'
+const limited = 'ACC-HOST-012'
+const desktopBasis = 'no-official-linux-desktop-artifact'
+const windows2025 = new Set(['ACC-PLAT-004', 'ACC-PLAT-012', 'ACC-PLAT-017'])
+const legacyReview = new Set(['ACC-REVIEW-008', 'ACC-REVIEW-010'])
+const nativeOnly = new Set(['ACC-CORE-062', 'ACC-EXEC-041', 'ACC-LIFE-004'])
+const refs = ['deltas', 'invariants', 'requirements', 'obligations', 'x_items']
+const profiles = {
+  owner: ['authority-runtime', 'in-process-authority'],
+  ipc: ['authority-runtime', 'ipc-process-boundary'],
+  identity: ['authority-runtime', 'filesystem-backend'],
+  file: ['execution-runtime', 'filesystem-backend'],
+  guard: ['execution-runtime', 'plugin-host-seams'],
+  process: ['execution-runtime', 'host-platform-adapter'],
+  host: ['host-runtime', 'plugin-host-seams'],
+  adapter: ['host-runtime', 'host-platform-adapter'],
+  artifact: ['artifact-runtime', 'build-distribution'],
+}
+const media = { web: 'dsh', desktop: 'dsh-electron', tui: 'tui-npm', cli: 'dsh' }
+
+// A backend labels an actual witness. Multiple values represent independent
+// observations; e.g. a Linux bwrap run never counts as Landlock evidence.
+const backendGroups = {
+  peer: ['unix-socket', 'named-pipe'],
+  storage: ['sqlite-wal', 'flock', 'windows-acl'],
+  leasePeer: ['flock', 'unix-socket', 'named-pipe'],
+  walLease: ['sqlite-wal', 'flock'],
+  leaseJob: ['flock', 'windows-job'],
+  linuxDialect: ['bwrap', 'landlock'],
+  linuxStore: ['flock', 'unix-socket', 'sqlite-wal'],
+  windowsRunner: ['windows-acl', 'windows-job'],
+  windowsStore: ['windows-acl', 'sqlite-wal'],
+  windowsSsh: ['openssh', 'wsl-bridge'],
+  kernel: ['seatbelt', 'bwrap', 'landlock', 'windows-acl'],
+  process: ['seatbelt', 'bwrap', 'landlock', 'windows-acl', 'windows-job'],
+  background: ['seatbelt', 'bwrap', 'windows-job'],
+  remote: ['openssh', 'ssh-sftp'],
+}
+
+function check(valid, message) {
+  if (!valid) throw new Error('stage-6 trace: ' + message)
+}
+
+function read(root, relative, digest) {
+  const body = readFileSync(join(root, relative))
+  if (digest) check(sha256(body) === digest, 'input drift ' + relative)
+  return JSON.parse(body)
+}
+
+// The profile digest covers model, certification, stage-6 and five case
+// shards. Obligations, profiles and migration are separate checkpoint inputs.
+function registry(root) {
+  check(frozenAcceptanceDigest(root).digest === 'fc1561ebfed3eb8ec34ed65042c5dc970fa0d5231452788deda0b6b385b0a614', 'frozen registry drift')
+  const { profiles: certification } = read(root, 'scripts/acceptance/certification-profiles.json',
+    'd3c989bfb8610b86fa1b8e9bcb1e38edb742cdf612155d4c42f160521521996d')
+  read(root, 'scripts/acceptance/obligations.json', 'dd271398e4b5a230b02a8205f4c531658b2df0c4094c62830163cd4764499f13')
+  const stage = read(root, 'scripts/acceptance/stage-6.json')
+  const context = loadRegistry(root)
+  const matrix = readSupportVersions(root)
+  const { errors, expansions, summary } = expandMatrix({ ...context, root, stage, matrix })
+  check(errors.length === 0 && expansions.length === 6150, 'design matrix drift ' + errors.join(', '))
+  check(certification.full.expectedTargets === 19 && certification.full.expectedSlots === 559 &&
+    certification[baseline].expectedTargets === 11 && certification[baseline].expectedSlots === 215, 'profile drift')
+  return { ...context, stage, expansions, summary, matrix, certificationProfiles: certification }
+}
+
+function choices(root, due) {
+  const rows = read(root, 'scripts/stage6-trace/product.json')
+  const byId = new Map()
+  for (const row of rows) {
+    check(!byId.has(row.caseId) && due.has(row.caseId) && row.caseId !== governance, 'unexpected choice ' + row.caseId)
+    check(Object.hasOwn(profiles, row.profile) && typeof row.observe === 'string' && row.observe.trim() &&
+      Array.isArray(row.hosts) && row.hosts.length && new Set(row.hosts).size === row.hosts.length, 'invalid choice ' + row.caseId)
+    byId.set(row.caseId, row)
+  }
+  check(byId.size === due.size - 1, 'missing product choice')
+  return byId
+}
+
+function versionOf(row) {
+  return row.version.startsWith('tui-') ? row.version : 'dsh-' + row.version
+}
+
+// ADR-0064 §5 and the Stage 6 plan §分支与验收边界 fix the refactor
+// baseline. Explicit case pins still apply. REVIEW-008/010 require loading
+// both frozen reviewer generations; retain the legacy compile pin too.
+function inScope(item, row) {
+  const version = versionOf(row)
+  return version === baseline || version === tui || item.applicability.versions?.includes(version) ||
+    (legacyReview.has(item.id) && version === 'dsh-0.2.1-rc.5')
+}
+
+function designIndex(inputs) {
+  const byId = new Map(inputs.cases.map(item => [item.id, item]))
+  return inputs.expansions.map(row => {
+    const item = byId.get(row.caseId)
+    const stage = item.verification.implementation_stage
+    const selection = stage !== 'stage-6' ? stage : item.id === governance ? 'governance'
+      : inScope(item, row) ? 'stage-6' : 'later-compatibility'
+    return { caseId: item.id, targetId: row.targetId, version: versionOf(row), selection,
+      capabilities: row.capabilities, backendCapabilities: row.backendCapabilities, status: 'NOT_RUN' }
+  })
+}
+
+function routes(item, rule, inputs) {
+  const targets = inputs.certification.targets
+  if (item.targets?.length) {
+    const selected = targets.filter(target => item.targets.includes(target.id))
+    const hosts = rule.hosts
+    check(hosts.every(host => selected.some(row => row.host === host) || host === 'all'), item.id + ' host outside CT')
+    return selected.map(target => ({ ...target, selected: hosts.includes('all') || hosts.includes(target.host) }))
+  }
+  const { platforms, hosts, modes } = item.applicability
+  check(!hosts || isDeepStrictEqual([...hosts].sort(), [...rule.hosts].sort()), item.id + ' missing declared Host')
+  return rule.hosts.flatMap(host => platforms.map(platform => {
+    // No CT: use the platform's real backend vocabulary without borrowing
+    // any CT identity. A TUI witness records the DSH backend version on
+    // this axis and the exact TUI package in its companion receipt.
+    const actual = targets.find(target => target.host === host && target.platform === platform &&
+      target.dshVersion === (host === 'tui' ? tui : baseline))
+    check(actual, item.id + ' unknown host/platform')
+    return { id: null, host, platform, artifact: media[host], backends: actual.backends,
+      modes: modes ?? actual.modes, selected: true }
+  }))
+}
+
+function axesOf(target, version, mode, backend, architecture) {
+  return {
+    modes: [mode], hosts: [target.host], platforms: [target.platform], versions: [version],
+    artifacts: [target.artifact], backends: [backend], architectures: [architecture],
+  }
+}
+
+function placement(item, target, mode, version, rule) {
+  if (!target.selected) {
+    check(item.evidence.scope === 'per-platform', item.id + ' unselected Host without platform scope')
+    return { kind: 'optional', basis: item.id + ' per-platform；平台层由 ' + rule.hosts.join('+') + ' 实测，不推断本 Host' }
+  }
+  if (target.host === 'desktop' && target.platform === 'linux' && version === baseline) {
+    if (item.id === 'ACC-HOST-002' || item.id === 'ACC-HOST-014') {
+      return { kind: 'excluded', basis: desktopBasis }
+    }
+    // These no-CT shared cases do not prescribe a Linux Desktop launch.
+    // Keep Web on Linux and independently observe Desktop on its two OSes.
+    check(target.id === null && item.evidence.scope === 'shared-logic', item.id + ' unexpected desktop obligation')
+    return { kind: 'optional', basis: item.id + ' 共享入口，Linux 实测 Web，另验 Darwin 和 Windows Desktop' }
+  }
+  if (nativeOnly.has(item.id) && mode !== 'native') {
+    return { kind: 'optional', basis: item.id + ' 前置明确指定 Native，另一模式不替代' }
+  }
+  if (!target.id && target.host === 'cli' && version === baseline && mode !== 'native') {
+    return { kind: 'optional', basis: item.id + ' rc.5 CLI 仅声明 Native，Enhanced 由 Web 独立实测' }
+  }
+  return { kind: 'mandatory', basis: item.id + ' ' + rule.observe }
+}
+
+function combinations(item, rule, design, inputs) {
+  if (item.id === governance) return [{
+    kind: 'mandatory', basis: 'RDR-02 GOV-008 unit/shared-logic', targetId: null,
+    axes: {}, verificationClass: 'shared-logic', variant: 'governance',
+  }]
+  if (item.id === limited) return [{
+    kind: 'excluded', basis: desktopBasis, targetId: 'CT-desktop-linux-rc5', axes: item.applicability,
+  }]
+  const [verificationClass, architecture] = profiles[rule.profile]
+  const result = []
+  for (const target of routes(item, rule, inputs)) {
+    const targetId = target.id
+    const modes = target.modes.filter(mode => !item.applicability.modes || item.applicability.modes.includes(mode))
+    const exception = item.applicability.exclusions?.find(entry => entry.target === targetId)
+    if (exception) {
+      // The target's actual control pipe identifies the excluded Windows
+      // context. No SSH backend is present, inferred or marked as observed.
+      for (const mode of modes) result.push({
+        kind: 'excluded', basis: exception.reason, targetId,
+        axes: axesOf(target, target.dshVersion, mode, 'named-pipe', architecture), exclusionCode: exception.code,
+      })
+      continue
+    }
+    const versions = design.filter(row => row.selection === 'stage-6' && row.targetId === targetId)
+    const backends = (backendGroups[rule.backend] ?? [rule.backend]).filter(backend =>
+      target.backends.includes(backend) && (!item.applicability.backends || item.applicability.backends.includes(backend)))
+    check(modes.length && versions.length && backends.length, item.id + ' empty ' + target.host + '/' + target.platform)
+    for (const { version } of versions) {
+      for (const mode of modes) {
+        const choice = placement(item, target, mode, version, rule)
+        for (const backend of backends) {
+          const slot = { ...choice, targetId, axes: axesOf(target, version, mode, backend, architecture) }
+          if (choice.kind !== 'mandatory') result.push(slot)
+          else for (const variant of CERTIFICATION_ARTIFACTS) result.push({ ...slot, verificationClass, variant })
+        }
+      }
+    }
+  }
+  check(result.some(row => row.kind === 'mandatory'), item.id + ' no execution')
+  check(new Set(result.map(row => JSON.stringify([row.targetId, row.axes, row.variant]))).size === result.length, item.id + ' duplicate')
+  return result
+}
+
+function receiptNotes(item, slots) {
+  const notes = []
+  if (slots.some(slot => slot.basis === desktopBasis)) {
+    notes.push({ status: 'NOT_RUN', targetId: 'CT-desktop-linux-rc5', basis: desktopBasis,
+      requires: '独立核实 Linux rc.5 无官方 Desktop 包；记录后续兼容责任人与官方制品可用后的重验动作' })
+  }
+  if (windows2025.has(item.id)) {
+    notes.push({ runner: 'windows-2025', requires: '维护者允许替代 Windows 11；绑定同次 CI 作业、标签、实际系统版本与 CPU' })
+  }
+  if (slots.some(slot => slot.kind === 'mandatory' && slot.axes.hosts?.[0] === 'tui')) {
+    notes.push({ hostVersion: tui, dshVersion: baseline, requires: '独立标识 TUI npm 包、实际入口与后端 DSH' })
+  }
+  if (['ACC-HOST-020', 'ACC-HOST-021'].includes(item.id)) {
+    notes.push({ companion: 'desktop', requires: '独立 Desktop 八语言人工原件，不把 Web 或 TUI 的实际轴改作 Desktop' })
+  }
+  if (['ACC-OPS-001', 'ACC-OPS-010'].includes(item.id)) {
+    notes.push({ companion: 'dsh-0.1.7-rc.2', requires: '单录具体旧版拒绝对照，不将不支持的版本伪列为 OPS 支持轴' })
+  }
+  if (item.id === 'ACC-REVIEW-010') {
+    notes.push({ companion: 'dsh-0.2.1-rc.1', requires: '按冻结代际分区单录未列入联合合同的相邻版拒绝，不外推支持' })
+  }
+  return notes
+}
+
+function assertionsFor(item) {
+  return item.verification.assertions.map((assertion, index) => ({
+    caseId: item.id, index, stage: item.verification.implementation_stage,
+    source: 'scripts/acceptance/cases/' + item.__shardFile, assertion,
+    contracts: item.contracts, preconditions: item.verification.preconditions,
+    scope: item.evidence.scope, level: item.evidence.level,
+    requires: item.evidence.requirements, notes: item.evidence.notes ?? [],
+    refs: refs.flatMap(key => item[key] ?? []), status: 'NOT_RUN',
+  }))
+}
+
+/** The scope alone is the E inventory. Other projections preserve the full
+ * design and independent duties. None is a review, observation or decision. */
+export function stage6ProductTrace(root = REPO_ROOT) {
+  const inputs = registry(root)
+  const design = designIndex(inputs)
+  const due = inputs.cases.filter(item => item.verification.implementation_stage === 'stage-6')
+  const rules = choices(root, new Set(due.map(item => item.id)))
+  const scope = { schema: 1, cases: {} }
+  const receipts = {}
+  for (const item of due) {
+    const slots = combinations(item, rules.get(item.id), design.filter(row => row.caseId === item.id), inputs)
+    scope.cases[item.id] = { level: item.evidence.level, combinations: slots }
+    receipts[item.id] = receiptNotes(item, slots)
+  }
+  const assertions = inputs.cases.flatMap(assertionsFor)
+  const obligations = inputs.obligations.obligations.map(obligation => ({
+    ...obligation,
+    cases: inputs.cases.filter(item => refs.some(key => item[key]?.includes(obligation.id)))
+      .map(item => ({ caseId: item.id, stage: item.verification.implementation_stage })),
+  }))
+  check(due.length === 246 && assertions.filter(row => row.stage === 'stage-6').length === 917, 'due partition')
+  check(obligations.length === 228 && obligations.every(entry => entry.cases.length), 'obligation linkage')
+  check(Buffer.byteLength(JSON.stringify(scope)) < MAX_EVIDENCE_BYTES, 'oversized scope')
+  return { scope, design, receipts, assertions, obligations, exclusions: inputs.summary.targetExclusions,
+    profiles: inputs.certificationProfiles }
+}
+
+/** Compare the complete independently held file, before reading results. */
+export function assertStage6Scope(candidate, root = REPO_ROOT) {
+  const { scope } = stage6ProductTrace(root)
+  check(isDeepStrictEqual(scope, candidate), 'product inventory differs from reviewed inputs')
+}
+
+// Require actual test calls. In particular, text in a comment, helper name
+// or unrelated sibling test cannot stand in for a reviewed assertion. A
+// conditional suite or alias is part of the evidence boundary as well.
+function traceDeclarations(root, path) {
+  const ts = createRequire(import.meta.url)('typescript')
+  const source = readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n')
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+  if (file.parseDiagnostics.length) throw new Error('syntax error ' + path)
+  const aliases = new Map([['it', 'it'], ['test', 'test'], ['describe', 'describe']])
+  const text = node => node.getText(file)
+  const line = node => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1
+  const rows = []
+  function declare(node) {
+    if (ts.isIdentifier(node)) return aliases.get(node.text)
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression
+      if (['skipIf', 'runIf', 'each'].includes(method.name.text)) {
+        const parent = declare(method.expression)
+        if (parent) return parent + '.' + method.name.text + '(' + node.arguments.map(text).join(',') + ')'
+      }
+    }
+    if (ts.isPropertyAccessExpression(node) && ['skip', 'only', 'concurrent', 'sequential'].includes(node.name.text)) {
+      const parent = declare(node.expression)
+      if (parent) return parent + '.' + node.name.text
+    }
+  }
+  function visit(node, guards) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const alias = declare(node.initializer)
+      if (alias) aliases.set(node.name.text, alias)
+    }
+    if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+      const descriptor = declare(node.expression)
+      if (descriptor?.startsWith('describe')) {
+        if (descriptor !== 'describe') guards = [...guards, descriptor]
+      } else if (descriptor && ts.isStringLiteralLike(node.arguments[0])) {
+        const conditions = descriptor.includes('.') ? [...guards, descriptor] : [...guards]
+        const assertions = []
+        function inspect(child) {
+          if (ts.isCallExpression(child)) {
+            const call = text(child.expression)
+            if (/^(?:expect|assert)(?:[.(]|$)/u.test(call) || ['expectFailure', 'expectOk', 'expectDenied'].includes(call)) {
+              assertions.push({ line: line(child), hash: sha256(text(child)) })
+              return
+            }
+            if (call.endsWith('.skip')) conditions.push(call + '()')
+          }
+          ts.forEachChild(child, inspect)
+        }
+        for (const arg of node.arguments.slice(1)) inspect(arg)
+        rows.push({ title: node.arguments[0].text, line: line(node), conditions, assertions,
+          digest: sha256(JSON.stringify([conditions, text(node)])) })
+      }
+    }
+    ts.forEachChild(node, child => visit(child, guards))
+  }
+  visit(file, [])
+  return rows
+}
+
+function caseAssertion(cases, id, index) {
+  const item = cases.get(id)
+  const actual = item?.verification.assertions[index]
+  check(Number.isInteger(index) && actual, 'missing assertion ' + id + '#' + index)
+  return { caseId: id, index, stage: item.verification.implementation_stage,
+    assertionSha256: sha256(JSON.stringify(actual)), status: 'NOT_RUN' }
+}
+
+function assertionRef(cases, row) {
+  const ref = caseAssertion(cases, row.caseId, row.ordinal - 1)
+  check(ref.assertionSha256 === (row.assertionSha256 ?? row.sha256), 'ordinal drift ' + row.caseId)
+  return ref
+}
+
+function witnessKey(path, title) {
+  return path + '\0' + title
+}
+
+// Pin the reviewed checks separately from the digest of the entire live
+// declaration. New adjacent checks can be added without relabelling a test.
+// Delegated cases without an inline assertion pin the exact invocation.
+export function assertStage6Declaration(observation, root = REPO_ROOT) {
+  const { testFile, title, declarationSha256, conditions, proof } = observation
+  check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
+  const matches = traceDeclarations(root, testFile).filter(entry => entry.title === title)
+  check(matches.length === 1 && matches[0].digest === declarationSha256 &&
+    isDeepStrictEqual(matches[0].conditions, conditions) && Array.isArray(proof) &&
+    (proof.length > 0 || !matches[0].assertions.length) && proof.every(claim =>
+      matches[0].assertions.some(current => isDeepStrictEqual(current, claim))), 'declaration drift ' + testFile)
+}
+
+function observations(root, table, cases, declarations, observed) {
+  for (const [testFile, rows] of Object.entries(table)) {
+    check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
+    if (!declarations.has(testFile)) declarations.set(testFile, traceDeclarations(root, testFile))
+    for (const row of rows) {
+      const id = witnessKey(testFile, row.title)
+      const label = testFile + ' ' + row.title
+      const matches = declarations.get(testFile).filter(entry => entry.title === row.title)
+      check(matches.length === 1 && !observed.has(id), 'missing or duplicate test ' + label)
+      const [current] = matches
+      check(isDeepStrictEqual(row.conditions ?? [], current.conditions), 'test condition changed ' + label)
+      const proof = []
+      if (row.delegation) {
+        check(!row.checks && current.digest === row.delegation, 'delegated check changed ' + label)
+      } else {
+        check(row.checks?.length && new Set(row.checks).size === row.checks.length, 'missing reviewed checks ' + label)
+        for (const hash of row.checks) {
+          const found = current.assertions.find(assertion => assertion.hash === hash)
+          check(found, 'reviewed assertion changed ' + label)
+          proof.push(found)
+        }
+      }
+      const focus = Object.entries(row.focus).flatMap(([caseId, indices]) =>
+        indices.map(index => caseAssertion(cases, caseId, index)))
+      check(row.seen?.trim() && focus.length > 0, 'missing behavior review ' + label)
+      observed.set(id, {
+        testFile, title: row.title, line: current.line, conditions: current.conditions,
+        declarationSha256: current.digest, proof, behavior: row.seen, focus,
+        contextOnly: row.contextOnly === true, status: 'NOT_RUN',
+      })
+    }
+  }
+}
+
+// The six feature entries use search terms in the frozen migration, not
+// export names. Keep the original term and point to the actual interface.
+// In particular, remote.git has no corresponding feature entry at all.
+const featureAnchors = {
+  'files.ts': {
+    FILES: 'createFilesFeature', search: 'FilesFeature.search', preview: 'FilesFeature.openPreview',
+    list: 'FilesFeature.list', read: 'FilesFeature.read', stat: 'FilesFeature.stat', watch: 'FilesFeature.watch',
+    tree: 'FilesFeature.treeState', identity: 'fileNodeIdentity', browser: 'FilesFeature.openTarget',
+  },
+  'context.ts': {
+    instructions: 'createInstructionMessage', skills: 'createSkillsFeature', lsp: 'createLspRouter',
+    topology: 'buildTopologyContribution', provenance: 'KnownRootProvenance',
+    isolation: 'ContextSessionSelector', context: 'createContextFeature',
+  },
+  'worktrees.ts': {
+    worktrees: 'createWorktreesFeature', discovery: 'WorktreeInventoryPort.discover', sidecar: 'WorktreeSidecarStore',
+    cleanup: 'WorktreeFeature.cleanup', ownership: 'WorktreeCleanupIdentity', prompt: 'WorktreeFeature.prompt',
+    git: 'WorktreeInventoryPort',
+  },
+  'review.ts': {
+    review: 'createAutoReviewFeature', context: 'buildReviewContext', fingerprint: 'assertReviewContextCurrent',
+    release: 'isAutoReviewRelease', settings: 'normalizeAutoReviewSettings', loader: 'ReviewLoaderPort',
+    close: 'AutoReviewFeature.close',
+  },
+  'ops.ts': {
+    ops: 'createOpsCompatibilityFeature', settings: 'OpsFeature.updateSettings', guard: 'OpsFeature.guardBeforeBody',
+    token: 'OpsFeature.checkToken', activity: 'OpsFeature.observeActivity', close: 'OpsFeature.close',
+    compatibility: 'opsCompatibilityRelease',
+  },
+  'remote.ts': {
+    remote: 'createRemoteFeature', manifest: 'parseRemoteManifest', hostkey: 'RemoteFeature.scanHostKeys',
+    copy: 'RemoteFeature.remoteCopy', bash: 'RemoteFeature.remoteBash', transport: 'RemoteTransportPort',
+    windows: 'createWindowsInitiatorManager', git: null,
+  },
+}
+
+function symbolLines(root, path, symbols) {
+  const ts = createRequire(import.meta.url)('typescript')
+  const declared = new Map()
+  const seen = new Set()
+  function scan(modulePath) {
+    if (seen.has(modulePath)) return
+    seen.add(modulePath)
+    const source = readFileSync(join(root, modulePath), 'utf8')
+    const file = ts.createSourceFile(modulePath, source, ts.ScriptTarget.Latest, true)
+    function record(node, prefix = '') {
+      if (node && ts.isIdentifier(node)) {
+        declared.set(prefix + node.text, { path: modulePath, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1 })
+      }
+    }
+    for (const node of file.statements) {
+      if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const entry of node.exportClause.elements) record(entry.name)
+      } else if (ts.isExportDeclaration(node) && !node.exportClause && node.moduleSpecifier?.text?.startsWith('./')) {
+        const relative = node.moduleSpecifier.text
+        check(!relative.includes('..'), 'unexpected re-export ' + modulePath)
+        scan(posix.join(posix.dirname(modulePath), relative))
+      } else if (node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) {
+        if (ts.isVariableStatement(node)) {
+          for (const entry of node.declarationList.declarations) record(entry.name)
+        } else {
+          record(node.name)
+          const type = ts.isTypeAliasDeclaration(node) ? node.type : node
+          const shape = ts.isTypeReferenceNode(type) && type.typeName.getText(file) === 'Readonly'
+            ? type.typeArguments[0] : type
+          for (const member of shape.members ?? []) {
+            if (ts.isMethodSignature(member)) record(member.name, node.name.text + '.')
+          }
+        }
+      }
+    }
+  }
+  scan(path)
+  const aliases = path.startsWith('packages/features/src/') ? featureAnchors[posix.basename(path)] : undefined
+  if (aliases) check(isDeepStrictEqual(Object.keys(aliases), symbols), 'feature labels drift ' + path)
+  return symbols.map(label => {
+    const name = aliases ? aliases[label] : label
+    if (name === null) return { label, name, relation: 'no-export', reason: '远端入口没有独立 Git 导出，Git 清点归本地 Worktree。' }
+    check(declared.has(name), 'missing export ' + path + ' ' + name)
+    return { label, name, relation: aliases ? 'feature-anchor' : 'export', ...declared.get(name) }
+  })
+}
+
+function historicalInputs(root) {
+  const { cases, stage } = registry(root)
+  const migration = read(root, 'scripts/acceptance/entry-migration.json',
+    '3472a97f9a5e1812ed2a4bd7e303a227437ad0b9863c48db3838b4e4b6a3dbef')
+  check(migration.historicalCommit === HISTORICAL_COMMIT, 'wrong signed tree')
+  const byId = new Map(cases.map(item => [item.id, item]))
+  return { root, byId, migration, stages: stage.stagePlan.stages, declarations: new Map(), observed: new Map() }
+}
+
+function relation(observation, original) {
+  const adjacent = observation.contextOnly || !observation.focus.some(ref =>
+    ref.caseId === original.caseId && ref.index === original.index)
+  return adjacent ? 'context-only' : 'partial'
+}
+
+// The two platform changes in e4a9bbe5 and the split recorded by 24cfec3b
+// require different observations. The old Windows-unsupported assertion is
+// not an alias for a foreign-platform rejection or for native Windows.
+const revisions = {
+  'RT-SQLITE-01': {
+    previous: 'rejects incompatible compatibility vectors and platform capability gaps',
+    replacement: [
+      'rejects incompatible compatibility vectors and foreign platforms',
+      'refuses loose modes and symlinked database directories',
+    ],
+    boundary: 'Windows 对照 Linux，其他系统对照 Windows，异平台应缺能力。目录模式与链接仅在 POSIX 测。Windows DACL、自动 sidecar 和重开另取 RT-CREATE-01。',
+  },
+  'RT-IPC-02': {
+    previous: 'reports host restriction and fails closed on Windows or mismatched platforms',
+    replacement: ['reports host restriction and fails closed on foreign platforms'],
+    boundary: '逐个异平台拒绝监听和连接。Windows 本机另验命名管道双向认证。POSIX 受限子进程条件跳过不计实测。',
+  },
+}
+
+// Only the three exact skipped mappings from the earlier run. Other
+// associations of PLAT-017 with feature tests are not WSL observations.
+const skipped = {
+  'ACC-CORE-052': ['src/roots.ts', 'Linux 真 ext4 与 DSH_EXT4_ACCEPTANCE。重挂与重复 UUID 另需 DSH_DUPLICATE_EXT4。'],
+  'ACC-CORE-053': ['src/roots.ts', 'Windows NTFS 实卷、完整对象标识与 USN，另验 junction 和大小写旧拼写。'],
+  'ACC-PLAT-017': ['src/remote/initiator/wsl-deployment.ts', 'windows-2025 的实际 WSL 发行版枚举与缺失拒绝，不替代 B/C 切换及实机 SSH。'],
+}
+
+function priorSkip(row) {
+  if (skipped[row.caseId]?.[0] !== row.sourcePath) return {}
+  return {
+    historicalLimitation: {
+      report: 'docs/reports/2026-12-25-stage-6-remediation.md',
+      run: '2026-12-25T11-55-28-363Z-30964',
+      result: 'SKIPPED',
+      outstanding: skipped[row.caseId][1],
+    },
+  }
+}
+
+function traceReferences(input) {
+  const { root, byId, migration, stages, declarations, observed } = input
+  observations(root, read(root, 'scripts/stage6-trace/observations.json',
+    '4372275b5237556d5d77ee6209fa2e3396472fbbb28353b1d435906dbc7a9938'), byId, declarations, observed)
+  const seen = new Set()
+  function locate(path, title) {
+    const key = witnessKey(path, title)
+    const row = observed.get(key)
+    check(row, 'unreviewed reference ' + path + ' ' + title)
+    seen.add(key)
+    return row
+  }
+  const additions = migration.additions.map(item => ({
+    ...item,
+    exports: symbolLines(root, item.targetEntry, item.targetSymbols),
+    tests: item.targetTestNames.map(title => locate(item.targetTestPath, title)),
+    // Each association must still be checked against the original case.
+    responsibilities: item.caseIds.map(id => ({
+      caseId: id, stage: byId.get(id).verification.implementation_stage,
+      indices: byId.get(id).verification.assertions.map((_, index) => index), status: 'NOT_RUN',
+    })),
+  }))
+  const shared = []
+  const runtime = []
+  const native = []
+  for (const [stage, plan] of Object.entries(stages)) {
+    for (const row of plan.dueAssertions ?? []) {
+      const entry = additions.find(candidate => candidate.targetEntry === row.entry)
+      check(entry?.caseIds.includes(row.caseId) && entry.targetTestNames.includes(row.testName), 'shared entry drift ' + row.caseId)
+      const observation = locate(entry.targetTestPath, row.testName)
+      const original = assertionRef(byId, row)
+      shared.push({ stage, ...row, original, observation, relation: relation(observation, original) })
+    }
+    for (const row of plan.runtimeObligations ?? []) {
+      const revision = revisions[row.id]
+      if (revision) check(revision.replacement.every(name => row.testNames.includes(name)), 'lost split ' + row.id)
+      runtime.push({ stage, ...row, references: row.testNames.map(title => locate(row.testFile, title)),
+        ...(revision ? { revision: structuredClone(revision) } : {}) })
+    }
+    for (const row of plan.nativeObservations ?? []) {
+      check(runtime.some(entry => entry.id === row.obligation && entry.stage === stage), 'unknown native obligation ' + row.obligation)
+      const observation = locate(row.testFile, row.title)
+      const original = assertionRef(byId, row.relatedAssertion)
+      native.push({ stage, ...row, original, observation, relation: relation(observation, original) })
+    }
+  }
+  const resolved = migration.mappings.filter(row => row.testNameStatus === 'resolved').map(row => ({
+    ...row, ...priorSkip(row), observation: locate(row.targetTestPath, row.targetTestName),
+  }))
+  check(seen.size === observed.size && observed.size === 475, 'unused or missing reviewed behavior')
+  check(additions.length === 29 && shared.length === 137 && native.length === 43 && resolved.length === 330 &&
+    runtime.length === 33 && runtime.reduce((total, row) => total + row.references.length, 0) === 251, 'trace partition')
+  return { additions, shared, runtime, native, resolved }
+}
+
+/** Static links only. A source-level relation never changes a run status.
+ * Retain each association even when multiple stages cite one declaration. */
+export function stage6ReferenceTrace(root = REPO_ROOT) {
+  return traceReferences(historicalInputs(root))
+}
+
+// Preserve the exact historical blob or directory, including directory
+// references whose registered spelling ends in '/'. Look up the whole tree
+// once. The current checkout is never substituted for the signed origin.
+function historicalRows({ root, migration, byId }) {
+  const listing = execFileSync('git', ['-C', root, 'ls-tree', '-r', '-t', '-z', HISTORICAL_COMMIT],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  const entries = new Map()
+  for (const record of listing.split('\0')) {
+    if (!record) continue
+    const tab = record.indexOf('\t')
+    const [, type, object] = record.slice(0, tab).split(' ')
+    entries.set(record.slice(tab + 1), { commit: HISTORICAL_COMMIT, type, object })
+  }
+  const keys = new Set()
+  const rows = migration.mappings.map((row, index) => {
+    const key = witnessKey(row.caseId, row.sourcePath)
+    const origin = entries.get(row.sourcePath.replace(/\/$/u, ''))
+    check(origin && !keys.has(key), 'missing historical object or duplicate association ' + row.sourcePath)
+    keys.add(key)
+    const item = byId.get(row.caseId)
+    const responsibility = item.verification.assertions.map((_, ordinal) => caseAssertion(byId, item.id, ordinal))
+    return { ...row, index, origin, responsibility, statusNow: 'NOT_RUN' }
+  })
+  check(rows.length === 1218 && new Set(rows.map(row => row.sourcePath)).size === 291 &&
+    rows.filter(row => row.status === 'retained').length === 674 &&
+    rows.filter(row => row.status === 'migrated').length === 544, 'history denominator')
+  return rows
+}
+
+function nonTestReferences(root, rows) {
+  const sources = read(root, 'scripts/stage6-trace/sources.json',
+    'f32dea345e621257bc9063cc4e3e7df2b7df7b83828a4ed3a13e29ecc4fee513')
+  const sites = new Map()
+  const sourceOnly = rows.filter(row => row.testNameStatus === 'not-applicable')
+  for (const [path, source] of Object.entries(sources)) {
+    const required = sourceOnly.filter(row => row.targetEntry === path)
+    check(required.length && isDeepStrictEqual(new Set(Object.keys(source.focus)), new Set(required.map(row => row.caseId))),
+      'source associations drift ' + path)
+    const content = readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n')
+    const lines = content.split('\n')
+    const anchor = source.field ? JSON.stringify(source.field) + ':' : source.anchor
+    const positions = []
+    if (source.field) check(Object.hasOwn(JSON.parse(content), source.field), 'missing registered field ' + path)
+    for (const [index, line] of lines.entries()) {
+      if (source.field ? line.startsWith('  ' + anchor) : line.trim().startsWith(anchor)) positions.push(index + 1)
+    }
+    check(anchor && source.seen.trim() && positions.length === 1, 'missing or ambiguous source anchor ' + path)
+    sites.set(path, { path, anchor, line: positions[0], sourceSha256: sha256(content), behavior: source.seen })
+  }
+  check(sites.size === 50 && sourceOnly.length === 114, 'source denominator')
+  return sourceOnly.map(row => {
+    const site = sites.get(row.targetEntry)
+    check(site && row.targetTestPath === null && row.targetTestName === null, 'source is not a test ' + row.sourcePath)
+    const focus = sources[site.path].focus[row.caseId].map(index => row.responsibility[index])
+    check(focus.every(Boolean), 'invalid source assertion ' + site.path)
+    return { ...row, site, focus, relationNow: focus.length ? 'source-reference' : 'context-only' }
+  })
+}
+
+/** A non-test reference may identify a rule, a configuration, or a port.
+ * It cannot supply a missing test result or discharge a case. */
+export function stage6SourceTrace(root = REPO_ROOT) {
+  const input = historicalInputs(root)
+  const origins = historicalRows(input)
+  return { origins, sourceOnly: nonTestReferences(root, origins) }
+}

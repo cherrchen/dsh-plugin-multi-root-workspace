@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { loadRegistry, REPO_ROOT } from '../scripts/check-acceptance.mjs'
+import { decisionAxesValidator, MAX_EVIDENCE_BYTES, sha256 } from '../scripts/lib/acceptance-evidence.mjs'
+import { assertStage6Declaration, assertStage6Scope, stage6ProductTrace, stage6ReferenceTrace, stage6SourceTrace } from '../scripts/lib/stage6-trace.mjs'
+
+const { scope, design, receipts, assertions, obligations, exclusions, profiles } = stage6ProductTrace()
+const { cases } = loadRegistry()
+const due = cases.filter(item => item.verification.implementation_stage === 'stage-6')
+const slots = id => scope.cases['ACC-' + id].combinations
+const mandatory = row => row.kind === 'mandatory'
+const variants = ['@dsh-electron/dsh-plugin-multi-root-workspace', 'dsh-plugin-multi-root-workspace']
+const rc5 = 'dsh-0.2.2-rc.5'
+const alpha = 'dsh-0.2.3-alpha.4'
+const count = (rows, key) => Object.fromEntries(Object.entries(Object.groupBy(rows, key)).map(([k, v]) => [k, v.length]))
+
+test('T keeps all design, assertion and obligation partitions independent of the E execution inventory', () => {
+  assert.deepEqual(Object.keys(scope.cases), due.map(row => row.id))
+  assert.equal(due.length, 246)
+  assert.equal(due.filter(item => !item.targets?.length).length, 207)
+  assert.deepEqual(count(assertions, row => row.stage), { '5f': 26, 'stage-6': 917, ci: 66, release: 21 })
+  assert.deepEqual(count(obligations, row => row.kind), { delta: 21, inv: 77, eng: 6, req: 86, vor: 25, x: 13 })
+  for (const item of cases) {
+    const linked = assertions.filter(row => row.caseId === item.id)
+    assert.deepEqual(linked.map(row => row.assertion), item.verification.assertions)
+    for (const [i, row] of linked.entries()) {
+      assert.equal(row.index, i)
+      assert.equal(row.status, 'NOT_RUN')
+      assert.deepEqual(row.preconditions, item.verification.preconditions)
+      assert.deepEqual(row.notes, item.evidence.notes ?? [])
+      assert.deepEqual(row.requires, item.evidence.requirements)
+      if (row.assertion.kind === 'deny') assert.ok(row.assertion.effect)
+      for (const ref of row.refs) {
+        const link = obligations.find(entry => entry.id === ref)
+        assert.ok(link.cases.some(c => c.caseId === row.caseId && c.stage === row.stage), row.caseId + ' ' + ref)
+      }
+    }
+  }
+  for (const id of ['VOR-13', 'VOR-19']) {
+    const links = obligations.find(entry => entry.id === id).cases
+    assert.deepEqual(new Set(links.map(row => row.stage)), new Set(['ci', 'release']))
+  }
+  for (const [index, id] of ['LIFE-011', 'LIFE-012', 'LIFE-013', 'LIFE-014'].entries()) {
+    assert.ok(due.find(row => row.id === 'ACC-' + id).title.includes('LC-' + (index + 1)))
+    assert.ok(slots(id).some(mandatory))
+  }
+  assert.deepEqual([profiles.full.expectedTargets, profiles.full.expectedSlots], [19, 559])
+  assert.deepEqual([profiles[rc5].expectedTargets, profiles[rc5].expectedSlots], [11, 215])
+  assert.equal(design.length, 6150)
+  assert.ok(design.every(row => row.status === 'NOT_RUN'))
+  assert.equal(design.filter(row => row.selection === 'later-compatibility').length, 4646)
+  assert.equal(new Set(design.map(row => JSON.stringify([row.caseId, row.targetId, row.version]))).size, design.length)
+})
+
+test('T preserves seven exact axes, declared CTs, no-CT nulls and two independent package names per mandatory product slot', () => {
+  const valid = decisionAxesValidator(REPO_ROOT)
+  const all = Object.values(scope.cases).flatMap(entry => entry.combinations)
+  assert.deepEqual(count(all, row => row.kind), { mandatory: 3189, optional: 160, excluded: 9 })
+  assert.ok(Buffer.byteLength(JSON.stringify(scope)) < MAX_EVIDENCE_BYTES)
+  for (const item of due) {
+    const row = scope.cases[item.id]
+    assert.equal(row.level, item.evidence.level)
+    assert.deepEqual(new Set(row.combinations.map(slot => slot.targetId)), new Set(item.targets ?? [null]))
+    if (item.id === 'ACC-GOV-008' || item.id === 'ACC-HOST-012') continue
+    const grouped = new Map()
+    for (const slot of row.combinations) {
+      assert.ok(valid(item, slot), item.id + ' ' + JSON.stringify(slot))
+      assert.ok(slot.basis.trim())
+      const key = JSON.stringify([slot.targetId, slot.axes])
+      if (!grouped.has(key)) grouped.set(key, [])
+      grouped.get(key).push(slot)
+      if (slot.exclusionCode) assert.equal(item.id, 'ACC-PLAT-017')
+      if (!mandatory(slot)) {
+        assert.equal(Object.hasOwn(slot, 'variant'), false)
+        assert.equal(Object.hasOwn(slot, 'verificationClass'), false)
+      } else {
+        assert.notEqual(slot.verificationClass, 'shared-logic')
+        assert.ok(design.some(entry => entry.selection === 'stage-6' && entry.caseId === item.id &&
+          entry.targetId === slot.targetId && entry.version === slot.axes.versions[0]))
+      }
+    }
+    for (const group of grouped.values()) {
+      if (group.some(mandatory)) assert.deepEqual(group.map(slot => slot.variant), variants)
+      else assert.equal(group.length, 1)
+    }
+  }
+})
+
+test('T scopes governance and unavailable Linux Desktop exactly, preserving mixed-target observations', () => {
+  assert.deepEqual(slots('GOV-008'), [{
+    kind: 'mandatory', basis: 'RDR-02 GOV-008 unit/shared-logic', targetId: null, axes: {},
+    verificationClass: 'shared-logic', variant: 'governance',
+  }])
+  const desktop = cases.find(item => item.id === 'ACC-HOST-012')
+  assert.deepEqual(slots('HOST-012'), [{ kind: 'excluded', basis: 'no-official-linux-desktop-artifact',
+    targetId: 'CT-desktop-linux-rc5', axes: desktop.applicability }])
+  assert.equal(assertions.filter(row => row.caseId === desktop.id && row.status === 'NOT_RUN').length, 3)
+  for (const id of ['HOST-002', 'HOST-014']) {
+    const chosen = slots(id)
+    assert.deepEqual(new Set(chosen.filter(mandatory).map(row => row.axes.platforms[0])), new Set(['darwin', 'win32']))
+    assert.deepEqual(chosen.filter(row => row.kind === 'excluded'), ['native', 'enhanced'].map(mode => ({
+      kind: 'excluded', basis: 'no-official-linux-desktop-artifact', targetId: 'CT-desktop-linux-rc5',
+      axes: { modes: [mode], hosts: ['desktop'], platforms: ['linux'], versions: [rc5],
+        artifacts: ['dsh-electron'], backends: ['unix-socket'], architectures: ['host-platform-adapter'] },
+    })))
+    assert.equal(receipts['ACC-' + id][0].status, 'NOT_RUN')
+  }
+  for (const id of ['HOST-020', 'HOST-021']) {
+    assert.ok(receipts['ACC-' + id].some(row => row.companion === 'desktop'))
+    assert.ok(slots(id).every(row => row.axes.hosts[0] !== 'desktop'))
+  }
+  for (const id of ['PLAT-001', 'PLAT-002', 'PLAT-003', 'PLAT-008', 'PLAT-011']) {
+    assert.ok(slots(id).some(slot => slot.kind === 'optional' && slot.targetId === 'CT-desktop-linux-rc5'))
+    assert.ok(slots(id).some(slot => mandatory(slot) && slot.targetId === 'CT-web-linux-rc5'))
+    assert.ok(slots(id).every(slot => slot.kind !== 'excluded'))
+  }
+})
+
+test('T keeps exact pins, separate Windows B/C and OS observations without changing the certification profile', () => {
+  for (const id of ['HOST-019', 'HOST-025']) {
+    const rows = slots(id)
+    assert.equal(new Set(rows.map(row => row.targetId)).size, 4)
+    assert.ok(rows.every(row => mandatory(row) && row.verificationClass === 'host-runtime'))
+    assert.deepEqual(new Set(rows.map(row => row.axes.versions[0])), new Set(id === 'HOST-019' ? [rc5, alpha] : [alpha]))
+  }
+  for (const id of ['REVIEW-008', 'REVIEW-010']) {
+    assert.deepEqual(new Set(slots(id).map(row => row.axes.versions[0])), new Set(['dsh-0.2.1-rc.5', rc5]))
+  }
+  for (const id of ['OPS-001', 'OPS-010']) {
+    assert.ok(receipts['ACC-' + id].some(row => row.companion === 'dsh-0.1.7-rc.2'))
+  }
+  assert.deepEqual(Object.keys(receipts).filter(id => receipts[id].some(note => note.runner === 'windows-2025')),
+    ['ACC-PLAT-004', 'ACC-PLAT-012', 'ACC-PLAT-017'])
+  assert.equal(exclusions.length, 2)
+  for (const target of exclusions) {
+    const rows = slots('PLAT-017').filter(row => row.targetId === target.target)
+    assert.equal(rows.length, 2)
+    assert.ok(rows.every(row => row.kind === 'excluded' && row.exclusionCode === 'frozen-target-no-ssh-backend' &&
+      row.basis === target.reason && row.axes.versions[0] === target.versions[0]))
+  }
+  for (const id of ['PLAT-017', 'REMOTE-009', 'REMOTE-011', 'REMOTE-018', 'REMOTE-027']) {
+    const selected = slots(id).filter(mandatory)
+    assert.deepEqual(new Set(selected.map(slot => slot.axes.backends[0])), new Set(['openssh', 'wsl-bridge']))
+    assert.ok(selected.every(slot => slot.axes.platforms[0] === 'win32'))
+  }
+  for (const id of ['CORE-052', 'EXEC-051', 'PLAT-001', 'PLAT-003', 'PLAT-011']) {
+    assert.deepEqual(new Set(slots(id).filter(mandatory).map(row => row.axes.backends[0])), new Set(['bwrap', 'landlock']))
+  }
+  assert.ok(slots('CORE-052').every(row => row.basis.includes('ext4')))
+  assert.ok(slots('CORE-053').every(row => row.basis.includes('NTFS')))
+})
+
+test('T rejects tampering with the original inventory even when the target count stays unchanged', () => {
+  const canonical = JSON.stringify(scope)
+  assertStage6Scope(JSON.parse(canonical))
+  for (const change of [
+    rows => { rows['ACC-GOV-008'].level = 'integration' },
+    rows => { rows['ACC-CORE-052'].combinations[0].targetId = 'CT-web-linux-rc5' },
+    rows => { rows['ACC-HOST-012'].combinations[0].kind = 'mandatory' },
+    rows => { rows['ACC-HOST-014'].combinations.pop() },
+    rows => { rows['ACC-HOST-019'].combinations[1].variant = variants[0] },
+    rows => { rows['ACC-HOST-025'].combinations[0].axes.versions = [rc5] },
+    rows => { rows['ACC-PLAT-017'].combinations.find(row => row.exclusionCode).basis = 'absent' },
+    rows => { rows['ACC-EXEC-020'].combinations[0].kind = 'optional' },
+  ]) {
+    const changed = JSON.parse(canonical)
+    change(changed.cases)
+    assert.throws(() => assertStage6Scope(changed), /product inventory differs/u)
+  }
+  // Drift alarm only; E must still receive a digest from independent review.
+  assert.equal(sha256(canonical), 'e0bf74a1e33e0faefa665296a1cfeee5af840311e4aa4cf39b2ff3d0ebe13c64')
+})
+
+const { additions, shared, runtime, native, resolved } = stage6ReferenceTrace()
+
+test('T resolves original entry labels, assertion ordinals and actual checks, never upgrading adjacent behavior', () => {
+  assert.equal(additions.length, 29)
+  assert.equal(additions.flatMap(row => row.tests).length, 216)
+  assert.equal(additions.flatMap(row => row.responsibilities).length, 325)
+  assert.equal(additions.flatMap(row => row.exports).length, 146)
+  for (const row of additions) {
+    assert.deepEqual(row.exports.map(entry => entry.label), row.targetSymbols)
+    assert.deepEqual(row.tests.map(entry => entry.title), row.targetTestNames)
+    assert.deepEqual(row.responsibilities.map(entry => entry.caseId), row.caseIds)
+    for (const entry of row.exports) {
+      if (entry.name === null) {
+        assert.equal(entry.label, 'git')
+        assert.equal(row.targetEntry, 'packages/features/src/remote.ts')
+        assert.equal(entry.relation, 'no-export')
+      } else {
+        assert.ok(entry.path.startsWith('packages/'))
+        assert.ok(entry.line > 0)
+      }
+    }
+    for (const item of row.responsibilities) {
+      assert.equal(item.status, 'NOT_RUN')
+      assert.deepEqual(item.indices, assertions.filter(ref => ref.caseId === item.caseId).map(ref => ref.index))
+    }
+  }
+  assert.equal(shared.length, 137)
+  assert.equal(shared.filter(row => row.relation === 'context-only').length, 44)
+  assert.equal(native.length, 43)
+  assert.equal(native.filter(row => row.relation === 'context-only').length, 6)
+  for (const { original, observation, relation } of [...shared, ...native]) {
+    const item = assertions.find(row => row.caseId === original.caseId && row.index === original.index)
+    assert.equal(original.assertionSha256, sha256(JSON.stringify(item.assertion)))
+    assert.equal(original.status, 'NOT_RUN')
+    if (relation === 'partial') assert.ok(observation.focus.some(ref =>
+      ref.caseId === original.caseId && ref.index === original.index))
+  }
+  for (const [id, phrase] of [['WORKTREE-007', '稍后提醒'], ['OPS-002', 'Auto Review'], ['PLAT-017', '团队']]) {
+    const row = shared.find(entry => entry.caseId === 'ACC-' + id && entry.observation.behavior.includes(phrase))
+    assert.equal(row.relation, 'context-only')
+  }
+})
+
+test('T keeps 251 operational references distinct from native platform observations and the three prior skips', () => {
+  assert.equal(runtime.length, 33)
+  assert.equal(runtime.flatMap(row => row.references).length, 251)
+  assert.equal(resolved.length, 330)
+  const all = new Set([
+    ...runtime.flatMap(row => row.references), ...native.map(row => row.observation),
+    ...additions.flatMap(row => row.tests), ...resolved.map(row => row.observation),
+  ])
+  assert.equal(all.size, 475)
+  for (const row of all) {
+    assert.ok(row.focus.length && row.behavior && row.line > 0 && row.status === 'NOT_RUN')
+    assert.match(row.declarationSha256, /^[0-9a-f]{64}$/u)
+    for (const claim of row.proof) {
+      assert.ok(claim.line >= row.line)
+      assert.match(claim.hash, /^[0-9a-f]{64}$/u)
+    }
+  }
+  const prior = resolved.filter(row => row.historicalLimitation)
+  assert.deepEqual(prior.map(row => row.caseId).sort(), ['ACC-CORE-052', 'ACC-CORE-053', 'ACC-PLAT-017'])
+  for (const row of prior) {
+    assert.equal(row.historicalLimitation.result, 'SKIPPED')
+    assert.equal(row.observation.status, 'NOT_RUN')
+    assert.match(row.observation.conditions.join(), row.caseId === 'ACC-CORE-052' ? /DSH_EXT4_ACCEPTANCE/u : /win32/u)
+  }
+  assert.ok(native.some(row => row.obligation === 'RT-PHYS-01' &&
+    row.observation.conditions.join().includes('DSH_DUPLICATE_EXT4')))
+  const sqlite = runtime.find(row => row.id === 'RT-SQLITE-01')
+  const ipc = runtime.find(row => row.id === 'RT-IPC-02')
+  for (const [id, title, caseId, index] of [
+    ['RT-IPC-02', 'rejects a stale profile binding epoch with profile-mismatch', 'ACC-CORE-007', 3],
+    ['RT-SQLITE-02', 'cancels or times out budgeted recovery and mutation without writing', 'ACC-CORE-072', 2],
+  ]) {
+    const observation = runtime.find(row => row.id === id).references.find(row => row.title === title)
+    assert.equal(observation.contextOnly, true)
+    assert.ok(observation.focus.some(ref => ref.caseId === caseId && ref.index === index))
+  }
+  const critical = [...all].filter(row => row.focus.some(ref =>
+    ref.caseId === 'ACC-CORE-007' || ref.caseId === 'ACC-CORE-072'))
+  assert.equal(critical.length, 8)
+  const crossStore = critical.filter(row => row.focus.some(ref => ref.caseId === 'ACC-CORE-007'))
+  assert.equal(crossStore.length, 3)
+  assert.ok(crossStore.every(row => row.contextOnly))
+  const recovery = critical.filter(row => row.focus.some(ref => ref.caseId === 'ACC-CORE-072') && !row.contextOnly)
+  assert.equal(recovery.length, 3)
+  assert.equal(recovery.filter(row => row.focus.some(ref => ref.index === 0)).length, 2)
+  assert.ok(recovery.every(row => row.focus.every(ref => ref.index !== 2)))
+  assert.equal(sqlite.revision.replacement.length, 2)
+  assert.equal(ipc.revision.replacement.length, 1)
+  for (const row of [sqlite, ipc]) {
+    assert.ok(!row.testNames.includes(row.revision.previous))
+    assert.ok(row.revision.replacement.every(name => row.testNames.includes(name)))
+    assert.ok(row.references.some(ref => ref.title.includes('foreign platforms') && !ref.conditions.join().includes('win32')))
+  }
+  assert.match(sqlite.references.find(row => row.title === sqlite.revision.replacement[1]).conditions.join(), /skipIf.*win32/u)
+  assert.ok(ipc.references.some(row => row.conditions.includes('context.skip()')))
+  assert.ok(native.some(row => row.obligation === 'RT-IPC-02' && row.observation.behavior.includes('Windows pipe')))
+})
+
+test('T rejects a same-named declaration with a changed guard, assertion or callback', () => {
+  const observation = resolved.find(row => row.historicalLimitation).observation
+  assertStage6Declaration(observation)
+  assert.throws(() => assertStage6Declaration({ ...observation, conditions: [] }), /declaration drift/u)
+  assert.throws(() => assertStage6Declaration({ ...observation, declarationSha256: '0'.repeat(64) }), /declaration drift/u)
+  assert.throws(() => assertStage6Declaration({ ...observation, title: 'not the registered test' }), /declaration drift/u)
+  assert.throws(() => assertStage6Declaration({ ...observation, proof: [] }), /declaration drift/u)
+  const revised = structuredClone(observation)
+  revised.proof[0].hash = '0'.repeat(64)
+  assert.throws(() => assertStage6Declaration(revised), /declaration drift/u)
+})
+
+const { origins, sourceOnly } = stage6SourceTrace()
+
+test('T preserves each signed historical association, including non-test references and duplicate target paths', () => {
+  assert.equal(origins.length, 1218)
+  assert.equal(new Set(origins.map(row => row.sourcePath)).size, 291)
+  assert.equal(new Set(origins.map(row => row.caseId + '\0' + row.sourcePath)).size, 1218)
+  assert.deepEqual(count(origins, row => row.status), { retained: 674, migrated: 544 })
+  assert.deepEqual(count(origins, row => row.testNameStatus), { resolved: 330, unresolved: 774, 'not-applicable': 114 })
+  for (const [index, row] of origins.entries()) {
+    assert.equal(row.index, index)
+    assert.equal(row.origin.commit, 'eb2e1c8b845aa72a8a2c5be6fb67b7d45aef248e')
+    assert.match(row.origin.object, /^[0-9a-f]{40}$/u)
+    assert.equal(row.origin.type, row.sourcePath.endsWith('/') ? 'tree' : 'blob')
+    assert.equal(row.statusNow, 'NOT_RUN')
+    assert.ok(row.responsibility.length)
+    assert.ok(row.responsibility.every(ref => ref.status === 'NOT_RUN' && ref.caseId === row.caseId))
+  }
+  assert.equal(sourceOnly.length, 114)
+  assert.deepEqual(count(sourceOnly, row => row.status), { retained: 87, migrated: 27 })
+  assert.equal(new Set(sourceOnly.map(row => row.site.path)).size, 50)
+  for (const row of sourceOnly) {
+    assert.equal(row.targetTestPath, null)
+    assert.equal(row.targetTestName, null)
+    assert.equal(row.site.path, row.targetEntry)
+    assert.ok(row.site.line > 0 && row.site.anchor && row.site.behavior)
+    assert.equal(row.relationNow, row.focus.length ? 'source-reference' : 'context-only')
+    assert.ok(row.focus.every(ref => ref.caseId === row.caseId && ref.status === 'NOT_RUN'))
+  }
+  const pipe = sourceOnly.filter(row => row.caseId === 'ACC-PLAT-007')
+  assert.deepEqual(new Set(pipe.map(row => row.sourcePath)), new Set(['src/authority/protocol.ts', 'src/authority/native-win32.ts']))
+  assert.equal(new Set(pipe.map(row => row.site.path)).size, 1)
+  assert.equal(sourceOnly.find(row => row.caseId === 'ACC-HOST-012').relationNow, 'context-only')
+  const cleanup = sourceOnly.find(row => row.caseId === 'ACC-WORKTREE-007')
+  assert.equal(cleanup.relationNow, 'context-only')
+  assert.match(cleanup.site.behavior, /path\/rootAddedAt/u)
+})
