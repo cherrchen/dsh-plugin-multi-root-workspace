@@ -29,6 +29,9 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/command
  */
 
+import { DEFAULT_MAX_ADDITIONAL_ROOTS } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { ManagementView, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { changeInstalledRoot, cancelRootChange, type Intent } from './production/managed-change.ts'
 import { installedAuthority } from './production/installed-authority.ts'
 import { readInstalledRoots, rootOriginOf } from './production/root-gate.ts'
 import { sshTarget } from './remote/ssh-location.ts'
@@ -120,6 +123,7 @@ export const COMMAND_NAME = 'workspace-folders'
 
 /** The shortcut for `/workspace-folders add`, without the leading slash. */
 const ADD_COMMAND_NAME = 'add-dirs'
+const nativeHint = '[list|add <absolute path> [--inherit|--read-only|--read-write]|remove <ref>|revoke <ref>|access <ref> <level>|cancel <plan>|help]'
 
 /** One parsed command line. */
 export interface FoldersCommand {
@@ -251,23 +255,26 @@ export interface CommandConfig {
  * @param config - the row's config; `dshHome` feeds `isolate-profiles` only.
  */
 export function apply(ctx: Context, config: CommandConfig = {}): void {
-  captureSshProfile(ctx)
+  const native = installedAuthority(ctx)?.launch.nativeEntry
+  if (!native) captureSshProfile(ctx)
   ctx.commands.register({
     name: COMMAND_NAME,
-    description: 'List, add, remove, alias, or reveal the additional workspace roots of this session, or isolate DSH profile imports',
-    input: { hint: '[list|add [path] [--inherit|--read-only|--read-write]|remove <n|path>|alias <n|path> [name]|alias-id <n|path> <id>|skills <n|path> on|off|access <n|path> <level>|reveal <n|path>|isolate-profiles [--apply]|help]' },
+    ...(native ? { recordInput: false } : {}),
+    description: native ? 'Manage workspace roots through the supervised Host' : 'List, add, remove, alias, or reveal the additional workspace roots of this session, or isolate DSH profile imports',
+    input: { hint: native ? nativeHint : '[list|add [path] [--inherit|--read-only|--read-write]|remove <n|path>|alias <n|path> [name]|alias-id <n|path> <id>|skills <n|path> on|off|access <n|path> <level>|reveal <n|path>|isolate-profiles [--apply]|help]' },
     handler: async invocation => await runCommand(ctx, invocation, config),
   })
   ctx.commands.register({
     name: ADD_COMMAND_NAME,
+    ...(native ? { recordInput: false } : {}),
     description: `Add an additional workspace root (alias for /${COMMAND_NAME} add)`,
-    input: { hint: '[absolute path] [--inherit|--read-only|--read-write]' },
+    input: { hint: native ? '<absolute path> [--inherit|--read-only|--read-write]' : '[absolute path] [--inherit|--read-only|--read-write]' },
     handler: async invocation => await runCommand(ctx, {
       ...invocation,
       rawInput: `add ${invocation.rawInput}`,
     }, config),
   })
-  installTuiSettingsSection(ctx)
+  if (!native) installTuiSettingsSection(ctx)
 
   // Soft: a profile without the browser host half (headless, sdk) simply has no
   // panel to serve, and the registry is unaffected.
@@ -284,6 +291,7 @@ export function apply(ctx: Context, config: CommandConfig = {}): void {
     const rpc = connectionRpcFor(connectionCtx, connection)
     const disposePanel = rpc.handle(PANEL_CHANNEL, async (endpoint, payload, signal) =>
       await dispatchPanelRequest(ctx, endpoint, payload, signal))
+    if (native) return () => { void disposePanel() }
     const disposeSettings = rpc.handle(SSH_SETTINGS_CHANNEL, async (endpoint, payload) =>
       await dispatchPanelRequest(ctx, endpoint, payload, undefined, true))
     return () => { void disposeSettings(); void disposePanel() }
@@ -338,6 +346,10 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
     parsed = parseFoldersCommand(invocation.rawInput)
   } catch (error: unknown) {
     return { kind: 'error', text: failureText(error) }
+  }
+  if (installedAuthority(ctx)?.launch.nativeEntry) {
+    try { return await nativeCommand(ctx, invocation, parsed) }
+    catch (error) { return { kind: 'error', text: failureText(error) } }
   }
   if (parsed.verb === 'help') return { kind: 'success', text: helpText() }
   if (parsed.verb === 'isolate-profiles') {
@@ -689,7 +701,10 @@ async function targetOf(
   if (trimmed === '') throw new RootValidationError('invalid-ref', 'a root reference is required')
   // A reference must name a root that exists RIGHT NOW: an ordinal points at a
   // position, and a path is resolved against the current canonical spelling.
-  const statuses = await registry.refresh(primaryRoot)
+  return resolveReference(await registry.refresh(primaryRoot), trimmed)
+}
+
+function resolveReference(statuses: readonly RootStatus[], trimmed: string): { status: RootStatus; ref: RootRef } {
   let status: RootStatus
   if (/^\d+$/.test(trimmed)) {
     const ordinal = Number(trimmed)
@@ -809,18 +824,120 @@ async function primaryNameOf(ctx: Context, primaryRoot: string, request: PanelCa
   }
 }
 
+function managementStatuses(view: ManagementView): RootStatus[] {
+  const statuses: RootStatus[] = []
+  for (const row of view.rows) {
+    const { member, path, addedAt, aliasId, storedAlias, skillsEnabled } = row
+    if (!isAbsolute(path)) throw new RootValidationError('storage-unavailable', 'invalid management path')
+    statuses.push({
+      id: member.id as unknown as RootStatus['id'], path, addedAt, skillsEnabled, access: member.access,
+      state: member.state === 'withheld' ? 'invalid' : member.state,
+      ...(member.reason === undefined ? {} : { detail: member.reason }),
+      ...(aliasId === undefined ? {} : { aliasId }),
+      ...(storedAlias === undefined ? {} : { alias: storedAlias }),
+    })
+  }
+  return statuses
+}
+
+function addIntent(statuses: readonly RootStatus[], path: string, access?: RootAccess): Intent {
+  const validated = validateRootSlashCommand({ kind: 'add', path, ...(access ? { access } : {}) })
+  if (validated?.kind !== 'add') throw new RootValidationError('invalid-ref', 'an absolute candidate is required')
+  const candidate = validated.candidate as unknown as string
+  const previous = statuses.find(row => row.path === canonicalRoot(candidate))
+  return { kind: 'add', path: candidate, access: access ?? previous?.access ?? 'inherit' }
+}
+
+async function nativeRequest(
+  ctx: Context, sessionId: string, signal: AbortSignal,
+  select: (statuses: readonly RootStatus[]) => Intent | undefined,
+): Promise<ConnectionRpcResult<RootsView>> {
+  const reject = (code: string, correlation?: string) => ({
+    ok: false as const, error: { code, message: 'Workspace management request refused.', details: correlation ? { correlation } : {} },
+  })
+  const startup = installedAuthority(ctx)
+  const controller = startup?.management
+  if (!controller || startup?.retired || !controller.host.precheck().ok) return reject('authority-unavailable')
+  const ref = rootOriginOf(ctx, sessionId)
+  if (!ref.ok) return reject('session-not-found')
+  const initial = await readInstalledRoots(ctx, ref.value, { signal, deadlineMonoMs: performance.now() + 5000 }, 'management')
+  if (!initial.ok) return reject(initial.error.code)
+  let committed: string | undefined
+  const intent = select(managementStatuses(initial.value))
+  if (intent) {
+    if (!controller.confirm) return reject('confirmation-required')
+    const submitted = await changeInstalledRoot(ctx, controller.host, ref.value, initial.value, intent, controller.confirm, signal)
+    if (!submitted.ok) return reject(submitted.error.code, submitted.error.correlation)
+    committed = submitted.value.request
+  }
+  try {
+    const current = rootOriginOf(ctx, sessionId)
+    if (current.ok && current.value.hostRun === ref.value.hostRun && current.value.epoch === ref.value.epoch && !signal.aborted) {
+      const value = await rootsViewOf(ctx, undefined, initial.value.key.primarySpelling, { endpoint: 'list', sessionId }, signal)
+      if (!signal.aborted && controller.host.precheck().ok) return { ok: true, value }
+    }
+    if (!committed) return reject(signal.aborted ? 'cancelled' : 'session-not-found')
+  } catch (error) {
+    if (!committed) throw error
+  }
+  return { ok: false, error: { code: 'storage-unavailable', message: 'Change committed. Refresh before any further changes.',
+    details: { committed: true, correlation: committed } } }
+}
+
+async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed: FoldersCommand): Promise<CommandResult> {
+  if (parsed.verb === 'help') return { kind: 'success', text: `/${COMMAND_NAME} ${nativeHint}\nChanges require Host confirmation.` }
+  const session = invocation.agent.session
+  const reject = (code: string) => ({ kind: 'error' as const, text: `/${COMMAND_NAME}: ${code}` })
+  if (ctx.get('sessions')?.get(session.id) !== session) return reject('session-not-found')
+  if (parsed.verb === 'cancel') {
+    const origin = rootOriginOf(ctx, session.id)
+    return origin.ok && cancelRootChange(ctx, origin.value, parsed.rest)
+      ? { kind: 'success', text: 'Cancellation requested.' } : reject('not-found')
+  }
+  if (parsed.verb === 'confirm') return reject('confirmation-required')
+  const response = await nativeRequest(ctx, session.id, invocation.signal, statuses => {
+    if (parsed.verb === 'list') return undefined
+    if (parsed.verb === 'add') {
+      const { text, access } = splitAddAccess(parsed.rest)
+      return addIntent(statuses, unquote(text), access)
+    }
+    if (parsed.verb === 'remove' || parsed.verb === 'revoke' || parsed.verb === 'access') {
+      const { text, rest } = parsed.verb === 'access' ? splitReference(parsed.rest) : { text: parsed.rest, rest: '' }
+      const member = resolveReference(statuses, text).status.id as unknown as Id
+      return parsed.verb === 'access' ? { kind: 'access', member, access: parseAccessLevel(rest) } : { kind: parsed.verb, member }
+    }
+    throw new RootValidationError('invalid-ref', 'unsupported managed command')
+  })
+  if (!response.ok) {
+    const { code, details } = response.error
+    if (details && 'committed' in details && details.committed === true && 'correlation' in details) {
+      return reject('Change committed. Refresh before retrying. Request ' + String(details.correlation))
+    }
+    return reject(details && 'correlation' in details && typeof details.correlation === 'string' ? code + ' ' + details.correlation : code)
+  }
+  const view = response.value
+  const lines = [`Workspace root: ${view.primaryRoot}`]
+  if (!view.roots.length) lines.push('No additional roots.')
+  for (const row of view.roots) {
+    lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? 'Native write available' : 'Native write unavailable'}`)
+  }
+  lines.push(`${view.count} of ${view.limit} additional roots. Native write requires an existing parent and a fresh check for each file.`)
+  return { kind: 'success', text: lines.join('\n') }
+}
+
 /**
  * Build the panel's view of one primary root, after re-checking every
  * registered directory — the panel's read path is the same revalidation the
  * command uses, so "the list the operator sees" is always the list the scope
  * currently enforces.
  */
-async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoot: string, request: PanelCall, signal?: AbortSignal, detectWorktree = request.endpoint === 'list'): Promise<RootsView> {
+async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined, primaryRoot: string, request: PanelCall, signal?: AbortSignal, detectWorktree = request.endpoint === 'list'): Promise<RootsView> {
   const managed = installedAuthority(ctx)
   const origin = managed ? rootOriginOf(ctx, request.sessionId) : undefined
   if (origin && !origin.ok) throw new RootValidationError('session-not-found', 'the management session is stale')
-  const statuses: RootStatus[] = managed ? [] : [...await registry.refresh(primaryRoot)]
-  const unavailable = managed ? undefined : registry.unavailable
+  if (!managed && !registry) throw new RootValidationError('storage-unavailable', 'no registry')
+  const statuses: RootStatus[] = managed ? [] : [...await registry!.refresh(primaryRoot)]
+  const unavailable = managed ? undefined : registry?.unavailable
   const primaryName = await primaryNameOf(ctx, primaryRoot, request)
   const session = ctx.get('sessions')?.get(request.sessionId as SessionId)
   const effectiveCwd = session === undefined ? undefined : effectiveDirectory(ctx, session)
@@ -836,18 +953,9 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoo
     if (!result.ok || result.value.key.primarySpelling !== primaryRoot) {
       throw new RootValidationError('storage-unavailable', 'the management projection is unavailable')
     }
-    for (const row of result.value.rows) {
-      const { member, path, addedAt, aliasId, storedAlias, skillsEnabled } = row
-      if (!isAbsolute(path)) throw new RootValidationError('storage-unavailable', 'invalid management path')
-      statuses.push({
-        id: member.id as unknown as RootStatus['id'], path, addedAt, skillsEnabled, access: member.access,
-        state: member.state === 'withheld' ? 'invalid' : member.state,
-        ...(member.reason === undefined ? {} : { detail: member.reason }),
-        ...(aliasId === undefined ? {} : { aliasId }),
-        ...(storedAlias === undefined ? {} : { alias: storedAlias }),
-      })
-    }
+    statuses.push(...managementStatuses(result.value))
   }
+  const nativeWrite = managed?.management?.canOfferWrite(request.sessionId) === true
   return {
     primaryRoot: canonicalRoot(primaryRoot),
     ...(primaryName === undefined ? {} : { primaryName }),
@@ -859,11 +967,13 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry, primaryRoo
       const badge = worktreeInfo?.badges.get(status.id)
       return {
         ...toRootView(status, index),
-        effectiveAccess: !managed && status.state === 'available' ? effectiveRootAccess(status.access, policy.mode) : 'unavailable',
+        effectiveAccess: status.state !== 'available' ? 'unavailable'
+          : !managed ? effectiveRootAccess(status.access, policy.mode)
+            : nativeWrite && status.access === 'read-write' ? 'read-write' : 'unavailable',
         ...(badge === undefined ? {} : { worktree: badge }),
       }
     }),
-    limit: registry.limit,
+    limit: registry?.limit ?? DEFAULT_MAX_ADDITIONAL_ROOTS,
     count: statuses.length,
     ...(unavailable === undefined ? {} : { unavailable }),
     primaryState: primaryStateOf(primaryRoot),
@@ -1053,6 +1163,16 @@ async function remotesViewOf(
   return { ...base, endpoints }
 }
 
+function panelParseFailure(endpoint: string, payload: unknown, message: string): ConnectionRpcResult<never> {
+  // Reject authority injection before resolving a session. Never echo the supplied fields.
+  if (endpoint === 'list' && payload !== null && typeof payload === 'object'
+    && (('sessionId' in payload && payload.sessionId === '')
+      || ['primaryRoot', 'store', 'storePath', 'effectiveCwd', 'hostRun', 'origin'].some(key => Object.hasOwn(payload, key)))) {
+    return { ok: false, error: { code: 'invalid-arguments', message: 'Invalid list authority arguments.', details: {} } }
+  }
+  return { ok: false, error: { code: 'panel/bad-request', message, details: {} } }
+}
+
 /**
  * Serve one panel endpoint.
  *
@@ -1071,6 +1191,23 @@ async function dispatchPanelRequest(
 ): Promise<ConnectionRpcResult<unknown>> {
   let panelSessionId: string | undefined
   try {
+    if (installedAuthority(ctx)?.launch.nativeEntry) {
+      const parsed = parsePanelCall(endpoint, payload)
+      if (!parsed.ok) return panelParseFailure(endpoint, payload, parsed.message)
+      const call = parsed.value
+      panelSessionId = call.sessionId
+      const result = await nativeRequest(ctx, call.sessionId, signal ?? AbortSignal.timeout(30_000), statuses => {
+        if (call.endpoint === 'list') return undefined
+        if (call.endpoint === 'add' && call.path && call.alias === undefined) return addIntent(statuses, call.path, call.access)
+        if (call.endpoint === 'remove' || call.endpoint === 'setAccess') {
+          const status = resolveRootRef(statuses, requireEntry(call))
+          if (call.endpoint === 'remove') return { kind: 'remove', member: status.id as unknown as Id }
+          if (call.access) return { kind: 'access', member: status.id as unknown as Id, access: call.access }
+        }
+        throw new RootValidationError('invalid-ref', 'unsupported managed operation')
+      })
+      return result
+    }
     if (sshSettings) {
       const registry = ctx.multiRootRegistry
       if (endpoint === 'status' && payload !== null && typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0) {
@@ -1397,15 +1534,7 @@ async function dispatchPanelRequest(
       return { ok: true, value: await remotesViewOf(ctx, registry, primaryRoot, sessionId) }
     }
     const parsed = parsePanelCall(endpoint, payload)
-    if (!parsed.ok) {
-      // Reject authority injection before resolving a session. Never echo the supplied fields.
-      if (endpoint === 'list' && payload !== null && typeof payload === 'object'
-        && (('sessionId' in payload && payload.sessionId === '')
-          || ['primaryRoot', 'store', 'storePath', 'effectiveCwd', 'hostRun', 'origin'].some(key => Object.hasOwn(payload, key)))) {
-        return { ok: false, error: { code: 'invalid-arguments', message: 'Invalid list authority arguments.', details: {} } }
-      }
-      return { ok: false, error: { code: 'panel/bad-request', message: parsed.message, details: {} } }
-    }
+    if (!parsed.ok) return panelParseFailure(endpoint, payload, parsed.message)
     const request = parsed.value
     panelSessionId = request.sessionId
     const registry = ctx.multiRootRegistry

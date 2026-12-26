@@ -1,7 +1,11 @@
 /** Isolated real DSH services. The supervised plugin owns all admission and dispatch. */
 import { randomUUID } from 'node:crypto'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
-import type { Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import Commands from '@deepseek-ai/dsh-commands'
+import { installedAuthority } from '../../src/production/installed-authority.ts'
+import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { ConfirmRoots } from '../../src/production/managed-change.ts'
+import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -47,6 +51,32 @@ export async function inheritedNativeFixture(base: string) {
     const fs = world.fs as typeof ctx.fs
     const original = fs.writeText
     const prototype = Object.getPrototypeOf(fs)
+    await ctx.plugin(Commands)
+    type Panel = (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<{ ok: true; value: RootsView } | { ok: false; error: { code: string; details?: { committed?: boolean; correlation?: string } } }>
+    const panels = new Map<string, Panel>()
+    ctx.provide('webServer', {} as never)
+    ctx.provide('connection', { rpc: { handle(key: string, handler: Panel) {
+      panels.set(key, handler)
+      return () => panels.delete(key)
+    } } } as never)
+    const command = async (rawInput: string) => {
+      const response = await ctx.commands.execute({ session: world.session } as never,
+        '/workspace-folders ' + rawInput, [], AbortSignal.timeout(20_000))
+      if (!response) throw new Error('managed command is not registered')
+      return response.result
+    }
+    const reviewed: string[] = []
+    const confirmRoots: ConfirmRoots = async ({ plan, request, intent, origin, view, limitations }, signal) => {
+      if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
+        !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
+      reviewed.push(intent.kind)
+      if (reviewed.length === 1) {
+        const cancelled = await command('cancel ' + plan.id)
+        if (cancelled.kind !== 'success' || !signal.aborted) throw new Error('cancel did not interrupt review')
+        return null
+      }
+      return { id: plan.id, digest: plan.digest, request: reviewed.length === 2 ? randomUUID() as typeof request : request }
+    }
     phase = 'attach-authority'
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
       if (process.argv[5] === 'cleanup-error') {
@@ -70,22 +100,25 @@ export async function inheritedNativeFixture(base: string) {
       const read = await executeTool(ctx, { callId: randomUUID(), name: 'read', agent: { session: world.session } as never,
         args: { file_path: targetPath }, signal: AbortSignal.timeout(20_000) }) as { isError?: boolean }
       if (read.isError || !JSON.stringify(read).includes('isolated')) throw new Error('native read failed')
-      const must = <T>(r: Result<T>) => {
-        if (!r.ok) {
-          if (['identity-unverified', 'admission-denied', 'session-stale', 'root-missing', 'invalid-ref',
-            'timeout', 'cancelled', 'authority-unavailable'].includes(r.error.code)) phase += '-' + r.error.code
-          throw new Error(r.error.code)
-        }
-        return r.value
+      const budget = { signal: AbortSignal.timeout(20_000) }
+      const panel = panels.get(PANEL_CHANNEL)!
+      const list = () => panel('list', { sessionId: world.session.id }, budget.signal)
+      if (!originOf(world.session.id).ok || !panel) throw new Error('missing management Host')
+      phase = 'management-contract'
+      const sessionId = world.session.id
+      const errors = [
+        ['list', { sessionId: '' }, 'invalid-arguments'],
+        ['list', { sessionId, storePath: primary }, 'invalid-arguments'],
+        ['list', {}, 'panel/bad-request'],
+        ['list', { sessionId, unexpected: true }, 'panel/bad-request'],
+        ['add', { sessionId, path: primary, access: 'invalid' }, 'panel/bad-request'],
+        ['unknown', { sessionId }, 'panel/bad-request'],
+      ] as const
+      for (const [endpoint, payload, expected] of errors) {
+        const rejected = await panel(endpoint, payload, budget.signal)
+        if (rejected.ok || rejected.error.code !== expected) throw new Error('management error code changed')
       }
-      const budget = { signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 }
-      const origin = must(originOf(world.session.id))
-      const api = host.authority!
-      const submit = async (id: Id) => {
-        const interaction = must(await api.bindInteraction(id, budget))
-        const approved = must(await api.approve(id, interaction, budget))
-        must(await api.submit(id, approved, randomUUID() as Id, budget))
-      }
+      if ((await command('help')).kind !== 'success' || reviewed.length) throw new Error('unexpected help or review')
       phase = 'independent-denial'
       const extra = process.argv[4]!
       assertOutsideTempGrants(extra)
@@ -99,9 +132,40 @@ export async function inheritedNativeFixture(base: string) {
       }
       await independent(original)
       phase = 'add-member'
-      const candidate = must(await api.bindCandidate(extra, budget))
-      await submit(must(await api.propose({ kind: 'add', candidate, access: 'read-write', origin }, budget)).id)
-      const member = must(await api.list(origin, budget)).rows[0]!.id
+      const add = () => command('add "' + extra + '" --read-write')
+      for (const step of [1, 2]) {
+        const refused = await add()
+        const view = await list()
+        if (refused.kind !== 'error' || !refused.text.includes('cancelled') ||
+          reviewed.length !== step || !view.ok || view.value.count !== 0) throw new Error('unexpected confirmation')
+      }
+      phase = 'submission-before-commit'
+      const api = installedAuthority(ctx)!.host!.facade
+      const { submit, cancel, receipt, management } = api
+      let cancellations = 0
+      api.cancel = async (...args) => { cancellations++; return cancel(...args) }
+      api.submit = async () => fail('timeout', 'fixture before commit')
+      try {
+        const noCommit = await add()
+        const unchanged = await list()
+        if (noCommit.kind !== 'error' || !noCommit.text.includes('outcome-unknown') ||
+          !unchanged.ok || unchanged.value.count !== 0 || cancellations !== 1) throw new Error('submission cleanup missing')
+      } finally { api.submit = submit; api.cancel = cancel }
+      phase = 'submission-after-commit'
+      let attempts = 0
+      api.submit = async (...args) => {
+        attempts++
+        const result = await submit(...args)
+        if (result.ok) throw new Error('fixture lost response')
+        return result
+      }
+      const addedRoot = await add().finally(() => { api.submit = submit })
+      if (attempts !== 1) throw new Error('submission replayed')
+      const view = await list()
+      if (addedRoot.kind !== 'success' || !view.ok || view.value.count !== 1 ||
+        view.value.roots[0]?.path !== extra || view.value.roots[0]?.effectiveAccess !== 'read-write' ||
+        !addedRoot.text.includes('Native write available')) throw new Error('command and panel disagree')
+      const member = view.value.roots[0].id
       phase = 'extra-write'
       const added = await write(file, 'one-shot')
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
@@ -109,15 +173,35 @@ export async function inheritedNativeFixture(base: string) {
       const retained = fs.writeText
       await independent(original)
       await independent(retained)
+      phase = 'committed-refresh-failure'
+      let committed: string | undefined
+      api.receipt = async (...args) => {
+        const result = await receipt(...args)
+        if (result.ok && result.value) {
+          committed = result.value.request
+          api.management = async () => fail('authority-unavailable', 'fixture refresh failure')
+        }
+        return result
+      }
+      try {
+        const access = await panel('setAccess', { sessionId, id: member, access: 'read-only' }, budget.signal)
+        if (access.ok || !committed || !access.error.details?.committed || access.error.details.correlation !== committed) {
+          throw new Error('committed request was lost')
+        }
+      } finally { api.receipt = receipt; api.management = management }
+      const current = await list()
+      if (!current.ok || current.value.roots[0]?.access !== 'read-only' || current.value.roots[0]?.effectiveAccess !== 'unavailable' ||
+        !(await write(file, 'refused')).isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('access change missed')
       phase = 'remove-member'
-      await submit(must(await api.propose({ kind: 'remove', member, origin }, budget)).id)
+      const removed = await panel('remove', { sessionId: world.session.id, id: member }, budget.signal)
+      if (!removed.ok || removed.value.count || reviewed.join() !== 'add,add,add,add,access,remove') throw new Error('remove failed')
       await independent(retained)
       const revoked = await write(file, 'revoked')
       phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')
       phase = 'complete'
     }
-    return { ctx, legacyRoot: join(base, 'legacy'), start, release }
+    return { ctx, legacyRoot: join(base, 'legacy'), start, release, confirmRoots }
   } catch (error) {
     await release()
     throw error

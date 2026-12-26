@@ -74,6 +74,7 @@ interface RuntimeEntry {
   readonly identity: ProductionIdentity
   readonly promise: Promise<Result<ProductionRuntime>>
   runtime?: ProductionRuntime
+  closing?: boolean
 }
 
 const runtimes = new WeakMap<Context, RuntimeEntry>()
@@ -347,7 +348,10 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     dispose() {
       disposed ??= (async () => {
         const entry = runtimes.get(root)
-        if (entry?.runtime === runtime) runtimes.delete(root)
+        if (entry?.runtime === runtime) {
+          if (installed) entry.closing = true
+          else runtimes.delete(root)
+        }
         retireProductionIdentity(root, identity)
         controller.abort()
         for (const unsubscribe of unsubscribers.splice(0).reverse()) {
@@ -364,7 +368,11 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
           if (closed) await registration?.retire(controller.signal)
         } catch {
           // Failed or unacknowledged retirement remains in the durable roster.
-        } finally { await disposeInstalledAuthority(root) }
+        } finally {
+          try { await disposeInstalledAuthority(root) } finally {
+            if (entry && entry === runtimes.get(root) && entry.identity === identity) runtimes.delete(root)
+          }
+        }
         if (!runtimes.has(root)) releaseSharedOpsFeatureIfOrphaned(root)
       })()
       return disposed
@@ -383,11 +391,15 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
 export async function getProductionRuntime(ctx: Context): Promise<Result<ProductionRuntime>> {
   const root = productionRootContext(ctx)
   const startup = installedAuthority(root)
+  if (runtimes.get(root)?.closing) return fail('authority-unavailable', 'supervised authority is shutting down')
   if (startup && (!startup.host || startup.identity !== productionIdentity(root))) {
     return fail('authority-unavailable', 'supervised authority is not attached')
   }
   const existing = runtimes.get(root)
-  if (existing !== undefined) return await existing.promise
+  if (existing !== undefined) {
+    const result = await existing.promise
+    return existing.closing ? fail('authority-unavailable', 'supervised authority is shutting down') : result
+  }
   let identity: ProductionIdentity
   try {
     identity = productionIdentity(root)
@@ -407,14 +419,17 @@ export async function getProductionRuntime(ctx: Context): Promise<Result<Product
       await disposeInstalledAuthority(root)
     }
   }
-  return result
+  return entry.closing ? fail('authority-unavailable', 'supervised authority is shutting down') : result
 }
 
 /** Dispose and forget the cached ProductionRuntime for this application Context. */
 export async function disposeProductionRuntime(ctx: Context): Promise<void> {
   const root = productionRootContext(ctx)
   const pending = runtimes.get(root)
-  runtimes.delete(root)
+  // Cordis disposes Registry and runtime effects concurrently. Keep the
+  // supervised entry reachable until its ordered retirement has settled.
+  if (pending && installedAuthority(root)) pending.closing = true
+  else runtimes.delete(root)
   if (pending === undefined) { await disposeInstalledAuthority(root); return }
   retireProductionIdentity(root, pending.identity)
   try {

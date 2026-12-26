@@ -1,0 +1,132 @@
+/** Private trusted Host confirmation. No wire argument selects the callback. */
+import { randomUUID } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
+import { fail, ok, type Access, type Budget, type Change, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { installedAuthority } from './installed-authority.ts'
+import { productionRootContext } from './root-context.ts'
+import { managedSessionOrigin, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootHostSessions } from './root-gate.ts'
+
+export type Intent =
+  | { kind: 'add'; path: string; access: Access }
+  | { kind: 'remove' | 'revoke'; member: Id }
+  | { kind: 'access'; member: Id; access: Access }
+
+export type ConfirmRoots = (review: {
+  origin: OriginRef; primary: string; intent: Intent; view: ManagementView; plan: Plan; request: Id
+  sessions: ReturnType<typeof rootHostSessions>; limitations: readonly string[]
+}, signal: AbortSignal) => Promise<Pick<Plan, 'id' | 'digest'> & { request: Id } | null>
+
+type Pending = { origin: OriginRef; cancel: AbortController; plan?: Id; submitting: boolean }
+const pending = new WeakMap<Context, Pending>()
+
+export function cancelRootChange(ctx: Context, origin: OriginRef, plan: string): boolean {
+  const active = pending.get(productionRootContext(ctx))
+  if (!active || active.submitting || !active.plan || active.plan !== plan ||
+    canonicalJson(active.origin) !== canonicalJson(origin) || active.cancel.signal.aborted) return false
+  active.cancel.abort()
+  return true
+}
+
+export async function changeInstalledRoot(
+  ctx: Context, managed: ManagedHost, ref: OriginRef, view: ManagementView,
+  intent: Intent, confirm: ConfirmRoots, external: AbortSignal,
+): Promise<Result<Receipt>> {
+  const root = productionRootContext(ctx)
+  const startup = installedAuthority(root)
+  const host = startup?.host
+  if (!host || !startup.launch.nativeEntry || !startup.launch.ticket || startup.management?.host !== managed || managed.authority?.propose !== host.facade.propose ||
+    managed.binding.hostRun !== ref.hostRun || !managed.precheck().ok) return fail('authority-unavailable', 'Host is unavailable')
+  if (pending.has(root)) return fail('registry-contended', 'a confirmation is already pending')
+  const live = resolveRootLiveSession(root, ref)
+  if (!live.ok) return live
+  const origin = managedSessionOrigin(root, live.value)
+  if (canonicalJson(origin.key) !== canonicalJson(view.key)) return fail('session-stale', 'workspace changed')
+  const current = host.captureConnection()
+  const api = host.facade
+  const cancel = new AbortController()
+  const signal = AbortSignal.any([external, cancel.signal, AbortSignal.timeout(30_000)])
+  const budget = { signal, deadlineMonoMs: performance.now() + 30_000 }
+  const cleanup = (): Budget => ({ signal: AbortSignal.timeout(3000), deadlineMonoMs: performance.now() + 3000 })
+  const active: Pending = { origin: ref, cancel, submitting: false }
+  const valid = () => !signal.aborted && performance.now() < budget.deadlineMonoMs && current() &&
+    host.connected && host.facade === api && startup.host === host && !startup.retired && managed.precheck().ok && recheckLiveSession(root, live.value).ok
+  const release = root.on('session/disposed', session => {
+    if (session === live.value.session) cancel.abort()
+  }, { global: true })
+  const timer = setInterval(() => { if (!valid()) cancel.abort() }, 100)
+  timer.unref()
+  pending.set(root, active)
+  const request = randomUUID() as Id
+  let discard = true
+  try {
+    if (!valid()) return fail('cancelled', 'the request expired')
+    let change: Change
+    if (intent.kind === 'add') {
+      const candidate = await api.bindCandidate(intent.path, budget)
+      if (!candidate.ok) return candidate
+      change = { kind: 'add', origin: ref, candidate: candidate.value, access: intent.access }
+    } else change = { ...intent, origin: ref }
+    if (!valid()) return fail('cancelled', 'the request expired')
+    const proposal = await api.propose(change, budget)
+    if (!proposal.ok) return proposal
+    const plan = proposal.value
+    active.plan = plan.id
+    if (!valid() || canonicalJson(plan.version) !== canonicalJson(view.version)) return fail('revision-conflict', 'the view changed')
+    const sessions = rootHostSessions(root).filter(session => session.header.cwd === origin.key.primarySpelling)
+    const review = structuredClone({ origin: ref, primary: origin.key.primarySpelling, intent, view, plan, request, sessions,
+      limitations: [
+        'Affects this workspace across sessions and Hosts. Only local live sessions are listed.',
+        'A session, policy, binding, revision or target change can invalidate this plan.',
+        'Already admitted work may finish. Existing processes and terminals retain their permissions until restarted.',
+        'Without active protection, native Full can still write. Saving access does not enable unsupported operations.',
+      ] })
+    const cancelled = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
+    const decision = await Promise.race([confirm(review, signal), cancelled])
+    if (!decision || decision.id !== plan.id || decision.digest !== plan.digest || decision.request !== request || !valid()) {
+      return fail('cancelled', 'the plan was not confirmed')
+    }
+    const fresh = await readInstalledRoots(root, ref, budget, 'management')
+    if (!fresh.ok) return fresh
+    if (!valid() || canonicalJson(fresh.value) !== canonicalJson(view)) return fail('revision-conflict', 'the view changed')
+    const interaction = await api.bindInteraction(plan.id, budget)
+    if (!interaction.ok) return interaction
+    if (!valid()) return fail('cancelled', 'confirmation expired')
+    const approved = await api.approve(plan.id, interaction.value, budget)
+    if (!approved.ok) return approved
+    if (!valid()) return fail('cancelled', 'confirmation expired')
+    active.submitting = true
+    discard = false
+    const unknown = () => fail<never>('outcome-unknown', 'check the original receipt before retrying', { correlation: request })
+    const submitted = await api.submit(plan.id, approved.value, request, budget).catch(unknown)
+    if (!submitted.ok && submitted.error.code !== 'outcome-unknown' && submitted.error.code !== 'authority-unavailable' &&
+      submitted.error.code !== 'timeout' && submitted.error.code !== 'cancelled') {
+      discard = true
+      return submitted
+    }
+    if (!current() || !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
+    const receipt = await api.receipt(origin, request, cleanup())
+    if (receipt.ok && !receipt.value && !submitted.ok && submitted.error.code !== 'outcome-unknown') {
+      discard = true
+      return unknown()
+    }
+    if (!receipt.ok || !receipt.value || BigInt(receipt.value.rev) !== BigInt(plan.version.rev) + 1n || receipt.value.request !== request || receipt.value.digest !== plan.digest ||
+      (submitted.ok && canonicalJson(receipt.value) !== canonicalJson(submitted.value)) || !current()) return unknown()
+    return ok(receipt.value)
+  } catch {
+    return active.submitting ? fail('outcome-unknown', 'verify the original receipt', { correlation: request })
+      : fail('authority-unavailable', 'confirmation interrupted')
+  } finally {
+    clearInterval(timer)
+    cancel.abort()
+    try { release() } catch { /* still cancel and release the pending slot */ }
+    try {
+      if (active.plan && discard && current()) {
+        const result = await api.cancel(active.plan, cleanup())
+        if (!result.ok && !['not-found', 'already-committed'].includes(result.error.code)) await api.disconnect()
+      }
+    } catch { await api.disconnect().catch(() => undefined) }
+    finally { pending.delete(root) }
+  }
+}

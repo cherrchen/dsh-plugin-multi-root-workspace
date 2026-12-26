@@ -682,6 +682,8 @@ export type ManagedHost = Readonly<{
   settingsView(): HostSettingsView
   gateCall(options?: ManagedHostCallOptions): Result<CompositionState>
   precheck(options?: ManagedHostCallOptions): Result<CompositionState>
+  /** Display only. Dispatch must repeat the live precheck and obtain admission. */
+  canOffer(operation: string, facts: NonNullable<ManagedHostCallOptions['facts']>): boolean
   runManaged<T>(invocation: Invocation, budget: Budget, body: (handle: Opaque) => Task<T>, options?: ManagedHostCallOptions): Task<T>
   bindDispatch(check: () => boolean): Result<() => void>
   ownDispatch(close: () => void): void
@@ -1150,6 +1152,10 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     settingsView: () => createSettingsView(settingsState(options.bridge)),
     gateCall,
     precheck,
+    canOffer(operation, facts) {
+      const need = attested?.requirements.find(row => row.operation === operation)
+      return !!need && precheck({ need, facts }).ok
+    },
     async runManaged<T>(
       invocation: Invocation,
       budget: Budget,

@@ -499,6 +499,7 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     } finally { await concurrent.dispose() }
     expect(owner?.connected).toBe(true)
     const register = vi.spyOn(owner!.facade, 'register')
+    const submitRetirement = owner!.facade.retire.bind(owner!.facade)
     const retire = vi.spyOn(owner!.facade, 'retire')
     const enter = (name: string, cwd: string) => {
       const live = prepareTestSession(cold.ctx.sessions, SessionId(name), { meta: { cwd } })
@@ -513,7 +514,22 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(2))
       expect(must(await register.mock.results[1]!.value)).toBe('2')
       expect(register.mock.calls[1]![0].domains.map(d => d.version)).toEqual(['1', '0'])
-      await disposeProductionRuntime(cold.ctx)
+      // Cordis invokes the Registry and runtime disposers concurrently. Both
+      // must await the same retirement without closing the Owner underneath it.
+      const hold = Promise.withResolvers<void>()
+      retire.mockImplementationOnce(async (request, input) => {
+        await hold.promise
+        return submitRetirement(request, input)
+      })
+      const closing = cold.ctx.fiber.dispose()
+      try {
+        await vi.waitFor(() => expect(retire).toHaveBeenCalledTimes(1))
+        expect(owner?.connected).toBe(true)
+        expect(await getProductionRuntime(cold.ctx)).toMatchObject({ ok: false, error: { code: 'authority-unavailable' } })
+      } finally {
+        hold.resolve()
+        await closing
+      }
       expect(retire).toHaveBeenCalledTimes(1)
       expect(must(await retire.mock.results[0]!.value)).toBe('3')
       expect(register).toHaveBeenCalledTimes(2)

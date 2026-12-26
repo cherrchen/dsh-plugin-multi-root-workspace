@@ -42,6 +42,11 @@ type Launch = InstalledAuthority & {
 }
 
 type Startup = {
+  management?: {
+    host: import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').ManagedHost
+    confirm?: import('./managed-change.ts').ConfirmRoots
+    canOfferWrite(sessionId: string): boolean
+  }
   identity?: ProductionIdentity
   launch: Launch
   retired?: boolean

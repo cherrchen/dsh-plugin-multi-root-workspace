@@ -10,7 +10,7 @@ import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { stageAuthorityLaunch } from './installed-authority.ts'
+import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
 export { stageAuthorityLaunch }
 
 export function stageInheritedAuthority(ctx: Context): void {
@@ -50,6 +50,7 @@ async function openInheritedNative(ctx: Context, legacyRoot: string) {
 export async function serveInheritedNative(load: () => Promise<{
   ctx: Context
   legacyRoot: string
+  confirmRoots?: import('./managed-change.ts').ConfirmRoots
   start(
     host: Awaited<ReturnType<typeof openInheritedNative>>['host'],
     originOf: Awaited<ReturnType<typeof openInheritedNative>>['originOf'],
@@ -68,7 +69,16 @@ export async function serveInheritedNative(load: () => Promise<{
     }
     return {
       host: instance.host,
-      start: () => world.start(instance.host, instance.originOf),
+      async start() {
+        if (world.ctx.get('commands')) {
+          const startup = installedAuthority(world.ctx)
+          if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
+          startup.management = { host: instance.host, canOfferWrite: instance.canOfferWrite, ...(world.confirmRoots ? { confirm: world.confirmRoots } : {}) }
+          const { apply } = await import('../command.ts')
+          await world.ctx.plugin({ name: 'managed-native-roots', inject: ['commands', 'sandboxPolicy'], apply })
+        }
+        await world.start(instance.host, instance.originOf)
+      },
       async release() {
         try { await instance.release() } finally { await world.release() }
       },

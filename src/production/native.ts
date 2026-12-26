@@ -191,7 +191,7 @@ export function nativeBinding(ctx: Context, release: string) {
         if (frame && (!check(frame) || frame.live.session !== input.value.live.session ||
           canonicalJson({ ...frame.invocation, targets: [] }) !== canonicalJson(invocation))) return unavailable()
         return ok({ invocation: frame?.invocation ?? invocation, budget: frame?.budget ?? budget,
-          facts: { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false } })
+          facts: writeFacts })
       },
     })
     function inspect(exec: DispatchExecution) {
@@ -227,6 +227,8 @@ export function nativeBinding(ctx: Context, release: string) {
   return { providers: initial, native, mount }
 }
 
+const writeFacts = { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false } as const
+
 export async function openNative(ctx: Context, legacyRoot: string) {
   const startup = installedAuthority(ctx)
   if (!startup?.launch.ticket || startup.consumed || !startup.launch.nativeEntry) throw new Error('private-launch-required')
@@ -242,6 +244,17 @@ export async function openNative(ctx: Context, legacyRoot: string) {
     if (!host.currentState().ready) throw new Error('capability-missing')
     return {
       host,
+      canOfferWrite(sessionId: string) {
+        const ref = rootOriginOf(ctx, sessionId)
+        if (!ref.ok) return false
+        const live = resolveRootLiveSession(ctx, ref.value)
+        if (!live.ok) return false
+        const { policy, primaryRoot, effectiveCwd, sessionCwd } = live.value
+        const scope = ctx.get('multiRootScope')
+        return !!scope && !scope.toolAccessInvalid && !scope.capsTool('write') && scope.dshHomeConfig.kind !== 'invalid' &&
+          policy.mode === 'workspace-write' && primaryRoot === policy.workspaceRoot && effectiveCwd === sessionCwd &&
+          !policy.additionalWritableRoots?.length && host.canOffer('write', writeFacts)
+      },
       originOf(sessionId: string) {
         if (!host.currentState().ready) return fail<never>('authority-unavailable', 'Native Host is inactive')
         return rootOriginOf(ctx, sessionId)
