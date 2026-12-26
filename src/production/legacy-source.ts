@@ -43,7 +43,7 @@ function digest(bytes: Buffer): Hash {
  * supervisor must independently verify writer retirement and future exclusion
  * on every read. Failure never falls back to the legacy follower.
  */
-export async function lockLegacySource(root: string, profile: Profile, claim: Claim, verify: (claim: Claim) => boolean) {
+export async function lockLegacySource(root: string, profile: Profile, claim: Claim, verify: (claim: Claim) => boolean, createLock = true) {
   const saved = structuredClone(claim)
   const { isolation, op, claims } = saved
   const lockPath = join(root, 'multi_root_workspace.lock')
@@ -56,7 +56,7 @@ export async function lockLegacySource(root: string, profile: Profile, claim: Cl
       verify(structuredClone(saved)) === true
   }
   if (!trusted()) throw new Error('legacy-writer-not-isolated')
-  const lease = await RegistryAuthorityLease.acquire(lockPath)
+  const lease = await RegistryAuthorityLease.acquire(lockPath, createLock)
   const read = (requested: Id): Source | undefined => {
     try {
       if (requested !== op || !lease.isCurrent() || !trusted()) return undefined
@@ -105,4 +105,14 @@ export function observeInstallationMedium(root: string) {
   })
   if (!current()) throw new Error('legacy-medium-changed')
   return { lock, current, digest: sha256Hex(canonicalJson({ medium: medium.id, contents, files: before })) }
+}
+
+/** Presence alone can veto legacy startup. It can never select an Authority. */
+export function installerDirectory(root: string): string {
+  return join(root, '.multi-root-installation-v1')
+}
+
+export function legacyWriterBlocked(root: string): boolean {
+  try { return !!lstatSync(installerDirectory(root), { throwIfNoEntry: false }) }
+  catch { return true }
 }

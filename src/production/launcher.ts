@@ -85,3 +85,5 @@ export async function serveInheritedNative(load: () => Promise<{
     }
   })
 }
+
+export { installProfile, openInstalledSupervisor } from './installer.ts'

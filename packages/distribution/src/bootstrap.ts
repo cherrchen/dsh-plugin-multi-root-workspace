@@ -254,7 +254,7 @@ function verifyPeerBinding(
   return ok(true)
 }
 
-export { planProfileInstallation, type ProfileReservation } from './internal/profile-authority.ts'
+export { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from './internal/profile-authority.ts'
 
 /** Only inherited launcher facts are accepted on the managed Host path. */
 export type InstalledAuthority = Required<Pick<AuthorityHostOptions,
@@ -263,6 +263,7 @@ export type InstalledAuthority = Required<Pick<AuthorityHostOptions,
 /** Strict attachment. No test transport, synthetic physical identity or caller-supplied key. */
 export async function attachInstalledAuthority(dir: string, launch: InstalledAuthority, installation?: {
   operation: Id
+  recover?: boolean
   legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
   verify(): boolean
 }, mediumGuard?: AuthorityHostOptions['mediumGuard']): Promise<Result<AuthorityHost>> {
@@ -293,10 +294,12 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   if (installation) {
     if (!verified()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
     const prepared = await provisionAuthorityStore({
-      profile, root, locator, budget, operation: installation.operation, verifyInstallation: verified, ...(mediumGuard ? { medium: mediumGuard.digest } : {}), ...(legacy ? { legacy } : {}),
+      profile, root, locator, budget, operation: installation.operation, verifyInstallation: verified,
+      ...(installation.recover !== undefined ? { recover: installation.recover } : {}),
+      ...(mediumGuard ? { medium: mediumGuard.digest } : {}), ...(legacy ? { legacy } : {}),
+      onPublished(binding) { published = binding },
     })
     if (!prepared.ok) return prepared
-    published = prepared.value
     if (!verified()) return invalidate()
   }
   const attached = await startAuthorityHost({

@@ -59,6 +59,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './production/installed-authority.ts'
+import { legacyWriterBlocked } from './production/legacy-source.ts'
 import { stageInheritedAuthority } from './production/launcher.ts'
 import { openAuthorityStorage } from './compat/authority-storage.ts'
 import { storeIdentity } from './authority/native.ts'
@@ -2879,6 +2880,10 @@ export class MultiRootRegistry extends Service {
           this.medium = medium
         } catch (error) { this.enterStorageFailed(String(error), error instanceof SharedConfigError ? 'config' : 'retryable'); return }
       }
+      if (legacyWriterBlocked(this.medium.root)) {
+        this.enterStorageFailed('managed installation requires supervised startup', 'config')
+        return
+      }
       try {
         this.lease = await RegistryAuthorityLease.acquire(leasePath)
       } catch (error: unknown) {
@@ -2941,6 +2946,15 @@ export class MultiRootRegistry extends Service {
    * letting a second process grant from a stale snapshot.
    */
   private async openDomain(): Promise<void> {
+    // The installer creates its reservation under this same lock. Recheck
+    // after acquisition, including retries of a previously failed open.
+    if (legacyWriterBlocked(this.medium!.root)) {
+      const lease = this.lease
+      this.lease = undefined
+      await lease?.release()
+      this.enterStorageFailed('managed installation requires supervised startup', 'config')
+      return
+    }
     let domain
     try {
       domain = await openAuthorityStorage(this.authorityStorageContext, this.medium!.root, multiRootDomainSpec)

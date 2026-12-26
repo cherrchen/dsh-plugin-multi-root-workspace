@@ -293,6 +293,21 @@ it.each([3, 4])('retires an installation when isolation expires at check %i afte
   expect((await attachInstalledAuthority(dir, launch)).ok).toBe(false)
 })
 
+it('never retires an earlier publication when a replay loses its proof', async () => {
+  const { root, budget, endpointDirectory } = installation()
+  const dir = directory('profile')
+  const { profile, locator, operation } = must(await planProfileInstallation(dir, budget))
+  const launch = { root, endpointDirectory, profile, locator, budget, activation: profile.bindingEpoch,
+    artifact: sha256Hex('artifact'), install: sha256Hex('install'), health: sha256Hex('health') }
+  const published = must(await provisionAuthorityStore({ root, budget, profile, locator, operation }))
+  let calls = 0
+  const result = await attachInstalledAuthority(dir, launch, { operation, verify: () => ++calls < 2 })
+  expect(result).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  const { identityDirectory } = authorityStorePaths(root, profile.store)
+  const index = must(await openSqliteIdentityIndex({ identityDirectory, requireInitialized: true }))
+  try { expect(must(index.binding(profile.id))).toEqual(published) } finally { await index.dispose() }
+})
+
 it('keeps an expired installation reservation inert until the original proof returns', async () => {
   const input = installation()
   expect(await provisionAuthorityStore({ ...input, verifyInstallation: () => false }))

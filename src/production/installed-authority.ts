@@ -27,7 +27,7 @@ type MigrationDecision = Readonly<{
   request: Id
   session: Id
 }>
-type Installation =
+export type Installation =
   | { kind: 'fresh'; operation: Id; verifyNoLegacy: () => boolean }
   | { kind: 'legacy'; claim: Parameters<typeof lockLegacySource>[2]; verify: Parameters<typeof lockLegacySource>[3]
       confirm?: (decision: MigrationDecision, signal: AbortSignal) => Promise<{ plan: Id; digest: Hash; request: Id } | null> }
@@ -36,6 +36,10 @@ type Launch = InstalledAuthority & {
   nativeEntry?: true
   ticket?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').takeInheritedAuthority>>['ticket']
   installation?: Installation
+  reservation?: {
+    recover: boolean
+    locked(digest: Hash, current: () => boolean): Promise<void>
+  }
   config: Hash
   connection: Hash
   hostKind: 'web' | 'desktop' | 'tui' | 'cli'
@@ -80,7 +84,7 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   if (startup.launch.ticket && ctx.get('multiRootCompat')?.release !== startup.launch.ticket.release) return 'invalid-composition'
   const dir = profileDirectory(ctx)
   if (!dir) return 'profile-mismatch'
-  const { installation, profile, install } = startup.launch
+  const { installation, profile, install, reservation } = startup.launch
   if (!legacyRoot) return 'legacy-writer-not-isolated'
   const medium = installation && legacyRoot ? existingStoreIdentity(legacyRoot) : undefined
   let legacy: LockedLegacy | undefined
@@ -88,13 +92,13 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   try {
     if (installation?.kind === 'fresh') {
       if (!medium || installation.verifyNoLegacy() !== true) return 'legacy-writer-not-isolated'
-      freshLease = await RegistryAuthorityLease.acquire(join(medium.root, 'multi_root_workspace.lock'))
+      freshLease = await RegistryAuthorityLease.acquire(join(medium.root, 'multi_root_workspace.lock'), !reservation?.recover)
     }
     if (installation?.kind === 'legacy') {
       const { claim, verify } = installation
       if (claim.isolation.medium.identity !== medium?.id || claim.isolation.medium.legacyRoot !== medium.root ||
         claim.isolation.controlledInstall.manifest !== install) return 'legacy-writer-not-isolated'
-      legacy = await lockLegacySource(claim.isolation.medium.legacyRoot, profile, claim, verify)
+      legacy = await lockLegacySource(claim.isolation.medium.legacyRoot, profile, claim, verify, !reservation?.recover)
     }
     const proof = installation?.kind === 'fresh'
       ? { operation: installation.operation, verify: () => {
@@ -112,7 +116,13 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
         return !startup.retired && observed.current() && (legacy?.current() ?? freshLease?.isCurrent() ?? false)
       } catch { return false }
     }
-    const result = await attachInstalledAuthority(dir, startup.launch, proof, {
+    if (reservation) {
+      if (!proof || !proof.verify() || !current()) return 'legacy-writer-not-isolated'
+      await reservation.locked(observed.digest, () => current() && proof.verify())
+      if (!current() || !proof.verify()) return 'legacy-writer-not-isolated'
+    }
+    const result = await attachInstalledAuthority(dir, startup.launch,
+      proof && reservation ? { ...proof, recover: reservation.recover } : proof, {
       digest: observed.digest, current,
       async acquire() {
         if (!freshLease && !legacy) {

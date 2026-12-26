@@ -23,6 +23,8 @@ export async function provisionAuthorityStore(input: {
   /** The installer keeps the old medium locked across the final Index CAS. */
   verifyInstallation?: () => boolean
   medium?: Hash
+  recover?: boolean
+  onPublished?(binding: IdentityBinding): void
   legacy?: Readonly<{
     profile: Id
     store: Profile['store']
@@ -62,16 +64,24 @@ export async function provisionAuthorityStore(input: {
   const published: IdentityBinding = { ...reservation, phase: 'active', operation: bindMedium(pinned.value) }
   const publish = (index: import('@dsh-plugin-multi-root-workspace/application/ports').IdentityIndex) => {
     if (!proofCurrent()) return fail('legacy-writer-not-isolated', 'installation proof lost before publication')
-    return index.update(published, reservation)
+    const result = index.update(published, reservation)
+    if (result.ok) input.onPublished?.(result.value)
+    return result
   }
   let initial: boolean
+  let existing: ReturnType<typeof protectedStorePaths> | undefined
   try {
     initial = !lstatSync(root, { throwIfNoEntry: false })
+    if (input.recover === false && !initial) return fail('store-mismatch', 'installation target already exists')
+    if (input.recover && (initial || !input.medium || !proofCurrent())) {
+      return fail('identity-missing', 'recovery cannot recreate an installation')
+    }
     if (!initial) {
       const paths = protectedStorePaths({ root, store })
-      if (lstatSync(join(root, '.installation-v1'), { throwIfNoEntry: false })) {
+      if (input.recover || lstatSync(join(root, '.installation-v1'), { throwIfNoEntry: false })) {
         const verified = verifyProtectedStore(paths)
         if (!verified.ok) return verified
+        existing = paths
       } else if (!lstatSync(paths.identityDatabase, { throwIfNoEntry: false })?.size) {
         return fail('identity-missing', 'empty or absent Index has no installation proof')
       }
@@ -79,7 +89,7 @@ export async function provisionAuthorityStore(input: {
   } catch {
     return fail('store-path-unsafe', 'cannot inspect protected root')
   }
-  const layout = await prepareProtectedStore({ root, store, exclusiveRoot: initial, ...(input.platform ? { platform: input.platform } : {}) })
+  const layout = existing && input.recover ? ok(existing) : await prepareProtectedStore({ root, store, exclusiveRoot: initial, ...(input.platform ? { platform: input.platform } : {}) })
   if (!layout.ok) return layout
   const { directory, identityDirectory, database } = layout.value
   const recovery = installationRecovery(layout.value, bindMedium(operation))
@@ -103,6 +113,10 @@ export async function provisionAuthorityStore(input: {
       const bound = index.value.bind(reservation)
       if (!bound.ok) return bound
     } else if (canonicalJson(current.value) === canonicalJson(published)) {
+      // The original installation may have reached Owner startup before a
+      // cancelled migration. Reattach via the normal strict recovery path.
+      // Never provision or advance the checkpoint of an already used Store.
+      if (input.recover && legacy && proofCurrent()) return ok(published)
       replay = true
     } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
       return fail('profile-mismatch', 'installation requires the exact pending reservation')

@@ -50,7 +50,7 @@ date: 2026-12-22
 
 [面板请求结构和解码错误](../reference/protocols-and-interfaces.md)保持不变。当前受管 Native 面板支持 list、无别名的 add、setAccess 和 remove。命令支持 list、显式路径 add、remove、revoke、access、cancel 和 help。命令 confirm 不能替代受信交互。面板只对满足受管写入预检的可用 read-write 成员显示写入档位，每次文件写入仍须单独准入。
 
-当前交接仅由集成夹具和隔离双包驱动。正式安装器尚未提供已验证的启动交接、迁移停写证明与封存交互。受管会话可按原始主根绑定并读取内部 View，完整面板投影、执行作用域和增强模式尚未贯通，旧 Registry 的授权可用性保持关闭。测试范围见[整改记录](../reports/2026-12-25-stage-6-remediation.md)。
+[私有安装器](authority-storage.md)已串联预留、附着、迁移确认与冷启监督。真实安装检查、停写证明及交互来源仍待验证。受管会话可按原始主根绑定并读取内部 View，完整面板投影、执行作用域和增强模式尚未贯通，旧 Registry 的授权可用性保持关闭。测试范围见[整改记录](../reports/2026-12-25-stage-6-remediation.md)。
 
 ## 组件与依赖
 

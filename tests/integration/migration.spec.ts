@@ -13,7 +13,11 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { prepareTestSession, SessionStore } from '../support/session.ts'
 import { MultiRootFileSystem } from '../../src/fs.ts'
 import { MultiRootSandboxProvider } from '../../src/sandbox.ts'
-import { confirmInstalledMigration } from '../../src/production/launcher.ts'
+import { mountCompat } from '../support/compat.ts'
+import { MultiRootProviders } from '../../src/providers.ts'
+import MultiRootScopeService from '../../src/scope.ts'
+import { Context } from '@deepseek-ai/cordis'
+import { confirmInstalledMigration, installProfile } from '../../src/production/launcher.ts'
 import { managedSessionOrigin, resolveRootLiveSession, readInstalledRoots, rootOriginOf } from '../../src/production/root-gate.ts'
 import { existingStoreIdentity } from '../../src/authority/native.ts'
 import { lockLegacySource } from '../../src/production/legacy-source.ts'
@@ -348,6 +352,68 @@ describe('legacy JSON migration on real SQLite', () => {
     const reopened = await openStore(store, paths.value)
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
+
+  it('recovers the installer reservation after cancellation without reclaiming the old domain', async () => {
+    const dir = join(base, 'profile')
+    const root = join(base, 'store')
+    const endpointDirectory = join(base, 'ipc')
+    const local = localDocument({ [dir]: { roots: [] } })
+    const isolation = isolationFor(sha256(local), false, process.platform as Platform)
+    const legacyRoot = isolation.medium.legacyRoot
+    for (const path of [dir, endpointDirectory, legacyRoot]) mkdirSync(path, { mode: 0o700 })
+    const file = join(legacyRoot, 'multi_root_workspace.json')
+    writeFileSync(file, local)
+    const proposals: Id[] = []
+    async function attempt(recover?: Id) {
+      const ctx = new Context()
+      await ctx.plugin(MultiRootScopeService)
+      await mountCompat(ctx)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: dir })
+      await ctx.plugin(MultiRootFileSystem, { cwd: dir })
+      await ctx.plugin(MultiRootSandboxProvider, {})
+      await ctx.plugin(MultiRootProviders)
+      ctx.provide('profileContext', { dir } as never)
+      const session = prepareTestSession(ctx.sessions, SessionId('installer'), { meta: { cwd: dir } })
+      const exit = ctx.sessions.enter(session)
+      ctx.sessions.announce(session)
+      try {
+        return await installProfile(ctx, {
+          root, legacyRoot, endpointDirectory, config: sha256('config'), health: sha256('health'),
+          host: 'cli', sessionId: session.id, budget: budget(), ...(recover && { recover }),
+          inspect: () => ({ install: isolation.controlledInstall.manifest, coreDigest: sha256('core'),
+            overlayDigest: sha256('patch'), artifact: sha256('artifact'), exclusion: isolation.writerStopped.proof }),
+          authorize({ profile, operation }) {
+            return {
+              kind: 'legacy', verify: () => true,
+              claim: {
+                profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, op: operation,
+                claims: [{ primarySpelling: dir }],
+                isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
+              },
+              async confirm({ plan, digest, request }) {
+                proposals.push(plan)
+                return recover ? { plan, digest, request } : null
+              },
+            }
+          },
+        })
+      } finally { exit(); await ctx.fiber.dispose() }
+    }
+    const first = await attempt()
+    expect(first.receipt).toMatchObject({ error: { code: 'confirmation-required' } })
+    await expect(attempt()).rejects.toThrow('installation-continuity-unknown')
+    const second = await attempt(first.reservation.operation)
+    expect(second.reservation).toEqual(first.reservation)
+    expect(second.receipt).toMatchObject({ ok: true, value: { rev: '1' } })
+    expect(new Set(proposals).size).toBe(2)
+    expect(readFileSync(file, 'utf8')).toBe(local)
+    const db = new DatabaseSync(authorityStorePaths(root, first.reservation.profile.store).database, { readOnly: true })
+    try {
+      expect(db.prepare('SELECT count(*) AS n FROM receipt').get()).toEqual({ n: 1 })
+    } finally { db.close() }
+  }, 60_000)
 
   it.each([
     'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply', 'index unavailable',

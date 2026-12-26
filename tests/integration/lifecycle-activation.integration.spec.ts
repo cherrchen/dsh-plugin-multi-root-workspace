@@ -1,3 +1,6 @@
+import { Context } from '@deepseek-ai/cordis'
+import { installProfile, openInstalledSupervisor } from '../../src/production/launcher.ts'
+import { mountRegistryStack } from '../support/registry-stack.ts'
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { observeInstallationMedium } from '../../src/production/legacy-source.ts'
@@ -162,8 +165,58 @@ describe('S6-4 real activation and migration', () => {
     return { plan, root, endpointDirectory, oldLock, legacy }
   }
 
-  it.each(['native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const { plan, root, endpointDirectory, legacy } = await provisionCli()
+  async function installCli() {
+    ensureWindowsUserOwner()
+    const dir = join(base, 'primary')
+    const endpointDirectory = join(base, 'ipc')
+    const legacy = join(base, 'legacy')
+    const root = join(base, 'store')
+    for (const path of [dir, endpointDirectory, legacy]) mkdirSync(path, { mode: 0o700 })
+    const ctx = new Context()
+    ctx.provide('profileContext', { dir } as never)
+    const options = {
+      host: 'cli' as const, dir, root, legacyRoot: legacy, endpointDirectory,
+      config: sha256Hex('config'), health: sha256Hex('health'),
+      budget: { signal: AbortSignal.timeout(60_000), deadlineMonoMs: performance.now() + 60_000 },
+      inspect: () => ({ install, coreDigest, overlayDigest, artifact: sha256Hex('cli'), exclusion: sha256Hex('controlled') }),
+      authorize: ({ operation }: { operation: ReturnType<typeof asId> }) => ({
+        kind: 'fresh' as const, operation, verifyNoLegacy: () => true,
+      }),
+    }
+    try {
+      await expect(installProfile(ctx, { ...options, inspect: () => undefined })).rejects.toThrow('installation-continuity-unknown')
+      expect(existsSync(root)).toBe(false)
+      expect(readdirSync(legacy)).toEqual([])
+      const { reservation: plan } = await installProfile(ctx, options)
+      const ordinary = await mountRegistryStack(legacy)
+      try {
+        expect(ordinary.registry.available).toBe(false)
+        expect(ordinary.registry.unavailable).toContain('managed installation')
+        expect(existsSync(ordinary.storeFile)).toBe(false)
+      } finally { await ordinary.dispose() }
+      return { plan, root, legacy, endpointDirectory, options }
+    } finally { await ctx.fiber.dispose() }
+  }
+
+  it('refuses a new reservation, wrong recovery and lost media after the installer exits', async () => {
+    const { options, plan, root } = await installCli()
+    const ctx = new Context()
+    ctx.provide('profileContext', { dir: options.dir } as never)
+    try {
+      await expect(installProfile(ctx, options)).rejects.toThrow('installation-continuity-unknown')
+      await expect(installProfile(ctx, { ...options, recover: asId(randomUUID()) })).rejects.toThrow('installation-continuity-unknown')
+      await expect(installProfile(ctx, { ...options, recover: plan.operation,
+        inspect: () => ({ ...options.inspect(), artifact: sha256Hex('other') }),
+      })).rejects.toThrow('installation-continuity-unknown')
+      rmSync(root, { recursive: true })
+      await expect(installProfile(ctx, { ...options, recover: plan.operation })).rejects.toThrow('identity-missing')
+      expect(existsSync(root)).toBe(false)
+    } finally { await ctx.fiber.dispose() }
+  })
+
+  it.each(['installed', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = variant === 'installed' ? await installCli() : undefined
+    const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
     const dedicated = process.platform === 'darwin' ||
@@ -200,10 +253,10 @@ describe('S6-4 real activation and migration', () => {
     const changeAt = variant === 'changed' ? 2 : variant === 'assembled-change' ? 3 : variant === 'ready-change' ? 4 : 0
     let changeOnApproval = false
     let inspected = 0
-    const supervisor = await openLaunchSupervisor({
-      root: base, profile: plan.profile, host: 'cli',
+    const launch = {
+      root: base, profile: plan.profile, host: 'cli' as const,
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
-      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant],
+      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, installed ? 'native-fixture' : variant],
       // Keep Node's require(ESM) cache shared with the real DSH imports. The
       // full tsx CJS hook produces different constructors for the same service.
       execArgv: [...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href],
@@ -211,7 +264,11 @@ describe('S6-4 real activation and migration', () => {
       inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
       readVerifiedCatalog: () => bytes,
       confirm: async () => false,
-    })
+    }
+    const supervisor = installed ? await openInstalledSupervisor({
+      ...installed.options, entry: launch.entry, args: launch.args, execArgv: launch.execArgv, confirm: launch.confirm,
+      inspect: () => ({ ...installed.options.inspect(), evidencePin }), readVerifiedCatalog: launch.readVerifiedCatalog,
+    }) : await openLaunchSupervisor(launch)
     try {
       const valid = bytes
       const pin = evidencePin
@@ -275,7 +332,7 @@ describe('S6-4 real activation and migration', () => {
           index.exec('DROP TRIGGER fail_anchor')
           expect(index.prepare('SELECT rev FROM high_water').get()?.rev).toBe(0)
         } finally { index.close() }
-      } else if (variant === 'native-fixture') {
+      } else if (variant === 'native-fixture' || installed) {
         const ready = await child.ready
         if (!ready) {
           await child.exited
